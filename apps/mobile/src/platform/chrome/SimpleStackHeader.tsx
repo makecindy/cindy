@@ -17,7 +17,7 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
-import { useWallpaperNavigationSurface } from "./useWallpaperNavigationSurface";
+import { useWallpaperReadingSurface } from "@/theme/useWallpaperReadingSurface";
 import type { WallpaperChoice } from "@/theme/wallpaper";
 import { lineHeight } from "@/theme/tokens";
 
@@ -83,7 +83,7 @@ export function SimpleStackHeader({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeNativeTitleStyles);
 
-  const navigationSurface = useWallpaperNavigationSurface(wallpaper);
+  const navigationSurface = useWallpaperReadingSurface(wallpaper);
   if (!usesNativeStackHeader()) {
     return (
       <ScreenHeader

@@ -1,4 +1,4 @@
-import { useWallpaperNavigationSurface } from '@/platform/chrome/useWallpaperNavigationSurface';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useRouter } from 'expo-router';
 import { createContext, useContext, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
@@ -47,7 +47,7 @@ export function SettingsPaneHeader({
 }) {
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
-  const navigationSurface = useWallpaperNavigationSurface(useAppWallpaper());
+  const navigationSurface = useWallpaperReadingSurface(useAppWallpaper());
   return (
     <View style={[styles.paneHeader, navigationSurface]}>
       <View style={styles.paneHeaderSide}>

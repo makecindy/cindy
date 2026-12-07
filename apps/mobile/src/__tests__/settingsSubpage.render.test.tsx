@@ -7,12 +7,12 @@ type SliderEvents = {
   onLayout(event: { nativeEvent: { layout: { width: number } } }): void;
   onResponderMove(event: { nativeEvent: { locationX: number } }): void;
 };
-const h = vi.hoisted(() => ({ slider: undefined as SliderEvents | undefined, showAdjustment: false, mode: 'dark' as 'dark' | 'light', selected: 'none' as 'none' | 'custom', nativeHeaders: [] as Array<{ title: string; hasBack: boolean; hasRight: boolean }> }));
+const h = vi.hoisted(() => ({ os: 'android', slider: undefined as SliderEvents | undefined, showAdjustment: false, mode: 'dark' as 'dark' | 'light', selected: 'none' as 'none' | 'custom', nativeHeaders: [] as Array<{ title: string; hasBack: boolean; hasRight: boolean }> }));
 
 vi.mock('react-native', async () => {
   const { createElement: el } = await import('react');
   return {
-    Platform: { OS: 'android', select: (p: any) => p.android ?? p.default },
+    Platform: { get OS() { return h.os; }, select: (p: any) => p.android ?? p.default },
     Pressable: ({ children, testID }: any) => el('button', { 'data-testid': testID }, children),
     StyleSheet: { create: (styles: unknown) => styles },
     View: ({ children, testID, style, ...events }: any) => {
@@ -65,10 +65,17 @@ vi.mock('@/theme/wallpaper', async importOriginal => ({
 vi.mock('@/theme/useFocusedCompanionWallpaper', () => ({ useFocusedCompanionWallpaper: () => {} }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
 vi.mock('@/voice-call/mobileVoiceCallStore', () => ({ useMobileVoiceFloatingTopInset: () => 0 }));
-vi.mock('expo-router', () => ({ useRouter: () => ({}) }));
+vi.mock('expo-router', () => ({
+  useRouter: () => ({}),
+  Stack: {
+    Screen: ({ options }: { options: { headerTransparent: boolean; headerTitle(): React.ReactNode } }) =>
+      <header data-native-transparent={options.headerTransparent}>{options.headerTitle()}</header>,
+    Toolbar: Object.assign(() => null, { Button: () => null }),
+  },
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
-import { SettingsPaneProvider, SettingsSubpage } from '@/settings/SettingsSubpage';
+import { SettingsPaneHeader, SettingsPaneProvider, SettingsSubpage } from '@/settings/SettingsSubpage';
 
 let root: Root;
 let host: HTMLDivElement;
@@ -76,7 +83,7 @@ const byTestID = (id: string) => host.querySelector(`[data-testid="${id}"]`);
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  h.nativeHeaders = []; h.selected = 'none'; h.slider = undefined; h.showAdjustment = false;
+  h.os = 'android'; h.nativeHeaders = []; h.selected = 'none'; h.slider = undefined; h.showAdjustment = false;
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -108,6 +115,30 @@ describe('SettingsSubpage', () => {
         expect(bar?.getAttribute('data-fill')).toBe(selected === 'none' ? null :
           wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
       }
+    }
+  });
+
+  it.each(['dark', 'light'] as const)('protects both custom iOS pane headers and keeps narrow native navigation in %s mode', async mode => {
+    const { wallpaperReadingFill } = await import('@/theme/wallpaper');
+    const { palettes } = await import('@/theme/tokens');
+    h.os = 'ios'; h.mode = mode;
+    for (const selected of ['custom', 'none'] as const) {
+      h.selected = selected;
+      act(() => root.render(<>
+        <SettingsPaneHeader title="Settings" titleTestID="settings.title" onBack={() => {}} />
+        <SettingsPaneProvider value>{React.cloneElement(page)}</SettingsPaneProvider>
+      </>));
+      const fill = selected === 'none' ? null : wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 });
+      for (const [title, control] of [['settings.title', 'settings.pane.back'], ['settings.voice.title', 'refresh']] as const) {
+        const bar = byTestID(title)!.parentElement!;
+        expect(bar.contains(byTestID(control))).toBe(true);
+        expect(bar.getAttribute('data-fill')).toBe(fill);
+      }
+      expect(host.querySelector('header')).toBeNull();
+      act(() => root.render(React.cloneElement(page)));
+      const native = host.querySelector('header[data-native-transparent="true"]')!;
+      expect(native.contains(byTestID('settings.voice.title'))).toBe(true);
+      expect(native.querySelector('[data-fill]')).toBeNull();
     }
   });
 

@@ -1,4 +1,4 @@
-import { useWallpaperNavigationSurface } from '@/platform/chrome/useWallpaperNavigationSurface';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useWallpaper } from '@/theme/wallpaper';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { useMemo, type ReactNode } from 'react';
@@ -58,7 +58,7 @@ export function ChatIdentityHeader({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const readingSurface = useWallpaperNavigationSurface(useWallpaper());
+  const readingSurface = useWallpaperReadingSurface(useWallpaper());
   const systemRail = useSystemNavigationBack();
   const rail = systemRail && showBack;
   const settings = !!onOpenSettings;

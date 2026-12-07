@@ -2,7 +2,7 @@
 import Module from 'node:module';
 import { render } from '@testing-library/react';
 import { type ReactNode, useEffect } from 'react';
-import { useWallpaperNavigationSurface } from '@/platform/chrome/useWallpaperNavigationSurface';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { NewSessionSelector } from '@/session/NewSessionSelector';
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { NewSessionLayout } from '@/session/NewSessionLayout';
@@ -74,9 +74,9 @@ afterAll(() => { vi.restoreAllMocks(); });
 const photo = { id: 'photo', imageUri: 'file:///photo.jpg', width: 390, height: 844, video: null, videoUri: null };
 
 function Controls() {
-  const surface = useWallpaperNavigationSurface(useWallpaper());
+  const surface = useWallpaperReadingSurface(useWallpaper());
   return <>
-    <ScreenBackButton testID="newSession.backButton" onPress={() => {}} style={surface} />
+    {theme.os !== 'ios' && <ScreenBackButton testID="newSession.backButton" onPress={() => {}} style={surface} />}
     <NewSessionSelector label="QA device" />
   </>;
 }
@@ -222,7 +222,7 @@ it.each(['light', 'dark'] as const)('preserves existing iOS artwork intensity in
         const pixel = compositeFill(control.parentElement?.dataset.color, open);
         expect(contrastRatio(control.dataset.ink!, pixel)).toBeGreaterThanOrEqual(name === 'disclosure' ? 3 : 4.5);
       }
-      expect(host.querySelector('[data-control="back"]')?.parentElement?.dataset.color).toBeUndefined();
+      expect(host.querySelector('[data-control="back"]')).toBeNull();
     }
   } finally {
     theme.os = 'android';
