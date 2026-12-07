@@ -469,6 +469,14 @@ function computeDeferredRetryMs(baseRetryMs: number, consecutiveCount: number): 
   return Math.max(safeBase, Math.min(safeBase * multiplier, DEFER_ESCALATION_MAX_RETRY_MS));
 }
 
+function abortQuietly(controller: AbortController): void {
+  try {
+    controller.abort();
+  } catch {
+    return;
+  }
+}
+
 interface ResidentEnsureRecord {
   readonly schedule: Schedule;
   readonly controller: AbortController;
@@ -709,7 +717,7 @@ export class Scheduler extends EventEmitter {
         abortPromise,
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
-            try { controller.abort(); } catch { }
+            abortQuietly(controller);
             reject(new Error(`Resident executor is not ready within ${capMs}ms`));
           }, capMs);
         }),
@@ -766,10 +774,7 @@ export class Scheduler extends EventEmitter {
     for (const record of [...this.residentEnsures.values()]) {
       if (record.schedule.id !== scheduleId || record.aborted) continue;
       record.aborted = true;
-      try {
-        record.controller.abort();
-      } catch {
-      }
+      abortQuietly(record.controller);
     }
   }
 
@@ -822,10 +827,7 @@ export class Scheduler extends EventEmitter {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
-        try {
-          controller.abort();
-        } catch {
-        }
+        abortQuietly(controller);
         this.logger?.warn?.('scheduler: resident executor release timed out', {
           scheduleId: schedule.id,
           capMs,
@@ -2511,10 +2513,7 @@ export class Scheduler extends EventEmitter {
     return { runId, ...(silenced ? { silenced: true } : {}) };
     } catch (error) {
       if (settledSchedule) {
-        try {
-          await releaseUnownedPausedHolderFor(settledSchedule, settledWasAborted);
-        } catch {
-        }
+        await releaseUnownedPausedHolderFor(settledSchedule, settledWasAborted).catch(() => undefined);
       }
       if (recovery && !continuationAccepted && this.inflightAttempts.has(runId) && !this.abandonedRuns.has(runId)) {
         await this.storage.updateRun(runId, {
