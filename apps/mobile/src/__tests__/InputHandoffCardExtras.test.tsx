@@ -4,7 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { InputHandoffSnapshot } from "@cindy/device-link";
 
-// Render the platform's real sheet with native controls projected into the test DOM.
 let platform: "android" | "ios" = "android";
 vi.mock("@/inputHandoff/InputHandoffSheet", async (importOriginal) => {
   const android = await importOriginal<typeof import("@/inputHandoff/InputHandoffSheet")>();
@@ -76,7 +75,6 @@ vi.mock("react-native", async () => {
     ScrollView: box,
     KeyboardAvoidingView: box,
     Keyboard: { addListener: () => ({ remove() {} }) },
-    // The sheet exists in the tree only while presented.
     Modal: ({ visible, children }: { visible: boolean; children?: ReactNode }) => (visible ? box({ children }) : null),
     Pressable: ({ children, onPress, onLayout, testID, accessibilityLabel }: { children?: ReactNode; onPress(e: unknown): void; onLayout?(e: unknown): void; testID?: string; accessibilityLabel?: string }) => {
       onLayout?.({ nativeEvent: { layout: { width: 200, height: 200 } } });
@@ -226,7 +224,6 @@ it("shows a strip with where to fill and opens the form only when asked", async 
     action: { kind: "submit" },
   });
 
-  // Skip on the strip cancels the handoff.
   await press(container, "interaction.inputHandoff.action.skip");
   expect(onDecision).toHaveBeenCalledWith({ kind: "input_handoff", action: "cancel", expectedRevision: 2 });
 });
@@ -247,8 +244,6 @@ it("closes the sheet without cancelling, and comes back by itself for the next s
   expect((container.querySelector("input") as HTMLInputElement).value).toBe("");
 });
 
-// Production card regression: the encrypted receipt may beat the Host push.
-// An accepted step must not reopen empty or submit twice; the next step still opens. Tier: unit.
 it("keeps an accepted form closed until the next step arrives", async () => {
   const { container, render } = mount(step());
   await press(container, "interaction.inputHandoff.action.fill");
@@ -262,8 +257,6 @@ it("keeps an accepted form closed until the next step arrives", async () => {
   expect((container.querySelector("input") as HTMLInputElement).value).toBe("");
 });
 
-// Unit: Host can publish ready/origin_changed without increasing stepNumber.
-// Exercise both receipt/push orders through the production card, including a second retry.
 it.each(["before", "after"])("reopens a retryable form when the Host update arrives %s the receipt", async (order) => {
   let accept!: () => void;
   submit.mockImplementationOnce(() => new Promise<undefined>(resolve => { accept = () => resolve(undefined); }));
@@ -287,7 +280,7 @@ it.each(["before", "after"])("reopens a retryable form when the Host update arri
   expect(submit).toHaveBeenLastCalledWith(retry, {
     expectedRevision: 4, values: { c0: "new-account" }, action: { kind: "submit" },
   });
-  expect(sheet(container)).toBeNull(); // The previous failure is not a new retry receipt.
+  expect(sheet(container)).toBeNull();
   render({ ...retry, revision: 6 });
   expect(sheet(container)).not.toBeNull();
 });
@@ -323,7 +316,6 @@ it("sends a sign-in to the live view, and keeps the form when there is none", as
     pathname: "/devices/desktop/[deviceId]",
     params: { deviceId: "mac", deviceName: "Studio", handoff: "req1" },
   });
-  // Working on the window takes the card, so other devices show it as being handled.
   expect(onQuietDecision).toHaveBeenCalledWith(expect.objectContaining({ action: "claim", expectedRevision: 2 }));
   await press(container, "interaction.inputHandoff.action.useForm");
   expect(buttons(container)).toContain("interaction.inputHandoff.action.fill");
@@ -356,16 +348,12 @@ it("offers a sign-in code to copy and its link to open on this phone", async () 
   expect(container.textContent).toContain("interaction.inputHandoff.deviceCode.copied");
   await press(container, "interaction.inputHandoff.deviceCode.open");
   expect(openURL).toHaveBeenCalledWith("https://github.com/login/device");
-  // The sheet's main button hands back once the owner signed in there.
   await press(container, "interaction.inputHandoff.action.done");
   expect(onDecision).toHaveBeenCalledWith({ kind: "input_handoff", action: "done", expectedRevision: 2 });
-  // A link whose shown origin does not match is never offered.
   const forged = mount(step({ deviceCode: { ...deviceCode, origin: "https://example.com" }, controls: [] }));
   expect(buttons(forged.container)).not.toContain("interaction.inputHandoff.action.fill");
 });
 
-// Tier 1: the account challenge must open on the same phone even when it is the only device
-// available. After refresh, both the image and the primary button must use the new revision.
 it.each(["android", "ios"] as const)("opens, refreshes and cancels account verification on %s", async (os) => {
   platform = os;
   const first = step({ controls: [], picture: true, qr: "scan", accountVerification: true });
@@ -395,7 +383,6 @@ it.each(["android", "ios"] as const)("opens, refreshes and cancels account verif
 it("hands a QR code from the computer to this phone: open its link here, or save or share it", async () => {
   const { container, render, onDecision } = mount(step({ controls: [], picture: true, qr: "scan" }));
   expect(buttons(container)).toEqual(["interaction.inputHandoff.action.skip", "interaction.inputHandoff.action.scan"]);
-  // Nothing is fetched until the owner opens it.
   expect(openPicture).not.toHaveBeenCalled();
   await press(container, "interaction.inputHandoff.action.scan");
   expect(openPicture).toHaveBeenCalledTimes(1);
@@ -407,16 +394,13 @@ it("hands a QR code from the computer to this phone: open its link here, or save
   expect(shareAsync).toHaveBeenCalledWith(expect.stringContaining("input-handoff-qr/qr-"), expect.objectContaining({ mimeType: "image/jpeg" }));
   await press(container, "interaction.inputHandoff.qr.copyLink");
   expect(setStringAsync).toHaveBeenCalledWith(qrLink);
-  // A tap on the code taps the same place on the code in the window.
   const code = container.querySelector('[data-testid="interaction.inputHandoff.qr.code"]') as HTMLButtonElement;
   await act(async () => code.click());
   expect(answers).toEqual([{ expectedRevision: 2, values: {}, action: { kind: "tap", x: 0.5, y: 0.25 } }]);
 
-  // A refreshed code is a new revision and loads by itself while the sheet is open.
   render(step({ revision: 3, controls: [], picture: true, qr: "scan" }));
   expect(openPicture).toHaveBeenCalledTimes(2);
 
-  // Scanned: the sign-in finishes on the phone that scanned it; the owner can still hand back or skip.
   render(step({ revision: 4, controls: [], qr: "scanned" }));
   expect(container.textContent).toContain("interaction.inputHandoff.qr.scanned");
   expect(sheet(container)).toBeNull();
@@ -424,9 +408,6 @@ it("hands a QR code from the computer to this phone: open its link here, or save
   expect(onDecision).toHaveBeenLastCalledWith({ kind: "input_handoff", action: "done", expectedRevision: 4 });
 });
 
-// ask_owner kind=scan with the agent's screenshot (2026-10-30): the host cannot see that
-// screen, so the sheet says where the picture came from, has nothing to tap, and the
-// owner hands back after confirming the sign-in on this phone.
 it("labels a code from the agent's screenshot and lets the owner hand back after scanning", async () => {
   const { container, onDecision } = mount(step({ controls: [], picture: true, qr: "scan", agentPicture: true, agentControlled: true }));
   await press(container, "interaction.inputHandoff.action.scan");

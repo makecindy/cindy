@@ -1,14 +1,3 @@
-/**
- * 手动重启阻断查询的授权边界。
- *
- * 这个 handler 读的是**全局**会话 / Claude / Ghost / scheduler 活动态。带 preload 的窗口被
- * 导航到不可信内容、WebView、子 frame 都能发 Electron IPC,不校验 sender 就等于把「本机现在
- * 在跑什么」暴露给它们。按 docs/dev-rules/electron-security-and-process-boundaries.md §5,
- * 新增 handler 不得以「旧代码没校验」为由省略 sender 验证 —— 这里把它钉住。
- *
- * 另一条要钉的:**断言必须发生在读取任何跟踪器之前**。先读后拦仍然会碰全局状态(也可能被
- * 时序侧信道观察到),所以拒绝路径下的来源读取次数必须是 0。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -29,8 +18,6 @@ const h = vi.hoisted(() => ({
   },
 }));
 
-// 仿 Electron 的真实行为:同一 channel 第二次 handle 直接抛。幂等注册要靠 removeHandler,
-// 用一个只会 set 的假 Map 是测不出来的。
 vi.mock('electron', () => ({
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -76,7 +63,6 @@ import {
 } from '../relaunchBusyActivityIpc.js';
 import { RELAUNCH_TURN_FACTS_BUDGET_MS, readRelaunchTurnFacts } from '../relaunchTurnFacts.js';
 
-/** 每个来源都记一次读取,用来证明拒绝路径下一个都没被碰。 */
 function countingSources(busy: boolean) {
   return () => ({
     anySessionInTurn: (): boolean => { h.reads += 1; return busy; },
@@ -89,7 +75,6 @@ function countingSources(busy: boolean) {
   });
 }
 
-/** handler 只把 event 交给 sender 断言(已被 mock),不读它的字段。 */
 const fakeEvent = {} as never;
 
 beforeEach(() => {
@@ -118,9 +103,6 @@ describe('registerRelaunchBusyActivityIpc', () => {
     expect(h.reads).toBeGreaterThan(0);
   });
 
-  // splash 首次失败会整段重试注册(bootstrap-electron 那个 catch 明写「下次 splash retry
-  // 再尝试」),此时 makerIpcsRegistered 仍是 false。若不幂等,第二次 handle 抛出的异常会
-  // 把排在后面的全部 maker IPC 注册一起掀掉,且每次重试都卡在同一行。
   it('重复注册不抛错（splash 重试路径），且 handler 仍然可用', async () => {
     registerRelaunchBusyActivityIpc(countingSources(true));
     expect(() => registerRelaunchBusyActivityIpc(countingSources(true))).not.toThrow();
@@ -145,8 +127,6 @@ describe('registerRelaunchBusyActivityIpc', () => {
     expect(h.log.info).not.toHaveBeenCalled();
   });
 
-  // Regression: starting a scheduled script while the banner awaits Pi must
-  // still block a manual restart, even though the script has no session.
   it('横幅异步读取 Pi 时，手动重启仍能查到刚启动的定时脚本', async () => {
     let schedulerRunning = false;
     let finishBannerProbe!: (busy: boolean) => void;
@@ -185,7 +165,6 @@ describe('registerRelaunchBusyActivityIpc', () => {
     registerRelaunchBusyActivityIpc(countingSources(true));
     const handler = h.handlers.get(RELAUNCH_BLOCKING_ACTIVITY_CHANNEL)!;
     await expect(handler(fakeEvent)).rejects.toThrow('PERMISSION_DENIED');
-    // 断言在读取之前 —— 拒绝路径下不该碰到任何全局跟踪器。
     expect(h.reads).toBe(0);
   });
 });
@@ -214,15 +193,6 @@ describe('readRelaunchBackgroundActivity', () => {
 });
 
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：update-relaunch:blocking-summary 与 blocking-activity handler。
- *   侧栏确认能看到全部活动类别；旧调用方仍拿到布尔，busy:false 不会因为对象而被当成有活动。
- * - Bug／规则依据：issue #5265。reasons 以前只写日志，确认句无法区分伙伴回复和其它活动。
- * - 现有覆盖缺口：原用例只断言布尔 busy，没有摘要、脱敏名字，也没有「对象被当成 true」。
- * - 最小失败输入：session-in-turn 加 background-bash；或布尔通道在全空闲时被改成返回对象。
- * - tier：unit。handler 用注入来源，不碰真实数据库以外的 readRelaunchTurnFacts 假查询。
- */
 describe('relaunch blocking summary', () => {
   function sources(overrides: Record<string, unknown> = {}) {
     return () => ({
@@ -513,8 +483,6 @@ describe('setRelaunchActivityClientDelegate', () => {
     } finally {
       setRelaunchActivityClientDelegate(null);
     }
-    // After clearing the delegate, probes fall back to embedded Desktop sources (which report an
-    // active session-in-turn and idle background) instead of calling the cleared delegate.
     await expect(readRelaunchBlockingActivity()).resolves.toEqual({ busy: true, reasons: ['session-in-turn'] });
     await expect(readRelaunchActivityStatus()).resolves.toEqual({
       busy: true,

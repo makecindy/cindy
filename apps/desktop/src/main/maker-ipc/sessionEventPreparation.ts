@@ -1,3 +1,4 @@
+import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
@@ -10,6 +11,7 @@ import {
 } from './turnNotificationState.js';
 import { sessionHostProjectKey } from '../projectNotificationMuteStore.js';
 import { captureTurnUsageContext, type TurnUsageContext } from './turnUsageContext.js';
+import { isUserProviderSession } from '../maker-host/provider-route.js';
 import { contextSnapshotForStatus, isContextCompactionSnapshot } from './sessionContextSnapshot.js';
 import type { BotCompactRuntimeRefreshCoordinator } from './botCompactRuntimeRefresh.js';
 import type { AgentEvent, SendOrigin, Session } from '@cindy/maker-core';
@@ -26,8 +28,8 @@ import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordina
 import { markSessionTurnStarted } from '../localDb/sessionActiveTurn.js';
 import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
 import {
-  clearLocalCapacityTurnInFlight,
   markLocalCapacityTurnInFlight,
+  settleLocalCapacityTurn,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
   backgroundTurnPredatesSessionClear,
@@ -84,12 +86,9 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     InterruptedTurnAutoResumeGuard,
     'noteAttemptEvent' | 'noteTurnStarted' | 'noteAttemptSettled' | 'noteProgress'
   > & Partial<Pick<InterruptedTurnAutoResumeGuard, 'hasObservedProgress'>>;
-  /** 限额自动继续：有实质产出时重算连续自动继续次数。 */
   readonly usageLimitAutoResume?: Pick<UsageLimitAutoResume, 'noteProgress'>;
-  /** 断网恢复自动继续：有实质产出时清空连续在线重试计数，并确认连通已恢复。 */
   readonly networkRecoveryAutoResume?: Pick<NetworkRecoveryAutoResume, 'noteProgress'>;
   readonly redactEventForRenderer: (event: AgentEvent) => AgentEvent;
-  /** Starts live delivery; resolves with the tool events it published (never rejects). */
   readonly deliverCodexGeneratedImage: (sessionId: string, event: AgentEvent) => Promise<readonly AgentEvent[]>;
   readonly autoResumeBookkeeping: Pick<
     AutoResumeBookkeeping,
@@ -132,12 +131,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     event: AgentEvent,
   ) => boolean;
   readonly isGatewayProxyTokenRecoveryErrorEvent: (sessionId: string, event: AgentEvent) => boolean;
-  /**
-   * 逐轮环境说明的去重记忆(wireNoteMemory.ts)。原生自动压缩后摘要可能已丢掉旧说明,
-   * 下一轮要整体重发一次;缺省(未注入)不去重,行为同旧版。
-   */
   readonly wireNoteMemory?: { reset(sessionId: string): void };
-  /** Unified per-turn notification policy registry (stamps `silentCompletion` / `quietArchivePending` on terminal `done`). */
   readonly turnNotificationRegistry?: Pick<
     TurnNotificationRegistry,
     'isSilenced' | 'hasQuietArchivePending' | 'bindTurnGeneration'
@@ -150,12 +144,7 @@ export function prepareSessionEvent(
   event: AgentEvent,
   admitUsage?: () => boolean,
 ) {
-  // Host projections (Session.holdEventStream follow-ups) were already persisted
-  // and published to renderers by the host that requested the hold.
   if (event.hostProjection) return;
-  // Exact patches are main-owned durable data. They have a dedicated summary push and
-  // on-demand detail IPC; forwarding the raw diff through maker:event would duplicate a
-  // potentially multi-megabyte payload to every renderer and device-link controller.
   if (event.type === 'turn_diff') return;
   if (event.type === 'compact_boundary') deps.wireNoteMemory?.reset(session.id);
   if (
@@ -182,13 +171,9 @@ export function prepareSessionEvent(
   const taskCoordination = event.turnScope !== 'background'
     && (deps.agentInputCoordinatorHolder?.isActiveTaskCoordination?.(session.id, event.sessionTurnGeneration) ?? false);
   if (routeStandaloneTextEvent(deps, session, event, onStandaloneTextEvent)) return;
-  // 自动续跑的 pending 不能只靠 status(isRunning=true) 清理：Pi/Claude 的
-  // terminal-only 路径可能首个事件就是 error。Session 已把 host-owned token
-  // 盖到事件上，首个匹配 token 的事件即视为 provider accepted。
   if (typeof event.turnAttemptToken === 'number') {
     deps.interruptedTurnAutoResumeGuard.noteAttemptEvent(session.id, event.turnAttemptToken);
   }
-  // Snapshot before onTurnEvent releases the active input and drains the next queue item.
   const pluginTargetInputIds = event.turnScope !== 'background'
     ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
       .filter(id => id.startsWith('plugin-target:')) : [];
@@ -198,35 +183,21 @@ export function prepareSessionEvent(
   const activeInputId = event.turnScope === 'background' ? null
     : deps.agentInputCoordinatorHolder?.getActiveInputClientId(session.id, event.sessionTurnGeneration);
   const provenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);
-  // Capture ownership before onTurnEvent releases the accepted receipt. Automatic
-  // retries keep the original group execution; human steering owns its own input.
   const groupLaneInputClientId = activeInputId && provenance?.clientId === activeInputId && provenance.autoResume
     ? provenance.retrySourceClientId ?? activeInputId : activeInputId ?? null;
-  // The host's accepted input owns provenance across all three SDKs. Explicit
-  // false restores normal replies when the user steers a private message turn.
   let attributedEvent = activeInputId
     ? {
         ...event,
         agentMeta: {
           ...event.agentMeta,
-          // B2B is internal even when it carries a verified owner request: visibility
-          // must not change that request's authority. Errors/recovery still reach the owner.
-          // Task coordination retains its separate, visible reply contract.
           botPrivateReply: isBotGroupClientId(activeInputId)
             || (!!groupLaneInputClientId?.startsWith('bot-dm:') && event.type !== 'error' && !event.runtimeRecovery),
-          // Retain provenance for the existing quiet completion notification policy.
           botTaskCoordination: taskCoordination && !event.runtimeRecovery,
-          // The user input this turn answers; companion chats can show it above the reply
-          // (cindy-bots-runtime.md「回复对应的消息」). Hidden trigger inputs are skipped on display.
           replyToClientId: activeInputId,
-          // A group-lane turn is delivered into the group chat; its hidden Session never
-          // raises completion/error attention of its own (docs/product-rules/bot-group-chat.md §3).
           ...(groupLaneInputClientId && isBotGroupClientId(groupLaneInputClientId) ? { botGroupLane: true } : {}),
         },
       }
     : event;
-  // Personal IM dispatches directly, outside AgentInputCoordinator. Preserve
-  // its accepted durable input on the reply before the turn lease is released.
   if (!activeInputId && event.turnScope !== 'background') {
     const inputClientId = readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId })?.inputClientId;
     if (inputClientId) attributedEvent = {
@@ -275,27 +246,20 @@ export function prepareSessionEvent(
   if (handleInteractionDismissedEvent(deps, session, event)) return;
   if (event.type === 'image' && event.source === 'codex') {
     if (!isQuietScheduledOutput(event)) {
-      // Hold the stream until the stored result is published so IM / hook
-      // listeners receive it before this turn's done. A refused hold (not the
-      // loop's current event) leaves delivery running in the background as before.
       session.holdEventStream(deps.deliverCodexGeneratedImage(session.id, event));
     }
     return;
   }
-  // Terminal status and confirmed Pi compaction status carry their own snapshot.
-  // contextTokens / contextWindow 的持久化统一在 main 端做，避免多 window 竞写；
-  // 但不能挡在 EVENT broadcast 前面，否则 final/done 已到 main 后还会被同步 SQLite
-  // 和 usage 广播拖住。这里先记录待写快照，广播后再执行。
-  // Claude / Codex 同形 (usageTracker.snapshot() 两边都给 contextTokens / contextWindow),
-  // 终态不按 source 分支 —— 之前漏接 codex 导致重启后圆环归零。
   let pendingContextSnapshot: { contextTokens: number; contextWindow: number } | null = null;
   let pendingCodexAccountUsageSnapshot: unknown | null = null;
   let shouldMarkTurnStatusIdleAfterBroadcast = false;
   let shouldMarkTurnTerminalIdleAfterBroadcast = false;
   let completedTurnWallClockMs: number | undefined;
+  let finalCapacityBooking = false;
+  const capacityGeneration = !session.remoteHostId && !session.agentDeviceId && event.turnScope !== 'background'
+    && (event.sessionInstanceId === undefined || event.sessionInstanceId === session.instanceId)
+    ? event.sessionTurnGeneration : undefined;
   const isContinuationBoundary = isTurnContinuationBoundaryEvent(event);
-  // 探针:continuation 边界命中会跳过 status idle / ended 写 / tracker idle,
-  // 若 claim 悬挂会导致 UI 永久「正在生成」。区分「claim 悬挂」与「done 未到达」。
   if (isContinuationBoundary && (event.type === 'done' || event.type === 'status')) {
     deps.log.debug('turn continuation boundary event skipped from turn-finalize', {
       sessionId: session.id,
@@ -330,12 +294,7 @@ export function prepareSessionEvent(
       contextSnapshotAuthoritative?: boolean;
       manualCompact?: boolean;
     };
-    // Remote event and state records can arrive in different poll chunks. Use
-    // the confirmed status payload, never the proxy cache at compact_boundary.
-    // A replayed boundary alone therefore cannot write an older watermark.
     const isCompactionSnapshot = isContextCompactionSnapshot(session, event, data);
-    // Codex manual compact stays running in the composer so Stop is available.
-    // Its busy status must not open a product turn or start an Orca Worker.
     const isManualCompact = event.source === 'codex' && data.manualCompact === true;
     if (!isManualCompact && isForegroundRunningStatus(data, event)) {
       noteForegroundTurnStarted(deps, session, event, { noteTurnStarted, noteSubagentObservationTurnStarted });
@@ -351,12 +310,9 @@ export function prepareSessionEvent(
       }
       deps.sessionTurnActivityTracker.setSessionInTurn(session.id, data.isRunning);
       if (!wasInTurn) deps.advanceSessionTurnBoundaryGeneration(session.id);
-      // 后台活动检测:turn 开始 → 该会话的 API 流量回归主线,后台横幅熄灭。
       noteClaudeSessionTurnState(session.id, true);
       if (!wasInTurn) {
         if (!deps.gitSnapshotCoordinator?.hasPendingTurnStart(session.id)) {
-          // 兜底 onTurnStart 会在记录 dispatch intent 前因会话关闭/中止而 reject（如 Snapshot cancelled）；
-          // 此处为 fire-and-forget，必须接住 rejection 避免主进程打出 unhandledRejection。
           void Promise.resolve(deps.gitSnapshotCoordinator?.onTurnStart(session.id)).catch((error) => {
             deps.log.debug('fallback git snapshot turn-start failed or cancelled', {
               sessionId: session.id,
@@ -367,10 +323,6 @@ export function prepareSessionEvent(
         deps.workerTurnStartSequencer.start(session.id, async () => {
           await deps.orcaTeamServiceForEvents?.handleWorkerTurnStarted(session.id);
         });
-        // interrupted-turn-resume:记录 turn 启动时刻,与正常收尾时刻配对做
-        // 「疑似中断」纯读判定(设计总述见 localDb/sessionActiveTurn.ts 文件头)。
-        // SSH remote 会话同样记录:session 行在本地 DB、事件流走本进程,只是
-        // agent 跑在远端;device-link 被控会话不进本进程 maker-core,天然不经过。
         clearPromptPredictionSessionStopped(session.id);
         markSessionTurnStarted(session.id);
       }
@@ -381,6 +333,7 @@ export function prepareSessionEvent(
         deps.turnModelPromiseBySession.set(session.id, deps.readSessionModelForUsage(session.id));
       }
       if (session.agentKind === 'acp' && !wasInTurn && !session.remoteHostId && !session.agentDeviceId
+        && !acpHostProviderIdFromProviderId(getSessionProvider(session.id))?.startsWith('byok-')
         && admitUsage?.() !== false) {
         beginCompanyTurn(session, getSessionProvider(session.id), 'acp', event.sessionTurnGeneration ?? session.getTurnGeneration());
       }
@@ -390,18 +343,21 @@ export function prepareSessionEvent(
         if (!session.remoteHostId && !session.agentDeviceId) beginCompanyTurn(context, context.providerId, event.source);
         deps.turnUsageContextBySession.set(session.id, context);
       }
-      // Quota readings taken while this turn runs must not book its own consumption as external use.
-      if (!wasInTurn && !session.remoteHostId && !session.agentDeviceId && admitUsage?.() !== false) {
+      if (capacityGeneration !== undefined && capacityGeneration === session.getTurnGeneration() && admitUsage?.() !== false) {
+        const providerId = getSessionProvider(session.id);
         markLocalCapacityTurnInFlight(
           session.id,
-          getSessionProvider(session.id),
+          providerId,
           session.model,
           session.agentKind,
+          session.agentKind === 'claude-code' && (deps.turnUsageContextBySession.get(session.id)?.isUserProviderRoute
+            ?? isUserProviderSession(session.id, providerId)),
+          capacityGeneration,
         );
       }
     } else if (endsForegroundTurnByStatus(data, isContinuationBoundary, event)) {
       shouldMarkTurnStatusIdleAfterBroadcast = true;
-      clearLocalCapacityTurnInFlight(session.id);
+      settleLocalCapacityTurn(session.id, capacityGeneration);
     }
     const contextSnapshot = contextSnapshotForStatus(isCompactionSnapshot, data);
     if (contextSnapshot) pendingContextSnapshot = contextSnapshot;
@@ -434,34 +390,14 @@ export function prepareSessionEvent(
         rawTurn && rawTurn.status !== 'completed' ? 'partial' : 'complete',
       );
     }
-    // turn 正常收尾但一路没有实质产出时,上一条重连记录同样不能停在"结果未回填":
-    // 成功路径已在产出事件里 settle 成 succeeded(此处 no-op),走到这里就是没产出。
-    // silent-stop done:自动续跑会在 1.5s 后启动新 turn(或弹耗尽横幅),
-    // 不标 idle/不触发 goal idle/不通知 coordinator done——避免 renderer
-    // 在 500ms 完成去抖窗口内显示假完成通知,下一个 turn 开始后又跳回 running。
     if (isContinuationBoundary) {
-      // A claimed done only closes the current SDK segment. It must not enter
-      // silent-stop recovery or settle the auto-resume attempt; the later
-      // unclaimed product terminal owns those side effects.
     } else if (!isSilentStopDone) {
-      // 兜底: 有些 vendor 的 done 不必先发 status:isRunning=false。
-      // 但 idle 恢复不能挡在 EVENT broadcast 前，否则隐藏窗口可能在 done
-      // 还没进入 renderer 时就重新被 Chromium 节流。
       deps.agentInputCoordinatorHolder?.onTurnEvent(session.id, 'done', undefined, undefined, {
         sessionTurnGeneration: event.sessionTurnGeneration,
         sessionInstanceId: event.sessionInstanceId,
       });
     } else {
-      // silent-stop 自动续跑:translator 判定本 turn 被上游空内容消息静默收尾时在
-      // done.data 附加 silentStop 标记(见 maker-core translator)。延迟一拍再决策,
-      // 让本次 turn-end 的落库/收口先走完,也给"用户恰好自己发了消息"留出让位窗口
-      //(守卫内部还有 doneAt 陈旧判定,双保险,绝不插队)。
-      // 回拨 in-turn 状态:translator 在 done 之前推了 status(isRunning=false),
-      // 那条事件已经把 tracker 标成 idle。恢复 in-turn 让 renderer 在 1.5s 决策
-      // 窗口内不触发 500ms 完成去抖的假通知。settleSilentStopDone / 新 turn 的
-      // noteTurnStarted 会再正确设置最终状态。
       deps.sessionTurnActivityTracker.setSessionInTurn(session.id, true);
-      // 后台活动检测:silent-stop 决策窗内逻辑 turn 仍在继续,同步回拨。
       noteClaudeSessionTurnState(session.id, true);
       const silentStopDoneAt = Date.now();
       const silentStopTurnOrigin = event.turnOrigin;
@@ -474,25 +410,21 @@ export function prepareSessionEvent(
         );
       }, SILENT_STOP_DECISION_DELAY_MS);
     }
-    // The turn is about to be recorded; until then a quota rise may be its own consumption.
-    if (!isContinuationBoundary && !isSilentStopDone) clearLocalCapacityTurnInFlight(session.id);
+    if (event.turnScope !== 'background' && !isContinuationBoundary) {
+      finalCapacityBooking = !isSilentStopDone;
+      settleLocalCapacityTurn(session.id, capacityGeneration);
+    }
   }
-  // 提前声明在终止型 error 块与 done/terminal 边界块两处均需使用的持久化条件标志。
   let isPlannedUpgradeClose = false;
   let isRemoteAuthRetry = false;
   let isGatewayProxyTokenRecovery = false;
   if (isTerminalTurnErrorEvent(event)) {
-    clearLocalCapacityTurnInFlight(session.id);
+    settleLocalCapacityTurn(session.id, capacityGeneration);
     finalizeTurnChangeSet(session.id, null, 'partial');
     settleAutoResumeAttemptOnTerminalError(deps, session, event);
-    // 终止型 error 可能没有后续 status/done（SDK/event loop crash 等），需要在
-    // EVENT broadcast 后结束逻辑 turn，并保留 terminal grace 给 renderer 收尾；
-    // 可重试 error 保持 running。
     shouldMarkTurnTerminalIdleAfterBroadcast = true;
     if (admitUsage?.() !== false && (event.source === 'claude-code' || event.source === 'codex' || event.source === 'pi')) {
       deps.turnModelPromiseBySession.delete(session.id);
-      // A paired done may still carry usage after this error. Retain its billing
-      // identity until done; a new product turn overwrites it using wasInTurn.
     }
     const { errData, message: terminalErrorMessage, signals: terminalErrorSignals } =
       readTerminalTurnErrorSignals(attributedEvent, broadcastEvent, {
@@ -501,19 +433,8 @@ export function prepareSessionEvent(
           session.resumedFromNativeSession === true ||
           deps.interruptedTurnAutoResumeGuard.hasObservedProgress?.(session.id) === true,
       });
-    // 计划内 cc-mgr 升级窗口的 daemon 关闭(reason='remote_daemon_closed')是
-    // 预期噪音: renderer 事件路径按同语义静默 banner, 这里同样不给 coordinator
-    // 记 error —— 否则 paired-done 保留会让升级后的 projection 复现
-    // [REMOTE_DAEMON_CLOSED] banner。范围与 renderer 一致**按 session**(仅
-    // banner-clicker):同 host 其它会话的中断照真实失败浮现;窗口外的 daemon
-    // 死亡同样不受影响(保留 + 通知)。
     isPlannedUpgradeClose =
       errData?.reason === 'remote_daemon_closed' && isCcMgrUpgradeInFlight(session.id);
-    // Legacy CC/XD 远程 auth 错误跳过持久化：renderer 会静默 auto-retry（makerChatStore 在 reducer
-    // 前拦截、关闭旧会话、重发消息，不显示 ErrorBanner）；若 main 已落库，retry 成功后
-    // 重开会话会看到虚假错误卡。判定与 renderer 的 isAuthError 保持一致，覆盖
-    // sdkError === 'authentication_failed' 以及 message 命中 authentication_error /
-    // invalid api key / 401 的情形。本地会话（无 remoteHostId）无 auto-retry，不跳过。
     isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
     isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);
     if (isPlannedUpgradeClose) {
@@ -535,23 +456,9 @@ export function prepareSessionEvent(
       );
     }
   }
-  // F1-a Phase 2: assistant 文本持久化收口 main 单点(根除多窗各落一份的重复)。
-  // 在 onEvent 同步路径只做 O(1):为在飞 assistant 分配 / 复用 persistId、累积全文,
-  // 把 persistId 盖进广播 payload 让 renderer 在途气泡用同一 id;真正落库走模块内
-  // 异步队列、不在此同步执行(规则19 热路径)。终止型 error 同样在广播前预留 persistId
-  // (O(1) createId,不 flush、不写库),让 live 横幅与事后 error 行绑定同一 id。
   const eventAgentMeta = (attributedEvent as { agentMeta?: AgentMeta | null }).agentMeta ?? null;
-  // 跟踪会话最近一次非空 agentMeta(镜像 renderer state.lastAgentMeta),给 interaction
-  // 边界 flush 当兜底锚点,保 agent_meta 不丢(rewind/fork)。
   if (eventAgentMeta && event.turnScope !== 'background') noteAgentMeta(session.id, eventAgentMeta);
 
-  // tool_result 家族:main 解析出的权威内容,盖进 payload 让 renderer 即时显示
-  // (Option C:内容重排状态机只在 main 一份,与落库同源同值)。
-
-  // 中断自愈的额度判据是「是否在推进」:模型产出了实质内容(文本 / 工具调用)就把
-  // 连续失败计数归零；人工介入周期的硬总上限不归零，保证始终有限。
-  // 刻意只认这两类事件:thinking / status / 空消息都不算产出;guard 侧是 O(1)、
-  // 无 IO、无日志,放在热路径安全。
   noteAutoResumeProgress(deps, session, event);
   return {
     event,
@@ -567,6 +474,8 @@ export function prepareSessionEvent(
     shouldMarkTurnStatusIdleAfterBroadcast,
     shouldMarkTurnTerminalIdleAfterBroadcast,
     completedTurnWallClockMs,
+    capacityGeneration,
+    finalCapacityBooking,
     isContinuationBoundary,
     isPlannedUpgradeClose,
     isRemoteAuthRetry,

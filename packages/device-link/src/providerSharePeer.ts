@@ -2,9 +2,6 @@ import { providerShareIdentifier, sharedTaskDeviceId, type ProviderShareEndpoint
 
 export type ProviderSharePeer = { shareId: string; deviceId: string } & ProviderShareEndpoint;
 const TAG = 'provider-share';
-// Local map/IPC handles only, NEVER relay addresses. Physical auth IDs are <=128
-// code units and shared-task keys have four parts, so these five-part keys can
-// collide with neither. Padding costs no wire bytes.
 function key(peer: ProviderSharePeer): string {
   return JSON.stringify([TAG, peer.shareId, peer.role, peer.role === 'guest' ? peer.memberId : null, peer.deviceId]).padEnd(129, '~');
 }

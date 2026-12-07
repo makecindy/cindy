@@ -17,7 +17,6 @@ const pluginNamespace = (value: unknown): string | null | undefined =>
 const identityKey = (id: string, namespace: string | null | undefined) =>
   JSON.stringify([id, namespace === undefined ? false : namespace]);
 
-/** Read only the documented MCP text envelope, never arbitrary nested plugin data. */
 function infoName(raw: string | undefined, id: string): string | undefined {
   if (!raw) return;
   try {
@@ -33,16 +32,13 @@ function infoName(raw: string | undefined, id: string): string | undefined {
       value = JSON.parse(block.text);
     }
   } catch {
-    // Old hosts truncate discovery after the identity prefix. Only accept that
-    // exact envelope prefix, and decode each complete JSON string independently.
     const prefix = /^\s*\{\s*"ok"\s*:\s*true\s*,\s*"ghost"\s*:\s*\{\s*"id"\s*:\s*("(?:[^"\\]|\\.)*")\s*,\s*"name"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(raw);
     if (prefix) {
-      try { if (JSON.parse(prefix[1]) === id) return text(JSON.parse(prefix[2])); } catch { /* malformed */ }
+      try { if (JSON.parse(prefix[1]) === id) return text(JSON.parse(prefix[2])); } catch { }
     }
   }
 }
 
-/** Derive annotations from actual calls, not words in user prose. Steers stay in their owner turn. */
 export function collectPluginInvocations(
   messages: readonly RemoteMessage[], pairing: MessageToolResultPairing<RemoteMessage>,
 ): Map<string, PluginInvocation[]> {
@@ -77,8 +73,6 @@ export function collectPluginInvocations(
       plugin = { id, ...(namespace !== undefined ? { namespace } : {}), name: names.get(identityKey(id, namespace)) ?? id, tools: [], hasPendingCalls: false };
       calls.push(plugin);
     }
-    // Known IDs must pair exactly: an adjacent result may belong to another
-    // concurrent plugin. Legacy ID-less calls retain the existing pairing fallback.
     const settled = tool.toolUseId
       ? pairing.resultByToolUseId.has(tool.toolUseId)
       : pairing.hasResultFor(message, tool);
@@ -90,7 +84,6 @@ export function collectPluginInvocations(
   return turns;
 }
 
-/** Attach plugin activity to its assistant work, never the user's bubble. One entry per turn. */
 export function companionPluginWorkEntries(items: readonly import('./messageRenderModel').MobileMessageRenderItem[], invocations?: ReadonlyMap<string, PluginInvocation[]>) {
   const entries = new Map<string, { plugins: PluginInvocation[]; sessionId: string; running: boolean }>();
   let owner: { plugins: PluginInvocation[]; sessionId: string; running: boolean } | undefined;
@@ -103,8 +96,6 @@ export function companionPluginWorkEntries(items: readonly import('./messageRend
         : undefined;
       attached = false;
     } else if (item.type === 'work_group' && owner) {
-      // A turn may contain several work groups around intermediate output.
-      // Keep one stable entry, but derive activity from the entire owning turn.
       owner.running ||= item.isStreaming === true;
       if (!attached) entries.set(item.key, owner);
       attached = true;
@@ -113,17 +104,10 @@ export function companionPluginWorkEntries(items: readonly import('./messageRend
   return entries;
 }
 
-// Stands in for any other row that directly follows a tool call: it keeps the call's "next row"
-// boundary for legacy adjacency pairing without carrying the streaming row's changing identity.
 const PAIRING_BOUNDARY_ROW: RemoteMessage = {
   id: '', clientId: '', sessionId: '', role: 'assistant', content: '', toolUseId: null, agentMeta: null, createdAt: '',
 };
 
-/**
- * The rows collectCompanionPluginInvocations reads: user and tool rows, plus a fixed boundary
- * wherever another row sits right after a tool call. Elements stay the store's own objects, so
- * the result is element-identical across streaming flushes that only change assistant output.
- */
 export function companionPluginSourceMessages(messages: readonly RemoteMessage[]): RemoteMessage[] {
   const rows: RemoteMessage[] = [];
   let afterToolUse = false;
@@ -135,7 +119,6 @@ export function companionPluginSourceMessages(messages: readonly RemoteMessage[]
   return rows;
 }
 
-/** History work rows may be deferred placeholders; derive identity from available source messages. */
 export function collectCompanionPluginInvocations(messages: readonly RemoteMessage[]) {
   return collectPluginInvocations(messages, buildMessageToolResultPairing(messages, {
     contentToPreview: (content) => typeof content === 'string' ? content : JSON.stringify(content) ?? '',

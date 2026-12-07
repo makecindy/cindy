@@ -19,7 +19,6 @@ import {
 import { ProjectSettingsDialog, projectHostKey } from './ProjectSettingsDialog';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
 
-/** Keep the task's owning project identity, including worktree and remote sessions. */
 export function SessionProjectMenuButton({
   session,
   disabled,

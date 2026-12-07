@@ -1,8 +1,3 @@
-/**
- * 路由详情里的「试一下」：列出每个来源这次会被选中、备用还是跳过及原因；只看不选(dry run)，不推进轮流、不记进「最近的选择」。
- * 按模型排的路由与合并整个供应商的路由共用这一块(2026-11-26：后者原来没有)。后者在每个模型上各是一条路由，先选一个模型再试。
- * 配置改过以后旧结果作废(resetKey 变了就不再显示)；选着要试的那个模型不变，免得改个权重下拉又跳回第一个。
- */
 import { useMemo, useState } from 'react';
 import { Check, CornerDownRight, Minus, Play } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -20,17 +15,16 @@ import { toast } from '@/lib/toast';
 
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { modelGroupCandidateKey, type ModelGroupResolveResult, type ModelGroupRoute } from '../../../shared/modelGroups';
+import { useProvidersPageApi } from './providersPageApi';
 
 const log = createLogger('ModelGroupRoutePreview');
 
 export function ModelGroupRoutePreview({ routes, nameCandidates, resetKey }: {
-  /** 路由配置的指纹：变了以后上一次的结果作废。 */
   resetKey: string;
-  /** 可以试的路由：按模型排的路由是它自己一条；合并整个供应商的路由是它在每个模型上的展开(先选模型)。 */
   routes: readonly ModelGroupRoute[];
-  /** 「试一下」里可能出现的来源(时段例外能改走到别的路由)，名字一起备好。 */
   nameCandidates: Parameters<typeof useModelGroupCandidateNames>[0];
 }) {
+  const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const namesOf = useModelGroupCandidateNames(nameCandidates);
@@ -44,7 +38,7 @@ export function ModelGroupRoutePreview({ routes, nameCandidates, resetKey }: {
     if (!target) return;
     setPreviewing(true);
     try {
-      const result = await window.electronAPI.modelGroups.resolve({ selection: { type: 'route', id: target.id }, dryRun: true });
+      const result = await pageApi.modelGroups.resolve({ selection: { type: 'route', id: target.id }, dryRun: true });
       setPreview({ routeId: target.id, resetKey, result });
     } catch (error) {
       log.warn('preview failed', error);
@@ -54,7 +48,6 @@ export function ModelGroupRoutePreview({ routes, nameCandidates, resetKey }: {
     }
   };
   const picked = shown?.trace.find((item) => item.state === 'picked');
-  // 自动选法下把胜出项排到最前、其次正常备用、再按量兜底与跳过项，方便一眼看清优先级。
   const orderedTrace = useMemo(() => {
     if (!shown) return [];
     if (target?.strategy !== 'expiring') return shown.trace;
@@ -102,14 +95,12 @@ export function ModelGroupRoutePreview({ routes, nameCandidates, resetKey }: {
           )}
           {orderedTrace.map((entry) => {
             const Icon = entry.state === 'picked' ? Check : entry.state === 'standby' ? CornerDownRight : Minus;
-            // 同一个来源（同供应商、同位置、同账号槽位）的几个模型共用一份额度：备用的那几行不再重复写「先留着」。
             const sameSource = !!picked
               && entry.providerId === picked.providerId
               && (entry.agentDeviceId ?? null) === (picked.agentDeviceId ?? null)
               && (entry.accountId ?? null) === (picked.accountId ?? null);
             const sameQuota = entry.state === 'standby' && sameSource && !!picked?.quota && !!entry.quota
               && picked.quota.resetAtMs === entry.quota.resetAtMs && picked.quota.usedPercent === entry.quota.usedPercent;
-            // 名字与路由里那一行相同(含运行位置)；设置页还没读到那边的目录时用这次选路读到的。
             const names = namesOf(entry, entry);
             return (
               <SettingsRow

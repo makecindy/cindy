@@ -1,14 +1,4 @@
 import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
-/**
- * collaboration-settings-store —— multi-worker 协同模式的 main 端持久化设置。
- *
- * 文件: <userData>/collaboration-settings.json
- *
- * 默认值:
- *  - softLimit: 5
- *  - hardLimit: 8
- *  - idleReleaseMinutes: 0 (disabled)
- */
 
 import { app } from 'electron';
 import path from 'node:path';
@@ -24,7 +14,6 @@ import { inspectSettingsFile, isSettingNumber, validateOptionalSettingsFields } 
 
 const log = desktopMakerLogger.child('collaboration-settings-store');
 
-/** 只观察持久偏好，绕开普通 getter 对损坏文件的修复。 */
 export function inspectCollaborationSettings() {
   return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
     validate: (raw) => validateOptionalSettingsFields(raw, {
@@ -101,7 +90,5 @@ export function resetCollaborationSettings(): CollaborationSettings {
 
 export const __testing = { normalize };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const collaborationPortableSettings = portableOverrideSettings(store);
-/** Internal Host settings adapter; no new IPC or persistence location. */
 export function getCollaborationSettingsStore() { return store; }

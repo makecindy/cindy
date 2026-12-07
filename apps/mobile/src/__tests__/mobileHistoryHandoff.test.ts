@@ -14,8 +14,6 @@ const row = (id: string, streaming = false): RemoteMessage => ({
 const createHandoff = () => new HistoryViewHandoff<RemoteMessage>((row) => row.agentMeta?.isStreaming === true);
 
 describe('mobile history handoff', () => {
-  // A later authoritative read can omit a removed row entirely. Its list receipt
-  // must retire even if a separate raw-store deletion push has not arrived yet.
   it.each([false, true])('retires a received body after a newer empty page, including reentry (streamed=%s)', async (streamed) => {
     const readReceipt = nextHistoryCacheReceipt();
     let received = { ...row('answer', streamed), cacheReceipt: nextHistoryCacheReceipt() };
@@ -37,12 +35,9 @@ describe('mobile history handoff', () => {
         staleTail: state.tail, pendingHandoff: state.pending, streaming: true, sessionId: 's' }) };
     };
     expect(render().state.tail.has('answer')).toBe(true);
-    // The raw store finalizes before the authoritative empty read, while its
-    // deletion push lags. Both pending and tail must yield to that read.
     received = { ...received, agentMeta: null };
     view.setActive(true);
     await view.refresh();
-    // A latest-page window cannot prove an absent older row was deleted.
     expect(render().items.filter(item => item.type === 'message')
       .some(item => item.message.body === 'visible answer')).toBe(true);
     hasMore = false;
@@ -57,9 +52,6 @@ describe('mobile history handoff', () => {
     view.setActive(false);
   });
 
-  // Unit, review #6401: empty reads cannot retire a finalized streaming body
-  // received after the read began, or one without comparable receipt evidence.
-  // Existing empty-page coverage only exercised a receipt older than the read.
   it.each(['newer', 'unmarked'] as const)('preserves pending content without superseding receipt evidence (%s)', async (receipt) => {
     const view = new HistoryViewController<RemoteMessage>({
       refreshOnResume: false,
@@ -87,8 +79,6 @@ describe('mobile history handoff', () => {
     expect(render()).toEqual(['visible answer']);
   });
 
-  // #6293 orders received bodies by local receipt, not Host timestamps. The
-  // renderer must honor that decision too when a late row predates the page tail.
   it.each([true, false])('keeps a received earlier-timestamp answer through cached/fresh history (stale=%s)', async (stale) => {
     const later = { ...row('user'), createdAt: '2026-09-08T00:00:03Z' };
     const readReceipt = nextHistoryCacheReceipt();
@@ -116,9 +106,6 @@ describe('mobile history handoff', () => {
     view.setActive(false);
   });
 
-  // Regression: the Host can save a reply before its final text drains and complete
-  // the same row later. A page read between those writes must not cut off the
-  // streamed answer. Unit: real handoff + renderer, no network or timers.
   it('keeps a streamed answer while history only has an earlier saved prefix', async () => {
     const question = row('user');
     const finalText = '上游修了以后，这个本地补丁就可以删掉。';
@@ -152,7 +139,6 @@ describe('mobile history handoff', () => {
     const finalized = { ...row('answer'), content: finalText };
     expect(render([question, finalized]).bodies).toEqual([finalText]);
 
-    // History catches up with the completed row: it takes over again.
     pageRows = [question, { ...savedPrefix, content: finalText }];
     await view.refresh(false, true);
     const caughtUp = render([question, finalized]);
@@ -161,8 +147,6 @@ describe('mobile history handoff', () => {
     view.setActive(false);
   });
 
-  // Regression: an updated list body has the same ID/time as the cached page. The
-  // old tail-only rule hid it. Unit: real handoff + renderer, no network or timers.
   it('shows a newer received body in place until a page read after that push takes over', async () => {
     const old = { ...row('answer'), content: 'old answer' };
     const received = { ...old, content: 'updated answer', cacheReceipt: { run: 'cached', order: 2 } };
@@ -183,17 +167,12 @@ describe('mobile history handoff', () => {
       }).filter(item => item.type === 'message').map(item => item.message.body);
     };
     expect(render()).toEqual(['updated answer']);
-    // An in-flight page captured before the push must not roll it back either.
     expect(render({ ...view.getSnapshot(), stale: false })).toEqual(['updated answer']);
-    // A new receipt can also arrive while the very first page is in flight.
     expect(render({ ...view.getSnapshot(), items: [], stale: false }, createHandoff())).toEqual(['updated answer']);
-    // A newer authoritative read is allowed to replace it, even with shorter text.
     expect(render({ ...view.getSnapshot(), stale: false, readReceipt: { run: 'cached', order: 3 } })).toEqual(['old answer']);
     expect(handoff.reconcile(view.getSnapshot(), []).tail.size).toBe(0);
   });
 
-  // A clock correction must not make an old receipt beat every future Host read,
-  // including receipts restored from a previous app run.
   it.each([false, true])('retires old receipts after a clock rollback (previous run=%s)', async (previousRun) => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(50_000);
     const cachedRead = previousRun ? { run: 'previous-run', order: 1 } : nextHistoryCacheReceipt();
@@ -220,12 +199,10 @@ describe('mobile history handoff', () => {
       await view.refresh();
       expect(render()).toEqual(['host body']);
       view.setActive(false);
-      expect(render()).toEqual(['host body']); // Leaving the page must not revive the retired receipt.
+      expect(render()).toEqual(['host body']);
     } finally { view.setActive(false); clock.mockRestore(); }
   });
 
-  // Unit: separately saved raw (run A) and authoritative page (run B), restored
-  // offline in run C. Only an actual C push may supersede B; A cannot be ordered after B.
   it.each([false, true])('does not guess the order of two old runs (current push=%s)', async (currentPush) => {
     const raw = { ...row('answer'), content: 'raw body',
       cacheReceipt: currentPush ? nextHistoryCacheReceipt() : { run: 'run-A', order: 999_999 } };
@@ -264,8 +241,6 @@ describe('mobile history handoff', () => {
     };
     await view.refresh();
     expect(render().map(item => item.source.clientId)).toEqual(['user', 'A', 'B']);
-    // A recovery page knows A's host timestamp, but B only exists in the live store.
-    // B still has the older provisional timestamp it received before the disconnect.
     history = [row('user'), { ...first, createdAt: '2026-09-08T00:00:02Z', rowid: 42 }];
     view.setActive(false);
     view.setActive(true);
@@ -305,8 +280,6 @@ describe('mobile history handoff', () => {
     expect(render([first, second])).toEqual(['user', 'A', 'B']);
     const finalized = { ...second, agentMeta: null };
     expect(render([first, finalized, third])).toEqual(['user', 'A', 'B', 'C']);
-    // The raw store has received B's durable timestamp and re-sorted its rows.
-    // History has neither B nor C yet; both still belong to the displayed live tail.
     const persisted = { ...finalized, createdAt: '2026-09-08T00:00:02Z', rowid: 42 };
     expect(render([first, third, persisted])).toEqual(['user', 'A', 'B', 'C']);
     view.setActive(false);
@@ -379,9 +352,7 @@ describe('mobile history handoff', () => {
       return { state, output: JSON.stringify(output) };
     };
     expect(render([row('answer', true)]).output).toContain('visible answer');
-    // done/tool boundary clears streaming, but persistence/history have not arrived.
     expect(render([row('answer')]).output).toContain('visible answer');
-    // A durable push replaces the raw object before the separate history page.
     expect(render([{ ...row('answer'), id: 'db-id', rowid: 42 }]).output).toContain('visible answer');
     await view.refresh();
     expect(render([row('answer')]).output).toContain('visible answer');
@@ -474,13 +445,11 @@ describe('mobile history handoff', () => {
     const handoff = createHandoff();
     const reply = at('reply', 5);
     expect(handoff.reconcile(view.getSnapshot(), [at('a1', 1), reply]).tail).toEqual(new Set(['reply']));
-    // The Host read its latest page before the reply was saved.
     view.setActive(true);
     await view.refresh();
     expect(view.getSnapshot().stale).toBe(false);
     const fresh = handoff.reconcile(view.getSnapshot(), [at('a1', 1), reply]);
     expect(fresh.messages.map((row) => row.clientId)).toEqual(['a1', 'reply']);
-    // Covered by history: leaves the tail. Removed from the raw store: not revived.
     pageRows = [at('a1', 1), reply];
     await view.refresh(false, true);
     expect(handoff.reconcile(view.getSnapshot(), [at('a1', 1), reply]).tail.size).toBe(0);
@@ -488,12 +457,6 @@ describe('mobile history handoff', () => {
     view.setActive(false);
   });
 
-  // Unit regression (mobile live ask_user submit under history-view-v1):
-  // Root cause: beginOptimisticInteractionDismiss hid InteractionPanel without updating the
-  // ask_user row, and HistoryViewHandoff ignored ask_user rows, causing disappearance or an
-  // "unanswered" flash until the debounced refresh returned. Existing handoff tests only
-  // covered user/assistant rows. Minimal failing input: a pending ask_user in (or absent from)
-  // a ready snapshot submitted via remoteSessionStore.
   it.each([true, false])('shows answered ask_user immediately on submit and rolls back on failure (inSnapshot=%s)', async (inSnapshot) => {
     remoteSessionStore.clear();
     const sessionId = 's-ask-live';
@@ -542,14 +505,12 @@ describe('mobile history handoff', () => {
       remoteSessionStore.setPendingInteractions(sessionId, [pendingInteraction]);
       expect(renderAskBodies()).toEqual([]);
 
-      // Optimistic submit: answered Q/A appears immediately with zero disappearance or "unanswered" flash.
       remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, requestId, {
         item: pendingInteraction,
         decision: { kind: 'ask_user_question', answers: { q1: '照此开工' } },
       });
       expect(renderAskBodies()).toEqual(['Q: 按这个方案开工吗？\nA: 照此开工']);
 
-      // Failed submit rolls back cleanly: card returns to pending and stream hides the pending row again.
       remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, requestId, {
         kind: 'restore',
         item: pendingInteraction,
@@ -557,7 +518,6 @@ describe('mobile history handoff', () => {
       expect(remoteSessionStore.getPendingInteractions(sessionId).map((i) => i.request.requestId)).toEqual([requestId]);
       expect(renderAskBodies()).toEqual([]);
 
-      // Cross-device resolution via maker:interaction-dismissed with decision also shows answered immediately.
       remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
         sessionId,
         requestId,
@@ -567,7 +527,6 @@ describe('mobile history handoff', () => {
       });
       expect(renderAskBodies()).toEqual(['Q: 按这个方案开工吗？\nA: 照此开工']);
 
-      // Authoritative refresh takes over seamlessly.
       pageRows = [userRow, {
         ...pendingAskRow,
         content: { requestId, questions, status: 'answered', answers: { q1: '照此开工' } },
@@ -580,12 +539,6 @@ describe('mobile history handoff', () => {
     }
   });
 
-  // Unit regression (live async mid-work question stays at answer slot across all handoff frames):
-  // Root cause: async ask_user persisted before proposal prose jumped above prose on submit,
-  // lost its optimisticAsyncAnswer tail anchor on maker:interaction-dismissed (resolved) while
-  // Host's reply was still queued, or flickered between Host's ask_user and reply pushes.
-  // Minimal failing input: user -> work -> async ask_user -> proposal assistant -> live submit
-  // -> resolved push before reply -> ask_user push -> reply push -> refresh.
   it('keeps an async question anchored after proposal prose across optimistic submit, resolved push, pushes, and refresh', async () => {
     remoteSessionStore.clear();
     const sessionId = 's-async-live';
@@ -658,7 +611,6 @@ describe('mobile history handoff', () => {
       remoteSessionStore.setPendingInteractions(sessionId, [pendingInteraction]);
       expect(renderSequence()).toEqual(['user:u1', 'work_group', 'assistant:a1']);
 
-      // Frame 1: optimistic submit immediately places Q/A right below proposal prose.
       remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, requestId, {
         item: pendingInteraction,
         decision: { kind: 'ask_user_question', answers: { [requestId]: '照此开工' } },
@@ -666,8 +618,6 @@ describe('mobile history handoff', () => {
       expect(storedAskRow()?.agentMeta?.optimisticAsyncAnswer).toBe(true);
       expect(renderSequence()).toEqual(['user:u1', 'work_group', 'assistant:a1', `ask_user:${persistId}`]);
 
-      // Frame 2: maker:interaction-dismissed (resolved) arrives before queued question-reply:answered:
-      // even though pendingItem was already removed in Frame 1 — must keep tail anchor (no jump back).
       remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
         sessionId,
         requestId,
@@ -678,8 +628,6 @@ describe('mobile history handoff', () => {
       expect(storedAskRow()?.agentMeta?.optimisticAsyncAnswer).toBe(true);
       expect(renderSequence()).toEqual(['user:u1', 'work_group', 'assistant:a1', `ask_user:${persistId}`]);
 
-      // Frame 3: resolve settles and pending snapshot clears confirmed dismissals while Host's
-      // reply is still queued; Host's ask_user update still stays anchored below proposal prose.
       remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, requestId, { kind: 'confirmed' });
       remoteSessionStore.setPendingInteractions(sessionId, []);
       remoteSessionStore.applyRemotePush('dev-1', 'local-db:messages:created', {
@@ -689,8 +637,6 @@ describe('mobile history handoff', () => {
       expect(storedAskRow()?.agentMeta?.optimisticAsyncAnswer).toBe(true);
       expect(renderSequence()).toEqual(['user:u1', 'work_group', 'assistant:a1', `ask_user:${persistId}`]);
 
-      // Frame 4: Host question-reply:answered: push arrives — tail anchor retires cleanly and Q/A
-      // stays at the exact same spot with no duplicate bubble.
       remoteSessionStore.applyRemotePush('dev-1', 'local-db:messages:created', {
         sessionId,
         message: replyRow,
@@ -698,7 +644,6 @@ describe('mobile history handoff', () => {
       expect(storedAskRow()?.agentMeta?.optimisticAsyncAnswer).toBeUndefined();
       expect(renderSequence()).toEqual(['user:u1', 'work_group', 'assistant:a1', `ask_user:${persistId}`]);
 
-      // Frame 5: authoritative history refresh completes — identical natural sequence.
       pageRows = [userRow, thinkRow, answeredAskRow, proposalRow, replyRow];
       await view.refresh(false, true);
       expect(renderSequence()).toEqual(['user:u1', 'work_group', 'assistant:a1', `ask_user:${persistId}`]);
@@ -708,12 +653,6 @@ describe('mobile history handoff', () => {
     }
   });
 
-  // Regression (#13254 merged with #14278): the Host persists an empty `{}` decision, which
-  // the Close button sends, as cancelled. The optimistic copy used to mark it answered and
-  // anchor it at the tail, so the card jumped to the bottom and back once the Host row came.
-  // Entry: optimistic submit of a live card / resolution of a retained card, through the real
-  // HistoryViewHandoff and buildMobileHistoryRenderItems. Minimal input: async card + `{}`.
-  // The answered-submit cases above never send an empty decision. Unit tier: in-memory store.
   it.each(['live', 'retained'] as const)('keeps a closed async question at its question slot (%s card)', async (path) => {
     remoteSessionStore.clear();
     const sessionId = `s-async-close-${path}`;
@@ -787,7 +726,6 @@ describe('mobile history handoff', () => {
       expect(storedAskRow()?.agentMeta?.optimisticAsyncAnswer).toBeUndefined();
       expect(renderSequence()).toEqual(closed);
 
-      // The resolved push and the Host's persisted row keep the same slot and state.
       remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
         sessionId, requestId, reason: 'resolved', resolvedAs: 'allow', decision: close,
       });

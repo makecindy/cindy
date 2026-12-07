@@ -5,7 +5,6 @@ import { findBaseModel } from './modelMetadataLayers.js';
 import { providerWireProtocolForApi } from './providerInterfaceRoutes.js';
 import type { AgentKind, CatalogModel, Provider, ProviderWireProtocol } from './types.js';
 
-/** Reviewed channel evidence, not public model aliases or a user-supplied configuration flag. */
 export interface SelectionAliasEvidence {
   baseModelId: string;
   preferredModelId: string;
@@ -19,26 +18,21 @@ export interface SelectionAliasEvidence {
   verifiedAt: string;
 }
 
-/** Original members are retained for exact history lookup and management writes. */
 export interface SelectionAliasGroup {
   providerId: string;
   keyModelId: string;
   members: Partial<Record<AgentKind, readonly CatalogModel[]>>;
 }
 
-/** Already-resolved preferences: the caller keeps existing owner/global/source precedence. */
 export interface SelectionAliasPreferences {
   engine?: string;
   effort?: string;
   fast?: boolean | 'ultrafast';
   visible?: boolean;
-  /** A user price belongs to its exact original route; never hide it behind another alias. */
   customPrice?: boolean;
-  /** A member-specific thinking override retains that original row. */
   customThinking?: boolean;
 }
 
-/** Official mapping + the 2026-11-03 authenticated SSE/tool/image checks, recorded in the design. */
 const VERIFIED_SELECTION_ALIASES: readonly SelectionAliasEvidence[] = [{
   baseModelId: 'deepseek/deepseek-v4.1-flash',
   preferredModelId: 'deepseek-flash',
@@ -62,9 +56,6 @@ function hasExplicitMetadata(model: CatalogModel): boolean {
       raw[key as keyof typeof raw] !== undefined);
 }
 
-/** Only these two inherited values are ambiguous spellings of the documented 1M size.
- * This is comparison-only: execution budgets, history and exact advanced-edit values are retained.
- * Explicit settings are excluded by the host before a marker is issued. */
 function comparisonWindow(model: CatalogModel): number {
   return model.selectionAliasKey === 'deepseek-flash' && DEEPSEEK_FLASH_IDS.has(model.id) &&
     model.contextWindowExplicit !== true && [1_000_000, 1_048_576].includes(model.contextWindow)
@@ -83,7 +74,6 @@ function normalizedUrl(value: string): string | undefined {
   }
 }
 
-/** Object key order is not a capability difference; absent and explicit false remain distinct. */
 function stableValue(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableValue).join(',')}]`;
   if (value && typeof value === 'object') {
@@ -118,23 +108,17 @@ function knownFlashReferenceCost(model: CatalogModel | undefined): CatalogModel[
       model.currency !== undefined && model.currency !== 'USD') return;
   const cost = model.cost;
   if (!cost || cost.cacheWrite !== undefined && cost.cacheWrite !== 0) return;
-  // The verified official peak/off-peak reference bands, not a new unconditional billing rate.
   return (cost.input === 0.3 && cost.output === 1.2 && cost.cacheRead === 0.006) ||
     (cost.input === 0.15 && cost.output === 0.6 && cost.cacheRead === 0.003) ? cost : undefined;
 }
 
 function compatibleModels(models: readonly CatalogModel[]): boolean {
-  // Comparing the complete effective shape is intentionally conservative. Names and documentation
-  // may differ between an alias and its replacement; execution facts and explicit settings may not.
   const referenceCost = knownFlashReferenceCost(models.find(model => model.id === 'deepseek-flash'));
   const signature = (model: CatalogModel): string => {
     const { id, name, description, group, sortOrder, icon, discoveredMetadata,
       userModelConfig, ...facts } = model;
     const explicit = userModelConfig && Object.fromEntries(Object.entries(userModelConfig)
-      // listedUpstream is refresh bookkeeping (#11298), not a user setting.
       .filter(([key]) => !['id', 'name', 'discoveredMetadata', 'discoveredCost', 'listedUpstream', 'missingUpstream'].includes(key)));
-    // A removed obsolete quote is missing metadata, not evidence of another tariff. Compare
-    // it with the already-present verified reference band; never rewrite runtime costs.
     const comparedCost = model.cost ?? (model.selectionAliasKey === 'deepseek-flash' &&
       model.id === 'deepseek-v4-flash' ? referenceCost : undefined);
     return stableValue({ facts: { ...facts, contextWindow: comparisonWindow(model), cost: comparedCost }, explicit,
@@ -144,13 +128,11 @@ function compatibleModels(models: readonly CatalogModel[]): boolean {
 }
 
 function conflictingPreferences(values: readonly SelectionAliasPreferences[]): boolean {
-  // Only explicit values participate: false is a value, undefined is inheritance.
   return values.some((value) => value.customPrice === true || value.customThinking === true) ||
     (['engine', 'effort', 'fast', 'visible'] as const).some((field) =>
     new Set(values.map((value) => value[field]).filter((value) => value !== undefined)).size > 1);
 }
 
-/** Read-only field-wise inheritance. A conflict has no winner and must keep separate rows. */
 export function inheritSelectionAliasPreferences(
   values: readonly { modelId: string; preferences: SelectionAliasPreferences }[],
 ): { preferences: SelectionAliasPreferences; sourceModelIds: string[] } | undefined {
@@ -168,11 +150,6 @@ export function inheritSelectionAliasPreferences(
   return { preferences, sourceModelIds: [...sources].sort() };
 }
 
-/**
- * Prepare display groups without removing routes or mutating saved configuration. No production
- * caller should use a group before its preference and advanced-edit adapters retain every member.
- * Evidence is injected for protocol fixtures; production admission is restricted to reviewed endpoints.
- */
 export function selectionAliasGroups(options: {
   provider: Provider;
   registry: ModelRegistry | undefined;
@@ -221,7 +198,6 @@ export function selectionAliasGroups(options: {
   return groups;
 }
 
-/** New picks respect admission; saved IDs are identity lookups, not permission to send requests. */
 export function selectionAliasMember(
   group: SelectionAliasGroup,
   agent: AgentKind,
@@ -235,7 +211,6 @@ export function selectionAliasMember(
   return selectable.find((model) => model.id === group.keyModelId) ?? selectable[0];
 }
 
-/** Management targets include hidden/disabled members; selectors still apply their own admission. */
 export function selectionAliasTargets(
   group: SelectionAliasGroup,
   agent?: AgentKind,
@@ -245,10 +220,6 @@ export function selectionAliasTargets(
       .map((model) => ({ agent: candidate, modelId: model.id })));
 }
 
-/** Correct only proven obsolete automatic facts on the verified official direct connection.
- * No saved config is written. Local overrides and explicit runtime settings retain separate rows.
- * Static cost 0.14/0.28 is obsolete; current time-dependent pricing stays with the reference-price
- * service rather than being invented as one unconditional CatalogModel.cost. */
 export function projectSelectionAliases(
   input: Provider,
   registry: ModelRegistry | undefined,
@@ -296,7 +267,6 @@ export function projectSelectionAliases(
     })])) };
 }
 
-/** Consume only the host's marker; callers supply their own effective preferences/visibility. */
 export function markedSelectionAliasGroups(
   provider: Provider,
   preferences: (agent: AgentKind, modelId: string) => SelectionAliasPreferences,

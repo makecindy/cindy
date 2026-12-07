@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { ImControlScope } from './im-control.js';
 import { createPersonalFeishuTransport } from '../../desktop/src/main/im/feishu/personalTransport.js';
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
@@ -23,7 +24,7 @@ export interface HostFeishuPorts {
   files: ImHost['files'];
   attach(im: Feishu): { drain(): Promise<void>; unregister(): void };
   onDisconnect?(): void;
-  /** Test seam replacing FeishuIM. The Host entry points and owner vault still run. */
+  onStatusInvalidated?(): void;
   createIm?: typeof createPersonalFeishuTransport;
 }
 
@@ -47,8 +48,6 @@ export function createHostFeishu(ports: HostFeishuPorts) {
   });
   const safeLog: NonNullable<ImHost['createLogger']> = () => {
     const scoped = createLogger('host:feishu-transport');
-    // SDK and Open Platform errors may contain the app secret. Keep transport
-    // diagnostics in the owner log without forwarding arbitrary platform text.
     return {
       trace() {}, debug() {},
       info: () => scoped.info('Feishu transport event'),
@@ -63,8 +62,6 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     paths: { feishuMediaDir: path.join(ports.profileDir, 'cc-agent', 'feishu-media') },
     media: ports.media,
     files: ports.files,
-    // Personal credentials are entered with the CLI; app registration stays in
-    // the Desktop UI and this Host never uses its HTTP registration endpoint.
     async httpPostForm() { throw new Error('Feishu app registration is unavailable in Host'); },
     createLogger: safeLog,
   };
@@ -73,6 +70,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     guests: chatId => imChatMembersAllowed('feishu', im.getBotAppId() ?? '', chatId, ports.ownerRoot),
   });
   const attached = ports.attach(im);
+  const unsubscribe = ports.onStatusInvalidated && im.onSettingsStateChange(ports.onStatusInvalidated);
   let initialized = false;
   const lifecycle = createSerializedConnectionLifecycle({
     async startConnection() {
@@ -93,16 +91,18 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     assertCurrent();
     return result;
   });
-  const project = () => {
+  const project = (nativeClient = false) => {
     const status = im.getStatus();
     const appId = secrets.read('feishu_bot_app_id');
     const appSecret = secrets.read('feishu_bot_app_secret');
     const service = secrets.read('feishu_bot_service');
+    const ownerOpenId = im.getOwnerOpenId();
     return {
       status: { kind: status.kind, ...(status.kind === 'error' ? { code: 'FEISHU_CONNECTION_FAILED' } : {}) },
       appId: appSecret && storedAppId(appId) ? appId : null,
       service: service === 'lark' ? 'lark' as const : 'feishu' as const,
-      ownerConfigured: Boolean(im.getOwnerOpenId()),
+      ownerConfigured: Boolean(ownerOpenId),
+      ...(nativeClient ? { ownerOpenId: safeOwnerOpenId(ownerOpenId) ? ownerOpenId : null } : {}),
     };
   };
   return {
@@ -111,7 +111,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     pause: () => lifecycle.stop(),
     async close() {
       try { await lifecycle.stop(); }
-      finally { await im.dispose().finally(() => attached.unregister()); }
+      finally { unsubscribe?.(); await im.dispose().finally(() => attached.unregister()); }
     },
     async listAdoptable() {
       const state = project();
@@ -119,10 +119,15 @@ export function createHostFeishu(ports: HostFeishuPorts) {
         ? [{ channel: 'feishu' as const, identity: state.appId, service: state.service }]
         : [] };
     },
-    async control(input: Record<string, unknown>) {
+    async control(input: Record<string, unknown>, scope?: ImControlScope) {
       assertCurrent();
-      if (input.action === 'list') return project();
+      if (input.action === 'list') return project(scope?.nativeClient);
       return mutate(async () => {
+        const assertWritable = () => {
+          assertCurrent();
+          scope?.assertWritable();
+        };
+        assertWritable();
         switch (input.action) {
           case 'connect': {
             const { appId, appSecret, service, ownerOpenId } = input;
@@ -131,17 +136,18 @@ export function createHostFeishu(ports: HostFeishuPorts) {
                 (ownerOpenId !== undefined && !safeOwnerOpenId(ownerOpenId))) {
               throwIpcError('INVALID_PARAMS', 'Invalid Feishu credentials');
             }
-            await im.saveCredentials({ appId, appSecret, service, ...(ownerOpenId ? { ownerOpenId } : {}) });
-            break;
+            const { verdict } = await im.saveCredentials({ appId, appSecret, service, ...(ownerOpenId ? { ownerOpenId } : {}) }, assertWritable);
+            return { ...project(), verdict };
           }
           case 'remove':
-            await im.clearCredentials();
+            await im.clearCredentials(assertWritable);
             assertCurrent();
             ports.onDisconnect?.();
             break;
-          case 'reconnect':
-            await im.reconnect();
-            break;
+          case 'reconnect': {
+            const { verdict } = await im.reconnect(assertWritable);
+            return { ...project(), verdict };
+          }
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Feishu operation');
         }

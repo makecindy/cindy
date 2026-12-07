@@ -23,7 +23,6 @@ describe('HomeSuggestionList', () => {
       render(<HomeSuggestionList narrow={narrow} onSelect={onSelect} />);
       const seen = new Set<string>();
       let previousIds: string[] = [];
-      // A full catalog-length run is an upper bound even if only one new topic fits per batch.
       for (let index = 0; index < HOME_SUGGESTION_IDS.length; index++) {
         const rows = screen.getAllByTestId(/^home-suggestion-/);
         expect(rows).toHaveLength(narrow ? 2 : 4);
@@ -89,7 +88,6 @@ describe('HomeSuggestionList', () => {
     fireEvent.mouseLeave(row);
     expect(onPreviewChange).toHaveBeenLastCalledWith(null);
 
-    // Keyboard focus alone does not drive the visual preview (the row description covers it).
     fireEvent.focus(row);
     expect(onPreviewChange).toHaveBeenLastCalledWith(null);
     fireEvent.mouseEnter(row);
@@ -109,7 +107,6 @@ describe('HomeSuggestionList', () => {
     const id = row.getAttribute('data-testid')!.replace('home-suggestion-', '');
     const description = document.getElementById(row.getAttribute('aria-describedby')!);
     expect(description?.textContent).toBe(`newChat.homeSuggestions.${id}.prompt`);
-    // The description lives outside the button so it never joins the accessible name.
     expect(row.contains(description)).toBe(false);
   });
 

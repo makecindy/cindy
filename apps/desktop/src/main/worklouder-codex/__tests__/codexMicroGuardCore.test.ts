@@ -127,7 +127,6 @@ describe('paused Codex Micro guard recovery', () => {
       } finally {
         mkdir.mockRestore();
       }
-      // We stopped new inheritance, not claimed that disk cleanup completed.
       expect(store.readState()).not.toBeNull();
       expect(fs.existsSync(store.hookPath)).toBe(true);
       await manager.recover();
@@ -413,7 +412,6 @@ describe('paused Codex Micro guard recovery', () => {
 describe('legacy preload argument boundaries', () => {
   const root = path.join(os.tmpdir(), 'CindyCodexMicroGuard');
   const hook = path.join(root, 'aaaaaaaaaaaa', 'guard-hook.cjs');
-  // Quoted NODE_OPTIONS strings escape Windows separators just as Node expects.
   const quotedHook = JSON.stringify(hook);
   const strip = (value: string | null) => stripLegacyGuardNodeOptions(value, root, hook);
 

@@ -4,7 +4,6 @@ import { formatVideoReceiveQuality } from "@cindy/maker-shared/remote-desktop-qu
 import { spacing, typeScale, useTheme } from "@/theme";
 import { formatReceiveRate, type DesktopNetworkStats } from "./networkStats";
 
-// Render inside the viewer, between its backdrop and interactive desktop.
 export function RemoteDesktopNetworkStatus({
   stats,
   video,

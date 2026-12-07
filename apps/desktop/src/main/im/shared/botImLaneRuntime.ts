@@ -1,21 +1,3 @@
-/**
- * main/im/shared/botImLaneRuntime.ts
- * ---------------------------------------------------------------------------
- * 伙伴「消息平台」页的隐藏任务小节: 列出一条连接下有任务的落点, 并能让某一条重新开始。
- *
- *   - 主人私聊落在伙伴主任务(bot_session_links role=canonical);
- *   - 群 / 话题 / 其他人的私聊各一条隐藏专线(role=channel, route_key 以这条连接的
- *     `im:<channel>:<botContextId>:` 开头, 见 imBotBindingRoute.ts)。
- *
- * 范围只按 伙伴 id + 这条连接的 route key 前缀取, 别的伙伴、同一伙伴的其它连接都不会混进来。
- * 状态只读已有数据: 正在回复取 live 会话, 出错取最近一条消息是否为错误行, 不另存状态。
- *
- * 「重新开始」不另写一套换会话逻辑: 由 register.ts 注入伙伴已有的显式重启
- * (restartBotCanonicalRuntime → contextOverflowRollover.prepareNativeSessionRecovery),
- * 与空闲间隔刷新共用同一套交接 + commitRebuild: 同一条任务、记录不删, 下一条消息
- * 换一个干净的原生会话。这里只负责校验这条任务确实属于这条连接。
- */
-
 import { randomBytes } from 'node:crypto';
 import { and, count, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 
@@ -38,13 +20,10 @@ import { companionConnectionRouteKeyPrefix, parseLaneRouteKey } from './imBotBin
 const log = createLogger('im:bot-lanes');
 
 export interface BotImLaneRuntimeDeps {
-  /** 这条任务此刻是否有一轮在跑(live 会话)。 */
   isTurnRunning(sessionId: string): boolean;
-  /** 伙伴已有的显式重启: 停掉当前一轮, 下一条消息从干净的原生会话开始。 */
   restartSession(sessionId: string): Promise<void>;
 }
 
-/** 一条伙伴任务链接(主任务或隐藏专线)。 */
 export interface BotImLaneLink {
   sessionId: string;
   role: 'canonical' | 'channel';
@@ -53,14 +32,11 @@ export interface BotImLaneLink {
 
 export interface BotImLaneActivity {
   lastActivityAt: number | null;
-  /** 最近一条 user / assistant / error 是否是错误行, 且之后没有重新开始过。 */
   lastTurnFailed: boolean;
   contextMessageCount: number;
-  /** 最近一条渠道消息记下的群名 / 发言人(imSource.origin)。 */
   origin: { chatName: string | null; senderName: string | null };
 }
 
-/** 数据读取(默认走本地库; 单测注入内存替身)。 */
 export interface BotImLaneStore {
   listLinks(botId: string): Promise<BotImLaneLink[]>;
   readActivity(sessionId: string): Promise<BotImLaneActivity>;
@@ -71,7 +47,6 @@ export interface BotImLaneStore {
 }
 
 export interface BotImLaneListOptions {
-  /** 这个机器人进过的群(群窗口表); 只用来补群名, 读不到不影响列表。 */
   knownGroups?: (record: BotImConnectionRecord) => Promise<Array<{ chatId: string; chatName: string | null }>>;
 }
 
@@ -95,7 +70,6 @@ function readOrigin(agentMeta: string | null): BotImLaneActivity['origin'] {
   }
 }
 
-/** Keep archive reclamation and list activity on the same visible-message boundary. */
 async function readLatestActivity(db: ReturnType<typeof getDbClient>['drizzle'], sessionId: string) {
   const [latest] = await db
     .select({ role: messages.role, createdAt: messages.createdAt })
@@ -136,7 +110,6 @@ const dbLaneStore: BotImLaneStore = {
 
   async readActivity(sessionId) {
     const db = getDbClient().drizzle;
-    // 同毫秒次序按写入顺序(与 messages.ts 同口径)。
     const messageRowid = sql<number>`rowid`;
     const visible = and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt));
     const [session] = await db
@@ -144,7 +117,6 @@ const dbLaneStore: BotImLaneStore = {
       .from(sessions)
       .where(eq(sessions.id, sessionId))
       .limit(1);
-    // 重新开始 / 自动整理上下文都会落一条 context_rebuild 标记(rewind_at 恒非空, 普通历史不可见)。
     const [rebuild] = await db
       .select({ createdAt: messages.createdAt })
       .from(messages)
@@ -175,14 +147,9 @@ const dbLaneStore: BotImLaneStore = {
   async readArchiveActivity(sessionId, archive) {
     const db = getDbClient().drizzle;
     if (typeof archive === 'number') {
-      // Older clients stored only a timestamp. Keep that format readable.
       const latest = await readLatestActivity(db, sessionId);
       return { messageId: null, hasNewActivity: latest !== undefined && latest.createdAt > archive };
     }
-    // Persist a stable message identity, never SQLite's mutable hidden rowid.
-    // Resolve its current position in the same query, including rewound rows.
-    // If history pruning removed the anchor, any visible message restores the
-    // row: an invalid display boundary must not hide future activity forever.
     const afterAnchor = archive?.messageId === undefined || archive.messageId === null
       ? undefined
       : sql`rowid > coalesce((select rowid from messages where id = ${archive.messageId} and session_id = ${sessionId}), 0)`;
@@ -200,7 +167,6 @@ let store: BotImLaneStore = dbLaneStore;
 
 type ScopedLink = { sessionId: string; kind: BotImLaneKind; chatId: string | null; threadId: string | null };
 
-/** 只取属于这条连接的落点: 伙伴主任务 + 本连接前缀下的专线。 */
 async function listScopedLinks(record: BotImConnectionRecord): Promise<ScopedLink[]> {
   if (!record.botContextId) return [];
   const prefix = companionConnectionRouteKeyPrefix(record.channel, record.botContextId);
@@ -273,7 +239,6 @@ export async function listBotImConnectionLanes(
     }),
   );
   const lanes = rows.filter((lane): lane is BotImConnectionLane => lane !== null);
-  // 主人私聊在最前, 其余按最近活动倒序。
   lanes.sort((a, b) => {
     if (a.kind === 'owner-dm' || b.kind === 'owner-dm') return a.kind === 'owner-dm' ? -1 : 1;
     return (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0);
@@ -281,10 +246,6 @@ export async function listBotImConnectionLanes(
   return { connectionId: id, lanes };
 }
 
-/**
- * 让一条落点重新开始。只接受这条连接自己的任务(主任务或本连接前缀下的专线),
- * 渲染端传来的任意任务 id 不会被重启。
- */
 export async function resetBotImConnectionLane(
   id: string,
   sessionId: string,
@@ -305,7 +266,6 @@ export async function resetBotImConnectionLane(
   return listBotImConnectionLanes(id, options);
 }
 
-/** Archive only a connection list row. The underlying session keeps running unchanged. */
 export async function archiveBotImConnectionLane(
   id: string,
   sessionId: string,
@@ -323,14 +283,10 @@ export async function archiveBotImConnectionLane(
   const link = links.find((item) => item.sessionId === sessionId);
   assertCurrent();
   if (!link) throwIpcError('NOT_FOUND', 'LANE_NOT_FOUND');
-  // Fix the boundary before waiting on reclamation or the settings-file lock.
-  // A message arriving during those awaits must be able to restore the row.
   const activity = await store.readArchiveActivity(sessionId);
   assertCurrent();
   const archiveActivity = { messageId: activity.messageId, generation: randomBytes(6).toString('hex') };
   const reclaimable: BotImTaskArchiveCleanup[] = [];
-  // Capacity is shared by the owner. An empty old connection must not strand
-  // obsolete markers that block archiving in every other connection.
   for (const candidate of [record, ...listBotImConnections().filter((item) => item.id !== id)]) {
     if (!candidate.archivedTaskRows) continue;
     let candidateLinks: ScopedLink[];
@@ -338,7 +294,7 @@ export async function archiveBotImConnectionLane(
       candidateLinks = candidate.id === id ? links : await listScopedLinks(candidate);
     } catch {
       assertCurrent();
-      continue; // A failed route lookup is not evidence that its rows are gone.
+      continue;
     }
     assertCurrent();
     const linkedIds = new Set(candidateLinks.map((item) => item.sessionId));
@@ -353,7 +309,6 @@ export async function archiveBotImConnectionLane(
       try {
         hasNewActivity = (await store.readArchiveActivity(archivedId, archiveBoundary(candidate, archivedId, cutoff))).hasNewActivity;
       } catch {
-        // Missing activity evidence must not reveal a still-archived row.
       }
       assertCurrent();
       if (hasNewActivity) cutoffs[archivedId] = cutoff;

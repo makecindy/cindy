@@ -26,7 +26,8 @@
     "priceAmounts": "入力 {{input}} · 出力 {{output}}",
     "discountedVsStandard": "割引中 · 標準価格から {{percent}}% お得",
     "contextSuffix": "{{size}} コンテキスト",
-    "fastTag": "高速"
+    "fastTag": "高速",
+    "hiddenModels": "非表示（{{count}}）"
   },
   "options": {
     "speed": {
@@ -90,6 +91,7 @@
     "favoriteChanged": "このお気に入りは変更または削除されました。編集をキャンセルし、開き直してお試しください。",
     "favoriteExists": "同じ設定がすでにお気に入りにあります。編集をキャンセルして使用できます。",
     "favorites": "お気に入り",
+    "favoritesEmpty": "お気に入りはまだありません。モデルの行末から「その他の設定」を開き、よく使う設定を保存すると、ここに表示されます。",
     "all": "すべてのモデル",
     "recommended": "おすすめ",
     "source": "接続元",
@@ -137,10 +139,21 @@
       "expiringTotal": "全体の {{percent}}%",
       "expiringTotalTokens": "全体の {{percent}}% · 約 {{tokens}} tokens"
     },
-    "brandTabs": "メーカーで絞り込む"
+    "brandTabs": "メーカーで絞り込む",
+    "addFavorite": "お気に入りに追加",
+    "removeFavorite": "お気に入りから削除",
+    "hostRoutedHarness": "プラグインハーネスで実行",
+    "catalogDevice": "{{device}} のモデル一覧",
+    "followDefault": "デフォルトに従う",
+    "followTask": "タスクに従う",
+    "currentlyUsing": "現在: {{model}}",
+    "draftSourceUnavailable": "選択されたソースは利用できません。このタスクのモデルを選択してください。",
+    "draftModelUnavailable": "選択されたモデルは利用できません。このタスクのモデルを選択してください。",
+    "moreSettings": "その他の設定…",
+    "subTabAll": "すべて"
   },
   "modelGroups": {
-    "title": "モデルグループ",
+    "title": "スマートモデル",
     "routing": "スマートルーティング",
     "sourceCount_one": "ソース {{count}} 件",
     "sourceCount_other": "ソース {{count}} 件",
@@ -190,17 +203,22 @@
     "picker": {
       "switched": "「{{name}}」でこのタスクを {{model}} に切り替えました",
       "switchUnavailable": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。",
+      "switchUnavailableWhy": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。{{reasons}}。",
+      "skippedSource": "{{source}}：{{reason}}",
+      "switchFailedWhy": "「{{name}}」に切り替えられませんでした：{{reason}}",
+      "taskGone": "このタスクが見つかりません。削除またはアーカイブされた可能性があります。",
       "selectedRouteUnavailable": "選択したルートには現在利用できるソースがないため、メッセージは送信されていません。",
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
-      "autoTab": "自動",
+      "autoTab": "スマートモデル",
       "routeDefault": "ルート既定",
       "followRoute": "ルートに従う",
       "taskEffortHint": "このタスクのみ",
       "draftEffortHint": "このタスクのみ",
-      "customEffort": "カスタム"
+      "allRoutes": "すべて",
+      "customRoutes": "スマートモデル"
     },
     "anotherDevice": "別のコンピュータ",
     "sourceRouteTitle_one": "{{name}} · スマートルート（{{count}} 件のソース）",

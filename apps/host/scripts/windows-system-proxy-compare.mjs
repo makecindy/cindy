@@ -1,18 +1,3 @@
-// Windows system proxy comparison (release table row 28, 28c; .github/workflows/macos-system-proxy-compare.yml).
-//
-// THIS SCRIPT CHANGES THE MACHINE'S PROXY SETTINGS (the current user's Internet Settings in the registry). It runs
-// only on a GitHub-hosted Windows runner, which is thrown away afterwards; it refuses to start anywhere else. Never
-// run it on a development machine or on your own computer.
-//
-// For each group of settings it writes them, then compares, URL by URL, the Host's answer (its Chromium proxy
-// helper, src/chromium-proxy.ts, started exactly as in production: no test switch) with Electron's
-// session.defaultSession.resolveProxy (the repository's Electron, as the desktop asks it). Both are Chromium, so
-// every group must agree; the manual group must also show a proxy, or the settings did not apply and the comparison
-// would prove nothing. Auto-discovery (WPAD) is not set here: Windows keeps it in a binary connection blob.
-// It restores the settings it found and writes a report.
-//
-// usage (on the runner, from apps/host):
-//   node --import tsx --import ./src/loaders/register-raw.mjs scripts/windows-system-proxy-compare.mjs <out-dir>
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
@@ -89,7 +74,6 @@ try {
         try { host = await helper.resolveProxy(url); }
         catch (error) { host = `ERROR: ${error.message}`; }
         const chromium = electron[url];
-        // Check the PAC's verdict independently: two DIRECT answers could both have missed the PAC.
         if (group.name.startsWith('pac') && url === 'https://api.example.test/' && chromium !== 'PROXY 10.9.9.9:8080') {
           throw new Error(`PAC did not take effect for ${url}: Electron returned ${chromium}`);
         }

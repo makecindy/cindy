@@ -44,7 +44,6 @@ const appExtension = `reactNativeFactory = factory
       factory.startReactNative(withModuleName: "main", in: window, launchOptions: launchOptions)
     }`;
 
-// Fail on upstream lifecycle changes instead of silently generating two AuthProviders.
 function patchAppDelegate(source, enabled = true) {
   source = source.replace(/^(?:internal )?import CindyCarPlay\n/m, '').replace(appExtension, 'reactNativeFactory = factory');
   if (!enabled) return source;

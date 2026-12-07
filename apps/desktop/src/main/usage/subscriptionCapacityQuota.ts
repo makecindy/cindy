@@ -1,10 +1,3 @@
-/**
- * Lightweight quota observation & capacity estimate queries for local subscriptions.
- *
- * Kept intentionally free of pricing/catalog/override-store imports so account pool runtimes
- * (`subscription-accounts/runtime.ts`, `plugin-engine-accounts/runtime.ts`, `quota-overview/service.ts`)
- * stay decoupled from model-pricing modules.
- */
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { CODEX_DEFAULT_LIMIT_BUCKET, codexLimitBucketKey, GENERIC_BUCKET_KEYS, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
@@ -34,13 +27,13 @@ import {
 } from '@cindy/maker-shared/subscription-usage';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { CHATGPT_MODEL_PREFIX, XAI_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
+import { CHATGPT_MODEL_PREFIX, isExclusiveXaiModelId, isSubscriptionDirectRoute, XAI_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import type { MenubarSubscriptionInput } from '../menubar/snapshot.js';
 import { parsePluginEngineProviderId, type PluginEngineProviderRef } from '../plugin-engine-accounts/ids.js';
 import { readPluginEngineBinding, readPluginEnginePool } from '../plugin-engine-accounts/store.js';
-import { providerAccounts, resolveSubscriptionPoolProvider, type SubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
-import { readAccountBinding, readPool } from '../subscription-accounts/store.js';
+import { resolveSubscriptionPoolProvider, type SubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
+import { readAccountBinding } from '../subscription-accounts/store.js';
 import { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
 
 const WEEK_MINUTES = 10_080;
@@ -84,11 +77,29 @@ const defaultStore = new SubscriptionCapacityStore();
 let cachedPluginWindowsOwner = '';
 const latestPluginWindowsByAccount = new Map<string, readonly PluginQuotaWindow[]>();
 
-/** Local foreground turns per quota family. Quota snapshots that arrive mid-turn must not treat the
- * turn's own consumption as external usage; they hold the baseline until the turn is recorded. */
 const CAPACITY_TURN_IN_FLIGHT_TTL_MS = 4 * 60 * 60_000;
+const CAPACITY_TURN_SETTLE_MS = 2 * 60_000;
+
+interface InFlightCapacityTurn {
+  family: string;
+  providerId: string | null;
+  model: string | null;
+  agentKind: string | null;
+  startedAtMs: number;
+  generation: number;
+  pendingBookings: number;
+  finalReceived: boolean;
+  settleByMs?: number;
+  settledScope?: string | null;
+}
+
+interface CapacitySessionTurns {
+  current?: InFlightCapacityTurn;
+  held: Set<InFlightCapacityTurn>;
+}
+
 let inFlightTurnsOwner = '';
-const inFlightTurnBySession = new Map<string, { family: string; startedAtMs: number }>();
+const inFlightTurnBySession = new Map<string, CapacitySessionTurns>();
 
 function capacityTurnFamily(
   providerId: string | null | undefined,
@@ -96,13 +107,7 @@ function capacityTurnFamily(
   agentKind: string | null | undefined,
 ): string | null {
   const id = providerId?.trim();
-  // 订阅直连前缀说明这一轮实际走的是哪家的个人订阅，即使会话挂着别的供应商：
-  // Claude Code 里跑 chatgpt/ 模型消耗的是 Codex 套餐。它与记轮次时的解析一致。
-  const modelId = model?.trim() ?? '';
-  if (!(id && parsePluginEngineProviderId(id))) {
-    if (modelId.startsWith(CHATGPT_MODEL_PREFIX)) return 'codex';
-    if (modelId.startsWith(XAI_MODEL_PREFIX)) return 'xai';
-  }
+  if (agentKind === 'acp' && !(id && parsePluginEngineProviderId(id))) return null;
   if (id) {
     const pluginRef = parsePluginEngineProviderId(id);
     if (pluginRef) return `plugin:${pluginRef.engineKey}`;
@@ -113,57 +118,154 @@ function capacityTurnFamily(
     if (id === 'openai') return 'codex';
   }
   if (id && id !== 'xd') return null;
-  // 默认路由没有显式供应商：与轮次落账的缺省一致，Claude 记 'anthropic'，Codex 走隐式订阅池。
+  if (model?.startsWith(CHATGPT_MODEL_PREFIX)) return 'codex';
+  if (model?.startsWith(XAI_MODEL_PREFIX) || isExclusiveXaiModelId(model)) return 'xai';
   if (agentKind === 'claude-code') return 'claude';
   if (agentKind === 'codex') return 'codex';
   return null;
 }
 
-function currentInFlightTurns(
-  nowMs = Date.now(),
-): Map<string, { family: string; startedAtMs: number }> | null {
+function inFlightTurnAccountScope(sessionId: string, turn: InFlightCapacityTurn): string | null | undefined {
+  const model = turn.model ?? '';
+  try {
+    const account = resolveCapacityTurnAccount({
+      sessionId,
+      agentKind: turn.agentKind,
+      providerId: turn.providerId,
+      model,
+      billingRoute: 'subscription',
+    });
+    return account === undefined ? undefined : account?.accountScopeKey ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function currentInFlightTurns(nowMs = Date.now()): Map<string, CapacitySessionTurns> | null {
   let owner: string;
   try {
     owner = activeOwnerScopeKey();
   } catch {
-    // Without a configured owner there is nothing to scope the markers to; hold no baseline.
     return null;
   }
   if (owner !== inFlightTurnsOwner) {
     inFlightTurnsOwner = owner;
     inFlightTurnBySession.clear();
   }
-  // A turn whose end event was missed must not hold the baseline forever.
-  for (const [sessionId, turn] of inFlightTurnBySession) {
-    if (nowMs - turn.startedAtMs > CAPACITY_TURN_IN_FLIGHT_TTL_MS) inFlightTurnBySession.delete(sessionId);
+  for (const [sessionId, turns] of inFlightTurnBySession) {
+    for (const turn of turns.held) {
+      if (nowMs - turn.startedAtMs > CAPACITY_TURN_IN_FLIGHT_TTL_MS
+        || (turn.settleByMs !== undefined && nowMs > turn.settleByMs)) {
+        removeCapacityTurn(turns, turn);
+      }
+    }
+    if (!turns.held.size) inFlightTurnBySession.delete(sessionId);
   }
   return inFlightTurnBySession;
 }
 
-/** A foreground local turn started for this session's provider. */
 export function markLocalCapacityTurnInFlight(
   sessionId: string | null | undefined,
   providerId: string | null | undefined,
   model?: string | null,
   agentKind?: string | null,
+  isUserProviderRoute = false,
+  generation?: number,
 ): void {
-  const family = capacityTurnFamily(providerId, model, agentKind);
-  if (!family || !sessionId) return;
-  currentInFlightTurns()?.set(sessionId, { family, startedAtMs: Date.now() });
+  if (!sessionId || generation === undefined) return;
+  const sessions = currentInFlightTurns();
+  if (!sessions) return;
+  const turns: CapacitySessionTurns = sessions.get(sessionId) ?? { held: new Set() };
+  const previous = turns.current;
+  if (previous) {
+    if (generation <= previous.generation) {
+      if (generation === previous.generation && !previous.finalReceived) {
+        previous.settleByMs = undefined;
+        previous.settledScope = undefined;
+      }
+      return;
+    }
+    boundCapacityTurnSettlement(sessionId, previous);
+    turns.current = undefined;
+  }
+  const id = providerId?.trim() || null;
+  const modelId = model?.trim() || null;
+  const bookingProvider = agentKind === 'claude-code'
+    ? !isUserProviderRoute && !(id && parsePluginEngineProviderId(id)) && isSubscriptionDirectRoute(modelId)
+      ? null
+      : id ?? 'anthropic'
+    : id;
+  const family = capacityTurnFamily(bookingProvider, modelId, agentKind);
+  if (!family) return;
+  const turn: InFlightCapacityTurn = {
+    family,
+    providerId: bookingProvider,
+    model: modelId,
+    agentKind: agentKind ?? null,
+    startedAtMs: Date.now(),
+    generation,
+    pendingBookings: 0,
+    finalReceived: false,
+  };
+  turns.current = turn;
+  turns.held.add(turn);
+  sessions.set(sessionId, turns);
 }
 
-/** That turn settled (done, terminal error, stop or session close). */
+function capacityTurnForEvent(turns: CapacitySessionTurns | undefined, generation?: number): InFlightCapacityTurn | undefined {
+  if (generation === undefined || !turns) return;
+  if (turns.current?.generation === generation) return turns.current;
+  for (const turn of turns.held) {
+    if (turn.generation === generation) return turn;
+  }
+}
+
+function removeCapacityTurn(turns: CapacitySessionTurns, turn: InFlightCapacityTurn): void {
+  turns.held.delete(turn);
+  if (turns.current === turn) turns.current = undefined;
+}
+
+function boundCapacityTurnSettlement(sessionId: string, turn: InFlightCapacityTurn): void {
+  if (turn.settleByMs !== undefined) return;
+  turn.settledScope = inFlightTurnAccountScope(sessionId, turn);
+  turn.settleByMs = Date.now() + CAPACITY_TURN_SETTLE_MS;
+}
+
+export function settleLocalCapacityTurn(sessionId: string, generation?: number): void {
+  if (generation === undefined) return;
+  const turn = capacityTurnForEvent(currentInFlightTurns()?.get(sessionId), generation);
+  if (turn) boundCapacityTurnSettlement(sessionId, turn);
+}
+
+export function beginLocalCapacityBooking(sessionId: string, final: boolean, generation?: number): (() => void) | undefined {
+  if (generation === undefined) return;
+  const turns = currentInFlightTurns()?.get(sessionId);
+  const turn = capacityTurnForEvent(turns, generation);
+  if (!turns || !turn) return;
+  turn.pendingBookings += 1;
+  turn.finalReceived ||= final;
+  return () => {
+    if (currentInFlightTurns()?.get(sessionId) !== turns || !turns.held.has(turn)) return;
+    turn.pendingBookings -= 1;
+    if (!turn.pendingBookings && turn.finalReceived) removeCapacityTurn(turns, turn);
+  };
+}
+
 export function clearLocalCapacityTurnInFlight(sessionId: string | null | undefined): void {
   if (!sessionId) return;
   currentInFlightTurns()?.delete(sessionId);
 }
 
-function isLocalCapacityTurnInFlight(family: string | null): boolean {
+function isLocalCapacityTurnInFlight(family: string | null, accountScopeKey: string): boolean {
   if (!family) return false;
   const turns = currentInFlightTurns();
   if (!turns) return false;
-  for (const turn of turns.values()) {
-    if (turn.family === family) return true;
+  for (const [sessionId, sessionTurns] of turns) {
+    for (const turn of sessionTurns.held) {
+      if (turn.family !== family) continue;
+      const scope = turn.settledScope !== undefined ? turn.settledScope : inFlightTurnAccountScope(sessionId, turn);
+      if (scope === null || scope === accountScopeKey) return true;
+    }
   }
   return false;
 }
@@ -248,19 +350,83 @@ export function resolveLocalSubscriptionAccountId(
 ): string | null {
   if (poolRef.apiKey) return null;
   const binding = sessionId ? readAccountBinding(`task:${sessionId}`, poolRef.kind) : undefined;
-  if (binding?.accountId) return binding.accountId;
-  if (poolRef.ownAccount) return poolRef.ownAccount;
-  try {
-    const pool = readPool(poolRef.kind);
-    if (pool && pool.accounts.length > 0) {
-      const placed = providerAccounts(poolRef.kind, pool.accounts, poolRef.providerId).filter((a) => !a.paused);
-      if (placed.length === 1) return placed[0]!.id;
-      if (placed.length > 1) return null;
-    }
-  } catch {
-    // Unconfigured pool falls back to built-in default slot.
+  return binding?.accountId ?? poolRef.ownAccount ?? 'default';
+}
+
+export interface CapacityTurnRoute {
+  sessionId: string | null | undefined;
+  agentKind: string | null | undefined;
+  providerId: string | null | undefined;
+  model: string | null | undefined;
+  billingRoute?: 'subscription' | 'provider-api' | 'cindy';
+}
+
+export type CapacityTurnAccount =
+  | { family: 'plugin'; accountScopeKey: string; pluginProviderId: string }
+  | { family: 'codex'; accountScopeKey: string; accountId: string; providerId: string; ownAccount: string }
+  | { family: 'claude' | 'xai'; accountScopeKey: string };
+
+export function resolveCapacityTurnAccount(route: CapacityTurnRoute): CapacityTurnAccount | null | undefined {
+  const providerId = route.providerId?.trim() || null;
+  const model = route.model?.trim() || '';
+  const sessionId = route.sessionId?.trim() || null;
+  const isProviderApi = route.billingRoute === 'provider-api';
+
+  const pluginRef = providerId ? parsePluginEngineProviderId(providerId) : null;
+  if (pluginRef) {
+    if (isProviderApi) return undefined;
+    const accountId = resolveLocalPluginAccountId(pluginRef, sessionId);
+    return accountId
+      ? {
+          family: 'plugin',
+          accountScopeKey: pluginCapacityAccountKey(pluginRef.engineKey, accountId),
+          pluginProviderId: pluginRef.providerId,
+        }
+      : null;
   }
-  return 'default';
+  if (route.agentKind === 'acp') return undefined;
+
+  const poolRef = resolveSubscriptionPoolProvider(providerId);
+  if (poolRef) {
+    if (isProviderApi || poolRef.apiKey) return undefined;
+    const accountId = resolveLocalSubscriptionAccountId(poolRef, sessionId);
+    if (!accountId) return null;
+    return poolRef.kind === 'openai'
+      ? {
+          family: 'codex',
+          accountScopeKey: codexCapacityAccountKey(accountId),
+          accountId,
+          providerId: poolRef.providerId,
+          ownAccount: poolRef.ownAccount ?? 'default',
+        }
+      : { family: 'claude', accountScopeKey: claudeCapacityAccountKey(accountId) };
+  }
+
+  const implicitSubscription = !providerId || providerId === 'xd';
+  if ((implicitSubscription && model.startsWith(CHATGPT_MODEL_PREFIX)) || (route.agentKind === 'codex' && !providerId)) {
+    if (isProviderApi) return undefined;
+    const accountId = (sessionId ? readAccountBinding(`task:${sessionId}`, 'openai')?.accountId : undefined) ?? 'default';
+    return {
+      family: 'codex',
+      accountScopeKey: codexCapacityAccountKey(accountId),
+      accountId,
+      providerId: 'openai',
+      ownAccount: 'default',
+    };
+  }
+  const xaiProviderId = providerId && isXaiSubscriptionProviderId(providerId) ? providerId : null;
+  if (xaiProviderId || (
+    implicitSubscription && route.billingRoute === 'subscription' &&
+    (model.startsWith(XAI_MODEL_PREFIX) || isExclusiveXaiModelId(model))
+  )) {
+    return { family: 'xai', accountScopeKey: xaiCapacityAccountKey(xaiProviderId ?? 'xai') };
+  }
+  if (isClaudeSubscriptionProviderId(providerId)) {
+    if (isProviderApi) return undefined;
+    const accountId = (sessionId ? readAccountBinding(`task:${sessionId}`, 'anthropic')?.accountId : undefined) ?? 'default';
+    return { family: 'claude', accountScopeKey: claudeCapacityAccountKey(accountId) };
+  }
+  return undefined;
 }
 
 export function clearClaudeAccountCapacity(
@@ -440,7 +606,6 @@ function pluginCapacityWindows(
     return null;
   };
 
-  // Readers look an estimate up with the same test (`capacityIsPerQuotaGroup`): keep them in step.
   if (capacityIsPerQuotaGroup(groupNames)) {
     const grouped = new Map<string, { label: string; rows: PluginQuotaWindow[] }>();
     raw.forEach((row, index) => {
@@ -530,7 +695,7 @@ function observeLiveWindows(
   family: string | null = null,
 ): void {
   if (isAppSessionBoundaryPending() || windows.length === 0) return;
-  const localTurnInFlight = isLocalCapacityTurnInFlight(family);
+  const localTurnInFlight = isLocalCapacityTurnInFlight(family, accountScopeKey);
   for (const w of windows) {
     store.observeQuota({
       accountScopeKey,
@@ -628,10 +793,19 @@ export function observePluginEngineCapacityQuota(
   observeLiveWindows(
     scopeKey,
     extractPluginCapacityWindows(usage, nowMs, { includeShort: true }),
-    nowMs,
+    pluginUsageObservedAtMs(usage, nowMs),
     store,
     `plugin:${baseEngineKey}`,
   );
+}
+
+const PLUGIN_USAGE_MAX_READING_AGE_MS = 24 * 60 * 60_000;
+
+function pluginUsageObservedAtMs(usage: GhostHarnessUsage, nowMs: number): number {
+  const checkedAt = usage.updatedAt;
+  return Number.isFinite(checkedAt) && checkedAt > nowMs - PLUGIN_USAGE_MAX_READING_AGE_MS
+    ? Math.min(checkedAt, nowMs)
+    : nowMs;
 }
 
 export function observeXaiCapacityQuota(

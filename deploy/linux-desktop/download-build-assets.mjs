@@ -18,7 +18,6 @@ export function downloadPinnedAssets(pins, root, cache, download = (url, file) =
       throw Error('INVALID_ASSET_PIN');
     const cached = path.join(cache, sha), temporary = cached + '.partial';
     if (!fs.existsSync(cached) || hash(cached) !== sha) {
-      // Never promote partial downloads or trust an existing cache entry by name.
       fs.rmSync(cached, { force: true });
       fs.rmSync(temporary, { force: true });
       try {
@@ -33,7 +32,6 @@ export function downloadPinnedAssets(pins, root, cache, download = (url, file) =
 }
 
 function main() {
-// Electron and ripgrep must match the application's own versions; the agents use its pins.
 const pins = [
   ['electron-v42.11.12-linux-x64.zip', 'https://github.com/electron/electron/releases/download/v42.11.12/electron-v42.11.12-linux-x64.zip', '1f17c115389c6395ce4b19b29ee2ec4be2208257514d61e269f1c0a7323bd45d'],
   ['electron-v42.11.12-headers.tar.gz', 'https://artifacts.electronjs.org/headers/dist/v42.11.12/node-v42.11.12-headers.tar.gz', '8794961c57530942cbad83da5264f3e6076d7ef9920bddfa9c584353bb90ab2a'],

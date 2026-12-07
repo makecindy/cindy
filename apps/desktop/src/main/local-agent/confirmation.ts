@@ -9,7 +9,6 @@ const bridge = new WindowConfirmationBridge<Copy>();
 let getWindow: () => BrowserWindow | null = () => null;
 const tracked = new WeakSet<WebContents>();
 
-/** Local only: no device-link allowlist or external HTTP decision endpoint. */
 export function registerLocalAgentConfirmationIpc(window: () => BrowserWindow | null): void {
   getWindow = window;
   ipcMain.handle('local-agent:confirmation:answer', (event, requestId: unknown, confirmed: unknown) => {
@@ -35,7 +34,6 @@ export async function confirmLocalAgent(copy: Copy, signal?: AbortSignal): Promi
     parent.on('close', cancel);
     contents.once('destroyed', cancel);
     contents.on('render-process-gone', cancel);
-    // Even an in-page navigation retires the prompt and its queued response.
     contents.on('did-start-navigation', (_event, _url, _sameDocument, mainFrame) => {
       if (mainFrame) cancel();
     });

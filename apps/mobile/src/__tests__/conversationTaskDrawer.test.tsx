@@ -24,8 +24,6 @@ function Probe({ persistent = false, enabled = true, onSwipeBack }: { persistent
 }
 beforeEach(() => { state.focused = true; haptic.mockClear(); (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; node = document.createElement('div'); root = createRoot(node); });
 afterEach(() => act(() => root.unmount()));
-// Unit, #11621: a message-link push on iOS must yield the swipe to the stack.
-// Check the button, exit fence, and switching back to list entry on the same screen.
 it('returns from linked tasks by swipe but still opens the list by button', () => {
   act(() => root.render(<Probe onSwipeBack={vi.fn()} />));
   expect(drawer.stackGestureEnabled).toBe(true);
@@ -51,7 +49,6 @@ it('defers the first destination until the drawer is gone, rejecting subsequent 
   expect(first).toHaveBeenCalledTimes(1); expect(second).not.toHaveBeenCalled();
   expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
 });
-// A retained task may lose its drawer surface before the exit callback fires.
 it('releases the message and back controls on returning to a covered task', () => {
   act(() => root.render(<Probe />));
   act(() => drawer.openSessionListDrawer());
@@ -74,9 +71,6 @@ it('cancels a pull before its opening render without leaving an input blocker', 
   expect(drawer.sessionListDrawerOpen).toBe(false); expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
   act(() => drawer.openSessionListDrawer()); expect(drawer.sessionListDrawerOpen).toBe(true);
 });
-// Unit: replace the retired source-order guard with the observable close-only
-// race. Existing duplicate-navigation coverage has a pending destination; this
-// case must also reject a tap while closing without any pending destination.
 it('rejects navigation during a close-only exit and accepts it after reopening', () => {
   act(() => root.render(<Probe />)); act(() => drawer.openSessionListDrawer());
   const next = vi.fn();
@@ -130,8 +124,6 @@ it('the group route wires the shared gesture and keeps one drawer while docking'
   expect(state.gesture.enabled).toBe(true); expect(state.pane.open).toBe(false);
 });
 
-// Unit: user-requested open feedback must not fire for aborted pulls, repeated
-// opens, or automatic persistent layout. Existing tests only check drawer state.
 it('gives one haptic for a button opening, not duplicate taps or closing', () => {
   act(() => root.render(<Probe />));
   act(() => { drawer.openSessionListDrawer(); drawer.openSessionListDrawer(); });
@@ -161,10 +153,6 @@ it('keeps disabled and persistent layouts silent', () => {
   expect(haptic).not.toHaveBeenCalled();
 });
 
-// Unit regression (iOS UIKit presentation collision): pulling or tapping to open
-// the floating task drawer while a native sheet is presented or running its iOS
-// dismiss animation caused overlapping modal presentations. Existing tests only
-// exercised drawer state in isolation with no native sheet present.
 it('blocks floating drawer open and pull while a native sheet is active or dismissing, then resumes on dismiss', () => {
   const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
   setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
@@ -183,7 +171,6 @@ it('blocks floating drawer open and pull while a native sheet is active or dismi
     expect(hasActiveNativeModal()).toBe(false);
     expect(state.gesture.enabled).toBe(true);
 
-    // Presenting a native sheet disables the pull gesture and blocks button/pull opens.
     act(() => root.render(<Scene sheetVisible />));
     expect(hasActiveNativeModal()).toBe(true);
     expect(state.gesture.enabled).toBe(false);
@@ -195,7 +182,6 @@ it('blocks floating drawer open and pull while a native sheet is active or dismi
     expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
     expect(haptic).not.toHaveBeenCalled();
 
-    // Closing requests (`visible=false`) keep blocking until native `onDismiss` completes.
     act(() => sheetHandle.markCloseRequested());
     act(() => root.render(<Scene sheetVisible={false} />));
     expect(hasActiveNativeModal()).toBe(true);
@@ -203,7 +189,6 @@ it('blocks floating drawer open and pull while a native sheet is active or dismi
     act(() => drawer.openSessionListDrawer());
     expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
 
-    // Once UIKit finishes dismissal, the drawer gesture and button resume normally.
     act(() => sheetHandle.markDismissed());
     expect(hasActiveNativeModal()).toBe(false);
     expect(state.gesture.enabled).toBe(true);
@@ -212,7 +197,6 @@ it('blocks floating drawer open and pull while a native sheet is active or dismi
     expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
     expect(haptic).toHaveBeenCalledTimes(1);
 
-    // Opening a sheet from inside an already-open drawer must not force-close the drawer.
     act(() => root.render(<Scene sheetVisible sheetName="home.sessionOptions" />));
     expect(drawer.sessionListDrawerOpen).toBe(true);
     expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
@@ -229,9 +213,6 @@ it('blocks floating drawer open and pull while a native sheet is active or dismi
   }
 });
 
-// Unit regression: if SwiftUI/UIKit never delivers `onDismiss` (e.g. an aborted
-// presentation), the drawer must self-heal after the bounded fallback window,
-// rapid reopen must cancel that timer, and unsafe names must never reach debug logs.
 it.each(['reopened', 'dismissing again'] as const)('ignores stale sheet dismissals while %s and falls back safely', (phase) => {
   vi.useFakeTimers();
   let sheetHandle!: NativeSheetPresentationHandle;
@@ -255,13 +236,11 @@ it.each(['reopened', 'dismissing again'] as const)('ignores stale sheet dismissa
   try {
     act(() => root.render(<Scene sheetVisible />));
     expect(state.gesture.enabled).toBe(false);
-    // Unsafe name must fall back to fixed kind enum in local diagnostics.
     const presentLog = logs.find(entry =>
       entry.args[0] === 'native sheet presentation' && (entry.args[1] as { phase?: string })?.phase === 'present',
     );
     expect((presentLog?.args[1] as { name?: string })?.name).toBe('composer-sheet');
 
-    // Start dismissing, then reopen before the fallback elapses: timer must be cancelled.
     act(() => root.render(<Scene sheetVisible={false} />));
     act(() => vi.advanceTimersByTime(NATIVE_SHEET_DISMISS_FALLBACK_MS - 100));
     expect(hasActiveNativeModal()).toBe(true);
@@ -291,7 +270,6 @@ it.each(['reopened', 'dismissing again'] as const)('ignores stale sheet dismissa
       && (entry.args[1] as { phase?: string })?.phase === 'dismiss-timeout',
     )).toBe(true);
 
-    // Unmounting an active sheet releases immediately without waiting for timeout.
     act(() => root.render(<Scene sheetVisible />));
     expect(hasActiveNativeModal()).toBe(true);
     act(() => root.render(<Scene sheetVisible mounted={false} />));

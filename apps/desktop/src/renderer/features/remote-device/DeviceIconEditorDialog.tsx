@@ -1,12 +1,3 @@
-/**
- * DeviceIconEditorDialog —— 设备图标编辑弹窗（对标 ProviderAppearanceDialog）。
- * ---------------------------------------------------------------------------
- * 支持：
- *   1. 恢复默认（官方云主机用 Cindy 图标，其余设备用 OS 平台图标）；
- *   2. 从精选预设图标（设备形态 / OS 标志 / 场景角色）中一键选择；
- *   3. 上传自定义 PNG / JPG / WebP 图片（前端 canvas 规整为 48×48 PNG 缩略图）。
- */
-
 import { useId, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Check, ImagePlus, RotateCcw } from 'lucide-react';

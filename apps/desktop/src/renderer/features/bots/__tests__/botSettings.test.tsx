@@ -6,9 +6,9 @@ import type { BotCapabilities, BotModelRoute, BotProfile } from '../botStore';
 import { MainViewHistoryContext, type MainViewHistory } from '@/contexts/MainViewHistoryContext';
 import type { CustomMcpListContext, CustomMcpListResult } from '../../../../shared/customMcp';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import type { ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
+import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
 
-// #6889 unit regression: the real settings picker must wait for crop
-// confirmation; the old upload-only assertion skipped cancellation entirely.
 vi.mock('@/components/settings/avatarCropImage', () => ({
   loadAvatarSource: async () => ({ bitmap: { close() {} }, size: { width: 800, height: 400 } }),
   exportAvatarCrop: async () => ({ blob: new Blob(['cropped'], { type: 'image/png' }) }),
@@ -123,15 +123,29 @@ vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ unifiedAgents, onUnifiedSelect, modelId, onEffortChange, onNavigateToProviders }: {
+  ModelSelector: ({ unifiedAgents, onUnifiedSelect, modelId, onEffortChange, onNavigateToProviders, pluginEngines, modelGroups }: {
     onNavigateToProviders?: () => void;
     modelId: string;
     onEffortChange: (effort: string) => void;
     unifiedAgents: string[];
     onUnifiedSelect: (selection: unknown) => void;
+    pluginEngines?: PluginEnginesPickerProps;
+    modelGroups?: ModelGroupsPickerProps;
   }) => <>{onNavigateToProviders && <button type="button" onClick={onNavigateToProviders}>connect-source</button>}<button data-testid="current-model" onClick={() => onEffortChange('high')}>{modelId}</button>{(['pi', 'codex'] as const).filter((engine) => unifiedAgents.includes(engine)).map((engine) => (
     <button key={engine} data-testid={engine === 'pi' ? 'model-selector' : 'codex-model-selector'} onClick={() => onUnifiedSelect({ engine, providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false })}>select-{engine}-model</button>
-  ))}<button data-testid="remote-model-selector" onClick={() => onUnifiedSelect({ engine: 'codex', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false, agentDevice: { deviceId: 'share:one' } })}>select-remote-model</button></>,
+  ))}<button data-testid="remote-model-selector" onClick={() => onUnifiedSelect({ engine: 'codex', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false, agentDevice: { deviceId: 'share:one' } })}>select-remote-model</button>
+    {pluginEngines?.onSelectMerged && (
+      <button type="button" onClick={() => {
+        pluginEngines.onSelectMerged?.({ providerId: 'acp-plugin:sample:engine', modelId: 'sample-model', deviceId: 'other-computer', effort: 'high' }, 'plugin-source');
+      }}>select-merged-plugin-model</button>
+    )}
+    {modelGroups?.onAttach && (
+      <button type="button" onClick={() => {
+        onUnifiedSelect({ engine: 'pi', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false });
+        modelGroups.onAttach?.({ type: 'route', id: 'builtin-source' }, 'high');
+      }}>select-merged-builtin-model</button>
+    )}
+  </>,
 }));
 vi.mock('@/hooks/useAvailableAgents', async () => {
   const { useSyncExternalStore } = await import('react');
@@ -228,7 +242,6 @@ function renderSettings(overrides: Partial<BotProfile> = {}, initialSearch = 'se
   mocks.initialSearch = initialSearch;
   const onBack = vi.fn();
   const onOpenSession = vi.fn();
-  // The capability page asks before discarding an edited Skill, as in the app shell.
   const view = render(
     <BotSettings bot={bot(overrides)} onBack={onBack} onOpenSession={onOpenSession} />,
     { wrapper: ConfirmDialogProvider },
@@ -297,9 +310,6 @@ afterEach(() => {
   cleanup();
 });
 
-// #10985 unit: real settings input/leave guard. Existing transient-error cases
-// did not cover imported oversized originals, equal-length edits, full copy,
-// cancel/discard, or zero invalid host requests. Minimal input: 12001 units.
 it('retains a long original and draft, offers full copy, and resumes saving after correction', async () => {
   const original = 'x'.repeat(12001);
   const writeText = vi.fn(async (_text: string) => undefined);
@@ -328,8 +338,6 @@ it('retains a long original and draft, offers full copy, and resumes saving afte
   view.unmount();
 });
 
-// A resolved write is not proof of a backup. A silent drop and a rejected write
-// must both leave the draft, without a verified-success claim (#10985 review).
 it.each(['silent-drop', 'denied'] as const)('keeps the draft when clipboard write is %s', async failure => {
   const original = 'x'.repeat(12001);
   const writeText = vi.fn(async () => { if (failure === 'denied') throw new Error('write denied'); });
@@ -366,6 +374,21 @@ describe('Bot entry after deletion', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
+  it('redirects /bots directly to the active canonical session when the entry target already has one', () => {
+    mocks.profiles = [
+      bot({
+        canonicalSessionId: 'session-1',
+        sessions: [{ id: 'session-1', kind: 'chat', role: 'canonical', status: 'active', title: 'PR steward', updatedAt: 1 }],
+      }),
+    ];
+    render(<BotsHomeView />);
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1/session/session-1', {
+      replace: true,
+      state: { botDirectEntry: true },
+    });
+    expect(mocks.readSession).not.toHaveBeenCalled();
+  });
+
   it('prefers the last viewed ID over Cindy, independent of renamed profiles', () => {
     mocks.profiles = [bot({ id: 'cindy', name: 'Renamed', templateId: 'cindy' }), bot()];
     const history = { current: { lastMatchedKey: 'bots', paths: {}, lastBotId: 'bot-1' } as MainViewHistory };
@@ -393,7 +416,6 @@ describe('Bot entry after deletion', () => {
     expect(mocks.readSession).not.toHaveBeenCalled();
   });
 
-  // #9978: a failed first read is neither an empty roster nor endless opening.
   it('offers read recovery without navigating or creating after a failed first roster read', () => {
     mocks.profilesLoaded = false;
     mocks.profileLoadError = true;
@@ -449,10 +471,6 @@ describe('Bot entry after deletion', () => {
 });
 
 describe('Bot settings profile consolidation', () => {
-  // PR #11347 review regression (unit/jsdom): the real settings header must
-  // describe the completed commit, not the page entered during its 1.8s hold.
-  // Existing model receipt cases only saved a model on the model page.
-  // Minimal input: save a name, then immediately open the model page.
   it('does not turn a profile save into a model receipt when switching pages', async () => {
     vi.useFakeTimers();
     renderSettings();
@@ -466,9 +484,6 @@ describe('Bot settings profile consolidation', () => {
     expect(mocks.updateBotProfile).toHaveBeenCalledTimes(1);
   });
 
-  // PR #11347 unit regression: exercise real canLeave, autosave and patch
-  // generation. Existing picker tests used explicit model revisions, so never
-  // covered an ordinary field reverted to baseline while its old write hung.
   it('keeps a reverted profile on screen after timeout and persists it after forced unmount', async () => {
     vi.useFakeTimers();
     let savedName = bot().name;
@@ -503,11 +518,6 @@ describe('Bot settings profile consolidation', () => {
     expect(mocks.updateBotProfile).toHaveBeenCalledTimes(2);
   });
 
-  // 2026-11-26 decision: the buddy drawer no longer edits the model (it is managed in Settings > model groups); the editing test(s) here were removed.
-
-  // 2026-11-26 decision: the buddy drawer no longer edits the model (it is managed in Settings > model groups); the editing test(s) here were removed.
-
-  // 2026-11-26 decision: the drawer's model page is a read-only display plus an entry to Settings.
   it('shows the current model read-only, says it follows the default, and opens the buddy model settings', async () => {
     mocks.defaultModelChain = capabilities().modelChain;
     renderSettings();
@@ -517,7 +527,6 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.getByText('bots.model.followsDefault')).toBeTruthy();
     expect(screen.queryByText('bots.model.ownModel')).toBeNull();
     expect(screen.getByText('bots.model.managedInSettings')).toBeTruthy();
-    // The picker callbacks are blocked, so no model write can happen from the drawer.
     fireEvent.click(controls.getByTestId('codex-model-selector'));
     fireEvent.click(controls.getByTestId('remote-model-selector'));
     await act(async () => {});
@@ -536,7 +545,6 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByText('bots.model.followsDefault')).toBeNull();
   });
 
-  // The settings drawer previously showed its editable identity under the invitation card.
   it.each(['failed', 'welcome'] as const)('shows only the invitation header and keeps the read-only model page accessible while invitation is %s', async (stage) => {
     mocks.defaultModelChain = capabilities().modelChain;
     renderSettings({ invitation: { stage }, canonicalSessionId: undefined });
@@ -547,7 +555,6 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.getByLabelText('bots.nameLabel')).toHaveProperty('readOnly', true);
     expect(screen.getByLabelText('bots.profile.summary')).toHaveProperty('readOnly', true);
     expect(screen.getByLabelText('bots.profile.personality')).toHaveProperty('readOnly', true);
-    // 2026-11-26 decision: the model page is reachable but read-only; changing the model happens in Settings.
     fireEvent.click(screen.getByRole('button', { name: 'bots.invitation.changeModel' }));
     const controls = within(screen.getByTestId('bot-primary-model-controls'));
     expect(controls.getByTestId('current-model').textContent).toBe('claude-x');
@@ -557,8 +564,6 @@ describe('Bot settings profile consolidation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
     expect(mocks.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
   });
-
-  // 2026-11-26 decision: the buddy drawer no longer edits the model (it is managed in Settings > model groups); the editing test(s) here were removed.
 
   it.each([true, false])('opens existing history without a model when onboarding is %s', async (onboarding) => {
     const existing = bot({ capabilities: capabilities({ modelChain: [], model: '' }) });
@@ -624,8 +629,30 @@ describe('Bot settings profile consolidation', () => {
     })));
   });
 
-  // Unit, BotsHomeView recovery: an online same-account computer may offer the only model.
-  // With onboarding active and an empty chain, the old gate hid the model picker before the directory could load.
+  it.each([
+    ['plugin', { harness: 'acp', model: 'sample-model', providerId: 'acp-plugin:sample:engine', agentDeviceId: 'other-computer', modelGroup: 'plugin-source' }],
+    ['builtin', { harness: 'pi', model: 'custom-model', providerId: 'custom', modelGroup: 'builtin-source' }],
+  ])('saves the merged %s route in one update during empty-chain recovery', async (kind, selection) => {
+    const emptyBot = bot({
+      capabilities: capabilities({ modelChain: [], model: '' }),
+      sessions: [],
+      canonicalSessionId: undefined,
+    });
+    mocks.profiles = [emptyBot];
+    mocks.params = { botId: emptyBot.id };
+    mocks.selectableDevices = [{ deviceId: 'other-computer', name: 'Other computer', platform: 'win32', online: true }];
+    render(<BotsHomeView />);
+
+    fireEvent.click(screen.getByRole('button', { name: `select-merged-${kind}-model` }));
+
+    await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalledTimes(1));
+    const [[id, patch]] = mocks.updateBotProfile.mock.calls;
+    const route = { ...selection, effort: 'high', fastMode: false };
+    expect(id).toBe(emptyBot.id);
+    expect(patch.capabilities).toMatchObject({ modelChain: [route], modelChainOverride: [route] });
+    expect(patch.capabilities).not.toHaveProperty('modelGroup');
+  });
+
   it('lets an empty-chain companion browse models when another computer is online', () => {
     const emptyBot = bot({ capabilities: capabilities({ modelChain: [], model: '' }), sessions: [], canonicalSessionId: undefined });
     mocks.profiles = [emptyBot];
@@ -698,7 +725,6 @@ describe('Bot settings profile consolidation', () => {
       await waitFor(() => expect(createCanonicalSession).toHaveBeenCalledOnce());
       expect(screen.queryByTestId('model-selector')).toBeNull();
       expect(createCanonicalSession).toHaveBeenCalledWith(expect.objectContaining({ botId: emptyBot.id, expectedProfileVersion: 1 }));
-      // Further input refreshes while Main resolves the route must not restart creation.
       act(publish);
       expect(createCanonicalSession).toHaveBeenCalledOnce();
       await act(async () => release({ session: { id: 'recovered-chat', title: 'Recovered' } }));
@@ -739,27 +765,16 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  // 2026-11-26 decision: the buddy drawer no longer edits the model (it is managed in Settings > model groups); the editing test(s) here were removed.
-
-  // 2026-11-09: the task model setting is retired. An older controller's autosave that still carries
-  // it applies its other changes; the retired field alone is refused as an empty patch.
   it('drops an older controller\'s retired task model from a settings patch', () => {
     const route = { harness: 'codex', model: 'm', providerId: 'p', effort: 'high', fastMode: false };
     expect(readBotSettingsPatch({ capabilities: { memory: false, taskModelOverride: route } })).toEqual({ capabilities: { memory: false } });
     expect(() => readBotSettingsPatch({ capabilities: { taskModelOverride: route } })).toThrow();
   });
 
-  // 2026-11-26 decision: the buddy drawer no longer edits the model (it is managed in Settings > model groups); the editing test(s) here were removed.
-
-  // 2026-11-26 decision: the buddy drawer no longer edits the model (it is managed in Settings > model groups); the editing test(s) here were removed.
-
-  // Unit regression: the autosave previously discarded every cause, so an invalid
-  // field and an offline host were indistinguishable. Exercise the real hook/UI.
   it.each([
     [createIpcError('INVALID_PARAMS', 'capabilities has an unsupported field'), 'ipcError.INVALID_PARAMS'],
     [createIpcError('INVALID_PARAMS', 'Model route unavailable'), 'ipcError.MODEL_SELECTION_UNAVAILABLE'],
     [createIpcError('DEVICE_LINK_DEVICE_OFFLINE', 'offline'), 'bots.profileSaveOffline'],
-    // Relay/link disconnects use a different IPC code from a known offline device.
     [createIpcError('DEVICE_LINK_NOT_CONNECTED', 'link not open'), 'bots.profileSaveOffline'],
     [createIpcError('DEVICE_LINK_TIMEOUT', 'timeout'), 'bots.remoteSettings.saveFailed'],
     [new Error('/private/profile.db failed'), 'bots.profileSaveFailed'],
@@ -767,7 +782,6 @@ describe('Bot settings profile consolidation', () => {
     vi.useFakeTimers();
     mocks.updateBotProfile.mockRejectedValueOnce(error);
     renderSettings();
-    // 2026-11-26 decision: the model is no longer edited here, so the failing write is an ordinary profile edit.
     fireEvent.change(screen.getByLabelText('bots.nameLabel'), { target: { value: 'Renamed buddy' } });
     await act(async () => { await vi.runOnlyPendingTimersAsync(); });
     expect(screen.getByRole('alert').textContent).toContain(key);
@@ -776,8 +790,6 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     expect(mocks.updateBotProfile).toHaveBeenCalledTimes(2);
   });
-
-  // 2026-11-26 decision: the buddy drawer no longer edits the model (it is managed in Settings > model groups); the editing test(s) here were removed.
 
   it('keeps a long description inside the single editable field', () => {
     const long = 'x'.repeat(500);
@@ -794,8 +806,6 @@ describe('Bot settings profile consolidation', () => {
     await waitFor(() => expect(mocks.openPath).toHaveBeenCalledWith('/managed/bots/bot-1'));
   });
 
-  // #10216 unit: the actual settings entry must read without writing, explain
-  // missing identity, and finish an explicit retry without duplicate writes.
   it('shows the Git identity problem and retries only when requested', async () => {
     let finish!: (value: string) => void;
     mocks.projectRepository.mockResolvedValueOnce('needs-identity')
@@ -841,7 +851,7 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByRole('textbox', { name: 'bots.nameLabel' })).toBeNull();
   });
 
-  it('lists messaging platforms after capabilities and opens it from the home row or a deep link', () => {
+  it('lists messaging platforms after capabilities and opens it from the home row or a deep link', async () => {
     const view = renderSettings();
     const rows = screen
       .getAllByRole('button')
@@ -849,7 +859,7 @@ describe('Bot settings profile consolidation', () => {
       .filter((text) => text === 'bots.capabilities.title' || text === 'bots.channels.title');
     expect(rows).toEqual(['bots.capabilities.title', 'bots.channels.title']);
     fireEvent.click(screen.getByRole('button', { name: 'bots.channels.title' }));
-    expect(screen.getByTestId('bot-channels-page').textContent).toBe('bot-1');
+    expect((await screen.findByTestId('bot-channels-page')).textContent).toBe('bot-1');
     expect(screen.getByRole('heading', { name: 'bots.channels.title' })).toBeTruthy();
     view.unmount();
 
@@ -857,7 +867,7 @@ describe('Bot settings profile consolidation', () => {
       <BotSettings bot={bot()} initialPage="channels" onBack={vi.fn()} onOpenSession={vi.fn()} />,
       { wrapper: ConfirmDialogProvider },
     );
-    expect(screen.getByTestId('bot-channels-page')).toBeTruthy();
+    expect(await screen.findByTestId('bot-channels-page')).toBeTruthy();
   });
 
   it('keeps the current inner page and its draft when saving before navigation fails', async () => {
@@ -932,7 +942,6 @@ describe('Bot settings unified autosave', () => {
         mocks.defaultModelChain = [{ ...nextRoute, model: 'later-default' }];
         for (const listener of mocks.modelListeners) listener();
       });
-      // 2026-11-26 decision: no local model edit exists in the drawer, so it keeps following the newest default.
       expect(within(screen.getByTestId('bot-primary-model-controls')).getByTestId('current-model').textContent).toBe('later-default');
       expect((screen.getByLabelText('bots.nameLabel') as HTMLInputElement).value).toBe('Pending name');
       await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
@@ -966,7 +975,6 @@ describe('Bot settings unified autosave', () => {
       await vi.advanceTimersByTimeAsync(1600);
     });
     expect(mocks.updateBotProfile).toHaveBeenCalledTimes(1);
-    // Unedited identity and capabilities must not overwrite concurrent Bot updates.
     expect(mocks.updateBotProfile.mock.calls[0]?.[1]).toEqual({
       name: 'Release buddy',
       description: 'Own releases',
@@ -1069,14 +1077,12 @@ describe('settings text fields', () => {
     fireEvent.click(screen.getByRole('button', { name: 'bots.profile.title' }));
     const name = screen.getByRole('textbox', { name: 'bots.nameLabel' });
     const summary = screen.getByLabelText('bots.profile.summary');
-    // A save already scheduled before the composition still fires, without the pinyin.
     fireEvent.change(summary, { target: { value: 'Own releases' } });
     fireEvent.compositionStart(name);
     fireEvent.change(name, { target: { value: 'PR stewardni' } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
-    // An explicit flush in the middle of the composition is held to the same snapshot.
     fireEvent.blur(summary);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -1196,8 +1202,6 @@ describe('same-Bot capability updates while editing settings', () => {
     },
   );
 
-  // 2026-11-26 decision: the buddy drawer no longer edits the model (it is managed in Settings > model groups); the editing test(s) here were removed.
-
   it('uses the effective canonical fallback for every catalog despite a Claude primary', async () => {
     mocks.getSession.mockResolvedValue({ agentKind: 'cc', workingDir: '/bot/workspace', runtimeEffective: { agentKind: 'codex', model: 'codex-x', providerId: null, effort: 'medium', fastMode: false } });
     mocks.listCustomMcpServers.mockResolvedValue(sseCatalog('codex'));
@@ -1209,8 +1213,6 @@ describe('same-Bot capability updates while editing settings', () => {
     expect((screen.getByRole('switch', { name: /SSE Events/ }) as HTMLInputElement).disabled).toBe(true);
   });
 
-  // #15108: a local ACP companion's skill list uses the engine in the IPC response.
-  // A Pi compatibility catalog alone used to hide the plugin engine's Skills.
   it('loads selectable ACP skills while using the Pi toolset catalog', async () => {
     mocks.getSession.mockResolvedValue({ agentKind: 'acp', workingDir: '/bot/workspace' });
     mocks.listCustomMcpServers.mockResolvedValue({ agentKind: 'pi', engineKind: 'acp', servers: [] });
@@ -1272,7 +1274,6 @@ describe('same-Bot capability updates while editing settings', () => {
     let finishRefresh!: (result: CustomMcpListResult) => void;
     mocks.listCustomMcpServers.mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
     await act(async () => { mocks.onMcpChanged.mock.calls[0]![0](); });
-    // The old available catalog is invalidated immediately, while the selected ref stays removable.
     expect((screen.getByRole('switch', { name: /events/ }) as HTMLInputElement).disabled).toBe(false);
     await act(async () => { finishRefresh(change === 'deleted' ? { agentKind: 'claude-code', servers: [] }
       : { ...sseCatalog('claude-code'), servers: sseCatalog('claude-code').servers.map((entry) => ({ ...entry, available: false })) }); });
@@ -1334,8 +1335,6 @@ describe('same-Bot capability updates while editing settings', () => {
     expect(off).toHaveBeenCalledOnce();
   });
 
-  // 2026-11-26 decision: the buddy drawer no longer edits the model (it is managed in Settings > model groups); the editing test(s) here were removed.
-
   it('refreshes when the followed default model chain changes without reopening the panel', async () => {
     renderSettings();
     await openCapabilities();
@@ -1386,7 +1385,6 @@ describe('same-Bot capability updates while editing settings', () => {
     fireEvent.click(screen.getByRole('switch', { name }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(mocks.updateBotProfile).toHaveBeenLastCalledWith('bot-1', patch);
-    // Restore externally, then remove externally: re-adding must also be dirty.
     rerender({ ...selected, currentVersion: 3 });
     rerender({ ...empty, currentVersion: 4 });
     expect((screen.getByRole('switch', { name }) as HTMLButtonElement).getAttribute('aria-checked') === 'true').toBe(false);
@@ -1427,7 +1425,6 @@ describe('same-Bot capability updates while editing settings', () => {
     fireEvent.change(screen.getByLabelText('bots.profile.summary'), { target: { value: 'Own releases\n' } });
     await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
     expect(mocks.updateBotProfile).toHaveBeenLastCalledWith('bot-1', { description: 'Own releases' });
-    // The host stores the trimmed text; the field must not snap the caret back a line.
     view.rerender(<BotSettings bot={bot({ description: 'Own releases' })} onBack={view.onBack} onOpenSession={view.onOpenSession} />);
     await act(async () => {});
     expect((screen.getByLabelText('bots.profile.summary') as HTMLTextAreaElement).value).toBe('Own releases\n');
@@ -1485,11 +1482,11 @@ it('opens voice settings from the companion settings list and supports the dedic
   const companion = { ...bot(), canonicalSessionId: 'canonical-voice' };
   const view = render(<BotSettings bot={companion} onBack={vi.fn()} onOpenSession={vi.fn()} />, { wrapper: ConfirmDialogProvider });
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.settingsTitle' }));
-  expect(screen.getByTestId('companion-voice-settings').textContent).toBe(`${companion.id}:canonical-voice`);
+  expect((await screen.findByTestId('companion-voice-settings')).textContent).toBe(`${companion.id}:canonical-voice`);
   fireEvent.click(screen.getByRole('button', { name: 'bots.settingsBack' }));
   await waitFor(() => expect(screen.queryByTestId('companion-voice-settings')).toBeNull());
   expect(screen.getByRole('button', { name: 'bots.voiceMode.settingsTitle' })).toBe(document.activeElement);
   view.unmount();
   render(<BotSettings bot={companion} initialPage="voice" onBack={vi.fn()} onOpenSession={vi.fn()} />, { wrapper: ConfirmDialogProvider });
-  expect(screen.getByTestId('companion-voice-settings')).toBeTruthy();
+  expect(await screen.findByTestId('companion-voice-settings')).toBeTruthy();
 });

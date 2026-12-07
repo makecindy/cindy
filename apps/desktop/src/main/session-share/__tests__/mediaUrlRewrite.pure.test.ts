@@ -74,8 +74,6 @@ describe('parseImageUrl / extractLoosePath', () => {
   });
 
   it('buildLooseUrl escapes parens/quotes so collectMediaUrls sees the full url', () => {
-    // encodeURIComponent 不转义 ()!'*,URL_PATTERN 又以括号/引号为边界——
-    // 重建的 URL 必须整体落在安全字符集内,否则下次导出会被截断(bot 指出)。
     const trickyPath = "/Users/b/report (final) 'v2'!.pdf";
     const url = buildLooseUrl('xdt-file', trickyPath);
     expect(url).not.toMatch(/[()!'*]/);
@@ -117,7 +115,7 @@ describe('rewriteMediaUrls', () => {
 
   it('prefix-colliding urls rewrite longest-first without corrupting each other', () => {
     const shortUrl = 'xdt-file://local/?path=%2FUsers%2Fa%2Fdoc';
-    const longUrl = 'xdt-file://local/?path=%2FUsers%2Fa%2Fdoc2'; // shortUrl 是它的前缀
+    const longUrl = 'xdt-file://local/?path=%2FUsers%2Fa%2Fdoc2';
     const content = JSON.stringify({ a: shortUrl, b: longUrl });
     const rewritten = rewriteMediaUrls(content, {
       urlMap: new Map([
@@ -127,7 +125,6 @@ describe('rewriteMediaUrls', () => {
     });
     expect(rewritten).toContain('xdt-file://local/?path=%2Fnew%2Fdoc2');
     expect(rewritten).toContain('"a":"xdt-file://local/?path=%2Fnew%2Fdoc"');
-    // 长 URL 不应被短 URL 的替换撕成 `%2Fnew%2Fdoc` + 残尾 `2` 之外的错误形态
     expect(rewritten).not.toContain('%2FUsers%2Fa');
   });
 

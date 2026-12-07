@@ -15,8 +15,6 @@ import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBasel
 import { createScheduledModelScope, type ScheduledModelSelection } from '../scheduledModelSelection';
 import { withScheduledModelDispatch } from '../../remote-agent/controller/scheduledModelDispatch';
 
-// Execute the actual picker admission branches (local and agent-device), with
-// everything after admission represented by applyLive. No Electron bootstrap.
 let source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.Latest, true);
 const branches: string[] = [];
@@ -86,8 +84,6 @@ function visit(node: ts.Node) {
   ts.forEachChild(node, visit);
 }
 visit(source);
-// selectSameAgentModel moved verbatim into sessionRuntimeSelectionLanding.ts: the adapter is the function
-// createSelectSameAgentModel returns, with the same names (throwIpcError, applySessionRuntimeSelection).
 function landingSelectionAdapter(): string {
   const landing = ts.createSourceFile('sessionRuntimeSelectionLanding.ts',
     readFileSync(new URL('../sessionRuntimeSelectionLanding.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
@@ -103,17 +99,12 @@ function landingSelectionAdapter(): string {
   return adapter;
 }
 applySelectionAdapter = landingSelectionAdapter();
-// The agent-device branch runs in the shared Desktop/Host picker before the local branch.
 source = ts.createSourceFile('agentDeviceRuntimeSelection.ts',
   readFileSync(new URL('../agentDeviceRuntimeSelection.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 visit(source);
-// handleSetModel moved verbatim into sessionRuntimeSelectionApply.ts. Walking it after register.ts
-// collects its branches in the order they had there (everything else stays before its old place).
 source = ts.createSourceFile('sessionRuntimeSelectionApply.ts',
   readFileSync(new URL('../sessionRuntimeSelectionApply.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 visit(source);
-// updateSavedScheduledAxis and stagePendingUserRuntimeAxis moved verbatim into sessionRuntimeAxisSettings.ts
-// (register.ts calls their factories); walking it last takes those declarations, with the same names.
 source = ts.createSourceFile('sessionRuntimeAxisSettings.ts',
   readFileSync(new URL('../sessionRuntimeAxisSettings.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 visit(source);
@@ -238,8 +229,6 @@ describe('owner settings during an automatic turn', () => {
     await expect(update('s1', { fastMode: true }, assertCurrent)).rejects.toThrow(/Fast is unavailable for plugin engines/);
   });
 
-  // 2026-11-26: editing effort on a saved remote plugin-engine baseline or pending remote plugin-engine
-  // switch must admit against the remote computer rather than requiring the plugin locally.
   it('admits effort updates against a remote plugin-engine baseline and pending switch via remote admission', async () => {
     const baseline = { scopeId: 'run', agentKind: 'acp', agentDeviceId: 'studio', model: 'gemini-4',
       providerId: 'acp-plugin:agy:agy', effort: 'low', fastMode: false };
@@ -293,9 +282,6 @@ describe('owner settings during an automatic turn', () => {
   });
 });
 
-// Unit: stale UI axes must be admitted against the pending execution route,
-// before publishing or persisting a recovery tail. Previous send tests only
-// used target-compatible values and could not detect this bypass.
 describe('pending target axis admission', () => {
   const routes = ['cross-engine', 'remote', 'remote-same-agent', 'inherited-remote', 'return-local', 'recovery'] as const;
   it.each(routes.flatMap(route => ['effort', 'fastMode'].map(axis => ({ route, axis }))))(
@@ -355,13 +341,7 @@ describe('pending target axis admission', () => {
   });
 });
 
-// PR #6403 round 5: earlier closure tests pre-populated the intent and skipped
-// Renderer persistence. Exercise the real queue/lease and recovery boundary;
-// Renderer-to-IPC persistence is covered in the existing cross-file guard suite.
 describe('complete selection commit boundaries', () => {
-  // Unit #10271: run the actual account reader, route-move adapter and bootstrap
-  // override block. The old reader checked the saved model, while a stale Agent
-  // override then re-pinned startup; a different saved provider must survive.
   it.each(['saved-alias', 'temporary-alias'] as const)('hands off the effective route and preserves preferences (%s)', async mode => {
     const id = 'runtime-account-' + mode;
     const saved = { status: 'active', agentKind: 'codex', model: 'saved-model',
@@ -382,7 +362,6 @@ describe('complete selection commit boundaries', () => {
       expect(saved).toMatchObject({ model: 'saved-model', providerId: mode === 'saved-alias' ? 'openai' : 'saved-provider' });
       expect(persist).toHaveBeenCalledTimes(mode === 'saved-alias' ? 1 : 0);
       expect(setProvider).toHaveBeenCalledWith(id, 'openai');
-      // bootstrapSession starts the runtime through the shared step (no provider group here).
       const started: Parameters<typeof applySessionRuntimeOverrideForStart>[0] = { ...saved, id } as never;
       expect(applySessionRuntimeOverrideForStart(started, false)).toEqual(getSessionRuntimeControlSnapshot(id).effectiveOverride);
       expect(started).toMatchObject({ ...profile, providerId: 'openai' });
@@ -392,9 +371,6 @@ describe('complete selection commit boundaries', () => {
     } finally { clearSessionRuntimeControlState(id); }
   });
 
-  // Unit #10271: after the first fire migrates the task to account B, the saved
-  // alias still pins account A. Exercise two real lease acquisitions and prove
-  // the second fire never reapplies the alias, locally or on the same remote host.
   it.each([
     [null, 'openai', 'openai-old'], ['executor', 'openai', 'openai-old'],
     [null, 'openai-sub-target', 'openai-old'], ['executor', 'openai-sub-target', 'openai-old'],
@@ -451,8 +427,6 @@ describe('complete selection commit boundaries', () => {
     expect(saved.providerId).toBe(original);
   });
 
-  // 2026-11-13 (subscription-account-pools.md 合并与拿出由用户决定): a connection restored to its own
-  // account is an ordinary provider again, so the saved choice runs there instead of on OpenAI.
   it.each(['local-model-disabled', 'local-restored', 'local-wrong-target', 'remote-model-revoked', 'remote-not-alias', 'remote-wrong-target', 'remote-missing-target'] as const)(
     'retains original admission when a saved alias cannot follow the migrated task (%s)', async mode => {
       const device = mode.startsWith('local-') ? null : 'executor';
@@ -473,9 +447,6 @@ describe('complete selection commit boundaries', () => {
       expect(await resolve('migrated', selection)).toBe(selection);
     });
 
-  // Regression (unit): when a migrated local task restores to another engine/provider baseline
-  // between scheduled fires (or was left on the merged alias after a failed fire), resolve the
-  // merged alias to the canonical target via the task binding without weakening model grants.
   it.each([
     ['cross-engine-baseline', { agentKind: 'claude-code', providerId: 'anthropic', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-b', via: 'openai-sub-target' }, 'openai-sub-target'],
     ['stuck-on-alias', { agentKind: 'codex', providerId: 'openai-old', agentDeviceId: null }, 'openai-sub-target', { accountId: 'account-b', via: 'openai-sub-target' }, 'openai-sub-target'],
@@ -498,8 +469,6 @@ describe('complete selection commit boundaries', () => {
     expect(resolved.providerId).toBe(expectedProvider);
   });
 
-  // Unit #10271: execute the actual bootstrap preparation adapter, with no DB row
-  // for a new per-fire task. Existing tests covered only already-saved task sends.
   it.each(['fresh-blocked', 'fresh-healthy', 'existing-blocked'] as const)(
     'prepares only the current scheduled startup source (%s)', async mode => {
       const saved = { id: 'new-fire-id', agentKind: 'codex', model: 'gpt-5', providerId: 'openai-old' };
@@ -527,10 +496,6 @@ describe('complete selection commit boundaries', () => {
       expect(failover).toHaveBeenCalledTimes(mode === 'existing-blocked' ? 0 : 1);
     });
 
-  // Unit regression: the real direct-send lease used to return the saved legacy
-  // source after account recovery had moved the task. Scheduler startup then
-  // overwrote the recovered row with that stale source. Existing cases returned
-  // false from recovery and could not observe this route mismatch.
   it.each([false, true])('returns the admitted automation route without changing its saved selection (recovered: %s)', async recovered => {
     const saved: ScheduledModelSelection = { agentKind: 'codex', model: 'gpt-5',
       providerId: 'openai-old', effort: 'high', fastMode: false, agentDeviceId: 'executor' };
@@ -552,12 +517,6 @@ describe('complete selection commit boundaries', () => {
     } finally { lease.release(); }
   });
 
-  // 2026-10-23: the real direct-send adapter restored the owner's smaller
-  // window before applying the next automation. Existing tests covered picker
-  // intents only. Unit tier: preserve native history across repeated automation
-  // sends and restore the durable owner preference only for an ordinary send.
-  // PR #6831: legacy schedules have no complete selection, but still must
-  // preserve the native context before the runner applies their model override.
   it.each(['explicit', 'legacy', 'ordinary'])('applies only the next send route (%s)', async route => {
     const owner: ScheduledModelSelection = {
       agentKind: 'codex', model: 'owner-model', providerId: 'provider', effort: 'high', fastMode: false,
@@ -579,7 +538,6 @@ describe('complete selection commit boundaries', () => {
     };
     await createScheduledModelScope(deps).begin('scheduled-task');
     profile = automatic;
-    // A new scope instance also exercises a restart between turns.
     const recoverRenamedSessionModelOnSend = vi.fn(async () => {});
     const adapter = compile(directSendAdapter, {
       takeOverLocalAgentVisibleSession,
@@ -589,7 +547,6 @@ describe('complete selection commit boundaries', () => {
       applyPendingAgentSwitchIfIdle: vi.fn(), agentSwitchDeps: {},
       recoverRenamedSessionModelOnSend,
       applyScheduledProfile: apply, prepareUnhealthySessionForSend: vi.fn(async () => false),
-      // 发送边界的预算对账（register.ts）：本用例只关心路由选择，注入 no-op。
       reconcileSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
       replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
       appliedContextWindowBudgets: new Map<string, number | null>(),
@@ -598,7 +555,6 @@ describe('complete selection commit boundaries', () => {
     const directSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: adapter });
     const lease = await directSend('scheduled-task', undefined,
       route === 'explicit' ? automatic : undefined, route === 'legacy');
-    // The legacy runner applies its model later under this same lease.
     if (route === 'legacy') await apply('scheduled-task', automatic);
     if (typeof lease === 'function') lease();
     else lease.release();
@@ -607,9 +563,6 @@ describe('complete selection commit boundaries', () => {
     expect(baseline === null).toBe(route === 'ordinary');
     expect(recoverRenamedSessionModelOnSend).toHaveBeenCalledTimes(route === 'ordinary' ? 1 : 0);
 
-    // P1-1 regression: retry paths that call prepareUnhealthySessionForSend(id, retryOption)
-    // themselves under the lock pass skipPrepareUnhealthySession so the adapter does not run
-    // an unparameterized recovery first.
     if (route === 'ordinary') {
       const prepareSpy = vi.fn(async () => false);
       const skipAdapter = compile(directSendAdapter, {
@@ -630,9 +583,6 @@ describe('complete selection commit boundaries', () => {
     }
   });
 
-  // Unit: execute the production direct-send adapter with the real send lock.
-  // An input cancelled during lock admission must not restore/rebuild its task;
-  // existing queue tests always released the predecessor before cancellation.
   it.each(['waiting', 'preparing'] as const)('cancels direct-send %s without leaking its route lease', async phase => {
     const id = `cancelled-direct-send-${phase}`;
     const release = phase === 'waiting' ? await acquireSendToSessionLock(id) : () => {};
@@ -751,9 +701,6 @@ describe('complete selection commit boundaries', () => {
 });
 
 describe('Orca model-only picker intent admission', () => {
-  // PR #6403 P1: the composer already restores archived tasks, but Goal's
-  // direct-send lease did not. Execute the real lease, send boundary and model
-  // admission together; earlier picker tests stop before this boundary (unit).
   const directSendCases = ['archived', 'cross-engine', 'relocation', 'config', 'agent', 'restore-failed', 'cancelled'] as const;
   it.each(directSendCases)('handles archived direct-send selection: %s', async mode => {
     const row = { id: 's1', status: 'archived', agentKind: 'codex', model: 'old', providerId: 'provider', effort: 'low', fastMode: false,
@@ -867,7 +814,6 @@ describe('Orca model-only picker intent admission', () => {
         targetEffort: 'high', targetFastMode: true, targetContextWindow: onOtherDevice ? 200000 : undefined as number | undefined,
         confirmedContextWindow: 200000 as number | undefined,
         atomicSelection: { effort: 'high', fastMode: true },
-        // Both axes came from the user's atomic selection and were not staged.
         credentialSelectionAxes: { effort: true, fastMode: true },
         assertRuntimeOwnerCurrent: vi.fn(), assertSharedTaskCurrent: { admit: vi.fn() },
         assertAgentDeviceRouteUsable: vi.fn(), supersededByOwnerBoundary: () => false,
@@ -887,17 +833,11 @@ describe('Orca model-only picker intent admission', () => {
       expect(pending.get('s1')).toMatchObject({ sameAgentSelection: true, targetAgentKind: 'codex',
         model: 'new', providerId: 'provider', effort: 'high', fastMode: true });
       expect(changed).toHaveBeenCalledTimes(1);
-      // A deferred choice must not let Device Link overwrite the source route,
-      // including when this task's Agent runs on another computer.
       expect(bindings.markRemoteSettingPersistedInsideHandler).toHaveBeenCalledOnce();
       expect(applyLive).not.toHaveBeenCalled();
       expect(runtimeStatus.model).toBe('old');
       {
-        // PR #11071: remote restaging lost an already confirmed small window.
-        // The existing unit matrix only checked receipt inheritance locally.
         expect(pending.get('s1').confirmedContextWindow).toBe(200000);
-        // Axis-only restaging retains this route's receipt; a different route
-        // must not inherit acknowledgement from the previous selection.
         bindings.confirmedContextWindow = undefined;
         bindings.targetContextWindow = undefined;
         await run();
@@ -917,8 +857,6 @@ describe('Orca model-only picker intent admission', () => {
         expect(pending.get('s1')).not.toHaveProperty('confirmedContextWindow');
       }
       if (onOtherDevice) expect(bindings.assertAgentDeviceRouteUsable).toHaveBeenCalledWith('other', 'codex', 'new', 'provider');
-      // Use the real send boundary: a running turn keeps the intent, the next
-      // idle send applies it once instead of staging it again.
       let running = true;
       const deps = {
         pendingSwitches: { get: (id: string) => pending.get(id), clear: (id: string) => pending.delete(id) },
@@ -952,8 +890,6 @@ describe('Orca model-only picker intent admission', () => {
       expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false)).toBe(true);
       expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false, false)).toBe(false);
       expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true, false)).toBe(true);
-      // A trusted saved automation route is accepted only on the local,
-      // non-Orca path; it is not a remote/IPC-confirmable window receipt.
       expect(check({ source: 'agent' }, () => false, undefined, 200000, 200000, undefined, false, true, true)).toBe(true);
     }
   });

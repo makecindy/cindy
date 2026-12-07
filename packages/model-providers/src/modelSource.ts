@@ -1,10 +1,8 @@
-/** Connection-owned discovery identity. Never inherited through public model metadata. */
 export interface DiscoveredModelSource {
   kind: 'magpie';
   providerId: string;
   label?: string;
   discoveredName?: string;
-  /** Opaque Main-issued receipt, not a credential or model routing key. */
   snapshotId?: string;
 }
 
@@ -20,7 +18,6 @@ export function validDiscoveredModelSource(value: unknown): value is DiscoveredM
     && (s.snapshotId === undefined || text(s.snapshotId, 128));
 }
 
-/** magpie_label is the gateway's explicit protocol marker; owned_by alone is generic OpenAI. */
 export function discoveredMagpieSource(record: Record<string, unknown>): DiscoveredModelSource | undefined {
   if (!text(record.magpie_label, 4096) || !text(record.owned_by, 256)) return undefined;
   return {
@@ -30,7 +27,6 @@ export function discoveredMagpieSource(record: Record<string, unknown>): Discove
   };
 }
 
-/** Labels remain display-only; a free-form label never changes the source or wire identity. */
 export function modelSupplierLabel(source: DiscoveredModelSource | undefined): string | undefined {
   if (!validDiscoveredModelSource(source)) return undefined;
   const prefix = source.discoveredName && `${source.discoveredName} · `;

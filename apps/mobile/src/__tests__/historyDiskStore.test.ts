@@ -26,7 +26,6 @@ describe('history disk cache', () => {
     expect(late).not.toHaveBeenCalled();
     const small = { text: '\u0000中😀', values: [null, true, 1] };
     expect(historyValueBytes(small, 10000)).toBeGreaterThan(new TextEncoder().encode(JSON.stringify(small)).length);
-    // Tight UTF-8 accounting unlocks the full 8 MiB item budget instead of rejecting ~1.4 MiB ASCII text.
     const fiveMibAscii = 'a'.repeat(5 * 1024 * 1024);
     expect(historyValueBytes(fiveMibAscii, HISTORY_DISK_ITEM_BYTES)).toBeLessThanOrEqual(HISTORY_DISK_ITEM_BYTES);
     expect(historyValueBytes('a'.repeat(HISTORY_DISK_ITEM_BYTES + 1), HISTORY_DISK_ITEM_BYTES)).toBe(Infinity);
@@ -48,10 +47,8 @@ describe('history disk cache', () => {
     vi.mocked(h.io.read).mockClear();
     const restarted = new HistoryDiskStore(h.io, sha256);
     expect(await restarted.read('first', current)).toBe('hello');
-    expect(h.io.read).toHaveBeenCalledTimes(2); // index and requested body only
+    expect(h.io.read).toHaveBeenCalledTimes(2);
   });
-  // Disposable cache stores (default Infinity budget) must not rewrite the index just to
-  // touch LRU metadata; persistent document stores pass HISTORY_DISK_DOCUMENT_BUDGET_BYTES.
   it('reads cached conversations without index writes, but persists missing-file cleanup', async () => {
     const h = fixture();
     await h.cache.write('chat', 'saved conversation', current);
@@ -150,9 +147,6 @@ describe('history disk cache', () => {
     expect(await new HistoryDiskStore(h.io, sha256).read('s', current)).toBeNull();
     expect([...h.files.keys()]).toEqual(['index.json']);
   });
-  // Unit: a cold read must deliver the cached conversation before the write-dedup digest
-  // finishes. Existing restart coverage has no pending work; one legacy body and a held
-  // digest reproduce the delay seen in HistoryDiskStore.read during Android navigation.
   it('delivers cold cached history before hashing finishes and still deduplicates the next write', async () => {
     const h = fixture();
     const body = '{"messages":["cached"]}';
@@ -175,8 +169,6 @@ describe('history disk cache', () => {
     expect(await duplicate).toBe(true);
     expect(h.io.write).not.toHaveBeenCalled();
   });
-  // Unit: a held write digest must not block other reads or let a cleared body reappear.
-  // Upstream scoped-clear coverage holds a read, not a digest waiting outside the disk queue.
   it.each(['global', 'scoped'])('allows reads and %s cleanup while a write waits for its digest', async scope => {
     const h = fixture();
     await h.cache.write('other', 'cached', current);
@@ -225,7 +217,6 @@ describe('history disk cache', () => {
     const writesAfterFirst = vi.mocked(h.io.write).mock.calls.length;
     expect(await h.cache.write('s', '{"messages":["a"]}', current)).toBe(true);
     expect(vi.mocked(h.io.write).mock.calls.length).toBe(writesAfterFirst);
-    // Changing content writes a new view and updates index.json.
     expect(await h.cache.write('s', '{"messages":["a","b"]}', current)).toBe(true);
     expect(vi.mocked(h.io.write).mock.calls.length).toBeGreaterThan(writesAfterFirst);
     expect(await h.cache.read('s', current)).toBe('{"messages":["a","b"]}');
@@ -241,7 +232,6 @@ describe('history disk cache', () => {
     expect(restarted.peek('s')).toBeNull();
     vi.mocked(h.io.read).mockClear();
     expect(await restarted.has('s', current)).toBe(true);
-    // Only index.json was read, not the message body file.
     expect(vi.mocked(h.io.read)).toHaveBeenCalledExactlyOnceWith('index.json');
     expect(restarted.peek('s')).toBe(true);
 
@@ -252,7 +242,6 @@ describe('history disk cache', () => {
       await originalRemove(name);
     };
     const clearing = restarted.clear(key => key === 's');
-    // Immediately hidden synchronously before disk removal settles.
     expect(restarted.peek('s')).toBe(false);
     await vi.waitFor(() => expect(releaseRemove).toBeDefined());
     releaseRemove();
@@ -265,7 +254,6 @@ describe('history disk cache', () => {
     await h.cache.write('a', 'val-a', current);
     await h.cache.write('b', 'val-b', current);
 
-    // Hold an in-flight read on 'b' so queued has('a') and has('b') are pending ahead of clear('a').
     let releaseRead!: () => void;
     const originalRead = h.io.read;
     let held = false;
@@ -302,13 +290,11 @@ describe('history disk cache', () => {
       const h = fixture(HISTORY_DISK_DOCUMENT_BUDGET_BYTES);
       await h.cache.write('chat', 'saved', current);
       vi.mocked(h.io.write).mockClear();
-      // Repeated reads within the 5-minute throttle window do not rewrite index.json.
       for (let i = 0; i < 5; i += 1) {
         expect(await h.cache.read('chat', current)).toBe('saved');
       }
       expect(h.io.write).not.toHaveBeenCalled();
 
-      // Advancing past the throttle window returns cached content immediately without waiting for index.json IO.
       vi.advanceTimersByTime(6 * 60_000);
       let releaseIndexWrite!: () => void;
       const originalWrite = h.io.write;
@@ -323,7 +309,6 @@ describe('history disk cache', () => {
       await Promise.resolve();
       expect(h.io.write).toHaveBeenCalledWith('index.json', expect.any(String));
 
-      // An index.json write failure during deferred access update must never turn a cache hit into a miss.
       vi.advanceTimersByTime(6 * 60_000);
       h.io.write = vi.fn(async (name, text) => {
         if (name === 'index.json') throw new Error('disk temporarily busy');
@@ -350,7 +335,6 @@ describe('history disk cache', () => {
     await h.cache.write('a', 'old-a', current);
     await h.cache.write('b', 'old-b', current);
 
-    // Hold the first in-flight write (for 'b') on native IO, queue a write for 'a', then clear ONLY 'a'.
     let releaseB!: () => void;
     const originalWrite = h.io.write;
     let held = false;
@@ -363,7 +347,6 @@ describe('history disk cache', () => {
     });
     const writeB = h.cache.write('b', 'new-b', current);
     const writeA = h.cache.write('a', 'new-a', current);
-    // Let writeB enter io.write before scoped clear('a') runs.
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(releaseB).toBeTypeOf('function');
     const clearA = h.cache.clear(key => key === 'a');
@@ -379,7 +362,6 @@ describe('history disk cache', () => {
     try {
       vi.setSystemTime(new Date('2026-10-01T00:00:00Z'));
       const h = fixture(12);
-      // Pre-populate an entry with a future accessed timestamp so the new write sorts earlier.
       h.files.set('view-newer.json', '12345678');
       h.files.set('index.json', JSON.stringify({
         newer: { file: 'view-newer.json', bytes: 8, accessed: Date.now() + 60_000 },

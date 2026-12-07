@@ -107,8 +107,6 @@ describe('maker rewind IPC stop-then-rewind', () => {
     registerMakerRewindIpc();
   });
 
-  // Regression: a cold task used to fail NO_LIVE_QUERY until the user sent "ok".
-  // Real IPC entry, unit tier; existing stop/fence cases only exercised live tasks.
   it.each([MAKER_INVOKE.REWIND_PREVIEW, MAKER_INVOKE.REWIND_COMMIT])(
     'restores native history before %s, without another message', async (channel) => {
       let ready = false;

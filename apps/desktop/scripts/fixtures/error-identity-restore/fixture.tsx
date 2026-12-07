@@ -25,7 +25,6 @@ const messages: ChatMessage[] = [
   row('error-earlier', 'error', 'Earlier test failure'),
   row('reply', 'assistant', '已完成上一轮检查。'),
   { ...row('error-current', 'error', message), errorReason: 'turn-failed' },
-  // A later system row is why the old last-message-only fallback cannot deduplicate.
   { ...row('later-system', 'assistant', ''), systemCardType: 'auto-resume',
     systemCardData: { attempt: 1, maxAttempts: 3, sessionTotal: 1 } },
 ];

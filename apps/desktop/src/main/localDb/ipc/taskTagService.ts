@@ -17,10 +17,6 @@ export function createTaskTagService(ports: Pick<typeof BroadcastTap,
   const log = createLogger('taskTags');
   const { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent,
     tapWindowBroadcast, broadcastSessionPatched } = ports;
-/**
- * All surfaces share validation, transactions and owner-scoped task patches.
- * The Host supplies the tool scope separately from the incoming request.
- */
 async function executeTaskTags(
   request: TaskTagRequest,
   toolCaller?: DbTxArgsByName['taskTags.execute']['toolCaller'],
@@ -31,8 +27,6 @@ async function executeTaskTags(
     if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('[NOT_FOUND] Owner changed');
   };
   assertCurrent();
-  // Only known presets may claim a stable localized identity. Ordinary labels
-  // retain generated IDs, including labels with the same visible name.
   const preset =
     request.action === 'create' && request.presetId !== undefined
       ? TASK_TAG_PRESETS.find((tag) => tag.id === request.presetId)
@@ -70,7 +64,6 @@ async function executeTaskTags(
   }
   if (['create', 'update', 'delete', 'reorder', 'attach', 'detach'].includes(request.action)) {
     const payload = { tags: result.tags };
-    // A closed renderer must not turn an already committed write into a failed request.
     try {
       tapWindowBroadcast('local-db:task-tags:changed', payload, scope.ownerStamp);
     } catch {

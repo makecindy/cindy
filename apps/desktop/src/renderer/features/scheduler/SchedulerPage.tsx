@@ -1,42 +1,31 @@
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
-/**
- * SchedulerPage — /schedules 主路由（master-detail 改版）
- * ---------------------------------------------------------------------------
- * - 列表为空 → 居中 EmptyState（统一秒表图标 + 文案 + New Automation 按钮）
- * - 列表非空 → master-detail：
- *     左 TaskListPane (300w，按 lastFiredAt desc 排) + 右 RunHistoryPane (flex)
- *
- * 排序变化：从原"按状态分组(active/paused/expired)"改成"统一按 lastFiredAt 降序"
- * （用户对齐：列表更直观地看到"最近一次执行的任务"）。
- *
- * selectedId 维护：
- *   1. URL ?focus=<id> 命中 → 选中
- *   2. 已选项还在 sorted 里 → 保持
- *   3. 否则 → sorted 第一条
- *   被删 / 被过滤掉 → 自动回退到 sorted 第一条
- *
- * 切换选中 task 时 RunHistoryPane **不 remount**（无 key prop）：让内部 useRuns
- * 在 scheduleId 切换期间继续显示旧 runs，新数据到达再原子替换，避免空帧闪烁。
- * （旧实现加了 key={selectedId} 来"防止旧卡片残留"，但实际效果是切任务时整面板
- * 销毁重建，body 出现 hasLoaded=false 的空白帧 —— 用户感知是闪烁，反而更糟。
- * 现在跟 CLAUDE.md §12 对齐：先异步取数据，拿到再刷新显示。）
- *
- * 列表实时刷新：useSchedules 内部订阅 maker.schedule.onEvent，
- *   'changed' 触发 refresh（**禁** setInterval 轮询）。
- */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Timer } from 'lucide-react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { ChevronDown, Plus, RefreshCw, Sparkles, Timer, X } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
-import { scheduleToUserCreateInput } from './lib/scheduleFormLogic';
+import {
+  sanitizeDuplicateFormValues,
+  scheduleToUserCreateInput,
+} from './lib/scheduleFormLogic';
+import { makeFormFromSchedule } from './hooks/useScheduleForm';
+import { isUnknownRunNowOutcome } from './lib/runNowOutcome';
 import { cn } from '@/lib/utils';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { toast } from '@/lib/toast';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { normalizeWorkingDir } from '@/features/cc-agent/lib/projectGrouping';
+import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
 import type {
   Schedule,
   CreateScheduleInput,
@@ -48,16 +37,45 @@ import { parseSessionPrUrl, prStatusKey, type PrStatusResult } from '@cindy/make
 
 import { useHorizontalResize } from '@/hooks/useHorizontalResize';
 
-import { useSchedules } from './hooks/useSchedules';
+import { useMultiDeviceSchedules } from './hooks/useMultiDeviceSchedules';
 import { useDeleteScheduleWithSessions } from './hooks/useDeleteScheduleWithSessions';
-import { useScheduleUnreadRunCounts } from './hooks/useScheduleUnreadRunCounts';
+import {
+  markScopedSchedulesRead,
+  useMultiDeviceScheduleUnreadRunCounts,
+} from './hooks/useScheduleUnreadRunCounts';
 import { useRunNowBusyGuard } from './hooks/useRunNowBusyGuard';
 import { ScheduleFormDialog } from './components/ScheduleFormDialog';
+import { SchedulerDevicePicker } from './components/SchedulerDevicePicker';
 import { TemplateGallery } from './components/TemplateGallery';
-import { TaskListPane } from './components/TaskListPane';
+import {
+  TaskListPane,
+  flattenVisualScheduleKeys,
+  type TaskListDeviceSection,
+} from './components/TaskListPane';
 import { RunHistoryPane } from './components/RunHistoryPane';
-import type { StatusFilter } from './components/TaskListFilterPopover';
+import type { StatusFilter } from './lib/statusFilter';
 import { loadStatusFilter, persistStatusFilter } from './lib/statusFilterStorage';
+import {
+  loadDeviceScope,
+  persistDeviceScope,
+} from './lib/deviceScopeStorage';
+import {
+  ALL_SCHEDULE_DEVICES,
+  LOCAL_SCHEDULE_DEVICE,
+  createScheduleOnDevice,
+  deleteScheduleOnDevice,
+  getScheduleInflightCountOnDevice,
+  pauseScheduleOnDevice,
+  reconcileProjectAutomationOnDevice,
+  removeProjectAutomationOnDevice,
+  resumeScheduleOnDevice,
+  runNowScheduleOnDevice,
+  scheduleItemKey,
+  updateScheduleOnDevice,
+  upsertProjectAutomationOnDevice,
+  type ScopedSchedule,
+  type SchedulerDeviceScope,
+} from './lib/schedulerTransport';
 import {
   generateProjectScheduleId,
   projectAutomationConfigPath,
@@ -69,30 +87,44 @@ import {
   readPluginScheduleCreateIntent,
 } from './lib/pluginScheduleCreateIntent';
 
-
-/**
- * 排序：active 与 expired 同 rank（一次性已跑完的任务不再单独沉底，
- * 跟 active 一起按 lastFiredAt 混排，cell 自身的 "Once" tag 区分一次性任务），
- * paused 沉底；组内按 lastFiredAt desc，没跑过的落本组末尾，最后 updatedAt desc 稳定排序。
- *
- * filter 维度：'active' 桶现在 = active + expired，'paused' = paused，'all' = 全部。
- */
 const STATUS_RANK: Record<Schedule['status'], number> = {
   active: 0,
   expired: 0,
   paused: 1,
 };
 
-function sortByStatusThenLastRun(list: Schedule[]): Schedule[] {
+function sortByStatusThenLastRun(list: ScopedSchedule[]): ScopedSchedule[] {
   return [...list].sort((a, b) => {
-    const r = STATUS_RANK[a.status] - STATUS_RANK[b.status];
+    const r = STATUS_RANK[a.schedule.status] - STATUS_RANK[b.schedule.status];
     if (r !== 0) return r;
-    const aT = a.lastFiredAt ?? 0;
-    const bT = b.lastFiredAt ?? 0;
+    const aT = a.schedule.lastFiredAt ?? 0;
+    const bT = b.schedule.lastFiredAt ?? 0;
     if (aT !== bT) return bT - aT;
-    return b.updatedAt - a.updatedAt;
+    return b.schedule.updatedAt - a.schedule.updatedAt;
   });
 }
+
+interface FormModalState {
+  open: boolean;
+  editingItem: ScopedSchedule | null;
+  targetDeviceId: string | null;
+  lockDevice: boolean;
+  initialTemplate: ScheduleTemplate | null;
+  initialValues: Partial<ScheduleFormState> | null;
+  prefillWorkingDir: string | null;
+  pluginOrigin: { ghostId: string; ghostName: string } | null;
+}
+
+const CLOSED_FORM_STATE: FormModalState = {
+  open: false,
+  editingItem: null,
+  targetDeviceId: null,
+  lockDevice: false,
+  initialTemplate: null,
+  initialValues: null,
+  prefillWorkingDir: null,
+  pluginOrigin: null,
+};
 
 export function getFocusedScheduleStatusFilter(
   schedules: readonly Pick<Schedule, 'id' | 'status'>[],
@@ -106,56 +138,116 @@ export function getFocusedScheduleStatusFilter(
 
 export function SchedulerPage() {
   const { t } = useTranslation();
-  // useSchedules 内部还会在 'fired'/'completed' 事件下维护 runningById，
-  // 但 master-detail 改版后 running 视觉表达全在 right-pane 的 history card 上
-  // （首张 run 自带 Running chip + 脉冲点），左侧 cell 不再叠加 running 态指示，所以这里不解构。
-  const { schedules, runtimeSnapshot, loading, error, refresh } = useSchedules();
-  const { confirm, confirmThree } = useConfirmDialog();
-  const { requestDeleteSchedule, deleteScheduleDialog } = useDeleteScheduleWithSessions({
-    onDeleted: () => refresh(),
-  });
   const location = useLocation();
   const navigate = useNavigate();
 
-  // 跨 pane 共享的 runNow「派发窗口」busy 守卫：TaskListCell(行按钮) 与 RunHistoryPane
-  // (detail 按钮)共用同一份,防止同一 schedule 在派发窗口内被双发。守卫只覆盖"点击 →
-  // run 真正 fire"这段派发窗口,不覆盖整个 run 时长(详见 useRunNowBusyGuard)。
+  const params = useMemo(() => new URLSearchParams(location.search), [location.search]);
+  const urlDeviceParam = params.get('device');
+  const filterWorkingDir = params.get('workingDir');
+  const focusId = params.get('focus');
+  const editToken = params.get('edit');
+
+  const urlExplicitScope = useMemo<SchedulerDeviceScope | null>(() => {
+    if (urlDeviceParam?.trim()) return urlDeviceParam.trim();
+    if (focusId || filterWorkingDir) return LOCAL_SCHEDULE_DEVICE;
+    return null;
+  }, [filterWorkingDir, focusId, urlDeviceParam]);
+  const [savedScope, setSavedScope] = useState<SchedulerDeviceScope>(loadDeviceScope);
+  const [urlScopeOverride, setUrlScopeOverride] = useState<SchedulerDeviceScope | null>(
+    () => urlExplicitScope,
+  );
+  useEffect(() => {
+    setUrlScopeOverride(urlExplicitScope);
+  }, [urlExplicitScope]);
+
+  const rawScope = urlScopeOverride ?? savedScope;
+
   const {
-    busyIds: runNowBusyIds,
+    effectiveScope,
+    items,
+    localSchedules,
+    localLoading,
+    localError,
+    localDevice,
+    remoteDevices,
+    devicesLoaded,
+    runtimeSnapshotsByDevice,
+    refreshDevice,
+    refreshScope,
+    getCachedFullSchedule,
+    hydrateSchedule,
+  } = useMultiDeviceSchedules(rawScope);
+
+  const selectedRemoteDevice = useMemo(() => {
+    if (effectiveScope === LOCAL_SCHEDULE_DEVICE || effectiveScope === ALL_SCHEDULE_DEVICES) {
+      return null;
+    }
+    return remoteDevices.find((d) => d.deviceId === effectiveScope) ?? null;
+  }, [effectiveScope, remoteDevices]);
+
+  const selectableDevicesForForm = useMemo(
+    () =>
+      remoteDevices
+        .filter((d) => !d.revoked)
+        .map((d) => ({
+          deviceId: d.deviceId,
+          name: d.name,
+          platform: d.platform,
+          online: d.online,
+        })),
+    [remoteDevices],
+  );
+
+  const handleSelectDeviceScope = useCallback((next: SchedulerDeviceScope) => {
+    setUrlScopeOverride(null);
+    setSavedScope(next);
+    persistDeviceScope(next);
+    setSearchQuery('');
+  }, []);
+
+  const { confirm, confirmThree } = useConfirmDialog();
+  const { requestDeleteSchedule, deleteScheduleDialog } = useDeleteScheduleWithSessions({
+    onDeleted: ({ target }) => refreshDevice(target.deviceId ?? null),
+  });
+
+  const {
+    busyIds: runNowBusyKeys,
     begin: beginRunNowBusy,
     release: releaseRunNowBusy,
   } = useRunNowBusyGuard();
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editing, setEditing] = useState<Schedule | null>(null);
-  const [createInitialTemplate, setCreateInitialTemplate] = useState<ScheduleTemplate | null>(null);
-  const [createInitialValues, setCreateInitialValues] =
-    useState<Partial<ScheduleFormState> | null>(null);
-  // 项目分组"+"按钮的预填 workingDir：用户级 schedule，仅省去选项目目录这一步，
-  // 不强制写 schedules.json（要"提升为项目自动化"走右键菜单 promoteToProject）。
-  const [createPrefillWorkingDir, setCreatePrefillWorkingDir] = useState<string | null>(null);
-  // 本次创建面板是由哪个插件请求打开的(agent 槽 schedule 加档)。只做面板上的
-  // 来源标注 —— 让用户看清是谁请求建这条任务;不落库(见 pluginScheduleCreateIntent
-  // 里 ghostId 的注释:落库要新增 DB 列 + 不可回退的 migration)。
-  const [pluginScheduleOrigin, setPluginScheduleOrigin] = useState<{
-    ghostId: string;
-    ghostName: string;
-  } | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  // Status 筛选默认 'all'(默认展示全部任务,含 paused);用户在 popover 主动
-  // 切换后持久化,重进页面恢复上次选择(issue #75)。
+  const [formState, setFormState] = useState<FormModalState>(CLOSED_FORM_STATE);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(loadStatusFilter);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
+  const [hydratedSelected, setHydratedSelected] = useState<{
+    cacheKey: string;
+    schedule: Schedule;
+  } | null>(null);
   const [pausedPrBusy, setPausedPrBusy] = useState(false);
-  // 创建一个新 automation 后想自动选中它，但 selection useEffect 会在 sorted 还没
-  // 包含新 id 的那一帧把 selectedId 重置成 sorted[0]。用 ref 暂存 pending id，
-  // 等下一轮 sorted 刷新到含有该 id 时再 set，避免被覆盖。
-  const pendingSelectIdRef = useRef<string | null>(null);
-  const statusSyncedFocusIdRef = useRef<string | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const pendingSelectKeyRef = useRef<string | null>(null);
+  const statusSyncedFocusKeyRef = useRef<string | null>(null);
   const handledEditTokenRef = useRef<string | null>(null);
   const handledScheduleCreateRequestRef = useRef<string | null>(null);
+  const formHydrateSeqRef = useRef(0);
 
-  // 左侧任务列表 pane 拖拽 resize（与主侧边栏同套机制 → useHorizontalResize）
-  // 默认 300，min 240（保证 cell 标题不太早被截），max 480（与主侧边栏对齐）
+  const openForm = useCallback(
+    (patch: Partial<Omit<FormModalState, 'open'>>, opts?: { bumpSeq?: boolean }) => {
+      if (opts?.bumpSeq !== false) formHydrateSeqRef.current += 1;
+      setFormState({ ...CLOSED_FORM_STATE, ...patch, open: true });
+    },
+    [],
+  );
+
+  const closeForm = useCallback(() => {
+    formHydrateSeqRef.current += 1;
+    setFormState(CLOSED_FORM_STATE);
+  }, []);
+
   const {
     width: taskListWidth,
     isDragging: isResizing,
@@ -168,26 +260,97 @@ export function SchedulerPage() {
     maxWidth: 480,
   });
 
-  // URL filter：?workingDir=<dir> 只显示该 dir 下 schedule；?focus=<id> 默认选中
-  const params = useMemo(() => new URLSearchParams(location.search), [location.search]);
-  const filterWorkingDir = params.get('workingDir');
-  const focusId = params.get('focus');
-  const editToken = params.get('edit');
+  const targetFocusDeviceId = useMemo(() => {
+    const explicitDevice = urlDeviceParam?.trim() || null;
+    if (explicitDevice) {
+      return explicitDevice !== LOCAL_SCHEDULE_DEVICE && explicitDevice !== ALL_SCHEDULE_DEVICES
+        ? explicitDevice
+        : null;
+    }
+    if (focusId) {
+      return null;
+    }
+    return effectiveScope !== LOCAL_SCHEDULE_DEVICE && effectiveScope !== ALL_SCHEDULE_DEVICES
+      ? effectiveScope
+      : null;
+  }, [effectiveScope, focusId, urlDeviceParam]);
+
+  const matchFocusedItem = useCallback(
+    (list: readonly ScopedSchedule[]): ScopedSchedule | undefined => {
+      if (!focusId) return undefined;
+      if (targetFocusDeviceId) {
+        return list.find(
+          (item) => item.deviceId === targetFocusDeviceId && item.schedule.id === focusId,
+        );
+      }
+      if (!urlDeviceParam?.trim() || urlDeviceParam.trim() === LOCAL_SCHEDULE_DEVICE) {
+        return list.find((item) => item.deviceId === null && item.schedule.id === focusId);
+      }
+      return list.find((item) => item.schedule.id === focusId);
+    },
+    [focusId, targetFocusDeviceId, urlDeviceParam],
+  );
 
   useEffect(() => {
-    if (!focusId) {
-      statusSyncedFocusIdRef.current = null;
+    const focusCompositeKey = focusId ? `${targetFocusDeviceId ?? 'any'}:${focusId}` : null;
+    if (!focusCompositeKey) {
+      statusSyncedFocusKeyRef.current = null;
       return;
     }
-    if (statusSyncedFocusIdRef.current === focusId) return;
-    const focusedStatusFilter = getFocusedScheduleStatusFilter(schedules, focusId);
-    if (!focusedStatusFilter) return;
-    statusSyncedFocusIdRef.current = focusId;
-    // 只在当前 filter 确实会隐藏目标任务时才切换——'all' 已显示全部任务,
-    // 无需覆盖新用户的默认视图 (Codex P2)。
+    if (statusSyncedFocusKeyRef.current === focusCompositeKey) return;
+    const focused = matchFocusedItem(items);
+    if (!focused) return;
+    statusSyncedFocusKeyRef.current = focusCompositeKey;
+    const focusedStatusFilter: StatusFilter =
+      focused.schedule.status === 'paused' ? 'paused' : 'active';
     if (statusFilter === 'all' || statusFilter === focusedStatusFilter) return;
     setStatusFilter(focusedStatusFilter);
-  }, [focusId, schedules, statusFilter]);
+  }, [focusId, items, matchFocusedItem, statusFilter, targetFocusDeviceId]);
+
+  const hydrateItemForForm = useCallback(
+    async (
+      item: ScopedSchedule,
+      errorKey: 'scheduler.toast.actionFailed' | 'scheduler.toast.hydrateFailed',
+    ): Promise<Schedule | null> => {
+      const seq = ++formHydrateSeqRef.current;
+      const cached = getCachedFullSchedule(item.deviceId, item.schedule);
+      if (cached) return cached;
+      if (!item.deviceOnline) {
+        toast.info(t('scheduler.devicePicker.offlineActionHint'));
+        return null;
+      }
+      try {
+        const full = await hydrateSchedule(item.deviceId, item.schedule);
+        return formHydrateSeqRef.current === seq ? full : null;
+      } catch (err) {
+        if (formHydrateSeqRef.current === seq) {
+          toast.error(t(errorKey, { error: err instanceof Error ? err.message : String(err) }));
+        }
+        return null;
+      }
+    },
+    [getCachedFullSchedule, hydrateSchedule, t],
+  );
+
+  const openEditDialog = useCallback(
+    async (item: ScopedSchedule) => {
+      if (!item.deviceOnline) {
+        toast.info(t('scheduler.devicePicker.offlineActionHint'));
+        return;
+      }
+      const resolvedSchedule = await hydrateItemForForm(item, 'scheduler.toast.actionFailed');
+      if (!resolvedSchedule) return;
+      openForm(
+        {
+          targetDeviceId: item.deviceId,
+          lockDevice: true,
+          editingItem: { ...item, schedule: resolvedSchedule, summaryOnly: false },
+        },
+        { bumpSeq: false },
+      );
+    },
+    [hydrateItemForForm, openForm, t],
+  );
 
   useEffect(() => {
     if (!focusId || !editToken) {
@@ -195,21 +358,12 @@ export function SchedulerPage() {
       return;
     }
     if (handledEditTokenRef.current === editToken) return;
-    const focused = schedules.find((schedule) => schedule.id === focusId);
+    const focused = matchFocusedItem(items);
     if (!focused) return;
     handledEditTokenRef.current = editToken;
-    setCreatePrefillWorkingDir(null);
-    setCreateInitialTemplate(null);
-    setCreateInitialValues(null);
-    setPluginScheduleOrigin(null);
-    setEditing(focused);
-    setFormOpen(true);
-  }, [editToken, focusId, schedules]);
+    void openEditDialog(focused);
+  }, [editToken, focusId, items, matchFocusedItem, openEditDialog]);
 
-  // 插件请求新建自动化(agent 槽 schedule 加档):一次性导航意图 → 预填打开面板 →
-  // 用完立刻清掉 state。handledScheduleCreateRequestRef 防同一意图重复开面板。
-  // ⚠️ 这里只 setCreateInitialValues + 打开面板,**不创建任务**。落库仍然只发生在
-  // 用户点保存后走 handleSubmit —— 插件全程没有直接建任务的通道。
   useEffect(() => {
     const intent = readPluginScheduleCreateIntent(location.state);
     if (!intent || handledScheduleCreateRequestRef.current === intent.requestId) return;
@@ -218,190 +372,379 @@ export function SchedulerPage() {
       const path = `${location.pathname || '/cc-agent/scheduled'}${location.search}`;
       navigate(path, { replace: true, state: null });
     };
-    // 表单已经开着 → **不覆盖**,提示后把这次请求丢掉(review #1715 的 Codex P2)。
-    // ⚠️ PR 号写成 `review` 紧跟编号的语序不是随手排版:scheduler-ci-guard 的
-    // 色值白名单规则会把「井号 + 4 位数字」当成 RGBA 简写色值,它只豁免紧跟
-    // `PR ` / `review ` 的写法(见 scripts/scheduler-ci-guard.mjs)。
-    //
-    // 为什么不能直接往下走:ScheduleFormDialog 的 reset effect 依赖 initialValues 且
-    // 守卫只有 `if (!open) return`(components/ScheduleFormDialog.tsx 的那个 effect),
-    // 所以在表单已 open 时换一份 initialValues 会**静默 reset 掉用户正在填的内容**。
-    // 插件请求可以在任何时刻到达,这条路径是本 PR 打开的,必须由本 PR 兜住。
-    //
-    // 语义选"拒绝 + 提示"而不是"延后"或"弹确认":延后要引入待处理队列与过期判定,
-    // 弹确认会在用户填表中途再插一层模态——两者都比"让用户存完再点一次"更重。用户
-    // 输入绝不丢是硬要求,一次插件请求丢掉只需再点一次,代价不对称。
-    //
-    // 只可能在用户正停在自动化页时命中:formOpen 是本页 state,离开页面即卸载归 false。
-    if (formOpen) {
+    if (formState.open) {
       toast.warning(t('scheduler.toast.pluginDraftIgnoredFormOpen', { name: intent.ghostName }));
       consumeState();
       return;
     }
-    setCreatePrefillWorkingDir(null);
-    setCreateInitialTemplate(null);
-    setEditing(null);
-    setCreateInitialValues(buildPluginScheduleFormOverrides(intent));
-    setPluginScheduleOrigin({ ghostId: intent.ghostId, ghostName: intent.ghostName });
-    setFormOpen(true);
+    openForm({
+      targetDeviceId: null,
+      lockDevice: true,
+      initialValues: buildPluginScheduleFormOverrides(intent),
+      pluginOrigin: { ghostId: intent.ghostId, ghostName: intent.ghostName },
+    });
     consumeState();
-  }, [formOpen, location.pathname, location.search, location.state, navigate, t]);
+  }, [formState.open, location.pathname, location.search, location.state, navigate, openForm, t]);
 
-  // workingDir filter（URL ?workingDir=...）
   const scopedByDir = useMemo(() => {
-    if (!filterWorkingDir) return schedules;
+    if (!filterWorkingDir) return items;
     const target = normalizeWorkingDir(filterWorkingDir);
-    return schedules.filter((s) => normalizeWorkingDir(s.workingDir ?? null) === target);
-  }, [schedules, filterWorkingDir]);
+    return items.filter(
+      (item) => normalizeWorkingDir(item.schedule.workingDir ?? null) === target,
+    );
+  }, [items, filterWorkingDir]);
 
   const pausedPrSchedules = useMemo(
-    () => scopedByDir.filter((s) => s.status === 'paused' && schedulePrTriggers(s).length > 0),
+    () =>
+      scopedByDir.filter(
+        (item) =>
+          item.deviceOnline &&
+          item.schedule.status === 'paused' &&
+          schedulePrTriggers(item.schedule).length > 0,
+      ),
     [scopedByDir],
   );
 
   const filtered = useMemo(() => {
     let list = scopedByDir;
     if (statusFilter === 'active') {
-      // 'active' 桶视觉上含 expired —— 一次性已跑完的任务不再单独成桶，
-      // 跟正常 active 一起展示，cell 上靠 "Once" tag 区分。
-      list = list.filter((s) => s.status === 'active' || s.status === 'expired');
+      list = list.filter(
+        (item) => item.schedule.status === 'active' || item.schedule.status === 'expired',
+      );
     } else if (statusFilter !== 'all') {
-      list = list.filter((s) => s.status === statusFilter);
+      list = list.filter((item) => item.schedule.status === statusFilter);
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter((item) => {
+        const s = item.schedule;
+        return (
+          s.name.toLowerCase().includes(q) ||
+          (s.workingDir?.toLowerCase().includes(q) ?? false) ||
+          (s.prompt?.toLowerCase().includes(q) ?? false) ||
+          (item.deviceName?.toLowerCase().includes(q) ?? false)
+        );
+      });
     }
     return list;
-  }, [scopedByDir, statusFilter]);
+  }, [scopedByDir, searchQuery, statusFilter]);
 
   const sorted = useMemo(() => sortByStatusThenLastRun(filtered), [filtered]);
 
-  // selectedId 维护：pending(刚创建的) > focus > 已选未失效 > 列表头条 > null
   useEffect(() => {
     if (sorted.length === 0) {
-      setSelectedId(null);
+      setSelectedKey(null);
       return;
     }
-    const pending = pendingSelectIdRef.current;
-    if (pending && sorted.some((s) => s.id === pending)) {
-      pendingSelectIdRef.current = null;
-      setSelectedId(pending);
+    const pending = pendingSelectKeyRef.current;
+    if (pending && sorted.some((item) => item.key === pending)) {
+      pendingSelectKeyRef.current = null;
+      setSelectedKey(pending);
       return;
     }
-    if (focusId && sorted.some((s) => s.id === focusId)) {
-      setSelectedId(focusId);
+    const focused = matchFocusedItem(sorted);
+    if (focused) {
+      setSelectedKey(focused.key);
       return;
     }
-    setSelectedId((prev) => {
-      if (prev && sorted.some((s) => s.id === prev)) return prev;
-      return sorted[0].id;
+    setSelectedKey((prev) => {
+      if (prev && sorted.some((item) => item.key === prev)) return prev;
+      return sorted[0].key;
     });
-  }, [sorted, focusId]);
+  }, [sorted, matchFocusedItem]);
 
   const selected = useMemo(
-    () => sorted.find((s) => s.id === selectedId) ?? null,
-    [sorted, selectedId],
+    () => sorted.find((item) => item.key === selectedKey) ?? null,
+    [sorted, selectedKey],
   );
-  const unreadRunCounts = useScheduleUnreadRunCounts(sorted);
 
-  // 仅用户在 TaskListFilterPopover 主动切换时持久化;focus 同步 / 新建任务的
-  // 程序性 setStatusFilter 不写入,避免覆盖用户偏好(详见 statusFilterStorage)。
+  useEffect(() => {
+    if (!selected || !selected.summaryOnly || !selected.deviceId) {
+      setHydratedSelected(null);
+      return;
+    }
+    const cacheKey = `${selected.key}:${selected.schedule.updatedAt}`;
+    const cached = getCachedFullSchedule(selected.deviceId, selected.schedule);
+    if (cached) {
+      setHydratedSelected((prev) =>
+        prev?.cacheKey === cacheKey ? prev : { cacheKey, schedule: cached },
+      );
+      return;
+    }
+    if (!selected.deviceOnline) {
+      setHydratedSelected(null);
+      return;
+    }
+    if (hydratedSelected?.cacheKey === cacheKey) return;
+    let cancelled = false;
+    void hydrateSchedule(selected.deviceId, selected.schedule)
+      .then((full) => {
+        if (cancelled) return;
+        setHydratedSelected({ cacheKey, schedule: full });
+      })
+      .catch(() => {
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [getCachedFullSchedule, hydrateSchedule, hydratedSelected?.cacheKey, selected]);
+
+  const selectedSchedule = useMemo(() => {
+    if (!selected) return null;
+    if (!selected.summaryOnly) return selected.schedule;
+    const cacheKey = `${selected.key}:${selected.schedule.updatedAt}`;
+    return hydratedSelected?.cacheKey === cacheKey ? hydratedSelected.schedule : selected.schedule;
+  }, [hydratedSelected, selected]);
+
+  const unreadRunCounts = useMultiDeviceScheduleUnreadRunCounts(items);
+
+  const deviceSections = useMemo<TaskListDeviceSection[] | undefined>(() => {
+    if (effectiveScope !== ALL_SCHEDULE_DEVICES) return undefined;
+    const byDeviceKey = new Map<string, ScopedSchedule[]>();
+    for (const item of sorted) {
+      const k = item.deviceId ?? LOCAL_SCHEDULE_DEVICE;
+      const bucket = byDeviceKey.get(k);
+      if (bucket) bucket.push(item);
+      else byDeviceKey.set(k, [item]);
+    }
+    const sections: TaskListDeviceSection[] = [
+      {
+        sectionKey: LOCAL_SCHEDULE_DEVICE,
+        deviceId: null,
+        name: localDevice.name
+          ? t('scheduler.devicePicker.thisComputerNamed', { name: localDevice.name })
+          : t('scheduler.devicePicker.thisComputer'),
+        platform: localDevice.platform,
+        online: true,
+        loading: localLoading,
+        loadedOnce: !localLoading,
+        error: localError,
+        items: byDeviceKey.get(LOCAL_SCHEDULE_DEVICE) ?? [],
+      },
+    ];
+    for (const device of remoteDevices) {
+      if (device.revoked) continue;
+      const deviceItems = byDeviceKey.get(device.deviceId) ?? [];
+      if (!device.online && deviceItems.length === 0) continue;
+      sections.push({
+        sectionKey: device.deviceId,
+        deviceId: device.deviceId,
+        name: device.name,
+        platform: device.platform,
+        online: device.online,
+        loading: device.loading,
+        loadedOnce: device.loadedOnce,
+        error: device.error,
+        items: deviceItems,
+      });
+    }
+    return sections;
+  }, [effectiveScope, localDevice, localError, localLoading, remoteDevices, sorted, t]);
+
+  const visualOrderKeys = useMemo(
+    () =>
+      flattenVisualScheduleKeys(sorted, effectiveScope === ALL_SCHEDULE_DEVICES, deviceSections),
+    [deviceSections, effectiveScope, sorted],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (formState.open || templatesOpen) return;
+      const target = e.target as HTMLElement | null;
+      const isTextInput =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable === true;
+
+      if (e.key === 'Escape') {
+        if (searchQuery) {
+          e.preventDefault();
+          setSearchQuery('');
+          return;
+        }
+        if (target === searchInputRef.current) {
+          searchInputRef.current?.blur();
+        }
+        return;
+      }
+      if (isTextInput || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === '/') {
+        if (searchInputRef.current) {
+          e.preventDefault();
+          searchInputRef.current.focus();
+          searchInputRef.current.select();
+        }
+        return;
+      }
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && visualOrderKeys.length > 0) {
+        e.preventDefault();
+        const idx = selectedKey ? visualOrderKeys.indexOf(selectedKey) : -1;
+        const nextIdx =
+          idx < 0
+            ? 0
+            : e.key === 'ArrowDown'
+              ? (idx + 1) % visualOrderKeys.length
+              : (idx - 1 + visualOrderKeys.length) % visualOrderKeys.length;
+        setSelectedKey(visualOrderKeys[nextIdx]!);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [formState.open, searchQuery, selectedKey, templatesOpen, visualOrderKeys]);
+
   const handleStatusFilterChange = useCallback((v: StatusFilter) => {
     setStatusFilter(v);
     persistStatusFilter(v);
   }, []);
 
+  const defaultCreateTargetDeviceId = selectedRemoteDevice?.online
+    ? selectedRemoteDevice.deviceId
+    : null;
+
   const handleCreate = useCallback(() => {
-    setCreatePrefillWorkingDir(null);
-    setCreateInitialTemplate(null);
-    setCreateInitialValues(null);
-    setPluginScheduleOrigin(null);
-    setEditing(null);
-    setFormOpen(true);
-  }, []);
+    openForm({ targetDeviceId: defaultCreateTargetDeviceId });
+  }, [defaultCreateTargetDeviceId, openForm]);
 
-  const handleCreateFromTemplate = useCallback((template: ScheduleTemplate) => {
-    setCreatePrefillWorkingDir(null);
-    setCreateInitialTemplate(template);
-    setCreateInitialValues(null);
-    setPluginScheduleOrigin(null);
-    setEditing(null);
-    setFormOpen(true);
-  }, []);
+  const handleCreateFromTemplate = useCallback(
+    (template: ScheduleTemplate) => {
+      openForm({
+        targetDeviceId: defaultCreateTargetDeviceId,
+        initialTemplate: template,
+      });
+    },
+    [defaultCreateTargetDeviceId, openForm],
+  );
 
-  const handleEdit = useCallback((s: Schedule) => {
-    setCreatePrefillWorkingDir(null);
-    setCreateInitialTemplate(null);
-    setCreateInitialValues(null);
-    setPluginScheduleOrigin(null);
-    setEditing(s);
-    setFormOpen(true);
-  }, []);
+  const handleDuplicate = useCallback(
+    async (item: ScopedSchedule) => {
+      const full = await hydrateItemForForm(item, 'scheduler.toast.hydrateFailed');
+      if (!full) return;
+      const targetDeviceId = item.deviceOnline ? item.deviceId : null;
+      const crossDevice = targetDeviceId !== item.deviceId;
+      const duplicateValues = sanitizeDuplicateFormValues(
+        makeFormFromSchedule(full),
+        t('scheduler.duplicate.nameCopy', { name: full.name }),
+        crossDevice,
+      );
+      openForm(
+        {
+          targetDeviceId,
+          initialValues: duplicateValues,
+        },
+        { bumpSeq: false },
+      );
+    },
+    [hydrateItemForForm, openForm, t],
+  );
 
-  const handleCreateProjectSchedule = useCallback((workingDir: string) => {
-    setEditing(null);
-    setCreateInitialTemplate(null);
-    setCreateInitialValues(null);
-    setPluginScheduleOrigin(null);
-    setCreatePrefillWorkingDir(workingDir);
-    setFormOpen(true);
-  }, []);
+  const handleMarkAllRead = useCallback(async () => {
+    if (markingAllRead) return;
+    setMarkingAllRead(true);
+    try {
+      const result = await markScopedSchedulesRead(sorted, unreadRunCounts);
+      if (result.processed > 0 && result.failed > 0) {
+        toast.warning(
+          t('scheduler.toast.markAllReadPartial', {
+            processed: result.processed,
+            failed: result.failed,
+          }),
+        );
+      } else if (result.processed > 0) {
+        toast.success(t('scheduler.toast.markedAllRead'));
+      } else if (result.failed > 0) {
+        toast.error(t('scheduler.toast.markAllReadFailed'));
+      }
+    } finally {
+      setMarkingAllRead(false);
+    }
+  }, [markingAllRead, sorted, t, unreadRunCounts]);
+
+  const handleCreateProjectSchedule = useCallback(
+    (workingDir: string, deviceId: string | null) => {
+      openForm({
+        targetDeviceId: deviceId,
+        lockDevice: true,
+        prefillWorkingDir: workingDir,
+      });
+    },
+    [openForm],
+  );
 
   const handleSubmit = useCallback(
-    async (input: CreateScheduleInput | UpdateScheduleInput, isEdit: boolean) => {
-      if (isEdit && editing) {
-        await window.electronAPI.maker.schedule.update(editing.id, input);
+    async (
+      input: CreateScheduleInput | UpdateScheduleInput,
+      isEdit: boolean,
+      targetDeviceId: string | null = formState.targetDeviceId,
+    ) => {
+      if (isEdit && formState.editingItem) {
+        await updateScheduleOnDevice(
+          formState.editingItem.deviceId,
+          formState.editingItem.schedule.id,
+          input,
+        );
         toast.success(t('scheduler.toast.updated'));
-      } else {
-        const created = (await window.electronAPI.maker.schedule.create(
-          input as CreateScheduleInput,
-        )) as Schedule;
-        toast.success(t('scheduler.toast.created'));
-        // 新建的 automation 默认 status='active'，跟默认 statusFilter 一致；
-        // 若用户当前在 paused/expired 视图，切回 active 以确保新条目可见。
-        if (statusFilter !== 'all' && statusFilter !== 'active') {
-          setStatusFilter('active');
-        }
-        pendingSelectIdRef.current = created.id;
+        void refreshDevice(formState.editingItem.deviceId);
+        return;
       }
-      // 'changed' 事件会触发 useSchedules.refresh；这里再手工兜底一次防丢
-      void refresh();
+      const created = await createScheduleOnDevice(
+        targetDeviceId,
+        input as CreateScheduleInput,
+      );
+      toast.success(t('scheduler.toast.created'));
+      if (statusFilter !== 'all' && statusFilter !== 'active') {
+        setStatusFilter('active');
+      }
+      pendingSelectKeyRef.current = scheduleItemKey(targetDeviceId, created.id);
+      const targetScope: SchedulerDeviceScope = targetDeviceId ?? LOCAL_SCHEDULE_DEVICE;
+      if (effectiveScope !== ALL_SCHEDULE_DEVICES && effectiveScope !== targetScope) {
+        setUrlScopeOverride(null);
+        setSavedScope(targetScope);
+        persistDeviceScope(targetScope);
+      }
+      void refreshDevice(targetDeviceId);
     },
-    [editing, refresh, statusFilter, t],
+    [effectiveScope, formState.editingItem, formState.targetDeviceId, refreshDevice, statusFilter, t],
   );
 
   const handleRunNow = useCallback(
-    async (s: Schedule) => {
-      // begin 同步门控：已在派发窗口内(begin 返回 false)直接忽略，防止首帧 setState
-      // 重渲染前的双击/并发点击。
-      if (!beginRunNowBusy(s.id)) return;
+    async (item: ScopedSchedule) => {
+      if (!item.deviceOnline) {
+        toast.info(t('scheduler.devicePicker.offlineActionHint'));
+        return;
+      }
+      if (!beginRunNowBusy(item.key)) return;
       try {
-        // 注意：这个 promise 要等 run 跑完才 resolve —— busy 的正常释放走 'fired' 事件
-        // (见 useRunNowBusyGuard 内的 onEvent 订阅)，不在这里。
-        await window.electronAPI.maker.schedule.runNow(s.id);
+        await runNowScheduleOnDevice(item.deviceId, item.schedule.id);
       } catch (e) {
-        toast.error(
-          t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
-        );
+        if (isUnknownRunNowOutcome(e)) {
+          toast.info(t('scheduler.toast.runOutcomeUnknown'));
+        } else {
+          toast.error(
+            t('scheduler.toast.runFailed', { error: e instanceof Error ? e.message : String(e) }),
+          );
+        }
       } finally {
-        // 安全网：catch 路径（fire 前抛错，'fired' 不会到达）在此首次 release；正常路径
-        // 若 IPC 事件通道偶发丢包导致 'fired'/终态均未到达，release 仍会在 promise settle
-        // 后兜底执行。guard 已 release 时本调用为 no-op（幂等）。
-        releaseRunNowBusy(s.id);
+        releaseRunNowBusy(item.key);
       }
     },
     [t, beginRunNowBusy, releaseRunNowBusy],
   );
 
   const handleTogglePause = useCallback(
-    async (s: Schedule) => {
+    async (item: ScopedSchedule) => {
+      if (!item.deviceOnline) {
+        toast.info(t('scheduler.devicePicker.offlineActionHint'));
+        return;
+      }
+      const s = item.schedule;
       try {
         if (s.status === 'paused') {
-          await window.electronAPI.maker.schedule.resume(s.id);
+          await resumeScheduleOnDevice(item.deviceId, s.id);
+          void refreshDevice(item.deviceId);
           return;
         }
-        // pause 路径:有 in-flight 时弹合并文案确认 —— "暂停将立即停止 N 次正在进行的执行"。
-        // 无 in-flight 时跳过 confirm 保持原 UX(用户主动点暂停不需要二次确认)。
-        const inflight = await window.electronAPI.maker.schedule
-          .getInflightCount(s.id)
-          .catch(() => 0);
+        const inflight = await getScheduleInflightCountOnDevice(item.deviceId, s.id).catch(() => 0);
         if (inflight > 0) {
           const ok = await confirm({
             title: t('scheduler.confirm.pause.title', { name: s.name }),
@@ -411,34 +754,47 @@ export function SchedulerPage() {
           });
           if (!ok) return;
         }
-        await window.electronAPI.maker.schedule.pause(s.id);
+        await pauseScheduleOnDevice(item.deviceId, s.id);
+        void refreshDevice(item.deviceId);
       } catch (e) {
         toast.error(
           t('scheduler.toast.actionFailed', { error: e instanceof Error ? e.message : String(e) }),
         );
       }
     },
-    [confirm, t],
+    [confirm, refreshDevice, t],
   );
 
-  // 双击 cell 改名：与 SessionItem 同款 — 走通用的 schedule.update({ name })
-  // 引擎 update 后会广播 'changed'，useSchedules 自动刷新，无需手动 refresh。
   const handleRename = useCallback(
-    async (s: Schedule, newName: string) => {
+    async (item: ScopedSchedule, newName: string) => {
+      if (!item.deviceOnline) {
+        toast.info(t('scheduler.devicePicker.offlineActionHint'));
+        return;
+      }
       try {
-        await window.electronAPI.maker.schedule.update(s.id, { name: newName });
+        await updateScheduleOnDevice(item.deviceId, item.schedule.id, { name: newName });
+        void refreshDevice(item.deviceId);
       } catch (e) {
         toast.error(
           t('scheduler.toast.renameFailed', { error: e instanceof Error ? e.message : String(e) }),
         );
       }
     },
-    [t],
+    [refreshDevice, t],
   );
 
   const handleOpenProjectConfig = useCallback(
-    async (workingDir: string) => {
+    async (workingDir: string, deviceId: string | null) => {
       const filePath = projectAutomationConfigPath(workingDir);
+      if (deviceId) {
+        try {
+          await navigator.clipboard.writeText(filePath);
+          toast.success(t('scheduler.detail.remotePathCopied'));
+        } catch {
+          toast.error(t('scheduler.detail.remotePathCopyFailed'));
+        }
+        return;
+      }
       try {
         const result = await window.electronAPI.openPath(filePath);
         if (shouldShowOpenPathError(result))
@@ -451,65 +807,67 @@ export function SchedulerPage() {
   );
 
   const handleReloadProject = useCallback(
-    async (workingDir: string) => {
+    async (workingDir: string, deviceId: string | null) => {
       try {
-        await window.electronAPI.maker.projectAutomation.reconcile({ workingDir });
-        void refresh();
+        await reconcileProjectAutomationOnDevice(deviceId, { workingDir });
+        void refreshDevice(deviceId);
       } catch (e) {
         toast.error(e instanceof Error ? e.message : String(e));
       }
     },
-    [refresh],
+    [refreshDevice],
   );
 
   const handlePromoteToProject = useCallback(
-    async (s: Schedule) => {
+    async (item: ScopedSchedule) => {
+      const s = item.schedule;
       if (!s.workingDir) {
         toast.warning(t('scheduler.list.promote.noWorkingDir'));
         return;
       }
       try {
-        await window.electronAPI.maker.projectAutomation.upsertSchedule({
+        const full = item.deviceId && item.summaryOnly
+          ? await hydrateSchedule(item.deviceId, s)
+          : s;
+        await upsertProjectAutomationOnDevice(item.deviceId, {
           workingDir: s.workingDir,
-          config: scheduleToProjectConfig(s, generateProjectScheduleId()),
+          config: scheduleToProjectConfig(full, generateProjectScheduleId()),
         });
-        await window.electronAPI.maker.schedule.delete(s.id);
-        void refresh();
+        await deleteScheduleOnDevice(item.deviceId, s.id);
+        void refreshDevice(item.deviceId);
         toast.success(t('scheduler.list.promote.success'));
       } catch (e) {
         toast.error(e instanceof Error ? e.message : String(e));
       }
     },
-    [refresh, t],
+    [hydrateSchedule, refreshDevice, t],
   );
 
-  const handleEditProjectSchedule = useCallback((s: Schedule) => {
-    setCreatePrefillWorkingDir(null);
-    setCreateInitialTemplate(null);
-    setPluginScheduleOrigin(null);
-    setEditing(s);
-    setFormOpen(true);
-  }, []);
-
   const handleCloneToUser = useCallback(
-    async (s: Schedule) => {
+    async (item: ScopedSchedule) => {
+      const s = item.schedule;
       try {
-        await window.electronAPI.maker.schedule.create(
-          scheduleToUserCreateInput(s, {
-            name: t('scheduler.list.cloneToUser.namePrefix', { name: s.name }),
+        const full = item.deviceId && item.summaryOnly
+          ? await hydrateSchedule(item.deviceId, s)
+          : s;
+        await createScheduleOnDevice(
+          item.deviceId,
+          scheduleToUserCreateInput(full, {
+            name: t('scheduler.list.cloneToUser.namePrefix', { name: full.name }),
           }),
         );
-        void refresh();
+        void refreshDevice(item.deviceId);
         toast.success(t('scheduler.list.cloneToUser.success'));
       } catch (e) {
         toast.error(e instanceof Error ? e.message : String(e));
       }
     },
-    [refresh, t],
+    [hydrateSchedule, refreshDevice, t],
   );
 
   const handleRemoveProjectSchedule = useCallback(
-    async (s: Schedule) => {
+    async (item: ScopedSchedule) => {
+      const s = item.schedule;
       if (!s.workingDir || !s.projectConfigId) return;
       const result = await confirmThree({
         title: t('scheduler.list.removeProject.confirmTitle'),
@@ -521,13 +879,16 @@ export function SchedulerPage() {
       if (result === 'cancel') return;
       try {
         if (result === 'tertiary') {
-          await window.electronAPI.maker.schedule.create(scheduleToUserCreateInput(s));
+          const full = item.deviceId && item.summaryOnly
+            ? await hydrateSchedule(item.deviceId, s)
+            : s;
+          await createScheduleOnDevice(item.deviceId, scheduleToUserCreateInput(full));
         }
-        await window.electronAPI.maker.projectAutomation.removeSchedule({
+        await removeProjectAutomationOnDevice(item.deviceId, {
           workingDir: s.workingDir,
           id: s.projectConfigId,
         });
-        void refresh();
+        void refreshDevice(item.deviceId);
         if (result === 'tertiary') {
           toast.success(t('scheduler.list.removeProject.demoteSuccess'));
         }
@@ -535,23 +896,28 @@ export function SchedulerPage() {
         toast.error(e instanceof Error ? e.message : String(e));
       }
     },
-    [confirmThree, refresh, t],
+    [confirmThree, hydrateSchedule, refreshDevice, t],
   );
 
   const handleDelete = useCallback(
-    (s: Schedule) => {
-      // Bot automation has a dedicated lifecycle/API. Keep this defensive
-      // guard even though the generic list filters bot-owned schedules.
+    (item: ScopedSchedule) => {
+      const s = item.schedule;
       if (s.source === 'bot') return;
+      if (!item.deviceOnline) {
+        toast.info(t('scheduler.devicePicker.offlineActionHint'));
+        return;
+      }
       requestDeleteSchedule({
         id: s.id,
         name: s.name,
+        deviceId: item.deviceId,
         source: s.source,
         workingDir: s.workingDir ?? undefined,
         projectConfigId: s.projectConfigId ?? undefined,
+        targetSessionId: s.targetSessionId,
       });
     },
-    [requestDeleteSchedule],
+    [requestDeleteSchedule, t],
   );
 
   const handleResumeAllPausedPrs = useCallback(async () => {
@@ -569,7 +935,7 @@ export function SchedulerPage() {
     setPausedPrBusy(true);
     try {
       const results = await Promise.allSettled(
-        targets.map((s) => window.electronAPI.maker.schedule.resume(s.id)),
+        targets.map((item) => resumeScheduleOnDevice(item.deviceId, item.schedule.id)),
       );
       const resumed = results.filter((r) => r.status === 'fulfilled').length;
       const failed = results.length - resumed;
@@ -578,25 +944,25 @@ export function SchedulerPage() {
       } else {
         toast.warning(t('scheduler.pause.resumeAllPartial', { resumed, failed }));
       }
-      void refresh();
+      void refreshScope();
     } finally {
       setPausedPrBusy(false);
     }
-  }, [confirm, pausedPrBusy, pausedPrSchedules, refresh, t]);
+  }, [confirm, pausedPrBusy, pausedPrSchedules, refreshScope, t]);
 
   const handleCleanMergedPausedPrs = useCallback(async () => {
-    const candidates = pausedPrSchedules.filter((s) => s.source !== 'project');
+    const candidates = pausedPrSchedules.filter((item) => item.schedule.source !== 'project');
     if (candidates.length === 0 || pausedPrBusy) return;
     setPausedPrBusy(true);
     try {
-      const refsBySchedule = new Map<string, NonNullable<ReturnType<typeof parseSessionPrUrl>>[]>();
+      const refsByKey = new Map<string, NonNullable<ReturnType<typeof parseSessionPrUrl>>[]>();
       const uniqueQueries = new Map<string, NonNullable<ReturnType<typeof parseSessionPrUrl>>>();
-      for (const s of candidates) {
-        const refs = schedulePrTriggers(s)
+      for (const item of candidates) {
+        const refs = schedulePrTriggers(item.schedule)
           .map((rule) => parseSessionPrUrl(rule.url))
           .filter((ref): ref is NonNullable<ReturnType<typeof parseSessionPrUrl>> => ref !== null);
         if (refs.length === 0) continue;
-        refsBySchedule.set(s.id, refs);
+        refsByKey.set(item.key, refs);
         for (const ref of refs) uniqueQueries.set(prStatusKey(ref), ref);
       }
       const queryList = [...uniqueQueries.values()];
@@ -625,8 +991,8 @@ export function SchedulerPage() {
         toast.error(t('scheduler.pause.checkFailed'));
         return;
       }
-      const completed = candidates.filter((s) => {
-        const refs = refsBySchedule.get(s.id);
+      const completed = candidates.filter((item) => {
+        const refs = refsByKey.get(item.key);
         if (!refs || refs.length === 0) return false;
         return refs.every((ref) => {
           const st = statusMap.get(prStatusKey(ref));
@@ -639,7 +1005,7 @@ export function SchedulerPage() {
       }
       const previewNames = completed
         .slice(0, 5)
-        .map((s) => s.name)
+        .map((item) => item.schedule.name)
         .join(', ');
       const namesText =
         completed.length > 5 ? `${previewNames} (+${completed.length - 5})` : previewNames;
@@ -652,138 +1018,332 @@ export function SchedulerPage() {
       });
       if (!ok) return;
       const deleted = await Promise.allSettled(
-        completed.map((s) => window.electronAPI.maker.schedule.delete(s.id)),
+        completed.map((item) => deleteScheduleOnDevice(item.deviceId, item.schedule.id)),
       );
       const count = deleted.filter((r) => r.status === 'fulfilled').length;
       if (count > 0) {
         toast.success(t('scheduler.pause.cleanMergedDone', { count }));
-        void refresh();
+        void refreshScope();
       }
     } catch {
       toast.error(t('scheduler.pause.checkFailed'));
     } finally {
       setPausedPrBusy(false);
     }
-  }, [confirm, pausedPrBusy, pausedPrSchedules, refresh, t]);
+  }, [confirm, pausedPrBusy, pausedPrSchedules, refreshScope, t]);
 
-  // EmptyState 只在「整库没有任务」时显示，避免 workingDir / status
-  // 等用户主动筛选导致的空列表误触发 onboard CTA。
-  const isEmpty = !loading && !error && schedules.length === 0;
+  const isSingleRemoteOfflineEmpty = Boolean(
+    selectedRemoteDevice &&
+      !selectedRemoteDevice.online &&
+      selectedRemoteDevice.schedules.length === 0,
+  );
+  const isSingleRemoteError = Boolean(
+    selectedRemoteDevice &&
+      selectedRemoteDevice.online &&
+      selectedRemoteDevice.error &&
+      !selectedRemoteDevice.loadedOnce,
+  );
+  const isSingleRemoteLoading = Boolean(
+    selectedRemoteDevice &&
+      selectedRemoteDevice.online &&
+      !selectedRemoteDevice.loadedOnce &&
+      !selectedRemoteDevice.error,
+  );
+  const isLocalError = effectiveScope === LOCAL_SCHEDULE_DEVICE && Boolean(localError);
+  const anyAllModePendingOrErrored =
+    effectiveScope === ALL_SCHEDULE_DEVICES &&
+    remoteDevices.some(
+      (d) => !d.revoked && d.online && (!d.loadedOnce || Boolean(d.error)),
+    );
+
+  const isEmpty =
+    !isSingleRemoteOfflineEmpty &&
+    !isSingleRemoteError &&
+    !isSingleRemoteLoading &&
+    !isLocalError &&
+    !(effectiveScope === LOCAL_SCHEDULE_DEVICE && localLoading) &&
+    !(effectiveScope === ALL_SCHEDULE_DEVICES && (localLoading || anyAllModePendingOrErrored)) &&
+    items.length === 0;
+
+  const canCreateInHeader =
+    !isLocalError &&
+    !isEmpty &&
+    !isSingleRemoteOfflineEmpty &&
+    !isSingleRemoteError &&
+    !(selectedRemoteDevice && !selectedRemoteDevice.online);
+
+  const selectedDeferral = useMemo(() => {
+    if (!selected) return undefined;
+    const snap = runtimeSnapshotsByDevice.get(selected.deviceId ?? LOCAL_SCHEDULE_DEVICE);
+    return snap?.deferredSchedules?.find((item) => item.scheduleId === selected.schedule.id);
+  }, [runtimeSnapshotsByDevice, selected]);
+
+  const formTargetDeviceName = useMemo(() => {
+    if (!formState.targetDeviceId) return null;
+    return (
+      remoteDevices.find((d) => d.deviceId === formState.targetDeviceId)?.name ??
+      formState.targetDeviceId
+    );
+  }, [formState.targetDeviceId, remoteDevices]);
+
+  const localNonBotCount = useMemo(
+    () => localSchedules.filter((s) => s.source !== 'bot').length,
+    [localSchedules],
+  );
+
+  const showDevicePicker =
+    remoteDevices.length > 0 || effectiveScope !== LOCAL_SCHEDULE_DEVICE;
 
   return (
     <div className="app-wallpaper-surface flex h-full w-full flex-col bg-[hsl(var(--content-area))]">
-      {/* Header — 无 loading 守卫（CLAUDE.md §12：避免 loading→loaded 那一帧
-          count / New 按钮突然出现导致整行抖动）。空数据时 New 按钮藏起来留给 EmptyState
-          的主 CTA 接盘，避免双 CTA。 */}
       <header
-        className="flex min-h-[68px] shrink-0 items-center justify-between gap-4 border-b border-[var(--cmd-palette-border)] px-6 py-4"
-        // mac 上本页不渲染通用 ContentHeader,页头自身承担窗口拖拽（windowDrag.tsx 约定）
+        className="flex min-h-[52px] shrink-0 items-center justify-between gap-4 border-b border-[var(--cmd-palette-border)] px-5 py-2.5"
         style={WINDOW_DRAG_STYLE}
       >
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2.5" style={WINDOW_NO_DRAG_STYLE}>
           <Timer
-            size={18}
+            size={17}
             strokeWidth={1.75}
             className="shrink-0 text-[var(--settings-section-desc)]"
+            aria-hidden
           />
-          <div className="flex items-baseline gap-2.5">
-            <h1 className="text-lg font-medium leading-none text-[var(--msg-assistant-text)]">
-              {t('scheduler.page.title')}
-            </h1>
-            <span className="text-xs leading-none text-[var(--cmd-palette-item-meta)]">
-              {filterWorkingDir
-                ? t('scheduler.page.totalCountWithDir', {
-                    dir: filterWorkingDir,
-                    count: sorted.length,
-                  })
-                : t('scheduler.page.totalCount', { count: sorted.length })}
+          <h1 className="shrink-0 text-base font-medium leading-none text-[var(--msg-assistant-text)]">
+            {t('scheduler.page.title')}
+          </h1>
+          {showDevicePicker && (
+            <>
+              <span
+                aria-hidden
+                className="select-none text-sm text-[var(--text-placeholder)]"
+              >
+                /
+              </span>
+              <SchedulerDevicePicker
+                scope={effectiveScope}
+                onSelect={handleSelectDeviceScope}
+                localDevice={localDevice}
+                localCount={localNonBotCount}
+                remoteDevices={remoteDevices}
+              />
+            </>
+          )}
+          {filterWorkingDir && (
+            <span className="truncate rounded-lg bg-[var(--chat-input-chip-bg)] px-2 py-0.5 text-11 text-[var(--text-secondary)]">
+              {filterWorkingDir}
             </span>
-          </div>
+          )}
         </div>
-        {/* 空数据时 New 按钮藏起来，留给 EmptyState 的主 CTA 接盘，避免双 CTA。 */}
-        {!error && !isEmpty && (
-          <div style={WINDOW_NO_DRAG_STYLE}>
-            <NewAutomationButton onClick={handleCreate} />
-          </div>
-        )}
+        <div className="flex shrink-0 items-center gap-2" style={WINDOW_NO_DRAG_STYLE}>
+          {canCreateInHeader && (
+            <NewAutomationButton
+              onClick={handleCreate}
+              onOpenTemplates={() => setTemplatesOpen(true)}
+            />
+          )}
+        </div>
       </header>
 
-      {/* Body — 无 loading 态显示（CLAUDE.md §12：本地数据走完异步取数再刷界面，
-          loading 期间不显示任何 placeholder，避免视觉上的空白帧/跳变）。 */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {error && (
+        {isLocalError && (
           <p className="px-6 py-5 text-sm text-[var(--cmd-palette-item-meta)]">
-            {t('scheduler.page.loadFailed', { error })}
+            {t('scheduler.page.loadFailed', { error: localError })}
           </p>
         )}
-        {isEmpty && (
-          <EmptyState onCreate={handleCreate} onCreateFromTemplate={handleCreateFromTemplate} />
+
+        {isSingleRemoteOfflineEmpty && selectedRemoteDevice && (
+          <RemoteDeviceStatusState
+            device={selectedRemoteDevice}
+            title={t('scheduler.devicePicker.offlineStateTitle', {
+              device: selectedRemoteDevice.name,
+            })}
+            description={t('scheduler.devicePicker.offlineStateDesc')}
+            action={
+              <Button
+                variant="secondary"
+                size="lg"
+                type="button"
+                onClick={() => handleSelectDeviceScope(LOCAL_SCHEDULE_DEVICE)}
+              >
+                {t('scheduler.devicePicker.backToThisComputer')}
+              </Button>
+            }
+          />
         )}
-        {!error && !isEmpty && (
-          // 拖拽中给整行加 select-none + col-resize cursor，避免误选中文字、
-          // 鼠标越过 RunHistoryPane 时 cursor 跳变（与 MainLayout 包住 sidebar 的处理一致）。
-          <div className={cn('flex h-full', isResizing && 'cursor-col-resize select-none')}>
-            <TaskListPane
-              schedules={sorted}
-              selectedId={selectedId}
-              unreadRunCounts={unreadRunCounts}
-              onSelect={(s) => setSelectedId(s.id)}
-              statusFilter={statusFilter}
-              onStatusFilterChange={handleStatusFilterChange}
-              onTogglePause={handleTogglePause}
-              onDelete={handleDelete}
-              onRename={handleRename}
-              onOpenProjectConfig={handleOpenProjectConfig}
-              onReloadProject={handleReloadProject}
-              onCreateProjectSchedule={handleCreateProjectSchedule}
-              onPromoteToProject={handlePromoteToProject}
-              onEditProjectSchedule={handleEditProjectSchedule}
-              onCloneToUser={handleCloneToUser}
-              onRemoveProjectSchedule={handleRemoveProjectSchedule}
-              onRunNow={handleRunNow}
-              runNowBusyIds={runNowBusyIds}
-              runtimeSnapshot={runtimeSnapshot}
-              width={taskListWidth}
-              onResizeStart={handlePaneResizeStart}
-              onResizeReset={handlePaneResizeReset}
-              pausedPrCount={pausedPrSchedules.length}
-              pausedPrBusy={pausedPrBusy}
-              onResumeAllPausedPrs={handleResumeAllPausedPrs}
-              onCleanMergedPausedPrs={handleCleanMergedPausedPrs}
-            />
-            {selected && (
-              <RunHistoryPane
-                schedule={selected}
-                deferral={runtimeSnapshot?.deferredSchedules?.find((item) => item.scheduleId === selected.id)}
-                connectionSetupVisible={!formOpen}
-                onRunNow={handleRunNow}
-                onTogglePause={handleTogglePause}
-                onEdit={handleEdit}
-                onDelete={handleDelete}
-                runNowBusy={runNowBusyIds.has(selected.id)}
-              />
-            )}
+
+        {isSingleRemoteError && selectedRemoteDevice && (
+          <RemoteDeviceStatusState
+            device={selectedRemoteDevice}
+            title={t('scheduler.devicePicker.errorStateTitle', {
+              device: selectedRemoteDevice.name,
+            })}
+            description={selectedRemoteDevice.error ?? t('scheduler.devicePicker.deviceLoadFailed')}
+            action={
+              <Button
+                variant="secondary"
+                size="lg"
+                type="button"
+                onClick={() => void refreshDevice(selectedRemoteDevice.deviceId)}
+              >
+                <RefreshCw size={13} aria-hidden />
+                {t('scheduler.devicePicker.retry')}
+              </Button>
+            }
+          />
+        )}
+
+        {isSingleRemoteLoading && selectedRemoteDevice && (
+          <div className="flex h-full items-center justify-center gap-2 text-13 text-[var(--text-secondary)]">
+            <Spinner size={15} />
+            <span>
+              {t('scheduler.devicePicker.loadingDevice', { device: selectedRemoteDevice.name })}
+            </span>
           </div>
         )}
+
+        {isEmpty && (
+          <EmptyState
+            deviceId={defaultCreateTargetDeviceId}
+            deviceName={selectedRemoteDevice?.name ?? null}
+            onCreate={handleCreate}
+            onCreateFromTemplate={handleCreateFromTemplate}
+          />
+        )}
+
+        {!isLocalError &&
+          !isSingleRemoteOfflineEmpty &&
+          !isSingleRemoteError &&
+          !isSingleRemoteLoading &&
+          !isEmpty && (
+            <div className={cn('flex h-full', isResizing && 'cursor-col-resize select-none')}>
+              <TaskListPane
+                items={sorted}
+                showDeviceHeaders={effectiveScope === ALL_SCHEDULE_DEVICES}
+                deviceSections={deviceSections}
+                selectedKey={selectedKey}
+                unreadRunCounts={unreadRunCounts}
+                onSelect={(item) => setSelectedKey(item.key)}
+                statusFilter={statusFilter}
+                onStatusFilterChange={handleStatusFilterChange}
+                searchQuery={searchQuery}
+                onSearchQueryChange={setSearchQuery}
+                searchInputRef={searchInputRef}
+                onMarkAllRead={handleMarkAllRead}
+                markingAllRead={markingAllRead}
+                onTogglePause={handleTogglePause}
+                onDuplicate={handleDuplicate}
+                onDelete={handleDelete}
+                onRename={handleRename}
+                onOpenProjectConfig={handleOpenProjectConfig}
+                onReloadProject={handleReloadProject}
+                onCreateProjectSchedule={handleCreateProjectSchedule}
+                onPromoteToProject={handlePromoteToProject}
+                onEditProjectSchedule={openEditDialog}
+                onCloneToUser={handleCloneToUser}
+                onRemoveProjectSchedule={handleRemoveProjectSchedule}
+                onRunNow={handleRunNow}
+                runNowBusyKeys={runNowBusyKeys}
+                runtimeSnapshotsByDevice={runtimeSnapshotsByDevice}
+                onRetryDevice={(deviceId) => void refreshDevice(deviceId)}
+                offlineBannerDeviceName={
+                  selectedRemoteDevice && !selectedRemoteDevice.online
+                    ? selectedRemoteDevice.name
+                    : null
+                }
+                width={taskListWidth}
+                onResizeStart={handlePaneResizeStart}
+                onResizeReset={handlePaneResizeReset}
+                pausedPrCount={pausedPrSchedules.length}
+                pausedPrBusy={pausedPrBusy}
+                onResumeAllPausedPrs={handleResumeAllPausedPrs}
+                onCleanMergedPausedPrs={handleCleanMergedPausedPrs}
+              />
+              {selected && selectedSchedule ? (
+                <RunHistoryPane
+                  schedule={selectedSchedule}
+                  deviceId={selected.deviceId}
+                  deviceName={selected.deviceName}
+                  deviceOnline={selected.deviceOnline}
+                  devicePlatform={selected.devicePlatform}
+                  showDeviceInSubtitle={effectiveScope === ALL_SCHEDULE_DEVICES}
+                  deferral={selectedDeferral}
+                  connectionSetupVisible={!formState.open && !templatesOpen}
+                  onRunNow={() => handleRunNow(selected)}
+                  onTogglePause={() => handleTogglePause(selected)}
+                  onEdit={() => void openEditDialog(selected)}
+                  onDuplicate={() => handleDuplicate(selected)}
+                  onDelete={() => handleDelete(selected)}
+                  runNowBusy={runNowBusyKeys.has(selected.key)}
+                />
+              ) : (
+                <div className="flex flex-1 items-center justify-center px-6 text-13 text-[var(--text-tertiary)]">
+                  {searchQuery.trim()
+                    ? t('scheduler.list.noSearchResults')
+                    : t('scheduler.detail.selectPrompt')}
+                </div>
+              )}
+            </div>
+          )}
       </div>
 
+      <Dialog.Root open={templatesOpen} onOpenChange={setTemplatesOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay
+            className="modal-scrim fixed inset-0 z-modal"
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          />
+          <Dialog.Content
+            aria-describedby={undefined}
+            onPointerDownOutside={(e) => e.preventDefault()}
+            onInteractOutside={(e) => e.preventDefault()}
+            className={cn(
+              'modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[82vh] w-[min(720px,92vw)] -translate-x-1/2 -translate-y-1/2 flex-col',
+              'overflow-hidden outline-none',
+            )}
+          >
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3.5">
+              <Dialog.Title className="text-15 font-medium text-[var(--msg-assistant-text)]">
+                {t('scheduler.template.dialogTitle')}
+              </Dialog.Title>
+              <button
+                type="button"
+                aria-label={t('scheduler.button.close')}
+                onClick={() => setTemplatesOpen(false)}
+                className="flex size-7 items-center justify-center rounded-lg text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--msg-assistant-text)]"
+              >
+                <X size={15} strokeWidth={2} aria-hidden />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <TemplateGallery
+                deviceId={defaultCreateTargetDeviceId}
+                onSelect={(template) => {
+                  setTemplatesOpen(false);
+                  handleCreateFromTemplate(template);
+                }}
+              />
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
       <ScheduleFormDialog
-        open={formOpen}
+        open={formState.open}
         onOpenChange={(open) => {
-          setFormOpen(open);
-          if (!open) {
-            setCreatePrefillWorkingDir(null);
-            setCreateInitialTemplate(null);
-            setCreateInitialValues(null);
-            setPluginScheduleOrigin(null);
-          }
+          if (!open) closeForm();
         }}
-        initial={editing}
-        initialTemplate={createInitialTemplate}
-        initialValues={createInitialValues}
-        initialWorkingDir={createPrefillWorkingDir}
-        requestedByGhostName={pluginScheduleOrigin?.ghostName ?? null}
-        editProjectSchedule={editing?.source === 'project'}
+        initial={formState.editingItem?.schedule ?? null}
+        targetDeviceId={formState.targetDeviceId}
+        targetDeviceName={formTargetDeviceName}
+        selectableDevices={selectableDevicesForForm}
+        lockTargetDevice={formState.lockDevice}
+        onTargetDeviceChange={(deviceId) =>
+          setFormState((prev) => ({ ...prev, targetDeviceId: deviceId }))
+        }
+        initialTemplate={formState.initialTemplate}
+        initialValues={formState.initialValues}
+        initialWorkingDir={formState.prefillWorkingDir}
+        requestedByGhostName={formState.pluginOrigin?.ghostName ?? null}
+        editProjectSchedule={formState.editingItem?.schedule.source === 'project'}
         onSubmit={handleSubmit}
       />
       {deleteScheduleDialog}
@@ -791,22 +1351,103 @@ export function SchedulerPage() {
   );
 }
 
-/** 主 CTA pill 按钮：避开纯黑纯白（feedback_no_pure_black_white），用 #262626 / #d4d4d4。
- */
-function NewAutomationButton({ onClick }: { onClick: () => void }) {
+function NewAutomationButton({
+  onClick,
+  onOpenTemplates,
+}: {
+  onClick: () => void;
+  onOpenTemplates?: () => void;
+}) {
   const { t } = useTranslation();
+  if (!onOpenTemplates) {
+    return (
+      <Button variant="cta" size="lg" type="button" onClick={onClick}>
+        <Plus size={14} strokeWidth={2.5} />
+        {t('scheduler.button.newAutomation')}
+      </Button>
+    );
+  }
   return (
-    <Button variant="cta" size="lg" type="button" onClick={onClick}>
-      <Plus size={14} strokeWidth={2.5} />
-      {t('scheduler.button.newAutomation')}
-    </Button>
+    <div className="inline-flex h-8 items-center overflow-hidden rounded-full bg-[var(--accent-cta-bg-pure)] text-[var(--accent-pure-cta-fg)]">
+      <button
+        type="button"
+        onClick={onClick}
+        className={cn(
+          'inline-flex h-full items-center gap-1.5 pl-3.5 pr-2.5 text-13 font-medium transition-colors',
+          'hover:bg-[var(--button-cta-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
+        )}
+      >
+        <Plus size={13} strokeWidth={2.5} aria-hidden />
+        <span>{t('scheduler.button.newAutomation')}</span>
+      </button>
+      <span aria-hidden className="h-3.5 w-px bg-current opacity-20" />
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={t('scheduler.button.moreCreateOptionsAria')}
+            className={cn(
+              'inline-flex h-full items-center justify-center pl-2 pr-2.5 transition-colors',
+              'hover:bg-[var(--button-cta-hover)] data-[state=open]:bg-[var(--button-cta-hover)]',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
+            )}
+          >
+            <ChevronDown size={12} strokeWidth={2.25} aria-hidden />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" sideOffset={6} className="min-w-[180px]">
+          <DropdownMenuItem onSelect={onClick}>
+            <Plus size={13} strokeWidth={2} className="mr-2" aria-hidden />
+            {t('scheduler.button.newBlankAutomation')}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={onOpenTemplates}>
+            <Sparkles size={13} strokeWidth={2} className="mr-2" aria-hidden />
+            {t('scheduler.button.createFromTemplate')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+function RemoteDeviceStatusState({
+  device,
+  title,
+  description,
+  action,
+}: {
+  device: { deviceId: string; name: string; platform: string | null };
+  title: string;
+  description: string;
+  action: React.ReactNode;
+}) {
+  return (
+    <div className="flex h-full w-full items-center justify-center px-8">
+      <div className="flex max-w-md flex-col items-center gap-3 text-center">
+        <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--chat-input-chip-bg)] text-[var(--text-secondary)]">
+          <DeviceIcon
+            deviceId={device.deviceId}
+            platform={device.platform}
+            name={device.name}
+            size={24}
+          />
+        </div>
+        <h2 className="text-base font-medium text-[var(--msg-assistant-text)]">{title}</h2>
+        <p className="text-sm text-[var(--cmd-palette-item-meta)]">{description}</p>
+        <div className="pt-1">{action}</div>
+      </div>
+    </div>
   );
 }
 
 function EmptyState({
+  deviceId,
+  deviceName,
   onCreate,
   onCreateFromTemplate,
 }: {
+  deviceId: string | null;
+  deviceName: string | null;
   onCreate: () => void;
   onCreateFromTemplate: (template: ScheduleTemplate) => void;
 }) {
@@ -819,7 +1460,9 @@ function EmptyState({
             <Timer size={28} strokeWidth={1.5} className="text-[var(--cmd-palette-item-meta)]" />
           </div>
           <h2 className="text-lg font-medium text-[var(--msg-assistant-text)]">
-            {t('scheduler.empty.promptHeading')}
+            {deviceName
+              ? t('scheduler.empty.remoteHeading', { device: deviceName })
+              : t('scheduler.empty.promptHeading')}
           </h2>
           <p className="max-w-md text-sm text-[var(--cmd-palette-item-meta)]">
             {t('scheduler.empty.promptDescription')}
@@ -830,7 +1473,7 @@ function EmptyState({
           <h3 className="text-xs font-medium uppercase tracking-wider text-[var(--cmd-palette-item-meta)]">
             {t('scheduler.template.gallery.heading')}
           </h3>
-          <TemplateGallery onSelect={onCreateFromTemplate} />
+          <TemplateGallery onSelect={onCreateFromTemplate} deviceId={deviceId} />
         </div>
       </div>
     </div>

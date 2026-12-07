@@ -10,7 +10,6 @@ const receipts = new Map<string, {
   binding?: { providerId: string | undefined; isCurrent(): boolean };
 }>();
 
-/** Process-local receipts authenticate discovery provenance, without persisting credentials. */
 export function modelSourceRequestSignature(url: string, init: RequestInit): string {
   const headers = [...new Headers(init.headers).entries()].sort(([a], [b]) => a.localeCompare(b));
   return createHmac('sha256', key).update(JSON.stringify([url, headers])).digest('hex');
@@ -24,14 +23,10 @@ export function issueModelSourceSnapshot(
   const result = models.map(model => model.discoveredSource
     ? { ...model, discoverySnapshotId: id, discoveredSource: { ...model.discoveredSource, snapshotId: id } } : { ...model, discoverySnapshotId: id });
   receipts.set(id, { agent, signature, sources: new Map(result.map(model => [model.id, model.discoveredSource])) });
-  // Receipts are only needed between discovery and Settings commit, never after restart.
   while (receipts.size > 32) receipts.delete(receipts.keys().next().value!);
   return result;
 }
 
-/** A boot marker is only a display freshness check, never write authorization.
- * Old persisted labels cannot prove the credential transaction survived a crash.
- * Keep wire identity and raw persistence; re-discovery restores display provenance. */
 export function projectCurrentModelSources(provider: Provider): Provider {
   const current = (source: DiscoveredModelSource | undefined) =>
     !source || source.snapshotId?.startsWith(`${sourceEpoch}:`) === true;

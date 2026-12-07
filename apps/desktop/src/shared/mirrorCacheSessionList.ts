@@ -1,45 +1,19 @@
-/**
- * 远程会话列表镜像冷缓存的跨进程共享上限与纯投影逻辑。
- *
- * Main（`mirrorCacheStore.ts` / `ipc.ts`）与 Renderer（`refreshRemoteSessions.ts`）共用同一份
- * 常量、活跃度排序口径与字段白名单，消除「生产端发 1200 条 → IPC 预检裁 500 条撞穿 512KB →
- * 整台设备被丢弃 → store 的 100/40/15 缩容从未生效」的口径分裂。
- *
- * 本模块必须保持 renderer-safe：不引入 Node / Electron / IO 依赖。
- */
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { parseOrcaRemoteLead } from './orcaRemoteWorker.js';
 import { parseSessionCreatedBy } from './sessionOrigin.js';
 
-/** 会话列表快照的上限:首屏只需要一两屏内容。 */
 export const MAX_CACHED_DEVICES = 8;
 export const MAX_CACHED_SESSIONS_PER_DEVICE = 100;
 export const MAX_SESSION_LIST_BYTES = 512 * 1024;
-/** 体积超限时逐级缩小每设备会话数(仿手机端 SHRINK_STEPS);最小档仍超则放弃写入。 */
 export const SESSION_LIST_SHRINK_STEPS = [MAX_CACHED_SESSIONS_PER_DEVICE, 40, 15] as const;
-/** 长文本字段(标题 / 预览 / 路径)统一截断:列表行只显示一行。 */
 export const MAX_CACHED_TEXT_CHARS = 240;
 
-/**
- * `orcaRemoteLead` / `createdBySession` 的解析前长度上限:
- * 两者结构化字段均有短长度上界,合法 JSON 与字段值远小于 8KB;先在 O(1) 卡长度,
- * 避免对不可信输入做大字符串 `JSON.parse` 或 `sanitizeSourceName` 的 `Array.from` 分配。
- */
 const MAX_COERCED_JSON_STRING_CHARS = 8 * 1024;
-/** `JSON.parse` 相对普通字节计数的预估工作倍率与最小折算，防止 64×500 共享字符串或短非法 JSON 异常放大主进程 CPU。 */
 const COERCE_JSON_PARSE_WORK_MULTIPLIER = 2;
 const COERCE_MIN_JSON_PARSE_WORK_UNITS = 1024;
-/**
- * `sanitizeSourceName` 对输入逐码点执行 `Array.from` + `.join` + 正则归一，单字符同步开销
- * 显著高于普通字节计数；按 4× 折算计入扫描预算，确保共享 3×8KB 名字载荷无法放大主进程 CPU。
- */
 const COERCE_NAME_SANITIZE_WORK_MULTIPLIER = 4;
 
 export interface CoerceSessionWorkBudget {
-  /**
-   * 在执行同步 `JSON.parse` 或 `sanitizeSourceName` 清洗前预扣累计工作预算。
-   * 返回 `false` 表示累计预算已耗尽，应立刻跳过解析并返回 `null`。
-   */
   consume(units: number): boolean;
 }
 
@@ -47,12 +21,6 @@ function isBoundedOptionalString(value: unknown): boolean {
   return typeof value !== 'string' || value.length <= MAX_COERCED_JSON_STRING_CHARS;
 }
 
-/**
- * 会话列表瘦身:只留列表渲染(标题 / 预览 / 时间 / 图标)、分组(projectDir / workingDir / workspaceKind)
- * 与跳转(id)需要的字段白名单,长文本截断。
- * 刻意丢弃 live-only 字段(deviceLinkConnectionStatus / attached / 运行态)与大字段
- * (_count / extraDirs / token 统计):前者会画出假在线,后者列表行不消费。
- */
 const SESSION_FIELD_WHITELIST = [
   'id',
   'userId',
@@ -144,16 +112,12 @@ export function coerceCachedSession(
   for (const key of SESSION_FIELD_WHITELIST) {
     const value = input[key];
     if (value === undefined) continue;
-    // Legacy rows use workingDir as their project identity during offline alias lookup.
     const identityPath = key === 'workingDir' && input.projectDir == null;
     out[key] =
       typeof value === 'string' && !identityPath && TRUNCATED_TEXT_FIELDS.has(key)
         ? truncateCachedText(value)
         : value;
   }
-  // Offline rows use these same source fields for the live list's hide filters.
-  const automationOrigin = input.lastUserTurnFromAutomation;
-  if (typeof automationOrigin === 'boolean') out.lastUserTurnFromAutomation = automationOrigin;
   const imChannel = input.imChannel;
   if (imChannel === null || (typeof imChannel === 'string' && imChannel.length <= MAX_CACHED_TEXT_CHARS)) {
     out.imChannel = imChannel;
@@ -197,7 +161,6 @@ export function coerceCachedSession(
       if (createdBySession) out.createdBySession = createdBySession;
     }
   } else if (isRecord(rawCreatedBy)) {
-    // 一次性读取固定字段到局部快照，同时消除 getter TOCTOU 并把清洗开销计入前置预算。
     const kind = rawCreatedBy.kind;
     const sessionId = rawCreatedBy.sessionId;
     if (kind === 'session' && typeof sessionId === 'string') {

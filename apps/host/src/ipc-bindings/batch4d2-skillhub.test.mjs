@@ -1,9 +1,3 @@
-/*
- * 生产入口：Desktop Host IPC proxy → 回环 HTTP → SkillHub 生产绑定、文件核心与 SQLite 项目授权。
- * 覆盖缺口：现有扫描契约不足以证明写入在 profile hold、切号和撤权交错下停写。
- * 最小失败输入：一个已扫描项目 Skill，同步拦住授权读取或 fsync，撤销本次写入所依赖的授权。
- * tier：进程内联调，使用临时目录、临时 SQLite 和真实回环，无窗口或真实会话。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -270,29 +264,19 @@ test('production SkillHub edits obey the original project, owner and hold grants
   assert.deepEqual(web, stamped.map(({ ownerStamp, ...event }) => event));
   assert.deepEqual(logs.filter(event => event.outcome === 'result_mismatch'), []);
 
-  // P2-4: a handler failure that straddled an account-generation change is owner_scope_changed,
-  // even when the handler's own error came from the authorization read rather than OWNER_CHANGED.
   const renamedMd = path.join(renamed.newAbsolutePath, 'SKILL.md');
   const renamedContent = fs.readFileSync(renamedMd, 'utf8');
   const dropSessions = 'DROP TABLE IF EXISTS sessions';
-  // Without a switch the same read failure keeps the handler's business code.
   beforeRoots = () => db.exec(dropSessions);
   await assert.rejects(write(document, renamedMd, 'changed'), { code: 'INTERNAL' });
   assert.equal(logs.at(-1).outcome, 'INTERNAL');
   assert.equal(fs.readFileSync(renamedMd, 'utf8'), renamedContent);
-  // A generation change on the same account turns the same failure into owner_scope_changed.
   beforeRoots = () => { owner = { ...owner, ownerGeneration: owner.ownerGeneration + 1 }; db.exec(dropSessions); };
   await assert.rejects(write(document, renamedMd, 'changed'), { code: 'OWNER_CHANGED' });
   assert.equal(logs.at(-1).outcome, 'owner_scope_changed');
   assert.equal(fs.readFileSync(renamedMd, 'utf8'), renamedContent);
 });
 
-/*
- * 生产入口：Desktop Host IPC proxy → 回环 HTTP → SkillHub 生产绑定、文件核心与项目授权。
- * 覆盖缺口：command 单文件编辑、改名后的授权迁移、增量 sync 的归属合并与字符串引用，都没有现有端到端用例。
- * 最小失败输入：一个已扫描的 .claude/commands/sample.md 连写两次；同文档改名后读新路径；一次 sync fixture 后只 sync unrelated；{ skills: ['fixture'] } 与 2,501 条引用。
- * tier：进程内联调，使用临时目录、临时 SQLite 和真实回环，无窗口或真实会话。
- */
 test('SkillHub single-file edits, renamed grants and incremental sync stay bound to one scan', { timeout: 10_000 }, async context => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-grants-')));
@@ -378,15 +362,11 @@ test('SkillHub single-file edits, renamed grants and incremental sync stay bound
   await scan();
   await scan(documentB);
 
-  // P2-1: a command is one editable file with no Skill record; two saves from the same scan pass
-  // because the committed save renews this scan's file identity.
   const commandOne = '---\nname: sample\n---\nOne';
   const commandTwo = '---\nname: sample\n---\nTwo';
   assert.deepEqual(await write(commandPath, commandOne), { success: true });
   assert.deepEqual(await write(commandPath, commandTwo), { success: true });
   assert.equal(fs.readFileSync(commandPath, 'utf8'), commandTwo);
-  // P1-2: a replacement that lands between the commit and the identity renewal is not adopted.
-  // The save itself succeeds, the renewal sees a different inode, and the next save needs a rescan.
   const externalContent = '---\nname: sample\n---\nExternal';
   const nativeRename = fs.renameSync;
   let replaceAfterCommit = false;
@@ -408,8 +388,6 @@ test('SkillHub single-file edits, renamed grants and incremental sync stay bound
   assert.equal(fs.readFileSync(commandPath, 'utf8'), externalContent);
   await scan();
 
-  // A volume that reports dev/ino 0 for every file cannot tell two entities apart. The save still
-  // commits, but the scan's file grant is dropped instead of treating equal zeros as the same file.
   const nativeLstat = fs.lstatSync;
   const zeroStaged = t.mock.method(fs, 'lstatSync', (file, ...args) => {
     const real = nativeLstat(file, ...args);
@@ -427,8 +405,6 @@ test('SkillHub single-file edits, renamed grants and incremental sync stay bound
   assert.equal(fs.readFileSync(commandPath, 'utf8'), externalAfterZero);
   await scan();
 
-  // P2-3: a partial sync keeps the ownership an earlier batch proved, and an older answer that
-  // arrives late cannot replace a newer answer for the same catalog key.
   const reconcileItem = () => ({ name: 'fixture', absolutePath: skillPath, authorId: 'market-user', version: '1.0.0' });
   hub.set('fixture', marketSkill('fixture'));
   const firstSync = await invoke('sync', [{ skills: ['fixture'] }]);
@@ -452,9 +428,6 @@ test('SkillHub single-file edits, renamed grants and incremental sync stay bound
   assert.equal((await stale).results[0].exists, true);
   await assert.rejects(invoke('reconcile-mine-registry', [{ items: [reconcileItem()] }]), { code: 'PERMISSION_DENIED' });
 
-  // P2-1: ownership is checked per catalog key. A second project-grant read is in flight when an
-  // unrelated slug finishes its own sync; that must not invalidate the item this request already
-  // verified against the same revision.
   assert.equal((await invoke('sync', [{ skills: ['fixture'] }])).results[0].exists, true);
   const rootGate = { count: 0, entered: Promise.withResolvers(), release: Promise.withResolvers() };
   beforeRoots = async () => {
@@ -471,24 +444,18 @@ test('SkillHub single-file edits, renamed grants and incremental sync stay bound
   assert.deepEqual(await pendingReconcile, { success: true, added: 0, flipped: 0, failures: [] });
   beforeRoots = undefined;
 
-  // P2-2: the document that renamed can read and write the committed target; the old path grant
-  // is gone, and another document still has to rescan.
   const renamedPath = path.join(path.dirname(skillPath), 'renamed-fixture');
   assert.deepEqual(await invoke('rename-local', [{ absolutePath: skillPath, newName: 'renamed-fixture' }]),
     { success: true, newAbsolutePath: renamedPath });
   skillPath = renamedPath;
   const renamedMd = path.join(renamedPath, 'SKILL.md');
   assert.equal((await readRaw(renamedMd)).success, true);
-  // P1: the migrating document keeps the new root; another scanned document loses the old-root
-  // grant, so recreating the old directory does not reopen it for that document.
   const staleRoot = path.join(project, '.claude', 'skills', 'fixture');
   fs.mkdirSync(staleRoot, { recursive: true });
   fs.writeFileSync(path.join(staleRoot, 'SKILL.md'), '---\nname: fixture\n---\nStale');
   await assert.rejects(readRaw(path.join(staleRoot, 'SKILL.md'), documentB), { code: 'PERMISSION_DENIED' });
   assert.equal((await readRaw(renamedMd)).success, true);
   fs.rmSync(staleRoot, { recursive: true, force: true });
-  // P2-1: the renamed local Skill answers to its new market name without a rescan; an installed
-  // registry name would keep the server association instead.
   hub.set('renamed-fixture', marketSkill('renamed-fixture'));
   assert.equal((await invoke('sync', [{ skills: ['renamed-fixture'] }])).results[0].exists, true);
   assert.deepEqual(await invoke('reconcile-mine-registry', [{ items: [{
@@ -500,20 +467,12 @@ test('SkillHub single-file edits, renamed grants and incremental sync stay bound
   await scan(documentB);
   assert.equal((await readRaw(renamedMd, documentB)).success, true);
 
-  // P2-5: desktop sends string refs and the whole local list; 2,501 refs are accepted and each is
-  // answered, because the market service spreads them over its own upstream batches.
   const bulk = await invoke('sync', [{ skills: Array.from({ length: 2501 }, (_, index) => 'bulk-' + index) }]);
   assert.equal(bulk.success, true);
   assert.equal(bulk.results.length, 2501);
   assert.equal(bulk.results.every(item => item.exists === false), true);
 });
 
-/*
- * 生产入口：Desktop Host IPC proxy → 回环 HTTP → SkillHub 生产绑定与项目授权。
- * 覆盖缺口：改名迁移必须证明目标还是改名前的同一个目录，否则旧根下所有文档的授权都要失效。
- * 最小失败输入：改名后把目标目录换成另一个实体；以及一个通过 .agents/skills 别名发现、别名无法迁移的 Skill。
- * tier：进程内联调，使用临时目录、临时 SQLite 和真实回环，无窗口或真实会话。
- */
 test('SkillHub rename migration revokes the old root when the target cannot be attested', { timeout: 10_000 }, async context => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-rename-')));
@@ -581,7 +540,6 @@ test('SkillHub rename migration revokes the old root when the target cannot be a
   assert.equal((await scan()).success, true);
   assert.equal((await scan(documentB)).success, true);
 
-  // The renamed directory is swapped for another entity before the migration can attest it.
   const renamedFixture = path.join(path.dirname(fixturePath), 'renamed-fixture');
   const nativeRename = fs.renameSync;
   const nativeLstat = fs.lstatSync;
@@ -602,15 +560,72 @@ test('SkillHub rename migration revokes the old root when the target cannot be a
   } finally { lstatHook.mock.restore(); }
   assert.equal(swapBeforeVerify, false);
   assert.equal((await readRaw(path.join(renamedFixture, 'SKILL.md')).catch(error => error.code)), 'PERMISSION_DENIED');
-  // A recreated entity at the old path must not inherit the other document's old-root grant.
   fs.mkdirSync(fixturePath, { recursive: true });
   fs.writeFileSync(path.join(fixturePath, 'SKILL.md'), '---\nname: fixture\n---\nRecreated');
   assert.equal((await readRaw(path.join(fixturePath, 'SKILL.md'), documentB).catch(error => error.code)), 'PERMISSION_DENIED');
 
-  // An alias outside the renamed tree cannot be attested at the new path: nothing is migrated.
   const renamedAliased = path.join(path.dirname(aliasedPath), 'renamed-aliased');
   assert.deepEqual(await invoke('rename-local', [{ absolutePath: aliasedPath, newName: 'renamed-aliased' }]),
     { success: true, newAbsolutePath: renamedAliased });
   assert.equal((await readRaw(path.join(renamedAliased, 'SKILL.md')).catch(error => error.code)), 'PERMISSION_DENIED');
   assert.equal((await readRaw(path.join(renamedAliased, 'SKILL.md'), documentB).catch(error => error.code)), 'PERMISSION_DENIED');
+});
+
+test('rereading a saved Skill during the rescan it triggered is authorized by that rescan', { timeout: 10_000 }, async context => {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-skill-reread-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profile = path.join(root, 'profile');
+  const project = path.join(root, 'project');
+  const skillPath = path.join(project, '.claude', 'skills', 'fixture');
+  const mdPath = path.join(skillPath, 'SKILL.md');
+  fs.mkdirSync(profile);
+  fs.mkdirSync(skillPath, { recursive: true });
+  fs.writeFileSync(mdPath, '---\nname: fixture\ndescription: fixture\n---\nOriginal');
+  configureUserDataDir(profile);
+  configureAppDataDir(path.join(root, 'app-data'));
+  const db = new Database(path.join(profile, 'fixture.sqlite'));
+  t.after(() => db.close());
+  db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
+  db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
+    .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+  db.prepare("INSERT INTO sessions (id, source, status, workspace_kind, working_dir) VALUES ('fixture', ?, 'active', 'project', ?)")
+    .run(DESKTOP_VISIBLE_SESSION_SOURCES[0], project);
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
+  const owner = { dataOwnerId: 'synthetic-a', ownerGeneration: 1 };
+  setCurrentDbClient(client, owner.dataOwnerId);
+  t.after(() => clearCurrentDbClient(client));
+  let discoveryGate;
+  const bindings = skillhubIpcBindings({ skillhub: {
+    getMaker: () => ({ listCustomizations: async () => {
+      const gate = discoveryGate;
+      discoveryGate = undefined;
+      if (gate) { gate.entered.resolve(); await gate.release.promise; }
+      return { errors: [], items: [{ kind: 'skill', engine: 'claude-code', scope: 'project', name: 'fixture',
+        absolutePath: skillPath, mdPath, workingDir: project }] };
+    } }),
+    getManagedSkillRoots: () => [], getBuiltInSkills: () => [],
+    getProjectRoots: listAllowedSkillhubProjectRoots, getProjectRootsSync: listAllowedSkillhubProjectRootsSync,
+    isOwnerBoundaryPending: () => false,
+    isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
+    assertWritable: () => {}, profileHoldGeneration: () => 0, onUsageRefreshed: () => {}, onLocalStateChanged: () => {},
+    fetch: () => async () => ({ items: [], availableCount: 0 }),
+  } });
+  const ctx = { caller: 'local', callerDocument: 'detail-window', owner, signal: new AbortController().signal };
+  const call = (name, input) => bindings['skillhub:' + name]([input], ctx);
+  const scan = () => call('scan', { projects: [{ projectRoot: project, hash: 'fixture' }] });
+  assert.equal((await scan()).skills[0].absolutePath, skillPath);
+  const saved = '---\nname: fixture\ndescription: fixture\n---\nUpdated';
+  assert.equal((await call('write-file', { filePath: mdPath, content: saved })).success, true);
+
+  const gate = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+  discoveryGate = gate;
+  const rescan = scan();
+  await gate.entered.promise;
+  const reread = call('read-skill', { mdPath });
+  gate.release.resolve();
+  assert.equal((await rescan).success, true);
+  const result = await reread;
+  assert.equal(result.success, true);
+  assert.match(result.content, /Updated/);
 });

@@ -4,13 +4,6 @@ import type { ProviderUsageHistoryView } from '../../../shared/providerShare';
 import { parseProviderShareInsights } from '../../../shared/providerShareInsights';
 import { createProviderShareInsightsReader } from '../providerShareInsights';
 
-/* 测试价值：通过新只读 reader 验证四种能力组合、匿名投影、独立失败和撤权时序。
- * 依据：provider-sharing 的最小范围及账号隔离；旧 dispatch/management 测试没有新 reader。
- * 最小失败输入：一项查询失败、在途关闭后重开、同 providerId 换账号、转来的一行用量。
- * 缓存回归：PR #6482 P1；旧覆盖仅单供应商，补 A→B→A、过期和旧失败晚于新读取的时序。
- * 回包预算：#4316096976，旧覆盖未包含昵称/头像膨胀；用大名单加已有预算内账本触发最终帧超限。
- * 成员索引：#4316198438，扩展原投影用例验证不同成员及分享不会串账；复杂度另用诊断输入实测。
- * tier: unit；依赖注入，无 Electron/外网/真实等待。单文件耗时见执行报告。 */
 const day = {
   day: '2026-10-19',
   kind: 'codex',
@@ -102,7 +95,6 @@ function fixture() {
 const request = { version: 1, includeUsage: true };
 describe('provider share insights', () => {
   afterEach(() => vi.restoreAllMocks());
-  // Member policy remains visible while the owner keeps aggregate account usage private.
   it('projects only the authenticated member budget independently of quota visibility', async () => {
     const { state, deps } = fixture();
     state.visibility = { quota: false, usage: false, revision: 0 };
@@ -132,7 +124,6 @@ describe('provider share insights', () => {
     expect(deps.quota).toHaveBeenCalledTimes(Number(quota));
     expect(deps.history).toHaveBeenCalledTimes(Number(usage));
   });
-  // 默认折叠曾读取全部历史；通过真实 reader 验证未请求不会读账本、投影或发送缓存。
   it('returns permissions and quota without touching usage until explicitly requested', async () => {
     const { read, deps } = fixture();
     const owner = vi.spyOn(deps, 'owner');
@@ -266,7 +257,6 @@ describe('provider share insights', () => {
     await read('a', request);
     await read('b', request);
     expect(load.mock.calls).toEqual([['a'], ['b']]);
-    // A failing retry must not remove B's still-current history.
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 15_000);
     await read('b', request);
     load.mockRejectedValueOnce(new Error('ledger failed'));
@@ -397,8 +387,6 @@ describe('provider share insights', () => {
     state.active = false;
     await expect(read('peer', request)).rejects.toThrow('PERMISSION_DENIED');
   });
-  // #4317443934：原边界只验证有限数，1e300 会让 Intl 日期格式化崩溃。
-  // 通过真实 reader→接收解析入口覆盖四类时间字段；既有测试仅有正常毫秒值。tier: unit。
   it.each(['updatedAt', 'windowReset', 'balanceReset', 'lastUsedAt'] as const)(
     'rejects invalid Date values in %s before displaying a host response',
     async (field) => {
@@ -424,7 +412,6 @@ describe('provider share insights', () => {
       }
     },
   );
-  // #4317583971：任意字符串曾进入日期格式化；现有数值时间回归不覆盖日期键。tier: unit。
   it.each(['todayKey', 'coverageStart', 'day'] as const)(
     'requires a real calendar date for usage %s',
     async (field) => {
@@ -449,10 +436,8 @@ describe('provider share insights', () => {
     const view = await read('peer', request);
     expect(parseProviderShareInsights({ ...view, version: 2 })).toBeNull();
     expect(parseProviderShareInsights({ version: 1, capabilities: view.capabilities })).toBeNull();
-    // #4317520064：ready+null 曾让已展开明细永久加载，原覆盖没有状态/数据矛盾。
     for (const capability of ['quota', 'usage'] as const) {
       expect(parseProviderShareInsights({ ...view, [capability]: null })).toBeNull();
-      // #4318099606：开启能力却标 disabled 同样会使展开明细永久加载。
       expect(parseProviderShareInsights({
         ...view,
         status: { ...view.status, [capability]: 'disabled' },
