@@ -332,21 +332,50 @@ for (const channel of [deleteChannel, visibilityChannel] as const) {
 }
 
 for (const channel of [deleteChannel, visibilityChannel] as const) test(channel + ' explicitly settles a matching parent Host receipt', async t => {
-  const f = await fixture(t, { pendingVisibility: 'shared' });
+  const f = await fixture(t);
+  await registry.addInstall(name, f.absolutePath, { ...row, catalogScope: 'market' });
   const file = oldVisibilityReceipt(f);
   const other = oldVisibilityReceipt(f, { ownerId: 'other-author', suffix: 'other' });
   const before = fs.readFileSync(file);
   const otherBefore = fs.readFileSync(other);
-  await f.refresh();
-  assert.deepEqual(fs.readFileSync(file), before, 'recovery alone preserves the old receipt');
-  assert.deepEqual(f.requests, []);
+  const operate = () => channel === deleteChannel
+    ? f.operate(channel) : f.setVisibility('shared', { previousCatalogScope: 'team' });
   f.failHub('drop');
-  assert.equal((await capture(f.operate(channel))).code, 'REMOTE_RESULT_UNKNOWN');
+  assert.equal((await capture(operate())).code, 'REMOTE_RESULT_UNKNOWN');
   assert.deepEqual(fs.readFileSync(file), before, 'an unknown explicit attempt preserves the old receipt');
-  assert.equal((await capture(f.operate(channel))).success, true);
+  assert.equal((await registry.getInstall(name, f.absolutePath))?.catalogScope, 'market');
+  assert.equal((await capture(operate())).success, true);
+  assert.equal((await registry.getInstall(name, f.absolutePath))?.catalogScope,
+    channel === deleteChannel ? 'market' : 'team');
   assert.equal(fs.existsSync(file), false);
   assert.deepEqual(fs.readFileSync(other), otherBefore, 'another author’s receipt stays on disk');
   assert.equal(f.requests.length, 2);
+});
+
+test('the first writable scan reconciles a settled parent Host receipt with one management GET', async t => {
+  const f = await fixture(t, { pendingVisibility: 'shared' });
+  await registry.addInstall(name, f.absolutePath, { ...row, catalogScope: 'market' });
+  const file = oldVisibilityReceipt(f);
+  const before = fs.readFileSync(file);
+  f.hold(true);
+  await f.refresh();
+  assert.deepEqual(fs.readFileSync(file), before);
+  assert.deepEqual(f.requests, []);
+  f.hold(false);
+
+  const watcher = fs.watch(f.work);
+  try {
+    await f.refresh();
+    const signal = AbortSignal.timeout(5000);
+    while (fs.existsSync(file)) {
+      await once(watcher, 'change', { signal }).catch(() => {
+        assert.fail('writable scan kept the receipt after ' + f.requests.length + ' management requests');
+      });
+    }
+  } finally { watcher.close(); }
+
+  assert.deepEqual(f.requests, [{ method: 'GET' }]);
+  assert.equal((await registry.getInstall(name, f.absolutePath))?.catalogScope, 'team');
 });
 
 test('hold, write policy, visibility policy and malformed input refuse before dispatch', async t => {
