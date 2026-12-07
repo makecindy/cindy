@@ -1,5 +1,5 @@
 import { roomMentionRoster } from './roomMentions';
-import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
+import { CONTROLLER_CAPABILITIES, getControllerAppVersion, openControllerLink, setControllerAppVersion } from './controllerLink';
 import { MobileVoiceCallController, DL_VOICE_CALL_EVENT_CHANNEL } from './protocol.generated';
 import { resolveHomeAvatarConnection } from './protocol.generated';
 import { HomeManagement, managementText } from './homeManagement';
@@ -372,6 +372,7 @@ export class Workspace {
   }
   async init(context, locale) {
     this.context = context;
+    setControllerAppVersion(this.native?.readAppVersion?.() || context?.applicationInfo?.versionName);
     setFeedbackResources(context.resourceManager);
     this.locale = locale || context.config?.language || 'zh-CN';
     try { this.state.promptEnabled = homeDisplayPreferences(context).getSync('prompt-enabled', true) === true; }
@@ -628,7 +629,7 @@ export class Workspace {
     const client = new DeviceLinkClient({
       getWsUrl: () => relayUrl, getToken: () => this.token(), createWebSocket: createSocket,
       ...(this.home ? { peerFailurePolicy: 'isolate-peer', backoffOfflineLinkOpen: true } : {}),
-      getHello: () => ({ deviceName: 'Cindy HarmonyOS', platform: 'harmonyos', capabilities:[SHARED_TASK_CAPABILITY], app: 'cindy', appVersion: '0.1.0', remoteControlEnabled: false, busy: false }),
+      getHello: () => ({ deviceName: 'Cindy HarmonyOS', platform: 'harmonyos', capabilities:[SHARED_TASK_CAPABILITY], app: 'cindy', appVersion: getControllerAppVersion(), remoteControlEnabled: false, busy: false }),
       logger: { debug() {}, info() {}, warn() {}, error() {} }
     });
     this.client = client;

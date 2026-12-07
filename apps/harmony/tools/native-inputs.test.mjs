@@ -93,6 +93,7 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
 
 test('register, rotate and unbind one device and import only granted share URIs', async () => {
   const modules = {
+    '@ohos.bundle.bundleManager': 'export default globalThis.nativeInputTest.bundleManager;',
     '@hms.core.push.pushService': 'export default globalThis.nativeInputTest.push;',
     '@ohos.notificationManager': 'export default globalThis.nativeInputTest.notification;',
     '@hms.collaboration.systemShare': 'export default {getSharedData:async want=>({getRecords:()=>want.records})};',
@@ -112,6 +113,10 @@ test('register, rotate and unbind one device and import only granted share URIs'
   let rotate, permission=false, deleted=0;
   const preferences = new Map();
   globalThis.nativeInputTest={
+    bundleManager: {
+      BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 },
+      getBundleInfoForSelfSync: () => ({ versionName: '1.2.3' }),
+    },
     notificationPreferences: () => ({ getSync: (k,v) => preferences.get(k) ?? v, putSync: (k,v) => preferences.set(k,v), flush: async () => {} }),
     notification:{isNotificationEnabled:async()=>permission,requestEnableNotification:async()=>{}},
     push:{getToken:async()=>'one',deleteToken:async()=>{deleted++;},on:(event,obj,cb)=>{rotate=cb;}},
@@ -126,6 +131,7 @@ test('register, rotate and unbind one device and import only granted share URIs'
     const ws={session:{id:'owner'},token:async()=>'access',refreshPush:t=>rotations.push(t)};
     const ability={context:{abilityInfo:{bundleName:'org.test.cindy'}}};
     launch({},ability);installInputs(ws);ws.native.listen(e=>events.push(e));
+    assert.equal(ws.native.readAppVersion(), '1.2.3');
     await assert.rejects(ws.native.enablePush(ws,'owner',true),/未开启/);assert.deepEqual(calls,[]);
     permission=true;await ws.native.enablePush(ws,'owner',true);
     assert.equal(calls[0].body.preview, true);

@@ -1,4 +1,5 @@
 import { feedbackError } from './interfaceFeedback';
+import bundleManager from '@ohos.bundle.bundleManager';
 import systemShare from '@hms.collaboration.systemShare';
 import pushService from '@hms.core.push.pushService';
 import notification from '@ohos.notificationManager';
@@ -47,9 +48,18 @@ const setting = id => 'cn.push.' + id;
 let lifecycle, onRotation;
 export function foreground(active) { lifecycle?.(active); }
 
+function readAppVersion() {
+  try {
+    const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+    return typeof info?.versionName === 'string' && info.versionName.trim() ? info.versionName.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 export function installInputs(workspace) {
   workspace.native = {
-    cleanStaging, cleanExpiredShares, pickFile, uploadFile, stageFilePreview, readPreviewBytes, downloadFilePreview, dictation, callAudio, callPermission,
+    cleanStaging, cleanExpiredShares, pickFile, uploadFile, stageFilePreview, readPreviewBytes, downloadFilePreview, dictation, callAudio, callPermission, readAppVersion,
     invalidateExternal() { sequence++; queued = null; },
     listen(fn) { listener = fn; if (queued) { const e = queued; queued = null; fn(e); } },
     async notificationSettings(context) {

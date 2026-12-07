@@ -9,6 +9,12 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
+    "metadata": [
+      {
+        "name": "client_id",
+        "value": "6917623559943949293"
+      }
+    ],
     "requestPermissions": [
       {
         "name": "ohos.permission.GET_NETWORK_INFO"

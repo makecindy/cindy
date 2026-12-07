@@ -36,7 +36,7 @@ hvigorw --mode module -p product=default -p module=entry@default assembleHap
 node tools/verify-hap.mjs entry/build/default/outputs/default/entry-default-unsigned.hap
 hdc list targets
 hdc -t "$HARMONY_TARGET" install -r entry/build/default/outputs/default/entry-default-unsigned.hap
-hdc -t "$HARMONY_TARGET" shell aa start -b com.xd.cindycn.next -a EntryAbility
+hdc -t "$HARMONY_TARGET" shell aa start -b com.xd.cindycn -a EntryAbility
 ```
 
 `HARMONY_TARGET` 取目标模拟器的 hdc 标识。默认包标识从 `AppScope/app.json5` 核对。调试包可覆盖安装到同标识、兼容签名的模拟器以保留测试数据；真机使用与应用身份、设备和权益匹配的签名包。UI 改动经应用正常入口重开相应页面，持久化、登录回调或通知入口另测结束进程后的冷启动。
