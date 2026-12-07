@@ -2878,6 +2878,9 @@ export class DeviceLinkClient {
     }
     if (matchingOffer) {
       this.pendingInboundLinkOffers.delete(dst);
+      // A fresh, accepted offer proves this peer returned on the current socket,
+      // even if the relay's online presence update was missed.
+      if (this.recoveryPresence.get(dst) === false) this.recoveryPresence.set(dst, true);
       this.setPeerCapabilities(
         dst,
         matchingOffer.capabilities,
@@ -8410,11 +8413,11 @@ export class DeviceLinkClient {
   private canRecoverStalledPeer(dst: string, peer: PeerTransportState): boolean {
     if (this.stopped || this.status !== 'online' || this.recoveryPresence.get(dst) !== true
       || !peer.reliable || !peer.linkAcceptedInbound || !peer.supportsTransportTimeoutClose
-      || peer.explicitlyClosed || peer.outboundExplicitlyClosed || this.peerOfflineGate.isGated(dst)
+      || peer.explicitlyClosed || this.peerOfflineGate.isGated(dst)
       || this.opts.transportAllowed?.() === false) return false;
     // An accepted controller may decline incoming control itself. Its pending
     // results and subscription pushes still need the inbound link to recover.
-    const outboundAllowed = !this.remoteControlDisabled.has(dst);
+    const outboundAllowed = !peer.outboundExplicitlyClosed && !this.remoteControlDisabled.has(dst);
     const now = this.monotonicNow();
     for (const pending of peer.pending.values()) {
       if ((outboundAllowed || pending.envelope.kind !== 'invoke') && !isTransportSkipPayload(pending.envelope.payload)

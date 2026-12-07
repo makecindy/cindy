@@ -15341,7 +15341,7 @@ describe('bounded ordinary direct continuity', () => {
     kind: 'presence-changed', payload: { deviceId, online, remoteControlEnabled,
       deviceName: deviceId, platform: 'darwin', appVersion: '1', lastSeenAt: 0, busy: false } });
 
-  it.each(['healthy', 'confirm', 'controller-only', 'down', 'permanent', 'idle', 'offline', 'closed', 'revoked', 'reconnect'] as const)(
+  it.each(['healthy', 'confirm', 'controller-only', 'outbound-closed', 'missed-online', 'down', 'permanent', 'idle', 'offline', 'closed', 'revoked', 'reconnect'] as const)(
     'bounds pending peer recovery through the public link lifecycle (%s)', async mode => {
       vi.useFakeTimers();
       const relay = new MemoryRelay();
@@ -15352,7 +15352,7 @@ describe('bounded ordinary direct continuity', () => {
       const mac = makeRelayClient(relay, 'mac', settings, { logger: log });
       const controllerOnly = mode === 'controller-only' || mode === 'revoked';
       const windows = makeRelayClient(relay, 'windows', settings, { remoteControlEnabled: !controllerOnly });
-      const recoveringRead = mode === 'confirm' || mode === 'controller-only' || mode === 'down';
+      const recoveringRead = mode === 'confirm' || mode === 'controller-only' || mode === 'outbound-closed' || mode === 'missed-online' || mode === 'down';
       const third = makeRelayClient(relay, 'third', settings);
       const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
       const advance = async (ms: number) => {
@@ -15418,6 +15418,13 @@ describe('bounded ordinary direct continuity', () => {
         for (const { value: ws } of sockets.mock.results) {
           for (const id of ['mac', 'windows', 'third']) if (ws.ownerId !== id) ws.push(presence(id, true, id !== 'windows' || !controllerOnly));
         }
+        if (mode === 'outbound-closed') {
+          const prior = open(mac, 'windows'); await pump(); await prior;
+          mac.closeLink('windows', 'user', 'outbound'); await pump();
+        }
+        if (mode === 'missed-online') {
+          sockets.mock.results.find(({ value }) => value.ownerId === 'mac')!.value.push(presence('windows', false));
+        }
         const initial = Promise.all([open(windows, 'mac'), open(windows, 'third')]);
         await pump(); await initial;
         let firstRead: Promise<unknown> | undefined;
@@ -15468,6 +15475,7 @@ describe('bounded ordinary direct continuity', () => {
           expect(resets).toBe(2);
           expect(recovery()).toHaveLength(1);
           expect(recovery()[0]).toContain(mode === 'down' ? 'phase=down' : 'phase=awaiting-confirm');
+          if (mode === 'outbound-closed') expect(mac.isOutboundExplicitlyClosed('windows')).toBe(true);
           if (controllerOnly) {
             await expect(open(mac, 'windows')).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
             await expect(read(mac, 'windows')).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
