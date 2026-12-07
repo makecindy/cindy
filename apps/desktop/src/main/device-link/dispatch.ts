@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
 import {
   orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
   parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
@@ -139,6 +140,7 @@ import {
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
@@ -806,6 +808,7 @@ const MODERN_TOPIC_CONTROLLER_CAPABILITIES: ReadonlySet<string> = new Set([
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
 ]);
 
 const MAX_CONTROLLER_CAPABILITIES = 32;
@@ -2648,6 +2651,7 @@ function drainOfflinePushQueueTo(src: string, topics: readonly string[]): void {
     CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   );
   for (const queued of offlinePushQueue.drain(src, topics)) {
+    if (queued.channel === SESSION_ACTIVITY_CHANNEL && !canReceiveSessionActivity(src, queued.payload)) continue;
     const replayPayload = stripGhostGrantPreviewsForPeer(
       src,
       queued.channel,
@@ -3039,6 +3043,11 @@ function sessionActivityKey(payload: unknown): string | null {
   return typeof sessionId === 'string' && sessionId ? sessionId : null;
 }
 
+function canReceiveSessionActivity(dst: string, payload: unknown): boolean {
+  return !isOrcaWorkerActivityPayload(payload)
+    || subscriptions.controllerSupports(dst, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1);
+}
+
 function stageSessionActivityPush(
   dst: string,
   payload: unknown,
@@ -3047,7 +3056,7 @@ function stageSessionActivityPush(
   const key = sessionActivityKey(payload);
   // 无 sessionId 的活动帧无法键控(契约上不存在);丢弃而不是绕行,避免未知
   // 形状绕过整流重新制造窗口竞争。
-  if (!key) return;
+  if (!key || !canReceiveSessionActivity(dst, payload)) return;
   let stage = sessionActivityStages.get(dst);
   if (!stage) {
     stage = { queue: new Map(), retryTimer: null, draining: false };
@@ -3094,14 +3103,16 @@ async function drainSessionActivityStage(dst: string, stage: SessionActivityStag
         | undefined;
       if (!next) return;
       const [key, item] = next;
-      if (isSharedTaskPeer(dst) && !subscriptions.getControllersForTopic(`session:${key}`).includes(dst)) {
+      if (!canReceiveSessionActivity(dst, item.payload)
+        || (isSharedTaskPeer(dst) && !subscriptions.getControllersForTopic(`session:${key}`).includes(dst))) {
         stage.queue.delete(key);
         continue;
       }
       try {
         let failure: unknown;
         const pending = sendBotCheckedPush(dst, SESSION_ACTIVITY_CHANNEL, item.payload, (projected) => {
-          if (sessionActivityStages.get(dst) !== stage || stage.queue.get(key) !== item) return;
+          if (sessionActivityStages.get(dst) !== stage || stage.queue.get(key) !== item
+            || !canReceiveSessionActivity(dst, item.payload)) return;
           sendSessionState(dst, SESSION_ACTIVITY_CHANNEL, projected, item.ownerStamp);
         }, (error) => { failure = error; });
         // Keep the latest value in the stage while authorization is pending, rather
@@ -3441,7 +3452,10 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     }
     return;
   }
-  remoteExecutionTracker.observeBroadcast(channel, payload);
+  // Worker sidebar mirrors must not change the existing execution-owner tracking.
+  if (channel !== SESSION_ACTIVITY_CHANNEL || !isOrcaWorkerActivityPayload(payload)) {
+    remoteExecutionTracker.observeBroadcast(channel, payload);
+  }
   if (
     channel === PROVIDER_GROUP_CHANGED_CHANNEL
     || (BACKGROUND_CATALOG_CHANNELS.has(channel) && !PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel))
@@ -3511,10 +3525,13 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       const sourceIndex = ordinary.indexOf(catalogSource);
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);
     }
-    if (!sharedTaskTopic) return ordinary;
+    if (!sharedTaskTopic) return channel === SESSION_ACTIVITY_CHANNEL
+      ? ordinary.filter(dst => canReceiveSessionActivity(dst, remotePayload)) : ordinary;
     const shared = lookup(sharedTaskTopic).filter((dst) => isSharedTaskPeer(dst)
       && captureSharedTaskPush(dst, channel, remotePayload)?.() === true);
-    return [...new Set([...ordinary, ...shared])];
+    const targets = [...new Set([...ordinary, ...shared])];
+    return channel === SESSION_ACTIVITY_CHANNEL
+      ? targets.filter(dst => canReceiveSessionActivity(dst, remotePayload)) : targets;
   };
   const dsts = targetsFor(false);
   // Background catalog readers have no sessions subscription and must not

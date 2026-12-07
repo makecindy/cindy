@@ -43,6 +43,7 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { useProviders } from '@/hooks/useProviders';
+import { useRemoteSessionsPhaseMap } from '@/features/device-link/remoteSessionActivityStore';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { getModel } from '@cindy/model-providers';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
@@ -1477,6 +1478,19 @@ function WorkerTabsList({
 }
 
 export function WorkerListToolbar({ pluginEngineDeviceId, ...props }: WorkerListToolbarProps) {
+  // Workflow rows can lag behind the actual turn on the execution device.
+  // Use the low-frequency activity mirror for the display only, without
+  // changing the authoritative Worker records used for creation/archive.
+  const phases = useRemoteSessionsPhaseMap(props.workers.map(worker => ({
+    id: worker.executionDevice?.remoteSessionId ?? worker.sessionId,
+    deviceLinkDeviceId: worker.executionDevice?.deviceId ?? pluginEngineDeviceId,
+  })));
+  const displayedWorkers = useMemo(() => props.workers.map(worker => {
+    const phase = phases.get(worker.executionDevice?.remoteSessionId ?? worker.sessionId);
+    if (phase !== 'running' || worker.status === 'running') return worker;
+    return { ...worker, status: 'running' as const };
+  }), [props.workers, phases]);
+  const displayedWorker = displayedWorkers.find(worker => worker.workerId === props.worker?.workerId) ?? props.worker;
   // 有插件引擎 Worker、还没读过 Lead 所在电脑的引擎目录时读一次(同一台电脑共用结果)；
   // 内置 Worker 或本机 Lead 不读。
   const { engines: remoteEngines, read: readRemoteEngines } = useRemotePluginEngines(
@@ -1487,7 +1501,7 @@ export function WorkerListToolbar({ pluginEngineDeviceId, ...props }: WorkerList
   }, [remoteEngines, readRemoteEngines]);
   return (
     <WorkerEngineDeviceContext.Provider value={pluginEngineDeviceId}>
-      <WorkerListToolbarContent {...props} />
+      <WorkerListToolbarContent {...props} workers={displayedWorkers} worker={displayedWorker} />
     </WorkerEngineDeviceContext.Provider>
   );
 }
