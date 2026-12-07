@@ -8,6 +8,7 @@ import { isBinaryVersionNotOlder } from './binary-version-probe.js';
 import { PiKernelError, readPiKernelSelection, resolveSelectedPiBinary, type Selection } from './pi-kernel-selection.js';
 
 const log = createLogger('pi-kernel-manager');
+const TRANSIENT_SELECTION_READ_CODES = new Set(['EBUSY', 'EAGAIN', 'EMFILE', 'ENFILE']);
 
 export interface PiKernelRelease extends PiKernelReleaseInfo {
   sha256: string;
@@ -146,7 +147,14 @@ export class PiKernelManagerCore {
     let binary: string | null | undefined = null;
     try {
       binary = await resolveSelectedPiBinary(this.deps.root, probe, signal, { repair: false });
-    } catch { /* unusable: the running one */ }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // A busy file or exhausted descriptor table can hide a still-valid selection. On Windows,
+      // sharing violations can also surface as EPERM/EACCES. Missing or malformed selections
+      // keep their existing fallback; only an explicit upstream update uses this check.
+      if (code && (TRANSIENT_SELECTION_READ_CODES.has(code)
+        || (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')))) unknown();
+    }
     for (const version of probes.values()) if (!await version) unknown();
     binary ??= this.deps.current();
     if (!binary) return null;
