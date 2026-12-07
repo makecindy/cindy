@@ -102,13 +102,10 @@ describe('remote schedule binding badges', () => {
       invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list'),
     ).toHaveLength(1);
     expect(remoteProjectsStore.getSessionScheduleBindings('B', 'task')).toEqual([]);
-    // 远程任务的自动化在那台电脑上：打开它的「设备设置 · 自动化」，不带进本机自动化页。
+    // 远程任务的自动化跳转至统一自动化页并锁定目标设备与 scheduleId。
     window.location.hash = '#/cc-agent/session/task';
     fireEvent.click(screen.getAllByRole('button')[0]);
-    expect(navigate).toHaveBeenCalledWith('/device-settings?deviceId=A&tab=schedules', {
-      state: { returnTo: '/cc-agent/session/task' },
-    });
-    expect(navigate).not.toHaveBeenCalledWith(expect.stringContaining('/cc-agent/scheduled'));
+    expect(navigate).toHaveBeenCalledWith('/cc-agent/scheduled?device=A&focus=remote');
     navigate.mockClear();
     rerender(<Badge deviceId="B" />);
     expect(screen.queryByRole('button')).toBeNull();

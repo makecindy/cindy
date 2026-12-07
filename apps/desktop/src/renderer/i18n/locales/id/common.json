@@ -11506,7 +11506,8 @@
       "lastRun": "Terakhir {{time}}",
       "expired": "Kedaluwarsa",
       "resumed": "“{{name}}” dilanjutkan",
-      "paused": "“{{name}}” dijeda"
+      "paused": "“{{name}}” dijeda",
+      "manageInAutomations": "Buka di Otomasi"
     },
     "iconEditor": {
       "title": "Ubah ikon perangkat",
@@ -21045,7 +21046,8 @@
     },
     "empty": {
       "promptHeading": "Belum ada otomasi",
-      "promptDescription": "Buat otomasi cron untuk menjalankan prompt sesuai jadwal."
+      "promptDescription": "Buat otomasi cron untuk menjalankan prompt sesuai jadwal.",
+      "remoteHeading": "Belum ada otomasi di {{device}}"
     },
     "template": {
       "useTemplate": "Panduan memulai",
@@ -21062,7 +21064,8 @@
         "pr": "Otomasi PR",
         "web": "Pencarian web",
         "params": "Bisa disesuaikan"
-      }
+      },
+      "dialogTitle": "Buat dari templat"
     },
     "projectAutomation": {
       "import": {
@@ -21091,7 +21094,10 @@
       "edit": "Ubah",
       "enable": "Aktifkan",
       "disable": "Nonaktifkan",
-      "delete": "Hapus"
+      "delete": "Hapus",
+      "moreCreateOptionsAria": "Opsi buat lainnya",
+      "newBlankAutomation": "Otomasi kosong baru",
+      "createFromTemplate": "Buat dari templat…"
     },
     "list": {
       "filterAria": "Filter (Status: {{status}})",
@@ -21110,7 +21116,9 @@
         "openConfigFailed": "Gagal membuka berkas",
         "reload": "Muat ulang",
         "reloadAria": "Muat ulang konfigurasi otomasi proyek",
-        "teammate": "{{name}} · Rekan"
+        "teammate": "{{name}} · Rekan",
+        "copyConfigPath": "Salin jalur konfigurasi",
+        "copyConfigPathAria": "Salin jalur konfigurasi otomasi"
       },
       "promote": {
         "menu": "Jadikan otomasi proyek",
@@ -21134,7 +21142,15 @@
         "demote": "Hapus dan simpan salinan pribadi",
         "demoteSuccess": "Dihapus dari proyek, disimpan sebagai otomasi pribadi"
       },
-      "resizeAria": "Ubah lebar daftar otomasi"
+      "resizeAria": "Ubah lebar daftar otomasi",
+      "deviceOfflineCached": "{{device}} luring · menampilkan cache (hanya baca)",
+      "searchPlaceholder": "Cari otomasi…",
+      "searchAria": "Cari otomasi",
+      "clearSearchAria": "Hapus pencarian",
+      "clearSearch": "Hapus pencarian",
+      "noSearchResults": "Tidak ada otomasi yang cocok",
+      "markAllRead": "Tandai dibaca",
+      "markAllReadTitle": "Tandai semua eksekusi belum dibaca di daftar ini sebagai dibaca"
     },
     "cell": {
       "subtitlePaused": "Dijeda",
@@ -21152,7 +21168,8 @@
         "rename": "Ganti nama",
         "resume": "Lanjutkan",
         "pause": "Jeda",
-        "deleteAutomation": "Hapus otomasi"
+        "deleteAutomation": "Hapus otomasi",
+        "duplicate": "Duplikat / Salin ke perangkat lain…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "Event plugin"
@@ -21169,7 +21186,22 @@
         "pause": "Jeda",
         "deleteAutomation": "Hapus otomasi"
       },
-      "openWorkdirFailed": "Gagal membuka folder"
+      "openWorkdirFailed": "Gagal membuka folder",
+      "deviceOfflineBanner": "{{device}} sedang luring. Menjalankan, mengedit, menjeda, dan menghapus tidak tersedia sampai tersambung kembali.",
+      "copyRemotePathTitle": "Salin jalur jarak jauh: {{path}}",
+      "remotePathCopied": "Jalur disalin",
+      "remotePathCopyFailed": "Gagal menyalin jalur",
+      "selectPrompt": "Pilih otomasi untuk melihat detail dan riwayat eksekusi",
+      "moreActionsAria": "Tindakan lainnya",
+      "brief": {
+        "promptLabel": "Instruksi",
+        "scriptLabel": "Skrip",
+        "precheckOnly": "Pemeriksaan awal dikonfigurasi",
+        "hasPrecheck": "Pemeriksaan awal",
+        "modelLabel": "Model:",
+        "precheckCommandLabel": "Skrip awal:",
+        "workdirLabel": "Direktori:"
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "Otomasi ini tidak berjalan. Otomasi yang tertaut ke tugas mesin plugin memakai model tugas itu sendiri dan berjalan di komputer ini. Jika otomasi memilih model, hapus pilihannya lalu jalankan lagi.",
@@ -21239,7 +21271,21 @@
         "stderr": "stderr",
         "truncated": "output dipotong",
         "noOutput": "Tidak ada output"
-      }
+      },
+      "sparkbarAria": "Hasil eksekusi terbaru",
+      "filterAria": "Filter riwayat eksekusi",
+      "filter": {
+        "all": "Semua",
+        "actionable": "Berjalan",
+        "actionableCount": "Berjalan ({{count}})",
+        "failed": "Gagal",
+        "failedCount": "Gagal ({{count}})",
+        "showAll": "Tampilkan semua"
+      },
+      "filterEmpty": "Tidak ada eksekusi untuk filter ini",
+      "skippedGroupSummary": "Dilewati {{count}} kali berturut-turut ({{start}} – {{end}})",
+      "expandSkippedGroup": "Bentangkan",
+      "collapseSkippedGroup": "Ciutkan"
     },
     "editor": {
       "reviewModelReadFailed": "Tidak bisa membaca pengaturan model otomasi; tutup editor lalu buka lagi.",
@@ -21317,7 +21363,8 @@
         "configFeishu": "Atur bot Feishu",
         "finishSendToGroup": "Kirim ke grup Cindy",
         "groupPickerPlaceholder": "Pilih grup",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "Komputer"
       },
       "runSession": {
         "label": "Jalankan sesi",
@@ -21384,7 +21431,8 @@
             "requestFailed": "permintaan gagal"
           }
         },
-        "browse": "Pilih berkas skrip (atau seret ke kolom input)"
+        "browse": "Pilih berkas skrip (atau seret ke kolom input)",
+        "remoteTestDisabled": "Uji coba pra-eksekusi dan pembuatan AI hanya tersedia di komputer target."
       },
       "preRunPlugin": {
         "sourceLabel": "Diperiksa dengan",
@@ -21633,7 +21681,9 @@
         "timed": "Terjadwal",
         "event": "Event"
       },
-      "runSettings": "Pengaturan eksekusi"
+      "runSettings": "Pengaturan eksekusi",
+      "deviceOfflineWarning": "{{device}} sedang luring. Draf tetap tersimpan dan dapat disimpan setelah kembali daring.",
+      "remoteWorkingDirPlaceholder": "Masukkan jalur folder di komputer target"
     },
     "chips": {
       "selectProject": "Pilih proyek",
@@ -21725,7 +21775,11 @@
       "renameFailed": "Gagal mengganti nama: {{error}}",
       "deleteFailed": "Gagal menghapus: {{error}}",
       "restartFailed": "Gagal memulai ulang: {{error}}",
-      "pluginDraftIgnoredFormOpen": "“{{name}}” meminta kamu membuat otomasi baru, tetapi formulir otomasi sedang terbuka. Isianmu tetap tersimpan; simpan atau tutup formulir itu, lalu picu permintaannya lagi."
+      "pluginDraftIgnoredFormOpen": "“{{name}}” meminta kamu membuat otomasi baru, tetapi formulir otomasi sedang terbuka. Isianmu tetap tersimpan; simpan atau tutup formulir itu, lalu picu permintaannya lagi.",
+      "markedAllRead": "Eksekusi belum dibaca ditandai dibaca",
+      "markAllReadFailed": "Gagal menandai sebagai dibaca",
+      "markAllReadPartial": "{{processed}} ditandai dibaca, {{failed}} gagal",
+      "hydrateFailed": "Gagal memuat detail otomasi: {{error}}"
     },
     "deleteDialog": {
       "title": "Hapus otomasi “{{name}}”?",
@@ -21924,7 +21978,8 @@
         "reconnectConfirmHint": "Ini memakai satu kuota dan membuat alamat penerima baru. Perbarui alamat dan kunci baru di pengirim.",
         "reconnectFailed": "Belum bisa menyambung ulang. Periksa sisa kuota lalu coba lagi."
       },
-      "pluginTitle": "Pemicu event plugin"
+      "pluginTitle": "Pemicu event plugin",
+      "remoteManageHint": "Pengelolaan rahasia webhook dan rotasi URL harus dilakukan langsung di komputer target."
     },
     "pause": {
       "prBarTitle": "{{count}} tindak lanjut PR dijeda",
@@ -21969,6 +22024,31 @@
       "RATE_LIMITED": "Pengiriman terlalu sering.",
       "UNKNOWN": "Pengiriman tidak dapat dikonfirmasi.",
       "FAILED": "Layanan grup menolak pesan ini."
+    },
+    "devicePicker": {
+      "heading": "Komputer",
+      "ariaLabel": "Cakupan komputer: {{device}}",
+      "allDevices": "Semua komputer",
+      "thisComputer": "Komputer ini",
+      "thisComputerNamed": "Komputer ini ({{name}})",
+      "offline": "Luring",
+      "revoked": "Akses dicabut",
+      "revokedHint": "Kontrol jarak jauh untuk {{name}} dimatikan.",
+      "loadFailedShort": "Gagal memuat",
+      "deviceLoadFailed": "Tidak dapat memuat otomasi dari komputer ini.",
+      "deviceEmptyInFilter": "Tidak ada otomasi yang cocok",
+      "retry": "Coba lagi",
+      "offlineActionHint": "Komputer ini sedang luring. Sambungkan kembali untuk melakukan perubahan.",
+      "offlineStateTitle": "{{device}} sedang luring",
+      "offlineStateDesc": "Otomasi pada komputer ini akan tersinkron otomatis saat kembali daring.",
+      "errorStateTitle": "Tidak dapat memuat otomasi di {{device}}",
+      "loadingDevice": "Memuat otomasi dari {{device}}…",
+      "backToThisComputer": "Beralih ke komputer ini",
+      "onlineSection": "Daring",
+      "offlineSection": "Luring"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}} (Salinan)"
     }
   },
   "issueTracker": {

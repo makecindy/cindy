@@ -11556,7 +11556,8 @@
       "lastRun": "Dernière exécution {{time}}",
       "expired": "Expirée",
       "resumed": "« {{name}} » repris",
-      "paused": "« {{name}} » mis en pause"
+      "paused": "« {{name}} » mis en pause",
+      "manageInAutomations": "Ouvrir dans Automatisations"
     },
     "menu": {
       "devicesStatus": "Devices & Status"
@@ -21322,7 +21323,8 @@
     },
     "empty": {
       "promptHeading": "Aucune automatisation",
-      "promptDescription": "Créez une automatisation cron pour exécuter votre prompt selon une planification."
+      "promptDescription": "Créez une automatisation cron pour exécuter votre prompt selon une planification.",
+      "remoteHeading": "Aucune automatisation sur {{device}} pour le moment"
     },
     "template": {
       "useTemplate": "Premiers pas",
@@ -21339,7 +21341,8 @@
         "pr": "Automatisation des PR",
         "web": "Recherche web",
         "params": "Personnalisable"
-      }
+      },
+      "dialogTitle": "Créer à partir d'un modèle"
     },
     "projectAutomation": {
       "import": {
@@ -21368,7 +21371,10 @@
       "edit": "Modifier",
       "enable": "Activer",
       "disable": "Désactiver",
-      "delete": "Supprimer"
+      "delete": "Supprimer",
+      "moreCreateOptionsAria": "Plus d'options de création",
+      "newBlankAutomation": "Nouvelle automatisation vierge",
+      "createFromTemplate": "Créer à partir d'un modèle…"
     },
     "list": {
       "filterAria": "Filtrer (statut : {{status}})",
@@ -21387,7 +21393,9 @@
         "openConfigFailed": "Impossible d'ouvrir le fichier",
         "reload": "Recharger",
         "reloadAria": "Recharger les automatisations du projet",
-        "teammate": "{{name}} · Ami"
+        "teammate": "{{name}} · Ami",
+        "copyConfigPath": "Copier le chemin de configuration",
+        "copyConfigPathAria": "Copier le chemin de configuration de l’automatisation"
       },
       "promote": {
         "menu": "Convertir en automatisation de projet",
@@ -21411,7 +21419,15 @@
         "demote": "Retirer et conserver une copie personnelle",
         "demoteSuccess": "Retirée du projet, conservée en version personnelle"
       },
-      "resizeAria": "Redimensionner le volet de la liste des tâches"
+      "resizeAria": "Redimensionner le volet de la liste des tâches",
+      "deviceOfflineCached": "{{device}} hors ligne · affichage du cache (lecture seule)",
+      "searchPlaceholder": "Rechercher des automatisations…",
+      "searchAria": "Rechercher des automatisations",
+      "clearSearchAria": "Effacer la recherche",
+      "clearSearch": "Effacer la recherche",
+      "noSearchResults": "Aucune automatisation correspondante",
+      "markAllRead": "Lu",
+      "markAllReadTitle": "Marquer toutes les exécutions non lues de cette liste comme lues"
     },
     "cell": {
       "subtitlePaused": "En pause",
@@ -21429,7 +21445,8 @@
         "rename": "Renommer",
         "resume": "Reprendre",
         "pause": "Mettre en pause",
-        "deleteAutomation": "Supprimer l'automatisation"
+        "deleteAutomation": "Supprimer l'automatisation",
+        "duplicate": "Dupliquer / Copier vers un appareil…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "Événement de plugin"
@@ -21446,7 +21463,22 @@
         "pause": "Mettre en pause",
         "deleteAutomation": "Supprimer l'automatisation"
       },
-      "openWorkdirFailed": "Impossible d'ouvrir le dossier"
+      "openWorkdirFailed": "Impossible d'ouvrir le dossier",
+      "deviceOfflineBanner": "{{device}} est hors ligne. Exécuter, modifier, mettre en pause et supprimer sont indisponibles jusqu’à la reconnexion.",
+      "copyRemotePathTitle": "Copier le chemin distant : {{path}}",
+      "remotePathCopied": "Chemin copié",
+      "remotePathCopyFailed": "Impossible de copier le chemin",
+      "selectPrompt": "Sélectionnez une automatisation pour voir les détails et l'historique",
+      "moreActionsAria": "Plus d'actions",
+      "brief": {
+        "promptLabel": "Instruction",
+        "scriptLabel": "Script",
+        "precheckOnly": "Vérification préalable configurée",
+        "hasPrecheck": "Pré-vérification",
+        "modelLabel": "Modèle :",
+        "precheckCommandLabel": "Script préalable :",
+        "workdirLabel": "Répertoire :"
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "L’automatisation n’a pas pu s’exécuter avec le moteur de plugin. Ouvrez les détails de l’erreur pour en connaître la cause.",
@@ -21516,7 +21548,21 @@
         "stderr": "stderr",
         "truncated": "sortie tronquée",
         "noOutput": "Aucune sortie"
-      }
+      },
+      "sparkbarAria": "Résultats récents",
+      "filterAria": "Filtrer l'historique",
+      "filter": {
+        "all": "Toutes",
+        "actionable": "Effectives",
+        "actionableCount": "Effectives ({{count}})",
+        "failed": "Échecs",
+        "failedCount": "Échecs ({{count}})",
+        "showAll": "Tout afficher"
+      },
+      "filterEmpty": "Aucune exécution ne correspond à ce filtre",
+      "skippedGroupSummary": "Ignorée {{count}} fois de suite ({{start}} – {{end}})",
+      "expandSkippedGroup": "Déplier",
+      "collapseSkippedGroup": "Replier"
     },
     "editor": {
       "reviewModelReadFailed": "Impossible de lire le modèle de l’automatisation. Fermez puis rouvrez l’éditeur pour réessayer.",
@@ -21594,7 +21640,8 @@
         "configFeishu": "Configurer FeishuBot",
         "finishSendToGroup": "Envoyer au groupe Cindy",
         "groupPickerPlaceholder": "Choisir un groupe",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "Ordinateur"
       },
       "runSession": {
         "label": "Session d'exécution",
@@ -21661,7 +21708,8 @@
             "requestFailed": "échec de la requête"
           }
         },
-        "browse": "Choisir un fichier de script (ou le faire glisser sur le champ)"
+        "browse": "Choisir un fichier de script (ou le faire glisser sur le champ)",
+        "remoteTestDisabled": "Le test et la génération par IA des vérifications préalables ne sont disponibles que sur l’ordinateur cible."
       },
       "preRunPlugin": {
         "sourceLabel": "Vérifier avec",
@@ -21910,7 +21958,9 @@
         "timed": "Planifié",
         "event": "Événement"
       },
-      "runSettings": "Paramètres d’exécution"
+      "runSettings": "Paramètres d’exécution",
+      "deviceOfflineWarning": "{{device}} est hors ligne. Votre brouillon est conservé et pourra être enregistré dès sa reconnexion.",
+      "remoteWorkingDirPlaceholder": "Saisir un chemin de dossier sur l’ordinateur cible"
     },
     "chips": {
       "selectProject": "Sélectionner un projet",
@@ -22002,7 +22052,11 @@
       "renameFailed": "Échec du renommage : {{error}}",
       "deleteFailed": "Échec de la suppression : {{error}}",
       "restartFailed": "Échec du redémarrage : {{error}}",
-      "pluginDraftIgnoredFormOpen": "« {{name}} » a demandé à créer une automatisation, mais un formulaire est déjà ouvert. Vos modifications ont été conservées : enregistrez-le ou fermez-le, puis relancez la demande."
+      "pluginDraftIgnoredFormOpen": "« {{name}} » a demandé à créer une automatisation, mais un formulaire est déjà ouvert. Vos modifications ont été conservées : enregistrez-le ou fermez-le, puis relancez la demande.",
+      "markedAllRead": "Exécutions non lues marquées comme lues",
+      "markAllReadFailed": "Échec du marquage comme lu",
+      "markAllReadPartial": "{{processed}} marquées comme lues, {{failed}} ont échoué",
+      "hydrateFailed": "Impossible de charger les détails de l’automatisation : {{error}}"
     },
     "deleteDialog": {
       "title": "Supprimer l'automatisation « {{name}} » ?",
@@ -22201,7 +22255,8 @@
         "reconnectConfirmHint": "Cela utilise une place et crée une nouvelle adresse de réception. Mettez à jour l’adresse et le secret chez l’expéditeur.",
         "reconnectFailed": "Reconnexion impossible. Vérifiez les places disponibles avant de réessayer."
       },
-      "pluginTitle": "Déclenchement par événement de plugin"
+      "pluginTitle": "Déclenchement par événement de plugin",
+      "remoteManageHint": "La gestion des secrets webhook et la rotation d’URL doivent être effectuées sur l’ordinateur cible."
     },
     "pause": {
       "prBarTitle": "{{count}} suivis de PR en pause",
@@ -22252,6 +22307,31 @@
       "RATE_LIMITED": "Trop d’envois rapprochés.",
       "UNKNOWN": "Impossible de confirmer l’envoi.",
       "FAILED": "Le service de groupe a refusé le message."
+    },
+    "devicePicker": {
+      "heading": "Ordinateur",
+      "ariaLabel": "Portée de l’ordinateur : {{device}}",
+      "allDevices": "Tous les ordinateurs",
+      "thisComputer": "Cet ordinateur",
+      "thisComputerNamed": "Cet ordinateur ({{name}})",
+      "offline": "Hors ligne",
+      "revoked": "Accès révoqué",
+      "revokedHint": "Le contrôle à distance pour {{name}} est désactivé.",
+      "loadFailedShort": "Échec du chargement",
+      "deviceLoadFailed": "Impossible de charger les automatisations de cet ordinateur.",
+      "deviceEmptyInFilter": "Aucune automatisation correspondante",
+      "retry": "Réessayer",
+      "offlineActionHint": "Cet ordinateur est hors ligne. Reconnectez-le pour effectuer des modifications.",
+      "offlineStateTitle": "{{device}} est hors ligne",
+      "offlineStateDesc": "Les automatisations de cet ordinateur se synchroniseront automatiquement dès sa reconnexion.",
+      "errorStateTitle": "Impossible de charger les automatisations sur {{device}}",
+      "loadingDevice": "Chargement des automatisations de {{device}}…",
+      "backToThisComputer": "Revenir à cet ordinateur",
+      "onlineSection": "En ligne",
+      "offlineSection": "Hors ligne"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}} (Copie)"
     }
   },
   "issueTracker": {

@@ -11391,7 +11391,8 @@
       "lastRun": "마지막 실행 {{time}}",
       "expired": "만료됨",
       "resumed": "“{{name}}”을(를) 재개했습니다",
-      "paused": "“{{name}}”을(를) 일시 중지했습니다"
+      "paused": "“{{name}}”을(를) 일시 중지했습니다",
+      "manageInAutomations": "자동화에서 관리"
     },
     "menu": {
       "devicesStatus": "상태 및 기기"
@@ -20949,7 +20950,8 @@
     },
     "empty": {
       "promptHeading": "자동화가 아직 없습니다",
-      "promptDescription": "cron 자동화를 만들어 프롬프트를 일정에 따라 실행하세요."
+      "promptDescription": "cron 자동화를 만들어 프롬프트를 일정에 따라 실행하세요.",
+      "remoteHeading": "{{device}}에 아직 자동화가 없습니다"
     },
     "template": {
       "useTemplate": "초보자 도움말",
@@ -20966,7 +20968,8 @@
         "pr": "PR 자동화",
         "web": "웹 검색",
         "params": "사용자 지정 가능"
-      }
+      },
+      "dialogTitle": "템플릿에서 자동화 만들기"
     },
     "projectAutomation": {
       "import": {
@@ -20995,7 +20998,10 @@
       "edit": "편집",
       "enable": "활성화",
       "disable": "비활성화",
-      "delete": "삭제"
+      "delete": "삭제",
+      "moreCreateOptionsAria": "추가 만들기 옵션",
+      "newBlankAutomation": "빈 자동화 만들기",
+      "createFromTemplate": "템플릿에서 만들기…"
     },
     "list": {
       "filterAria": "필터 (상태: {{status}})",
@@ -21014,7 +21020,9 @@
         "openConfigFailed": "파일 열기 실패",
         "reload": "다시 로드",
         "reloadAria": "프로젝트 자동화 다시 로드",
-        "teammate": "{{name}} · 동반자"
+        "teammate": "{{name}} · 동반자",
+        "copyConfigPath": "설정 경로 복사",
+        "copyConfigPathAria": "자동화 설정 파일 경로 복사"
       },
       "promote": {
         "menu": "프로젝트 자동화로 승격",
@@ -21038,7 +21046,15 @@
         "demote": "제거하고 개인 복사본 유지",
         "demoteSuccess": "프로젝트에서 제거하고 개인 자동화로 유지했습니다"
       },
-      "resizeAria": "작업 목록 너비 조정"
+      "resizeAria": "작업 목록 너비 조정",
+      "deviceOfflineCached": "{{device}} 오프라인 · 캐시된 자동화 보기(읽기 전용)",
+      "searchPlaceholder": "자동화 검색…",
+      "searchAria": "자동화 검색",
+      "clearSearchAria": "검색 지우기",
+      "clearSearch": "검색 지우기",
+      "noSearchResults": "일치하는 자동화가 없습니다",
+      "markAllRead": "읽음",
+      "markAllReadTitle": "현재 목록의 읽지 않은 실행 결과를 모두 읽음으로 표시"
     },
     "cell": {
       "subtitlePaused": "일시 중지됨",
@@ -21056,7 +21072,8 @@
         "rename": "이름 변경",
         "resume": "재개",
         "pause": "일시 중지",
-        "deleteAutomation": "자동화 삭제"
+        "deleteAutomation": "자동화 삭제",
+        "duplicate": "복제 / 다른 기기로 복사…"
       },
       "tagWebhook": "Webhook",
       "tagPluginEvent": "플러그인 이벤트"
@@ -21073,7 +21090,22 @@
         "pause": "일시 중지",
         "deleteAutomation": "자동화 삭제"
       },
-      "openWorkdirFailed": "폴더를 열지 못했습니다"
+      "openWorkdirFailed": "폴더를 열지 못했습니다",
+      "deviceOfflineBanner": "{{device}}가 오프라인입니다. 다시 연결될 때까지 실행, 편집, 일시중지, 삭제할 수 없습니다.",
+      "copyRemotePathTitle": "원격 경로 복사: {{path}}",
+      "remotePathCopied": "경로를 복사했습니다",
+      "remotePathCopyFailed": "경로 복사에 실패했습니다",
+      "selectPrompt": "왼쪽에서 자동화를 선택해 상세 정보와 실행 기록을 확인하세요",
+      "moreActionsAria": "더 보기",
+      "brief": {
+        "promptLabel": "지시",
+        "scriptLabel": "스크립트",
+        "precheckOnly": "사전 확인 설정됨",
+        "hasPrecheck": "사전 확인",
+        "modelLabel": "모델:",
+        "precheckCommandLabel": "사전 스크립트:",
+        "workdirLabel": "디렉터리:"
+      }
     },
     "runs": {
       "boundPluginEngineRecovery": "플러그인 엔진으로 자동화를 실행할 수 없습니다. 오류 세부 정보를 열어 원인을 확인하세요.",
@@ -21143,7 +21175,21 @@
         "stderr": "stderr",
         "truncated": "출력이 잘림",
         "noOutput": "출력 없음"
-      }
+      },
+      "sparkbarAria": "최근 실행 상태",
+      "filterAria": "실행 기록 필터",
+      "filter": {
+        "all": "전체",
+        "actionable": "실행됨",
+        "actionableCount": "실행됨 ({{count}})",
+        "failed": "실패",
+        "failedCount": "실패 ({{count}})",
+        "showAll": "전체 보기"
+      },
+      "filterEmpty": "조건에 맞는 실행 기록이 없습니다",
+      "skippedGroupSummary": "연속 {{count}}회 건너뜀 ({{start}} – {{end}})",
+      "expandSkippedGroup": "펼치기",
+      "collapseSkippedGroup": "접기"
     },
     "editor": {
       "reviewModelReadFailed": "자동화 모델 설정을 읽을 수 없습니다. 편집기를 닫고 다시 열어 주세요.",
@@ -21221,7 +21267,8 @@
         "configFeishu": "Feishu Bot 설정",
         "finishSendToGroup": "그룹으로 전송",
         "groupPickerPlaceholder": "그룹 선택",
-        "groupSenderAssistant": "@Cindy"
+        "groupSenderAssistant": "@Cindy",
+        "device": "실행 기기"
       },
       "runSession": {
         "label": "실행 세션",
@@ -21288,7 +21335,8 @@
             "requestFailed": "요청 실패"
           }
         },
-        "browse": "스크립트 파일 선택(입력란으로 드래그해도 됩니다)"
+        "browse": "스크립트 파일 선택(입력란으로 드래그해도 됩니다)",
+        "remoteTestDisabled": "사전 검사 테스트 실행 및 AI 생성은 대상 컴퓨터에서만 사용할 수 있습니다."
       },
       "preRunPlugin": {
         "sourceLabel": "확인 방법",
@@ -21537,7 +21585,9 @@
         "timed": "예약 실행",
         "event": "이벤트"
       },
-      "runSettings": "실행 설정"
+      "runSettings": "실행 설정",
+      "deviceOfflineWarning": "{{device}}가 오프라인입니다. 초안은 유지되며 다시 연결되면 저장할 수 있습니다.",
+      "remoteWorkingDirPlaceholder": "대상 컴퓨터의 폴더 경로 입력"
     },
     "chips": {
       "selectProject": "프로젝트 선택",
@@ -21629,7 +21679,11 @@
       "renameFailed": "이름 변경 실패: {{error}}",
       "deleteFailed": "삭제 실패: {{error}}",
       "restartFailed": "재시작 실패: {{error}}",
-      "pluginDraftIgnoredFormOpen": "\"{{name}}\"에서 자동화 만들기를 요청했지만 편집 중인 양식이 열려 있습니다. 입력한 내용은 그대로 유지했습니다. 저장하거나 닫은 뒤 다시 요청하세요."
+      "pluginDraftIgnoredFormOpen": "\"{{name}}\"에서 자동화 만들기를 요청했지만 편집 중인 양식이 열려 있습니다. 입력한 내용은 그대로 유지했습니다. 저장하거나 닫은 뒤 다시 요청하세요.",
+      "markedAllRead": "읽지 않은 실행 결과를 읽음으로 표시했습니다",
+      "markAllReadFailed": "읽음 표시에 실패했습니다",
+      "markAllReadPartial": "{{processed}}건 읽음 표시 완료, {{failed}}건 실패",
+      "hydrateFailed": "자동화 세부 정보를 불러오지 못했습니다: {{error}}"
     },
     "deleteDialog": {
       "title": "자동화 \"{{name}}\"을(를) 삭제하시겠습니까?",
@@ -21828,7 +21882,8 @@
         "reconnectConfirmHint": "한도 1개를 사용해 새 수신 주소를 만듭니다. 보내는 곳에 새 주소와 시크릿을 업데이트해 주세요.",
         "reconnectFailed": "다시 연결하지 못했습니다. 남은 한도를 확인하고 다시 시도해 주세요."
       },
-      "pluginTitle": "플러그인 이벤트 트리거"
+      "pluginTitle": "플러그인 이벤트 트리거",
+      "remoteManageHint": "Webhook 시크릿 관리 및 URL 교체는 대상 컴퓨터에서 직접 수행해야 합니다."
     },
     "pause": {
       "prBarTitle": "일시 중지된 PR 후속 처리 {{count}}개",
@@ -21877,6 +21932,31 @@
       "RATE_LIMITED": "전송이 너무 빈번합니다.",
       "UNKNOWN": "전송 여부를 확인할 수 없습니다.",
       "FAILED": "그룹 서비스가 요청을 거부했습니다."
+    },
+    "devicePicker": {
+      "heading": "컴퓨터",
+      "ariaLabel": "컴퓨터 범위: {{device}}",
+      "allDevices": "모든 컴퓨터",
+      "thisComputer": "이 컴퓨터",
+      "thisComputerNamed": "이 컴퓨터 ({{name}})",
+      "offline": "오프라인",
+      "revoked": "제어 권한 없음",
+      "revokedHint": "{{name}}의 원격 제어가 꺼져 있습니다.",
+      "loadFailedShort": "불러오기 실패",
+      "deviceLoadFailed": "이 컴퓨터의 자동화를 불러올 수 없습니다.",
+      "deviceEmptyInFilter": "일치하는 자동화가 없습니다",
+      "retry": "다시 시도",
+      "offlineActionHint": "대상 컴퓨터가 오프라인입니다. 다시 연결되면 변경할 수 있습니다.",
+      "offlineStateTitle": "{{device}} 오프라인",
+      "offlineStateDesc": "이 컴퓨터가 다시 온라인이 되면 자동화가 자동으로 동기화됩니다.",
+      "errorStateTitle": "{{device}}의 자동화를 불러올 수 없습니다",
+      "loadingDevice": "{{device}}의 자동화 불러오는 중…",
+      "backToThisComputer": "이 컴퓨터로 전환",
+      "onlineSection": "온라인",
+      "offlineSection": "오프라인"
+    },
+    "duplicate": {
+      "nameCopy": "{{name}} (복사본)"
     }
   },
   "issueTracker": {
