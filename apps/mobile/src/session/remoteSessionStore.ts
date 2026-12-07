@@ -219,6 +219,7 @@ function readDeviceSessionListMutationEpoch(deviceId: string): number {
   return deviceSessionListMutationEpochs.get(deviceId) ?? deviceSessionListMutationEpochFloor;
 }
 const newMakerWorktreePreferences = new Map<string, RemoteNewMakerWorktreePreference>();
+const orcaWorkerActivityHosts = new Set<string>();
 const newMakerWorktreeBranchPreferences = new Map<
   string,
   Map<string, Exclude<RemoteNewMakerWorktreeBranchPreference, null>>
@@ -5511,6 +5512,7 @@ export const remoteSessionStore = {
     deviceSessionListMutationEpochs.clear();
     shards.clear();
     newMakerWorktreePreferences.clear();
+    orcaWorkerActivityHosts.clear();
     newMakerWorktreeBranchPreferences.clear();
     messages.clear();
     listMessageKeys.clear();
@@ -5823,6 +5825,18 @@ export const remoteSessionStore = {
 
   isSessionRunning(sessionId: string, deviceId?: string): boolean {
     return sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources) && sessionRunning.get(sessionId) === true;
+  },
+
+  setOrcaWorkerActivityHost(deviceId: string, supported: boolean): void {
+    if (!deviceId || orcaWorkerActivityHosts.has(deviceId) === supported) return;
+    if (supported) orcaWorkerActivityHosts.add(deviceId);
+    else orcaWorkerActivityHosts.delete(deviceId);
+    bumpHomeStatusVersion();
+    emit();
+  },
+
+  hasOrcaWorkerActivity(deviceId: string | null | undefined): boolean {
+    return !!deviceId && orcaWorkerActivityHosts.has(deviceId);
   },
 
   isCurrentReplyStreaming(sessionId: string, since?: number): boolean {
