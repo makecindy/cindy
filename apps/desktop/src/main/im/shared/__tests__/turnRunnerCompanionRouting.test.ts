@@ -995,8 +995,8 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(send.mock.calls[0]![1]?.turnPermissionPolicy).toBe(forced ? policy : undefined);
   });
 
-  // 访客轮次里的记忆 (cindy-memory.md §7、§9): 伙伴的项目与普通项目一样读写得到主人账号级的
-  // 记忆, 所以伙伴任务与渠道自有任务 同一条规则: 读写要主人确认。
+  // 访客轮次里的记忆 (cindy-memory.md §7、§9): 伙伴的项目与普通项目一样读写得到账号级的
+  // 记忆, 所以伙伴任务与渠道自有任务 同一条规则: 读写要账号所有者确认。
   it.each([
     { route: 'companion' },
     { route: 'channel' },
@@ -1023,7 +1023,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
   });
 
   // 任务启动前登记「这段对话里别人也能说话」(cindy-memory.md §7): 登记过的任务启动时不带
-  // 主人账号级记忆的索引。伙伴任务同样登记 (§9); 主人的私聊不登记。
+  // 账号级记忆的索引。伙伴任务同样登记 (§9); 账号所有者的私聊不登记。
   it.each([
     { label: 'a group turn on the channel\'s own task', route: 'channel', chatKind: 'group', noted: true },
     { label: 'the owner\'s private chat', route: 'channel', chatKind: 'direct', noted: false },

@@ -1410,7 +1410,7 @@ export function createTurnRunner(
       }
     }
     // Register shared-channel memory scope before cold runtime preparation can wire the agent.
-    // 伙伴任务同样登记: 伙伴的项目也带主人账号级记忆的索引 (cindy-memory.md §9)。
+    // 伙伴任务同样登记: 伙伴的项目也带账号级记忆的索引 (cindy-memory.md §9)。
     if (isSharedChannelTurn(args)) noteSharedChannelSession(target.row.id);
     // Only an actual incoming turn prepares a cold runtime. The existing lock bridge applies
     // pending choices and subscription recovery before an exhausted old source can block startup.
@@ -1824,7 +1824,7 @@ export function createTurnRunner(
       ...(args.onRouteResolved ? { onRouteResolved: args.onRouteResolved } : {}),
       // Binding presence is insufficient: only an actually resolved companion
       // task may drop the mandatory policy; every other route retains it.
-      // 任务用的是 Cindy 记忆 (含主人账号级的那一份): 访客轮次里对它的读写要主人确认。
+      // 任务用的是 Cindy 记忆 (含账号级的那一份): 访客轮次里对它的读写要账号所有者确认。
       // 伙伴任务同样 —— 伙伴的项目与普通项目一样读写账号级记忆 (cindy-memory.md §9)。
       ...(args.turnPermissionPolicy && !(args.inheritCompanionOwnerPermissions === true
         && args.requesterIsOwner === true && target.botOwned)
@@ -2359,7 +2359,7 @@ export function createTurnRunner(
         await refreshSessionAfterPendingAgentSwitch(state, state.makerSession.id, userId);
         log.info('im send: project resources drifted, recycled runtime before dispatch');
       }
-      // 这段对话已登记为「别人也能说话」, 但这个任务是在登记之前启动的, 提示词里还带着主人
+      // 这段对话已登记为「别人也能说话」, 但这个任务是在登记之前启动的, 提示词里还带着账号级
       // 账号级记忆的索引 (把运行中的桌面任务接管到群里; 升级前就在运行的群聊任务)。逐轮确认
       // 管不到已经写进提示词的内容, 所以先以 runtime-refresh 回收, 再按 DB 行重建 —— 重建时
       // 启动钩子不再带索引 (cindy-memory.md §7)。与上面的资源漂移回收同一条路。

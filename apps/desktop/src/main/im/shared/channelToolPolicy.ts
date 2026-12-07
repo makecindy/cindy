@@ -233,10 +233,10 @@ export function channelForceConfirmMutatingToolCall(toolName: string, input: unk
 
 // ── 访客轮次里的 Cindy 记忆 ──────────────────────────────────────────────────
 //
-// 渠道自有任务用的是 Cindy 记忆, 其中「关于你」那一份是主人账号级的、每个项目都生效。
-// 群成员 / 外部用户触发的轮次里, 对这份记忆的读写必须进入审批链由主人确认
+// 渠道自有任务用的是 Cindy 记忆, 其中「关于你」那一份是账号级的、每个项目都生效。
+// 群成员 / 外部用户触发的轮次里, 对这份记忆的读写必须进入审批链由账号所有者确认
 // (docs/product-rules/cindy-memory.md §7): cindy_memory 是可信 server, 不拦的话
-// 访客一句话就能让 Agent 把主人的记忆读出来回到群里。
+// 访客一句话就能让 Agent 把账号记忆读出来回到群里。
 
 /** 记忆 server 里的动作名; 不同包装下外层名字各异, 内层动作名是稳定的。 */
 const MEMORY_ACTION_NAME_RE = /^memory_[a-z_]+$/;
@@ -263,9 +263,9 @@ export function isCindyMemoryToolCall(toolName: string, input: unknown): boolean
 }
 
 /**
- * 这一轮的发起人不是宿主核实过的主人: 访客, 或群里身份没能核实的人。
+ * 这一轮的发起人不是宿主核实过的账号所有者: 访客, 或群里身份没能核实的人。
  * 私聊里身份未知 (个人微信恒为 unknown) 不算 —— 那里对话的另一端就是用它的人,
- * 逐次确认只会让主人自己每次用记忆都被打断。
+ * 逐次确认只会让用户自己每次用记忆都被打断。
  */
 export function isGuestTurnAuthority(
   context: TurnPermissionPolicy['autoReviewContext'] | undefined,
@@ -301,8 +301,8 @@ export function createSharedTaskGuestMemoryTurnPolicy(): TurnPermissionPolicy {
 }
 
 /**
- * 访客轮次的策略加上「记忆调用要主人确认」。主人的轮次原样返回。
- * 渠道自有任务与伙伴任务同一条规则: 两者都读写得到主人账号级的记忆。
+ * 访客轮次的策略加上「记忆调用要账号所有者确认」。本人轮次原样返回。
+ * 渠道自有任务与伙伴任务同一条规则: 两者都读写得到账号级的记忆。
  */
 export function withGuestMemoryConfirmation(policy: TurnPermissionPolicy): TurnPermissionPolicy {
   if (!isGuestTurnAuthority(policy.autoReviewContext)) return policy;

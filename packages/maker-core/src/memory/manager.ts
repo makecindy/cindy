@@ -288,7 +288,7 @@ export const USER_INDEX_HEADING = `${MEMORY_INDEX_HEADING} — user (scope "user
 const PROJECT_INDEX_HEADING = `${MEMORY_INDEX_HEADING} — project (scope "project": this repository or folder)`;
 /**
  * 账号级索引不写进提示词时放在它位置上的一句说明 (见 getPromptIndex 的 withholdUser)。
- * 只说事实: 这里不列、要用时怎么查、别人发起的查询要等主人确认。
+ * 只说事实: 这里不列、要用时怎么查、别人发起的查询要等账号所有者确认。
  */
 const WITHHELD_USER_INDEX = [
   USER_INDEX_HEADING,
@@ -341,6 +341,8 @@ export class MakerMemoryManager {
   private readonly openingStores = new Map<Database.Database, boolean>();
   /** 已扫过旧子目录记忆的作用域 (`<ownerRoot>\n<scopeKey>`), 见 mergeLegacySubScopes。 */
   private readonly mergedSubScopes = new Set<string>();
+  /** 已在 listScopes() 里做过一次旧子目录全量归并的账号目录, 避免重复触发 git 探测。 */
+  private readonly mergedAllSubScopesRoots = new Set<string>();
 
   constructor(private readonly deps: MakerMemoryManagerDeps) {
     this.enabled = deps.initialEnabled ?? false;
@@ -1026,6 +1028,17 @@ export class MakerMemoryManager {
     } catch {
       /* 还没有任何项目记忆 */
     }
+    if (this.resetInFlight === 0 && !this.mergedAllSubScopesRoots.has(root) && entries.length > 0) {
+      const mergedAny = await this.mergeLegacyRepoSubScopesForList(root, memoryRoot, entries, scopeAtEntry);
+      this.mergedAllSubScopesRoots.add(root);
+      if (mergedAny) {
+        try {
+          entries = await fsSync.promises.readdir(memoryRoot);
+        } catch {
+          entries = [];
+        }
+      }
+    }
     for (const entry of entries) {
       const dir = path.join(memoryRoot, entry);
       if (fsSync.existsSync(path.join(dir, SUBSCOPE_MERGE_RECEIPT))) continue;
@@ -1119,6 +1132,73 @@ export class MakerMemoryManager {
       if (absPath !== null && isProjectless(absPath)) sources.push(dir);
     }
     return { sources, onceKey, mergedInto: USER_MEMORY_SCOPE_KEY };
+  }
+
+  /**
+   * 首次打开记忆页（listScopes）时，轻量把旧仓库子目录记忆归并到对应的 Git 仓库根，
+   * 避免升级用户在打开该仓库的任务之前看到零散子目录条目。每个账号每个进程只扫一次。
+   */
+  private async mergeLegacyRepoSubScopesForList(
+    ownerRoot: string,
+    memoryRoot: string,
+    entries: readonly string[],
+    scopeAtEntry: string | null,
+  ): Promise<boolean> {
+    const fold = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    const grouped = new Map<string, string[]>();
+    for (const entry of entries) {
+      const dir = path.join(memoryRoot, entry);
+      const absPath = await readUnmergedScopePath(dir);
+      if (absPath === null || parseBotMemoryScopeKey(absPath) !== null || absPath.startsWith('ssh:')) continue;
+      if (memoryScopeDirName(absPath) !== entry) continue;
+      if (this.deps.isProjectlessScope?.(absPath) === true || this.deps.isIndependentScope?.(absPath) === true) continue;
+      if (!hasLegacyShardsSync(dir)) continue;
+
+      let probe = absPath;
+      const existed = fsSync.existsSync(probe);
+      if (!existed) {
+        while (!fsSync.existsSync(probe)) {
+          const parent = path.dirname(probe);
+          if (parent === probe) break;
+          probe = parent;
+        }
+        if (!fsSync.existsSync(probe)) continue;
+      }
+      const resolved = await resolveMemoryScopeKey(probe).catch(() => absPath);
+      if (fold(resolved) === fold(absPath)) continue;
+      // 仅对真实 Git 仓库根执行子目录归并，普通文件夹或独立伙伴作用域绝不并入上级。
+      if (!fsSync.existsSync(path.join(resolved, '.git'))) continue;
+      if (this.deps.isProjectlessScope?.(resolved) === true || this.deps.isIndependentScope?.(resolved) === true) continue;
+      if (this.stores.has(resolved) || this.mergedSubScopes.has(`${ownerRoot}\n${resolved}`)) continue;
+      const list = grouped.get(resolved) ?? [];
+      list.push(dir);
+      grouped.set(resolved, list);
+    }
+    if (grouped.size === 0) return false;
+    this.assertScopeUnchanged(scopeAtEntry);
+    let mergedAny = false;
+    for (const [resolvedRoot, sources] of grouped) {
+      const targetDir = path.join(memoryRoot, memoryScopeDirName(resolvedRoot));
+      try {
+        await fsSync.promises.mkdir(targetDir, { recursive: true });
+        const metaPath = path.join(targetDir, 'meta.json');
+        if (!fsSync.existsSync(metaPath)) {
+          fsSync.writeFileSync(
+            metaPath,
+            `${JSON.stringify({ absPath: resolvedRoot, createdAt: new Date().toISOString() }, null, 2)}\n`,
+            'utf8',
+          );
+        }
+        this.mergeScopeDirsSync(sources, targetDir, resolvedRoot);
+        this.mergedSubScopes.add(`${ownerRoot}\n${resolvedRoot}`);
+        mergedAny = true;
+      } catch (e) {
+        this.logger.warn('listScopes legacy repo sub-scope merge failed', {
+          error: String(e),
+        });
+      }
+    }
+    return mergedAny;
   }
 
   /** 逐个来源并入并留回执; 全是同步调用, 调用方在此之前已复核账号边界。 */
@@ -1270,6 +1350,7 @@ export class MakerMemoryManager {
         }
       }
       this.mergedSubScopes.clear();
+      this.mergedAllSubScopesRoots.clear();
       let entries: string[] = [];
       try {
         entries = await fs.readdir(memoryRoot);

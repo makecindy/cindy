@@ -9,7 +9,7 @@ import path from 'node:path';
 
 import { app, BrowserWindow } from 'electron';
 import { and, eq, inArray, isNull, like, or } from 'drizzle-orm';
-import { isTerminalAgentErrorEvent, USER_MEMORY_SCOPE_KEY, type AgentEvent, type EngineKind } from '@cindy/maker-core';
+import { isTerminalAgentErrorEvent, type AgentEvent, type EngineKind } from '@cindy/maker-core';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
@@ -38,11 +38,9 @@ import { isTeammateProjectIgnoreReady } from './botProjectGitignore.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import {
   createGlobalMemoryTidyCoordinator,
-  inspectMakerMemoryScopesForTidy,
   selectLocalTidyRoute,
   TIDY_MIN_HUMAN_MESSAGES,
   type GlobalMemoryTidyCoordinator,
-  type TidyMakerMemoryScopeInput,
   type TidyTeammateInput,
 } from './globalMemoryTidy.js';
 
@@ -407,23 +405,11 @@ async function archiveSessionInDb(sessionId: string): Promise<boolean> {
  * Executes the unified tidy prompt in a stateless one-shot Maker session (`workspaceKind: 'dialogue'`,
  * auto-archived immediately on exit so it never lingers in the sidebar or attaches to a project).
  */
-async function listMakerMemoryScopesForTidy(
-  ownerRoot: string,
-): Promise<{ enabled: boolean; scopes: TidyMakerMemoryScopeInput[] }> {
-  const makerMemory = getMakerIfReady()?.makerMemory;
-  if (!makerMemory || !makerMemory.isEnabled()) {
-    return { enabled: false, scopes: [] };
-  }
-  const scopes = await inspectMakerMemoryScopesForTidy(ownerRoot, () => makerMemory.listScopes());
-  return { enabled: true, scopes };
-}
-
 async function executeGlobalTidyPrompt(input: {
   prompt: string;
   workingDir: string;
   extraDirs: string[];
   writableDirs: string[];
-  enableMakerMemory?: boolean;
 }): Promise<{ ok: boolean; output: string; sessionId?: string }> {
   const maker = getMakerIfReady();
   if (!maker) {
@@ -445,9 +431,8 @@ async function executeGlobalTidyPrompt(input: {
     extraDirs: input.extraDirs,
     writableDirs: input.writableDirs,
     permissionMode: 'auto',
-    makerMemoryEnabled: input.enableMakerMemory === true,
+    makerMemoryEnabled: false,
     makerMemorySwitchOwned: true,
-    ...(input.enableMakerMemory ? { makerMemoryScopeKey: USER_MEMORY_SCOPE_KEY } : {}),
     title: 'Global Memory & Skill Tidy',
   });
   await hideTidySessionInDb(session.id).catch((error) => {
@@ -555,7 +540,6 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
       }
     },
     listLocalTeammates: () => listLocalTeammatesForTidy(ownerScopedUserDataPath()),
-    listMakerMemoryScopes: () => listMakerMemoryScopesForTidy(ownerScopedUserDataPath()),
     countHumanMessages: countHumanMessagesSince,
     executeTidyPrompt: executeGlobalTidyPrompt,
     hasConcurrentActivity: hasConcurrentTeammateActivity,

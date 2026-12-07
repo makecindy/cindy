@@ -660,7 +660,7 @@ it('keeps registered plugin scope separate from actual user restrictions', () =>
  *
  * 入口: Auto 档下被渠道策略送进审批链的一次记忆调用, 动作形状与三种 Agent 实际发来的
  * 一致 (kind 'other' + 含 toolName / input 的 JSON 描述)。保护的规则: 这类调用不交给模型
- * 判断风险 —— 模型会把读记忆当成访客的普通只读放行 —— 而是直接转给主人确认。
+ * 判断风险 —— 模型会把读记忆当成访客的普通只读放行 —— 而是直接转给账号所有者确认。
  */
 describe('createAutoPermissionReviewer · guest memory calls', () => {
   const memoryAction = (toolName: string, input: unknown): AutoReviewRequest['action'] => ({

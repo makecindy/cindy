@@ -8,14 +8,17 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: async () => false }),
 }));
 
-import { setMakerMemoryEnabled } from '@/lib/memorySettingsStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { MemorySection } from '../MemorySection';
 
 const CLAUDE = 'settings.memory.agents.claude-code.label';
@@ -24,11 +27,13 @@ const state = { isCustomized: false, customizedKeys: [], defaults: { maker: true
 
 describe('MemorySection', () => {
   beforeEach(() => {
+    setDataOwnerGeneration('memory-section-test', 1);
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
         maker: {
           memoryGet: vi.fn(async () => ({ enabled: true, source: 'host-runtime' })),
+          memoryGetSettings: vi.fn(async () => ({ maker: true, claudeCode: true, codex: true })),
           memoryGetSettingsState: vi.fn(async () => ({ maker: true, claudeCode: true, codex: true, ...state })),
           makerMemorySetEnabled: vi.fn(async () => ({ effective: 'next-session', codexRestartDeferred: false, ...state })),
         },
@@ -37,9 +42,8 @@ describe('MemorySection', () => {
   });
 
   it('shows the Claude Code and Codex rows only while Cindy memory is off', async () => {
-    setMakerMemoryEnabled(true);
     render(<MemoryRouter><MemorySection /></MemoryRouter>);
-    expect(screen.getByText('settings.memory.maker.label')).toBeTruthy();
+    expect(await screen.findByText('settings.memory.maker.label')).toBeTruthy();
     expect(screen.queryByText(CLAUDE)).toBeNull();
     expect(screen.queryByText(CODEX)).toBeNull();
 

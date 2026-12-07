@@ -1,14 +1,14 @@
 /**
- * 哪些任务所在的对话里, 除了主人还有别人能说话。
+ * 哪些任务所在的对话里, 除了账号所有者还有别人能说话。
  *
  * File: <owner-scoped userData>/channel-shared-sessions.json
  * 形态: { sessions: ["<sessionId>", ...] }
  *
- * 用途只有一个: 这类任务启动时不把主人账号级记忆的索引写进系统提示词
+ * 用途只有一个: 这类任务启动时不把账号级记忆的索引写进系统提示词
  * (docs/product-rules/cindy-memory.md §7)。索引里是每条记忆的标题和一句话摘要,
  * 写进提示词就等于交给了这段对话里的每一个人 —— 访客不调任何工具也能问出来。
  *
- * 判定来自渠道派发每一轮时给出的事实 (群聊 / 发起人不是主人), 由 turnRunner 在任务
+ * 判定来自渠道派发每一轮时给出的事实 (群聊 / 发起人不是账号所有者), 由 turnRunner 在任务
  * 启动之前登记。登记后不再撤销: 一段对话有过别人, 之后重启、从桌面端接着聊都算。
  * 任务删除后登记留着也无妨 (任务 id 不复用), 总量由 MAX_ENTRIES 兜住。
  *
@@ -51,7 +51,7 @@ const store = createOverrideSettingsFile<SharedSessionsFile>({
   preserveUnreadableFile: true,
 });
 
-/** 这一轮所在的对话是不是别人也能说话的: 群聊, 或发起人不是主人。 */
+/** 这一轮所在的对话是不是别人也能说话的: 群聊, 或发起人不是账号所有者。 */
 export function isSharedChannelTurn(turn: {
   channelNoteSource?: Pick<ImChannelNoteSource, 'chatKind'>;
   messageOrigin?: Pick<ImMessageOrigin, 'chat'>;

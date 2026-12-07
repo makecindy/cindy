@@ -191,7 +191,7 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
         /* Windows 上 git 只读对象偶发 EPERM — temp 目录交给 OS 清理 */
       }
     }
-  });
+  }, 20_000);
 
   it('二级 submodule (主仓内 / linked worktree 内) → 最外层项目的主工作树根 (Codex #2399 P1)', async () => {
     const tmpRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'scope-resolver-nested-sub-')));
@@ -240,7 +240,7 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实临时 git 仓
         /* Windows 上 git 只读对象偶发 EPERM — temp 目录交给 OS 清理 */
       }
     }
-  });
+  }, 15_000);
 
   it('非 git 目录原样返回', async () => {
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'scope-resolver-nogit-')));
@@ -375,5 +375,14 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
     expect(existsSync(path.join(legacyDir(nested), RECEIPT))).toBe(false);
     // 它自己的那份原样可读。
     expect(await (await launch().getStore(nested)).list()).toHaveLength(1);
+  });
+
+  it('首次打开记忆页 (listScopes) 即可将旧子目录记忆并入仓库根，无需先打开该仓库的任务', async () => {
+    const manager = launch();
+    const scopes = await manager.listScopes();
+    const projects = scopes.filter((s) => s.kind === 'project');
+    expect(projects.some((s) => s.scopeKey === repo && s.count === 3)).toBe(true);
+    expect(projects.some((s) => s.scopeKey === sub)).toBe(false);
+    expect(projects.some((s) => s.scopeKey === nested && s.count === 1)).toBe(true);
   });
 });

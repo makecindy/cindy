@@ -105,7 +105,7 @@ describe('channel policy for Host app update cards', () => {
  *
  * 入口: 渠道逐轮策略的 forceConfirmToolCall。三种 Agent 把同一次记忆调用包成不同形态
  * (Claude / Pi `mcp__cindy_memory__call_tool`、Codex `mcp:cindy_memory` + toolParams),
- * 任何一种漏判, 访客就能不经主人确认读到主人的账号级记忆。
+ * 任何一种漏判, 访客就能不经账号所有者确认读到账号级记忆。
  */
 describe('channel policy for Cindy memory in guest turns', () => {
   const memoryCalls: Array<[string, string, unknown]> = [
@@ -119,7 +119,7 @@ describe('channel policy for Cindy memory in guest turns', () => {
 
   it.each(memoryCalls)('treats %s as a memory call', (_label, toolName, input) => {
     expect(isCindyMemoryToolCall(toolName, input)).toBe(true);
-    // 主人轮次用的原策略不拦读写记忆; 访客轮次用的那一份拦。
+    // 账号所有者轮次用的原策略不拦读写记忆; 访客轮次用的那一份拦。
     expect(channelGuestForceConfirmToolCall(toolName, input)).toBe(true);
     expect(channelGuestForceConfirmMutatingToolCall(toolName, input)).toBe(true);
   });

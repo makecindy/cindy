@@ -724,7 +724,7 @@ interface WireTurnPolicy {
   autoReviewContext?: unknown;
   stateCallback?: boolean;
   /**
-   * 访客轮次: 对 Cindy 记忆的调用也要主人确认 (channelToolPolicy 的 guest 变体)。
+   * 访客轮次: 对 Cindy 记忆的调用也要账号所有者确认 (channelToolPolicy 的 guest 变体)。
    * 可选、只增: 旧版本不认识就忽略, 行为与它原来一致 —— 账号级记忆和这条规则同一版本上线,
    * 旧版本的电脑上本来就没有这份记忆可读。
    */

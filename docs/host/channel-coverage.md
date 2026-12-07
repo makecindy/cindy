@@ -1003,6 +1003,11 @@
 | `maker:mcp:custom:update` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` |
 | `maker:mcp:duplicates:choose` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` |
 | `maker:mcp:duplicates:list` | invoke | contract | — | 1 | `maker-ipc/mcpHandlers.ts` |
+| `maker:memory-entries:delete` | invoke | contract | — | 0 | `maker-ipc/makerMemoryEntriesService.ts` |
+| `maker:memory-entries:list` | invoke | contract | — | 0 | `maker-ipc/makerMemoryEntriesService.ts` |
+| `maker:memory-entries:read` | invoke | contract | — | 0 | `maker-ipc/makerMemoryEntriesService.ts` |
+| `maker:memory-entries:scopes` | invoke | contract | — | 0 | `maker-ipc/makerMemoryEntriesService.ts` |
+| `maker:memory-entries:update` | invoke | contract | — | 0 | `maker-ipc/makerMemoryEntriesService.ts` |
 | `maker:memory:get` | invoke | contract | — | 3 | `maker-ipc/register.ts` |
 | `maker:memory:get-settings` | invoke | contract | — | 2 | `maker-host/memory-settings-bootstrap.ts` |
 | `maker:memory:get-settings-state` | invoke | contract | — | 1 | `maker-host/memory-settings-bootstrap.ts` |

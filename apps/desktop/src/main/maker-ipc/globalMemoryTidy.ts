@@ -20,13 +20,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { CompanionModelRoute, ModelRoute } from '@cindy/maker-shared/model-route';
 
-import {
-  CORE_MEMORY_INDEX_MAX_BYTES,
-  memoryScopeDirName,
-  parseFilename,
-  readProjectCoreMemoryIndex,
-  USER_MEMORY_SCOPE_KEY,
-} from '@cindy/maker-core';
+import { CORE_MEMORY_INDEX_MAX_BYTES, readProjectCoreMemoryIndex } from '@cindy/maker-core';
 import { teammateProjectMemoryDir } from './botProjectMemory.js';
 
 export const MEMORY_TIDY_CADENCES = ['weekly', 'biweekly', 'monthly', 'off'] as const;
@@ -40,11 +34,6 @@ export const TIDY_MIN_HUMAN_MESSAGES = 30;
 export const TIDY_FILE_CHANGE_MIN_AGE_MS = 14 * DAY_MS;
 export const TIDY_CORE_INDEX_SOFT_BYTES = 2048;
 export const TIDY_MAX_BOTS_PER_RUN = 4;
-export const TIDY_MAKER_INDEX_SOFT_BYTES = 4096;
-export const TIDY_MAKER_SHARD_SOFT_BYTES = 2048;
-export const TIDY_MAX_MAKER_SCOPES_PER_RUN = 4;
-export const MAKER_MEMORY_BACKUPS_DIR = 'maker-memory-backups';
-export const MAX_MAKER_MEMORY_BACKUPS = 5;
 export const TIDY_ERROR_RETRY_BACKOFF_MS = 6 * 60 * 60 * 1000;
 const WALK_ENTRY_BUDGET = 1500;
 const SKIPPED_DIRS = new Set(['node_modules', '__pycache__', 'venv', '.venv']);
@@ -85,8 +74,6 @@ export interface GlobalMemoryTidyState {
   lastTouchedBots: string[];
   bots: Record<string, GlobalTidyBotWatermark>;
   globalSkillsReviewedAt: number;
-  /** Per-scope last-tidy watermark for ordinary Cindy Maker Memory scopes (user + project). */
-  makerMemoryScopes?: Record<string, number>;
 }
 
 export function resolveEffectiveCadence(state: Pick<GlobalMemoryTidyState, 'cadenceOverride'>): MemoryTidyCadence {
@@ -125,34 +112,11 @@ export interface TidyTeammateCandidate {
   urgencyScore: number;
 }
 
-export interface TidyMakerMemoryScopeInput {
-  kind: 'user' | 'project';
-  /** USER_MEMORY_SCOPE_KEY for 'user', or project scope key for 'project'. */
-  scopeKey: string;
-  /** Absolute storage directory holding this scope's .md shards and MEMORY.md. */
-  storageDir: string;
-  shardCount: number;
-  indexBytes: number;
-  maxShardBytes: number;
-  latestShardMtimeMs: number;
-  /** Curated shard filenames exceeding TIDY_MAKER_SHARD_SOFT_BYTES. */
-  oversizedShards: string[];
-}
-
-export interface TidyMakerMemoryCandidate extends TidyMakerMemoryScopeInput {
-  changedShardsSinceLastTidy: boolean;
-  indexOverSoftLimit: boolean;
-  hasOversizedShards: boolean;
-  urgencyScore: number;
-}
-
 export interface GlobalMemoryTidyPlan {
   shouldRun: boolean;
   reason: 'backlog' | 'manual' | 'no-backlog' | 'no-teammates';
   candidates: TidyTeammateCandidate[];
   omittedCount: number;
-  makerMemoryCandidates: TidyMakerMemoryCandidate[];
-  omittedMakerScopeCount: number;
   globalSkillsDir: string;
   changedGlobalSkills: string[];
   allCoreOutlines: Array<{ botId: string; displayName: string; corePreview: string }>;
@@ -207,15 +171,6 @@ export async function readGlobalMemoryTidyState(ownerRoot: string): Promise<Glob
         typeof parsed.globalSkillsReviewedAt === 'number' && Number.isFinite(parsed.globalSkillsReviewedAt)
           ? parsed.globalSkillsReviewedAt
           : 0,
-      ...(parsed.makerMemoryScopes && typeof parsed.makerMemoryScopes === 'object' && !Array.isArray(parsed.makerMemoryScopes)
-        ? {
-            makerMemoryScopes: Object.fromEntries(
-              Object.entries(parsed.makerMemoryScopes).filter(
-                (entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1]),
-              ),
-            ),
-          }
-        : {}),
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT' || error instanceof SyntaxError) {
@@ -243,9 +198,6 @@ export async function writeGlobalMemoryTidyState(
     lastTouchedBots: state.lastTouchedBots,
     bots: state.bots,
     globalSkillsReviewedAt: state.globalSkillsReviewedAt,
-    ...(state.makerMemoryScopes && Object.keys(state.makerMemoryScopes).length > 0
-      ? { makerMemoryScopes: state.makerMemoryScopes }
-      : {}),
   };
   await fs.writeFile(tmp, `${JSON.stringify(persisted, null, 2)}\n`, 'utf8');
   await fs.rename(tmp, file);
@@ -304,145 +256,29 @@ async function listGlobalSkillsOutline(globalSkillsDir: string): Promise<Array<{
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/**
- * Read-only filesystem inspection of active Cindy Maker Memory scopes (account `user` + non-empty
- * `project` scopes). Never opens SQLite or creates empty directories.
- */
-export async function inspectMakerMemoryScopesForTidy(
-  ownerRoot: string,
-  listScopes: () => Promise<Array<{ scopeKey: string; kind: 'user' | 'project'; count: number }>>,
-): Promise<TidyMakerMemoryScopeInput[]> {
-  const scopes = await listScopes().catch(() => []);
-  const out: TidyMakerMemoryScopeInput[] = [];
-  for (const scope of scopes) {
-    if (scope.count <= 0) continue;
-    const storageDir = scope.kind === 'user'
-      ? path.join(ownerRoot, 'user-memory')
-      : path.join(ownerRoot, 'maker-memory', memoryScopeDirName(scope.scopeKey));
-    const entries = await fs.readdir(storageDir, { withFileTypes: true }).catch(() => []);
-    let indexBytes = 0;
-    let shardCount = 0;
-    let maxShardBytes = 0;
-    let latestShardMtimeMs = 0;
-    const oversizedShards: string[] = [];
-
-    const indexStat = await fs.lstat(path.join(storageDir, 'MEMORY.md')).catch(() => null);
-    if (indexStat && indexStat.isFile() && !indexStat.isSymbolicLink()) {
-      indexBytes = indexStat.size;
-    }
-    for (const entry of entries) {
-      if (!entry.isFile() || entry.isSymbolicLink()) continue;
-      const parsed = parseFilename(entry.name);
-      if (!parsed || parsed.type === 'digest') continue;
-      const st = await fs.lstat(path.join(storageDir, entry.name)).catch(() => null);
-      if (!st || !st.isFile() || st.isSymbolicLink()) continue;
-      shardCount += 1;
-      if (st.size > maxShardBytes) maxShardBytes = st.size;
-      if (st.mtimeMs > latestShardMtimeMs) latestShardMtimeMs = st.mtimeMs;
-      if (st.size > TIDY_MAKER_SHARD_SOFT_BYTES) oversizedShards.push(entry.name);
-    }
-    if (shardCount > 0) {
-      out.push({
-        kind: scope.kind,
-        scopeKey: scope.scopeKey,
-        storageDir,
-        shardCount,
-        indexBytes,
-        maxShardBytes,
-        latestShardMtimeMs,
-        oversizedShards: oversizedShards.sort().slice(0, 20),
-      });
-    }
-  }
-  return out;
-}
-
-/**
- * Snapshot candidate Maker Memory scopes (curated `.md` shards + `MEMORY.md`, never symlinks)
- * into `<ownerRoot>/maker-memory-backups/<timestamp>/` before an automated tidy run so every
- * AutoDream consolidation can be rolled back. Retains the newest `MAX_MAKER_MEMORY_BACKUPS`.
- */
-export async function backupMakerMemoryScopes(
-  ownerRoot: string,
-  candidates: readonly TidyMakerMemoryCandidate[],
-  nowMs = Date.now(),
-): Promise<string | null> {
-  if (candidates.length === 0) return null;
-  const backupsRoot = path.join(ownerRoot, MAKER_MEMORY_BACKUPS_DIR);
-  const stamp = new Date(nowMs).toISOString().replace(/[:.]/g, '-');
-  const snapshotDir = path.join(backupsRoot, stamp);
-  let copiedFiles = 0;
-
-  for (const scope of candidates) {
-    const entries = await fs.readdir(scope.storageDir, { withFileTypes: true }).catch(() => []);
-    const subDir = scope.kind === 'user' ? 'user-memory' : memoryScopeDirName(scope.scopeKey);
-    const destDir = path.join(snapshotDir, subDir);
-    let createdDest = false;
-    for (const entry of entries) {
-      if (!entry.isFile() || entry.isSymbolicLink()) continue;
-      if (entry.name !== 'MEMORY.md' && !parseFilename(entry.name)) continue;
-      const src = path.join(scope.storageDir, entry.name);
-      const st = await fs.lstat(src).catch(() => null);
-      if (!st || !st.isFile() || st.isSymbolicLink()) continue;
-      if (!createdDest) {
-        await fs.mkdir(destDir, { recursive: true });
-        createdDest = true;
-      }
-      await fs.copyFile(src, path.join(destDir, entry.name));
-      copiedFiles += 1;
-    }
-  }
-
-  if (copiedFiles === 0) {
-    await fs.rm(snapshotDir, { recursive: true, force: true }).catch(() => {});
-    return null;
-  }
-
-  // Retain only the newest MAX_MAKER_MEMORY_BACKUPS snapshots.
-  const existing = (await fs.readdir(backupsRoot, { withFileTypes: true }).catch(() => []))
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-    .map((entry) => entry.name)
-    .sort();
-  if (existing.length > MAX_MAKER_MEMORY_BACKUPS) {
-    const toRemove = existing.slice(0, existing.length - MAX_MAKER_MEMORY_BACKUPS);
-    for (const name of toRemove) {
-      await fs.rm(path.join(backupsRoot, name), { recursive: true, force: true }).catch(() => {});
-    }
-  }
-  return snapshotDir;
-}
-
 export interface EvaluateTidyPlanInput {
   teammates: readonly TidyTeammateInput[];
   state: GlobalMemoryTidyState;
   now: number;
   manual?: boolean;
   globalSkillsDir?: string;
-  /** Ordinary Cindy Maker Memory global switch & inspected scopes (AutoDream tidy). */
-  makerMemoryEnabled?: boolean;
-  makerMemoryScopes?: readonly TidyMakerMemoryScopeInput[];
   countHumanMessages(botId: string, sinceMs: number, untilMs: number): Promise<number>;
 }
 
 /**
  * Deterministic host pre-check. Zero LLM calls. Returns `shouldRun: false` on automatic ticks
- * whenever neither teammates nor Cindy Maker Memory scopes have substantive backlog.
+ * whenever no teammate has substantive backlog.
  */
 export async function evaluateGlobalMemoryTidyPlan(
   input: EvaluateTidyPlanInput,
 ): Promise<GlobalMemoryTidyPlan> {
   const globalSkillsDir = input.globalSkillsDir?.trim() ?? '';
-  const activeMakerScopes = input.makerMemoryEnabled === true
-    ? (input.makerMemoryScopes ?? []).filter((s) => s.shardCount > 0)
-    : [];
-  if (input.teammates.length === 0 && activeMakerScopes.length === 0) {
+  if (input.teammates.length === 0) {
     return {
       shouldRun: false,
       reason: 'no-teammates',
       candidates: [],
       omittedCount: 0,
-      makerMemoryCandidates: [],
-      omittedMakerScopeCount: 0,
       globalSkillsDir,
       changedGlobalSkills: [],
       allCoreOutlines: [],
@@ -534,52 +370,14 @@ export async function evaluateGlobalMemoryTidyPlan(
   const selected = eligible.slice(0, TIDY_MAX_BOTS_PER_RUN);
   const omittedCount = Math.max(0, eligible.length - selected.length);
 
-  // Evaluate ordinary Cindy Maker Memory scopes (user + project) for AutoDream tidy.
-  const eligibleMakerScopes: TidyMakerMemoryCandidate[] = [];
-  for (const scope of activeMakerScopes) {
-    const reviewedAt = input.state.makerMemoryScopes?.[scope.scopeKey] ?? 0;
-    const ageSinceLastTidy = reviewedAt > 0 ? input.now - reviewedAt : Number.POSITIVE_INFINITY;
-    const indexOverSoftLimit = scope.indexBytes > TIDY_MAKER_INDEX_SOFT_BYTES;
-    const hasOversizedShards =
-      scope.oversizedShards.length > 0 || scope.maxShardBytes > TIDY_MAKER_SHARD_SOFT_BYTES;
-    const changedShardsSinceLastTidy = scope.latestShardMtimeMs > reviewedAt;
-    const hasBacklog =
-      indexOverSoftLimit
-      || hasOversizedShards
-      || (changedShardsSinceLastTidy && ageSinceLastTidy >= TIDY_FILE_CHANGE_MIN_AGE_MS);
-    if (input.manual || hasBacklog) {
-      const urgencyScore =
-        (indexOverSoftLimit ? 60 : 0)
-        + (hasOversizedShards ? 40 + scope.oversizedShards.length * 10 : 0)
-        + (scope.kind === 'user' ? 15 : 0)
-        + (changedShardsSinceLastTidy ? 10 : 0);
-      eligibleMakerScopes.push({
-        ...scope,
-        changedShardsSinceLastTidy,
-        indexOverSoftLimit,
-        hasOversizedShards,
-        urgencyScore,
-      });
-    }
-  }
-  eligibleMakerScopes.sort(
-    (a, b) =>
-      b.urgencyScore - a.urgencyScore
-      || (a.kind === 'user' ? -1 : b.kind === 'user' ? 1 : a.scopeKey.localeCompare(b.scopeKey)),
-  );
-  const selectedMakerScopes = eligibleMakerScopes.slice(0, TIDY_MAX_MAKER_SCOPES_PER_RUN);
-  const omittedMakerScopeCount = Math.max(0, eligibleMakerScopes.length - selectedMakerScopes.length);
-
-  // Automatic runs only fire when at least one teammate or Maker Memory scope has real backlog.
+  // Automatic runs only fire when at least one teammate actually has real memory/skill backlog.
   // Global skills serve as read-only cross-reference context and never trigger an empty run alone.
-  if (selected.length === 0 && selectedMakerScopes.length === 0) {
+  if (selected.length === 0) {
     return {
       shouldRun: false,
       reason: 'no-backlog',
       candidates: [],
       omittedCount: 0,
-      makerMemoryCandidates: [],
-      omittedMakerScopeCount: 0,
       globalSkillsDir,
       changedGlobalSkills: [],
       allCoreOutlines,
@@ -592,8 +390,6 @@ export async function evaluateGlobalMemoryTidyPlan(
     reason: input.manual ? 'manual' : 'backlog',
     candidates: selected,
     omittedCount,
-    makerMemoryCandidates: selectedMakerScopes,
-    omittedMakerScopeCount,
     globalSkillsDir,
     changedGlobalSkills: changedGlobalSkills.slice(0, 20),
     allCoreOutlines,
@@ -664,37 +460,6 @@ export function buildGlobalMemoryTidyPrompt(plan: GlobalMemoryTidyPlan): string 
     lines.push('');
   }
 
-  if (plan.makerMemoryCandidates.length > 0) {
-    lines.push(
-      '## Cindy Account & Project Memory Candidates (AutoDream Offline Tidy)',
-      '',
-      'Use ONLY `cindy_memory` MCP tools (`memory_list`, `memory_read`, `memory_write`, `memory_consolidate`, `memory_delete`) for these scopes — NEVER edit files inside `user-memory/` or `maker-memory/` directly (so `MEMORY.md` and `fts.db` stay in sync).',
-      '- For `kind: user`, pass `scope: "user"`. For each `kind: project` listed below, pass `project: "<scopeKey>"` and `scope: "project"`.',
-      '- **Strict restraint (cindy-memory §8)**:',
-      '  1. Merge entries ONLY when both the rule/action AND its applicability scope match. NEVER widen a repo-specific, channel-specific, or conditional rule into an unconditional global rule.',
-      '  2. Resolve cross-shard contradictions (keep the newer/verified truth) and delete clearly expired entries or placeholder notes already replaced by real mechanisms (CI/schedules/repo docs).',
-      `  3. Trim shards exceeding ${TIDY_MAKER_SHARD_SOFT_BYTES} bytes (preserve concrete rules and conditions, remove duplication/chatter) and keep \`MEMORY.md\` under ${TIDY_MAKER_INDEX_SOFT_BYTES} bytes while preserving key applicability conditions in each one-line \`description\`.`,
-      '  4. Move single-repo rules mistakenly saved in `user` scope down to their project scope only when that project is clearly identified; otherwise leave scope unchanged.',
-      '',
-    );
-    for (const scope of plan.makerMemoryCandidates) {
-      const label = scope.kind === 'user' ? 'Account memory (scope "user")' : `Project memory (${scope.scopeKey})`;
-      lines.push(
-        `### ${label}`,
-        `- kind: ${scope.kind}`,
-        ...(scope.kind === 'project' ? [`- project: ${JSON.stringify(scope.scopeKey)}`] : []),
-        `- shard_count: ${scope.shardCount}`,
-        `- index_bytes: ${scope.indexBytes} (soft target <= ${TIDY_MAKER_INDEX_SOFT_BYTES})`,
-        `- max_shard_bytes: ${scope.maxShardBytes} (soft target <= ${TIDY_MAKER_SHARD_SOFT_BYTES})`,
-        ...(scope.oversizedShards.length ? [`- oversized_shards: ${scope.oversizedShards.join(', ')}`] : []),
-        '',
-      );
-    }
-    if (plan.omittedMakerScopeCount > 0) {
-      lines.push(`_(${plan.omittedMakerScopeCount} additional Cindy memory scope(s) deferred to the next pass.)_`, '');
-    }
-  }
-
   return lines.join('\n');
 }
 
@@ -709,25 +474,15 @@ export interface GlobalMemoryTidyCoordinatorDeps {
   readOwnerRoot(): string | null;
   assertCurrent(ownerRoot: string): void;
   listLocalTeammates(): Promise<TidyTeammateInput[]>;
-  /** Optional: inspect ordinary Cindy Maker Memory scopes (user + project) for AutoDream tidy. */
-  listMakerMemoryScopes?(): Promise<{ enabled: boolean; scopes: TidyMakerMemoryScopeInput[] }>;
   countHumanMessages(botId: string, sinceMs: number, untilMs: number): Promise<number>;
   executeTidyPrompt(input: {
     prompt: string;
     workingDir: string;
     extraDirs: string[];
     writableDirs: string[];
-    /** True when Cindy Maker Memory scopes are included in this tidy pass. */
-    enableMakerMemory?: boolean;
   }): Promise<GlobalMemoryTidyExecutionResult>;
   archiveSession?(sessionId: string): Promise<void>;
   snapshotTeammate?(botId: string, workspace: string, label: string): Promise<void>;
-  /** Pre-tidy rollback snapshot for Maker Memory scopes (defaults to `backupMakerMemoryScopes`). */
-  snapshotMakerMemory?(
-    ownerRoot: string,
-    candidates: readonly TidyMakerMemoryCandidate[],
-    nowMs: number,
-  ): Promise<string | null>;
   /**
    * Returns true if another task of this teammate had message activity while the tidy ran.
    * When true (or when this check fails), `filesSince` stays at `startedAt` so concurrent edits
@@ -848,18 +603,12 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
 
       const teammates = await deps.listLocalTeammates();
       deps.assertCurrent(ownerRoot);
-      const makerMemory = deps.listMakerMemoryScopes
-        ? await deps.listMakerMemoryScopes().catch(() => ({ enabled: false, scopes: [] as TidyMakerMemoryScopeInput[] }))
-        : { enabled: false, scopes: [] as TidyMakerMemoryScopeInput[] };
-      deps.assertCurrent(ownerRoot);
       const plan = await evaluateGlobalMemoryTidyPlan({
         teammates,
         state,
         now: startedAt,
         manual: opts.manual,
         globalSkillsDir: deps.globalSkillsDir,
-        makerMemoryEnabled: makerMemory.enabled,
-        makerMemoryScopes: makerMemory.scopes,
         countHumanMessages: deps.countHumanMessages,
       });
       deps.assertCurrent(ownerRoot);
@@ -868,19 +617,9 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
         return { outcome: 'skipped', summary: plan.reason, touchedBots: [] };
       }
 
-      const hasMakerMemoryCandidates = plan.makerMemoryCandidates.length > 0;
-      const workingDir = plan.candidates[0]?.workspace
-        ?? teammates[0]?.workspace
-        ?? (hasMakerMemoryCandidates ? ownerRoot : undefined);
+      const workingDir = plan.candidates[0]?.workspace ?? teammates[0]?.workspace;
       if (!workingDir) {
         return { outcome: 'skipped', summary: 'no-workspace', touchedBots: [] };
-      }
-      if (hasMakerMemoryCandidates) {
-        const snapshotFn = deps.snapshotMakerMemory ?? backupMakerMemoryScopes;
-        await snapshotFn(ownerRoot, plan.makerMemoryCandidates, startedAt).catch((error) => {
-          deps.log?.warn('maker memory pre-tidy backup failed (non-fatal)', { error: String(error) });
-        });
-        deps.assertCurrent(ownerRoot);
       }
       const workspaces = [...new Set(plan.candidates.map((c) => c.workspace))];
       const extraDirs = [...new Set(plan.globalSkillsDir ? [...workspaces, plan.globalSkillsDir] : workspaces)];
@@ -892,7 +631,6 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
         workingDir,
         extraDirs,
         writableDirs,
-        ...(hasMakerMemoryCandidates ? { enableMakerMemory: true } : {}),
       });
 
       // Always auto-archive the temporary maintenance session so it never clutters the sidebar.
@@ -962,13 +700,6 @@ export function createGlobalMemoryTidyCoordinator(deps: GlobalMemoryTidyCoordina
         }
         if (plan.changedGlobalSkills.length > 0 || opts.manual) {
           latest.globalSkillsReviewedAt = Math.max(latest.globalSkillsReviewedAt, finishedAt);
-        }
-        if (plan.makerMemoryCandidates.length > 0) {
-          const nextMakerScopes = { ...(latest.makerMemoryScopes ?? {}) };
-          for (const scope of plan.makerMemoryCandidates) {
-            nextMakerScopes[scope.scopeKey] = Math.max(nextMakerScopes[scope.scopeKey] ?? 0, startedAt);
-          }
-          latest.makerMemoryScopes = nextMakerScopes;
         }
         latest.lastRunAt = finishedAt;
         latest.lastErrorAt = 0;

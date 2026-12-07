@@ -1,8 +1,8 @@
 /**
  * 「这段对话里别人也能说话」的登记 (docs/product-rules/cindy-memory.md §7)。
  *
- * 保护的规则: 登记过的任务启动时不带主人账号级记忆的索引。判定必须跨应用重启成立 ——
- * 重启后主人从桌面端接着聊会重新启动任务, 那时渠道还没有新消息可供判断。
+ * 保护的规则: 登记过的任务启动时不带账号级记忆的索引。判定必须跨应用重启成立 ——
+ * 重启后账号所有者从桌面端接着聊会重新启动任务, 那时渠道还没有新消息可供判断。
  */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -44,7 +44,7 @@ describe('channel shared sessions', () => {
   it('counts a group chat, and a turn started by someone other than the owner, as shared', () => {
     expect(isSharedChannelTurn({ channelNoteSource: { chatKind: 'group' } })).toBe(true);
     expect(isSharedChannelTurn({ messageOrigin: { chat: { kind: 'group' } } })).toBe(true);
-    // 主人在群里发的一轮: 对话仍然是别人也能说话的。
+    // 账号所有者在群里发的一轮: 对话仍然是别人也能说话的。
     expect(isSharedChannelTurn({
       turnPermissionPolicy: { autoReviewContext: { requesterAuthority: 'owner', source: 'group' } },
     })).toBe(true);

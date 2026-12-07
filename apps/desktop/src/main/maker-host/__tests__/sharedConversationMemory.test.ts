@@ -1,5 +1,5 @@
 /**
- * 对话里别人也能说话的任务, 启动时不带主人账号级记忆的索引
+ * 对话里别人也能说话的任务, 启动时不带账号级记忆的索引
  * (docs/product-rules/cindy-memory.md §7)。
  *
  * 入口: 任务启动钩子里的这一步, 对着真的 MakerMemoryManager (真文件、真 sqlite)。

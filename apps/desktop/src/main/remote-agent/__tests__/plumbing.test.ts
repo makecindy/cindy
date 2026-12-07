@@ -970,7 +970,7 @@ describe('wire payloads', () => {
     expect(decoded.turnPermissionPolicy?.forceConfirmToolCall('Read', {})).toBe(true);
   });
 
-  // 访客轮次的记忆规则随策略过线: 少了它, 托管在另一台电脑上的群任务里访客读记忆不会问主人。
+  // 访客轮次的记忆规则随策略过线: 少了它, 托管在另一台电脑上的群任务里访客读记忆不会问账号所有者。
   it('carries the guest memory rule across the wire and leaves owner turns without it', async () => {
     const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange() {}, writeAttachment: async () => '' };
     const origin = { kind: 'im', channel: 'telegram', taskId: 't' } as const;

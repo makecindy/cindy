@@ -35,12 +35,31 @@ function migrationPending(ownerRoot: string, ownerId: string, saved: unknown): b
   return ownerId !== LOCAL_PROFILE_DATA_OWNER_ID && saved !== path.basename(ownerRoot);
 }
 
+export interface HostMemorySettingsValues {
+  maker: boolean;
+  claudeCode: boolean;
+  codex: boolean;
+  /** Retired wire field kept for cross-version Host IPC contract compatibility. */
+  pi: boolean;
+}
+
+function withWireDefaults(defaults: MemorySettings): HostMemorySettingsValues {
+  return { maker: defaults.maker, claudeCode: defaults.claudeCode, codex: defaults.codex, pi: false };
+}
+
 export function readHostMemorySettings(ownerRoot: string, ownerId: string) {
   const snapshot = inspectMemorySettingsForHost(ownerRoot);
   if (snapshot.status !== 'ready') return null;
   const legacyMigrationPending = migrationPending(ownerRoot, ownerId, snapshot.raw[LEGACY_MAKER_MIGRATION_KEY]);
-  const { value, ...state } = snapshot.value;
-  return { ...state, ...value, maker: !legacyMigrationPending && value.maker, legacyMigrationPending };
+  const { value, defaults, ...state } = snapshot.value;
+  return {
+    ...state,
+    defaults: withWireDefaults(defaults),
+    ...value,
+    pi: false,
+    maker: !legacyMigrationPending && value.maker,
+    legacyMigrationPending,
+  };
 }
 
 export function requireHostMemorySettings(ownerRoot: string, ownerId: string) {
@@ -49,8 +68,8 @@ export function requireHostMemorySettings(ownerRoot: string, ownerId: string) {
   return snapshot;
 }
 
-export function memoryValues({ maker, claudeCode, codex, pi }: MemorySettings): MemorySettings {
-  return { maker, claudeCode, codex, pi };
+export function memoryValues({ maker, claudeCode, codex, pi }: MemorySettings): HostMemorySettingsValues {
+  return { maker, claudeCode, codex, pi: pi ?? false };
 }
 
 function assertResolvedMigration(change: Change, pending: boolean): void {
@@ -78,6 +97,10 @@ export async function commitHostMemorySettings(input: {
   const before = requireHostMemorySettings(ownerRoot, ownerId);
   assertResolvedMigration(change, before.legacyMigrationPending);
   if (change.kind === 'migrate' && !before.legacyMigrationPending) {
+    return { result: before, effective: 'next-session' as const, codexRestartDeferred: false, changed: false };
+  }
+  if (change.kind === 'native' && change.agent === 'pi') {
+    // Pi native memory (compaction digest) is retired; keep the wire channel accepted without mutating state.
     return { result: before, effective: 'next-session' as const, codexRestartDeferred: false, changed: false };
   }
   let priorMaker = before.maker;
@@ -111,10 +134,10 @@ export async function commitHostMemorySettings(input: {
     }
     throw error;
   }
-  const { value, ...state } = memorySettingsPublicState(receipt);
+  const { value, defaults, ...state } = memorySettingsPublicState(receipt);
   const maker = !migrationStillPending && value.maker;
-  const { claudeCode, pi } = value;
-  const result = { ...state, ...value, maker };
+  const { claudeCode } = value;
+  const result = { ...state, defaults: withWireDefaults(defaults), ...value, pi: false, maker };
   let effective: 'immediate' | 'next-session' = 'next-session';
   let codexRestartDeferred = false;
 
@@ -154,7 +177,6 @@ export async function commitHostMemorySettings(input: {
       if (maker) await runtime.manager.enable({ skipAgentSync: true });
       else await runtime.manager.disable();
       await setAgent('claude-code', !maker && claudeCode);
-      if (change.kind === 'reset') await setAgent('pi', pi);
       if (stillCurrent() && runtime.maker.listAvailableAgents().includes('codex')) {
         runtime.codex.schedule('memory settings changed', async () => {
           const admitted = captureCodexRuntimeAdmission();

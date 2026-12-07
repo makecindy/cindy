@@ -1,0 +1,285 @@
+/*
+ * 测试价值：
+ * - 生产入口与可观察结果：makerMemoryEntriesIpcBindings（记忆页 5 个 Host IPC 通道通过
+ *   createHostIpcRoute 校验参数与结果字段、账号边界与 profile hold）以及 createHostMemoryReceipts
+ *   （Host 侧 cindy_memory 写入/读取回执落盘至 agent_meta.botLearning / agent_meta.memoryReads，
+ *   并在共享会话中剥离账号级/跨项目标题）。
+ * - 规则依据：docs/product-rules/cindy-memory.md §4 & Host 阶段 4 契约 — 客户端模式下记忆页由
+ *   Host 统一提供（不进设备互联、遵守 profile hold 与账号校验），Host 任务与桌面任务一致发出读写回执。
+ * - tier：unit（真实临时目录 + 真实迁移 SQLite + createHostIpcRoute，无外部网络）。
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import {
+  HOST_INSTANCE_HEADER,
+  HOST_IPC_CONTRACT_HEADER,
+  HOST_IPC_FAMILIES,
+  hostIpcFingerprint,
+} from '@cindy/maker-shared/host-ipc-registry';
+import { USER_MEMORY_SCOPE_KEY, type AgentEvent, type Session } from '@cindy/maker-core';
+
+import {
+  getActiveDataOwnerPushStamp,
+  isAppSessionBoundaryPending,
+} from '../../../desktop/src/main/appSessionState.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createHostEventPersistence } from '../agent/event-persistence.js';
+import { createHostMemoryManager } from '../agent/memory.js';
+import { createHostMemoryReceipts } from '../agent/memory-receipts.js';
+import { holdError } from '../agent/profile-hold.js';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { makerMemoryEntriesIpcBindings } from './maker-memory-entries.js';
+
+const OWNER = 'memory-entries-owner-a';
+const OTHER = 'memory-entries-owner-b';
+
+async function setupFixture(context: TestContext) {
+  const t = lifoCleanup(context);
+  const profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-memory-entries-')));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+
+  const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  t.after(() => {
+    if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile;
+  });
+
+  configureAppDataDir(path.join(profileDir, 'app-data'));
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({
+    userDataDir: profileDir,
+    ownerId: OWNER,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const db = createDbClientForHandle({
+    db: opened.db,
+    drizzle: opened.drizzle,
+    dispose: async () => { opened.db.close(); },
+  });
+  const switchOwner = (id: string) => {
+    configureHostOwner({ userDataDir: profileDir, ownerId: id });
+    setCurrentDbClient(db, id);
+  };
+  switchOwner(OWNER);
+  t.after(async () => {
+    clearCurrentDbClient(db);
+    await db.dispose();
+    configureHostOwner({ userDataDir: profileDir, ownerId: null });
+  });
+
+  let held = false;
+  let holdGeneration = 0;
+  const profileHold = () => (held ? 'HOST_PROFILE_IN_USE_BY_DESKTOP: desktop holds profile' : null);
+  const manager = createHostMemoryManager({ userDataDir: profileDir, ownerId: OWNER, profileHold });
+  t.after(() => manager.dispose());
+
+  const entries = HOST_IPC_FAMILIES['maker-memory-entries'];
+  const outcomes: string[] = [];
+  const route = createHostIpcRoute({
+    instanceId: 'memory-entries-fixture',
+    entries,
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    assertWritable: () => {
+      const reason = profileHold();
+      if (reason) throw holdError(reason);
+    },
+    bindings: makerMemoryEntriesIpcBindings({
+      memoryEntries: {
+        getManager: () => manager,
+        profileHold,
+        readOwnerStamp: getActiveDataOwnerPushStamp,
+        isOwnerBoundaryPending: isAppSessionBoundaryPending,
+        profileHoldGeneration: () => holdGeneration,
+        assertWritable: () => {
+          const reason = profileHold();
+          if (reason) throw holdError(reason);
+        },
+      },
+    }),
+    log: (event) => outcomes.push(event.outcome),
+  });
+
+  async function invoke(channel: string, ...args: unknown[]) {
+    const entry = entries.find((e) => e.channel === channel);
+    assert.ok(entry, `missing entry ${channel}`);
+    const response = await route.handle({
+      channel,
+      caller: 'local-api:test',
+      headers: {
+        [HOST_INSTANCE_HEADER]: 'memory-entries-fixture',
+        [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+      },
+      body: { args, owner: getActiveDataOwnerPushStamp() },
+      signal: new AbortController().signal,
+    });
+    return response;
+  }
+
+  return {
+    profileDir,
+    sqlite: opened.db,
+    db,
+    manager,
+    outcomes,
+    invoke,
+    routeHandle: route.handle,
+    switchOwner,
+    setHeld(next: boolean) {
+      held = next;
+      holdGeneration += 1;
+    },
+  };
+}
+
+test('maker-memory-entries Host IPC serves scopes, list, read, update, delete and enforces profile hold & owner checks', async (t) => {
+  const f = await setupFixture(t);
+  const userStore = await f.manager.getStore(USER_MEMORY_SCOPE_KEY, { skipDisabledCheck: true });
+  const seeded = await userStore.write({
+    type: 'user',
+    name: 'concise-replies',
+    title: 'Concise replies',
+    description: 'Prefer concise replies',
+    body: 'Keep answers short and direct.',
+  });
+
+  const scopesRes = await f.invoke('maker:memory-entries:scopes');
+  assert.equal(scopesRes.status, 200);
+  assert.equal((scopesRes.body as { result: { scopes: Array<{ scopeKey: string; count: number }> } }).result.scopes[0]?.scopeKey, USER_MEMORY_SCOPE_KEY);
+  assert.equal((scopesRes.body as { result: { scopes: Array<{ scopeKey: string; count: number }> } }).result.scopes[0]?.count, 1);
+
+  const listRes = await f.invoke('maker:memory-entries:list', USER_MEMORY_SCOPE_KEY);
+  assert.equal(listRes.status, 200);
+  const listed = (listRes.body as { result: Array<{ filename: string; updatedAt: string }> }).result;
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]?.filename, seeded.filename);
+
+  const readRes = await f.invoke('maker:memory-entries:read', USER_MEMORY_SCOPE_KEY, seeded.filename);
+  assert.equal(readRes.status, 200);
+  const detail = (readRes.body as { result: { body: string; updatedAt: string } }).result;
+  assert.equal(detail.body, 'Keep answers short and direct.');
+
+  const updateRes = await f.invoke('maker:memory-entries:update', {
+    scopeKey: USER_MEMORY_SCOPE_KEY,
+    filename: seeded.filename,
+    title: 'Concise replies v2',
+    body: 'Always keep answers crisp.',
+    expectedUpdatedAt: detail.updatedAt,
+  });
+  assert.equal(updateRes.status, 200);
+  const updated = (updateRes.body as { result: { title: string; updatedAt: string } }).result;
+  assert.equal(updated.title, 'Concise replies v2');
+
+  // Profile hold blocks both reads and writes before touching storage.
+  f.setHeld(true);
+  assert.equal((await f.invoke('maker:memory-entries:scopes')).status, 409);
+  assert.equal((await f.invoke('maker:memory-entries:list', USER_MEMORY_SCOPE_KEY)).status, 409);
+  assert.equal((await f.invoke('maker:memory-entries:delete', {
+    scopeKey: USER_MEMORY_SCOPE_KEY,
+    filename: seeded.filename,
+    expectedUpdatedAt: updated.updatedAt,
+  })).status, 409);
+  f.setHeld(false);
+
+  const deleteRes = await f.invoke('maker:memory-entries:delete', {
+    scopeKey: USER_MEMORY_SCOPE_KEY,
+    filename: seeded.filename,
+    expectedUpdatedAt: updated.updatedAt,
+  });
+  assert.equal(deleteRes.status, 200);
+
+  const afterList = await f.invoke('maker:memory-entries:list', USER_MEMORY_SCOPE_KEY);
+  assert.equal(afterList.status, 200);
+  assert.deepEqual((afterList.body as { result: unknown[] }).result, []);
+  assert.equal(f.outcomes.includes('result_mismatch'), false);
+
+  // Account switch rejects stale owner stamps (OWNER stamp sent after Host moved to OTHER).
+  const staleOwnerStamp = getActiveDataOwnerPushStamp();
+  f.switchOwner(OTHER);
+  const scopesEntry = HOST_IPC_FAMILIES['maker-memory-entries'].find((e) => e.channel === 'maker:memory-entries:scopes')!;
+  const staleRes = await f.routeHandle({
+    channel: 'maker:memory-entries:scopes',
+    caller: 'local-api:test',
+    headers: {
+      [HOST_INSTANCE_HEADER]: 'memory-entries-fixture',
+      [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(scopesEntry),
+    },
+    body: { args: [], owner: staleOwnerStamp },
+    signal: new AbortController().signal,
+  });
+  assert.equal(staleRes.status, 409);
+});
+
+test('createHostMemoryReceipts persists botLearning and memoryReads and strips user titles in shared sessions', async (t) => {
+  const f = await setupFixture(t);
+  f.sqlite.exec(`
+    INSERT INTO sessions(id, source, status, created_at, updated_at) VALUES ('task-private', 'desktop', 'active', 1, 1);
+    INSERT INTO sessions(id, source, status, created_at, updated_at) VALUES ('task-shared', 'desktop', 'active', 1, 1);
+    INSERT INTO messages(id, client_id, session_id, role, content, agent_meta, created_at)
+      VALUES ('m-1', 'reply-1', 'task-private', 'assistant', 'done', '{}', 1000);
+    INSERT INTO messages(id, client_id, session_id, role, content, agent_meta, created_at)
+      VALUES ('m-2', 'reply-2', 'task-shared', 'assistant', 'done', '{}', 1000);
+  `);
+
+  const published: unknown[] = [];
+  const history = createHostEventPersistence({
+    isCurrent: () => true,
+    persistMessage: async () => { throw new Error('unused'); },
+    publish: (event) => published.push(event),
+    onPersistenceError: () => {},
+  });
+
+  const receipts = createHostMemoryReceipts({
+    isSharedSession: (id) => id === 'task-shared',
+  });
+
+  const makeSession = (id: string) => ({
+    id,
+    instanceId: `inst-${id}`,
+    remoteHostId: null,
+    getTurnGeneration: () => 1,
+  }) as unknown as Session;
+
+  // Private task: keeps both save receipt and user+project read receipts.
+  const privateSession = makeSession('task-private');
+  receipts.observeTurn(privateSession, 1, history);
+  const doneWrite = receipts.beginWrite({ agentKind: 'claude-code', sessionId: 'task-private', workingDir: '/repo' });
+  doneWrite({ key: 'user_style.md', title: 'Reply style', action: 'created', scope: 'user' });
+  const doneRead = receipts.beginRead({ agentKind: 'claude-code', sessionId: 'task-private', workingDir: '/repo' });
+  doneRead({ key: 'user_style.md', title: 'Reply style', scope: 'user' });
+  doneRead({ key: 'project_build.md', title: 'Build command', scope: 'project' });
+  receipts.sealTurn(privateSession, { type: 'done', sessionTurnGeneration: 1 } as unknown as AgentEvent, 'reply-1');
+  await history.drain();
+
+  const row1 = f.sqlite.prepare('SELECT agent_meta FROM messages WHERE client_id = ?').get('reply-1') as { agent_meta: string };
+  const meta1 = JSON.parse(row1.agent_meta) as { botLearning?: unknown[]; memoryReads?: Array<{ key: string; scope?: string }> };
+  assert.equal(meta1.botLearning?.length, 1);
+  assert.deepEqual(meta1.memoryReads?.map((r) => r.key), ['user_style.md', 'project_build.md']);
+
+  // Shared task: strips user and cross-project titles before persistence, keeps project title only.
+  const sharedSession = makeSession('task-shared');
+  receipts.observeTurn(sharedSession, 1, history);
+  const doneSharedRead = receipts.beginRead({ agentKind: 'claude-code', sessionId: 'task-shared', workingDir: '/repo' });
+  doneSharedRead({ key: 'user_secret.md', title: 'Private pref', scope: 'user' });
+  doneSharedRead({ key: 'project_other.md', title: 'Other repo' });
+  doneSharedRead({ key: 'project_public.md', title: 'Current repo rule', scope: 'project' });
+  receipts.sealTurn(sharedSession, { type: 'done', sessionTurnGeneration: 1 } as unknown as AgentEvent, 'reply-2');
+  await history.drain();
+
+  const row2 = f.sqlite.prepare('SELECT agent_meta FROM messages WHERE client_id = ?').get('reply-2') as { agent_meta: string };
+  const meta2 = JSON.parse(row2.agent_meta) as { memoryReads?: Array<{ key: string; scope?: string }> };
+  assert.deepEqual(meta2.memoryReads, [{ key: 'project_public.md', title: 'Current repo rule', scope: 'project' }]);
+  assert.ok(published.length >= 2);
+});

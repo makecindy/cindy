@@ -449,6 +449,14 @@ const STUB_BINDINGS_DEPS = {
   refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
   getGhostSetupInteractionBridge: () => null,
   agentResourceSettings: { isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
+  memoryEntries: {
+    getManager: () => null,
+    profileHold: () => null,
+    readOwnerStamp: () => OWNER,
+    isOwnerBoundaryPending: () => false,
+    profileHoldGeneration: () => 0,
+    assertWritable: () => {},
+  },
   subscriptionPoolQuota: { readUsage: async () => undefined, isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false },
   pluginAuthor: {
     fetch: async () => ({}),

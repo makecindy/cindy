@@ -394,7 +394,7 @@ function hasNoUserIntent(intent: AutoReviewRequest['userIntent']): boolean {
 /**
  * 访客轮次里对 Cindy 记忆的调用 (docs/product-rules/cindy-memory.md §7)。
  *
- * 渠道策略把这类调用送进审批链; Auto 档下审批先到这里。规则是「要主人确认」, 不是
+ * 渠道策略把这类调用送进审批链; Auto 档下审批先到这里。规则是「要账号所有者确认」, 不是
  * 「看风险」—— 读记忆在风险表里是低风险的读, 交给模型判断就会被当成访客的普通只读放行,
  * 所以在调模型之前直接定为 ask。工具名与入参取自 harness 写进动作描述的那份 JSON。
  */

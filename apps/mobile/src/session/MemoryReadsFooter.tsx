@@ -95,7 +95,6 @@ const makeStyles = (colors: ThemeColors) =>
     },
     scopeText: {
       color: colors.textTertiary,
-      opacity: 0.8,
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
     },

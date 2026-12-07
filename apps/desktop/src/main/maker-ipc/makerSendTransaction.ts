@@ -95,6 +95,7 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
+import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
 import { noteSharedChannelSession, sharedSessionCarriesAccountIndex } from '../im/shared/channelSessionLanes.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
@@ -314,6 +315,7 @@ function isSessionUnavailableError(err: unknown): boolean {
 
 export interface MakerSendTransactionSession {
   readonly agentDeviceId?: string | null;
+  readonly capabilities?: Session['capabilities'];
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
   readonly sendToSessionHint?: AgentSendToSessionHint;
@@ -1466,7 +1468,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         sess = undefined;
       }
       // 普通任务共享后 (有活跃共享或访客来信), 登记为「别人也能说话」; 若运行中会话启动时仍
-      // 带着主人账号级记忆索引, 先按 runtime-refresh 回收再按 lazy bootstrap 重建去掉索引
+      // 带着账号级记忆索引, 先按 runtime-refresh 回收再按 lazy bootstrap 重建去掉索引
       // (docs/product-rules/cindy-memory.md §7)。
       const sharedTaskGuestTurn = Boolean(requestedSendOpts.persistUserMessage?.sharedTaskAuthor);
       const isSharedTask = sharedTaskGuestTurn || isSessionSharedTaskActive(sessionId);
@@ -2233,7 +2235,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           : assertAppCurrent;
         // Cross-task mail uses the session binding; question answers carry their own scoped route.
         // Shared-task guest turns require owner-only confirmation on cindy_memory calls (Ask/Auto;
-        // Full Access temporarily downgrades to Auto via withImTurnPermissions when supported).
+        // Full Access temporarily downgrades to Auto via withImTurnPermissions when supported,
+        // and fails closed at the cindy_memory MCP boundary when per-turn confirmation cannot be enforced).
         const withInputPolicy = (dispatch: Parameters<typeof withImTurnPermissions>[1]) => {
           if (so.feishuGuestScope) {
             const imSession = getImMaker().getSession(sessionId);
@@ -2242,23 +2245,26 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             return withImTurnPermissions({ session: imSession, policy }, dispatch);
           }
           if (persistUserMessage?.sharedTaskAuthor) {
-            const imSession = getImMaker().getSession(sessionId);
-            const target = imSession && imSession === sess ? imSession : undefined;
-            const tpCap = target?.capabilities?.turnPermissionPolicy;
-            const currentMode = target?.stablePermissionModeState?.mode;
+            const tpCap = sess.capabilities?.turnPermissionPolicy;
+            const currentMode = sess.stablePermissionModeState?.mode;
             const canDowngradeBypass = currentMode === 'bypassPermissions'
-              && target?.capabilities?.setPermissionModeMidSession?.supported === true
-              && target?.capabilities?.permissionModes?.some(m => m.id === 'auto') === true
+              && sess.capabilities?.setPermissionModeMidSession?.supported === true
+              && sess.capabilities?.permissionModes?.some(m => m.id === 'auto') === true
               && !tpCap?.unsupportedPermissionModes?.includes('auto');
             const modeSupported = !currentMode
               || !tpCap?.unsupportedPermissionModes?.includes(currentMode)
               || canDowngradeBypass;
-            if (target && tpCap?.supported?.supported === true && modeSupported) {
+            if (
+              tpCap?.supported?.supported === true
+              && modeSupported
+              && typeof (sess as Partial<Session>).onEvent === 'function'
+            ) {
               return withImTurnPermissions(
-                { session: target, policy: createSharedTaskGuestMemoryTurnPolicy() },
+                { session: sess as unknown as Session, policy: createSharedTaskGuestMemoryTurnPolicy() },
                 dispatch,
               );
             }
+            return withBlockedSharedGuestMemory(sess, dispatch);
           }
           return withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, dispatch);
         };

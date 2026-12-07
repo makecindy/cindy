@@ -231,6 +231,7 @@ import { asWechatIlinkError } from '@cindy/wechat-ilink';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { isCindyLearnSkillEnabled } from '../skillhub/activationPreferences.js';
 import { botLearningTracker } from '../maker-ipc/botLearningTracker.js';
+import { assertSharedGuestMemoryAllowed } from '../maker-host/sharedGuestMemoryGuard.js';
 import { getLearnController } from '../learn-host/index.js';
 import { HELP_KNOWLEDGE } from '../maker-ipc/helpKnowledge.generated.js';
 import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
@@ -1023,7 +1024,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       logger: createLogger('mcp/cindy_ssh'),
     },
     memory: {
-      withAccountDataAccess,
+      withAccountDataAccess: (sessionId, operation) => withAccountDataAccess(sessionId, async (assertCurrent) => {
+        assertSharedGuestMemoryAllowed(sessionId);
+        return operation(async () => {
+          assertSharedGuestMemoryAllowed(sessionId);
+          await assertCurrent();
+        });
+      }),
       getManager: deps.getMakerMemoryManager,
       searchProviders: searchGhostRuntimeMemories,
       // 伙伴与普通任务的记忆写入都留保存回执 (Cindy 记忆的回执带 scope: 写的是账号级还是项目那一份);

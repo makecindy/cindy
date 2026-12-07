@@ -1964,7 +1964,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         } else {
           expect(result.kind).toBe('accepted');
           expect(runtime.mode).toBe('auto');
-          // 访客轮次、渠道自有任务: 渠道给的策略保留, 另加「记忆调用要主人确认」
+          // 访客轮次、渠道自有任务: 渠道给的策略保留, 另加「记忆调用要账号所有者确认」
           // (cindy-memory.md §7), 所以不再是同一个对象。
           const sentPolicy = h.send.mock.calls[0]?.[1]?.turnPermissionPolicy;
           expect(sentPolicy).toEqual({ ...policy, forceConfirmToolCall: expect.any(Function) });
@@ -1985,7 +1985,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   );
 
   it.each([
-    // 第三列: 这一轮里读主人的记忆要不要主人确认 (cindy-memory.md §7)。访客要; 主人自己、
+    // 第三列: 这一轮里读账号记忆要不要所有者确认 (cindy-memory.md §7)。访客要; 本人自己、
     // 个人微信 (私聊、身份恒为 unknown) 不要。
     ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false), true],
     ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false), true],

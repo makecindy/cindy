@@ -16,6 +16,7 @@ import { resolveHelperSurface } from '../../../desktop/src/main/mcp-integrations
 import { tryGetDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 import { getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
+import { assertSharedGuestMemoryAllowed } from '../../../desktop/src/main/maker-host/sharedGuestMemoryGuard.js';
 import { explicitPorts } from './explicit-ports.ts';
 import { LOGGER } from './runtime.ts';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
@@ -26,6 +27,8 @@ export interface HostMemoryMcpPortInput {
   /** This computer's device id for the task links in the results ('' while unknown). */
   deviceId(): string;
   searchProviders?: MemoryMcpDeps['searchProviders'];
+  beginWrite?: MemoryMcpDeps['beginWrite'];
+  beginRead?: MemoryMcpDeps['beginRead'];
   profileHold?(): ProfileHold | null;
 }
 
@@ -111,7 +114,11 @@ export function hostMemoryMcpPorts(manager: MakerMemoryManager, input: HostMemor
     // As the desktop binds it (mcp-providers.ts:684). session_search keeps its own checks inside, as
     // the desktop's does.
     withAccountDataAccess: (sessionId, operation) => hostAccountDataAccess(sessionId, async assertCurrent => {
-      const result = await memoryCall.run({ admitted: false }, () => operation(assertCurrent));
+      assertSharedGuestMemoryAllowed(sessionId);
+      const result = await memoryCall.run({ admitted: false }, () => operation(async () => {
+        assertSharedGuestMemoryAllowed(sessionId);
+        await assertCurrent();
+      }));
       // packages/lizi-mcps/src/memory/_shared.ts withStore uses
       // memory/errors.ts classifyMemoryError, then buildJsonResult encodes
       // {ok:false, code:"INTERNAL", message} as the first text block. The
@@ -134,10 +141,8 @@ export function hostMemoryMcpPorts(manager: MakerMemoryManager, input: HostMemor
       return result;
     }),
     searchProviders: input.searchProviders,
-    // Only teammate learning records use it (botLearningTracker.ts:35-38); the Host refuses teammate
-    // tasks (send-preflight.ts:19-22).
-    beginWrite: undefined,
-    beginRead: undefined,
+    beginWrite: input.beginWrite,
+    beginRead: input.beginRead,
     // The provider sets it for each task (packages/lizi-mcps/src/providers.ts:470); the desktop does
     // not pass it either.
     getSessionContext: undefined,

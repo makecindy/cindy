@@ -141,7 +141,7 @@ test('Host is the sole window writer and seals the owner opt-out before allowing
   const f = await fixture(t);
   let before = f.fingerprint();
   assert.equal(f.manager.isEnabled(), false);
-  assert.deepEqual((await f.invoke(GET)).body.result, { maker: false, claudeCode: true, codex: true, pi: true, legacyMigrationPending: true });
+  assert.deepEqual((await f.invoke(GET)).body.result, { maker: false, claudeCode: true, codex: true, pi: false, legacyMigrationPending: true });
   for (const [channel, args] of [[MAKER, [true]], [RESET, []]] as const) {
     const response = await f.invoke(channel, ...args);
     assert.equal(response.status, 409, 'unresolved legacy opt-out allowed enable or reset');

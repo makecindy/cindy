@@ -84,7 +84,7 @@ export function MemoryReadsFooter({
                       {item.title}
                     </span>
                     {scopeText ? (
-                      <span className="shrink-0 text-11 text-[var(--text-tertiary)] opacity-80">
+                      <span className="shrink-0 text-11 text-[var(--text-tertiary)]">
                         {scopeText}
                       </span>
                     ) : null}
@@ -93,7 +93,7 @@ export function MemoryReadsFooter({
                   <p className={ITEM_CLASS} title={label}>
                     <span className="min-w-0 truncate">{item.title}</span>
                     {scopeText ? (
-                      <span className="shrink-0 text-11 text-[var(--text-tertiary)] opacity-80">
+                      <span className="shrink-0 text-11 text-[var(--text-tertiary)]">
                         {scopeText}
                       </span>
                     ) : null}
