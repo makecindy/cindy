@@ -7596,6 +7596,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         workingDir?: string;
         worktree?: import('../shared/orca-worker-project').WorkerWorktreeRequest;
         projectPath?: string;
+        workerDialogue?: true;
         agentDeviceId?: string | null;
         botId?: string;
         leadBotId?: string;

@@ -25,6 +25,7 @@ import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 
 import { cleanupStaleTmpFiles, writeAtomicJsonFile } from './atomicJsonFile.js';
+import { isRecoveryArchiveRunId, newRecoveryArchiveRunId } from '../archiveIdentity.js';
 
 import {
   REMOTE_AGENT_MAX_PAYLOAD_BYTES,
@@ -78,6 +79,7 @@ import {
   relayMemberConnId,
   relayRunFailureOf,
   relaySessionIdFor,
+  isRelaySessionId,
   reshareKeyForGuest,
   type RelayRunFailure,
 } from './groupRelay';
@@ -295,6 +297,8 @@ export interface RemoteAgentHostDeps {
   captureOwner(): unknown;
   isOwnerCurrent(owner: unknown): boolean;
   runsRoot: string;
+  archiveStartupId?: string;
+  archiveGenerationLimit?: number;
   readMemory?: HostMemoryReader;
   idleResidentReclaim?: Partial<IdleResidentReclaimPolicy> | false;
   now?: () => number;
@@ -648,7 +652,12 @@ function describeHandle(handle: AgentSessionHandle, shadowDir: string, mirrorRoo
   };
 }
 
+const archiveProcessEpoch = randomUUID();
+const archiveMarkerId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
+  const archiveEpoch = deps.archiveStartupId ?? archiveProcessEpoch;
+  const archiveGenerationLimit = deps.archiveGenerationLimit ?? 4096;
   const now = deps.now ?? Date.now;
   function boundProvider(run: Run): string | null {
     return (run.hostSessionId ? deps.readHostedSessionProvider?.(run.hostSessionId) : null)
@@ -692,13 +701,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
   const sharedImageJobs = createSharedImageJobs();
   const runs = new Map<string, Run>();
-  type ArchiveGeneration = { owner: unknown; runId: string; marker: string; outcome?: 'closed' | 'startup-ended' | 'denied' };
+  type ArchiveGeneration = { owner: unknown; runId: string; marker: string; recovery?: true; restored?: true; outcome?: 'closed' | 'startup-ended' | 'denied' };
   const workerArchiveRuns = new Map<string, ArchiveGeneration>();
   function registerArchiveGeneration(scope: string, generation?: ArchiveGeneration): void {
     workerArchiveRuns.delete(scope);
     if (!generation) return;
     workerArchiveRuns.set(scope, generation);
-    if (workerArchiveRuns.size > 4096) workerArchiveRuns.delete(workerArchiveRuns.keys().next().value!);
+    if (workerArchiveRuns.size > archiveGenerationLimit) workerArchiveRuns.delete(workerArchiveRuns.keys().next().value!);
   }
   type OpenAdmission = { controller: string; owner: unknown; sessionId?: string };
   const admitting = new Set<OpenAdmission>();
@@ -724,6 +733,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   let lastMemoryReclaimAt = -Infinity;
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
   const key = (controller: string, id: string) => `${controller}\0${id}`;
+  function archiveScopePath(scope: string): string {
+    return path.join(deps.runsRoot, 'worker-archive', createHash('sha256').update(scope).digest('hex'));
+  }
+  function archiveMarkerPath(scope: string): string {
+    return path.join(archiveScopePath(scope), `${archiveEpoch}.${randomUUID()}`);
+  }
   const limitDeviceOf = (controller: string) => parseProviderSharePeer(controller)?.deviceId ?? controller;
   function usageByDevice(exclude?: Run): Map<string, number> {
     const counts = new Map<string, number>();
@@ -3802,6 +3817,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   async function handle(controller: string, raw: unknown, signal?: AbortSignal): Promise<unknown> {
     const request = parseRemoteAgentRequest(raw);
+    if (request.op === 'open' && isRecoveryArchiveRunId(request.runId)) {
+      fail('REMOTE_AGENT_INVALID', 'Worker archive recovery ID cannot open a run');
+    }
     if (request.op !== 'open' || !deps.isControllerAuthorized(controller) || trustOf(controller) !== 'owner'
       || runs.has(key(controller, request.runId))) return handleRequest(controller, request, signal);
     const admission: OpenAdmission = { controller, owner: deps.captureOwner() };
@@ -3824,14 +3842,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     switch (request.op) {
       case 'worker-archive': {
         const scope = key(controller, request.sessionId);
-        const generation = workerArchiveRuns.get(scope);
-        if (!generation) fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
-        const assertGeneration = () => {
-          if (disposed || trustOf(controller) !== 'owner' || !deps.isControllerAuthorized(controller)
-            || !deps.isOwnerCurrent(generation.owner) || workerArchiveRuns.get(scope) !== generation
-            || (request.runId && generation.runId !== request.runId)) {
-            fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
-          }
+        const assertNoAdmissions = () => {
           for (const pending of admitting) {
             if (pending.controller === controller && deps.isOwnerCurrent(pending.owner)
               && (pending.sessionId === undefined || pending.sessionId === request.sessionId)) {
@@ -3839,30 +3850,108 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
           }
         };
+        const liveRuns = () => [...runs.values()].filter(run => run.controller === controller
+          && run.sessionId === request.sessionId && (run.closedAt === undefined || startingRuns.has(run)));
+        if (disposed || trustOf(controller) !== 'owner' || !deps.isControllerAuthorized(controller)) {
+          fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+        }
+        assertNoAdmissions();
+        let generation = workerArchiveRuns.get(scope);
+        if (!generation) {
+          const live = liveRuns();
+          if (live.length) {
+            const run = live[0]!;
+            if (live.length !== 1 || !run.archiveMarker || run.trust !== 'owner' || run.relay || run.relayKey
+              || !deps.isOwnerCurrent(run.owner) || (request.runId && request.runId !== run.id)) {
+              fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+            }
+            if (startingRuns.has(run)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is starting');
+            generation = { owner: run.owner, runId: run.id, marker: run.archiveMarker, restored: true };
+          } else {
+            if (request.runId || isRelaySessionId(request.sessionId)) {
+              fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+            }
+            generation = { owner: deps.captureOwner(), runId: newRecoveryArchiveRunId(),
+              marker: archiveMarkerPath(scope), recovery: true, outcome: 'closed' };
+          }
+          registerArchiveGeneration(scope, generation);
+        }
+        const pinned = generation;
+        const assertGeneration = () => {
+          if (disposed || trustOf(controller) !== 'owner' || !deps.isControllerAuthorized(controller)
+            || !deps.isOwnerCurrent(pinned.owner) || workerArchiveRuns.get(scope) !== pinned
+            || (request.runId && pinned.runId !== request.runId)) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+          }
+          assertNoAdmissions();
+          if (pinned.recovery && liveRuns().length) fail('REMOTE_AGENT_BUSY', 'Worker provider run is busy');
+        };
         assertGeneration();
         const runId = generation.runId;
         const assertOnlyGeneration = async () => {
-          const markers = await fsp.readdir(path.dirname(generation.marker)).catch((error): string[] => {
+          const entries = await fsp.readdir(archiveScopePath(scope), { withFileTypes: true }).catch((error): import('node:fs').Dirent[] => {
             if (error.code === 'ENOENT') return [];
             fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
           });
-          const ownMarker = path.basename(generation.marker);
+          const markers: string[] = [];
+          const blockedMarkers: string[] = [];
+          const oldMarkers: string[] = [];
+          for (const entry of entries) {
+            const parts = entry.name.split('.');
+            const blocked = parts.length === 3 && parts[2] === 'blocked';
+            if (blocked) parts.pop();
+            if (!entry.isDirectory() || (parts.length !== 1 && parts.length !== 2)
+              || parts.some(part => !archiveMarkerId.test(part))) {
+              fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
+            }
+            if (parts.length === 2 && parts[0] === archiveEpoch) {
+              (blocked ? blockedMarkers : markers).push(entry.name);
+            } else oldMarkers.push(entry.name);
+          }
+          if (blockedMarkers.length && (pinned.recovery || pinned.restored || pinned.outcome === 'denied'
+            || liveRuns().some(run => run.id !== pinned.runId))) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
+          }
+          const ownMarker = path.basename(pinned.marker);
           if (markers.some(marker => marker !== ownMarker)) {
             fail('REMOTE_AGENT_UNAVAILABLE', 'Earlier Worker provider run is unconfirmed');
           }
-          if (generation.outcome ? markers.length !== 0 : !markers.includes(ownMarker)) {
+          if (pinned.outcome ? markers.length !== 0 : !markers.includes(ownMarker)) {
             fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
           }
+          assertGeneration();
+          return [...oldMarkers, ...blockedMarkers];
         };
-        await assertOnlyGeneration();
+        const clearEarlierMarkers = async (oldMarkers: readonly string[]) => {
+          if (!request.runId) return;
+          for (const marker of oldMarkers) {
+            assertGeneration();
+            await fsp.rmdir(path.join(archiveScopePath(scope), marker)).catch(error => {
+              if (error.code !== 'ENOENT') fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
+            });
+            assertGeneration();
+          }
+        };
+        const oldMarkers = await assertOnlyGeneration();
         assertGeneration();
+        if (generation.recovery) {
+          await clearEarlierMarkers(oldMarkers);
+          assertGeneration();
+          return { sessionId: request.sessionId, runId, runtimeClosed: true };
+        }
         const registered = runs.get(key(controller, runId));
         if (registered && startingRuns.has(registered)) fail('REMOTE_AGENT_BUSY', 'Worker provider run is starting');
         if (generation.outcome === 'startup-ended' || generation.outcome === 'denied') {
           if (request.runId) generation.outcome = 'startup-ended';
+          await clearEarlierMarkers(oldMarkers);
+          assertGeneration();
           return { sessionId: request.sessionId, runId, startupEnded: true };
         }
-        if (generation.outcome === 'closed') return { sessionId: request.sessionId, runId, runtimeClosed: true };
+        if (generation.outcome === 'closed') {
+          await clearEarlierMarkers(oldMarkers);
+          assertGeneration();
+          return { sessionId: request.sessionId, runId, runtimeClosed: true };
+        }
         const run = requireRun(controller, runId);
         if (run.sessionId !== request.sessionId || run.trust !== 'owner' || run.relay || run.relayKey) {
           fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider run cannot be confirmed');
@@ -3885,7 +3974,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (workerArchiveRuns.get(scope)?.outcome !== 'closed') {
           fail('REMOTE_AGENT_UNAVAILABLE', 'Worker provider stop is unconfirmed');
         }
-        await assertOnlyGeneration();
+        await clearEarlierMarkers(await assertOnlyGeneration());
         assertGeneration();
         return { sessionId: run.sessionId, runId: run.id, runtimeClosed: true };
       }
@@ -4383,7 +4472,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         let payload = decodeOpenPayload('json' in request.payload ? request.payload.json : await resolvePayload(controller, request.payload));
         const scope = key(controller, payload.sessionId);
         const latest = workerArchiveRuns.get(scope);
-        const marker = path.join(deps.runsRoot, 'worker-archive', createHash('sha256').update(scope).digest('hex'), randomUUID());
+        const marker = archiveMarkerPath(scope);
         const onDenied = () => {
           if (!admission || payload.relay || disposed || !deps.isOwnerCurrent(openOwner)
             || !deps.isControllerAuthorized(controller) || trustOf(controller) !== 'owner'
@@ -4393,6 +4482,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (admission) {
           admission.sessionId = payload.sessionId;
           if (latest?.runId === request.runId && latest.outcome !== 'denied' && deps.isOwnerCurrent(latest.owner)) return {};
+        }
+        if (controllerTrust === 'owner' && payload.relay && !isRelaySessionId(payload.sessionId)) {
+          if (!deps.isOwnerCurrent(openOwner) || !deps.isControllerAuthorized(controller)) {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'remote control is not allowed');
+          }
+          await fsp.mkdir(`${marker}.blocked`, { recursive: true, mode: 0o700 });
         }
         const relayKey = payload.relay;
         if (controllerTrust === 'guest' && !relayKey && deps.directGuestExecution?.prepareDelegatedOpen) {
@@ -4576,7 +4671,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             failProviderNotAllowed();
           }
         };
-        const archiveMarker = controllerTrust === 'owner' && !groupRouted && !relayTo && !blockedResumeMember
+        const archiveMarker = controllerTrust === 'owner' && trust === 'owner' && !groupRouted && !relayTo && !blockedResumeMember
           ? marker
           : undefined;
         try {

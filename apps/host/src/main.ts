@@ -731,7 +731,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
-      telegram?.start();
+      void telegram?.start();
       void orca?.restoreReportQueues();
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
@@ -1987,7 +1987,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
   runtime.unavailable = null;
-  telegram?.start();
+  await telegram?.start();
   if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
 }
 
@@ -2872,9 +2872,13 @@ const hostProviderSettings = {
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const hostAssemblyContext = createHostAssemblyContext({
-  profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
+  profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   canPublishSkillhub,
-  imBindings: { readOwner: readSessionOwnerStamp, readDisplayName: () => projectAuthState().user?.name ?? null },
+  imBindings: {
+    readOwner: readSessionOwnerStamp,
+    readDisplayName: () => projectAuthState().user?.name ?? null,
+    getImBindingWrites: () => telegram?.bindingWrites,
+  },
   remoteSsh: { getSshRuntime: () => hostSsh },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
@@ -2906,6 +2910,36 @@ const hostAssemblyContext = createHostAssemblyContext({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
   }),
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  ownerIngress: {
+    isOwnerCurrent: ingress => {
+      if (isAppSessionBoundaryPending()) return false;
+      const now = getActiveDataOwnerPushStamp();
+      return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
+    },
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+  },
+  subscriptionPoolQuota: { readUsage: readDefaultSubscriptionPoolUsage },
+  pluginAuthor: {
+    fetch: serverApi,
+    pluginBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').pluginApiBaseUrl ?? '',
+    authBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
+    clientVersion: () => layout.version,
+    ownerKey: () => {
+      if (isAppSessionBoundaryPending()) return null;
+      const user = account.authenticated ? accountUser : null;
+      if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
+      return JSON.stringify([activeOwnerScopeKey(), account.realm ?? resolveHostRegion(), user.id, user.orgId]);
+    },
+  },
+  providerCatalog: {
+    listPresets: () => getActiveCatalog().presets ?? [],
+    getModelRegistry: () => getActiveCatalog().modelRegistry,
+    scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(profileDir)),
+    getPendingClaudeStartupProbe: () => !inputQueue.isHeldForDesktop() && claudeStartupProbe?.owner === activeOwnerScopeKey()
+      ? claudeStartupProbe.done : undefined,
+  },
+  agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
 });
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
@@ -2956,7 +2990,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
         } };
       },
     },
-    getSshRuntime: () => hostSsh,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
@@ -2969,7 +3002,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
       capturePiSkillPreparation: inputQueue.capturePiSkillPreparation,
       preparePiSkillRuntime: inputQueue.preparePiSkillRuntime,
     },
-    goal: hostGoal,
     getGhostsIpcService: () => ghostsIpcService,
     botDirectory,
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
@@ -3028,65 +3060,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
     getLiveSession: id => agentGraph?.maker.getSession(id),
     getContextLiveSession: id => agentGraph?.maker.getSession(id),
     getUserDataDir: () => profileDir,
-    agentResourceSettings: {
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-    },
-    subscriptionPoolQuota: {
-      readUsage: readDefaultSubscriptionPoolUsage,
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-    },
-    pluginAuthor: {
-      fetch: serverApi,
-      pluginBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').pluginApiBaseUrl ?? '',
-      authBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').authApiBaseUrl,
-      clientVersion: () => layout.version,
-      ownerKey: () => {
-        if (isAppSessionBoundaryPending()) return null;
-        const user = account.authenticated ? accountUser : null;
-        if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
-        return JSON.stringify([activeOwnerScopeKey(), account.realm ?? resolveHostRegion(), user.id, user.orgId]);
-      },
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-    },
-    providerCatalog: {
-      listPresets: () => getActiveCatalog().presets ?? [],
-      getModelRegistry: () => getActiveCatalog().modelRegistry,
-      scanLocalCli: () => scanHostLocalCli(hostCindyCodexHome(profileDir)),
-      getPendingClaudeStartupProbe: () => !inputQueue.isHeldForDesktop() && claudeStartupProbe?.owner === activeOwnerScopeKey()
-        ? claudeStartupProbe.done : undefined,
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-    },
-    agentBinaries: {
-      piKernel: () => agentGraph?.piKernel ?? null,
-      isOwnerCurrent: ingress => {
-        if (isAppSessionBoundaryPending()) return false;
-        const now = getActiveDataOwnerPushStamp();
-        return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
-      },
-      isOwnerBoundaryPending: isAppSessionBoundaryPending,
-      assertWritable: assertHostIpcWritable,
-      profileHoldGeneration: inputQueue.profileHoldGeneration,
-    },
     getCurrentDbPath: () => (runtime.owner ? ownerDatabasePath(profileDir, runtime.owner) : null),
     getCurrentUserId: () => runtime.owner ?? null,
     resolveDbPathForUser: userId => ownerDatabasePath(profileDir, userId),

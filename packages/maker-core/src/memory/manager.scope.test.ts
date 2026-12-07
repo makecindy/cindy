@@ -17,7 +17,7 @@ const noopLogger: Logger = {
   child: () => noopLogger,
 };
 
-const WORKDIR = 'D:/repo/workdir';
+const WORKDIR = path.resolve(path.sep, 'repo', 'workdir');
 const SCOPE_DIR = memoryScopeDirName(WORKDIR);
 const memoryDirFor = (root: string) => path.join(root, 'maker-memory', SCOPE_DIR);
 
@@ -164,7 +164,7 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
     '%s preserves unopened legacy Bot memory until lazy Home migration',
     async (resetMethod) => {
       const botScope = buildBotMemoryScopeKey('bot-not-opened');
-      const projectScope = path.join(path.sep, 'bot', 'proj', '0123456789abcdef');
+      const projectScope = path.resolve(path.sep, 'bot', 'proj', '0123456789abcdef');
       const deps = {
         basePath: rootA,
         resolveBasePath: () => rootA,
@@ -221,7 +221,7 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
   it.each(['resetAll', 'resetDigests'] as const)(
     '%s refuses ambiguous directory ownership without reporting a successful clear',
     async (resetMethod) => {
-      const scope = path.join(path.sep, 'bot-project-0123456789abcdef');
+      const scope = path.resolve(path.sep, 'bot-project-0123456789abcdef');
       const deps = {
         basePath: rootA, sqliteFactory: trackingSqlite().factory,
         ownerScopeKey: () => 'cloud:abc:1',
@@ -800,7 +800,7 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
 
 describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
   const BOT_SCOPE = buildBotMemoryScopeKey('bot-a');
-  const DIALOGUE_DIR = path.join(path.sep, 'dialogues', 'one-off');
+  const DIALOGUE_DIR = path.resolve(path.sep, 'dialogues', 'one-off');
   let manager: MakerMemoryManager;
 
   function createManager(config?: { hardIndexBytes: number }): MakerMemoryManager {

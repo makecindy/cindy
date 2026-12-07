@@ -822,7 +822,6 @@ export function CloudSettingsPanel({
                         refresh={epoch}
                         pageFailed={!!failure}
                         deviceId={deviceId}
-                        management={visibility.providerManagement}
                       />
                     ) : (
                       (() => {

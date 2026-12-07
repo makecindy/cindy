@@ -20,6 +20,8 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE,
+  ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
@@ -3477,6 +3479,9 @@ export class AcpSession {
   }
 
   private connectionClosedOutcome(info: AcpTransportClosed): AcpTurnOutcome {
+    if (info.hostStopReason === 'byok-model-relay-revoked') {
+      return { error: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON };
+    }
     return {
       error: info.hostStopReason === 'plugin-update'
         ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
@@ -3491,13 +3496,19 @@ export class AcpSession {
     }
     this.discardPendingPrompts();
     const turn = this.turn;
+    const relayRevoked = info.hostStopReason === 'byok-model-relay-revoked';
     if (turn) {
-      this.finishTurn(turn.token, info.reason === 'closed-by-client'
+      this.finishTurn(turn.token, info.reason === 'closed-by-client' && !relayRevoked
         ? { stopReason: 'cancelled' }
         : this.connectionClosedOutcome(info));
     } else {
       this.emit(this.translator.flushPending());
       this.emit(this.translator.settleOpenTools('interrupted'));
+    }
+    if (relayRevoked && (!turn || turn.compaction)) {
+      this.queue.push({ type: 'error', turnScope: 'background', data: {
+        message: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON, isTerminal: true,
+      } });
     }
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();

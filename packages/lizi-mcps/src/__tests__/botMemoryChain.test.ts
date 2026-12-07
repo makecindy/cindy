@@ -40,7 +40,7 @@ const noopLogger: Logger = {
 
 const BOT_ID = 'bot-release-helper';
 const OTHER_BOT_ID = 'bot-note-taker';
-const PROJECT_DIR = path.join(path.sep, 'repo', 'cindy');
+const PROJECT_DIR = path.resolve(path.sep, 'repo', 'cindy');
 
 const LEARNED_SLUG_PREFIX = 'learned-';
 
@@ -589,7 +589,7 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
   });
 
   describe('传 project 操作另一个项目的记忆', () => {
-    const OTHER = buildMemoryScopeKey(path.join(path.sep, 'repo', 'other'));
+    const OTHER = buildMemoryScopeKey(path.resolve(path.sep, 'repo', 'other'));
     const seedOther = async () => {
       const other = await manager.getStore(OTHER);
       await other.write(entry('feedback', 'reply-in-chinese', { body: 'other project copy' }) as never);
@@ -631,7 +631,7 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
 
     it('不是账号下有记忆的项目: 拒绝, 不为任意路径打开存储', async () => {
       await seedOther();
-      const stray = buildMemoryScopeKey(path.join(path.sep, 'somewhere', 'else'));
+      const stray = buildMemoryScopeKey(path.resolve(path.sep, 'somewhere', 'else'));
       expect(await call('memory_list', { project: stray })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
       expect(await call('memory_write', { ...entry('feedback', 'planted'), project: stray }))
         .toMatchObject({ ok: false, code: 'NOT_FOUND' });
