@@ -331,6 +331,7 @@ export function useOrcaWorkerSelection({
             ...(form.workingDir !== undefined ? {workingDir: form.workingDir} : {}),
             ...(form.worktree ? {worktree: form.worktree} : {}),
             ...(form.projectPath ? {projectPath: form.projectPath} : {}),
+            ...(form.workerDialogue === true ? { workerDialogue: true as const } : {}),
             ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
             label,
             initialTask: form.initialTask || undefined,

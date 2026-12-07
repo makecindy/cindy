@@ -174,6 +174,7 @@ export interface CreateWorkerForm {
   workingDir?: string;
   worktree?: WorkerWorktreeRequest;
   projectPath?: string;
+  workerDialogue?: true;
   agentDeviceId?: string | null;
 }
 
@@ -540,12 +541,13 @@ function CreateWorkerPopoverForm({
     && !sshRemote && !executionDeviceId && !isSidebarWindow() && !isSharedTaskPeer(leadDeviceId ?? '');
   const projectEnabled = projectTargetEnabled && (!leadDeviceId
     || (!hostCaps.loading && !hostCaps.error && hostCaps.capabilities?.supportsOrcaWorkerProject === true));
+  const dialogueAllowed = projectEnabled && (!leadDeviceId || hostCaps.capabilities?.supportsOrcaWorkerDialogue === true);
   const project = useWorkerProjectSelection(open, leadSessionId, projectEnabled, {
     deviceId: leadDeviceId,
     active: projectTargetEnabled,
     windows: leadComputer?.platform === 'win32',
   });
-  const projectCapabilityBlocked = !!leadDeviceId && projectTargetEnabled && !projectEnabled && project.explicitSelection;
+  const projectCapabilityBlocked = !!leadDeviceId && projectTargetEnabled && ((!projectEnabled && project.explicitSelection) || (project.dialogueSelected && !dialogueAllowed));
   const taskHostCaps = leadDeviceId ? hostCaps.capabilities : activeCaps;
   const supportsWorkerPermissionModeSelection =
     !leadDeviceId || taskHostCaps?.supportsOrcaWorkerPermissionMode === true;
@@ -592,11 +594,11 @@ function CreateWorkerPopoverForm({
   const activePluginEngine = useMemo(
     () => {
       if (!pluginEnginesAllowed) return null;
-      const resolved = resolveActivePluginEngine(visiblePluginEngines, pluginEngine);
+      const resolved = resolveActivePluginEngine(visiblePluginEngines, pluginEngine, undefined, providers);
       if (pluginEngineOrigin !== 'picked' && resolved?.modelId !== pluginEngine?.modelId) return null;
       return resolved;
     },
-    [pluginEnginesAllowed, visiblePluginEngines, pluginEngine, pluginEngineOrigin],
+    [pluginEnginesAllowed, visiblePluginEngines, pluginEngine, pluginEngineOrigin, providers],
   );
   const pluginEnginePicker = useMemo(
     () => pluginEnginesAllowed && (visiblePluginEngines.length > 0 || (agentLocationSelectable && pickerPluginEngines.hasSources) || !!activePluginEngine)
@@ -2057,9 +2059,11 @@ function CreateWorkerPopoverForm({
   const moreSettingsExpanded = moreSettingsOpen || moreSettingsNeedsAttention;
   const moreSettingsSummary = [
     projectEnabled && project.context
-      ? project.sameProject
-        ? t('orca.workerProject.current')
-        : workerProjectName(project.context)
+      ? project.dialogueSelected
+        ? t('newChat.folderPicker.dialogue')
+        : project.sameProject
+          ? t('orca.workerProject.current')
+          : workerProjectName(project.context)
       : executionDevice
         ? remoteDirMode === 'dialogue'
           ? t('newChat.folderPicker.dialogue')
@@ -2544,6 +2548,7 @@ function CreateWorkerPopoverForm({
                 {projectEnabled && <WorkerProjectField
                   selection={project}
                   disabled={isSubmitting}
+                  dialogueAllowed={dialogueAllowed}
                   remoteDevice={leadDeviceId ? { deviceId: leadDeviceId, deviceName: leadComputer?.name ?? leadDeviceId } : undefined}
                 />}
 
