@@ -88,11 +88,16 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
     void subscribe(owner, deviceId, [topic]).catch(() => undefined);
     return () => { void unsubscribe(owner, deviceId, [topic]).catch(() => undefined); };
   }, [connectionEpoch, deviceId, focused, foreground, online, session.id, subscribe, unsubscribe]);
+  const rejectedReceipt = useRef<{ owner: ReturnType<typeof getMobileAuthOwner>; key: string; epoch: number } | null>(null);
   useEffect(() => {
     if (!focused || !foreground || !online || !ready || shared || attention?.attention !== true) return;
     const owner = getMobileAuthOwner();
     const targetSessionId = session.id;
     const targetDeviceId = deviceId;
+    const receiptKey = JSON.stringify([targetDeviceId, targetSessionId, connectionEpoch]);
+    const rejected = rejectedReceipt.current;
+    if (rejected?.key === receiptKey && isMobileAuthOwnerCurrent(rejected.owner)
+      && rejected.epoch === (remoteSessionStore.getSessionActivityIncomingEpoch?.(targetSessionId) ?? 0)) return;
     const timer = setTimeout(() => {
       if (!isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active') return;
       const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(targetSessionId, 'passive');
@@ -118,7 +123,11 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
             enqueueMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch);
             return;
           }
-          if (optimistic?.cleared && incomingEpoch !== undefined && !isWorktreeChannelNotAllowedError(err)) {
+          if (incomingEpoch !== undefined && remoteSessionStore.getSessionActivityIncomingEpoch?.(targetSessionId) !== incomingEpoch) return;
+          rejectedReceipt.current = { owner, key: receiptKey, epoch: incomingEpoch ?? 0 };
+          if (isWorktreeChannelNotAllowedError(err)) {
+            remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch);
+          } else if (optimistic?.cleared && incomingEpoch !== undefined) {
             remoteSessionStore.revertOptimisticSessionAttention?.(targetSessionId, incomingEpoch);
           }
         });

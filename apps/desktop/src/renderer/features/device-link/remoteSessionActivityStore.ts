@@ -56,7 +56,8 @@ const listeners = new Set<(deviceId?: string, sessionId?: string) => void>();
 /** deviceId → sessionId → 活动条目；本地任务没有 deviceId，不读取远程缓存。 */
 const activityByDevice = new Map<string, Map<string, RemoteSessionActivity>>();
 /** deviceId → sessionId → 本地已乐观消除的终态指纹，防止宿主机重放旧未读导致红绿点回弹。 */
-const suppressedByDevice = new Map<string, Map<string, OptimisticRemoteAttentionSuppression>>();
+type StoredRemoteAttention = OptimisticRemoteAttentionSuppression & { confirmed: boolean };
+const suppressedByDevice = new Map<string, Map<string, StoredRemoteAttention>>();
 /** 整表变更版本号(聚合消费方作依赖用;activityMap 本体是可变引用,不能当快照)。 */
 let revision = 0;
 
@@ -129,34 +130,38 @@ export function acknowledgeRemoteSessionActivity(
   sessionId: string,
   deviceId: string,
   intent: RemoteAttentionReadIntent,
-): boolean {
-  if (!deviceId || !sessionId) return false;
+): ((accepted: boolean) => void) | undefined {
+  if (!deviceId || !sessionId) return undefined;
   const current = getRemoteSessionActivity(sessionId, deviceId);
   const suppression = createRemoteAttentionSuppression(current, intent);
-  if (!suppression || !current) return false;
   let suppressedMap = suppressedByDevice.get(deviceId);
-  if (!suppressedMap) {
-    suppressedMap = new Map();
-    suppressedByDevice.set(deviceId, suppressedMap);
+  let receipt = suppressedMap?.get(sessionId);
+  if (suppression && current) {
+    if (!suppressedMap) {
+      suppressedMap = new Map();
+      suppressedByDevice.set(deviceId, suppressedMap);
+    }
+    receipt = { ...suppression, confirmed: false };
+    suppressedMap.set(sessionId, receipt);
+    activityByDevice.get(deviceId)!.set(sessionId, { ...current, attention: false });
+    emit(deviceId, sessionId);
   }
-  suppressedMap.set(sessionId, suppression);
-  activityByDevice.get(deviceId)!.set(sessionId, { ...current, attention: false });
-  emit(deviceId, sessionId);
-  return true;
-}
-
-/**
- * Called once the host confirms `notification:clear-session-attention`.
- * Token-based suppressions stay active (the token uniquely identifies the acknowledged turn
- * against out-of-order replays), whereas legacy tokenless suppressions are released so a
- * subsequent turn with identical summary text is never mistakenly suppressed.
- */
-export function confirmRemoteSessionActivityCleared(sessionId: string, deviceId: string): void {
-  if (!deviceId || !sessionId) return;
-  const existing = suppressedByDevice.get(deviceId)?.get(sessionId);
-  if (existing && !existing.completionToken) {
+  if (!receipt || receipt.confirmed) return undefined;
+  const expected = receipt;
+  return accepted => {
+    if (suppressedByDevice.get(deviceId)?.get(sessionId) !== expected || expected.confirmed) return;
+    if (accepted && expected.completionToken) {
+      expected.confirmed = true;
+      return;
+    }
     clearSuppressionEntry(deviceId, sessionId);
-  }
+    if (accepted) return;
+    const activities = activityByDevice.get(deviceId);
+    const hidden = activities?.get(sessionId);
+    if (!hidden || hidden.attention) return;
+    activities!.set(sessionId, { ...hidden, attention: true });
+    emit(deviceId, sessionId);
+  };
 }
 
 /** Guests consume their own completion, never the host's notification. Keep the

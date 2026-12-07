@@ -79,7 +79,7 @@ describe('mobile native boundary contracts', () => {
       'utf8',
     );
     const settings = readFileSync(
-      resolve(process.cwd(), 'app/settings.tsx'),
+      resolve(process.cwd(), 'app/settings/about.tsx'),
       'utf8',
     );
 
@@ -413,7 +413,7 @@ describe('mobile native boundary contracts', () => {
 it('keeps content OTA independent while suppressing website APK checks on Google Play installs', () => {
 const layout = readFileSync(resolve(process.cwd(), 'app/_layout.tsx'), 'utf8');
 expect(layout).toContain('const otaReady = useStartupOtaGate(channel);');
-const settings = readFileSync(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+const settings = readFileSync(resolve(process.cwd(), 'app/settings/about.tsx'), 'utf8');
 expect(settings).toContain('isGooglePlayInstallation: playManagedUpdates,');
 expect(settings).toContain('checkBundleUpdate: bundleCheckEnabled ? checkBundleUpdate : undefined,');
 expect(settings).toContain('const updateCheckEnabled = bundleCheckEnabled || updatesEnabled;');

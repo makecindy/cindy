@@ -280,16 +280,20 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
    * main-chat message lands in the snapshot itself, so an entry is dropped as soon as the snapshot
    * has one again; a full group read refreshes it for free (bot-group-chat.md「群里显示什么」第 2 条).
    */
-  const rowMainChat = new Map<string, Promise<Message[]>>();
+  const rowMainChat = new Map<string, { historyGeneration?: string; page: Promise<Message[]> }>();
   const mainChatForRow = (roomId: string, s: Snapshot, read: () => Promise<Message[]>): Promise<Message[]> => {
     if (!s.messages.length || botGroupListMessage(s.messages)) { rowMainChat.delete(roomId); return Promise.resolve([]); }
     let entry = rowMainChat.get(roomId);
-    if (!entry) {
-      entry = read().catch(() => { rowMainChat.delete(roomId); return [] as Message[]; });
+    if (!entry || entry.historyGeneration !== s.cacheGeneration) {
+      const page = read().catch(() => {
+        if (rowMainChat.get(roomId)?.page === page) rowMainChat.delete(roomId);
+        return [] as Message[];
+      });
+      entry = { historyGeneration: s.cacheGeneration, page };
       rowMainChat.set(roomId, entry);
       if (rowMainChat.size > 64) rowMainChat.delete(rowMainChat.keys().next().value!);
     }
-    return entry;
+    return entry.page;
   };
   const createWaits = new Set<() => void>();
   let actors: Actor[] = [];
@@ -2627,7 +2631,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     let mainChat: readonly Message[] = [];
     if (!direct && !summaryOnly && !o.beforeSequence) {
       mainChat = fullPage;
-      if (rowMainChat.has(roomId)) rowMainChat.set(roomId, Promise.resolve(fullPage));
     } else if (!direct) {
       const rowQuery = new URLSearchParams({ limit: '20' });
       mainChat = await mainChatForRow(roomId, s, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
@@ -2635,6 +2638,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (cacheGeneration && history()?.generation(roomId) !== cacheGeneration) {
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
       return detail(roomId, options, summaryOnly, attempt + 1);
+    }
+    if (!direct && !summaryOnly && !o.beforeSequence && rowMainChat.has(roomId)) {
+      rowMainChat.set(roomId, { historyGeneration: cacheGeneration, page: Promise.resolve(fullPage) });
     }
     const threadShareUpdates = shares?.updates;
     if (current() && generation(roomId) === attentionGeneration && snapshotConnection === attentionConnection) publishGroupAttention(s);

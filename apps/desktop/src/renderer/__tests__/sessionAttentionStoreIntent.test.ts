@@ -487,6 +487,24 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     setRemoteReceiptDisplayReady('rs1', false);
   });
 
+  it.each(['reject', 'host-read', 'new-completion', 'legacy'] as const)('settles desktop attention only for the original unread completion (%s)', async scenario => {
+    seedRemote();
+    const completed = { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: 'Turn 1', completionToken: 'tok-1' };
+    applyRemoteSessionActivity('dev1', completed);
+    let reject!: (error: Error) => void;
+    deviceLinkInvokeMock.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    clearSystemSessionAttention('rs1', 'explicit');
+    expect(getRemoteSessionActivity('rs1', 'dev1')).toBeUndefined();
+    if (scenario === 'host-read') applyRemoteSessionActivity('dev1', { ...completed, attention: false });
+    if (scenario === 'new-completion') applyRemoteSessionActivity('dev1', { ...completed, completionToken: 'tok-2' });
+    reject(new Error(scenario === 'legacy' ? 'CHANNEL_NOT_ALLOWED' : 'PERMISSION_DENIED'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(getRemoteSessionActivity('rs1', 'dev1')?.completionToken).toBe(
+      scenario === 'reject' ? 'tok-1' : scenario === 'new-completion' ? 'tok-2' : undefined,
+    );
+    removeRemoteSessionActivityEntry('rs1', 'dev1');
+  });
+
   it('clears remote terminal dots optimistically at 0ms, suppresses stale replays, and flushes offline failures on device reconnect', async () => {
     vi.useFakeTimers();
     try {

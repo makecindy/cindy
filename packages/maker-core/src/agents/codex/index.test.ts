@@ -12234,9 +12234,13 @@ describe('CodexAgent MCP thread context hooks', () => {
   it('applies instance-bound MCP URLs to both thread/start and thread/resume', async () => {
     const buildConfig = (sessionInstanceId?: string) => ({
       'mcp_servers.cindy_ghosts.url': `http://127.0.0.1:47100/mcp/cindy_ghosts?instance=${sessionInstanceId}`,
+      'mcp_servers.orca_worker_bridge.url': 'http://127.0.0.1:47100/mcp/worker',
+      'mcp_servers.orca_worker_bridge.enabled': false,
     });
 
-    const startAgent = new CodexAgent(createDeps());
+    const startDeps = createDeps();
+    const startInfo = vi.spyOn(startDeps.logger, 'info');
+    const startAgent = new CodexAgent(startDeps);
     const startHost = installFakeHost(startAgent, undefined, {
       buildSessionMcpConfig: buildConfig,
     });
@@ -12251,8 +12255,13 @@ describe('CodexAgent MCP thread context hooks', () => {
     )?.[1] as { config?: Record<string, unknown> };
     expect(startHost.getSessionMcpConfig).toHaveBeenCalledWith('instance-start', expect.objectContaining({ vendorOptions: expect.any(Object) }));
     expect(startParams.config).toMatchObject(buildConfig('instance-start'));
+    expect(startInfo).toHaveBeenCalledWith('session startup context footprint', expect.objectContaining({
+      engine: 'codex', mcpServerCount: 1, mcpServerNames: ['cindy_ghosts'],
+    }));
 
-    const resumeAgent = new CodexAgent(createDeps());
+    const resumeDeps = createDeps();
+    const resumeInfo = vi.spyOn(resumeDeps.logger, 'info');
+    const resumeAgent = new CodexAgent(resumeDeps);
     const resumeHost = installFakeHost(resumeAgent, undefined, {
       buildSessionMcpConfig: buildConfig,
     });
@@ -12269,6 +12278,9 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(resumeHost.getSessionMcpConfig).toHaveBeenCalledWith('instance-resume', expect.objectContaining({ vendorOptions: expect.any(Object) }));
     expect(resumeParams.config).toMatchObject(buildConfig('instance-resume'));
     expect(resumeParams.config).not.toEqual(startParams.config);
+    expect(resumeInfo).toHaveBeenCalledWith('session startup context footprint', expect.objectContaining({
+      engine: 'codex', mcpServerCount: 1, mcpServerNames: ['cindy_ghosts'],
+    }));
 
     await startHandle.close();
     await resumeHandle.close();

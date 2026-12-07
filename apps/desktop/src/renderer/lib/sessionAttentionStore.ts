@@ -7,13 +7,12 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
-import { isTransientRemoteError, withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import { formatRemoteError, isTransientRemoteError, withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import {
   acknowledgeRemoteSessionActivity,
   acknowledgeSharedTaskCompletion,
-  confirmRemoteSessionActivityCleared,
   getRemoteSessionActivity,
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -354,7 +353,7 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
   // Optimistically clear the remote terminal dot locally right away (0ms) so the sidebar
   // does not wait for the tunnel round-trip; stale host replays are suppressed by fingerprint
   // while genuine new turns/errors immediately break suppression and supersede retries.
-  acknowledgeRemoteSessionActivity(sessionId, deviceId, wireIntent);
+  const settleActivity = acknowledgeRemoteSessionActivity(sessionId, deviceId, wireIntent);
   // 在飞登记 + era 快照:退避重试期间若被控端产生新未读(era 变化),下一次尝试前
   // 中止本回执(旧回执不得清掉重试窗口内新产生的未读),按降级语义重新入队。
   const eraAtSend = attentionEraOf(sessionId);
@@ -377,7 +376,7 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
     () => {
       if (!isDataOwnerGenerationCurrent(owner)) return;
       releaseInflight();
-      confirmRemoteSessionActivityCleared(sessionId, deviceId);
+      settleActivity?.(true);
     },
     (err) => {
       if (!isDataOwnerGenerationCurrent(owner)) return;
@@ -394,10 +393,10 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
         return;
       }
       if (!isTransientRemoteError(err)) {
-        // Release tokenless suppression on non-transient/unsupported host errors (e.g. CHANNEL_NOT_ALLOWED).
-        confirmRemoteSessionActivityCleared(sessionId, deviceId);
+        settleActivity?.(formatRemoteError(err).includes('CHANNEL_NOT_ALLOWED'));
         return;
       }
+      if (attentionEraOf(sessionId) !== eraAtSend) return;
       // 恢复入队:不降级期间新入队的更强等级;releaseGen 保留已有值或 0(该回执出队
       // 前已通过全部门槛,失败只是传输层,不应因恢复而重新抬高新鲜度门槛)。
       const prev = pendingRemoteReceipts.get(sessionId);

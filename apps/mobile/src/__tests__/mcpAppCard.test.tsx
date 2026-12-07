@@ -134,6 +134,8 @@ const state = vi.hoisted(() => ({
   showSessionOptions: vi.fn(),
   taskAction: vi.fn(),
   pageActivity: { attention: true },
+  pageActivityEpoch: 0,
+  pageActivityListeners: new Set<() => void>(),
   mode: 'light',
   platform: 'android',
   prepare: vi.fn(),
@@ -278,7 +280,22 @@ vi.mock('../session/RenameSessionModal', () => ({ RenameSessionModal: () => null
 vi.mock('../session/SessionEntryRecovery', () => ({ SessionEntryStatus: () => null }));
 vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: {
-    subscribe: () => () => {}, getSessionLiveActivity: () => state.pageActivity,
+    subscribe: (listener: () => void) => {
+      state.pageActivityListeners.add(listener);
+      return () => { state.pageActivityListeners.delete(listener); };
+    },
+    getSessionLiveActivity: () => state.pageActivity,
+    getSessionActivityIncomingEpoch: () => state.pageActivityEpoch,
+    acknowledgeSessionAttentionOptimistically: () => {
+      state.pageActivity = { attention: false };
+      for (const listener of state.pageActivityListeners) listener();
+      return { cleared: true, incomingEpoch: state.pageActivityEpoch };
+    },
+    revertOptimisticSessionAttention: (_sessionId: string, epoch: number) => {
+      if (epoch !== state.pageActivityEpoch) return;
+      state.pageActivity = { attention: true };
+      for (const listener of state.pageActivityListeners) listener();
+    },
     getSessions: () => state.cachedSessions, getSessionDeviceId: () => undefined,
   },
 }));
@@ -343,6 +360,8 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.invoke.mockReset();
   state.cachedSessions = [];
+  state.pageActivity = { attention: true };
+  state.pageActivityEpoch = 0;
   state.maker.clearSessionAttention.mockClear();
   state.inject.mockReset();
   state.props = {};
@@ -1010,7 +1029,7 @@ it.each([undefined, 'document-load'] as const)('uses the bound native Session re
 // Review P1, unit: the real mobile page issues the passive receipt, with
 // foreground and View identity changing between document load and that receipt.
 // A named provider must not add an identity row under the native task header.
-it.each([false, true])('marks a loaded static Session and preserves its eligible receipt (background during retry: %s)', async backgroundDuringRetry => {
+it.each(['success', 'background', 'permanent'] as const)('settles the eligible receipt for a loaded static Session (%s)', async outcome => {
   state.invoke.mockImplementation(async (_device, _channel, [id, input]) => {
     if (input.op === 'open-session') return id === 'static'
       ? { ...doc, viewId: id, readyWhen: 'document-load' } : { ...doc, viewId: id };
@@ -1032,11 +1051,30 @@ it.each([false, true])('marks a loaded static Session and preserves its eligible
   expect(state.maker.clearSessionAttention).not.toHaveBeenCalled();
   await act(async () => changeAppState('active'));
   await act(async () => load());
-  if (backgroundDuringRetry) state.maker.clearSessionAttention.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
+  if (outcome === 'background') state.maker.clearSessionAttention.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
+  let reject!: (error: Error) => void;
+  if (outcome === 'permanent') state.maker.clearSessionAttention.mockImplementationOnce(
+    () => new Promise((_resolve, fail) => { reject = fail; }),
+  );
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
   expect(container.textContent).not.toContain('Provider identity');
-  if (backgroundDuringRetry) {
+  if (outcome === 'permanent') {
+    expect(state.pageActivity.attention).toBe(false);
+    await act(async () => reject(new Error('PERMISSION_DENIED')));
+    expect(state.pageActivity.attention).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(state.maker.clearSessionAttention).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      state.pageActivityEpoch++;
+      state.pageActivity = { attention: true };
+      for (const listener of state.pageActivityListeners) listener();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(state.maker.clearSessionAttention).toHaveBeenCalledTimes(2);
+    return;
+  }
+  if (outcome === 'background') {
     await act(async () => changeAppState('background'));
     await act(() => vi.advanceTimersByTimeAsync(250));
     expect(state.maker.clearSessionAttention.mock.calls).toEqual([['static', 'passive'], ['static', 'passive']]);
