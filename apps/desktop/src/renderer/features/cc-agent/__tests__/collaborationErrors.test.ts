@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   executionDeviceErrorMessage,
   getCollaborationStartErrorMessage,
+  getWorkerCreationErrorMessage,
 } from '../collaborationErrors';
 
 const t = ((key: string) => key) as unknown as TFunction;
@@ -100,5 +101,22 @@ describe('remote session capacity errors', () => {
     expect(getCollaborationStartErrorMessage(error, t)).toBe(`sharedTaskRecovery.reason.${reason}`);
     expect(getCollaborationStartErrorMessage(error, t, { continueAsSingleSession: true }))
       .toBe(`sharedTaskRecovery.reason.${reason}newChat.collaboration.remoteContinueNotice`);
+  });
+});
+
+describe('first and subsequent Worker creation errors', () => {
+  it.each([false, true])('names the execution computer for a rejected directory (remote Lead: %s)', remote => {
+    const translate = ((key: string, options?: { device?: string }) => `${key}:${options?.device ?? ''}`) as unknown as TFunction;
+    expect(getWorkerCreationErrorMessage(new Error('[REMOTE_WORKDIR_NOT_FOUND] unavailable'), translate, {
+      executionDeviceId: 'work-pc', executionDeviceName: 'Work PC', workingDir: '/gone',
+    }, remote)).toBe('orca.createWorker.errors.dirRejected:Work PC');
+  });
+
+  it('leaves model errors without an execution directory on the existing generic path', () => {
+    expect(getWorkerCreationErrorMessage(new Error('[INVALID_PARAMS] model unavailable'), t, {
+      executionDeviceId: 'work-pc', executionDeviceName: 'Work PC',
+    }, false)).toBe('newChat.collaboration.errors.INVALID_PARAMS');
+    expect(getWorkerCreationErrorMessage(new Error('[INVALID_PARAMS] model unavailable'), t, {}, false))
+      .toBe('newChat.collaboration.errors.INVALID_PARAMS');
   });
 });

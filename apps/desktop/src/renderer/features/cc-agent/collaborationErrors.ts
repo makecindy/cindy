@@ -2,6 +2,7 @@ import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-wor
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryI18nKey } from '../../../shared/sharedTaskRecovery';
 import type { TFunction } from 'i18next';
+import type { CreateWorkerForm } from './CreateWorkerPopover';
 
 import { extractIpcError } from '@/utils/ipcError';
 
@@ -136,4 +137,16 @@ export function executionDeviceErrorMessage(
     default:
       return null;
   }
+}
+
+/** Keep the first and subsequent Worker creation errors on the same device-aware path. */
+export function getWorkerCreationErrorMessage(
+  err: unknown,
+  t: TFunction,
+  form: Pick<CreateWorkerForm, 'executionDeviceId' | 'executionDeviceName' | 'workingDir' | 'agentDeviceId'>,
+  remoteDevice: boolean,
+): string {
+  return (form.executionDeviceId && executionDeviceErrorMessage(err, t, form.executionDeviceName, Boolean(form.workingDir)))
+    || (form.agentDeviceId && workerAgentDeviceErrorMessage(err, t))
+    || getCollaborationStartErrorMessage(err, t, { remoteDevice });
 }
