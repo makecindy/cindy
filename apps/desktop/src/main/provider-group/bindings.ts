@@ -257,22 +257,31 @@ async function writeIn(
   const normalized = binding ? normalizeBinding({ ...binding, at: now }, remote) : null;
   if (binding && !normalized) throw new Error('Invalid provider group binding');
   await withProviderGroupMutation(async () => {
-    assertCurrent();
-    if (!remote && remoteStore.inspect().status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
+    const assertLocalBindingWritable = () => {
+      assertCurrent();
+      if (remoteStore.inspect().status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
+    };
+    if (remote) assertCurrent();
+    else assertLocalBindingWritable();
     // 先完成之前已提交的移出，避免新分配覆盖旧绑定后失去该任务的解除证据。
     await finishPendingCleanups(assertCurrent);
     assertCurrent();
-    await writeIn(remote ? remoteStore : store, sessionId, normalized, assertCurrent);
+    await writeIn(remote ? remoteStore : store, sessionId, normalized, remote ? assertCurrent : assertLocalBindingWritable);
     assertCurrent();
     if (remote) {
       await writeIn(store, sessionId, null, assertCurrent);
     } else {
-      await remoteStore.commitAtomic(({ value }) => {
-        if (!Object.hasOwn(value.sessions, sessionId)) return {};
-        const sessions = { ...value.sessions };
-        delete sessions[sessionId];
-        return Object.keys(sessions).length ? { set: { sessions } } : { clear: ['sessions'] };
-      }, { assertCurrent });
+      try {
+        await remoteStore.commitAtomic((_current, { sessions }) => {
+          if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions) || !Object.hasOwn(sessions, sessionId)) return {};
+          const remaining = { ...sessions };
+          delete remaining[sessionId];
+          return Object.keys(remaining).length ? { set: { sessions: remaining } } : { clear: ['sessions'] };
+        }, { assertCurrent });
+      } catch (error) {
+        assertCurrent();
+        throw new Error('The local binding update completed, but remote binding cleanup failed', { cause: error });
+      }
     }
     assertCurrent();
     // 重新由同一个组分配(例如清空后当作新任务)：之前解除过的记录作废。
