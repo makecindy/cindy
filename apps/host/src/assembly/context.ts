@@ -1,4 +1,5 @@
 import type { HostGithubAssemblyPorts } from './git-github.js';
+import type { OwnerLocationResetPorts } from './owner-location-resets.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { HostImBindingAssemblyPorts } from './im-bindings.js';
@@ -26,6 +27,7 @@ export interface HostAssemblyContext {
   readonly imBindings: HostImBindingAssemblyPorts | undefined;
   readonly remoteSsh: RemoteSshDeps;
   readonly canPublishSkillhub: () => boolean;
+  readonly ownerLocationResets?: () => OwnerLocationResetPorts;
   readonly ownerId: () => string | null;
   readonly assertWritable: () => void;
   readonly publish: (event: HostAssemblyEvent) => void;
@@ -47,6 +49,7 @@ export interface HostAssemblySources {
   readonly imBindings?: HostImBindingAssemblyPorts;
   readonly remoteSsh?: RemoteSshDeps;
   readonly canPublishSkillhub?: () => boolean;
+  readonly ownerLocationResets?: () => OwnerLocationResetPorts;
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
@@ -69,6 +72,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     imBindings: sources.imBindings,
     remoteSsh: { getSshRuntime: () => sources.remoteSsh?.getSshRuntime() ?? null },
     canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
+    ownerLocationResets: sources.ownerLocationResets,
     ownerId: () => sources.runtime.owner ?? null,
     assertWritable: () => sources.assertWritable(),
     profileHoldGeneration: () => sources.profileHoldGeneration(),
