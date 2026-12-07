@@ -102,6 +102,28 @@ it.each([false, true])('seals observed failures only when negotiated (%s)', asyn
   expect(send.mock.calls[1]![1]).toEqual(rows);
 });
 
+it('keeps the outcome deadline when an earlier batch is still uploading', async () => {
+  const { add, queue, send, target } = harness(async () => ({ format: 'usage-buckets-v2', failedCount: true }));
+  let finishUpload!: () => void;
+  send.mockImplementationOnce(async (_target, rows) => {
+    await new Promise<void>(resolve => { finishUpload = resolve; });
+    return { accepted: rows.map(({ eventId, count }) => ({ eventId, count })), duplicate: [], rejected: [] };
+  });
+  add('first');
+  await vi.advanceTimersByTimeAsync(600_000);
+  const settle = queue.add(queue.admit(), 'subject', target, 'second', Date.now(), 'tool', 'user', undefined, vi.fn());
+  await vi.advanceTimersByTimeAsync(600_001);
+  expect(send).toHaveBeenCalledOnce();
+  settle!(1);
+  finishUpload();
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]?.[1]).toEqual([{
+    eventId: expect.any(String), releaseId: 'second', bucketStart: '1970-01-01T00:20:00.000Z',
+    kind: 'tool', source: 'user', count: 1,
+  }]);
+});
+
 it.each([
   { releaseLength: 20, batches: [100, 100, 5] },
   { releaseLength: 1_000, batches: [58, 58, 58, 31] },

@@ -1623,15 +1623,19 @@ function LocalPluginCatalogSource({
   const navigationEntry = entryMarker?.dataOwnerId === dataOwnerId &&
     entryMarker?.dataOwnerGeneration === dataOwnerGeneration &&
     isPluginMarketInstallEntry(entryMarker?.source) ? entryMarker : undefined;
-  const guidedEntry = useCallback((item: PluginMarketItem): PluginMarketInstallEntry | undefined => {
+  const navigationEntryFor = useCallback((item: PluginMarketItem): PluginMarketInstallEntry | undefined => {
     if (navigationEntry && (navigationEntry.pluginId === item.pluginId ||
         (!navigationEntry.pluginId && navigationEntry.ghostId === item.ghostId &&
           (navigationEntry.namespace === undefined || navigationEntry.namespace === (item.namespace ?? null)))))
       return navigationEntry.source;
+  }, [navigationEntry]);
+  const guidedEntry = useCallback((item: PluginMarketItem): PluginMarketInstallEntry | undefined => {
+    const source = navigationEntryFor(item);
+    if (source) return source;
     if (!recommendation || !pendingSuggestionIsForGhost(recommendation,
       pluginStoragePart({ ghostId: item.ghostId, namespace: item.namespace ?? null }))) return undefined;
     return recommendation.skillName ? 'composer_skill_setup' : 'composer_plugin_suggestion';
-  }, [navigationEntry, recommendation]);
+  }, [navigationEntryFor, recommendation]);
   const visibleMarketEntry = (pluginId: string): PluginMarketInstallEntry => {
     const entry = marketDetailEntry.current;
     return entry?.owner === catalogOwnerKey && entry.pluginId === pluginId ? entry.source : 'market_detail';
@@ -1646,6 +1650,11 @@ function LocalPluginCatalogSource({
       if (navigation === 'catalog') {
         relatedMarketTrail.current.items.length = 0;
         capturePluginCatalogScroll(pluginId);
+        if (typeof item !== 'string' && navigationEntryFor(item)) {
+          const state = { ...location.state };
+          delete state.pluginInstallEntry;
+          void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state });
+        }
       }
       const requestId = ++marketDetailRequestRef.current;
       marketDetailEntry.current = { owner: catalogOwnerKey, pluginId, source };
@@ -1698,7 +1707,7 @@ function LocalPluginCatalogSource({
         if (current()) setMarketDetailRefreshing(false);
       }
     },
-    [capturePluginCatalogScroll, catalogOwnerKey, detailCache, ghosts, marketItems, relatedCache, t],
+    [capturePluginCatalogScroll, catalogOwnerKey, detailCache, ghosts, location, marketItems, navigate, navigationEntryFor, relatedCache, t],
   );
   const handleMarketBack = useCallback(() => {
     const previous = relatedMarketTrail.current.items.pop();

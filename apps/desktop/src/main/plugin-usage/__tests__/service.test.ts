@@ -160,6 +160,48 @@ async function withReporting(extra: Pick<PluginUsageReporting, 'resolveEncoding'
 
 const reportedIdentity = { ...identity, releaseId: 'release' };
 
+it.each(['usage-buckets-v1', 'usage-buckets-v2'] as const)(
+  'uploads a tool that settles at minute five before quitting at minute eleven (%s)', async format => {
+    const reporting = await withReporting({ resolveEncoding: async () => ({ format, failedCount: true }) });
+    vi.setSystemTime(now);
+    const handle = (await service.ensure(reportedIdentity))!;
+    service.accept(handle, 'call', 'private-tool', null, now, 'tool', undefined, 'user', true);
+    await vi.advanceTimersByTimeAsync(300_000);
+    service.settle(handle, 'call', 'succeeded');
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(reporting.send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_001);
+    await service.close();
+
+    expect(reporting.send).toHaveBeenCalledOnce();
+    expect(reporting.send.mock.calls[0]?.[4]).toBe(format);
+    expect(reporting.send.mock.calls[0]?.[1]).toEqual([{
+      eventId: expect.any(String), releaseId: 'release', bucketStart: new Date(now).toISOString(), count: 1,
+      ...(format === 'usage-buckets-v2' ? { kind: 'tool', source: 'user', failedCount: 0 } : {}),
+    }]);
+  },
+);
+
+it('reports an unresolved tool in the current batch and keeps a late failure local', async () => {
+  const reporting = await withReporting({ resolveEncoding: async () => ({ format: 'usage-buckets-v2', failedCount: true }) });
+  vi.setSystemTime(now);
+  const handle = (await service.ensure(reportedIdentity))!;
+  service.accept(handle, 'first', 'private-tool', null, now, 'tool');
+  await vi.advanceTimersByTimeAsync(300_000);
+  service.accept(handle, 'late', 'private-tool', null, Date.now(), 'tool', undefined, 'unspecified', true);
+  await vi.advanceTimersByTimeAsync(360_000);
+  expect(reporting.send).toHaveBeenCalledOnce();
+  expect(reporting.send.mock.calls[0]?.[1]).toEqual([{
+    eventId: expect.any(String), releaseId: 'release', bucketStart: new Date(now).toISOString(), count: 2,
+    kind: 'tool', source: 'unspecified',
+  }]);
+
+  service.settle(handle, 'late', 'failed');
+  await vi.advanceTimersByTimeAsync(660_000);
+  expect(reporting.send).toHaveBeenCalledOnce();
+  expect(db.prepare('SELECT outcome FROM plugin_usage_events WHERE call_id=?').get('late')).toEqual({ outcome: 'failed' });
+});
+
 it('counts only observed tool terminals in their original time bucket and keeps cancellations unobserved', async () => {
   const reporting = await withReporting({
     resolveEncoding: async () => ({ format: 'usage-buckets-v2', failedCount: true }),
@@ -180,17 +222,15 @@ it('counts only observed tool terminals in their original time bucket and keeps 
   const project = () => reporting.send.mock.calls.flatMap(([, rows]) => rows as PluginUsageBucketV2[])
     .map(({ eventId: _, ...row }) => row);
   const expectedStart = new Date(now - 600_000).toISOString();
-  expect(project()).toEqual([
+  const uploaded = project();
+  expect(uploaded).toEqual([
     { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 3, failedCount: 2 },
-    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 1 },
+    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 2 },
     { releaseId: 'release', bucketStart: expectedStart, kind: 'execution', source: 'unspecified', count: 1 },
   ]);
-  await vi.advanceTimersByTimeAsync(1_900_000);
   service.settle(handle, 'lost', 'failed');
-  await service.summary(handle.subjectId);
-  expect(project().slice(3)).toEqual([
-    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 1 },
-  ]);
+  await vi.advanceTimersByTimeAsync(630_001);
+  expect(project()).toEqual(uploaded);
 });
 
 it('coalesces tool and execution facts once without uploading the personal ledger', async () => {

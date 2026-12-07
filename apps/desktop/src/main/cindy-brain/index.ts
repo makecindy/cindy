@@ -804,7 +804,7 @@ import { parsePluginViewUsageActivation, type PluginUsageEntryKind, type PluginU
 import { findFeatureRetirement } from '../../shared/featureRetirements.js';
 import { PluginInvocations, type InvocationSource, type PluginInvocationObserver } from '../plugin-usage/invocations.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { pluginUsageIdentity } from '../plugin-usage/identity.js';
+import { collectEnabledPluginUsageSample, pluginUsageIdentity } from '../plugin-usage/identity.js';
 import {
   ghostManifestDigest,
   PluginMarketLedger,
@@ -4632,19 +4632,9 @@ export function bindPluginUsageForegroundInput(win: BrowserWindow): void {
 function observePluginUsageForegroundInput(): void {
   sampleEnabledPluginsOnForegroundInput(async current => {
     const ghosts = await listAvailableGhostsAsync();
-    if (!current()) return [];
+    if (!current()) return { identities: [], complete: false };
     const ledger = getPluginMarketLedger().createListingLookup();
-    const root = pluginUsageServerRoot();
-    return ghosts.flatMap(ghost => {
-      if (!ghost.enabled || ghost.approval.state !== 'approved' || findFeatureRetirement(ghost.manifest) ||
-          ghost.namespaceState === 'pending' || ghost.namespaceState === 'unconfirmed') return [];
-      const lookup = ledger.lookup({ ghostId: ghost.manifest.id, ...deliveryNamespaceFields(ghost) });
-      if (lookup.kind !== 'found' || !lookup.record.installed || lookup.record.serverRoot !== root ||
-          (lookup.record.source !== 'market' && lookup.record.source !== 'legacy-adopted')) return [];
-      const result = readInstalledGhostManifestSnapshot(ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
-      const identity = result.ok && pluginUsageIdentity(ghost, lookup.record, installedMarketManifestIdentity(result.snapshot), root);
-      return identity ? [identity] : [];
-    });
+    return collectEnabledPluginUsageSample(ghosts, ledger.lookup, pluginUsageServerRoot());
   });
 }
 

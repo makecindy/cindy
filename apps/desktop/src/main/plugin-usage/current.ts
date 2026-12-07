@@ -5,6 +5,7 @@ import {
   getActiveAppSession,
   isAppSessionBoundaryPending,
   onAppSessionInvalidated,
+  onAppSessionStable,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
@@ -45,6 +46,7 @@ function registerReportingListeners(): void {
     } else refreshForegroundAdmission();
   });
   onAppSessionInvalidated(invalidateReporting);
+  onAppSessionStable(refreshForegroundAdmission);
   onAuthStateChange(() => {
     current?.service.captureReporting();
     refreshForegroundAdmission();
@@ -79,14 +81,15 @@ function currentPluginUsageOperations(): PluginUsageOperations | undefined {
 }
 
 function refreshForegroundAdmission(): void {
-  const operations = currentPluginUsageOperations();
-  if (operations && reportingOwner) reportingOwner.foregroundAdmitted = operations.admit() != null;
+  try {
+    const operations = currentPluginUsageOperations();
+    if (operations && reportingOwner) reportingOwner.foregroundAdmitted = operations.admit() != null;
+  } catch { /* Session and window transitions must not depend on telemetry. */ }
 }
 
 export function initializePluginUsageForegroundAdmission(): void {
   registerReportingListeners();
-  try { refreshForegroundAdmission(); }
-  catch { /* Opening an app window must not depend on telemetry. */ }
+  refreshForegroundAdmission();
 }
 
 /** The input listener inspects only in-memory state. Sampling still rechecks live admission. */

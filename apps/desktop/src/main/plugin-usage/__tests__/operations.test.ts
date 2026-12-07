@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginUsageOperations, type PluginEnabledDayMarks } from '../operations.js';
+import { collectEnabledPluginUsageSample } from '../identity.js';
+import type { InstalledGhost } from '../../../shared/ghost.js';
 import type { PluginUsageIdentity } from '../../../shared/pluginUsage.js';
+import * as installedManifest from '../../installedGhostManifest.js';
+import type { PluginMarketAuthorizationLookup, PluginMarketInstallationRecord } from '../../plugin-market/ledger.js';
 
 type Deps = ConstructorParameters<typeof PluginUsageOperations>[0];
 const dayStart = Date.parse('2026-12-04T00:00:00.000Z');
@@ -32,7 +36,7 @@ it('samples only real input on each UTC day and adds new eligible plugins withou
     organizationId: null, sourceKey: null, serverRoot: target.serverRoot, version: '1', releaseId: 'release',
   };
   const second = { ...first, ghostId: 'second', pluginId: `c${'b'.repeat(24)}` };
-  const read = vi.fn(async () => [first]);
+  const read = vi.fn(async () => ({ identities: [first], complete: true }));
   vi.setSystemTime(Date.parse('2026-12-04T23:00:00Z'));
   queue.observeForegroundInput(read);
   queue.observeForegroundInput(read);
@@ -41,7 +45,7 @@ it('samples only real input on each UTC day and adds new eligible plugins withou
   expect(send.mock.calls[0]![1]).toMatchObject([{ pluginId: first.pluginId, day: '2026-12-04', kind: 'enabled' }]);
 
   queue.invalidateEnabledSample();
-  read.mockResolvedValue([{ ...first, releaseId: 'new-release' }, second]);
+  read.mockResolvedValue({ identities: [{ ...first, releaseId: 'new-release' }, second], complete: true });
   await vi.advanceTimersByTimeAsync(1_000);
   expect(send).toHaveBeenCalledOnce();
   queue.observeForegroundInput(read);
@@ -56,6 +60,53 @@ it('samples only real input on each UTC day and adds new eligible plugins withou
     { pluginId: first.pluginId, releaseId: 'new-release', day: '2026-12-05', kind: 'enabled' },
     { pluginId: second.pluginId, day: '2026-12-05', kind: 'enabled' },
   ]);
+});
+
+it.each(['ledger', 'manifest'] as const)('retries an unreadable %s on the next input without recounting other plugins', async failing => {
+  const { queue, send } = harness();
+  const ghost: InstalledGhost = {
+    dir: '/installed/sample', enabled: true, approval: { state: 'approved', revision: 'installed' },
+    manifest: { id: 'sample', name: 'Sample', schemaVersion: 2, kind: 'chip', entry: 'main.js', version: '1.0.0' },
+  };
+  const other = { ...ghost, dir: '/installed/other', manifest: { ...ghost.manifest, id: 'other' } };
+  const ownCopy = { ...ghost, dir: '/installed/absent', manifest: { ...ghost.manifest, id: 'absent' } };
+  const record: PluginMarketInstallationRecord = {
+    pluginId: target.pluginId, ghostId: ghost.manifest.id, serverRoot: target.serverRoot, installed: true,
+    scope: 'public', organizationId: null, source: 'market', releaseId: 'sample-release',
+    version: '1.0.0', sha256: 'package-digest', rawManifestSha256: 'manifest-digest', updatedAt: '2026-12-04',
+  };
+  const otherRecord = { ...record, pluginId: `c${'b'.repeat(24)}`, ghostId: other.manifest.id, releaseId: 'other-release' };
+  let unavailable = true;
+  const lookup = ({ ghostId }: { ghostId: string }): PluginMarketAuthorizationLookup => {
+    if (ghostId === other.manifest.id) return { kind: 'found', record: otherRecord };
+    if (ghostId === ownCopy.manifest.id) return { kind: 'absent' };
+    if (unavailable && failing === 'ledger') return { kind: 'invalid' };
+    return { kind: 'found', record };
+  };
+  const readManifest = vi.spyOn(installedManifest, 'readInstalledGhostManifestSnapshot').mockImplementation(dir => {
+    if (dir === ghost.dir && unavailable && failing === 'manifest') return { ok: false, reason: 'manifest could not be read' };
+    const manifest = dir === other.dir ? other.manifest : ghost.manifest;
+    return { ok: true, snapshot: {
+      manifest, legacyManualIgnored: false, rawManifestSha256: record.rawManifestSha256!,
+      releasedLegacyDigestFormat: manifest, legacyDigestFormats: [],
+    } };
+  });
+  try {
+    const read = async () => collectEnabledPluginUsageSample([ghost, other, ownCopy], lookup, target.serverRoot);
+    queue.observeForegroundInput(read);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(send.mock.calls[0]?.[1]).toMatchObject([{ releaseId: 'other-release', kind: 'enabled' }]);
+    expect(queue.needsEnabledSample()).toBe(true);
+
+    unavailable = false;
+    queue.observeForegroundInput(read);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send.mock.calls[1]?.[1]).toMatchObject([{ releaseId: 'sample-release', kind: 'enabled' }]);
+    expect(queue.needsEnabledSample()).toBe(false);
+    expect(readManifest).not.toHaveBeenCalledWith(ownCopy.dir, expect.any(Number));
+  } finally {
+    readManifest.mockRestore();
+  }
 });
 
 it('negotiates before sending and freezes a retry without mixing newly committed facts into it', async () => {

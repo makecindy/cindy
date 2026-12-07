@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import type { PluginUsageSource } from '@cindy/plugin-protocol';
-import { GHOST_PIPE_CALL_MAX_TOTAL_MS } from '../../shared/ghost.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type {
@@ -18,7 +17,6 @@ const MAX_AWAITING_OUTCOMES = 4096;
 
 interface PendingOutcome {
   subjectId: string;
-  timer: ReturnType<typeof setTimeout>;
   report(failed?: 0 | 1): void;
 }
 
@@ -190,18 +188,15 @@ export class PluginUsageService {
       // Refresh only future captures after a cross-instance clear. Never replay this call.
       this.assertCurrent();
       if (
-        refreshed?.recorded && target && handle.identity.releaseId &&
-        !this.pendingClears.has(null) && !this.pendingClears.has(handle.subjectId)
+        refreshed?.recorded && target && handle.identity.releaseId && this.reporter &&
+        !this.pendingClears.has(null) && !this.pendingClears.has(handle.subjectId) && admission === this.captureReporting()
       ) {
-        const releaseId = handle.identity.releaseId;
-        const report = (failed?: 0 | 1) =>
-          this.reporter?.add(admission, handle.subjectId, target, releaseId, occurredAt, entryKind, source, failed);
-        if (admission === this.captureReporting()) {
-          if (observeOutcome && (entryKind === 'tool' || entryKind === 'execution') &&
-              this.awaitingOutcomes.size < MAX_AWAITING_OUTCOMES) {
-            this.awaitOutcome(handle, callId, occurredAt, report);
-          } else report();
-        }
+        const key = observeOutcome && (entryKind === 'tool' || entryKind === 'execution') &&
+          this.awaitingOutcomes.size < MAX_AWAITING_OUTCOMES ? this.outcomeKey(handle, callId) : undefined;
+        // Reserve the original batch now. Late outcomes still update local history.
+        const report = this.reporter.add(admission, handle.subjectId, target, handle.identity.releaseId, occurredAt,
+          entryKind, source, undefined, key === undefined ? undefined : () => { this.awaitingOutcomes.delete(key); });
+        if (key !== undefined && report) this.awaitingOutcomes.set(key, { subjectId: handle.subjectId, report });
       }
       const current = this.handles.get(handle.identity.ghostId);
       if (
@@ -224,19 +219,10 @@ export class PluginUsageService {
     return JSON.stringify([handle.subjectId, handle.historyGeneration, callId]);
   }
 
-  private awaitOutcome(handle: PluginUsageHandle, callId: string, occurredAt: number, report: PendingOutcome['report']): void {
-    const key = this.outcomeKey(handle, callId);
-    const timer = setTimeout(() => this.completeOutcome(handle, callId, 'unknown'),
-      Math.max(0, occurredAt + GHOST_PIPE_CALL_MAX_TOTAL_MS + 5_000 - this.now()));
-    timer.unref?.();
-    this.awaitingOutcomes.set(key, { subjectId: handle.subjectId, report, timer });
-  }
-
   private completeOutcome(handle: PluginUsageHandle, callId: string, outcome: PluginUsageOutcome): void {
     const key = this.outcomeKey(handle, callId);
     const pending = this.awaitingOutcomes.get(key);
     if (!pending) return;
-    clearTimeout(pending.timer);
     this.awaitingOutcomes.delete(key);
     pending.report(outcome === 'succeeded' ? 0 : outcome === 'failed' || outcome === 'timed-out' ? 1 : undefined);
   }
@@ -244,7 +230,6 @@ export class PluginUsageService {
   private dropAwaitingOutcomes(subjectId: string | null): void {
     for (const [key, pending] of this.awaitingOutcomes) {
       if (subjectId !== null && pending.subjectId !== subjectId) continue;
-      clearTimeout(pending.timer);
       this.awaitingOutcomes.delete(key);
     }
   }

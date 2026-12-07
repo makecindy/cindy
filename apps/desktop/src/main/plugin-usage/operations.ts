@@ -9,6 +9,7 @@ import {
   type PluginUsageOperationsAck,
 } from '@cindy/plugin-protocol';
 import type { PluginUsageIdentity, PluginUsageReportTarget } from '../../shared/pluginUsage.js';
+import type { EnabledPluginUsageSample } from './identity.js';
 
 const MAX_PENDING = 4096;
 const MAX_BACKOFF_MS = 600_000;
@@ -83,7 +84,7 @@ export class PluginUsageOperations {
   }
 
   /** Only the trusted foreground-input listener calls this. */
-  observeForegroundInput(readEnabled: (current: () => boolean) => Promise<PluginUsageIdentity[]>): boolean {
+  observeForegroundInput(readEnabled: (current: () => boolean) => Promise<EnabledPluginUsageSample>): boolean {
     const admission = this.admit();
     if (admission === null) return false;
     const at = this.deps.now();
@@ -92,9 +93,10 @@ export class PluginUsageOperations {
     const sample = { day: Math.floor(at / DAY_MS), revision };
     this.enabledSample = sample;
     const current = () => this.enabledSample === sample && this.enabledSampleRevision === revision && this.admit() === admission;
-    void Promise.resolve().then(() => current() ? readEnabled(current) : []).then(identities => {
-      if (!current()) return;
-      for (const identity of identities) this.record(admission, identity, { kind: 'enabled' }, at);
+    void Promise.resolve().then(() => current() ? readEnabled(current) : undefined).then(result => {
+      if (!result || !current()) return;
+      for (const identity of result.identities) this.record(admission, identity, { kind: 'enabled' }, at);
+      if (!result.complete && this.enabledSample === sample) this.enabledSample = undefined;
     }).catch(() => {
       if (this.enabledSample === sample) this.enabledSample = undefined;
     });

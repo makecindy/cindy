@@ -15,10 +15,13 @@ interface Lane {
   subjectId: string;
   target: PluginUsageReportTarget;
   open: Map<string, PluginUsageBucketV2>;
+  pendingOutcomes: Set<() => void>;
   ready: PluginUsageBucketV2[];
   format: PluginUsageBucketFormat;
   sealed: Map<string, PluginUsageBucket>;
 }
+
+type SettleOutcome = (failed?: 0 | 1) => void;
 
 export interface PluginUsageBucketEncoding {
   format: PluginUsageBucketFormat;
@@ -77,15 +80,41 @@ export class PluginUsageBuckets {
   }
 
   add(admission: number | null, subjectId: string, target: PluginUsageReportTarget, releaseId: string, occurredAt: number,
-    kind: PluginUsageKind = 'tool', source: PluginUsageSource = 'unspecified', failed?: 0 | 1): void {
+    kind: PluginUsageKind = 'tool', source: PluginUsageSource = 'unspecified', failed?: 0 | 1,
+    onOutcomeDeadline?: () => void): SettleOutcome | undefined {
     if (admission === null || this.admit() !== admission) return;
     const laneKey = JSON.stringify([subjectId, target]);
     let lane = this.lanes.get(laneKey);
     if (!lane) {
-      lane = { subjectId, target, open: new Map(), ready: [], format: PLUGIN_USAGE_BUCKET_FORMAT, sealed: new Map() };
+      lane = { subjectId, target, open: new Map(), pendingOutcomes: new Set(), ready: [],
+        format: PLUGIN_USAGE_BUCKET_FORMAT, sealed: new Map() };
       this.lanes.set(laneKey, lane);
     }
     const bucketStart = new Date(Math.floor(occurredAt / PLUGIN_USAGE_BUCKET_MS) * PLUGIN_USAGE_BUCKET_MS).toISOString();
+    let settle: SettleOutcome | undefined;
+    if (onOutcomeDeadline) {
+      const openLane = lane;
+      const expire = () => {
+        finish();
+        onOutcomeDeadline();
+      };
+      const finish: SettleOutcome = value => {
+        if (!openLane.pendingOutcomes.delete(expire)) return;
+        const observed = value !== undefined && performance.now() < this.flushAt ? value : undefined;
+        this.increment(openLane, releaseId, bucketStart, kind, source, observed);
+      };
+      openLane.pendingOutcomes.add(expire);
+      settle = finish;
+    } else this.increment(lane, releaseId, bucketStart, kind, source, failed);
+    if (this.flushAt === Infinity) {
+      this.flushAt = performance.now() + PLUGIN_USAGE_BUCKET_MS + (this.deps.jitter?.() ?? Math.floor(Math.random() * 30_000));
+    }
+    this.schedule();
+    return settle;
+  }
+
+  private increment(lane: Lane, releaseId: string, bucketStart: string, kind: PluginUsageKind,
+    source: PluginUsageSource, failed?: 0 | 1): void {
     const key = JSON.stringify([releaseId, bucketStart, kind, source, failed !== undefined]);
     const pending = lane.open.get(key);
     if (pending?.count === PLUGIN_USAGE_BUCKET_MAX_COUNT) lane.ready.push(pending);
@@ -94,10 +123,6 @@ export class PluginUsageBuckets {
       if (failed !== undefined) pending.failedCount = (pending.failedCount ?? 0) + failed;
     } else lane.open.set(key, { eventId: randomUUID(), releaseId, bucketStart, count: 1, kind, source,
       ...(failed !== undefined ? { failedCount: failed } : {}) });
-    if (this.flushAt === Infinity) {
-      this.flushAt = performance.now() + PLUGIN_USAGE_BUCKET_MS + (this.deps.jitter?.() ?? Math.floor(Math.random() * 30_000));
-    }
-    this.schedule();
   }
 
   invalidate(): void {
@@ -145,6 +170,7 @@ export class PluginUsageBuckets {
     const now = performance.now();
     if (now >= this.flushAt) {
       for (const lane of this.lanes.values()) {
+        for (const expire of lane.pendingOutcomes) expire();
         for (const row of lane.open.values()) lane.ready.push(row);
         lane.open.clear();
       }
@@ -201,7 +227,7 @@ export class PluginUsageBuckets {
       this.flight = undefined;
       if (this.admit() === admission && this.lanes.get(key) === lane) {
         this.lanes.delete(key);
-        if (lane.open.size || lane.sealed.size || lane.ready.length) this.lanes.set(key, lane);
+        if (lane.open.size || lane.pendingOutcomes.size || lane.sealed.size || lane.ready.length) this.lanes.set(key, lane);
         this.failures = retry ? Math.min(this.failures + 1, 5) : 0;
         const pause = retry ? Math.min(30_000 * 2 ** this.failures, MAX_BACKOFF_MS) : DRAIN_INTERVAL_MS;
         this.nextSendAt = performance.now() + Math.max(pause, retryAt - Date.now());

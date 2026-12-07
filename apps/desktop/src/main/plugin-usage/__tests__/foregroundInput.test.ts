@@ -63,7 +63,7 @@ it('skips every window and power query after sampling and checks again on a new 
     scope: () => 'owner', now: () => now, target: () => null, supports: async () => true,
     send: async () => ({ format: 'usage-operations-v1', accepted: [], duplicate: [], rejected: [] }),
   });
-  const read = vi.fn(async () => []);
+  const read = vi.fn(async () => ({ identities: [], complete: true }));
   state.idleState.mockClear();
   installPluginUsageForegroundInput(win, () => queue.observeForegroundInput(read),
     () => admitted && queue.needsEnabledSample());

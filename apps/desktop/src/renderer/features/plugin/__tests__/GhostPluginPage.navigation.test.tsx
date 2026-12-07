@@ -833,6 +833,45 @@ async function openFromCatalog() {
 }
 
 describe('plugin page return navigation', () => {
+  it('uses the generic guide once and attributes a later independent install to search', async () => {
+    const install = vi.fn(async () => { throw new Error('[MUTATION_CANCELLED] declined'); });
+    Object.assign(window.electronAPI.pluginMarket, { install });
+    const related = { ...detail, pluginId: 'related-plugin', ghostId: 'related-plugin', name: 'Related Plugin',
+      manifest: { ...detail.manifest, id: 'related-plugin' } };
+    const snapshot = window.electronAPI.pluginMarket.snapshot;
+    window.electronAPI.pluginMarket.snapshot = async () => ({ ...await snapshot(), items: [detail, related] });
+    loadDetail.mockImplementation(async id => id === related.pluginId ? related : detail);
+    render(<MemoryRouter initialEntries={[{
+      pathname: '/plugins', state: { pluginInstallEntry: {
+        pluginId: null, ghostId: detail.ghostId, source: 'retired_feature_replacement',
+        dataOwnerId: auth.dataOwnerId, dataOwnerGeneration: auth.dataOwnerGeneration,
+      } },
+    }]}><GhostPluginPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+    fireEvent.click(await screen.findByRole('button', { name: detail.name }));
+    const recommendations = await screen.findByRole('region', { name: 'settings.ghosts.detail.morePlugins' });
+    fireEvent.click(within(recommendations).getByRole('button', { name: related.name }));
+    expect(await screen.findByRole('heading', { name: related.name, level: 1 })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
+    expect(await screen.findByRole('heading', { name: detail.name, level: 1 })).toBeTruthy();
+    const installButton = () => screen.getByRole('button', { name: 'settings.ghosts.market.install' });
+    await waitFor(() => expect(installButton()).toHaveProperty('disabled', false));
+    fireEvent.click(installButton());
+    await waitFor(() => expect(install).toHaveBeenCalledExactlyOnceWith(detail.pluginId, expect.objectContaining({
+      installSource: 'retired_feature_replacement',
+    })));
+    await waitFor(() => expect(installButton()).toHaveProperty('disabled', false));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.backToList' }));
+
+    const query = openPluginSearch();
+    fireEvent.change(query, { target: { value: detail.name } });
+    const result = await screen.findByRole('button', { name: detail.name });
+    fireEvent.click(within(result.closest('article')!).getByRole('button', { name: 'settings.ghosts.page.installAria' }));
+    await waitFor(() => expect(install).toHaveBeenNthCalledWith(2, detail.pluginId, expect.objectContaining({
+      installSource: 'market_search',
+    })));
+  });
+
   it.each(['verified-link', 'query-only', 'old-owner'] as const)('attributes market sharing from the bound deep-link marker: %s', async origin => {
     const install = vi.fn(async () => { throw new Error('[MUTATION_CANCELLED] declined'); });
     Object.assign(window.electronAPI.pluginMarket, { install });
