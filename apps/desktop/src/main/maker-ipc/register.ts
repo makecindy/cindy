@@ -16228,6 +16228,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             );
           }
           const created = await bootstrapSession({ ...createOpts, id: row.id, model: row.model,
+            // This openSession callback runs before the new project's first row is persisted.
+            // Only its creator can attest a fresh ordinary task during remote startup.
+            isNewMakerTask: async () => {
+              assertCurrent();
+              if (row.source !== 'desktop' || row.workspaceKind !== 'project') return false;
+              const fresh = await getSessionRowSnapshotStrict(row.id).then(existing => existing === null, () => false);
+              assertCurrent();
+              return fresh;
+            },
             providerId: row.providerId, effort: (row.effort || undefined) as CreateOpts['effort'],
             fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent);
           if (preparedModelGroup && executionOverrides?.effort !== undefined) {
@@ -17940,6 +17949,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
     return chat ? chat.followThread(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
+  });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_LISTTHREADS, async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const chat = botGroupChatServiceHolder?.chatServer;
+    return chat?.listThreads ? chat.listThreads(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_READERS, async (event, input) => {
     assertTrustedAppRendererEvent(event);

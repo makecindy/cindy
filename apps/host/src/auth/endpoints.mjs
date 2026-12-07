@@ -13,7 +13,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 /**
  * @param {'cn' | 'global'} region
  * @param {string} [overrideDir]
- * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string }}
+ * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, cindySkillHubApiBaseUrl?: string, pluginApiBaseUrl?: string, webhookApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string }}
  */
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
@@ -46,6 +46,8 @@ export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_E
       ? { cindySkillHubApiBaseUrl: manifest.cindySkillHubApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.pluginApiBaseUrl === 'string' && /^https:\/\//.test(manifest.pluginApiBaseUrl)
       ? { pluginApiBaseUrl: manifest.pluginApiBaseUrl.replace(/\/+$/, '') } : {}),
+    ...(typeof manifest.webhookApiBaseUrl === 'string' && /^https:\/\//.test(manifest.webhookApiBaseUrl)
+      ? { webhookApiBaseUrl: manifest.webhookApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.chatApiBaseUrl === 'string' && /^https:\/\//.test(manifest.chatApiBaseUrl)
       ? { chatApiBaseUrl: manifest.chatApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.ossApiBaseUrl === 'string' && /^https:\/\//.test(manifest.ossApiBaseUrl)

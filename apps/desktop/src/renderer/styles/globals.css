@@ -423,6 +423,13 @@ html:lang(ko) {
 .cm-editor .cm-content {
   caret-color: var(--caret-accent) !important;
 }
+/* FileBodyView 展示右上角常驻大纲切换按钮（top: 14px, h: 24px → 底边 38px）时，
+   不分宿主（文档模式窄容器 / 右侧边栏紧凑态）统一为首行预留顶部内边距（48px），
+   避免按钮遮挡首行尾部或拦截点击。 */
+[data-outline-toggle='true'] .cm-editor .cm-content,
+.rsb-fbody-compact [data-outline-toggle='true'] .cm-editor .cm-content {
+  padding-top: var(--space-12) !important;
+}
 .cm-editor .cm-cursor,
 .cm-editor .cm-dropCursor {
   border-left-color: var(--caret-accent) !important;

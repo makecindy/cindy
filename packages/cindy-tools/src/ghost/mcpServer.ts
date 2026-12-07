@@ -1484,6 +1484,20 @@ export function createCindyGhostsMcpServer(
     },
   );
 
+  if (deps.uninstallPlugin) server.registerTool("ghost_plugin_uninstall", {
+    description: "Uninstall one installed Cindy plugin, including disabled plugins, when the user requests removal. The Host asks the user to confirm the exact instance and computer before removing it and clearing its private state. If GHOST_AMBIGUOUS lists candidates, match the user's intended instance before calling again. For REMOTE_RESULT_UNKNOWN, call ghost_plugin_operation with the original device and operation_id before retrying.",
+    annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      ...pluginTarget,
+      namespace: pluginTarget.namespace.optional().describe("Exact namespace from the installation: null for confirmed public, local for development, or the organization slug. Omit only if the id is unique or instance_id identifies the installation."),
+      instance_id: z.string().min(1).max(256).optional().describe("Exact installed instance ID from a Host result, useful for disambiguating same-name or legacy installations."),
+      device: pluginTarget.device.describe("Omit for this computer, or pass the exact device ID from list_machines."),
+    },
+  }, async ({ ghost_id, namespace, instance_id, device }, extra) => {
+    const result = await deps.uninstallPlugin!({ ghostId: ghost_id, namespace, instanceId: instance_id, device }, extra.signal);
+    return textResult(result, result.ok === false);
+  });
+
   if (deps.pluginSettings) server.tool(
     "ghost_plugin_settings",
     "List, read or update a setting explicitly declared by the selected installed plugin. List first for keys, scopes and write schema. Read the key and pass its revision before updating. A successful write returns the value and revision from that commit. On REMOTE_RESULT_UNKNOWN, query ghost_plugin_operation before retrying. Omit device for this computer or use the exact ID from list_machines.",

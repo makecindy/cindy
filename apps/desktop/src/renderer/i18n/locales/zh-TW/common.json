@@ -3383,7 +3383,13 @@
         "busy": "已有 Pi 更新正在進行。",
         "installFailed": "Pi 安裝失敗，仍使用原版本。請檢查網路與磁碟空間後重試。",
         "openFailed": "無法開啟更新說明。",
-        "restartRequired": "Pi {{version}} 已安裝，重新啟動 Cindy 後可用。"
+        "restartRequired": "Pi {{version}} 已安裝，重新啟動 Cindy 後可用。",
+        "verifying": "正在核對安裝結果…",
+        "selectedRestart": "已選 {{version}}，重新啟動 Cindy 後生效",
+        "notApplied": "Pi {{version}} 未安裝，仍使用原版本，可以重試。",
+        "notNewer": "已在使用此版本或更新的 Pi，無需升級。",
+        "versionUnknown": "暫時無法確認目前的 Pi 版本，請稍後再試。",
+        "selectionInvalid": "選定的 Pi 版本不可用，請安裝一個版本來恢復。"
       },
       "autoUpdateWindowLabel": "自動更新時段",
       "autoUpdateWindowDescription": "僅在指定時段內且電腦閒置、沒有執行中任務時自動重啟更新。",
@@ -14128,6 +14134,9 @@
           "indexEmptySearch": "沒有符合的話題",
           "viewAllThreads": "查看全部話題",
           "syncingHistory": "正在追溯更早話題…",
+          "loadMore": "載入更多話題",
+          "loadingMore": "正在載入更多話題…",
+          "loadFailed": "載入失敗，重試",
           "rootKind": {
             "task": "任務",
             "image": "圖片",
@@ -20678,6 +20687,13 @@
           "truncatedNotice": "僅顯示前 {{shownRows}} 列、前 {{shownCols}} 欄（共 {{totalRows}} 列、{{totalCols}} 欄）",
           "truncatedRowsNotice": "僅顯示前 {{shownRows}} 列（共 {{totalRows}} 列）",
           "truncatedColsNotice": "僅顯示前 {{shownCols}} 欄（共 {{totalCols}} 欄）"
+        },
+        "outline": {
+          "title": "大綱",
+          "ariaLabel": "文件大綱",
+          "toggleAria": "切換文件大綱",
+          "showTooltip": "顯示大綱",
+          "hideTooltip": "收合大綱"
         }
       },
       "sessionTabs": {

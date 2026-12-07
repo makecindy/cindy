@@ -3421,7 +3421,13 @@
         "busy": "Eine andere Pi-Aktualisierung läuft bereits.",
         "installFailed": "Die Installation von Pi ist fehlgeschlagen. Die vorherige Version ist weiterhin ausgewählt. Prüfe deine Verbindung und den verfügbaren Speicherplatz und versuch es erneut.",
         "openFailed": "Die Versionshinweise konnten nicht geöffnet werden.",
-        "restartRequired": "Pi {{version}} ist installiert. Starte Cindy neu, um Pi zu aktivieren."
+        "restartRequired": "Pi {{version}} ist installiert. Starte Cindy neu, um Pi zu aktivieren.",
+        "verifying": "Ergebnis wird geprüft…",
+        "selectedRestart": "{{version}} ausgewählt. Nach einem Neustart von Cindy aktiv",
+        "notApplied": "Pi {{version}} wurde nicht installiert. Die vorherige Version ist weiterhin ausgewählt. Du kannst es erneut versuchen.",
+        "notNewer": "Diese Pi-Version oder eine neuere wird bereits verwendet.",
+        "versionUnknown": "Die aktuelle Pi-Version lässt sich gerade nicht bestätigen. Versuche es gleich noch einmal.",
+        "selectionInvalid": "Die ausgewählte Version ist nicht verfügbar. Installieren Sie eine Version zur Wiederherstellung."
       },
       "autoUpdateWindowLabel": "Zeitfenster für automatische Updates",
       "autoUpdateWindowDescription": "Startet Updates nur innerhalb dieses Zeitfensters neu, wenn der Computer inaktiv ist und keine Aufgaben laufen.",
@@ -14197,6 +14203,9 @@
           "indexEmptySearch": "Keine passenden Threads",
           "viewAllThreads": "Alle Threads anzeigen",
           "syncingHistory": "Ältere Threads werden geladen…",
+          "loadMore": "Mehr Threads laden",
+          "loadingMore": "Weitere Threads werden geladen…",
+          "loadFailed": "Laden fehlgeschlagen, erneut versuchen",
           "rootKind": {
             "task": "Aufgabe",
             "image": "Bild",
@@ -20806,6 +20815,13 @@
           "truncatedNotice": "Es werden die ersten {{shownRows}} Zeilen und {{shownCols}} Spalten von {{totalRows}} Zeilen und {{totalCols}} Spalten angezeigt",
           "truncatedRowsNotice": "Es werden die ersten {{shownRows}} von {{totalRows}} Zeilen angezeigt",
           "truncatedColsNotice": "Es werden die ersten {{shownCols}} von {{totalCols}} Spalten angezeigt"
+        },
+        "outline": {
+          "title": "Gliederung",
+          "ariaLabel": "Dokumentgliederung",
+          "toggleAria": "Dokumentgliederung umschalten",
+          "showTooltip": "Gliederung anzeigen",
+          "hideTooltip": "Gliederung ausblenden"
         }
       },
       "sessionTabs": {
