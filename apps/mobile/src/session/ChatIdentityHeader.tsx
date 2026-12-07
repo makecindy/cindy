@@ -30,7 +30,7 @@ export const CHAT_HEADER_BLUR_FADE_INSIDE = 0;
  * 设置。点身份区默认与设置按钮打开同一份资料 / 设置；伙伴私聊的身份区打开近况（onOpenIdentity）。
  */
 export function ChatIdentityHeader({
-  nativeHeader = false, routeOwnsBackdrop = false, showBack = true, accessory, mark, title, titleBadge, subtitle, identityLabel, identityHint, controlsReady = true, onBack, onOpenSettings, onOpenIdentity, settingsLabel, testIDPrefix, settingsTestID,
+  nativeHeader = false, routeOwnsBackdrop = false, showBack = true, accessory, accessoryCount, mark, title, titleBadge, subtitle, identityLabel, identityHint, controlsReady = true, onBack, onOpenSettings, onOpenIdentity, settingsLabel, testIDPrefix, settingsTestID,
 }: {
   /** The caller reserves the measured iOS navigation bar height, including the status area. */
   nativeHeader?: boolean;
@@ -39,6 +39,7 @@ export function ChatIdentityHeader({
   /** A system side rail already owns Back. */
   showBack?: boolean;
   accessory?: ReactNode;
+  accessoryCount?: number;
   mark: ReactNode;
   title: string;
   /** Compact inline badge beside the title (e.g. External group mark for enterprise viewers). */
@@ -93,7 +94,7 @@ export function ChatIdentityHeader({
     </Stack.Toolbar> : null}
     <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>{identity}{accessory}</View>
   </>;
-  if (nativeHeader) return <NativeChatHeader readingSurface={routeOwnsBackdrop ? undefined : readingSurface} identity={identity} back={back} actions={actions} actionCount={Number(settings) + Number(!!accessory)} />;
+  if (nativeHeader) return <NativeChatHeader readingSurface={routeOwnsBackdrop ? undefined : readingSurface} identity={identity} back={back} actions={actions} actionCount={Number(settings) + (accessoryCount ?? Number(!!accessory))} />;
   return <View style={[styles.header, readingSurface]} testID={`${testIDPrefix}.header`}>
     {back}{identity}{actions}
   </View>;

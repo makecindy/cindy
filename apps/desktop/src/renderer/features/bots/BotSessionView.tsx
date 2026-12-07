@@ -288,7 +288,7 @@ function BotSessionGateView() {
   return (
     <main className="relative flex h-full min-w-0 overflow-hidden bg-[var(--surface)]">
       {/* 私聊话题只属于本机的伙伴主对话；只读副本没有话题。 */}
-      <BotDmThreadHost enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
+      <BotDmThreadHost key={JSON.stringify([botId, sessionId])} enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
         rootSessionId={sessionId} mentions={mentions}>
         {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} /> : null}
         <div className="min-h-0 flex-1">

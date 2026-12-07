@@ -412,6 +412,7 @@ export async function readBotProfileProjection(
           ...(groupId ? { groupId } : {}),
           // 私聊话题没有自己的页面:通知等入口据此打开私聊并展开这个话题。
           ...(threadRoot ? { threadRoot } : {}),
+          ...(threadRoot && link.archivedAt !== null ? { threadLinkArchived: true } : {}),
           profileVersion: link.profileVersion,
           runtimeSnapshot: runtimeBySession.has(row.id)
             ? (() => {

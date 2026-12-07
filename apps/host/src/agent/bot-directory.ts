@@ -107,10 +107,13 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
       for (const row of rows) {
         owner.assertCurrent();
         const canonical = await resolveBotCanonicalSession(row.id, owner.client);
-        profiles.push(await readBotProfileProjection(owner, row, canonical.sessionId, lastReadAt.get(row.id) ?? null, {
+        const profile = await readBotProfileProjection(owner, row, canonical.sessionId, lastReadAt.get(row.id) ?? null, {
           isTurnRunning: ports.isTurnRunning,
           readModelChain,
-        }));
+        });
+        // The version-one directory channel predates the local detail reader's archive marker.
+        const sessions = profile.sessions.map(({ threadLinkArchived: _archived, ...session }) => session);
+        profiles.push({ ...profile, sessions });
       }
       owner.assertCurrent();
       return profiles;

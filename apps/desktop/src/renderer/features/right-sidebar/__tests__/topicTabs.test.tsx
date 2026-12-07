@@ -575,6 +575,15 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     expect(getBotGroup).toHaveBeenCalledTimes(2);
   });
 
+  it('distinguishes identical message IDs from two main chats inside the current sidebar', async () => {
+    const shared = { botId: 'bot', sidebarSessionId: 'current', rootClientId: 'same-message' };
+    const current = await openDmThreadTab({ ...shared, rootSessionId: 'current', threadSessionId: 'current-topic' });
+    const previous = await openDmThreadTab({ ...shared, rootSessionId: 'previous', threadSessionId: 'previous-topic' });
+    expect(previous).not.toBe(current);
+    expect(getBucket('current').activeTabId).toBe(previous);
+    expect(await openDmThreadTab({ ...shared, rootSessionId: 'current', threadSessionId: 'current-topic' })).toBe(current);
+  });
+
   it('focuses an already popped-out topic window via topicKey even when the tab is absent from the local bucket', async () => {
     const groupId = 'g-cross';
     const sid = botGroupSidebarSessionId(groupId);

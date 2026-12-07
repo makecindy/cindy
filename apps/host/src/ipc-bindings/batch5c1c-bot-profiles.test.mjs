@@ -158,21 +158,25 @@ test('malformed modelOverride values are projected as null', async t => {
 test('directory IPC preserves valid private-chat topic roots and omits other roots', async t => {
   const h = await fixture(t);
   const root = { rootSessionId: 'private-chat', rootClientId: 'message:opening' };
-  for (const sessionId of [root.rootSessionId, 'private-topic', 'topic-without-root']) await addTask(h, sessionId);
+  for (const sessionId of [root.rootSessionId, 'private-topic', 'archived-topic', 'topic-without-root']) await addTask(h, sessionId);
   await addProfile(h, 'existing', { canonicalSessionId: root.rootSessionId });
-  for (const [sessionId, role, routeKey] of [
+  for (const [sessionId, role, routeKey, archivedAt] of [
     [root.rootSessionId, 'canonical', null],
     ['private-topic', 'thread', 'dm-thread:private-chat:message:opening'],
+    ['archived-topic', 'thread', 'dm-thread:private-chat:older', 2],
     ['topic-without-root', 'thread', 'dm-thread:private-chat:'],
   ]) {
     await h.db.insert(botSessionLinks).values({
-      id: sessionId, botId: 'existing', sessionId, role, routeKey, createdAt: 1,
+      id: sessionId, botId: 'existing', sessionId, role, routeKey, archivedAt, createdAt: 1,
     }).run();
   }
 
   const [profile] = await h.invoke(LIST);
   const byId = new Map(profile.sessions.map(session => [session.id, session]));
   assert.deepEqual(byId.get('private-topic').threadRoot, root);
+  assert.deepEqual(byId.get('archived-topic').threadRoot, { ...root, rootClientId: 'older' });
+  assert.equal(Object.hasOwn(byId.get('archived-topic'), 'threadLinkArchived'), false);
+  assert.equal(Object.hasOwn(byId.get('private-topic'), 'threadLinkArchived'), false);
   assert.equal(Object.hasOwn(byId.get(root.rootSessionId), 'threadRoot'), false);
   assert.equal(Object.hasOwn(byId.get('topic-without-root'), 'threadRoot'), false);
   h.assertShape();
