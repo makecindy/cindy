@@ -528,7 +528,11 @@ export interface MakerSendTransactionDeps {
    * 发送前换窗:必须在 getSession 之前。prepare 会关掉不健康的 live handle,
    * 随后本事务按空 session 走 lazy-create,避免 peek 之后对已关闭对象 send。
    */
-  prepareUnhealthySession?(sessionId: string, retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void }): Promise<boolean | void>;
+  prepareUnhealthySession?(
+    sessionId: string,
+    retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
+    outboundUserClientId?: string,
+  ): Promise<boolean | void>;
   /** Retire external ownership before selecting a runtime or applying a route. */
   prepareExternalInput?(sessionId: string): Promise<void>;
   /** Restore durable task status before route changes or native session resume. */
@@ -1432,10 +1436,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       let retryHandoff: { full: string; forRetry: string } | undefined;
       const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
+      const outboundUserClientId = requestedSendOpts.retryUserClientId ?? clientId;
       await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
         userClientId: retrySource,
         onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-      } : undefined);
+      } : undefined, outboundUserClientId);
       let sess = deps.getSession(sessionId);
       let awaitingExistingClose = false;
       // Maker keeps a failed or closing Session registered until its real handle
@@ -1761,7 +1766,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       // Native commands must lead the provider input. Defer the handoff rather
       // than discarding it or consuming it when only the command is accepted.
       const fullPendingHandoff = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
-        ? (await deps.peekPendingHandoff?.(sessionId, requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId)) ?? null
+        ? (await deps.peekPendingHandoff?.(sessionId, requestedSendOpts.retryUserClientId ?? requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId)) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
         ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry

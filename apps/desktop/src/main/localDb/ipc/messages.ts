@@ -1120,6 +1120,7 @@ export function commitContextRebuild(
     sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
     sourceModel?: string | null;
     sourceProviderId?: string | null;
+    followUpHandoff?: string;
     expectedClearedAt?: number | null;
     expectedSdkSessionId?: string;
     replacementRoute?: ContextRebuildArgs['replacementRoute'];
