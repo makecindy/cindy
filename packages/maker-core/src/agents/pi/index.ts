@@ -2865,6 +2865,8 @@ export class PiAgent extends BaseAgent {
       nativeProviderBySourceId.get(providerId) ?? nativeProviderById.get(providerId);
     const resolveNativeModelId = (providerId: string, model: string): string =>
       nativeProviderById.get(providerId)?.modelIdAliases?.[model] ?? model;
+    const nativeModelFor = (provider: string, model: string) =>
+      nativeProviderById.get(provider)?.models.find(candidate => candidate.id === resolveNativeModelId(provider, model));
     // providerId 是模型来源的主键；同名模型可同时存在于 Cindy 网关和多个 BYOM provider。
     // 三态语义(与 session-provider-store 对齐):
     //   - 显式 BYOM id → 该 native provider(经上面的 model-combo fail-closed 校验);
@@ -3232,7 +3234,9 @@ export class PiAgent extends BaseAgent {
     let subagentModelRoutes = Object.fromEntries(
       [...subagentModelRouteCandidates].map(([id, candidates]) => [id, [...candidates.values()]]),
     );
-    const startupEffort = reconcilePiStartupEffort(opts.effort, selectedRuntimeModel);
+    const requiredDefault = nativeModelFor(initialProvider, opts.model)?.requiredThinkingDefault;
+    const startupEffort = reconcilePiStartupEffort(opts.effort, selectedRuntimeModel)
+      ?? ((!opts.resumeSessionId || opts.thinkingEnabled === false) ? requiredDefault : undefined);
     if (opts.effort && startupEffort !== opts.effort) {
       this.deps.logger.info('pi: reconciled persisted effort against current runtime model', {
         model: opts.model,
@@ -3256,9 +3260,7 @@ export class PiAgent extends BaseAgent {
     }
     const resolveAppliedEffortSnapshot = (providerId: string, modelId: string): readonly Effort[] | undefined => {
       if (providerId !== PI_PROVIDER_ID) {
-        return startupEffortsOfNativeModel(
-          nativeProviderById.get(providerId)?.models.find((model) => model.id === resolveNativeModelId(providerId, modelId)),
-        );
+        return startupEffortsOfNativeModel(nativeModelFor(providerId, modelId));
       }
       return appliedGatewayEfforts.get(modelId);
     };
@@ -7242,7 +7244,8 @@ export class PiAgent extends BaseAgent {
         }
       }
 
-      if (opts.thinkingEnabled === false) {
+      const initialEffort = startupEffort ?? (runtimeCaptureStage === 'ready' ? requiredDefault : undefined);
+      if (opts.thinkingEnabled === false && !requiredDefault) {
         // 启动/恢复侧记录的是宿主带来的用户意图（本机偏好镜像），不是会被用户看到的交互
         // 操作：这次下发即使被拒（只告警），标记也必须承认该意图——否则恢复失败一次就
         // 永久丢失「明确关闭」，之后无载体切模会按会话档位重开（2026-10-06 Greptile P1）。
@@ -7255,16 +7258,18 @@ export class PiAgent extends BaseAgent {
         if (!resp.success) {
           this.deps.logger.warn('pi set_thinking_level rejected', { effort: 'off', error: resp.error });
         }
-      } else if (startupEffort) {
+      } else if (initialEffort) {
         const resp = await proc.request({
           type: 'set_thinking_level',
-          level: effortToPiThinkingLevel(startupEffort),
+          level: effortToPiThinkingLevel(initialEffort),
         });
         if (!resp.success) {
           this.deps.logger.warn('pi set_thinking_level rejected', {
-            effort: startupEffort,
+            effort: initialEffort,
             error: resp.error,
           });
+        } else {
+          mutableEffort = initialEffort;
         }
       }
 
@@ -7944,6 +7949,8 @@ export class PiAgent extends BaseAgent {
      * Pi 拒绕（开启失败）或与当前能力对不上。
      */
     const applyThinkingEnabled = async (enabled: boolean, selectedEffort?: Effort): Promise<void> => {
+      const required = nativeModelFor(mutablePiProviderId, mutableModel)?.requiredThinkingDefault;
+      if (!enabled && required) throw new Error('This model requires thinking.');
       // 目标模型不支持思考（快照为空）时没有什么可开：下发 off 并**保留**用户原来的
       // 档位记忆。否则同路由重选这类模型会发 xhigh、成功后还把 mutableEffort 改成
       // xhigh，用户之后切回支持 xhigh 的模型就被静默改了档。
@@ -7953,7 +7960,7 @@ export class PiAgent extends BaseAgent {
       // 打开时回到会话当前的期望档位，而不是固定 xhigh：显式开关不该把用户选好的
       // max/medium 抹平——否则紧随其后的切模按 mutableEffort 归一化时又会把它降档。
       // 没有可用期望档位时才回到历史默认 xhigh。
-      const targetEffort = wanted ? remembered : null;
+      const targetEffort = wanted ? remembered ?? required : null;
       const level = targetEffort
         ? effortToPiThinkingLevel(targetEffort)
         : wanted
@@ -8021,6 +8028,8 @@ export class PiAgent extends BaseAgent {
       // effort 能力校验必须排在写路由快照**之前**:它会抛错中止本次切换,而快照一旦落盘就
       // 指向了新 provider —— 那正是父子路由分叉的形状(upstream #1451 与本 PR 的合并点)。
       const nextEffortSnapshot = resolveAppliedEffortSnapshot(provider, model);
+      const nativeTarget = nativeModelFor(provider, model);
+      const requiresThinking = !!nativeTarget?.requiredThinkingDefault;
       if (setOpts?.effort) {
         assertStartupEffortAllowed(nextEffortSnapshot, setOpts.effort);
       }
@@ -8069,7 +8078,7 @@ export class PiAgent extends BaseAgent {
         // An empty snapshot only accepts low as a UI placeholder, not a new remembered tier.
         const selectedEffort = nextEffortSnapshot?.length === 0 ? undefined : setOpts?.effort;
         if (typeof setOpts?.thinkingEnabled === 'boolean') {
-          await applyThinkingEnabled(setOpts.thinkingEnabled, selectedEffort);
+          await applyThinkingEnabled(requiresThinking || setOpts.thinkingEnabled, selectedEffort);
         } else if (selectedEffort) {
           // A same-route selection still owns its tier; do not reopen explicitly disabled thinking.
           if (thinkingExplicitlyOff) mutableEffort = selectedEffort;
@@ -8201,8 +8210,7 @@ export class PiAgent extends BaseAgent {
       mutablePiProviderId = provider;
       activeEffortSnapshot = nextEffortSnapshot;
       mutableProviderId = effectiveProviderId;
-      const explicitThinking =
-        setOpts && typeof setOpts.thinkingEnabled === 'boolean' ? setOpts.thinkingEnabled : undefined;
+      const explicitThinking = requiresThinking ? true : setOpts?.thinkingEnabled;
       // 用户最新显式意图是「关」（本次载体，或此前成功关掉的标记/启动声明）：
       // 下面 #5733 的档位恢复不得运行——它会把用户已关掉的思考复活，
       // 正是 "keeps thinking off after a carrier-less switch" 系列用例守的回归。
@@ -8285,11 +8293,6 @@ export class PiAgent extends BaseAgent {
       // 制造「Pi 已切模、宿主认为没切」的分裂。用户可在 UI 上重新选择。
       {
         const requestedEffort = setOpts?.effort ?? mutableEffort ?? startupEffort ?? null;
-        const nativeTarget = provider !== PI_PROVIDER_ID
-          ? nativeProviderById.get(provider)?.models.find(
-              (candidate) => candidate.id === resolveNativeModelId(provider, model),
-            )
-          : undefined;
         const targetReasoning = provider !== PI_PROVIDER_ID
           ? nativeTarget?.reasoning === true
           : nextEffortSnapshot === undefined
@@ -8317,7 +8320,7 @@ export class PiAgent extends BaseAgent {
           if (usable) {
             const preferredDefault =
               this.deps.resolvePiRuntimeModelDescriptor?.(mutableProviderId ?? null, model)
-                ?.defaultEffort ?? null;
+                ?.defaultEffort ?? nativeTarget?.requiredThinkingDefault ?? null;
             const reconciled =
               requestedEffort && usable.includes(requestedEffort)
                 ? requestedEffort
