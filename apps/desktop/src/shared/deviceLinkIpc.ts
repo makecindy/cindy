@@ -49,6 +49,7 @@ export const DEVICE_LINK_PUSH = {
   REMOTE_TERMINAL_ENABLED_CHANGED: 'device-link:remote-terminal-enabled-changed',
   PEER_LINK_RESET: 'device-link:peer-link-reset',
   PEER_LINK_REOPENED: 'device-link:peer-link-reopened',
+  PEER_LINK_CLOSED: 'device-link:peer-link-closed',
   PEER_LINKS_CHANGED: 'device-link:peer-links-changed',
   PRESENCE_CHANGED: 'device-link:presence-changed',
   STATUS_CHANGED: 'device-link:status-changed',

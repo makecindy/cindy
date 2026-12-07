@@ -166,6 +166,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:remote-ssh:disconnect': '13b6980eaef9a2d8',
   'maker:remote-ssh:install-agent': '6639b4c0840f81ff',
   'maker:remote-ssh:list-codex-models': '9eb252ac436accfd',
+  'maker:remote-ssh:prepare-codex-daemon': '04c6b2bc8e9fae60',
   'maker:schedule:create': '3fe03dbea10fbb84',
   'maker:schedule:create:v2': '110488733002fe1a',
   'maker:schedule:delete': '24b20d52f7849809',

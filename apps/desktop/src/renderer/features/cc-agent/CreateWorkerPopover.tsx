@@ -594,11 +594,11 @@ function CreateWorkerPopoverForm({
   const activePluginEngine = useMemo(
     () => {
       if (!pluginEnginesAllowed) return null;
-      const resolved = resolveActivePluginEngine(visiblePluginEngines, pluginEngine);
+      const resolved = resolveActivePluginEngine(visiblePluginEngines, pluginEngine, undefined, providers);
       if (pluginEngineOrigin !== 'picked' && resolved?.modelId !== pluginEngine?.modelId) return null;
       return resolved;
     },
-    [pluginEnginesAllowed, visiblePluginEngines, pluginEngine, pluginEngineOrigin],
+    [pluginEnginesAllowed, visiblePluginEngines, pluginEngine, pluginEngineOrigin, providers],
   );
   const pluginEnginePicker = useMemo(
     () => pluginEnginesAllowed && (visiblePluginEngines.length > 0 || (agentLocationSelectable && pickerPluginEngines.hasSources) || !!activePluginEngine)
