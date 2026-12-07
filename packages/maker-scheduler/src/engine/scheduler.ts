@@ -3496,6 +3496,7 @@ export class Scheduler extends EventEmitter {
           return Math.floor(dynamic);
         }
       } catch {
+        return this.maxConcurrentRuns;
       }
     }
     return this.maxConcurrentRuns;
