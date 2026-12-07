@@ -139,20 +139,23 @@ export function createHostGithubService(deps: GithubHostDeps) {
   function admit(ctx: Context, write = false) {
     const hold = deps.profileHoldGeneration();
     const base = webhookBaseUrl();
-    const check = () => {
-      ctx.signal.throwIfAborted();
+    const checkOwner = () => {
       if (!sameOwner(ctx.owner, deps.owner()) || deps.isBoundaryPending() || webhookBaseUrl() !== base) {
         throw new HostIpcOwnerScopeChangedError();
       }
       if (!ctx.owner.dataOwnerId) throwIpcError('PRECONDITION_FAILED', 'Sign in to Cindy to use GitHub');
     };
-    const checkWrite = () => {
-      check();
+    const check = () => {
+      ctx.signal.throwIfAborted();
+      checkOwner();
+    };
+    const checkWriteBoundary = () => {
       deps.assertWritable();
       if (hold !== deps.profileHoldGeneration()) {
         throwIpcError('PRECONDITION_FAILED', 'The profile changed during the GitHub operation');
       }
     };
+    const checkWrite = () => { check(); checkWriteBoundary(); };
     const ready = write ? checkWrite : check;
     ready();
     const ownerPrefix = ownerStoragePrefix(ctx.owner.dataOwnerId!);
@@ -300,11 +303,13 @@ export function createHostGithubService(deps: GithubHostDeps) {
       return null;
     }
 
-    const scopedFetch = (origin: string, maxBytes: number, checkAdmission: () => void, redirect: 'manual' | 'error' = 'error'): typeof fetch => async (input, init) => {
+    const scopedFetch = (origin: string, maxBytes: number, checkAdmission: () => void,
+      options: { redirect?: 'manual' | 'error'; shared?: boolean } = {}): typeof fetch => async (input, init) => {
       const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, origin);
       if (url.origin !== origin || url.username || url.password) throw new Error('INVALID_GIT_ORIGIN');
-      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(requestTimeout), ...(init?.signal ? [init.signal] : [])]);
-      const response = await outbound.outboundFetch(url, { ...init, signal, redirect }, () => {
+      const signal = AbortSignal.any([AbortSignal.timeout(requestTimeout),
+        ...(options.shared ? [] : [ctx.signal]), ...(init?.signal ? [init.signal] : [])]);
+      const response = await outbound.outboundFetch(url, { ...init, signal, redirect: options.redirect ?? 'error' }, () => {
         signal.throwIfAborted();
         checkAdmission();
       });
@@ -319,7 +324,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
         throw error;
       }
     };
-    return { base, check, checkWrite, webhook, authorization, readApp, readGh, readFallback, fetchGithub, scopedFetch, status };
+    return { base, check, checkOwner, checkWrite, checkWriteBoundary, webhook, authorization, readApp, readGh, readFallback, fetchGithub, scopedFetch, status };
   }
 
   async function star(ctx: Context, write: boolean) {
@@ -344,13 +349,11 @@ export function createHostGithubService(deps: GithubHostDeps) {
     deviceId: deps.deviceId ?? (() => 'local'),
     readGitlabToken: deps.readGitlabToken,
     captureGitlabCredentialReader: deps.captureGitlabCredentialReader,
-    capture(ctx) {
+    capture(ctx, github) {
       const op = admit(ctx);
-      const generation = appAccessGeneration;
-      const check = () => {
-        op.check();
-        if (generation !== appAccessGeneration) throw new HostIpcOwnerScopeChangedError();
-      };
+      const generation = github ? appAccessGeneration : null;
+      const generationIsCurrent = () => generation === null || generation === appAccessGeneration;
+      if (github) addHostIpcReplyCheck(ctx, generationIsCurrent);
       const maxPullResponseBytes = 8 * 1024 * 1024;
       let githubCredential: (() => boolean) | undefined;
       const attestGithub = (isCurrent: () => boolean) => {
@@ -358,8 +361,8 @@ export function createHostGithubService(deps: GithubHostDeps) {
         addHostIpcReplyCheck(ctx, isCurrent);
       };
       const checkGithub = () => {
-        check();
-        if (githubCredential && !githubCredential()) throw new HostIpcOwnerScopeChangedError();
+        op.checkOwner();
+        if (!generationIsCurrent() || (githubCredential && !githubCredential())) throw new HostIpcOwnerScopeChangedError();
       };
       const unavailable = (error: unknown) => {
         if (error instanceof HostIpcOwnerScopeChangedError) throw error;
@@ -369,9 +372,9 @@ export function createHostGithubService(deps: GithubHostDeps) {
         key: JSON.stringify([ctx.owner, op.base, generation]),
         held: deps.held(),
         holdGeneration: deps.profileHoldGeneration(),
-        check,
+        check: op.checkOwner,
         checkGithub,
-        checkWrite() { checkGithub(); op.checkWrite(); },
+        checkWrite() { checkGithub(); op.checkWriteBoundary(); },
         async readToken() {
           const gh = await op.readGh(false);
           if (gh.ok) return { ...gh, source: 'gh-cli' as const };
@@ -380,12 +383,12 @@ export function createHostGithubService(deps: GithubHostDeps) {
           const pat = (await op.readFallback(attestGithub).catch(unavailable))?.trim();
           return pat ? { ok: true as const, token: pat, source: 'plugin-pat' as const } : gh;
         },
-        fetchGithub: op.scopedFetch(api, maxPullResponseBytes, checkGithub),
+        fetchGithub: op.scopedFetch(api, maxPullResponseBytes, checkGithub, { shared: true }),
         // The shared GitLab helper follows same-origin redirects one hop at a time.
         fetchGitlab: (origin, isCurrent) => op.scopedFetch(origin, maxPullResponseBytes, () => {
-          check();
+          op.checkOwner();
           if (isCurrent && !isCurrent()) throw new HostIpcOwnerScopeChangedError();
-        }, 'manual'),
+        }, { redirect: 'manual', shared: true }),
       };
     },
   });
@@ -397,7 +400,6 @@ export function createHostGithubService(deps: GithubHostDeps) {
     captureReplyScope(channel: string) {
       const credentialScoped = [
         'git-context:github-app:access', 'git-context:github-read', 'git-context:github-item:resolve',
-        'git-context:pr-status', 'git-context:mr-status',
       ].includes(channel);
       return credentialScoped ? captureReplyIdentity(webhookBaseUrl, () => appAccessGeneration)
         : captureReplyIdentity(webhookBaseUrl);

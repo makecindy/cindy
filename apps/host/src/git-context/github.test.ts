@@ -10,6 +10,7 @@ import {
   HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
+import { GithubReadTransport } from '../../../desktop/src/main/git-context/githubReadTransport.js';
 import { ghArtifact } from '../../../desktop/src/main/git-context/ghArtifact.js';
 import { githubInstallationAccess } from '../../../desktop/src/main/git-context/githubInstallationAccess.js';
 import { createOutboundTransport } from '../../../desktop/src/main/maker-host/outbound-fetch.js';
@@ -60,7 +61,7 @@ async function serve(t: TestContext, server: ReturnType<typeof createServer>) {
 async function fixture(t: TestContext, options: {
   upstream?: RequestListener;
   onServerToken?: () => void;
-  beforeReply?: () => Promise<void>;
+  beforeReply?: (reply: { status: number }) => Promise<void>;
   prepareProfile?: (profile: string) => Promise<void>;
   profile?: string;
   initialOwner?: typeof ownerA;
@@ -105,7 +106,7 @@ async function fixture(t: TestContext, options: {
       ...ipcRoute,
       async handle(request: Parameters<typeof ipcRoute.handle>[0]) {
         const reply = await ipcRoute.handle(request);
-        await options.beforeReply?.();
+        await options.beforeReply?.(reply);
         return reply;
       },
     },
@@ -866,6 +867,98 @@ test('MR status reads the configured GitLab host without forwarding GitHub crede
   assert.equal(result.result[0].status, 'merged');
   assert.equal(result.result[0].title, 'Fixture MR');
   assert.equal(paths.length, 3);
+});
+
+test('aborting one IPC waiter does not cancel the shared GitHub read', deadline, async t => {
+  const dispatched = Promise.withResolvers<AbortSignal>();
+  const joined = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const callerFinished = Promise.withResolvers<number>();
+  let reads = 0;
+  let requests = 0;
+  t.after(() => release.resolve());
+  const read = GithubReadTransport.prototype.read;
+  t.mock.method(GithubReadTransport.prototype, 'read', function (this: GithubReadTransport, ...args: Parameters<typeof read>) {
+    const pending = read.apply(this, args);
+    if (++reads === 2) joined.resolve();
+    return pending;
+  });
+  const host = await fixture(t, {
+    async beforeReply(reply) { callerFinished.resolve(reply.status); },
+    github: {
+      readGhToken: async () => ({ ok: true, token: 'fixture-gh-token' }),
+      outbound: { ...emptyInstallations, async outboundFetch(_input, init, gate) {
+        gate?.();
+        requests++;
+        const signal = init?.signal!;
+        dispatched.resolve(signal);
+        await release.promise;
+        signal.throwIfAborted();
+        return Response.json({ title: 'Fixture item', state: 'open' });
+      } },
+    },
+  });
+  const abort = new AbortController();
+  const channel = 'git-context:github-item:resolve';
+  const args = ['fixture/demo', 1];
+  const first = assert.rejects(host.invoke(channel, args, ownerA, abort.signal), { name: 'AbortError' });
+  const signal = await dispatched.promise;
+  const second = host.invoke(channel, args);
+  await joined.promise;
+  abort.abort();
+  try {
+    await first;
+    assert.equal(await callerFinished.promise, 499);
+    assert.equal(signal.aborted, false);
+  } finally {
+    release.resolve();
+    const response = await second;
+    assert.equal(response.result.title, 'Fixture item');
+    assert.equal(requests, 1);
+  }
+});
+
+test('rotating GitHub App authorization does not discard a GitLab-only reply', deadline, async t => {
+  const handled = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  let awaitReply = true;
+  let grant: string | null = JSON.stringify(fixtureGrant());
+  const host = await fixture(t, {
+    upstream: (req, res) => {
+      if (req.method === 'DELETE') res.writeHead(204).end();
+      else res.end(JSON.stringify({ available: false }));
+    },
+    async beforeReply() {
+      if (!awaitReply) return;
+      awaitReply = false;
+      handled.resolve();
+      await release.promise;
+    },
+    github: {
+      credentials: async () => ({ read: () => grant, write: () => assert.fail('unexpected write'), remove() { grant = null; } }),
+      readGhToken: async () => assert.fail('GitLab-only reads do not use GitHub credentials'),
+      readGitlabToken: () => 'fixture-glab-token',
+      outbound: { ...emptyInstallations, async outboundFetch(input, _init, gate) {
+        gate?.();
+        assert.equal(new URL(String(input)).origin, 'https://git.fixture.invalid');
+        return Response.json(new URL(String(input)).pathname === '/api/graphql' ? { data: {} }
+          : { iid: 2, title: 'Fixture MR', state: 'opened', source_branch: 'topic' });
+      } },
+    },
+  });
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 2 };
+  const pending = host.invoke('git-context:mr-status', [[query]]);
+  await Promise.race([handled.promise, pending.then(() => assert.fail('reply delivered before latch'))]);
+  try {
+    assert.equal((await host.invoke('git-context:github-app:disconnect')).status, 200);
+    assert.equal(grant, null);
+  } finally {
+    release.resolve();
+  }
+  const response = await pending;
+  assert.equal(response.status, 200);
+  assert.equal(response.result[0].title, 'Fixture MR');
 });
 
 test('GitHub PR details use an unexpired owner App grant during hold', deadline, async t => {

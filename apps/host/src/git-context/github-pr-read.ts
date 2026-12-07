@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { GithubClient } from '@cindy/github-client';
 import { isPrHost, parseGithubReadArgs, type GithubReadMethod } from '@cindy/maker-shared';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
@@ -66,7 +67,7 @@ export function parsePullRequestQueries(value: unknown): PrStatusQuery[] {
 }
 
 export function createHostPullRequestReader(deps: {
-  capture(ctx: Context): PullRequestScope;
+  capture(ctx: Context, github: boolean): PullRequestScope;
   deviceId(): string;
   readGitlabToken?(host: string): string | null;
   captureGitlabCredentialReader?(): GitlabCredentialReader | null;
@@ -85,7 +86,7 @@ export function createHostPullRequestReader(deps: {
   const transport = new GithubReadTransport((url, init) => active().scope.fetchGithub(url, init));
   const transportScope = (token: string) => digest([active().scope.key, token]);
   async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>) {
-    const scope = deps.capture(ctx);
+    const scope = deps.capture(ctx, github);
     const gitlabChecks = new Map<string, () => boolean>();
     let reader: GitlabCredentialReader | null | undefined;
     const readPluginToken = (host: string) => {
@@ -102,15 +103,22 @@ export function createHostPullRequestReader(deps: {
       github ? scope.readToken() : noGithubToken,
       Promise.all(hosts.map(async host => [host, await gitlabTokens.readTokenDetailed(host, readPluginToken)] as const)),
     ]);
-    scope.check();
+    ctx.signal.throwIfAborted();
+    scope.checkGithub();
     const cacheKey = digest([scope.key, token.ok ? token.token : token.reason,
       gitlab.map(([host, read]) => [host, read.ok ? read.token : read.reason])]);
-    return requests.run({ scope, github: token, gitlab: new Map(gitlab), gitlabChecks, cacheKey, refresh }, async () => {
-      const result = await work();
+    const aborted = Promise.withResolvers<never>();
+    const listener = addAbortListener(ctx.signal, () => aborted.reject(ctx.signal.reason));
+    try {
+      const result = await Promise.race([aborted.promise,
+        requests.run({ scope, github: token, gitlab: new Map(gitlab), gitlabChecks, cacheKey, refresh }, work)]);
+      ctx.signal.throwIfAborted();
       scope.checkGithub();
       if ([...gitlabChecks.values()].some(isCurrent => !isCurrent())) throw new HostIpcOwnerScopeChangedError();
       return result;
-    });
+    } finally {
+      listener[Symbol.dispose]();
+    }
   }
 
   function client(token: string, q: PrStatusQuery) {
@@ -169,7 +177,7 @@ export function createHostPullRequestReader(deps: {
     const account = getCurrentDbClientSnapshot();
     const db = !scope.held ? account?.client.drizzle : undefined;
     const check = () => {
-      scope.check();
+      scope.checkGithub();
       if (db && account !== getCurrentDbClientSnapshot()) throw new HostIpcOwnerScopeChangedError();
     };
     let prepared: { pages: Record<string, Connection>; observedAt: number } | undefined;
