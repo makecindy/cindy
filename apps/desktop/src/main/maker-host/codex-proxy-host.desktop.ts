@@ -1,4 +1,3 @@
-/** Desktop platform assembly for the common Codex proxy. */
 import { bearerKeyFromHeaders, reportCindyGatewayKeyRejected } from '../model-access/gatewayKeyRejection.js';
 import { createAttachmentRecovery, createRequestSizeController } from './oversized-attachment-recovery.js';
 import { restrictSubscriptionRequest, withSubscriptionFastRequestPolicy } from './subscription-fast-request-policy.js';

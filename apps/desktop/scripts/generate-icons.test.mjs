@@ -6,14 +6,6 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { checkAppIcons, readAppIconManifest } from './generate-app-icons.mjs';
 import { checkProjectSymbols } from './generate-project-symbols.mjs';
 
-// Entry: the `--check` functions behind `pnpm generate:app-icons` and
-// `pnpm generate:project-symbols`, run on this checkout.
-// Rule: Desktop and Mobile take app icons and project symbols from one shared
-// source (packages/maker-shared/app-icons, PROJECT_SYMBOLS); the committed
-// renditions must come from it. Nothing else notices a source edited without
-// regenerating: the apps would ship different icons.
-// Minimal failing input: a manifest entry added without running the command.
-// Tier: standard unit; no rendering, file hashes only.
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-generated-icons-'));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -24,8 +16,6 @@ describe('generated icon renditions', () => {
     expect(checkProjectSymbols()).toEqual([]);
   });
 
-  // Contract: the icon name is the only per-icon text each app still owns. A
-  // choice without one shows a raw key as its tooltip and accessibility label.
   it('has a name for every shared app icon in both apps', () => {
     const ids = readAppIconManifest().map((icon) => icon.id);
     const names = (file, pick) =>

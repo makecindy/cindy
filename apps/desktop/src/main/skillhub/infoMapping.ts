@@ -54,7 +54,7 @@ export function mapHubSkillInfoToDesktopInfo(hub: HubSkillInfoForDesktop, opts?:
     canManage: hub.canManage === true,
     isCreator: hub.isCreator,
     latestVersion: hub.version,
-    folderHash: hub.folderHash, // fileHash is the ZIP checksum, never a directory digest.
+    folderHash: hub.folderHash,
     visibility: (hub.visibility === 'public' ? 'PUBLIC' : 'DEPARTMENT_SCOPED') as 'PUBLIC' | 'DEPARTMENT_SCOPED',
     publishedVisibility: (hub.visibility === 'private' || hub.visibility === 'shared' || hub.visibility === 'public'
       ? hub.visibility

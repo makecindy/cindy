@@ -79,7 +79,6 @@ function RemoteResourceResolverScreenContent() {
     pendingHistory.current = null;
     setProfileOpen(false);
   }, [binding, deviceId, resourceId]);
-  // Scoped to the resource binding so another teammate never inherits this notice.
   const [retryFailed, setRetryFailed] = useState<string | null>(null);
   const retryLock = useRef(false);
   const visiblePreparation = preparation?.binding === binding ? preparation : null;
@@ -99,8 +98,6 @@ function RemoteResourceResolverScreenContent() {
     }
     try {
       if (status !== 'online') { setError(t('devices.resources.hostOffline')); return; }
-      // Resolve the opaque resource again on every open. A desktop module may
-      // roll its canonical Session without invalidating the permanent route.
       await openLink(deviceId);
       if (resolveGenerationRef.current !== generation || currentBinding.current !== binding) return;
       const response = await getRemoteResource(invoke, host, {
@@ -109,7 +106,6 @@ function RemoteResourceResolverScreenContent() {
         kind: resourceKind,
       }, i18n.language);
       if (resolveGenerationRef.current !== generation || currentBinding.current !== binding) return;
-      // Do not navigate away from an in-progress model edit when preparation recovers.
       if (profileOpenRef.current) return true;
       const invitation = response.blocks?.find(block => block.id === 'invitation' && block.primitive === 'status');
       const stage = (invitation?.data as { stage?: string } | undefined)?.stage;
@@ -189,7 +185,6 @@ function RemoteResourceResolverScreenContent() {
       await invokeRemoteResourceAction(invoke, host, { collectionId, resourceRef: visiblePreparation!.resource.ref, actionId: action.id }, i18n.language);
       if (currentBinding.current === binding) setAttempt(value => value + 1);
     } catch {
-      // Keep the preparation (and its completed work) visible; only this retry failed.
       if (currentBinding.current === binding) setRetryFailed(binding);
     } finally { retryLock.current = false; setRetrying(false); }
   };
@@ -222,7 +217,6 @@ function RemoteResourceResolverScreenContent() {
         <View style={styles.center} testID="remoteResourceResolver.preparation">
           <RemoteCompanionAvatar avatar={visiblePreparation.resource.display.avatar} deviceId={deviceId} name={resolveRemoteText(visiblePreparation.resource.display.title, i18n.language)} online={status === 'online'} size={iconSize.glyph} />
           <Text style={styles.preparationTitle}>{t('devices.companions.invitation.waiting', { name: resolveRemoteText(visiblePreparation.resource.display.title, i18n.language) })}</Text>
-          {/* Desktop BotInvitationWelcome: reassurance (or the failure) first, then the live stage. */}
           <Text style={styles.muted}>{t(visiblePreparation.stage === 'failed' ? 'devices.companions.invitation.failed' : 'devices.companions.invitation.background')}</Text>
           {visiblePreparation.stage !== 'failed' ? (
             <View accessibilityLiveRegion="polite" style={styles.preparationStage} testID="remoteResourceResolver.preparationStage">

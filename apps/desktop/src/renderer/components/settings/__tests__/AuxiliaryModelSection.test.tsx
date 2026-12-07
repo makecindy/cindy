@@ -220,13 +220,6 @@ describe('AuxiliaryModelSection', () => {
     });
   });
 
-  /*
-   * 复验 4G-5c-2 r4 P2：首次读设置被拒（OWNER_CHANGED）时整张卡为空，且没有恢复动作。
-   * - 生产入口：AuxiliaryModelSection 的设置读取（经 preload 的 auxiliaryModelSettingsGet）。
-   * - 同一 owner、只是 hold 变化时，Host 照常送达读结果（batch4g5c2-auxiliary-models.test.ts 的回包用例），
-   *   卡片按读到的值渲染；这里覆盖真实换号时窗口的两条恢复路径。
-   * - 最小失败输入：首次读被拒后不再读；或换号后不重读。tier：jsdom 组件测试，preload 替身。
-   */
   it('retries a first settings read refused because the account changed, then shows the card', async () => {
     vi.useFakeTimers();
     try {
@@ -274,8 +267,6 @@ describe('AuxiliaryModelSection', () => {
     expect(screen.queryByText('settings.auxiliaryModels.preferred.label')).toBeNull();
   });
 
-  // docs/product-rules/auxiliary-model-health.md: when no auxiliary model can run, the
-  // section says why for each candidate and offers the two fixes; it shows nothing otherwise.
   it('explains why no auxiliary model can run and offers the fixes', async () => {
     h.health.mockResolvedValue({
       status: 'unavailable',
@@ -295,14 +286,10 @@ describe('AuxiliaryModelSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'settings.auxiliaryModels.health.customize' }));
     expect(await screen.findByText('settings.auxiliaryModels.preferred.label')).toBeTruthy();
     expect(screen.getByText('settings.auxiliaryModels.compatibilityHint')).toBeTruthy();
-    // Already customizing: the customize action is gone, the explanation stays.
     expect(screen.queryByRole('button', { name: 'settings.auxiliaryModels.health.customize' })).toBeNull();
     expect(h.set).not.toHaveBeenCalled();
   });
 
-  // PR #7744: mounted auxiliary settings must follow the shared source-name snapshot.
-  // Old tests only read the initial GET. Interleave locale/membership changes with
-  // a draft and a pending save; names must update without reloading saved choices.
   it('uses live identity names through locale changes, drafts and a late save response', async () => {
     const publishName = (name: string) => {
       commitProvidersSnapshot(beginProvidersRefresh(), {
@@ -370,7 +357,6 @@ describe('AuxiliaryModelSection', () => {
     await selectMode('settings.auxiliaryModels.customize');
 
     expect(await screen.findByText('settings.auxiliaryModels.preferred.label')).toBeTruthy();
-    // Unit protocol regression (#8481): custom slots must pass their own search ID.
     for (const slot of ['preferred', 'fallback1', 'fallback2']) {
       expect(screen.getByRole('button', { name: 'settings.auxiliaryModels.' + slot + '.ariaLabel:select' })
         .getAttribute('data-setting-id')).toBe('settings.auxiliaryModels.' + slot + '.label');
@@ -493,8 +479,6 @@ describe('AuxiliaryModelSection', () => {
     });
   });
 
-  // Unit: submit feedback stays beside Save through an unresolved request, a
-  // backup rejection, a draft edit and a write error. The transport is mocked.
   it('keeps feedback above the selectors and distinguishes a write failure from a rejected backup', async () => {
     h.get.mockResolvedValueOnce(state({ models: [PREFERRED_PIN], options: OPTIONS }));
     const test = Promise.withResolvers<unknown>();
@@ -632,7 +616,6 @@ describe('AuxiliaryModelSection', () => {
     await waitFor(() => expect(h.set).toHaveBeenCalledWith({ models: [] }));
   });
 
-  // Unit: a failed reset must leave Save bound to the visible draft.
   it('preserves an edited backup when restoring defaults fails and Save is clicked', async () => {
     h.get.mockResolvedValueOnce(state({ models: [PREFERRED_PIN], options: OPTIONS }));
     h.set.mockRejectedValueOnce(new Error('write failed'));
@@ -659,7 +642,6 @@ describe('AuxiliaryModelSection', () => {
     await waitFor(() => expect(h.set).toHaveBeenCalledWith({ models: [] }));
   });
 
-  // Unit: the settings snapshot must retain the provider detail after a successful fallback.
   it('renders the most recent HTTP error as summary followed by literal message text', async () => {
     const detail = 'Provider Message.\nTry Later!';
     h.routeHealth.mockResolvedValueOnce([{ model: 'Small', providerId: 'test', reason: 'http_error',

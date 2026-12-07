@@ -333,8 +333,6 @@ describe('rewriteOutboundSessionReferences', () => {
     expect(out.text).toBe(item.text);
     expect(out.sessionRefs).toBeUndefined();
     expect(out.trustedSessionReferenceContexts).toBeUndefined();
-    // Controller-local `on-a` is qualified to `dev-a`; third-device `on-c` stays `dev-c`;
-    // `on-b` is local to target `dev-b` and omitted from remote device hints.
     expect(out.sessionRefDevices).toEqual({ 'on-a': 'dev-a', 'on-c': 'dev-c' });
     expect(outboundSessionReferencesRequested('maker:input:enqueue', rewritten)).toBe(false);
     expect(resolveSessionReferences).not.toHaveBeenCalled();

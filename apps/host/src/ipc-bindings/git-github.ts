@@ -7,10 +7,6 @@ import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields } from 
 type Github = ReturnType<typeof import('../git-context/github.js').createHostGithubService>;
 export interface GitGithubDeps { github: Github }
 
-/**
- * Every git-github reply keeps the GitHub endpoint it was answered from; app access also keeps its
- * authorization generation (github.ts captureReplyScope). Registered in assembly/manifest.ts.
- */
 export function gitGithubReplyClaim(github: (ctx: HostAssemblyContext) => Github): HostReplyScopeClaim {
   return {
     family: 'git-github',
@@ -30,8 +26,6 @@ export function gitGithubIpcBindings({ github }: GitGithubDeps): Record<string, 
     async (args, ctx) => {
       try { return await handler(ctx, args); }
       catch (error) {
-        // Only local admission errors can be forwarded. Upstream/CLI diagnostics
-        // and response bodies can contain credentials.
         if (isIpcError(error) || error instanceof HostIpcOwnerScopeChangedError) throw error;
         ctx.signal.throwIfAborted();
         throw createIpcError('PRECONDITION_FAILED', 'GitHub operation could not be completed');

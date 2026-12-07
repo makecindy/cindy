@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { windowStateElements } from '../windowStateElements.js';
 
-// Rows copied from a real cua-driver 0.37.0 read of the smoke fixture window.
 const REAL_MARKDOWN = [
   '- [0] AXWindow "Cindy Computer Use Smoke" [actions=[raise]]',
   '  - [1] AXWebArea "Cindy Computer Use Smoke"',

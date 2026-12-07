@@ -24,7 +24,6 @@ export { probeWorkerProject, getWorkerOwnedWorktree, createWorkerWorktree } from
 const log = createLogger('orca-worker-project');
 const identity = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value);
 
-// Device-local history, partitioned by the database data owner. No defaults are persisted.
 const recents = createOverrideSettingsFile<{ byOwner: Record<string, string[]> }>({
   filePath: () => path.join(app.getPath('userData'), 'orca-worker-projects.json'),
   defaults: { byOwner: {} },
@@ -133,7 +132,6 @@ const contextDependencies: WorkerProjectContextDependencies = {
   },
 };
 
-/** Open-time snapshot. Recent projects already store roots; never run Git for list rows. */
 export async function readWorkerProjectContext(
   lead: ProjectLead,
   deps: WorkerProjectContextDependencies = contextDependencies,
@@ -163,11 +161,9 @@ export async function readWorkerProjectContext(
   for (const value of [current, ...recent]) {
     if (!value) continue;
     const key = identities.get(normalizedPath(value))!;
-    // Checkout/base-repository identities belong to the same current-project row.
     const projectKey = currentAliases.has(key) ? identities.get(normalizedPath(current))! : key;
     if (seen.has(projectKey)) continue;
     seen.add(projectKey);
-    // Identity is canonical, but labels and submitted paths keep the original spelling.
     directories.push(currentAliases.has(key) ? current : value);
   }
   const projects = await mapProjectDirectories(directories, async (directory) => ({

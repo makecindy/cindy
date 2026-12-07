@@ -11,7 +11,6 @@ import { StyleSheet, View, type GestureResponderEvent } from "react-native";
 import { noteUserForegroundInteraction } from "@/platform/appForegroundState";
 
 type OutsideTapListener = {
-  /** Window coordinates, same space as `measureInWindow` and touch pageX/pageY. */
   contains: (x: number, y: number) => boolean;
   onOutsideTap: () => void;
 };
@@ -22,19 +21,11 @@ type SetOverlay = (id: number, node: ReactNode | null) => void;
 const OutsideTapContext = createContext<Subscribe>(() => () => {});
 const OverlayContext = createContext<SetOverlay | null>(null);
 
-/** Movement beyond this is a drag or scroll, not a tap. */
 export const OUTSIDE_TAP_SLOP = 8;
-/** Holding longer than this is a long press (Pressable's default), not a tap. */
 export const OUTSIDE_TAP_MAX_MS = 500;
 
 let nextOverlayId = 0;
 
-/**
- * Observes raw touches without claiming the responder, so floating panels can
- * close on an outside tap while everything underneath keeps scrolling normally.
- * It also hosts a window-sized, touch-transparent layer for those panels, so a
- * panel is always inside a hit-testable parent on every platform.
- */
 export function OutsideTapProvider({ children }: { children: ReactNode }) {
   const listeners = useRef(new Set<OutsideTapListener>());
   const touch = useRef<{
@@ -73,7 +64,6 @@ export function OutsideTapProvider({ children }: { children: ReactNode }) {
           onTouchStart={(event: GestureResponderEvent) => {
             noteUserForegroundInteraction("touch");
             const { pageX, pageY, touches, timestamp } = event.nativeEvent;
-            // A second finger turns the gesture into a pinch; never a tap.
             if (touches.length > 1 && touch.current) touch.current.moved = true;
             else
               touch.current = {
@@ -91,8 +81,6 @@ export function OutsideTapProvider({ children }: { children: ReactNode }) {
             if (event.nativeEvent.touches.length > 0) return;
             const start = touch.current;
             touch.current = null;
-            // Some scroll containers skip move events, so the end point is
-            // checked as well.
             if (
               !start ||
               start.moved ||
@@ -104,7 +92,6 @@ export function OutsideTapProvider({ children }: { children: ReactNode }) {
               if (!listener.contains(start.x, start.y)) listener.onOutsideTap();
             }
           }}
-          // Native scroll views cancel JS touches when they take over the gesture.
           onTouchCancel={() => {
             touch.current = null;
           }}
@@ -121,10 +108,6 @@ export function OutsideTapProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/**
- * Renders `children` in the window-sized layer above the app, positioned in
- * window coordinates. Content must not depend on context below the provider.
- */
 export function RootOverlay({ children }: { children: ReactNode }) {
   const setOverlay = useContext(OverlayContext);
   const id = useRef(0);
@@ -136,7 +119,6 @@ export function RootOverlay({ children }: { children: ReactNode }) {
   return null;
 }
 
-/** While active, calls `onOutsideTap` for taps that start outside `contains`. */
 export function useOutsideTap(
   active: boolean,
   contains: OutsideTapListener["contains"],

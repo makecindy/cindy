@@ -20,22 +20,13 @@ function normalizeHiddenProjectKeys(rawKeys: readonly string[]): Set<string> {
 
 export interface UseHiddenProjectsReturn {
   hiddenProjectKeys: ReadonlySet<string>;
-  /** Initial snapshot for the current same-account generation. */
   initialSnapshot: SidebarSettingsSnapshot;
-  /** Resolves true only when the latest main-process snapshot changed. */
   setProjectHidden: (projectKey: string, hidden: boolean) => Promise<boolean>;
 }
 
-/**
- * Synchronously hydrates sidebar visibility before the first paint, then keeps
- * every renderer window in sync with the main-process preference store.
- */
 export function useHiddenProjects(): UseHiddenProjectsReturn {
   const { dataOwnerGeneration } = useAuth();
   const [mountedOwner] = useState(getDataOwnerGeneration);
-  // Same-account repairs keep this tree mounted but advance Main's write fence.
-  // Rehydrate the snapshot and its consumers (including pinned order) for that
-  // generation. A real account switch must never rebind this old tree to B.
   const initialSnapshot = useMemo<SidebarSettingsSnapshot>(() => {
     const currentOwner = getDataOwnerGeneration();
     const owner =
@@ -89,8 +80,6 @@ export function useHiddenProjects(): UseHiddenProjectsReturn {
       });
     };
     const unsubscribe = window.electronAPI.sidebarSettings.onHiddenProjectKeysChanged(reconcile);
-    // Subscribe before the second read so a change between render and effect
-    // is either delivered by the listener or recovered from this snapshot.
     const latest = window.electronAPI.sidebarSettings.loadSnapshot();
     reconcile(latest.hiddenProjectKeys, latest);
     return unsubscribe;

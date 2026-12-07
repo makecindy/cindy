@@ -25,7 +25,6 @@ def stage(package_root: Path, layer: Path) -> dict:
     if source == target or source in target.parents or target in source.parents:
         raise ValueError("package and image layer must be separate directories")
     payload = {}
-    # Verify every input before writing any output. Include the redistribution license.
     for name, expected in FILES.items():
         path = source / name
         if path.is_symlink() or not path.is_file() or source not in path.resolve().parents:
@@ -45,7 +44,6 @@ def stage(package_root: Path, layer: Path) -> dict:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
         dest.chmod(0o644)
-        # Explicit distribution modes: do not inherit an operator's umask 077.
         parent = dest.parent
         while parent != target:
             parent.chmod(0o755)

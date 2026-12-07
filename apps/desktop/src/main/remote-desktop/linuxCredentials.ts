@@ -22,7 +22,6 @@ export function linuxCredentialCommand(directory?: string): { file: string; args
   };
 }
 
-/** Read-only probe: no keyring access, password prompt or lock-screen mutation. */
 export async function readLinuxUnlockState(): Promise<'locked' | 'unlocked' | 'unavailable'> {
   if (process.platform !== 'linux') return 'unavailable';
   try {

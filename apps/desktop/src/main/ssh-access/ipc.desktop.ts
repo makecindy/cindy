@@ -1,10 +1,3 @@
-/**
- * Settings IPC for SSH access (shared/sshAccess.ts): "allow my other devices to SSH into this computer" (the target,
- * `ssh-access:request`) and the hosts this computer keeps for the person's other devices (the controller,
- * `ssh-device-hosts:request`). One channel each, a validated request union, Cindy's own top-level app frames only;
- * the business bodies are `handleSshAccessRequest` and `handleSshDeviceHostsRequest`, testable without Electron.
- * Errors use the IPC error protocol and never carry paths or key material.
- */
 import { BrowserWindow, ipcMain } from 'electron';
 import { z } from 'zod';
 import { SSH_ACCESS_MAX_KEY_TEXT_CHARS } from '@cindy/device-link';
@@ -46,7 +39,6 @@ const IPC_CODES: Record<SshAccessTargetError['code'], IpcErrorCode> = {
   SSH_ACCESS_WRITE_FAILED: 'INTERNAL',
 };
 
-/** The IPC body: validates, runs the operation, maps target errors to IPC codes. */
 export async function handleSshAccessRequest(target: SshAccessTarget | null, raw: unknown): Promise<unknown> {
   const parsed = requestSchema.safeParse(raw);
   if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid SSH access request');
@@ -62,17 +54,12 @@ export async function handleSshAccessRequest(target: SshAccessTarget | null, raw
       case 'end-sessions': return await target.endAllSessions();
     }
   } catch (error) {
-    // The add-key dialog names the limit instead of "try again later".
     if (error instanceof SshAccessKeyLimitError) throwIpcError('SSH_ACCESS_KEY_LIMIT', error.message);
     if (error instanceof SshAccessTargetError) throwIpcError(IPC_CODES[error.code], error.message);
     throwIpcError('INTERNAL', 'SSH access request failed');
   }
 }
 
-/**
- * The controller the device-link service created (sshAccessController.desktop.ts binds it here), so this IPC module
- * stays free of the SSH host list and its imports.
- */
 let deviceHostsController: Pick<SshAccessController, 'readState' | 'restoreHost'> | null = null;
 
 export function bindSshDeviceHostsController(controller: Pick<SshAccessController, 'readState' | 'restoreHost'> | null): void {
@@ -84,14 +71,12 @@ const deviceHostsRequestSchema = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('restore'), deviceId: z.string().min(1).max(128) }),
 ]);
 
-/** The controller's IPC body: the device hosts this computer keeps, and 「添加到 SSH 远程主机」. */
 export async function handleSshDeviceHostsRequest(
   controller: Pick<SshAccessController, 'readState' | 'restoreHost'> | null,
   raw: unknown,
 ): Promise<SshDeviceHostView[]> {
   const parsed = deviceHostsRequestSchema.safeParse(raw);
   if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid SSH device hosts request');
-  // Not created yet (signed out, device link not started): there is nothing to show.
   if (!controller) return [];
   const request: SshDeviceHostsRequest = parsed.data;
   try {
@@ -101,11 +86,6 @@ export async function handleSshDeviceHostsRequest(
   }
 }
 
-/**
- * The terminal alias of a device whose host is ready (the same condition under which the device panel shows
- * `ssh <alias>`), or null. The device terminal window spawns OpenSSH with it, so main reads it here instead of taking
- * it from a renderer.
- */
 export async function readyDeviceSshAlias(deviceId: string): Promise<string | null> {
   if (!deviceHostsController) return null;
   let views: SshDeviceHostView[];
@@ -118,7 +98,6 @@ export async function readyDeviceSshAlias(deviceId: string): Promise<string | nu
   return view?.state === 'ready' && view.hostId !== null && view.alias ? view.alias : null;
 }
 
-/** Whether any of the person's devices has a ready terminal alias (worth keeping a terminal window warm). */
 export async function hasReadyDeviceSshAlias(): Promise<boolean> {
   if (!deviceHostsController) return false;
   try {
@@ -141,7 +120,6 @@ export function registerSshAccessIpc(): void {
   });
 }
 
-/** Main → Cindy's own app windows: the SSH access state changed. */
 export function broadcastSshAccessChanged(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed() && isTrustedAppRendererWindow(window)) window.webContents.send(SSH_ACCESS_CHANGED_CHANNEL);
@@ -150,13 +128,11 @@ export function broadcastSshAccessChanged(): void {
 
 const deviceHostsListeners = new Set<() => void>();
 
-/** Main-side subscribers of the same change (the device terminal windows keep their spare by it). */
 export function onSshDeviceHostsChanged(listener: () => void): () => void {
   deviceHostsListeners.add(listener);
   return () => deviceHostsListeners.delete(listener);
 }
 
-/** Main → Cindy's own app windows and main-side subscribers: the hosts kept for the person's other devices changed. */
 export function broadcastSshDeviceHostsChanged(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed() && isTrustedAppRendererWindow(window)) window.webContents.send(SSH_DEVICE_HOSTS_CHANGED_CHANNEL);

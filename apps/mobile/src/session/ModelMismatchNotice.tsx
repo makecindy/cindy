@@ -14,10 +14,6 @@ export interface MobileModelMismatchInfo {
   providerName?: string;
 }
 
-/**
- * Assistant 回复下方常显的模型改派提示行(对齐桌面 ModelMismatchNotice):
- * 明确指出由外部模型供应商改派模型,点击后打开说明面板解释成因与处理方式。
- */
 export function ModelMismatchNotice({ mismatch }: { mismatch: MobileModelMismatchInfo }) {
   const { t } = useTranslation();
   const { colors } = useTheme();

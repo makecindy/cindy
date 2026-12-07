@@ -30,16 +30,13 @@ const MAX_ZOOM = 5;
 const ZOOM_STEP = 1.1;
 const MIN_OPACITY = 0.2;
 const OPACITY_STEP = 0.1;
-/** 同时存在的贴图上限; 超出时关闭最早的一张。 */
 const MAX_PINS = 32;
 
 interface Pin {
   ownerScope: string;
   window: BrowserWindow;
   image: NativeImage;
-  /** 首次显示的位置 (全局 DIP), 即截图时选区所在处。 */
   initialBounds: Rectangle;
-  /** 原始大小 (DIP)。 */
   base: { width: number; height: number };
   zoom: number;
   opacity: number;
@@ -47,13 +44,6 @@ interface Pin {
   drag: { cursor: Electron.Point; position: [number, number] } | null;
 }
 
-/**
- * 贴图: 把截图钉在屏幕最上层。每张贴图一个独立窗口, 关闭即销毁 —— 这是按内容
- * 多实例、内容关掉即结束的窗口 (同右侧栏页签弹出窗口), 不做隐藏复用; 页面在图
- * 绘制完成后才显示。所有 IPC 按 sender 反查贴图, 页面不能指定别的贴图。
- * 2026-10-26 用户选择按需建窗：不常驻备用 renderer，接受首次贴图的加载时间；
- * 这仅豁免 §3.1 的预热条款，仍保留首帧握手、来源校验和失败关闭。
- */
 const pins = new Map<number, Pin>();
 let ipcRegistered = false;
 
@@ -73,8 +63,6 @@ function sendState(pin: Pin): void {
 }
 
 export function openPin(image: NativeImage, bounds: Rectangle, ownerScope = activeOwnerScopeKey()): void {
-  // A stitched image can be much taller than the original selection. Fit its
-  // actual aspect ratio into the target screen, without changing the pixels.
   const size = image.getSize();
   const area = screen.getDisplayMatching(bounds).workArea;
   const ratio = Math.min(bounds.width / size.width, area.width / size.width, area.height / size.height);
@@ -95,7 +83,6 @@ export function openPin(image: NativeImage, bounds: Rectangle, ownerScope = acti
     resizable: false,
     hasShadow: true,
     alwaysOnTop: true,
-    // 图绘制前的底色; 窗口在图绘制完成后才显示。
     backgroundColor: '#000000',
   });
   window.setAlwaysOnTop(true, 'floating');
@@ -116,7 +103,6 @@ export function openPin(image: NativeImage, bounds: Rectangle, ownerScope = acti
   window.webContents.on('render-process-gone', () => {
     if (!window.isDestroyed()) window.destroy();
   });
-  // 没有内容的窗口不能显示成黑块；失败只关闭这张贴图。
   const fallback = setTimeout(() => { if (!window.isDestroyed()) window.destroy(); }, 3000);
   window.once('show', () => clearTimeout(fallback));
   window.once('closed', () => clearTimeout(fallback));
@@ -128,7 +114,6 @@ function show(pin: Pin): void {
   const { window } = pin;
   if (window.isDestroyed() || window.isVisible()) return;
   window.showInactive();
-  // 混合 DPI 下首次定位可能按错误的缩放落位, 显示后再校正一次。
   window.setBounds(bounds, false);
 }
 
@@ -163,7 +148,6 @@ function setOpacity(pin: Pin, opacity: number): void {
 
 function setPassThrough(pin: Pin, passThrough: boolean): void {
   pin.passThrough = passThrough;
-  // 穿透时仍转发指针移动, 页面才能在指针停到「恢复」按钮上时把点击要回来。
   if (passThrough) pin.window.setIgnoreMouseEvents(true, { forward: true });
   else pin.window.setIgnoreMouseEvents(false);
   sendState(pin);

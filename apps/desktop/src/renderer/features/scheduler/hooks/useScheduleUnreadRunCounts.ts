@@ -21,10 +21,6 @@ import {
 const REMOTE_UNREAD_REFRESH_DEBOUNCE_MS = 800;
 const log = createLogger('ScheduleUnreadRunCounts');
 
-/**
- * 统一筛选需要点亮未读红点或参与「全部标为已读」的运行记录：
- * 仅保留当前可见 schedule 且未读的条目，并排除已被后续成功恢复的旧失败。
- */
 export function collectActionableUnreadRuns(
   runs: readonly ScheduleSidebarIndexRun[],
   visibleScheduleIds: ReadonlySet<string>,
@@ -101,9 +97,6 @@ export function useScheduleUnreadRunCounts(
         void refresh();
       }
     });
-    // 本地标记已读动作后的无条件刷新:main 对"DB 已是已读"的标记是 no-op 且不
-    // 广播,跨实例过期的未读快照等不到上面的事件,必须靠这条本地通道自愈
-    // (见 scheduleRunReadSync 模块注释)。
     const offReadSync = subscribeScheduleRunReadSync(() => void refresh());
     return () => {
       off();
@@ -114,10 +107,6 @@ export function useScheduleUnreadRunCounts(
   return counts;
 }
 
-/**
- * 跨设备未读运行计数：按 `scheduleItemKey(deviceId, scheduleId)` 汇总本机与在线远程设备
- * 的未读运行数。按设备分桶缓存与单机刷新，远程推送按设备防抖，避免单机事件触发全量查询。
- */
 export function useMultiDeviceScheduleUnreadRunCounts(
   items: readonly ScopedSchedule[],
 ): ReadonlyMap<string, number> {
@@ -166,7 +155,6 @@ export function useMultiDeviceScheduleUnreadRunCounts(
       const bucket = countsByDeviceRef.current.get(bucketKey);
       if (!bucket) continue;
       for (const [itemKey, count] of bucket.entries()) {
-        // 仅输出当前仍可见的条目，避免旧桶残留已删除任务。
         const sepIdx = itemKey.indexOf(':');
         const schedId = sepIdx >= 0 ? itemKey.slice(sepIdx + 1) : itemKey;
         if (visibleIds.has(schedId)) {
@@ -217,7 +205,6 @@ export function useMultiDeviceScheduleUnreadRunCounts(
     [publishMergedCounts],
   );
 
-  // 可见范围变化时：清理已离席/离线设备的旧计数桶，并并行刷新当前范围内所有在线设备。
   useEffect(() => {
     const activeKeys = new Set<string>();
     const activeDevices: Array<string | null> = [];
@@ -240,7 +227,6 @@ export function useMultiDeviceScheduleUnreadRunCounts(
     }
   }, [publishMergedCounts, refreshDeviceCounts, scopeKey]);
 
-  // 订阅事件与本地已读同步：严格按事件归属设备单机刷新，远程推送按设备防抖。
   useEffect(() => {
     const remoteTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -299,9 +285,6 @@ export function useMultiDeviceScheduleUnreadRunCounts(
   return counts;
 }
 
-/**
- * 将当前可见列表中带未读结果的自动化批量标为已读（跨设备逐端聚合后并行落库）。
- */
 export async function markScopedSchedulesRead(
   items: readonly ScopedSchedule[],
   unreadRunCounts: ReadonlyMap<string, number>,

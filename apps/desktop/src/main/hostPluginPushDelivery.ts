@@ -1,16 +1,6 @@
-/**
- * Delivers a Host plugin push to the windows that may take it.
- *
- * Plugin and companion invalidations may only land while
- * the owner generation it was produced for is still the one the window shows and no
- * account switch is pending. A push from a previous owner or generation would settle
- * in the next account's stores. Confirmation requests carry no stamp and are addressed
- * to one authenticated window, so they never come through here.
- */
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 
-/** Structural view of a window: only the send the delegated Host bridge needs. */
 export interface HostPluginPushWindow {
   webContents: { send(channel: string, ...args: unknown[]): void };
 }

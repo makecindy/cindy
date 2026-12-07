@@ -1,12 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 
 const DEFAULT_ACQUIRE_TIMEOUT_MS = 5_000;
-// PowerShell cold start is independent from mutex contention. On loaded Windows
-// CI workers two shards can start this helper together and exceed five seconds
-// before the script emits its first status line.
 const HELPER_START_TIMEOUT_MS = 15_000;
-// Bound native-probe preparation and the window query independently from mutex
-// contention. Preparing P/Invoke in memory avoids a C# compiler cold start.
 const HELPER_PROBE_TIMEOUT_MS = 15_000;
 const HELPER_EXIT_TIMEOUT_MS = 2_000;
 const MAX_HELPER_OUTPUT_BYTES = 16 * 1024;
@@ -110,18 +105,13 @@ function processSingletonNames(programName: string): {
   windowClass: string;
 } {
   return {
-    // Electron makes only the startup mutex program-specific. Chromium's
-    // message-only window class remains the shared Chrome constant; the
-    // userData path in the window title selects this app instance.
     mutexName: `Local\\${programName}ProcessSingletonStartup`,
     windowClass: 'Chrome_MessageWindow',
   };
 }
 
 export interface WindowsPackagedInstanceBarrierLease {
-  /** False if the helper exited unexpectedly and no longer owns the startup mutex. */
   isHeld(): boolean;
-  /** Idempotent; always releases or terminates the helper within a bounded interval. */
   release(): Promise<void>;
 }
 
@@ -148,8 +138,6 @@ function waitForBarrierStatus(
       child.off('exit', onExit);
       settle();
     };
-    // timeoutMs 只度量 mutex 竞争；PowerShell 冷启动与原生探测准备是独立阶段，
-    // 满载 CI 上共预算会把健康的 acquire 误杀成超时。
     const armTimeout = (durationMs: number, stage: string): void => {
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -183,7 +171,6 @@ function waitForBarrierStatus(
         if (status.status === 'started') {
           armTimeout(timeoutMs + 1_000, 'waiting for');
         } else if (status.status === 'locked') {
-          // Native preparation + message-window 探测只在 mutex 安全持有后发生。
           armTimeout(HELPER_PROBE_TIMEOUT_MS, 'probing');
         } else {
           finish(() => resolve({ line, stderr }));
@@ -254,8 +241,6 @@ function waitForExit(
     let forceFinishTimer: ReturnType<typeof setTimeout> | undefined;
     const terminateTimer = setTimeout(() => {
       child.kill();
-      // Windows 上 TerminateProcess 是异步的。继续等真实 exit 事件，
-      // 避免重试与仍持有 mutex 的进程竞态；坏主机再留第二段兜底。
       forceFinishTimer = setTimeout(() => {
         child.kill();
         finish();
@@ -265,17 +250,6 @@ function waitForExit(
   });
 }
 
-/**
- * Hold Chromium/Electron's packaged-process startup mutex while local-v1 is
- * snapshotted and published. The helper also probes the packaged singleton's
- * message-only window under that mutex, which is the only durable signal left
- * by Windows builds predating `.dev-instances` registration.
- *
- * The mutex closes the scan-to-publication race: an older packaged Cindy that
- * starts after the probe cannot finish ProcessSingleton setup until release.
- * Missing PowerShell, P/Invoke failures, a busy mutex, or malformed output all
- * reject so first-login adoption remains fail-closed.
- */
 export async function acquireWindowsPackagedInstanceBarrier(options: {
   userDataDir: string;
   programName: string;

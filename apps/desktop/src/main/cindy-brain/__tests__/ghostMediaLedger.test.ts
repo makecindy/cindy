@@ -1,6 +1,3 @@
-/**
- * ghostMediaLedger 单测:署名记账 / 收口取账即删 / 未署名不记 / 去重与上限。
- */
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
