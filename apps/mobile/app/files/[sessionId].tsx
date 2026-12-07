@@ -57,6 +57,7 @@ import { simpleScreenSafeAreaEdges, usesNativeStackHeader } from '@/platform/chr
 import { FileBrowserSegmentedControl } from '@/session/FileBrowserSegmentedControl';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -216,8 +217,11 @@ function RemoteFileBrowserContent() {
     && !showCachedHistoryNotice && !deviceUnresponsive;
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchRetry, setSearchRetry] = useState(0);
-  const visibleSearchError = searchOpen && searchReady ? searchError : null;
-  const bannerError = error ?? visibleSearchError;
+  const visibleDirectoryError = resolveVisibleConnectionError(error, deviceUnresponsive);
+  const visibleSearchError = searchOpen && searchReady
+    ? resolveVisibleConnectionError(searchError, deviceUnresponsive)
+    : null;
+  const bannerError = visibleDirectoryError ?? visibleSearchError;
   const showConnectionBanner = useShowConnectionBanner(status, bannerError, connectionIssue, deviceUnresponsive);
 
   const loadSeqRef = useRef(0);
@@ -952,7 +956,7 @@ function RemoteFileBrowserContent() {
           lastSyncedAt={lastSyncedAt}
           loading={loading}
           onSync={() => {
-            if (!error && visibleSearchError) setSearchRetry((attempt) => attempt + 1);
+            if (!visibleDirectoryError && visibleSearchError) setSearchRetry((attempt) => attempt + 1);
             else void loadDirectory();
           }}
           status={status}

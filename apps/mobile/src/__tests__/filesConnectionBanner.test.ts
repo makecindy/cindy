@@ -27,8 +27,13 @@ const useShowConnectionBanner = new Function(
 )(isBlockingConnectionIssue, resolveConnectionBannerVisibility, resolveVisibleConnectionError, () => 'unknown');
 let visibility: ts.Expression | undefined, cachedNotice: ts.Expression | undefined, render: ts.Expression | undefined, footer: ts.Expression | undefined;
 let nameHeader: ts.Expression | undefined, cancelSearch: ts.Expression | undefined;
+const errorExpressions = new Map<string, ts.Expression>();
 let contentEffect: ts.Expression | undefined, contentHint: ts.Expression | undefined, nameHint: ts.Expression | undefined;
 function visit(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+    && ['visibleDirectoryError', 'visibleSearchError', 'bannerError'].includes(node.name.text)) {
+    errorExpressions.set(node.name.text, node.initializer);
+  }
   if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'showConnectionBanner') visibility = node.initializer;
   if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'showCachedHistoryNotice') cachedNotice = node.initializer;
   if (ts.isJsxExpression(node) && node.expression && ts.isConditionalExpression(node.expression) && node.expression.whenTrue.getText(page).includes('<ConnectionBanner')) render = node.expression;
@@ -81,7 +86,7 @@ describe('mobile files page connection banner noise budget', () => {
     const loadDirectory = vi.fn();
     const element = evaluate(render, {
       React, ConnectionBanner: 'connection-banner', showConnectionBanner, showCachedHistoryNotice,
-      status, error, bannerError: error, visibleSearchError: null, connectionIssue, deviceUnresponsive, lastSyncedAt: null, loading: false, loadDirectory,
+      status, error, bannerError: error, visibleDirectoryError: error, visibleSearchError: null, connectionIssue, deviceUnresponsive, lastSyncedAt: null, loading: false, loadDirectory,
     });
     expect(element !== null).toBe(expected);
     if (element) {
@@ -92,6 +97,34 @@ describe('mobile files page connection banner noise budget', () => {
       element.props.onSync();
       expect(loadDirectory).toHaveBeenCalledOnce();
     }
+  });
+  it.each([
+    ['[INVOKE_TIMEOUT] timed out', 'search failed', 'search'],
+    ['directory failed', 'directory failed', 'directory'],
+  ])('routes retry correctly when search fails after %s', (error, expectedError, expectedRetry) => {
+    const status = 'online';
+    const deviceUnresponsive = false;
+    const bindings = { error, resolveVisibleConnectionError, deviceUnresponsive, searchOpen: true, searchReady: true, searchError: 'search failed' };
+    const visibleDirectoryError = errorExpressions.has('visibleDirectoryError')
+      ? evaluate(errorExpressions.get('visibleDirectoryError'), bindings) : error;
+    const visibleSearchError = evaluate(errorExpressions.get('visibleSearchError'), bindings);
+    const bannerError = evaluate(errorExpressions.get('bannerError'), { error, visibleDirectoryError, visibleSearchError });
+    const connectionIssue = null;
+    const showConnectionBanner = evaluate(visibility, { useShowConnectionBanner, status, bannerError, connectionIssue, deviceUnresponsive });
+    const loadDirectory = vi.fn();
+    const setSearchRetry = vi.fn();
+    const element = evaluate(render, {
+      React, ConnectionBanner: 'connection-banner', showConnectionBanner, showCachedHistoryNotice: false,
+      status, error, bannerError, visibleDirectoryError, visibleSearchError, connectionIssue, deviceUnresponsive,
+      lastSyncedAt: null, loading: false, loadDirectory, setSearchRetry,
+    });
+    expect(element?.props.error).toBe(expectedError);
+    element.props.onSync();
+    if (expectedRetry === 'search') {
+      expect(setSearchRetry).toHaveBeenCalledOnce();
+      expect(setSearchRetry.mock.calls[0][0](0)).toBe(1);
+    } else expect(setSearchRetry).not.toHaveBeenCalled();
+    expect(loadDirectory).toHaveBeenCalledTimes(expectedRetry === 'directory' ? 1 : 0);
   });
   it('keeps the footer realtime-sync hint available independently of the banner', () => {
     const t = (key: string) => key;
