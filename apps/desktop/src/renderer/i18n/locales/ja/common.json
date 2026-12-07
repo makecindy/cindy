@@ -1786,6 +1786,8 @@
     },
     "detail": {
       "balanceCaption": "残高",
+      "allowanceCredits": "{{remaining}} / {{total}} クレジット",
+      "allowanceTokens": "{{remaining}} / {{total}} トークン",
       "quotaCaption": "今期のクォータ残り",
       "apiKey": "API Key",
       "subscription": "サブスクリプション",

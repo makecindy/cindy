@@ -242,12 +242,15 @@ afterEach(() => {
 
 // Production Desktop resolver: a full display-only quota is not evidence that
 // the model key is exhausted (#14976), through either overview snapshot path.
-it.each(['routing', 'display'] as const)('does not route on Bailian display quota (%s)', async snapshot => {
+it.each([
+  ['bailian-personal', 'routing'], ['bailian-personal', 'display'],
+  ['qianfan-personal', 'routing'], ['qianfan-personal', 'display'],
+] as const)('does not route on %s display quota (%s)', async (family, snapshot) => {
   const now = Date.now();
   host.route = { ...route, strategy: 'order' };
   const source: MenubarSubscriptionInput = {
     kind: 'subscription', id: sources[0], providerId: sources[0],
-    family: 'bailian-personal', brand: 'Bailian', logoSvg: '', account: null, plan: null,
+    family, brand: family, logoSvg: '', account: null, plan: null,
     windows: [{ kind: 'period', label: null, usedPercent: 100, resetsAtMs: now + 86_400_000, windowMinutes: 43_200 }],
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
   };
