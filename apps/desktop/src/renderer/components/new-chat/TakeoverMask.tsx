@@ -20,6 +20,7 @@ import { RadioTower, Undo2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { isHostImProvider } from '../../../shared/imClientControl';
 
 interface TakeoverMaskProps {
   sessionId: string;
@@ -37,7 +38,7 @@ function maskUserId(userId: string | null, fallback: string): string {
   return `…${userId.slice(-6)}`;
 }
 
-export function TakeoverMask({ sessionId, channel, userId, displayName }: TakeoverMaskProps) {
+export function TakeoverMask({ sessionId, channel, userId, displayName, unavailable }: TakeoverMaskProps & { unavailable?: boolean }) {
   const { t } = useTranslation();
   const [revoking, setRevoking] = useState(false);
   const channelLabels: Record<string, string> = {
@@ -46,15 +47,19 @@ export function TakeoverMask({ sessionId, channel, userId, displayName }: Takeov
   const channelLabel = channelLabels[channel] ?? channel;
   // 真实姓名优先 — main 端通过 channel 通讯录 API 取到的; 没取到走 open_id 末尾兜底。
   const userLabel = displayName?.trim() || maskUserId(userId, t('newChat.takeoverMask.remoteUser'));
+  const clientMode = window.electronAPI.hostClientMode === true;
+  const desktopOnly = clientMode && !isHostImProvider(channel);
 
   const handleRevoke = async () => {
-    if (revoking) return;
+    if (revoking || unavailable || clientMode) return;
     setRevoking(true);
     try {
       await window.electronAPI.binding.revoke(sessionId);
       // 不需要本地更新 state — main 端 onChange 会广播, useSessionBinding 重拉
       // attached=false, CCAgentSessionView 自然换回 ChatInput, 这个组件 unmount.
     } catch {
+      // Leave the mask in place when the embedded runtime refuses the action.
+    } finally {
       setRevoking(false);
     }
   };
@@ -79,14 +84,14 @@ export function TakeoverMask({ sessionId, channel, userId, displayName }: Takeov
         </div>
         <div className="flex flex-col gap-0.5">
           <div className="text-14 font-medium leading-tight text-[var(--msg-assistant-text)]">
-            {t('newChat.takeoverMask.heading', { user: userLabel, channel: channelLabel })}
+            {unavailable ? t('newChat.takeoverMask.bindingUnavailable') : t('newChat.takeoverMask.heading', { user: userLabel, channel: channelLabel })}
           </div>
-          <div className="text-12 font-normal leading-tight text-[var(--workingdir-text)]">
-            {t('newChat.takeoverMask.subtitle')}
-          </div>
+          {!unavailable && <div className="text-12 font-normal leading-tight text-[var(--workingdir-text)]">
+            {t(desktopOnly ? 'newChat.takeoverMask.desktopOnly' : clientMode ? 'newChat.takeoverMask.revokeUnavailable' : 'newChat.takeoverMask.subtitle')}
+          </div>}
         </div>
       </div>
-      <Button
+      {!unavailable && !clientMode && <Button
         variant="secondary"
         size="md"
         compact
@@ -100,7 +105,7 @@ export function TakeoverMask({ sessionId, channel, userId, displayName }: Takeov
         <Undo2 size={14} />
         {/* relative top-[2px]: 中文字面视觉中心略偏上, 下移 2px 跟 icon 视觉对齐 */}
         <span className="relative top-[2px]">{t('newChat.takeoverMask.revoke')}</span>
-      </Button>
+      </Button>}
     </div>
   );
 }

@@ -234,6 +234,11 @@ export class RemoteExecutor {
     return this.shell.stopBackgroundTask(taskId);
   }
 
+  /** 本执行器后台命令(运行中或已结束、尚未清理)的输出文件；不属于本执行器时返回 undefined。 */
+  findBackgroundTaskOutputFile(taskId: string): string | undefined {
+    return this.shell.findBackgroundTaskOutputFile(taskId);
+  }
+
   /** 远端重连后需同步给模型的本机后台命令摘要。 */
   listLocalBackgroundJobsForReconnectNotice(): LocalBackgroundJobReconnectSummary[] {
     return this.shell.listLocalBackgroundJobsForReconnectNotice();
@@ -621,9 +626,13 @@ export class RemoteExecutor {
     const cwd = await this.shell.resolveCwd();
     await this.authorizeTool({ kind: 'exec', command, cwd }, signal);
     const timeout = optionalNumber(args, 'timeout');
+    // Agent 给命令写的一句话说明:后台任务列表用它当标题,命令原文另行保留。
+    const label = typeof args.description === 'string' && args.description.trim()
+      ? args.description.trim()
+      : undefined;
     try {
       const result = args.run_in_background === true
-        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout)
+        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout, label)
         : await this.shell.run(command, cwd, timeout, signal);
       return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
     } finally {

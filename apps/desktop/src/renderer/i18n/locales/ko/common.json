@@ -10741,27 +10741,7 @@
         "downloadExplanation": "누적 다운로드 URL 요청 수입니다. 패키지 URL 발급 성공마다 1회로 집계하며 업데이트, 재설치, 새 URL을 요청하는 재시도도 포함합니다. 설치 완료 횟수가 아닙니다.",
         "downloadsValue": "{{value}} 다운로드",
         "usesValue": "{{value}} 사용",
-        "usesExplanation": "허용된 공유 범위의 모든 버전에서 누적된 도구 호출 수입니다.",
-        "author": {
-          "title": "활성 기기",
-          "average": "최근 7일 일평균",
-          "caption": "날짜는 UTC 기준입니다. 한 기기가 여러 항목에 포함될 수 있습니다. 전체 수에는 기기당 하루에 한 번만 집계됩니다.",
-          "kind": "항목",
-          "below_minimum": "5 미만",
-          "suppressed": "숨김",
-          "unavailable": "데이터 없음",
-          "kinds": {
-            "total": "전체",
-            "tool": "도구 호출",
-            "execution": "실행",
-            "main-view": "플러그인 페이지",
-            "panel": "사이드 패널",
-            "task-view": "작업 페이지",
-            "card-action": "카드 동작",
-            "control-point": "제어 지점",
-            "engine-turn": "엔진 턴"
-          }
-        }
+        "usesExplanation": "허용된 공유 범위의 모든 버전에서 누적된 도구 호출 수입니다."
       },
       "contribution": {
         "unreadReview": "새 처리 결과가 있습니다",
@@ -12913,7 +12893,32 @@
       "back": "뒤로",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "진행 상황 정보가 아직 없습니다"
+      "noProgress": "진행 상황 정보가 아직 없습니다",
+      "serviceRunning": "상주 서비스 · 실행 중",
+      "exitCode": "종료 코드 {{code}}",
+      "duration": "소요 시간 {{duration}}",
+      "startedAt": "시작",
+      "endedAt": "종료",
+      "lastOutput": "마지막 출력",
+      "ago": "{{time}} 전",
+      "outputSize": "출력 크기",
+      "runsOn": "{{name}}에서 실행 중",
+      "serviceUrlHint": "출력에서 찾은 로컬 주소",
+      "openInSidebar": "사이드바에서 열기",
+      "command": "명령",
+      "output": "출력",
+      "outputUpdated": "{{time}} 전 업데이트",
+      "finalOutput": "최종 결과",
+      "wrap": "줄 바꿈",
+      "revealOutput": "폴더에서 전체 출력 보기",
+      "truncated": "마지막 {{limit}}만 표시 · 전체 출력 {{size}}",
+      "jumpToLatest": "최신으로 이동",
+      "locateInChat": "대화에서 위치 보기",
+      "viewInChat": "대화에서 보기",
+      "hintWork": "끝나면 {{appName}}이(가) 자동으로 작업을 이어갑니다",
+      "hintService": "서비스는 스스로 종료되지 않습니다",
+      "hintEnded": "{{appName}}이(가) 이 결과를 받았습니다",
+      "outputUnavailableTitle": "출력을 볼 수 없음"
     },
     "resourceUsage": {
       "sections": {
@@ -16928,6 +16933,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "이 창에서는 제어권을 되찾을 수 없습니다.",
+      "desktopOnly": "작업 인수 및 반환은 데스크톱 모드에서 사용할 수 있습니다.",
+      "bindingUnavailable": "인수 상태를 일시적으로 확인할 수 없습니다.",
       "remoteUser": "원격 사용자",
       "channels": {
         "feishu": "Feishu"
@@ -18163,6 +18171,35 @@
       "remoteStopUnsupported": "원격 컴퓨터의 {{appName}} 버전이 오래되어 여기에서 백그라운드 작업을 중지할 수 없습니다. 업데이트 후 다시 시도해 주세요",
       "remoteStopUnreachable": "원격 컴퓨터가 지금 응답하지 않아 백그라운드 작업을 중지하지 못했습니다. 잠시 후 다시 시도해 주세요"
     },
+    "backgroundCommands": {
+      "title": "백그라운드 명령",
+      "viewTooltip": "백그라운드 명령 보기",
+      "workingCount_one": "{{count}}개 작업 중",
+      "workingCount_other": "{{count}}개 작업 중",
+      "serviceCount_one": "서비스 {{count}}개",
+      "serviceCount_other": "서비스 {{count}}개",
+      "openInPanel": "패널에서 보기",
+      "groupWork": "작업 중",
+      "groupService": "상주 서비스",
+      "service": "상주 서비스",
+      "outputAgo": "{{time}} 전 출력",
+      "stalled": "{{time}} 동안 새 출력 없음",
+      "expand": "자세히 보기",
+      "collapse": "접기",
+      "stop": "이 명령 중지",
+      "copyCommand": "명령 복사",
+      "copyOutput": "출력 복사",
+      "copied": "복사됨",
+      "openService": "사이드바 브라우저에서 {{url}} 열기",
+      "serviceOnOtherComputer": "이 주소는 명령을 실행 중인 컴퓨터의 주소라서 여기에서는 열 수 없습니다",
+      "footerWork": "명령이 끝나면 {{appName}}이(가) 이 작업을 자동으로 이어서 진행합니다",
+      "footerMixed": "작업 명령이 끝나면 {{appName}}이(가) 자동으로 계속합니다. 서비스는 중지할 때까지 계속 실행됩니다",
+      "footerService": "작업은 끝났지만 서비스가 아직 실행 중입니다. 필요 없으면 중지해 포트와 리소스를 해제하세요",
+      "outputUnavailable": "지금은 이 명령의 출력을 읽을 수 없습니다",
+      "outputUnavailableRemote": "다른 컴퓨터의 출력을 볼 수 없습니다. 상대 컴퓨터의 {{appName}} 버전이 오래되었을 수 있으니 업데이트하면 볼 수 있습니다",
+      "outputUnavailableEnded": "명령이 끝나 이번 출력은 더 이상 읽을 수 없습니다",
+      "outputCleaned": "출력 파일이 정리되었습니다"
+    },
     "interruptedBanner": {
       "text": "실행 중에 앱이 종료되어 작업이 중단되었습니다.",
       "continueAction": "작업 계속",
@@ -18748,13 +18785,6 @@
       "openInCurrentWindow": "현재 창에서 열기",
       "locateProject": "프로젝트로 이동",
       "shiftClick": "Shift+클릭"
-    },
-    "pluginRecommendation": {
-      "title": "추천 플러그인",
-      "install": "{{name}} 설치",
-      "mute": "다시 추천하지 않기",
-      "muteNamed": "{{name}} 다시 추천하지 않기",
-      "installed": "설치됨"
     },
     "ghostSummon": {
       "directiveLabel": "모델에 추가된 지시문",
