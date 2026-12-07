@@ -5,6 +5,7 @@ import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectF
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
 
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { toast } from '@/lib/toast';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -3085,6 +3086,33 @@ describe('CreateWorkerPopover execution device', () => {
       .toEqual([['mac-mini', 'local-db:recent-workdirs:list', []]]);
   });
 
+  it('does not refresh recent projects after control is removed before the device directory catches up', async () => {
+    mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
+    remoteProjectsStore.setDeviceSessions('mac-mini', 'Mac mini', []);
+    onTestFinished(() => remoteProjectsStore.clear());
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:orca:execution-devices') return listExecutionDevices();
+      if (channel === 'local-db:recent-workdirs:list') return [{ path: '/c/recent', lastUsedAt: '2026-12-07', exists: true }];
+      return undefined;
+    });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    render(<CreateWorkerPopover open deviceId="controlled-pc" executionDevicesEnabled onClose={vi.fn()} onCreate={vi.fn()} />);
+    await openMoreSettings();
+    const device = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(device, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    const reads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list');
+    await waitFor(() => expect(reads()).toHaveLength(1));
+    // The control event removes the mirror synchronously; directory refresh is asynchronous.
+    await act(async () => remoteProjectsStore.removeDevice('mac-mini'));
+    expect(reads()).toHaveLength(1);
+    // Confirmed restoration permits the ordinary refresh, exactly once.
+    await act(async () => remoteProjectsStore.setDeviceSessions('mac-mini', 'Mac mini', []));
+    await waitFor(() => expect(reads()).toHaveLength(2));
+    await act(async () => {});
+    expect(reads()).toHaveLength(2);
+  });
+
   it('falls back to the original directory field after an old computer rejects the list query', async () => {
     const invoke = vi.fn(async (_device: string, _channel: string) => { throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported'); });
     Object.assign(window.electronAPI, { deviceLink: { invoke } });
@@ -3162,8 +3190,12 @@ describe('CreateWorkerPopover execution device', () => {
     const device = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
     fireEvent.keyDown(device, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    // Radix returns focus asynchronously when the device menu closes. Wait for
+    // that handoff before opening the next popover, as a real user would.
+    await waitFor(() => expect(document.activeElement).toBe(device));
     fireEvent.click(screen.getByRole('button', { name: 'orca.workerProject.label' }));
     fireEvent.click(await screen.findByRole('button', { name: /project-a/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'orca.workerProject.label' }).textContent).toContain('project-a'));
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini', workingDir: '/local-recent/project-a' });

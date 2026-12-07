@@ -20,6 +20,7 @@ import {
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { toast } from '@/lib/toast';
 import { remoteWorkerProjectFailure } from './collaborationErrors';
 import type { WorkerWorktreeRequest } from '../../../shared/orca-worker-project';
@@ -35,7 +36,7 @@ import { useModelRouteDevices, type ModelRouteDevices } from '@/hooks/useModelRo
 import { useSelectableDevices, type SelectableDevice } from '@/hooks/useControllableDevices';
 import { resolveActivePluginEngine, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { Check, ChevronDown, CircleAlert, Folder, MessageCircle, Plus, TriangleAlert, X } from 'lucide-react';
@@ -3166,7 +3167,13 @@ function RemoteExecutionProjectReader({
   deviceName: string | null;
   onChange: (snapshot: ExecutionProjectSnapshot) => void;
 }) {
-  const { projects, status, loading } = useDeviceLinkProjects(deviceId, deviceName, true);
+  // Control revocation removes the mirror before the shared device directory's
+  // asynchronous refresh settles. Do not treat that invalidation as a reconnect.
+  const controlRemoved = useSyncExternalStore(
+    remoteProjectsStore.subscribe,
+    () => remoteProjectsStore.wasDeviceExplicitlyRemoved(deviceId),
+  );
+  const { projects, status, loading } = useDeviceLinkProjects(deviceId, deviceName, !controlRemoved);
   useEffect(() => {
     onChange({ scope, projects, status, loading });
   }, [scope, projects, status, loading, onChange]);
