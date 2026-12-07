@@ -24,9 +24,6 @@ import {
 import { fontWeight, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** Eligibility only. ConnectionBanner owns the shared three-second display delay,
- * including screens that mount the component unconditionally. Phone-side network
- * outages, reconnects, and unresponsive probes stay optimistic (silent). */
 export function useShowConnectionBanner(
   status: DeviceLinkStatus,
   error: string | null,
@@ -64,12 +61,9 @@ export function ConnectionBanner({
   status: DeviceLinkStatus;
   loading: boolean;
   density?: 'default' | 'compact';
-  /** 当前关联设备熔断 open(电脑端未响应);仅用于过滤陈旧 error 快照，不单独弹窗打扰用户 */
   deviceUnresponsive?: boolean;
   error: string | null;
-  /** Request owners with local retry (e.g. history pagination) can opt out of connection recovery. */
   requestErrorAutoRecovering?: boolean;
-  /** 连接层失败原因(useDeviceLink().connectionIssue);只有阻塞类问题会展示 */
   issue?: DeviceLinkConnectionIssue | null;
   lastSyncedAt: number | null;
   onSync(): void;
@@ -82,11 +76,9 @@ export function ConnectionBanner({
   const network = useLocalNetworkStatus();
   const networkUnavailable = network === 'unavailable';
   const active = useShowConnectionBanner(status, error, issue, deviceUnresponsive);
-  // 只有手机自身有网且链路在线时的 cachedOnly 才代表确认对方电脑离线。
   const deviceDisconnected = !networkUnavailable && status === 'online' && cachedOnly;
   const visible = useDelayedConnectionNotice(deviceDisconnected || active);
   const activeIssue = status !== 'online' && isBlockingConnectionIssue(issue) ? issue : null;
-  // This phone was removed on the official network: the action is to rejoin, not to resync.
   const rejoin = useMobileDeviceRejoin(networkUnavailable ? null : activeIssue);
   const showUnresponsive = false;
   const effectiveError = resolveVisibleConnectionError(error, deviceUnresponsive);
@@ -165,7 +157,6 @@ export function ConnectionBanner({
   );
 }
 
-/** Shared by the Home connection row and detail banners; never a press target. */
 export function ConnectionRecoveryProgress() {
   const { colors } = useTheme();
   const reduceMotion = useReduceMotionEnabled();
@@ -186,7 +177,6 @@ export function ConnectionRecoveryProgress() {
   </View>;
 }
 
-/** 「重新加入」 for this removed phone; shared by detail banners and the Home connection row. */
 export function ConnectionRejoinButton({ busy, onPress }: { busy: boolean; onPress(): void }) {
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();

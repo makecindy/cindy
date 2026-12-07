@@ -5,7 +5,6 @@ import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
 import { fetchProviderModels, readLimitedBody } from '../maker-host/provider-model-fetch.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 
-// A loopback client identifier documented by Magpie, never an upstream provider credential.
 export const MAGPIE_CLIENT = 'magpie-cindy';
 
 async function localPort(): Promise<number> {

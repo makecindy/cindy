@@ -1,15 +1,3 @@
-/**
- * registerMakerPlanWriteIpc — maker:write-plan-file
- *
- * 把 ExitPlanMode 卡片里编辑的 plan 落盘。Stage 2 C1: 从 bootstrap-electron
- * 'cc-agent:plan-file-write' 搬过来, 改名 maker:* 前缀; 路径校验逻辑完全等价。
- *
- * 安全约束 (与老 handler 一致):
- *   - planFilePath 必须是绝对路径
- *   - normalize 后不允许 .. 段 (路径穿越)
- *   - 仅允许 .md 扩展名 (ExitPlanMode 永远是 Markdown)
- */
-
 import { ipcMain } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';

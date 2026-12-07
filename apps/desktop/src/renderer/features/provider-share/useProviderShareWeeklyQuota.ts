@@ -15,8 +15,6 @@ import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import type { ProviderShareInsights } from '../../../shared/providerShareInsights';
 import { useProviderShareReceived } from './providerShareStore';
 
-// Popovers may retain their children during the closing animation. Stop reads at close,
-// while directly mounted model lists remain eligible for viewing.
 export const ProviderShareQuotaViewingContext = createContext(true);
 
 function shareIdentity(share: ProviderShareReceived | undefined): string {
@@ -108,8 +106,6 @@ function entryFor(shareId: string, identity: string, hostOnline: boolean): Entry
     entries.set(key, entry);
   } else if (entry.hostOnline !== hostOnline) {
     entry.hostOnline = hostOnline;
-    // A healthy direct path keeps rechecking permissions on schedule. Only
-    // an empty quota view can wait for a staggered retry after relay recovery.
     entry.readNotBefore = hostOnline && !entry.quota && !entry.pending
       ? Math.max(Date.now(), entry.lastRead + RECHECK_MS) + 500 + Math.floor(Math.random() * 1_500)
       : 0;
@@ -117,8 +113,6 @@ function entryFor(shareId: string, identity: string, hostOnline: boolean): Entry
   return entry;
 }
 
-// This observer lives above the directory's changing provider-reader tree. A rail
-// remount may reuse its entry, but actually closing/unmounting the picker clears it.
 export function useProviderShareQuotaViewing(viewing: boolean): void {
   useEffect(() => {
     const clearUnused = () => {
@@ -136,7 +130,6 @@ export function useProviderShareQuotaViewing(viewing: boolean): void {
   }, [viewing]);
 }
 
-/** Mounted rail only: read permission + quota, never request or retain usage history. */
 export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuota | null {
   useOptionalAuthUser();
   const viewing = useContext(ProviderShareQuotaViewingContext);
@@ -224,7 +217,6 @@ export function useProviderShareWeeklyQuota(deviceId: string): ProviderWeeklyQuo
       document.removeEventListener('visibilitychange', visibility);
       entry.listeners.delete(notify);
       if (!entry.listeners.size) {
-        // Briefly bridge directory remounts; do not retain unused snapshots forever.
         entry.expiry = setTimeout(() => {
           clear(entry);
           const key = JSON.stringify([entry.owner.dataOwnerId, shareId]);

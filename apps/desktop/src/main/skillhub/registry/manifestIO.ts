@@ -1,7 +1,3 @@
-/**
- * manifestIO.ts — 纯文件 IO，不感知业务语义。
- * 所有错误统一包装为 RegistryError，上层调用方决定是否吞掉。
- */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,11 +23,6 @@ export async function ensureRoot(): Promise<void> {
   await fs.promises.mkdir(manifestsRoot(), { recursive: true });
 }
 
-/**
- * strict is for paths that will write back: only ENOENT means "absent". A damaged file must stop
- * the caller (the registry keeps the original instead of replacing it with a partial view);
- * display-only reads keep degrading to null.
- */
 export async function readFile(skillName: string, options: { strict?: boolean } = {}): Promise<StoredManifest | null> {
   const filePath = manifestPath(skillName);
   try {
@@ -66,11 +57,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * Shape checks for a manifest that is about to be rewritten. Released clients only ever wrote
- * schemaVersion 1 and the optional fields the migration fills in; anything else is stopped so a
- * damaged file (or a damaged backup) is kept instead of being replaced by a partial view.
- */
 export function assertStoredManifestShape(manifest: unknown, source: string): void {
   if (!isPlainRecord(manifest)) throw new RegistryError('REGISTRY_CORRUPTED', `manifest ${source} is not an object`);
   if (manifest.schemaVersion !== 1) {
@@ -105,7 +91,6 @@ function lstatRegistryPath(file: string): fs.BigIntStats | undefined {
   }
 }
 
-/** The profile directory may be an alias. Its registry directories and entries may not. */
 export function assertRegistryPath(file: string): void {
   const parents = [path.dirname(path.dirname(file)), path.dirname(file)];
   for (const parent of parents) {
@@ -127,7 +112,7 @@ export function writeGuardedManifest(file: string, manifest: StoredManifest, che
     assertRegistryPath(file);
     renameSyncWithRetry(temporary, file, true);
   } finally {
-    try { fs.unlinkSync(temporary); } catch { /* The file was already renamed or only our stage remains. */ }
+    try { fs.unlinkSync(temporary); } catch { }
   }
 }
 
@@ -139,7 +124,6 @@ export async function writeFileAtomic(skillName: string, manifest: StoredManifes
     await fs.promises.writeFile(tmp, JSON.stringify(manifest, null, 2), 'utf-8');
     await fs.promises.rename(tmp, dest);
   } catch (err) {
-    // 清理临时文件（忽略失败）
     await fs.promises.unlink(tmp).catch(() => {});
     throw new RegistryError('REGISTRY_IO_FAILED', `写入 ${dest} 失败: ${String(err)}`, err);
   }
@@ -151,7 +135,7 @@ export async function unlinkFile(skillName: string): Promise<void> {
     await fs.promises.unlink(filePath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return; // 不存在 → no-op
+    if (code === 'ENOENT') return;
     throw new RegistryError('REGISTRY_IO_FAILED', `删除 ${filePath} 失败: ${String(err)}`, err);
   }
 }
@@ -163,7 +147,7 @@ export async function listAllFiles(): Promise<Array<{ skillName: string; manifes
     entries = await fs.promises.readdir(root, { withFileTypes: true });
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return []; // 目录还没创建过
+    if (code === 'ENOENT') return [];
     throw new RegistryError('REGISTRY_IO_FAILED', `读取 manifests 目录失败: ${String(err)}`, err);
   }
 
@@ -172,7 +156,6 @@ export async function listAllFiles(): Promise<Array<{ skillName: string; manifes
       .filter((e) => e.isFile() && e.name.endsWith('.json'))
       .map(async (e) => {
         const skillName = e.name.slice(0, -'.json'.length);
-        // 文件名不通过 sanitizeSkillName → 跳过 + 记日志
         try {
           sanitizeSkillName(skillName);
         } catch {

@@ -27,7 +27,6 @@ vi.mock('node:net', () => {
     default: {
       Socket: class MockSocket extends EventEmitter {
         connect() {
-          // Simulate "port not in use" — no pre-existing server
           process.nextTick(() => this.emit('error', new Error('ECONNREFUSED')));
           return this;
         }
@@ -441,7 +440,6 @@ emulator-5554 device product:sdk_gphone64_arm64 model:Pixel_8 device:emu transpo
       expect(args).toEqual(['kill-server']);
       expect(options).toMatchObject({ detached: true, stdio: 'ignore' });
 
-      // 幂等:第二次 dispose 不再 spawn。
       disposeAndroidAdb();
       expect(spawnMock.mock.calls.length).toBe(callsBefore + 1);
     } finally {
@@ -467,7 +465,6 @@ emulator-5554 device product:sdk_gphone64_arm64 model:Pixel_8 device:emu transpo
     mockAdbSpawn({ stdout: 'Android Debug Bridge version 1.0.41\n' });
     mockAdbSpawn({ stdout: 'List of devices attached\n' });
 
-    // Simulate: server was already on 5037 before we used adb
     setServerPreExistedForTest(true);
 
     try {
@@ -477,7 +474,6 @@ emulator-5554 device product:sdk_gphone64_arm64 model:Pixel_8 device:emu transpo
       spawnMock.mockImplementation(() => ({ unref: vi.fn() }));
       disposeAndroidAdb();
 
-      // Should NOT have spawned kill-server since server pre-existed
       expect(spawnMock.mock.calls.length).toBe(callsBefore);
     } finally {
       platformSpy.mockRestore();
@@ -511,8 +507,6 @@ emulator-5554 device product:sdk_gphone64_arm64 model:Pixel_8 device:emu transpo
       if (originalResourcesPath) {
         Object.defineProperty(process, 'resourcesPath', originalResourcesPath);
       } else {
-        // Electron 类型把 resourcesPath 声明为必选,交叉类型无法把它变回可选;
-        // 断言成独立对象类型才能让 delete 通过 TS2790 检查。
         delete (process as { resourcesPath?: string }).resourcesPath;
       }
     }
@@ -551,8 +545,6 @@ emulator-5554 device product:sdk_gphone64_arm64 model:Pixel_8 device:emu transpo
       if (originalResourcesPath) {
         Object.defineProperty(process, 'resourcesPath', originalResourcesPath);
       } else {
-        // Electron 类型把 resourcesPath 声明为必选,交叉类型无法把它变回可选;
-        // 断言成独立对象类型才能让 delete 通过 TS2790 检查。
         delete (process as { resourcesPath?: string }).resourcesPath;
       }
     }

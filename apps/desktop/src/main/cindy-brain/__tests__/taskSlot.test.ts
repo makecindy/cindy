@@ -9,8 +9,6 @@ import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { ensurePluginTaskApproval } from '../taskCapability.js';
 
 describe('plugin task pipe', () => {
-  // PR #10988: new project-only callers had no route into the existing target consent UI.
-  // The prior grant tests started already approved. One real project request, unit tier.
   it.each(['allow', 'deny', 'owner-change'] as const)('requests first-use project consent and handles %s', async decision => {
     const pending = { ...ghost, manifest: { ...ghost.manifest, agent: { tasks: true, targets: true } }, targetCapabilityApproved: undefined } as InstalledGhost;
     let active = true;
@@ -28,15 +26,12 @@ describe('plugin task pipe', () => {
     expect(handler).toHaveBeenCalledTimes(decision === 'allow' ? 1 : 0);
     expect(approve).toHaveBeenCalledTimes(decision === 'allow' ? 1 : 0);
   });
-  // Shared project metadata and directory access must not expand an old tasks-only grant.
-  // Existing cases only covered own-task routes. Real page API and pipe; one project request. Unit.
   it('gates shared IM projects on existing target consent and rejects competing overrides', async () => {
     const handler = vi.fn(async () => ({ accepted: true }));
     const approved = { ...ghost, manifest: { ...ghost.manifest, agent: { tasks: true, targets: true } }, targetCapabilityApproved: true } as InstalledGhost;
     let current = ghost;
     const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'p' }),
       send: payload => handlePluginTaskRequest('p', payload, { getGhost: () => current, handler, isCurrent: () => true }) });
-    // 2026-11-18: per-conversation settings and the loosening dialog sit behind the same consent.
     const requests = [
       { type: 'tasks-request', kind: 'imProjects' },
       { type: 'tasks-request', kind: 'create', requestKey: 'project', title: 'Group', imProject: 'chat' },
@@ -55,7 +50,6 @@ describe('plugin task pipe', () => {
       await expect(page.api.tasks[kind]!(args)).resolves.toEqual({ accepted: true });
     }
     expect(handler).toHaveBeenCalledTimes(6);
-    // A conversation override is only meaningful inside a shared project and carries no other authority.
     for (const imOverride of [{ permissionMode: 'plan' }, { workingDir: '/elsewhere' }, { permissionGrant: '../grant' },
       { route: { ...requests[0], model: 'x' } }])
       expect(validPluginTaskRequest({ ...requests[5], imOverride })).toBe(false);
@@ -65,9 +59,6 @@ describe('plugin task pipe', () => {
     for (const field of [{ permissionMode: 'bypassPermissions' }, { isolatedWorkspace: true }, { callId: 'call' }])
       expect(validPluginTaskRequest({ ...requests[1], ...field })).toBe(false);
   });
-  // User regression: the Host picker returned a valid remote selection that tasks.create/setModel
-  // rejected. Exercise the actual pipe, including its capability discovery; existing cases only
-  // passed local routes. Minimum input: the same route on a paired computer or share. Tier: unit.
   it.each(['other-computer', 'share:provider'])('preserves the execution source %s in create and setModel', async agentDeviceId => {
     const handler = vi.fn(async () => ({ accepted: true }));
     const deps = { getGhost: () => ghost, handler, isCurrent: () => true };
@@ -83,9 +74,6 @@ describe('plugin task pipe', () => {
       }
     }
     expect(await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps))
-      // runPreview is the feature flag plugins check before reading getRun().preview (2026-11-17).
-      // imProjectRestore advertises archived IM task restoration via followImProject (2026-11-30).
-      // teamWorkerPermissions / fullAccessWriteRequest gate the evaluation permission modes (2026-12-06).
       .toMatchObject({ ok: true, data: { remoteRoutes: true, runPreview: true, imProjectRestore: true,
         teamWorkerPermissions: true, fullAccessWriteRequest: true } });
   });
@@ -102,8 +90,6 @@ describe('plugin task pipe', () => {
     expect(projectPersistedAgentFacingUserText(persisted)).toBe(message.text);
     expect(buildPluginMessage('Legacy text', undefined, 'Attached context')).toEqual({ text: 'Legacy text' });
   });
-  // unit: Ping exposed capture diagnostics as prose and pinned every new task to
-  // an emote label. Existing cases never exercised independent context/title mode.
   it('accepts bounded separate context and explicit automatic naming without weakening legacy requests', () => {
     const create = { type: 'tasks-request', kind: 'create', requestKey: 'new' };
     expect(validPluginTaskRequest({ ...create, autoTitle: true })).toBe(true);
@@ -115,8 +101,6 @@ describe('plugin task pipe', () => {
     expect(validPluginTaskRequest({ ...send, context: { system: 'not allowed' } })).toBe(false);
     expect(validPluginTaskRequest({ ...send, context: 'x'.repeat(32769) })).toBe(false);
   });
-  // unit: message-source.md「插件转发的 IM 消息」(2026-11-16). tasks.send gains an optional relay that the
-  // pipe must bound exactly (no extra keys at any level) and advertise; targets.send stays unchanged.
   it('accepts a bounded tasks.send relay, advertises it, and rejects every other shape', async () => {
     const send = { type: 'tasks-request', kind: 'send', taskId: 'task', requestKey: 'send', expectedRevision: 1, text: '发布时间定了吗？' };
     const relay = { platform: 'wechat', chatType: 'group', chatName: '产品群', sender: { id: 'wxid_a', name: 'Chris', isOwner: false } };
@@ -142,10 +126,7 @@ describe('plugin task pipe', () => {
     expect(await handlePluginTaskRequest('p', { ...send, relay: { ...relay, extra: 1 } }, deps))
       .toMatchObject({ ok: false, error: { code: 'INVALID_REQUEST' } });
     expect(handler).toHaveBeenCalledOnce();
-    // Only tasks.send accepts relay.
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'create', requestKey: 'new', title: 'T', relay })).toBe(false);
-    // plugin-agent-tasks.md「后续轮次」(2026-11-25): the follow-up opt-in is advertised and only `true`
-    // passes the pipe (an old Host rejects the key, so plugins must check the capability first).
     expect(await handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps))
       .toMatchObject({ ok: true, data: { followUps: true } });
     expect(validPluginTaskRequest({ ...send, relay, followUps: true })).toBe(true);
@@ -164,8 +145,6 @@ describe('plugin task pipe', () => {
     expect(isPluginTeamPlanWithinBudget({task:'\n'.repeat(room)})).toBe(false);
   });
   const ghost = { enabled: true, taskCapabilityApproved: true, approval: {state:'approved', revision:'r'}, manifest: { agent: { tasks: true } } } as InstalledGhost;
-  // unit: the creation API must accept a permission choice, without accepting a
-  // grant or a permission change on existing tasks. Legacy tests only omitted it.
   it('advertises and forwards supported creation permissions without granting authority', async () => {
     const handler = vi.fn(async () => ({ taskId: 'created' }));
     const deps = { getGhost: () => ghost, handler, isCurrent: () => true };
@@ -252,8 +231,6 @@ it('write access can only ask the host for a task, never supply a permission gra
  }
 });
 
-// Policy change (evaluation permission modes): startTeam may name a team-only Worker permission,
-// limited to the two Orca Worker levels; getTeam stays read-only. Unit tier.
 it('collaboration accepts only a team Worker permission on startTeam',()=>{
  for(const kind of ['startTeam','getTeam'])
   expect(validPluginTaskRequest({type:'tasks-request',kind,taskId:'own'})).toBe(true);
@@ -265,7 +242,6 @@ it('collaboration accepts only a team Worker permission on startTeam',()=>{
  expect(validPluginTaskRequest({type:'tasks-request',kind:'startTeam',taskId:'own',permissionMode:'bypassPermissions'})).toBe(false);
 });
 
-// Full access is requested through its own Host confirmation; other levels stay rejected.
 it('allows Auto and Full access requests, never plan or ask', () => {
  expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode:'auto'})).toBe(true);
  expect(validPluginTaskRequest({type:'tasks-request',kind:'requestWriteAccess',taskId:'own',mode:'bypassPermissions'})).toBe(true);
@@ -320,7 +296,6 @@ describe('background tasks (agent.hiddenTasks)', () => {
   });
 
   it('validates the archive operation shape and advertises it to every tasks plugin', async () => {
-    // Rule: archive is reversible housekeeping for a plugin's own tasks; no hiddenTasks declaration needed. tier: unit.
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'archive', taskId: 'own' })).toBe(true);
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'archive' })).toBe(false);
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'archive', taskId: 'own', hidden: true })).toBe(false);
@@ -343,7 +318,6 @@ describe('background tasks (agent.hiddenTasks)', () => {
       expect(await handlePluginTaskRequest('p', payload, deps)).toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } });
     }
     expect(handler).not.toHaveBeenCalled();
-    // hidden:false is the default and remains available to every tasks plugin.
     expect(await handlePluginTaskRequest('p', { ...create, hidden: false }, deps)).toMatchObject({ ok: true });
     expect(handler).toHaveBeenCalledTimes(1);
   });

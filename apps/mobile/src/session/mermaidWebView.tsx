@@ -8,14 +8,11 @@ import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetr
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
 
-/** 导出光栅化倍率(相对 SVG 固有尺寸;WebView 内按 canvas 上限收敛)。 */
 const EXPORT_PNG_SCALE = 3;
-/** 单次导出超时:序列化 + 解码 + 光栅化在低端机上也应远低于此。 */
 const EXPORT_TIMEOUT_MS = 10_000;
 const EXPORT_TMP_DIR_NAME = 'mermaid-export';
 
 export interface MermaidDiagramWebViewHandle {
-  /** 把当前已渲染的 SVG 光栅化为 PNG(纯 base64,无 data: 前缀);未渲染/失败 reject。 */
   exportPng(): Promise<string>;
   zoom(factor: number | "fit"): void;
 }
@@ -27,19 +24,14 @@ interface PendingExport {
 }
 
 export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
-  /** true 时去掉 chip 边框/圆角(沉浸式全屏查看器形态,图表铺满到屏幕边缘)。 */
   bare?: boolean;
-  /** true 时首屏不闪源码(干净背景等 SVG 浮现,源码仅作失败降级);详情查看器用。 */
   deferSource?: boolean;
-  /** true 时容器 flex:1 填满父级(父级须有确定高度,如详情页的 flex frame),忽略 height。 */
   fill?: boolean;
   height?: number;
   source: string;
   testID?: string;
-  /** true 时页面允许双指缩放(详情查看用;内联预览保持锁定)。 */
   zoomable?: boolean;
   active?: boolean;
-  /** Only the inline, tappable preview may release its WebView after taking a snapshot. */
   cachePreview?: boolean;
 }>(function MermaidDiagramWebView({
   active = true,
@@ -57,7 +49,6 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   const runtime = useContext(RichContentContext);
   const previewEnabled = cachePreview && !!runtime && !fill && !zoomable;
   const [width, setWidth] = useState(0);
-  // 全屏查看器(bare)铺在页面上,画布用页面底色;内联预览仍是 chip 底。
   const canvas = bare ? colors.surface : colors.surfaceChip;
   const cacheKey = JSON.stringify(['mermaid', source, mode, canvas, colors.textPrimary,
     colors.textSecondary, colors.textTertiary, width, height]);
@@ -73,7 +64,6 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   const currentKeyRef = useRef(cacheKey);
   currentKeyRef.current = active ? cacheKey : '';
   const webViewRef = useRef<WebView | null>(null);
-  // 导出任务信箱(id → promise 两端):按 id 配对回包,超时/卸载显式 reject。
   const pendingExportsRef = useRef(new Map<string, PendingExport>());
   const exportSeqRef = useRef(0);
 
@@ -102,8 +92,6 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
           reject(new Error('mermaid export timed out'));
         }, EXPORT_TIMEOUT_MS);
         pendingExportsRef.current.set(id, { resolve, reject, timer });
-        // 就绪检查:页面脚本尚未执行到导出函数定义时(极早点击),立即回传
-        // not-ready 失败,不让调用方干等 10s 超时(review P2)。
         webView.injectJavaScript(`(function () {
   if (window.__cindyMermaidExportPng) {
     window.__cindyMermaidExportPng(${JSON.stringify(id)}, ${EXPORT_PNG_SCALE});
@@ -121,7 +109,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     try {
       message = JSON.parse(event.nativeEvent.data);
     } catch {
-      return; // 非本协议回包忽略
+      return;
     }
     if (
       typeof message !== 'object' || message === null
@@ -140,7 +128,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
       return;
     }
     const pending = pendingExportsRef.current.get(id);
-    if (!pending) return; // 超时后迟到的回包丢弃
+    if (!pending) return;
     pendingExportsRef.current.delete(id);
     clearTimeout(pending.timer);
     if (ok === true && typeof base64 === 'string' && base64.length > 0) {
@@ -150,7 +138,6 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     }
   }, [active, cacheKey, previewEnabled, runtime]);
 
-  // 卸载时清空信箱:不兜底的话 exportPng promise 永不 settle。
   useEffect(() => () => {
     for (const pending of pendingExportsRef.current.values()) {
       clearTimeout(pending.timer);
@@ -159,8 +146,6 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     pendingExportsRef.current.clear();
   }, [active, source]);
 
-  // 构建完整 HTML 非平凡字符串工作——memo 掉,只有源码或主题变化才重建,
-  // 父级无关重渲染不重付。
   const html = useMemo(
     () => {
       if (!mountWebView) return '';
@@ -178,11 +163,6 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     [mountWebView, source, canvas, colors.textPrimary, colors.textSecondary, colors.textTertiary, mode, deferSource, zoomable, previewEnabled, failedKey, cacheKey],
   );
   return (
-    // 尺寸必须钉在容器上(height 或 flex:1)、WebView 用 flex:1 填满:
-    // react-native-webview 自带 flex:1(flexBasis 0),把 height 写在 WebView 自己
-    // 身上时,容器(auto 高度)在 Modal 的 flex 父链下会被 Yoga 折叠成 0 高
-    // (iOS 详情页图表区空白的根因);内联的 auto 卡片父链恰好不触发,
-    // 靠父链形态兜底不可靠。
     <View
       style={[
         bare ? styles.containerBare : styles.container,
@@ -220,12 +200,6 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   );
 });
 
-/**
- * 把导出的 PNG(base64)写进系统 cache 区的一次性临时文件,返回可分享的 file uri。
- * 契约同 downloadRemoteMediaShareTemp:只服务本次分享,OS 低存储统一回收,
- * 失败返回 null 由调用方兜底提示。base64 解码交给 legacy writeAsStringAsync
- * 原生完成(新 File API 只收 string/Uint8Array,JS 手动 atob 大图纯浪费)。
- */
 export async function writeMermaidExportPngTemp(base64: string): Promise<string | null> {
   try {
     const dir = new Directory(Paths.cache, EXPORT_TMP_DIR_NAME);
@@ -249,7 +223,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
-  // 沉浸式全屏形态:无边框无圆角,图表铺到屏幕边缘。
   containerBare: {
     backgroundColor: colors.surface,
     overflow: 'hidden',

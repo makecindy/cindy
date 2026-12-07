@@ -49,23 +49,6 @@ beforeAll(async () => {
 });
 afterAll(async () => { await rm(workerDirectory, { recursive: true, force: true }); });
 
-/** Test value: production recording lifecycle and upload projection. User-requested diagnostics
- * must preserve local evidence on failure and isolate owners. Full-file uploads retain all
- * samples while redacting recognizable secrets; restoration verifies checksums and completeness.
- * Existing log-upload tests cover logs only, not recordings/profiles. Minimal failures: concurrent
- * start/stop, a rejected upload, owner change, or one profiler frame/event with a secret field.
- * Minimal new failure: a missing chunk/marker, failed final request, or secret in a raw profile.
- * Renderer recovery gap: a completed report retains a destroyed sender; the replacement main
- * window must be able to reveal/upload it without allowing active or cross-owner takeover.
- * Review gaps: owner changes during summary save, replacement window during auto-stop,
- * and a trusted secondary renderer invoking start directly (unit, deferred I/O/windows).
- * Worker regression: upload used main-thread JSON.parse/stringify. Real bundled worker
- * tests forbid caller-thread JSON work and require unchanged input, complete samples,
- * redacted secrets and no requests after malformed input/worker exit/startup failure.
- * Bundle once per file; byte transfers and worker cleanup use the production upload entry.
- * Tier: unit, injected clocks/network/profilers; bounded files in an isolated OS temp directory.
- * Standalone Vitest run: 1.02s on Windows (2026-10-30); test execution 564ms.
- */
 function fixture() {
   let now = 1000,
     owner = 'alice:1';
@@ -167,7 +150,6 @@ describe('performance recording', () => {
       f.owner('bob:2');
       finish();
       expect((await stopping).phase).toBe('idle');
-      // A discarded result must not merely be hidden by snapshot's owner filter.
       f.owner('alice:1');
       expect(f.controller.snapshot()).toMatchObject({ phase: 'idle', reportId: null });
       await expect(f.controller.reveal()).rejects.toThrow('PRECONDITION_FAILED');
@@ -207,8 +189,6 @@ describe('performance recording', () => {
     await f.controller.start();
     destroyed = true;
     current = replacement;
-    // Native capture calls close on source destruction. The new renderer can
-    // mount while it is saving; it needs a later push without another IPC command.
     const closing = f.controller.close();
     expect(f.controller.snapshot().phase).toBe('saving');
     expect(replacementSend).toHaveBeenLastCalledWith(
@@ -221,13 +201,13 @@ describe('performance recording', () => {
       PERFORMANCE_TRACE_STATE_CHANNEL,
       expect.objectContaining({ phase: 'ready', reportId: 'ABCD-EFGH', partial: true }),
     );
-    expect(originalSend).toHaveBeenCalledTimes(2); // starting, recording only
+    expect(originalSend).toHaveBeenCalledTimes(2);
     expect(f.deps.begin).toHaveBeenCalledOnce();
     expect(f.deps.upload).not.toHaveBeenCalled();
     replacementSend.mockClear();
     trusted = false;
     publish(f.controller.snapshot());
-    current = original; // destroyed windows are never recipients
+    current = original;
     trusted = true;
     publish(f.controller.snapshot());
     current = null;
@@ -235,8 +215,6 @@ describe('performance recording', () => {
     expect(replacementSend).not.toHaveBeenCalled();
     expect(originalSend).toHaveBeenCalledTimes(2);
   });
-  // Session invalidation fires before the new generation is committed. The callback passed
-  // to native startup must already reject this old operation at that boundary.
   it('invalidates pending startup and discards the capture without saving across accounts', async () => {
     const f = fixture();
     let finish!: () => void;
@@ -259,8 +237,6 @@ describe('performance recording', () => {
     expect(f.reports).toEqual([]);
     expect(f.controller.snapshot().phase).toBe('idle');
   });
-  // Review: a close during pending begin used to return before capture.stop/save.
-  // Unit: deferred native start (success and failure), no real waits or profiler.
   it.each([false, true])(
     'waits for pending startup before closing (start fails: %s)',
     async (fails) => {
@@ -287,7 +263,6 @@ describe('performance recording', () => {
       expect(f.controller.snapshot().phase).toBe(fails ? 'idle' : 'ready');
     },
   );
-  // Retention must not let reveal recreate an expired report or remove an in-flight upload.
   it('releases completed reports for retention while protecting captures and uploads', async () => {
     const f = fixture();
     await f.controller.start();
@@ -410,8 +385,6 @@ describe('performance recording', () => {
     await expect(f.controller.reveal()).rejects.toThrow('PRECONDITION_FAILED');
     expect(f.deps.upload).not.toHaveBeenCalled();
   });
-  // Review regression: reveal must not open the old owner's files after an awaited save.
-  // The preceding owner test only switches before invocation; this unit suspends the save.
   it('rejects revealing old-owner files when the account changes during saving', async () => {
     const f = fixture();
     await f.controller.start();
@@ -454,10 +427,6 @@ describe('performance recording', () => {
 });
 
 describe('performance report retention', () => {
-  // Review: expired raw profiles survived indefinitely without another recording.
-  // Real cleanup entry, bounded OS temp fixtures; the former tests covered no retention.
-  // Region-prefixed report IDs must expire too; the old directory regex skipped them forever.
-  // Unit regression: one expired prefixed directory, with active/new/invalid IDs protected.
   it.each(['', 'CN-', 'GLOBAL-', 'DEV-'])(
     '%s removes only expired generated directories and preserves active/new/exported files',
     async (prefix) => {
@@ -600,7 +569,6 @@ describe('report boundary', () => {
       });
       await handler(original, 'start', undefined);
       await handler(original, 'stop', undefined);
-      // Reloading the same WebContents already works without transferring ownership.
       await handler(original, 'show-local', undefined);
       destroyed = true;
       main = replacement;
@@ -809,7 +777,6 @@ describe('report boundary', () => {
         credentials: { token: 'test-only-secret' },
         email: 'fixture@example.invalid',
         nested: { 'x-api-key': 'another-test-only-secret' },
-        // Hex keeps high-entropy chunking data without accidental key-shaped prefixes.
         payload: randomBytes(100_000).toString('hex'),
       };
       for (const name of TRACE_ARTIFACT_NAMES)
@@ -920,8 +887,6 @@ describe('report boundary', () => {
     await expect(
       measureTraceOperation('maker:list-agent-skills', () => Promise.reject(error)),
     ).rejects.toBe(error);
-    // Skill subphases distinguish preparation from scan time without recording
-    // workdirs, skill contents or results in the diagnostic report.
     await expect(measureTraceOperation('maker:list-agent-skills:identity',
       () => Promise.resolve('private-skill-result'))).resolves.toBe('private-skill-result');
     measureTraceOperation('private-channel-name', () => 0);

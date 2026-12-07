@@ -10,11 +10,8 @@ function windowKey(accountKey: string, bucket: string, slot: string, value: Wind
   return JSON.stringify([accountKey, GENERIC_BUCKET_KEYS.has(bucket) ? 'codex' : bucket, slot, value.windowMinutes, value.resetsAt]);
 }
 
-/** Resolve repeated owner-verified windows before applying the ordinary per-model bucket rules. */
 export function verifiedCodexQuota(pools: Iterable<SubscriptionPoolView>) {
   const readings = new Map<string, { at: number; window: Window }>();
-  // A partial reply can omit one slot. Only complete it when a matching
-  // observed window has one unambiguous companion in the verified pool.
   const companions = new Map<string, string | null>();
   for (const pool of pools) {
     for (const account of pool.accounts) {
@@ -60,7 +57,6 @@ export function verifiedCodexQuota(pools: Iterable<SubscriptionPoolView>) {
   };
 }
 
-/** An account contributes its tightest applicable windows as one route member. */
 export function verifiedQuotaMember(account: SubscriptionAccountView, model: PluginQuotaModelRef | null | undefined, now: number): string | undefined {
   if (!account.accountKey) return;
   const buckets = account.usage?.codex?.buckets;

@@ -4,9 +4,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CloudLoginWindow } from '../login-window';
 import { CLOUD_LOGIN_WINDOW } from '../../../shared/cloudLoginWindow';
 
-// Unit: login is its own window, never a route covering the entire workspace. Exercise the
-// real auxiliary controller composition, including close vs minimize, identity
-// fencing and recovery; neither local login nor resource-monitor tests do this.
 function createWindow(id: number) {
   let destroyed = false,
     visible = false;
@@ -114,7 +111,7 @@ it('keeps login while minimized or covered; close resets and reuses the same win
   await f.manager.open(f.opener, 'cloud-a');
   expect(f.windows).toHaveLength(1);
   expect(f.manager.state().generation).toBeGreaterThan(generation);
-  f.manager.close(f.sender(), generation); // stale React cleanup cannot close a new login
+  f.manager.close(f.sender(), generation);
   expect(f.manager.state().target?.deviceId).toBe('cloud-a');
 });
 it('completes without focusing/navigating the workspace and retires the login capability', async () => {
@@ -150,7 +147,7 @@ it('invalidates the window’s logins on every reset, so a superseded end is a n
   const generation = f.manager.state().generation;
   expect(f.manager.isSuperseded(f.sender(), generation)).toBe(false);
   f.invalidate.mockClear();
-  f.manager.reset(); // owner switch or close: React cleanup sends end() afterwards
+  f.manager.reset();
   expect(f.invalidate).toHaveBeenCalledWith(f.sender().id);
   expect(f.manager.isSuperseded(f.sender(), generation)).toBe(true);
   expect(() => f.manager.isSuperseded(f.opener, generation)).toThrow('SCOPE_CHANGED');
@@ -186,8 +183,6 @@ it('keeps the same pending login on reopen, but invalidates it when choosing ano
   expect(f.invalidate).toHaveBeenCalledWith(f.sender().id);
 });
 
-// Main native close can hide the client without destroying it. This is distinct
-// from ordinary minimize: retire the capability, including a late open response.
 it('resets a minimized login on main close and rejects a late completion/open', async () => {
   await f.manager.open(f.opener, 'cloud-a');
   f.ready();
@@ -230,8 +225,6 @@ it('destroys a minimized login on main destruction or quit without recovery left
   expect(f.manager.controller.isOpen()).toBe(false);
 });
 
-// Unit / instance-switch race: existing tests switch already-open targets.
-// A delayed admission response must not replace the newer, already-visible B.
 it('keeps B selected when A’s earlier admission response arrives last', async () => {
   let resolveA!: (target: { deviceId: string; name: null; ordinal: null }) => void;
   f.authorize.mockImplementationOnce(

@@ -68,10 +68,6 @@ export function RemoteDesktopControls({
   onPage,
   device,
 }: {
-  /**
-   * A plugin live screen: fingers are always device touches, so there is no
-   * input mode; device buttons that do not fit the toolbar are listed here.
-   */
   device?: { buttons: RemoteDesktopDeviceButton[] };
   page: "controls" | "display" | "security";
   onPage(page: "controls" | "display" | "security"): void;
@@ -278,9 +274,6 @@ export function RemoteDesktopControls({
             testID="remoteDesktop.inputHintSlot"
             style={{ overflow: "hidden" }}
           >
-            {/* Each hidden variant measures at the full available width. A flex
-                row reserves their maximum height before the selected text paints,
-                including translations and Dynamic Type, without JS measurement. */}
             <View
               pointerEvents="none"
               accessibilityElementsHidden

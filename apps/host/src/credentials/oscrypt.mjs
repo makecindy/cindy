@@ -1,11 +1,3 @@
-/**
- * Chromium OSCrypt v11 payloads, compatible with Electron `safeStorage` on Linux.
- *
- * The format is fixed by the existing Desktop ciphertext; this module only
- * encodes/decodes it. Storage layout and permissions stay the caller's job so
- * the host reuses the Desktop `safe-storage` directory instead of a second one.
- */
-
 import crypto from 'node:crypto';
 
 export const OSCryptPrefix = 'v11';
@@ -15,7 +7,6 @@ const IV = Buffer.alloc(16, ' ');
 const SALT = 'saltysalt';
 
 export function deriveLinuxOsCryptKey(secret) {
-  // Chromium Linux: one PBKDF2 round over the keyring password.
   return crypto.pbkdf2Sync(secret, SALT, 1, 16, 'sha1');
 }
 

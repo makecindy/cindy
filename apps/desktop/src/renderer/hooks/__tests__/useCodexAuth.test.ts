@@ -182,8 +182,6 @@ describe('useCodexAuth lifecycle', () => {
       oauthWritesBlocked: true,
     });
 
-    // A real Main-side invalidation is still authoritative; write protection
-    // must not keep a rejected token projected as usable.
     act(() => {
       stateChangedListener(auth)({ agentKind: 'codex', authenticated: false });
     });
@@ -897,8 +895,6 @@ describe('useCodexAuth lifecycle', () => {
       ownerId: expect.any(String),
     });
 
-    // 即使 bridge 取消失败、main 最终回了成功，已卸载 owner 也只能观察到 cancelled，
-    // 不能在关闭向导后迟到弹出“连接成功”或更新卸载组件。
     login.resolve({ authenticated: true, authSource: 'oauth' });
     await act(async () => {
       await expect(firstOutcome).resolves.toBe('cancelled');

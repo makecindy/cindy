@@ -14,6 +14,5 @@ export function helpCommand(
 export const jumpSessionCommand: DesktopCommandDefinition = {
   name: JUMP_SESSION_COMMAND,
   description: '输入 sessionId 后直接跳转到该任务。',
-  // The window resolves the target and navigates in its own router.
   execute: () => {},
 };

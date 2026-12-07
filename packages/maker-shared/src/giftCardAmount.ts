@@ -1,18 +1,5 @@
-/**
- * 礼品卡卡面上的金额（Desktop 与 Mobile 共用）。
- *
- * 金额用 Anton 字形印在卡面上，与分享网页、设计稿一致。这里存的是 Anton
- * （SIL Open Font License 1.1）里金额用得到的 14 个字符的轮廓：直接画成矢量
- * 路径，不需要在应用里加载这款字体，也就没有字体未就绪时的闪动。
- *
- * 位置、字号、颜色都以卡面成品图的 1200 × 757 坐标为准，属于卡面图稿而不是界面
- * 主题色。卡面的印法由服务端随卡面一起下发（见 `gift-card` 的 GiftCardFaceStyle），
- * 这里内置的四张卡面的数值只在没有服务端卡面时兜底，与服务端卡面清单里同名卡面的
- * 数值一致。
- */
 const UNITS_PER_EM = 2048;
 
-/** 轮廓以字体单位记录：基线在 y = 0，向上为负。 */
 const GLYPHS: Record<string, { advance: number; d: string }> = {
   0: {
     advance: 1012,
@@ -66,11 +53,6 @@ const GLYPHS: Record<string, { advance: number; d: string }> = {
   ',': { advance: 484, d: 'M116 235L182 -1L55 -1L55 -299L429 -299L429 -10L327 235Z' },
 };
 
-/**
- * 金额在卡面上的印法（卡面 1200 × 757 坐标）：从 x 起向右排，baseline 是基线，size 是字号，
- * maxWidth 是金额最多能占的宽度（再宽就会压到形象或卡面分区，此时整体缩小），color 是图稿色
- * （#RRGGBB）。字形固定是 Anton。
- */
 export type GiftCardAmountLayout = {
   x: number;
   baseline: number;
@@ -79,11 +61,9 @@ export type GiftCardAmountLayout = {
   color: string;
 };
 
-/** 象牙白印在红底与夜色卡面上，墨色印在象牙白卡面上；取自卡面图稿本身。 */
 const IVORY = '#F3EDE2';
 const INK = '#14131B';
 
-/** 本版本内置的四张卡面的印法：没有服务端卡面（旧服务端、取不到图）时兜底。 */
 const LAYOUTS: Record<string, GiftCardAmountLayout> = {
   cindy: { x: 80, baseline: 372, size: 204, maxWidth: 430, color: IVORY },
   cat: { x: 80, baseline: 676, size: 228, maxWidth: 480, color: IVORY },
@@ -91,7 +71,6 @@ const LAYOUTS: Record<string, GiftCardAmountLayout> = {
   leap: { x: 80, baseline: 676, size: 228, maxWidth: 500, color: INK },
 };
 
-/** 内置卡面的金额印法；本版本不认识的卡面返回 null。 */
 export function bundledGiftCardAmountLayout(faceCode: string): GiftCardAmountLayout | null {
   return Object.hasOwn(LAYOUTS, faceCode) ? LAYOUTS[faceCode] : null;
 }
@@ -100,10 +79,6 @@ export const GIFT_CARD_VIEW_BOX = '0 0 1200 757';
 const CARD_WIDTH = 1200;
 const CARD_HEIGHT = 757;
 
-/**
- * 金额字形在纵向占的范围（字体单位，基线为 0、向上为负）：取全部轮廓点（含二次曲线控制点）的
- * 最高与最低 y。轮廓只用绝对坐标的 M / L / Q / Z，坐标成对出现，每对的第二个数是 y。
- */
 const GLYPH_EXTENT = Object.values(GLYPHS).reduce(
   (extent, glyph) => {
     const numbers = glyph.d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
@@ -116,10 +91,6 @@ const GLYPH_EXTENT = Object.values(GLYPHS).reduce(
   { top: 0, bottom: 0 },
 );
 
-/**
- * 按这个印法印任何金额都不会超出卡面：横向从 x 起最多占 maxWidth（再长整体缩小），纵向按字号算出
- * 字形的上沿与下沿（缩小只会更矮）。超出时金额会被底图边缘裁掉。
- */
 export function giftCardAmountLayoutFitsCard(layout: GiftCardAmountLayout): boolean {
   const scale = layout.size / UNITS_PER_EM;
   return (
@@ -132,14 +103,11 @@ export function giftCardAmountLayoutFitsCard(layout: GiftCardAmountLayout): bool
 
 export type GiftCardAmountArt = {
   fill: string;
-  /** 整串金额的变换：移到卡面上的起点并缩放到字号。 */
   transform: string;
-  /** 金额在卡面上实际占的宽度（卡面坐标）。 */
   width: number;
   glyphs: { d: string; x: number }[];
 };
 
-/** 卡面上的金额写法：币种符号 + 数字，小数末尾的 0 不印（$20，不是 $20.00）。 */
 export function giftCardAmountLabel(amount: string, currency: string): string | null {
   const value = amount.trim();
   if (!/^\d+(?:\.\d+)?$/.test(value)) return null;
@@ -147,17 +115,8 @@ export function giftCardAmountLabel(amount: string, currency: string): string | 
   return (currency.toUpperCase() === 'CNY' ? '¥' : '$') + number;
 }
 
-/**
- * 金额在卡面上的最小字号（卡面坐标）。缩到比这还小就看不清（卡面按 420px 宽显示时约 8px），
- * 也防止服务端误配极小的字号或可占宽度把金额缩没了却仍算「已印在卡上」。
- */
 const MIN_PRINTED_SIZE = 24;
 
-/**
- * 按给定的印法排金额。按字形的实际宽度计算：超过卡面留给金额的宽度时整体缩小，
- * 所以位数再多也不会压到形象。含有没有轮廓的字符、或要缩到看不清时返回 null，
- * 调用方改用普通文字显示金额。
- */
 export function giftCardAmountArtForLayout(
   layout: GiftCardAmountLayout,
   label: string,
@@ -184,7 +143,6 @@ export function giftCardAmountArtForLayout(
   };
 }
 
-/** 按内置卡面的印法排金额；本版本不认识的卡面返回 null。 */
 export function giftCardAmountArt(faceCode: string, label: string): GiftCardAmountArt | null {
   const layout = bundledGiftCardAmountLayout(faceCode);
   return layout ? giftCardAmountArtForLayout(layout, label) : null;

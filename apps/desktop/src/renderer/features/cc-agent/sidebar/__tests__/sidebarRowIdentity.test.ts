@@ -18,7 +18,6 @@ function makeSession(overrides: Partial<Session> = {}): Session {
   } as Session;
 }
 
-/** 用户在「任务标识」里手动勾回项目图标后的组合。 */
 const PROJECT_ICON_FIELDS: readonly TaskInfoField[] = ['time', 'project'];
 
 describe('resolveSidebarRowIdentity', () => {
@@ -150,7 +149,6 @@ describe('resolveSidebarRowIdentity', () => {
   });
 
   it('treats Orca Lead icon identically to Harness icon while preserving attached / plugin-page icons', () => {
-    // Harness OFF + project ON → Orca Lead shows project icon instead of UsersRound.
     const orcaWithProject = resolveSidebarRowIdentity({
       session: makeSession({ orcaRole: 'lead' }),
       taskInfoFields: PROJECT_ICON_FIELDS,
@@ -162,7 +160,6 @@ describe('resolveSidebarRowIdentity', () => {
     expect(orcaWithProject.showLeftProjectIcon).toBe(true);
     expect(orcaWithProject.hasLeftSlotIcon).toBe(true);
 
-    // Harness OFF + project OFF → Orca Lead has no left icon (same as Claude/Codex).
     const orcaNoIcons = resolveSidebarRowIdentity({
       session: makeSession({ orcaRole: 'lead' }),
       taskInfoFields: ['time'],
@@ -174,7 +171,6 @@ describe('resolveSidebarRowIdentity', () => {
     expect(orcaNoIcons.showLeftProjectIcon).toBe(false);
     expect(orcaNoIcons.hasLeftSlotIcon).toBe(false);
 
-    // Harness ON → Harness/Orca icon occupies left slot; project icon moves inline.
     const orcaWithHarness = resolveSidebarRowIdentity({
       session: makeSession({ orcaRole: 'lead' }),
       taskInfoFields: ['time', 'harness', 'project'],
@@ -188,7 +184,6 @@ describe('resolveSidebarRowIdentity', () => {
     expect(orcaWithHarness.showInlineProjectIcon).toBe(true);
     expect(orcaWithHarness.hasLeftSlotIcon).toBe(true);
 
-    // Attached /ctr still owns left slot.
     const attached = resolveSidebarRowIdentity({
       session: makeSession(),
       taskInfoFields: PROJECT_ICON_FIELDS,

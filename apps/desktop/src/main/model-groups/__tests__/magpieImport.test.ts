@@ -26,8 +26,6 @@ beforeEach(() => {
   ports.create.mockResolvedValue({ ok: true });
 });
 
-// Entry: scan, select, persist, then resolve effort for an imported and an ordinary route.
-// Regression: names may collide while wire IDs differ; a custom route's medium default must stay local.
 describe('Magpie route import', () => {
   it('keeps opaque IDs separate, deduplicates subsequent imports and leaves ordinary route defaults intact', async () => {
     const { token, groups } = await scanMagpieRoutes(draft.id);

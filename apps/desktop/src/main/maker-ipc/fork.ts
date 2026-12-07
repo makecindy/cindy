@@ -1,17 +1,3 @@
-/**
- * registerMakerForkIpc — maker:fork
- *
- * Stage 2 C2: 把老 local-db:sessions:fork 搬到 maker.* 命名空间。
- * 业务函数 (apps/desktop/src/main/maker-orchestration/fork.ts) 不变, 只是 IPC 入口换源。
- *
- * 错误码映射 (与老 local-db:sessions:fork 一致):
- *   SOURCE_NOT_FOUND / MESSAGE_NOT_FOUND  → NOT_FOUND
- *   NOT_USER_MESSAGE                       → INVALID_PARAMS
- *   SOURCE_NEVER_RAN / NO_PRIOR_ASSISTANT / CODEX_FORK_STATE_UNAVAILABLE → 同名透传
- *
- * fork 点支持 user / assistant 消息 (语义区别见 forkSessionAtMessage doc)。
- */
-
 import { isScopedPeer, remoteAgentErrorCode } from '@cindy/device-link';
 import { ipcMain } from 'electron';
 import { z } from 'zod';
@@ -32,15 +18,10 @@ import { MAKER_INVOKE } from './channels.js';
 
 const log = createLogger('maker-ipc/fork');
 
-/**
- * 广播「新会话已建」给所有窗口 + device-link tap(转发给订阅 `sessions` topic 的控制端)。
- * 统一走 emitSessionCreated，避免 fork 会话在被控端 / 其它控制端侧边栏凭空消失。
- */
 function broadcastSessionCreated(sessionId: string): void {
   emitSessionCreated(sessionId);
 }
 
-/** UI and Host tools share the completed fork, including task-list notification. */
 export function forkTaskAtMessage(sessionId: string, messageClientId: string): Promise<Session>;
 export function forkTaskAtMessage(sessionId: string, messageClientId: string, request: ForkRequest): Promise<ForkReceipt<Session>>;
 export async function forkTaskAtMessage(sessionId: string, messageClientId: string, request?: ForkRequest): Promise<Session | ForkReceipt<Session>> {
@@ -76,8 +57,6 @@ export function parseForkRequest(input: unknown): ForkRequest {
 function assertOwnedTaskCaller(event: Electron.IpcMainInvokeEvent, channel: string): void {
   const context = getDeviceLinkInvokeContext();
   if (context) {
-    // Main creates this context only after device-link authorization. A remote
-    // invoke has no Electron frame; never accept a caller-supplied substitute.
     if (context.channel !== channel || !context.controllerDeviceId || context.sharedTask || isScopedPeer(context.controllerDeviceId)) {
       throwIpcError('PERMISSION_DENIED', 'This action requires the task owner');
     }
@@ -93,8 +72,6 @@ export function registerMakerForkIpc(): void {
   });
   ipcMain.handle(MAKER_INVOKE.SIDE_CHAT, async (event, input: unknown) => {
     assertOwnedTaskCaller(event, MAKER_INVOKE.SIDE_CHAT);
-    // Older hosts require a string. An object fails closed if a cached capability
-    // outlives a host downgrade, instead of creating a branch with a different ID.
     const request = typeof input === 'object' && input !== null ? input as Record<string, unknown> : null;
     const sid = requireString(request ? request.parentSessionId : input, 'sourceSessionId');
     const childId = request ? requireString(request.childId, 'childId') : undefined;
@@ -114,7 +91,6 @@ export function registerMakerForkIpc(): void {
       if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN') {
         throwIpcError('NO_PRIOR_ASSISTANT', 'Wait for the first completed reply');
       }
-      // 远程 Agent 的错误码带给界面，让它说清是哪台电脑、什么原因(与分叉同一套提示)。
       const remoteCode = remoteAgentErrorCode(message);
       throwIpcError('PRECONDITION_FAILED', remoteCode
         ? `[${remoteCode}] Could not create a side chat from this history`

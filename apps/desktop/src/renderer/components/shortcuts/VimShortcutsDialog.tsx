@@ -15,7 +15,6 @@ import { Kbd } from '@/components/ui/kbd';
 export interface VimShortcutsDialogProps {
   open: boolean;
   onClose: () => void;
-  /** 可选覆盖平台（用于跨平台测试注入，默认取当前运行平台）。 */
   platform?: string;
 }
 
@@ -29,12 +28,6 @@ function altKey(code: string): AppShortcutCombo {
   return { code, meta: false, ctrl: false, alt: true, shift: false };
 }
 
-/**
- * 按目标平台格式化 Vim 快捷键键帽：
- * - 带修饰键组合复用 `formatAppShortcutCombo`（macOS 显示 `⌥J`/`⌥K`/`⌃D`/`⌃U`/`⌃R`，
- *   Windows/Linux 显示 `Alt+J`/`Alt+K`/`Ctrl+D`/`Ctrl+U`/`Ctrl+R`）；
- * - 裸 Vim 键保留精确大小写（如 `d`/`D`、`p`/`P`、`gg`/`G`）。
- */
 export function formatVimShortcutKey(spec: VimShortcutKeySpec, platform: string): string {
   if (typeof spec === 'string') return spec;
   return formatAppShortcutCombo(spec, platform);
@@ -90,10 +83,6 @@ const VIM_SHORTCUT_GROUPS: readonly VimShortcutGroup[] = [
   },
 ];
 
-/**
- * Vim 模式快捷键速查弹窗（在非输入框或输入框 Normal 模式下按 `?` 触发）。
- * 沿用 ShortcutCheatSheetDialog 的 modal-scrim / modal-panel / Kbd 视觉规范。
- */
 export function VimShortcutsDialog({ open, onClose, platform }: VimShortcutsDialogProps) {
   return open ? <VimShortcutsDialogContent onClose={onClose} platform={platform} /> : null;
 }

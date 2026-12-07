@@ -1,28 +1,5 @@
 #!/usr/bin/env node
 
-/**
- * smoke-packaged.mjs — 打包产物的端到端 smoke 测试（release 后置验收）。
- *
- * 启动 packaged Electron exe，加上 `--smoke-test` flag：main 进程在 `app.on('ready')`
- * 里走 short-circuit 分支，跑 `ensureReady(fakeUserId)`、查 `schema_version` + 三张核心表
- * 的行数，把结果 JSON 输出到 stdout 后 `app.quit()`。
- *
- * 用法：
- *   node scripts/smoke-packaged.mjs --platform=win32 --arch=x64
- *   node scripts/smoke-packaged.mjs --platform=darwin --arch=arm64
- *   node scripts/smoke-packaged.mjs --platform=darwin --arch=x64 --out-dir=custom/path
- *
- * 验收标准：
- *   - 子进程 60s 内正常退出（exit code = 0）
- *   - stdout 的 JSON 能解析且 `ok: true`
- *   - `schema_version >= 0`
- *   - `tables.sessions / tables.messages / tables.migration_meta` 三个 count 都 ≥ 0
- *
- * 任一失败 → 打印诊断并 exit(1)；成功 → 打印 `✅ smoke test passed`。
- *
- * 退出前清理临时 userData 目录（不留垃圾）。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,18 +10,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DESKTOP_ROOT = path.resolve(__dirname, '..');
 
-/**
- * electron-forge 打包产物基名默认值(out 目录 / exe / .app / linux 二进制同名)。
- * ⚠️ 值必须与 packages/maker-shared/src/brandIdentity.ts 的
- * BRAND_IDENTITY.executableName 及 ci/lib.mjs 的 PACKAGED_APP_NAME 一致
- * (本脚本刻意零外部依赖,不 import lib.mjs;一致性由
- * scripts/__tests__/brand-identity-sync.test.mjs 断言兜底)。
- * 区域化:产物基名按区域派生(cn/global 'Cindy' / dev 'CindyDev'),由调用方
- * (ci/lib.mjs runSmokeTest)经 --app-name= 传入覆盖,本默认值服务 global / 手跑。
- */
 const PACKAGED_APP_NAME = 'Cindy';
-
-// ── Arg parsing ───────────────────────────────────────────────────────────
 
 function parseArgs() {
   const args = process.argv.slice(2);
@@ -75,15 +41,6 @@ if (!['x64', 'arm64'].includes(arch)) {
 
 console.log(`[smoke] platform=${platform} arch=${arch}`);
 
-// ── Locate packaged executable ───────────────────────────────────────────
-
-/**
- * electron-forge 把 packaged 应用放在 `out/<PACKAGED_APP_NAME>-<platform>-<arch>/`。
- * 入口 exe 位置：
- *   - Windows: <packaged>/<PACKAGED_APP_NAME>.exe
- *   - macOS:   <packaged>/<PACKAGED_APP_NAME>.app/Contents/MacOS/<PACKAGED_APP_NAME>
- *   - Linux:   <packaged>/<PACKAGED_APP_NAME>
- */
 function resolveExePath() {
   const baseDir = outDir
     ? path.resolve(outDir)
@@ -109,7 +66,6 @@ function resolveExePath() {
     }
     return exe;
   }
-  // linux
   const exe = path.join(baseDir, appName);
   if (!fs.existsSync(exe)) {
     console.error(`[smoke] ERROR: ${appName} binary not found at ${exe}`);
@@ -121,14 +77,11 @@ function resolveExePath() {
 const exePath = resolveExePath();
 console.log(`[smoke] exe: ${exePath}`);
 
-// ARM64 macOS host 上无法通过 Rosetta 可靠运行 x64 Electron（Chromium 131+ SIGILL）。
-// 跳过前验证：产物存在（resolveExePath）+ 可执行 + 确实是 x86_64 Mach-O。
-// 用 sysctl hw.optional.arm64 检测物理 CPU（即使当前进程跑在 Rosetta 下也返回 1）。
 if (platform === 'darwin' && arch === 'x64') {
   let isPhysicalArm64 = false;
   try {
     isPhysicalArm64 = execSync('sysctl -in hw.optional.arm64', { encoding: 'utf-8' }).trim() === '1';
-  } catch { /* sysctl 失败（如 Intel Mac unknown oid）→ 不是 ARM64，继续正常 smoke */ }
+  } catch { }
 
   if (isPhysicalArm64) {
     try {
@@ -148,8 +101,6 @@ if (platform === 'darwin' && arch === 'x64') {
   }
 }
 
-// ── Temp userData dir ────────────────────────────────────────────────────
-
 const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-smoke-'));
 console.log(`[smoke] userData: ${tmpUserData}`);
 
@@ -160,8 +111,6 @@ function cleanupUserData() {
     console.warn(`[smoke] WARN: cleanup ${tmpUserData} failed: ${err instanceof Error ? err.message : err}`);
   }
 }
-
-// ── Spawn & capture ──────────────────────────────────────────────────────
 
 const SMOKE_USER = '__smoke_test__';
 const TIMEOUT_MS = 60_000;
@@ -178,8 +127,6 @@ const child = spawn(
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
-      // 禁用自动更新 / Windows Squirrel startup 钩子（smoke 跑的是已安装的 exe，
-      // 但为了稳妥这里也显式清掉会影响启动的环境变量）
       ELECTRON_DISABLE_SANDBOX: '1',
     },
   },
@@ -197,7 +144,7 @@ child.stderr.on('data', (chunk) => {
 
 const timeoutHandle = setTimeout(() => {
   console.error(`[smoke] ERROR: timeout after ${TIMEOUT_MS}ms, killing process`);
-  try { child.kill('SIGKILL'); } catch { /* noop */ }
+  try { child.kill('SIGKILL'); } catch { }
 }, TIMEOUT_MS);
 
 child.on('exit', (code, signal) => {
@@ -216,7 +163,6 @@ child.on('exit', (code, signal) => {
     console.log('[smoke] ---');
   }
 
-  // 解析最后一行 JSON（stdout 可能夹杂 Electron / Chromium 的预热日志）
   const jsonLine = extractJsonLine(stdoutBuf) || extractJsonLine(stderrBuf);
   if (!jsonLine) {
     console.error('[smoke] FAIL: no JSON result line found in stdout/stderr');
@@ -234,7 +180,6 @@ child.on('exit', (code, signal) => {
     process.exit(1);
   }
 
-  // 验收
   if (parsed.ok !== true) {
     console.error(`[smoke] FAIL: main reported ok=false, error=${parsed.error || '(none)'}`);
     cleanupUserData();
@@ -293,8 +238,6 @@ child.on('error', (err) => {
   cleanupUserData();
   process.exit(1);
 });
-
-// ── Helpers ──────────────────────────────────────────────────────────────
 
 /**
  * 从混合输出中挑出最后一行以 `{` 开头 `}` 结尾的 JSON 行。

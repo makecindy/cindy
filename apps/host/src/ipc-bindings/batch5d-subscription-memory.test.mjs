@@ -1,17 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：真实 loopback HTTP + createHostIpcProxy + createHostIpcRoute +
- *   生产 binding（makerSubscriptionAccountsIpcBindings / makerMemoryIpcBindings）+
- *   真实临时 owner profile 与生产订阅 store 读取。
- * - Bug／规则依据：Batch 5D 只接 Host 已支持的订阅账号读子集与 Host Maker 记忆运行态；
- *   客户端模式不得回落到桌面 store，discover/pick/attach 与所有写动作必须类型化拒绝；
- *   hold 下只读路径零写；读到一半切号返回 409 owner_scope_changed。
- * - 现有覆盖缺口：ipc-route.test.mjs 只测通用准入；Device Link 测试不覆盖本机 IPC 合同；
- *   订阅 store 与记忆状态此前没有本机通道。
- * - 最小失败输入：discover-logins、configure、hold 期间读取、读取中途切号、未知 owner/agent。
- * - tier：integration（真实 loopback HTTP + 真实临时 profile；Host agent runtime 不在单测里启动，
- *   memory 用记录型 maker 端口，披露在测试夹具中）。
- */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -73,7 +59,6 @@ const MEMORY_ENTRY = HOST_IPC_FAMILIES['maker-memory'].find(
 assert.ok(SUBSCRIPTION_ENTRY, 'maker:subscription-accounts must be registered');
 assert.ok(MEMORY_ENTRY, 'maker:memory:get must be registered');
 
-/** Every file under the profile with size/mtime/hash, to prove reads wrote nothing. */
 function treeFingerprint(root) {
   const out = [];
   const walk = (dir) => {
@@ -249,7 +234,6 @@ test('subscription reads use the Host owner store and write nothing', { timeout:
     action: 'session', providerId: 'acp-plugin:fixture:engine', sessionId: 'sess-5d',
   });
   assert.deepEqual(pluginSession, { providerId: 'acp-plugin:fixture:engine', state: 'unavailable' });
-  // A plugin engine's unavailable view carries top-level replacement admission.
   assert.equal(checkHostIpcValue(SUBSCRIPTION_ENTRY.result, {
     providerId: 'acp-plugin:fixture:engine', state: 'unavailable', switchAvailable: true,
   }), null);
@@ -278,7 +262,6 @@ test('unsupported subscription actions are typed and zero-write, including while
     });
   }
 
-  // Reads stay available while the desktop holds the profile, and still write nothing.
   const pool = await h.invokeSubscription({ action: 'read', providerId: 'anthropic' });
   assert.equal(pool.providerId, 'anthropic');
   assert.deepEqual(h.fingerprint(), before, 'hold reads and refusal paths must not write the Host profile');
@@ -417,8 +400,6 @@ test('plugin pool and bound session reads never start account or quota probes', 
   assert.equal(result.account.status, 'unavailable');
   assert.deepEqual(h.fingerprint(), before);
 
-  // Seed existing evidence through the normal embedded refresh path and verify
-  // the same Host endpoint can reuse it without calling either worker port.
   await readPluginEnginePoolView(providerId);
   const cachedAt = Date.now();
   const confirmed = h.fingerprint();
@@ -691,7 +672,6 @@ test('owner switch during a read returns 409 owner_scope_changed', { timeout: TE
   await entered.promise;
   configureHostOwner({ userDataDir: h.profileDir, ownerId: OWNER_B });
   release.resolve();
-  // The desktop proxy translates the wire rejection to OWNER_CHANGED and refreshes the owner.
   await assert.rejects(pending, error => {
     assert.equal(error.code, 'OWNER_CHANGED');
     return true;

@@ -15,7 +15,6 @@ describe('markdownToTelegramHtml', () => {
     const { html } = markdownToTelegramHtml('A & B < C');
     expect(stripTelegramHtmlTags(html)).toBe('A & B < C');
     expect(stripTelegramHtmlTags('&lt;b&gt;')).toBe('<b>');
-    // 只解码渲染新增的一层,保留用户原文中的实体拼写。
     expect(stripTelegramHtmlTags('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;');
   });
 
@@ -66,9 +65,6 @@ describe('markdownToTelegramHtml', () => {
     expect(html).toBe('<a href="https://a.b/i.png">x</a>');
   });
 
-  // 测试价值：cindy-ui 图片节点降级输出 `![alt](<...>)`；既有用例只盖裸 URL，
-  // 漏掉尖括号会导致 Telegram 泄露字面 `![alt](&lt;...&gt;)` 且不抽受管图。
-  // 最小失败输入：`![img](<cindy-media://blobs/a.png>)` 与 `![x](<https://a.b/i.png?a=1&b=2>)`；tier：unit。
   it('supports CommonMark angle-bracketed destinations for managed images and web links', () => {
     const managed = markdownToTelegramHtml('before\n![img](<cindy-media://blobs/abc(1).png>)\nafter');
     expect(managed.imageUrls).toEqual(['cindy-media://blobs/abc(1).png']);
@@ -82,20 +78,6 @@ describe('markdownToTelegramHtml', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Properties from fix history
-//
-// 测试价值
-// - 生产入口与可观察结果：markdownToTelegramHtml + stripTelegramHtmlTags——Telegram 400 拒收 HTML 时
-//   回退成纯文本，用户看到的就是 strip 的结果。
-// - Bug／规则依据：39db8554ab7（回退纯文本里露出 &lt; &amp; 等实体）。
-// - 现有覆盖缺口：上面只钉了 'A & B < C' 一个样例；这里对任意含 & < > " ; 及实体片段的文本断言
-//   「转义后再回退」逐字还原原文（含 &amp;lt; 这类不得二次解码的串）。
-// - 最小失败输入：revert 后 fast-check 收缩到 "&"（回退文本显示为 "&amp;"）。
-// - tier：unit；纯函数，固定 seed。
-// - 实测耗时：整文件定向运行 < 1s。
-// ---------------------------------------------------------------------------
-
 describe('properties from fix history (telegram plaintext fallback)', () => {
   it('stripping the HTML of escaped plain text gives the original text back', () => {
     const tricky = fc.string({
@@ -108,7 +90,6 @@ describe('properties from fix history (telegram plaintext fallback)', () => {
       }),
       { seed: 0x39db, numRuns: 500 },
     );
-    // Through the real renderer for text without Markdown syntax.
     const plain = fc.string({ unit: fc.constantFrom('&', '<', '>', '"', 'a', 'b', ' ', '中', ';'), maxLength: 40 }).map((s) => `x${s}`);
     fc.assert(
       fc.property(plain, (text) => {
