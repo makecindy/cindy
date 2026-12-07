@@ -172,7 +172,7 @@ describe('openTerminalExternalLink', () => {
     const recovery = recoverHostXterm(id, entry);
     pendingRead.reject(new Error('connection interrupted'));
     await restoring;
-    await expect(recovery).resolves.toBe(true);
+    await expect(recovery).resolves.toMatchObject({ generation: 'current' });
     expect(read.mock.calls).toEqual([[id, 0, 'previous', true], [id, 0, 'previous', true]]);
     expect(entry.output).toEqual({ generation: 'current', cursor: 1 });
     expect(getXtermExit(id)).toEqual(exit);
@@ -210,7 +210,7 @@ describe('openTerminalExternalLink', () => {
     setXtermExit(id, retiredExit, 'old');
     const reading = Promise.withResolvers<void>();
     const pending = Promise.withResolvers<TerminalReplayPage>();
-    const observed = Promise.withResolvers<Promise<boolean>>();
+    const observed = Promise.withResolvers<Promise<TerminalReplayPage | undefined>>();
     const read = vi.fn().mockImplementationOnce(() => { reading.resolve(); return pending.promise; })
       .mockResolvedValue({ generation: 'new', chunks: [{ sequence: 2, data: 'tail' }], cursor: 2,
         resetRequired: false, hasMore: false, exit });
@@ -224,7 +224,7 @@ describe('openTerminalExternalLink', () => {
     expect(write).not.toHaveBeenCalled();
     pending.resolve({ generation: 'new', chunks: [{ sequence: 1, data: 'head' }], cursor: 1,
       resetRequired: true, hasMore: true, exit: null });
-    await expect(observed.promise).resolves.toBe(true);
+    await expect(observed.promise).resolves.toMatchObject({ generation: 'new' });
     expect(read.mock.calls).toEqual([[id, 7, 'old'], [id, trigger === 'data' ? 2 : 1, 'new']]);
     expect(write.mock.calls).toEqual([['head'], ['tail']]);
     expect(entry.output).toEqual({ generation: 'new', cursor: 2 });
@@ -246,7 +246,7 @@ describe('openTerminalExternalLink', () => {
     await reading.promise;
     expect(receiveXtermExit(entry, { id, generation: 'new', exit })).toBe(false);
     pending.resolve({ generation: 'old', chunks: [], cursor: 4, resetRequired: false, hasMore: false, exit: null });
-    await expect(recovery).resolves.toBe(true);
+    await expect(recovery).resolves.toMatchObject({ generation: 'new', exit });
     expect(read.mock.calls).toEqual([[id, 4, 'old'], [id, 4, 'old']]);
     expect(entry.output).toEqual({ generation: 'new', cursor: 0 });
     expect(getXtermExit(id)).toEqual(exit);

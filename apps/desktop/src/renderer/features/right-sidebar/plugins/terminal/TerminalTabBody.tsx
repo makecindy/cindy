@@ -30,8 +30,10 @@ import { TERMINAL_CANVAS } from './lib/terminalCanvasColors';
 import { createTerminalFontController } from './lib/terminalFont';
 import { useTerminalFontSettings } from './lib/useTerminalFontSettings';
 import type {
+  TerminalCreateResult,
   TerminalDataEvent,
   TerminalExitEvent,
+  TerminalReplayPage,
 } from '../../../../../shared/terminal-bridge';
 import type { TerminalState } from './index';
 
@@ -104,13 +106,15 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   const visible = shellVisible && active !== false;
   const suspended = exited !== null && !restarting && !attachmentPending && !visible;
 
-  const recoverOutput = useCallback(async (entry: XtermEntry, replay?: Promise<boolean>) => {
+  const recoverOutput = useCallback(async (entry: XtermEntry, replay?: Promise<TerminalReplayPage | undefined>) => {
     const revision = entry.ptyAttachmentRevision;
     const isCurrent = () => entryRef.current === entry && entry.ptyAttachmentRevision === revision;
     const previousExit = getXtermExit(tabId);
     try {
-      if (!await (replay ?? recoverHostXterm(tabId, entry)) || !isCurrent()) return;
+      const page = await (replay ?? recoverHostXterm(tabId, entry));
+      if (!page || !isCurrent() || (entry.output && entry.output.generation !== page.generation)) return;
       const exit = getXtermExit(tabId);
+      if (page.session) reconcilePtySize(entry, tabId, page.session);
       setRuntimeExit(exit);
       if (exit !== previousExit) patchState({ exited: exit });
       setRuntimeError(error => error?.replay ? null : error);
@@ -152,7 +156,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     });
 
     // 订阅 main 推过来的 PTY 输出 / 退出,按 tabId filter
-    const observeReplay = (replay: Promise<boolean>) => { void recoverOutput(entry, replay); };
+    const observeReplay = (replay: Promise<TerminalReplayPage | undefined>) => { void recoverOutput(entry, replay); };
     const offData = window.electronAPI.terminal.onData((evt: unknown) => {
       const data = evt as TerminalDataEvent;
       if (!aliveRef.current || data.id !== tabId) return;
@@ -236,9 +240,9 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     const fallbackCwd = workdir || (typeof process !== 'undefined' && process.env?.HOME) || '/';
     const attachment = restoring
       ? restoreHostXterm(tabId, entry).then(page => page && {
-        ...page.session, generation: page.generation, grid: page.session, replayFailure: undefined,
+        ...page.session, generation: page.generation, replayFailure: undefined,
       })
-      : attachXterm({ id: tabId, cwd: fallbackCwd, cols, rows }).then(result => ({ ...result, grid: undefined }));
+      : attachXterm({ id: tabId, cwd: fallbackCwd, cols, rows });
     void attachment
       .then((result) => {
         if (!result || !isCurrent() || (result.generation && entry.output?.generation !== result.generation)) return;
@@ -252,13 +256,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         setRuntimeExit(currentExit);
         // A font can finish loading while create is in flight. Ensure the PTY
         // receives the final dimensions even if the earlier resize arrived too soon.
-        const targetCols = result.grid?.cols ?? cols;
-        const targetRows = result.grid?.rows ?? rows;
-        if (!currentExit && (entry.lastSize.cols !== targetCols || entry.lastSize.rows !== targetRows)) {
-          void window.electronAPI.terminal
-            .resize(tabId, entry.lastSize.cols, entry.lastSize.rows)
-            .catch(() => undefined);
-        }
+        reconcilePtySize(entry, tabId, { cols: result.cols ?? cols, rows: result.rows ?? rows });
         // re-attach 路径不重复 patchState —— 持久化字段没变,写一遍只是无谓 IPC。
         if (!isReattach || result.generation && (Boolean(currentExit) !== Boolean(state.exited)
           || currentExit?.code !== state.exited?.code || currentExit?.signal !== state.exited?.signal
@@ -340,12 +338,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       // The exited PTY ignored font-driven resizes. Restart uses its old grid,
       // so resend the latest usable size even when the renderer has not changed.
       // Do not measure a hidden or collapsed panel just to synchronize restart.
-      if (entry && entryRef.current === entry) {
-        const { cols, rows } = entry.lastSize;
-        if (Number.isFinite(cols) && Number.isFinite(rows) && cols > 0 && rows > 0) {
-          void window.electronAPI.terminal.resize(tabId, cols, rows).catch(() => undefined);
-        }
-      }
+      if (entry) reconcilePtySize(entry, tabId, result);
       patchState({
         created: true,
         shellId: result.shellId,
@@ -405,6 +398,14 @@ function fitNow(entry: XtermEntry, slot: HTMLElement): void {
   } catch {
     /* slot 可能还没尺寸,忽略 */
   }
+}
+
+function reconcilePtySize(entry: XtermEntry, tabId: string, actual: Pick<TerminalCreateResult, 'cols' | 'rows'>): void {
+  const { cols, rows } = entry.lastSize;
+  if (!entry.ptyAttached || getXtermExit(tabId)
+    || !Number.isFinite(cols) || !Number.isFinite(rows) || cols < 1 || rows < 1
+    || (cols === actual.cols && rows === actual.rows)) return;
+  void window.electronAPI.terminal.resize(tabId, cols, rows).catch(() => undefined);
 }
 
 function fitAndPushSize(entry: XtermEntry, tabId: string, slot: HTMLElement): void {

@@ -44,7 +44,7 @@ const pendingSuspensions = new Map<string, { cancel(): void }>();
 const detachedStreams = new Map<string, () => void>();
 const nativeTransitions = new Map<string, Promise<TerminalCreateResult>>();
 type TransitionResult = TerminalCreateResult & { replayFailure?: { error: unknown } };
-type ObserveReplay = (replay: Promise<boolean>) => void;
+type ObserveReplay = (replay: Promise<TerminalReplayPage | undefined>) => void;
 interface ReplayState {
   entry: XtermEntry;
   revision: XtermEntry['ptyAttachmentRevision'];
@@ -233,7 +233,9 @@ async function transitionXterm(tabId: string, invoke: () => Promise<TerminalCrea
       setOutputGeneration(tabId, entry, generation);
       try {
         const page = await startReplay(tabId, entry, generation).done;
-        if (page && page.generation !== generation) return { ...result, ...page.session, generation: page.generation };
+        if (page && page.generation !== generation) {
+          return { ...result, ...page.session, generation: page.generation, cols: page.session?.cols, rows: page.session?.rows };
+        }
       } catch (error) {
         return { ...result, generation: entry.output?.generation, replayFailure: { error } };
       }
@@ -246,15 +248,15 @@ export function restoreHostXterm(tabId: string, entry: XtermEntry): Promise<Term
   return startReplay(tabId, entry, undefined, true).done;
 }
 
-export async function recoverHostXterm(tabId: string, entry: XtermEntry): Promise<boolean> {
+export async function recoverHostXterm(tabId: string, entry: XtermEntry): Promise<TerminalReplayPage | undefined> {
   const revision = entry.ptyAttachmentRevision;
   const replay = replayInFlight.get(tabId);
   if (replay?.entry === entry && replay.revision === revision) await replay.done.catch(() => undefined);
-  if (pool.get(tabId) !== entry || entry.ptyAttachmentRevision !== revision) return false;
-  if (entry.needsHostRestore) return Boolean(await restoreHostXterm(tabId, entry));
+  if (pool.get(tabId) !== entry || entry.ptyAttachmentRevision !== revision) return;
+  if (entry.needsHostRestore) return restoreHostXterm(tabId, entry);
   const generation = entry.output?.generation;
-  if (!entry.ptyAttached || !generation) return false;
-  return Boolean(await startReplay(tabId, entry, generation).done);
+  if (!entry.ptyAttached || !generation) return;
+  return startReplay(tabId, entry, generation).done;
 }
 
 function startReplay(tabId: string, entry: XtermEntry, generation?: string, reattach = false) {
@@ -292,7 +294,7 @@ function backfill(tabId: string, entry: XtermEntry, observe?: ObserveReplay) {
   if (pool.get(tabId) !== entry || !entry.ptyAttached || !entry.output?.generation
     || entry.needsHostRestore || typeof window.electronAPI.terminal.read !== 'function') return;
   const replay = startReplay(tabId, entry, entry.output.generation);
-  if (observe) observe(replay.done.then(Boolean));
+  if (observe) observe(replay.done);
   else void replay.done.catch(() => log.warn('terminal output backfill failed'));
   return replay;
 }

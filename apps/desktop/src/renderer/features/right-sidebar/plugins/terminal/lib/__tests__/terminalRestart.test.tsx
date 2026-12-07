@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { TerminalBridge, TerminalDataEvent, TerminalExitEvent } from '@/../shared/terminal-bridge';
 import { TerminalTabBody } from '../../TerminalTabBody';
 import { __resetPoolForTesting, disposeXterm, getOrCreateXterm, getXtermExit } from '../xtermPool';
-import { xtermEntries, xtermSnapshots } from '../xtermEntries';
+import { markPtyDetached, xtermEntries, xtermSnapshots } from '../xtermEntries';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/ui/spinner', () => ({ Spinner: () => null }));
@@ -25,6 +25,55 @@ type Page = Awaited<ReturnType<TerminalBridge['read']>>;
 const page = (generation: string, data: string, exit: Page['exit'] = null): Page => ({
   generation, chunks: [{ sequence: 1, data }], cursor: 1, hasMore: false, resetRequired: false, exit,
 });
+
+it.each(['different', 'matching', 'exited', 'handed-off', 'closed', 'restore-retry'] as const)(
+  'synchronizes only the current running Host attachment grid (%s)', async outcome => {
+    const tabId = 'retained-grid';
+    const entry = getOrCreateXterm(tabId);
+    vi.spyOn(entry.terminal, 'open').mockImplementation(() => {});
+    vi.spyOn(entry.fitAddon, 'fit').mockImplementation(() => {});
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    const requested = { cols: entry.terminal.cols, rows: entry.terminal.rows };
+    const reported = outcome === 'matching' ? requested : { cols: 100, rows: 40 };
+    const session = { ...shell('G1'), ...reported };
+    const started = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<typeof session>();
+    const exit = outcome === 'exited' ? { code: 1, signal: null } : null;
+    const create = vi.fn(() => { started.resolve(); return reply.promise; });
+    const read = vi.fn().mockResolvedValue(page('G1', 'retained', exit));
+    const resize = vi.fn(async () => {});
+    if (outcome === 'restore-retry') {
+      entry.needsHostRestore = true;
+      read.mockRejectedValueOnce(new Error('connection lost')).mockResolvedValueOnce({ ...page('G1', 'retained'), session });
+    }
+    vi.stubGlobal('electronAPI', { terminal: { create, read, resize, onData: () => () => {}, onExit: () => () => {} } });
+    const ctx = {
+      tabId, sessionId: 'session', workdir: '/workspace', remoteHostId: null, deviceLinkDeviceId: null,
+      patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {},
+    };
+    const view = render(<TerminalTabBody active ctx={ctx} state={{
+      created: true, exited: null, title: '', shellId: 'zsh', shellDisplayName: 'G1',
+    }} />);
+    if (outcome === 'restore-retry') {
+      const retry = await screen.findByRole('button', { name: 'commonUi.retry' });
+      await act(async () => fireEvent.click(retry));
+      expect(create).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(2);
+    } else {
+      await started.promise;
+      expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(requested));
+      expect(resize).not.toHaveBeenCalled();
+      if (outcome === 'handed-off') markPtyDetached(tabId);
+      if (outcome === 'closed') {
+        view.unmount();
+        disposeXterm(tabId);
+      }
+      await act(async () => reply.resolve(session));
+    }
+    expect(resize.mock.calls).toEqual(outcome === 'different' || outcome === 'restore-retry'
+      ? [[tabId, requested.cols, requested.rows]] : []);
+  },
+);
 
 it('retries only output when a replacement shell starts but its first replay fails', async () => {
   const tabId = 'restart-replay-failure';

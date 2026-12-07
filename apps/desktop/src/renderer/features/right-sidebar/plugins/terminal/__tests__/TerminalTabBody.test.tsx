@@ -132,7 +132,7 @@ describe('TerminalTabBody exit display', () => {
     const exit = { code: 4, signal: null };
     vi.mocked(recoverHostXterm).mockRejectedValueOnce(new Error('disconnected')).mockImplementationOnce(async () => {
       vi.mocked(getXtermExit).mockReturnValue(exit);
-      return true;
+      return { generation: 'current', chunks: [], cursor: 0, hasMore: false, resetRequired: false, exit };
     });
     render(<TerminalTabBody state={{ created: true, exited: null, title: '', shellId: 'zsh', shellDisplayName: 'zsh' }} ctx={ctx} active />);
     await act(async () => onRecoverHandler?.({ id: ctx.tabId }));

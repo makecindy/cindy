@@ -40,6 +40,8 @@ export interface TerminalCreateResult {
   shellDisplayName: string;
   pid: number;
   generation?: string;
+  cols?: number;
+  rows?: number;
 }
 
 export interface TerminalExitInfo {
