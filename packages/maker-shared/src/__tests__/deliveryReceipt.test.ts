@@ -186,6 +186,10 @@ describe('buildDeliveryReceipt', () => {
       text: '100% tests passed, 0 tests failed out of 1',
     })).toBeUndefined();
     expect(judgeCommandOutcome({ text: '2 tests failed' })).toBe('tests failed');
+    expect(judgeCommandOutcome({
+      text: 'auto-resume exit 1: keeps the running turn',
+    })).toBeUndefined();
+    expect(judgeCommandOutcome({ text: 'ok\nProcess exited with code 1' })).toBe('exit 1');
   });
 
   it('keeps a failed Pi PowerShell command', () => {

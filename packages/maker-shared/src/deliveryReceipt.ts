@@ -233,7 +233,7 @@ export function judgeCommandOutcome(input: {
     return `exit ${input.exitCode}`;
   }
   const text = input.text ?? '';
-  const exitMatch = text.match(/exit(?:ed)?(?:\s+with)?(?:\s+code)?[:\s]+(-?\d+)/i);
+  const exitMatch = text.match(/(?:^|\n)\s*(?:process\s+)?exit(?:ed)?(?:\s+with)?(?:\s+code)?[:\s]+(-?\d+)/i);
   if (exitMatch) return `exit ${exitMatch[1]}`;
   // 落库把 isError 编成整段文本的这层包裹，对象上的字段会丢掉。只认整段，避免命令输出里偶然出现这个词。
   if (text.startsWith('<tool_use_error>') && text.endsWith('</tool_use_error>')) return 'failed';
