@@ -819,6 +819,9 @@ describe('declared PCM sample rate', () => {
     // `bitrate` or an out-of-range value must not be mistaken for the rate.
     ['audio/pcm;channels=1', 24_000],
     ['audio/pcm;rate=0', 24_000],
+    // Above the 48 kHz native playback ceiling: phones would clamp a reported
+    // 96 kHz to 48 kHz and play it slower than the provider meant.
+    ['audio/pcm;rate=96000', 24_000],
     ['audio/pcm;rate=192000', 24_000],
     ['audio/pcm;rate=fast;bitrate=128000', 24_000],
   ])('plays %s at %i Hz', async (contentType, sampleRate) => {

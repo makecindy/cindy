@@ -5,7 +5,10 @@ import { openRouterSpeechRequiresMp3 } from '../openrouter.js';
  * rate. `bitrate` is a different quantity and must not be read as the rate. */
 const SAMPLE_RATE_KEYS = new Set(['rate', 'sample_rate', 'sample-rate']);
 const MIN_SAMPLE_RATE = 8_000;
-const MAX_SAMPLE_RATE = 96_000;
+/** Native playback on the receiving devices clamps to 48 kHz (mobile), so a rate
+ * we cannot honor end to end keeps the 24 kHz contract rather than reporting a
+ * number that makes phone playback slower than the provider intended. */
+const MAX_SAMPLE_RATE = 48_000;
 
 /** Fish Audio answers `audio/pcm;rate=44100;channels=1`; dropping the parameters
  * played its 44.1 kHz PCM at 24 kHz, lowering pitch ~10.5 semitones. */
