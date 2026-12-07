@@ -820,6 +820,27 @@ describe('plugin engine Worker', () => {
     }));
   });
 
+  it('allocates a separate dialogue directory before bootstrapping a plugin engine Worker', async () => {
+    const directory = path.resolve('dialogues', WORKER_SESSION_ID);
+    const allocate = vi.fn(() => directory);
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: admitted(),
+      allocateDialogueWorkspace: allocate,
+    });
+    const lead = { ...(await deps.getLeadSessionRow('lead-1'))!, workingDir: path.resolve('lead-project') };
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(lead);
+
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'dialogue-worker', agent: 'acp',
+      providerId: PROVIDER, workerDialogue: true,
+    })).resolves.toMatchObject({ ok: true, workingDir: directory, resolved: { agent: 'acp', providerId: PROVIDER } });
+    expect(allocate).toHaveBeenCalledExactlyOnceWith(WORKER_SESSION_ID, expect.any(Number));
+    expect(deps.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: WORKER_SESSION_ID, agentKind: 'acp', workspaceKind: 'dialogue', workingDir: directory,
+    }));
+    expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
+  });
+
   // 2026-11-27: plugin engine Workers support remote/shared agentDeviceId and remote execution
   // computers just like built-in Workers, while SSH Leads remain refused.
   it('supports remote/shared agentDeviceId and remote executionDeviceId on plugin engine Workers', async () => {
