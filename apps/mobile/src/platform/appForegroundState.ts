@@ -57,6 +57,7 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   let backgroundEnteredFromForegroundAt = -Infinity;
   let lastInteractionAt = -Infinity;
   let lastWatchdogTickAt = -Infinity;
+  let pendingSuspensionGapMs = 0;
   let watchdogTimer: ReturnType<typeof setInterval> | null = null;
   let verifyingGeneration: number | null = null;
   let probeInFlight: Promise<boolean> | null = null;
@@ -73,6 +74,8 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
   const clearReconciliation = () => {
     reconciledGeneration += 1;
     reconciledActive = false;
+    pendingSuspensionGapMs = 0;
+    verifyingGeneration = null;
     stopWatchdog();
   };
 
@@ -107,18 +110,24 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
     }
   };
 
-  const verifyReconciliation = async (trigger: 'touch' | 'watchdog', gapMs = 0) => {
+  const verifyReconciliation = async (trigger: 'touch' | 'watchdog') => {
     const capturedGeneration = reconciledGeneration;
     if (!reconciledActive || verifyingGeneration === capturedGeneration) return;
     verifyingGeneration = capturedGeneration;
-    const snapshot = await deps.readNativeForegroundState().catch(() => null);
-    if (verifyingGeneration === capturedGeneration) verifyingGeneration = null;
-    if (!reconciledActive || capturedGeneration !== reconciledGeneration) return;
-    const raw = deps.getRawState();
-    if (raw !== 'background') {
-      syncRawState(raw);
-      return;
-    }
+    let gapMs = 0;
+    let snapshot: NativeForegroundState | null;
+    do {
+      gapMs = Math.max(gapMs, pendingSuspensionGapMs);
+      pendingSuspensionGapMs = 0;
+      snapshot = await deps.readNativeForegroundState().catch(() => null);
+      if (capturedGeneration !== reconciledGeneration) return;
+      const raw = deps.getRawState();
+      if (raw !== 'background') {
+        syncRawState(raw);
+        return;
+      }
+    } while (pendingSuspensionGapMs > 0);
+    verifyingGeneration = null;
 
     if (snapshot && trigger === 'touch') {
       log('app state native snapshot', {
@@ -161,7 +170,10 @@ export function createAppForegroundStateController(deps: AppForegroundStateDeps)
         syncRawState(raw);
         return;
       }
-      void verifyReconciliation('watchdog', gapMs);
+      if (gapMs > RECONCILED_SUSPENSION_GAP_MS) {
+        pendingSuspensionGapMs = Math.max(pendingSuspensionGapMs, gapMs);
+      }
+      void verifyReconciliation('watchdog');
     }, RECONCILED_WATCHDOG_INTERVAL_MS);
   };
 

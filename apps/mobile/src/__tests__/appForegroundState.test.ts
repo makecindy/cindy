@@ -296,6 +296,44 @@ describe('appForegroundState reconciliation', () => {
     f.controller.dispose();
   });
 
+  it.each([
+    ['unavailable', false, false],
+    ['stale foreground', true, false],
+    ['fresh foreground', true, true],
+  ] as const)('rechecks suspension observed during an in-flight watchdog probe: %s', async (_label, before, after) => {
+    const f = createFixture('background');
+    const seen: AppStateStatus[] = [];
+    const sub = f.controller.subscribe((next) => seen.push(next));
+    const pending = Promise.withResolvers<NativeForegroundState | null>();
+    const foreground: NativeForegroundState = {
+      appState: 'background',
+      windowSceneState: 'foregroundActive',
+      hasVisibleWindow: true,
+      hasKeyWindow: true,
+    };
+    f.readNativeForegroundState
+      .mockResolvedValueOnce(foreground)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(after ? foreground : null);
+
+    expect(await f.controller.reconcileFromNative('device-link-init')).toBe(true);
+    await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS);
+    expect(f.readNativeForegroundState).toHaveBeenCalledTimes(2);
+
+    vi.setSystemTime(Date.now() + RECONCILED_SUSPENSION_GAP_MS);
+    await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS * 2);
+    expect(f.readNativeForegroundState).toHaveBeenCalledTimes(2);
+
+    pending.resolve(before ? foreground : null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.readNativeForegroundState).toHaveBeenCalledTimes(3);
+    expect(f.controller.getEffectiveState()).toBe(after ? 'active' : 'background');
+    expect(seen).toEqual(after ? ['active'] : ['active', 'background']);
+
+    sub.remove();
+    f.controller.dispose();
+  });
+
   it('keeps reconciled state after a wall-clock jump if native probe confirms UIWindowScene is still foregroundActive', async () => {
     const f = createFixture('background');
     const seen: AppStateStatus[] = [];
