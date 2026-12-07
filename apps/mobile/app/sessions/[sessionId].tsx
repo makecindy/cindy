@@ -85,10 +85,13 @@ import {
   mobileDurableOutbox,
   durableOutboxDisplayItem,
   getCurrentMobileOutboxRecords,
+  holdDurableOutboxCreation,
+  isDurableOutboxCreationHeld,
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
-import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostDialogueCreation, observeDurableOutboxSending, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
@@ -194,16 +197,21 @@ import { useSharedTaskAccess } from '@/device-link/useSharedTaskAccess';
 import { useLeaveSharedTask } from '@/device-link/useLeaveSharedTask';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import {
+  classifyOutboxCreationFailure,
   connectionRecoverySyncRetryDelayMs,
   connectionIssueHint,
   describeRemoteComposerBlockingError,
   describeRemoteError,
   formatRemoteError,
+  humanizeOutboxFailureError,
   humanizeRemoteError,
   isAutoRecoveringRemoteError,
   isPreconditionFailedRemoteError,
   isSessionRunningRemoteError,
 } from '@/device-link/remoteStatus';
+import { applyPluginEnginePick, resolvePermissionModeForNewSessionAgent, type NewSessionDraft } from '@/session/newSession';
+import { mergeNewSessionEditFollowUps } from '@/session/mergeNewSessionEditFollowUps';
+import { forgetPendingPrecreatedWorktree, parseDiscardPrecreatedAck } from '@/session/precreatedWorktreeRecovery';
 import { agentAuthGateHint, agentAuthGateVerdict } from '@/session/agentAuthGate';
 import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import {
@@ -221,7 +229,7 @@ import {
   runSessionProjectionSnapshotSingleFlight,
 } from '@/device-link/sessionSnapshotSingleFlight';
 import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
-import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
+import { isExplicitRemoteNotFoundError, probeExactRemoteSessionClaim } from '@/session/newSessionWorktree';
 import { shouldClearOperationErrorAfterSync, type SessionOperationError } from '@/session/sessionSyncErrorRecovery';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
@@ -517,7 +525,7 @@ import {
   type ComposerVoiceDraftUpdate,
 } from '@/session/composerDocument';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
-import { boundAgentReferenceText, formatModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
+import { boundAgentReferenceText, formatModelRecoveryAction, worktreeRestoreRecheckKey } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendQuote,
   clearQuotes,
@@ -552,6 +560,7 @@ import {
   isSamePluginEngineChoice,
   pluginEngineExecutionDeviceId,
   pluginEngineModelName,
+  pluginEnginePermissionMode,
   pluginEngineSessionCapabilities,
   resolvePluginEngineEffort,
   useControlledRemotePluginEngines,
@@ -2034,6 +2043,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const taskOutboxRecords = useMemo(() => durableOutboxRecords
     .filter((r) => r.deviceId === deviceId && r.item.sessionId === sessionId && r.accountId === getMobileAuthOwner().accountKey),
     [durableOutboxRecords, deviceId, sessionId]);
+  const failedCreationRecord = useMemo(
+    () => taskOutboxRecords.find((r) => r.state === 'failed' && hasUncreatedHostSession(r) && !isDurableCreationDraft(r)) ?? null,
+    [taskOutboxRecords],
+  );
   const outboxItems = useMemo(() => taskOutboxRecords.map(durableOutboxDisplayItem), [taskOutboxRecords]);
   const outboxRef = useRef<readonly MobileOutboxItem[]>(outboxItems);
   outboxRef.current = outboxItems;
@@ -2091,7 +2104,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     kind: MobileMessageActionBusyKind;
   } | null>(null);
   const [forkModelPickerOpen, setForkModelPickerOpen] = useState(false);
-  const modelCatalogOpen = modelSheetOpen || forkModelPickerOpen;
+  const [pendingCreationModelPickerOpen, setPendingCreationModelPickerOpen] = useState(false);
+  const modelCatalogOpen = modelSheetOpen || forkModelPickerOpen || pendingCreationModelPickerOpen;
   const [rewindState, setRewindState] = useState<RewindPreviewState>({ kind: 'idle' });
   // 切 session 时同步(render 阶段)重置回撤确认框 / busy / loading 态并递增「请求代际」。SessionScreen 切
   // session 复用实例、不 remount,这些本地 UI state 不会自动重置,残留会让确认框跨 session 出现且
@@ -2106,6 +2120,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setMessageActionBusy(null);
     setForkModelPickerOpen(false);
     setLoading(false);
+    setPendingCreationModelPickerOpen(false);
     rewindRequestSeqRef.current += 1;
   }
   // 账号级限额快照(`maker:usage:account` 原始返回):账号级数据本身跨会话共享,但
@@ -2154,7 +2169,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const pluginEngines = usePluginEngines(
     maker,
     deviceId,
-    pluginEngineTask || pluginEngineSwitchEligible,
+    pluginEngineTask || pluginEngineSwitchEligible || pendingCreationModelPickerOpen,
     pluginPushRefreshActive,
   );
   const pluginEngineKeepDeviceIds = useMemo(
@@ -2167,9 +2182,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: (pluginEngineTask && currentPluginEngineIsRemote)
-      || (pluginEngineSwitchEligible && (modelCatalogOpen || pluginEngineTargetIsRemote)),
+      || ((pluginEngineSwitchEligible || pendingCreationModelPickerOpen) && (modelCatalogOpen || pluginEngineTargetIsRemote)),
     pushRefreshActive: pluginPushRefreshActive,
-    discoverAll: pluginEngineSwitchEligible && modelCatalogOpen,
+    discoverAll: (pluginEngineSwitchEligible || pendingCreationModelPickerOpen) && modelCatalogOpen,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
     connectionEpoch,
@@ -3086,13 +3101,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     // 选择器打开时才读其他电脑;Agent 已在另一台电脑时还要按那台的目录显示模型药丸。
     // 共享任务访客读到的是自己账号的设备,与任务无关,不读。
     enabled: !!deviceId && !isSharedTaskPeer(deviceId) && (
-      (agentLocationMovable && modelCatalogOpen) || remoteAgentKeepDeviceIds.length > 0
+      ((agentLocationMovable || pendingCreationModelPickerOpen) && modelCatalogOpen) || remoteAgentKeepDeviceIds.length > 0
     ),
     controlledDeviceId: deviceId,
     keepDeviceIds: remoteAgentKeepDeviceIds,
     retainedModel: runningModel?.deviceId !== deviceId ? runningModel : undefined,
     pendingModel: pendingModel?.deviceId !== deviceId ? pendingModel : undefined,
-    keepOnly: !(agentLocationMovable && modelCatalogOpen),
+    keepOnly: !((agentLocationMovable || pendingCreationModelPickerOpen) && modelCatalogOpen),
   });
   const modelSheetRemoteCatalogs = useMemo(
     () => orcaRemoteAgentDeviceId
@@ -3256,7 +3271,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     [composerAgentCatalog.providers, composerAgentCatalog.modelVisibilityOverrides, composerDisplayAgentKind, composerDisplaySession],
   );
   // 模型列表元信息(单价 / 折扣版 key presence)—— 仅在模型选择器打开时拉取，避免首屏及共享访客无条件发 RPC。
-  const modelMetaEnabled = (modelSheetOpen && canConfigureSessionModel) || forkModelPickerOpen;
+  const modelMetaEnabled = (modelSheetOpen && canConfigureSessionModel) || forkModelPickerOpen || pendingCreationModelPickerOpen;
   const deviceModelPricing = useDeviceModelPricing(deviceId || undefined, modelMetaEnabled);
   const deviceApiKeyStatus = useDeviceApiKeyStatus(deviceId || undefined, modelMetaEnabled);
   const forkPickerAgents = useMemo<readonly AgentKind[]>(() => ['claude-code', 'codex', 'pi'], []);
@@ -4824,7 +4839,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     },
   });
   const pendingHostCreationStatus = useMemo(() => {
-    const record = durableOutboxRecords.find((r) => r.deviceId === deviceId && r.item.sessionId === sessionId && isPendingHostDialogueCreation(r));
+    const record = durableOutboxRecords.find((r) => r.deviceId === deviceId && r.item.sessionId === sessionId && isPendingHostCreation(r));
     if (!record) return null;
     return record.state === 'failed' ? 'create-failed' : 'running';
   }, [durableOutboxRecords, deviceId, sessionId]);
@@ -6959,6 +6974,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const { retryOutboxItem: retryStoredOutboxItem, removeOutboxItem } = usePendingOutboxActions({
     deviceId, deviceName, sessionId, router, outboxSessionAliveRef,
     setError, setQueueSelectedClientId, t,
+    onDeletedUncreatedSession: deferredGoBackOneLevel,
   });
   const retryOutboxItem = useCallback((clientId: string) => {
     const task = getNewSessionCreationTask(sessionId);
@@ -6973,19 +6989,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const items = taskOutboxRecords.map((record, index) => {
       const item = outboxItems[index]!;
       const first = entry?.firstMessageClientId === item.clientId;
+      const ownedByCreationNotice = first
+        ? entry.status === 'create-failed'
+        : !entry && record.state === 'failed' && hasUncreatedHostSession(record);
       return { ...outboxDisplayItem(first ? { ...item,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error } : item),
         sentAt: record.createdAt, pendingDelivery: isPendingDeliveryAfterLeaving(record),
         deliveryAccepted: record.state === 'host-owned' && isDurableOutboxHandedOff(record),
         historyConfirmation: record.historyConfirmation,
         waitingForPrevious: head !== -1 && index > head && !isDurableOutboxHandedOff(record),
-        canCancel: !record.historyConfirmation && !hasUncreatedHostSession(record) };
+        ...(ownedByCreationNotice ? { hideFailureNotice: true } : {}),
+        canCancel: !record.historyConfirmation
+          && (!hasUncreatedHostSession(record) || canDiscardUncreatedSession(record)) };
     });
     if (entry?.attachmentPreview && !items.some(item => item.clientId === entry.firstMessageClientId)) {
       items.unshift({ ...outboxDisplayItem({ ...entry.attachmentPreview,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error }),
         sentAt: entry.startedAt, pendingDelivery: false, deliveryAccepted: false,
-        historyConfirmation: undefined, waitingForPrevious: false, canCancel: false });
+        historyConfirmation: undefined, waitingForPrevious: false,
+        ...(entry.status === 'create-failed' ? { hideFailureNotice: true } : {}),
+        canCancel: false });
     }
     return items;
   }, [taskOutboxRecords, outboxItems, outboxLeftVersion, creationTask, deviceId]);
@@ -7973,7 +7996,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           });
           const clearedAt = currentSession.clearedAt ? Date.parse(currentSession.clearedAt) : null;
           record = {
-            version: 1, accountId: ownerAtSend.accountKey, deviceId, item, createdAt: clickedAt,
+            version: 1, accountId: ownerAtSend.accountKey, deviceId, item,
+            createdAt: clickedAt,
             ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId)
               ? { resourceRef: { collectionId: readRouteParam(params.resourceCollectionId)!, kind: 'bot', id: readRouteParam(params.resourceId)! } } : {}),
             ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
@@ -10763,7 +10787,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
-    useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen);
+    useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen || pendingCreationModelPickerOpen);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -12392,6 +12416,244 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     t,
     forkModelGroupExtra,
   );
+  useEffect(() => {
+    if (!failedCreationRecord && pendingCreationModelPickerOpen) {
+      setPendingCreationModelPickerOpen(false);
+    }
+  }, [failedCreationRecord, pendingCreationModelPickerOpen]);
+  const probeFailedOutboxCreationForEdit = useCallback(async (record: DurableOutboxRecord, probeWorktree = false) => {
+    const owner = getMobileAuthOwner();
+    const current = () => isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId
+      && getCurrentMobileOutboxRecords().includes(record) && !record.cancelRequested
+      && !isDurableCreationDraft(record) && !isDurableOutboxCreationHeld(sessionId);
+    if (!current()) return false;
+    if (record.creation?.hostCreateStarted || (probeWorktree && !canDiscardUncreatedSession(record))) {
+      const claim = await probeExactRemoteSessionClaim(sessionId, maker.getSession);
+      if (!current()) return false;
+      if (claim === 'deleted') {
+        const worktree = record.creation?.worktree;
+        await mobileDurableOutbox.update(record, deletedSessionCreationDraft(record));
+        if (isMobileAuthOwnerCurrent(owner) && worktree?.worktreeAccountId && worktree.recoveryKey) {
+          await forgetPendingPrecreatedWorktree(worktree.worktreeAccountId, {
+            sessionId,
+            recoveryKey: worktree.recoveryKey,
+            ...(worktree.createdAt !== undefined ? { createdAt: worktree.createdAt } : {}),
+          }).catch(() => undefined);
+        }
+        return false;
+      }
+      if (claim === 'claimed') {
+        if (isReturningOutboxCreationToEdit(record)) {
+          await mobileDurableOutbox.update(record, { state: 'queued', suspended: false, error: undefined });
+        } else {
+          retryStoredOutboxItem(record.item.clientId);
+        }
+        return false;
+      }
+    }
+    return true;
+  }, [maker, retryStoredOutboxItem, sessionId]);
+  const applyPendingCreationModelUpdate = useCallback(async (
+    buildPatch: (record: DurableOutboxRecord) => {
+      draft: NewSessionDraft;
+      modelRoute?: DurableCreationModelRouteIntent;
+      permissionModeAtSend?: string;
+      sessionPatch: Partial<RemoteSession>;
+    },
+  ): Promise<boolean> => {
+    const owner = getMobileAuthOwner();
+    const target = getCurrentMobileOutboxRecords().find(
+      (entry) => entry.deviceId === deviceId && entry.item.sessionId === sessionId
+        && entry.state === 'failed' && hasUncreatedHostSession(entry) && entry.creation,
+    );
+    if (!target?.creation) {
+      setPendingCreationModelPickerOpen(false);
+      return false;
+    }
+    try {
+      if (isReturningOutboxCreationToEdit(target) || !await probeFailedOutboxCreationForEdit(target) || isDurableOutboxCreationHeld(sessionId)) return false;
+      const { draft: nextDraft, modelRoute, permissionModeAtSend, sessionPatch } = buildPatch(target);
+      const patch = retryCreationPatch(target, {
+        ...target.creation,
+        draft: {
+          ...nextDraft,
+          modelGroup: modelRoute && !modelRoute.isSourceRoute
+            ? nextDraft.modelGroup?.id === modelRoute.routeId ? nextDraft.modelGroup : { id: modelRoute.routeId }
+            : undefined,
+        },
+        modelRoute,
+      });
+      if (!patch) return false;
+      await mobileDurableOutbox.update(target, {
+        ...patch,
+        ...(permissionModeAtSend !== undefined
+          ? { item: { ...target.item, permissionModeAtSend } }
+          : {}),
+      });
+      if (!isMobileAuthOwnerCurrent(owner)) return false;
+      remoteSessionStore.applySessionPatch(deviceId, sessionId, sessionPatch);
+      setPendingCreationModelPickerOpen(false);
+      return true;
+    } catch (err) {
+      if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) {
+        setError(formatRemoteError(err));
+      }
+      return false;
+    }
+  }, [probeFailedOutboxCreationForEdit, deviceId, sessionId]);
+  const pickPendingCreationModelGroup = useCallback(async (
+    id: string,
+    isSourceRoute: boolean,
+    overrides?: { effort?: string; fast?: boolean | 'ultrafast' },
+  ): Promise<boolean> => applyPendingCreationModelUpdate((record) => {
+    const previousDraft = record.creation!.draft;
+    const baseDraft = applyPluginEnginePick(previousDraft, null);
+    const permissionMode = previousDraft.pluginEngine
+      ? resolvePermissionModeForNewSessionAgent(baseDraft.agentKind, previousDraft.pluginEngine.permissionMode)
+      : baseDraft.permissionMode;
+    const nextDraft: NewSessionDraft = {
+      ...baseDraft,
+      permissionMode,
+      ...(overrides?.effort !== undefined ? { effort: overrides.effort } : {}),
+      ...(overrides?.fast !== undefined ? { fastMode: overrides.fast } : {}),
+    };
+    return {
+      draft: nextDraft,
+      modelRoute: {
+        routeId: id,
+        isSourceRoute,
+        keptModelName: baseDraft.model,
+        ...(!isSourceRoute && overrides?.effort ? { taskEffort: overrides.effort } : {}),
+        resolved: false,
+      },
+      permissionModeAtSend: permissionMode,
+      sessionPatch: {
+        agentKind: nextDraft.agentKind === 'claude-code' ? 'cc' : nextDraft.agentKind,
+        model: nextDraft.model,
+        providerId: nextDraft.providerId ?? null,
+        agentDeviceId: nextDraft.agentDeviceId ?? undefined,
+        effort: nextDraft.effort,
+        fastMode: nextDraft.fastMode,
+        permissionMode,
+      },
+    };
+  }), [applyPendingCreationModelUpdate]);
+  const pendingCreationModelGroupExtra = useMemo(() => ({
+    sourceRoutesPayload: sessionHostModelGroupsPayload,
+    unsupported: sessionHostModelGroupsUnsupported,
+    activeRouteId: failedCreationRecord?.creation?.modelRoute?.routeId ?? null,
+    onPickMerged: (routeId: string, config: { effort?: string; fast?: boolean | 'ultrafast' }) =>
+      pickPendingCreationModelGroup(routeId, true, { effort: config.effort, fast: config.fast }),
+  }), [failedCreationRecord?.creation?.modelRoute?.routeId, pickPendingCreationModelGroup, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported]);
+  const pendingCreationModelGroupOptions = useHostModelGroupPickerOptions(
+    sessionHostModelGroups,
+    failedCreationRecord?.creation?.modelRoute?.routeId ?? null,
+    (id) => pickPendingCreationModelGroup(id, false),
+    t,
+    pendingCreationModelGroupExtra,
+  );
+  const useProjectFolderForFailedCreation = useCallback(async () => {
+    const owner = getMobileAuthOwner();
+    const target = getCurrentMobileOutboxRecords().find(
+      (entry) => entry.deviceId === deviceId && entry.item.sessionId === sessionId
+        && entry.state === 'failed' && hasUncreatedHostSession(entry) && entry.creation?.worktree,
+    );
+    if (!target?.creation?.worktree) return;
+    const baseDir = target.creation.worktree.workingDir;
+    try {
+      if (isReturningOutboxCreationToEdit(target) || !await probeFailedOutboxCreationForEdit(target) || isDurableOutboxCreationHeld(sessionId)) return;
+      const patch = retryCreationPatch(target, {
+        ...target.creation,
+        draft: { ...target.creation.draft, workingDir: baseDir },
+        originalWorkingDir: undefined,
+        worktree: { ...target.creation.worktree, fallbackToBaseDir: true },
+      });
+      if (!patch) return;
+      await mobileDurableOutbox.update(target, patch);
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      remoteSessionStore.applySessionPatch(deviceId, sessionId, {
+        workingDir: baseDir,
+        projectDir: undefined,
+      });
+    } catch (err) {
+      if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) {
+        setError(formatRemoteError(err));
+      }
+    }
+  }, [probeFailedOutboxCreationForEdit, deviceId, sessionId]);
+  const returnFailedOutboxCreationToEdit = useCallback(async () => {
+    const owner = getMobileAuthOwner();
+    const target = getCurrentMobileOutboxRecords().find(
+      (entry) => entry.deviceId === deviceId && entry.item.sessionId === sessionId
+        && entry.state === 'failed' && hasUncreatedHostSession(entry) && entry.creation,
+    );
+    if (!target?.creation) return;
+    let release: (() => void) | undefined;
+    try {
+      if (!await probeFailedOutboxCreationForEdit(target, true) || isDurableOutboxCreationHeld(sessionId)) return;
+      release = holdDurableOutboxCreation(sessionId);
+      const worktree = target.creation.worktree;
+      let current = target;
+      if (worktree && (worktree.createStarted || worktree.createdPath)) {
+        if (!target.suspended) {
+          current = await mobileDurableOutbox.update(target, {
+            suspended: true,
+            creation: { ...target.creation, needsHostCreation: true },
+          });
+        }
+        if (!isMobileAuthOwnerCurrent(owner)) return;
+        const ack = await maker.worktree.discardPrecreated({ sessionId, recoveryKey: worktree.recoveryKey });
+        if (!parseDiscardPrecreatedAck(ack)) throw new Error(t('session.new.worktreeCleanupPending'));
+      }
+      if (worktree?.worktreeAccountId) {
+        await forgetPendingPrecreatedWorktree(worktree.worktreeAccountId, {
+          sessionId,
+          recoveryKey: worktree.recoveryKey,
+          ...(worktree.createdAt !== undefined ? { createdAt: worktree.createdAt } : {}),
+        });
+      }
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      const restoredWorkingDir = worktree?.workingDir ?? target.creation.originalWorkingDir ?? target.creation.draft.workingDir;
+      const message = humanizeOutboxFailureError(target.error, deviceName)
+        || t('session.screen.createFailedDefault');
+      await mobileDurableOutbox.update(current, {
+        suspended: true,
+        state: 'failed',
+        error: target.error || t('session.screen.firstMessageNotSent'),
+        creation: {
+          ...target.creation,
+          draft: { ...target.creation.draft, workingDir: restoredWorkingDir },
+          originalWorkingDir: undefined,
+          worktree: worktree ? { ...worktree, createStarted: false, createdPath: undefined } : undefined,
+          needsHostCreation: undefined,
+          hostCreateStarted: undefined,
+          failureKind: undefined,
+          editReady: true,
+        },
+      });
+      if (!isMobileAuthOwnerCurrent(owner)) return;
+      await mergeNewSessionEditFollowUps(sessionId, deviceId, auth.getAccessToken);
+      if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
+      remoteSessionStore.applySessionPatch(deviceId, sessionId, { status: 'deleted' });
+      remoteSessionStore.setInputProjectionOptimistically(sessionId, null);
+      remoteSessionStore.clearPendingTitlePreview(sessionId);
+      router.replace({
+        pathname: '/sessions/new',
+        params: {
+          deviceId,
+          deviceName,
+          recoverySessionId: sessionId,
+          creationError: message,
+        },
+      });
+    } catch (err) {
+      if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) {
+        setError(formatRemoteError(err));
+      }
+    } finally {
+      release?.();
+    }
+  }, [auth.getAccessToken, probeFailedOutboxCreationForEdit, deviceId, deviceName, maker, router, sessionId, t]);
 
   const forkAtMessage = useCallback((clientId: string, draft?: MobileMessageDraft) => {
     if (!deviceId || messageActionBusy) return;
@@ -13359,6 +13621,157 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           )}
         </ContextSheet>
         )}</MountOnFirstOpen>
+        <MountOnFirstOpen open={pendingCreationModelPickerOpen}>{() => {
+          const activeDraft = failedCreationRecord?.creation?.draft ?? null;
+          return (
+            <ModelPickerSheet
+              unified={{
+                ...(activeDraft && !activeDraft.pluginEngine ? {
+                  currentSelection: {
+                    agentKind: activeDraft.agentKind,
+                    activeModelId: activeDraft.model,
+                    selectedProviderId: activeDraft.providerId ?? null,
+                    selectedEffort: activeDraft.effort ?? '',
+                    selectedFastMode: activeDraft.fastMode ?? false,
+                  },
+                } : {}),
+                scope: JSON.stringify([auth.user?.id, deviceId, 'pending-creation-recovery']),
+                catalogDeviceLabel: controlledComputerName || null,
+                agents: forkPickerAgents,
+                loadCapabilities: async (agent) => {
+                  const result = normalizeMobileAgentCapabilities(await maker.getCapabilities(agent));
+                  if (!result) throw new Error('Capabilities unavailable');
+                  return result;
+                },
+                onSelect: async (config, source) => {
+                  const remoteDeviceId = source?.deviceId ?? null;
+                  const capabilitiesMaker = remoteDeviceId && !isProviderShareAgentDeviceId(remoteDeviceId)
+                    ? createMobileMakerTransport({ deviceId: remoteDeviceId, invoke })
+                    : maker;
+                  const targetCapabilities = normalizeMobileAgentCapabilities(
+                    await capabilitiesMaker.getCapabilities(config.agent).catch(() => null),
+                  );
+                  return applyPendingCreationModelUpdate((record) => {
+                    const baseDraft = applyPluginEnginePick(record.creation!.draft, null);
+                    const currentPermission = record.creation!.draft.pluginEngine?.permissionMode
+                      ?? record.creation!.draft.permissionMode;
+                    const permissionMode = resolvePermissionModeForNewSessionAgent(
+                      config.agent,
+                      currentPermission,
+                      targetCapabilities?.permissionModes.map((option) => option.id),
+                    );
+                    const fastMode = targetCapabilities
+                      ? (targetCapabilities.hasFastMode === true && config.fast)
+                      : config.fast;
+                    const nextDraft: NewSessionDraft = {
+                      ...baseDraft,
+                      agentKind: config.agent,
+                      model: config.modelId,
+                      providerId: config.providerId ?? null,
+                      effort: config.effort ?? '',
+                      fastMode,
+                      permissionMode,
+                      agentDeviceId: remoteDeviceId,
+                    };
+                    return {
+                      draft: nextDraft,
+                      modelRoute: undefined,
+                      permissionModeAtSend: permissionMode,
+                      sessionPatch: {
+                        agentKind: nextDraft.agentKind === 'claude-code' ? 'cc' : nextDraft.agentKind,
+                        model: nextDraft.model,
+                        providerId: nextDraft.providerId ?? undefined,
+                        effort: nextDraft.effort,
+                        fastMode: nextDraft.fastMode,
+                        permissionMode,
+                        agentDeviceId: nextDraft.agentDeviceId ?? undefined,
+                      },
+                    };
+                  });
+                },
+                ...(pendingCreationModelGroupOptions ? { modelGroups: pendingCreationModelGroupOptions } : {}),
+                ...(allSessionPluginEngines.length > 0 ? {
+                  pluginEngines: {
+                    engines: allSessionPluginEngines,
+                    active: activeDraft?.pluginEngine ? {
+                      providerId: activeDraft.pluginEngine.providerId,
+                      modelId: activeDraft.pluginEngine.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+                      ...(isPluginEngineEffort(activeDraft.pluginEngine.effort) ? { effort: activeDraft.pluginEngine.effort } : {}),
+                      ...(activeDraft.pluginEngine.agentDeviceId ? { deviceId: activeDraft.pluginEngine.agentDeviceId } : {}),
+                    } : null,
+                    onOpen: refreshSessionPluginEngines,
+                    onSelect: (selection) => applyPendingCreationModelUpdate((record) => {
+                      const matchedEngine = findPluginEngine(
+                        allSessionPluginEngines,
+                        selection.providerId,
+                        selection.deviceId ?? null,
+                      );
+                      const permissionMode = pluginEnginePermissionMode(
+                        record.creation!.draft.pluginEngine?.permissionMode ?? record.creation!.draft.permissionMode,
+                        matchedEngine,
+                      );
+                      const nextDraft: NewSessionDraft = {
+                        ...applyPluginEnginePick(record.creation!.draft, {
+                          providerId: selection.providerId,
+                          model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+                          effort: selection.effort ?? '',
+                          permissionMode,
+                          agentDeviceId: selection.deviceId ?? null,
+                        }),
+                        permissionMode,
+                      };
+                      return {
+                        draft: nextDraft,
+                        modelRoute: undefined,
+                        permissionModeAtSend: permissionMode,
+                        sessionPatch: {
+                          agentKind: 'acp',
+                          model: nextDraft.pluginEngine!.model,
+                          providerId: nextDraft.pluginEngine!.providerId,
+                          effort: nextDraft.pluginEngine!.effort,
+                          fastMode: false,
+                          permissionMode,
+                          agentDeviceId: nextDraft.agentDeviceId ?? undefined,
+                        },
+                      };
+                    }),
+                  },
+                } : {}),
+                remote: {
+                  catalogs: remoteAgentCatalogs,
+                  selectedDeviceId: activeDraft?.agentDeviceId ?? null,
+                  hostDeviceId: deviceId,
+                  hostDeviceName: controlledComputerName,
+                  providerGroup: remoteProviderGroup,
+                },
+              }}
+              activeModelId={activeDraft?.pluginEngine?.model ?? activeDraft?.model ?? ''}
+              activePermissionMode={activeDraft?.permissionMode ?? ''}
+              agentKind={activeDraft?.agentKind ?? 'codex'}
+              apiKeyStatus={deviceApiKeyStatus}
+              capabilities={null}
+              flatOptions={[]}
+              hidePermissionTrigger
+              keyboardAvoidingBehavior={nativeShellLayout.keyboardAvoidingBehavior}
+              loading={composerDeviceProviders.loading}
+              providers={composerDeviceProviders.providers}
+              providersReady={composerDeviceProviders.ready}
+              providersUnsupported={composerDeviceProviders.unsupported}
+              modelVisibilityOverrides={composerDeviceProviders.modelVisibilityOverrides}
+              onClose={() => setPendingCreationModelPickerOpen(false)}
+              onSelectFlatModel={() => undefined}
+              onSelectPermissionMode={() => undefined}
+              onSelectProviderRow={() => undefined}
+              permissionOptions={[]}
+              pricing={deviceModelPricing}
+              selectedEffort={activeDraft?.pluginEngine?.effort ?? activeDraft?.effort ?? ''}
+              selectedFastMode={activeDraft?.pluginEngine ? false : (activeDraft?.fastMode ?? false)}
+              selectedProviderId={activeDraft?.pluginEngine?.providerId ?? activeDraft?.providerId ?? null}
+              testID="session.pendingCreationModelSheet"
+              visible={pendingCreationModelPickerOpen}
+            />
+          );
+        }}</MountOnFirstOpen>
         <MountOnFirstOpen open={forkModelPickerOpen}>{() => (
           <ModelPickerSheet
             unified={{
@@ -13721,6 +14134,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                             sessionId={sessionId}
                             online={canUseRemoteSessionControls}
                             hasWorktree={Boolean(currentSession?.worktreePath || (currentSession ? sessionWorktreeInfo(currentSession) : null))}
+                            recheckKey={worktreeRestoreRecheckKey(inputProjection.error, inputProjection.recovery)}
                           />
                         ) : null}
                         {/* error-tail / interrupted 收尾提示:live 错误与队列区互斥
@@ -14084,7 +14498,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           )) : (
             <>
               {creationTask?.enteredWithAttachments && creationTask.status === 'create-failed' && (
-                <ErrorNotice message={creationTask.error || t('session.screen.createFailedDefault')} actions={<>
+                <ErrorNotice message={humanizeOutboxFailureError(creationTask.error, deviceName) || t('session.screen.createFailedDefault')} actions={<>
                   <ErrorNoticeAction label={t('session.screen.retry')} onPress={() => retryNewSessionCreation(sessionId)} />
                   <ErrorNoticeAction label={t('session.screen.backToEdit')} onPress={() => {
                     if (creationTask.attachmentPreview && !taskOutboxRecords.some(r => r.creation)) deferredGoBackOneLevel();
@@ -14092,6 +14506,77 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   }} />
                 </>} />
               )}
+              {!creationTask?.enteredWithAttachments && failedCreationRecord && (() => {
+                const failureKind = failedCreationRecord.creation?.failureKind
+                  ?? classifyOutboxCreationFailure(failedCreationRecord.error ?? '');
+                const canFallbackToProjectFolder = Boolean(
+                  failedCreationRecord.creation?.worktree && !failedCreationRecord.creation.worktree.fallbackToBaseDir,
+                );
+                const message = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
+                  || t('session.screen.createFailedDefault');
+                const deleteAction = <ErrorNoticeAction
+                  label={t('session.common.delete')}
+                  onPress={() => removeOutboxItem(failedCreationRecord.item.clientId)}
+                  testID="session.creationFailure.delete"
+                />;
+                if (failedCreationRecord.cancelRequested || isReturningOutboxCreationToEdit(failedCreationRecord)) {
+                  const returningToEdit = !failedCreationRecord.cancelRequested;
+                  return <ErrorNotice message={message} testID="session.creationFailureNotice" actions={<>
+                    <ErrorNoticeAction
+                      primary
+                      label={t(returningToEdit ? 'session.screen.backToEdit' : 'session.screen.retry')}
+                      onPress={returningToEdit ? () => void returnFailedOutboxCreationToEdit()
+                        : () => retryStoredOutboxItem(failedCreationRecord.item.clientId)}
+                      testID="session.creationFailure.retry"
+                    />
+                    {returningToEdit && deleteAction}
+                  </>} />;
+                }
+                return (
+                  <ErrorNotice
+                    message={message}
+                    testID="session.creationFailureNotice"
+                    actions={<>
+                      {failureKind === 'worktree' && canFallbackToProjectFolder ? (
+                        <ErrorNoticeAction
+                          primary
+                          label={t('session.screen.useProjectFolder')}
+                          onPress={useProjectFolderForFailedCreation}
+                          testID="session.creationFailure.useProjectFolder"
+                        />
+                      ) : failureKind === 'auth' || failureKind === 'model' ? (
+                        <ErrorNoticeAction
+                          primary
+                          label={t('session.screen.changeModel')}
+                          onPress={() => setPendingCreationModelPickerOpen(true)}
+                          testID="session.creationFailure.changeModel"
+                        />
+                      ) : failureKind === 'workspace' ? (
+                        <ErrorNoticeAction
+                          primary
+                          label={t('session.screen.backToEdit')}
+                          onPress={() => void returnFailedOutboxCreationToEdit()}
+                          testID="session.creationFailure.backToEdit"
+                        />
+                      ) : null}
+                      <ErrorNoticeAction
+                        primary={!(failureKind === 'worktree' && canFallbackToProjectFolder) && failureKind !== 'auth' && failureKind !== 'model' && failureKind !== 'workspace'}
+                        label={t('session.screen.retry')}
+                        onPress={() => retryStoredOutboxItem(failedCreationRecord.item.clientId)}
+                        testID="session.creationFailure.retry"
+                      />
+                      {failureKind !== 'auth' && failureKind !== 'model' && failureKind !== 'workspace' && !(failureKind === 'worktree' && canFallbackToProjectFolder) ? (
+                        <ErrorNoticeAction
+                          label={t('session.screen.changeModel')}
+                          onPress={() => setPendingCreationModelPickerOpen(true)}
+                          testID="session.creationFailure.changeModel"
+                        />
+                      ) : null}
+                      {deleteAction}
+                    </>}
+                  />
+                );
+              })()}
               {sideChatPending && currentSession?.sideChatCreationError && (
                 <ErrorNotice message={t(currentSession.sideChatCreationError)} actions={<>
                   <ErrorNoticeAction label={t('session.screen.retry')} onPress={() => {

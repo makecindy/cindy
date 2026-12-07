@@ -3264,7 +3264,7 @@
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível salvar as configurações de atualização automática",
       "analyticsLabel": "Estatísticas de uso",
-      "analyticsDescription": "Se você ativar esta opção, usaremos pseudônimos no lugar dos IDs da sua conta e do seu dispositivo para entender as visitas recorrentes e os totais de uso de modelos e melhorar o produto. Suas conversas, arquivos e prompts ficam de fora, e nomes de modelos, canais e endereços de serviço não públicos nunca são enviados.",
+      "analyticsDescription": "Se você ativar esta opção, usaremos pseudônimos no lugar dos IDs da sua conta e do seu dispositivo para entender as visitas recorrentes e os totais de uso de modelos e melhorar o produto. Também agregamos a origem das instalações de plugins, desinstalações, desativações, plugins ativos, uso e falhas em chamadas. Usamos pseudônimos de conta temporários para evitar contagens duplicadas. Essas estatísticas não incluem conversas, arquivos, prompts, termos de pesquisa, detalhes de erros nem nomes de modelos, canais ou endereços de serviço não públicos.",
       "analyticsEnabledToast": "Estatísticas de uso ativadas",
       "analyticsDisabledToast": "Estatísticas de uso desativadas",
       "analyticsSaveFailed": "Não foi possível salvar as configurações de estatísticas de uso",
@@ -4640,7 +4640,8 @@
           "updated": "Provedor atualizado",
           "saveFailed": "Falha ao salvar",
           "deleted": "Provedor excluído",
-          "deleteFailed": "Falha ao excluir"
+          "deleteFailed": "Falha ao excluir",
+          "credentialsNotWritten": "O app de desktop do Cindy está usando as configurações, então esta conexão não foi salva por completo e pode estar sem a chave. Abra-a de novo daqui a pouco, confira e informe a chave novamente."
         },
         "deleteConfirm": {
           "title": "Excluir provedor?",
@@ -15930,6 +15931,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "Tarefa"
         },
+        "remoteAgent": {
+          "offlineNamed": "O computador que executa o Agent (“{{device}}”) está offline, portanto esta tarefa não pode continuar no momento.",
+          "accessDeniedNamed": "O acesso remoto a “{{device}}” foi negado, portanto esta tarefa não pode continuar no momento.",
+          "unresponsiveNamed": "O computador que executa o Agent (“{{device}}”) não respondeu repetidamente, portanto as chamadas foram pausadas temporariamente.",
+          "recoveryModelCommand": "Envie /model para trocar o modelo desta tarefa e depois reenvie esta mensagem.",
+          "recoveryOpenTaskOrNew": "Abra esta tarefa no Cindy para trocar o modelo ou envie /new para iniciar uma nova tarefa.",
+          "recoveryOpenTask": "Abra esta tarefa no Cindy para trocar o modelo e depois volte aqui para reenviar esta mensagem."
+        },
         "outputLimit": {
           "usage": "Esta solicitação ao modelo gerou {{outputTokens}} tokens.",
           "usageWithReasoning": "Esta solicitação ao modelo gerou {{outputTokens}} tokens, dos quais {{reasoningTokens}} para raciocínio.",
@@ -18493,6 +18502,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "O worktree “{{name}}” desta sessão foi removido (diretório ausente).",
+      "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
       "textPendingSnapshot": "O worktree “{{name}}” desta sessão tem um snapshot de alterações não aplicado.",
       "restoreAction": "Restaurar worktree",
       "applySnapshotAction": "Aplicar alterações",
@@ -19810,6 +19820,11 @@
       "markedAsRead_one": "{{count}} execução marcada como lida",
       "markedAsRead_other": "{{count}} execuções marcadas como lidas",
       "markAllReadFailed": "Falha ao marcar tudo como lido: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "O estado da conexão remota mudou; tente novamente",
+        "gaveUp": "O computador remoto está temporariamente inacessível; verifique a conexão e tente novamente",
+        "revoked": "O acesso a este computador foi revogado"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI necessário",
         "description": "Conecte o Cindy AI em Provedores de modelos antes de enviar mensagens — clique abaixo para abrir as configurações",
@@ -23016,6 +23031,7 @@
       "managementApiUnavailable": "A API de gerenciamento do Hub não está pronta. Tente novamente mais tarde",
       "invalidVisibility": "Esta organização não oferece suporte a essa visibilidade. Escolha Público",
       "unsupportedCapability": "Esta ação não está disponível enquanto você está conectado a este computador.",
+      "resultUnknown": "O resultado não foi confirmado. Atualize para verificar antes de tentar novamente.",
       "default": "Falha na operação. Tente novamente mais tarde"
     },
     "installPicker": {
@@ -24205,9 +24221,42 @@
         "emailSubject": "Solicitação de reembolso Cindy - {{orderId}}",
         "sendAction": "Enviar solicitação de reembolso",
         "gmailFallbackDescription": "Sua solicitação de reembolso inclui dados do pedido. Abrir o Gmail compartilhará essas informações com o Google. Continuar?",
-        "emailBody": "Olá, gostaria de solicitar o reembolso do pedido abaixo. Vocês podem me ajudar com essa solicitação?\n\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor pago: {{amount}}\n\nProblema encontrado:\n(Descreva brevemente o que aconteceu)\n\nObrigado.",
+        "emailBody": "Olá, gostaria de solicitar o reembolso do pedido abaixo. Vocês podem me ajudar com essa solicitação?\n\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor pago: {{amount}}\n\nProblema encontrado:\n{{reason}}\n\nObrigado.",
         "fields": {
           "amount": "Valor pago"
+        }
+      },
+      "refundRequest": {
+        "title": "Solicitar reembolso",
+        "progressTitle": "Status do reembolso",
+        "viewAction": "Ver status",
+        "description": "Conte brevemente por que você quer o reembolso. Se aprovado, o valor volta para a forma de pagamento original e avisaremos por e-mail.",
+        "reasonLabel": "Motivo",
+        "reasonPlaceholder": "Por exemplo: comprei por engano, cobrança duplicada, não era o que eu esperava",
+        "submit": "Enviar solicitação",
+        "submitted": "Solicitação de reembolso enviada",
+        "submitFailed": "Não foi possível enviar. Tente novamente mais tarde.",
+        "notAvailable": "No momento, não é possível solicitar reembolso deste pedido",
+        "cancelAction": "Retirar solicitação",
+        "canceled": "Solicitação de reembolso retirada",
+        "cancelFailed": "Não foi possível retirar. Tente novamente mais tarde.",
+        "status": {
+          "SUBMITTED": "Reembolso em análise",
+          "WAITING_INVOICE_VOID": "Aguardando cancelamento da nota",
+          "REFUNDING": "Reembolso em andamento",
+          "REFUNDED": "Reembolsado",
+          "REJECTED": "Reembolso recusado",
+          "ESCALATED": "Em análise manual",
+          "CANCELED": "Retirada"
+        },
+        "statusHint": {
+          "SUBMITTED": "Recebemos sua solicitação e estamos analisando. Enviaremos o resultado por e-mail.",
+          "WAITING_INVOICE_VOID": "Foi emitida uma nota fiscal para este pedido. Ela precisa ser cancelada primeiro e, depois, o reembolso será feito automaticamente.",
+          "REFUNDING": "O reembolso foi iniciado e está sendo processado pelo provedor de pagamento.",
+          "REFUNDED": "O valor foi devolvido para a forma de pagamento original.",
+          "REJECTED": "Esta solicitação não foi aprovada. Se tiver dúvidas, você pode solicitar novamente com mais detalhes.",
+          "ESCALATED": "Uma pessoa da equipe precisa analisar com mais cuidado. Enviaremos o resultado por e-mail.",
+          "CANCELED": "Você retirou esta solicitação."
         }
       },
       "invoice": {

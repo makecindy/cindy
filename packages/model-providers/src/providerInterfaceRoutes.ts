@@ -6,7 +6,11 @@ import type { ModelRegistry, ModelInterfaceProfile, ModelInterfaceBinding } from
 import type { AgentKind, ProviderRuntimeModelConfig, ProviderWireProtocol, ModelInterfaceSnapshot, CatalogModel } from './types.js';
 
 const bundledRegistry = bundled as unknown as ModelRegistry;
-const clean = (value: string) => value.replace(/\/+$/, '');
+const clean = (value: string) => {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(0, end);
+};
 // Zhipu's Messages, Coding Plan and pay-as-you-go URLs are distinct front doors.
 // Pi auto must not move a saved connection into a different billing channel.
 const keepPiEndpoint = (presetId: string, agent: AgentKind) => presetId === 'zhipu-glm-cn' && agent === 'pi';

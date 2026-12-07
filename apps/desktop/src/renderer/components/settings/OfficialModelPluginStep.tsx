@@ -90,7 +90,7 @@ export function OfficialModelPluginStep({ item, owner, onBack, onDone }: {
       let targetInstance = instance;
       if (canInstall || needsEngineUpdate) {
         const approval = needsEngineUpdate ? ghostInstallApprovalToken(ghost.approval) : undefined;
-        targetInstance = installedGhostStoragePart((await installReviewedMarketRelease(detail, approval)).ghost);
+        targetInstance = installedGhostStoragePart((await installReviewedMarketRelease(detail, 'official_model_setup', approval)).ghost);
       } else if (approved && instance) await window.electronAPI.ghosts.setEnabled(instance, true, ghostInstallApprovalToken(ghost.approval));
       if (mounted.current && isDataOwnerGenerationCurrent(owner)) {
         setReload(v => v + 1);

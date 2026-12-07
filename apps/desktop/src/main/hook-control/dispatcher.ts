@@ -103,7 +103,12 @@ import type { GroupHistoryAccessScope } from '../im/shared/groupHistoryAccess.js
 import type { GroupContextAssembly } from '../im/shared/groupWindowCore.js';
 import { buildHistoryMediaNote } from '../im/shared/replyContext.js';
 import { hookReplyTarget } from '../im/shared/autoReviewReferences.js';
-import { overloadFailureNotice, quotaFailureNoticePrefix } from '../im/shared/turnRetryNotice.js';
+import {
+  overloadFailureNotice,
+  quotaFailureNoticePrefix,
+  REMOTE_AGENT_LOGGABLE_ERROR_REASONS,
+  remoteAgentFailureLogReason,
+} from '../im/shared/turnRetryNotice.js';
 import { imText } from '../im/shared/imText.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';
@@ -632,6 +637,7 @@ const HOOK_LOGGABLE_ERROR_REASONS: ReadonlyMap<string, string> = new Map([
   ['remote_agent_lost', 'remote_agent_lost'],
   ['remote_agent_closed', 'remote_agent_closed'],
   ['app-server-force-retired', 'app-server-force-retired'],
+  ...Array.from(REMOTE_AGENT_LOGGABLE_ERROR_REASONS, (reason): [string, string] => [reason, reason]),
 ]);
 
 const CODEX_RECONNECT_STALLED_MESSAGE_RE =
@@ -656,6 +662,8 @@ function hookFailureReasonForLog(
   if (CODEX_RECONNECT_STALLED_MESSAGE_RE.test(message)) return 'codex_reconnect_stalled';
   if (UPSTREAM_IDLE_TIMEOUT_MESSAGE_RE.test(message)) return 'upstream_response_idle_timeout';
   if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return 'session_closed_mid_turn';
+  const remoteReason = remoteAgentFailureLogReason(message);
+  if (remoteReason) return remoteReason;
   if (!message.startsWith(HOOK_ROUTE_UNAVAILABLE_PREFIX)) return 'unclassified';
   return message.replace(/\s+/g, ' ').slice(0, 300);
 }

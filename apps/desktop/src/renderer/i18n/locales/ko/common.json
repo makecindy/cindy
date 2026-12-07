@@ -3178,7 +3178,7 @@
       "autoUpdateDisabledToast": "유휴 상태 자동 업데이트 설치가 꺼졌습니다",
       "autoUpdateSaveFailed": "자동 업데이트 설정을 저장하지 못했습니다",
       "analyticsLabel": "사용 통계",
-      "analyticsDescription": "이 설정을 켜면 계정 ID와 기기 ID 대신 가명을 사용하여 재방문 현황과 모델 사용량 합계를 파악하고 제품을 개선하는 데 활용합니다. 대화, 파일, 프롬프트는 통계에 포함되지 않으며 비공개 모델명, 채널명, 서비스 주소도 업로드되지 않습니다.",
+      "analyticsDescription": "이 설정을 켜면 계정 ID와 기기 ID 대신 가명을 사용하여 재방문 현황과 모델 사용량 합계를 파악하고 제품을 개선하는 데 활용합니다. 플러그인 설치 출처, 제거, 비활성화, 활성화된 플러그인, 사용 현황 및 호출 실패도 집계하며, 중복 집계를 줄이기 위해 단기간만 계정 가명을 사용합니다. 이 통계를 위해 대화, 파일, 프롬프트, 검색어, 오류 세부 정보, 비공개 모델명, 채널명 또는 서비스 주소를 업로드하지 않습니다.",
       "analyticsEnabledToast": "사용 통계를 켰습니다",
       "analyticsDisabledToast": "사용 통계를 껐습니다",
       "analyticsSaveFailed": "사용 통계 설정을 저장하지 못했습니다",
@@ -4510,7 +4510,8 @@
           "updated": "제공자를 업데이트했습니다",
           "saveFailed": "저장 실패",
           "deleted": "제공자를 삭제했습니다",
-          "deleteFailed": "삭제 실패"
+          "deleteFailed": "삭제 실패",
+          "credentialsNotWritten": "Cindy 데스크톱 앱이 설정을 사용 중이어서 이 연결이 완전히 저장되지 않았고 키가 빠졌을 수 있습니다. 잠시 후 연결을 열어 확인하고 키를 다시 입력하세요."
         },
         "deleteConfirm": {
           "title": "제공자를 삭제할까요?",
@@ -15711,6 +15712,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "작업"
         },
+        "remoteAgent": {
+          "offlineNamed": "Agent를 실행하는 컴퓨터 ‘{{device}}’이(가) 오프라인이라 이 작업을 잠시 계속할 수 없습니다.",
+          "accessDeniedNamed": "컴퓨터 ‘{{device}}’에 대한 원격 접근이 거부되어 이 작업을 잠시 계속할 수 없습니다.",
+          "unresponsiveNamed": "Agent를 실행하는 컴퓨터 ‘{{device}}’이(가) 반복해서 응답하지 않아 호출을 일시 중지했습니다.",
+          "recoveryModelCommand": "/model을 보내 이 작업의 모델을 바꾼 뒤 이 메시지를 다시 보내세요.",
+          "recoveryOpenTaskOrNew": "Cindy에서 이 작업을 열어 모델을 바꾸거나, /new를 보내 새 작업을 시작하세요.",
+          "recoveryOpenTask": "Cindy에서 이 작업을 열어 모델을 바꾼 뒤, 여기로 돌아와 이 메시지를 다시 보내세요."
+        },
         "outputLimit": {
           "usage": "이번 모델 요청은 토큰 {{outputTokens}}개를 출력했습니다.",
           "usageWithReasoning": "이번 모델 요청은 토큰 {{outputTokens}}개를 출력했고, 그중 {{reasoningTokens}}개를 사고에 사용했습니다.",
@@ -18253,6 +18262,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "이 세션의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
+      "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",
       "textPendingSnapshot": "이 세션의 worktree({{name}})에 적용되지 않은 변경 스냅샷이 있습니다.",
       "restoreAction": "worktree 복원",
       "applySnapshotAction": "변경 사항 적용",
@@ -19505,6 +19515,11 @@
       "markedAsRead_one": "{{count}}개 실행을 읽음으로 표시했습니다",
       "markedAsRead_other": "{{count}}개 실행을 읽음으로 표시했습니다",
       "markAllReadFailed": "모두 읽음 처리 실패: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "원격 연결 상태가 변경되었습니다. 다시 시도하세요",
+        "gaveUp": "원격 컴퓨터에 일시적으로 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요",
+        "revoked": "이 컴퓨터에 대한 접근 권한이 취소되었습니다"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI 연결 필요",
         "description": "메시지를 보내기 전에 모델 제공자에서 Cindy AI를 연결하세요. 아래 버튼으로 설정을 여세요",
@@ -22625,6 +22640,7 @@
       "managementApiUnavailable": "Hub 관리 API가 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요",
       "invalidVisibility": "이 조직에서는 해당 공개 범위를 지원하지 않습니다. 공개를 선택하세요",
       "unsupportedCapability": "이 컴퓨터에 연결된 동안에는 이 작업을 사용할 수 없습니다.",
+      "resultUnknown": "결과가 아직 확인되지 않았습니다. 다시 시도하기 전에 새로 고쳐 확인하세요.",
       "default": "작업에 실패했습니다. 잠시 후 다시 시도하세요"
     },
     "installPicker": {
@@ -23806,9 +23822,42 @@
         "emailSubject": "Cindy 환불 신청 - {{orderId}}",
         "sendAction": "환불 신청 보내기",
         "gmailFallbackDescription": "환불 신청에는 주문 정보가 포함됩니다. Gmail을 열면 이 정보가 Google에 공유됩니다. 계속하시겠어요?",
-        "emailBody": "안녕하세요. 아래 주문에 대한 환불을 신청하고 싶습니다. 확인 후 도움 부탁드립니다.\n\n주문 ID: {{orderId}}\n결제 거래 ID: {{providerTransactionId}}\n애플리케이션: {{application}}\n결제 수단: {{paymentMethod}}\n결제 금액: {{amount}}\n\n겪으신 문제:\n(어떤 상황이었는지 간단히 알려 주세요)\n\n감사합니다.",
+        "emailBody": "안녕하세요. 아래 주문에 대한 환불을 신청하고 싶습니다. 확인 후 도움 부탁드립니다.\n\n주문 ID: {{orderId}}\n결제 거래 ID: {{providerTransactionId}}\n애플리케이션: {{application}}\n결제 수단: {{paymentMethod}}\n결제 금액: {{amount}}\n\n겪으신 문제:\n{{reason}}\n\n감사합니다.",
         "fields": {
           "amount": "결제 금액"
+        }
+      },
+      "refundRequest": {
+        "title": "환불 신청",
+        "progressTitle": "환불 진행 상황",
+        "viewAction": "진행 상황 보기",
+        "description": "환불 사유를 간단히 적어 주세요. 승인되면 원래 결제 수단으로 환불되며, 결과는 이메일로 알려 드립니다.",
+        "reasonLabel": "환불 사유",
+        "reasonPlaceholder": "예: 실수로 구매함, 중복 결제됨, 기대한 기능이 아님",
+        "submit": "신청하기",
+        "submitted": "환불 신청이 접수되었습니다",
+        "submitFailed": "신청하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+        "notAvailable": "이 주문은 지금 환불을 신청할 수 없습니다",
+        "cancelAction": "신청 철회",
+        "canceled": "환불 신청을 철회했습니다",
+        "cancelFailed": "철회하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+        "status": {
+          "SUBMITTED": "환불 검토 중",
+          "WAITING_INVOICE_VOID": "영수증 취소 대기",
+          "REFUNDING": "환불 처리 중",
+          "REFUNDED": "환불 완료",
+          "REJECTED": "환불 불가",
+          "ESCALATED": "담당자 확인 중",
+          "CANCELED": "철회됨"
+        },
+        "statusHint": {
+          "SUBMITTED": "신청을 접수해 확인하고 있습니다. 결과는 이메일로 알려 드립니다.",
+          "WAITING_INVOICE_VOID": "이 주문은 영수증(발표)이 발행되어 먼저 취소해야 합니다. 취소가 끝나면 자동으로 환불됩니다.",
+          "REFUNDING": "환불이 시작되었으며 결제사에서 처리 중입니다.",
+          "REFUNDED": "원래 결제 수단으로 환불되었습니다.",
+          "REJECTED": "이번 신청은 승인되지 않았습니다. 궁금한 점이 있으면 내용을 보충해 다시 신청할 수 있습니다.",
+          "ESCALATED": "담당자의 추가 확인이 필요합니다. 결과는 이메일로 알려 드립니다.",
+          "CANCELED": "이 신청을 철회했습니다."
         }
       },
       "invoice": {

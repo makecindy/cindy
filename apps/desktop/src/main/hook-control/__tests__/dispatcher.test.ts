@@ -395,6 +395,25 @@ describe('任务失败原因进主日志(issue #5912)', () => {
       expectedReason: 'session_closed_mid_turn',
     },
     {
+      requestId: 'req-remote-offline-reason',
+      outcome: {
+        status: 'error' as const,
+        finalText: '',
+        errorMessage: '运行 Agent 的电脑「Cindy’s Mac mini」当前离线，这个任务暂时无法继续。',
+        errorReason: 'remote_agent_offline',
+      },
+      expectedReason: 'remote_agent_offline',
+    },
+    {
+      requestId: 'req-remote-share-paused-raw',
+      outcome: {
+        status: 'error' as const,
+        finalText: '',
+        errorMessage: '[REMOTE_AGENT_SHARE_PAUSED] owner paused share',
+      },
+      expectedReason: 'remote_agent_share_paused',
+    },
+    {
       requestId: 'req-unknown-reason',
       outcome: {
         status: 'error' as const,

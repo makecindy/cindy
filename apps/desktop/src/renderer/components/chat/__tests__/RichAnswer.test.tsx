@@ -480,3 +480,41 @@ it.each(['button', 'form'] as const)('explains unavailable send text in a writab
   await act(async () => { fireEvent.click(button); });
   expect(send).toHaveBeenCalledExactlyOnceWith(preview, { literalText: true, independent: true });
 });
+
+// Unit: model-authored buttons (send/call/open/set/form/tab/table-add) carry
+// the wrapping class so long labels stay inside narrow columns without altering
+// icon-only host chrome controls (expand, table remove-row).
+it('marks model-authored buttons for wrapping while keeping icon chrome buttons separate', () => {
+  const source = [
+    { id: 'grid', kind: 'grid', props: { columns: 3, expand: true } },
+    { id: 'opt-send', kind: 'button', parent: 'grid', props: { label: '长选项文案需要换行显示而不溢出相邻列', send: '选择方案一' } },
+    { id: 'opt-call', kind: 'button', parent: 'grid', props: { label: '调用插件拉取长标签测试数据', call: { plugin: 'demo', tool: 'run', args: {} } } },
+    { id: 'opt-open', kind: 'button', parent: 'grid', props: { label: '打开外部参考文档链接', open: 'https://example.com/doc' } },
+    { id: 'opt-set', kind: 'button', props: { label: '本地切换选项', set: { mode: 'a' } } },
+    { id: 'opt-form', kind: 'form', props: { label: '提交本地表单选项' } },
+    { id: 'tabs', kind: 'tabs' },
+    { id: 'tab-a', kind: 'stack', parent: 'tabs', props: { label: '较长的页签标题' } },
+    { id: 'tbl', kind: 'table', props: { bind: 'rows', addLabel: '添加新行选项', columns: [{ key: 'name', label: '名称', input: 'text' }], default: [{ name: 'A' }] } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+  render(
+    <RichAnswer
+      source={source}
+      complete
+      stateKey="wrapping-buttons"
+      renderMarkdown={(text) => <span>{text}</span>}
+    />,
+  );
+  for (const label of [
+    '长选项文案需要换行显示而不溢出相邻列',
+    '调用插件拉取长标签测试数据',
+    '打开外部参考文档链接',
+    '本地切换选项',
+    '提交本地表单选项',
+    '添加新行选项',
+  ]) {
+    expect(screen.getByRole('button', { name: label }).classList.contains('rich-answer-button')).toBe(true);
+  }
+  expect(screen.getByRole('tab', { name: '较长的页签标题' }).classList.contains('rich-answer-button')).toBe(true);
+  expect(screen.getByRole('button', { name: 'richAnswer.expand' }).classList.contains('rich-answer-button')).toBe(false);
+  expect(screen.getByRole('button', { name: 'richAnswer.removeRow' }).classList.contains('rich-answer-button')).toBe(false);
+});

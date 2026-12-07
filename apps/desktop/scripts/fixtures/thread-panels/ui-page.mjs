@@ -70,7 +70,10 @@ export default {
       // UI tier: bare thread rows use full content width, inline read marks in the header,
       // and a top-right overlay toolbar inside the panel bounds.
       await panel.getByTestId('read-receipt').first().waitFor();
-      for (const id of ['root', 'reply-bot', 'reply-self', 'reply-mask-reactions', 'reply-mask']) {
+      assert.equal(await panel.locator('[data-bot-group-message-id="reply-self"] [data-testid="read-receipt"]').count(), 1, 'merged self block keeps one header read receipt');
+      assert.equal(await panel.locator('[data-bot-group-message-id="reply-self"] [data-testid="read-receipt"]').getAttribute('data-read'), 'false', 'header read receipt tracks the latest reply in the merged block');
+      assert.equal(await panel.locator('[data-bot-group-message-id="reply-self-continued"] [data-testid="read-receipt"]').count(), 0, 'continued self reply renders no duplicate bottom read receipt');
+      for (const id of ['root', 'reply-bot', 'reply-self', 'reply-self-continued', 'reply-mask-reactions', 'reply-mask']) {
         const message = panel.locator(`[data-bot-group-message-id="${id}"]`);
         await message.hover();
         const toolbar = message.locator('[data-bot-group-message-actions]');

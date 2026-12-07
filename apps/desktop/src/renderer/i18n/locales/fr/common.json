@@ -3264,7 +3264,7 @@
       "autoUpdateDisabledToast": "Installation des mises à jour en période d'inactivité désactivée",
       "autoUpdateSaveFailed": "Impossible d'enregistrer les paramètres de mise à jour automatique",
       "analyticsLabel": "Statistiques d'utilisation",
-      "analyticsDescription": "Si vous activez cette option, nous remplaçons les identifiants de votre compte et de votre appareil par des pseudonymes afin de comprendre les visites récurrentes et les totaux d’utilisation des modèles pour améliorer le produit. Vos conversations, fichiers et instructions sont exclus, et les noms de modèles, de fournisseurs ainsi que les adresses de service non publics ne sont jamais envoyés.",
+      "analyticsDescription": "Si vous activez cette option, nous remplaçons les identifiants de votre compte et de votre appareil par des pseudonymes afin de comprendre les visites récurrentes et les totaux d’utilisation des modèles pour améliorer le produit. Nous agrégeons aussi les sources d’installation des plugins, les désinstallations, les désactivations, les plugins activés, leur utilisation et les échecs d’appel. Des pseudonymes de compte de courte durée évitent les doubles comptages. Nous n’envoyons ni vos conversations, fichiers, instructions, termes de recherche et détails des erreurs, ni les noms de modèles, de fournisseurs et les adresses de service non publics.",
       "analyticsEnabledToast": "Statistiques d'utilisation activées",
       "analyticsDisabledToast": "Statistiques d'utilisation désactivées",
       "analyticsSaveFailed": "Impossible d'enregistrer les paramètres des statistiques d'utilisation",
@@ -4640,7 +4640,8 @@
           "updated": "Fournisseur mis à jour",
           "saveFailed": "Échec de l'enregistrement",
           "deleted": "Fournisseur supprimé",
-          "deleteFailed": "Échec de la suppression"
+          "deleteFailed": "Échec de la suppression",
+          "credentialsNotWritten": "L’app de bureau Cindy utilise les réglages : cette connexion n’a pas été entièrement enregistrée et sa clé manque peut-être. Rouvrez-la dans un instant, vérifiez-la et saisissez à nouveau la clé."
         },
         "deleteConfirm": {
           "title": "Supprimer le fournisseur ?",
@@ -15930,6 +15931,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "Tâche"
         },
+        "remoteAgent": {
+          "offlineNamed": "L’ordinateur où l’Agent s’exécute (« {{device}} ») est hors ligne, cette tâche ne peut donc pas continuer pour le moment.",
+          "accessDeniedNamed": "L’accès à distance à « {{device}} » a été refusé, cette tâche ne peut donc pas continuer pour le moment.",
+          "unresponsiveNamed": "L’ordinateur où l’Agent s’exécute (« {{device}} ») n’a pas répondu à plusieurs reprises, les appels ont donc été temporairement suspendus.",
+          "recoveryModelCommand": "Envoyez /model pour changer le modèle de cette tâche, puis renvoyez ce message.",
+          "recoveryOpenTaskOrNew": "Ouvrez cette tâche dans Cindy pour changer de modèle, ou envoyez /new pour démarrer une nouvelle tâche.",
+          "recoveryOpenTask": "Ouvrez cette tâche dans Cindy pour changer de modèle, puis revenez ici renvoyer ce message."
+        },
         "outputLimit": {
           "usage": "Cette requête au modèle a produit {{outputTokens}} tokens.",
           "usageWithReasoning": "Cette requête au modèle a produit {{outputTokens}} tokens, dont {{reasoningTokens}} pour la réflexion.",
@@ -18493,6 +18502,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "Le worktree « {{name}} » de cette session a été nettoyé (répertoire manquant).",
+      "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",
       "textPendingSnapshot": "Le worktree « {{name}} » de cette session contient un instantané de modifications non appliqué.",
       "restoreAction": "Restaurer le worktree",
       "applySnapshotAction": "Appliquer les modifications",
@@ -19810,6 +19820,11 @@
       "markedAsRead_one": "{{count}} exécution marquée comme lue",
       "markedAsRead_other": "{{count}} exécutions marquées comme lues",
       "markAllReadFailed": "Impossible de tout marquer comme lu : {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "L’état de la connexion distante a changé ; réessayez",
+        "gaveUp": "L’ordinateur distant est temporairement inaccessible ; vérifiez la connexion et réessayez",
+        "revoked": "L’accès à cet ordinateur a été révoqué"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI requis",
         "description": "Connectez Cindy AI dans Fournisseurs de modèles avant d'envoyer des messages. Cliquez ci-dessous pour ouvrir les paramètres",
@@ -23016,6 +23031,7 @@
       "managementApiUnavailable": "L'API de gestion du Hub n'est pas prête. Veuillez réessayer plus tard",
       "invalidVisibility": "Cette organisation ne prend pas en charge cette visibilité. Choisissez Public",
       "unsupportedCapability": "Cette action n'est pas disponible lorsque vous êtes connecté à cet ordinateur.",
+      "resultUnknown": "Le résultat n’est pas confirmé. Actualisez pour vérifier avant de réessayer.",
       "default": "Échec de l'opération. Veuillez réessayer plus tard"
     },
     "installPicker": {
@@ -24205,9 +24221,42 @@
         "emailSubject": "Demande de remboursement Cindy - {{orderId}}",
         "sendAction": "Envoyer la demande de remboursement",
         "gmailFallbackDescription": "Votre demande de remboursement contient les détails de la commande. Ouvrir Gmail partagera ces informations avec Google. Continuer ?",
-        "emailBody": "Bonjour, je souhaite demander le remboursement de la commande ci-dessous. Pourriez-vous m’aider à traiter cette demande ?\n\nID de commande : {{orderId}}\nIdentifiant de transaction du prestataire : {{providerTransactionId}}\nApplication : {{application}}\nMoyen de paiement : {{paymentMethod}}\nMontant payé : {{amount}}\n\nProblème rencontré :\n(Décrivez brièvement la situation)\n\nMerci.",
+        "emailBody": "Bonjour, je souhaite demander le remboursement de la commande ci-dessous. Pourriez-vous m’aider à traiter cette demande ?\n\nID de commande : {{orderId}}\nIdentifiant de transaction du prestataire : {{providerTransactionId}}\nApplication : {{application}}\nMoyen de paiement : {{paymentMethod}}\nMontant payé : {{amount}}\n\nProblème rencontré :\n{{reason}}\n\nMerci.",
         "fields": {
           "amount": "Montant payé"
+        }
+      },
+      "refundRequest": {
+        "title": "Demander un remboursement",
+        "progressTitle": "Suivi du remboursement",
+        "viewAction": "Voir le suivi",
+        "description": "Indiquez brièvement pourquoi vous souhaitez un remboursement. Une fois accepté, l'argent est reversé sur votre moyen de paiement d'origine et nous vous informons par e-mail.",
+        "reasonLabel": "Motif",
+        "reasonPlaceholder": "Par exemple : achat par erreur, paiement en double, ne correspond pas à mes attentes",
+        "submit": "Envoyer la demande",
+        "submitted": "Demande de remboursement envoyée",
+        "submitFailed": "Envoi impossible. Réessayez plus tard.",
+        "notAvailable": "Cette commande ne peut pas être remboursée pour le moment",
+        "cancelAction": "Retirer la demande",
+        "canceled": "Demande de remboursement retirée",
+        "cancelFailed": "Retrait impossible. Réessayez plus tard.",
+        "status": {
+          "SUBMITTED": "Remboursement en cours d'examen",
+          "WAITING_INVOICE_VOID": "Annulation de facture en attente",
+          "REFUNDING": "Remboursement en cours",
+          "REFUNDED": "Remboursée",
+          "REJECTED": "Remboursement refusé",
+          "ESCALATED": "Examen manuel",
+          "CANCELED": "Retirée"
+        },
+        "statusHint": {
+          "SUBMITTED": "Nous avons reçu votre demande et l'examinons. Nous vous enverrons le résultat par e-mail.",
+          "WAITING_INVOICE_VOID": "Une facture a été émise pour cette commande. Elle doit d'abord être annulée, puis le remboursement se fera automatiquement.",
+          "REFUNDING": "Le remboursement a été lancé et est en cours de traitement par le prestataire de paiement.",
+          "REFUNDED": "L'argent a été reversé sur votre moyen de paiement d'origine.",
+          "REJECTED": "Cette demande n'a pas été acceptée. En cas de question, vous pouvez refaire une demande avec plus de détails.",
+          "ESCALATED": "Un membre de l'équipe doit l'examiner de plus près. Nous vous enverrons le résultat par e-mail.",
+          "CANCELED": "Vous avez retiré cette demande."
         }
       },
       "invoice": {

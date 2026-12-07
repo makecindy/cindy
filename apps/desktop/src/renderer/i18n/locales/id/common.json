@@ -3213,7 +3213,7 @@
       "autoUpdateDisabledToast": "Instalasi pembaruan otomatis ketika idle dinonaktifkan",
       "autoUpdateSaveFailed": "Gagal menyimpan pengaturan pembaruan otomatis",
       "analyticsLabel": "Statistik penggunaan",
-      "analyticsDescription": "Membantu kami memahami seberapa sering Cindy dijalankan dan terus digunakan. Melaporkan informasi perangkat dan lingkungan penggunaan, seperti model perangkat, versi sistem, versi aplikasi, dan pengenal perangkat, serta ID akunmu setelah login; tidak mencakup isi percakapan, berkas, atau prompt. Menonaktifkannya langsung menghentikan pelaporan.",
+      "analyticsDescription": "Jika diaktifkan, kami menggunakan alias sebagai pengganti ID akun dan perangkat untuk memahami kunjungan kembali serta total penggunaan model guna meningkatkan produk. Kami juga merangkum sumber instalasi plugin, penghapusan, penonaktifan, plugin yang aktif, penggunaan, dan kegagalan panggilan. Alias akun berumur pendek mencegah penghitungan ganda. Kami tidak mengunggah percakapan, berkas, prompt, kata pencarian, detail kesalahan, atau nama model, nama penyedia, dan alamat layanan yang tidak publik untuk statistik ini.",
       "analyticsEnabledToast": "Statistik penggunaan diaktifkan",
       "analyticsDisabledToast": "Statistik penggunaan dinonaktifkan",
       "analyticsSaveFailed": "Gagal menyimpan pengaturan statistik penggunaan",
@@ -4556,7 +4556,8 @@
           "updated": "Penyedia diperbarui",
           "saveFailed": "Gagal menyimpan",
           "deleted": "Penyedia dihapus",
-          "deleteFailed": "Gagal menghapus"
+          "deleteFailed": "Gagal menghapus",
+          "credentialsNotWritten": "Aplikasi desktop Cindy sedang memakai pengaturan, jadi koneksi ini tidak tersimpan sepenuhnya dan kuncinya mungkin hilang. Buka lagi sebentar lagi, periksa, lalu masukkan kuncinya kembali."
         },
         "deleteConfirm": {
           "title": "Hapus penyedia?",
@@ -15772,6 +15773,14 @@
           "taskLabel": "{{title}} ({{id}})",
           "untitledTask": "Tugas"
         },
+        "remoteAgent": {
+          "offlineNamed": "Komputer yang menjalankan Agent (“{{device}}”) sedang offline, sehingga tugas ini belum bisa dilanjutkan untuk sementara.",
+          "accessDeniedNamed": "Akses jarak jauh ke “{{device}}” tidak diizinkan, sehingga tugas ini belum bisa dilanjutkan untuk sementara.",
+          "unresponsiveNamed": "Komputer yang menjalankan Agent (“{{device}}”) berkali-kali tidak merespons, sehingga panggilan dijeda sementara.",
+          "recoveryModelCommand": "Kirim /model untuk mengganti model tugas ini, lalu kirim ulang pesan ini.",
+          "recoveryOpenTaskOrNew": "Buka tugas ini di Cindy untuk mengganti model, atau kirim /new untuk memulai tugas baru.",
+          "recoveryOpenTask": "Buka tugas ini di Cindy untuk mengganti model, lalu kembali ke sini dan kirim ulang pesan ini."
+        },
         "outputLimit": {
           "usage": "Permintaan model kali ini menghasilkan {{outputTokens}} token.",
           "usageWithReasoning": "Permintaan model kali ini menghasilkan {{outputTokens}} token, {{reasoningTokens}} di antaranya dipakai untuk berpikir.",
@@ -18330,6 +18339,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "worktree “{{name}}” untuk tugas ini sudah dibersihkan (direktori tidak ada).",
+      "textAutoRestoreFailed": "Worktree “{{name}}” tidak bisa dipulihkan otomatis saat pesan dikirim: {{message}}.",
       "textPendingSnapshot": "worktree “{{name}}” untuk tugas ini punya snapshot perubahan yang belum diterapkan.",
       "restoreAction": "Pulihkan worktree",
       "applySnapshotAction": "Terapkan perubahan",
@@ -19591,6 +19601,11 @@
       "markedAsRead_one": "{{count}} run ditandai sudah dibaca",
       "markedAsRead_other": "{{count}} catatan run ditandai sudah dibaca",
       "markAllReadFailed": "Gagal menandai semua sudah dibaca: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "Status koneksi jarak jauh berubah; coba lagi",
+        "gaveUp": "Komputer jarak jauh sementara tidak dapat dijangkau; periksa koneksi lalu coba lagi",
+        "revoked": "Akses ke komputer ini sudah dicabut"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI diperlukan",
         "description": "Sambungkan Cindy AI di “Penyedia model” sebelum mengirim pesan — klik di bawah untuk membuka pengaturan",
@@ -22718,6 +22733,7 @@
       "managementApiUnavailable": "API pengelolaan Hub belum siap. Coba lagi nanti",
       "invalidVisibility": "Organisasi ini belum mendukung cakupan visibilitas tersebut. Pilih publikasi publik",
       "unsupportedCapability": "Tindakan ini tidak tersedia saat terhubung ke komputer ini.",
+      "resultUnknown": "Hasilnya belum terkonfirmasi. Muat ulang untuk memeriksa sebelum mencoba lagi.",
       "default": "Tindakan tidak dapat diselesaikan. Coba lagi nanti."
     },
     "installPicker": {
@@ -23902,9 +23918,42 @@
         "emailSubject": "Permintaan pengembalian dana Cindy - {{orderId}}",
         "sendAction": "Kirim permintaan pengembalian dana",
         "gmailFallbackDescription": "Permintaan pengembalian dana memuat detail pesanan. Membuka Gmail akan membagikan informasi ini ke Google. Lanjutkan?",
-        "emailBody": "Halo, mohon bantuan untuk memproses pengembalian dana pesanan berikut.\n\nID pesanan: {{orderId}}\nID transaksi penyedia: {{providerTransactionId}}\nAplikasi: {{application}}\nMetode pembayaran: {{paymentMethod}}\nJumlah dibayar: {{amount}}\n\nKendala yang dialami:\n(Jelaskan singkat masalah yang terjadi)\n\nTerima kasih.",
+        "emailBody": "Halo, mohon bantuan untuk memproses pengembalian dana pesanan berikut.\n\nID pesanan: {{orderId}}\nID transaksi penyedia: {{providerTransactionId}}\nAplikasi: {{application}}\nMetode pembayaran: {{paymentMethod}}\nJumlah dibayar: {{amount}}\n\nKendala yang dialami:\n{{reason}}\n\nTerima kasih.",
         "fields": {
           "amount": "Jumlah dibayar"
+        }
+      },
+      "refundRequest": {
+        "title": "Ajukan pengembalian dana",
+        "progressTitle": "Status pengembalian dana",
+        "viewAction": "Lihat status",
+        "description": "Jelaskan singkat alasan pengajuan pengembalian dana. Setelah disetujui, dana dikembalikan ke metode pembayaran awal dan hasilnya dikirim lewat email.",
+        "reasonLabel": "Alasan",
+        "reasonPlaceholder": "Misalnya: salah beli, terpotong dua kali, atau tidak sesuai harapan",
+        "submit": "Kirim pengajuan",
+        "submitted": "Pengajuan pengembalian dana terkirim",
+        "submitFailed": "Gagal mengirim. Coba lagi nanti.",
+        "notAvailable": "Pesanan ini tidak dapat diajukan pengembalian dana saat ini",
+        "cancelAction": "Batalkan pengajuan",
+        "canceled": "Pengajuan pengembalian dana dibatalkan",
+        "cancelFailed": "Gagal membatalkan. Coba lagi nanti.",
+        "status": {
+          "SUBMITTED": "Sedang ditinjau",
+          "WAITING_INVOICE_VOID": "Menunggu pembatalan faktur",
+          "REFUNDING": "Dana sedang dikembalikan",
+          "REFUNDED": "Dana dikembalikan",
+          "REJECTED": "Pengajuan ditolak",
+          "ESCALATED": "Ditinjau manual",
+          "CANCELED": "Dibatalkan"
+        },
+        "statusHint": {
+          "SUBMITTED": "Pengajuanmu sudah diterima dan sedang ditinjau. Hasilnya akan dikirim lewat email.",
+          "WAITING_INVOICE_VOID": "Faktur sudah diterbitkan untuk pesanan ini. Faktur harus dibatalkan dulu, lalu pengembalian dana diproses otomatis.",
+          "REFUNDING": "Pengembalian dana sudah dikirim dan sedang diproses oleh penyedia pembayaran.",
+          "REFUNDED": "Dana sudah dikembalikan ke metode pembayaran awalmu.",
+          "REJECTED": "Pengajuan ini belum dapat disetujui. Jika ada pertanyaan, ajukan kembali dengan detail tambahan.",
+          "ESCALATED": "Tim kami perlu meninjau lebih lanjut. Hasilnya akan dikirim lewat email.",
+          "CANCELED": "Kamu membatalkan pengajuan ini."
         }
       },
       "invoice": {

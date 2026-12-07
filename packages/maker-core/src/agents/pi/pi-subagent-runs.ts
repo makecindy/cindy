@@ -299,8 +299,12 @@ export type PiSubagentLaunchFenceArtifact =
  * fence writer ever emits, so it must neither be swept as a fence nor skipped by
  * the reference scan as one.
  */
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 const PUBLISHED_LAUNCH_FENCE_NAME_RE = new RegExp(
-  `^${PI_SUBAGENT_LAUNCH_FENCE_PREFIX.replace(/[.]/g, '\\.')}\\d{1,10}${PI_SUBAGENT_LAUNCH_FENCE_SUFFIX.replace(/[.]/g, '\\.')}$`,
+  `^${escapeRegExpLiteral(PI_SUBAGENT_LAUNCH_FENCE_PREFIX)}\\d{1,10}${escapeRegExpLiteral(PI_SUBAGENT_LAUNCH_FENCE_SUFFIX)}$`,
 );
 
 function isPublishedLaunchFenceName(entry: string): boolean {

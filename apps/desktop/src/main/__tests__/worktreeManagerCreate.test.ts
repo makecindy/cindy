@@ -1202,4 +1202,141 @@ describe('createWorktree naming authority', () => {
     await expect(manager.resolveAvailableWorktreeName(baseRepo, 'pensive-lederberg')).resolves.toBe('pensive-lederberg-2');
     await expect(manager.suggestName(baseRepo)).resolves.toBe('pensive-lederberg-2');
   });
+
+  // Mobile offline outbox retries worktree:create with the same (sessionId, recoveryKey)
+  // when a previous remote reply was dropped on weak network. Replay must reuse the
+  // existing worktree without spawning a second branch/checkout, fail closed on a
+  // failed background checkout when awaitFullCheckout is set, and refuse mismatched keys
+  // or cross-owner records. Unit tier, fake Git I/O.
+  it('reuses an existing worktree idempotently on matching (sessionId, recoveryKey) and rejects mismatches', async () => {
+    const ownerId = owner.stamp.dataOwnerId ?? 'test-owner';
+    storeSetMock.mockImplementation(async (sessionId: string, meta: WorktreeMeta) => {
+      storeMap.set(sessionId, { ...meta, ownerStamp: { dataOwnerId: ownerId } });
+    });
+    const previousGit = gitExecMock.getMockImplementation()!;
+    let worktreeAddCount = 0;
+    gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
+      if (args.includes('worktree') && args.includes('add')) {
+        worktreeAddCount += 1;
+        const bIdx = args.indexOf('-b');
+        const targetDir = args[bIdx + 2];
+        if (targetDir) fs.mkdirSync(targetDir, { recursive: true });
+        return { stdout: '', stderr: '' };
+      }
+      return previousGit(args, cwd, opts);
+    });
+
+    const recoveryKey = 'idempotent-replay-key-001';
+    const first = await manager.createWorktree({
+      sessionId: 'idem-session',
+      baseRepo,
+      name: 'idem-wt',
+      sourceBranch: 'main',
+      recoveryKey,
+    });
+    expect(first).toMatchObject({ ok: true, meta: { name: 'idem-wt', recoveryKey } });
+    if (!first.ok) return;
+    expect(worktreeAddCount).toBe(1);
+
+    // Replay with the same (sessionId, recoveryKey, baseRepo, sourceBranch): reuses existing meta, zero new worktrees.
+    const replay = await manager.createWorktree({
+      sessionId: 'idem-session',
+      baseRepo,
+      name: '',
+      sourceBranch: 'main',
+      recoveryKey,
+    });
+    const registered = { ...first.meta, ownerStamp: { dataOwnerId: ownerId } };
+    expect(replay).toEqual({ ok: true, meta: registered });
+    expect(worktreeAddCount).toBe(1);
+
+    // Different recoveryKey for the same sessionId is rejected without clobbering.
+    const wrongKey = await manager.createWorktree({
+      sessionId: 'idem-session',
+      baseRepo,
+      name: 'other-wt',
+      sourceBranch: 'main',
+      recoveryKey: 'different-recovery-key-002',
+    });
+    expect(wrongKey).toMatchObject({ ok: false });
+    expect(worktreeAddCount).toBe(1);
+    expect(storeMap.get('idem-session')).toEqual(registered);
+
+    // Different sourceBranch with same recoveryKey is also rejected without clobbering.
+    const wrongBranch = await manager.createWorktree({
+      sessionId: 'idem-session',
+      baseRepo,
+      name: 'idem-wt',
+      sourceBranch: 'feature/other',
+      recoveryKey,
+    });
+    expect(wrongBranch).toMatchObject({ ok: false });
+    expect(worktreeAddCount).toBe(1);
+
+    fs.rmdirSync(first.meta.path);
+    const noCheckout = await manager.createWorktree({ sessionId: 'idem-session', baseRepo, name: '', sourceBranch: 'main', recoveryKey }, { awaitFullCheckout: true });
+    expect(noCheckout).toMatchObject({ ok: false });
+    expect(worktreeAddCount).toBe(1);
+    expect(storeMap.get('idem-session')).toEqual(registered);
+    fs.mkdirSync(first.meta.path);
+
+    storeMap.set('idem-session', { ...registered, ownerStamp: undefined });
+    const unstamped = await manager.createWorktree({ sessionId: 'idem-session', baseRepo, name: '', sourceBranch: 'main', recoveryKey });
+    expect(unstamped).toMatchObject({ ok: false });
+    expect(worktreeAddCount).toBe(1);
+
+    // Cross-owner record must never be replayed across accounts.
+    storeMap.set('idem-session', {
+      ...first.meta,
+      ownerStamp: { dataOwnerId: 'other-account' },
+    });
+    const wrongOwner = await manager.createWorktree({
+      sessionId: 'idem-session',
+      baseRepo,
+      name: 'idem-wt',
+      sourceBranch: 'main',
+      recoveryKey,
+    });
+    expect(wrongOwner).toMatchObject({ ok: false });
+    expect(worktreeAddCount).toBe(1);
+  });
+
+  it('idempotent replay honors awaitFullCheckout and surfaces prior background checkout failure', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    let finishCheckout!: (fail: boolean) => void;
+    const checkout = new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+      finishCheckout = (fail) => (fail ? reject(new Error('replay checkout failed')) : resolve({ stdout: '', stderr: '' }));
+    });
+    gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
+      if (args.includes('worktree') && args.includes('add')) {
+        const bIdx = args.indexOf('-b');
+        const targetDir = args[bIdx + 2];
+        if (targetDir) fs.mkdirSync(targetDir, { recursive: true });
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'checkout' && args.includes(':(exclude).sivi')) {
+        return checkout;
+      }
+      return previousGit(args, cwd, opts);
+    });
+
+    const recoveryKey = 'idempotent-replay-checkout-key';
+    const first = await manager.createWorktree({
+      sessionId: 'idem-checkout',
+      baseRepo,
+      name: 'idem-co',
+      sourceBranch: 'main',
+      recoveryKey,
+    });
+    expect(first).toMatchObject({ ok: true, meta: { backgroundCheckoutPending: true } });
+
+    const replay = manager.createWorktree(
+      { sessionId: 'idem-checkout', baseRepo, name: '', sourceBranch: 'main', recoveryKey },
+      { awaitFullCheckout: true },
+    );
+    finishCheckout(true);
+    await expect(replay).resolves.toMatchObject({ ok: false });
+    // Failed replay must not destroy the existing store entry.
+    expect(storeMap.has('idem-checkout')).toBe(true);
+  });
 });

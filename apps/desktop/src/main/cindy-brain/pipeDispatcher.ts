@@ -693,6 +693,7 @@ export class GhostPipeDispatcher {
         isCrash
           ? { ok: false, errorCode: 'GHOST_CRASHED', message: '插件执行中崩溃' }
           : { ok: false, errorCode: 'GHOST_ASLEEP', message: '插件执行中被停用' },
+        isCrash ? 'failed' : 'cancelled',
       );
     }
   }
