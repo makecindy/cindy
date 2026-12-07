@@ -3300,12 +3300,21 @@ export class Scheduler extends EventEmitter {
     // task without selecting a model should follow that task's current route.
     const routeFields = ['modelAgentKind', 'model', 'providerId', 'effort', 'fastMode',
       'modelAgentDeviceId', 'agentDeviceId', 'modelGroup'] as const;
+    const hasRoutePatch = routeFields.some(key => Object.prototype.hasOwnProperty.call(patch, key));
     if (existing.modelAgentKind === 'acp' && !existing.targetSessionId && !existing.persistentSession
       && patch.targetSessionId && !patch.persistentSession
-      && !routeFields.some(key => Object.prototype.hasOwnProperty.call(patch, key))
+      && !hasRoutePatch
       && (patch.agentKind === undefined || patch.agentKind === existing.agentKind)) {
       for (const key of routeFields) updates[key] = undefined;
       updates.fastMode = false;
+    }
+    // On a binding-only detach the target can no longer supply its engine. Keep
+    // any explicit selection, or use the schedule form's fresh-task default.
+    if (existing.agentKind === 'acp' && existing.targetSessionId && !existing.persistentSession
+      && Object.prototype.hasOwnProperty.call(patch, 'targetSessionId') && patch.targetSessionId == null
+      && patch.agentKind === undefined && !hasRoutePatch
+      && (existing.modelAgentKind || (!existing.model && !existing.providerId))) {
+      updates.agentKind = existing.modelAgentKind ?? 'claude-code';
     }
     const candidate: Schedule = { ...existing, ...updates };
     validateScheduleExecutionShape(
