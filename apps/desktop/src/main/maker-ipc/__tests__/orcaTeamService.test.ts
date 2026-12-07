@@ -1506,6 +1506,8 @@ describe('OrcaTeamService', () => {
   it.each([
     ['SESSION_RUNNING', 'BUSY'],
     ['SEND_FAILED', 'AGENT_NOT_READY'],
+    ['LAZY_CREATE_FAILED', 'AGENT_NOT_READY'],
+    ['REHYDRATE_FAILED', 'AGENT_NOT_READY'],
   ] as const)(
     'normalizes host dispatch failure %s to public %s for sendToWorker',
     async (hostCode, publicCode) => {

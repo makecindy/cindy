@@ -7,6 +7,7 @@ import { readRemoteProviderGroupUsageLimit } from '../../provider-group/failureP
 import os from 'node:os';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isRecoveryArchiveRunId } from '../archiveIdentity.js';
 
 import {
   REMOTE_AGENT_GROUP_SWITCH_STATE_KEY,
@@ -606,6 +607,7 @@ async function prepareAndStartRemoteAgentSession(
   let managedSkillOverlays: ManagedSkillOverlay[] = [];
   let active: RemoteAgentRunClient | null = null;
   let latestRunId: string | undefined;
+  let archiveRecoveryCheck: { recoveryId: string; runId: string } | undefined;
   let linkState: LinkState = 'connecting';
   let idleReclaimedByHost = false;
   let reconnectLocalBgNoticePending = false;
@@ -1349,8 +1351,17 @@ async function prepareAndStartRemoteAgentSession(
 
   const link: RemoteAgentLink = {
     guardRunForArchive(runId, phase) {
-      if (latestRunId !== runId || reconnecting || releasing || inflight || relay?.busy()
+      if (reconnecting || releasing || inflight || relay?.busy()
         || controller?.hasActiveTurn() || linkState === 'connecting') return false;
+      if (isRecoveryArchiveRunId(runId)) {
+        if (linkState !== 'released' || active || !latestRunId) return false;
+        if (archiveRecoveryCheck?.recoveryId === runId) {
+          if (archiveRecoveryCheck.runId !== latestRunId) return false;
+        } else {
+          if (phase !== 'check') return false;
+          archiveRecoveryCheck = { recoveryId: runId, runId: latestRunId };
+        }
+      } else if (latestRunId !== runId) return false;
       if (phase === 'seal') {
         linkState = 'closed';
         if (active) {
