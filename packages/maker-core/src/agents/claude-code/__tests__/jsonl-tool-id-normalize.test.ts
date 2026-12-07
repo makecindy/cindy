@@ -986,6 +986,35 @@ describe('normalizeClaudeSessionJsonlToolIds', () => {
     expect((await readdir(tmpDir)).filter(name => name.includes('.bak.'))).toHaveLength(2);
   });
 
+  it('长文件名仍可在原时间戳备份的路径预算内备份和发布', async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'jsonl-long-'));
+    const filePath = path.join(tmpDir, 'a'.repeat(203) + '.jsonl');
+    const original = assistantEntry('a1', [toolUse('Bash_210')]);
+    await writeFile(filePath, original);
+    const limit = filePath.length + '.bak.20261207-101500000'.length;
+    const fs = (await import('node:fs')).promises;
+    const rename = vi.spyOn(fs, 'rename');
+    try {
+      const result = await normalizeClaudeSessionJsonlToolIds(filePath);
+      expect(result.changed).toBe(true);
+      expect(result.backupPath!.length).toBeLessThanOrEqual(limit);
+      const publish = rename.mock.calls.find(([, destination]) => destination === result.backupPath);
+      expect(publish).toBeDefined();
+      expect(String(publish![0]).length).toBeLessThanOrEqual(limit);
+      expect(await readFile(result.backupPath!, 'utf8')).toBe(original);
+      await writeFile(filePath, original);
+      expect((await normalizeClaudeSessionJsonlToolIds(filePath)).backupPath).toBe(result.backupPath);
+      await writeFile(result.backupPath!, 'keep this candidate');
+      await writeFile(filePath, original);
+      const alternate = await normalizeClaudeSessionJsonlToolIds(filePath);
+      expect(alternate.backupPath!.length).toBeLessThanOrEqual(limit);
+      expect(await readFile(result.backupPath!, 'utf8')).toBe('keep this candidate');
+      expect(await readFile(alternate.backupPath!, 'utf8')).toBe(original);
+    } finally {
+      rename.mockRestore();
+    }
+  });
+
   it('权限保留: 重写文件与 .bak 备份沿用原文件权限(不默认 0644 放宽)', async () => {
     const fsPromises = await import('node:fs/promises');
     tmpDir = await mkdtemp(path.join(os.tmpdir(), 'jsonl-normalize-'));
