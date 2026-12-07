@@ -692,7 +692,7 @@ function ManagedProviderHeader({
           ? { kind: 'connected' }
           : { kind: 'neutral', label: t(`settings.providers.byok.${state}`) }
       }
-      primaryAction={byok ? {
+      primaryAction={byok && can('byokRefresh') ? {
         label: t('settings.providers.byok.refresh'),
         onClick: () => void refresh(),
         disabled: busy,
@@ -745,7 +745,7 @@ function DetailHeader({
    */
   assetModule?: ReactNode;
 }) {
-  const { api: pageApi, hooks: pageHooks, can } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const taskContext = useContext(ProviderTaskCatalogContext);
   const taskHeader = useProviderTaskHeader(provider ? taskContext?.usage : undefined, { provider, providerCatalog: taskContext?.catalog });
@@ -762,6 +762,11 @@ function DetailHeader({
             onClick: () => void management.removeBuiltin(),
           }
         : undefined);
+  const showEdit = Boolean(editAction) && can('setup') && !provider?.auth.native;
+  const showDisable = can('disable') && provider?.geminiImageSettingsConnectionId === undefined;
+  // A source can withhold every menu action; an empty menu would still open as a blank popup.
+  const hasMenuActions = canRename || showEdit || can('pickerHide') || showDisable
+    || Boolean(menuItems) || Boolean(menuFooter) || Boolean(resolvedDelete);
   const subscription = pageHooks.useProviderSubscriptionCard(provider);
   // A created subscription provider reads usage per account in its account list instead.
   const resetEnabled = can('codexLimits') && Boolean(provider && providerUsageReaderSource({ ...provider, suspended: false }) === 'codex');
@@ -796,6 +801,8 @@ function DetailHeader({
     : isSubscriptionProvider(provider.id) ? provider.id
       : provider.subscriptionAccountPool ?? provider.subscriptionPool ?? null;
   const subscriptionPool = subscriptionKind && provider ? provider.id : null;
+  // A source without the account list (another device's page) keeps the provider's own usage card.
+  const accountList = Boolean(subscriptionPool && subscriptionKind && can('subscriptionAccounts'));
   const openAiGroupKind = can('accountGroups') && provider && !provider.subscriptionPoolAlias ? openAiAccountGroupKind(provider) : undefined;
   const openAiGroup = pageHooks.useOpenAiAccountGroup(openAiGroupKind ? provider?.id : undefined);
   const dashboard =
@@ -811,7 +818,7 @@ function DetailHeader({
           }
         : null;
   // The usage page is the provider's, not the default account's: pooled accounts show it once in their header.
-  const cardDashboard = subscriptionPool ? null : dashboard;
+  const cardDashboard = accountList ? null : dashboard;
   const usageCard = subscription ? (
     <QuotaHoverCard
       key={JSON.stringify([
@@ -829,7 +836,8 @@ function DetailHeader({
       onOpenDashboard={cardDashboard?.onOpen}
     >
       {resetEnabled ? (
-        <CodexResetCredits providerId={provider?.id} onChanged={refreshResets} key={provider?.id} variant="embedded" snapshot={resetSnapshot} busy={manualReset.busy} canReset={manualReset.canReset} canRetry={manualReset.canRetry} onReset={(credit) => void manualReset.reset(credit)} />
+        // The auto-use rule is saved on this computer; another device's page shows its credits only.
+        <CodexResetCredits providerId={provider?.id} onChanged={target.kind === 'local' ? refreshResets : undefined} key={provider?.id} variant="embedded" snapshot={resetSnapshot} busy={manualReset.busy} canReset={manualReset.canReset} canRetry={manualReset.canRetry} onReset={(credit) => void manualReset.reset(credit)} />
       ) : null}
     </QuotaHoverCard>
   ) : null;
@@ -891,7 +899,7 @@ function DetailHeader({
         overflowMenu={(collapsed) => <>
             {/* 供应商级低频动作(停用/启用):所有供应商详情头统一入口。停用 = 保留凭证、
               整体不可路由(model-disable-store);恢复入口在菜单与下方的已停用条带都有。 */}
-            {provider && (
+            {provider && (hasMenuActions || taskHeader.menuItem(collapsed)) && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Tip text={t('settings.providers.detail.moreActionsAria')}>
@@ -926,7 +934,7 @@ function DetailHeader({
                       {t('settings.providers.menu.resetName')}
                     </DropdownMenuItem>
                   )}
-                  {editAction && can('setup') && !provider?.auth.native && (
+                  {showEdit && editAction && (
                     <DropdownMenuItem onClick={editAction.onClick} disabled={editAction.disabled}>
                       <Pencil size={18} className="mr-2.5" />
                       {editAction.label}
@@ -951,7 +959,7 @@ function DetailHeader({
                         : 'settings.providers.menu.hideProvider',
                     )}
                   </DropdownMenuItem>}
-                  {can('disable') && provider.geminiImageSettingsConnectionId === undefined && <DropdownMenuItem
+                  {showDisable && <DropdownMenuItem
                     onClick={() =>
                       writeProviderDisabled(
                         pageApi,
@@ -989,9 +997,9 @@ function DetailHeader({
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain [&>*]:shrink-0"
       >
         {detail && <div className="px-5 pb-4">{detail}</div>}
-        {provider?.subscriptionFastPolicy && <div className="px-5 pb-4"><SubscriptionFastSetting key={provider.id} provider={provider} /></div>}
+        {provider?.subscriptionFastPolicy && can('modelSettings') && <div className="px-5 pb-4"><SubscriptionFastSetting key={provider.id} provider={provider} /></div>}
         {/* Pooled subscription accounts show the provider card in the default account's row. */}
-        {subscriptionPool && subscriptionKind && can('subscriptionAccounts') && (
+        {accountList && subscriptionPool && subscriptionKind && (
           <SubscriptionAccountsSection
             key={subscriptionPool}
             providerId={subscriptionPool}
@@ -1010,7 +1018,7 @@ function DetailHeader({
               providerName={provider.name} openAiAccounts={openAiGroup.accounts} onDone={openAiGroup.refresh} /> : undefined} />
         )}
         {assetModule ??
-          (subscriptionPool ? null : usageCard ? (
+          (accountList ? null : usageCard ? (
             <div
               data-testid="provider-usage-module"
               className="border-t px-1 py-2"
@@ -1019,7 +1027,7 @@ function DetailHeader({
               {usageCard}
             </div>
           ) : can('accountUsage') ? (
-            <ProviderAccountUsageModule provider={provider} />
+            <ProviderAccountUsageModule provider={provider} reader={pageApi.accountUsage} />
           ) : null)}
         {children}
       </div>
@@ -1040,12 +1048,15 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [pool, setPool] = useState<SubscriptionPoolView>();
-  const [connected, setConnected] = useState(provider?.connected === true);
+  const [readConnected, setConnected] = useState(provider?.connected === true);
   const [readUnknown, setReadUnknown] = useState(false);
   const [busy, setBusy] = useState(false);
   const login = useRef<string | null>(null);
   const refreshRef = useRef<() => Promise<void>>(async () => {});
+  // Without the account list (another device's page) the catalog's connection stands as read.
+  const readsAccounts = can('subscriptionAccounts');
   useEffect(() => {
+    if (!readsAccounts) return;
     let revision = 0;
     const refresh = async () => {
       const request = ++revision;
@@ -1073,7 +1084,8 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
       onPoolConnectionChange?.(null);
       if (login.current) void pageApi.subscriptionAccounts.command({ action: 'cancel', providerId, loginKey: login.current }).catch(() => {});
     };
-  }, [providerId, onPoolConnectionChange]);
+  }, [providerId, onPoolConnectionChange, readsAccounts]);
+  const connected = readsAccounts ? readConnected : provider?.connected === true;
   // The catalog already identifies saved pools. Match that layout while refreshing its accounts.
   const pooled = pool?.configured ?? (provider?.subscriptionAccountPool === providerId);
   if (!pooled) return providerId === 'anthropic'
@@ -1088,7 +1100,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
   const actionLabel = login.current ? 'settings.providers.button.cancel'
     : connected ? (can('disconnect') ? 'settings.providers.button.disconnect' : undefined)
     : poolUnknown ? 'subscriptionAccounts.signIn.retry'
-    : signIn ? 'subscriptionAccounts.login' : undefined;
+    : signIn && can('setup') ? 'subscriptionAccounts.login' : undefined;
   const act = async () => {
     if (poolUnknown && !login.current) {
       // Re-read only; a recovered account announces itself to the account list as well.
@@ -1120,7 +1132,7 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
     title={provider?.name ?? (providerId === 'anthropic' ? 'Anthropic' : 'OpenAI')}
     subtitle={t('subscriptionAccounts.title')}
     status={{ kind: connected ? 'connected' : 'neutral', label: t(busy ? 'settings.providers.pill.connecting'
-      : poolUnknown ? 'subscriptionAccounts.unavailable' : pool ? 'settings.providers.pill.disconnected' : 'subscriptionAccounts.signIn.checking') }}
+      : poolUnknown ? 'subscriptionAccounts.unavailable' : pool || !readsAccounts ? 'settings.providers.pill.disconnected' : 'subscriptionAccounts.signIn.checking') }}
     primaryAction={actionLabel ? { label: t(actionLabel), onClick: () => void act(), disabled: busy && !login.current } : undefined} />;
 }
 
@@ -1132,13 +1144,16 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
 function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {
   provider: ProviderView; kind: SubscriptionProvider; onChanged: () => void; children?: ReactNode;
 }) {
-  const { api: pageApi } = useProvidersPageSource();
+  const { api: pageApi, can } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const [connected, setConnected] = useState(provider.connected);
+  const [readConnected, setConnected] = useState(provider.connected);
   const [unknown, setUnknown] = useState(false);
   const [busy, setBusy] = useState(false);
+  const readsAccounts = can('subscriptionAccounts');
+  const connected = readsAccounts ? readConnected : provider.connected;
   useEffect(() => {
+    if (!readsAccounts) return;
     let current = true;
     const refresh = () => void pageApi.subscriptionAccounts.command({ action: 'read', providerId: provider.id })
       .then((view) => {
@@ -1150,7 +1165,7 @@ function CreatedSubscriptionHeader({ provider, kind, onChanged, children }: {
     refresh();
     const off = pageApi.subscriptionAccounts.onChanged((event) => { if (event.providerId === kind) refresh(); });
     return () => { current = false; off(); };
-  }, [provider.id, kind]);
+  }, [provider.id, kind, readsAccounts]);
   const remove = async () => {
     if (!(await confirm({
       title: t('subscriptionAccounts.placement.deleteTitle', { name: provider.name }),
@@ -1288,7 +1303,7 @@ function AnthropicHeader({
         fallback: t('settings.providers.anthropic.subtitle'),
       })}
       status={status}
-      primaryAction={connected && !can('disconnect') ? undefined : primaryAction}
+      primaryAction={(connected ? can('disconnect') : can('setup')) ? primaryAction : undefined}
       provider={provider}
     />
   );
@@ -1452,7 +1467,7 @@ function OpenAiHeader({
           : t('settings.providers.openai.subtitle')
       }
       status={status}
-      primaryAction={connected && !can('disconnect') ? undefined : primaryAction}
+      primaryAction={(connected ? can('disconnect') : can('setup')) ? primaryAction : undefined}
       provider={provider}
       detail={recoveryDetail}
     />
@@ -1605,7 +1620,7 @@ function XaiHeader({
         fallback: t('settings.providers.xai.subtitle'),
       })}
       status={status}
-      primaryAction={connected && !can('disconnect') ? undefined : primaryAction}
+      primaryAction={(connected ? can('disconnect') : can('setup')) ? primaryAction : undefined}
       provider={provider}
     />
   );
@@ -1785,7 +1800,7 @@ function GenericOAuthHeader({
             : t('settings.providers.genericOAuth.subtitle')
       }
       status={status}
-      primaryAction={connected && !reconnectRequired && !can('disconnect') ? undefined : primaryAction}
+      primaryAction={(connected && !reconnectRequired ? can('disconnect') : can('setup')) ? primaryAction : undefined}
       editAction={
         onEdit
           ? {
@@ -2102,7 +2117,8 @@ function XdGatewayHeader({
               } as const);
 
   // 凭证管理三项:各自保留原有的二次确认弹窗(重新获取凭据本身无确认,与改造前一致)。
-  const menuItems = (
+  const disconnectable = connected && can('disconnect');
+  const menuItems = serverManaged || disconnectable ? (
     <>
       {serverManaged && (
         <DropdownMenuItem onClick={handleRetry}>
@@ -2118,14 +2134,14 @@ function XdGatewayHeader({
             : t('settings.providers.xd.sync.rotate')}
         </DropdownMenuItem>
       )}
-      {connected && can('disconnect') && (
+      {disconnectable && (
         <DropdownMenuItem variant="danger" onClick={() => void handleDisconnect()}>
           <LogOut size={14} className="mr-2.5" />
           {t('settings.providers.button.disconnect')}
         </DropdownMenuItem>
       )}
     </>
-  );
+  ) : undefined;
 
   // 菜单末行:只读脱敏 key(点击复制)。它从主位退到这里 —— 对个人用户是纯噪音,
   // 但排障时仍需要能拿到。
@@ -4541,6 +4557,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           />
                         )}
                         <UnifiedModelList
+                          readOnly={!can('modelSettings')}
                           provider={selectedBorrow.borrowed ? { ...modelsProvider, connected: true } : modelsProvider}
                           onAddSpeechModels={can('speechModels') && providerSpeechSetup(effectiveSelected) ? () => {
                             setSpeechProvider({ provider: effectiveSelected, owner: dataOwnerId, generation: ownerGeneration });
@@ -4613,6 +4630,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           </div>
                         )}
                         <UnifiedModelList
+                          readOnly={!can('modelSettings')}
                           key={effectiveSelected.id + ':gemini-images'}
                           provider={{
                             ...geminiImages,

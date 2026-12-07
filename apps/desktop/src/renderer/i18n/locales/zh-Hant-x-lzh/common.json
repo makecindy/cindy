@@ -3383,7 +3383,13 @@
         "busy": "已有 Pi 更新方行。",
         "installFailed": "Pi 安裝未成，仍用原版。請察網路與磁碟空間後再試。",
         "openFailed": "未能啟更新說明。",
-        "restartRequired": "Pi {{version}} 已裝，重啟 Cindy 後可用。"
+        "restartRequired": "Pi {{version}} 已裝，重啟 Cindy 後可用。",
+        "verifying": "正核安裝之果…",
+        "selectedRestart": "已擇 {{version}}，重啟 Cindy 乃行",
+        "notApplied": "Pi {{version}} 未裝，仍用原版，可再試。",
+        "notNewer": "已用此版或更新之 Pi，毋庸升級。",
+        "versionUnknown": "今未能明 Pi 之版，少頃再試。",
+        "selectionInvalid": "所選 Pi 版本不可用，請安裝一版以復原。"
       },
       "autoUpdateWindowLabel": "自動更新之時辰",
       "autoUpdateWindowDescription": "唯於所定時段內，且機閒無方行差事時，方自重啟更新。",
@@ -20681,6 +20687,13 @@
           "truncatedNotice": "僅呈前 {{shownRows}} 列、前 {{shownCols}} 欄（凡 {{totalRows}} 列、{{totalCols}} 欄）",
           "truncatedRowsNotice": "僅呈前 {{shownRows}} 列（凡 {{totalRows}} 列）",
           "truncatedColsNotice": "僅呈前 {{shownCols}} 欄（凡 {{totalCols}} 欄）"
+        },
+        "outline": {
+          "title": "綱目",
+          "ariaLabel": "文稿綱目",
+          "toggleAria": "啟閉文稿綱目",
+          "showTooltip": "展綱目",
+          "hideTooltip": "斂綱目"
         }
       },
       "sessionTabs": {

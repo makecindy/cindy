@@ -4,10 +4,11 @@
  * are written; values that disappeared locally become `null` tombstones.
  */
 import { createHash } from 'node:crypto';
+import { LEGACY_REVIEW_CONFIG_ID, isUntouchedBundledMemoryReview } from '../maker-ipc/botMemoryTidyMigration.js';
 import type { LocalBotSkillFile } from '../maker-ipc/botSkillFiles.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, type CompanionApi, type CompanionLog } from './types.js';
-import { STORE_KEY_MAX_LENGTH, readPreference, readPreferences, storedValueHash, type CompanionStore } from './store.js';
+import { STORE_KEY_MAX_LENGTH, readCompanionRestoreSnapshot, readPreference, readPreferences, storedValueHash, type CompanionStore } from './store.js';
 
 export const COMPANION_PROFILE_KEY = 'companion.profile.v1';
 export const COMPANION_MEMORY_PREFIX = 'companion.memory.v1:';
@@ -60,6 +61,8 @@ export interface CompanionPreferenceValue {
   key: string;
   value: unknown;
   unread?: boolean;
+  /** A validated local project review with a customized definition or check script. Never sent. */
+  customReview?: boolean;
   /** A skill's files as listed here; skillFiles.ts turns them into the value before upload. */
   localFiles?: LocalBotSkillFile[];
 }
@@ -229,6 +232,20 @@ export function createCompanionUploader(deps: {
     const localValues = await deps.readValues(botId, actorId);
     const entry = deps.state.bot(botId);
     const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
+    const reviewKey = COMPANION_AUTOMATION_PREFIX + LEGACY_REVIEW_CONFIG_ID;
+    const customReview = blocked.has(reviewKey) ? localValues.find(row => row.key === reviewKey && row.customReview) : undefined;
+    const reason = entry?.automationRestoreIssues?.[reviewKey];
+    const reviewSource = customReview && (reason === 'retired-review' || reason === 'configuration')
+      ? await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, reviewKey, options.requireAll === true) : undefined;
+    // A blocked cloud-only definition can stay behind. A local customization
+    // must reach the receiver before this home can give up ownership.
+    let reviewPending = reviewSource !== undefined;
+    const sourceConfig = (reviewSource?.source?.value as { config?: { id: string } } | null)?.config;
+    const alreadyUploaded = customReview && reviewSource?.source
+      && valueHash(reviewSource.source.value) === valueHash(customReview.value);
+    if (alreadyUploaded || (sourceConfig && isUntouchedBundledMemoryReview(sourceConfig, null, { botId }))) {
+      blocked.delete(reviewKey);
+    }
     const read = localValues.filter(value => !blocked.has(value.key));
     const unread = read.filter(entry => entry.unread).map(entry => entry.key);
     if (unread.length && options.requireAll) throw new Error(COMPANION_READ_INCOMPLETE);
@@ -286,6 +303,58 @@ export function createCompanionUploader(deps: {
         skipped += 1;
         continue;
       }
+      // Both upload paths charge only accepted writes. A permanent refusal protects
+      // this value until it changes; switching the store off only pauses its use.
+      async function writeStoreValue(target: CompanionStore, raw: unknown, revision: number, prefRevision: number) {
+        try {
+          return await target.write(actorId, key, raw, revision, prefRevision);
+        } catch (error) {
+          if (target.active() && !STORE_REFUSALS.has(errorCode(error))) throw error;
+          if (!inPreferences) {
+            if (target.active()) refused.set(`${actorId}\n${key}`, hash);
+            deps.log?.warn('Companion value too large to upload; skipped', {
+              actorId, keyKind: key.split(':')[0], bytes: Buffer.byteLength(json), code: errorCode(error),
+            });
+            skipped++;
+          }
+          return undefined;
+        }
+      }
+      if (key === reviewKey && reviewSource) {
+        // A later revision from the former home is not permission to replace it.
+        // Leave both the ownership ledger and the block intact on a failed CAS.
+        // Validation, seeding and sibling uploads may have awaited other writers.
+        // Each backend has its own CAS; the service has no cross-backend transaction.
+        const live = await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, key, options.requireAll === true);
+        if (live.prefRevision !== reviewSource.prefRevision || live.storeRevision !== reviewSource.storeRevision) continue;
+        let saved = live.source;
+        if (!alreadyUploaded) {
+          if (writes >= budget) break;
+          if (inPreferences) {
+            await write(actorId, key, value, json, reviewSource.prefRevision);
+          } else {
+            if (await writeStoreValue(store!, value, reviewSource.storeRevision, reviewSource.prefRevision) === undefined) continue;
+          }
+          writes++;
+          saved = (await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, key, options.requireAll === true)).source;
+        }
+        if (saved && valueHash(saved.value) === hash) {
+          deps.state.update(botId, actorId, state => {
+            if (saved.fromStore) {
+              state.stored = { ...state.stored, [key]: { local: true, revision: saved.revision,
+                prefRevision: saved.prefRevision, hash: storedValueHash(value, saved.prefRevision ?? 0) } };
+              delete state.prefs[key];
+            } else {
+              state.prefs[key] = { local: true, revision: saved.revision, hash };
+              delete state.stored?.[key];
+            }
+            state.restoreBlockedKeys = state.restoreBlockedKeys?.filter(blockedKey => blockedKey !== key);
+            delete state.automationRestoreIssues?.[key];
+          });
+          reviewPending = false;
+        }
+        continue;
+      }
       // Preferences stay complete for every value they can hold: older versions read only them.
       if (inPreferences) {
         const prior = deps.state.bot(botId)?.prefs[key];
@@ -323,7 +392,6 @@ export function createCompanionUploader(deps: {
         continue;
       }
       if (writes >= budget) break;
-      writes += 1;
       if (storeValue !== null) {
         // The preference row may have moved since the seed (a late upload of the previous home):
         // the store copy must supersede the row as it is now.
@@ -339,22 +407,15 @@ export function createCompanionUploader(deps: {
       }
       let revision: number;
       try {
-        revision = await store.write(actorId, key, storeValue, priorStored?.revision ?? 0, prefRevision);
+        const accepted = await writeStoreValue(store, storeValue, priorStored?.revision ?? 0, prefRevision);
+        if (accepted === undefined) continue;
+        writes++;
+        revision = accepted;
       } catch (error) {
-        // Switched off meanwhile, or a value the store can never take (no bucket, over its
-        // limits): skipped as before, so a hand-over still refuses to leave it behind.
-        if (!store.active() || STORE_REFUSALS.has(errorCode(error))) {
-          // Nothing was written: a pass with only refused store writes counts as settled.
-          writes -= 1;
-          if (inPreferences) continue;
-          if (store.active()) refused.set(`${actorId}\n${key}`, hash);
-          deps.log?.warn('Companion value too large to upload; skipped', { actorId, keyKind: key.split(':')[0], bytes: Buffer.byteLength(json), code: errorCode(error) });
-          skipped += 1;
-          continue;
-        }
         const conflict = chatRejection(error, 409, 'REVISION_CONFLICT');
         if (!conflict) throw error;
         const resolved = await resolveStoreConflict(botId, actorId, store, key, storeValue, inPreferences ? TOMBSTONE_HASH : hash);
+        writes++;
         if (resolved === null) continue;
         revision = resolved;
       }
@@ -370,6 +431,7 @@ export function createCompanionUploader(deps: {
       }
     }
     if (skipped > 0 && options.requireAll) throw new Error(COMPANION_VALUE_TOO_LARGE);
+    if (reviewPending && options.requireAll) throw new Error('COMPANION_STILL_CHANGING');
     return writes;
   }
 

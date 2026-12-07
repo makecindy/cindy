@@ -3383,7 +3383,13 @@
         "busy": "다른 Pi 업데이트가 진행 중입니다.",
         "installFailed": "Pi 설치에 실패하여 이전 버전을 계속 사용합니다. 네트워크와 디스크 여유 공간을 확인한 후 다시 시도해 주세요.",
         "openFailed": "릴리스 노트를 열 수 없습니다.",
-        "restartRequired": "Pi {{version}}이 설치되었습니다. Cindy를 재시작하면 사용할 수 있습니다."
+        "restartRequired": "Pi {{version}}이 설치되었습니다. Cindy를 재시작하면 사용할 수 있습니다.",
+        "verifying": "결과 확인 중…",
+        "selectedRestart": "{{version}} 선택됨. Cindy를 다시 시작하면 적용",
+        "notApplied": "Pi {{version}}이(가) 설치되지 않아 이전 버전을 계속 사용합니다. 다시 시도할 수 있습니다.",
+        "notNewer": "이 Pi 버전 이상을 이미 사용하고 있습니다.",
+        "versionUnknown": "지금은 현재 Pi 버전을 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
+        "selectionInvalid": "선택한 버전을 사용할 수 없습니다. 복구하려면 버전을 설치하세요."
       },
       "autoUpdateWindowLabel": "자동 업데이트 시간대",
       "autoUpdateWindowDescription": "선택한 시간대 내에 컴퓨터가 유휴 상태이고 실행 중인 작업이 없을 때만 자동으로 재시작해 업데이트합니다.",
@@ -20681,6 +20687,13 @@
           "truncatedNotice": "전체 {{totalRows}}행 {{totalCols}}열 중 처음 {{shownRows}}행 {{shownCols}}열만 표시합니다",
           "truncatedRowsNotice": "전체 {{totalRows}}행 중 처음 {{shownRows}}행만 표시합니다",
           "truncatedColsNotice": "전체 {{totalCols}}열 중 처음 {{shownCols}}열만 표시합니다"
+        },
+        "outline": {
+          "title": "개요",
+          "ariaLabel": "문서 개요",
+          "toggleAria": "문서 개요 전환",
+          "showTooltip": "개요 표시",
+          "hideTooltip": "개요 숨기기"
         }
       },
       "sessionTabs": {
