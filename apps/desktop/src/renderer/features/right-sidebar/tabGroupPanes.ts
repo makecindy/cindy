@@ -130,9 +130,19 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
   const poppedOut = useSidebarTabWindowsState();
   const installedGhosts = useInstalledGhosts();
 
-  const { present, globalViewGroups } = useMemo(() => {
+  const { present, globalViewGroups, namedGlobalTabIds, namedRightGlobalTabIds } = useMemo(() => {
     const globalViewGroups = new Set<TabGroupId>();
-    if (!enabled) return { present: new Set<EdgeTabGroupId>(), globalViewGroups };
+    // 具名全局页的页签 id：用来区分「关掉最后一个」与「搬到另一边」（审查 P2）。
+    const namedGlobalTabIds = new Set<string>();
+    const namedRightGlobalTabIds = new Set<string>();
+    if (!enabled) {
+      return {
+        present: new Set<EdgeTabGroupId>(),
+        globalViewGroups,
+        namedGlobalTabIds,
+        namedRightGlobalTabIds,
+      };
+    }
     const hidden = Object.keys(poppedOut);
     const availability = buildTabAvailabilities({
       installedGhosts,
@@ -146,11 +156,18 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
       : [];
     const pinned = projectAvailableTabs(globalTabs, null, availability.global).tabs;
     for (const tab of pinned) {
-      if ((tab.state as PluginViewTabState | null)?.resourceViewId) {
-        globalViewGroups.add(tabGroupOf(assignments, tab.id));
-      }
+      if (!(tab.state as PluginViewTabState | null)?.resourceViewId) continue;
+      const group = tabGroupOf(assignments, tab.id);
+      globalViewGroups.add(group);
+      namedGlobalTabIds.add(tab.id);
+      if (group === 'right') namedRightGlobalTabIds.add(tab.id);
     }
-    return { present: presentEdgeTabGroups({ sessionTabs, globalTabs: pinned, assignments }), globalViewGroups };
+    return {
+      present: presentEdgeTabGroups({ sessionTabs, globalTabs: pinned, assignments }),
+      globalViewGroups,
+      namedGlobalTabIds,
+      namedRightGlobalTabIds,
+    };
   }, [
     assignments,
     bucket,
@@ -212,9 +229,20 @@ export function useTabGroupPanes(input: TabGroupPanesInput): TabGroupPanesState 
   // 「刚关掉最后一个」只能在当场记：收起发生在被动副作用里，下一次渲染就读不到这个边沿了。
   // ref 在提交后更新，所以 StrictMode 的重复渲染读到的是同一个旧值。
   const seenNamedGlobalPage = useRef(false);
-  const lastNamedGlobalPageClosed = seenNamedGlobalPage.current && !namedGlobalPage;
+  const seenNamedRightGlobalTabIds = useRef<Set<string>>(new Set());
+  const lostRightNamedTabs = [...seenNamedRightGlobalTabIds.current].filter(
+    (id) => !namedRightGlobalTabIds.has(id),
+  );
+  // 同一批页签被「移到」另一边（右键菜单 / 拖拽的 moveTabToGroup）不是关闭：它们还在
+  // 具名全局页里，只是换了组。按关掉处理会禁用收回，搬回来再展开就从已撑开的矩形继续长宽，
+  // 每来回一次窗口都宽一个侧栏（审查 P2）。
+  const relocatedNamedGlobalPage = lostRightNamedTabs.length > 0
+    && lostRightNamedTabs.every((id) => namedGlobalTabIds.has(id));
+  const lastNamedGlobalPageClosed = seenNamedGlobalPage.current && !namedGlobalPage
+    && !relocatedNamedGlobalPage;
   useEffect(() => {
     seenNamedGlobalPage.current = namedGlobalPage;
-  }, [namedGlobalPage]);
+    seenNamedRightGlobalTabIds.current = namedRightGlobalTabIds;
+  }, [namedGlobalPage, namedRightGlobalTabIds]);
   return { namedGlobalPage, lastNamedGlobalPageClosed };
 }

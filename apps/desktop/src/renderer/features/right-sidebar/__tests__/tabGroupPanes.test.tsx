@@ -164,6 +164,35 @@ describe('useTabGroupPanes', () => {
     expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: true });
   });
 
+  // 审查 P2：右键「移到左侧」走 moveTabToGroup，页签没关、只是换了组。若按「关掉最后一个」
+  // 处理，收回被禁用：搬回来时从已撑开的矩形继续展开，每来回一次窗口就宽一个侧栏。
+  it('treats moving the last named global page to the other side as a move, not a close', () => {
+    installedGhostsMock.list = [{
+      enabled: true,
+      approval: { state: 'approved', revision: 'one' },
+      manifest: { id: 'alpha', name: 'Alpha', mcpApps: {
+        ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+        host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'global' }] },
+      } },
+    }];
+    const tab = addGlobalPluginTab('alpha', { resourceViewId: 'board' })!;
+    const { result } = renderHook(() =>
+      useTabGroupPanes({ sessionId: null, enabled: true, onChatRoute: false, remoteHostId: null }));
+    expect(result.current).toEqual({ namedGlobalPage: true, lastNamedGlobalPageClosed: false });
+
+    // 搬到左侧：右侧组不再有具名全局页，但这是移动，不是关闭。
+    act(() => setTabGroup(tab.id, 'left'));
+    expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: false });
+
+    // 搬回右侧：照常展开，也不是关闭事件。
+    act(() => setTabGroup(tab.id, 'right'));
+    expect(result.current).toEqual({ namedGlobalPage: true, lastNamedGlobalPageClosed: false });
+
+    // 真的移除这个具名页签，关闭事件照旧出现。
+    act(() => removeGlobalTab(tab.id));
+    expect(result.current).toEqual({ namedGlobalPage: false, lastNamedGlobalPageClosed: true });
+  });
+
   it('registers an edge group and inserts its pane when a visible tab lands there; unregisters when it leaves', () => {
     const tab = addGlobalPluginTab('alpha')!;
     const { rerender } = renderHook(
