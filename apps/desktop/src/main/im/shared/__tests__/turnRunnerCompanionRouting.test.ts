@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   im: {
     reactToMessage: vi.fn(),
     removeMessageReaction: vi.fn(),
-    sendText: vi.fn((...a) => { console.error('PROBE-SENDTEXT', String(a[1]).slice(0, 300)); },),
+    sendText: vi.fn(),
     sendMarkdownText: vi.fn(),
     sendFile: vi.fn(async () => ({ ok: true, messageId: 'file' })),
     startStreamingText: vi.fn(),
@@ -908,7 +908,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
       }),
     });
     const prepareUnhealthySession = vi.fn(async (sessionId: string) => {
-      console.error('PROBE-PU', sessionId, 'liveIs:', live === null ? 'null' : live === undefined ? 'undefined' : 'session');
       const old = harnesses.get('mimi-main')!.session;
       live = null as unknown as Session | undefined;
       for (const listener of [...listeners]) {
@@ -936,9 +935,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(prepareUnhealthySession.mock.invocationCallOrder[0]!)
       .toBeLessThan(acquirePendingAgentSwitch.mock.invocationCallOrder[0]!);
     expect(harnesses.get('mimi-main')!.send).not.toHaveBeenCalled();
-    console.log('PROBE sendText:', JSON.stringify(mocks.im.sendText.mock.calls));
-    console.log('PROBE createSessionArgs:', JSON.stringify(createSessionArgs.map(a => a.id)));
-    console.log('PROBE live:', !!live, 'rebuiltSent:', (rebuilt.send as ReturnType<typeof vi.fn>).mock.calls.length);
     expect(rebuilt.send).toHaveBeenCalledTimes(1);
     for (const [, text] of mocks.im.sendText.mock.calls) expect(String(text)).not.toContain('❌');
     expect(runner.getMakerSessionById('mimi-main')).toBe(rebuilt.session);
