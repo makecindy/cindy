@@ -101,6 +101,12 @@ interface StoredBrowserTab {
   title: string;
 }
 
+export class BrowserTabAccountChangedError extends Error {
+  constructor() {
+    super('Account changed while listing browser tabs');
+  }
+}
+
 /**
  * How long a direct WebContents action (navigate / screenshot / pdf / console
  * / act) waits for the renderer to re-register the target tab after
@@ -515,7 +521,11 @@ export class RsbWebviewBackend implements BrowserBackend {
       return actionFailed(req.action, 'no active RSB session');
     }
     // A tab can outlive its WebContents when the sidebar recycles background guests.
-    const stored = await this.opts.listStoredTabs?.(sessionId);
+    const stored = await this.opts.listStoredTabs?.(sessionId).catch((error: unknown) => {
+      if (error instanceof BrowserTabAccountChangedError) throw error;
+      this.opts.logger.warn('Stored browser tabs unavailable; listing live tabs');
+      return [];
+    });
     this.assertActive();
     const records = this.opts.registry.listBySession(sessionId);
     const metadata = new Map((stored ?? []).map(({ tabId, url, title }) => [tabId, { url, title }]));
@@ -1346,11 +1356,13 @@ export class RsbWebviewBackend implements BrowserBackend {
     let resolved = this.resolveTabInActiveSession(req, tabId);
     if (resolved.ok || !ensureHost) return resolved;
     const sessionId = requestSessionId;
-    if (!this.opts.bridge.isDetached?.()) {
+    const embedded = !this.opts.bridge.isDetached?.();
+    if (embedded) {
       if (!sessionId) return resolved;
       const stored = await this.opts.listStoredTabs?.(sessionId);
       this.assertActive();
       if (!stored?.some((tab) => tab.tabId === tabId)) return resolved;
+      this.automation.forgetPageResources(tabId);
     }
     // Renderer-driven recovery. Passive polling alone is NOT enough: the
     // reopened sidebar window only hydrates the main window's context session,
@@ -1378,7 +1390,10 @@ export class RsbWebviewBackend implements BrowserBackend {
       }
     }
     resolved = this.resolveTabInActiveSession(req, tabId);
-    if (resolved.ok) return resolved;
+    if (resolved.ok) {
+      if (embedded) await this.automation.refreshKnownVerificationBarrier(tabId, resolved.wc);
+      return resolved;
+    }
     const wait = this.opts.reattachWait ?? {
       totalMs: TAB_REATTACH_TOTAL_MS,
       pollMs: TAB_REATTACH_POLL_MS,
@@ -1388,7 +1403,10 @@ export class RsbWebviewBackend implements BrowserBackend {
       await new Promise((resolve) => setTimeout(resolve, wait.pollMs));
       this.assertActive();
       resolved = this.resolveTabInActiveSession(req, tabId);
-      if (resolved.ok) return resolved;
+      if (resolved.ok) {
+        if (embedded) await this.automation.refreshKnownVerificationBarrier(tabId, resolved.wc);
+        return resolved;
+      }
     }
     return resolved;
   }

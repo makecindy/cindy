@@ -9,7 +9,7 @@ import { genericOAuthSecretIo } from '../secrets/providerSecretStore.js';
 import * as settings from '../browser-backend-settings-store.desktop.js';
 import * as loader from '../browser-recipes/loader.desktop.js';
 import * as writer from '../browser-recipes/writer.desktop.js';
-import { RsbWebviewBackend } from './browser-backend/rsb-webview-backend.js';
+import { BrowserTabAccountChangedError, RsbWebviewBackend } from './browser-backend/rsb-webview-backend.js';
 import { getRsbBrowserBridge } from '../rsb-browser-bridge/index.js';
 import { getActiveRsbSessionId, setActiveRsbSessionId } from '../rsb-browser-bridge/active-session.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
@@ -33,10 +33,9 @@ async function listStoredBrowserTabs(sessionId: string) {
     getDb: () => snapshot.client.drizzle,
     changed: () => {},
   });
-  const { tabs } = await service.list({ sessionId });
-  if (getCurrentDbClientSnapshot() !== snapshot) {
-    throw new Error('Account changed while listing browser tabs');
-  }
+  const { tabs } = await service.list({ sessionId }).finally(() => {
+    if (getCurrentDbClientSnapshot() !== snapshot) throw new BrowserTabAccountChangedError();
+  });
   return tabs.flatMap(({ id, kind, state }) => {
     if (kind !== 'web-browser') return [];
     const metadata = state as { url?: unknown; title?: unknown } | null;
