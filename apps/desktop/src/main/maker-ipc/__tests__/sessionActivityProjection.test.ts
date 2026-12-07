@@ -169,8 +169,6 @@ describe('canonical session activity reader', () => {
   });
 });
 
-// Unit regression: the sidebar restores unresolved alerts from active rows on their owning host.
-// The MCP reader above intentionally reports historical interruptions without the sidebar's boot boundary.
 it('restores pre-boot interruptions and visible error tails only while the native alert is pending', async () => {
   const sqlite = new Database(':memory:');
   const bootAt = getSessionInterruptionBootAt();
@@ -221,8 +219,6 @@ it('only suppresses visible pre-boot errors and records the exact interruption i
   expect(isPending.mock.calls).toEqual([['visible', 199]]);
 });
 
-// Unit regression: the Issue bridge owns these confirmations outside Agent Island's live phase.
-// A real pending card outlives a turn. A native error tail takes precedence until the user dismisses it.
 it('shows an owner-local Issue confirmation above running and below error until dismissed', async () => {
   const sqlite = new Database(':memory:');
   sqlite.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER)');

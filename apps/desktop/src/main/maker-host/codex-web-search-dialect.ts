@@ -4,7 +4,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Use the legacy hosted-search name only after the upstream advertises it in a schema rejection. */
 export function createCodexWebSearchDialectRecoveryRule(): RecoveryRule {
   return {
     id: 'responses_web_search_preview_dialect',

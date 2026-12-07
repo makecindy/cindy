@@ -1,16 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:BuddySetSheet 经 FormSheet 的 trailingAction 提交,断言同一次打开
- *   在关闭动画期间重复激活 Save 时只提交一次,最终只生成一个伙伴集。
- * - Bug／规则依据:DESIGN.md §4「同步 duplicate-submit guard」;PR #11701 的 P2
- *   「Fence mobile Save against repeated activation during dismissal」。
- * - 现有覆盖缺口:HomeTeammatesSection.test.tsx 把 BuddySetSheet mock 掉,未经过生产表单。
- * - 最小失败输入:visible=true 表单调用 trailingAction.onPress 后父级把 visible 置 false,
- *   再对仍挂载的 trailingAction 调用一次 onPress。
- * - tier:unit(jsdom,React 组件 + FormSheet 替身),纯同步、无真实等待。
- * - 实测耗时:0.8s(单独运行该文件,含 vitest 启动;用例本身 <20ms)。
- */
 import { act, createElement as el, useState, type FunctionComponent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -112,16 +100,6 @@ it('fences Save against a second activation while the sheet is closing', async (
   expect(persisted.sets[0]?.name).toBe('Writers');
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果:BuddySetSheet 渲染两位同名候选时,每条选中行同时以姓名、电脑名
- *   作为可见文字和无障碍名称;不同名候选不增加来源副行。
- * - Bug／规则依据:PR #11701 的 P2 review thread r4764251966;手机设计指南 §4「同名伙伴加 · 电脑名」。
- * - 现有覆盖缺口:既有提交防重用例传空候选列表,未覆盖同名成员选择的身份消歧。
- * - 最小失败输入:两个同名 Mimi 候选分别带 Mac / Studio 来源,另加一个不同名 Nori。
- * - tier:unit(jsdom,真实表单 + 原生替身),纯同步、无真实等待。
- * - 实测耗时:沿用本文件既有定向单测,不另开文件。
- */
 it('keeps same-name buddy candidates distinguishable by device in visible and accessible labels', async () => {
   await act(async () => root!.render(el(Harness, { candidates: [
     { id: 'bot:mac', name: 'Mimi', device: 'Mac' },

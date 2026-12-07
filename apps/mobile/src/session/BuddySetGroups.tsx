@@ -17,14 +17,9 @@ import { DisclosureItem } from './listDisclosureTransition';
 import { mobileBuddySetCopy } from './buddySetCopy';
 import type { TeammateListEntry } from './TeammateList';
 
-/**
- * 侧栏「伙伴」段里的「伙伴集」容器:只收伙伴私聊行(kind === 'buddy'),
- * 群聊与任务行永远留在平铺区;点击容器里的伙伴仍走原路由。
- */
 interface RosterItem extends BuddyRosterRow {
   entry: TeammateListEntry;
   name: string;
-  /** Position in the full expanded list, used only to identify show-less tail rows. */
   index: number;
 }
 
@@ -35,10 +30,8 @@ export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, render
   onEditSet: (buddySetId: string) => void;
   renderRow: (entry: TeammateListEntry, last: boolean) => React.ReactNode;
   query: string;
-  /** Home's disclosure window must be open before a fold changes the list height. */
   runDisclosure(apply: () => void): void;
   prepareDisclosure(): void;
-  /** When show-all is active, wrap rows at/after this index in one exit block. */
   exitTailFrom?: number;
   tailTestID?: string;
 }) {
@@ -56,7 +49,6 @@ export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, render
   })), [entries, i18n.language]);
   const partition = useMemo(() => partitionBuddyRoster(roster, buddySets), [roster, buddySets]);
 
-  /** The persistent outer body does not unmount; removed tail rows need their own exit owner. */
   const renderRows = (rows: RosterItem[], tailID?: string) => {
     const tailStart = exitTailFrom ?? Number.POSITIVE_INFINITY;
     const lastID = rows.length > 0 ? rows[rows.length - 1]!.id : null;
@@ -70,8 +62,6 @@ export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, render
     </>;
   };
 
-  // Search results stay flat, but must include buddies that belong to a set:
-  // `entries` is already the full match list, while partition.flat omits them.
   if (query.trim()) {
     return <>{roster.map((item, index) => <Fragment key={item.id}>{renderRow(item.entry, index === roster.length - 1)}</Fragment>)}</>;
   }
@@ -94,8 +84,6 @@ export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, render
           <Text numberOfLines={1} style={styles.title}>{set.name}</Text>
           <Text style={styles.count}>{set.buddyIds.length}</Text>
         </Pressable>
-        {/* Collapse owns the whole member block's exit; the show-less tail owns
-            only its own removed rows. They must not share one predicate. */}
         {collapsed ? null : <DisclosureItem exit testID={`buddySet.${set.buddySetId}.body`}>
           <View style={styles.rows}>{renderRows(rows)}</View>
         </DisclosureItem>}

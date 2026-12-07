@@ -58,7 +58,6 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string })
   subscriptionAccounts: undefined as undefined | { sessionAccount: ReturnType<typeof vi.fn>; onChanged: () => () => void },
 }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => h.ghosts, readInstalledGhostsSnapshot: () => h.ghosts }));
-// A loaded roster lets the real send path tell Desktop commands from paths and Skills.
 const roster = vi.hoisted(() => ({
   commands: null as null | readonly unknown[],
   onLoad: null as null | ((...args: unknown[]) => void),
@@ -156,7 +155,6 @@ vi.mock('@/state/newMakerDraft', async (original) => {
 });
 
 const noOp = () => {};
-// External host services are inert; the editor, composer state, and send dispatch run unchanged.
 const api: typeof window.electronAPI = new Proxy({} as typeof window.electronAPI, { get: (_obj, key) => {
   if (key === 'setModel') return h.setModel;
   if (key === 'setThinkingEnabled') return h.setThinkingEnabled;
@@ -194,8 +192,6 @@ afterEach(() => {
   makerChatStore.clearAgentSwitchIntent('thinking-write-test');
 });
 
-// #10434, unit: the picker-only failure fixture used a successful-write-first
-// callback. Exercise the real composer's callback with a rejected Pi host write.
 it('confirms a thinking preference only after the real session write succeeds', async () => {
   h.localProviders = [{ ...buildUserProvider({ id: 'mimo-thinking-test', name: 'MiMo', runtimes: { pi: {
     baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1', wireProtocol: 'openai-chat',
@@ -223,16 +219,12 @@ it('confirms a thinking preference only after the real session write succeeds', 
   await act(async () => { await h.selectThinking!(false); });
   expect(h.thinkingValue).toBe(false);
   expect(getProviderModelThinking('pi', 'mimo-thinking-test', 'mimo-v2.6-pro')).toBe(false);
-  // A staged route changes only that intent; rejection must not fall through
-  // to the old runtime or confirm a new global preference.
   await act(async () => {
     makerChatStore.noteAgentSwitchIntent('thinking-write-test', 'pi', {
       model: 'mimo-v2.6-pro', providerId: 'mimo-thinking-test',
     });
   });
   h.switchSessionAgent.mockRejectedValueOnce(new Error('intent rejected thinking'));
-  // #10445 review, unit: a rejected staged write must report failure to the
-  // real picker's reset transaction, not just leave memory unchanged locally.
   await act(async () => { expect(await h.selectThinking!(true)).toBe(false); });
   expect(h.switchSessionAgent).toHaveBeenCalled();
   expect(h.setThinkingEnabled).toHaveBeenCalledTimes(2);
@@ -249,10 +241,6 @@ it('confirms a thinking preference only after the real session write succeeds', 
   await act(async () => { setProviderModelThinking('pi', 'mimo-thinking-test', 'mimo-v2.6-pro', true); });
 });
 
-// Greptile #15838, unit/jsdom: the draft selector covers the model label but
-// not the existing composer's host projection. Mirror one pending switch with
-// an @provider suffix and the same engine on another computer; render both
-// production components and check the pending button's model and engine name.
 it('shows the chosen host model while an existing task is waiting to switch to a plugin engine', async () => {
   const sessionId = 'pending-host-model';
   const key = 'grok-plugin:grok';
@@ -293,8 +281,6 @@ it('shows the chosen host model while an existing task is waiting to switch to a
   }
 });
 
-// Unit: exercise eligibility at the actual ChatInput entry. The contribution
-// lifecycle tests alone cannot detect a new/remote task leaving a toolbar lane.
 it('shows opt-in composer actions only for established local drafts', async () => {
   h.ghosts = [{ enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
     manifest: { schemaVersion: 3, id: 'polish', name: 'Polish', kind: 'chip', entry: 'main.js', version: '1',
@@ -318,7 +304,6 @@ it('shows opt-in composer actions only for established local drafts', async () =
   const view = render(scene({}));
   expect(screen.getByRole('button', { name: 'AI Polish' }).closest('[data-composer-left-controls]')).not.toBeNull();
   await screen.findByRole('button', { name: 'Quick action' });
-  // A local task whose Agent executes on a remote computer still owns its local draft editor.
   await act(async () => { view.rerender(scene({ agentDeviceId: 'another-agent-computer' })); });
   expect(screen.getByRole('button', { name: 'AI Polish' }).closest('[data-composer-left-controls]')).not.toBeNull();
   await screen.findByRole('button', { name: 'Quick action' });
@@ -342,11 +327,6 @@ it('shows opt-in composer actions only for established local drafts', async () =
   expect(h.providerCall).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ op: 'open-resource' }));
 });
 
-// New completion contract through the real editor/selection entry. The panel is
-// replaced only to select a returned candidate. Existing parser/bridge tests do
-// not prove text insertion or that receiving a result leaves the draft untouched.
-// #9987, unit: a caret inside @ab|suffix must preserve suffix after completion;
-// the end-of-query cases did not exercise the built-in whole-word deletion path.
 it.each([['@', ''], ['/', ''], ['@', 'suffix'], ['/', 'suffix']] as const)('inserts %s provider text only after choosing it, preserving suffix "%s"', async (trigger, suffix) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   h.showPluginChoices = true;
@@ -368,10 +348,6 @@ it.each([['@', ''], ['/', ''], ['@', 'suffix'], ['/', 'suffix']] as const)('inse
   expect(h.editor!.getHTML()).not.toContain('<b>plain</b>');
 });
 
-// #8232, unit: the real composer Escape listener must not cancel a covered
-// voice draft. Existing voice cases cover sending, not foreground previews.
-// #9056: keep the card mounted when switching from rendered Markdown to source;
-// both modes must preserve the voice draft even without a Markdown search host.
 it.each(['listening', 'submitting', 'refining'] as const)('preserves %s voice input while a Markdown preview owns Escape', async state => {
   h.listening = state === 'listening';
   h.processing = state === 'listening' ? null : state;
@@ -416,8 +392,6 @@ it.each(['removed-source', 'removed-model'])('sends the first message through ho
   expect(h.confirm).not.toHaveBeenCalled();
 });
 
-// #14540, unit: the ordinary disconnected-session cases do not exercise managed
-// pre-send routing. Losing the previous source must allow the automatic turn to reach the host.
 it('hands a disconnected automatic route to the host and gates a subsequent manual selection', async () => {
   const onSend = vi.fn().mockResolvedValue(true);
   const route = { agentKind: 'codex' as const, model: 'retired-model', providerId: 'removed', effort: null, fastMode: false };
@@ -437,8 +411,6 @@ it('hands a disconnected automatic route to the host and gates a subsequent manu
   await act(async () => { h.editor!.commands.setContent('<p>Use my choice</p>'); });
   expect(send().disabled).toBe(true);
 
-  // Staged deferred smart route (pendingSwitch: true) supersedes the dead source and any stale
-  // runtimePending left from an earlier failed route so the user can send immediately.
   onSend.mockClear();
   view.rerender(<ChatInput {...sessionProps}
     runtimePending={{ generation: 1, source: 'fallback', profile: { ...route, providerId: 'stale-fallback' } }}
@@ -457,15 +429,6 @@ it('hands a disconnected automatic route to the host and gates a subsequent manu
   expect(h.confirm).not.toHaveBeenCalled();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 <ChatInput> 发送按钮；受智能路由自动换源托管的本地任务落在另一台电脑
-//   （agentDevice / catalogDeviceId 非空）时，queue 发送必须携带 managedSourceRecovery: true，
-//   以跳过过期的远程鉴权探测直达宿主发前换源；非托管任务和 steer 不得携带该标记。
-// - Bug／规则依据：2026-12-06 任务「个人版」线上复现——有 catalogDeviceId 时本地断连标记恒为 false，
-//   导致 canRecoverManagedSource 为 false，点发送撞「模型读取失败」弹窗。
-// - 现有覆盖缺口：现有 allowManagedSourceSwitch 用例仅测了本机断连（无 agentDevice），未覆盖远程电脑落点。
-// - 最小失败输入：sessionId 非空、agentDevice={deviceId:'offline-mac'}、allowManagedSourceSwitch=true。
-// - tier：unit。
 it('passes managedSourceRecovery for remote smart-routed tasks on queue send, but not for unmanaged or steer sends', async () => {
   const onSend = vi.fn().mockResolvedValue(true);
   const route = {
@@ -494,7 +457,6 @@ it('passes managedSourceRecovery for remote smart-routed tasks on queue send, bu
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   expect(onSend.mock.calls[0][6]).toMatchObject({ providerId: route.providerId, managedSourceRecovery: true });
 
-  // Unmanaged task pinned to an offline remote device must NOT bypass vendorAuthGate.
   onSend.mockClear();
   view.rerender(<ChatInput {...remoteProps} allowManagedSourceSwitch={false} />);
   await act(async () => { h.editor!.commands.setContent('<p>Pinned remote task</p>'); });
@@ -502,7 +464,6 @@ it('passes managedSourceRecovery for remote smart-routed tasks on queue send, bu
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   expect(onSend.mock.calls[0][6]?.managedSourceRecovery).toBeUndefined();
 
-  // Steer joins the currently running remote turn and must NOT carry managedSourceRecovery.
   onSend.mockClear();
   view.unmount();
   localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
@@ -519,8 +480,6 @@ it('passes managedSourceRecovery for remote smart-routed tasks on queue send, bu
   }
 });
 
-// #14546 review, unit: the default steer action cannot recover a disconnected
-// source, but both mouse paths to queue must still work without changing that default.
 it('queues a disconnected managed turn from the mouse menu and modifier click when steer is default', async () => {
   localStorage.setItem(COMPOSER_FOLLOW_UP_STORAGE_KEY, 'steer');
   _resetComposerFollowUpPreferenceForTests();
@@ -562,11 +521,6 @@ it.each([false, undefined])('keeps disconnected ordinary sessions blocked withou
   expect(onSend).not.toHaveBeenCalled();
 });
 
-// 2026-11-14 regression (subscription-account-pools.md 旧版直接加入账号池的账号也拆开 / 任务跟着账号走), unit:
-// splitting the old pool left the built-in OpenAI with only a signed-out default login, so the real
-// composer disabled Send for old tasks bound to a split-out account. Goes through the task-account
-// read and its reply parser; the helper table in sourceSwitch.test.ts covers every other guard.
-// Minimal input: built-in source disconnected with no models, task account ready in its own provider.
 it.each([
   ['ready', false],
   ['signed-out', true],
@@ -598,7 +552,6 @@ it.each([
     return;
   }
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-  // Sending keeps the task's own source; main resumes it on the bound account.
   expect(onSend.mock.calls[0][6]).toMatchObject({ providerId: 'openai' });
   expect(h.confirm).not.toHaveBeenCalled();
 });
@@ -683,12 +636,6 @@ const queuedMessage = {
   },
 } as NonNullable<ComponentProps<typeof ChatInput>['pendingQueue']>[number];
 
-// PR #6422: helper-only coverage cannot detect a disconnected window capture
-// handler or a visible recommendation being bypassed. Exercise the real editor
-// keydown and its outgoing queue/send callbacks. Minimal unit inputs: one/two
-// queued rows, a typed draft, or an empty document with a ready recommendation.
-// Reuse this jsdom harness; no additional module loads or real timer waits.
-// Single-file run: 10.10s (7.68s existing ChatInput import collection, 1.57s tests).
 const queueShortcutProps = {
   ...props,
   sessionId: 'queue-shortcut', draftKey: 'queue-shortcut', deviceLinkDeviceId: null,
@@ -700,9 +647,6 @@ const queueShortcuts = [
   { platform: 'win32', metaKey: false, ctrlKey: true },
 ];
 
-// The composer's send keys never reach into the queue: an empty document sends
-// nothing and steers nothing, whatever the follow-up default. Only the row's own
-// steer button / focused-row shortcut steers a queued message.
 it.each(queueShortcuts.flatMap(shortcut => (['queue', 'steer'] as const).flatMap(followUp =>
   [{ ...shortcut, followUp, chord: 'modifier+Enter' }, { platform: shortcut.platform, metaKey: false, ctrlKey: false, followUp, chord: 'Enter' }],
 )))('does not implicitly steer the sole queued message from the empty composer ($chord, $followUp default, $platform)', async shortcut => {
@@ -818,7 +762,6 @@ it('lets a new SSH task with no window report reach main on model selection and 
     initialModel="old" initialProviderId="openai" initialEffort="low" hideRuntimeControls={false} onSend={vi.fn()} />);
   await waitFor(() => expect(h.selectModel).toBeTypeOf('function'));
   await act(async () => { await h.selectModel!('remote-new'); });
-  // Failed optimistic selection restores the previous model through the same IPC.
   expect(h.setModel).toHaveBeenCalledTimes(2);
   expect(h.setModel.mock.calls[0].slice(0, 2)).toEqual(['ssh-empty', 'remote-new']);
   expect(h.setModel.mock.calls[1].slice(0, 2)).toEqual(['ssh-empty', 'old']);
@@ -830,7 +773,6 @@ it('lets a new SSH task with no window report reach main on model selection and 
   expect(effortPrefs).not.toHaveBeenCalled();
 });
 
-// Preserve the parent callbacks when SET_MODEL reports a generic deferred response.
 it('refreshes the local picker callbacks while waiting for the committed task patch', async () => {
   h.remoteProviders = [sshNativeCodexProvider([sshModel('old'), sshModel('next')])];
   h.setModel.mockResolvedValueOnce({ deferred: true, superseded: false });
@@ -864,8 +806,6 @@ it('keeps the next remote picker choice when an earlier task patch arrives befor
   act(() => { choice = Promise.resolve(h.selectModel!('next')); });
   await waitFor(() => expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:set-model')).toBe(true));
   expect(screen.getByTestId('model-selector').textContent).toBe('next');
-  // The mirror receives an authoritative patch for the previous selection
-  // while capabilities and the current invoke receipt are still outstanding.
   act(() => {
     makerChatStore.mirrorSessionFields('deferred-controller', {
       providerId: 'prior-provider', fastMode: false, agentSwitchIntent: null,
@@ -879,7 +819,6 @@ it('keeps the next remote picker choice when an earlier task patch arrives befor
   expect(screen.getByTestId('model-selector').textContent).toBe('next');
 });
 
-// Unit/jsdom. Use the real local/remote listeners and composer toast, with only the IPC edge supplied.
 describe.each(['local', 'device-link'])('deferred credential notices (%s)', transport => {
   it.each([
     ['codex', 'apply-failed', true, 'credentialSwitchKeptSettings'],
@@ -927,7 +866,6 @@ describe.each(['local', 'device-link'])('deferred credential notices (%s)', tran
       });
       expect(error).not.toHaveBeenCalled();
       act(() => {
-        // Same event on the other transport must not duplicate the active subscription.
         local(localPayload);
         remote(push, stamp);
       });
@@ -938,8 +876,6 @@ describe.each(['local', 'device-link'])('deferred credential notices (%s)', tran
   });
 });
 
-// Unit/jsdom. An existing owner-published intent remains visible in the picker.
-// The real dispatch uses the effective profile until the host projects the commit.
 it.each([null, 'test-host'])('displays a deferred choice while sending the committed profile (%s)', async (deviceLinkDeviceId) => {
   const old = { agentKind: 'codex' as const, model: 'old', providerId: 'openai', effort: 'low' as const, fastMode: false };
   const next = { ...old, model: 'next', providerId: 'next-provider', effort: 'high' as const, fastMode: true };
@@ -1006,9 +942,6 @@ it('sends a remote-only Codex model when the controller has no connected provide
   const onSend = vi.fn().mockResolvedValue(true);
   const view = render(<ChatInput {...props} sessionId="ssh-send" deviceLinkDeviceId={null} remoteHostId="builder"
     initialModel="remote-only" initialProviderId="openai" initialEffort="low" placeholder="Message" onSend={onSend} />);
-  // Unit, Windows real-device regression: the composer was a nameless Group,
-  // so UIA could not write it. Use the real editable's accessible role/name in
-  // this existing send test; native ValuePattern is verified on the device.
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message' })).toBeTruthy());
   await act(async () => { h.editor!.commands.setContent('<p>Hello remote</p>'); });
   const send = screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
@@ -1019,9 +952,6 @@ it('sends a remote-only Codex model when the controller has no connected provide
   expect(onSend.mock.calls[0][6]).toEqual(expect.objectContaining({ providerId: 'openai' }));
 });
 
-// #10084, unit through real ChatInput: a new task routed by a model group or plugin picks its own
-// model at send time, so the draft model having no connected source must not grey out Send or
-// stop Enter. Without a router the same draft stays blocked. The send callback rechecks the kept model.
 it.each([
   ['model group', true, { modelGroups: { config: { routes: [] }, active: { type: 'route', id: 'r1' }, onSelect: noOp, onManage: noOp } }],
   ['plugin model', true, { pluginModels: { models: [], active: { pluginId: 'router', pluginName: 'Router', id: 'auto', name: 'Auto' }, onSelect: noOp } }],
@@ -1042,8 +972,6 @@ it.each([
   expect(h.confirm).not.toHaveBeenCalled();
 });
 
-// 回归：投影 effort 为 null（目录误判/不可调档）时选择器回落会话已持久化档位，
-// 不能兜底成字面量 'low'；投影有值时仍优先投影值。
 it.each([
   ['null projection with the persisted session effort instead of a literal low', null, 'high', 'high'],
   ['the projected effort wins over the initial prop when present', 'medium', 'high', 'medium'],
@@ -1106,8 +1034,6 @@ it.each(['draft', 'other-provider'] as const)('does not exempt a hidden SSH mode
   expect(onSend).not.toHaveBeenCalled();
 });
 
-// #8413: main rejects any non-native SSH Codex source with LAZY_CREATE_FAILED, even
-// when the host lists the same model id as a controller gateway does.
 it.each([
   ['xd', false], ['openai', true],
 ] as const)('SSH Codex draft with source %s can send: %s', async (providerId, sends) => {
@@ -1127,8 +1053,6 @@ it.each([
   expect(onSend.mock.calls[0][6]).toEqual(expect.objectContaining({ providerId: 'openai' }));
 });
 
-// Reading the host Codex catalog installs Codex there first, so a Claude Code / Pi draft
-// must not trigger it until the picker asks; once read it stays for engine switches.
 it('reads the SSH Codex catalog only after the picker asks when another engine is current', async () => {
   h.remoteProviders = [sshNativeCodexProvider([sshModel('remote-codex')])];
   const view = render(<ChatInput {...props} sessionId={undefined} runtimeAgentKind="claude-code" vendorKey="cc"
@@ -1147,10 +1071,8 @@ it('reads the SSH Codex catalog only after the picker asks when another engine i
   expect(h.sshCodex?.status).toBe('ready');
 });
 
-// #8413 review regression, unit: the picker used to retry only the composer's
-// independent catalog, leaving the parent draft unable to resolve the selected model.
 it('shares picker retry with the draft selection and sends the recovered host model', async () => {
-  h.remoteStatus = 'error'; // An independent composer read must not participate.
+  h.remoteStatus = 'error';
   const onSend = vi.fn().mockResolvedValue(true);
   const remote = [sshNativeCodexProvider([sshModel('recovered-model')])];
   function Draft() {
@@ -1214,9 +1136,6 @@ it.each(['button', 'Enter', 'voice'] as const)(
   },
 );
 
-// PR #7300: manual-send coverage missed automatic actions consuming a request
-// while metadata/Send is disabled. Unit through real ChatInput: one screenshot,
-// one blocked request, then enable Send; retain it and dispatch exactly once.
 it.each(['metadata', 'disabled'] as const)('retains screenshot submission until %s is ready', async gate => {
   const key = `screenshot-wait-${gate}`;
   const onSend = vi.fn().mockResolvedValue(true);
@@ -1308,7 +1227,6 @@ it('blocks queue edit saves while voice capture is active', async () => {
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
-// The slot survives missing metadata; only the model control is withheld.
 it.each([320, 480, 800])('preserves the model slot across hydration (width=%s)', async (width) => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width);
   const narrowToolbar = width < 600;
@@ -1336,23 +1254,17 @@ it.each([320, 480, 800])('preserves the model slot across hydration (width=%s)',
   expect(onSend).not.toHaveBeenCalled();
 });
 
-// Real editor/send regression: companion mode replaces the idle action, not the
-// dispatch pipeline. The previous three-button behavior did not exercise these transitions.
 function companionProps() {
   h.localProviders = [sshNativeCodexProvider([sshModel('fixture-chat')])];
   return { ...props, deviceLinkDeviceId: null, initialModel: 'fixture-chat', initialProviderId: 'openai' };
 }
 
-// Unit regression for the 2026-10-29 coexistence rule: an empty companion
-// editor with a ready recommendation must still offer a call. Existing tests
-// cover drafts and recommendations separately, not this combined state.
 it.each(['click', 'Tab', 'Enter'] as const)('keeps a recommendation alongside the call action and accepts it with %s', async (accept) => {
   const onSend = vi.fn().mockResolvedValue(true);
   const onStartVoiceConversation = vi.fn();
   const inputProps = { ...companionProps(), sessionId: 'queue-shortcut', onSend, onStartVoiceConversation };
   const view = render(<ChatInput {...inputProps} />);
   await act(async () => { h.editor!.commands.clearContent(); });
-  // jsdom has no Range geometry; real selection scrolling is covered by the Electron fixture.
   h.editor!.view.setProps({ handleScrollToSelection: () => true });
   vi.spyOn(makerChatStore, 'getPromptRecommendationCompletionStatus').mockReturnValue({
     turnStoppedByUser: false, hasTerminalError: false, sideTask: false,
@@ -1375,7 +1287,6 @@ it.each(['click', 'Tab', 'Enter'] as const)('keeps a recommendation alongside th
   expect(h.editor!.getText()).toBe('');
 
   view.rerender(<ChatInput {...inputProps} voiceConversationActive />);
-  // Voice calls keep the composer unlocked, so prompt recommendations remain visible and usable.
   expect(screen.getByText(prompt)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'bots.voiceMode.startConversation' })).toBeNull();
   view.rerender(<ChatInput {...inputProps} />);
@@ -1427,20 +1338,16 @@ it('switches one companion action between call and send, retaining focus and dis
   expect(call.disabled).toBe(true);
 
   view.rerender(<ChatInput {...inputProps} voiceConversationDisabled />);
-  // Voice availability cannot disable a valid text send.
   expect(call.disabled).toBe(false);
   view.rerender(<ChatInput {...inputProps} voiceConversationActive />);
-  // Active voice calls leave the composer fully editable so the user can type and send normally.
   expect(h.editor?.isEditable).toBe(true);
   expect((send as HTMLButtonElement).disabled).toBe(false);
   await act(async () => { fireEvent.click(send); });
   await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
   expect(onSend.mock.calls[0][0]).toBe('Keep this draft');
-  // Once sent (empty composer during an active call), keep the disabled Send slot instead of a duplicate Start Call icon.
   expect(screen.queryByRole('button', { name: 'bots.voiceMode.startConversation' })).toBeNull();
   expect((screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement).disabled).toBe(true);
 
-  // Ending the voice call while not editing restores the Start Call slot and focuses it.
   view.rerender(<ChatInput {...inputProps} voiceConversationActive={false} />);
   expect(h.editor?.isEditable).toBe(true);
   expect(screen.getByRole('button', { name: 'bots.voiceMode.startConversation' })).toBe(call);
@@ -1474,12 +1381,10 @@ it('keeps typing, sending, dictation, stop task, model/effort and permission con
   const view = render(<ChatInput {...inputProps} voiceConversationActive isStreaming />);
   await waitFor(() => expect(h.editor).not.toBeNull());
 
-  // Text editing and dictation stay unlocked so the user can type or send normally during a voice call.
   expect(h.editor?.isEditable).toBe(true);
   const dictation = screen.getByRole('button', { name: 'newChat.chatInput.voiceInput.start' }) as HTMLButtonElement;
   expect(dictation.disabled).toBe(false);
 
-  // Model / effort and permission selectors remain interactive for the next turn.
   const modelSelector = screen.getByTestId('model-selector') as HTMLButtonElement;
   const permissionSelector = screen.getByTestId('permission-selector') as HTMLButtonElement;
   expect(modelSelector.disabled).toBe(false);
@@ -1487,14 +1392,12 @@ it('keeps typing, sending, dictation, stop task, model/effort and permission con
   await act(async () => { await h.selectPermissionMode?.('acceptEdits'); });
   expect(onPermissionModeDidChange).toHaveBeenCalledWith('acceptEdits');
 
-  // When empty and streaming, Stop stays in the primary slot.
   const stopButtons = screen.getAllByRole('button', { name: 'newChat.sendButton.stop' }) as HTMLButtonElement[];
   expect(stopButtons).toHaveLength(1);
   expect(stopButtons[0]!.disabled).toBe(false);
   fireEvent.click(stopButtons[0]!);
   expect(onStop).toHaveBeenCalledTimes(1);
 
-  // Typing a draft while streaming switches the primary slot to Send/Queue and moves Stop to the secondary slot.
   await act(async () => { h.editor?.commands.setContent('<p>Typed during voice call</p>'); });
   const stopWithDraft = screen.getAllByRole('button', { name: 'newChat.sendButton.stop' }) as HTMLButtonElement[];
   expect(stopWithDraft).toHaveLength(1);
@@ -1504,7 +1407,6 @@ it('keeps typing, sending, dictation, stop task, model/effort and permission con
   await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
   expect(onSend.mock.calls[0][0]).toBe('Typed during voice call');
 
-  // Explicit read-only / disabled prop still locks editor, model and permission selectors.
   view.rerender(<ChatInput {...inputProps} voiceConversationActive disabled />);
   expect(h.editor?.isEditable).toBe(false);
   expect((screen.getByTestId('model-selector') as HTMLButtonElement).disabled).toBe(true);
@@ -1528,7 +1430,6 @@ it.each(['pointer', 'Space'] as const)('does not activate a changed companion ac
   await act(async () => { h.editor?.commands.clearContent(); });
   fireEvent.click(action);
   expect(onStartVoiceConversation).not.toHaveBeenCalled();
-  // A fresh activation of the currently displayed action still works.
   fireEvent.click(action);
   expect(onStartVoiceConversation).toHaveBeenCalledOnce();
 });
@@ -1581,9 +1482,6 @@ it('keeps save/cancel when editing a queued companion message', async () => {
   expect(onStartVoiceConversation).not.toHaveBeenCalled();
 });
 
-// Running-turn delivery: the follow-up preference picks queue/steer for the
-// button and the send key; the send shortcut only picks which key sends. Where
-// the task can be steered and Enter sends, modifier+Enter sends the other way.
 describe.each([
   { followUp: 'queue', sendShortcut: 'enter', plain: 'queue', modifier: 'steer' },
   { followUp: 'steer', sendShortcut: 'enter', plain: 'steer', modifier: 'queue' },
@@ -1633,7 +1531,6 @@ describe.each([
     before = await sendWith({ metaKey: true });
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(before + 1));
     expect(modeOf(onSend)).toBe(modifier);
-    // Shift never sends: Cmd+Shift+Enter and Shift+Enter send nothing.
     before = await sendWith({ metaKey: true, shiftKey: true });
     await press({ shiftKey: true });
     expect(onSend).toHaveBeenCalledTimes(before);
@@ -1671,12 +1568,6 @@ it.each([
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 ChatInput 的发送按钮 tooltip 显示当前发送键和换行键。
-// - Bug／规则依据：issue #14105；DESIGN.md §11.4 要求快捷键提示准确说明实际行为。
-// - 现有覆盖缺口：设置页测试只验证设置说明，ChatInput 测试此前没有检查主发送按钮提示。
-// - 最小失败输入：Windows idle composer 有可发送草稿，分别使用三种发送键偏好并悬停发送按钮。
-// - tier：unit/jsdom。
 it.each([
   { preference: 'enter', hint: 'settings.composer.sendShortcut.hint' },
   { preference: 'smart', hint: 'settings.composer.sendShortcut.hintSmart Ctrl+Enter' },
@@ -1698,12 +1589,6 @@ it.each([
   expect(screen.getByRole('tooltip').textContent).toContain(hint);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 ChatInput 在 smart 模式下单行 Enter 直接发送，多行草稿 Enter 不发送而 Cmd+Enter 发送。
-// - Bug／规则依据：智能发送模式必须在真实编辑器文档与键盘事件路径上按单行/多行切换发送键。
-// - 现有覆盖缺口：单测仅覆盖纯函数 resolver，此前未通过真实 ChatInput 验证多行草稿在 smart 模式下阻止 plain Enter 发送。
-// - 最小失败输入：smart 模式下分别置入单段与双段内容后派发 Enter / Cmd+Enter。
-// - tier：unit/jsdom。
 it('smart send mode sends single-line drafts on Enter and requires modifier+Enter for multiline drafts', async () => {
   localStorage.clear();
   _resetComposerSendShortcutPreferenceForTests();
@@ -1723,12 +1608,6 @@ it('smart send mode sends single-line drafts on Enter and requires modifier+Ente
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 ChatInput 在任务运行中且为 smart 模式时，单行草稿悬停提示显示 Enter，切为多行后只显示平台组合键（Ctrl+Enter / ⌘+Enter）。
-// - Bug／规则依据：PR #15190 review（zqchris）指出此前运行中发送提示未按草稿多行状态切换，多行时仍显示 `Enter / 组合键` 与实际按键不一致。
-// - 现有覆盖缺口：此前仅测试 idle tooltip 与键盘发送，未覆盖运行中单行→多行切换时发送按钮提示的实时更新。
-// - 最小失败输入：smart 模式下分别在 win32 / darwin 渲染运行中 ChatInput，依次置入单段与双段草稿并悬停发送按钮。
-// - tier：unit/jsdom。
 it.each([
   { platform: 'win32', modifierLabel: 'Ctrl+Enter' },
   { platform: 'darwin', modifierLabel: '⌘+Enter' },
@@ -1765,14 +1644,6 @@ it.each([
   },
 );
 
-// 测试价值
-// - 生产入口与可观察结果：真实 ChatInput 在 smart 模式 + 语音 listening + 多行 partial 语音草稿下，
-//   编辑器内普通 Enter 不应结束录音并发送，平台组合键（⌘+Enter / Ctrl+Enter）才触发结束并发送，且发送按钮悬停提示与按键一致。
-// - Bug／规则依据：PR #15190 review（MagicLizi P1）指出编辑器 handleKeyDown 漏计语音草稿导致普通 Enter 直接发送多行语音，
-//   与窗口捕获监听和悬停提示口径分裂（DESIGN.md §11.4 / issue #14105）。
-// - 现有覆盖缺口：此前仅测试纯编辑器文档多行，未覆盖语音 partial 多行草稿场景。
-// - 最小失败输入：smart 模式 + listening + `voiceDraftText = 'Line 1\nLine 2'` + 空编辑器文档，分别在编辑器派发 Enter 与 ⌘/Ctrl+Enter。
-// - tier：unit/jsdom。
 it.each([
   { platform: 'darwin', modifierKey: { metaKey: true }, modifierLabel: '⌘+Enter' },
   { platform: 'win32', modifierKey: { ctrlKey: true }, modifierLabel: 'Ctrl+Enter' },
@@ -1810,7 +1681,6 @@ it.each([
 
     await act(async () => {
       fireEvent.keyDown(editable, { key: 'Enter', code: 'Enter' });
-      // 同时覆盖 Tiptap 编辑器 handleKeyDown 路径（例如语音锁定切换瞬间或编辑器仍接收按键时）
       const editorPlainEnter = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
       Object.defineProperty(editorPlainEnter, 'target', { value: editable });
       h.editor!.view.props.handleKeyDown?.(h.editor!.view, editorPlainEnter);
@@ -1837,13 +1707,6 @@ it('sends idle messages normally under the steer default', async () => {
   expect(onSend.mock.calls[0][6].deliveryMode).toBe('queue');
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 ChatInput 的发送键提示（SendDeliveryTip）——打字时不出现；打开后点「对调」
-//   只改默认不发送；点另一行、修饰键+点击都只把这一条按另一种方式发出，默认不变。
-// - 规则依据：DESIGN.md §14.6「Send button delivery tip」；替换原先常驻提示条的开关用例。
-// - 现有覆盖缺口：上面的矩阵只覆盖发送键与默认点击，没有「这一条换一种发法」和「在提示里改默认」。
-// - 最小失败输入：running + 可插话 + 有草稿，右键打开提示后点对调 / 另一行；不可插话的界面右键不出提示。
-// - tier：unit/jsdom（悬停延迟与定位由 ui:check 的 companion-composer 页面覆盖）。
 it('offers both delivery modes for one message from the Send button tip, and changes the default without sending', async () => {
   localStorage.clear();
   _resetComposerFollowUpPreferenceForTests();
@@ -1885,11 +1748,6 @@ it('offers both delivery modes for one message from the Send button tip, and cha
   expect(modeOf()).toBe('queue');
 });
 
-// 2026-11-27 regression: before the remote plugin engine catalogue arrives (pluginEngineSession.engine
-// is null), ChatInput treated a task with agentDeviceId as local and queried maker:list-agent-skills('acp')
-// on a computer without the plugin installed. Coverage gap: no ChatInput test covered a remote
-// pluginEngineSession with engine === null. Minimal failing input: pluginEngineSession with
-// agentDeviceId 'studio' and engine null. Tier: unit/jsdom.
 it('skips local plugin-engine skill scanning when a remote plugin engine catalogue is not loaded yet', async () => {
   const calls: Array<Record<string, unknown> | undefined> = [];
   roster.commands = [];
@@ -1921,12 +1779,6 @@ it('skips local plugin-engine skill scanning when a remote plugin engine catalog
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 ChatInput 在任务空闲且队列暂停（Stop 暂停或队首停点 held）时，按 Cmd+Enter 以 deliveryMode='steer' 发出插队消息，普通 Enter 仍以 'queue' 排队。
-// - Bug／规则依据：此前 ChatInput 仅在 showStopButton(任务运行中) 时启用 steer 快捷键与发送模式提示，空闲暂停队列下按 Mac ⌘+Enter 只会排进暂停队列而不发出。
-// - 现有覆盖缺口：相邻测试仅覆盖 isStreaming=true 时的跟进快捷键，未覆盖 isStreaming=false + queuePaused/held 队列。
-// - 最小失败输入：isStreaming=false + queuePaused=true（或队首 held=true）+ 待发队列非空，在输入框按 Cmd+Enter。
-// - tier：unit/jsdom。
 it('routes Cmd+Enter through steer when idle with a paused or held queue while keeping Enter queued', async () => {
   localStorage.clear();
   _resetComposerFollowUpPreferenceForTests();
@@ -1946,7 +1798,6 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   });
   const modeOf = (onSend: ReturnType<typeof vi.fn>) => onSend.mock.calls.at(-1)?.[6]?.deliveryMode;
 
-  // 1) Whole-queue pause (e.g. after Stop), even on engines without same-turn steer (`onQueueSteer={undefined}`).
   const onSendPaused = vi.fn().mockResolvedValue(true);
   render(
     <ChatInput
@@ -1969,7 +1820,6 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   await waitFor(() => expect(onSendPaused).toHaveBeenCalledTimes(2));
   expect(modeOf(onSendPaused)).toBe('steer');
 
-  // 2) Stop-point pause (queuePaused=false, queue head has held=true).
   cleanup();
   const onSendHeld = vi.fn().mockResolvedValue(true);
   render(
@@ -1988,7 +1838,6 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   await waitFor(() => expect(onSendHeld).toHaveBeenCalledTimes(1));
   expect(modeOf(onSendHeld)).toBe('steer');
 
-  // 3) Empty queue stays ordinary send even if queuePaused is stale-true.
   cleanup();
   const onSendEmpty = vi.fn().mockResolvedValue(true);
   render(

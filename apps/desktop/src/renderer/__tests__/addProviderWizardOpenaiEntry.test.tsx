@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Unit regression: a signed-in CLI used to be silently reused from Add Provider.
- * The real wizard must show its identity, require an explicit choice, and keep
- * both choices within one provider. Native credentials are mocked at the IPC boundary.
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,7 +48,6 @@ const preview: SubscriptionPoolView = {
     },
   ],
 };
-/** What the sign-in step reads to offer providers to join (2026-11-13). */
 let listedProviders: ProviderView[] = [];
 function renderWizard(providerId: string, onDone = vi.fn(), connected = false) {
   listedProviders = ['anthropic', 'openai'].map((id) => ({ ...provider(id), connected }));
@@ -114,7 +108,6 @@ describe('AddProviderWizard — explicit subscription account choice', () => {
               : 'subscriptionAccounts.signIn.anotherAccount',
         }),
       );
-      // Another account asks where it goes (2026-11-13); joining the built-in keeps this intent.
       if (target === 'new') {
         fireEvent.click((await screen.findAllByRole('radio'))[1]!);
         fireEvent.click(screen.getByText('subscriptionAccounts.placement.signInContinue'));
@@ -156,8 +149,6 @@ describe('AddProviderWizard — explicit subscription account choice', () => {
       );
     },
   );
-  // 2026-11-14 user decision: a CLI login already in Cindy (built-in provider, or the same identity
-  // under another provider) is neither listed nor offered again; only a new sign-in remains.
   it.each(['ready', 'signed-out'] as const)(
     'offers only a new sign-in once the CLI login is already added (CLI %s)',
     async (status) => {
@@ -174,7 +165,6 @@ describe('AddProviderWizard — explicit subscription account choice', () => {
       expect(screen.queryByRole('alert')).toBeNull();
       for (const name of [/subscriptionAccounts\.signIn\.useAccount/, 'subscriptionAccounts.signIn.useCodex'])
         expect(screen.queryByRole('button', { name })).toBeNull();
-      // No connected provider to join here, so it goes straight to a separate provider.
       fireEvent.click(another);
       await waitFor(() =>
         expect(window.electronAPI.subscriptionAccounts.command).toHaveBeenCalledWith({

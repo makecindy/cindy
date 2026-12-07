@@ -23,9 +23,6 @@ beforeEach(() => {
 afterEach(cleanup);
 const providers = (model: string) => [sshNativeCodexProvider([sshModel(model)])];
 
-// PR #8444, unit: the mixed catalog's real route resolver must keep a local
-// suspension effective without suspending remote Codex. Discovery tests lacked
-// a same-ID local/remote provider with different suspension states.
 it.each(['claude-code', 'pi'] as const)('does not re-enable suspended local %s routes when merging remote Codex', (agent) => {
   const local = { ...sshProvider('openai', [sshModel('local-model')], agent), suspended: true };
   const merged = mergeSshCodexCatalog([local], providers('remote-model'));
@@ -33,9 +30,6 @@ it.each(['claude-code', 'pi'] as const)('does not re-enable suspended local %s r
   expect(connectedProvidersForAgent(merged, 'codex')[0].models.codex?.[0].id).toBe('remote-model');
 });
 
-// #8413 review regression, unit: discovery tests did not exercise editable draft preferences.
-// The production draft hook feeds both the composer and submission. A same-name local
-// preset must not override remote defaults/edits, and selecting a Fast favorite must retain Fast.
 describe('SSH Codex draft selection', () => {
   const catalog = [sshNativeCodexProvider([
     sshModel('remote-default', { supportsFastMode: true }),
@@ -53,7 +47,6 @@ describe('SSH Codex draft selection', () => {
     expect(view.result.current.selection?.effort).toBe('low');
     act(() => view.result.current.patch({ fastMode: true }));
     expect(view.result.current.selection?.fastMode).toBe(true);
-    // Full unified selection, including the favorite's Fast setting.
     act(() => view.result.current.patch({ model: 'other-model', effort: 'high', fastMode: 'ultrafast' }));
     expect(view.result.current.selection).toMatchObject({
       model: 'other-model', effort: 'high', fastMode: 'ultrafast',

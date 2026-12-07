@@ -1,8 +1,3 @@
-/** A standalone Host is a separate device, even beside a desktop on this machine.
- * Bind that identity to the encrypted session record so refresh never silently
- * changes the device used by an existing login. Legacy desktop records remain
- * readable locally, but cannot register a second relay connection as that desktop.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -29,8 +24,6 @@ export function resolveSessionDevice(raw, physicalDeviceId, override = process.e
 }
 export function canRegisterHostDevice(raw, physicalDeviceId, override = process.env.XDT_DEVICE_ID_OVERRIDE) {
   const id = resolveSessionDevice(raw, physicalDeviceId, override);
-  // An explicit isolated preview is also safe; an adopted physical-desktop
-  // identity is never registered by a second process.
   return Boolean(readSessionDeviceId(raw) || override?.trim()) && id !== physicalDeviceId();
 }
 export function getOrCreateHostDeviceId(profile, override = process.env.XDT_DEVICE_ID_OVERRIDE) {

@@ -32,7 +32,6 @@ describe('partitionMessageAttachments', () => {
     expect(svgAttachmentForDisplay(text)).toBe(text);
   });
 
-  // 图片附件会自动取缩略图:workdir 外的 UNC 若转成图片,被控 Windows 桌面会自动向该主机发起 SMB。
   it('keeps an SVG on a UNC share outside the workdir as a file attachment', () => {
     const unc: NormalizedAttachment = { kind: 'file', name: 'x.svg', path: '\\\\nas\\share\\x.svg', previewable: false };
     expect(svgAttachmentForDisplay(unc, 'C:\\proj')).toBe(unc);
@@ -40,8 +39,6 @@ describe('partitionMessageAttachments', () => {
     expect(svgAttachmentForDisplay(inShare, '\\\\nas\\share\\proj')).toMatchObject({ kind: 'image' });
   });
 
-  // #11261 review, unit: the same production guard must prevent auto-thumbnail fetches for Windows slash variants.
-  // Existing backslash-only coverage missed file:////nas/share/x.svg; POSIX // paths retain their local meaning.
   it.each([
     ['file:////nas/share/x.svg', 'C:\\proj', 'file'],
     ['//nas\\share/x.svg', 'C:/proj', 'file'],

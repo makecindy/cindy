@@ -21,18 +21,6 @@ import { normalizeProjectKey, projectKeyComparisonKey } from '../../lib/projectG
 import { isFirstRunOfFreshInstall } from '../../lib/sidebarInstallVintage';
 
 const log = createLogger('SidebarFilterCore');
-/**
- * sidebarFilterCore — useSidebarFilter 的纯函数核心（F-PJ-10 V0.5.1）
- * ---------------------------------------------------------------------------
- * 把 hook 中所有可在 node 环境下脱离 React 测试的逻辑抽到这里：
- *   - localStorage 读写 + 校验
- *   - 切换 / GC reducer（输入旧 state + 动作 → 新 state，不改原值）
- *
- * 决策：vitest 配置为 `environment: 'node'`（apps/desktop/vitest.config.ts）且
- * 项目未引入 jsdom / @testing-library/react，因此 hook 单测无法直接 renderHook。
- * 这里把 hook 的"可测部分"集中暴露成纯函数，单测在 node 环境下注入一个轻量
- * 内存 localStorage shim 即可覆盖所有边界（ADR-3 同款"算法纯函数化"做法）。
- */
 
 export const STATUS_KEY = 'cc-agent.sidebar.filter.status';
 export const PROJECTS_KEY = 'cc-agent.sidebar.filter.projects';
@@ -51,7 +39,6 @@ export const DIALOGUE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.dialogueGroupColla
 export const PINNED_SECTION_COLLAPSED_KEY = 'cc-agent.sidebar.pinnedSectionCollapsed';
 export const PINNED_SORT_BY_KEY = 'cc-agent.sidebar.pinnedSortBy';
 export type PinnedSortBy = 'manual' | 'recency';
-/** 单一混排列表(未按设备切段)里唯一对话组的折叠状态 key。 */
 export const DIALOGUE_GROUP_ALL_KEY = 'all';
 export const LAST_ACTIVITY_KEY = 'cc-agent.sidebar.filter.lastActivity';
 export const SORT_BY_KEY = 'cc-agent.sidebar.filter.sortBy';
@@ -61,41 +48,14 @@ export const MANUAL_PROJECT_ORDER_KEY = 'cc-agent.sidebar.filter.manualProjectOr
 export const MANUAL_PINNED_ORDER_KEY = 'cc-agent.sidebar.pinnedSessionOrder';
 
 export type FilterStatus = 'active' | 'archived' | 'all';
-/**
- * 项目筛选里的「对话」哨兵 = 无项目归属的任务。不是真实 projectKey,
- * 不能走路径归一化,也不能被项目 GC 清掉。
- */
 export const DIALOGUE_FILTER_KEY = 'dialogue';
-/** 'all' 字符串字面量 = 选中"全部"；string[] = 勾选的 projectKey 和/或 DIALOGUE_FILTER_KEY。 */
 export type FilterProjects = 'all' | string[];
-/**
- * Harness filter；沿用 vendor 存储键，兼容已有筛选偏好。
- * 'all' = 不筛选；string[] = 勾选的 Harness 键（见 sessionHarnessKey）。内置 Harness 的键是
- * 'cc' / 'codex' / 'pi'；插件带来的 Harness 数量不固定，键是任务上的 providerId。
- */
 export type FilterVendor = 'all' | string[];
 export const BUILTIN_HARNESS_KEYS = ['cc', 'codex', 'pi'] as const;
-/**
- * Sidebar 主列表分组方式(侧边栏重设计 D 期)。
- *   - project: 「按项目分组」开——有项目的任务收进项目行(默认)。
- *   - flat:   「按项目分组」关——全部平铺,行尾带项目来源标签。
- * 旧值 'date'(按日期分组)已删除,存量值回退 'project'。
- */
 export type FilterGroupBy = 'project' | 'flat';
-/** 最近活跃范围筛选。默认 all。 */
 export type FilterLastActivity = 'all' | '1d' | '3d' | '7d' | '30d';
-/** Sidebar 主列表任务排序。默认 recency(菜单文案「按时间排序」= 最近活动在前)。
- *  created = 创建时间倒序,不随任务活动重排。
- *  priority = 等待处理 > 运行中 > 其余按最近活动。
- *  旧值 'manual' 已从排序里拆出,存量回退 recency,并迁移到 projectOrder=custom。
- *  alphabetic / time(旧「最早优先」)同样回退 recency。 */
 export type FilterSortBy = 'recency' | 'created' | 'priority';
-/** 按项目分组时的项目行顺序。activity = 跟任务排序走;custom = 拖拽持久序。 */
 export type FilterProjectOrder = 'activity' | 'custom';
-/**
- * 任务行右侧信息项（复选）。存储数组的顺序 = 用户勾选先后(nextTaskInfoAfterToggle
- * 按序追加),列表行据此渲染(2026-08-12 用户裁决);菜单里选项的排列另有固定顺序。
- */
 export type TaskInfoField =
   | 'time'
   | 'pr'
@@ -112,17 +72,12 @@ export type ManualProjectDropPosition = 'before' | 'after';
 
 const STATUS_VALUES: ReadonlySet<string> = new Set<FilterStatus>(['active', 'archived', 'all']);
 
-/**
- * Safely access localStorage. Some test / SSR environments may not have it
- * available — return null and silently degrade.
- */
 function safeStorage(): Storage | null {
   try {
     if (typeof globalThis !== 'undefined' && typeof globalThis.localStorage !== 'undefined') {
       return globalThis.localStorage;
     }
   } catch {
-    // Some envs throw on access (security errors). Treat as unavailable.
   }
   return null;
 }
@@ -151,10 +106,6 @@ function notifySidebarFilterChange(): void {
   }
 }
 
-/**
- * Subscribe to same-window and cross-window sidebar content-filter changes
- * (projects, creators, vendor, lastActivity, hideAutomations, hideTaskCreated).
- */
 export function subscribeSidebarFilterChanges(listener: () => void): () => void {
   sidebarFilterChangeListeners.add(listener);
   if (!sidebarFilterStorageBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -178,11 +129,6 @@ export function getSidebarFilterChangeSnapshot(): number {
   return sidebarFilterChangeVersion;
 }
 
-/* ============================== load ============================== */
-
-/**
- * 读 localStorage 中的 status；任何异常 / 非法值 → 'active'。
- */
 export function loadStatus(): FilterStatus {
   const storage = safeStorage();
   if (!storage) return 'active';
@@ -199,13 +145,6 @@ export function loadStatus(): FilterStatus {
   return 'active';
 }
 
-/**
- * 读 localStorage 中的 projects；任何异常 / 非法值 → 'all'。
- *
- * 合法 schema：
- *   - JSON.parse 后 === 'all' 字符串
- *   - JSON.parse 后是非空字符串数组（每项均为非空 string）；空数组 → 'all'
- */
 export function loadProjects(ownerId: string | null, mode: TaskListMode = 'tasks'): FilterProjects {
   const raw = readSidebarOwnerStorage(sidebarModeKey(PROJECTS_KEY, mode), ownerId);
   if (raw == null) return 'all';
@@ -225,7 +164,6 @@ export function loadProjects(ownerId: string | null, mode: TaskListMode = 'tasks
   return 'all';
 }
 
-/** Creator keys contain both the computer and Bot identity, and are scoped to the signed-in owner. */
 export function loadCreators(ownerId: string | null, mode: TaskListMode = 'tasks'): FilterCreators {
   const raw = readSidebarOwnerStorage(sidebarModeKey(CREATORS_KEY, mode), ownerId);
   if (!raw) return 'all';
@@ -243,7 +181,6 @@ export function persistCreators(value: FilterCreators, ownerId: string | null, m
   notifySidebarFilterChange();
 }
 
-/** Canonicalize both per-device and older cloud-companion selections after discovery. */
 export function normalizeTaskCreators(
   selected: FilterCreators,
   options: readonly { filterKey?: string; filterMemberKeys?: readonly string[] }[],
@@ -260,8 +197,6 @@ export function nextCreatorsAfterToggle(previous: FilterCreators, key: string): 
   const next = previous.includes(key) ? previous.filter(value => value !== key) : [...previous, key];
   return next.length ? next : 'all';
 }
-
-/* ============================== persist ============================== */
 
 export function persistStatus(s: FilterStatus): void {
   const storage = safeStorage();
@@ -280,19 +215,6 @@ export function persistProjects(p: FilterProjects, ownerId: string | null, mode:
   notifySidebarFilterChange();
 }
 
-/* ============================== reducers ============================== */
-
-/**
- * 切换某个 workingDir 的勾选状态，含从 'all' 进入具体多选 + 0 选回退语义。
- *
- * 规则：
- *   - prev === 'all' → 第一次 toggle 后只有该 wd 被勾选 → 返回 [wd]
- *   - prev 是数组 + 已含该 wd → 取消勾选；剩余为空时回退到 'all'
- *   - prev 是数组 + 不含该 wd → 加入该 wd（保持原顺序，新加项追加到末尾）
- *
- * 返回值如果与 prev 引用相同（语义上无变化），调用方可短路不写 storage。
- * 实际上本函数总是返回新对象（除非语义无变化才返回 prev）。
- */
 export function nextProjectsAfterToggle(
   prev: FilterProjects,
   workingDir: string,
@@ -303,9 +225,6 @@ export function nextProjectsAfterToggle(
   if (prev === 'all') {
     return [projectKey];
   }
-  // Persisted filters may contain multiple Windows spellings of the same local path from
-  // pre-comparison-key versions. Collapse them to one logical identity before toggling so a
-  // single click removes the whole selected project rather than one stale spelling at a time.
   const normalizedPrev = normalizeFilterProjectList(prev, localPlatform);
   const idx = findProjectFilterIndex(normalizedPrev, projectKey, localPlatform);
   if (idx >= 0) {
@@ -317,12 +236,6 @@ export function nextProjectsAfterToggle(
   return normalizedPrev.concat([projectKey]);
 }
 
-/**
- * Idempotently includes a project in an existing Project filter.
- *
- * `'all'` already includes every project. Array filters append only when the
- * project is missing, unlike the user-facing toggle action.
- */
 export function includeProjectInFilter(
   prev: FilterProjects,
   workingDir: string,
@@ -338,7 +251,6 @@ export function includeProjectInFilter(
   return normalizedPrev.concat(projectKey);
 }
 
-/** Match a rendered project against the persisted Project filter identity. */
 export function projectFilterIncludes(
   projects: ReadonlySet<string>,
   projectKey: string,
@@ -354,13 +266,6 @@ export function projectFilterIncludes(
   return false;
 }
 
-/**
- * Idempotently removes projects from an existing Project filter.
- *
- * This reducer handles main-process hidden-project snapshots. Repeated
- * broadcasts cannot toggle a project back in, and removing the final explicit
- * project falls back to the existing "zero selected means all" behavior.
- */
 export function removeProjectsFromFilter(
   prev: FilterProjects,
   projectKeys: ReadonlySet<string>,
@@ -386,8 +291,6 @@ export function removeProjectsFromFilter(
   return filtered;
 }
 
-/* ============================== vendor load/persist ============================== */
-
 const BUILTIN_HARNESS_KEY_SET: ReadonlySet<string> = new Set(BUILTIN_HARNESS_KEYS);
 
 function cleanVendorKeys(values: unknown): FilterVendor {
@@ -398,7 +301,6 @@ function cleanVendorKeys(values: unknown): FilterVendor {
   return keys.length > 0 ? keys : 'all';
 }
 
-/** 旧版单值（含 main 曾提供的通用 'acp'）；多选或具体插件 Harness 存 JSON 数组。 */
 export function loadVendor(mode: TaskListMode = 'tasks'): FilterVendor {
   const storage = safeStorage();
   if (!storage) return 'all';
@@ -411,7 +313,6 @@ export function loadVendor(mode: TaskListMode = 'tasks'): FilterVendor {
   }
   if (!raw || raw === 'all') return 'all';
   if (BUILTIN_HARNESS_KEY_SET.has(raw)) return [raw];
-  // 合入 #13285 后，已保存的通用「插件引擎」筛选应继续包含每一种插件 Harness。
   if (raw === PLUGIN_ENGINE_AGENT_KIND) return [PLUGIN_ENGINE_AGENT_KIND];
   if (!raw.startsWith('[')) return 'all';
   try {
@@ -424,7 +325,6 @@ export function loadVendor(mode: TaskListMode = 'tasks'): FilterVendor {
 export function persistVendor(v: FilterVendor, mode: TaskListMode = 'tasks'): void {
   const storage = safeStorage();
   if (!storage) return;
-  // 只选一个内置 Harness 时沿用旧格式：旧版本读到的仍是同一个选择，而不是回退成「全部」。
   const value =
     v === 'all' ? 'all' : v.length === 1 && BUILTIN_HARNESS_KEY_SET.has(v[0]) ? v[0] : JSON.stringify(v);
   try {
@@ -435,7 +335,6 @@ export function persistVendor(v: FilterVendor, mode: TaskListMode = 'tasks'): vo
   }
 }
 
-/** 勾选 / 取消一个 Harness；取消到一个不剩时回到「全部」。 */
 export function nextVendorAfterToggle(previous: FilterVendor, key: string): FilterVendor {
   if (previous === 'all') return [key];
   const next = previous.includes(key) ? previous.filter((item) => item !== key) : [...previous, key];
@@ -446,7 +345,6 @@ export function isPluginHarnessKey(key: string): boolean {
   return key === PLUGIN_ENGINE_AGENT_KIND || key.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX);
 }
 
-/** 任务所属 Harness 的筛选键：插件 Harness 按 providerId 区分，其余按 agentKind。 */
 export function sessionHarnessKey(session: {
   agentKind?: string | null;
   providerId?: string | null;
@@ -458,10 +356,6 @@ export function sessionHarnessKey(session: {
     : PLUGIN_ENGINE_AGENT_KIND;
 }
 
-/**
- * null = 不筛选。只知道 agentKind 的场合（登记过但没有任务的项目）没有 providerId，
- * 此时 'acp' 匹配任一已勾选的插件 Harness。
- */
 export function harnessFilterPredicate(
   vendor: FilterVendor,
 ): ((session: { agentKind?: string | null; providerId?: string | null }) => boolean) | null {
@@ -476,15 +370,8 @@ export function harnessFilterPredicate(
   };
 }
 
-/* ============================== groupBy load/persist ============================== */
-
 const GROUP_BY_VALUES: ReadonlySet<string> = new Set<FilterGroupBy>(['project', 'flat']);
 
-/**
- * 读 localStorage 中的 groupBy;任何异常 / 非法值 / 未设置 → 'project'。
- * 「按工作目录分组」是 Cindy 作为工作台的设计基线默认值。
- * 旧值 'date'(按日期分组,D 期删除)不在合法集合内,自动回退 'project'。
- */
 export function loadGroupBy(): FilterGroupBy {
   const storage = safeStorage();
   if (!storage) return 'project';
@@ -509,15 +396,6 @@ export function persistGroupBy(groupBy: FilterGroupBy): void {
   }
 }
 
-/* ============================== groupDialogue load/persist ============================== */
-
-/**
- * 「对话归为一组」开关(D 期):true = 无项目任务收进「对话」组;
- * false = 散排在主列表里与项目行混排。
- * **默认 true**(2026-08-12 用户裁决,推翻 D 期定稿的默认关):默认配置是
- * 设备 + 项目 + 对话三层都分组。老用户与新用户同一套分组默认(用户明确要求),
- * 差异只在显示模式(见 useSidebarCardMode)。
- */
 export function loadGroupDialogue(): boolean {
   const storage = safeStorage();
   if (!storage) return true;
@@ -539,12 +417,6 @@ export function persistGroupDialogue(groupDialogue: boolean): void {
   }
 }
 
-/* ============================== groupAutomation load/persist ============================== */
-
-/**
- * 「自动化归为一组」开关:true = 自动化运行出来的任务(含项目里的)收进「自动化」组;
- * false = 留在各自项目 / 散排。默认开,与「对话」同一默认、新老用户一致(2026-11-17 用户裁决)。
- */
 export function loadGroupAutomation(): boolean {
   const storage = safeStorage();
   if (!storage) return true;
@@ -566,7 +438,6 @@ export function persistGroupAutomation(groupAutomation: boolean): void {
   }
 }
 
-/** 「IM 归为一组」开关：true = 来自 IM 的任务收进「IM」组；默认开启，与自动化/对话同约定。 */
 export function loadGroupIm(): boolean {
   const storage = safeStorage();
   if (!storage) return true;
@@ -588,7 +459,6 @@ export function persistGroupIm(groupIm: boolean): void {
   }
 }
 
-/** 默认开启，与其它任务分组使用相同的显示偏好约定。 */
 export function loadGroupPlugin(): boolean {
   try {
     return safeStorage()?.getItem(GROUP_PLUGIN_KEY) !== 'false';
@@ -663,7 +533,6 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
-/** 「筛选」一级行计数：只数「只看哪些」的维度，不含「隐藏」开关（自动化 / IM / 由其他任务创建 / 伙伴的任务）。 */
 export function sidebarNarrowFilterCount(filter: {
   projects: FilterProjects;
   vendor: FilterVendor;
@@ -678,7 +547,6 @@ export function sidebarNarrowFilterCount(filter: {
     + Number(Array.isArray(filter.creators) && filter.creators.length > 0);
 }
 
-/** 「隐藏」一级行生效项数：自动化任务 / IM 任务 / 由其他任务创建的任务 / 伙伴的任务（creators === 'none'）。 */
 export function sidebarHideCount(filter: {
   creators: FilterCreators;
   hideAutomations: boolean;
@@ -704,12 +572,6 @@ export function sidebarContentFilterCount(filter: {
   return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter);
 }
 
-/* ============================== groupDevice load/persist ============================== */
-
-/**
- * 「按设备分组」开关(E 期):默认开(定稿)。有可选远程设备（含断线缓存）时可见/生效；
- * 没有可选远程设备时选项隐藏、效果自然为单段，不改写偏好。
- */
 export function loadGroupDevice(): boolean {
   const storage = safeStorage();
   if (!storage) return true;
@@ -731,9 +593,6 @@ export function persistGroupDevice(groupDevice: boolean): void {
   }
 }
 
-/* ==================== device group collapsed load/persist ==================== */
-
-/** 最外层设备段按 'local' / deviceId 记忆折叠，属于本地显示偏好，默认展开。 */
 export function loadDeviceGroupCollapsedKeys(): ReadonlySet<string> {
   const storage = safeStorage();
   if (!storage) return new Set();
@@ -759,17 +618,6 @@ export function persistDeviceGroupCollapsedKeys(keys: ReadonlySet<string>): void
   }
 }
 
-/* ==================== dialogue group collapsed load/persist ==================== */
-
-/**
- * 「对话」组行的折叠状态(与项目行折叠同级的分组折叠,默认展开)。
- * 项目折叠是 owner-scoped(useCollapsedProjects);对话组按分组 key 记忆:
- * 单一混排列表只有一个组(DIALOGUE_GROUP_ALL_KEY),按设备分组时每个设备段
- * 各有一个对话组('local' / deviceId),折叠互相独立(2026-08-12 实机反馈:
- * 共用一个 boolean 会点一个全展开)。条目是有限的短字符串、无 GC 需求,
- * 按显示类偏好走本地 localStorage 即可。
- * 兼容旧格式:曾是单个 boolean 字符串,'true' 迁移为 [DIALOGUE_GROUP_ALL_KEY]。
- */
 export function loadDialogueGroupCollapsedKeys(): ReadonlySet<string> {
   const storage = safeStorage();
   if (!storage) return new Set();
@@ -796,9 +644,6 @@ export function persistDialogueGroupCollapsedKeys(keys: ReadonlySet<string>): vo
   }
 }
 
-/* ==================== pinned section collapsed load/persist ==================== */
-
-/** 置顶段整段收起，与设备段、对话组同属本地显示偏好，默认展开。 */
 export function loadPinnedSectionCollapsed(): boolean {
   const storage = safeStorage();
   if (!storage) return false;
@@ -820,8 +665,6 @@ export function persistPinnedSectionCollapsed(collapsed: boolean): void {
     log.warn('[useSidebarFilter] failed to persist pinnedSectionCollapsed:', err);
   }
 }
-
-/* ============================== lastActivity load/persist ============================== */
 
 const LAST_ACTIVITY_VALUES: ReadonlySet<string> = new Set<FilterLastActivity>([
   'all',
@@ -856,8 +699,6 @@ export function persistLastActivity(lastActivity: FilterLastActivity, mode: Task
   }
 }
 
-/* ============================== sortBy load/persist ============================== */
-
 const SORT_BY_VALUES: ReadonlySet<string> = new Set<FilterSortBy>([
   'recency',
   'created',
@@ -868,7 +709,6 @@ const PROJECT_ORDER_VALUES: ReadonlySet<string> = new Set<FilterProjectOrder>([
   'custom',
 ]);
 
-/** Display preference only: never rewrites the durable mixed pinned order. */
 export function loadPinnedSortBy(): PinnedSortBy {
   try {
     return safeStorage()?.getItem(PINNED_SORT_BY_KEY) === 'recency' ? 'recency' : 'manual';
@@ -888,10 +728,6 @@ export function persistPinnedSortBy(sortBy: PinnedSortBy): void {
   }
 }
 
-/**
- * 读 sortBy。已删除的 'alphabetic' / 'time' / 'manual' 存量值不在合法集合内，
- * 自动回退 'recency'。旧 'manual' 的项目序由 loadProjectOrder / migrateLegacyManualSort 接手。
- */
 export function loadSortBy(): FilterSortBy {
   const storage = safeStorage();
   if (!storage) return 'recency';
@@ -929,11 +765,7 @@ export function loadProjectOrder(): FilterProjectOrder {
     return 'activity';
   }
   if (raw && PROJECT_ORDER_VALUES.has(raw)) return raw as FilterProjectOrder;
-  // 旧「手动排序」是 sortBy 的一档,拆开后对应自定义项目顺序。
   if (legacySort === 'manual') return 'custom';
-  // 没存过:默认「手动」(2026-11-28 用户决定),只给全新安装;已经在用的安装沿用「跟随任务」,
-  // 升级不改列表的样子(sidebar-redesign-plan.md §3.0)。新装的结论当场落盘——「全新安装的第一次
-  // 运行」只成立这一次,不落盘的话下次启动就退回「跟随任务」。
   if (!isFirstRunOfFreshInstall()) return 'activity';
   persistProjectOrder('custom');
   return 'custom';
@@ -951,7 +783,6 @@ export function persistProjectOrder(projectOrder: FilterProjectOrder): boolean {
   }
 }
 
-/** 把存量 sortBy=manual 写成 recency + projectOrder=custom,只在存储里还是旧值时写一次。 */
 export function migrateLegacyManualSort(): void {
   const storage = safeStorage();
   if (!storage) return;
@@ -964,9 +795,6 @@ export function migrateLegacyManualSort(): void {
     return;
   }
   if (raw !== 'manual') return;
-  // 不变量:没把 projectOrder=custom 落到盘上之前,不得清掉 sortBy=manual。
-  // persistProjectOrder 失败会吞异常;若这时仍写 recency,下次启动既不会重试,
-  // leftover 映射也丢了,已有手动序会被当成 activity。
   if (existingProjectOrder && PROJECT_ORDER_VALUES.has(existingProjectOrder)) {
     persistSortBy('recency');
     return;
@@ -975,10 +803,6 @@ export function migrateLegacyManualSort(): void {
   persistSortBy('recency');
 }
 
-/* ============================== taskInfo load/persist ============================== */
-
-// Version 4 defaults: only activity time is enabled. The project icon became opt-in because rows
-// under the same project all repeated one icon and stopped helping users tell tasks apart.
 const ROW_IDENTITY_FIELDS = [
   'project',
   'projectName',
@@ -1002,20 +826,12 @@ const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'cost',
   ...ROW_IDENTITY_FIELDS,
 ]);
-/** 默认仅显示最近活动时间；项目图标改为可选。任务标签不属于可选信息项，始终跟在标题后显示。 */
 export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time'];
 
 function matchesFieldSet(fields: readonly TaskInfoField[], expected: ReadonlySet<string>): boolean {
   return fields.length === expected.size && fields.every((field) => expected.has(field));
 }
 
-/**
- * 兼容旧 string[] 与带版本号的字段列表，保留字段及顺序（全不选合法）。
- * 旧版本存下的 'tags' 已不是信息项，按未知值静默丢弃。
- * 未改动过的旧默认组合迁至当前默认：v2（time + harness + project + teammate）与
- * v3（time + project，与顺序无关）；用户显式定制过的选择保持原样。
- * legacy / v1 时代项目图标不是可选项，存量值里没有 'project' 不代表用户选择过它，按当前默认不再补入。
- */
 export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[] {
   const storage = safeStorage();
   if (!storage) return [...DEFAULT_TASK_INFO_FIELDS];
@@ -1066,7 +882,6 @@ export function persistTaskInfoFields(fields: readonly TaskInfoField[], mode: Ta
   }
 }
 
-/** 切换某个信息项的勾选状态。空数组合法（全不选）。语义无变化时返回 prev。 */
 export function nextTaskInfoAfterToggle(
   prev: readonly TaskInfoField[],
   field: TaskInfoField,
@@ -1075,8 +890,6 @@ export function nextTaskInfoAfterToggle(
   if (idx >= 0) return prev.slice(0, idx).concat(prev.slice(idx + 1));
   return prev.concat(field);
 }
-
-/* ============================== manual project order load/persist ============================== */
 
 export function loadManualProjectOrder(ownerId: string | null): string[] {
   const raw = readSidebarOwnerStorage(MANUAL_PROJECT_ORDER_KEY, ownerId);
@@ -1169,15 +982,6 @@ export function moveManualProjectOrder(
   return withoutSource;
 }
 
-/* ============================== manual pinned sidebar order load/persist ============================== */
-
-/**
- * 数据落在 main 进程 owner namespace，通过 IPC 同步读 / 异步写。
- *
- * 一次性 migration:老版本数据在 renderer 的 localStorage 里；Main 明确报告 scoped
- * 状态尚未初始化时才搬过去。确认落盘后由 Main 的单调 consumed 标记停止读取旧值；
- * unscoped key 继续保留，避免破坏仍在使用它的旧版本实例。
- */
 export interface LoadedManualPinnedOrder {
   order: string[];
   needsLegacyMigration: boolean;
@@ -1185,16 +989,12 @@ export interface LoadedManualPinnedOrder {
 
 export function loadManualPinnedOrder(snapshot: SidebarSettingsSnapshot): LoadedManualPinnedOrder {
   if (snapshot.pinnedOrderIsAuthoritative) {
-    // Main authority includes an explicit empty snapshot. Its durable consumed
-    // bit makes the captured copy unreadable without deleting the compatibility key.
     clearClaimedLegacySidebarStorage(MANUAL_PINNED_ORDER_KEY, snapshot.dataOwnerId);
     return {
       order: Array.from(snapshot.pinnedOrder),
       needsLegacyMigration: false,
     };
   }
-  // Claim the unscoped key before attempting migration so another account
-  // cannot consume this owner's legacy order while Main is temporarily blocked.
   const raw = readClaimedLegacySidebarStorage(MANUAL_PINNED_ORDER_KEY, snapshot.dataOwnerId);
   if (raw === null) {
     return {
@@ -1235,15 +1035,6 @@ export function finishManualPinnedOrderLegacyMigration(ownerId: string | null): 
   clearClaimedLegacySidebarStorage(MANUAL_PINNED_ORDER_KEY, ownerId);
 }
 
-/**
- * 归一化置顶手动顺序：剔除已不在 activeEntryIds 集合中的条目（去重），
- * 然后把 activeEntryIds 里没在 prev 出现过的"新置顶"按入参顺序追加在末尾。
- *
- * 注意：本函数只在用户**拖拽**时被调用（手动重排是排序意图唯一明确的来源）。
- * "新置顶要排到首位"由消费 manualPinnedOrder 的 visiblePinned 在排序时处理
- * （未知 rank 视为 -1），不在这里改语义——否则当前 vendor/projects 过滤掉的
- * pinned session 会被错误抬到首位。
- */
 export function normalizeManualPinnedOrder(
   prev: readonly string[],
   activeEntryIds: readonly string[],
@@ -1270,19 +1061,6 @@ export function normalizeManualPinnedOrder(
   return next;
 }
 
-/**
- * 把"可见子集的新顺序"**原位** merge 回完整顺序(通用:置顶会话 / 项目两条拖拽线共用)。
- * ---------------------------------------------------------------------------
- * 侧边栏被过滤(按机器 / vendor / 项目)时,拖拽只重排**可见**的条目;不可见的条目(其它机器 /
- * 其它 vendor)必须**保持原位**,不能被丢弃、也不该被挪到末尾。做法:遍历当前完整顺序,遇到可见项
- * 的槽位就按 `visibleNewOrder` 依次填入,非可见项原样保留;`visibleNewOrder` 里不在完整顺序中的
- * 新条目(刚 pin 的会话 / 新建的项目,还没进 order)追加到末尾。
- *
- * - `currentFullOrder`:当前**全量**活跃条目的规范顺序(置顶 = normalizeManualPinnedOrder(order, 全量);
- *   项目 = normalizeManualProjectOrder(order, 全量))。
- * - `visibleNewOrder`:本次拖拽落定的可见段新顺序。
- * 未过滤时 visibleNewOrder == 全量 → 结果 == visibleNewOrder(恒等,对现状零影响)。
- */
 export function mergeVisibleReorder(
   currentFullOrder: readonly string[],
   visibleNewOrder: readonly string[],
@@ -1298,13 +1076,11 @@ export function mergeVisibleReorder(
   const result: string[] = [];
   for (const id of currentFullOrder) {
     if (visibleSet.has(comparisonKey(id))) {
-      // 可见项槽位:按新顺序依次填;queue 异常耗尽时保留原 id 不丢。
       result.push(queue.length > 0 ? (queue.shift() as string) : id);
     } else {
-      result.push(id); // 不可见置顶项(其它机器 / vendor)原位保留
+      result.push(id);
     }
   }
-  // visibleNewOrder 里不在 currentFullOrder 的新置顶 id(刚 pin)→ 追加末尾。
   for (const id of queue) result.push(id);
   return result;
 }
@@ -1406,12 +1182,6 @@ function resolveCollapsedSingleMove(
   return null;
 }
 
-/**
- * 合并可见项目列表的拖拽重排到全量手动序。
- * - 未折叠溢出时沿用 mergeVisibleReorder（保持跨机器/筛选隐藏项原槽位）。
- * - 折叠溢出时，在当前设备段和筛选范围的完整项目序（含折叠项）内相邻插入，
- *   再填回该范围原有的槽位；其它设备和被过滤项目不移动。
- */
 export function applyVisibleProjectReorder(
   currentFullOrder: readonly string[],
   visibleBefore: readonly string[],
@@ -1450,7 +1220,6 @@ export function applyVisibleProjectReorder(
   return mergeVisibleReorder(currentFullOrder, scopedOrder, keyOf);
 }
 
-/** Build the same pinned drag request for the expanded sidebar and collapsed rail. */
 export function buildManualPinnedReorder(
   rankedOrder: readonly string[],
   activeEntryIds: readonly string[],
@@ -1460,17 +1229,11 @@ export function buildManualPinnedReorder(
   const displayOrder = normalizeManualPinnedOrder(rankedOrder, activeEntryIds, comparisonKey);
   const rankedIdentities = new Set(rankedOrder.map(comparisonKey));
   return {
-    // Display-only pins are new entries, not concurrently removed ranks (#6345).
-    // Keep ranks outside this status catalogue out of the base so Main retains them.
     baseOrder: displayOrder.filter((entryId) => rankedIdentities.has(comparisonKey(entryId))),
     order: mergeVisibleReorder(displayOrder, visibleNewOrder, comparisonKey),
   };
 }
 
-/**
- * 第一次切到手动项目顺序:用切换前的可见视觉序填回全量 baseline 的可见槽位。
- * 隐藏项(其它机器 / 筛选)原位保留,不能把可见子集当成完整序再把其余甩到末尾。
- */
 export function snapshotManualProjectOrder(
   visualVisibleKeys: readonly string[],
   baselineKeys: readonly string[],
@@ -1484,12 +1247,6 @@ export function snapshotManualProjectOrder(
   );
 }
 
-/**
- * GC：剔除 prev 中已不在 activeWorkingDirs 集合内的条目。
- *   - prev === 'all' → 直接返回 prev（无变化）
- *   - 全部条目仍在 active 集合内 → 直接返回 prev（无变化）
- *   - 剔除后空 → 回退到 'all'
- */
 export function gcProjectsAgainstActive(
   prev: FilterProjects,
   activeWorkingDirs: readonly string[],
@@ -1560,7 +1317,6 @@ function findProjectFilterIndex(
   );
 }
 
-/** Logical identity used by every single-project filter operation. */
 function projectFilterEntryIdentity(projectKey: string, localPlatform: string): string | null {
   if (projectKey === DIALOGUE_FILTER_KEY) return DIALOGUE_FILTER_KEY;
   return projectKeyComparisonKey(projectKey, localPlatform);

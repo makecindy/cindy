@@ -137,7 +137,6 @@ vi.mock('@/session/TeammateCreateController', () => ({ useTeammateCreateControll
     sheets: null,
   };
 } }));
-// 「伙伴集」表单走原生 FormSheet 链;本用例只验证首页段落,与其它子表单一样用替身隔离。
 vi.mock('@/session/BuddySetSheet', () => ({ BuddySetSheet: (props: any) => {
   h.buddySetCandidates = props.candidates;
   return null;
@@ -191,8 +190,6 @@ it.each(['light', 'dark'] as const)('backs only the home header and occupied ico
   }
 });
 
-// Unit regression: a failed background read must not insert a row above cached teammates
-// or add a persistent refresh icon to the header; retry lives inside the header options sheet.
 it('keeps cached teammates and clean header chrome, exposing retry inside header options on failure', async () => {
   await render(0);
   expect(node.textContent).toContain('Mimi');
@@ -224,7 +221,6 @@ it('never flashes a recovered background error', async () => {
   expect(node.textContent).toContain('Mimi');
 });
 
-// Pull-to-refresh lives on the home list; it reaches the section's cloud companions through the key.
 it('re-reads cloud companions on each manual home refresh', async () => {
   await render(0);
   h.cloudRefresh.mockClear();
@@ -232,8 +228,6 @@ it('re-reads cloud companions on each manual home refresh', async () => {
   expect(h.cloudRefresh).toHaveBeenCalledTimes(1);
 });
 
-// The new collapsed home must retain the chat receipt semantics of expanded rows:
-// a thread can be unread after main is read, while a server-read room stays quiet.
 it('uses server read receipts and thread unread state in the collapsed group strip', async () => {
   h.collapsed = true; h.showAvatars = true;
   const group = { ...item, key: 'host:group', chatUnread: { count: 1, threadCount: 1 },
@@ -251,9 +245,6 @@ it('uses server read receipts and thread unread state in the collapsed group str
   expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).not.toBeNull();
 });
 
-// PR #7079: unit-tier component coverage of the cloud/group routes that bypass the teammate hook.
-// Existing coverage only refreshed the roster. A deferred host push must prevent navigation until
-// drawer close; the creation receipt is a separate entry after its own sheet has already closed.
 it.each(['cloud', 'group', 'created-group'] as const)('defers the %s route until the drawer closes', async kind => {
   let routeAfterClose: (() => void) | undefined;
   const bot = { ...item, item: { ...item.item, revision: 'cloud' } };
@@ -270,12 +261,6 @@ it.each(['cloud', 'group', 'created-group'] as const)('defers the %s route until
   expect(h.push).toHaveBeenCalledExactlyOnceWith(kind === 'cloud' ? '/cloud-chat' : '/group-chat');
 });
 
-// Unit performance regression through the real home section: the old strip
-// subscribes ordinary bots to group identities and rerenders all cells on every
-// unrelated cache/parent update. Count work, then verify real unread/avatar/navigation
-// updates; no native FPS or wall-time claim is inferred from this synthetic load.
-// One bot plus one unrelated notification is the minimal trigger; 50 x 10
-// exercises the representative repeated-refresh load without a timing assertion.
 it('keeps a 50-companion strip quiet through ten refreshes and updates only the affected cell', async () => {
   h.collapsed = true; h.showAvatars = true;
   const items = Array.from({ length: 50 }, (_, index) => ({ ...item, key: `host:bot${index}`,
@@ -317,8 +302,6 @@ it('keeps a 50-companion strip quiet through ten refreshes and updates only the 
   expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(latest[17]);
 });
 
-// Integration: leaving the full home and mounting its sidebar used to collapse the
-// expanded roster and invalidate the retained scroll offset.
 it('keeps the expanded roster when the home presentation remounts', async () => {
   const original = roster.items;
   roster.items = Array.from({ length: 5 }, (_, index) => ({ ...item, key: String(index), item: { ...item.item, display: { title: `Teammate ${index}` } } }));
@@ -332,8 +315,6 @@ it('keeps the expanded roster when the home presentation remounts', async () => 
   } finally { roster.items = original; }
 });
 
-// PR #11701: the persistent body DisclosureItem never unmounts, so the tail rows
-// need their own exit wrapper when "Show less" removes them from the flat list.
 it('keeps show-less tail rows in an exit-capable wrapper without buddy sets', async () => {
   const original = roster.items;
   roster.items = Array.from({ length: 5 }, (_, index) => ({ ...item,
@@ -361,8 +342,6 @@ it('retries a cloud roster failure without restarting healthy computer or group 
   expect(roster.refresh).not.toHaveBeenCalled(); expect(groups.refresh).not.toHaveBeenCalled();
 });
 
-// Unit merge regression: a zero-computer invite must survive header-only and avatar-strip settings
-// inside the unified section header options sheet without permanent header '+' chrome.
 it.each([[false, false, false], [true, false, false], [false, true, false], [false, true, true]])(
   'retains invite access via header options with no computers (loading=%s, collapsed=%s, avatars=%s)', async (loading, collapsed, showAvatars) => {
   const original = roster.items;
@@ -381,8 +360,6 @@ it.each([[false, false, false], [true, false, false], [false, true, false], [fal
   } finally { roster.items = original; roster.loading = false; }
 });
 
-// Unit: explicitly hiding avatars must remove the entire body, including an empty create row.
-// Keep header-only/search transitions and the independent fold covered through the real section.
 it('keeps only the header when avatars are disabled, restores the strip when enabled, and never changes the fold when the setting changes', async () => {
   h.collapsed = true; h.showAvatars = false;
   await render(0);
@@ -450,8 +427,6 @@ it('carries unread and pending attention on the hidden header without opening it
   } } } as any);
   expect(byId('home.teammatesAttention')).not.toBeNull();
   expect(byId('home.teammatesStrip')).toBeNull();
-  // Merge regression: hidden avatars must keep a pending decision visible even
-  // when the host also sends generation/warning, without changing the fold or receipt.
   await render(0, { context: { navigation: null, route: null, shared: {
     roster: { ...roster, items: [{ ...item, item: { ...item.item, display: { title: 'Mimi',
       teammateActivity: { phase: 'needs-interaction' }, generation: { phase: 'replying', startedAt: 1 },
@@ -463,12 +438,6 @@ it('carries unread and pending attention on the hidden header without opening it
   expect(byId('home.teammatesStrip')).toBeNull();
 });
 
-// Regression for the P2 review finding on BuddySetGroups.tsx: a fold changes the
-// list height, so it must commit inside the home disclosure window (DESIGN.md
-// §14.4) rather than firing onChange directly on press. Minimal failing input: a
-// controller that records apply without running it. Before the fix the rows vanish
-// in one frame and runDisclosure is never called; after it the rows stay until the
-// window applies. tier: unit, in-memory fakes, no native animation.
 it('defers a buddy set fold into the home disclosure window', async () => {
   const initial = { version: 1 as const, sets: [{ buddySetId: 'set-1', name: 'Trio', buddyIds: ['bot:host:bot'] }] };
   const prepareDisclosure = vi.fn();
@@ -487,29 +456,16 @@ it('defers a buddy set fold into the home disclosure window', async () => {
   expect(byId('buddy.row')).not.toBeNull();
   expect(header()?.getAttribute('aria-label')).toContain('collapse');
 
-  // Press-in opens the window before the state commit.
   await act(async () => { header()!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
   expect(prepareDisclosure).toHaveBeenCalledTimes(1);
   await act(async () => { header()!.click(); });
   expect(runDisclosure).toHaveBeenCalledTimes(1);
-  // No one-frame jump: the rows stay visible until the window applies the fold.
   expect(byId('buddy.row')).not.toBeNull();
   await act(async () => { pendingApply!(); });
   expect(byId('buddy.row')).toBeNull();
   expect(header()?.getAttribute('aria-label')).toContain('expand');
 });
 
-/**
- * 测试价值(本轮新增显示全部时收起伙伴集的退出宿主用例)
- * - 生产入口与可观察结果:HomeTeammatesSection 在 showAll 且存在尾部行时给 BuddySetGroups 传
- *   exitTailFrom=3;集内头部伙伴仍须位于带 exit 的成员块内,尾部行也须有自己的 exit 宿主,
- *   点「显示更少」后集内成员块仍保留 exit 宿主。
- * - Bug／规则依据:PR #11701 的 P2 review thread r4755026397;DESIGN.md §14.4 移动端列表 225ms 收起节奏。
- * - 现有覆盖缺口:已有用例只验无伙伴集时的平铺尾部 exit,未覆盖 showAll 叠加伙伴集收起。
- * - 最小失败输入:4 个伙伴、集只收第 1 个伙伴、showAll=true,随后收起集或显示更少。
- * - tier:unit(jsdom,真实首页段落 + 内存 hook 替身),纯同步、无真实等待。
- * - 实测耗时:沿用本文件既有定向单测,不另开文件。
- */
 it('keeps a buddy-set member block exit-capable while show-all tail rows are active', async () => {
   const original = roster.items;
   roster.items = Array.from({ length: 4 }, (_, index) => ({ ...item,
@@ -536,16 +492,6 @@ it('keeps a buddy-set member block exit-capable while show-all tail rows are act
   } finally { roster.items = original; }
 });
 
-/**
- * 测试价值(本轮新增段头失败反馈用例)
- * - 生产入口与可观察结果:HomeTeammatesSection 在仅显示段头时仍给出伙伴集读/写失败的
- *   可点击重试点,且不渲染被折叠门隐藏的列表内重试行。
- * - Bug／规则依据:PR #11701 的 headerOnly 保存失败反馈 P2;DESIGN.md §4「折叠态保留可发现状态」。
- * - 现有覆盖缺口:已有折叠态用例只覆盖名册未读/待关注点,不覆盖本地伙伴集持久化失败。
- * - 最小失败输入:collapsed=true、showCollapsedAvatars=false,并令 hook 返回 error 或 saveFailed。
- * - tier:unit(jsdom,真实首页段落 + hook 替身),纯同步、无真实等待。
- * - 实测耗时:2.33s(单独运行整个既有 19 用例文件,含启动;用例本身 111ms)。
- */
 it('keeps buddy-set read and save retries visible when only the header is shown', async () => {
   h.collapsed = true; h.showAvatars = false; h.buddySetsStatus = 'error';
   await render(0);
@@ -564,16 +510,6 @@ it('keeps buddy-set read and save retries visible when only the header is shown'
   expect(h.retrySaveBuddySets).toHaveBeenCalledOnce();
 });
 
-/**
- * 测试价值
- * - 生产入口与可观察结果:HomeTeammatesSection 交给 BuddySetSheet 的候选列表为同名设备级伙伴
- *   保留消歧后的电脑名;唯一名字不带多余来源。
- * - Bug／规则依据:PR #11701 的 P2 review thread r4764251966;手机设计指南 §4「同名伙伴加 · 电脑名」。
- * - 现有覆盖缺口:既有伙伴集用例只断言折叠、退出宿主和失败重试,不检查成员候选的身份字段。
- * - 最小失败输入:两位同名 Mimi 分属两台同名电脑,外加一位唯一名字 Nori;旧映射只留显示名。
- * - tier:unit(jsdom,真实首页段落 + 表单替身),纯同步、无真实等待。
- * - 实测耗时:沿用本文件既有定向单测,不另开文件。
- */
 it('keeps computer identity for same-name buddy-set candidates', async () => {
   const original = roster.items;
   const row = (key: string, deviceId: string, deviceName: string, name: string) => ({ ...item,
@@ -594,8 +530,6 @@ it('keeps computer identity for same-name buddy-set candidates', async () => {
   } finally { roster.items = original; }
 });
 
-// Unit: the list preview summarizes overflow on Show all. A horizontal strip uses
-// the header and includes every avatar because scrolling can move any of them offscreen.
 it.each([
   { collapsed: false, viewMode: 'list', pending: 'four', disclosure: 'home.teammatesShowAll', dot: 'home.teammatesMoreAttention' },
   { collapsed: true, viewMode: 'list', pending: 'four', disclosure: 'home.teammatesHeader', dot: 'home.teammatesAttention' },
@@ -629,8 +563,6 @@ it.each([
   expect(byId(disclosure)?.getAttribute('aria-label')).not.toContain('devices.companions.awaiting');
 });
 
-// Unit: teammates display mode (list vs avatars) belongs inside the section's own options sheet,
-// and “Show avatars when collapsed” is shown and applied only while in list mode.
 it('switches between list and avatar modes inside header options and gates collapsed avatars to list mode', async () => {
   const onChangeViewMode = vi.fn();
   const onChangeShowCollapsedAvatars = vi.fn();
@@ -638,7 +570,6 @@ it('switches between list and avatar modes inside header options and gates colla
     byId('home.teammatesHeader')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
   });
 
-  // Expanded list mode shows List/Avatars plus Show avatars when collapsed.
   await render(0, { viewMode: 'list', onChangeViewMode, onChangeShowCollapsedAvatars });
   expect(byId('row.bot')).not.toBeNull();
   expect(byId('home.teammatesStrip')).toBeNull();
@@ -650,7 +581,6 @@ it('switches between list and avatar modes inside header options and gates colla
   expect(onChangeViewMode).toHaveBeenCalledWith('icons');
   expect(h.setTeammatesCollapsed).not.toHaveBeenCalled();
 
-  // Expanded avatar mode renders the horizontal strip and hides Show avatars when collapsed.
   await render(0, { viewMode: 'icons', onChangeViewMode, onChangeShowCollapsedAvatars });
   expect(byId('home.teammatesStrip')).not.toBeNull();
   expect(byId('row.bot')).toBeNull();
@@ -658,17 +588,14 @@ it('switches between list and avatar modes inside header options and gates colla
   expect(byId('home.teammatesOptions.view.icons')).not.toBeNull();
   expect(byId('home.teammatesOptions.showCollapsedAvatars')).toBeNull();
 
-  // Collapsing in avatar mode collapses to header-only even when showCollapsedAvatars is stored true.
   await act(async () => byId('home.teammatesHeader')!.click());
   expect(byId('home.teammatesStrip')).toBeNull();
   expect(byId('row.bot')).toBeNull();
-  // Search still shows matching rows while in avatar mode, then returns cleanly.
   await render(0, { viewMode: 'icons', query: 'Mimi', onChangeViewMode, onChangeShowCollapsedAvatars });
   expect(byId('row.bot')).not.toBeNull();
   await render(0, { viewMode: 'icons', onChangeViewMode, onChangeShowCollapsedAvatars });
   expect(byId('home.teammatesStrip')).toBeNull();
 
-  // Switching from collapsed list-with-avatars to Avatars expands so the strip does not vanish.
   h.collapsed = true;
   h.showAvatars = true;
   onChangeViewMode.mockClear();

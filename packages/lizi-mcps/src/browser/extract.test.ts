@@ -2,9 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { buildExtractFnSource, collectSelectors, type ExtractSpec } from './extract.js';
 
-/** Parse the generated arrow-function source into a callable (page-free smoke). */
 function compile(src: string): () => unknown {
-  // The source is an arrow-function expression; wrap to return it.
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   return new Function(`return (${src});`)() as () => unknown;
 }
@@ -18,17 +16,12 @@ describe('buildExtractFnSource', () => {
   });
 
   it('embeds selectors as JSON data, not concatenated code (injection-safe)', () => {
-    // A selector containing quotes/braces must not break out of the source.
     const spec: ExtractSpec = { fields: { x: 'a[href="x"]:not(.y)' } };
     const src = buildExtractFnSource(spec);
     expect(() => compile(src)).not.toThrow();
-    // The selector survives intact as a JSON string literal.
     expect(src).toContain(JSON.stringify('a[href="x"]:not(.y)'));
   });
 
-  // CodeQL #423: JSON quoting alone leaves script delimiters and JS line
-  // separators in executable source. Exercise the generated function as well
-  // as its code/data boundary; selector and attribute values must round-trip.
   it('escapes script delimiters and line separators without altering DOM read data', () => {
     const payload = '</script><SCRIPT>throw new Error("injected")</SCRIPT>\u2028\u2029';
     const src = buildExtractFnSource({ fields: { value: { selector: payload, attr: payload } } });
@@ -72,8 +65,6 @@ describe('buildExtractFnSource', () => {
   });
 
   it('guards an invalid selector at runtime: returns ok:false + hint, does not throw', () => {
-    // Exercise the generated fn against a fake DOM where a bad selector throws
-    // (as a real browser's querySelector does on invalid CSS).
     const fakeDoc = {
       querySelectorAll(s: string) {
         if (s.includes('@') || s.includes(' (')) throw new SyntaxError('invalid');

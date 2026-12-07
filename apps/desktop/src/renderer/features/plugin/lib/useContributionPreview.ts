@@ -13,7 +13,6 @@ export function contributionErrorKey(error: unknown): string {
   return code ? `${copy}.errors.${code}` : navigator.onLine ? `${copy}.loadFailed` : `${copy}.offline`;
 }
 
-/** All three existing publishing surfaces own a preview in the same way. */
 export function useContributionPreview(
   key: string,
   instanceId: string | undefined,

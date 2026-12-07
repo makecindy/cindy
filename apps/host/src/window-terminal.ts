@@ -34,7 +34,6 @@ interface TerminalOwnerStamp {
   ownerGeneration: number;
 }
 
-/** The window terminal registry owned by Node Host. It has no Electron dependency. */
 export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
   const service = new HostTerminalService({ spawn: deps.spawn });
   const validShell = new Set<ShellId>([
@@ -73,9 +72,6 @@ export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
   const scope = (allowHeld: boolean, requested: TerminalOwnerStamp): HostTerminalScope => {
     const owner = requested.dataOwnerId;
     const ownerRevision = String(requested.ownerGeneration);
-    // The host revision alone is not sufficient to distinguish two accounts
-    // that happen to reuse the same generation. Keep the owner in the scope
-    // identity so an owner switch invalidates the previous PTY immediately.
     const revision = `${owner ?? ""}\u0000${ownerRevision}`;
     return {
       key: "window-terminal",

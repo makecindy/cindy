@@ -83,9 +83,6 @@ describe('resolveReadyRemoteGitHost', () => {
   });
 });
 
-// #14750: the draft has no session ID. Unit coverage of its production reader
-// verifies the selected saved POSIX project is required before any SSH access.
-// Existing session-resolver tests assume a resolved host and cannot check this.
 describe('readSshDraftGitHead', () => {
   const project = { remoteHostId: 'ssh-1', workingDir: '/srv/project' };
 

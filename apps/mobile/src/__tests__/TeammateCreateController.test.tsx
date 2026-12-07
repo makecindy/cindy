@@ -15,7 +15,6 @@ vi.mock('@/session/useTeammateRoster', () => ({ TEAMMATE_COLLECTION_ID: 'teammat
 vi.mock('@/session/BotGroupCreateSheet', () => ({ BotGroupCreateSheet: (props: any) => { h.groupSheet = props; return null; } }));
 import { useTeammateCreateController } from '@/session/TeammateCreateController';
 function Trigger(props: { onPress(): void }) { h.button = props; return null; }
-/** A caller draws its own trigger, as the task home's teammate section does. */
 function Create(props: Parameters<typeof useTeammateCreateController>[0]) {
   const create = useTeammateCreateController(props);
   return createElement('div', null, create.renderTrigger(createElement(Trigger, { onPress: create.press })), create.sheets);
@@ -48,7 +47,6 @@ it('fences late native menu and create dismissal callbacks after account replace
   h.account++; await render();
   await act(async () => { oldMenu.onAction('pc'); oldSheet.onClosed(); }); expect(h.created).not.toHaveBeenCalled();
 });
-// Android and wide screens host the home list at the root, so an account switch reaches the same instance.
 it('serves the new account after a switch without remounting, and never closes its form for the old one', async () => {
   await render(); await act(async () => h.menu.onAction('mac')); const oldSheet = h.sheet;
   h.account++; h.sheet = null; await render();
@@ -71,12 +69,6 @@ it('offers group chats in the same menu and reports a new group only after its f
   expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(hosts[1], 'group');
 });
 
-// Regression for the P2 finding on the compatibility chooser: on installs without the
-// native MenuView, CompanionSheet stays mounted through its close animation. Opening
-// BuddySetSheet before onClosed re-enters the overlapping-Modal path that
-// useModalFadeLifecycle explicitly avoids, so the form may never appear. Minimal
-// failing input: pick the buddy-set row while the chooser is still fading out.
-// tier: unit, in-memory fakes, no native animation.
 it('opens a new buddy set only after the compatibility chooser has closed', async () => {
   const newBuddySet = vi.fn();
   h.nativeMenu = false;
@@ -88,19 +80,11 @@ it('opens a new buddy set only after the compatibility chooser has closed', asyn
   expect(newBuddySet).not.toHaveBeenCalled();
   await act(async () => h.chooser.onClosed());
   expect(newBuddySet).toHaveBeenCalledTimes(1);
-  // Dismissing the chooser drops the pending action instead of leaking it later.
   await act(async () => h.chooser.onClose());
   await act(async () => h.chooser.onClosed());
   expect(newBuddySet).toHaveBeenCalledTimes(1);
 });
 
-// §2 checkpoint, family A. Last round fixed only one path: it added a THIRD
-// independent pending ref, so two chooser rows pressed before the fade-out
-// finished both fired at `onClosed` and could present two sheets on top of each
-// other -- the exact overlapping-Modal path the controller exists to avoid. This
-// interleaving matrix fails red against that half-fix (verified) and passes with
-// one deferred-action slot. Minimal failing input: two distinct rows in one close
-// window. tier: unit, in-memory fakes, no native animation.
 const CHOOSER_ROWS = {
   'teammates.createChooser.bot.mac': { label: 'create:mac', kind: 'create', deviceId: 'mac' },
   'teammates.createChooser.bot.pc': { label: 'create:pc', kind: 'create', deviceId: 'pc' },
@@ -135,13 +119,10 @@ it.each(PAIRS)('one deferred action per chooser close: %s then %s', async (first
   expect(fired).toEqual([CHOOSER_ROWS[second].label]);
   expect(newBuddySet).toHaveBeenCalledTimes(second === 'teammates.createChooser.buddySet' ? 1 : 0);
   expect(invite).toHaveBeenCalledTimes(second === 'teammates.invite' ? 1 : 0);
-  // A duplicate or late close cannot replay the consumed action.
   await act(async () => h.chooser.onClosed());
   expect(newBuddySet.mock.calls.length + invite.mock.calls.length).toBeLessThanOrEqual(1);
 });
 
-// Matrix cell: account replacement while the chooser fades out must drop the
-// deferred action, not deliver it to the new account's sheet.
 it('an account switch during the close animation drops the deferred action', async () => {
   const { options, newBuddySet } = await openChooser();
   await act(async () => h.rows['teammates.createChooser.buddySet'].onPress());
@@ -152,7 +133,6 @@ it('an account switch during the close animation drops the deferred action', asy
   expect(newBuddySet).not.toHaveBeenCalled();
 });
 
-// Unit: an invitation needs no computer; preserve creation actions and fence old account callbacks.
 it('offers invitation independently of creation targets without inventing a disabled create action', async () => {
   const invite = vi.fn(); root = createRoot(document.createElement('div'));
   const show = () => act(async () => root!.render(createElement(Create, { targets: [], onCreated: h.created, onInvite: invite })));

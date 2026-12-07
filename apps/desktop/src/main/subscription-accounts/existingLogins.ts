@@ -9,12 +9,9 @@ import { readExistingLogin } from './nativeCli.js';
 import { loginDirectoryKey, loginIdentityKey, readPool } from './store.js';
 import { alreadyUsesLogin, attachExternalLogin, offerSystemLogin, runSubscriptionAccountCommand } from './runtime.js';
 
-// Only the execution host can mint a selection. Never accept a directory from an attach request.
 const reviews = new Map<string, { owner: string; provider: SubscriptionProvider; login: LinkedLogin; until: number }>();
 const cliHome = (provider: SubscriptionProvider) => provider === 'anthropic' ? '.claude' : '.codex';
 
-/** The native/default profile has its own explicit binding; Cindy-managed homes belong to
- * their original owner. Resolve links before classifying a user-selected external profile. */
 async function externalDirectory(input: string) {
   if (!path.isAbsolute(input)) throw new Error('Invalid profile');
   const directory = await realpath(input);
@@ -75,7 +72,6 @@ export function existingLoginSession(provider: SubscriptionProvider) {
           if (!seen.has(key)) candidates.push(review(result));
           seen.add(key);
         }
-        // Bound CLI launches for one settings visit. Other locations remain selectable.
         if (++probes >= 12) break;
       }
       assertCurrent();

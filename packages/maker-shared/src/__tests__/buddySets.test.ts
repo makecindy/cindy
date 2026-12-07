@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:partitionBuddyRoster + assignBuddyToSet / deleteBuddySet /
- *   normalizeBuddySets。侧栏「伙伴集」把伙伴私聊行分组,用户看到的是「一个伙伴只进一个集」、
- *   删集后伙伴回到平铺区、群聊/任务/Cindy 设备行永不被收进集。
- * - Bug／规则依据:本功能的产品边界(不是群聊 / 不是项目 / 不是任务标签 / 不是权限组);
- *   docs/dev-rules/configuration-and-overrides.md §2「只存 override」。
- * - 现有覆盖缺口:buddySets.ts 是新模块,此前无任何用例;侧栏现有测试只覆盖收起 / 视图模式。
- * - 最小失败输入:两个集同时声明同一 buddyId;删掉唯一持有它的集;kind !== 'buddy' 但 id
- *   恰好等于集内 buddyId 的行。
- * - tier:unit,纯逻辑、无 DOM / 无真实等待。
- */
 import { describe, expect, it } from 'vitest';
 import {
   assignBuddyToSet,
@@ -88,8 +76,6 @@ describe('buddy sets: deleting a set returns its buddies to the flat roster', ()
 
 describe('buddy sets: non-buddy rows are never collected', () => {
   it('does not collect group chats, tasks or the Cindy device row even when ids collide', () => {
-    // A set may contain a stale id that now belongs to a group chat or a task.
-    // The `kind` guard is the product rule, not a caller convention.
     const state = normalizeBuddySets({
       version: 1,
       sets: [{ buddySetId: 'set-a', name: 'A', buddyIds: ['shared-id', 'bot-1'] }],
@@ -193,7 +179,6 @@ describe('buddy sets: saving one set never changes another set', () => {
       ],
     });
     const after = reconcileBuddySetMembers(state, 'set-b', ['keep', 'first'], ['keep', 'first']);
-    // Only one of the two can fit; the other must stay in set-a.
     const inA = after.sets[0]!.buddyIds;
     const inB = after.sets[1]!.buddyIds;
     expect(inB).toHaveLength(BUDDY_SET_MEMBER_LIMIT);
@@ -202,17 +187,6 @@ describe('buddy sets: saving one set never changes another set', () => {
     expect(inA[0] === 'keep' || inA[0] === 'first').toBe(true);
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果:reconcileBuddySetMembers 保存手机成员表单后,目标集仍勾选的
-   *   原成员全部保留;新成员只占用剩余额度,未接纳的新成员回到原来的集。
-   * - Bug／规则依据:PR #11701 的 P2 review thread r4765734190;成员上限不能静默移出原成员。
-   * - 现有覆盖缺口:既有满员用例的原成员不在候选列表中,没有覆盖「候选列表前面的新成员」
-   *   与「末尾仍勾选的原成员」竞争额度的路径。
-   * - 最小失败输入:满员 200 人 / 仅余 1 个空位,两位新成员排在候选列表最前且都被勾选。
-   * - tier:unit(纯逻辑、无 DOM / 无真实等待),沿用本文件环境避免新增文件开销。
-   * - 实测耗时:沿用同文件既有纯逻辑用例,不另开文件。
-   */
   it.each<{ label: string; existingCount: number; admittedNew: string[] }>([
     { label: 'full', existingCount: BUDDY_SET_MEMBER_LIMIT, admittedNew: [] },
     { label: 'one slot', existingCount: BUDDY_SET_MEMBER_LIMIT - 1, admittedNew: ['new-first'] },
@@ -249,10 +223,8 @@ describe('buddy sets: persisted override only', () => {
     const created = createBuddySet(emptyBuddySets(), 'set-a', '  A  ');
     expect(created.sets[0]!.name).toBe('A');
     expect(serializeBuddySets(created)).not.toContain('collapsed');
-    // An explicit choice is an override and must survive a storage round-trip.
     const collapsed = setBuddySetCollapsed(created, 'set-a', true);
     expect(parseBuddySets(serializeBuddySets(collapsed))).toEqual(collapsed);
-    // Reverting to the default removes the field again (only overrides are stored).
     expect(serializeBuddySets(setBuddySetCollapsed(collapsed, 'set-a', false))).not.toContain('collapsed');
   });
 });

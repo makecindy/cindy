@@ -1,16 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:useBuddySets + buddySetsPrefs + sidebarOwnerStorage。断言读取失败时
- *   不写盘、恢复后编辑保留原记录,两个窗口挂载时保存不覆盖另一窗口的新集,storage 事件刷新界面,
- *   写入失败保持未保存状态并可重试。
- * - Bug／规则依据:docs/dev-rules/engineering-conventions.md §8.2「读取失败时不开放写入／持久化提交后才回复成功」;
- *   PR #11701 的两条 P1 与写失败回传界面 P2。
- * - 现有覆盖缺口:buddySetsPrefs.test.ts 只测同步 prefs;teammatesSection.test.tsx 不经过真实 hook。
- * - 最小失败输入:owner authority reader 返回 null;两个 hook 共享一个 localStorage;损坏 owner claim 使写入失败。
- * - tier:unit(jsdom,localStorage,React hook),纯同步、无真实等待。
- * - 实测耗时:1.76s(单独运行该文件,含 vitest 启动;用例本身 22ms)。
- */
 import { cleanup, renderHook, act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assignBuddyToSet, createBuddySet, emptyBuddySets, serializeBuddySets, setBuddySetCollapsed, type BuddySetsState } from '@cindy/maker-shared/buddy-sets';
@@ -209,16 +197,6 @@ describe('desktop buddy-set hook', () => {
     expect(readBuddySets('owner-a').sets.map((set) => set.buddySetId)).toEqual(['set-existing', 'set-new']);
   });
 
-  /**
-   * 测试价值(本轮新增取消命名请求后的待重放意图用例)
-   * - 生产入口与可观察结果:useBuddySets 在一个账号的待重放意图里按 requestId 撤销命名请求,
-   *   显式重试只提交剩余的成员变更,不创建已取消的集;saveFailed 随剩余意图归零。
-   * - Bug／规则依据:PR #11701 的 P2 review thread r4756082633;DESIGN.md §4「表单拥有请求」契约。
-   * - 现有覆盖缺口:已有用例只覆盖同名请求替换和其它前缀保留,没有覆盖取消后 storage 重放或后续提交。
-   * - 最小失败输入:写盘失败时先提交无 requestId 的成员变更,再提交带 requestId 的建集变更,随后 cancel(requestId) 并重试。
-   * - tier:unit(jsdom,真实 hook + localStorage),纯同步、无真实等待。
-   * - 实测耗时:沿用本文件既有定向单测,不另开文件。
-   */
   it('drops only the canceled named intent and keeps other pending changes', () => {
     const original = createBuddySet(emptyBuddySets(), 'set-existing', 'Existing');
     const key = buddySetsStorageKey('owner-a');

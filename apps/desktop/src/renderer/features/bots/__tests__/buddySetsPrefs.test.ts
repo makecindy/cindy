@@ -1,15 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果:readBuddySets / readBuddySetsResult / writeBuddySets(本机、按账号的展示偏好)。
- *   owner authority 或存储失败时读结果不是空配置,写入失败返回 false 且不落盘。
- * - Bug／规则依据:docs/dev-rules/engineering-conventions.md §8.2「读取失败时不开放写入／持久化提交后才回复成功」;
- *   docs/dev-rules/configuration-and-overrides.md §2「只存 override」;PR #11701 的两条 P1/P2。
- * - 现有覆盖缺口:teammatesSectionPrefs.test.ts 只覆盖收起/视图/头像条;原 buddySetsPrefs 用例只覆盖正常读写。
- * - 最小失败输入:种子写入一个集后把 owner authority reader 设为 null;写入前把 owner claim 设成损坏 JSON。
- * - tier:unit(jsdom,localStorage),纯同步、无真实等待。
- * - 实测耗时:1.89s(单独运行该文件,含 vitest 启动;用例本身 4ms)。
- */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createBuddySet, emptyBuddySets, assignBuddyToSet, serializeBuddySets } from '@cindy/maker-shared/buddy-sets';
 import { __testing } from '@/lib/sidebarOwnerStorage';
@@ -37,7 +26,6 @@ describe('buddy set display preference', () => {
   it('reads a corrupt record back as the default and only stores overrides', () => {
     localStorage.setItem(`${KEY}.owner.owner-a`, '{broken');
     expect(readBuddySets('owner-a')).toEqual(emptyBuddySets());
-    // Empty state is the derived default: writing it must not store a default blob.
     writeBuddySets('owner-a', emptyBuddySets());
     expect(localStorage.getItem(`${KEY}.owner.owner-a`)).toBe('');
   });

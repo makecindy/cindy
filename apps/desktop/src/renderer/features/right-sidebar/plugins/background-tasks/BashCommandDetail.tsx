@@ -1,16 +1,3 @@
-/**
- * BashCommandDetail —— 「后台任务」面板里单条后台命令的详情(与 workflow 详情同级)。
- *
- * - 头部:返回、标题;运行中给「停止」,结束后给「在对话中查看」。
- * - 状态行:运行中 / 长驻服务 / 已完成 / 失败 / 已停止,附已运行或用时、退出码(从结束摘要
- *   解析,没写不猜)。远程会话标明命令在哪台电脑上运行。
- * - 信息:开始于、最近输出(运行中)或结束于、输出大小。
- * - 长驻服务识别出本地地址时给地址卡,可在侧栏浏览器打开。
- * - 命令原文(可复制)与输出:运行中按会话来源定时刷新(本机 2 秒、远程 5 秒),默认跟随到
- *   底部,用户往上翻后停止跟随并给「回到最新」;结束后只读一次最终输出。可换行、复制、在
- *   文件夹中显示完整输出(仅本机)。
- */
-
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -61,11 +48,9 @@ import { openUrlInSidebarBrowser } from '../../lib/openInSidebarBrowser';
 import { requestChatTaskFocus } from './chatTaskFocusIntent';
 import type { SessionTaskItem } from './listSessionTasks';
 
-/** 详情里最多显示的输出行数(输出读取上限 16 KB,这里只防极端短行把列表撑得过长)。 */
 const DETAIL_OUTPUT_MAX_LINES = 500;
 const LOCAL_POLL_MS = 2_000;
 const REMOTE_POLL_MS = 5_000;
-/** 离底部多少像素以内仍算「在底部」,继续跟随新输出。 */
 const FOLLOW_THRESHOLD_PX = 24;
 
 const ICON_BUTTON_CLASS =
@@ -94,11 +79,8 @@ export function BashCommandDetail({
   item: SessionTaskItem;
   sessionId: string | null;
   messages: readonly ChatMessage[];
-  /** device-link 远程会话:命令在另一台电脑上运行,输出经隧道读取。 */
   remote: boolean;
-  /** 远程会话所在电脑的名称(读不到时为 undefined)。 */
   deviceName?: string;
-  /** 面板对用户可见(当前页签 + 侧栏展开);不可见时停止读取输出与计时。 */
   visible: boolean;
   onBack: () => void;
 }) {
@@ -120,7 +102,6 @@ export function BashCommandDetail({
   const taskIds = useMemo(() => (taskId ? [taskId] : []), [taskId]);
   const outputs = useBackgroundCommandOutputTails(sessionId, taskIds, {
     enabled: visible && Boolean(sessionId && taskId),
-    // 结束后输出不再变化:只读一次(状态翻转时 intervalMs 变化会触发重读最终输出)。
     intervalMs: running ? (remote ? REMOTE_POLL_MS : LOCAL_POLL_MS) : undefined,
   });
   const snapshot = taskId ? outputs.get(taskId) : undefined;
@@ -143,7 +124,6 @@ export function BashCommandDetail({
   const outputFile = update?.outputFile;
   const canReveal = !remote && Boolean(outputFile) && Boolean(window.electronAPI?.showItemInFolder);
 
-  // ── 状态行 ──
   let badge: ReactNode;
   const statusParts: string[] = [];
   if (running) {
@@ -264,7 +244,6 @@ export function BashCommandDetail({
             <div className="min-w-0 flex-1">
               <div className="truncate font-mono text-12 text-[var(--text-primary)]">{serviceUrl}</div>
               <div className="text-11 leading-[1.455] text-[var(--text-tertiary)]">
-                {/* 远程会话的地址在运行命令的那台电脑上,侧栏浏览器在这台电脑打开会连错机器,只展示不给打开。 */}
                 {remote
                   ? t('chat.backgroundCommands.serviceOnOtherComputer')
                   : t('rightSidebar.backgroundTasks.serviceUrlHint')}
@@ -338,7 +317,6 @@ function OutputSection({
   running: boolean;
   remote: boolean;
   ageMs: number | undefined;
-  /** 本机输出文件(可在文件夹中显示);远程会话不给。 */
   outputFile?: string;
 }) {
   const { t } = useTranslation();
@@ -347,7 +325,6 @@ function OutputSection({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const text = lines.join('\n');
 
-  // 跟随:新输出到达且用户停在底部时滚到最底;用户往上翻后停止跟随。
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && following) el.scrollTop = el.scrollHeight;
@@ -358,7 +335,6 @@ function OutputSection({
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_THRESHOLD_PX;
     setFollowing(atBottom);
   }, []);
-  // 换了命令(详情按 key 重挂载)以外,输出从无到有时也回到跟随状态。
   useEffect(() => {
     if (lines.length === 0) setFollowing(true);
   }, [lines.length]);

@@ -1,6 +1,5 @@
 import type { Session } from '@cindy/maker-core';
 
-/** Called only after reservation, with cleanup owned by the product turn. */
 export async function beginTemporaryImPermission(
   session: Session,
   setCleanup: (cleanup: () => void) => void,

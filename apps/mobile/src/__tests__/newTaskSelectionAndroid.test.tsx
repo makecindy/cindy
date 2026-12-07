@@ -152,8 +152,6 @@ it("selects a device and retains the native presentation until its closing anima
   expect(modal.props.nativePresentation).toBe(true);
 });
 
-// #7237 / unit: the real selection sheet must disambiguate two ID-as-name
-// computers, a missing input in the single-device tests, and keep routing IDs.
 it("distinguishes unnamed device choices without changing their selection targets", () => {
   render({ devices: [
     { deviceId: "host-b", name: "host-b" },
@@ -238,7 +236,6 @@ it.each([
   expect(row.getAttribute("aria-pressed")).toBe("true");
 });
 
-// PR #9826 / unit: a failed move is visible but does not invalidate a loaded folder.
 it("keeps a loaded folder selectable while displaying a move error", () => {
   render({ page: "directory", actionError: "Move failed" });
   expect(container.textContent).toContain("Move failed");
@@ -246,7 +243,6 @@ it("keeps a loaded folder selectable while displaying a move error", () => {
   expect(props.onChoose).toHaveBeenCalledExactlyOnceWith("D:/project");
 });
 
-// PR #9826 / unit: project moving may mark the existing membership unavailable.
 it("shows the current project but does not dispatch its disabled selection", () => {
   render({ page: "workspace", workspaces: [{ title: "Project", workingDir: "D:/project", disabled: true }] });
   const row = container.querySelector('[data-testid="newSession.workspaceProjectOption"]') as HTMLButtonElement;
@@ -256,7 +252,6 @@ it("shows the current project but does not dispatch its disabled selection", () 
   expect(props.onProject).not.toHaveBeenCalled();
 });
 
-// PR #14562 / unit: missing host directories stay removable but cannot be selected into a new draft.
 it("disables selecting a missing workspace row while keeping its remove button active", () => {
   const onRemoveWorkspace = vi.fn();
   render({
@@ -274,7 +269,6 @@ it("disables selecting a missing workspace row while keeping its remove button a
   expect(onRemoveWorkspace).toHaveBeenCalledExactlyOnceWith("D:/gone");
 });
 
-// PR #9826: returning from a pending browse must not gate the new-task workspace page.
 it.each([false, true])("separates directory reads from workspace loading (%s)", workspaceLoading => {
   render({ page: "workspace", loading: true, workspaceLoading });
   click("workspaceDialogueOption"); click("workspaceProjectOption"); click("workspaceBrowseOption");
@@ -283,7 +277,6 @@ it.each([false, true])("separates directory reads from workspace loading (%s)", 
   expect(props.onBrowse).toHaveBeenCalledTimes(workspaceLoading ? 0 : 1);
 });
 
-// A blocked drag has already collapsed SheetSurface before it calls onClose.
 it("restores the surface after a busy drag-dismiss and retains the failure retry", () => {
   render({ page: "directory", busy: true });
   const mounts = surface.mounts;

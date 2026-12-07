@@ -1,5 +1,3 @@
-// Compiled with the real helper and DESKTOP_INPUT_TEST. Never posts OS events
-// or requests permissions: these assertions inspect constructed CGEvents only.
 for down in [true, false] {
   keys = []
   let desktop = makeKeyEvent(103, down)!
@@ -18,7 +16,6 @@ for down in [true, false] {
 
   keys = []
   precondition(!makeKeyEvent(0, down)!.flags.contains(.maskCommand), "Released modifiers must clear")
-  // Simulate flags left in the sending source by earlier F11 / arrow events.
   letter.flags.formUnion([.maskSecondaryFn, .maskNumericPad, .maskControl])
   configureKeyFlags(letter, 0, down)
   precondition(letter.flags.intersection([.maskSecondaryFn, .maskNumericPad, .maskControl, .maskCommand, .maskShift]).isEmpty,
@@ -50,8 +47,6 @@ for phase in [0, 1, 2, 0] {
   precondition(wheelGate.swallowed.isEmpty)
 }
 
-// 代输入 live view: decisions only, nothing is posted. A window id and pid that
-// cannot exist stand in for a window that is gone or an app that is not focused.
 do {
   let absent = HandoffConfine(window: 0xFFFF_FFF0, pid: 99_999_999)
   keys = []; buttons = []; location = CGPoint(x: 40, y: 50)
@@ -73,8 +68,6 @@ do {
   precondition(confined(["kind": "wheel"], absent) == nil)
   keys = []
 }
-// #8640 native/guard: real production AX/CG association, no OS reads or input.
-// Existing confinement cases did not cover concurrent auxiliary windows or equal frames.
 do {
   let main: [Double] = [0, 0, 800, 600]
   let bubble: [Double] = [10, 10, 250, 100]
@@ -99,7 +92,6 @@ do {
 }
 print("native window confinement passed")
 
-// 代输入 scan-to-sign-in: a code drawn into a larger picture is found, with its content and place.
 do {
   let filter = CIFilter(name: "CIQRCodeGenerator")!
   filter.setValue("https://login.example.com/qr?token=abc".data(using: .utf8), forKey: "inputMessage")
@@ -116,7 +108,6 @@ do {
 }
 print("native qr detection passed")
 
-// Away guard: device noise must not lock a covered Mac; a deliberate press must.
 do {
   var gate = AwayInputGate()
   for type in [CGEventType.keyUp, .leftMouseUp, .rightMouseUp, .otherMouseUp, .mouseMoved, .leftMouseDragged] {
@@ -134,17 +125,14 @@ do {
 }
 print("native away input gate passed")
 
-// Trackpad gestures and Mission Control / media keys must be intercepted by the privacy mask.
 do {
   let mask = privacyEventMask()
   for raw in PrivacyExtraEvent.allRawValues {
     precondition((mask & (CGEventMask(1) << UInt64(raw))) != 0, "Mask must include raw event \(raw)")
   }
-  // Dock fluid swipe (Mission Control / Exposé / Spaces) and navigation swipe trigger presence.
   precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.gesture, gestureType: 23) == (true, true))
   precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.gesture, gestureType: 16) == (true, true))
   precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.gesture, gestureType: 8) == (true, true))
-  // Resting touch (0), generic begin/end (1/2) and 2-finger scroll phase (6) are swallowed without false locking.
   for passive in [Int64(0), 1, 2, 6] {
     precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.gesture, gestureType: passive) == (true, false))
   }
@@ -155,12 +143,9 @@ do {
                  PrivacyExtraEvent.smartMagnify, PrivacyExtraEvent.quickLook, PrivacyExtraEvent.pressure] {
     precondition(PrivacyExtraEvent.classify(rawType: active) == (true, true))
   }
-  // Aux-control hardware keys (F3 Mission Control, F4 Launchpad, media) swallow & trigger on key-down only.
   precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.systemDefined, systemSubtype: 8, systemData1: 0x0A00) == (true, true))
   precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.systemDefined, systemSubtype: 8, systemData1: 0x0B00) == (true, false))
-  // Non-key system events (e.g. lid/power subtype 1) pass through untouched.
   precondition(PrivacyExtraEvent.classify(rawType: PrivacyExtraEvent.systemDefined, systemSubtype: 1, systemData1: 0x0A00) == (false, false))
-  // Passive pointer moves are swallowed while armed/draining (blocking Hot Corners) but reach the confirm dialog.
   var moveGate = PrivacyInputGate()
   precondition(moveGate.consume(physical: true, press: nil, down: false, trigger: false, swallowPassive: true) == (true, false))
   moveGate.phase = 1

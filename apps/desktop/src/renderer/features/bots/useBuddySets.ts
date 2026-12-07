@@ -13,7 +13,6 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 
 export type BuddySetsStatus = BuddySetsReadResult['status'];
-/** A change may name the request it belongs to; resubmission replaces that request's intent. */
 export type BuddySetsChange = ((current: BuddySetsState) => BuddySetsState) & {
   requestId?: string;
 };
@@ -42,7 +41,6 @@ interface PendingIntent {
 
 interface PendingSave {
   ownerId: string;
-  /** Ordered, replayable intents; one named request owns at most one intent. */
   intents: PendingIntent[];
 }
 
@@ -59,7 +57,6 @@ function composePending(intents: readonly PendingIntent[]): BuddySetsChange {
   return (current) => intents.reduce((state, intent) => intent.change(state), current);
 }
 
-/** One pending slot per owner; a named request replaces its own intent in place. */
 function mergePending(prior: PendingSave | null, ownerId: string, change: BuddySetsChange): PendingSave {
   if (!prior || prior.ownerId !== ownerId) {
     return { ownerId, intents: [{ change, requestId: change.requestId }] };
@@ -81,13 +78,6 @@ function mergePending(prior: PendingSave | null, ownerId: string, change: BuddyS
   };
 }
 
-/**
- * 本机、按账号的「伙伴集」展示偏好。切换账号重新读取,不入伙伴资料、不跨电脑同步。
- * 存储记录是唯一 owner:每次保存前重读一次,storage 事件负责同步其它窗口;
- * 未确认读成功或写入未提交时都不把乐观状态当成已保存(engineering-conventions.md §8.2)。
- * 一个账号只保留一份有序的待重放意图:同一命名请求只替换自己的意图,
- * 取消命名请求只撤销该请求的意图,其它待提交修改仍按原顺序重放。
- */
 export function useBuddySets(): BuddySetsHookResult {
   const { dataOwnerId } = useAuth();
   const [snapshot, setSnapshot] = useState<Snapshot>(() => readSnapshot(dataOwnerId));
@@ -96,14 +86,10 @@ export function useBuddySets(): BuddySetsHookResult {
   const attemptSave = useCallback((ownerId: string | null, change: BuddySetsChange, replay = false): boolean => {
     if (!ownerId) return false;
     const prior = pendingSave.current?.ownerId === ownerId ? pendingSave.current : null;
-    // Replay already owns the full ordered intent list; the change argument is
-    // only a fallback when an older caller retries without a pending slot.
     const pending = replay
       ? prior ?? { ownerId, intents: [{ change, requestId: change.requestId }] }
       : mergePending(prior, ownerId, change);
     const composite = composePending(pending.intents);
-    // Another window may have written since this hook last rendered: apply the
-    // whole composite to the record on disk, never to a stale React snapshot.
     const stored = readBuddySetsResult(ownerId);
     if (stored.status !== 'ready') {
       pendingSave.current = pending;
@@ -112,7 +98,6 @@ export function useBuddySets(): BuddySetsHookResult {
     }
     const next = normalizeBuddySets(composite(stored.state));
     if (writeBuddySets(ownerId, next)) {
-      // Clear pending only after the full composite has been committed.
       pendingSave.current = null;
       setSnapshot({ state: next, status: 'ready', saveFailed: false });
       return true;
@@ -129,8 +114,6 @@ export function useBuddySets(): BuddySetsHookResult {
       ? pendingSave.current
       : null;
     setSnapshot({ ...next, saveFailed: pending !== null });
-    // A successful read retry is also a save retry: replay the same composite
-    // intent against the freshest record instead of restoring the old snapshot.
     if (next.status === 'ready' && pending) {
       attemptSave(pending.ownerId, composePending(pending.intents), true);
     }
@@ -166,14 +149,10 @@ export function useBuddySets(): BuddySetsHookResult {
     const intents = pending.intents.filter((intent) => intent.requestId !== requestId);
     if (intents.length === pending.intents.length) return;
     pendingSave.current = intents.length > 0 ? { ownerId: pending.ownerId, intents } : null;
-    // Dismissal never replays or writes; it only drops the canceled intent and
-    // refreshes the visible state from the authoritative stored record.
     const next = readSnapshot(dataOwnerId);
     setSnapshot({ ...next, saveFailed: pendingSave.current !== null });
   }, [dataOwnerId]);
 
-  // Without an account there is no owner-scoped store; never persist or surface
-  // another account's containers. A failed read is not an empty record.
   const safeState = dataOwnerId && snapshot.status === 'ready' ? snapshot.state : emptyBuddySets();
   const saveFailed = snapshot.saveFailed && pendingSave.current?.ownerId === dataOwnerId;
   return [safeState, update, snapshot.status, retry, saveFailed, retrySave, cancel];

@@ -1,8 +1,9 @@
-import { isNativeImBindingChange } from '../../../desktop/src/shared/imClientControl.js';
 import type { HostAssemblyEvent } from './context.js';
-import { isGithubConnectedEvent } from './git-github.js';
+import { createHostNativeOwnerEvents } from './manifest.js';
+
+const requiresNativeOwnerPush = createHostNativeOwnerEvents();
 
 export function requiresNativeOwnerEvent(event: HostAssemblyEvent): boolean {
-  return isGithubConnectedEvent(event) || isNativeImBindingChange(event)
+  return requiresNativeOwnerPush(event)
     || event.type === 'terminal_data' || event.type === 'terminal_exit';
 }

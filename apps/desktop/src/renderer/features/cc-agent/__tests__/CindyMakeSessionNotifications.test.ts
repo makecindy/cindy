@@ -48,9 +48,6 @@ const emitted = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
 ).outputText;
 
-// PR #6196: helper tests cover receipt routing, but cannot catch the sidebar
-// forgetting to call it. Reuse this component's parsed source and run its actual
-// route/focus effects and row-click callback with React, not source assertions.
 const attentionStatements = expanded.body!.statements.filter(statement => {
   if (ts.isVariableStatement(statement)) {
     return statement.declarationList.declarations.some(declaration =>
@@ -112,8 +109,6 @@ function attentionSidebar() {
     viewedSessionSource?: string;
   }) {
     const onSessionClick = consume(...Object.values(bindings), viewedSessionId, viewedSessionSource);
-    // The row is a DOM boundary adapter; its callback and both effects above are
-    // the production ExpandedView code. Receipt payloads stay in helper tests.
     return createElement('button', { onClick: () => onSessionClick(clickedSessionId) }, 'Open task');
   }
   return { Component: SidebarAttention, clearAttention };
@@ -170,8 +165,6 @@ function dispatcher(local: NotificationSession[], remote: NotificationSession[] 
 }
 
 describe('disabled Make notification dispatch', () => {
-  // #6754 / unit: run the production sidebar callback to protect the event ID
-  // through each local dispatch branch, including the async hidden-bot fallback.
   it.each(['ordinary', 'worker', 'unknown'] as const)('forwards handoff request identity for %s tasks', async route => {
     const options = { inputHandoff: true as const, inputHandoffRequestId: 'request-1' };
     const fire = dispatcher(route === 'unknown' ? [] : [{
@@ -184,9 +177,6 @@ describe('disabled Make notification dispatch', () => {
     expect(send).toHaveBeenCalledExactlyOnceWith(route, expect.any(String), 'needs-reply', expect.objectContaining(options));
   });
 
-  // #9317 / unit: the sidebar callback is the production owner of every session
-  // notification. The alert identity has to survive each local dispatch branch,
-  // including the async hidden-bot fallback, or main never sees it.
   it.each(['ordinary', 'worker', 'unknown'] as const)('forwards the alert identity for %s tasks', async route => {
     const options = { alertEventId: 'turn:100:ask:1' };
     const fire = dispatcher(route === 'unknown' ? [] : [{
@@ -248,10 +238,6 @@ describe('disabled Make notification dispatch', () => {
 });
 
 describe('bot lane notification dispatch', () => {
-  // #10458 / unit: execute the production sidebar callback. Existing helper tests
-  // cover hidden lanes, but a group/channel session already in a list snapshot
-  // bypassed that fallback and emitted an extra external task notification.
-  // Island errors/approvals are owned independently by the main-process service.
   it.each((['group', 'channel'] as const).flatMap(role =>
     (['local', 'archived', 'remote'] as const).flatMap(location =>
       (['done', 'error', 'needs-reply'] as const).map(kind => ({ role, location, kind })),
@@ -364,9 +350,6 @@ describe('Orca Worker notification dispatch', () => {
   });
 
   it('preserves interaction and error alerts for a remote row with only a Lead link', () => {
-    // The list may have a Lead link before its authoritative role is loaded.
-    // This callback consumes maker events, not the sidebar activity mirror,
-    // so an incomplete role projection must not acquire a new blanket veto.
     const fire = dispatcher([], [{
       id: 'unresolved-role', title: 'Remote task', source: 'desktop',
       deviceLinkDeviceId: 'host', orcaLeadSessionId: 'lead',

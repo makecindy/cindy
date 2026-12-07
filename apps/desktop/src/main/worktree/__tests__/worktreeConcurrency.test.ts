@@ -1,15 +1,3 @@
-/**
- * Test value (engineering-conventions §3.2)
- * Basis: worktree concurrency governance (symlink realpath serialization, per-repo Multibox
- * exclusion with cross-repo concurrency up to MULTIBOX_MAX_CONCURRENCY, non-starving waiter
- * wake-up, and abortable queue waiting).
- * Coverage gap: previous tests enforced a global Multibox cap of 1 across all repos, which
- * allowed one slow 1M-file repo to head-of-line block unrelated lightweight repos.
- * Minimal failing input: two concurrent Multibox ops on distinct repos (must overlap), a third
- * distinct repo (must queue), same-repo symlink alias (must serialize), and a queued same-repo
- * waiter ahead of an eligible distinct-repo waiter when another repo finishes.
- * Tier: unit (temp dir for realpath/symlink only; no git subprocesses or timers >= 100ms).
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -85,11 +73,9 @@ describe('worktreeConcurrency', () => {
       },
     );
 
-    // Wait for async fs.realpath canonicalization and entry into the waiter queue.
     await secondQueued.promise;
     expect(order).toEqual(['first:start']);
 
-    // Releasing queue early unblocks second while first finishes remaining post-queue work.
     releaseFirstQueue();
     await secondEntered.promise;
     await second;
@@ -112,7 +98,6 @@ describe('worktreeConcurrency', () => {
     await fs.mkdir(repoB);
     await fs.mkdir(repoC);
 
-    // Non-Multibox across different repos runs concurrently.
     const aEntered = deferred();
     const bEntered = deferred();
     const releaseBoth = deferred();
@@ -128,8 +113,6 @@ describe('worktreeConcurrency', () => {
     releaseBoth.resolve();
     await Promise.all([nonMbA, nonMbB]);
 
-    // First Multibox op on repoA occupies 1 of 2 global slots: repoA (and its alias)
-    // is busy, while an unrelated repoB is NOT blocked.
     const mbA1Entered = deferred();
     const mbA1Release = deferred();
     const mbA2Queued = deferred();
@@ -156,7 +139,6 @@ describe('worktreeConcurrency', () => {
     expect(await isWorktreeCreationQueueBusy(repoAAlias, true)).toBe(true);
     expect(await isWorktreeCreationQueueBusy(repoB, true)).toBe(false);
 
-    // A second op on repoA (via symlink alias) still serializes even with a free global slot.
     const mbA2 = withMultiboxHeavyOpQueue(
       async () => {
         order.push('a2:start');
@@ -166,7 +148,6 @@ describe('worktreeConcurrency', () => {
     );
     await mbA2Queued.promise;
 
-    // A distinct repoB runs concurrently with repoA without head-of-line blocking.
     const mbB = withMultiboxHeavyOpQueue(
       async () => {
         order.push('b:start');
@@ -178,7 +159,6 @@ describe('worktreeConcurrency', () => {
     );
     await mbBEntered.promise;
 
-    // Now both global slots (repoA + repoB) are full, so a 3rd repo queues.
     expect(isMultiboxHeavyOpQueueBusy()).toBe(true);
     expect(await isWorktreeCreationQueueBusy(repoC, true)).toBe(true);
     expect(await isWorktreeCreationQueueBusy(repoC, false)).toBe(false);
@@ -194,14 +174,11 @@ describe('worktreeConcurrency', () => {
     );
     await mbCQueued.promise;
 
-    // Releasing repoB must wake eligible repoC immediately even though repoA's waiter
-    // (mbA2) is ahead of repoC in the queue while repoA is still active.
     mbBRelease.resolve();
     await mbB;
     await mbCEntered.promise;
     expect(order).toEqual(['a1:start', 'b:start', 'b:end', 'c:start']);
 
-    // Finishing repoA wakes mbA2 once repoA is free (and repoC releases the other slot).
     mbCRelease.resolve();
     await mbC;
     mbA1Release.resolve();
@@ -234,7 +211,6 @@ describe('worktreeConcurrency', () => {
     await expect(third).resolves.toBe('third-ran');
     expect(await isRepoWorktreeQueueBusy(repo)).toBe(false);
 
-    // Same guarantee for Multibox heavy-op queue (test with limit=1 to queue immediately).
     resetWorktreeConcurrencyForTest(1);
     const mbEntered = deferred();
     const mbRelease = deferred();

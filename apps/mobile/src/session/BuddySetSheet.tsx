@@ -17,10 +17,8 @@ import { mobileBuddySetCopy, type BuddySetCandidate } from './buddySetCopy';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 
-/** Create or edit one buddy set: name, membership, delete. Purely local display state. */
 export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onChange, onClose }: {
   visible: boolean;
-  /** null = create a new set. */
   buddySetId: string | null;
   buddySets: BuddySetsState;
   candidates: readonly BuddySetCandidate[];
@@ -34,7 +32,6 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
   const current = buddySets.sets.find((set) => set.buddySetId === buddySetId) ?? null;
   const [name, setName] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
-  /** One terminal Save/Delete per opening, including the mounted exit animation. */
   const submitted = useRef(false);
 
   useEffect(() => {
@@ -50,8 +47,6 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
     const trimmed = name.trim();
     if (!trimmed || atLimit) return;
     submitted.current = true;
-    // The id is generated once, before the state updater runs: a refused create
-    // must not fall back to "the last set", which would edit an existing set.
     const newId = `buddy-set-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const targetId = buddySetId ?? newId;
     const candidateIds = candidates.map((candidate) => candidate.id);
@@ -59,7 +54,6 @@ export function BuddySetSheet({ visible, buddySetId, buddySets, candidates, onCh
       const next = buddySetId
         ? renameBuddySet(state, buddySetId, trimmed)
         : createBuddySet(state, newId, trimmed);
-      // Reconcile only this set: unchecking a buddy must not clear other sets.
       return reconcileBuddySetMembers(next, targetId, candidateIds, selected);
     });
     onClose();

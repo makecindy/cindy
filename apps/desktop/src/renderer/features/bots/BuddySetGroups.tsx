@@ -34,14 +34,6 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { remoteBotKey } from './remoteBotRoster';
 
-/**
- * 「伙伴集」:侧栏「伙伴」段里用户命名、可折叠的展示容器。只收伙伴私聊行,
- * 群聊 / 任务 / Cindy 设备行永远留在平铺区(partitionBuddyRoster 的 kind 守卫)。
- * 点容器里的伙伴仍是原来的私聊路由,不产生新 Session、不改伙伴资料。
- * 文案为稳定 i18n key,12 语言与 glossary 词条由 LQA 助手补(见 PR 说明)。
- */
-
-/** Structural view of a sidebar chat row; the real union is wider (pinned/activityAt). */
 export interface BuddySetChatEntry {
   kind: 'bot' | 'group' | 'cindy';
   bot?: { id: string; name: string; deviceId?: string; deviceName?: string };
@@ -51,11 +43,9 @@ export interface BuddySetChatEntry {
 export interface BuddySetRosterItem<T> extends BuddyRosterRow {
   entry: T;
   name: string;
-  /** Computer name for same-name device-level buddies in the member picker. */
   device?: string;
 }
 
-/** Stable roster key: local buddy id, or host-scoped key for another computer's buddy. */
 export function toBuddySetRosterItem<T extends BuddySetChatEntry>(entry: T): BuddySetRosterItem<T> {
   if (entry.kind === 'group') {
     return { entry, id: `group:${entry.group!.id}`, kind: 'group', name: entry.group!.name };
@@ -72,7 +62,6 @@ export function toBuddySetRosterItem<T extends BuddySetChatEntry>(entry: T): Bud
   };
 }
 
-/** Only same-name device-level buddies need a computer name to stay distinct in the picker. */
 export function labelAmbiguousBuddySetCandidates<T extends BuddySetChatEntry>(
   items: readonly BuddySetRosterItem<T>[],
   deviceLabel: (device: { deviceId: string; name: string }) => string,
@@ -93,7 +82,6 @@ export function labelAmbiguousBuddySetCandidates<T extends BuddySetChatEntry>(
   });
 }
 
-/** Stable i18n keys resolved from all supported Desktop locales. */
 export function buddySetCopy(t: TFunction) {
   return {
     new: t('bots.buddySets.new'),
@@ -117,7 +105,6 @@ export function buddySetCopy(t: TFunction) {
   };
 }
 
-/** Renders only the set containers; flat rows stay in the section's existing list. */
 export function BuddySetGroups<T extends BuddySetChatEntry>({
   groups, candidates, buddySets, renderEntry, onChange, onNewSet, onRename,
 }: {
@@ -140,9 +127,6 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
       {groups.map(({ set, rows }) => {
         const collapsed = set.collapsed === true;
         const Chevron = collapsed ? ChevronRight : ChevronDown;
-        // One set-scoped label feeds both the accessible name and the visible Tip:
-        // with several sets, a generic "Buddy set actions" cannot tell a screen
-        // reader user which set the fold or the action menu belongs to.
         const actionsLabel = `${set.name}, ${copy.actions}`;
         return (
           <div key={`buddy-set:${set.buddySetId}`} data-buddy-set-id={set.buddySetId}>
@@ -240,7 +224,6 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
   );
 }
 
-/** Name dialog for creating or renaming a buddy set (Radix Dialog + standard controls). */
 export interface BuddySetNameDialogFailure {
   message: string;
   retryLabel: string;
@@ -249,18 +232,14 @@ export interface BuddySetNameDialogFailure {
 export function BuddySetNameDialog({ open, initialName, failure, onOpenChange, onSubmit, onCloseAutoFocus }: {
   open: boolean;
   initialName: string;
-  /** A local read/write failure stays visible and actionable inside the modal. */
   failure?: BuddySetNameDialogFailure | null;
   onOpenChange: (open: boolean) => void;
   onSubmit: (name: string) => boolean | void;
-  /** The controlled dialog has no trigger, so the caller restores the opener. */
   onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { t } = useTranslation();
   const copy = buddySetCopy(t);
   const [name, setName] = useState(initialName);
-  // The caller keeps a stable key for "new", so remounting is not enough to
-  // clear the previous draft: reset it whenever a new request opens.
   useEffect(() => { if (open) setName(initialName); }, [open, initialName]);
   const save = () => {
     const trimmed = name.trim();
@@ -274,8 +253,6 @@ export function BuddySetNameDialog({ open, initialName, failure, onOpenChange, o
           className="modal-panel fixed inset-0 z-[71] m-auto flex h-fit max-h-[85vh] w-[min(400px,calc(100vw-32px))] flex-col gap-3 p-4 outline-none"
           onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
-            // Escape during CJK composition only cancels the candidate; the
-            // naming draft and its pending request must stay open.
             if (event.isComposing || event.keyCode === 229) event.preventDefault();
           }}
           onCloseAutoFocus={onCloseAutoFocus}

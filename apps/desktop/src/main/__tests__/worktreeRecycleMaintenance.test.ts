@@ -75,9 +75,6 @@ function record(sessionId = 'owner', nextAttemptAt = 0): WorktreeRecycleRecord {
   };
 }
 
-// PR #6898 startup responsiveness: existing real-Git tests cover which snapshots may be
-// deleted, but not large metadata batches or a slow Git process. Exercise the production
-// sweep and Git adapter with in-memory records/refs (unit tier), without timing thresholds.
 describe('startup recovery snapshot cleanup', () => {
   let refs: Map<string, string>;
   const saved = (id: string, phase: WorktreeRecycleRecord['phase'] = 'removed'): WorktreeRecycleRecord => ({
@@ -115,7 +112,7 @@ describe('startup recovery snapshot cleanup', () => {
     const rows = Array.from({ length: count }, (_, i) => {
       const id = `owner-${i}`;
       const item = saved(id);
-      state.records.push(item, { ...item }); // Current and historical copies of the same ref.
+      state.records.push(item, { ...item });
       refs.set(item.snapshot!.ref, item.snapshot!.commit);
       return { ...deleted(id), get id() { idReads++; return id; } };
     });
@@ -176,7 +173,6 @@ describe('startup recovery snapshot cleanup', () => {
     });
     expect(await releaseObsoleteRecoverySnapshots(async () => [], () => true, async () => true)).toBe(1);
     expect([...refs.keys()]).toEqual([state.records[0].snapshot!.ref]);
-    // Assert outside the adapter's catch: a missing timeout must not masquerade as a Git error.
     for (const [, , options] of git.mock.calls) {
       expect(options?.timeoutMs).toBeGreaterThan(0);
       expect(options?.timeoutMs).toBeLessThanOrEqual(1_000);
@@ -264,34 +260,26 @@ describe('startup recovery snapshot cleanup', () => {
     };
 
     state.records = [
-      // 1. Eligible: removed in history + current root, owner deleted in all DBs.
       withArchive('deleted', 'removed', 'deleted.tar.gz.enc'),
       withArchive('deleted', 'removed', 'deleted.tar.gz.enc'),
       withArchive('also-deleted', 'removed', 'also-deleted.tar.gz.enc'),
-      // 2. Eligible: history removed + current root restored for the exact same (id, generation, owner).
       withArchive('restored', 'removed', 'restored.tar.gz.enc'),
       withArchive('restored', 'restored', 'restored.tar.gz.enc'),
-      // 3. Ineligible (mixed owners sharing one archive): owner-a is restored, owner-b is archived.
       withArchive('mix-a', 'restored', 'shared-mixed.tar.gz.enc', 'gen-a', 'owner-a'),
       withArchive('mix-b', 'removed', 'shared-mixed.tar.gz.enc', 'gen-b', 'owner-b'),
-      // 4. Ineligible: discardedSnapshot does NOT authorize deleting archive of an archived owner.
       discardedSnapRecord,
-      // 5. Ineligible (path reused by newer generation): history has gen-1 (archived owner), root has gen-2 restored.
       withArchive('reused', 'removed', 'reused-path.tar.gz.enc', 'gen-1', 'archived-gen1-owner'),
       {
         ...withArchive('reused', 'restored', 'reused-path.tar.gz.enc', 'gen-2', 'other-gen2-owner'),
         archive: undefined,
       },
-      // 6. Ineligible (older generation explicitly kept in history): even if gen-1 owner is deleted and root is gen-2 restored.
       olderKeptHistoryRecord,
       {
         ...withArchive('kept-slot', 'restored', 'history-kept.tar.gz.enc', 'gen-2', 'other-gen2-owner'),
         archive: undefined,
       },
-      // 7. Ineligible: history removed + current root restoring.
       withArchive('restoring', 'removed', 'restoring.tar.gz.enc'),
       withArchive('restoring', 'restoring', 'restoring.tar.gz.enc'),
-      // 8. Ineligible (concurrent race): initially removed + deleted owner, transitions to restoring before lock acquired.
       withArchive('raced', 'removed', 'raced.tar.gz.enc'),
       withArchive('late-original', 'restored', 'late-path.tar.gz.enc'),
     ];
@@ -299,8 +287,6 @@ describe('startup recovery snapshot cleanup', () => {
     lockHook.mockImplementation((lockedPath) => {
       if (lockedPath.endsWith(`${path.sep}raced`)) {
         state.records.push(withArchive('raced', 'restoring', 'raced.tar.gz.enc'));
-        // A safely restored reference still cannot authorize deletion if its
-        // physical path appeared after the batch chose its lock set.
         state.records.push(withArchive('late-new-path', 'restored', 'late-path.tar.gz.enc'));
       }
     });
@@ -320,7 +306,6 @@ describe('startup recovery snapshot cleanup', () => {
 
     const readRows = vi.fn(async () => rows);
     expect(await releaseObsoleteRecoverySnapshots(readRows)).toBe(3);
-    // One prefilter and one lock-held recheck, including both deleted owners.
     expect(fullJournal).toHaveBeenCalledTimes(2);
     expect(readRows).toHaveBeenCalledTimes(2);
     expect([...presentArchives].sort()).toEqual([
@@ -361,8 +346,6 @@ describe('durable worktree maintenance', () => {
   });
   afterEach(() => { maintenance.stop(); stopWorktreeRecycleMaintenance(); vi.useRealTimers(); });
 
-  // Startup must settle before optional audit/cleanup even begins; events cannot shorten
-  // the grace. Fake time makes a slow/failing maintenance job deterministic in the unit tier.
   it('returns during the startup grace without scanning and coalesces repeated starts and events', async () => {
     const onReady = vi.fn(async () => {});
     maintenance.options.onReady = onReady;
@@ -427,8 +410,6 @@ describe('durable worktree maintenance', () => {
     await maintenance.start();
     expect(closeAndRecycle).toHaveBeenCalledOnce();
   });
-  // Older clients paused every request in a ~1M-file repository on oversized Git listings, some
-  // after already spending the archive retry. Minimal input: that record, pending with no snapshot.
   it('retries a pre-snapshot generic failure once more after an older client spent the archive retry', async () => {
     const paused = { state: 'paused' as const, failures: 3, failedWorkMs: 2_000 };
     state.records = [{ ...record(), reason: 'recycle-failed', attempts: 3, retryPolicy: paused, legacyArchiveRetry: true }];
@@ -543,7 +524,6 @@ describe('durable worktree maintenance', () => {
       expect(state.records[1].deviceIdDriftRetry).toBeUndefined();
       expect(state.records[1].retryPolicy?.state).toBe('paused');
 
-      // One-shot budget: a second restart does not loop if it paused again.
       maintenance.stop();
       maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
       await maintenance.start();
@@ -553,8 +533,6 @@ describe('durable worktree maintenance', () => {
     }
   });
 
-  // Historical pre-snapshot recycle-failed pauses in sparse-checkout or submodule repositories
-  // get one fresh budget on startup after verifying on disk, while ordinary repos stay paused.
   it('unpauses historical recycle-failed pauses once for sparse-checkout or submodule worktrees only', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sparse-sub-migrate-'));
     try {
@@ -613,7 +591,6 @@ describe('durable worktree maintenance', () => {
       expect(state.records[2].sparseOrSubmoduleRetry).toBeUndefined();
       expect(state.records[2].retryPolicy?.state).toBe('paused');
 
-      // One-shot budget: a second restart does not loop if recycling pauses again.
       maintenance.stop();
       maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
       await maintenance.start();
@@ -623,9 +600,6 @@ describe('durable worktree maintenance', () => {
     }
   });
 
-  // Requests paused before recycling could finish purged temporary folders (ENOENT on the lost
-  // .git, archive retry already spent) stayed paused for good. Unit: real folders, in-memory
-  // journal; minimal input is that record whose directory now holds only empty folders.
   it('retries an emptied worktree once and relabels a missing-Git pause with a surviving file without retrying it', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-emptied-tree-migrate-'));
     try {
@@ -663,7 +637,6 @@ describe('durable worktree maintenance', () => {
       });
       expect(await fs.readFile(path.join(filledPath, 'draft.txt'), 'utf8')).toBe('uncommitted');
 
-      // One-shot budget: a later start does not loop if recycling pauses again.
       maintenance.stop();
       maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
       await maintenance.start();
@@ -673,8 +646,6 @@ describe('durable worktree maintenance', () => {
     }
   });
 
-  // Unit: automatic recycling must distinguish adjacent NTFS IDs even though
-  // old Number stats collapsed them. Equal identities from filesystems with no birthtime still work.
   it('rejects rounded legacy identities for recycling and keeps exact equality without birthtime', async () => {
     const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-directory-identity-'));
     try {

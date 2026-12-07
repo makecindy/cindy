@@ -6,12 +6,6 @@ import ts from 'typescript';
 import { expect, it } from 'vitest';
 import { shouldReplaceListWithSearchResults } from '@/session/conversationSearch';
 
-// Unit regression, PR #10674: execute Home's production ListEmptyComponent JSX.
-// The search hook tests never render this branch. Minimal failure: an indexed
-// search excludes a locally matching pinned task; no-results must remain visible.
-// The full Home requires native navigation/store providers; isolate this render
-// expression as deviceDetailProjectHeaderLayout does, without copying its JSX.
-// Single-file validation: 2.21s; the search+ready+pinned case fails before the fix.
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -42,8 +36,6 @@ it.each([
   ['', 'idle', false, '<p>no matching tasks</p>'],
   ['', 'idle', false, '', true],
 ].flatMap(row => ['tasks', 'inbox'].map(mode => [mode, ...row] as const)))('renders mode=%s query=%s status=%s with pinned=%s', (taskListMode, searchQuery, status, pinned, expected, deviceSections) => {
-  // The presentation is now selected before content filtering. Give the other mode the
-  // opposite pin state to keep catching leaks from the ordinary list into the inbox.
   const filteredHome = new Function('taskListMode', 'home', 'inboxHome', 'return ' + displaySource)(
     taskListMode, { pinned: (taskListMode === 'tasks' ? pinned : !pinned) ? [{}] : [] },
     { pinned: (taskListMode === 'inbox' ? pinned : !pinned) ? [{}] : [] },
