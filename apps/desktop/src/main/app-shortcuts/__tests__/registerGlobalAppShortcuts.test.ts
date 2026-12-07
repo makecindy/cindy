@@ -1,113 +1,153 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppShortcutId, AppShortcutOverrides } from '../../../shared/appShortcuts';
-import { getEffectiveAppShortcuts } from '../../../shared/appShortcuts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppShortcutOverrides } from '../../../shared/appShortcuts';
+import { getAppShortcutStore, registerAppShortcutIpc } from '../index';
 import { registerGlobalAppShortcuts } from '../registerGlobalAppShortcuts';
 
-const state = vi.hoisted(() => ({
+const native = vi.hoisted(() => ({
   keys: new Map<string, () => void>(),
-  overrides: {} as AppShortcutOverrides,
-  recording: false,
-  settingsChanged: undefined as (() => void) | undefined,
-  recordingChanged: undefined as (() => void) | undefined,
-  reportFailures: vi.fn(),
+  invoke: vi.fn(),
+  on: vi.fn(),
+  directory: '',
 }));
-
 vi.mock('electron', () => ({
+  app: { getPath: () => native.directory },
+  BrowserWindow: { getAllWindows: () => [] },
+  ipcMain: { handle: native.invoke, on: native.on },
   globalShortcut: {
     register(key: string, callback: () => void) {
-      if (state.keys.has(key)) return false;
-      state.keys.set(key, callback);
+      if (native.keys.has(key)) return false;
+      native.keys.set(key, callback);
       return true;
     },
-    unregister: (key: string) => state.keys.delete(key),
+    unregister: (key: string) => native.keys.delete(key),
   },
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
-vi.mock('../index.js', () => {
-  return {
-    getAppShortcutStore: () => ({
-      getEffectiveCombos: (id: AppShortcutId) =>
-        getEffectiveAppShortcuts(state.overrides, 'win32').get(id) ?? [],
-      subscribe: (fn: () => void) => {
-        state.settingsChanged = fn;
-        return () => { state.settingsChanged = undefined; };
-      },
-    }),
-    isAppShortcutRecordingActive: () => state.recording,
-    subscribeAppShortcutRecording: (fn: () => void) => {
-      state.recordingChanged = fn;
-      return () => { state.recordingChanged = undefined; };
-    },
-    setGlobalShortcutRegistrationFailures: state.reportFailures,
-  };
-});
+vi.mock('../../linuxX11Session.js', () => ({ isLinuxX11Session: () => true }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
 
 function key(code: string) {
   return { code, ctrl: false, alt: false, meta: false, shift: false };
 }
+let setBinding: (event: object, id: string, combo: ReturnType<typeof key> | null) => unknown;
+let setRecording: (event: object, active: boolean) => void;
+let getBindings: (event: object) => void;
+function setOverride(id: string, code: string | null) {
+  return setBinding({}, id, code === null ? null : key(code));
+}
+function record(active: boolean) {
+  setRecording({ sender: { once: vi.fn() } }, active);
+}
+function snapshot(): { overrides: AppShortcutOverrides; globalFailures: string[] } {
+  const event = { returnValue: undefined };
+  getBindings(event);
+  return event.returnValue!;
+}
+function disk() {
+  return JSON.parse(fs.readFileSync(path.join(native.directory, 'app-shortcuts.v1.json'), 'utf8')).overrides;
+}
 
-// Unit: the OS owns a single callback per accelerator. Rebinding two global
-// actions in one snapshot or recording their existing key used to be untested.
+// Unit: exercise the same IPC mutations and reads as the recorder with a real
+// preference file. The fake OS holds one callback per key, like Electron.
 describe('desktop global shortcuts', () => {
   const showMainWindow = vi.fn();
   const captureRegion = vi.fn();
   let stop: (() => void) | undefined;
+  beforeAll(() => {
+    registerAppShortcutIpc();
+    setBinding = native.invoke.mock.calls.find(([channel]) => channel === 'app-shortcuts:set-override')![1];
+    setRecording = native.on.mock.calls.find(([channel]) => channel === 'app-shortcuts:set-recording')![1];
+    getBindings = native.on.mock.calls.find(([channel]) => channel === 'app-shortcuts:get')![1];
+  });
   beforeEach(() => {
     vi.stubEnv('XDT_DISABLE_GLOBAL_SHORTCUTS', '');
-    vi.clearAllMocks();
-    state.keys.clear();
-    state.overrides = { 'region-screenshot': key('F18') };
-    state.recording = false;
+    native.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-shortcut-'));
+    native.keys.clear();
+    showMainWindow.mockClear();
+    captureRegion.mockClear();
+    getAppShortcutStore().resetAll();
+    setOverride('region-screenshot', 'F18');
   });
   afterEach(() => {
+    record(false);
     stop?.();
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    fs.rmSync(native.directory, { recursive: true, force: true });
   });
 
-  it('claims no show key by default, releases recordings, and routes both keys after a swap', () => {
+  it('claims no show key by default, releases recordings, and routes both keys after a host swap', async () => {
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
-    expect([...state.keys.keys()]).toEqual(['F18']);
-    state.overrides['show-main-window'] = key('F17');
-    state.settingsChanged!();
-    state.keys.get('F17')!();
+    expect([...native.keys.keys()]).toEqual(['F18']);
+    setOverride('show-main-window', 'F17');
+    native.keys.get('F17')!();
     expect(showMainWindow).toHaveBeenCalledTimes(1);
-
-    state.recording = true;
-    state.recordingChanged!();
-    expect(state.keys.size).toBe(0);
-    state.recording = false;
-    state.recordingChanged!();
-    expect(state.keys.get('F17')).toBe(showMainWindow);
-    state.overrides = { 'show-main-window': key('F18'), 'region-screenshot': key('F17') };
-    state.settingsChanged!();
-    state.keys.get('F18')!();
-    state.keys.get('F17')!();
+    record(true);
+    expect(native.keys.size).toBe(0);
+    record(false);
+    expect(native.keys.has('F17')).toBe(true);
+    await getAppShortcutStore().commitHost(
+      { 'show-main-window': key('F18'), 'region-screenshot': key('F17') },
+      ['show-main-window', 'region-screenshot'], {},
+    );
+    native.keys.get('F18')!();
+    native.keys.get('F17')!();
     expect(showMainWindow).toHaveBeenCalledTimes(2);
     expect(captureRegion).toHaveBeenCalledTimes(1);
-
-    state.overrides['show-main-window'] = null;
-    state.settingsChanged!();
-    expect([...state.keys.keys()]).toEqual(['F17']);
+    setOverride('show-main-window', null);
+    expect([...native.keys.keys()]).toEqual(['F17']);
     stop();
-    expect(state.keys.size).toBe(0);
-    expect(state.settingsChanged).toBeUndefined();
-    expect(state.recordingChanged).toBeUndefined();
+    expect(native.keys.size).toBe(0);
   });
 
-  it('reports occupied keys independently and clears a failed binding without releasing its owner', () => {
+  it('reports occupied saved keys independently without releasing another owner', () => {
     const otherApp = vi.fn();
-    state.keys.set('F17', otherApp);
-    state.keys.set('F18', otherApp);
-    state.overrides['show-main-window'] = key('F17');
+    setOverride('show-main-window', 'F17');
+    native.keys.set('F17', otherApp);
+    native.keys.set('F18', otherApp);
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
-    expect(state.reportFailures).toHaveBeenLastCalledWith(expect.arrayContaining(['show-main-window', 'region-screenshot']));
+    expect(snapshot().globalFailures).toEqual(['region-screenshot', 'show-main-window']);
+    setOverride('region-screenshot', null);
+    expect(snapshot().globalFailures).toEqual(['show-main-window']);
+    setOverride('show-main-window', null);
+    expect(snapshot().globalFailures).toEqual([]);
+    expect([...native.keys.values()]).toEqual([otherApp, otherApp]);
+  });
 
-    state.overrides['region-screenshot'] = null;
-    state.settingsChanged!();
-    expect(state.reportFailures).toHaveBeenLastCalledWith(['show-main-window']);
-    state.overrides['show-main-window'] = null;
-    state.settingsChanged!();
-    expect(state.reportFailures).toHaveBeenLastCalledWith([]);
-    expect([...state.keys.values()]).toEqual([otherApp, otherApp]);
+  it.each([false, true])('retains the old key and file on rejected rebind (recording=%s)', recording => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    setOverride('show-main-window', 'F17');
+    const otherApp = vi.fn();
+    native.keys.set('F20', otherApp);
+    record(recording);
+    expect(() => setOverride('show-main-window', 'F20')).toThrow('APP_SHORTCUT_UNAVAILABLE');
+    expect(snapshot().overrides['show-main-window']).toEqual(key('F17'));
+    expect(disk()['show-main-window']).toEqual(key('F17'));
+    expect(native.keys.get('F20')).toBe(otherApp);
+    record(false);
+    native.keys.get('F17')!();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+  });
+
+  it('releases a tentative key on disk failure, then holds the successful key through recorder cleanup', () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    setOverride('show-main-window', 'F17');
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+    expect(() => setOverride('show-main-window', 'F19')).toThrow('APP_SHORTCUTS_WRITE_FAILED');
+    expect(disk()['show-main-window']).toEqual(key('F17'));
+    expect(native.keys.has('F19')).toBe(false);
+    native.keys.get('F17')!();
+    record(true);
+    setOverride('show-main-window', 'F19');
+    const reserved = native.keys.get('F19')!;
+    reserved();
+    expect(showMainWindow).toHaveBeenCalledTimes(1);
+    record(false);
+    expect(native.keys.get('F19')).toBe(reserved);
+    native.keys.get('F19')!();
+    expect(showMainWindow).toHaveBeenCalledTimes(2);
+    expect(native.keys.has('F17')).toBe(false);
   });
 });

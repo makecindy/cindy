@@ -5574,7 +5574,7 @@ if (app.isPackaged) {
   void healWindowsShortcuts();
 }
 
-const createWindow = () => {
+const createWindow = (initialRoute?: '/cc-agent') => {
   let resourceUsagePrewarmTimer: ReturnType<typeof setTimeout> | null = null;
   const platformOptions =
     process.platform === 'darwin'
@@ -6068,9 +6068,9 @@ const createWindow = () => {
   // browser. Whitelist the dev server origin so only true externals leak out.
   // Production loads via file:// which never matches the http(s) check, so the
   // whitelist is a no-op there.
-  const devOrigin = MAIN_WINDOW_VITE_DEV_SERVER_URL
-    ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin
-    : null;
+  const devWindowUrl = MAIN_WINDOW_VITE_DEV_SERVER_URL ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL) : null;
+  if (devWindowUrl && initialRoute) devWindowUrl.hash = initialRoute;
+  const devOrigin = devWindowUrl?.origin ?? null;
   const isInternalUrl = (url: string): boolean => {
     if (!devOrigin) return false;
     try {
@@ -6137,12 +6137,12 @@ const createWindow = () => {
         `did-fail-load code=${errorCode} desc=${errorDescription} url=${validatedURL}`,
       );
       // dev: vite dev server 未就绪 / 短暂竞态 → 定次退避重试,替代永久黑屏。
-      if (MAIN_WINDOW_VITE_DEV_SERVER_URL && devLoadRetries < 5 && !mainWindow.isDestroyed()) {
+      if (devWindowUrl && devLoadRetries < 5 && !mainWindow.isDestroyed()) {
         devLoadRetries += 1;
         const delayMs = 1000 * devLoadRetries;
         rendererGuardLog.info(`retrying loadURL in ${delayMs}ms (attempt ${devLoadRetries}/5)`);
         setTimeout(() => {
-          if (!mainWindow.isDestroyed()) void mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+          if (!mainWindow.isDestroyed()) void mainWindow.loadURL(devWindowUrl.href);
         }, delayMs);
       } else if (personalMonitorEnvironment) {
         personalLoadFailures.set(mainWindow, errorCode);
@@ -6150,8 +6150,8 @@ const createWindow = () => {
     },
   );
 
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+  if (devWindowUrl) {
+    mainWindow.loadURL(devWindowUrl.href);
     // dev-only 启动看门狗:renderer 在模块求值期猝死(stale prebundle 等)时页面不触发
     // did-fail-load,唯一可靠判据是「迟迟没有任何 renderer 侧信号」。存活信号由
     // renderer:log IPC 与 check-environment handler 回调 markAlive()(见 registerIpcHandlers)。
@@ -6166,7 +6166,7 @@ const createWindow = () => {
       rendererBootGuard = null;
     });
   } else {
-    mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
+    mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`), { hash: initialRoute });
   }
 };
 
@@ -6574,7 +6574,12 @@ const registerIpcHandlers = () => {
   initRegionScreenshot();
   onQuit('region-screenshot', stopRegionScreenshot);
   onQuit('global-app-shortcuts', registerGlobalAppShortcuts({
-    showMainWindow: () => { activateMainWindow(); },
+    showMainWindow: () => {
+      if (isQuitting || !startupWindowCreationAllowed) return;
+      // Keep a tray-hidden renderer alive. If the window was destroyed, the
+      // chat index restores the current account's last accessible conversation.
+      if (!activateMainWindow()) createWindow('/cc-agent');
+    },
     captureRegion: () => { void startRegionScreenshot(); },
   }));
 

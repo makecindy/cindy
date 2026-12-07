@@ -19,51 +19,72 @@ export function registerGlobalAppShortcuts(
     ['region-screenshot', handlers.captureRegion],
   ] as const;
   const store = getAppShortcutStore();
-  const registered = new Map<AppShortcutId, string>();
+  // Indexed by accelerator so the candidate and the previous key can both
+  // remain reserved until the settings file has been atomically replaced.
+  const registered = new Map<string, AppShortcutId>();
+
+  function release(accelerator: string): void {
+    globalShortcut.unregister(accelerator);
+    registered.delete(accelerator);
+  }
+
+  function claim(id: AppShortcutId, accelerator: string, perform: () => void): boolean {
+    try {
+      if (globalShortcut.register(accelerator, () => {
+        if (!isAppShortcutRecordingActive()) perform();
+      })) {
+        registered.set(accelerator, id);
+        return true;
+      }
+      log.warn('global shortcut is unavailable', { id, accelerator });
+    } catch (error) {
+      log.warn('global shortcut registration threw', { id, accelerator, error });
+    }
+    return false;
+  }
 
   function sync(): void {
     const desired = new Map<AppShortcutId, string>();
-    const recording = isAppShortcutRecordingActive();
-    if (!recording) {
-      for (const [id] of actions) {
-        const combo = store.getEffectiveCombos(id)[0];
-        const accelerator = combo && comboToElectronAccelerator(combo, process.platform);
-        if (accelerator) desired.set(id, accelerator);
-      }
+    for (const [id] of actions) {
+      const combo = store.getEffectiveCombos(id)[0];
+      const accelerator = combo && comboToElectronAccelerator(combo, process.platform);
+      if (accelerator) desired.set(id, accelerator);
     }
     // Release both old keys before attempting a swap from one settings snapshot.
-    for (const [id, accelerator] of registered) {
+    for (const [accelerator, id] of registered) {
       if (desired.get(id) === accelerator) continue;
-      globalShortcut.unregister(accelerator);
-      registered.delete(id);
+      release(accelerator);
     }
-    if (recording) return; // Keep the last conflict report while the recorder owns the keys.
+    if (isAppShortcutRecordingActive()) return;
 
     const failures: AppShortcutId[] = [];
     for (const [id, perform] of actions) {
       const accelerator = desired.get(id);
-      if (!accelerator || registered.has(id)) continue;
-      try {
-        if (globalShortcut.register(accelerator, perform)) {
-          registered.set(id, accelerator);
-          continue;
-        }
-        log.warn('global shortcut is unavailable', { id, accelerator });
-      } catch (error) {
-        log.warn('global shortcut registration threw', { id, accelerator, error });
-      }
-      failures.push(id);
+      if (accelerator && !registered.has(accelerator) && !claim(id, accelerator, perform)) failures.push(id);
     }
     setGlobalShortcutRegistrationFailures(failures);
   }
 
   const unsubscribeStore = store.subscribe(sync);
-  const unsubscribeRecording = subscribeAppShortcutRecording(sync);
+  const unsubscribeRecording = subscribeAppShortcutRecording((active) => {
+    if (active) {
+      for (const accelerator of registered.keys()) release(accelerator);
+    } else {
+      sync();
+    }
+  });
+  store.setShowShortcutReservation((combo) => {
+    const accelerator = comboToElectronAccelerator(combo, process.platform);
+    if (!accelerator) return false;
+    if (registered.get(accelerator) === 'show-main-window') return () => {};
+    if (!claim('show-main-window', accelerator, handlers.showMainWindow)) return false;
+    return () => release(accelerator);
+  });
   sync();
   return () => {
     unsubscribeStore();
     unsubscribeRecording();
-    for (const accelerator of registered.values()) globalShortcut.unregister(accelerator);
-    registered.clear();
+    store.setShowShortcutReservation(undefined);
+    for (const accelerator of registered.keys()) release(accelerator);
   };
 }

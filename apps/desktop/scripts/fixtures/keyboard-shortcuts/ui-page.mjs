@@ -28,6 +28,10 @@ export default {
       }
       await page.mouse.move(0, 0);
       await ui.capture('configured');
+      await edit.click();
+      await page.keyboard.press('Control+Alt+Shift+Y');
+      await row.getByText(await ui.t('settings.shortcuts.errors.globalOccupied')).waitFor();
+      assert.match(await edit.innerText(), /K$/);
       await remove.click();
       assert.ok(await remove.isDisabled());
       return;

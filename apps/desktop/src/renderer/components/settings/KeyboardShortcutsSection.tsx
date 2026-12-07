@@ -271,6 +271,9 @@ export function KeyboardShortcutsSection({
     (err: unknown) => {
       // Decode the IPC envelope so persistence failures never look successful.
       const ipcError = extractIpcError(err);
+      if (ipcError?.code === 'APP_SHORTCUT_UNAVAILABLE') {
+        return t('settings.shortcuts.errors.globalOccupied');
+      }
       return t(
         ipcError?.code === 'INVALID_PARAMS'
           ? 'settings.shortcuts.errors.notBindable'

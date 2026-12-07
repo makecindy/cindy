@@ -42,6 +42,7 @@ export type AppShortcutOverrideRejection =
   | 'system-reserved'
   | 'menu-inexpressible'
   | 'global-unusable'
+  | 'global-unavailable'
   | 'conflict';
 
 export interface AppShortcutStoreOptions {
@@ -65,8 +66,14 @@ export interface AppShortcutStoreOptions {
 export class AppShortcutStore {
   private overrides: AppShortcutOverrides | null = null;
   private readonly changeListeners = new Set<(overrides: AppShortcutOverrides) => void>();
+  private reserveShowShortcut?: (combo: AppShortcutCombo) => false | (() => void);
 
   constructor(private readonly options: AppShortcutStoreOptions) {}
+
+  /** Reserve a new show-window key before saving it. The returned function undoes the reservation on write failure. */
+  setShowShortcutReservation(reserve: typeof this.reserveShowShortcut): void {
+    this.reserveShowShortcut = reserve;
+  }
 
   private hostFile() {
     return createOverrideSettingsFile<Record<string, unknown>>({
@@ -143,7 +150,10 @@ export class AppShortcutStore {
   setOverride(id: unknown, combo: unknown): AppShortcutOverrideRejection | null {
     const reason = this.validateOverride(id, combo, this.load());
     if (reason) return reason;
-    this.replaceOverrides({ ...this.load(), [id as AppShortcutId]: combo === null ? null : normalizeAppShortcutCombo(combo)! });
+    const normalized = combo === null ? null : normalizeAppShortcutCombo(combo)!;
+    const rollback = id === 'show-main-window' && normalized ? this.reserveShowShortcut?.(normalized) : undefined;
+    if (rollback === false) return 'global-unavailable';
+    this.replaceOverrides({ ...this.load(), [id as AppShortcutId]: normalized }, rollback);
     return null;
   }
 
@@ -268,9 +278,14 @@ export class AppShortcutStore {
     return this.overrides;
   }
 
-  private replaceOverrides(next: AppShortcutOverrides): void {
+  private replaceOverrides(next: AppShortcutOverrides, rollbackReservation?: () => void): void {
     // Commit the candidate only after the atomic file replacement succeeds.
-    this.save(next);
+    try {
+      this.save(next);
+    } catch (error) {
+      rollbackReservation?.();
+      throw error;
+    }
     this.overrides = next;
     const snapshot = { ...next };
     this.options.onChanged?.(snapshot);

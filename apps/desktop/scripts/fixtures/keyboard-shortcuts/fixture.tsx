@@ -1,6 +1,7 @@
 import { mountPage } from '../../ui-page/harness';
 import { KeyboardShortcutsSection } from '../../../src/renderer/components/settings/KeyboardShortcutsSection';
 import type { AppShortcutCombo, AppShortcutId, AppShortcutOverrides } from '../../../src/shared/appShortcuts';
+import { createIpcError } from '../../../src/shared/ipc-errors';
 
 mountPage({
   host: (ctx) => {
@@ -16,6 +17,9 @@ mountPage({
         onChanged: (callback: typeof notify) => { notify = callback; },
         setRecording: () => {},
         setOverride: async (id: AppShortcutId, combo: AppShortcutCombo | null) => {
+          if (ctx.case === 'show-main-window' && id === 'show-main-window' && combo?.code === 'KeyY') {
+            throw createIpcError('APP_SHORTCUT_UNAVAILABLE', 'Occupied fixture key');
+          }
           overrides[id] = combo;
           notify(state());
           return state();

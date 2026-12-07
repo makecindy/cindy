@@ -39,6 +39,7 @@ vi.mock('../../appSessionState', () => ({ activeOwnerScopeKey: () => 'owner-a:1'
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../app-shortcuts', () => ({
   getAppShortcutStore: () => ({
+    setShowShortcutReservation: vi.fn(),
     subscribe: () => () => {},
     getEffectiveCombos: (id: string) => id === 'region-screenshot' ? ['screenshot'] : [],
   }),

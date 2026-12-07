@@ -104,7 +104,7 @@ export function registerAppShortcutIpc(): void {
   ipcMain.handle('app-shortcuts:set-override', (_event, id: unknown, combo: unknown) => {
     const rejection = runStoreMutation(() => store.setOverride(id, combo));
     if (rejection) {
-      throwIpcError('INVALID_PARAMS', rejectionMessage(rejection, id));
+      throwIpcError(rejection === 'global-unavailable' ? 'APP_SHORTCUT_UNAVAILABLE' : 'INVALID_PARAMS', rejectionMessage(rejection, id));
     }
     return { overrides: store.getOverrides() };
   });
@@ -165,6 +165,8 @@ function rejectionMessage(rejection: AppShortcutOverrideRejection, id: unknown):
       return 'shortcut combo cannot be expressed as a menu accelerator on macOS';
     case 'global-unusable':
       return 'shortcut combo cannot be used as a system-wide shortcut';
+    case 'global-unavailable':
+      return 'system-wide shortcut could not be registered';
     case 'conflict':
       return 'shortcut combo conflicts with another shortcut in an overlapping scope';
   }
