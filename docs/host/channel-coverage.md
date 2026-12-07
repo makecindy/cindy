@@ -231,8 +231,8 @@
 | `billing:retry-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:reveal-purchased-gift-card` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:send-purchased-gift-card-email` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
-| `binding:list-attached` | invoke | A（伙伴与 IM） | — | 4 | `im/index.ts` |
-| `binding:resolve-session` | invoke | A（伙伴与 IM） | — | 15 | `im/index.ts` |
+| `binding:list-attached` | invoke | contract | — | 4 | `im/index.ts` |
+| `binding:resolve-session` | invoke | contract | — | 15 | `im/index.ts` |
 | `binding:revoke` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `botImConnection:add` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImConnectionRuntime.ts` |
 | `botImConnection:adopt` | invoke | A（伙伴与 IM） | — | 0 | `im/shared/botImPersonalAdoption.ts` |
@@ -743,8 +743,8 @@
 | `maker:agent-resource-settings:set` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:agent-task:stop` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/stopAgentTaskHandler.ts` |
 | `maker:agent:binary-version` | invoke | contract | — | 3 | `maker-ipc/binary-version.ts` |
-| `maker:agent:pi-kernel-install` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/pi-kernel.ts` |
-| `maker:agent:pi-kernel-state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 2 | `maker-ipc/pi-kernel.ts` |
+| `maker:agent:pi-kernel-install` | invoke | contract | — | 0 | `maker-ipc/pi-kernel.ts` |
+| `maker:agent:pi-kernel-state` | invoke | contract | — | 2 | `maker-ipc/pi-kernel.ts` |
 | `maker:agent:status` | invoke | contract | — | 13 | `maker-ipc/statusHandlers.ts` |
 | `maker:android:get-config` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/androidHandlers.ts` |
 | `maker:android:prepare-adb` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/androidHandlers.ts` |

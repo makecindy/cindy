@@ -23,6 +23,7 @@ import { indeterminateSweepRange, presentAndroidUpdate, type AndroidUpdatePresen
 import { androidUpdateSheetFrameWidth } from './androidUpdateSheetLayout';
 import { MobileNoticeBody } from './MobileNoticeBody';
 import { mobileReleaseNotesClient, type MobileReleaseNotes } from './mobileReleaseNotes';
+import { writePreviewedNoticeVersion } from './mobileReleaseNoticeStorage';
 import {
   mobileUpdateNoticeStore,
   registerAndroidUpdateSheetVisibilityReader,
@@ -129,6 +130,26 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
   }, [i18n.language, noticeVersion, version]);
 
   const inProgressPhase = state.phase === 'downloading' || state.phase === 'installing';
+  const persistingPreviewRef = useRef(false);
+  const runAfterPersistingPreview = async (action: () => void | Promise<void>) => {
+    if (persistingPreviewRef.current) return;
+    persistingPreviewRef.current = true;
+    try {
+      if (noticeStatus === 'loaded' && structuredNotice?.version) {
+        // 先等待已预览标记落盘，避免立即拉起安装器/浏览器导致进程被切后台或替换前丢写。
+        await writePreviewedNoticeVersion(structuredNotice.version).catch(() => undefined);
+      }
+    } finally {
+      persistingPreviewRef.current = false;
+    }
+    await action();
+  };
+  const handlePrimaryPress = () => {
+    void runAfterPersistingPreview(() => androidInstaller.retry());
+  };
+  const handleBrowserPress = () => {
+    void runAfterPersistingPreview(() => androidInstaller.browser());
+  };
 
   return (
     <View
@@ -213,7 +234,7 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
             action={{
               busy: view.primary.busy,
               label: t(PRIMARY_COPY[view.primary.label]),
-              onPress: androidInstaller.retry,
+              onPress: handlePrimaryPress,
               tone: 'primary',
               testID: 'update.android.retry',
             }}
@@ -226,7 +247,7 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
       {view.browser ? (
         <Pressable
           accessibilityRole="button"
-          onPress={() => { void androidInstaller.browser(); }}
+          onPress={handleBrowserPress}
           style={({ pressed }) => [styles.browser, pressed && styles.pressed]}
           testID="update.android.browser"
         >

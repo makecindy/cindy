@@ -96,6 +96,11 @@ describe('agent capabilities shared model', () => {
     })?.supportsModelWindowSwitchGuard).toBe(true);
   });
 
+  it.each([undefined, false, true, 'true', 1])('requires a real true for Worker project support: %s', capability => {
+    expect(normalizeMobileAgentCapabilities({ ...desktopCapabilitiesPayload, supportsOrcaWorkerProject: capability })
+      ?.supportsOrcaWorkerProject).toBe(capability === true);
+  });
+
   describe('legacy host model-window guard', () => {
     const pressuredShrink = {
       hostGuardSupported: false,

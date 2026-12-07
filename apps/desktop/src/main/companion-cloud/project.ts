@@ -7,7 +7,8 @@
  * The file and scheduler side is injected (host.ts) so the rules here stay testable.
  */
 import { parseScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
-import { errorCode, type CompanionAutomationRestoreIssue, type CompanionLog } from './types.js';
+import { isUntouchedBundledMemoryReview, LEGACY_REVIEW_CONFIG_ID } from '../maker-ipc/botMemoryTidyMigration.js';
+import { errorCode, type CompanionAutomationRestoreResult, type CompanionLog } from './types.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_PROJECT_CARRYOVER_KEY, COMPANION_PROJECT_RULES_KEY, canonicalJson, type CompanionPreferenceValue,
 } from './uploader.js';
@@ -30,6 +31,8 @@ export interface ProjectAutomationValue extends ProjectAutomationEntry {
 }
 
 export interface CompanionProjectIo {
+  /** True if the legacy check script is missing or still the bundled version. */
+  hasRetiredReviewCheck: (workingDir: string) => Promise<boolean>;
   /** The teammate's project folder when it is a V2 teammate here; null otherwise. */
   projectDir: (botId: string) => Promise<string | null>;
   /** Make the teammate a project here (the V2 upgrade, idempotent) and return its folder. */
@@ -75,7 +78,9 @@ export async function readProjectValues(botId: string, io: CompanionProjectIo, s
     for (const entry of await io.automations(workingDir)) {
       if (!CONFIG_ID.test(entry.config.id)) continue;
       const value: ProjectAutomationValue = { config: entry.config, paused: entry.paused, ...(selfDeviceId ? { originDeviceId: selfDeviceId } : {}) };
-      values.push({ key: `${COMPANION_AUTOMATION_PREFIX}${entry.config.id}`, value });
+      const customReview = entry.config.id === LEGACY_REVIEW_CONFIG_ID
+        && (!isUntouchedBundledMemoryReview(entry.config, null, { botId }) || !await io.hasRetiredReviewCheck(workingDir));
+      values.push({ key: `${COMPANION_AUTOMATION_PREFIX}${entry.config.id}`, value, ...(customReview ? { customReview: true } : {}) });
     }
   } catch { values.push({ key: COMPANION_AUTOMATION_PREFIX, value: null, unread: true }); }
   return values;
@@ -144,19 +149,19 @@ function localRoute(config: ProjectAutomationValue['config'], selfDeviceId: stri
 /**
  * The project's automations from the cloud, by config id: added or updated, paused or resumed to
  * match, removed for a tombstone. Automations only this computer has stay. Idempotent: what is
- * already the same is not written again (the teammate-memory-review the upgrade adds included).
+ * already the same is not written again.
  * One unreadable definition is skipped, never keeps the teammate from arriving.
  */
 export async function applyProjectAutomations(input: {
   botId: string; rows: Array<{ id: string; value: unknown }>; io: CompanionProjectIo;
   selfDeviceId: string | null; assertCurrent: () => void; log?: CompanionLog;
-}): Promise<Map<string, CompanionAutomationRestoreIssue>> {
+}): Promise<Map<string, CompanionAutomationRestoreResult>> {
   const { io } = input;
-  const unrestored = new Map<string, CompanionAutomationRestoreIssue>();
+  const unrestored = new Map<string, CompanionAutomationRestoreResult>();
   const workingDir = await io.prepareProject(input.botId, input.assertCurrent);
   input.assertCurrent();
   const current = new Map((await io.automations(workingDir)).map(entry => [entry.config.id, entry]));
-  async function keepUnrestored(id: string, here: ProjectAutomationEntry | undefined, reason: CompanionAutomationRestoreIssue) {
+  async function keepUnrestored(id: string, here: ProjectAutomationEntry | undefined, reason: CompanionAutomationRestoreResult) {
     // The former local definition may still be active from before a hand-over.
     // Keep the newer cloud value and prevent the old prompt from running here.
     input.assertCurrent();
@@ -176,6 +181,19 @@ export async function applyProjectAutomations(input: {
       await keepUnrestored(id, here, 'configuration');
       input.log?.warn('Buddy automation skipped: unreadable definition');
       continue;
+    }
+    // Compare before normalizing device routing: an explicit route is a customization.
+    if (isUntouchedBundledMemoryReview(arrived.config, null, { botId: input.botId })) {
+      // A stale default must not overwrite a same-id local customization.
+      const localCustom = here && !isUntouchedBundledMemoryReview(here.config, null, { botId: input.botId });
+      const retired = localCustom || await io.hasRetiredReviewCheck(workingDir);
+      input.assertCurrent();
+      if (retired) {
+        if (here && !here.paused && (!localCustom || arrived.paused)) await io.setAutomationPaused(workingDir, id, true);
+        // Keep the source record: its script on the other computer may be customized.
+        unrestored.set(id, 'retired-review');
+        continue;
+      }
     }
     const config = localRoute(arrived.config, input.selfDeviceId);
     // A check command saved on another computer may not exist here: it arrives paused.

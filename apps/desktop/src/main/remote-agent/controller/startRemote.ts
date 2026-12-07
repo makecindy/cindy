@@ -653,6 +653,9 @@ async function prepareAndStartRemoteAgentSession(
           backgroundCommandKind: update.backgroundCommandKind,
           status: update.status,
           title: update.title,
+          // 执行器命令在对话里没有对应的 Bash 调用:命令原文经 description 带给界面(标题是说明)。
+          description: update.command,
+          ...(update.summary ? { summary: update.summary } : {}),
           outputFile: update.outputFile,
         },
       });
@@ -1669,6 +1672,7 @@ async function prepareAndStartRemoteAgentSession(
         },
         listLocalBackgroundTasks: () => executor.listActiveBackgroundTasks(),
         stopLocalBackgroundTask: (taskId) => executor.stopBackgroundTask(taskId),
+        findLocalBackgroundTaskOutputFile: (taskId) => executor.findBackgroundTaskOutputFile(taskId),
         // 仅插件引擎(ACP，如 Antigravity)冷重连时会注入误导性的远端 "server restart" 提示；
         // 内置引擎不需要且保持用户消息原文逐字节不变。说明仅在 send 确认受理后消费，被拒绝/取消时保留给下次重试。
         ...(pluginEngine ? {
