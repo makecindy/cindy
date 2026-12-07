@@ -4066,11 +4066,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             <div
               data-testid="provider-list-scroll"
               className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
-              // 点左栏里的一个供应商时，右栏从智能路由回到供应商。展开/收起分组、行上的菜单、检测到的本机 CLI
-              // (它打开添加向导)不算选中供应商，留在智能路由。
+              // 点左栏里的一个供应商时，右栏从智能路由回到供应商。展开/收起分组、行上的菜单
+              // 不算选中供应商，留在智能路由。
               onClickCapture={(event) => {
                 if ((effectiveRouting || openOnRouting) && !(event.target as HTMLElement).closest(
-                  '[aria-expanded],[aria-haspopup],[data-provider-suggestion]',
+                  '[aria-expanded],[aria-haspopup]',
                 )) {
                   setOpenOnRouting(false);
                   onRoutingChange?.(false);

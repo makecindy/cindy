@@ -1506,6 +1506,7 @@ describe('ProvidersSection — 双栏管理', () => {
     render(React.createElement(MemoryRouter, null, React.createElement(ProvidersSection)));
 
     const add = await screen.findByRole('button', { name: 'settings.providers.addProvider' });
+    expect(window.electronAPI.maker.scanLocalCli).not.toHaveBeenCalled();
     expect(screen.queryByText('settings.providers.detect.groupLabel')).toBeNull();
     expect(screen.queryByText('settings.providers.detect.action')).toBeNull();
     fireEvent.click(add);
