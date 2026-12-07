@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 import { setDataOwnerGeneration } from '../../contexts/dataOwnerGeneration';
 import { useModelImageInputOverride } from '../useModelImageInputOverride';
 
@@ -114,16 +116,33 @@ describe('image input override editor', () => {
       initialProps: { modelId: 'vision' },
     });
     await act(async () => {});
-    let saving!: Promise<void>;
+    let saving!: Promise<boolean>;
     act(() => {
       saving = hook.result.current.setValue(true);
     });
     hook.rerender({ modelId: 'other' });
     await act(async () => {
       pending.resolve(view(true));
-      await saving;
+      await expect(saving).resolves.toBe(true);
     });
     expect(hook.result.current.value).toBeNull();
+    hook.unmount();
+  });
+  it('keeps a committed override successful when its post-save refresh fails', async () => {
+    const pending = deferred<ReturnType<typeof view>>();
+    get.mockResolvedValueOnce(view(null)).mockRejectedValueOnce(new Error('catalog refresh failed'));
+    set.mockReturnValue(pending.promise);
+    const hook = renderHook(() => useModelImageInputOverride(target));
+    await act(async () => {});
+    let saving!: Promise<boolean>;
+    act(() => { saving = hook.result.current.setValue(true); });
+    act(() => changed());
+    await act(async () => {
+      pending.resolve(view(true));
+      await expect(saving).resolves.toBe(true);
+    });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(hook.result.current).toMatchObject({ value: true, loading: false, error: false });
     hook.unmount();
   });
 });
