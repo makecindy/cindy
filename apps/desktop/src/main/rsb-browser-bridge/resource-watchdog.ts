@@ -210,9 +210,13 @@ export class BrowserGuestResourceWatchdog {
         for (const sibling of pidTabs.get(tab.pid) ?? [tab.tabId]) this.deps.notifyRetentionPressure?.(sibling);
         state.alertCooldownTicks = FG_CPU_ALERT_COOLDOWN_TICKS;
       }
-      // Retention is not an unlimited CPU exemption: warn first, then stop a
-      // runaway process after eight consecutive samples at >= 200% CPU.
-      state.emergencyCpuStrikes = retained && cpu >= 200 ? state.emergencyCpuStrikes + 1 : 0;
+      // Emergency enforcement cannot depend on retention acknowledgement:
+      // an uncertain renderer may still guard the guest and reject eviction.
+      if (!retained && cpu >= 200 && state.alertCooldownTicks === 0) {
+        for (const sibling of pidTabs.get(tab.pid) ?? [tab.tabId]) this.deps.notifyCpuAlert(sibling, cpu);
+        state.alertCooldownTicks = FG_CPU_ALERT_COOLDOWN_TICKS;
+      }
+      state.emergencyCpuStrikes = cpu >= 200 ? state.emergencyCpuStrikes + 1 : 0;
       if (state.emergencyCpuStrikes >= 8) {
         if (!killedPids.has(tab.pid)) {
           killedPids.add(tab.pid);
@@ -223,7 +227,7 @@ export class BrowserGuestResourceWatchdog {
         this.states.delete(tab.tabId);
         continue;
       }
-      if (pidForeground.has(tab.pid) || retained) {
+      if (pidForeground.has(tab.pid) || retained || memoryKB >= FG_MEMORY_KILL_KB) {
         state.bgCpuStrikes = 0;
         if (memoryKB >= FG_MEMORY_KILL_KB) {
           // 同 PID 每 tick 至多杀一次:forcefullyCrashRenderer 杀的是整个进程,
@@ -234,7 +238,7 @@ export class BrowserGuestResourceWatchdog {
           }
           killedPids.add(tab.pid);
           this.deps.logger.warn(
-            `resource watchdog killing foreground guest: tab=${tab.tabId} pid=${tab.pid} memoryKB=${memoryKB}`,
+            `resource watchdog killing guest: tab=${tab.tabId} pid=${tab.pid} memoryKB=${memoryKB}`,
           );
           // 先 notice 后 kill:renderer 记下原因,随后的 render-process-gone
           // banner 才能显示"内存过高被终止"而不是笼统的"页面崩溃"。
@@ -275,7 +279,9 @@ export class BrowserGuestResourceWatchdog {
           `resource watchdog evicting background guest (memory): tab=${tab.tabId} memoryKB=${memoryKB}`,
         );
         this.deps.notifyEvict(tab.tabId);
-        this.states.delete(tab.tabId);
+        // Keep emergency strikes until the guest is actually gone, so a lost
+        // or refused eviction acknowledgement cannot grant unlimited immunity.
+        state.bgCpuStrikes = 0;
         continue;
       }
       if (cpu >= BG_CPU_PERCENT) {
@@ -297,7 +303,7 @@ export class BrowserGuestResourceWatchdog {
             `resource watchdog evicting background guest (cpu): tab=${tab.tabId} cpu=${cpu.toFixed(0)}%`,
           );
           this.deps.notifyEvict(tab.tabId);
-          this.states.delete(tab.tabId);
+          state.bgCpuStrikes = 0;
         }
       } else {
         state.bgCpuStrikes = 0;

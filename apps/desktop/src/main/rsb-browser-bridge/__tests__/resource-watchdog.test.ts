@@ -398,6 +398,27 @@ describe('ForegroundTabTracker', () => {
 });
 
 // #16277 unit regression: explicit retention outlives tool pins and task focus.
+it('enforces the hard memory limit even when retention is unconfirmed and eviction is ignored', () => {
+  const h = makeHarness();
+  h.metric.memory.workingSetSize = FG_MEMORY_KILL_KB;
+  h.watchdog.tick();
+  expect(h.notifyKillNotice).toHaveBeenCalledWith('t1');
+  expect(h.guest.crashed).toBe(true);
+});
+
+it.each([0, BG_MEMORY_EVICT_KB])('bounds runaway CPU when ordinary eviction is ignored (memory %i)', (memoryKB) => {
+  const h = makeHarness();
+  h.metric.memory.workingSetSize = memoryKB;
+  h.metric.cpu.percentCPUUsage = 200;
+  for (let tick = 0; tick < 7; tick++) h.watchdog.tick();
+  expect(h.notifyEvict).toHaveBeenCalled();
+  expect(h.notifyCpuAlert).toHaveBeenCalledWith('t1', 200);
+  expect(h.guest.crashed).toBe(false);
+  h.watchdog.tick();
+  expect(h.notifyKillNotice).toHaveBeenCalledWith('t1', 'cpu');
+  expect(h.guest.crashed).toBe(true);
+});
+
 describe('retained guest pressure', () => {
   it('keeps the same guest through four background watchdog ticks and warns once', () => {
     const h = makeHarness();
