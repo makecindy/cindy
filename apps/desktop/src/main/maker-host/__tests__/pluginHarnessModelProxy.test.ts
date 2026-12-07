@@ -138,7 +138,7 @@ describe('pluginHarnessModelProxy', () => {
         codex: {
           baseUrl: 'https://relay.example.com/v1',
           wireProtocol: 'openai-responses',
-          models: [{ id: 'gpt-5', name: 'GPT-5' }],
+          models: [{ id: 'gpt-5', name: 'GPT-5', contextWindow: 100_000, maxOutputTokens: 16_000 }],
         },
       },
     };
@@ -173,6 +173,12 @@ describe('pluginHarnessModelProxy', () => {
     );
     expect(customRoute.upstreamBaseUrl).toBe('https://relay.example.com/v1');
     expect(customRoute.upstreamModelId).toBe('gpt-5');
+    expect(customRoute).toMatchObject({ contextWindow: 100_000, maxOutputTokens: 16_000 });
+    const freeform = await resolveHostModelProxyRoute(
+      { hostProviderId: 'my-openai', modelId: 'unlisted-model', supportedProtocols: ['openai-responses'] }, deps,
+    );
+    expect(freeform).not.toHaveProperty('contextWindow');
+    expect(freeform).not.toHaveProperty('maxOutputTokens');
     expect(await customRoute.resolveUpstreamHeaders()).toEqual({
       'x-custom': 'yes',
       authorization: 'Bearer sk-custom-key',
@@ -384,9 +390,10 @@ describe('pluginHarnessModelProxy', () => {
   it('createPluginHarnessModelProxyOpener enforces harness declaration, provider allowlist, and owner scope', async () => {
     let ownerScope = 'owner-a';
     let boundaryPending = false;
+    let providers = ['xai'];
     const open = createPluginHarnessModelProxyOpener({
       getHarness: (key) => key === 'grok-acp:grok'
-        ? { name: 'Grok', hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] } }
+        ? { name: 'Grok', hostModelRouting: { protocols: ['openai-responses'], providers } }
         : undefined,
       getOwnerScope: () => ownerScope,
       isBoundaryPending: () => boundaryPending,
@@ -414,6 +421,11 @@ describe('pluginHarnessModelProxy', () => {
       await handle.close();
     }
 
+    providers = ['byok'];
+    for (const providerId of ['byok-fixture', 'byok', 'my-openai', 'xai']) {
+      await expect(open('grok-acp:grok', { providerId, model: 'fixture' })).rejects.toThrow(/does not support host provider/);
+    }
+    providers = ['byok', 'xai'];
     boundaryPending = true;
     await expect(open('grok-acp:grok', { providerId: 'xai', model: 'grok-4.6' })).rejects.toThrow(/boundary/);
   });
