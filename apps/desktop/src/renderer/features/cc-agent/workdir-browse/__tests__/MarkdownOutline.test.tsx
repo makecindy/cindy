@@ -138,6 +138,7 @@ describe('FileBodyView Markdown outline', () => {
     const panel = screen.getByTestId('markdown-outline-panel');
     expect(panel.getAttribute('data-variant')).toBe('rail');
     expect(screen.queryByTestId('markdown-outline-toggle')).toBeNull();
+    expect(panel.parentElement?.getAttribute('data-outline-toggle')).toBeNull();
 
     const overviewBtn = screen.getByRole('button', { name: 'Overview' });
     const syncFlowBtn = screen.getByRole('button', { name: 'Sync Flow' });
@@ -172,6 +173,7 @@ describe('FileBodyView Markdown outline', () => {
 
     expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
     const toggleBtn = screen.getByTestId('markdown-outline-toggle');
+    expect(toggleBtn.closest('[data-outline-toggle="true"]')).toBeTruthy();
 
     fireEvent.click(toggleBtn);
     const popover = screen.getByTestId('markdown-outline-panel');

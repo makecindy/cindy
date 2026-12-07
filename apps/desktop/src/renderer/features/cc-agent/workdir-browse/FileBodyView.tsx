@@ -450,6 +450,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     isWideForOutline &&
     (outlineRailPref === 'open' ||
       (outlineRailPref === 'auto' && markdownHeadings.length >= AUTO_SHOW_OUTLINE_MIN_HEADINGS));
+  const showOutlineToggle = !barVisible && hasOutline && !showOutlineRail;
   const showOutlinePopover =
     visible && hasOutline && !isWideForOutline && outlinePopoverOpen && !barVisible;
 
@@ -1172,7 +1173,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const editContainerCls = 'w-full flex-1 min-h-0 flex flex-col';
 
   return (
-    <div ref={bodyRootRef} className="relative flex h-full w-full min-h-0 flex-row overflow-hidden">
+    <div
+      ref={bodyRootRef}
+      data-outline-toggle={showOutlineToggle ? 'true' : undefined}
+      className="relative flex h-full w-full min-h-0 flex-row overflow-hidden"
+    >
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {/* chat-text-quote:文件正文里选中文字 → "添加到对话"浮动按钮,复用聊天
           流同款交互;引用携带当前文件相对路径(— source: 行),模型可据此
@@ -1212,7 +1217,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         {!barVisible && canEdit && !isMarkdown && (alwaysEdit ? dirty || saving : editMode) && (
           <EditingChip dirty={dirty} compact={alwaysEdit} saving={saving} />
         )}
-        {!barVisible && hasOutline && !showOutlineRail && (
+        {showOutlineToggle && (
           <span ref={outlineToggleRef} className="inline-flex">
             <Tip
               text={t(
