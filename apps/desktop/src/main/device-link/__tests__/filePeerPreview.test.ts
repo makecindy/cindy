@@ -2,15 +2,16 @@
  * 测试价值
  * - 生产入口与可观察结果：经 `requestFilePeer` + `registerFilePeerIpc`（`file-peer:host:read` 与
  *   `stream-read`）驱动真实 `sharp` PNG→WebP 预览转码，验证字节缩减、分块重组一致、EOF/断连清理、
- *   小图/动图/失败/超时/变大回退原文件，以及 `createImagePreviewCache` 的有界 LRU + TTL + 切号隔离。
+ *   小图/动图/失败/超时/变大回退原文件，以及有界缓存、渲染输入与已打开文件的一致性。
  * - Bug／规则依据：航班弱网下 `filePeer` 直读 482 KB 原图 PNG 绕过已有 `sharp` 缩略图能力耗时 47s；
  *   按 `docs/dev-rules/protocol-compatibility.md`（filePeer 图片预览缩略图）实现 opt-in 预览与平滑降级。
  * - 现有覆盖缺口：`filePeer.test.ts` 只覆盖原文件与 range 读取，未覆盖 `open.preview` 转码、回退与缓存边界。
- * - 最小失败输入：1600×1200 彩色渐变 PNG 经 `open({ preview: { maxWidth: 1024, format: 'webp' } })`；
- *   修复前返回原始 PNG 大小与 `image/png`。
+ * - 最小失败输入：对同一张需转码的 PNG 发起预览，在渲染完成后变更账号或关闭连接；
+ *   旧请求必须失败且不登记缓存或 ticket。
  * - tier：unit（真实 `sharp` 编码，进程内 mock Electron/IPC，超时与 TTL 用假时钟）。
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -304,7 +305,7 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
   );
 
   it('reuses cached previews across opens, invalidates on file change or owner switch, and cleans up on close', async () => {
-    const renderer = vi.fn(async (_absPath: string, opts?: { maxEdge?: number }) =>
+    const renderer = vi.fn(async (_input: Buffer, opts?: { maxEdge?: number }) =>
       Buffer.from(`webp-${opts?.maxEdge ?? 1024}`),
     );
     __filePeerTesting.setPreviewRenderer(renderer);
@@ -320,6 +321,7 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     })) as { ticket: string; size: number; preview?: boolean };
     expect(first.preview).toBe(true);
     expect(renderer).toHaveBeenCalledTimes(1);
+    expect(Buffer.isBuffer(renderer.mock.calls[0]?.[0]) && renderer.mock.calls[0][0].equals(largePngBytes)).toBe(true);
     await drainAllChunks(connection, first.ticket);
 
     // Second open with identical path/mtime/size/maxWidth hits LRU cache without re-running sharp.
@@ -376,6 +378,45 @@ describe('filePeer WebP preview transcoding and cache isolation', () => {
     // Full teardown clears cache.
     stopFilePeers();
     expect(__filePeerTesting.previewCache.size()).toBe(0);
+  });
+
+  it.each(['validation', 'close'] as const)('does not publish a preview invalidated during %s', async (stage) => {
+    const { connection } = (await requestFilePeer('mobile-1', { action: 'offer', sdp: 'v=0' })) as {
+      connection: string;
+    };
+    const renderer = vi.fn(async () => Buffer.from('webp'));
+    __filePeerTesting.setPreviewRenderer(renderer);
+    const openFile = fs.open;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      const file = await openFile(...args);
+      if (stage === 'validation') {
+        const stat = file.stat.bind(file);
+        vi.spyOn(file, 'stat').mockImplementation(async (...statArgs) => {
+          if (renderer.mock.calls.length) mock.currentOwner = {};
+          return stat(...statArgs);
+        });
+      } else {
+        const close = file.close.bind(file);
+        vi.spyOn(file, 'close').mockImplementationOnce(async () => {
+          await requestFilePeer('mobile-1', { action: 'close', connection });
+          await close();
+        });
+      }
+      return file;
+    });
+    try {
+      await expect(requestFilePeer('mobile-1', {
+        action: 'open',
+        connection,
+        url: 'xdt-image://sess/screenshot.png',
+        preview: { maxWidth: 1024, format: 'webp' },
+      })).rejects.toThrow('FILE_PEER_CLOSED');
+      expect(renderer).toHaveBeenCalledTimes(1);
+      expect(__filePeerTesting.openSourceCount()).toBe(0);
+      expect(__filePeerTesting.previewCache.size()).toBe(0);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 
   it('bounds preview cache by maxEntries, maxBytes, and TTL expiry', async () => {

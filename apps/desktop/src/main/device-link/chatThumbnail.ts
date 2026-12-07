@@ -32,8 +32,8 @@ export interface ChatThumbnailRenderOptions {
 }
 
 /** 缩略图渲染实现(可注入,单测可替换);null = 放弃走原图路径。 */
-export type ChatThumbnailRenderer = (
-  absPath: string,
+export type ChatThumbnailRenderer<Input extends string | Buffer = string> = (
+  input: Input,
   options?: ChatThumbnailRenderOptions,
 ) => Promise<Buffer | null>;
 
@@ -79,7 +79,7 @@ export async function withThumbnailRenderTimeout<T>(
 
 /** 默认缩略图渲染:sharp 读盘 → 避开动图 WebP → EXIF 转正 → fit-inside 降采样 → webp。 */
 export async function renderChatThumbnailSharp(
-  absPath: string,
+  input: string | Buffer,
   options: ChatThumbnailRenderOptions = {},
 ): Promise<Buffer | null> {
   const sharp = tryLoadSharp();
@@ -87,12 +87,16 @@ export async function renderChatThumbnailSharp(
   const maxEdge = options.maxEdge ?? THUMB_MAX_EDGE;
   const quality = options.quality ?? THUMB_WEBP_QUALITY;
   const isWebp =
-    options.mimeType === 'image/webp' || path.extname(absPath).toLowerCase() === '.webp';
+    options.mimeType === 'image/webp' ||
+    (typeof input === 'string'
+      ? path.extname(input).toLowerCase() === '.webp'
+      : input.toString('latin1', 0, 4) === 'RIFF' && input.toString('latin1', 8, 12) === 'WEBP');
+  const image = sharp(input);
   if (isWebp) {
-    const metadata = await sharp(absPath).metadata();
+    const metadata = await image.metadata();
     if ((metadata.pages ?? 1) > 1) return null;
   }
-  return sharp(absPath)
+  return image
     .rotate()
     .resize({
       width: maxEdge,

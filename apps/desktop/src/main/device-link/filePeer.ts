@@ -52,7 +52,7 @@ import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from
 import { captureFilePeerScope, invalidateFilePeerScopes } from './filePeerScope';
 import { createLogger } from '../logger.js';
 import { handlePeerAttachment } from './peerAttachmentStore';
-import { readFileVersion } from './fileVersion';
+import { readFileBytes, readFileVersion } from './fileVersion';
 import { remoteFileVersionCache, type FileVersionMetadata } from './remoteFileVersionCache';
 import { createSourceFileAccessError, isSourceFileAccessError, withSourceFileHandleContext } from './sourceFileError';
 
@@ -138,7 +138,7 @@ export function setFilePeerStreamTransport(check: (peer: string) => boolean): vo
 const FILE_PEER_PREVIEW_MIN_SOURCE_BYTES = FILE_PEER_CHUNK_BYTES;
 const previewCache = createImagePreviewCache();
 let previewCacheOwner: Owner | undefined;
-let previewRenderer: ChatThumbnailRenderer = renderChatThumbnailSharp;
+let previewRenderer: ChatThumbnailRenderer<Buffer> = renderChatThumbnailSharp;
 function refreshPreviewCacheOwner() {
   if (!previewCacheOwner || !isDataOwnerBroadcastScopeCurrent(previewCacheOwner)) {
     previewCache.clear();
@@ -294,7 +294,7 @@ function monitorSend(ticket: string, s: Source) {
   });
 }
 
-function touch(id: string) {
+function touch(id: string, startingTransfer = false) {
   const c = connections.get(id);
   if (!c || !isDataOwnerBroadcastScopeCurrent(c.owner)) throw new Error('FILE_PEER_CLOSED');
   const settings = readDeviceLinkSettings();
@@ -306,7 +306,7 @@ function touch(id: string) {
     throw new Error('FILE_PEER_REVOKED');
   }
   clearTimeout(c.timer);
-  const transferring = [...sources.values(), ...sinks.values()].some((file) => file.connection === id);
+  const transferring = startingTransfer || [...sources.values(), ...sinks.values()].some((file) => file.connection === id);
   if (c.idleMs === null && !transferring && !c.opening) {
     c.timer = undefined;
     return c;
@@ -674,7 +674,7 @@ async function handleFilePeerRequest(
       touch(r.connection);
       if (!stat.isFile() || stat.size > (authorized.maxBytes ?? FILE_PEER_MAX_BYTES))
         throw new Error('FILE_PEER_SIZE');
-      const { version } = await readFileVersion(file, authorized.absPath, stat, authorized.sourceVersion);
+      const { version, bytes } = await readFileVersion(file, authorized.absPath, stat, authorized.sourceVersion);
       touch(r.connection);
       if (r.range && (r.range.version !== version || r.range.end >= stat.size))
         throw new Error('FILE_PEER_CHANGED');
@@ -699,11 +699,14 @@ async function handleFilePeerRequest(
           r.preview.maxWidth,
           r.preview.format,
         ]);
-        let previewBytes = previewCache.get(cacheKey);
+        const cachedPreview = previewCache.get(cacheKey);
+        let previewBytes = cachedPreview;
         if (!previewBytes) {
           try {
+            const input = bytes ?? await readFileBytes(file, stat.size);
+            touch(r.connection);
             const rendered = await withThumbnailRenderTimeout(
-              previewRenderer(authorized.absPath, { maxEdge: r.preview.maxWidth, mimeType }),
+              previewRenderer(input, { maxEdge: r.preview.maxWidth, mimeType }),
               THUMB_RENDER_TIMEOUT_MS,
             );
             touch(r.connection);
@@ -718,8 +721,6 @@ async function handleFilePeerRequest(
               afterVersion === version
             ) {
               previewBytes = rendered;
-              refreshPreviewCacheOwner();
-              previewCache.set(cacheKey, rendered);
             }
           } catch (error) {
             if (error instanceof Error && (error.message === 'FILE_PEER_CLOSED' || error.message === 'FILE_PEER_REVOKED')) {
@@ -733,6 +734,8 @@ async function handleFilePeerRequest(
         if (previewBytes) {
           await file.close();
           file = null;
+          const live = touch(r.connection, true);
+          if (!cachedPreview) previewCache.set(cacheKey, previewBytes);
           const source: Source = {
             connection: r.connection,
             previewBytes,
@@ -747,8 +750,7 @@ async function handleFilePeerRequest(
             openedAt: Date.now(),
           };
           sources.set(ticket, source);
-          touch(r.connection);
-          if (!connections.get(r.connection)?.stream) monitorSend(ticket, source);
+          if (!live.stream) monitorSend(ticket, source);
           log.debug(
             `open preview ok conn=${short(r.connection)} origSize=${stat.size} previewSize=${previewBytes.byteLength} maxWidth=${r.preview.maxWidth}`,
           );
@@ -773,11 +775,11 @@ async function handleFilePeerRequest(
         busy: false,
         openedAt: Date.now(),
       };
+      const live = touch(r.connection, true);
       sources.set(ticket, source);
       file = null;
-      touch(r.connection);
       // A stream connection has no data channel buffer to watch drain; its blocks leave as replies and "send done" is the end.
-      if (!connections.get(r.connection)?.stream) monitorSend(ticket, source);
+      if (!live.stream) monitorSend(ticket, source);
       return {
         ticket, size: source.size, mimeType, version,
       };
@@ -1552,7 +1554,7 @@ export const __filePeerTesting = {
   FILE_PEER_PREVIEW_MIN_SOURCE_BYTES,
   previewCache,
   openSourceCount: () => sources.size,
-  setPreviewRenderer(renderer: ChatThumbnailRenderer | null): void {
+  setPreviewRenderer(renderer: ChatThumbnailRenderer<Buffer> | null): void {
     previewRenderer = renderer ?? renderChatThumbnailSharp;
   },
 };
