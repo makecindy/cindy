@@ -9,6 +9,7 @@
  */
 
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
+import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 
 export interface HostAssemblyEvent {
   readonly type: string;
@@ -33,6 +34,8 @@ export interface HostAssemblyContext {
   readonly assertWritable: () => void;
   /** Publishes on the Host event stream (main.ts eventHub). */
   readonly publish: (event: HostAssemblyEvent) => void;
+  /** The custom provider family's ports (assembly/provider-custom.ts). */
+  readonly providerCustom: HostProviderCustomAssemblyPorts;
 }
 
 /** The main.ts state the context forwards to. */
@@ -41,6 +44,7 @@ export interface HostAssemblySources {
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
+  readonly providerCustom: HostProviderCustomAssemblyPorts;
 }
 
 export function createHostAssemblyContext(sources: HostAssemblySources): HostAssemblyContext {
@@ -50,6 +54,10 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     assertWritable: () => sources.assertWritable(),
     publish: (event) => {
       sources.eventHub.publish(event);
+    },
+    // Family port groups: read from the sources when a family binds, not while the context is built.
+    get providerCustom() {
+      return sources.providerCustom;
     },
   };
 }

@@ -77,6 +77,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { toast } from '@/lib/toast';
 import {
   appendDiscoveredCustomProviderModels,
+  customProviderPartialSaveMessage,
   findWithdrawnCustomProviderModels,
   providerViewToCustomProviderConfig,
 } from '@/lib/customProviders';
@@ -2402,8 +2403,11 @@ function CustomProviderHeader({
       setDisconnecting(true);
       if (!(await confirmProviderChange((options) => disconnectProvider(pageApi, provider, scope, options))))
         return;
-    } catch {
-      toast.error(t('settings.providers.genericOAuth.toast.logoutFailed', { name: provider.name }));
+    } catch (error) {
+      toast.error(
+        customProviderPartialSaveMessage(error, t) ??
+          t('settings.providers.genericOAuth.toast.logoutFailed', { name: provider.name }),
+      );
     } finally {
       setDisconnecting(false);
       onChanged();
@@ -3435,8 +3439,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         if (!(await confirmProviderChange((options) => pageApi.customProviders.delete(p.id, scope, options))))
           return;
         toast.success(t('settings.providers.custom.toast.deleted'));
-      } catch {
-        toast.error(t('settings.providers.custom.toast.deleteFailed'));
+      } catch (error) {
+        toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
     [confirm, confirmProviderChange, t],

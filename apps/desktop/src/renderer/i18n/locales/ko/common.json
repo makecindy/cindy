@@ -4501,7 +4501,8 @@
           "updated": "제공자를 업데이트했습니다",
           "saveFailed": "저장 실패",
           "deleted": "제공자를 삭제했습니다",
-          "deleteFailed": "삭제 실패"
+          "deleteFailed": "삭제 실패",
+          "credentialsNotWritten": "Cindy 데스크톱 앱이 설정을 사용 중이어서 이 연결이 완전히 저장되지 않았고 키가 빠졌을 수 있습니다. 잠시 후 연결을 열어 확인하고 키를 다시 입력하세요."
         },
         "deleteConfirm": {
           "title": "제공자를 삭제할까요?",

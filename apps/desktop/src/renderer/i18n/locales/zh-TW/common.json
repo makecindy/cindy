@@ -4501,7 +4501,8 @@
           "updated": "已更新供應商",
           "saveFailed": "儲存失敗",
           "deleted": "已刪除供應商",
-          "deleteFailed": "刪除失敗"
+          "deleteFailed": "刪除失敗",
+          "credentialsNotWritten": "Cindy 桌面端正在使用設定，這個連線沒有完整儲存，可能缺少金鑰。請稍後打開它檢查，並重新填寫金鑰。"
         },
         "deleteConfirm": {
           "title": "刪除供應商？",

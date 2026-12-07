@@ -1341,6 +1341,30 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(setModelVisibilities).not.toHaveBeenCalled();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：ProvidersSection 自定义 API 连接详情头的「断开」按钮；Host 在
+  //   清掉 key 之后被桌面接管打断时，提示用户这个连接可能缺少密钥，而不是笼统的断开失败。
+  // - 依据：4G-3b-2 三审 P2（Host 返回 PRECONDITION_FAILED credentials-not-written）；保存、
+  //   新增、删除已复用同一映射，断开按钮的 catch 原先丢弃错误。
+  // - 现有覆盖缺口：断开按钮此前没有任何失败提示用例。
+  // - 最小失败输入：disconnectCustomProvider 以远端格式的 credentials-not-written 拒绝。
+  // - tier：unit(jsdom，内存 fake)。
+  it('says the key may be missing when the Host stopped a disconnect part way', async () => {
+    providerSnapshotState.order = ['custom', 'xd'];
+    confirmSpy.mockResolvedValue(true);
+    const disconnect = vi.fn(async () => {
+      throw new Error("Error invoking remote method 'maker:provider:custom:disconnect': Error: [PRECONDITION_FAILED] credentials-not-written");
+    });
+    window.electronAPI.maker.disconnectCustomProvider = disconnect;
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' }));
+    });
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.providers.custom.toast.credentialsNotWritten'));
+    expect(disconnect).toHaveBeenCalledWith('custom', expect.anything(), expect.anything());
+    expect(toast.error).toHaveBeenCalledOnce();
+  });
+
   it('首个可见供应商默认选中;未连接内置渠道不占行;零模型仍可手动刷新', async () => {
     // ProvidersSection 内部消费 useSearchParams(深链定位),测试需要 Router 上下文。
     render(React.createElement(MemoryRouter, null, React.createElement(ProvidersSection)));

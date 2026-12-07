@@ -4631,7 +4631,8 @@
           "updated": "Provedor atualizado",
           "saveFailed": "Falha ao salvar",
           "deleted": "Provedor excluído",
-          "deleteFailed": "Falha ao excluir"
+          "deleteFailed": "Falha ao excluir",
+          "credentialsNotWritten": "O app de desktop do Cindy está usando as configurações, então esta conexão não foi salva por completo e pode estar sem a chave. Abra-a de novo daqui a pouco, confira e informe a chave novamente."
         },
         "deleteConfirm": {
           "title": "Excluir provedor?",
