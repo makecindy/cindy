@@ -669,7 +669,7 @@ export class Scheduler extends EventEmitter {
         abortPromise,
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => {
-            try { controller.abort(); } catch { }
+            controller.abort();
             reject(new Error(`Resident executor is not ready within ${capMs}ms`));
           }, capMs);
         }),
@@ -712,10 +712,7 @@ export class Scheduler extends EventEmitter {
     if (!controllers) return;
     this.residentEnsureControllers.delete(scheduleId);
     for (const controller of controllers) {
-      try {
-        controller.abort();
-      } catch {
-      }
+      controller.abort();
     }
   }
 
@@ -737,10 +734,7 @@ export class Scheduler extends EventEmitter {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
-        try {
-          controller.abort();
-        } catch {
-        }
+        controller.abort();
         this.logger?.warn?.('scheduler: resident executor release timed out', {
           scheduleId: schedule.id,
           capMs,
@@ -2357,10 +2351,7 @@ export class Scheduler extends EventEmitter {
     return { runId, ...(silenced ? { silenced: true } : {}) };
     } catch (error) {
       if (settledSchedule) {
-        try {
-          await releaseUnownedPausedHolderFor(settledSchedule, settledWasAborted);
-        } catch {
-        }
+        await releaseUnownedPausedHolderFor(settledSchedule, settledWasAborted).catch(() => undefined);
       }
       if (recovery && !continuationAccepted && this.inflightAttempts.has(runId) && !this.abandonedRuns.has(runId)) {
         await this.storage.updateRun(runId, {
