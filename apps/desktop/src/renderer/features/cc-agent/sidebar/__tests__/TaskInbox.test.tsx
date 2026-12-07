@@ -869,6 +869,88 @@ describe('clearing Pending', () => {
     }
   });
 
+  it.each([
+    ['before', 'before'], ['before', 'after'], ['during', 'before'], ['during', 'after'],
+  ] as const)('fences a detail started %s the write and returned %s its receipt', async (start, finish) => {
+    const row = task('worker', { snoozedUntil: null, snoozedAt: null });
+    const saved = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+    const read = () => remoteProjectsStore.captureSessionRead('studio', row.id);
+    const older = start === 'before' ? read() : null;
+    const reply = Promise.withResolvers<typeof saved>();
+    patchMeta.mockImplementationOnce(() => reply.promise);
+    const { result } = renderHook(() => useSessionSnooze(remoteProjectsStore.getDeviceSessions('studio')[0]));
+    let write!: Promise<void>;
+    act(() => { write = result.current.snooze(saved.snoozedUntil); });
+    const detail = older ?? read();
+    const publishDetail = () => {
+      if (detail()) remoteProjectsStore.mergeDeviceSessions('studio', 'Studio', [detail.mergeActivity(row)]);
+    };
+    if (finish === 'before') act(publishDetail);
+    await act(async () => { reply.resolve(saved); await write; });
+    if (finish === 'after') act(publishDetail);
+    expect(remoteProjectsStore.getDeviceSessions('studio')[0]).toMatchObject(saved);
+    expect(read()()).toBe(true);
+  });
+
+  it.each(['all fail', 'one succeeds'] as const)('settles an overlapping empty list when %s', async (outcome) => {
+    const row = task('missing', { snoozedUntil: null, snoozedAt: null });
+    const saved = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+    const target = remoteProjectsStore.getDeviceSessions('studio')[0];
+    const first = renderHook(() => useSessionSnooze(target)).result;
+    const second = renderHook(() => useSessionSnooze(target)).result;
+    const list = Promise.withResolvers<Session[]>();
+    const reply = Promise.withResolvers<typeof saved>();
+    const otherReply = Promise.withResolvers<typeof saved>();
+    patchMeta.mockImplementationOnce(() => reply.promise).mockImplementationOnce(() => otherReply.promise);
+    const invoke = vi.fn((_device: string, channel: string) => channel === 'local-db:sessions:list'
+      ? list.promise
+      : Promise.resolve({ ok: true, sessions: [], hasMore: false }));
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    try {
+      const refresh = refreshRemoteDeviceSessions('studio', 'Studio');
+      let firstWrite!: Promise<void>;
+      let secondWrite!: Promise<void>;
+      act(() => {
+        firstWrite = first.current.snooze(saved.snoozedUntil);
+        secondWrite = second.current.snooze(null);
+      });
+      await act(async () => {
+        if (outcome === 'one succeeds') reply.resolve(saved);
+        else reply.reject(new Error('NOT_FOUND'));
+        otherReply.reject(new Error('NOT_FOUND'));
+        await Promise.all([firstWrite, secondWrite]);
+      });
+      list.resolve([]);
+      expect(await refresh).toBe('ok');
+      const mirrored = remoteProjectsStore.getDeviceSessions('studio');
+      if (outcome === 'all fail') expect(mirrored).toEqual([]);
+      else expect(mirrored).toMatchObject([saved]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['active', 'archived', 'deleted'] as const)('settles a receipt after a %s status push', async (status) => {
+    const row = task('host-pin', { snoozedUntil: null, snoozedAt: null });
+    const saved = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+    const { result } = renderHook(() => useSessionSnooze(remoteProjectsStore.getDeviceSessions('studio')[0]));
+    const reply = Promise.withResolvers<typeof saved>();
+    patchMeta.mockImplementationOnce(() => reply.promise);
+    let write!: Promise<void>;
+    act(() => {
+      write = result.current.snooze(saved.snoozedUntil);
+      remoteProjectsStore.applyPatch('studio', row.id, { status, pinnedAt: saved.snoozedAt });
+    });
+    await act(async () => { reply.resolve(saved); await write; });
+    const mirrored = remoteProjectsStore.getDeviceSessions('studio')[0];
+    if (status === 'deleted') expect(mirrored).toBeUndefined();
+    else expect(mirrored).toMatchObject({ status, pinnedAt: saved.snoozedAt,
+      snoozedUntil: status === 'active' ? saved.snoozedUntil : null });
+  });
+
   it.each(['older', 'newer'] as const)('keeps the later snooze choice when the %s reply comes first', async (first) => {
     const row = task('two-controls', { snoozedUntil: null, snoozedAt: null });
     remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
@@ -925,7 +1007,7 @@ describe('clearing Pending', () => {
         act(() => {
           firstWrite = header.current.snooze(first.snoozedUntil);
           secondWrite = sidebar.current.snooze(second.snoozedUntil);
-          remoteProjectsStore.applyPatch('studio', row.id, first);
+          remoteProjectsStore.applyPatch('studio', row.id, { status: 'active', ...first });
         });
         await act(async () => {
           earlier.resolve(first);
@@ -941,7 +1023,7 @@ describe('clearing Pending', () => {
         } else if (outcome === 'fresh list during GET') {
           const list = remoteProjectsStore.beginSnoozeSnapshot('studio');
           try {
-            act(() => remoteProjectsStore.mergeDeviceSessions('studio', 'Studio', [row], 'active', list.protectedIds));
+            act(() => remoteProjectsStore.mergeDeviceSessions('studio', 'Studio', [row], 'active', list.protects));
           } finally {
             list.release();
           }

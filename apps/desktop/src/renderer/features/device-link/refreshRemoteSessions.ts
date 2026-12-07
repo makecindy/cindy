@@ -447,12 +447,12 @@ async function probeMissingSessionStatuses(
       // An older same-bucket GET can still reconcile unrelated metadata.
       if (session.status !== status) terminalIds.add(result.sessionId);
       const patch = { ...session };
-      if (session.status === status && read.protectedIds.has(result.sessionId)) {
+      if (session.status === status && read.protects(result.sessionId)) {
         delete patch.status;
         delete patch.snoozedUntil;
         delete patch.snoozedAt;
       }
-      remoteProjectsStore.applyPatch(deviceId, result.sessionId, patch);
+      remoteProjectsStore.applyPatch(deviceId, result.sessionId, patch, 'snapshot');
     }
   } finally {
     read.release();
@@ -489,7 +489,7 @@ async function runRefreshRemoteDeviceSessions(
     try {
       if (opts.scope !== 'schedule') {
         snoozeSnapshot = remoteProjectsStore.beginSnoozeSnapshot(deviceId);
-        const { protectedIds: protectedSnoozeIds } = snoozeSnapshot;
+        const { protects: protectsSnooze } = snoozeSnapshot;
         const value = await window.electronAPI.deviceLink.invoke(
           deviceId,
           'local-db:sessions:list',
@@ -510,7 +510,7 @@ async function runRefreshRemoteDeviceSessions(
         const ordinary = parseRemoteSessionList(value, status);
         // Optional old-host history may span many pages. Publish the successful
         // ordinary read now; reconcile removals only after discovery completes.
-        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status, protectedSnoozeIds);
+        remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status, protectsSnooze);
         const teammateTasks = await readRemoteTeammateTasks(deviceId, status, listLimit,
           () => remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status));
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
@@ -526,7 +526,7 @@ async function runRefreshRemoteDeviceSessions(
           .filter((session) => session.source === 'bot')
           .map((session) => session.id);
         const replace = () => remoteProjectsStore.setDeviceSessions(
-          deviceId, deviceName, sessions, status, ordinary.length < listLimit, { protectedSnoozeIds },
+          deviceId, deviceName, sessions, status, ordinary.length < listLimit, { protectsSnooze },
         );
         if ((opts.snapshotMode ?? 'merge') === 'merge') {
           const missingSessionIds = missingSessions.map((session) => session.id);
@@ -535,14 +535,14 @@ async function runRefreshRemoteDeviceSessions(
           if (status === 'archived' || sessions.length < LIST_LIMIT) {
             if (status === 'active') {
               for (const session of missingSessions) {
-                if (session.source !== 'bot' && !protectedSnoozeIds.has(session.id))
+                if (session.source !== 'bot' && !protectsSnooze(session.id))
                   removeRemoteSessionActivityEntry(session.id, deviceId);
               }
             }
             replace();
             await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
           } else {
-            remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status, protectedSnoozeIds);
+            remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status, protectsSnooze);
             if (status === 'active') {
               await probeMissingSessionStatuses(deviceId, epoch, missingSessionIds, status);
             }

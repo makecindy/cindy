@@ -192,20 +192,35 @@ type SnoozeReceipt = {
   state: 'pending' | 'conflicted' | 'reconciling' | 'superseded';
 };
 const pendingSnoozeReceipts = new Set<SnoozeReceipt>();
-const pendingSnoozeSnapshots = new Set<{ deviceId: string; protectedIds: Set<string> }>();
+const pendingSnoozeSnapshots = new Set<{ deviceId: string; observedIds: Set<string> }>();
+type SnoozeProtection = (sessionId: string) => boolean;
+
+function hasUnacknowledgedSnooze(deviceId: string, sessionId: string): boolean {
+  for (const receipt of pendingSnoozeReceipts) {
+    if (receipt.deviceId === deviceId && receipt.sessionId === sessionId &&
+      receipt.epoch === detailDeviceEpoch.get(deviceId) &&
+      (receipt.state === 'pending' || receipt.state === 'conflicted')) return true;
+  }
+  return false;
+}
 
 function protectSnoozeInOlderSnapshots(deviceId: string, sessionId: string): void {
   for (const snapshot of pendingSnoozeSnapshots) {
-    if (snapshot.deviceId === deviceId) snapshot.protectedIds.add(sessionId);
+    if (snapshot.deviceId === deviceId) snapshot.observedIds.add(sessionId);
   }
+}
+
+function invalidateSessionDetailRead(deviceId: string, sessionId: string): void {
+  const detailKey = `${deviceId}\u0000${sessionId}`;
+  const epoch = detailPatchEpoch.get(detailKey);
+  if (epoch !== undefined) detailPatchEpoch.set(detailKey, epoch + 1);
 }
 
 function updateSnoozeReceipts(
   deviceId: string,
   observed: (sessionId: string) => boolean,
   { before, snoozePush = false }: { before?: SnoozeReceipt; snoozePush?: boolean } = {},
-): boolean {
-  let matched = false;
+): void {
   for (const receipt of pendingSnoozeReceipts) {
     if (receipt === before) break;
     if (receipt.deviceId === deviceId && receipt.epoch === detailDeviceEpoch.get(deviceId) &&
@@ -213,10 +228,8 @@ function updateSnoozeReceipts(
       // A snooze-only push may describe an earlier write. A push received
       // during conflict resolution wins over that already-started read.
       receipt.state = snoozePush && receipt.state !== 'reconciling' ? 'conflicted' : 'superseded';
-      matched = true;
     }
   }
-  return matched;
 }
 
 /**
@@ -991,9 +1004,9 @@ const actions = {
     rawSessions: readonly Session[],
     status: RemoteSessionStatus = 'active',
     complete = true,
-    options: { observedIds?: ReadonlySet<string>; protectedSnoozeIds?: ReadonlySet<string> } = {},
+    options: { observedIds?: ReadonlySet<string>; protectsSnooze?: SnoozeProtection } = {},
   ): void {
-    const { observedIds, protectedSnoozeIds } = options;
+    const { observedIds, protectsSnooze } = options;
     const explicitRemovalCleared = explicitlyRemovedDevices.delete(deviceId);
     const connectionStatus: DeviceLinkConnectionStatus = 'connected';
     const existing = shards.get(deviceId);
@@ -1002,18 +1015,18 @@ const actions = {
     // (pendingFirstSendAt)此时已经让位回收，新任务就会按「未发送 + 0 条消息」掉出项目、
     // 等下一次回流才回来。所以列表里为空时沿用已知值。
     const knownUserSendAt = new Map<string, string>();
-    const protectedRows = protectedSnoozeIds?.size ? new Map<string, Session>() : undefined;
+    const protectedRows = new Map<string, Session>();
     for (const session of existing?.sessions ?? []) {
       if (session.userSendAt != null) knownUserSendAt.set(session.id, session.userSendAt);
-      if (protectedSnoozeIds?.has(session.id)) protectedRows?.set(session.id, session);
+      if (protectsSnooze?.(session.id)) protectedRows.set(session.id, session);
     }
     // 状态桶本身是权威筛选条件：跨版本兼容行 / 测试夹具可能缺 status，统一按本次
     // 请求桶补齐；refresh 层已在到达这里之前拒绝混入其它状态的协议损坏响应。
     const stamped: Session[] = [];
     for (const session of rawSessions) {
-      const current = protectedRows?.get(session.id);
+      const current = protectedRows.get(session.id);
       // An older list cannot resurrect a row or move it back to its old bucket.
-      if (protectedSnoozeIds?.has(session.id) && current?.status !== status) continue;
+      if (protectsSnooze?.(session.id) && current?.status !== status) continue;
       const userSendAt = session.userSendAt ?? knownUserSendAt.get(session.id) ?? session.userSendAt;
       const snooze = current && { snoozedUntil: current.snoozedUntil, snoozedAt: current.snoozedAt };
       stamped.push(stamp({ ...session, ...snooze, status, userSendAt }, deviceId, deviceName, connectionStatus));
@@ -1035,7 +1048,7 @@ const actions = {
     // Bounded merges carry cached rows forward; only rows received from the host count.
     // Even a structurally identical snapshot supersedes an in-flight receipt.
     updateSnoozeReceipts(deviceId, (id) =>
-      (observedIds ?? incomingIds).has(id) && !protectedSnoozeIds?.has(id));
+      (observedIds ?? incomingIds).has(id) && !protectsSnooze?.(id));
     const preserved =
       existing?.sessions
         // The ordinary sessions:list excludes companions and side chats. Absence
@@ -1045,7 +1058,7 @@ const actions = {
           (session) =>
             !incomingIds.has(session.id) &&
             (session.status !== status || session.source === 'bot' || session.source === 'side-chat' ||
-              protectedSnoozeIds?.has(session.id)),
+              protectsSnooze?.(session.id)),
         )
         .map((session) =>
           session.deviceLinkDeviceName === deviceName &&
@@ -1179,11 +1192,11 @@ const actions = {
     deviceName: string,
     rawSessions: readonly Session[],
     status: RemoteSessionStatus = 'active',
-    protectedSnoozeIds?: ReadonlySet<string>,
+    protectsSnooze?: SnoozeProtection,
   ): void {
     const existing = shards.get(deviceId);
     if (!existing) {
-      actions.setDeviceSessions(deviceId, deviceName, rawSessions, status, false, { protectedSnoozeIds });
+      actions.setDeviceSessions(deviceId, deviceName, rawSessions, status, false, { protectsSnooze });
       return;
     }
     // 合并保留窗口外的行，所以「缺席即删除」的判定仍成立：沿用该状态桶原有的完整度，
@@ -1205,7 +1218,7 @@ const actions = {
       ],
       status,
       complete,
-      { observedIds: incomingIds, protectedSnoozeIds },
+      { observedIds: incomingIds, protectsSnooze },
     );
   },
 
@@ -1242,7 +1255,7 @@ const actions = {
     deviceId: string,
     sessionId: string,
     rawPatch: Record<string, unknown>,
-    source: 'host' | 'snooze-receipt' = 'host',
+    source: 'host' | 'snapshot' | 'snooze-receipt' = 'host',
   ): void {
     // 兼容旧版被控端可能广播数字型 updatedAt：统一转成 ISO 字符串，非法值不覆盖已有字段。
     const patch = (() => {
@@ -1265,10 +1278,7 @@ const actions = {
     const changesDetail = Object.keys(patch).some((key) =>
       !activityFieldNames.has(key),
     );
-    const detailKey = `${deviceId}\u0000${sessionId}`;
-    if (changesDetail && detailPatchEpoch.has(detailKey)) {
-      detailPatchEpoch.set(detailKey, detailPatchEpoch.get(detailKey)! + 1);
-    }
+    if (changesDetail) invalidateSessionDetailRead(deviceId, sessionId);
     const deleted = patch.status === 'deleted';
     // 删除清缓存必须放在**所有早退之前**:这个会话可能不在当前(有界)分片里、甚至这台设备
     // 还没有分片,但它完全可能有一份上次打开时留下的消息缓存文件 —— 那时早退就等于把
@@ -1284,18 +1294,17 @@ const actions = {
       }
       emitRemoved(sessionId);
     }
-    if (source === 'host') {
-      const changesSnooze = patch.snoozedUntil !== undefined || patch.snoozedAt !== undefined;
-      if (changesSnooze || patch.status !== undefined) {
-        const hasReceipt = updateSnoozeReceipts(deviceId, (id) => id === sessionId, {
-          snoozePush: patch.status === undefined,
+    if (source !== 'snooze-receipt' &&
+      (deleted || patch.status !== undefined || patch.snoozedUntil !== undefined || patch.snoozedAt !== undefined)) {
+      const previous = shards.get(deviceId)?.sessions.find((row) => row.id === sessionId);
+      const changesStatus = deleted || ((patch.status === 'active' || patch.status === 'archived') &&
+        previous !== undefined && patch.status !== previous.status);
+      const observesSnooze = patch.snoozedUntil !== undefined || patch.snoozedAt !== undefined;
+      if (observesSnooze || changesStatus) {
+        updateSnoozeReceipts(deviceId, (id) => id === sessionId, {
+          snoozePush: source === 'host' && !changesStatus,
         });
-        // In-flight lists can publish twice. Protect a known row, but let the
-        // first snapshot seed tasks for which there is no mirrored state yet.
-        if (pendingSnoozeSnapshots.size && (hasReceipt || (changesSnooze &&
-          shards.get(deviceId)?.sessions.some((row) => row.id === sessionId)))) {
-          protectSnoozeInOlderSnapshots(deviceId, sessionId);
-        }
+        if (deleted || previous) protectSnoozeInOlderSnapshots(deviceId, sessionId);
       }
     }
     emitPatched(deviceId, sessionId, patch as Partial<Session>);
@@ -1659,19 +1668,14 @@ const actions = {
   },
 
   /** Track affected task IDs only while this snapshot may still publish. */
-  beginSnoozeSnapshot(deviceId: string): { protectedIds: ReadonlySet<string>; release: () => void } {
-    const snapshot = { deviceId, protectedIds: new Set<string>() };
-    // Host RPCs run concurrently: a read sent during a write can still see
-    // pre-write data, even when the write was sent first.
-    for (const receipt of pendingSnoozeReceipts) {
-      if (receipt.deviceId === deviceId && receipt.epoch === detailDeviceEpoch.get(deviceId) &&
-        (receipt.state === 'pending' || receipt.state === 'conflicted')) {
-        snapshot.protectedIds.add(receipt.sessionId);
-      }
-    }
+  beginSnoozeSnapshot(deviceId: string): { protects: SnoozeProtection; release: () => void } {
+    const snapshot = { deviceId, observedIds: new Set<string>() };
     pendingSnoozeSnapshots.add(snapshot);
     return {
-      protectedIds: snapshot.protectedIds,
+      // Host RPCs run concurrently. While a write is unresolved, a read may
+      // contain pre-write data. Failed writes leave no protection behind.
+      protects: (sessionId) => snapshot.observedIds.has(sessionId) ||
+        hasUnacknowledgedSnooze(deviceId, sessionId),
       release: () => { pendingSnoozeSnapshots.delete(snapshot); },
     };
   },
@@ -1690,16 +1694,17 @@ const actions = {
     };
     const isCurrent = () => receipt.state !== 'superseded' && pendingSnoozeReceipts.has(receipt) &&
       detailDeviceEpoch.get(deviceId) === receipt.epoch;
-    if (receipt.state === 'pending') protectSnoozeInOlderSnapshots(deviceId, sessionId);
     pendingSnoozeReceipts.add(receipt);
     return {
       apply: async (fields, readSession) => {
         if (!isCurrent()) return;
+        protectSnoozeInOlderSnapshots(deviceId, sessionId);
         // Set insertion order is dispatch order. A failed later write does not
         // displace an earlier success, and a receipt is not a host observation.
         updateSnoozeReceipts(deviceId, (id) => id === sessionId, { before: receipt });
         if (receipt.state === 'conflicted') {
           const current = mirrored();
+          invalidateSessionDetailRead(deviceId, sessionId);
           if (!current || (current.snoozedUntil === fields.snoozedUntil &&
             (current.snoozedAt ?? null) === fields.snoozedAt)) return;
           // Arrival order cannot distinguish an earlier push from a later wake.
@@ -1733,6 +1738,7 @@ const actions = {
     const patchEpoch = detailPatchEpoch.get(detailKey) ?? 0;
     detailPatchEpoch.set(detailKey, patchEpoch);
     const isCurrent = () =>
+      !hasUnacknowledgedSnooze(deviceId, sessionId) &&
       sessionContentOrigin(
         shards.get(deviceId)?.sessions.find((session) => session.id === sessionId),
       ) === before &&
