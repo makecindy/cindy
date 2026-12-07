@@ -209,9 +209,10 @@ export async function resolveMemoryScopeKey(
   ) {
     return workingDir;
   }
-  if (deps?.signal?.aborted) return workingDir;
+  const scopePath = normalizeLocalMemoryPath(workingDir);
+  if (deps?.signal?.aborted) return scopePath;
 
-  const local = await resolveLocalScopeKey(workingDir, deps);
+  const local = await resolveLocalScopeKey(scopePath, deps);
   const projectDir = deps?.projectDir?.trim();
   if (
     local.inGitRepo
@@ -302,7 +303,7 @@ async function callerSpelledRoot(workingDir: string, cwd: string, root: string):
     const realRoot = await fs.realpath(dir).catch(() => null);
     if (!realRoot || !samePath(realRoot, root)) return root;
   }
-  return process.platform === 'win32' ? path.normalize(dir) : dir;
+  return normalizeLocalMemoryPath(dir);
 }
 
 function resolveGitDirOutput(raw: string, cwd: string): string | null {
@@ -323,8 +324,12 @@ async function resolveMainWorktreeRoot(
   return resolveGitDirOutput(line.slice('worktree '.length), cwd);
 }
 
+export function normalizeLocalMemoryPath(value: string): string {
+  return process.platform === 'win32' && path.isAbsolute(value) ? path.resolve(value) : value;
+}
+
 export function localMemoryPathIdentity(value: string): string {
-  return process.platform === 'win32' && path.isAbsolute(value) ? path.resolve(value).toLowerCase() : value;
+  return process.platform === 'win32' && path.isAbsolute(value) ? normalizeLocalMemoryPath(value).toLowerCase() : value;
 }
 
 function samePath(a: string, b: string): boolean {

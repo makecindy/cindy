@@ -1041,6 +1041,44 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     expect((await store.list()).map((r) => r.filename)).toEqual(['project_ab.md']);
   });
 
+  it.each(['store', 'list'] as const)('Windows 旧路径别名经 %s 归并到同一目录', async (entryPoint) => {
+    const project = path.join(rootA, 'project');
+    await mkdir(project);
+    await manager.write(project, record('project', 'current'));
+    manager.dispose();
+    const memoryRoot = path.join(rootA, 'maker-memory');
+    const canonicalDir = path.join(memoryRoot, memoryScopeDirName(project));
+    const shard = await readFile(path.join(canonicalDir, 'project_current.md'), 'utf8');
+    const aliases = [[project, ''].join(path.sep), [project, 'child', '..', '.'].join(path.sep)];
+    for (const [number, alias] of aliases.entries()) {
+      const oldDir = path.join(memoryRoot, memoryScopeDirName(alias));
+      await mkdir(oldDir);
+      await writeFile(path.join(oldDir, 'meta.json'), JSON.stringify({ absPath: alias }));
+      await writeFile(path.join(oldDir, 'project_legacy.md'), shard.replace('body of current', 'legacy ' + number));
+    }
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    manager = createManager();
+    try {
+      if (entryPoint === 'list') {
+        expect((await manager.listScopes()).filter(({ kind }) => kind === 'project')).toEqual([
+          { scopeKey: project, kind: 'project', count: 3 },
+        ]);
+      }
+      const store = await manager.getStore(aliases[1], { createIfMissing: false });
+      expect((await store?.list())?.map(({ filename }) => filename).sort()).toEqual([
+        'project_current.md', 'project_legacy-2.md', 'project_legacy.md',
+      ]);
+      for (const alias of aliases) {
+        const oldDir = path.join(memoryRoot, memoryScopeDirName(alias));
+        expect(existsSync(path.join(oldDir, 'project_legacy.md'))).toBe(true);
+        expect(existsSync(path.join(oldDir, '.cindy-memory-merged-v1.json'))).toBe(true);
+      }
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('Windows 路径别名复用已经打开的记忆存储', async () => {
     const dir = path.join(rootA, 'RepoCase');
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
