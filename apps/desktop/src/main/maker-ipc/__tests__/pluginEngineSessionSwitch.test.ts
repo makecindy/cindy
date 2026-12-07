@@ -1,18 +1,3 @@
-/**
- * Switching an existing task to or from a plugin engine (docs/plans/acp-plugin-bridge.md, phase 2).
- *
- * 测试价值
- * - 生产入口与可观察结果：maker:switch-session-agent 的业务体 performSessionAgentSwitch(登记意图与
- *   发送时 applyNow 提交)和发送前的 applyPendingAgentSwitchIfIdle；看落库字段、分隔条、交接说明、
- *   是否启动 / 续接原生会话，以及被拒绝的原因。
- * - 规则依据：2026-11-19 用户要求插件引擎与内置引擎在任务里一样能互相切换；插件引擎只在本机运行，
- *   不能导入别处的历史(总带完整交接)，插件停用时不能悄悄留在原引擎发送。
- * - 现有覆盖缺口：此前插件引擎任务的切换一律被拒绝，没有任何测试走过插件引擎参与的切换事务。
- * - 最小失败输入：内置任务切到插件引擎时把 'acp' 落成 'cc' / 续接 Claude 的原生会话 / 沿用 Fast；
- *   插件引擎任务切回内置引擎时把 acp-plugin: 来源留在内置任务上；IM 任务或停用的插件被放行；
- *   插件停用后发送仍在原引擎继续。
- * - tier：unit(依赖注入，与 sessionAgentSwitchHandler.test.ts 同一套 harness 形状)。
- */
 import { describe, expect, it, vi } from 'vitest';
 import { ACP_HANDOFF_MAX_UTF8_BYTES, estimateHandoffTokens } from '../agentHandoff';
 import {
@@ -70,7 +55,6 @@ function makeDeps(row: AgentSwitchSessionRow, overrides: Partial<MakerSessionAge
     bootstrapSwitchedSession: vi.fn(async () => {}),
     withCloseSuppressed: vi.fn((_sessionId, fn) => fn()),
     assertModelRouteUsable: vi.fn(async () => undefined),
-    // DSH 只提供它自己的模式与「全部允许」，deepseek-v4 有 low / high / max 三档。
     admitPluginEngineTarget: vi.fn((target) => ({
       model: target.model,
       effort: target.effort === 'high' || target.effort === 'max' ? target.effort : '',
@@ -111,7 +95,6 @@ it.each(['claude-code', 'acp'] as const)('admits saved permissions on the deferr
 
 describe('handoff budget when switching engines', () => {
   const model = 'fixture-model';
-  // The shared builder must trim long history rather than only passing through a short fixture.
   const history = Array.from({ length: 48 }, (_, index) => ({
     role: 'user' as const, content: `[fixture:${index}] ${'文'.repeat(3950)}`, createdAt: index,
   }));
@@ -205,9 +188,6 @@ describe('handoff budget when switching engines', () => {
 });
 
 describe('switching a task onto a plugin engine', () => {
-  // #15423 / r4808972959, unit: real deferred cross-engine switch and plugin
-  // admission, then the next send's companion admission after clearing intent.
-  // Same-engine ACP coverage never sees pending effort=null versus stored ''.
   it('retains a landed companion ACP choice without reasoning levels on the next send', async () => {
     const row = { ...makeRow({ source: 'bot' }), effort: 'high', fastMode: false };
     const engine: Parameters<typeof admitPluginEngineSwitchTarget>[1][number] = {
@@ -241,7 +221,7 @@ describe('switching a task onto a plugin engine', () => {
     });
     expect(pendingSwitches.get(row.id)?.effort).toBeUndefined();
     await reconcile.acceptTaskChoice(row.id);
-    expect(saved.size).toBe(0); // Staging must not authorize the old builtin route.
+    expect(saved.size).toBe(0);
     await reconcile(row.id, true);
     await applyPendingAgentSwitchIfIdle(deps, row.id);
     expect(row).toMatchObject({ agentKind: 'acp', model: 'chosen', providerId: engine.providerId, effort: '' });
@@ -250,8 +230,6 @@ describe('switching a task onto a plugin engine', () => {
     await expect(createBotModelRouteReconciler(botDeps)(row.id, true)).resolves.toBeUndefined();
   });
 
-  // #12397: a finished, separate automation task keeps its conversation and
-  // hands it to the selected plugin on the next manual send. Unit, same harness.
   it.each([false, true])('applies a local plugin selection on next send from a completed automation (remote=%s)', async (remote) => {
     const { deps, pendingSwitches } = makeDeps(makeRow({ source: 'scheduler' }), {
       canSwitchCompletedAutomationSession: vi.fn(async () => true),
@@ -272,7 +250,6 @@ describe('switching a task onto a plugin engine', () => {
     expect(pendingSwitches.get('s1')).toBeUndefined();
   });
 
-  // #12397: deleting a schedule can remove the run while keeping its task.
   it('can return a kept automation task to a builtin after its run is gone', async () => {
     const { deps } = makeDeps(makeRow({ source: 'scheduler', agentKind: 'acp', providerId: ENGINE }), {
       canSwitchCompletedAutomationSession: vi.fn(async (_sessionId, returningToBuiltin) => returningToBuiltin),
@@ -286,10 +263,6 @@ describe('switching a task onto a plugin engine', () => {
     }));
   });
 
-  // #12397: at the production pre-send entry, a stale builtin route must
-  // reject the send and retain the choice. The success case above cannot
-  // detect fallback to the old plugin. Unit input: disable the selected
-  // provider after staging a switch from a completed automation's plugin.
   it('blocks a manual automation send when the selected builtin route becomes unavailable', async () => {
     const { deps, pendingSwitches } = makeDeps(makeRow({ source: 'scheduler', agentKind: 'acp', providerId: ENGINE }), {
       canSwitchCompletedAutomationSession: vi.fn(async (_sessionId, returningToBuiltin) => returningToBuiltin),
@@ -307,8 +280,6 @@ describe('switching a task onto a plugin engine', () => {
     expect(pendingSwitches.get('s1')).toMatchObject({ targetAgentKind: 'claude-code', providerId: 'xd' });
   });
 
-  // 2026-11-27: bound scheduler tasks are open for plugin engine switches just like built-in
-  // engines, so a staged plugin choice applies on the next scheduled send instead of refusing.
   it('applies a staged plugin choice on the next scheduled send from a scheduler task', async () => {
     const { deps, pendingSwitches } = makeDeps(makeRow({ source: 'scheduler' }));
     await performSessionAgentSwitch(deps, {
@@ -322,8 +293,6 @@ describe('switching a task onto a plugin engine', () => {
     expect(pendingSwitches.get('s1')).toBeUndefined();
   });
 
-  // #12397: a persistent automation that uses its task's model should
-  // continue applying any staged builtin-to-builtin choice on its next send.
   it('applies a builtin engine choice on the next scheduled send from a bound task', async () => {
     const { deps, pendingSwitches } = makeDeps(makeRow({ source: 'scheduler' }));
     await performSessionAgentSwitch(deps, {
@@ -337,9 +306,6 @@ describe('switching a task onto a plugin engine', () => {
     expect(pendingSwitches.get('s1')).toBeUndefined();
   });
 
-  // #13003: scheduledModelScope temporarily switches a standalone scheduler-created
-  // task (e.g. a PR opened inside an Antigravity automation run) to an explicit PR
-  // follow-up model and restores its original plugin engine before the next send.
   it('allows main-internal scheduledModelSwitch to switch and restore a scheduler-created plugin task', async () => {
     const schedulerRow = makeRow({ source: 'scheduler', agentKind: 'acp', providerId: ENGINE, model: 'deepseek-v4', sdkSessionId: null });
     const { deps } = makeDeps(schedulerRow);
@@ -369,7 +335,6 @@ describe('switching a task onto a plugin engine', () => {
     });
     expect(staged).toMatchObject({ deferred: true, agentKind: 'acp' });
     expect(pendingSwitches.get('s1')).toMatchObject({ targetAgentKind: 'acp', model: 'deepseek-v4', providerId: ENGINE });
-    // Staging never touches the task or the built-in catalog check.
     expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
     expect(deps.assertModelRouteUsable).not.toHaveBeenCalled();
 
@@ -381,7 +346,6 @@ describe('switching a task onto a plugin engine', () => {
       agentKind: 'acp', model: 'deepseek-v4', providerId: ENGINE, sdkSessionId: null,
       effort: 'high', fastMode: false, permissionMode: 'default',
     });
-    // A plugin engine cannot import Cindy's history or resume an earlier native session.
     expect(deps.findParkedEngineSession).not.toHaveBeenCalled();
     expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
     expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
@@ -393,10 +357,6 @@ describe('switching a task onto a plugin engine', () => {
     expect(handoff).toContain('帮我改一下登录页');
   });
 
-  // 2026-11-27 regression: side-chat sessions were excluded from plugin-engine switches, blocking
-  // switching a side chat onto a plugin engine or switching a plugin-engine side chat back to a
-  // built-in engine. Coverage gap: source tests only covered desktop/bot/scheduler/feishu. Minimal
-  // failing input: row.source === 'side-chat' switching cc -> acp and acp -> pi. Tier: unit.
   it('allows a side-chat session to switch onto a plugin engine and back to a built-in engine', async () => {
     const toPlugin = makeDeps(makeRow({ source: 'side-chat', agentKind: 'cc' }));
     await performSessionAgentSwitch(toPlugin.deps, {
@@ -417,9 +377,6 @@ describe('switching a task onto a plugin engine', () => {
     });
   });
 
-  // 2026-11-27: plugin engines are open across IM (Telegram/Feishu/X/Discord hook), Orca
-  // collaboration, scheduler, and learn tasks just like built-in engines, while review tasks,
-  // SSH workspaces, and shared-task guests stay fail-closed.
   it.each([
     { name: 'a Telegram IM task', row: { source: 'telegram' } },
     { name: 'a Feishu IM task', row: { source: 'feishu' } },
@@ -442,7 +399,6 @@ describe('switching a task onto a plugin engine', () => {
     expect(pendingSwitches.get('s1')).toBeUndefined();
   });
 
-  // 回归：IM / 官方 hook 会话支持切换本机与远程插件引擎。
   it.each([
     { source: 'x', agentDeviceId: 'mini' },
     { source: 'feishu', agentDeviceId: null },
@@ -514,13 +470,9 @@ describe('switching a task onto a plugin engine', () => {
     await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).rejects.toThrow('插件已停用');
     expect(deps.closeSession).not.toHaveBeenCalled();
     expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
-    // The choice stays so the user can pick again; nothing was sent on Claude Code meanwhile.
     expect(pendingSwitches.get('s1')).toMatchObject({ targetAgentKind: 'acp' });
   });
 
-  // 2026-11-19 用户反馈：供应商组按额度把任务的 Agent 挪到另一台电脑后，列表里就选不到插件引擎了。
-  // 插件引擎只在任务所在电脑运行，切过去就是把 Agent 换回这台(与内置引擎之间换电脑同一套交接)；
-  // 点名另一台电脑仍拒绝。最小失败输入：agentDeviceId=mini 的任务切到插件引擎；请求带 agentDeviceId。
   it('brings the Agent back to this computer when it ran on another one', async () => {
     const { deps, pendingSwitches } = makeDeps(makeRow({ agentDeviceId: 'mini' }));
     await performSessionAgentSwitch(deps, { sessionId: 's1', targetAgentKind: 'acp', model: 'deepseek-v4', providerId: ENGINE });
@@ -537,10 +489,6 @@ describe('switching a task onto a plugin engine', () => {
     }));
   });
 
-  // 生产入口与可观察结果：performSessionAgentSwitch 登记远程位置，applyPendingAgentSwitchIfIdle 按该电脑的目录落库。
-  // 依据：2026-11-20 用户反馈普通任务用其他供应商模型创建后，模型列表也应能看到并切到同账号远程插件引擎。
-  // 覆盖缺口：此前普通任务带 agentDeviceId 切到 acp 一律被 PRECONDITION_FAILED 拒绝；且从同一台电脑的内置模型切到同机插件引擎时因 agentDeviceChanges=false 丢失 targetAgentDeviceId。
-  // 最小失败输入与 tier：unit，agentDeviceId='mini' 的 Claude 会话切到 agentDeviceId='mini' 的插件引擎并执行 applyPendingAgentSwitchIfIdle。
   it.each([null, 'mini'])('switches from an ordinary provider on %s to the offered engine on mini', async (agentDeviceId) => {
     const REMOTE_ENGINE = 'acp-plugin:_ns__local__agy-acp:agy';
     const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { model: string }) => ({
@@ -570,14 +518,6 @@ describe('switching a task onto a plugin engine', () => {
     expect(pendingSwitches.get('s1')).toBeUndefined();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：performSessionAgentSwitch / applyPendingAgentSwitchIfIdle 提交切到插件引擎(acp)时
-  //   清除旧的供应商组绑定；仅登记意图或准入失败时不动绑定，DB 已提交后清绑定失败不推翻切换。
-  // - Bug／规则依据：2026-11-28 实机反馈（供应商组任务切到远程 Antigravity 因旧绑定未清导致远程 open
-  //   带 groupAssigned: true 被拒）；docs/product-rules/provider-groups.md §6、docs/dev-rules/acp-plugin-harness.md。
-  // - 现有覆盖缺口：已有用例只验证切入组时的 commitBinding，未覆盖切到插件引擎时清除既有组绑定。
-  // - 最小失败输入：内置任务(cc on mini)切到本地或远程插件引擎(acp)并提交。
-  // - tier：unit（与本文件同 harness 依赖注入）。
   it.each([
     { label: 'local plugin engine', targetDeviceId: undefined, failClear: false },
     { label: 'remote plugin engine', targetDeviceId: 'studio', failClear: false },
@@ -602,7 +542,6 @@ describe('switching a task onto a plugin engine', () => {
       }),
     });
 
-    // Staging intent must not clear the binding before the switch actually commits.
     await performSessionAgentSwitch(deps, {
       sessionId: 's1',
       targetAgentKind: 'acp',
@@ -642,7 +581,6 @@ describe('switching a task onto a plugin engine', () => {
       agentKind: 'acp', providerId: ENGINE, model: 'deepseek-v4', agentDeviceId: 'share:s1', sdkSessionId: null,
     }));
 
-    // Raw wire peers are never valid task agentDeviceId targets (rejected at parameter validation).
     admitRemotePluginEngineTarget.mockClear();
     await expect(performSessionAgentSwitch(deps, {
       sessionId: 's1', targetAgentKind: 'acp', model: 'default', providerId: ENGINE,
@@ -650,7 +588,6 @@ describe('switching a task onto a plugin engine', () => {
     })).rejects.toThrow('[INVALID_PARAMS]');
     expect(admitRemotePluginEngineTarget).not.toHaveBeenCalled();
 
-    // Without remote admission wired, targeting another computer or share is refused.
     const { deps: noRemoteDeps, pendingSwitches: noRemotePending } = makeDeps(makeRow());
     await expect(performSessionAgentSwitch(noRemoteDeps, {
       sessionId: 's1', targetAgentKind: 'acp', model: 'default', providerId: ENGINE, agentDeviceId: 'mini',
@@ -701,12 +638,9 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     expect(deps.insertBoundaryMessage).toHaveBeenCalledWith('s1', expect.objectContaining({
       fromAgentKind: 'acp', toAgentKind: 'cc', fromEngineName: 'DeepSeek Harness', fromProviderId: ENGINE,
     }));
-    // The parked Claude Code session is resumed eagerly so a stale binding falls back in the same switch.
     expect(deps.bootstrapSwitchedSession).toHaveBeenCalled();
   });
 
-  // 同一次反馈的另一半：插件引擎任务里选供应商组 / 另一台电脑上的内置模型曾被「插件引擎只在本机」拒绝。
-  // 目标是内置引擎，按内置引擎换电脑裁决。最小失败输入：acp 任务切到 agentDeviceId=mini 的 Claude Code。
   it('can move to a built-in engine on another computer', async () => {
     const assertAgentDeviceRouteUsable = vi.fn(async () => 200_000);
     const { deps, pendingSwitches } = makeDeps(pluginRow(), { assertAgentDeviceRouteUsable });
@@ -732,9 +666,6 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
 
-  // 第三期(2026-11-20)：任务可以建在另一台电脑的插件引擎上。在这种任务里再选它自己的引擎(不点名位置)是原地
-  // 选择，不是「换回本机」：旧逻辑会把位置改成本机，本机恰好也装了同一个插件时 Agent 被悄悄挪走，没装时报
-  // 「插件已停用或卸载」。最小失败输入：agentDeviceId=mini 的插件引擎任务，选同一个引擎、不带 agentDeviceId。
   it('keeps a task on its engine of another computer when that same engine is picked again', async () => {
     const { deps, pendingSwitches } = makeDeps({ ...pluginRow(), agentDeviceId: 'mini' });
     const result = await performSessionAgentSwitch(deps, {
@@ -742,14 +673,11 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     });
     expect(result).toMatchObject({ switched: false });
     expect(pendingSwitches.get('s1')).toBeUndefined();
-    // This computer's engines are not consulted, and nothing moves the Agent.
     expect(deps.admitPluginEngineTarget).not.toHaveBeenCalled();
     expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
     expect(deps.insertBoundaryMessage).not.toHaveBeenCalled();
   });
 
-  // Unit, real switch handler: a companion on a shared plugin keeps the active
-  // source when selected again, even if a different engine was queued earlier.
   it('clears an older switch when reselecting the current shared companion engine', async () => {
     const agentDeviceId = 'share:friend';
     const { deps, pendingSwitches } = makeDeps({ ...pluginRow(), source: 'bot', agentDeviceId });
@@ -766,8 +694,6 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
 
-  // #13866: assertions for explicit efforts missed the empty default returned by
-  // ACP admission. The persisted route must clear the old model's effort. Tier: unit.
   it('replaces the previous effort with the remote plugin engine default at switch commit', async () => {
     const row = { ...makeRow(), effort: 'high' };
     const { deps } = makeDeps(row, {
@@ -784,7 +710,6 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     }));
   });
 
-  // A saved companion model must switch the existing chat across host, remote and shared plugin engines, discarding the previous SDK session.
   it('runs the chosen host, remote and shared plugins on a companion chat', async () => {
     const OTHER_ENGINE = 'acp-plugin:alternate:engine';
     const botRow = makeRow({ source: 'bot', agentKind: 'pi', model: 'glm-5', providerId: 'xd' });
@@ -820,17 +745,6 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     }));
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：performSessionAgentSwitch 在任务处于定时任务临时覆盖期间
-  //   （DB 行是临时 codex，scheduledModelBaseline 指向原 acp 插件引擎，含本机与远端位置）
-  //   用户切回所见插件引擎时，应撤销此前登记的跨引擎切换意图并返回 sameEngineRevision，
-  //   不再重复登记新的 acp 切换意图；存在 pendingBotProfileVersion 时不误判为临时覆盖基线。
-  // - Bug／规则依据：2026-12-03 线上回归（定时任务临时切到 codex 后，acp 任务改模型/思考强度报错）。
-  // - 现有覆盖缺口：此前用例只测 row.agentKind === 'acp'，未覆盖 row.agentKind !== 'acp' 但
-  //   scheduledModelBaseline.agentKind === 'acp' 的投影一致场景。
-  // - 最小失败输入：row.agentKind='codex' + scheduledModelBaseline(agentKind='acp', providerId=ENGINE)，
-  //   先登记一个待切意图，再调用 performSessionAgentSwitch 选回 ENGINE。
-  // - tier：unit（沿用本文件 harness）。
   it.each([null, 'mini'] as const)(
     'cancels a pending switch instead of restaging when returning to a scheduled plugin baseline (agentDeviceId=%s)',
     async (baselineDeviceId) => {
@@ -1029,12 +943,6 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     );
   });
 
-  // 2026-12-03 regression: a task whose physical row temporarily switched to a local
-  // scheduled override (agentDeviceId=null) while an un-restored scheduledModelBaseline still
-  // projects a remote agentDeviceId to the renderer must emit explicit targetAgentDeviceId=null
-  // on local picks. Omitting it left the renderer falling back to the projected remote device,
-  // breaking local plugin engine lookup ("插件引擎 · 模型信息暂不可用") and local catalog display.
-  // Production entry: performSessionAgentSwitch + projectPendingAgentSwitchIntent. Tier: unit.
   it.each([
     {
       name: 'local plugin engine under remote scheduled baseline',
@@ -1107,10 +1015,6 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     expect(projected.agentDeviceId).toBe(example.expectedDeviceId);
   });
 
-  // 2026-12-03 regression: when a temporary scheduled override placed the physical row on a
-  // local plugin engine while scheduledModelBaseline projects a different remote engine, the
-  // renderer submits switchSessionAgent (not SET_MODEL) for that plugin engine. Must stage and
-  // commit instead of swallowing as a same-engine no-op; scheduledModelSwitch restore stays no-op.
   it('stages and commits picking a local plugin engine hidden behind a remote scheduled baseline', async () => {
     const remoteBaseline = JSON.stringify({
       scopeId: 'sched-2',
@@ -1162,7 +1066,6 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     expect(onUserRouteSelectionLanded).toHaveBeenCalledWith('s1');
     expect(pendingSwitches.get('s1')).toBeUndefined();
 
-    // Internal scheduledModelSwitch restore still treats matching physical ACP row as no-op.
     vi.mocked(deps.applyAgentSwitchToDb).mockClear();
     const restoreNoop = await performSessionAgentSwitch(deps, {
       sessionId: 's1',

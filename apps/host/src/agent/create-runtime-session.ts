@@ -1,13 +1,3 @@
-/**
- * The Device Link create entry of a task with its runtime (the desktop's maker:create-session; main.ts
- * passes it to createHostDeviceLink). Moved verbatim out of main.ts so its steps run under test; it
- * adds the runtime start admission (register.ts bootstrapSession's admitLocalRoute) before the task row
- * is written.
- *
- * Ports: the server's task creation (main.ts serverDeps.createSession), the owner runtime's agent graph
- * (null until it is ready), the send path's provider group refusal and the runtime selection's start
- * admission (runtime-selection.ts).
- */
 import path from 'node:path';
 import type { Maker } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
@@ -20,7 +10,6 @@ import { storedSessionOptions } from './input-queue.mjs';
 
 const sameDir = (a?: string | null, b?: string | null) => (a ? path.resolve(a) : '') === (b ? path.resolve(b) : '');
 
-/** The run parameters of a stored task row (the shape storedSessionOptions reads). */
 export interface StoredTaskRow {
   status: string;
   workingDir: string | null;
@@ -42,10 +31,8 @@ export interface HostRuntimeSessionCreatePorts {
     hasEngine?(kind: 'claude-code' | 'codex' | 'pi' | 'acp'): boolean;
   } | null;
   isPiSelectionInvalid(): boolean;
-  /** The send path's provider group refusal (send-preflight.ts createHostProviderExecutionCheck). */
   assertProviderExecutionSupported(id: string, providerId?: string | null, nativeId?: string | null): void;
   admitLocalRoute(opts: LocalRouteAdmissionOpts): Promise<void>;
-  /** The stored task row of a caller-provided id, or null when no such row exists. */
   readStoredSession(id: string): Promise<StoredTaskRow | null>;
 }
 
@@ -73,8 +60,6 @@ export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePo
   if (!hasAnyEngine) throwHostEngineUnavailable(ports.isPiSelectionInvalid());
   const scope = activeOwnerScopeKey();
   const raw = input as { id?: unknown; workspaceKind?: unknown; workingDir?: unknown } | null;
-  // The dialogue parser can create a directory. Check a supplied id before that
-  // allocation, then re-read it after route admission like every ordinary create.
   if (raw?.workspaceKind === 'dialogue' && (typeof raw.workingDir !== 'string' || !raw.workingDir.trim()) &&
       typeof raw.id === 'string' && isSafeSessionPathSegment(raw.id)) {
     const prior = await readStoredSession(raw.id);
@@ -82,21 +67,11 @@ export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePo
     if (prior?.orcaRemoteLead) throwIpcError('PRECONDITION_FAILED', 'This Worker must be opened from its Lead');
   }
   const opts = readHostCreateSessionOpts(input, ensureDialogueWorkspaceDir);
-  // These routes need separate execution services; never reinterpret a remote
-  // task or Orca worker as an ordinary local task.
   if (opts.remoteHostId || opts.agentDeviceId || opts.orcaRole)
     throw new Error('[NOT_SUPPORTED] This execution route is not assembled in the Host yet');
-  // As the send path (turn-executor.mjs readExecutionSession): a provider group task is refused before
-  // its row or runtime exists; this entry did not refuse it before.
   assertProviderExecutionSupported(opts.id ?? '', opts.providerId);
-  // As the desktop's create entry starts its runtime (register.ts bootstrapSession): the start admission
-  // before the task row is written, so a refused start leaves no row and a rerouted provider is the
-  // one the row is created with.
   await admitLocalRoute(opts);
   if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throw new Error('Host account changed');
-  // A controller retries a create with the same id when the first reply was lost (the mobile
-  // creation pipeline relies on this, as maker-core reuses a provided id). The row then already
-  // exists: start its runtime again instead of failing the insert on sessions.id.
   const stored = opts.id ? await readStoredSession(opts.id) : null;
   if (stored?.orcaRemoteLead) throwIpcError('PRECONDITION_FAILED', 'This Worker must be opened from its Lead');
   if (stored && (stored.status !== 'active' || sameDir(stored.workingDir, opts.workingDir) === false)) {
@@ -115,9 +90,6 @@ export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePo
     });
   const agentGraph = getAgentGraph();
   if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending() || !agentGraph) throw new Error('Host account changed');
-  // A retried id starts from its stored row, as send and restore do (input-queue.mjs storedSessionOptions):
-  // without the stored sdkSessionId, a runtime released since then would start a new native
-  // conversation and the task would lose its history.
   const startOpts = stored ? { ...opts, ...storedSessionOptions(stored), id: row.id } : { ...opts, id: row.id };
   const session = await agentGraph.maker.createSession(startOpts);
   if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throw new Error('Host account changed');

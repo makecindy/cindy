@@ -1,13 +1,3 @@
-/**
- * 词典同步落盘层与词典写入路径的接线。
- *
- * 重点盯三件事:
- *  1. 存量用户升级后词典不丢(首次迁移借回收路径完成,不需要单独的迁移代码);
- *  2. 旧版本客户端直接改过词典文件时,改动能被认领回来;
- *  3. **运行期的物化回写绝不能被反向读成本地增量** —— 那会让合并进来的远端计数
- *     被重复记账,词典频次随同步次数膨胀。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VoiceDictionarySyncState } from '@cindy/voice-input-core';
 import fs from 'node:fs';
@@ -77,7 +67,6 @@ function readDictionaryFile(): { dictionaryEntries: Array<{ text: string; source
   return JSON.parse(fs.readFileSync(ownerPath(DATA_FILE), 'utf-8')).settings;
 }
 
-/** 每个用例都要拿到全新的 store 内存状态:两个 store 都按 ownerId 缓存。 */
 function resetStoreCaches(): void {
   activeOwnerId.value = 'owner-1';
   (voiceDictionarySyncStore as unknown as { data: unknown; dataOwnerId: unknown }).data = null;
@@ -117,7 +106,6 @@ describe('词典同步落盘 —— 首次迁移', () => {
     expect(settings.dictionaryEntries.find((entry) => entry.text === 'Vibe Coding')?.source).toBe('manual');
     expect(settings.dictionaryCandidates.map((item) => item.text)).toEqual(['Orca']);
     expect(settings.suppressedAutomaticDictionaryTexts).toEqual(['Cindy']);
-    // 同步状态已建立,sidecar 落盘。
     expect(fs.existsSync(ownerPath(SYNC_FILE))).toBe(true);
   });
 
@@ -306,7 +294,6 @@ describe('词典同步落盘 —— 写入路径', () => {
     expect(Object.values(state.records.slack.incarnations)).toEqual([
       expect.objectContaining({ stage: 'entry' }),
     ]);
-    // Simulate an old client sidecar that has the counts but has not promoted the stage.
     const stored = JSON.parse(fs.readFileSync(ownerPath(SYNC_FILE), 'utf8'));
     delete stored.state.mutationVector;
     for (const item of Object.values(stored.state.records.slack.incarnations) as Array<{ stage: string }>) {
@@ -365,7 +352,6 @@ describe('词典同步落盘 —— 合并与回收', () => {
     writeDictionaryFile({ dictionaryEntries: [] });
     voiceInputDataStore.getSettings();
 
-    // 构造一份「远端设备学过 3 次」的状态。
     let remote = createEmptySyncState();
     let clock = createHlcClock('remote-node', 1_000);
     for (let index = 0; index < 3; index += 1) {
@@ -382,13 +368,11 @@ describe('词典同步落盘 —— 合并与回收', () => {
     expect(voiceInputDataStore.mergeRemoteDictionaryState(remote)).toBe(true);
     expect(readDictionaryFile().dictionaryEntries[0].frequency).toBe(3);
 
-    // 同一份状态再合并任意多次都不该改变频次(幂等)。
     for (let round = 0; round < 5; round += 1) {
       voiceInputDataStore.mergeRemoteDictionaryState(remote);
     }
     expect(readDictionaryFile().dictionaryEntries[0].frequency).toBe(3);
 
-    // 关键:重新加载(触发回收路径)之后,合并进来的 3 次不能被当成本地新增再记一遍。
     resetStoreCaches();
     expect(voiceInputDataStore.getSettings().dictionaryEntries[0].frequency).toBe(3);
     resetStoreCaches();
@@ -400,7 +384,6 @@ describe('词典同步落盘 —— 合并与回收', () => {
     voiceInputDataStore.addManualDictionaryEntry('Cindy');
     voiceInputDataStore.addManualDictionaryEntry('Orca');
 
-    // 模拟降级:旧版本直接重写词典文件(删掉 Orca、加了 device-link)。
     writeDictionaryFile({
       dictionaryEntries: [
         { id: 'a', text: 'Cindy', source: 'manual', frequency: 1, aliases: [] },
@@ -419,9 +402,6 @@ describe('词典同步落盘 —— 合并与回收', () => {
   });
 
   it('更新版本的 sidecar 原样保留,词典也不被清空', () => {
-    // 降级场景:用户装过更新的客户端,sidecar 里是 v2 状态。旧客户端读不懂,
-    // 但绝不能把它当空状态物化出空词典再覆盖写回 —— 那会同时销毁用户的词典和
-    // 所有设备的合并历史。
     writeDictionaryFile({
       dictionaryEntries: [
         { id: 'a', text: 'Vibe Coding', source: 'manual', frequency: 3, aliases: [] },
@@ -442,16 +422,13 @@ describe('词典同步落盘 —— 合并与回收', () => {
     fs.writeFileSync(syncPath, futureSidecar, 'utf-8');
     resetStoreCaches();
 
-    // 词典照常可用(来自词典文件,不是空的)。
     const settings = voiceInputDataStore.getSettings();
     expect(settings.dictionaryEntries.map((entry) => entry.text).sort()).toEqual([
       'LiteLLM',
       'Vibe Coding',
     ]);
-    // sidecar 逐字节未动。
     expect(fs.readFileSync(syncPath, 'utf-8')).toBe(futureSidecar);
 
-    // 词典写入必须明确失败(而不是静默无效或覆盖成空),sidecar 一个字节都不动。
     expect(() => voiceInputDataStore.addManualDictionaryEntry('Orca')).toThrow();
     expect(fs.readFileSync(syncPath, 'utf-8')).toBe(futureSidecar);
   });
@@ -474,12 +451,10 @@ describe('词典同步落盘 —— 合并与回收', () => {
 describe('词典同步开关 —— 只持久化用户 override', () => {
   it('未自定义时配置里不留该字段,用户随版本跟随默认值', () => {
     writeDictionaryFile({ dictionaryEntries: [] });
-    // 任何一次无关设置保存都不该把当前默认值固化进用户配置。
     voiceInputDataStore.updateSettings({ language: 'zh-CN' });
 
     const raw = JSON.parse(fs.readFileSync(ownerPath(DATA_FILE), 'utf-8')).settings;
     expect(raw.dictionarySyncEnabledOverride).toBeUndefined();
-    // 有效值仍然是默认值。
     expect(voiceInputDataStore.getSettings().dictionarySyncEnabled).toBe(true);
   });
 
@@ -495,11 +470,9 @@ describe('词典同步开关 —— 只持久化用户 override', () => {
   });
 
   it('存量配置里的有效值:与默认不同才认作用户选择', () => {
-    // 本 PR 早期版本把有效值直接写进了配置。false 只可能来自用户主动关闭。
     writeDictionaryFile({ dictionaryEntries: [], dictionarySyncEnabled: false });
     expect(voiceInputDataStore.getSettings().dictionarySyncEnabled).toBe(false);
 
-    // 而 true 与当时默认相同,无法区分「用户选的」和「默认」,按规则不猜意图。
     resetStoreCaches();
     writeDictionaryFile({ dictionaryEntries: [], dictionarySyncEnabled: true });
     voiceInputDataStore.updateSettings({ language: 'en' });
@@ -510,7 +483,6 @@ describe('词典同步开关 —— 只持久化用户 override', () => {
 
 describe('词典同步落盘 —— 数据丢失防线', () => {
   it('词典文件损坏时只读投影,绝不把整份词典墓碑掉', () => {
-    // 先正常建立同步状态。
     writeDictionaryFile({
       dictionaryEntries: [
         { id: 'a', text: 'Vibe Coding', source: 'manual', frequency: 3, aliases: [] },
@@ -522,9 +494,6 @@ describe('词典同步落盘 —— 数据丢失防线', () => {
     voiceInputDataStore.getSettings();
     const sidecarBefore = fs.readFileSync(ownerPath(SYNC_FILE), 'utf-8');
 
-    // 投影文件损坏(不是缺失)。此时 settings 退化成默认空值,如果照常跑回收,
-    // lastMaterializedKeys 里的每一条都会被判成用户删除 —— 一次读失败就此升级成
-    // CRDT 正本的永久损毁。
     fs.writeFileSync(ownerPath(DATA_FILE), '{ not json', 'utf-8');
     resetStoreCaches();
 
@@ -533,7 +502,6 @@ describe('词典同步落盘 —— 数据丢失防线', () => {
       'LiteLLM',
       'Vibe Coding',
     ]);
-    // sidecar 未被改写,更没有墓碑。
     expect(fs.readFileSync(ownerPath(SYNC_FILE), 'utf-8')).toBe(sidecarBefore);
     const sync = JSON.parse(sidecarBefore);
     for (const record of Object.values(sync.state.records) as Array<{ tombstones: object }>) {
@@ -557,11 +525,9 @@ describe('词典同步落盘 —— 数据丢失防线', () => {
     fs.writeFileSync(syncPath, futureSidecar, 'utf-8');
     resetStoreCaches();
 
-    // 词典可读。
     expect(voiceInputDataStore.getSettings().dictionaryEntries.map((e) => e.text)).toEqual([
       'Vibe Coding',
     ]);
-    // 写入必须明确失败 —— 早先会基于空状态物化,把现有词典覆盖成空。
     expect(() => voiceInputDataStore.addManualDictionaryEntry('Orca')).toThrow();
     expect(readDictionaryFile().dictionaryEntries.map((e) => e.text)).toEqual(['Vibe Coding']);
     expect(fs.readFileSync(syncPath, 'utf-8')).toBe(futureSidecar);
@@ -578,7 +544,6 @@ describe('词典同步落盘 —— 第六轮收口', () => {
     voiceInputDataStore.getSettings();
     const sidecarBefore = fs.readFileSync(ownerPath(SYNC_FILE), 'utf-8');
 
-    // 删除(不是损坏)投影文件 —— 与损坏一样,不能被当成「用户删光了词典」。
     fs.rmSync(ownerPath(DATA_FILE));
     resetStoreCaches();
 
@@ -589,8 +554,6 @@ describe('词典同步落盘 —— 第六轮收口', () => {
   });
 
   it('sidecar 丢失后重建不把已同步的频次当作本机新证据', () => {
-    // 投影里的频次含有别的设备合并进来的部分;当成本机计数重新播种的话,
-    // 与那台设备再同步时同一份事件会在两个节点桶里各记一遍,频次凭空翻倍。
     writeDictionaryFile({
       dictionaryEntries: [{ id: 'a', text: 'Cindy', source: 'automatic', frequency: 9, aliases: [] }],
       dictionaryCandidates: [],
@@ -600,12 +563,10 @@ describe('词典同步落盘 —— 第六轮收口', () => {
     fs.rmSync(ownerPath(SYNC_FILE));
     resetStoreCaches();
 
-    // 认领先被挂起(等对端墓碑),此时 UI 照常显示投影文件里的内容。
     const during = voiceInputDataStore.getSettings();
     expect(during.dictionaryEntries.map((e) => e.text)).toEqual(['Cindy']);
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(true);
 
-    // 认领落地之后:存在性保留,计数不重新播种。
     voiceDictionarySyncStore.flushPendingRecovery('local-edit');
     const materialized = voiceDictionarySyncStore.materialize();
     expect(materialized.entries.map((entry) => entry.text)).toEqual(['Cindy']);
@@ -622,7 +583,6 @@ describe('词典同步落盘 —— 第六轮收口', () => {
     const first = voiceInputDataStore.getSettings().dictionaryEntries.length;
     expect(first).toBe(1_000);
 
-    // 再导入一批:已经满了,不应该继续增长。
     voiceInputDataStore.importManualDictionaryEntries(
       Array.from({ length: 500 }, (_, index) => `extra-${index}`),
     );
@@ -654,7 +614,6 @@ describe('词典同步落盘 —— 第七轮收口', () => {
     });
     voiceInputDataStore.getSettings();
 
-    // 对端删掉了 Cindy。先把对端状态留下来,再模拟本机 sidecar 丢失。
     const peer = JSON.parse(fs.readFileSync(ownerPath(SYNC_FILE), 'utf-8')) as {
       state: VoiceDictionarySyncState;
       nodeId: string;
@@ -669,7 +628,6 @@ describe('词典同步落盘 —— 第七轮收口', () => {
     fs.rmSync(ownerPath(SYNC_FILE));
     resetStoreCaches();
 
-    // 认领被挂起:UI 仍然看得到投影文件里的词典,一个都没少。
     const duringRecovery = voiceInputDataStore.getSettings();
     expect(duringRecovery.dictionaryEntries.map((entry) => entry.text).sort()).toEqual([
       'Cindy',
@@ -677,12 +635,10 @@ describe('词典同步落盘 —— 第七轮收口', () => {
     ]);
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(true);
 
-    // 与对端合并 —— 墓碑到齐,挂起的认领这时落地。
     voiceInputDataStore.mergeRemoteDictionaryState(peerAfterDelete.state);
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(false);
 
     const after = voiceInputDataStore.getSettings();
-    // 对端删掉的词不复活,没删的正常认领回来。
     expect(after.dictionaryEntries.map((entry) => entry.text)).toEqual(['Orca']);
   });
 
@@ -733,7 +689,6 @@ describe('词典同步落盘 —— 第七轮收口', () => {
       JSON.parse(fs.readFileSync(ownerPath(SYNC_FILE), 'utf-8')) as { lastMaterializedKeys: string[] }
     ).lastMaterializedKeys;
 
-    // 让第二段写入失败。
     const spy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
       throw new Error('EIO');
     });
@@ -743,14 +698,12 @@ describe('词典同步落盘 —— 第七轮收口', () => {
     const after = JSON.parse(fs.readFileSync(ownerPath(SYNC_FILE), 'utf-8')) as {
       lastMaterializedKeys: string[];
     };
-    // key 基线必须退回去:留着新基线,下次回收会拿它对照回滚后的状态,把这次变更反向执行。
     expect(after.lastMaterializedKeys).toEqual(baseline);
   });
 });
 
 describe('首次迁移与 sidecar 丢失必须分得开', () => {
   it('首次迁移整份接管频次;之后 sidecar 丢了才按恢复处理', () => {
-    // 1. 存量用户升级:投影里有词典、没有同步印记 → 整份认领,频次原样保留。
     writeDictionaryFile({
       dictionaryEntries: [{ id: 'a', text: 'Claude code', source: 'manual', frequency: 4, aliases: [] }],
       dictionaryCandidates: [],
@@ -759,13 +712,11 @@ describe('首次迁移与 sidecar 丢失必须分得开', () => {
     const migrated = voiceInputDataStore.getSettings();
     expect(migrated.dictionaryEntries[0].frequency).toBe(4);
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(false);
-    // 印记必须落盘,否则下次 sidecar 丢失会被再次误判成首次迁移。
     expect(
       (JSON.parse(fs.readFileSync(ownerPath(DATA_FILE), 'utf-8')) as { dictionarySyncInitialized?: boolean })
         .dictionarySyncInitialized,
     ).toBe(true);
 
-    // 2. 同一台机器随后丢了 sidecar:这次是恢复,认领要挂起等对端。
     fs.rmSync(ownerPath(SYNC_FILE));
     resetStoreCaches();
     voiceInputDataStore.getSettings();
@@ -786,8 +737,6 @@ describe('词典同步落盘 —— 第八轮收口', () => {
     voiceInputDataStore.getSettings();
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(true);
 
-    // 对端是台新机器,词典为空 —— 合并引入不了任何新信息,但它是一份合法状态。
-    // 不在这里落地的话,本机会一直只显示投影、对外发空状态,直到用户手动改词典。
     voiceInputDataStore.mergeRemoteDictionaryState(createEmptySyncState());
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(false);
     expect(voiceDictionarySyncStore.materialize().entries.map((entry) => entry.text)).toEqual([
@@ -807,7 +756,6 @@ describe('词典同步落盘 —— 第八轮收口', () => {
     voiceInputDataStore.getSettings();
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(true);
 
-    // 切到账号 B。挂起的快照属于 A,留着的话 B 的第一次编辑就会把 A 的词写进 B 的词典。
     setActiveOwner('owner-2');
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(false);
 
@@ -826,16 +774,13 @@ describe('词典同步落盘 —— 第九轮收口', () => {
       suppressedAutomaticDictionaryTexts: [],
     });
     voiceInputDataStore.getSettings();
-    // 重新从盘上加载:JSON.parse 出来的对象带 Object.prototype。
     resetStoreCaches();
 
     const state = voiceDictionarySyncStore.getState();
     expect(Object.getPrototypeOf(state.records)).toBeNull();
     expect(Object.getPrototypeOf(state.suppressed)).toBeNull();
-    // 不存在的原型名键必须是 undefined,而不是继承来的函数。
     expect(state.records['toString']).toBeUndefined();
 
-    // 而且此时还能正常给这类词做变更,不会拿函数当记录用。
     const settings = voiceInputDataStore.addManualDictionaryEntry('toString');
     expect(settings.dictionaryEntries.map((entry) => entry.text).sort()).toEqual([
       'constructor',
@@ -855,8 +800,6 @@ describe('词典同步落盘 —— 第九轮收口', () => {
     voiceInputDataStore.getSettings();
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(true);
 
-    // 结构坏的帧、版本更高的帧都会被归一化成空状态 —— 但它们不是「对端词典是空的」,
-    // 拿它们当信号会在真正的墓碑到齐之前播种新化身。
     voiceInputDataStore.mergeRemoteDictionaryState({ version: 1, records: 'nope' });
     voiceInputDataStore.mergeRemoteDictionaryState({ version: 99, records: {}, suppressed: {} });
     voiceInputDataStore.mergeRemoteDictionaryState(null);
@@ -885,7 +828,6 @@ describe('词典同步落盘 —— 第九轮收口', () => {
     spy.mockRestore();
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(true);
 
-    // 重试:恢复的词典和新编辑都在。
     const settings = voiceInputDataStore.addManualDictionaryEntry('新词');
     expect(settings.dictionaryEntries.map((entry) => entry.text).sort()).toEqual([
       'Cindy',
@@ -905,13 +847,10 @@ describe('词典同步落盘 —— 第九轮收口', () => {
     resetStoreCaches();
     voiceInputDataStore.getSettings();
 
-    // 漏算候选的话这里会被当成首次迁移,把证据数按本机新证据重新播种。
     expect(voiceDictionarySyncStore.hasPendingRecovery()).toBe(true);
   });
 
   it('学习动作在进 store 之前就被裁剪:动作条数、别名条数与单条长度都有上限', () => {
-    // 防线必须在 IPC 入口,而不是等 store 内部截断 —— 遍历十万个别名这件事本身
-    // 就会卡住 main 线程,即使最终只留下 8 个。
     const sanitized = sanitizeDictionaryLearningActions([
       ...Array.from({ length: 100 }, (_, index) => ({
         action: 'add_entry',
@@ -923,11 +862,11 @@ describe('词典同步落盘 —— 第九轮收口', () => {
           '   ',
         ],
       })),
-      { action: 'add_entry' }, // 缺 term
-      { term: 'no-action' }, // 缺 action
+      { action: 'add_entry' },
+      { term: 'no-action' },
       null,
       'not-an-object',
-      { action: 'add_entry', term: 'y'.repeat(5_000) }, // term 超长
+      { action: 'add_entry', term: 'y'.repeat(5_000) },
     ]);
 
     expect(sanitized.length).toBe(32);
@@ -948,7 +887,6 @@ describe('词典同步落盘 —— 第十轮收口', () => {
     });
     voiceInputDataStore.getSettings();
 
-    // 模拟共享 userData 的另一个进程:它读到同一份 sidecar,加了一个词并写回。
     const raw = JSON.parse(fs.readFileSync(ownerPath(SYNC_FILE), 'utf-8')) as {
       state: VoiceDictionarySyncState;
       nodeId: string;
@@ -967,10 +905,8 @@ describe('词典同步落盘 —— 第十轮收口', () => {
       'utf-8',
     );
 
-    // 本进程手上还是旧快照,现在做一次自己的变更。
     const settings = voiceInputDataStore.addManualDictionaryEntry('本进程加的词');
 
-    // 两边的词都要在 —— 直接覆盖写的话,另一个进程那条就没了。
     expect(settings.dictionaryEntries.map((entry) => entry.text).sort()).toEqual([
       'Cindy',
       'istanbul'.replace('istanbul', '另一个进程加的词'),
@@ -1025,11 +961,9 @@ describe('词典同步落盘 —— 第十轮收口', () => {
     voiceInputDataStore.updateSettings({ dictionarySyncEnabled: false });
     voiceInputDataStore.updateSettings({ dictionarySyncEnabled: true });
 
-    // 曾经关掉、后来特意打开的用户是明确表过态的:以后默认改成 false 不该把他关掉。
     const raw = JSON.parse(fs.readFileSync(ownerPath(DATA_FILE), 'utf-8')).settings;
     expect(raw.dictionarySyncEnabledOverride).toBe(true);
 
-    // 只有显式的「恢复默认」才清掉 override。
     voiceInputDataStore.updateSettings({ dictionarySyncEnabled: null });
     expect(
       JSON.parse(fs.readFileSync(ownerPath(DATA_FILE), 'utf-8')).settings.dictionarySyncEnabledOverride,

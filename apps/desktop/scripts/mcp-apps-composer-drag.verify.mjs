@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-/** Integration: repeated trusted cross-frame drags through real SDK issuance and Main redemption. */
 export async function verifyComposerDrag(contents, frame, wait, imageUri, removeFromTray) {
   const mime = 'application/x-cindy-composer-attachment-v1';
   const resources = [{ uri: imageUri, name: 'fixture.png' }, { uri: 'library:fixture.txt', name: 'fixture.txt' }];
@@ -87,8 +86,6 @@ export async function verifyComposerDrag(contents, frame, wait, imageUri, remove
       assert.deepEqual(await contents.executeJavaScript('drops.at(-1)'), { trusted: true, types: [mime] });
       await contents.executeJavaScript('window.dropResult');
       assert.equal(await frame.executeJavaScript('dragTrace.starts'), count);
-      // Electron 42/macOS dispatches the CDP drop to the top-level target but can
-      // leave the source renderer in its drag session. Complete it in that iframe.
       if (await frame.executeJavaScript('dragTrace.ends') < count) {
         await cdp.sendCommand('Input.dispatchDragEvent', {
           type: 'dragCancel', x, y, data: { items: [], dragOperationsMask: 1 },

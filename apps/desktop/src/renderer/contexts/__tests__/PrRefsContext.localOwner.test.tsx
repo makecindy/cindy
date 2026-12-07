@@ -81,9 +81,6 @@ function RemoteRefs() {
 
 describe('remote task association invalidation', () => {
   afterEach(cleanup);
-  // Unit regression: a manager mutation can finish after the last consumer
-  // leaves. Existing invalidation tests always kept a consumer registered.
-  // One cached (or in-flight) empty result must not suppress a remount within TTL.
   it.each([false, true])(
     'invalidates without consumers before remount (in flight: %s)',
     async (inFlight) => {
@@ -231,8 +228,6 @@ describe('remote task association invalidation', () => {
   );
 });
 
-/** A remote task's PR set is asked once per refresh interval. The manual refresh buttons in
- * these tests stand for a later trigger, so each click first steps the clock past that interval. */
 function statusClock() {
   let now = 1_000_000;
   const spy = vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -265,13 +260,6 @@ function StatusProbe({ later }: { later?: () => void }) {
   );
 }
 
-// 测试价值
-// - 生产入口与可观察结果:PrRefsProvider 的远程会话状态读取;对方电脑收到的 git-context:pr-status 次数。
-// - Bug／规则依据:2026-11-21 MacBook ↔ Mac Studio 联调日志,行挂载、悬停、聚焦每次都经中转重查,
-//   三小时约 800 次,688/795 个间隔不到 30 秒。
-// - 现有覆盖缺口:相邻用例未覆盖重复触发、或慢查询完成后恰逢定时刷新。
-// - 最小失败输入:读完立即再触发一次；第一次定时刷新前 80 秒收到上一轮结果（#11857）。
-// - tier:unit(进程内 fake invoke + 假时钟)。
 it('coalesces repeat PR reads and refreshes on the next tick after a slow read', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const clock = statusClock();
@@ -559,9 +547,6 @@ it('invalidates confirmed PR status on not-found across remounts and later trans
   unmount();
 });
 
-// Regression (unit): one merged PR in a task with an unrendered second PR must
-// not enable archive. The callback retained by leave-time preflight reads the
-// current store even after a refresh failure; old successful values cannot win.
 it('shares task-wide archive eligibility with the final preflight reader', async () => {
   const refs = [1, 2].map(prNumber => ({ id: `ref-${prNumber}`, sessionId: 'archive',
     owner: 'a', repo: 'b', prNumber, url: '', firstSeenAt: 1, lastSeenAt: 1 }));
@@ -598,8 +583,6 @@ it('shares task-wide archive eligibility with the final preflight reader', async
   unmount();
 });
 
-// Regression (unit): display surfaces show three PRs, but archive eligibility needs
-// every associated PR. Statuses beyond the first three must still be fetched, in bounded batches.
 it('fetches statuses for every associated PR beyond the displayed three', async () => {
   const refs = [1, 2, 3, 4, 5].map(prNumber => ({ id: `ref-${prNumber}`, sessionId: 'many',
     owner: 'a', repo: 'b', prNumber, url: '', firstSeenAt: 1, lastSeenAt: 1 }));
@@ -622,10 +605,6 @@ it('fetches statuses for every associated PR beyond the displayed three', async 
   unmount();
 });
 
-// Regression (unit): every refresh tick sent one PR read per visible row of the same remote
-// computer at once (logs: 3-4 concurrent ~1.3 s reads per tick to one MacBook), filling the
-// background invoke slots. Reads to one device must wait for the previous one; a failed
-// read must not hold the lane.
 it('sends background PR reads to one remote computer one at a time', async () => {
   const pending: Array<{ sessionId: string; settle: (fail: boolean) => void }> = [];
   const invoke = vi.fn((_device: string, channel: string, args: unknown[]) => {
@@ -662,9 +641,6 @@ it('sends background PR reads to one remote computer one at a time', async () =>
   unmount();
 });
 
-// Unit regression #10537: serialization tests kept every row mounted and one owner.
-// Queue refs and statuses behind one read, then remove consumers or switch identity;
-// the production provider must discard the queued work before invoking the device.
 it.each(['leave', 'owner'])('discards queued remote reads after %s', async (change) => {
   mocks.dataOwnerId = 'queue-old-owner';
   const sentOwners: Array<string | null> = [];
@@ -721,17 +697,12 @@ it.each(['leave', 'owner'])('discards queued remote reads after %s', async (chan
     );
   }
   await act(async () => finish([]));
-  // New-owner work may run, but the old queued refs + statuses must never send.
   expect(sentOwners.filter((owner) => owner === 'queue-old-owner')).toHaveLength(1);
   expect(invoke).toHaveBeenCalledTimes(change === 'leave' ? 1 : 2);
   if (change === 'owner') expect(invoke.mock.calls[1][1]).toBe('git-context:pr-status');
   view.unmount();
 });
 
-// Unit regression: main pushes live PR status updates via git-context:pr-status-changed so
-// topbar/sidebar/PR-card badges update without waiting for the 90s polling timer or triggering
-// extra IPC invokes. Must isolate remote device-link sessions, keep unrelated local rows stable,
-// and unsubscribe cleanly on owner switch/unmount.
 it('applies pushed PR status immediately to matching local sessions without affecting remote or unrelated rows', async () => {
   mocks.dataOwnerId = 'live-push-owner';
   const statusPushRef: { current: ((status: Record<string, unknown>) => void) | null } = { current: null };
@@ -839,7 +810,6 @@ it('applies pushed PR status immediately to matching local sessions without affe
   expect(getPrStatuses).toHaveBeenCalledTimes(readsBeforePush);
   expect(unrelatedRenders).toBe(rendersBeforePush);
 
-  // Switching to signed-out owner unsubscribes and ignores stale pushes.
   mocks.dataOwnerId = null;
   view.rerender(
     <PrRefsProvider>
@@ -864,11 +834,6 @@ it('applies pushed PR status immediately to matching local sessions without affe
   view.unmount();
 });
 
-// Unit regression (security + freshness):
-// 1) A late main→renderer push carrying an older account/generation ownerStamp must be dropped
-//    synchronously by isDataOwnerPushCurrent rather than contaminating the active owner.
-// 2) When a task has >10 PRs (multi-batch fetchStatusesForRefs), a live push arriving for a PR in
-//    batch 1 while batch 2 is still in flight must NOT be overwritten when all batches finish.
 it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query from overwriting a newer push', async () => {
   onTestFinished(() => dataOwnerGenerationTesting.reset());
   mocks.dataOwnerId = 'owner-b';
@@ -892,19 +857,16 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   let fetchCount = 0;
   const getPrStatuses = vi.fn((queries: Array<{ owner: string; repo: string; prNumber: number }>) => {
     fetchCount += 1;
-    // Batch 1 (PR #1..#10): resolves immediately with stale 'open'.
     if (fetchCount === 1) {
       return Promise.resolve(
         queries.map((q) => ({ ...q, ok: true, status: 'open', title: 't', htmlUrl: '', branch: 'b', observedAt: 1_000 })),
       );
     }
-    // Batch 2 (PR #11..#12): stays pending while a newer push lands for PR #1.
     if (fetchCount === 2) {
       return new Promise<Array<Record<string, unknown>>>((resolve) => {
         resolveSecondBatch = resolve;
       });
     }
-    // Later fresh refresh after the push can still update PR #1.
     return Promise.resolve(
       queries.map((q) => ({ ...q, ok: true, status: 'closed', title: 't', htmlUrl: '', branch: 'b', observedAt: 3_000 })),
     );
@@ -945,10 +907,8 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
     </PrRefsProvider>,
   );
 
-  // Wait until batch 1 finished and batch 2 is in flight.
   await waitFor(() => expect(getPrStatuses).toHaveBeenCalledTimes(2));
 
-  // Stale ownerStamp (wrong owner or older generation) must be rejected.
   await act(async () => {
     statusPushRef.current?.(
       { owner: 'makecindy', repo: 'cindy', prNumber: 1, ok: true, status: 'closed', title: 'wrong-owner', htmlUrl: '', branch: 'b', observedAt: 9_999 },
@@ -961,7 +921,6 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   });
   expect(screen.getByTestId('pr1').textContent).toBe('none');
 
-  // Current ownerStamp push updates PR #1 immediately while batch 2 is still awaiting.
   await act(async () => {
     statusPushRef.current?.(
       { owner: 'makecindy', repo: 'cindy', prNumber: 1, ok: true, status: 'merged', title: 'fresh', htmlUrl: '', branch: 'b', observedAt: 2_000 },
@@ -970,7 +929,6 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   });
   expect(screen.getByTestId('pr1').textContent).toBe('merged');
 
-  // Batch 2 completes: PR #12 applies, and batch 1's stale 'open' must NOT overwrite PR #1's 'merged'.
   await act(async () => {
     resolveSecondBatch(
       refs.slice(10).map((q) => ({ owner: q.owner, repo: q.repo, prNumber: q.prNumber, ok: true, status: 'open', title: 't', htmlUrl: '', branch: 'b', observedAt: 1_500 })),
@@ -979,7 +937,6 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   await waitFor(() => expect(screen.getByTestId('pr12').textContent).toBe('open'));
   expect(screen.getByTestId('pr1').textContent).toBe('merged');
 
-  // A brand-new refresh started AFTER the push can still update PR #1.
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
   await waitFor(() => expect(screen.getByTestId('pr1').textContent).toBe('closed'));
   view.unmount();
@@ -1094,19 +1051,6 @@ it('only escalates expired configured GitLab credentials (including fallback no-
   view.unmount();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：PrRefsProvider 的远程任务行注册、聚焦刷新、显式失效与迟到的同设备消费者，deviceLink.invoke
-//   走真实 preload `createRemoteReadBridge`；观察发往 main 的 device-link:invoke 次数、PrRefsContext 告警、行的失败标记
-//   与归档资格。
-// - Bug／规则依据：2026-12-04 Mac Studio 单日 108 组 `[WARN] [r:PrRefsContext] remote pr refs fetch failed` +
-//   main `[ERROR] Error occurred in handler for 'device-link:invoke'`，对端是没有 git-context handler 的 Cindy Host；
-//   remote-and-mobile-adaptation.md「桌面后台只读通道的缺失回执」。能力缺失只由 preload 按链路代次记忆，
-//   这里同时承接 #15459 两例的意图：同对端明确拒绝后不再发帧；可恢复的传输策略拒绝不记忆、下次照常发送。
-// - 现有覆盖缺口：相邻用例只用 fake invoke 模拟超时，未覆盖对端明确不支持时的重复发送与告警，
-//   也未确认此时任务保持失败标记、不会被判为可归档。
-// - 最小失败输入：同一 Host 上两个任务，聚焦刷新三轮，对端每次答 `channel 'git-context:pr-refs:list' not allowed remotely`；
-//   修复前发出 8 次、告警 8 次。
-// - tier：unit（jsdom + 进程内 EventEmitter 代替 ipcRenderer）。
 it('asks a Host without PR references once per link, keeps its tasks unarchivable and quiet, and still retries transient failures', async () => {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   mocks.dataOwnerId = 'host-owner';
@@ -1151,7 +1095,6 @@ it('asks a Host without PR references once per link, keeps its tasks unarchivabl
   try {
     await act(async () => {});
     for (let round = 0; round < 3; round++) await refocus();
-    // 任务数据失效（PR 操作、协作卡更新）与同设备迟到的消费者都不改变对端能力，不再发出注定被拒的帧。
     await act(async () => fireEvent.click(screen.getByText('a:stale:kept')));
     rerender(tree(['a', 'b', 'c']));
     await refocus();
@@ -1159,7 +1102,6 @@ it('asks a Host without PR references once per link, keeps its tasks unarchivabl
     expect(refsWarnings()).toHaveLength(0);
     for (const id of ['a', 'b', 'c']) expect(screen.getByText(`${id}:stale:kept`)).toBeTruthy();
 
-    // 重连后重新探测；超时与本机传输策略拒绝都不记忆，照常告警并在下一次触发时重试。
     ipcEvents.emit(DEVICE_LINK_PUSH.PEER_LINK_RESET, {}, { deviceId: 'host-device' });
     let sends = 1;
     for (const failure of ['timeout', 'policy', 'policy'] as const) {

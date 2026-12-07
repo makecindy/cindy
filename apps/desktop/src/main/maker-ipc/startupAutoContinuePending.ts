@@ -1,28 +1,9 @@
-/**
- * 启动自动继续期间的「等待自动继续」登记（2026-12-05 用户要求：恢复中的任务不显示红色出错，
- * 只有自动继续失败或放弃时才变红）。
- *
- * 上一个进程中断的任务在本机由会话行上的 `interruptedTurnStartedAt` 表达，桌面侧栏、角标、
- * 手机与远程控制端都据此显示红色。启动自动继续派发需要错峰与模型受理，持久的中断确认
- * （`lastTurnEndedAt`）必须等受理后才写，否则崩溃后无法再次识别中断。这里只改**展示**：
- *
- * - 决定前：候选范围内已读到的中断先显示等待，并保留这一轮的中断时间。
- * - 决定后：批次外或超时的临时等待恢复红色；迟到的批次在派发复核前不隐藏红色。
- * - 派发后：继续等待到模型受理（`lastTurnEndedAt` 补丁，见 `noteTurnEnded`）；派发失败、
- *   被取代或超过 `STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS` 仍未受理时恢复红色。
- *
- * 只在 Desktop 主进程装配；Node Host 与 host client 模式不登记，展示保持原样。
- */
-
-/** Longest a fresh owner's interruptions stay hidden while the startup runner decides. */
 export const STARTUP_AUTO_CONTINUE_DECISION_MAX_MS = 60_000;
-/** Longest a dispatched continuation may wait for provider acceptance before showing red again. */
 export const STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS = 120_000;
 
 export interface StartupAutoContinuePendingDeps {
   currentScope(): string;
   isEnabled(): boolean;
-  /** Host truth: a still-pending interruption eligible for the current owner's alerts. */
   readBootInterruption(sessionId: string): Promise<number | null>;
   broadcastPatch(sessionId: string, patch: Record<string, unknown>): void;
   setTimer(fn: () => void, delayMs: number): unknown;
@@ -42,7 +23,6 @@ interface BatchEntry extends InterruptionObservation {
 
 export class StartupAutoContinuePending {
   private scope: string | null = null;
-  /** The master switch as of this owner's startup (read once: serialization calls this per row). */
   private enabled = false;
   private deciding = false;
   private decisionTimedOut = false;
@@ -52,7 +32,6 @@ export class StartupAutoContinuePending {
 
   constructor(private readonly deps: StartupAutoContinuePendingDeps) {}
 
-  /** Whether this session's pre-boot interruption is presented as "waiting to continue". */
   isPending(sessionId: string, startedAt: number): boolean {
     this.ensureScope();
     if (this.deciding) {
@@ -70,10 +49,6 @@ export class StartupAutoContinuePending {
     return true;
   }
 
-  /**
-   * The runner's outcome for `scope`: only `sessionIds` keep waiting. Every other pre-boot
-   * interruption is pushed back to red. A real online batch can still arrive after the UI timeout.
-   */
   decide(scope: string, sessionIds: readonly string[]): void {
     if (scope !== this.deps.currentScope()) return;
     this.ensureScope();
@@ -113,7 +88,6 @@ export class StartupAutoContinuePending {
     }
   }
 
-  /** The continuation is queued: keep waiting for provider acceptance, within a bound. */
   noteDispatched(sessionId: string): void {
     if (this.scope !== this.deps.currentScope()) return;
     const entry = this.batch.get(sessionId);
@@ -125,7 +99,6 @@ export class StartupAutoContinuePending {
     }, STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
   }
 
-  /** The automatic continuation will not happen (superseded, failed, gave up): show red again. */
   release(sessionId: string): void {
     if (this.scope !== this.deps.currentScope()) return;
     const entry = this.batch.get(sessionId);
@@ -139,10 +112,6 @@ export class StartupAutoContinuePending {
     void this.reveal(sessionId, entry);
   }
 
-  /**
-   * A boundary covers the recorded interruption, or the session was deleted. True when
-   * the outgoing patch must clear waiting. Visibility changes do not settle the interruption.
-   */
   noteTurnEnded(sessionId: string, resolvedThrough?: number): boolean {
     this.ensureScope();
     const boundary = resolvedThrough ?? Number.POSITIVE_INFINITY;
@@ -166,7 +135,6 @@ export class StartupAutoContinuePending {
     return entry.phase !== 'scheduled';
   }
 
-  /** Drop a stale alert projection, not a scheduled or dispatched continuation. */
   noteVisibilityLost(sessionId: string): boolean {
     if (this.scope !== this.deps.currentScope()) return false;
     if (this.batch.get(sessionId)?.phase === 'releasing') return this.batch.delete(sessionId);
@@ -176,7 +144,6 @@ export class StartupAutoContinuePending {
     return true;
   }
 
-  /** Owner boundary or quit: the runner is gone; the next owner decides afresh. */
   cancel(): void {
     this.clearDecisionTimer();
     for (const { timer } of this.batch.values()) this.deps.clearTimer(timer);

@@ -5,7 +5,6 @@ import { __testing, handleDingTalkTextInteraction } from '../interaction';
 import { createSharedPermission } from '../../../maker-ipc/sharedPermission';
 import { setMainLocale } from '../../../i18n.desktop';
 
-// 断言中文控制文案:显式锁定界面语言,结束后还原默认。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -41,8 +40,6 @@ describe('dingtalk text interactions', () => {
     });
   });
 
-  // 2026-10-24 review: text channels showed only the tool name, so a safe and a destructive
-  // Bash call looked identical. They now share the desktop/phone operation summary.
   it('确认提示显示要执行的具体操作和审核原因', () => {
     const prompt = __testing.formatInteractionPrompt({
       kind: 'permission',
@@ -143,7 +140,6 @@ describe('dingtalk text interactions in other interface languages', () => {
   });
 });
 
-// Exercise the actual prompt/parser handoff, also reused by iMessage.
 it.each([
   ['permission', 'erlauben', 'allow'], ['permission', 'ablehnen', 'deny'],
   ['plan_review', 'genehmigen', 'allow'], ['plan_review', 'ablehnen', 'deny'],

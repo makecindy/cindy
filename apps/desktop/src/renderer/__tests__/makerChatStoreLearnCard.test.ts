@@ -1,7 +1,3 @@
-/**
- * learn 状态卡的 store 行为:runId 幂等插入 + 提案就绪时移到消息流末尾
- * (卡片在 /learn 发出时插入,长叙述后停在顶部会被用户错过 —— Chris 实测反馈)。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const transportMocks = vi.hoisted(() => ({
@@ -111,12 +107,10 @@ describe('learn 状态卡 store 行为', () => {
     expect(msgs.at(-1)?.systemCardType).toBe('learn');
     expect(msgs.at(-1)?.clientId).toBe(cardClientId);
 
-    // 幂等:已在末尾时引用不变(不触发无谓重渲染)
     const before = makerChatStore.getSnapshot(id).messages;
     makerChatStore.moveLearnCardToEnd(id, 'r1');
     expect(makerChatStore.getSnapshot(id).messages).toBe(before);
 
-    // 未命中 runId 不动
     makerChatStore.moveLearnCardToEnd(id, 'r-missing');
     msgs = makerChatStore.getSnapshot(id).messages;
     expect(msgs.at(-1)?.systemCardType).toBe('learn');
@@ -124,8 +118,6 @@ describe('learn 状态卡 store 行为', () => {
 });
 
 describe('voice call history projection', () => {
-  // Real history ingress: a handoff must have a distinct entry even when its
-  // call card is outside the loaded page. Prefix-only lookalikes stay ordinary.
   it('labels a host-receipted voice handoff without rewriting its original or role', async () => {
     const id = sid('voice-handoff-history');
     const original = '请在后台整理计划，然后退出语音模式。';
@@ -285,7 +277,6 @@ describe('teammate result attachment history', () => {
   });
 });
 
-// Both initial history and live message insertion use the same stored-row projection.
 describe('MCP App read-only history', () => {
   it.each(['owner', 'guest', 'pending'])(
     'keeps public text and titles for %s card history',

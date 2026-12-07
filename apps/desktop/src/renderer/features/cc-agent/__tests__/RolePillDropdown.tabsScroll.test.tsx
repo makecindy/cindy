@@ -103,8 +103,6 @@ describe('WorkerTabsList overflow scrolling', () => {
     vi.useRealTimers();
   });
 
-  // Replaces RolePill's source-only clear guard with the real attention store:
-  // hidden selection must retain the notification until its view is visible.
   it('retains hidden selected-worker attention and clears only the visible live worker', () => {
     const live = worker();
     const done = worker({ workerId: 'worker-done', sessionId: 'session-done', status: 'done', focused: false });

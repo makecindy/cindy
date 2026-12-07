@@ -4,10 +4,6 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, LiziMcpSessionContext } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/**
- * A teammate's linked projects (context only). The host derives the teammate from the caller
- * session (any of its lanes on this computer) and never accepts a botId from the model.
- */
 export type TeammateProjectsCallback = (params: {
   callerSessionId: string; projectId?: string; linked?: boolean; includeAvailable?: boolean;
 }) => Promise<ControlResult<{ projects: Array<Record<string, unknown>> }, string>>;

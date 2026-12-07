@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 
-/** Host-owned routing receipt; contains no URL, credential or request content. */
 export interface PiCacheCompatibility {
   providerId: string;
   modelId: string;
@@ -9,7 +8,6 @@ export interface PiCacheCompatibility {
   applied: boolean;
 }
 
-/** Include paths and query routing in the digest. Never persist the source URL. */
 export function piCacheRouteKey(endpoint: string, api: string): string | undefined {
   try {
     const url = new URL(endpoint);

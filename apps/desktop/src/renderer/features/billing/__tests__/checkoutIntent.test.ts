@@ -42,7 +42,6 @@ describe('billing checkout intent hygiene', () => {
     expect(
       localStorage.getItem(`cindy.billing.plan-change-intent.v1:${encodeURIComponent(ACCOUNT_A)}`),
     ).toBeNull();
-    // 其他账号的残留由其自身会话启动时清理。
     expect(localStorage.getItem(otherKey)).not.toBeNull();
   });
 

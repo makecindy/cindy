@@ -1,7 +1,3 @@
-/*
- * Production Learn controller, exclusive input queue and simulated engine.
- * Tier: Host regression. The engine and durable history stop at explicit latches.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

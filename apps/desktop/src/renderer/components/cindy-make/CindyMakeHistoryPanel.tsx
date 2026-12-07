@@ -37,7 +37,6 @@ import {
 import { Checkbox } from '@/components/ui/checkbox';
 
 type Filter = 'all' | 'pending' | 'integrated' | 'ended';
-/** Historical facts and allowed actions come from Main; an old button cannot authorize a write. */
 export function CindyMakeHistoryPanel({
   active = true,
   hasPersonalVersion = false,
@@ -46,7 +45,6 @@ export function CindyMakeHistoryPanel({
 }: {
   active?: boolean;
   hasPersonalVersion?: boolean;
-  /** Generating is offered for a first personal version too once there is something to use. */
   canGenerate?: boolean;
   onState?: (state: CindyMakeHistoryState) => void;
 }) {
@@ -70,8 +68,6 @@ export function CindyMakeHistoryPanel({
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [pending, setPending] = useState<string>();
   const [failed, setFailed] = useState(false);
-  // A failed build is persisted so it can still be retried, but an old failure
-  // should not reappear as a fresh red banner every time this panel is opened.
   const [showBuildFailure, setShowBuildFailure] = useState(false);
   const [contributing, setContributing] = useState<string>();
   const contributions = useCindyMakeContributions(active);
@@ -160,7 +156,6 @@ export function CindyMakeHistoryPanel({
   }, [make, active, refresh, pending]);
   useEffect(() => {
     if (!active) return;
-    // Completion state uses the same owner-stamped message broadcast as the task card.
     return window.electronAPI.localDb?.messages?.onCreated?.(({ message }, stamp) => {
       if (
         isDataOwnerGenerationCurrent(owner) &&
@@ -254,7 +249,6 @@ export function CindyMakeHistoryPanel({
       )
     : [];
   if (selected?.canHide && !selectedActions.includes('retry-cleanup')) selectedActions.push('hide');
-  // A finished change can go to the official repository; Main checks it again on draft.
   const contributedRound = selected?.completions.findLast(
     (completion) => completion.tree && completion.baseTree,
   );
@@ -304,7 +298,6 @@ export function CindyMakeHistoryPanel({
     )
       return;
     acting.current = true;
-    // A read started before this action must not restore an obsolete history row.
     request.current += 1;
     const actionId = ++actionGeneration.current;
     setPending(action);
@@ -400,10 +393,6 @@ export function CindyMakeHistoryPanel({
     } catch (error) {
       if (isDataOwnerGenerationCurrent(owner)) {
         const rawReason = extractIpcError(error)?.message;
-        // Electron may preserve the IpcError code on the Error object, in which
-        // case the shared decoder intentionally leaves the `[CODE]` prefix in
-        // the message.  Main's history handler only exposes the stable reason
-        // after that prefix, so normalize both IPC shapes before translating.
         const reason = rawReason?.replace(/^\[PRECONDITION_FAILED\]\s*/, '');
         const knownReason = [
           'busy',

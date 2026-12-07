@@ -1,9 +1,3 @@
-/**
- * Interface preferences live in renderer localStorage, which Main cannot read. When another
- * computer asks for a setup snapshot, Main asks one ready app window for the whitelisted keys
- * (same pattern as model favorites). No window, an owner change or a late reply yields null,
- * and the snapshot reports the section as unavailable instead of guessing.
- */
 import { randomUUID } from 'node:crypto';
 import { ipcMain, type WebContents } from 'electron';
 
@@ -22,7 +16,6 @@ import { guardTrustedAppRendererIpcOnEvent } from '../security/trustedAppRendere
 
 const REPLY_TIMEOUT_MS = 8000;
 
-/** Keeps only whitelisted, bounded string preferences from a renderer reply. */
 export function sanitizeRendererPrefs(raw: unknown): Record<string, string> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const out: Record<string, string> = {};

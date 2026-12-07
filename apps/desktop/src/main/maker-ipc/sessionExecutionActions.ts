@@ -7,7 +7,6 @@ export interface SessionExecutionPauseInteractions {
   resumeTimeout(requestId: string): void;
 }
 
-/** Toggle owner execution pause and sync pending interaction timers/deferred decisions. */
 export function applySessionExecutionPause(
   id: string,
   paused: boolean,
@@ -37,7 +36,6 @@ export function applySessionExecutionPause(
   }
 }
 
-/** Agent and plugin calls share the input owner and native compact transaction. */
 export async function runSessionExecutionAction(params: {
   targetSessionId: string;
   action: 'pause' | 'resume' | 'retry' | 'compact';
@@ -94,7 +92,6 @@ export async function runSessionExecutionAction(params: {
   await beforeMutation();
   const queueBlock = action === 'resume' ? coordinator.getQueueBlockAfterResume(id) : undefined;
   return { ok: true as const, result: {
-    // Recovery has entered the queue; dispatch may still be paused or waiting.
     ...(action === 'retry' ? { status: 'requested' as const } : {}),
     executionPaused: coordinator.isExecutionPaused(id),
     queuePaused: coordinator.isQueuePaused(id),

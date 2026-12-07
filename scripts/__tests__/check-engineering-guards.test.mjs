@@ -5,15 +5,6 @@ import {
   scanFileSource,
 } from '../check-engineering-guards.mjs';
 
-// 测试价值
-// - 生产入口与可观察结果：scripts/check-engineering-guards.mjs 的 scanFileSource / evaluateAgainstBaseline；
-//   拦截原仅存在于文档中的 15 条架构、Electron 安全、IPC、动效性能与跨平台规则违规。
-// - Bug／规则依据：docs/dev-rules/{architecture-invariants,electron-security-and-process-boundaries,engineering-conventions,database-and-migrations}.md
-//   转为可执行 CI 门禁。
-// - 现有覆盖缺口：上述 15 条规则此前无任何静态 AST 校验。
-// - 最小失败输入：逐条构造最小违规源码片段，断言命中对应规则且合规范例放行。
-// - tier：runner（纯 AST 单元测试，无外部 I/O）。
-
 test('pkgNoAppImports blocks runtime package imports and re-exports of apps/desktop or apps/mobile', () => {
   const bad = scanFileSource(
     'packages/maker-core/src/foo.ts',

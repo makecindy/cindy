@@ -14,7 +14,6 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root
 const executable = process.platform === 'win32' ? 'pi.exe' : 'pi';
 async function fixture(startWithoutCurrent = false) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-selection-test-')); roots.push(root);
-  // Reproduce the real legacy mismatch: folder 0.84.4 contains Pi 0.85.1.
   const legacy = path.join(root, '0.84.4', executable);
   await fs.mkdir(path.dirname(legacy)); await fs.writeFile(legacy, '0.85.1');
   let current = startWithoutCurrent ? undefined : legacy;
@@ -155,7 +154,6 @@ describe('Pi version selection', () => {
     release(); await first;
     expect(deps.install).toHaveBeenCalledTimes(1);
   });
-  // Regression (2026-11-17): Settings only saw a phase word while Pi downloaded.
   it('exposes the standard download progress on the in-flight operation', async () => {
     const { manager, deps } = await fixture();
     const install = deps.install;
