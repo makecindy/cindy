@@ -21910,8 +21910,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
     peekPlanReconcileNote: (sessionId) =>
       enqueueDurableWrite(`plan-reconcile-read:${sessionId}`, () =>
-        // 三条发送路径(register/IM 续聊/hook 定时任务)共用的唯一入口:
-        // 读侧门控(引擎+能力)→ canonical 快照 → 扫描兜底,语义修正只改这一处。
         resolveSessionPlanReconcileDecision(sessionId),
       ),
     consumeSealedPlanReconcileNote: (sessionId, turnId) =>

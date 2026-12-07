@@ -1936,11 +1936,8 @@ export function createMakerHookSessionRunner(
           const planReconcileNote = req.source?.im ? await (async () => {
             try {
               const decision = await readImRuntimePorts().enqueueDurableWrite(session.id, `plan-reconcile-read:${session.id}`, () =>
-                // 三条发送路径共用的唯一入口(门控→快照→扫描兜底),与 main/IM 同语义。
                 resolveSessionPlanReconcileDecision(session.id),
               );
-              // sealed 章在此只捕获不消费:消费点在 onAccepted(派发被接受)之后,
-              // 取消/拒绝的发送保留下次提醒(review P2:准备阶段就消费会吞掉取消轮的提醒)。
               planSealedTurnId = decision?.sealedTurnId ?? null;
               return decision?.note ?? null;
             } catch {
@@ -2003,7 +2000,6 @@ export function createMakerHookSessionRunner(
               assertAccount?.();
               refineHookTaskTitle(req, req.userText?.trim() || req.source?.userText?.trim() || '');
               await persistHookUserMessage();
-              // sealed 章必须在派发被接受之后消费:取消/拒绝的发送保留下次提醒(review P2)。
               if (planSealedTurnId) {
                 const sealedTurnId = planSealedTurnId;
                 await readImRuntimePorts()

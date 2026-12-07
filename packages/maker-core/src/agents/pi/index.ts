@@ -4994,9 +4994,6 @@ export class PiAgent extends BaseAgent {
         PI_OFFLINE: '1',
         PI_CACHE_RETENTION: 'long',
         ...(mcpBridge && mcpBridge.servers.length > 0 ? { [PI_MCP_BRIDGE_ENV]: JSON.stringify(mcpBridge) } : {}),
-        // TodoWrite 免审锚点:bridge 只把 sourceInfo.path 与本会话实际写入的
-        // cindy-plan.js 确切路径逐字符比对(仅 Windows 大小写漂移放宽),轮内任何
-        // 同名/同后缀的第三方扩展都冒充不了。未挂载时留空 = 全走权限门。
         [CINDY_PI_PLAN_EXTENSION_PATH_ENV]: planExtensionSupported ? planExtensionPath : '',
         CINDY_LOCAL_HOST_TOOLS_ONLY: opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? '1' : '',
       };
@@ -7199,8 +7196,6 @@ export class PiAgent extends BaseAgent {
                     type: 'done',
                     data: {
                       type: 'pi/managed_package_receipt',
-                      // 成功回执与 translator 的 done 同契约:带显式 status,
-                      // 宿主的轮终计划收敛依赖它区分成功/失败(Greptile P2)。
                       status: 'completed',
                       result: '',
                       usage: {
@@ -7261,7 +7256,6 @@ export class PiAgent extends BaseAgent {
                       type: 'done',
                       data: {
                         type: 'pi/extension_command',
-                        // 同上:成功回执带显式 status,避免被宿主按失败兜底收敛。
                         status: 'completed',
                         result,
                         usage: {

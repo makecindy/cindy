@@ -1952,8 +1952,6 @@ export function createTurnRunner(
           const decision = await enqueueDurableWrite(rowId, `plan-reconcile-read:${rowId}`, () =>
             resolveSessionPlanReconcileDecision(rowId),
           );
-          // sealed 章在此只捕获不消费:消费点在派发被接受之后,取消/拒绝的
-          // 发送保留下次提醒(review P2:准备阶段就消费会吞掉取消轮的提醒)。
           planSealedTurnId = decision?.sealedTurnId ?? null;
           return decision?.note ?? null;
         } catch {
@@ -2191,7 +2189,6 @@ export function createTurnRunner(
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
-      // sealed 章必须在派发被接受之后消费:发送取消/拒绝时保留,下一轮仍提醒(review P2)。
       if (planSealedTurnId && sendResult.accepted) {
         const sealedTurnId = planSealedTurnId;
         await enqueueDurableWrite(rowId, `plan-seal-consume:${rowId}:${sealedTurnId}`, () =>

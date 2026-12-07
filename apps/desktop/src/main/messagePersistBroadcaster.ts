@@ -1395,9 +1395,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
 
     if (scope === 'turn') {
-      // 规范化会话计划快照:任意引擎(codex update_plan / pi+claude TodoWrite)
-      // 的主线程计划写都落同一份 codexPlanJson,最新写入胜出,引擎切换不需要
-      // 读侧门控;子代理行由 parseSessionPlanUpdate 按 parentUuid 一次性拒绝。
       const planUpdate = parseSessionPlanUpdate(data, agentMeta);
       const currentTurnAttemptToken = _turnAttemptTokenBySession.get(sessionId);
       const turnStartedAt =

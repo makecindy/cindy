@@ -413,20 +413,12 @@ export function finishSessionTerminalEvent(
           { plan?: unknown; raw?: { id?: unknown; status?: unknown } } | null | undefined,
       );
     }
-    // Pi 快照的轮终收敛:done 带 idless 计划载荷,按现有快照内容收敛(全完成才
-    // seal,open 步骤保持 active 交下轮对账);terminal error 印记 interrupted,
-    // 失败轮的全完成收口提醒不丢(code review P2 Acy6K)。后台轮终(子代理/
-    // 后台任务收尾)不碰前台计划的快照——否则 sealed 会被误翻回 interrupted,
-    // 完成说明重新逐轮注入(review P2)。
     if (!isContinuationBoundary && event.turnScope !== 'background' && event.source === 'pi' && event.type !== 'done' && isTerminalTurnErrorEvent(event)) {
       persistSessionPlanOnTerminalError(session.id);
     }
     if (!isContinuationBoundary && event.turnScope !== 'background' && event.source === 'pi' && event.type === 'done') {
       persistSessionPlanOnDone(session.id, event.data);
     }
-    // Claude 快照的轮终收敛:done 无显式状态,按与 turn seal 同口径判成功
-    // (排除静默停止/配对失败/error),全完成快照才 seal;任何失败形态走
-    // interrupted,收口提醒不被「已完成并收口」改写。后台轮终不碰前台快照。
     if (!isContinuationBoundary && event.turnScope !== 'background' && event.source === 'claude-code' && event.type === 'done') {
       const claudePlanDoneSuccess =
         isSuccessfulAssistantReplyDoneData(event.data) &&

@@ -97,20 +97,10 @@ export function buildPlanReconcileNote(summary: OpenPlanSummary): string {
   ].join('\n');
 }
 
-/**
- * 会话计划对账的能力门:由引擎能力决定谁消费对账,而不是逐行猜计划归属。
- * 白名单而非黑名单:codex 没有任何自保鲜机制,对账是它唯一的计划提醒;pi
- * 取决于 TodoWrite 是否挂载(工具不在,清单永远无法更新,对账只剩噪音)。
- * claude 引擎自带使用间隔提醒,宿主再对账只会双重催促;acp 的 update_plan
- * 是插件引擎自己的计划上报(宿主未给它注入 TodoWrite),同样不该被对账
- * 催促(Codex review P2)。新引擎 fail-closed:显式加白才参与对账,免得
- * 写了快照却没有对应的轮终收敛与完成守卫。
- */
 export function shouldReconcileSessionPlan(
   agentKind: string | null | undefined,
   todoWriteEnabled: boolean,
 ): boolean {
-  // 存量兼容:老库的 codex 时代会话 agent_kind 为 null,沿用旧准入。
   if (agentKind == null) return true;
   if (agentKind === 'codex') return true;
   if (agentKind === 'pi') return todoWriteEnabled;
@@ -131,14 +121,6 @@ export interface SessionPlanReconcileDecision {
   sealedTurnId?: string;
 }
 
-/**
- * 会话当前计划的对账决策:唯一入口。register(main 发送)/turnRunner(IM 续聊)/
- * session-runner(hook 定时任务)三条发送路径共用——此前 IM 与 hook 仍各自扫
- * 1000 行消息:开关关掉的 pi 会话被指示用未挂载的工具,超窗计划静默漏提醒,
- * 快照语义修正也落不到这两条路(review P2)。读侧门控(引擎+能力)→ canonical
- * 快照 → 扫描兜底,快照语义修正只改这一处。调用方自带 enqueueDurableWrite
- * 排序包装(读排在持久化 FIFO 之后)。
- */
 export async function resolveSessionPlanReconcileDecision(
   sessionId: string,
 ): Promise<SessionPlanReconcileDecision | null> {
@@ -151,7 +133,6 @@ export async function resolveSessionPlanReconcileDecision(
   const snapshot = await readCodexPlanState(sessionId);
   if (snapshot) {
     if (snapshot.state === 'sealed') {
-      // 已被接受的派发消费过的完成提醒不再重复(review P2)。
       if (snapshot.consumed) return null;
       return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
     }
@@ -161,8 +142,6 @@ export async function resolveSessionPlanReconcileDecision(
     if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
     return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
   }
-  // 无快照(如 hook 定时任务的纯扫描会话):沿用纯函数扫描兜底,窗口/归属边界
-  // 由写入端与渲染投影同一条判据兜住。
   const rows = await listMessagesForAgentHandoff(sessionId, 1000);
   const summary = summarizeOpenPlan(rows);
   return summary ? { note: buildPlanReconcileNote(summary) } : null;

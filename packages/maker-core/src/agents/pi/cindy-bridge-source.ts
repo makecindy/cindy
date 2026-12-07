@@ -50,7 +50,6 @@ export const CINDY_PI_TEXT_ONLY_READY_PREFIX = 'cindy:text-only-ready:';
 export const CINDY_PI_TEXT_ONLY_CLOSED_PREFIX = 'cindy:text-only-unavailable:';
 export const CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX = 'cindy:provider-request:';
 export const CINDY_PI_RESPONSES_COMPLETION_PREFIX = 'cindy:responses-completed:';
-/** TodoWrite 免审的可信锚点:startSession 注入本会话实际写入的 cindy-plan.js 确切路径。 */
 export const CINDY_PI_PLAN_EXTENSION_PATH_ENV = 'CINDY_PI_PLAN_EXTENSION_PATH';
 
 export function projectPiRequestDiagnostics(value: unknown): Record<string, number | string | null> {

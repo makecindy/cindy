@@ -1041,7 +1041,6 @@ describe('update_plan tool_use persistence', () => {
     );
     await flushWrites();
 
-    // 空白条目调用在扩展执行端必然被拒,快照必须保持第一份有效清单。
     expect(writeCodexPlanUpdate).toHaveBeenLastCalledWith(SESSION, {
       turnId: 'todo-1',
       plan: [
@@ -1170,8 +1169,6 @@ describe('update_plan tool_use persistence', () => {
     });
 
     it('keeps the interrupted seal-lost reminder when a failed done arrives after a terminal error', async () => {
-      // 失败轮:terminal error 先写 interrupted,随后 status:'failed' 的 done
-      // 不得把它改写成 sealed(否则全完成计划的收口提醒丢失)。(Greptile P1)
       vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
       persistSessionPlanOnDone(SESSION, { status: 'failed' });
       await flushWrites();
@@ -1184,7 +1181,6 @@ describe('update_plan tool_use persistence', () => {
     });
 
     it('marks an all-completed pi snapshot interrupted when the user cancels the turn', async () => {
-      // 用户停止:cancelled 的 done 没有 error 事件伴随,中断印记在这里补上。
       vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
       persistSessionPlanOnDone(SESSION, { status: 'cancelled' });
       await flushWrites();
@@ -1229,9 +1225,6 @@ describe('update_plan tool_use persistence', () => {
     });
 
     it('keeps the interrupted state when a clean-looking claude done follows a terminal error', async () => {
-      // 失败轮(纯工具轮,无 is_error 的合成 done):error 先写 interrupted,
-      // 随后干净样子的 done 不得把全部完成的快照改写成 sealed——否则切到 Pi
-      // 后模型会收到「已全部完成并收口」,而非失败后的确认提醒。(Greptile P1)
       vi.mocked(readCodexPlanState).mockResolvedValueOnce(completedSnapshot);
       persistSessionPlanOnTerminalError(SESSION);
       await flushWrites();
@@ -1252,8 +1245,6 @@ describe('update_plan tool_use persistence', () => {
     });
 
     it('skips terminal transitions for a consumed sealed snapshot', async () => {
-      // 已消费的 sealed 快照不得被后续轮终改写复活,否则完成守卫会逐轮重复注入,
-      // 且旧计划会被后续失败/成功印记改写。(Codex CoP/EYL 族,与读侧透传同根因)
       vi.mocked(readCodexPlanState).mockResolvedValueOnce({
         ...completedSnapshot,
         state: 'sealed' as const,

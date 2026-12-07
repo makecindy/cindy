@@ -2192,8 +2192,6 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  // 任务列表的「后台命令仍在工作」来自会话的权威后台任务快照:任务表变化与回合收尾各刷新一次
-  // (收尾先刷新再记回合结束,换代清表不带事件)。SSH 远程任务的终态可能丢在断连窗口里,不参与。
   it.each([
     ['local task still running a test command', null, 'work', [true, true]],
     ['local task that only left a dev server', null, 'service', [false, false]],

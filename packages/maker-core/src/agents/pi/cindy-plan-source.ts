@@ -1,24 +1,7 @@
-/**
- * Cindy 的「边做边记」工具：TodoWrite。
- *
- * 注册进 Pi 的独立内部扩展，和 bridge / subagent 分开：
- * - 只做会话内状态，不碰文件、命令、网络，因此不需要权限确认；
- * - 无进程内状态，每次提交完整清单，历史/恢复后由消息记录重建；
- * - 回执只回一行统计加续单提醒，避免整份清单反复占用模型上下文；提醒行是轮内
- *   纪律的唯一载体（Pi 引擎没有 Claude 那样的 TodoWrite 使用间隔提醒钩子，
- *   跨轮的滞留清单由宿主侧计划对账接管）。
- *
- * 生成进 internal-extensions/cindy-plan.js，经 --extension 显式加载。
- */
 export const CINDY_PLAN_EXTENSION_FILENAME = 'cindy-plan.js';
 
-/** Cindy 共享渲染层按这个工具名识别计划卡；改名要同步改 renderer。 */
 export const CINDY_TODO_WRITE_TOOL_NAME = 'TodoWrite';
 
-/**
- * 应急关闭开关在宿主侧读取：远端的 spawnEnv 不继承本机 env，扩展内再读
- * process.env 对 SSH 会话无效。宿主决定是否加载扩展，本地与远端一致。
- */
 export function isCindyTodoWriteEnabled(
   raw: string | undefined = process.env.CINDY_PI_TODO_WRITE,
 ): boolean {

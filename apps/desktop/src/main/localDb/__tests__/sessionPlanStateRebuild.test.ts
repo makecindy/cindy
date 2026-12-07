@@ -26,11 +26,6 @@ vi.mock('../client/current.js', () => ({
 import { readCodexPlanState, rebuildSessionPlanStateFromLedger } from '../codexPlanState';
 import { resolveSessionPlanReconcileDecision } from '../../maker-ipc/planReconcile';
 
-// 测试价值:canonical 计划快照(sessions.codex_plan_json)是 messages 里计划 tool_use
-// 行的派生物,删除/rewind 挖掉这些行后必须随账本重算,否则已删的未完成计划会在下一轮
-// 对账里复活、或历史里仍有效的计划失去提醒(Greptile P1)。覆盖:回退到更早计划、全部
-// 挖掉后清空、/clear 边界、子代理行跳过、codex update_plan 同构写入。内存 SQLite,
-// 零真实库访问。
 describe('rebuildSessionPlanStateFromLedger', () => {
   let sqlite: Database.Database;
   let drizzleDb: DbClient['drizzle'];
@@ -261,7 +256,6 @@ describe('rebuildSessionPlanStateFromLedger', () => {
       steps: [{ step: '全部完成', status: 'completed' }],
       createdAt: 1_000,
     });
-    // 250 行普通 assistant 尾巴(非计划行),把 error 推到第一页窗口之外。
     for (let index = 0; index < 250; index += 1) {
       seq += 1;
       sqlite
@@ -289,7 +283,6 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     insertSession('s1');
     insertPlanRow({ sessionId: 's1', toolUseId: 'todo-1', toolName: 'TodoWrite', steps: [{ step: '已完成项', status: 'completed' }], createdAt: 100 });
     await rebuildSessionPlanStateFromLedger('s1');
-    // 模拟 accept 后消费:sealed 快照转消费印记(空计划、保留 turnId)
     sqlite
       .prepare("UPDATE sessions SET codex_plan_json = ? WHERE id = 's1'")
       .run(JSON.stringify({ turnId: 'todo-1', plan: [], state: 'sealed', consumed: true }));
@@ -297,7 +290,6 @@ describe('rebuildSessionPlanStateFromLedger', () => {
     const consumed = snapshotOf('s1');
     expect(consumed?.consumed).toBe(true);
     expect(consumed?.plan).toEqual([]);
-    // 新计划(新 turnId)照常覆盖消费印记
     insertPlanRow({ sessionId: 's1', toolUseId: 'todo-2', toolName: 'TodoWrite', steps: [{ step: '新任务', status: 'pending' }], createdAt: 200 });
     await rebuildSessionPlanStateFromLedger('s1');
     expect(snapshotOf('s1')?.turnId).toBe('todo-2');

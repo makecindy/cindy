@@ -1074,9 +1074,6 @@ export function createTurnExecutor(deps) {
     readHostDeviceIdentity: deps.readHostDeviceIdentity,
     planRepeatableWireNotes: (id, notes, options) => wireNotes.plan(id, notes, options),
     peekPlanReconcileNote: async id => {
-      // register.ts 同款能力门控:claude 引擎自带使用间隔提醒,不宿主对账;
-      // pi 会话仅在 TodoWrite 挂载时消费快照(开关关掉后旧快照不再注入
-      // 模型无法执行的指令);codex 与存量行为不变。
       const [row] = await getDbClient()
         .drizzle.select({ agentKind: sessions.agentKind })
         .from(sessions)
@@ -1086,7 +1083,6 @@ export function createTurnExecutor(deps) {
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;
       if (snapshot.state === 'sealed') {
-        // 已被接受的派发消费过的完成提醒不再重复(review P2)。
         if (snapshot.consumed) return null;
         return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
       }

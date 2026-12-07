@@ -1,12 +1,3 @@
-/**
- * cindy-plan 扩展源码契约。
- *
- * 需求依据：Pi 会话需要与 Claude/Codex 同款「边做边记」清单，由共享渲染层按
- * TodoWrite 工具名还原为计划卡。
- * 覆盖缺口：不启动真实 Pi 进程，也不覆盖 renderer 卡片布局。
- * 最小失败输入：源码模板重新出现反引号/插值，或 execute 把整份清单回显给模型。
- * tier=unit
- */
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
 
@@ -95,7 +86,6 @@ describe('cindy-plan extension source', () => {
           + 'Call TodoWrite again whenever an item finishes or the plan changes; keep exactly one in_progress.',
       },
     ]);
-    // The result travels back through every later request; never echo the list.
     expect(result.content[0]?.text).not.toContain('inspect source');
   });
 
@@ -114,7 +104,6 @@ describe('cindy-plan extension source', () => {
       ],
     });
     expect(update.content[0]?.text).toContain('Call TodoWrite again');
-    // 全部完成时不带提醒:没有剩余工作,照「保持一个 in_progress」执行会重开已完成项。
     const finished = await tool.execute('call-3b', {
       todos: [
         { content: 'implement tool', status: 'completed' },
