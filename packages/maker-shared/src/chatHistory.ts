@@ -448,6 +448,11 @@ export function createChatHistory(input: {
       assertCurrent();
       return states.has(room) && checked.has(room) && !dirty.has(room) && Date.now() - checked.get(room)! < 30_000;
     },
+    /** Whether committedSnapshot() predates a room metadata change or invalidation that no read has applied yet. */
+    metadataStale(room: string) {
+      assertCurrent();
+      return !!states.get(room)?.metadataDirty || metadataDirty.has(room);
+    },
     /** Latest authorized projection for immediate display; never a write authority. */
     committedSnapshot: <S extends ChatHistorySnapshot>(room: string): (S & { cacheGeneration: string }) | undefined => {
       assertCurrent();

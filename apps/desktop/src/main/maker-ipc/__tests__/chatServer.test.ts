@@ -3404,14 +3404,17 @@ describe('Chat Server result delivery and refresh', () => {
     // Unit: the real claim loop with the read-only availability probe. A busy Cindy used to read only
     // noticed and running rooms, so B waited for A's turn to end and the server closed it as an unclaimed
     // timeout. A's own follow-up still waits behind A's turn (one turn per conversation), and group C,
-    // whose Cindy runs on another computer, is not read.
-    it('takes own request in another group while busy when only the availability probe reports it', async () => {
+    // whose Cindy runs on another computer, is not read. "just moved here": B's Cindy moves from another
+    // computer to this one and only membership.changed says so; no screen re-reads B, so its cached binding
+    // still names the other computer (PR #16514 review).
+    it.each(['bound here', 'just moved here'] as const)('takes own request in another group (%s) while busy when only the availability probe reports it', async binding => {
       const disk = new Map<string, ChatHistoryState>();
       deps.chatHistoryStore = () => ({ read: async room => structuredClone(disk.get(room)),
         write: async (room, state) => { if (state) disk.set(room, structuredClone(state)); else disk.delete(room); } });
       const [roomB, roomC] = ['10000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000003'];
       const other = { ...request(7), conversation_id: roomB, source_message_id: '50000000-0000-4000-8000-000000000777' };
       const followUp = request(6);
+      const devices: Record<string, string> = { [roomB]: binding === 'bound here' ? 'studio-device' : 'laptop-device', [roomC]: 'laptop-device' };
       let queuedB = false, queuedA = false;
       const base = fixture.handle.getMockImplementation()!;
       fixture.handle.mockImplementation((route, method, body) => {
@@ -3422,14 +3425,19 @@ describe('Chat Server result delivery and refresh', () => {
         if (route === `/conversations/${roomB}/executions`) return { body: queuedB ? [roomExecution(other, 'queued')] : [] };
         if (route === '/executions/claim' && body?.executionId === other.id) { queuedB = false; return { body: { execution: other } }; }
         if (route === `/conversations/${roomB}/messages/${other.source_message_id}`) return { body: { ...message(7, selfId, 'Quick question in group B'), id: other.source_message_id } };
-        for (const [id, device] of [[roomB, 'studio-device'], [roomC, 'laptop-device']] as const)
-          if (route === `/conversations/${id}/snapshot`) return { body: { room: { ...room(id), project: null, assistant_device_id: device }, members, messages: [], cursor: '1' } };
+        for (const id of [roomB, roomC])
+          if (route === `/conversations/${id}/snapshot`) return { body: { room: { ...room(id), project: null, assistant_device_id: devices[id] }, members, messages: [], cursor: '1' } };
         return base(route, method, body);
       });
       await vi.advanceTimersByTimeAsync(2000);
       await ask(5, 'Long work in group A');
       // The group list reads every group, so B and C are followed here.
       for (const id of [roomB, roomC]) if (!(await service.getGroup(id)).ok) throw new Error(`group ${id} unreadable`);
+      if (binding === 'just moved here') {
+        devices[roomB] = 'studio-device';
+        fixture.sockets.at(-1)!.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '9',
+          changes: [{ type: 'membership.changed', entityId: roomB, data: { state: 'joined' } }] }));
+      }
       const calls = (match: (route: string, body?: Record<string, unknown>) => boolean) => fixture.handle.mock.calls.filter(([route, , body]) => match(route, body)).length;
       const broadClaims = () => calls((route, body) => route === '/executions/claim' && !body?.executionId);
       const readsC = () => calls(route => route === `/conversations/${roomC}/executions`);
