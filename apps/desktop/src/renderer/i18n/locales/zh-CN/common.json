@@ -14805,6 +14805,7 @@
       "switchDescription": "从现在起 {{name}} 在「{{device}}」上运行，对话记录一起带过去。工作目录、连接和本机文件留在原来的电脑上。",
       "switchAction": "换到「{{device}}」",
       "switched": "{{name}} 已换到「{{device}}」运行",
+      "operationResultUnknown": "伙伴操作的结果暂未确认。请先刷新状态，再决定是否重试。",
       "switchConflict": "{{name}} 的主力电脑已经变了，这次没有更换",
       "switchOffline": "连接不上，{{name}} 的主力电脑没有变",
       "switchFailed": "未能把 {{name}} 换到「{{device}}」",
@@ -16065,6 +16066,7 @@
         },
         "agent": {
           "completedNoText": "✅ 跑完啦（这一轮 Agent 没说话）",
+          "deliveryUnconfirmed": "尚未确认飞书送达。结果保留在本任务中，请核对原对话和消息回执后再决定是否补发。",
           "runtimeError": "⚠️ Agent 翻车了：{{error}}",
           "sendInternalError": "❌ 内部出 bug 了：{{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key 还没配呢~\n去 desktop 的 Settings → 模型供应商里连接 Cindy AI，再来 ping 我",
