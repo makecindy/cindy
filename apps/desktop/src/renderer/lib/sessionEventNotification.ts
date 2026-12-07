@@ -132,18 +132,22 @@ function sendRemoteCompletionNotification(sessionId: string, deviceId: string, d
   if (pendingRemoteCompletions.has(key)) return;
   const activity = getRemoteSessionActivity(sessionId, deviceId);
   if (!activity) return;
-  if (activity.recovered) return;
-  if (activity.phase === 'completed' && (activity.completionNotification === 'teammate' || activity.completionNotification === 'silent')) return;
-  if (activity?.phase === 'error' || activity?.phase === 'needs-interaction') return;
-  if (activity.phase === 'completed' && activity.completionNotification !== 'pending') {
-    deliver();
-    return;
+  if (activity.recovered) {
+    if (activity.phase !== 'completed') return;
+  } else {
+    if (activity.phase === 'completed' && (activity.completionNotification === 'teammate' || activity.completionNotification === 'silent')) return;
+    if (activity?.phase === 'error' || activity?.phase === 'needs-interaction') return;
+    if (activity.phase === 'completed' && activity.completionNotification !== 'pending') {
+      deliver();
+      return;
+    }
   }
-  let sawPendingCompletion = activity.phase === 'completed';
+  let sawPendingCompletion = activity.phase === 'completed' && !activity.recovered;
   const cancel = subscribeRemoteSessionActivity((changedDeviceId, changedSessionId) => {
     if (changedDeviceId && changedDeviceId !== deviceId) return;
     if (changedSessionId && changedSessionId !== sessionId) return;
     const latest = getRemoteSessionActivity(sessionId, deviceId);
+    if (latest?.recovered) return;
     if (latest?.phase === 'completed' && latest.completionNotification === 'pending') {
       sawPendingCompletion = true;
       return;
@@ -151,7 +155,7 @@ function sendRemoteCompletionNotification(sessionId: string, deviceId: string, d
     if (latest?.phase === 'running' && !sawPendingCompletion) return;
     cancel();
     pendingRemoteCompletions.delete(key);
-    if (latest?.phase === 'completed' && latest.completionNotification !== 'teammate' && latest.completionNotification !== 'silent' && !latest.recovered) deliver();
+    if (latest?.phase === 'completed' && latest.completionNotification !== 'teammate' && latest.completionNotification !== 'silent') deliver();
   });
   pendingRemoteCompletions.set(key, cancel);
 }

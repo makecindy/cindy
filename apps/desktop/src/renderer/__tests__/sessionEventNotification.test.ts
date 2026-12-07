@@ -73,6 +73,32 @@ describe('shared session event notifications', () => {
     expect(showSessionEvent).not.toHaveBeenCalled();
   });
 
+  // 评审 P2：补出来的未读终态不是权威帧 —— 控制端不能替被控端发通知，也不能把等待者
+  // 撤掉：被控端那帧（带「这次完成要不要通知」）可能还在路上，撤了就没人接，
+  // 那次完成通知就丢了。
+  it.each(['waiter-first', 'recovered-first'] as const)('keeps waiting for the authoritative frame after a recovered terminal (%s)', order => {
+    gates.feishu = true;
+    const notify = () => sendSessionEventNotification('remote-task', 'Task', 'done', { remoteDevice: true, remoteDeviceId: 'host' });
+    // 镜像里这条会话还在跑。
+    applyRemoteSessionActivity('host', { sessionId: 'remote-task', phase: 'running', attention: false });
+    if (order === 'waiter-first') {
+      // done 回调先到：等待者挂上了。
+      notify();
+    }
+    // 相位探测补出来的未读终态：不是被控端发来的完成事件，不能替它发通知。
+    reconcileRemoteSessionActivityWithHostPhase('host', new Map([
+      ['remote-task', { phase: 'completed', attention: true }],
+    ]));
+    if (order === 'recovered-first') notify();
+    expect(showSessionEvent).not.toHaveBeenCalled();
+
+    // 被控端那帧随后到了：先说「这次完成要不要通知还没定」，再给最终口径。
+    applyRemoteSessionActivity('host', { sessionId: 'remote-task', phase: 'completed', attention: true, completionNotification: 'pending' });
+    expect(showSessionEvent).not.toHaveBeenCalled();
+    applyRemoteSessionActivity('host', { sessionId: 'remote-task', phase: 'completed', attention: true });
+    expect(showSessionEvent).toHaveBeenCalledTimes(1);
+  });
+
   beforeEach(() => {
     clearRemoteSessionActivity();
     gates.desktop = true;

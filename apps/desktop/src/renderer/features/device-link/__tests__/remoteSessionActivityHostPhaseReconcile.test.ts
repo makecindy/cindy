@@ -538,4 +538,41 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
 
     expect(result).toBe('revoked');
   });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：被控端报了我们不认识的相位名(版本错配)时，镜像条目保留，
+   *   侧栏行继续显示运行中。
+   * - 规则依据：评审 P2 —— `SessionActivityPhase` 是开放集(shared/src/sessionActivity.ts)，
+   *   隧道会转发被控端报的任何相位名；认不出的相位是**证据不足**，不是「不在跑」。
+   *   把它当成非活跃相位删掉，会让正在干活的行停止转圈，而且删掉后没有活跃条目，
+   *   后续对账连相位都不再问，那一行会一直显示成时间。
+   * - 现有覆盖缺口：没有覆盖「相位名不在已知集合里」这条边界(此前的用例只覆盖已知相位)。
+   * - 最小失败输入：镜像 running，被控端相位报一个未知相位名 'streaming'，
+   *   对账后条目被删（正在跑的任务被误熄，行不再转圈）。
+   * - tier：unit（进程内 DI + 真实 store / 真实对账函数）。
+   * - 实测耗时：见 PR 描述。
+   */
+  it('被控端报了我们不认识的相位时保留镜像条目', async () => {
+    invoke.mockImplementation((_device: string, channel: string) => {
+      if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        // 版本错配:更新的被控端报了我们不认识的相位名 —— 证据不足,不是「不在跑」。
+        return Promise.resolve({ format: 'active-sessions-v2', sessions: [hostActiveRow('remote-task', 'streaming')] });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    await refreshRemoteDeviceSessions(DEVICE);
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('running');
+    expect(remoteRowRightStatus('remote-task')).toBe('running');
+  });
 });

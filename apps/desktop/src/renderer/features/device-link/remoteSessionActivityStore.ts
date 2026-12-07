@@ -130,6 +130,12 @@ function isPhase(value: unknown): value is RemoteSessionActivityPhase {
   );
 }
 
+/**
+ * 被控端可能报的相位名。`SessionActivityPhase` 是开放集(shared/src/sessionActivity.ts),
+ * 版本错配时更新的被控端可能报出我们不认识的相位 —— 认不出的相位按「证据不足」处理。
+ */
+const KNOWN_HOST_PHASES = new Set(['idle', 'running', 'needs-interaction', 'completed', 'error']);
+
 function sameActivity(a: RemoteSessionActivity, b: RemoteSessionActivity): boolean {
   return (
     a.completionToken === b.completionToken &&
@@ -382,7 +388,8 @@ export interface RemoteHostActivityPhase {
  * 相位就是被控端自己侧栏显示运行中的那一口径。
  *
  * 只在**被控端明确报了非活跃相位**时删:被控端没提到的会话(不在活跃列表里 / 老的被控端
- * 没有相位字段)一律不动,宁可多转一会儿也不误熄正在跑的任务。
+ * 没有相位字段)一律不动,宁可多转一会儿也不误熄正在跑的任务。报了我们不认识的相位名
+ * (版本错配:更新的被控端可能加了新的相位)同样不动 —— 认不出的相位是证据不足,不是「不在跑」。
  *
  * `pushSeqsAtRequest` 是请求发出前抓的推送序号快照:响应回来时这条会话又来过推送,
  * 说明这份相位快照已经过期(被控端先拍快照、控制端后收到新一轮),不能拿它收敛。
@@ -427,6 +434,9 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     }
     // 在列表里但没有相位字段 → 这个被控端报不了相位,没有相位证据,不动镜像。
     if (!host) continue;
+    // 认不出的相位名 → 证据不足(版本错配:更新的被控端可能报了我们不认识的相位)。
+    // 不能当成「不在跑」把镜像删掉 —— 那会让正在干活的行停止转圈(评审 P2)。
+    if (!KNOWN_HOST_PHASES.has(host.phase)) continue;
     // 请求在飞期间又来过一条推送 → 这份相位快照已过期,不动。
     if (pushSeqsAtRequest && pushSeqsAtRequest.get(sessionId) !== currentSeqs?.get(sessionId)) continue;
     const hostActive = host.phase === 'running' || host.phase === 'needs-interaction';
