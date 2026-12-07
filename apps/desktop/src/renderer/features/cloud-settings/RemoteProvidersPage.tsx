@@ -4,17 +4,18 @@ import { LocalModelCatalogNotice } from '@/components/new-chat/LocalModelCatalog
 import { ModelSettingsSourceContext } from '@/components/settings/modelSettingsSource';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
 import { ProvidersPageSourceProvider } from '@/components/settings/providersPageSource';
+import { ProviderSetupSourceContext } from '@/components/settings/providerSetupSource';
 import { ProviderShareSourceContext } from '@/features/provider-share/providerShareSource';
 import { CloudProviderAuthorization } from './CloudProviderAuthorization';
 import { CloudProvidersSettings } from './CloudProvidersSettings';
 import { useCloudProviderCatalog } from './cloudProviderCatalog';
+import { useCloudProviderSetup } from './cloudProviderSetup';
 import {
   RemoteProvidersDataProvider,
   remoteProvidersPageReadable,
   useRemoteProvidersPageSource,
-  type RemotePageShown,
 } from './remoteProvidersPageSource';
-import type { CloudAuthorizationProps } from './useCloudAuthorization';
+import { useCloudAuthorization, type CloudAuthorizationProps } from './useCloudAuthorization';
 
 type Props = CloudAuthorizationProps & {
   deviceId: string;
@@ -23,8 +24,8 @@ type Props = CloudAuthorizationProps & {
 };
 
 /**
- * The instance's model providers on this computer's providers page, read only. Mount it keyed by
- * the device: its source is fixed for the page's lifetime.
+ * The instance's model providers on this computer's providers page. Mount it keyed by the device:
+ * its source is fixed for the page's lifetime.
  */
 export function RemoteProvidersPage({ management = true, ...props }: Props) {
   const catalog = useCloudProviderCatalog({
@@ -55,35 +56,52 @@ export function RemoteProvidersPage({ management = true, ...props }: Props) {
     );
   // While reading, the settings page's own notice says so.
   if (catalog.status !== 'ready') return null;
-  return (
-    <RemoteProvidersContent
-      deviceId={props.deviceId}
-      catalog={catalog}
-      shown={{ online: props.online, active: props.active }}
-    />
-  );
+  return <RemoteProvidersContent {...props} catalog={catalog} />;
 }
 
 function RemoteProvidersContent({
-  deviceId,
   catalog,
-  shown,
-}: {
+  ...props
+}: CloudAuthorizationProps & {
   deviceId: string;
   catalog: ReturnType<typeof useCloudProviderCatalog>;
-  shown: RemotePageShown;
 }) {
   const { t } = useTranslation();
-  const { source, data, modelSettings, shareSource } = useRemoteProvidersPageSource(deviceId, catalog, shown);
+  // Sign-ins, keys and disconnecting run on the instance's management tickets, as before.
+  const auth = useCloudAuthorization(props, 'providers', { all: true });
+  const setup = useCloudProviderSetup({
+    supported: catalog.supportedOps.includes('setup-stage'),
+    send: catalog.send,
+    auth,
+  });
+  const { source, data, modelSettings, shareSource } = useRemoteProvidersPageSource({
+    deviceId: props.deviceId,
+    deviceName: props.name,
+    online: props.online,
+    active: props.active,
+    catalog,
+    auth,
+    setup,
+  });
   return (
     <RemoteProvidersDataProvider data={data}>
       <ModelSettingsSourceContext.Provider value={modelSettings}>
         <ProviderShareSourceContext.Provider value={shareSource}>
-          <ProvidersPageSourceProvider source={source}>
-            <section className="flex h-full min-h-0 flex-col pb-[18px]" aria-label={t('settings.providers.title')}>
-              <ProvidersSection />
-            </section>
-          </ProvidersPageSourceProvider>
+          <ProviderSetupSourceContext.Provider value={setup.source}>
+            <ProvidersPageSourceProvider source={source}>
+              {/* Offline, the last list stays faded and nothing on it can be changed (the page's
+                  notice above says why), as the settings page's other groups. */}
+              <section
+                className="flex h-full min-h-0 flex-col pb-[18px]"
+                aria-label={t('settings.providers.title')}
+                aria-disabled={!props.online || undefined}
+                inert={!props.online || undefined}
+                style={props.online ? undefined : { opacity: 0.5 }}
+              >
+                <ProvidersSection />
+              </section>
+            </ProvidersPageSourceProvider>
+          </ProviderSetupSourceContext.Provider>
         </ProviderShareSourceContext.Provider>
       </ModelSettingsSourceContext.Provider>
     </RemoteProvidersDataProvider>

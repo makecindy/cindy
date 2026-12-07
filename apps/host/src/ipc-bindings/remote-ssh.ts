@@ -1,5 +1,7 @@
 import type { HostSnapshot } from '@cindy/maker-remote-ssh';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { HostReplyScopeClaim } from '../assembly/context.js';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import type { createHostSshRuntime } from '../ssh/runtime.js';
 import type { createHostIpcRoute } from '../ipc-route.mjs';
 import type { HostIpcBinding, HostIpcResultFields } from './index.js';
@@ -10,16 +12,11 @@ export interface RemoteSshDeps {
 
 const INSTALL_CHANNEL = 'maker:remote-ssh:install-agent';
 
-export function captureRemoteSshReplyScope(channel: string, getRuntime: RemoteSshDeps['getSshRuntime']) {
-  if (channel !== INSTALL_CHANNEL) return undefined;
-  const runtime = getRuntime();
-  if (!runtime) return undefined;
-  const check = runtime.pool.captureAdmission();
-  return () => {
-    if (getRuntime() !== runtime) return false;
-    try { check(); return true; } catch { return false; }
-  };
-}
+export const REMOTE_SSH_REPLY_SCOPE: HostReplyScopeClaim = {
+  family: 'remote-ssh',
+  replyChannels: [INSTALL_CHANNEL],
+  replyScope: ctx => captureReplyIdentity(() => ctx.remoteSsh.getSshRuntime()),
+};
 
 type LogEvent = Parameters<NonNullable<Parameters<typeof createHostIpcRoute>[0]['log']>>[0];
 

@@ -23,7 +23,9 @@ import { createInputQueue } from '../agent/input-queue.mjs';
 import { holdError } from '../agent/profile-hold.ts';
 import { createHostRuntimeSession } from '../agent/create-runtime-session.ts';
 import { createHostServer } from '../server.mjs';
-import { captureRemoteSshReplyScope, createHostIpcLogger, remoteSshIpcBindings } from './remote-ssh.ts';
+import { createHostIpcLogger, remoteSshIpcBindings } from './remote-ssh.ts';
+import { createHostReplyScopes } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const TOKEN = 'synthetic-host-token';
 const INSTANCE = 'fixture-host';
@@ -155,7 +157,7 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
     } }),
     readOwnerStamp: () => owner,
     assertWritable,
-    captureReplyScope: channel => captureRemoteSshReplyScope(channel, () => sshRuntime),
+    captureReplyScope: createHostReplyScopes(testAssemblyContext({ remoteSsh: { getSshRuntime: () => sshRuntime } })),
     log: entry => {
       logs.push(entry);
       ipcLog(entry);
@@ -1045,28 +1047,34 @@ test('Host explicit Codex install cancels before sending a script when the docum
   assert.equal(remote.installs.length, 0);
 });
 
-test('Host explicit Codex install drops a late success at the HTTP reply boundary', { timeout: 20_000 }, async t => {
-  const remote = remoteInstaller();
-  const received = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  t.after(() => release.resolve());
-  const f = await fixture(t, {
-    onRemoteExec: remote.exec,
-    async afterRoute(channel, reply) {
-      if (channel !== INSTALL_ENTRY.channel) return;
-      received.resolve(reply.body);
-      await release.promise;
-    },
+for (const [change, expected] of [['hold', 'READY'], ['hold cycle', 'READY'], ['owner switch', 'OWNER_CHANGED']]) {
+  test('Host explicit Codex install replies after ' + change + ' at the HTTP boundary', { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const received = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    t.after(() => release.resolve());
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async afterRoute(channel, reply) {
+        if (channel !== INSTALL_ENTRY.channel) return;
+        received.resolve(reply.body);
+        await release.promise;
+      },
+    });
+    await f.pinHost();
+    const result = installDisposition(f.installCodex());
+    await Promise.race([received.promise.then(body => assert.equal(body.ok, true)),
+      result.then(outcome => assert.fail('reply escaped latch: ' + outcome))]);
+    if (change === 'owner switch') f.switchOwner();
+    else {
+      f.hold();
+      if (change === 'hold cycle') f.releaseHold();
+    }
+    release.resolve();
+    assert.equal(await result, expected);
+    assert.equal(remote.installs.length, 1);
   });
-  await f.pinHost();
-  const rejected = assert.rejects(f.installCodex(), { code: 'OWNER_CHANGED' });
-  assert.equal((await received.promise).ok, true);
-  f.hold();
-  f.releaseHold();
-  release.resolve();
-  await rejected;
-  assert.equal(remote.installs.length, 1);
-});
+}
 
 /*
  * Integration regressions from the independent review. Each case uses the production

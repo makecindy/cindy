@@ -19,7 +19,7 @@ import { createHostServer } from '../server.mjs';
 import { createEventHub } from '../events.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostImBindingReads, subscribeHostImBindingChanges } from './im-bindings.js';
-import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
+import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const ownerA = { dataOwnerId: 'fixture-a', ownerGeneration: 1 };
@@ -67,7 +67,7 @@ async function fixture(context: TestContext, oldHost = false, prepareReply?: () 
     },
     readOwnerStamp: () => owner ?? ownerA,
     isOwnerBoundaryPending: () => owner === null,
-    captureReplyScope: () => reads.captureReplyScope(),
+    captureReplyScope: createHostReplyScopes(assembly),
     assertWritable,
   });
   const events = createEventHub();

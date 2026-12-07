@@ -232,11 +232,12 @@ import { deriveSkillhubIdentityPolicy } from '../../desktop/src/shared/skillhubI
 import { createSkillhubHostIpcRoute } from './skills/skillhub-ipc-route.js';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime } from './agent/goal-runtime.js';
-import { BUILTIN_API_KEY_SILENT_CHANNELS, captureBuiltinApiKeyReplyScope } from './ipc-bindings/builtin-api-key.js';
-import { captureAssembledGithubReplyScope, isGithubConnectedEvent } from './assembly/git-github.js';
+import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
+import { isGithubConnectedEvent } from './assembly/git-github.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostAssemblyContext, type HostAssemblyEvent } from './assembly/context.js';
+import { createHostReplyScopes } from './assembly/manifest.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -317,9 +318,9 @@ import {
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostImBindingReads } from './ipc-bindings/im-bindings.js';
-import { isImBindingReadChannel, isNativeImBindingChange } from '../../desktop/src/shared/imClientControl.js';
+import { isNativeImBindingChange } from '../../desktop/src/shared/imClientControl.js';
 import { createHostSshRuntime } from './ssh/runtime.js';
-import { captureRemoteSshReplyScope, createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
+import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
 import { createSnapshotProcess } from './snapshot-process.mjs';
 import { configureGhostSnapshotProcess, stopGuardedGhostSnapshotWrites } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -3019,6 +3020,7 @@ const imBindingReads = createHostImBindingReads({
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
   imBindings: { getImBindingReads: () => imBindingReads },
+  remoteSsh: { getSshRuntime: () => hostSsh },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
@@ -3029,11 +3031,7 @@ const hostAssemblyContext = createHostAssemblyContext({
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
-  captureReplyScope: channel => isImBindingReadChannel(channel)
-    ? imBindingReads.captureReplyScope()
-    : captureBuiltinApiKeyReplyScope(channel, taskWriteAdmission.profileHoldGeneration)
-      ?? captureRemoteSshReplyScope(channel, () => hostSsh)
-      ?? captureAssembledGithubReplyScope(hostAssemblyContext, channel),
+  captureReplyScope: createHostReplyScopes(hostAssemblyContext),
   bindings: createHostIpcBindings({
     getBuiltinApiKeyPresence: () => providerConfig?.hasBuiltinApiKey,
     builtinApiKeyWrites: {

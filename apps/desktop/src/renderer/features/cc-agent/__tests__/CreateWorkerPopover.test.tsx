@@ -1666,6 +1666,48 @@ describe('CreateWorkerPopover', () => {
     expect(submit.getAttribute('aria-busy')).toBe('false');
   });
 
+  it.each(['create', 'dismiss'] as const)('handles a delayed modal exit animation after %s', async (action) => {
+    // Radix Presence holds a closed node until animationend/animationcancel.
+    // Simulate the browser's live computed style during the exit, but do not
+    // deliver either completion event (e.g. a throttled background compositor).
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, 'getComputedStyle').mockImplementation((node, pseudo) => {
+      const style = getComputedStyle(node, pseudo);
+      if (node.classList.contains('modal-scrim') || node.classList.contains('modal-panel')) {
+        Object.defineProperty(style, 'animationName', {
+          get: () => node.getAttribute('data-state') === 'closed' ? 'modal-fade-out' : 'modal-panel-in',
+          configurable: true,
+        });
+      }
+      return style;
+    });
+    onTestFinished(() => computed.mockRestore());
+    let finishCreate!: () => void;
+    const created = new Promise<void>(resolve => { finishCreate = resolve; });
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return <CreateWorkerPopover open={open} onClose={() => setOpen(false)} onCreate={async () => {
+        await created;
+        setOpen(false);
+      }} />;
+    }
+    render(<Harness />);
+    const modal = screen.getByRole('dialog');
+    const overlay = modal.closest('.modal-scrim')!;
+    if (action === 'create') {
+      fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+      expect(screen.getByRole('button', { name: 'orca.createWorker.submit' }).getAttribute('aria-busy')).toBe('true');
+      await act(async () => finishCreate());
+      expect(document.body.contains(modal)).toBe(false);
+      expect(document.body.contains(overlay)).toBe(false);
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.closeAria' }));
+      // Ordinary dismissal still lets Presence play the shared fade-out.
+      expect(modal.getAttribute('data-state')).toBe('closed');
+      expect(document.body.contains(overlay)).toBe(true);
+    }
+  });
+
   it('replaces a provider-gated local preference with the first available model and valid effort', async () => {
     window.localStorage.setItem(
       'workerCreationPrefs',

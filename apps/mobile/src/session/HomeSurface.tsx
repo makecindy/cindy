@@ -379,10 +379,10 @@ import { useMinuteNow } from '@/utils/useMinuteNow';
 import { automationGroupPreview } from '@/session/automationGroupPreview';
 import {
   clearConfirmedScheduleRunReads,
-  getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
+  isCurrentSessionScheduleIndex,
   loadDeviceSessionScheduleIndex,
   replaceSessionScheduleIndexEntries,
 } from '@/session/scheduleIndex';
@@ -1366,8 +1366,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       },
       markAutomationTaskRead: async (targetDeviceId, session) => {
         const maker = createMobileMakerTransport({ deviceId: targetDeviceId, invoke });
-        if (sessionMayHaveScheduleRuns(targetDeviceId, session.id, session.source)) {
-          await markSessionScheduleRunsRead(maker, session.id, targetDeviceId, () => true);
+        const archived = session.status === 'archived';
+        if (sessionMayHaveScheduleRuns(targetDeviceId, session.id, session.source, archived)) {
+          await markSessionScheduleRunsRead(maker, session.id, targetDeviceId, () => true, { archived });
         }
         await maker.clearSessionAttention(session.id, 'explicit').catch((err: unknown) => {
           if (!isWorktreeChannelNotAllowedError(err)) throw err;
@@ -1417,7 +1418,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     // 节流(单飞 + 30s TTL):focus / hydrate / schedule 推送三个触发源高频交叠,每次都全量
     // 重放 1+N×listRuns 会拥塞 device-link 管道、拖慢会话打开的关键读(见 scheduleIndex 注释)。
     // Authoritative events invalidate the shared cache before notifying screens.
-    const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId);
     void homeDeviceSyncLimiterRef.current.run(async () => {
       if (
         !screenFocusedRef.current || AppState.currentState !== 'active'
@@ -1433,7 +1433,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         if (!nextIndex) return;
         if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
         if (!isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)) return;
-        if (getScheduleIndexInvalidationVersion(deviceId) !== invalidationVersion) return;
+        if (!isCurrentSessionScheduleIndex(deviceId, nextIndex)) return;
         // A patchable skipped event does not invalidate this read. Keep its
         // newer timing even if the host read the index before the skip.
         const timings = remoteScheduleEventStore.getSnapshot(deviceId).scheduleTimings;

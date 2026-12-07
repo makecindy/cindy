@@ -1307,6 +1307,69 @@ function projectVisibleModelList(
  * 模型显示 override 快照同样属于非敏感展示状态，需随目录投影给控制端。
  * 其它通道原样返回。
  */
+const COMPACT_SCHEDULE_INDEX_ERROR_MSG_MAX_CHARS = 512;
+
+function projectCompactScheduleSidebarIndexRun(item: unknown): unknown {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  const row = item as Record<string, unknown>;
+  const status = row.status;
+  const isFailure = status === 'failed' || status === 'interrupted';
+  const recovered = isFailure && row.failureRecovered === true;
+  const rawErrorMsg = typeof row.errorMsg === 'string' && row.errorMsg.length > 0 ? row.errorMsg : undefined;
+  const errorMsg = rawErrorMsg && rawErrorMsg.length > COMPACT_SCHEDULE_INDEX_ERROR_MSG_MAX_CHARS
+    ? rawErrorMsg.slice(0, COMPACT_SCHEDULE_INDEX_ERROR_MSG_MAX_CHARS)
+    : rawErrorMsg;
+  return {
+    runId: row.runId,
+    scheduleId: row.scheduleId,
+    scheduleName: row.scheduleName,
+    scheduleStatus: row.scheduleStatus,
+    ...(row.scheduleStatus === 'active' && typeof row.nextFireAt === 'number' ? { nextFireAt: row.nextFireAt } : {}),
+    ...(typeof row.sessionId === 'string' ? { sessionId: row.sessionId } : {}),
+    status,
+    ...(typeof row.readAt === 'number' ? { readAt: row.readAt } : {}),
+    ...(typeof row.firedAt === 'number' ? { firedAt: row.firedAt } : {}),
+    ...(recovered ? { failureRecovered: true } : {}),
+    ...(isFailure && !recovered ? {
+      ...(typeof row.finishedAt === 'number' ? { finishedAt: row.finishedAt } : {}),
+      ...(typeof row.failureKind === 'string' ? { failureKind: row.failureKind } : {}),
+      ...(status === 'failed' ? {
+        ...(row.preRunBlocked === true ? { preRunBlocked: true as const } : {}),
+        ...(errorMsg !== undefined ? { errorMsg } : {}),
+        ...(row.prCheckDiagnosis !== undefined ? { prCheckDiagnosis: row.prCheckDiagnosis } : {}),
+        ...(row.missingPlugin !== undefined ? { missingPlugin: row.missingPlugin } : {}),
+      } : {}),
+    } : {}),
+  };
+}
+
+/**
+ * Opt-in compact projection before tunnel serialization for `maker:schedule:list-sidebar-index-runs`:
+ * strips sidebar-unused host fields and bounds oversized error messages while keeping
+ * running/unread/failure-notice semantics intact. Legacy callers without `{ compact: true }`
+ * keep the existing full payload (still protected by `capScheduleSidebarIndexForTunnel`).
+ */
+function projectScheduleSidebarIndexForTunnel(result: unknown, args: readonly unknown[] = []): unknown {
+  const options = args[0];
+  const compact = Boolean(
+    options && typeof options === 'object' && !Array.isArray(options)
+    && (options as { compact?: unknown }).compact === true,
+  );
+  if (!compact || !result || typeof result !== 'object' || Array.isArray(result)) {
+    return capScheduleSidebarIndexForTunnel(result);
+  }
+  const record = result as Record<string, unknown>;
+  if (!Array.isArray(record.runs)) {
+    return capScheduleSidebarIndexForTunnel(result);
+  }
+  const projected: Record<string, unknown> = {
+    ...record,
+    runs: record.runs.map(projectCompactScheduleSidebarIndexRun),
+    ...(Array.isArray(record.inflightRunIds) ? { inflightRunIds: [] } : {}),
+  };
+  return capScheduleSidebarIndexForTunnel(projected);
+}
+
 /** 侧栏索引过胖时裁掉最旧 run，避免 4MB 传输上限导致算完发不出去再重打 DB。 */
 function capScheduleSidebarIndexForTunnel(result: unknown): unknown {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
@@ -1385,7 +1448,7 @@ function projectInvokeResultForTunnel(
     return complete ? { format: 'active-sessions-v2', sessions: projected } : projected;
   }
   if (channel === 'maker:schedule:list-sidebar-index-runs') {
-    return capScheduleSidebarIndexForTunnel(result);
+    return projectScheduleSidebarIndexForTunnel(result, args);
   }
   // Opt-in projection before tunnel serialization: binding badges never need prompts,
   // scripts or execution config. Calls without this option keep the full list contract.
