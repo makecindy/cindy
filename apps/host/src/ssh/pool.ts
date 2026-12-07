@@ -2,11 +2,14 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync, statSync } from 'node:fs';
 import {
   ConnectionPool, connectionFieldsChanged, defaultManagedSshConfigPath, defaultSshConfigPath,
-  readSshConfigDetailed, type HostConfig,
+  readSshConfigDetailed, type HostConfig, type RemoteHost,
 } from '@cindy/maker-remote-ssh';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import { createHostSshAdmission, createHostSshTrustStore, type HostSshTrustPorts } from './host-key-store.js';
+import {
+  captureHostSshReplyIdentity, createHostSshAdmission, createHostSshTrustStore, type HostSshTrustPorts,
+} from './host-key-store.js';
 import type { SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
+import { waitForAction, type SharedAction } from './explicit-action.js';
 
 type PoolDeps = ConstructorParameters<typeof ConnectionPool>[0];
 
@@ -32,6 +35,8 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
 }) {
   const lifetime = new AbortController();
   const admission = createHostSshAdmission(ports);
+  const assertOwner = captureHostSshReplyIdentity(ports);
+  const assertReplyIdentity = () => { assertOwner(); lifetime.signal.throwIfAborted(); };
   const captureDialAdmission = () => {
     const assertAdmitted = admission();
     return () => { lifetime.signal.throwIfAborted(); assertAdmitted(); };
@@ -174,9 +179,11 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
     }
   }
 
+  const explicitConnections = new Map<string, SharedAction<RemoteHost>>();
   return {
     get: (id: string) => pool.get(id),
     captureAdmission: captureDialAdmission,
+    assertReplyIdentity,
     async assertConfigured(config: HostConfig) {
       const check = captureDialAdmission();
       const current = await readTarget(config.id);
@@ -187,8 +194,9 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
       return (await open(id, true, requestSignal)).snapshot();
     },
     connectForCatalog: (id: string, signal?: AbortSignal) => catalogProbe.run(true, () => open(id, false, signal)),
-    connectForInstall: (id: string, signal?: AbortSignal) => open(id, true, signal),
-    captureInstallTarget: (config: HostConfig) => captureConfiguredTarget(config, targetChanged),
+    connectForExplicitAction: (id: string, signal?: AbortSignal) =>
+      waitForAction(explicitConnections, id, signal, shared => open(id, true, shared)),
+    captureActionTarget: (config: HostConfig) => captureConfiguredTarget(config, targetChanged),
     async disconnect(id: string) {
       try {
         captureDialAdmission()();

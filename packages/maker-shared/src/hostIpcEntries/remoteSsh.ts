@@ -89,4 +89,8 @@ export const REMOTE_SSH_IPC: readonly HostIpcEntry[] = [
   { channel: 'maker:remote-ssh:list-codex-models', contractVersion: 1, audience: ['local'], access: 'write',
     sender: 'trusted-app-renderer', params: [PARAM], result: { type: 'array', items: CODEX_PROVIDER },
     timeoutMs: 60_000 },
+  { channel: 'maker:remote-ssh:prepare-codex-daemon', contractVersion: 1, audience: ['local'], access: 'write',
+    sender: 'trusted-app-renderer', params: [PARAM],
+    result: { type: 'object', properties: { ready: { type: 'boolean', literal: true } } },
+    timeoutMs: 330_000, awaitsAcceptedWork: true },
 ];
