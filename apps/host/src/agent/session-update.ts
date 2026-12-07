@@ -75,17 +75,19 @@ export function createHostSessionUpdate(deps: {
     assertSessionWorkspaceKindPatch(patch);
     assertSessionContextWindowBudgetPatch(patch);
     normalizeSessionWorkingDirPatch(patch);
+    let preserveSshProjectDir = false;
     if (patch.workingDir !== undefined || patch.workspaceKind === 'project') {
       const [stored] = await db.select({
         remoteHostId: sessionTable.remoteHostId,
         workingDir: sessionTable.workingDir,
         workspaceKind: sessionTable.workspaceKind,
       }).from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
-      if (stored?.remoteHostId && (
-        (patch.workingDir !== undefined && patch.workingDir !== stored.workingDir) ||
-        (patch.workspaceKind === 'project' && stored.workspaceKind !== 'project')
-      )) {
-        throwIpcError('PERMISSION_DENIED', 'Changing a saved SSH project requires a confirmed remote directory');
+      if (stored?.remoteHostId) {
+        if ((patch.workingDir !== undefined && patch.workingDir !== stored.workingDir) ||
+            (patch.workspaceKind === 'project' && stored.workspaceKind !== 'project')) {
+          throwIpcError('PERMISSION_DENIED', 'Changing a saved SSH project requires a confirmed remote directory');
+        }
+        preserveSshProjectDir = patch.workspaceKind === 'project';
       }
     }
     await assertReviewSessionPatchAllowed({ db, sid: sessionId, p: patch });
@@ -138,6 +140,7 @@ export function createHostSessionUpdate(deps: {
       inboxHandled: patch.inboxHandled as string | null | undefined,
       status: undefined,
     } as Parameters<typeof sessionPatchToRow>[0], { bumpUpdatedAt: false });
+    if (preserveSshProjectDir) delete setObj.projectDir;
     await relocateClaudeTranscriptsForMove(explicitPorts<Parameters<typeof relocateClaudeTranscriptsForMove>[0]>({
       sid: sessionId, p: patch, beforeMove,
       moveGuard: undefined,

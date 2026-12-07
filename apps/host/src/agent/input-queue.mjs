@@ -1,4 +1,4 @@
-import { currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
+import { assertSshPlainContent, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
@@ -1497,19 +1497,26 @@ export function createInputQueue(deps) {
         const remote = isDeviceLinkInvoke();
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
-        return mutate(id, () => coordinator.updateText(id, clientId, text, undefined, undefined, remote,
-          remote ? updated => {
-            const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
-            return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
-          } : undefined, sanitizeSessionRefDevices(opts?.sessionRefDevices)), parseControlBoundary(id, opts));
+        const sessionRefDevices = sanitizeSessionRefDevices(opts?.sessionRefDevices);
+        return mutate(id, async () => {
+          if (sessionRefDevices && (await deps.readSession(id)).remoteHostId) assertSshPlainContent({ sessionRefDevices });
+          return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
+            remote ? updated => {
+              const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
+              return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
+            } : undefined, sessionRefDevices);
+        }, parseControlBoundary(id, opts));
       },
       updateContent(id, clientId, item) {
         return command(id, async (state, admission) => {
           refuseWhileHeld();
           const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
           if (!old) return api.projection(id);
-          const composed = composeInput({ ...old, ...item, clientId,
-            persistedContent: item.persistedContent ?? item.text ?? old.persistedContent }, await deps.readSession(id));
+          const stored = await deps.readSession(id);
+          const edited = { ...old, ...item, clientId,
+            persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
+          if (stored.remoteHostId) assertSshPlainContent(edited);
+          const composed = composeInput(edited, stored);
           const prepared = await prepareAttachments(id, composed, admission);
           let accepted = false;
           const pausedBeforeWrite = pauseForWrite(id);

@@ -1,4 +1,4 @@
-import { checkSshDispatch } from '../ssh/task-dispatch.ts';
+import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -87,7 +87,7 @@ export function createTurnExecutor(deps) {
     const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
     if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
       throwIpcError('PRECONDITION_FAILED', 'The scheduled Agent computer changed');
-    const ssh = checkSshDispatch(stored.id, stored);
+    const ssh = stored.remoteHostId ? requireSshTaskDispatch(stored.id, stored) : checkSshDispatch(stored.id, stored);
     if (ssh && (facts.remoteHostId !== stored.remoteHostId || facts.agentKind !== 'codex'
         || (facts.workDir ?? facts.workingDir) !== ssh.workingDir)) {
       throwIpcError('PRECONDITION_FAILED', 'The stored SSH task route changed');
@@ -917,10 +917,13 @@ export function createTurnExecutor(deps) {
       if (session) assertHostTaskExecutionSupported(session, stored ?? session);
       if (createOpts) assertHostTaskExecutionSupported(createOpts, stored ?? createOpts);
     },
-    checkWorkDirExists: async (id, ...args) => {
+    checkWorkDirExists: async (id, workingDir, agentKind, remoteHostId, options) => {
       const row = await readExecutionSession(id);
-      if (row.remoteHostId) return checkSshDispatch(id, row)?.workingDir === args[0];
-      return workingDirectory.checkWorkDirExists(id, ...args);
+      if (row.remoteHostId) {
+        assertHostTaskExecutionSupported({ remoteHostId, agentKind, workingDir }, row);
+        return true;
+      }
+      return workingDirectory.checkWorkDirExists(id, workingDir, agentKind, remoteHostId, options);
     },
     resolveRecoveredWorkingDir: workingDirectory.resolveRecoveredWorkingDir,
     isPersistedWorktreeFallback: workingDirectory.isPersistedWorktreeFallback,

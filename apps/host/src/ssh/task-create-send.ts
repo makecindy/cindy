@@ -9,7 +9,7 @@ import { assertSshCodexModel } from '../../../desktop/src/main/remote-ssh/codex-
 import { shellQuote } from '../../../desktop/src/main/maker-host/remote-agent-file-ops.js';
 import { captureSshActionTarget } from './explicit-action.js';
 import type { createHostSshRuntime } from './runtime.js';
-import { enqueueScope, type SshTaskSelection as Selection } from './task-dispatch.js';
+import { assertSshPlainContent, enqueueScope, type SshTaskSelection as Selection } from './task-dispatch.js';
 
 type Db = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>['client']['drizzle'];
 type Runtime = ReturnType<typeof createHostSshRuntime>;
@@ -77,11 +77,7 @@ function assertOrdinaryTask(row: Task, isProvisional: (id: string) => boolean) {
 }
 
 function assertPlainInput(item: Record<string, unknown>) {
-  for (const field of ['files', 'attachments', 'mentions', 'sessionRefs', 'agentReferences', 'sessionRefDevices']) {
-    if (item[field] != null && (!Array.isArray(item[field]) || item[field].length)) {
-      throw createIpcError('UNSUPPORTED_CAPABILITY', 'SSH task input currently supports text only');
-    }
-  }
+  assertSshPlainContent(item);
   if (typeof item.text !== 'string' || !item.text.trim() || typeof item.clientId !== 'string'
       || !item.clientId.trim() || item.clientId.length > 256) {
     throw createIpcError('INVALID_PARAMS', 'SSH task input requires text and a client id');

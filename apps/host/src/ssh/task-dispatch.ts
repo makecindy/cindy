@@ -35,6 +35,27 @@ export function checkSshDispatch(id: string, facts: { remoteHostId?: string | nu
   return scope;
 }
 
+export function requireSshTaskDispatch(id: string, facts: {
+  remoteHostId: string; agentKind: string; workingDir: string | null;
+}) {
+  const scope = checkSshDispatch(id, facts);
+  if (!scope) {
+    throw createIpcError('UNSUPPORTED_CAPABILITY', 'Host requires an authorized SSH task send');
+  }
+  if (facts.workingDir !== scope.workingDir) {
+    throw createIpcError('PRECONDITION_FAILED', 'The stored SSH task directory changed');
+  }
+  return scope;
+}
+
+export function assertSshPlainContent(item: Record<string, unknown>) {
+  for (const field of ['files', 'attachments', 'mentions', 'sessionRefs', 'agentReferences', 'sessionRefDevices']) {
+    if (item[field] != null && (!Array.isArray(item[field]) || item[field].length)) {
+      throw createIpcError('UNSUPPORTED_CAPABILITY', 'SSH task input currently supports text only');
+    }
+  }
+}
+
 export function assertSshDispatchHost(hostId: string) {
   const scope = dispatchScope.getStore();
   if (!scope) return;
