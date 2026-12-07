@@ -10,12 +10,10 @@ import { invalidateHash } from './useSkillFolderHash';
 import { refresh } from './useSkillhub';
 import { useSkillhubTarget } from '../SkillhubTargetContext';
 
-/** Update the copy represented by the card, without opening the install picker. */
 export function useMarketSkillUpdate() {
   const { t } = useTranslation();
   const target = useSkillhubTarget();
   const owner = getDataOwnerGeneration();
-  // The installer serializes by name, including same-name records in other catalogs.
   const running = useRef(new Set<string>());
   const [updatingNames, setUpdatingNames] = useState<ReadonlySet<string>>(new Set());
   const isUpdating = useCallback((name: string) => running.current.has(name), []);
@@ -36,7 +34,6 @@ export function useMarketSkillUpdate() {
         else if (target.current() && result.phase === 'succeeded') toast.success(t('skillhub.detail.updatedToast', { name: skill.name, version: skill.latestVersion }));
         return;
       }
-      // Recheck the registry before authorizing replacement of an existing directory.
       const locals = await refresh();
       if (!isDataOwnerGenerationCurrent(owner)) return;
       const local = marketLocalCopies(locals, skill).find((entry) =>

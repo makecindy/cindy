@@ -1,12 +1,3 @@
-/**
- * 群设置抽屉：群名称、成员（移出 / 添加伙伴 / 设为负责人）、项目文件夹、没有 @ 人时的
- * 回复方式、发言方式、删除群聊。
- *
- * 与 BotSettingsDrawer 同一个外壳：由路由上的 `?groupSettings=1` 打开，群聊页留在下面；
- * 点遮罩与右上角关闭按钮关闭；Esc（IME 组合中除外）先返回子页，再关闭。每项改动立即提交给 main，
- * 群数据以 botGroupStore 的列表摘要为准（main 推送后自动刷新），失败就地提示并保持
- * 原值。成员数 2–6 由 main 最终校验，这里只把不会成立的操作提前禁用。
- */
 import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ArrowLeft, AtSign, Copy, Folder, Plus, X } from 'lucide-react';
@@ -51,7 +42,6 @@ import {
 import { botGroupApi, refreshBotGroups, useBotGroupList } from './botGroupStore';
 import { useBotProfiles } from './botStore';
 
-/** Route-owned drawer; returns null outside `/bots/groups/:groupId`. */
 export function BotGroupSettingsDrawer() {
   const { t } = useTranslation();
   const location = useLocation();
@@ -61,7 +51,6 @@ export function BotGroupSettingsDrawer() {
   const group = groups.find((candidate) => candidate.id === match?.params.groupId) ?? null;
   const mask = useGroupMaskControls(group?.id);
   const maskOpen = !!mask && searchParams.get(GROUP_MASK_SETTINGS_PARAM) === '1';
-  // A shared group's settings open further pages (群管理, 编辑群资料, …) over the main one.
   const page = group && !maskOpen ? resolveChatGroupSettingsPage(group, searchParams.get(BOT_GROUP_SETTINGS_PAGE_PARAM)) : null;
   const subpage = maskOpen || !!page;
   const back = () => setSearchParams(current => {
@@ -101,7 +90,6 @@ export function BotGroupSettingsDrawer() {
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !next && close()}>
       <Dialog.Portal>
-        {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them. */}
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal">
           <Dialog.Content
             aria-describedby={undefined}
@@ -111,14 +99,11 @@ export function BotGroupSettingsDrawer() {
               event.preventDefault();
               focusBotGroupMemberComposer(group.id);
             }}
-            // CJK IME: Escape during composition only cancels the candidate.
             onEscapeKeyDown={(event) => {
               if (event.isComposing || event.keyCode === 229) event.preventDefault();
               else if (subpage) { event.preventDefault(); back(); }
             }}
             className="fixed inset-y-0 right-0 z-float flex w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--surface)] outline-none"
-            // The header shares the window title strip; without no-drag the page's drag
-            // regions underneath swallow the close button's clicks (see windowDrag.tsx).
             style={WINDOW_NO_DRAG_STYLE}
           >
             <header className={cn('flex h-14 shrink-0 items-center justify-between gap-1 border-b border-[var(--border-default)] pr-3', subpage ? 'pl-2.5' : 'pl-5')}>
@@ -171,7 +156,6 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
   const nameFocusedRef = useRef(false);
   const savingNameRef = useRef(false);
 
-  // Follow renames that land from main while the field is not being edited.
   useEffect(() => {
     if (!nameFocusedRef.current) setName(group.name);
   }, [group.name]);
@@ -188,7 +172,6 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
   const canRemove = group.members.length > BOT_GROUP_MIN_MEMBERS;
   const canAdd = group.members.length < BOT_GROUP_MAX_MEMBERS;
 
-  /** Run a mutation; returns the failure copy, or null on success. */
   const mutate = async (
     run: (api: NonNullable<ReturnType<typeof botGroupApi>>) => Promise<BotGroupMutationResult>,
     fallbackKey: string,
@@ -249,7 +232,6 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
     setProjectDirError(failure);
   };
 
-  /** Same system folder picker as choosing a project for a new task; main re-validates. */
   const chooseProjectDir = async () => {
     if (busy) return;
     const dialog = window.electronAPI?.dialog;
@@ -639,7 +621,6 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
         </section>
 
         <section className="flex flex-col gap-2">
-          {/* Irreversible: shared Button danger tone (DESIGN.md §4 Destructive actions, C-07). */}
           <Button
             variant="secondary"
             tone="danger"

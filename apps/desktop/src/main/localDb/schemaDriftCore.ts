@@ -1,10 +1,3 @@
-/**
- * Schema drift（迁移漂移）的纯检测核心。
- *
- * 调用方负责解析 drizzle 目录与记录 warning；这里只按给定目录读
- * migration_history，并把不可读状态降级为 unknown，避免检测逻辑阻断启动。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -15,7 +8,6 @@ export interface DriftEntry {
   seq: number;
   fileName: string;
   recordedHash: string;
-  /** 当前磁盘 hash；null = 文件不存在。 */
   currentHash: string | null;
   kind: 'drifted' | 'missing';
 }
@@ -23,9 +15,7 @@ export interface DriftEntry {
 export type DriftStatus = 'clean' | 'drifted' | 'unknown';
 
 export interface DriftReport {
-  /** unknown 表示检测失败或检测不完整，调用方可 fail-open 但不能当作 clean。 */
   status: DriftStatus;
-  /** 出问题的 migration 列表（只在 status='drifted' 时非空）。 */
   entries: DriftEntry[];
 }
 

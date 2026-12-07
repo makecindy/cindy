@@ -18,8 +18,6 @@ export type ComposerSlashCommand =
       scope?: string;
       enabled?: boolean;
     }
-  // desktop 自有命令(main 进程 DesktopCommandRegistry,如 /learn):由控制端/宿主
-  // 执行,绝不转发给 agent。移动端只放行自己能执行的子集(见 mobile 侧过滤)。
   | { kind: 'desktop'; name: string; description: string };
 
 export interface ComposerAtResourceItem {
@@ -42,7 +40,6 @@ export function mergeSlashCommands(
 ): ComposerSlashCommand[] {
   const out: ComposerSlashCommand[] = [];
   const seen = new Set<string>();
-  // 重名优先级对齐桌面 slashCommands.ts 的 mergeCommands:agent-skill > desktop > agent-builtin。
   const tiers = [
     [...agentSkills].sort(commandNameCompare),
     [...desktopCommands].sort(commandNameCompare),
@@ -59,7 +56,6 @@ export function mergeSlashCommands(
   return out;
 }
 
-/** Store the host-confirmed invocation in the draft so queue edits and retries keep it. */
 export function composerSlashInvocationName(command: ComposerSlashCommand): string {
   if (command.kind !== 'agent-skill' || !command.runtimeCommandName) return command.name;
   if (command.runtimeStatus === 'unknown' || command.runtimeStatus === 'failed'
@@ -108,36 +104,22 @@ export function insertSlashCommand(
   return `${text.slice(0, trigger.from)}/${command.name} `;
 }
 
-/**
- * Runtime invocation prefixes the composer adds only at dispatch: Pi's `skill:`
- * and the namespaces Cindy mounts managed Skills under for Claude Code
- * (`cindy:` built-ins, `cindy-plugin-<plugin>:` plugin Skills). Display layer
- * always shows `/name`.
- */
 const SKILL_RUNTIME_PREFIX_RE = /^(?:skill|cindy|cindy-plugin-[^\s:/]+):(?=\S+$)/i;
 
-/** Length of the runtime prefix in a slash command name (`skill:git` → 6); zero when none. */
 function skillRuntimePrefixLength(name: string): number {
   return SKILL_RUNTIME_PREFIX_RE.exec(name)?.[0].length ?? 0;
 }
 
-/** Project a stored slash token (`/skill:git`, `/cindy-plugin-github:pr` or `/git`) to the human label. */
 export function slashCommandDisplayLabel(commandText: string): string {
   if (!commandText.startsWith('/')) return commandText;
   const prefixLength = skillRuntimePrefixLength(commandText.slice(1));
   return prefixLength > 0 ? `/${commandText.slice(1 + prefixLength)}` : commandText;
 }
 
-/** True when a slash token carries a runtime prefix that the display layer hides. */
 export function isSlashCommandRuntimeAlias(commandText: string): boolean {
   return commandText.startsWith('/') && skillRuntimePrefixLength(commandText.slice(1)) > 0;
 }
 
-/**
- * Project confirmed slash runs in a message body to the human label.
- * Without ranges, leave the text untouched — ordinary `/skill:foo` prose
- * must not be rewritten.
- */
 export function projectSlashCommandsInText(
   text: string,
   ranges?: readonly { start: number; end: number }[],
@@ -155,10 +137,6 @@ export function projectSlashCommandsInText(
   return result;
 }
 
-/**
- * Put a displayed `/git ...` back to the stored `/skill:git ...` when the
- * user is resending an edited Pi skill message. Leave other commands alone.
- */
 export function findSlashCommandToken(
   text: string,
 ): { start: number; end: number; name: string } | undefined {
@@ -168,7 +146,6 @@ export function findSlashCommandToken(
   return { start, end: start + match[1].length, name: match[1].slice(1) };
 }
 
-/** True when a confirmed slash range covers this token. */
 export function slashCommandRangeCoversToken(
   ranges: readonly { start: number; end: number }[] | undefined,
   token: { start: number; end: number } | undefined,
@@ -193,7 +170,6 @@ export function restoreSlashCommandRuntimeAlias(
   return `${editedText.slice(0, edited.start)}/${original.name}${editedText.slice(edited.end)}`;
 }
 
-/** Range of the first `/command` token in already-restored submit text. */
 export function leadingSlashCommandRange(
   text: string,
 ): { start: number; end: number } | undefined {
@@ -201,11 +177,6 @@ export function leadingSlashCommandRange(
   return token ? { start: token.start, end: token.end } : undefined;
 }
 
-/**
- * First `/token` after leading whitespace. Same recognition window as Pi
- * (`text.trimStart().startsWith('/skill:')`): leading spaces/newlines count,
- * a quote block or other prose before the slash does not.
- */
 export function leadingSlashInvocation(
   text: string,
 ): { start: number; end: number; name: string } | undefined {
@@ -216,12 +187,6 @@ export function leadingSlashInvocation(
   return { start, end: start + token.length, name: token.slice(1) };
 }
 
-/**
- * Length of the hidden runtime prefix (`skill:`, `cindy-plugin-<plugin>:`) after
- * `/` when the visible token is the runtime alias. Zero when the document
- * already uses the human name, or when the palette itself lists the namespaced
- * name to tell same-named Skills apart.
- */
 export function slashCommandRuntimePrefixLength(
   commandText: string,
   command: { name?: string; runtimeCommandName?: string },

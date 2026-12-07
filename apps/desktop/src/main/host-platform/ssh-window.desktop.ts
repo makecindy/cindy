@@ -94,7 +94,6 @@ function passphraseController(parent: BrowserWindow): ResourceUsageWindowControl
         },
       });
       const contents = window.webContents;
-      // A crashed prompt is rebuilt by the controller; it must not shut Desktop down.
       trackIsolatedRenderer(contents, 'SSH passphrase prompt');
       contents.session.setPermissionCheckHandler(() => false);
       contents.session.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
@@ -191,7 +190,6 @@ async function presentPassphrase(parent: BrowserWindow, target: string, signal: 
   }
 }
 
-/** Invoke only after platform RPC has verified the Host instance and owner. */
 export async function runSshWindowRequest(
   parent: BrowserWindow | null | undefined, request: unknown, signal: AbortSignal,
 ): Promise<boolean | string | null> {

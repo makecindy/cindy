@@ -19,7 +19,6 @@ const runtime = vi.hoisted(() => ({
   manipulatorResult: null as null | { width: number; height: number },
   manipulatorError: null as Error | null,
   manipulatorSeq: 0,
-  /** uri 前缀 → getInfoAsync 字节数(未命中默认 1234)。 */
   sizes: {} as Record<string, number>,
   burnIn: null as unknown as ReturnType<typeof vi.fn>,
   acquireWarm: null as unknown as ReturnType<typeof vi.fn>,
@@ -41,7 +40,6 @@ vi.mock('expo-file-system/legacy', () => ({
     exists: true,
     size: Object.entries(runtime.sizes).find(([prefix]) => uri.startsWith(prefix))?.[1] ?? 1234,
   }),
-  // 头部嗅探读不出魔数 → 以调用方给的 mime 为准。
   readAsStringAsync: async (_uri: string, options?: { length?: number }) => (options?.length ? '' : 'QUJD'),
   writeAsStringAsync: async (uri: string) => { runtime.written.push(uri); },
   copyAsync: async () => undefined,
@@ -155,13 +153,12 @@ describe('generated file lifecycle', () => {
     const candidate = enqueued()[0];
     expect(candidate.uri).toMatch(/^file:\/\/\/cache\/annotation-burned\/annotated-/);
     expect(candidate.annotation?.sourceUri).toMatch(/^file:\/\/\/cache\/annotation-src\/src-/);
-    // 上传失败后卡片停留很久:文件不能被计时器回收(重试会重新读 candidate.uri)。
     vi.advanceTimersByTime(60 * 60 * 1000);
     expect(runtime.deleted).toEqual([]);
     candidate.onAbandoned?.();
     await act(async () => undefined);
     expect(runtime.deleted.sort()).toEqual([candidate.uri, candidate.annotation!.sourceUri].sort());
-    candidate.onAbandoned?.(); // 幂等
+    candidate.onAbandoned?.();
     expect(runtime.deleted).toHaveLength(2);
   });
 
@@ -171,7 +168,6 @@ describe('generated file lifecycle', () => {
     const candidate = enqueued()[0];
     const decorated = api().decorateUploadedAttachment(attachment('att-1'), candidate);
     expect(decorated.annotated).toBe(true);
-    // 与桌面同一归纳算法:给模型的标注区域随附件发给被控端。
     expect(decorated.annotationRegions).toEqual([{ x0: 0.1, y0: 0.1, x1: 0.4, y1: 0.4 }]);
     candidate.onAbandoned?.();
     expect(runtime.deleted).toEqual([]);
@@ -219,14 +215,12 @@ describe('re-edit replacement', () => {
     await traySubmit(hook.api(), 'A', hook.api().trayImageSourceUri('A', 'preview'));
     const replacement = hook.enqueued().at(-1)!;
     expect(replacement.replacesAttachmentId).toBe('A');
-    // 替换未落定:画笔置灰并给出原因,且直接提交也被拒绝(不会产生第二份替换)。
     expect(hook.api().trayAnnotation.annotationBlockedReason?.(image('A')))
       .toBe('composer.attachments.replacementPending');
     await expect(Promise.resolve(
       hook.api().trayAnnotation.onSubmit(image('A'), 'x', STROKES, {}),
     )).rejects.toThrow('composer.attachments.replacementPending');
     expect(hook.enqueued()).toHaveLength(2);
-    // 替换上传成功:此刻才移除旧附件;共享的源副本保留,旧烧录图删除。
     const decorated = hook.api().decorateUploadedAttachment(attachment('B'), replacement);
     expect(decorated.annotated).toBe(true);
     expect(hook.options.removeAttachment).toHaveBeenCalledWith('A');
@@ -244,7 +238,6 @@ describe('re-edit replacement', () => {
     const replacement = hook.enqueued().at(-1)!;
     replacement.onAbandoned?.();
     expect(hook.api().trayAnnotation.annotationBlockedReason?.(image('A'))).toBeUndefined();
-    // 只删替换自己的烧录图;与 A 共享的源副本仍被 A 引用。
     expect(runtime.deleted).toEqual([replacement.uri]);
     expect(runtime.deleted).not.toContain(original.annotation?.sourceUri);
   });
@@ -255,7 +248,6 @@ describe('re-edit replacement', () => {
       hook.api().trayAnnotation.onSubmit(image('ghost'), 'file:///photos/a.png', STROKES, { mimeType: 'image/png' }),
     )).rejects.toThrow('composer.upload.maxAttachments');
     expect(hook.options.enqueueUploads).not.toHaveBeenCalled();
-    // 目标仍在:替换不占新槽位。
     const present = mountHook({ getRemainingAttachmentSlots: () => 0, getAttachment: (id) => attachment(id) });
     await traySubmit(present.api(), 'A', 'file:///photos/a.png');
     expect(present.enqueued()[0].replacesAttachmentId).toBe('A');
@@ -269,14 +261,11 @@ describe('re-edit replacement', () => {
     expect(candidate.annotation).toMatchObject({ strokes: [], baseAnnotated: true });
     const resaved = hook.api().decorateUploadedAttachment(attachment('R2'), candidate);
     expect(resaved.annotated).toBe(true);
-    // 旧红线位置不可知:不带区域,退回固定说明。
     expect(resaved.annotationRegions).toBeUndefined();
-    // 之后再次保存(已有内存真相但底图仍是烧录图):标仍保留。
     await traySubmit(hook.api(), 'R2', hook.api().trayImageSourceUri('R2', 'preview'), []);
     const again = hook.enqueued()[1];
     expect(again.annotation).toMatchObject({ strokes: [], baseAnnotated: true });
     expect(hook.api().decorateUploadedAttachment(attachment('R3'), again).annotated).toBe(true);
-    // 普通底图撤光笔迹 = 恢复原图,不打标。
     const plain = mountHook({ getAttachment: (id) => attachment(id) });
     await traySubmit(plain.api(), 'P', 'file:///staged/p.png', []);
     expect(plain.enqueued()[0].annotation).toBeUndefined();
@@ -293,7 +282,7 @@ describe('burn source preparation', () => {
     expect(runtime.manipulations[0].save).toEqual({ format: 'jpeg', compress: 0.92 });
     expect(runtime.burnIn).toHaveBeenLastCalledWith(expect.objectContaining({ mimeType: 'image/jpeg', strokes: [] }));
     expect(runtime.burnIn.mock.calls[0][0]).not.toHaveProperty('strokeSpace');
-    expect(runtime.deleted).toContain('file:///cache/ImageManipulator/out-1'); // 中间产物烧完即删
+    expect(runtime.deleted).toContain('file:///cache/ImageManipulator/out-1');
     expect(hook.enqueued()[0].mimeType).toBe('image/jpeg');
     expect(hook.enqueued()[0].annotation).toBeUndefined();
     expect(hook.enqueued()[0].name).toMatch(/^image-\d+\.jpg$/);
@@ -332,10 +321,8 @@ describe('burn source preparation', () => {
     }));
     expect(runtime.burnIn.mock.calls[0][0]).not.toHaveProperty('finalize');
     const candidate = hook.enqueued()[0];
-    // 烧录产物照旧交给上传前处理(尺寸 / 字节数带上,不跳过 preprocess)。
     expect(candidate).toMatchObject({ mimeType: 'image/jpeg', width: 2048, height: 1536, size: 1234 });
     expect(candidate.skipPreprocess).toBeUndefined();
-    // 再编辑真相仍指向未缩的原图副本。
     expect(candidate.annotation?.sourceUri).toMatch(/annotation-src\/src-/);
   });
 

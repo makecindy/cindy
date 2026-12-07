@@ -5,39 +5,24 @@ import { fingerprint } from './files.js';
 import { encodeEnvironment, decodeEnvironment, decodeEnvironmentDiscovery, projectEnvironmentDiscovery } from './environmentJson.js';
 import { CompanionImportError, type ImportedMcpServer } from './types.js';
 
-/** Never returned over IPC, included in profile JSON, or passed to a language model. */
 export interface CompanionEnvironment {
   version: 1;
-  /** Source routing for handing automation ownership back on companion deletion. */
   source?: import('./types.js').ImportSource;
   env: Record<string, string>;
   mcp: ImportedMcpServer[];
   credentials: Array<{ id: string; format: string; value: unknown }>;
-  /** Source script assets. Legacy imports may also contain memory attachments; execution filters by the scripts/ namespace. */
   files?: Record<string, string>;
-  /** Captured script execute bits, keyed like files; absent legacy flags remain non-executable. */
   fileExecutables?: Record<string, boolean>;
-  /** Non-media memory originals (including empty markers); never execution assets. Media originals live in the media ledger. */
   memoryFiles?: Record<string, string>;
-  /** Originals behind redacted skill projections; only materialized for authorized host commands. */
   skillFiles?: Record<string, Array<{ name: string; bytes: string; executable: boolean; interpreterLink?: string }>>;
-  /** Bounded-memory encrypted originals; legacy inline skillFiles remain readable. */
   skillArchives?: Record<string, import('./types.js').ImportResourceRef>;
-  /** Original selected documents; model-readable profile/memory copies redact known credentials. */
   documents?: Record<string, string>;
-  /** Redaction only: known values embedded in selected originals, never injected into processes. */
   contentRedactions?: Record<string, string>;
   sourceAutomations?: Array<{ entryId: string; kind: 'hermes' | 'openclaw' | 'grok-bot'; original: Record<string, unknown> }>;
-  /** Selected content only; encrypted restart checkpoint, removed after successful completion. */
   pendingImport?: { selection: import('@cindy/maker-shared/companion-import').CompanionImportSelection; snapshotJson: string };
-  /** Only selected automation definitions; may contain source URLs/tokens, so remain encrypted. */
   automations?: Record<string, { kind: 'hermes' | 'openclaw' | 'grok-bot'; original: Record<string, unknown>; sourceRoot: string; sourceWorkspace?: string; sourceId?: string;
-    /** Missing or pending means source ownership has not been safely handed over. */
     handover?: 'pending' | 'ready';
-    /** Chat destinations of older checkpoints; results now stay in the automation's task. */
     issues?: string[]; deliveries?: import('./types.js').ImportedDelivery[];
-    // Older bindings may also hold the removed import runtime's counters and pending output
-    // (completed, lastRun, deliveryProgress, monitor*, prepared): kept as stored, never read.
   }>;
 }
 
@@ -45,7 +30,6 @@ export interface CompanionSecretIo {
   has?(key: string): boolean;
   read(key: string, assertOwner?: () => void): string | null | Promise<string | null>;
   write(key: string, value: string, assertOwner?: () => void): boolean | Promise<boolean>;
-  /** Idempotent: a missing key is a successful removal, matching the account vault. */
   remove(key: string): boolean;
   removeResources?(botId: string, assertOwner: () => void): Promise<void>;
   writeResource?(key: string, id: string, chunks: AsyncIterable<string>, assertOwner: () => void): Promise<string>;
@@ -64,14 +48,12 @@ function bindingPath(userData: string, botId: string): string {
   return path.join(userData, 'bots', botId, 'environment.json');
 }
 export const companionEnvironmentKey = (botId: string): string => `bot_environment_${fingerprint(botId)}`;
-// Same account-scoped encrypted namespace; separate from the authoritative, backwards-compatible archive.
 export const companionDiscoveryKey = (botId: string): string => `bot_environment_${fingerprint(['discovery', botId])}`;
 function removalPath(userData: string, botId: string): string {
-  bindingPath(userData, botId); // Apply the same host-owned ID validation.
+  bindingPath(userData, botId);
   return path.join(userData, 'companion-import-cleanups', `${botId}.json`);
 }
 
-/** A companion owns its binding; secret bytes use the existing account-scoped encrypted store. */
 export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
   const queues = new Map<string, Promise<unknown>>();
   const writes = new Map<string, Set<Promise<void>>>();
@@ -108,14 +90,11 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
         assertOwner();
         const { text: encoded, revision } = await encodeEnvironment(value, assertOwner);
         assertOwner();
-        // Invalidate before touching the archive: a crash or failed write cannot retain stale connections.
         if (!io.remove(companionDiscoveryKey(botId))) throw new CompanionImportError('CREDENTIAL_STORAGE_FAILED');
         if (!await io.write(companionEnvironmentKey(botId), encoded, assertOwner) || await io.read(companionEnvironmentKey(botId), assertOwner) !== encoded)
           throw new CompanionImportError('CREDENTIAL_STORAGE_FAILED');
         assertOwner();
         await saveDiscovery(botId, revision, projectEnvironmentDiscovery(value), assertOwner);
-        // Names are untrusted too: a connection or variable identifier can contain
-        // a credential. This existence binding has no consumer for original names.
         const manifest = JSON.stringify({ version: 1, variables: Object.keys(value.env).map(name => fingerprint(name)), connections: value.mcp.map(server => fingerprint(server.name)), revision,
           importRequestId: value.pendingImport?.selection.requestId ?? null });
         atomicWriteFileSync(file, manifest);
@@ -124,7 +103,6 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
       pending.add(task); writes.set(key, pending);
       try { await task; } finally { pending.delete(task); if (!pending.size) writes.delete(key); }
     },
-    /** Persisted discovery survives restarts; missing/legacy artifacts rebuild once under the writer lock. */
     async readDiscovery(userData: string, botId: string, assertOwner: () => void): Promise<CompanionDiscoveryEnvironment | undefined> {
       return serializeDiscovery(`${userData}:${botId}`, async () => {
         assertOwner();
@@ -133,14 +111,14 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
         const revision: unknown = JSON.parse(binding).revision ?? null;
         let cached: string | null = null;
         try { cached = await io.read(companionDiscoveryKey(botId), assertOwner); }
-        catch { assertOwner(); /* A damaged ciphertext is also a rebuildable derived artifact. */ }
+        catch { assertOwner(); }
         assertOwner();
         if (cached !== null) {
           try {
             const data = await decodeEnvironment<{ version: number; revision: unknown; environment: CompanionDiscoveryEnvironment }>(cached, assertOwner);
             if (data.version === 1 && data.revision === revision && data.environment?.env && Array.isArray(data.environment.mcp)
               && /^[a-f0-9]{64}$/.test(data.environment.identity) && typeof data.environment.pendingImport === 'boolean') return data.environment;
-          } catch { assertOwner(); /* Rebuild a damaged derived artifact from the unchanged archive. */ }
+          } catch { assertOwner(); }
         }
         const encoded = await io.read(companionEnvironmentKey(botId), assertOwner);
         assertOwner();
@@ -152,7 +130,6 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
         return environment;
       });
     },
-    /** Opaque request binding only. Undefined means a legacy manifest needs one-time migration. */
     readImportRequestId(userData: string, botId: string, assertOwner: () => void): string | null | undefined {
       assertOwner();
       const text = readAtomicFileSync(bindingPath(userData, botId));
@@ -181,12 +158,9 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
       if (!io.remove(companionDiscoveryKey(botId))) throw new CompanionImportError('CREDENTIAL_STORAGE_FAILED');
       if (!io.remove(companionEnvironmentKey(botId))) throw new CompanionImportError('CREDENTIAL_STORAGE_FAILED');
     },
-    /** Non-secret intent survives a crash between the DB commit and vault cleanup. */
     async stageRemoval(userData: string, botId: string, assertOwner: () => void): Promise<void> {
       assertOwner();
       const file = removalPath(userData, botId);
-      // A failed manifest write can leave a vault-only checkpoint. Preserve its
-      // cleanup path, while ordinary companions require no staging filesystem.
       const key = companionEnvironmentKey(botId);
       if (readAtomicFileSync(bindingPath(userData, botId)) === null && !(io.has ? io.has(key) : await io.read(key) !== null)
         && !(io.has ? io.has(companionDiscoveryKey(botId)) : await io.read(companionDiscoveryKey(botId)) !== null)) return;
@@ -200,8 +174,6 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
       const file = removalPath(userData, botId);
       try { if (readAtomicFileSync(file) === null) return; }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return; throw error; }
-      // Account/profile fencing rejects new work; join pending asynchronous
-      // writes before removing the last ciphertext so none can recreate it.
       const key = `${userData}:${botId}`;
       await queues.get(key)?.catch(() => {});
       await Promise.allSettled([...(writes.get(key) ?? [])]);
@@ -211,8 +183,6 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
       assertOwner();
       store.remove(botId);
       assertOwner();
-      // Rejected pre-profile imports have no profile-folder deletion step.
-      // Remove the binding only after the private data is successfully removed.
       await fs.rm(`${bindingPath(userData, botId)}.bak`, { force: true });
       await fs.rm(bindingPath(userData, botId), { force: true });
       assertOwner();
@@ -230,9 +200,8 @@ export function createCompanionEnvironmentStore(io: CompanionSecretIo) {
         try {
           const exists = await profileExists(botId);
           assertOwner();
-          // A failed DB deletion leaves the profile AND its credentials intact.
           if (!exists) await store.finishRemoval(userData, botId, assertOwner);
-        } catch { assertOwner(); /* Keep the marker for the next owner recovery. */ }
+        } catch { assertOwner(); }
       }
     },
     async update(userData: string, botId: string, assertOwner: () => void, mutate: (environment: CompanionEnvironment) => void): Promise<void> {

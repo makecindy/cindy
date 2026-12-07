@@ -34,23 +34,15 @@ export function mobileUnifiedEntries(
       if (overridden !== null && overridden !== undefined) return overridden;
       return visibility === undefined || isModelVisible(visibility[`${agent}:${providerId}:${model.id}`], model.defaultEnabled);
     },
-    // This list is also what favorites and saved picks resolve against. A provider hidden from the
-    // picker is still callable, so it stays here; the regular list folds it with listedMobileEntries.
     includeHiddenProviders: true,
   });
 }
-/**
- * Entries the regular list and its source filters show: everything except providers the catalog
- * owner hid from the model picker. The row the task is using stays, so the picker never opens
- * without its current model. Favorites keep resolving against the full `entries`.
- */
 export function listedMobileEntries(entries: readonly UnifiedModelEntry[], providers: readonly ProviderView[], current: {providerId: string | null; modelId: string} | null): UnifiedModelEntry[] {
   const hidden = new Set(providers.filter(provider => provider.hidden === true).map(provider => provider.id));
   if (hidden.size === 0) return [...entries];
   return entries.filter(entry => !hidden.has(entry.providerId)
     || (current !== null && current.providerId === entry.providerId && matchesEntry(entry, current.modelId)));
 }
-/** Same precedence as Desktop resolveUnifiedRowConfig: live > explicit > safe session pin > catalog. */
 export function resolveMobileModelConfig(entry: UnifiedModelEntry, args: {
   live?: MobileModelConfiguration; pinned?: AgentKind; override?: AgentKind;
   memory?: MobileModelMemoryAccessors; favorite?: MobileModelFavorite;

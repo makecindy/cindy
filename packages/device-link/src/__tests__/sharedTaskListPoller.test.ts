@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { startSharedTaskListPoller } from '../sharedTaskListPoller.js';
 
-// Guards the request budget of the guest directory that every signed-in
-// Desktop and phone runs; a 5 s fixed poll here overloaded auth on 2026-10-22.
 let visible: boolean;
 let poll: ReturnType<typeof vi.fn<(read: { fresh: boolean }) => Promise<number | null>>>;
 const reads = () => poll.mock.calls.length;
@@ -39,7 +37,6 @@ it('pauses while hidden and rereads on return only when the last read is stale',
   visible = true; poller.visibilityChanged();
   await vi.advanceTimersByTimeAsync(0);
   expect(reads()).toBe(2);
-  // A quick focus bounce reuses the fresh read and keeps the timer.
   visible = false; poller.visibilityChanged();
   visible = true; poller.visibilityChanged();
   await vi.advanceTimersByTimeAsync(59_999);
@@ -62,7 +59,6 @@ it('does not start hidden, and a refresh while hidden reads on return even after
   visible = true; poller.visibilityChanged();
   await vi.advanceTimersByTimeAsync(0);
   expect(reads()).toBe(2);
-  // A clock set backwards does not suppress the read on return either.
   visible = false; poller.visibilityChanged();
   vi.setSystemTime(Date.now() - 3_600_000);
   visible = true; poller.visibilityChanged();
@@ -112,7 +108,6 @@ it('rereads right after a read that was still in flight across a background peri
   expect(reads()).toBe(1);
   finish(0);
   await vi.advanceTimersByTimeAsync(0);
-  // The pre-background snapshot is not trusted; the return is paid at once.
   expect(reads()).toBe(2);
   poller.dispose();
 });

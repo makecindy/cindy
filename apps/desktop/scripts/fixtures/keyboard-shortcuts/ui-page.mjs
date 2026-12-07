@@ -50,7 +50,6 @@ export default {
         const { x, width } = await control.boundingBox();
         return x + width;
       };
-      // Keycaps can grow with their label; align the edge next to the delete control.
       assert.equal(await rightEdge(button), await rightEdge(neighbor));
     }
     const checkEmptyTip = async () => {

@@ -25,7 +25,6 @@ vi.mock('@/lib/toast', () => ({ toast: { error: toastError } }));
 const preloadPluginPage = vi.hoisted(() => vi.fn());
 vi.mock('@/features/plugin/GhostPluginRoute', () => ({ preloadPluginPage }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: authMock.owner }) }));
-// A non-empty installed roster marks the plugin list as loaded (Main sends none mid-switch).
 const installedMock = vi.hoisted(() => ({ ghosts: [{ manifest: { id: 'bundled' } }] as unknown[] }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => installedMock.ghosts,
   readInstalledGhostsSnapshot: () => installedMock.ghosts }));
@@ -56,7 +55,6 @@ vi.mock('../GhostMainViewNavEntries', () => ({
   MAIN_VIEW_ICONS: { globe: () => null },
 }));
 vi.mock('@/features/cc-agent/sidebar/SidebarInlineSearch', () => ({
-  // Clicking stands in for typing a query: the real row reports that search became active.
   SidebarInlineSearch: ({ openSignal, onFocusLeave, onSearchActive }: {
     openSignal: number; onFocusLeave?: () => void; onSearchActive?: () => void;
   }) =>
@@ -68,7 +66,6 @@ vi.mock('@/features/cc-agent/sidebar/conversationSearchContext', () => ({
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-/** Pretend the owner's first run already happened, so plugins keep their default (More). */
 function seedKnownPlugins(ids: string[]) {
   localStorage.setItem('sidebar-navigation:apps:v1', JSON.stringify({ [OWNER]: { known: ids, unseen: [] } }));
   navigationTesting.resetArrivals();
@@ -149,9 +146,6 @@ it('requests an early plugin load only on intent at the sidebar entry', () => {
   expect(preloadPluginPage).toHaveBeenCalledTimes(2);
 });
 
-// Unit / 工程约定 §7: a pending plugin route should highlight the real
-// sidebar row while keeping the mounted task. Immediate MemoryRouter routes
-// cannot reproduce the pending module that used to leave the row unselected.
 it('selects Plugins while keeping the task visible until the plugin module is ready', async () => {
   const module = Promise.withResolvers<{ Component: () => React.JSX.Element }>();
   const router = createMemoryRouter([{
@@ -210,7 +204,6 @@ describe('Retirement attention across sidebar navigation placements', () => {
       );
       expect(dot('awaiting')).toBeTruthy();
 
-      // Acknowledging retirement must preserve another plugin's ordinary unread dot.
       installedMock.ghosts = [{ manifest: { id: 'ios-simulator' }, retirement: { unread: false } }];
       unreadMock.ordinary = true;
       view.rerender(ui());
@@ -238,7 +231,6 @@ describe('Sidebar navigation rows and More', () => {
     expect(screen.queryByRole('button', { name: 'sidebar.tabs.bots' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'sidebar.backToSessions' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open teammate' }));
-    // On a teammate chat the same rows stay; there is no "back to tasks" swap.
     expect(screen.queryByRole('button', { name: 'sidebar.backToSessions' })).toBeNull();
     expect(screen.getByRole('button', { name: 'sidebar.tabs.plugins' })).toBeTruthy();
     openMore();
@@ -294,7 +286,6 @@ describe('Sidebar navigation rows and More', () => {
         visible: ['automations', 'search'],
       });
       render(<Harness initialPath="/cc-agent" />);
-      // Hover never moves focus: whatever had it (here the search row) keeps it throughout.
       const focused = screen.getByRole('button', { name: 'Search row' });
       act(() => { focused.focus(); });
       const more = screen.getByRole('button', { name: 'sidebar.navigation.more' });
@@ -304,10 +295,8 @@ describe('Sidebar navigation rows and More', () => {
       const menu = screen.getByRole('menu');
       expect(within(menu).getByRole('menuitem', { name: 'sidebar.tabs.plugins' })).toBeTruthy();
       expect(document.activeElement).toBe(focused);
-      // A click on the already open trigger keeps the menu.
       fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
       expect(screen.getByRole('menu')).toBeTruthy();
-      // Crossing from the trigger into the menu keeps it open.
       fireEvent.mouseLeave(more);
       fireEvent.mouseEnter(menu);
       act(() => { vi.advanceTimersByTime(300); });
@@ -368,7 +357,6 @@ describe('Sidebar navigation rows and More', () => {
     searchMock.query = 'needle';
     view.rerender(<Harness initialPath="/cc-agent" />);
     expect(screen.getByRole('button', { name: 'Search row' })).toBeTruthy();
-    // More stays reachable while the query is pinned.
     expect(screen.getByRole('button', { name: 'sidebar.navigation.more' })).toBeTruthy();
     searchMock.query = '';
     view.rerender(<Harness initialPath="/cc-agent" />);
@@ -445,7 +433,6 @@ describe('Sidebar navigation rows and More', () => {
     const manage = within(item).getByRole('button', { name: 'settings.ghosts.page.manageAria: XD Sites' });
     fireEvent.click(manage);
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=ghosts&ghost=' + instanceId);
-    // The flag is one-shot: the next plain selection opens the plugin page again.
     openMore();
     fireEvent.click(screen.getByRole('menuitem', { name: /站点/ }));
     expect(screen.getByTestId('location').textContent).toBe('/apps/' + instanceId);
@@ -477,8 +464,6 @@ describe('Sidebar navigation rows and More', () => {
       .toEqual(['sidebar.navigation.customize.title']);
   });
   it('renders nothing in the rail slot other features borrow', () => {
-    // Teammates used to lend other features' rails a tile here; the task rail's
-    // CollapsedView owns that entry now.
     const view = render(<MainViewHistoryProvider><SidebarTestRouter initialEntries={['/plugins']}>
       <SidebarTopNav section="rail" />
     </SidebarTestRouter></MainViewHistoryProvider>);
@@ -492,7 +477,6 @@ describe('Sidebar navigation rows and More', () => {
     expect(screen.getByRole('button', { name: 'ccAgent.layout.automations' }).getAttribute('aria-current')).toBe('page');
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.tabs.plugins' }));
     expect(screen.getByTestId('location').textContent).toBe('/plugins');
-    // Searching outside the task view returns to it, where the results are drawn.
     activateSearch();
     expect(screen.getByTestId('location').textContent).toBe(sessionPath);
     expect(screen.getByRole('button', { name: 'ccAgent.layout.automations' }).hasAttribute('aria-current')).toBe(false);
@@ -510,7 +494,6 @@ describe('Sidebar navigation rows and More', () => {
   );
 
   it('keeps a teammate chat open when search becomes active on it', () => {
-    // Teammates share the task sidebar, so results show in place instead of leaving the chat.
     render(<Harness initialPath="/bots/teammate-2" />);
     activateSearch();
     expect(screen.getByTestId('location').textContent).toBe('/bots/teammate-2');
@@ -719,7 +702,6 @@ describe('Plugins joining the sidebar', () => {
       </MainViewHistoryProvider>,
     );
     expect(screen.queryByRole('button', { name: 'Newcomer' })).toBeNull();
-    // The newcomer needs no placement write: plugins default to More.
     expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual(['app:xd-sites']);
     const more = screen.getByRole('button', { name: 'sidebar.navigation.more · sidebar.navigation.new' });
     expect(within(more).getByText('sidebar.navigation.new')).toBeTruthy();
@@ -802,8 +784,6 @@ describe('Plugins joining the sidebar', () => {
     const view = renderNav();
     openMore();
     fireEvent.click(screen.getByRole('menuitem', { name: 'sidebar.navigation.customize.title' }));
-    // Account A unchecks Plugins in the draft (Search stays checked), then the account
-    // switches before Done.
     fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.plugins' }));
     authMock.owner = 'owner-2';
     view.rerender(
@@ -821,8 +801,6 @@ describe('Plugins joining the sidebar', () => {
   });
 });
 
-// Sidebar/rail must show the same result semantics as the author's detail, using
-// existing AttentionDot tokens. Previously only rejection selected error (unit).
 it.each(['disabled', 'archived', 'revoked', 'enabled', 'approved'])('uses the result tone for an unread %s event', status => {
   reviewMock.updates = [{ status, unread: true }];
   render(<Harness initialPath="/cc-agent/session-1" />);
@@ -831,16 +809,6 @@ it.each(['disabled', 'archived', 'revoked', 'enabled', 'approved'])('uses the re
   expect([...entry.querySelectorAll('span')].some(span => span.className.includes(`--card-status-${tone}`))).toBe(true);
 });
 
-// 测试价值:
-// - 生产入口与可观察结果: SidebarTopNav 左侧导航「新建」按钮；验证 macOS Command+点击、Windows Ctrl+点击、
-//   右键 / 键盘菜单「在新窗口打开」执行行为与平台对应快捷键提示（复用 sidebarNewWindowActivation 的
-//   openInNewWindowShortcutMac / openInNewWindowShortcutOther，且快捷键标为 aria-hidden 不污染菜单项可访问名称），
-//   普通点击仍原地跳转。
-// - Bug／规则依据: 左侧导航新建按钮需支持按住 Command 点击在新窗口打开、右键菜单在新窗口打开并与侧栏任务右键菜单
-//   共用同一套右侧快捷键提示逻辑；跨平台遵循工程约定 §4，菜单样式遵循 DESIGN.md §4 Select & Dropdown。
-// - 现有覆盖缺口: 此前未覆盖「新建」按钮右键菜单右侧快捷键提示在 macOS / Windows / Linux 下的展示与无障碍隔离。
-// - 最小失败输入: 在 macOS / Windows / Linux 下右键点击「新建」按钮，检查「在新窗口打开」菜单项内的快捷键提示文本与 aria-hidden。
-// - tier: unit（jsdom）。
 describe('left navigation New button open-in-new-window', () => {
   const stubDesktopApi = (
     platform: 'darwin' | 'win32' | 'linux',
@@ -862,7 +830,6 @@ describe('left navigation New button open-in-new-window', () => {
     await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('/cc-agent/new', undefined));
     expect(screen.getByTestId('location').textContent).toBe('/cc-agent/session-1');
 
-    // Ctrl+Click on macOS must not hijack the native context-menu modifier as a new-window click.
     openSessionInNewWindow.mockClear();
     fireEvent.click(newButton, { ctrlKey: true });
     expect(openSessionInNewWindow).not.toHaveBeenCalled();
@@ -921,9 +888,6 @@ describe('left navigation New button open-in-new-window', () => {
   );
 });
 
-// Production navigation + arrivals / unit. Existing tests assume More by default.
-// Minimal failure: one incoming organization default; verify rail and expanded users
-// see it, never stale New, and first-run storage keeps the dynamic default.
 it.each([false, true])('shows default plugins at top (rail=%s), clears stale arrivals and respects opt-out', rail => {
   const org = { ...SITES, instanceId: '_ns__acme__helper', defaultAtTop: true };
   mainViewsMock.sidebarVisible = [org];
@@ -969,10 +933,6 @@ it('clears an unseen arrival when catalog backfill promotes it, before the user 
   expect(screen.queryByRole('button', { name: /sidebar.navigation.more · sidebar.navigation.new/ })).toBeNull();
 });
 
-// PR #16328 Codex review regression (unit/jsdom, configuration-and-overrides §2):
-// Production SidebarTopNav Harness + sidebarNavigationPrefs; existing tests assume
-// first-run storage succeeds. Minimal failure: first-run setItem throws so arrivals
-// baseline is absent, then storage recovers and the user explicitly unpins SITES.
 it('does not re-run first-run migration or re-pin a plugin when the user unchecks it after a failed first-run write', () => {
   mainViewsMock.sidebarVisible = [SITES];
   const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {

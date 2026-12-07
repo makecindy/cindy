@@ -24,8 +24,6 @@ describe("declarative card forms", () => {
     ...('tagName' in node ? [node] : []),
     ...('childNodes' in node ? node.childNodes.flatMap(elements) : []),
   ];
-  // Both clients use this preview document. Rendering untrusted mail must not
-  // contact a sender's tracking endpoint, nor rewrite the outgoing source.
   it('blocks remote images and CSS fetches while retaining managed inline images', () => {
     const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     const source = '<p>Hello</p><img src="https://tracker.example.test/open" srcset="https://tracker.example.test/retina 2x"><img src="cid:photo"><img src="data:image/png;base64,YQ=="><div style="background:url(https://tracker.example.test/bg)">Footer</div>';
@@ -38,8 +36,6 @@ describe("declarative card forms", () => {
     expect(csp.attrs.find(a => a.name === 'content')?.value.split(';').map(s => s.trim())).toContain('img-src data: cindy-media:');
     expect(applyMailInlineEdits(source, {})!.html).toBe(source);
   });
-  // Unit: opt-in adds only validated image requests; it must not enable scripts,
-  // CSS tracking, forged attributes or local-file access in either client.
   it('allows external image sources only with explicit consent while retaining the mail sandbox', () => {
     const source = '<img src="https://images.example.test/a" onerror="evil()" referrerpolicy="unsafe-url"><img src="http://images.example.test/b"><img src="//images.example.test/c"><img src="file:///private/photo.png"><img src="javascript:evil()"><img src="https://user:password@images.example.test/d"><script>evil()</script><style>@import "https://images.example.test/style";p{background:url(https://images.example.test/bg)}</style>';
     expect(hasMailExternalImages(source)).toBe(true);
@@ -68,7 +64,6 @@ describe("declarative card forms", () => {
       expect(result).toContain('<p>Sender</p>');
     }
   });
-  // A failed view must not poison a task after remount; live edits still gate chat.
   it('retires a failed editor while preserving in-flight and replacement deliveries', async () => {
     let finish!: (ok: boolean) => void;
     trackGhostCardFormDelivery('retiring', 'old', new Promise(resolve => { finish = resolve; }));
@@ -93,8 +88,6 @@ describe("declarative card forms", () => {
     expect(mailInlineRuns(source).map(r => r.text)).toEqual(['Hello']);
     expect(applyMailInlineEdits(source, { 0: 'Hi' })!.html).toBe('<div hidden>Private preheader</div><p>Hi</p>');
   });
-  // Shared presentation contract: inline images disappear only from the list,
-  // never from the outgoing MIME data. Text, comments and CID prefixes do not count.
   it('lists ordinary attachments and restores images when their last HTML reference is removed', () => {
     const files = [
       { key: 'body', filename: 'body.png', contentId: '<body>', mimeType: 'image/png' },
@@ -108,9 +101,6 @@ describe("declarative card forms", () => {
     expect(visibleMailAttachments({ ...values, bodyHtml: '' }).map(f => f.key)).toEqual(['body', 'unused', 'pdf']);
     expect(visibleMailAttachments({ ...values, bodyHtml: '', quoteHtml: '' })).toEqual(files);
   });
-  // Unit regression through insertMailImage: attachment-list coverage already checked CID
-  // prefixes, but insertion still used substring matching. `cid:photo-large` plus a `photo`
-  // attachment was the minimal input that incorrectly left the user's draft unchanged.
   it('inserts an image when another inline CID only shares its prefix', () => {
     const values = { bodyHtml: '<img src="cid:photo-large">', quoteHtml: '', attachmentItems: JSON.stringify([
       { key: 'photo', filename: 'photo.png', mimeType: 'image/png', contentId: 'photo' },
@@ -135,8 +125,6 @@ describe("declarative card forms", () => {
     expect(insertMailImage(next, 'attachmentItems', 'next')).toBe(next);
     expect(insertMailImage(values, 'attachmentItems', 'pdf')).toBe(values);
   });
-  // User correction: simple typing must preserve HTML, not flatten it. Unit
-  // tests cover the shared production text patcher; previous coverage was preview-only.
   it('edits paragraphs and line breaks while preserving CSS, inline formatting, links and CID images', () => {
     const html = '<!doctype html><html><head><style>p{color:red}</style></head><body><p>Hello <b>Cherry</b> &amp; Dash</p><p><a href="https://example.test">Link</a><br>Next</p><img src="cid:card"></body></html>';
     expect(mailTextParagraphs(html).map(p => p.text)).toEqual(['Hello Cherry & Dash', 'Link\nNext']);
@@ -188,8 +176,6 @@ describe("declarative card forms", () => {
     expect(parseMailCard({ ...mail, cancelLabel: '撤销' })).toBeNull();
     expect(parseMailCard({ ...withoutCountdown, state: 'draft', cancelLabel: '撤销' })).toBeNull();
   });
-  // Width-based overflow must not omit a recipient or split a quoted display
-  // name into multiple people. Pure unit coverage shared by both renderers.
   it("packs measured names only when needed and preserves quoted addresses", () => {
     const addresses =
       '"Smith, Jane" <jane@example.test>, 李明 <li@example.test>';
@@ -203,7 +189,6 @@ describe("declarative card forms", () => {
     ];
     expect(fitGhostCardRecipients(500, groups)).toEqual([3, 1]);
     expect(fitGhostCardRecipients(190, groups)).toEqual([1, 1]);
-    // If only one name fits, keep the primary recipient rather than a Cc name.
     expect(fitGhostCardRecipients(160, groups)).toEqual([1, 0]);
     expect(fitGhostCardRecipients(100, groups)).toEqual([0, 0]);
     const field = {

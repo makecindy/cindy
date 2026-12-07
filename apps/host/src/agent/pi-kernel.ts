@@ -24,7 +24,6 @@ type HostRelease = PiKernelRelease & { sha256: string; url: string; format: 'tar
 type HostPiKernelDeps = Omit<PiKernelManagerDeps, 'root' | 'activate'>;
 const log = createLogger('host-pi-kernel');
 
-/** Host uses the same Electron-free manager core as Desktop. */
 export { PiKernelManagerCore as HostPiKernelManager };
 type HostPiKernelManager = PiKernelManagerCore;
 
@@ -56,11 +55,6 @@ function parseOfficialRelease(value: unknown, base: string): HostRelease {
 
 async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> { const response = await hostOutbound.outboundFetch(url, { signal, redirect: 'error', headers: { Accept: 'application/json' } }); if (!response.ok) throw new Error(`Pi release lookup failed (${response.status})`); return response.json(); }
 
-/**
- * Download, unpack, probe and mark a release outside the install root. The final admission,
- * directory rename and selection write run in one synchronous step. The initial marker can
- * only be used through that selection, even if a failed write leaves the directory behind.
- */
 async function installHostPiBinaryRelease(
   root: string, release: HostRelease,
   { platform, probe }: { platform: NodeJS.Platform; probe: typeof probeBinaryVersion },
@@ -109,7 +103,6 @@ async function installHostPiBinaryRelease(
       ? path.join(unpacked, 'pi') : unpacked;
     const binary = path.join(distribution, release.executable);
     if (platform !== 'win32') await fs.chmod(binary, 0o755);
-    // Probe where it was unpacked: the version authority is the executable itself.
     if (await probe(binary, signal) !== release.version) throw new Error('Installed Pi version verification failed');
     await fs.rm(path.join(distribution, '.verified'), { force: true });
     await fs.writeFile(path.join(distribution, PI_SELECTION_VERIFIED_MARKER), release.sha256, { mode: 0o600, flag: 'wx' });
@@ -120,7 +113,6 @@ async function installHostPiBinaryRelease(
       publish: async step => {
         for (let attempt = 0; ; attempt += 1) {
           try {
-            // `step` is synchronous: the manager's admission, this rename and its selection write.
             step(() => { fsSync.renameSync(distribution, destination); published = true; });
             break;
           } catch (error) {
@@ -130,7 +122,6 @@ async function installHostPiBinaryRelease(
             }
             const delay = publishRenameRetryDelay(platform, attempt, error);
             if (delay === null) throw error;
-            // The next attempt runs the whole step again, admission included.
             await timers.setTimeout(delay, undefined, { signal });
           }
         }

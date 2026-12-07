@@ -1,15 +1,3 @@
-/**
- * Compact accordion row for one IM channel (personal and Cindy groups).
- *
- * The row remains useful while collapsed: it shows transport status and the
- * channel's own Agent/model route. Only one row is expanded per group, so
- * adding more channel types does not make the settings page grow linearly.
- *
- * `headerAction` (e.g. the Cindy channels' enable Switch) renders as a
- * sibling of the toggle button, not inside it — nesting interactive controls
- * inside a <button> is invalid HTML and would fire expand on every click.
- */
-
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 
@@ -58,7 +46,6 @@ export function useImChannelSettingsSummary(
         });
       })
       .catch(() => {
-        // The full editor reports actionable load errors when the row opens.
       });
     return () => {
       cancelled = true;
@@ -85,11 +72,9 @@ export function ImChannelSettingsCard({
   description: string;
   status: ReactNode;
   routeSummary: ReactNode;
-  /** 头部行尾的独立控件(如启用 Switch);点击它不触发展开/收起。 */
   headerAction?: ReactNode;
   expanded: boolean;
   onToggle: () => void;
-  /** 单独成页时(聊天软件子页)始终展开: 头部不是按钮、没有折叠箭头。 */
   staticOpen?: boolean;
   children: ReactNode;
 }) {
@@ -105,8 +90,6 @@ export function ImChannelSettingsCard({
         'bg-[var(--settings-theme-card-bg)]',
       )}
     >
-      {/* hover 高亮挂在整行容器上: headerAction 在按钮外, 挂按钮会让行尾
-          (开关区)缺一截高亮 */}
       {staticOpen ? (
         <div className="flex items-center">
           <div id={triggerId} className="flex min-h-[76px] min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
@@ -145,8 +128,6 @@ export function ImChannelSettingsCard({
             </span>
           </span>
 
-          {/* Wrap using the trigger's available width, including any sibling
-              headerAction, rather than the window width of a narrow sidebar. */}
           <span className={cn(
             'ml-auto flex min-w-0 max-w-full items-center justify-end gap-3',
             routeSummary ? 'flex-[1_1_18rem]' : 'shrink-0',

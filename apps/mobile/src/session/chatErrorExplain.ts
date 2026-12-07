@@ -21,11 +21,8 @@ export type MobileChatErrorExplainKind =
 const CINDY_GATEWAY_NAME_RE = /^cindy(?:\s+ai)?(?:\s*·.*)?$/i;
 const UPSTREAM_STATUS_5XX_RE = /\b(5\d{2})\s+status code\b/i;
 const OVERLOAD_TEXT_RE = /\bat capacity\b|\bcurrently overloaded\b|\boverloaded_error\b|\b529\b/i;
-// 与 packages/maker-core/src/agents/shared/stream-interrupt-error.ts 同源；
-// Codex 提前闭流与流内失败分支均行首行尾锚定，避免误命中 `Reconnecting... N/M (...)` 进行中重连提示或 HTTP 502/503/504 后缀。
 const STREAM_INTERRUPTED_RE =
   /Response API in-stream error|^\s*(?:stream disconnected before completion:\s*stream closed before response\.completed|The request failed during streaming\.?)\s*$/i;
-// 与桌面 utils/networkError.ts、maker-core network-error.ts 同一组网络类特征。
 const RECONNECT_ATTEMPT_RE = /\bReconnecting(?:\.{3}|…)\s*\d+\s*\/\s*\d+\b/i;
 const NETWORKISH_RE =
   /\b50[234]\b|Bad Gateway|\bService(?:\s+is)?(?:\s+temporarily)?\s+Unavailable\b|\bmodel(?:'s)?\s+availability\s+is\s+(?:currently\s+)?degraded\b|Gateway Time-?out|upstream unreachable|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|EPIPE|EAI_AGAIN|fetch failed|network error|socket hang up|AggregateError|Request timed out|^API Error:\s*The operation timed out|^The operation timed out|stream ended before a terminal|Connection error|upstream stream error/i;
@@ -33,12 +30,6 @@ const INVALID_ENCRYPTED_CONTENT_RE = /invalid_encrypted_content/i;
 const PAYMENT_REQUIRED_RE =
   /\bpayment\s+required\b|(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}402\b|\(\s*402\s*\)|\b402\s+payment\s+required\b|(?:^|[\r\n])\s*402\s*:)/i;
 
-/**
- * 解析可用于移动端错误提示点名的外部模型供应商名：
- * - `xd` / Cindy AI 网关返回 undefined，走通用保底「模型供应商」；
- * - `anthropic` / `openai` 返回品牌名，不泄漏本机订阅别名；
- * - 显式第三方名称去除首尾空白后使用（非 Cindy AI 时）。
- */
 export function resolveMobileExternalProviderName({
   providerId,
   providerName,
@@ -92,7 +83,6 @@ export function isMobileStreamInterruptedError(message: string, reason?: unknown
   return reason === 'upstream-stream-interrupted' || STREAM_INTERRUPTED_RE.test(message);
 }
 
-/** 网络不可达类失败(连接被拒/重置、超时、502/503/504 等)。 */
 export function isMobileNetworkError(message: string): boolean {
   return RECONNECT_ATTEMPT_RE.test(message) || NETWORKISH_RE.test(message);
 }
@@ -106,9 +96,6 @@ export function isMobileQuotaExhaustedError(message: string): boolean {
   return matchesDeterministicUsageExhaustionText(message) || PAYMENT_REQUIRED_RE.test(message);
 }
 
-/**
- * 识别移动端错误对应的「了解原因」结构化说明；未命中 7 类模型/供应商错误时返回 null。
- */
 export function resolveMobileErrorExplain(
   {
     message,

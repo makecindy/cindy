@@ -159,7 +159,6 @@ describe('ModelPriceOverrideDialog', () => {
     );
 
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledOnce());
-    // The currency field is the shared Select (a pill Button trigger).
     const controls = [screen.getByRole('combobox', { name: 'settings.providers.models.priceOverride.currency' }),
       ...Array.from(document.querySelectorAll('input[type="number"]'))];
     expect(controls).toHaveLength(5);
@@ -272,7 +271,6 @@ describe('ModelPriceOverrideDialog', () => {
     fireEvent.click(save);
     await waitFor(() => expect(setModelPriceOverride).toHaveBeenCalledOnce());
 
-    // 生产路径:UnifiedModelList 换行时条件渲染会卸载 A、另挂全新实例 B。
     first.unmount();
     getModelPriceOverride.mockResolvedValueOnce(priceView('model-b'));
     const second = render(
@@ -285,7 +283,6 @@ describe('ModelPriceOverrideDialog', () => {
     );
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledTimes(2));
 
-    // A 的迟到响应落地:不得触发旧实例的 onOpenChange(false),B 的表单不受影响。
     finishSave?.(priceView('model-a', 'codex', true));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onOpenChangeA).not.toHaveBeenCalled();
@@ -319,7 +316,6 @@ describe('ModelPriceOverrideDialog', () => {
     fireEvent.click(save);
     await waitFor(() => expect(setModelPriceOverride).toHaveBeenCalledOnce());
 
-    // 保存尚未返回时关闭弹窗,随即打开模型 B。
     rerender(
       <ModelPriceOverrideDialog
         provider={provider}
@@ -339,7 +335,6 @@ describe('ModelPriceOverrideDialog', () => {
     );
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledTimes(2));
 
-    // A 的迟到响应(带 override 2/8)落地:不得关闭 B 的弹窗,也不得覆写 B 的表单。
     finishSave?.(priceView('model-a', 'codex', true));
     const saveB = getByRole('button', {
       name: 'settings.providers.models.priceOverride.save',
@@ -350,9 +345,6 @@ describe('ModelPriceOverrideDialog', () => {
     ).toBe('1');
     expect(onOpenChange).not.toHaveBeenCalled();
   });
-  // Production behavior (unit): inline editing reuses the dialog's original API/payload.
-  // Existing coverage exercises only explicit Save; these cases protect the new trigger,
-  // reset precedence, invalid-input restoration, and existing late-response isolation.
   const priceInput = (result: ReturnType<typeof render>, label = 'input') =>
     result.getByLabelText('settings.providers.models.priceOverride.' + label) as HTMLInputElement;
   const renderInline = async (view = priceView('model-a'), onPendingChange = vi.fn()) => {
@@ -381,8 +373,6 @@ describe('ModelPriceOverrideDialog', () => {
     await waitFor(() => expect(onOpenChange.mock.calls.length).toBe(presentation === 'inline' ? 0 : 1));
   });
 
-  // PR #9457 review: the shared currency Select opens in a portal; focus moving into it must not save
-  // the amount with the old currency, and the chosen currency must be the one saved on exit.
   it('keeps editing while the currency list is open and saves the chosen currency on exit', async () => {
     Element.prototype.scrollIntoView ??= () => {};
     const view = { ...priceView('model-a'), allowedCurrencies: ['USD', 'CNY'] as ModelPriceOverrideView['allowedCurrencies'] };

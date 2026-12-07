@@ -1,7 +1,6 @@
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 import { deriveAvailableModels } from '../maker-host/catalog-to-descriptors.js';
 
-/** Only model discovery can be answered by the published directory, never runtime status. */
 export function isShareAvailabilityRead(channel: string, args: unknown[]): boolean {
   return channel === 'maker:provider:list' || channel === 'maker:list-available-agents'
     || (channel === 'maker:get-capabilities' && args.length === 1 && typeof args[0] === 'string'
@@ -13,8 +12,6 @@ export function projectShareAvailabilityRead(catalog: { providers: ProviderView[
   const agents = [...new Set(catalog.providers.flatMap(provider => provider.agents))];
   if (channel === 'maker:list-available-agents') return agents;
   const availableModels = deriveAvailableModels({ version: 'share-availability', providers: catalog.providers }, args[0] as AgentKind);
-  // The directory proves model capabilities, not an executor's optional runtime
-  // features or permission modes. Fast also requires a live policy declaration.
   return {
     availableModels: availableModels.map(model => ({ ...model, supportsFastMode: false, supportsUltrafastMode: false })),
     effortLevels: [...new Set(availableModels.flatMap(model => model.efforts))].map(id => ({ id, displayName: id })),
@@ -28,8 +25,6 @@ export interface ShareAvailabilityModel extends Pick<CatalogModel, 'id' | 'name'
   metadata?: Partial<CatalogModel>;
 }
 
-// Missing capability declarations are not evidence that another executor's
-// capability is supported. Preserve these distinctions, including restrictions.
 const EXACT_METADATA = [
   'supportsToolCalls', 'reasoningRequired', 'supportsImageInput', 'supportsFastMode',
   'supportsUltrafastMode', 'thinkingToggle', 'effortsUnknown', 'defaultEnabled', 'status',
@@ -54,14 +49,6 @@ function isRedundantChatDescription(model: ShareAvailabilityModel, field: keyof 
   });
 }
 
-/**
- * The server exposes one description per (kind,id), even across executors.
- * Additive catalog rollouts can add optional descriptions and change a default
- * without changing supported execution. Use an existing, least-annotated
- * description only when every executor agrees with everything it declares.
- * Never invent a capability, intersect effort sets/windows, or remove a route.
- * Genuine conflicts remain unchanged for the server's existing rejection.
- */
 export function consistentShareAvailabilityModels<T extends { models: ShareAvailabilityModel[] }>(executors: readonly T[]): T[] {
   const groups = new Map<string, ShareAvailabilityModel[]>();
   const keyOf = (model: ShareAvailabilityModel) => JSON.stringify([model.kind, model.id]);
@@ -86,16 +73,11 @@ export function consistentShareAvailabilityModels<T extends { models: ShareAvail
       const values = models.map(model => metadataValue(model, field));
       if (new Set(values.filter(value => value !== undefined)).size > 1) { conflicting = true; break; }
       if (values.every(value => value !== undefined)) common.add(field);
-      // Only omit redundant chat annotations. A missing mode/modalities value
-      // must not erase media capabilities, or silently generalize future fields.
       else if (models.some((model, index) => values[index] !== undefined && !isRedundantChatDescription(model, field))) {
         conflicting = true; break;
       }
     }
     if (conflicting) continue;
-    // Choose an actual existing description, not a synthetic mixture. Stable
-    // ordering avoids changing the menu default when device iteration changes.
-    // Effort sets already match, so one membership check proves support on all.
     const candidates = models.filter(model => Object.keys(model.metadata ?? {}).every(field => common.has(field as keyof CatalogModel))
       && (model.defaultEffort === null || model.efforts.includes(model.defaultEffort)));
     const selected = candidates.reduce<ShareAvailabilityModel | undefined>((best, model) =>

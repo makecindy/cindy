@@ -131,8 +131,6 @@ describe('shared IM context persistence', () => {
     expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
   });
 
-  // Regression: verified owner IM turns must persist autoReviewUserText + delivery:'turn'
-  // so cold resume / follow-up restore does not wipe Telegram owner authorization; guest/autoResume turns never do.
   it('records autoReviewUserText and delivery only for verified owner IM turns', async () => {
     await persistUserMessage({
       sessionId: 'session',

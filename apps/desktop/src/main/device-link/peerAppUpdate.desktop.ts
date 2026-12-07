@@ -1,4 +1,3 @@
-/** Desktop wiring for peerAppUpdate — reuses updateService + relaunchBusyActivity directly. */
 import { app } from 'electron';
 
 import { isAppSessionBoundaryPending } from '../appSessionState.js';

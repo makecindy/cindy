@@ -1,4 +1,3 @@
-/** Local, read-only BASE → working-copy comparison for the Review panel. */
 import { execFile } from 'node:child_process';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -28,7 +27,6 @@ import type {
 
 const exec = promisify(execFile);
 
-// On Windows a bare executable name can resolve against the working copy.
 async function svnExecutable() {
   if (process.platform !== 'win32') return 'svn';
   for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
@@ -62,15 +60,12 @@ async function svn(cwd: string, args: string[], maxBuffer: number) {
   ).stdout;
 }
 
-// Avoid spawning an optional CLI on every refresh of an ordinary directory.
-// Stay in the selected subtree even when its working copy root is higher up.
 export async function probeSvnWorkingCopy(cwd: string): Promise<'available' | 'svn-unavailable' | null> {
   if (!path.isAbsolute(cwd)) return null;
   const physicalDir = await realpath(cwd).catch(() => null);
   if (!physicalDir) return null;
   for (let dir = physicalDir; ; dir = path.dirname(dir)) {
     if (await stat(path.join(dir, '.svn', 'wc.db')).then(s => s.isFile(), () => false)) break;
-    // A nested Git checkout (including a linked worktree) has its own review scope.
     if (await stat(path.join(dir, '.git')).then(s => s.isDirectory() || s.isFile(), () => false)) return null;
     if (dir === path.dirname(dir)) return null;
   }
@@ -145,8 +140,6 @@ function parseSvnPatch(file: FileStatus, patch: string, kind: FileDiff['kind'] =
   } else if (/^Cannot display: file marked as a binary type\./m.test(patch) || patch.includes('\0')) {
     kind = 'binary';
   }
-  // Property hunks use ## instead of @@. Keep the property name beside each
-  // hunk and exclude SVN's separators from the preceding file-content hunk.
   let property = '';
   const body: string[] = [];
   if (kind === 'text') {

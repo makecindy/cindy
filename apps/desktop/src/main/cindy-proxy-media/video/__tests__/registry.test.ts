@@ -1,12 +1,3 @@
-/**
- * registry.test.ts
- * ---------------------------------------------------------------------------
- * VideoProviderRegistry contract: alias resolution, duplicate detection,
- * union-of-params for tool-schema generation. This is the seam that keeps
- * the MCP tool layer vendor-agnostic — adding a new provider should be
- * purely additive (no changes to existing aliases / params).
- */
-
 import { describe, it, expect } from 'vitest';
 import { VideoProviderRegistry } from '../registry.js';
 import type { VideoProvider } from '../types.js';

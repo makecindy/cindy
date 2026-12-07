@@ -6,8 +6,6 @@ import {
   type TaskArchiveSettings,
 } from '../../../shared/taskManagement.js';
 
-// #10310, unit: ordinary archive tests do not exercise an idle scan or its races.
-// Minimal input: one old active task; mutations below must preserve newer work.
 function fixture() {
   let now = 40 * DAY;
   let scope = 'owner-a:1';
@@ -268,8 +266,6 @@ describe('idle archive lifecycle', () => {
     expect(f.rows.get('b')!.status).toBe('archived');
   });
 
-  // Startup/performance follow-up to #10310: the old loop never yielded between
-  // archive writes. Unit input: nine old tasks, with new work arriving at a pause.
   it('lets ordinary work run between archive chunks without holding a task lock', async () => {
     const f = fixture();
     for (let i = 0; i < 9; i++) f.add(String(i));
@@ -308,9 +304,6 @@ describe('idle archive lifecycle', () => {
     expect(f.ports.archive).not.toHaveBeenCalled();
   });
 
-  // Count-only preview follow-up, unit: concurrent windows used to perform
-  // duplicate scans. Three rows force multiple pages; the result must contain
-  // only totals, and a later request must observe changed draft protection.
   it('shares an in-flight count without retaining task lists or stale completed results', async () => {
     const f = fixture();
     f.add('a');

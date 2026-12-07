@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-// =============================================================================
-// publish-voice-models.mjs — 把语音模型文件按内容哈希上传到区域 CDN
-//
-// 客户端按 sha256 从 {cdnBaseUrl}/voice-models/<sha256>.<扩展名> 下载语音模型（声纹过滤见
-// packages/voice-input-core/src/speakerModels.ts，离线识别见
-// apps/desktop/src/shared/voiceLocalAsr.ts），并在使用前校验 sha256。这里把本地模型文件
-// 上传到同一路径：key 由内容决定，同一 key 只会有一种内容，传错文件也不会影响客户端
-// （客户端只取自己钉住的哈希）。每个区域各执行一次：
-//
-//   node --env-file=<发布配置> scripts/publish-voice-models.mjs --region=cn <文件>...
-//   node scripts/publish-voice-models.mjs --region=cn --dry-run <文件>...     只打印，不连 OSS
-//   node scripts/publish-voice-models.mjs --region=cn --check-cdn <文件>...   只读核对线上文件
-//
-// 远端已有相同内容时跳过；写入时由 OSS 拒绝覆盖。凭证只在真正上传时由
-// scripts/shared/oss.mjs 从环境变量读取，本脚本不加载 .env。
-// =============================================================================
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -75,7 +59,6 @@ function readCdnBase(region, { required }) {
     const value = JSON.parse(fs.readFileSync(file, 'utf8')).cdnBaseUrl;
     if (typeof value === 'string' && value.trim()) return value.trim().replace(/\/+$/, '');
   } catch {
-    // Missing endpoint manifest: handled below.
   }
   if (!required) return `<${envName}>`;
   throw new Error(`找不到 ${region} 区 CDN 地址：请设置 ${envName}`);
@@ -99,7 +82,6 @@ async function publishOne(client, item, key) {
     return;
   }
   if (existing !== null) {
-    // 没有 sha256 meta 的旧对象交给 --check-cdn 下载核对，脚本不覆盖。
     throw new Error(`${key} 已存在但无法确认内容（meta sha256=${existing}）；请用 --check-cdn 核对，脚本不覆盖`);
   }
   await uploadToOSS(client, key, item.file, {

@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Unit: live title-route warnings must show the actual backup outcome, offer settings,
-// and ignore another owner's delayed push. A model-health store test cannot exercise the UI.
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import i18next from 'i18next';

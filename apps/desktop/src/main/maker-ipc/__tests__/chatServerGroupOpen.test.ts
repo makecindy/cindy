@@ -1,19 +1,8 @@
-/**
- * Opening a server group waits on main's Chat Server reads. Every request here answers after
- * a fixed simulated round trip, so the elapsed fake time counts the serial request rounds on
- * the open path. These are simulated latencies, not production measurements.
- *
- * The realtime cases run against a small model of the Chat Server contract (chat-server
- * sync.ts / realtime.ts): a snapshot returns its scope head as `cursor`, a subscription
- * delivers every change after its cursor, and the next batch waits for the ack.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const fixture = vi.hoisted(() => ({ handle: vi.fn(), latencyMs: 100, profiles: [] as unknown[], localGroupIds: [] as string[],
   sockets: [] as Array<import('ws').WebSocket>, routes: [] as string[], download: vi.fn(), cacheGeneration: 0, page: [] as unknown[],
-  /** When the server reads its state and when the answer reaches the client, in ms after the request. */
   timing: null as null | ((route: string) => { serve: number; deliver: number }),
   offline: false, onFrame: null as null | ((socket: unknown, frame: Record<string, unknown>) => void),
-  /** This computer's saved settings for every room; null means none, as for a history never imported. */
   companionSettings: null as null | string,
   workspace: { projectDir: '/group/project', plans: {} } as Record<string, unknown> | null }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
@@ -110,7 +99,6 @@ async function timed<T>(run: () => Promise<T>): Promise<{ ms: number; value: T; 
   let settled: { value: T } | undefined;
   void run().then(value => { settled = { value }; });
   while (!settled) await vi.advanceTimersByTimeAsync(5);
-  // Background claims/leases are independent of the open path.
   const routes = fixture.routes.slice(from).filter(route => !route.startsWith('/executions/'));
   return { ms: Date.now() - start, value: settled.value, routes };
 }
@@ -119,7 +107,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
   let service: BotGroupChatService;
   let local: { listGroups: ReturnType<typeof vi.fn>; settleLaneTurn: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> };
   let onChanged: ReturnType<typeof vi.fn>;
-  // Each scenario starts right after an actor registration, as the two-second poll keeps it.
   const warm = async () => { await timed(() => service.chatServer!.ownedBots()); };
   const sent = () => vi.mocked(fixture.sockets[0].send).mock.calls.map(([frame]) => JSON.parse(String(frame)));
   async function connected() {
@@ -142,13 +129,10 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); });
 
-  // Unit: an open group's immutable kind was re-read in a full snapshot before
-  // every topic post. Keep current server write authorization even with warm UI context.
   it('sends a reply in an already open group without another snapshot and preserves write refusals', async () => {
     fixture.handle.mockImplementation((route, method) => route.endsWith('/members') ? { body: [] }
       : route.endsWith(`/messages/${message.id}`) ? { body: message }
       : route.endsWith('/messages') && method === 'POST' ? { body: { id: message.id } } : response(route));
-    // HTTP fallback must reuse immutable room kind too, even without a live socket.
     await warm(); await timed(() => service.getGroup(rooms[0]));
     const input = { groupId: rooms[0], rootId: message.id, text: 'Timing regression', clientId: 'topic-timing-first',
       mentions: { all: false, botIds: [] } };
@@ -176,9 +160,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       .toMatchObject({ ok: false, errorCode: 'FORBIDDEN' });
   });
 
-  // Unit: a successful share used to wait for snapshots/executions before its
-  // first paint. A single-message server read must publish its authorized row in
-  // two 100ms rounds, independently of slow full-room reconciliation.
   it('publishes a posted share directly from its server row before slow room metadata', async () => {
     const disk = new Map<string, ChatHistoryState>();
     const store: ChatHistoryStore = { read: async key => structuredClone(disk.get(key)), write: async (key, state) => {
@@ -211,12 +192,10 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       messages: [{ id: posted.id, threadShare: { status: 'available', content: 'Authorized topic reply' } }],
     });
     expect(fixture.routes.slice(-3).some(route => route.endsWith('/members'))).toBe(false);
-    // Expiry still rechecks the source instead of treating a cached row as authority forever.
     await vi.advanceTimersByTimeAsync(30_001);
     const expired = await timed(() => service.chatServer!.shareToMain({ groupId: rooms[0], messageId: source.id }));
     expect(expired.value.ok).toBe(true); expect(expired.ms).toBeLessThanOrEqual(200);
     expect(expired.routes.some(route => route.endsWith(`/messages/${source.id}`))).toBe(true);
-    // Ready precedes replay: old cached text may have become invisible while disconnected.
     sourceUnavailable = true;
     await connected();
     const revoked = await timed(() => service.chatServer!.shareToMain({ groupId: rooms[0], messageId: source.id }));
@@ -229,8 +208,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(live.routes.some(route => route.endsWith(`/messages/${source.id}`))).toBe(true);
   });
 
-  // Unit: the production topic entry used to bypass persisted history on every open.
-  // Restart, old-page edits and a permission reset must all share the room projection.
   it('reopens topics without downloading members, roots or covered pages and updates old replies', async () => {
     const disk = new Map<string, ChatHistoryState>();
     const store: ChatHistoryStore = { read: async room => structuredClone(disk.get(room)), write: async (room, state) => {
@@ -256,7 +233,7 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     await timed(() => service.chatServer!.thread({ ...input, before: 3 }));
     const warm = await timed(() => service.chatServer!.thread(input));
     expect(warm.routes.filter(route => /\/(snapshot|members|messages)(\?|\/|$)/.test(route))).toEqual([]);
-    expect(warm.routes).toHaveLength(1); // Only execution failures; no changed read position in this scenario.
+    expect(warm.routes).toHaveLength(1);
     service.dispose(); service = open();
     const restored = await timed(() => service.chatServer!.thread({ ...input, sourceMessageIds: [old.id] }));
     expect(restored.value).toMatchObject({ ok: true, historyRevision: expect.any(String),
@@ -267,8 +244,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(disk.size).toBe(0);
   });
 
-  // Unit, PR #7396: a missing root and a lost membership both use HTTP 404.
-  // Only the latter may discard another topic's durable history and page coverage.
   it.each(['MESSAGE_NOT_FOUND', 'CONVERSATION_NOT_FOUND'])('scopes a topic HTTP 404 to its server error code (%s)', async code => {
     const disk = new Map<string, ChatHistoryState>();
     const store: ChatHistoryStore = { read: async room => structuredClone(disk.get(room)), write: async (room, state) => {
@@ -295,14 +270,10 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       const resumed = await timed(() => service.chatServer!.thread(input));
       expect(resumed.value).toMatchObject({ ok: true, replies: [{ id: reply.id }],
         historyRevision: initial.value.ok && initial.value.historyRevision });
-      // The failed topic's parallel page may still finish; the surviving topic
-      // must not download its root/page or re-bootstrap the room.
       expect(resumed.routes.filter(route => !route.includes(missingRoot) && /\/(snapshot|members|messages)(\?|\/|$)/.test(route))).toEqual([]);
     }
   });
 
-  // Unit: the topic composes independently awaited root, page and failure reads;
-  // a membership reset between them must retry, just like the group entry point.
   it('retries a topic if membership resets while execution failures are loading', async () => {
     const disk = new Map<string, ChatHistoryState>();
     const store: ChatHistoryStore = { read: async room => structuredClone(disk.get(room)), write: async (room, state) => {
@@ -327,7 +298,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(after.value.ok && after.value.historyRevision).not.toBe(before.value.ok && before.value.historyRevision);
   });
 
-  // Unit: a membership reset while execution metadata is loading must not relabel old messages as the new history.
   it('retries a composed group view if its cached history resets during another HTTP read', async () => {
     const disk = new Map<string, ChatHistoryState>();
     fixture.handle.mockImplementation(route => route.startsWith('/changes?')
@@ -340,7 +310,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     await timed(() => service.getGroup(rooms[0])); await connected();
     fixture.timing = route => ({ serve: 100, deliver: route.endsWith('/executions') ? 500 : 100 });
     const pending = service.getGroup(rooms[0]);
-    // Latest message page has been read from disk; the response is waiting for execution state.
     await vi.advanceTimersByTimeAsync(120);
     fixture.page = [];
     fixture.sockets[0].emit('message', JSON.stringify({ type: 'changes', scope: `conversation:${rooms[0]}`, cursor: '58',
@@ -349,7 +318,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(result.value).toMatchObject({ ok: true, group: { messages: [] } });
   });
 
-  // Unit: production adapter + persisted projection; old open-path tests only covered HTTP invalidation.
   it('persists historical edits before ACK and reopens from disk with only an incremental read', async () => {
     const disk = new Map<string, ChatHistoryState>();
     let block: Promise<void> | undefined;
@@ -390,8 +358,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(restart.routes.some(route => route.startsWith('/changes?') && route.includes('after=58'))).toBe(true);
   });
 
-  // Unit: an old-page update must retain the authoritative thread-share projection,
-  // including a deleted source, instead of replacing it with its untrusted fallback.
   it('decorates cached old-page message updates with thread references', async () => {
     const disk = new Map<string, ChatHistoryState>();
     const store: ChatHistoryStore = { read: async room => structuredClone(disk.get(room)), write: async (room, state) => {
@@ -414,8 +380,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(result.value.ok && result.value.group.messageUpdates?.find(view => view.id === root.id)?.threadPreview?.replies[0]?.text).toBe('hello');
   });
 
-  // Unit: all successful local /read writers must update the durable UI projection
-  // even while WS is unavailable; existing HTTP tests had no persistent cache.
   it.each(['main', 'thread', 'follow'] as const)('refreshes personal metadata after a local %s write without a socket notice', async action => {
     const disk = new Map<string, ChatHistoryState>();
     const store: ChatHistoryStore = { read: async room => structuredClone(disk.get(room)), write: async (room, state) => {
@@ -465,15 +429,12 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     const firstList = await timed(() => service.listGroups());
     await warm();
     const nextList = await timed(() => service.listGroups());
-    // Before: 800 / 500 / 500 / 400 / 400 ms, every open reading snapshot → messages →
-    // executions → failures → plans one after another.
     console.info(`[group-open-latency] ${JSON.stringify({ firstOpenMs: firstOpen.ms, firstVisitMs: firstVisit.ms, revisitMs: revisit.ms,
       firstSidebarListMs: firstList.ms, nextSidebarListMs: nextList.ms, revisitRequests: revisit.routes.length })}`);
     expect([firstOpen, firstVisit, revisit, firstList, nextList].every(read => read.value.ok)).toBe(true);
     expect(firstVisit.ms).toBe(300);
     expect(revisit.ms).toBe(200);
     expect(nextList.ms).toBe(300);
-    // Shorter, not more: the same five reads per open.
     expect(revisit.routes).toHaveLength(5);
   });
 
@@ -484,18 +445,14 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       ? { body: { id: '50000000-0000-4000-8000-000000000099' } } : route.endsWith('/members') ? { body: [] } : response(route));
     const plain = await timed(() => service.sendMessage({ groupId: rooms[0], text: 'hello', clientId: 'open-latency-send-1', mentions: { all: false, botIds: [] } }));
     const everyone = await timed(() => service.sendMessage({ groupId: rooms[0], text: 'hello all', clientId: 'open-latency-send-2', mentions: { all: true, botIds: [] } }));
-    // Before: snapshot → plans → members → post, one after another (400ms each).
     console.info(`[group-send-latency] ${JSON.stringify({ plainMs: plain.ms, everyoneMs: everyone.ms, plainRequests: plain.routes.length, everyoneRequests: everyone.routes.length })}`);
     expect([plain.value, everyone.value]).toEqual([{ ok: true, messageId: '50000000-0000-4000-8000-000000000099' }, { ok: true, messageId: '50000000-0000-4000-8000-000000000099' }]);
     expect(plain.ms).toBe(200);
     expect(everyone.ms).toBe(200);
-    // An unaddressed message needs no member read.
     expect(plain.routes).toHaveLength(3);
     expect(everyone.routes).toHaveLength(4);
   });
 
-  // Unit: a server claim must honor this companion's local guest settings
-  // before creating a lane or invoking the model. Silent means no public content.
   it.each([
     { scenario: 'an untrusted requester', who: 'trusted', trusted: false, limit: false, count: 0, paused: false, blocked: true },
     { scenario: 'a trusted requester', who: 'trusted', trusted: true, limit: false, count: 0, paused: false, blocked: false },
@@ -582,13 +539,11 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       if (route === '/actors') return { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Bot' }] };
       if (route === '/executions/claim') {
         if (!queued) return { body: { execution: null } };
-        // Served and answered at once: this is when the claim reaches the client.
         queued = false; claimedAt = Date.now();
         return { body: { execution } };
       }
       return response(route);
     });
-    // The old group project is unavailable after explicitly choosing no project.
     fixture.companionSettings = mode === 'none' ? JSON.stringify({
       bots: { 'local-bot': { settings: { projectMode: 'none' }, runtime: { lastOwnerSeq: '1000' } } },
     }) : null;
@@ -605,9 +560,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(ensureLane).toHaveBeenCalledWith(expect.objectContaining({ botId: 'local-bot' }));
     expect(ensureLane.mock.calls[0]?.[0].projectDir).toBe(expectedDir);
     expect(validateProjectDir).toHaveBeenCalledTimes(mode === 'follow' ? 1 : 0);
-    // #11097 / unit: source-scoped failures depend on authorized history. The final
-    // lease check follows that read to catch a stop while it was in flight.
-    // This adds one necessary round (100ms here), not redundant snapshot/list reads.
     console.info(`[group-pickup-latency] ${JSON.stringify({ afterClaimMs: dispatchedAt - claimedAt })}`);
     expect(dispatchedAt).toBeGreaterThan(0);
     expect(dispatchedAt - claimedAt).toBe(300);
@@ -639,7 +591,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     fixture.sockets[0].emit('message', JSON.stringify({ type: 'ready' }));
     await vi.advanceTimersByTimeAsync(0);
     expect(sent()).toContainEqual({ type: 'subscribe', scope: `conversation:${rooms[0]}`, after: '58' });
-    // A reconnect still re-reads every followed room once, after the 150ms coalescing window.
     await vi.advanceTimersByTimeAsync(150);
     expect(onChanged).toHaveBeenCalledWith({ groupId: rooms[0], change: 'messages' }, undefined);
   });
@@ -661,7 +612,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       : route.endsWith('/executions') ? { status: 503, body: { error: { code: 'UNAVAILABLE' } } } : response(route));
     fixture.timing = route => route.includes('/messages?') ? { serve: 90, deliver: 90 } : { serve: 10, deliver: 10 };
     const denied = await timed(() => service.getGroup(rooms[0]));
-    // Serially, messages failed before executions was ever requested.
     expect(denied.value).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
   });
 
@@ -679,9 +629,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(reread.value.ok && reread.value.group.messages.every(item => item.attachments.length === 1)).toBe(true);
   });
 
-  // Unit regression: getGroup kept an image's now-deleted local URL forever after manual
-  // cleanup. Existing attachment tests only retried failed transfers, not successful copies
-  // invalidated by cleanup. Minimum input: one image, one PDF and a cache-generation change.
   it('reloads only image attachments after their dedicated cache is cleared', async () => {
     const mediaId = '60000000-0000-4000-8000-000000000201';
     const fileId = '60000000-0000-4000-8000-000000000202';
@@ -703,8 +650,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(fixture.download.mock.calls.map(([, id]) => id)).toEqual([mediaId, fileId, mediaId]);
   });
 
-  // PR #7442: cleanup must not duplicate or discard a pending ordinary file transfer.
-  // Unit, minimum input: one PDF still downloading when the image generation changes.
   it('keeps a pending ordinary attachment projection across image cleanup', async () => {
     const mediaId = '60000000-0000-4000-8000-000000000202';
     const file = { id: mediaId, name: 'report.pdf', category: 'file', path: '/test/report.pdf', url: null };
@@ -720,8 +665,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(loaded.value.ok && loaded.value.group.messages[0].attachments[0]).toEqual(file);
   });
 
-  // Unit timing regression: preserving pending files must not retain a late image URL.
-  // Existing settled-image coverage cannot exercise cleanup before download completion.
   it('retries a pending image immediately when it completes after cleanup', async () => {
     const mediaId = '60000000-0000-4000-8000-000000000201';
     const image = { id: mediaId, name: 'image.png', category: 'image', path: null,
@@ -740,8 +683,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(fixture.download).toHaveBeenCalledTimes(2);
   });
 
-  // Unit: cleanup-fenced reads must recover at cleanup completion, not wait 30s.
-  // Existing timing coverage only changes generation before a download settles.
   it('retries an image rejected during cleanup as soon as its generation changes', async () => {
     const mediaId = '60000000-0000-4000-8000-000000000201';
     fixture.page = [{ ...message, content: [{ type: 'media', mediaId }] }];
@@ -766,18 +707,14 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     fixture.download.mockImplementation((_room: string, mediaId: string) => new Promise((resolve, reject) => setTimeout(() => {
       if (mediaId === ids[1] && secondFails) reject(new Error('OBJECT_STORE_UNAVAILABLE'));
       else resolve(attachment(mediaId));
-      // The last finishes first: order must come from the message, not from completion.
     }, mediaId === ids[2] ? 10 : mediaId === ids[1] ? 40 : 60)));
     await timed(() => service.getGroup(rooms[0]));
     onChanged.mockClear();
     await vi.advanceTimersByTimeAsync(1000);
-    // Two successes and one failure settle inside one window: one re-read shows their states.
     expect(onChanged.mock.calls.filter(([payload]) => payload.groupId === rooms[0])).toHaveLength(1);
     const settled = await timed(() => service.getGroup(rooms[0]));
-    // Every media block keeps its slot in message order; the failed one says so instead of vanishing.
     expect(settled.value.ok && settled.value.group.messages[0].attachments.map(item => [item.id, item.state ?? 'ready']))
       .toEqual([[ids[0], 'ready'], [ids[1], 'unavailable'], [ids[2], 'ready']]);
-    // A failed file is not retried during its backoff, then is retried by the next read.
     expect(fixture.download).toHaveBeenCalledTimes(3);
     secondFails = false;
     await vi.advanceTimersByTimeAsync(30_000);
@@ -819,7 +756,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       change: 'attachments',
       attachments: [expect.objectContaining({ id: mediaId, state: 'unavailable' })],
     }), undefined);
-    // Manual retry bypasses the 2s backoff immediately, flips state to loading, then delivers ready.
     onChanged.mockClear();
     const retried = await timed(() => service.chatServer!.manage({
       groupId: rooms[0],
@@ -841,13 +777,11 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(fixture.download).toHaveBeenCalledTimes(1);
 
-    // Even after 60s and another room open, a permanent 404 is not auto-retried and stays unavailable (not loading).
     await vi.advanceTimersByTimeAsync(60_000);
     const reopened = await timed(() => service.getGroup(rooms[0]));
     expect(reopened.value.ok && reopened.value.group.messages[0].attachments[0]).toMatchObject({ id: mediaId, state: 'unavailable' });
     expect(fixture.download).toHaveBeenCalledTimes(1);
 
-    // Explicit manual retryAttachment still re-probes once with forceRetry.
     const retried = await timed(() => service.chatServer!.manage({
       groupId: rooms[0],
       action: { type: 'retryAttachment', mediaId, name: 'gone.png' },
@@ -857,8 +791,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(fixture.download).toHaveBeenLastCalledWith(rooms[0], mediaId, { forceRetry: true });
   });
 
-  // Unit: opening an unread sidebar room needs its authorized body even after network loss.
-  // The existing round-trip tests only measure completed online detail reads.
   it('opens the message already shown in the sidebar without another request', async () => {
     const states = new Map<string, ChatHistoryState>();
     const store: ChatHistoryStore = { read: async key => states.get(key), write: async (key, state) => {
@@ -896,7 +828,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     fixture.handle.mockImplementation(route => route.startsWith('/changes?')
       ? { body: { cursor: '57', changes: [], hasMore: false } } : response(route));
     await timed(() => service.getGroup(rooms[0]));
-    // Re-open after cache settles with slow /executions (400ms) and fast /execution-failures (100ms).
     let downloadStartedWhileExecutionsInFlight = false;
     let executionsFinished = false;
     fixture.cacheGeneration++;
@@ -912,7 +843,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     const reopen = await timed(() => service.getGroup(rooms[0]));
     expect(reopen.value.ok).toBe(true);
     expect(downloadStartedWhileExecutionsInFlight).toBe(true);
-    // Cached page: execution-failures overlapped /executions (400ms) + /plans (100ms) = 500ms instead of 600ms.
     expect(reopen.ms).toBeLessThanOrEqual(500);
   });
 
@@ -946,7 +876,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(rateLimited.value.group.executionFailures).toEqual([]);
     expect(rateLimited.value.group.metadataRetryAt).toBeGreaterThan(Date.now());
 
-    // After the rate-limit cooldown expires, the re-read must recover the legacy failure (not reuse cached []).
     await vi.advanceTimersByTimeAsync(Math.max(0, (rateLimited.value.group.metadataRetryAt ?? 0) - Date.now()) + 100);
     const recovered = await timed(() => service.getGroup(rooms[0]));
     expect(recovered.value.ok).toBe(true);
@@ -997,7 +926,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
 
     const first = await timed(() => service.getGroup(rooms[0]));
     expect(first.value.ok && first.value.group.messages[0].attachments[0].state).toBe('loading');
-    // Cleanup invalidates the in-flight image before it settles; no second getGroup() is called.
     fixture.cacheGeneration++;
     resolveFirst(staleImage);
     await vi.advanceTimersByTimeAsync(1000);
@@ -1005,7 +933,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     const settledPush = pushed.findLast(item => item.change === 'attachments');
     expect(settledPush?.attachments?.[0]).toMatchObject({ id: mediaId, url: freshImage.url });
 
-    // When cleanups repeatedly interrupt all bounded retries, the UI receives `unavailable` (retryable) instead of stuck `loading`.
     const exhaustedId = '60000000-0000-4000-8000-000000000300';
     fixture.page = [{ ...message, content: [{ type: 'media', mediaId: exhaustedId }] }];
     fixture.download.mockImplementation(() => {
@@ -1015,7 +942,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     pushed.length = 0;
     await timed(() => service.getGroup(rooms[0]));
     await vi.advanceTimersByTimeAsync(2000);
-    // Initial attempt + 2 bounded cleanup retries = 3 total attempts, then stops and emits `unavailable`.
     expect(fixture.download).toHaveBeenCalledTimes(5);
     const finalPush = pushed.findLast(item => item.change === 'attachments');
     expect(finalPush?.attachments?.[0]).toMatchObject({ id: exhaustedId, state: 'unavailable' });
@@ -1024,7 +950,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
   describe('attachment notices across the coalescing window', () => {
     const media = (index: number) => `60000000-0000-4000-8000-0000000004${String(index).padStart(2, '0')}`;
     const attachment = (mediaId: string) => ({ id: mediaId, name: 'file.png', category: 'image', path: '/test/file.png', url: null });
-    /** Downloads settle at the given ms after the first read; returns their settle times. */
     function scheduleDownloads(plan: Array<{ at: number; fails?: boolean }>) {
       fixture.page = [{ ...message, content: plan.map((_, index) => ({ type: 'media', mediaId: media(index) })) }];
       const settled: number[] = [];
@@ -1047,18 +972,15 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       ['the last one succeeds', false],
       ['the last one fails', true],
     ])('delivers a notice after every settle when %s, across the window boundary', async (_name, lastFails) => {
-      // The last settle lands inside the window opened by the one before it.
       const settled = scheduleDownloads([{ at: 0 }, { at: 150 }, { at: 199 }, { at: 200 }, { at: 201 }, { at: 399 }, { at: 650 }, { at: 700, fails: lastFails }]);
       await timed(() => service.getGroup(rooms[0]));
       notices = [];
       await vi.advanceTimersByTimeAsync(2000);
       expect(settled).toHaveLength(8);
-      // No settle is left without a later notice, so the last state is always re-read.
       for (const at of settled) expect(notices.some(time => time >= at)).toBe(true);
       expect(Math.max(...notices)).toBeGreaterThanOrEqual(Math.max(...settled));
       expect(notices.length).toBeLessThan(settled.length);
       const read = await timed(() => service.getGroup(rooms[0]));
-      // Eight slots either way; a failed last download is shown as unavailable, not dropped.
       const attachments = read.value.ok ? read.value.group.messages[0].attachments : [];
       expect(attachments).toHaveLength(8);
       expect(attachments.map(item => item.state ?? 'ready')).toEqual([...Array(7).fill('ready'), lastFails ? 'unavailable' : 'ready']);
@@ -1067,7 +989,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     it('re-reads again when a download settles while the previous refresh is still in flight', async () => {
       scheduleDownloads([{ at: 0 }, { at: 260 }]);
       await timed(() => service.getGroup(rooms[0]));
-      // Each notice starts a refresh, as the group page does; the newest answer is shown.
       let shown: string[] = [];
       let version = 0;
       onChanged.mockImplementation((payload: { groupId: string }) => {
@@ -1079,7 +1000,6 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
         });
       });
       await vi.advanceTimersByTimeAsync(3000);
-      // The first refresh (sent at ~200ms, reads ~200ms) was in flight when the second file settled.
       expect(notices.length).toBe(2);
       expect(shown).toEqual([media(0), media(1)]);
     });
@@ -1141,9 +1061,7 @@ describe('Chat Server realtime cursor against a server model', () => {
   let service: BotGroupChatService;
   let head = 0;
   let history: Array<Record<string, unknown>> = [];
-  /** Per socket: the subscription cursor and the batch awaiting its ack, as realtime.ts keeps them. */
   const subscriptions = new Map<unknown, Map<string, { cursor: number; pending?: number }>>();
-  /** The renderer's rule: the newest request wins, a failed refresh keeps what is shown. */
   let shown: string[] = [];
   let requestVersion = 0;
   const show = () => {
@@ -1158,7 +1076,6 @@ describe('Chat Server realtime cursor against a server model', () => {
       content: [{ type: 'text', text }], createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null });
   };
   const socket = () => fixture.sockets.at(-1)!;
-  /** One realtime poll: each idle subscription behind the head receives one batch. */
   const pump = () => {
     for (const [scope, entry] of subscriptions.get(socket()) ?? []) {
       if (entry.pending !== undefined || entry.cursor >= head) continue;
@@ -1204,13 +1121,11 @@ describe('Chat Server realtime cursor against a server model', () => {
   it('shows a change that a parallel read missed, even when its refresh fails during a disconnect', async () => {
     expect(shown).toEqual(['one', 'two', 'three']);
     expect(subscribeFrames()).toEqual([{ type: 'subscribe', scope: `conversation:${roomId}`, after: '3' }]);
-    // A followed room: messages are read before "four" commits, the snapshot after it.
     fixture.timing = route => route.endsWith('/snapshot') ? { serve: 90, deliver: 100 } : { serve: 10, deliver: 20 };
     show();
     setTimeout(() => commit('four'), 50);
     await vi.advanceTimersByTimeAsync(200);
     expect(shown).toEqual(['one', 'two', 'three']);
-    // The change arrives, but its refresh fails and the connection drops before any re-read.
     fixture.offline = true;
     pump();
     socket().emit('close');
@@ -1222,7 +1137,6 @@ describe('Chat Server realtime cursor against a server model', () => {
     expect(fixture.sockets).toHaveLength(2);
     ready();
     await vi.advanceTimersByTimeAsync(500);
-    // Resumes after what was read, without replaying the history, and re-reads the room.
     expect(subscribeFrames().at(-1)).toEqual({ type: 'subscribe', scope: `conversation:${roomId}`, after: '4' });
     expect(shown).toEqual(['one', 'two', 'three', 'four']);
     commit('five');
@@ -1239,7 +1153,6 @@ describe('Chat Server realtime cursor against a server model', () => {
     await vi.advanceTimersByTimeAsync(2500);
     ready();
     let snapshots = 0;
-    // The first snapshot is read at "three" but answers last; the second is read at "four" and answers first.
     fixture.timing = route => {
       if (!route.endsWith('/snapshot')) return { serve: 10, deliver: 20 };
       snapshots += 1;
@@ -1265,7 +1178,6 @@ describe('Chat Server realtime cursor against a server model', () => {
   });
 
   it('starts a new room from a stale cursor only through the server reset path', async () => {
-    // A cursor below the server floor answers RESET_REQUIRED; the room is re-read from a new snapshot.
     commit('four');
     socket().emit('message', JSON.stringify({ type: 'scope_error', scope: `conversation:${roomId}`, error: { code: 'RESET_REQUIRED' } }));
     await vi.advanceTimersByTimeAsync(500);

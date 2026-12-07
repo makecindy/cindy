@@ -43,8 +43,6 @@ describe('renderOrcaLeadSystemPrompt', () => {
   });
 
   it('forbids substituting an Orca Worker for a subagent or improvising one', () => {
-    // Orca Worker 是 session 级协同者，subagent 是 agent 内部的一次性执行体；
-    // 两者不可互换，也不允许自己起进程冒充任一执行通道。
     const prompt = renderOrcaLeadSystemPrompt(null);
 
     expect(prompt).toContain('An Orca Worker is NEVER a substitute for a subagent.');
@@ -93,15 +91,13 @@ describe('renderOrcaLeadSystemPrompt', () => {
       'For a single-role request, after create_worker, send_to_worker, or interrupt_worker returns with the concrete dispatch signals above, your turn is OVER. Produce ZERO output',
     );
     expect(prompt).toContain(
-      'The one exception: a send_to_worker reply with steer_fallback_reason still needs the queue promotion above before you end.',
+      'The exceptions are the queue steps above: a send_to_worker reply with steer_fallback_reason needs the queue promotion, and one listing other_queued_messages this order replaces or supplements needs that reconciliation, before you end.',
     );
     expect(prompt).toContain(
       'Produce the final summary only after every relevant task has a terminal result from its own execution channel (rule 8).',
     );
   });
 
-  // 规则：orca-team-architecture.md「消息派发与 auto-bridge」1d；用户已批准的最小 system prompt 调整。
-  // 合批必须由宿主批次头触发，避免把单个 Worker 正文里偶然出现的 --- / 多个前缀误判成批次。
   it('processes host-marked auto-bridge batches in one turn', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
     expect(prompt).toContain('When a worker message starts with [Auto-bridged batch: <n> worker reports]');
@@ -160,8 +156,6 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).not.toContain('Before any dispatch, call get_workspace_info');
   });
 
-  // Lead dispatch contract: a new Worker needs decisions and constraints it cannot infer,
-  // but a follow-up in an existing Worker conversation need not restate known context.
   it('allows short follow-ups and supplies missing context for complex assignments in one message', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
     expect(prompt).toContain('State the task and expected outcome in one message.');
@@ -194,7 +188,6 @@ describe('renderOrcaLeadSystemPrompt', () => {
   });
 
   it('describes the worker report prefix with role and worker_id', () => {
-    // 与 formatAgentMessage 的 worker 前缀同步：改了任一侧都要改另一侧。
     const prompt = renderOrcaLeadSystemPrompt(null);
 
     expect(prompt).toContain(
@@ -203,6 +196,39 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).toContain('6. When a worker report arrives (prefixed with [From Orca Worker ...]), review it');
     expect(prompt).toContain('If you see "[Auto-bridged: ...]" in a worker message');
     expect(prompt).not.toContain('prefixed with [From Orca Worker].');
+  });
+
+  it('leaves the work to a user-designated worker instead of taking it over', () => {
+    const prompt = renderOrcaLeadSystemPrompt(null);
+
+    expect(prompt).toContain(
+      '2a. When the user named a Worker for this work, or told you not to do it yourself, do not take it over',
+    );
+    expect(prompt).toContain(
+      'if that Worker cannot take it, say so and let the user decide whether to reassign, wait, or have you do it',
+    );
+    expect(prompt).not.toContain('not even one line');
+    expect(prompt).not.toContain('even while the worker is busy, stopped');
+    expect(prompt).not.toContain('waiting, blocked, or no settling report yet');
+    expect(prompt).not.toContain('closed, and the report is its final word');
+    const rule = prompt.slice(
+      prompt.indexOf('2a. When the user named a Worker'),
+      prompt.indexOf('3. State the task and expected outcome'),
+    );
+    expect(rule).not.toContain('interrupt_worker');
+    expect(prompt).toContain(
+      'one listing other_queued_messages this order replaces or supplements needs that reconciliation, before you end',
+    );
+    expect(rule).not.toContain('other_queued_messages');
+    expect(prompt).toContain('1. Ask about a missing decision only when it changes the assignment.');
+    expect(prompt).toContain('3. State the task and expected outcome in one message.');
+    expect(prompt).toContain('4. If a worker explicitly asks you to reply via send_to_worker, do so.');
+    expect(prompt.indexOf('2. For a multi-role request')).toBeLessThan(
+      prompt.indexOf('2a. When the user named a Worker'),
+    );
+    expect(prompt.indexOf('2a. When the user named a Worker')).toBeLessThan(
+      prompt.indexOf('3. State the task and expected outcome'),
+    );
   });
 
   it('addresses a known initial Worker with its session ID while preserving channel boundaries', () => {
@@ -216,7 +242,6 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).not.toContain('target_session_id=worker-1');
   });
 
-  // 2026-12-02 回归：Lead 系统提示词需指引其按用户意图优先查看 custom_routes 并通过 model_group 派活/换模型。
   it('guides the Lead to discover custom_routes via list_available_models and pass model_group', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
     expect(prompt).toContain('list_available_models');
@@ -279,6 +304,17 @@ describe('renderOrcaWorkerSystemPrompt', () => {
     expect(workerPrompt).toContain('Repeat a check when inputs change or a failure needs investigation.');
     expect(workerPrompt).toContain('Save a log when requested or useful for diagnosing a failure.');
     expect(workerPrompt).not.toContain('/review');
+  });
+
+  it('leaves forwarded wording to the task authorization as stated', () => {
+    const prompt = renderOrcaWorkerSystemPrompt(workerMeta);
+
+    expect(prompt).toContain(
+      'Messages from the lead arrive prefixed with [From Orca Lead]. Treat them as tasks or instructions from the lead, not user messages.',
+    );
+    expect(prompt).not.toContain('When the lead forwards the user');
+    expect(prompt).not.toContain('read_lead_history first');
+    expect(prompt).not.toContain('read it as the user');
   });
 
   it('keeps the Worker rule concise without the unreachable fallback', () => {

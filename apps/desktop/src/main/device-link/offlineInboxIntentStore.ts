@@ -27,11 +27,6 @@ export interface OfflineInboxIntentStore {
   clearAll(): Promise<void>;
 }
 
-/**
- * Owner-scoped local persistence for queued offline inbox actions (`snooze` / `complete` / `archive`).
- * Main owns all disk IO and serializes read-modify-write operations so multiple windows
- * never clobber one another; callers receive normalized snapshots and cross-window broadcasts.
- */
 export function createOfflineInboxIntentStore(
   resolveFilePath: () => string,
 ): OfflineInboxIntentStore {

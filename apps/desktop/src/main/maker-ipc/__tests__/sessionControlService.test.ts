@@ -31,7 +31,6 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-// #13832: unit, via the real helper tool. The existing service fixtures only describe built-in profiles.
 it('reads the current live ACP task and a persisted child through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
@@ -66,8 +65,6 @@ it('reads the current live ACP task and a persisted child through get_session_ru
   }
 });
 
-// Unit: remote-provider ACP tasks (agentDeviceId set) must still resolve through get_session_runtime
-// and expose their provider device id and route source instead of falling through to the built-in reader.
 it('reads a remote-provider ACP task with agentDeviceId through get_session_runtime', async () => {
   const { deps, live, service } = setup({ exists: false, live: false });
   const getSessionRuntime = createLocalSessionRuntimeReader({
@@ -267,7 +264,6 @@ function setup(opts?: {
     removeQueuedMessage: vi.fn(() => true),
     steerStoredQueuedMessage: vi.fn(async () => ({ kind: 'steered' as const })),
     moveQueuedMessage: vi.fn(() => 0),
-    // 停点要回读确认：模拟协调器真的挂上，否则服务按「刚好开始投递」拒绝。
     holdQueuedMessage: vi.fn((_sessionId: string, clientId: string) => {
       if (clientId === queueItem.clientId) queueItem.held = true;
     }),
@@ -279,8 +275,6 @@ function setup(opts?: {
 }
 
 describe('session control domain service', () => {
-  // Unit / #11043: a queued retry/compact callback can outlive the action scope.
-  // Existing revocation tests stayed inside admission.run; retain the actual grant.
   it('retains control admission authority after the action scope has ended', async () => {
     const { deps, service } = setup();
     let current = true, delayed: (() => Promise<void>) | undefined;
@@ -297,7 +291,6 @@ describe('session control domain service', () => {
     await expect(delayed!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
   });
 
-  // Unit / A1: the previous patch used the weaker delivery grant before commit.
   it.each(['target-read', 'action-commit'] as const)('rechecks full admission at %s before accepting control', async boundary => {
     const { deps, service } = setup({ live: false });
     let current = true;
@@ -323,8 +316,6 @@ describe('session control domain service', () => {
       .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Native compact is unavailable' });
   });
 
-  // Unit / #11043 compact contract: exercise the plugin gateway and real
-  // helper registry. Service-only tests did not cover the MCP result shape.
   it.each([
     ['compacted', { status: 'requested', tokensBefore: 200, estimatedTokensAfter: 100 }],
     ['noop', { status: 'requested', noop: true }],
@@ -368,7 +359,6 @@ describe('session control domain service', () => {
     }));
   });
 
-  // UI parity: machine-generated rows are not editable, even with plugin control.
   it.each([
     { kind: 'session' as const, senderSessionId: 'other', displayText: 'before' },
     { kind: 'orca' as const, senderLabel: 'worker', displayText: 'before' },
@@ -413,14 +403,12 @@ describe('session control domain service', () => {
   );
 
   it('lets a plugin release the stop point while a session caller must own the queue', async () => {
-    // 插件能挂停点就能解；session 调用仍只能解自己的队列。
     const { deps, service } = setup({ queueItem: item() });
     expect(await service.releaseQueueHold({ targetSessionId: 'target', callerSessionId: 'other' }))
       .toMatchObject({ ok: false, errorCode: 'NOT_AUTHORIZED' });
     deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent: () => {} });
     expect(await service.releaseQueueHold({ targetSessionId: 'target' }))
       .toMatchObject({ ok: true, released: true });
-    // 插件权限断言随请求带进宿主持久化闸门,排队等压缩/发送让完之后重断言。
     expect(deps.releaseQueueHold).toHaveBeenCalledWith('target', { assertAuthorized: expect.any(Function) });
   });
 
@@ -541,7 +529,6 @@ describe('session control domain service', () => {
     expect(own({ kind: 'session', senderSessionId: 'other', displayText: 'r' }, {
       sourcePlugin: { pluginId: 'plugin-1', name: 'Plugin' },
     } as Partial<AgentInputQueuedMessage>)).toBe(false);
-    // Someone else's queue: only rows this session sent itself.
     expect(authorizeSessionQueueReorder(
       item({ kind: 'session', senderSessionId: 'other', displayText: 'r' }), 'caller', 'target',
     ).ok).toBe(false);
@@ -614,8 +601,6 @@ describe('session control domain service', () => {
     expect(updated.autoReviewUserText).toEqual(queued.autoReviewUserText);
   });
 
-  // 2026-11-05: edited text is a new hand-off. It speaks for the owner only when the editor's
-  // own request checked exactly that text; otherwise the item keeps its provenance only.
   it('re-checks an edited plain hand-off instead of carrying the old authority', () => {
     const queued = item({ kind: 'session', senderSessionId: 'caller', displayText: 'before' });
     const provenance = { sessionId: 'owner', clientId: 'human' };
@@ -630,8 +615,6 @@ describe('session control domain service', () => {
     expect(checked.autoReviewUserText).toEqual({ kind: 'agent-request', request: recheck });
   });
 
-  // Review feedback on #9023: an ordinary queued message (no authority) later edited at the
-  // user's request must adopt the editor's freshly checked receipt, not keep the empty one.
   it('adopts a freshly checked receipt when editing an ordinary queued message', () => {
     const queued = item({ kind: 'session', senderSessionId: 'caller', displayText: 'before' });
     queued.autoReviewUserText = { kind: 'agent-request' };
@@ -660,8 +643,6 @@ describe('session control domain service', () => {
     });
   });
 
-  // Unit parity #16: permission-only changes must use the UI commit service, preserving
-  // the model profile/pending mutation; previous runtime tests only exercised model axes.
   it.each([0, 99])('changes permission without replacing the model profile (generation=%s)', async generation => {
     const { deps, service } = setup();
     const result = await service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: generation, patch: { permissionMode: 'bypassPermissions' } });
@@ -670,9 +651,6 @@ describe('session control domain service', () => {
     expect(deps.setSessionPermissionMode).toHaveBeenCalledTimes(generation === 0 ? 1 : 0);
   });
 
-  // Unit, #9801 / 4537184245: an admitted caller's own permission generation is
-  // part of its authority. Existing permission cases had no admission. Reject a
-  // permission-only or mixed patch before either runtime or permission is written.
   it.each([false, true])('rejects admitted self permission changes without partial writes (mixed=%s)', async mixed => {
     const { deps, service } = setup();
     const patch = { permissionMode: 'bypassPermissions' as const, ...(mixed ? { model: 'next' } : {}) };
@@ -700,8 +678,6 @@ describe('session control domain service', () => {
     expect(deps.setSessionPermissionMode).toHaveBeenCalledOnce();
   });
 
-  // Unit #9801/uKm_: the real service previously wrote a model before a Codex
-  // permission rejection. Existing cases only checked permission-only or self admission.
   it.each(['mode', 'mid-session'] as const)('rejects unsupported permission %s before a mixed model write', async unsupported => {
     const { deps, live, service } = setup();
     if (unsupported === 'mid-session') live.capabilities.setPermissionModeMidSession.supported = false;
@@ -798,9 +774,6 @@ describe('session control domain service', () => {
     ).resolves.toMatchObject({ ok: false, errorCode: 'NO_ACTIVE_TURN' });
   });
 
-  // #6399: admission alone did not cover revocation during asynchronous steering.
-  // Unit: real action scope + service; existing turn-race tests did not revoke authority.
-  // Minimum: revoke at one awaited boundary, then verify no provider acceptance.
   it.each(['external-input', 'message-build', 'final-dispatch', 'host-check'] as const)(
     'rejects task action revocation at the %s steer boundary',
     async (boundary) => {
@@ -1009,13 +982,6 @@ describe('session control domain service', () => {
     expect(missing.deps.setSessionRuntime).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：sessionControlService.setSessionRuntime（cindy_helper set_session_runtime 本机与跨电脑都经它）；
-  //   插件引擎任务得到 UNSUPPORTED_CAPABILITY 与原因，而不是 NOT_FOUND，写入链路与权限档都不被调用。
-  // - Bug／规则依据：#14179；2026-12-03 对 ACP 路线上的 bd7b181d 调用三次都返回 NOT_FOUND。
-  // - 现有覆盖缺口：上一条只覆盖不存在的任务；插件引擎任务存在但没有内置运行配置，写入端把它当成不存在。
-  // - 最小失败输入：存在的插件引擎任务 + 仅改模型，或仅改权限档。
-  // - tier：unit（注入的服务依赖）。
   it.each([
     ['a model change', { model: 'gemini-next' }],
     ['a permission-mode change', { permissionMode: 'auto' as const }],
@@ -1028,13 +994,6 @@ describe('session control domain service', () => {
     expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：sessionControlService.setSessionRuntime；
-  //   插件引擎（acp）任务在指定内置 harness 或 model_group（且不改 permissionMode）时放行进入写入链路，支持从离线 ACP 切回内置引擎或自定义路由。
-  // - Bug／规则依据：2026-12-06 排障离线 ACP 会话时 set_session_runtime 一刀切拒改导致无法通过工具自愈切走。
-  // - 现有覆盖缺口：此前仅测试 acp 任务拒改 model / permissionMode，未覆盖显式 harness 或 modelGroup 切出路径。
-  // - 最小失败输入：pluginEngine=true + `{ harness: 'claude-code', model: 'claude-opus-5-5' }` 或 `{ modelGroup: 'route-expert' }`。
-  // - tier：unit。
   it.each([
     ['an explicit built-in harness switch', { harness: 'claude-code' as const, model: 'claude-opus-5-5', agentDeviceId: null }],
     ['a custom route modelGroup switch', { modelGroup: 'route-expert' }],
