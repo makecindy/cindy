@@ -169,8 +169,12 @@ class StatePushSocket implements WsLike {
   }
 }
 
-it.each(['deliver', 'permanent', 'unsubscribe', 'revoke'] as const)(
-  'recovers an upper-layer sessions activity only while still subscribed and authorized (%s)', async mode => {
+it.each([
+  ['activity', 'deliver'], ['activity', 'permanent'], ['activity', 'unsubscribe'], ['activity', 'revoke'],
+  ['latest', 'deliver'], ['patch', 'deliver'], ['schedule', 'deliver'], ['mixed', 'deliver'],
+  ['mixed', 'unsubscribe'], ['mixed', 'revoke'], ['mixed', 'permanent'],
+] as const)(
+  'recovers an upper-layer state push only while still subscribed and authorized (%s, %s)', async (kind, mode) => {
     const hostSocket = new StatePushSocket(), phoneSocket = new StatePushSocket();
     let acceptConfirm = false;
     for (const [from, socket, target] of [['host', hostSocket, phoneSocket], ['phone', phoneSocket, hostSocket]] as const) {
@@ -190,6 +194,13 @@ it.each(['deliver', 'permanent', 'unsubscribe', 'revoke'] as const)(
     });
     const host = client('host', hostSocket), phone = client('phone', phoneSocket);
     const open = () => phone.openLink('host', { controllerName: 'phone', protocolVersion: 1, appVersion: '1' });
+    const items = {
+      activity: { channel: SESSION_ACTIVITY_CHANNEL, payload: { sessionId: 's1', phase: 'completed' } },
+      latest: { channel: 'usage:codex-account-changed', payload: { accountId: 'a' } },
+      patch: { channel: 'local-db:sessions:patched', payload: { sessionId: 's1', patch: { title: 'updated' } } },
+      schedule: { channel: 'maker:schedule:event', payload: { type: 'fired', scheduleId: 's', runId: 'r' } },
+    };
+    const expected = kind === 'mixed' ? [items.latest, items.schedule] : [items[kind]];
     const received: unknown[] = [];
     let resets = 0;
     host.onPeerTransportReset(() => { resets++; if (mode === 'deliver') acceptConfirm = true; });
@@ -199,8 +210,8 @@ it.each(['deliver', 'permanent', 'unsubscribe', 'revoke'] as const)(
     });
     phone.onFrame(env => {
       if (env.kind === 'link-close' && (env.payload as { reason?: string }).reason === 'transport-timeout') void open();
-      if (env.kind === 'push' && (env.payload as { channel?: string }).channel === SESSION_ACTIVITY_CHANNEL) {
-        received.push((env.payload as { payload: unknown }).payload);
+      if (env.kind === 'push' && expected.some(item => item.channel === (env.payload as { channel?: string }).channel)) {
+        received.push(env.payload);
       }
     });
     try {
@@ -217,15 +228,22 @@ it.each(['deliver', 'permanent', 'unsubscribe', 'revoke'] as const)(
       const opening = open(); await vi.advanceTimersByTimeAsync(500); await opening;
       expect(resets).toBe(0);
       expect(host.canSendPush('phone')).toBe(false);
-      const activity = { sessionId: 's1', phase: 'completed' };
-      __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, activity);
-      expect(__testing.sessionActivityStageSize('phone')).toBe(1);
+      if (kind === 'mixed') {
+        // Replace the subscription after its first queue armed recovery; the
+        // two new queues still belong to this peer, not to the old callback.
+        __testing.forwardPush(items.activity.channel, items.activity.payload);
+        __testing.handleSubscriptionFrame('phone', { channel: DL_UNSUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] });
+        __testing.handleSubscriptionFrame('phone', { channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] });
+        expect(__testing.sessionActivityStageSize('phone')).toBe(0);
+      }
+      for (const item of expected) __testing.forwardPush(item.channel, item.payload);
       expect(host.getReliableSendQueueDepth('phone')).toBe(0);
       if (mode === 'unsubscribe') __testing.handleSubscriptionFrame('phone', { channel: DL_UNSUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'] }] });
       if (mode === 'revoke') deviceLinkSettings.value.revokedControllers.push('phone');
       await vi.advanceTimersByTimeAsync(20_000);
       expect(resets).toBe(mode === 'deliver' ? 1 : mode === 'permanent' ? 3 : 0);
-      expect(received).toEqual(mode === 'deliver' ? [activity] : []);
+      expect(received).toHaveLength(mode === 'deliver' ? expected.length : 0);
+      if (mode === 'deliver') for (const item of expected) expect(received).toContainEqual(expect.objectContaining({ channel: item.channel, payload: expect.objectContaining(item.payload) }));
     } finally { __testing.reset(); host.stop(); phone.stop(); }
   });
 
