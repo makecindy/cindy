@@ -1,10 +1,18 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { AppRegistry, Platform } from 'react-native';
 
+export interface NativeForegroundState {
+  appState: 'active' | 'inactive' | 'background' | 'unknown';
+  windowSceneState: 'foregroundActive' | 'foregroundInactive' | 'background' | 'unattached' | 'none';
+  hasVisibleWindow: boolean;
+  hasKeyWindow: boolean;
+}
+
 export interface NativeBackgroundWork {
   begin(): Promise<{ id: number; remainingMs: number }>;
   end(id: number): Promise<void>;
   waitUntilEnded?(id: number): Promise<void>;
+  getForegroundState?(): Promise<NativeForegroundState>;
 }
 
 /** Without a grant the app may be suspended at any moment; do not plan long work. */
@@ -44,7 +52,24 @@ export function createBackgroundWorkAdapter(deps: {
     };
   }
 
-  return { beginBackgroundWork };
+  async function getNativeForegroundState(): Promise<NativeForegroundState | null> {
+    if (deps.platform !== 'ios' || typeof native?.getForegroundState !== 'function') {
+      return null;
+    }
+    const snapshot = await native.getForegroundState().catch(() => null);
+    if (!snapshot || typeof snapshot !== 'object') return null;
+    if (typeof snapshot.appState !== 'string' || typeof snapshot.windowSceneState !== 'string') {
+      return null;
+    }
+    return {
+      appState: snapshot.appState,
+      windowSceneState: snapshot.windowSceneState,
+      hasVisibleWindow: snapshot.hasVisibleWindow === true,
+      hasKeyWindow: snapshot.hasKeyWindow === true,
+    };
+  }
+
+  return { beginBackgroundWork, getNativeForegroundState };
 }
 
 const currentPlatform = Platform?.OS ?? 'unknown';
@@ -63,3 +88,9 @@ const defaultAdapter = createBackgroundWorkAdapter({
  * budget and no grant. Android only keeps RN timers active, not the process.
  */
 export const beginBackgroundWork = defaultAdapter.beginBackgroundWork;
+
+/**
+ * Queries UIKit's real application and UIWindowScene activation state on iOS.
+ * Returns null on Android and on older iOS binaries that predate `getForegroundState`.
+ */
+export const getNativeForegroundState = defaultAdapter.getNativeForegroundState;

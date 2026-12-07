@@ -2439,13 +2439,15 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       // 循环,否则刚被断开的控制链会被退避重试重新建起。
       routeLinkCloseForReopen(reason, transportTimeoutReopen, env.src);
       primaryPeerRestartObserver.onLinkClose(env.src, reason);
-      if (reason !== 'transport-timeout') invalidateProviderMetadataContinuity(env.src);
+      if (reason !== 'transport-timeout') {
+        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
+        invalidateProviderMetadataContinuity(env.src);
+      }
       if (reason === 'revoked') {
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
         // 作废在途结果(翻代),避免 unresponsive 状态与撤权状态并存(对齐 mobile 语义)。
         revokedByRemote.add(env.src);
         linkedShareUpgrade?.cancelPeer(env.src);
-        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
         // That device's SSH host here stays listed but is marked unavailable.
         sshAccessController?.revokedBy(env.src);
         pluginSyncAccess.invalidate(env.src);

@@ -747,6 +747,9 @@ function DetailHeader({
 }) {
   const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
+  // A sign-in the page's device runs for this provider takes the place of the header's own detail.
+  const loginPrompt = pageHooks.useProviderLoginPrompt(provider?.id);
+  const shownDetail = loginPrompt ?? detail;
   const taskContext = useContext(ProviderTaskCatalogContext);
   const taskHeader = useProviderTaskHeader(provider ? taskContext?.usage : undefined, { provider, providerCatalog: taskContext?.catalog });
   const management = useProviderManagement(provider);
@@ -773,7 +776,7 @@ function DetailHeader({
   const { snapshot: resetSnapshot, refresh: refreshResets } = pageHooks.useCodexRateLimits(resetEnabled, provider?.id ?? 'openai');
   const manualReset = pageHooks.useCodexRateLimitReset(resetSnapshot, refreshResets, provider?.id ?? 'openai');
   const detailScrollRef = useRef<HTMLDivElement>(null);
-  const hasDetail = Boolean(detail);
+  const hasDetail = Boolean(shownDetail);
   const detailWasOpen = useRef(false);
   useLayoutEffect(() => {
     // Returning from sharing reconnects layout effects without opening new authentication content.
@@ -925,7 +928,7 @@ function DetailHeader({
                       {t(provider.source === 'user' ? 'settings.providers.menu.appearance' : 'settings.providers.pill.rename')}
                     </DropdownMenuItem>
                   )}
-                  {canRename && provider.source === 'builtin' && provider.customName && (
+                  {canRename && can('resetName') && provider.source === 'builtin' && provider.customName && (
                     <DropdownMenuItem
                       onClick={() => void management.resetName()}
                       disabled={management.busy}
@@ -996,8 +999,8 @@ function DetailHeader({
         ref={detailScrollRef}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain [&>*]:shrink-0"
       >
-        {detail && <div className="px-5 pb-4">{detail}</div>}
-        {provider?.subscriptionFastPolicy && can('modelSettings') && <div className="px-5 pb-4"><SubscriptionFastSetting key={provider.id} provider={provider} /></div>}
+        {shownDetail && <div className="px-5 pb-4">{shownDetail}</div>}
+        {provider?.subscriptionFastPolicy && can('modelSettings') && <div className="px-5 pb-4"><SubscriptionFastSetting key={provider.id} provider={provider} deviceId={target.kind === 'remote' ? target.deviceId : undefined} /></div>}
         {/* Pooled subscription accounts show the provider card in the default account's row. */}
         {accountList && subscriptionPool && subscriptionKind && (
           <SubscriptionAccountsSection
@@ -1988,7 +1991,7 @@ function XdGatewayHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
-  const { api: pageApi, hooks: pageHooks, can } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, DeviceCredit } = useProvidersPageSource();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { confirm } = useConfirmDialog();
@@ -2159,8 +2162,24 @@ function XdGatewayHeader({
     </>
   ) : null;
 
+  // Another device's page shows that device's Cindy AI quota; a credential that did not sync says so
+  // with the same recovery as here.
+  const deviceAssetModule = !cindyCredit && DeviceCredit && can('deviceCredit')
+    ? syncStatus.state === 'failed' ? (
+      <div
+        data-testid="cindy-ai-asset-module"
+        className="flex min-h-[112px] flex-wrap items-center justify-between gap-x-6 gap-y-4 border-t px-5 py-4"
+        style={{ borderColor: 'var(--settings-theme-card-border)' }}
+      >
+        <p className="max-w-[400px] text-13 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+          {t('settings.providers.xd.asset.syncFailed')}
+        </p>
+        {can('cindyAccess') && <PillButton label={t('settings.providers.xd.sync.retry')} onClick={handleRetry} />}
+      </div>
+    ) : <DeviceCredit />
+    : undefined;
   const assetModule =
-    !cindyCredit || assetState.kind === 'hidden' ? undefined : (
+    !cindyCredit ? deviceAssetModule : assetState.kind === 'hidden' ? undefined : (
       <div
         data-testid="cindy-ai-asset-module"
         className={cn(
@@ -2716,7 +2735,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
 } = {}) {
-  const { api: pageApi, hooks: pageHooks, can } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const navigate = useNavigate();
   // 从供应商页的「在智能路由里查看」过来：带着是哪个供应商，智能路由页落到它那一行。
@@ -3089,7 +3108,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       (id) => !observedProviderIds.has(id) && !persistedIds.has(id),
     );
     visibleIds.forEach((id) => observedProviderIds.add(id));
-    if (unrecordedIds.length === 0 || ownerGeneration === null) return;
+    // Only this computer records on sight: opening another device's page changes nothing there.
+    if (unrecordedIds.length === 0 || ownerGeneration === null || !can('order') || target.kind !== 'local') return;
     void Promise.all(
       unrecordedIds.map((id) =>
         pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [id]),
@@ -3726,6 +3746,27 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [confirmProviderChange, dataOwnerId, ownerGeneration, providers, refetch, removingWithdrawn, t, withdrawnReview],
   );
 
+  /**
+   * Another device finds a custom provider's models itself, as its previous page did: keys and
+   * request headers stay there, so the additions-only merge above cannot run here. Its answer
+   * does not say whether a custom provider's list was fetched, so only a failure is reported.
+   */
+  const handleRefreshRemoteModels = useCallback(
+    async (p: ProviderView) => {
+      if (!beginProviderRefresh(p.id)) return;
+      try {
+        const result = await pageApi.maker.rediscoverModels(p.id);
+        if (result?.ok === false) toast.error(t('settings.providers.models.refreshFailed'));
+      } catch {
+        toast.error(t('settings.providers.models.refreshFailed'));
+      } finally {
+        finishProviderRefresh(p.id);
+        refetch();
+      }
+    },
+    [beginProviderRefresh, finishProviderRefresh, refetch, t],
+  );
+
   /** 内置四家复用 main 已有的 provider-specific 真源刷新，不在 Renderer 复制网络逻辑。 */
   const handleRefreshBuiltinModels = useCallback(
     async (p: ProviderView) => {
@@ -3780,6 +3821,21 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [refetch, t],
   );
 
+  // Another device's list shows routes for display; its form needs the provider's full settings.
+  const editConnection = async (p: ProviderView) => {
+    if (!pageApi.readProvider) {
+      setDialog({ mode: 'edit', config: providerViewToCustomProviderConfig(p) });
+      return;
+    }
+    try {
+      const view = await pageApi.readProvider(p.id);
+      if (!view) throw new Error('NOT_FOUND');
+      setDialog({ mode: 'edit', config: providerViewToCustomProviderConfig(view) });
+    } catch {
+      toast.error(t('cloudSettings.readFailed'));
+    }
+  };
+
   // 详情头部按供应商类型分派(鉴权逻辑与重构前一致)。
   const renderDetailHeader = (p: ProviderView, children: ReactNode): ReactNode => {
     if (isOrganizationManagedProvider(p)) return <ManagedProviderHeader key={p.id} provider={p} children={children} />;
@@ -3824,7 +3880,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         key={p.id}
         provider={p}
         onChanged={refetch}
-        onEdit={() => setDialog({ mode: 'edit', config: providerViewToCustomProviderConfig(p) })}
+        onEdit={() => void editConnection(p)}
         onDelete={() => void handleDelete(p)}
       />
     );
@@ -3837,8 +3893,10 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     ? shareManageRemoteEngine?.engine ?? pluginEngines.find((engine) => engine.providerId === shareManageProviderId) ?? null
     : null;
   const shareManageProvider = shareManageRemote?.provider ?? (shareManageProviderId ? byId.get(shareManageProviderId) ?? null : null);
-  const shareManageDeviceId = shareManageRemoteEngine?.deviceId ?? shareManageRemote?.deviceId;
-  const shareManageDeviceName = shareManageRemoteEngine?.deviceName ?? shareManageRemote?.deviceName;
+  // On another device's page its own providers are that device's.
+  const pageDevice = target.kind === 'remote' ? target : null;
+  const shareManageDeviceId = shareManageRemoteEngine?.deviceId ?? shareManageRemote?.deviceId ?? pageDevice?.deviceId;
+  const shareManageDeviceName = shareManageRemoteEngine?.deviceName ?? shareManageRemote?.deviceName ?? pageDevice?.deviceName;
   const backFromSharing = () => {
     if (shareManageRemote) setSelectedRemoteKey(shareManageRemote.key);
     else if (shareManageRemoteEngine) selectEngine(shareManageRemoteEngine.key);
@@ -3868,7 +3926,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       deviceId={shareManageDeviceId}
       deviceName={shareManageDeviceName}
       initialGroup={shareManageRemote?.group}
-      remoteProvider={shareManageRemote?.provider}
+      remoteProvider={shareManageRemote?.provider ?? (pageDevice ? shareManageProvider ?? undefined : undefined)}
       // 供应商还没加载出来时不判「未开放」；生成链接时 main 会再校验。
       gate={providerShareGate({
         remoteControlEnabled: shareManageDeviceId ? true : remoteControlEnabled,
@@ -4558,6 +4616,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         )}
                         <UnifiedModelList
                           readOnly={!can('modelSettings')}
+                          modelPanel={can('modelPanel')}
                           provider={selectedBorrow.borrowed ? { ...modelsProvider, connected: true } : modelsProvider}
                           onAddSpeechModels={can('speechModels') && providerSpeechSetup(effectiveSelected) ? () => {
                             setSpeechProvider({ provider: effectiveSelected, owner: dataOwnerId, generation: ownerGeneration });
@@ -4602,7 +4661,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                               }
                             : effectiveSelected.source === 'user' && effectiveSelected.id !== MANAGED_LLAMACPP_PROVIDER_ID
                               ? {
-                                  onRefresh: () => void handleRefreshModels(effectiveSelected),
+                                  onRefresh: () => void (target.kind === 'remote'
+                                    ? handleRefreshRemoteModels(effectiveSelected)
+                                    : handleRefreshModels(effectiveSelected)),
                                   refreshing: refreshingProviderId === effectiveSelected.id,
                                   refreshDisabled: refreshingProviderId !== null,
                                 }
@@ -4631,6 +4692,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         )}
                         <UnifiedModelList
                           readOnly={!can('modelSettings')}
+                          modelPanel={can('modelPanel')}
                           key={effectiveSelected.id + ':gemini-images'}
                           provider={{
                             ...geminiImages,
@@ -4734,7 +4796,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             setWizard(null);
             if (reason !== 'connection-failed') toast.error(t('settings.providers.custom.nameSearchUnavailable'));
           } : undefined}
-          showOfficialModelPlugins
+          showOfficialModelPlugins={can('pluginEngines')}
           onOpenPluginPage={(ghostInstanceId) => {
             setWizard(null);
             navigate(

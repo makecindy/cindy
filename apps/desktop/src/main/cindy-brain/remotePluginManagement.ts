@@ -19,7 +19,6 @@ import type {
   PluginMarketQuery,
   PluginMarketPage,
   PluginMarketItem,
-  TaskPluginRecommendationBatch,
 } from '../../shared/pluginMarket.js';
 import { projectInstalledOperationAttribution, type InstalledInstanceFacts } from '../../shared/pluginMarket.js';
 import {
@@ -109,8 +108,6 @@ export interface RemotePluginManagementDeps {
     snapshot(legacyCatalog?: boolean): Promise<PluginMarketSnapshot>;
     query?(input: PluginMarketQuery): Promise<PluginMarketPage>;
     recommendations?(publishers: PluginRecommendationPublishers): Promise<PluginMarketItem[]>;
-    taskRecommendations?(taskId: string): TaskPluginRecommendationBatch | null;
-    muteTaskRecommendation?(taskId: string, pluginId: string, assertCurrent: () => void): Promise<void>;
     detail(id: string): Promise<PluginMarketDetail>;
     install(
       id: string,
@@ -427,24 +424,6 @@ export class RemotePluginManagement {
     this.prune();
     const input = request.input ?? {};
     const result = (value: unknown): RemoteActionInvokeResponse => ({ effects: [], result: value });
-    if (request.actionId === 'management:task-recommendations' || request.actionId === 'management:mute-task-recommendation') {
-      const market = this.deps.market;
-      if (!market?.taskRecommendations || !market.muteTaskRecommendation) {
-        throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Task plugin recommendations unavailable');
-      }
-      const current = this.deps.capture(peer);
-      const assertCurrent = () => { if (!current()) return unavailable(); };
-      assertCurrent();
-      const taskId = str(input.taskId, 256);
-      if (request.actionId === 'management:task-recommendations') {
-        if (Object.keys(input).some(k => k !== 'taskId')) return invalid();
-        return result(market.taskRecommendations(taskId));
-      }
-      if (Object.keys(input).some(k => k !== 'taskId' && k !== 'pluginId')) return invalid();
-      await market.muteTaskRecommendation(taskId, str(input.pluginId, 64), assertCurrent);
-      assertCurrent();
-      return result(null);
-    }
     if (request.actionId.startsWith('management:publish-')) return result(await this.publish(peer, request));
     if (request.actionId === 'management:ui-consent') {
       if (Object.keys(input).length) return invalid();
