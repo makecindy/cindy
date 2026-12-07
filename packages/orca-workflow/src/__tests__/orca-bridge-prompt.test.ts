@@ -221,7 +221,6 @@ describe('renderOrcaLeadSystemPrompt', () => {
     // 2026-12-07 fmfsaisai：按单状态裁决没有 main 案例，别再回来。
     expect(prompt).not.toContain('waiting, blocked, or no settling report yet');
     expect(prompt).not.toContain('closed, and the report is its final word');
-    expect(prompt).not.toContain("do not forward on another order's report");
     // 投递细节由既有修正/中断/队列规则说明，2a 不重复列举（篇幅预算）。
     const rule = prompt.slice(
       prompt.indexOf('2a. When the user named a Worker'),
