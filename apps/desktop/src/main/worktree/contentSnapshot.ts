@@ -236,6 +236,7 @@ export async function presentFilesMatchSnapshotTree(
   worktreePath: string,
   tree: string,
   allowExtraFile?: (relative: string) => Promise<boolean>,
+  requireComplete = false,
 ): Promise<boolean> {
   return withTemporaryIndex(async (extraEnv) => {
     await gitExec(['read-tree', tree], worktreePath, { extraEnv });
@@ -243,7 +244,7 @@ export async function presentFilesMatchSnapshotTree(
     const { stdout: changed } = await gitExec(['diff-files', '--name-status', '-z'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
     const fields = changed.split('\0').filter(Boolean);
     for (let index = 0; index < fields.length; index += 2) {
-      if (fields[index] !== 'D') return false;
+      if (requireComplete || fields[index] !== 'D') return false;
     }
     const { stdout: extra } = await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
     for (const entry of extra.split('\0')) {

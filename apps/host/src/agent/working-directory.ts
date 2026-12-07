@@ -12,6 +12,8 @@ import {
   findSimilarWorkingDirectory, mkdirWorkingDirectory, realpathWorkingDirectory, statWorkingDirectory,
 } from '../../../desktop/src/main/workdir-probe-host/index.ts';
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
+import { readRecycleRecordById } from '../../../desktop/src/main/worktree/recycleJournal.js';
+import { physicalWorktreeKey, worktreeResourceId } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { isCindyMakeWorktreePath } from '../../../desktop/src/main/cindy-make/sourcePaths.ts';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
@@ -28,11 +30,8 @@ type Stat = Parameters<typeof createWorkingDirectoryPreflight>[0]['statWorkingDi
  * a recovery directory, and the next send carries the recovery note once.
  *
  * Two ports differ:
- * - Managed worktree readiness: the desktop restores a missing worktree with Git and turns to a
- *   recovery directory only when it cannot (`gone`). The Host does not restore worktrees: a managed
- *   worktree directory that exists is ready, anything else is `retry`, so the send fails as it did
- *   before. The Host must not answer `gone` until worktree restoration is on the Host: that would move
- *   the task to a recovery directory where the desktop would have restored the worktree.
+ * - Managed worktree readiness: Desktop may restore before sending. Host sends do not restore;
+ *   an interrupted recycle or restore must be resolved explicitly before sending can continue.
  * - A Cindy Make workspace is refused, as the Host refuses Cindy Make input.
  * A missing directory is logged; the send's failure (`WORKDIR_MISSING`) reaches the client as before.
  */
@@ -62,9 +61,21 @@ export function createHostWorkingDirectory(deps: {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support managed product tasks');
     },
     getManagedWorktreeBasePath,
-    getManagedWorktreeReadinessForSession: async (_sessionId, workingDir) => {
-      try { return (await fs.stat(workingDir)).isDirectory() ? 'ready' : 'retry'; }
-      catch { return 'retry'; }
+    getManagedWorktreeReadinessForSession: async (sessionId, workingDir) => {
+      const normalized = path.resolve(workingDir);
+      const baseRepo = getManagedWorktreeBasePath(normalized.replace(/\\/g, '/'));
+      if (!baseRepo) return 'retry';
+      const [container, name] = path.relative(baseRepo, normalized).split(path.sep);
+      try {
+        if (!(await fs.stat(workingDir)).isDirectory()) return 'retry';
+        const key = await physicalWorktreeKey(path.join(baseRepo, container, name));
+        const record = await readRecycleRecordById(worktreeResourceId(key));
+        if (record?.meta.sessionId === sessionId
+          && (record.phase === 'removing' || record.phase === 'removed' || record.phase === 'restoring')) return 'retry';
+        return 'ready';
+      } catch {
+        return 'retry';
+      }
     },
     findSimilarDirOnDisk: dir => findSimilarWorkingDirectory(dir).catch((error) => {
       if (isUnavailableFilesystemError(error)) throw error;

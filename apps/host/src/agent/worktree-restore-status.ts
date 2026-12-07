@@ -75,7 +75,7 @@ async function readRestoreRegistry(profile: string): Promise<WorktreeMeta[]> {
   return [];
 }
 
-async function readJournal(profile: string, checkoutKey: string, sessionId: string) {
+async function readJournal(profile: string, checkoutKey: string, sessionId: string, currentOnly = false) {
   const journal = path.join(profile, 'worktree-recycle');
   if (!(await directoryExists(journal))) return null;
   const id = worktreeResourceId(checkoutKey);
@@ -100,6 +100,8 @@ async function readJournal(profile: string, checkoutKey: string, sessionId: stri
       return data.toString('utf8');
     },
     async history() {
+      // A historical record may share this resource ID with a newer session's journal.
+      if (currentOnly) return [];
       const history = path.join(journal, 'history');
       if (!(await directoryExists(history))) return [];
       const names: string[] = [];
@@ -121,10 +123,17 @@ interface RestoreReadScope {
 }
 
 export async function readHostWorktreeRestoreStatus(
-  profileDir: string, sessionId: string, { scope, owner, budget, checkoutAdmission }: RestoreReadScope,
+  profileDir: string, sessionId: string, input: RestoreReadScope,
 ): Promise<WorktreeRestoreStatus> {
+  return (await readHostWorktreeRestorePlan(profileDir, sessionId, input)).status;
+}
+
+export async function readHostWorktreeRestorePlan(
+  profileDir: string, sessionId: string, { scope, owner, budget, checkoutAdmission }: RestoreReadScope,
+  forWrite = false,
+): Promise<{ status: WorktreeRestoreStatus; record?: Awaited<ReturnType<typeof readJournal>> }> {
   const row = scope.sessions.get(sessionId);
-  if (!row) return { state: 'no-worktree' };
+  if (!row) return { status: { state: 'no-worktree' } };
   const profile = await boundProbe(profileDir, budget, () => realpath(profileDir));
   let registry: WorktreeMeta[];
   try {
@@ -132,14 +141,14 @@ export async function readHostWorktreeRestoreStatus(
   } catch (error) {
     if (isIpcError(error)) throw error;
     // Desktop treats an unreadable registry as an unavailable session binding.
-    return { state: 'no-worktree' };
+    return { status: { state: 'no-worktree' } };
   }
   const registered = registry.find(meta => meta.sessionId === sessionId && ownsWorktreeMeta(meta, scope, owner)) ?? null;
   const worktree = registered?.path ?? row.worktreePath;
-  if (!worktree || !path.isAbsolute(worktree) || worktree.split(/[\\/]/).includes('..')) return { state: 'no-worktree' };
+  if (!worktree || !path.isAbsolute(worktree) || worktree.split(/[\\/]/).includes('..')) return { status: { state: 'no-worktree' } };
   const normalized = path.resolve(worktree);
   const parsed = parseManagedWorktreePath(normalized);
-  if (!parsed) return { state: 'no-worktree' };
+  if (!parsed) return { status: { state: 'no-worktree' } };
 
   const ownedRepo = await resolveOwnedDirectory(parsed.baseRepo, scope);
   if (!ownedRepo) {
@@ -152,7 +161,7 @@ export async function readHostWorktreeRestoreStatus(
       return boundProject === parsed.baseRepo || !(await directoryExists(boundProject));
     });
     if (missingBoundProject) {
-      return { state: 'gone', worktreePath: worktree };
+      return { status: { state: 'gone', worktreePath: worktree } };
     }
     denied();
   }
@@ -205,6 +214,10 @@ export async function readHostWorktreeRestoreStatus(
   const attached = exists ? await inspectHead(checkout, primary.common) : null;
   if (attached?.common && !primary.common) denied();
   let gitReady: Promise<void> | undefined;
+  if (forWrite) {
+    if (!primary.head) denied();
+    await (gitReady = assertReadOnlyGitReady(repo, budget));
+  }
   const runGit: typeof gitExec = async (args) => {
     budget.signal?.throwIfAborted();
     if (!primary.head) throw new Error('Missing readable repository metadata');
@@ -212,6 +225,7 @@ export async function readHostWorktreeRestoreStatus(
     return readOnlyGitExec(args, repo, budget, { maxBuffer: 4 * 1024 * 1024 });
   };
 
+  let record: Awaited<ReturnType<typeof readJournal>> = null;
   const plan = await getWorktreeRestorePlan(sessionId, {
     getRegisteredWorktree: () => registered,
     readSessionBinding: async () => row,
@@ -219,9 +233,15 @@ export async function readHostWorktreeRestoreStatus(
     pathExists: async value => value === worktree ? exists : true,
     pathIsDirectory: async () => exists,
     async readRecycleRecord() {
-      const record = await boundProbe(profile, budget, () => readJournal(profile, checkout, sessionId));
+      record = await boundProbe(profile, budget, () => readJournal(profile, checkout, sessionId, forWrite));
       if (record && (!ownsWorktreeMeta(record.meta, scope, owner) ||
           (path.relative(record.meta.path, worktree) !== '' && path.relative(record.meta.path, checkout) !== ''))) denied();
+      if (forWrite && record) {
+        const savedRepo = await boundProbe(record.meta.baseRepo, budget, () => realpath(record!.meta.baseRepo));
+        if (path.relative(repo, savedRepo) !== '') denied();
+        const snapshot = record.snapshot;
+        if (snapshot && (typeof snapshot.ref !== 'string' || !snapshot.ref.startsWith(`refs/cindy/worktree-recovery/${record.id}/`))) denied();
+      }
       return record;
     },
     async refExists(_baseRepo, ref) {
@@ -234,5 +254,5 @@ export async function readHostWorktreeRestoreStatus(
     readAttachedWorktreeBranch: async () => attached?.head?.branch ?? null,
     warn() {},
   });
-  return plan.status;
+  return { status: plan.status, record };
 }

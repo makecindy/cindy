@@ -3064,6 +3064,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     getSshRuntime: () => hostSsh,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
+    worktreeRestoreWrite: taskWriteAdmission,
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
       ...taskWriteAdmission,

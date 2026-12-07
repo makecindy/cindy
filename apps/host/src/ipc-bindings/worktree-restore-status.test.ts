@@ -22,16 +22,20 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js'
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
-import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { captureWorktreeContent, SNAPSHOT_REF_PREFIX } from '../../../desktop/src/main/worktree/contentSnapshot.js';
 import { snapshotRefForSession } from '../../../desktop/src/main/worktree/dirty.js';
 import { newRecycleRecord } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
+import { createHostWorkingDirectory } from '../agent/working-directory.js';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createWebAuth } from '../web-auth.mjs';
 import { gitWorktreeIpcBindings } from './git-worktree.js';
+import { holdError } from '../agent/profile-hold.js';
 
 const CHANNEL = 'worktree:restore-status';
 const OWNER = 'restore-a';
@@ -66,8 +70,11 @@ async function fixture(context: TestContext) {
   git('worktree', 'add', '-b', 'cindy/live', live);
   git('branch', 'xdt/missing');
   configureUserDataDir(profile);
+  configureAppDataDir(path.join(root, 'app-data'));
+  commitVolatileAppSession('cloud', OWNER);
+  t.after(() => commitVolatileAppSession('signed-out'));
 
-  const db = new Database(path.join(profile, 'fixture.sqlite'));
+  const db = new Database(path.join(profile, `cindy-${OWNER}.db`));
   t.after(() => db.close());
   db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
   db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
@@ -82,17 +89,23 @@ async function fixture(context: TestContext) {
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   setCurrentDbClient(client, OWNER);
   t.after(() => clearCurrentDbClient(client));
-  let owner = { dataOwnerId: OWNER, ownerGeneration: 1, canEnterApp: true };
+  let owner = { ...getActiveDataOwnerPushStamp(), canEnterApp: true };
+  let held = true;
+  let holdGeneration = 0;
+  const assertWritable = () => {
+    if (held) throw holdError('Fixture profile is held');
+  };
   const lifecycle = createHostWorktreeLifecycle(profile);
   const bindings = gitWorktreeIpcBindings({ getWorktree: () => lifecycle,
     isOwnerCurrent: current => current.dataOwnerId === owner.dataOwnerId && current.ownerGeneration === owner.ownerGeneration,
-    isOwnerBoundaryPending: () => false });
+    isOwnerBoundaryPending: () => false,
+    worktreeRestoreWrite: { assertWritable, profileHoldGeneration: () => holdGeneration } });
   const instanceId = 'restore-status-fixture';
   const token = 'synthetic-local-api-token';
   const outcomes: string[] = [];
   const ipcRoute = createHostIpcRoute({
     instanceId, bindings, entries: HOST_IPC_FAMILIES['git-worktree'], readOwnerStamp: () => owner,
-    assertWritable: () => assert.fail('held profile admitted a write'), log: event => outcomes.push(event.outcome),
+    assertWritable, log: event => outcomes.push(event.outcome),
   });
   const server = createHostServer({ instanceId, token, probe: () => ({}), isOwnerReady: () => true,
     ipcRoute, webAuth: createWebAuth(), events: createEventHub(), getAuthState: () => owner });
@@ -116,6 +129,11 @@ async function fixture(context: TestContext) {
   });
   const contract = findHostIpcEntry(CHANNEL)!;
   const invoke = (id: unknown) => proxy.invoke(contract, [id]);
+  const restore = (id: string) => {
+    const entry = findHostIpcEntry('worktree:restore-for-session');
+    assert.ok(entry, 'desktop-local Host restore contract');
+    return proxy.invoke(entry, [id]);
+  };
   const meta = (id: string, checkout: string) => ({
     sessionId: id, name: path.basename(checkout), path: checkout, baseRepo: repo,
     branch: id === 'live' ? 'cindy/live' : 'xdt/missing', sourceBranch: 'main', createdAt: '2026-12-07T00:00:00.000Z',
@@ -127,12 +145,75 @@ async function fixture(context: TestContext) {
   const record = await newRecycleRecord(meta('missing', missing));
   const saved = { ...record, phase: 'removed',
     snapshot: { head: git('rev-parse', 'HEAD'), ref: snapshotRefForSession('missing'), untracked: true } };
-  return { root, repo, profile, journal, live, missing, git, invoke, bindPath, add, registry, writeRegistry, saved, client,
+  return { root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, registry, writeRegistry, saved, client,
     routeResult: () => received, outcomes,
     changes: () => db.prepare('SELECT total_changes()').pluck().get(),
+    setHeld: (value: boolean) => { held = value; holdGeneration++; },
+    archive: (id: string) => db.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(id),
     switchOwner: (id: string) => { owner = { dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1, canEnterApp: true }; },
     replaceDb: () => setCurrentDbClient(client, OWNER) };
 }
+
+test('desktop-local Host recovery preserves a blocked snapshot and restores draft bytes on retry', async t => {
+  const f = await fixture(t);
+  const tracked = path.join(f.live, 'tracked.txt');
+  fs.writeFileSync(tracked, 'staged version\n');
+  f.git('-C', f.live, 'add', 'tracked.txt');
+  fs.writeFileSync(tracked, 'working version\n');
+  fs.writeFileSync(path.join(f.live, 'draft.txt'), 'untracked draft\n');
+  const record = await newRecycleRecord({ ...f.saved.meta, sessionId: 'live', name: 'live', path: f.live, branch: 'cindy/live' });
+  const ref = `${SNAPSHOT_REF_PREFIX}${record.id}/b9141b92-3d8e-4e12-a1b9-721a78fac53e`;
+  const snapshot = await captureWorktreeContent(f.live, ref, { includeUntracked: true });
+  f.git('worktree', 'remove', '--force', f.live);
+  f.archive('live');
+  fs.mkdirSync(f.journal);
+  const journal = path.join(f.journal, `${record.id}.json`);
+  const saved = JSON.stringify({ ...record, phase: 'removed', snapshot });
+  fs.writeFileSync(journal, saved);
+  assert.deepEqual(await f.invoke('live'), { state: 'restorable', worktreePath: f.live, hasSnapshot: true });
+
+  await assert.rejects(async () => f.restore('live'), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.readFileSync(journal, 'utf8'), saved);
+  assert.equal(fs.existsSync(f.live), false);
+  f.setHeld(false);
+  const blocker = path.join(f.root, 'branch-in-use');
+  f.git('worktree', 'add', blocker, 'cindy/live');
+  assert.deepEqual(await f.restore('live'), { ok: false, reason: 'git-error' });
+  assert.equal(f.git('rev-parse', '--verify', ref), snapshot.commit);
+  assert.equal(JSON.parse(fs.readFileSync(journal, 'utf8')).snapshot.ref, ref);
+  assert.equal(fs.existsSync(f.live), true);
+  const { checkWorkDirExists } = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [f.live],
+    listActiveSessions: () => [],
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  assert.equal(await checkWorkDirExists('live', f.live, 'codex'), false);
+
+  f.git('worktree', 'remove', blocker);
+  assert.deepEqual(await f.restore('live'), { ok: true, snapshotApplied: true });
+  assert.equal(await checkWorkDirExists('live', f.live, 'codex'), true);
+  assert.equal(fs.readFileSync(tracked, 'utf8'), 'working version\n');
+  assert.equal(f.git('-C', f.live, 'show', ':tracked.txt'), 'staged version');
+  assert.equal(fs.readFileSync(path.join(f.live, 'draft.txt'), 'utf8'), 'untracked draft\n');
+  assert.deepEqual(await f.invoke('live'), { state: 'present', worktreePath: f.live, hasSnapshot: false });
+  assert.throws(() => f.git('rev-parse', '--verify', ref));
+  const before = fingerprint(f.root);
+  const changes = f.changes();
+  assert.deepEqual(await f.restore('live'), { ok: true, snapshotApplied: true });
+  assert.deepEqual(fingerprint(f.root), before);
+  assert.equal(f.changes(), changes);
+});
+
+test('local Host leaves a legacy snapshot available for embedded Desktop recovery', async t => {
+  const f = await fixture(t);
+  f.setHeld(false);
+  const ref = snapshotRefForSession('missing');
+  f.git('update-ref', ref, 'HEAD');
+  assert.deepEqual(await f.invoke('missing'), { state: 'restorable', worktreePath: f.missing, hasSnapshot: true });
+  const before = fingerprint(f.root);
+  await assert.rejects(async () => f.restore('missing'), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.deepEqual(fingerprint(f.root), before);
+});
 
 test('hold reads match the desktop planner and do not repair the registry, Git, journal or SQLite', async t => {
   const f = await fixture(t);

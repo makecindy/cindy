@@ -1,10 +1,7 @@
 /**
  * Host IPC bindings for the `git-worktree` registry family:
- * Every channel here reads Git and Worktree state for one owner database. None of them writes:
- * the historical PR-ref backfill and every worktree mutation stay on their desktop paths until a
- * later batch carries the write guards. Reads therefore also work while the profile is held, and
- * every Git child runs in the read-only contract (no optional locks, no trust repair, no lazy
- * fetch, no object writes).
+ * Reads use one owner database and remain available while the profile is held. Recorded
+ * worktree recovery is a separate write, checked against the same owner and profile lease.
  */
 
 import path from 'node:path';
@@ -32,8 +29,10 @@ import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
 import { isDirectManagedWorktreeChild } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
+import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import type { WorktreeRestoreResult } from '../../../desktop/src/main/worktree/restore.js';
 import type { DetectCwdResp, ListBranchesResp } from '../../../desktop/src/main/worktree/types.js';
 import type { WorktreeRemovalPreview } from '../../../desktop/src/shared/worktreeRecycle.js';
 import type { WorktreeCleanupCandidate, WorktreeCleanupCandidatesResponse, WorktreeRepoStorageOverview, WorktreeStorageOverviewResponse, WorkspaceClutterSummary } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
@@ -61,6 +60,7 @@ export interface GitWorktreeLifecycleReads {
   listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null): Promise<HostWorktreeMeta[]>;
   browse: HostWorktreeLifecycle['browse'];
   restoreStatus: HostWorktreeLifecycle['restoreStatus'];
+  restoreForSession: HostWorktreeLifecycle['restoreForSession'];
   branchSyncStatus(request: BranchSyncRequest, options: HostBranchSyncReadOptions): Promise<BranchSyncStatus>;
 }
 
@@ -68,6 +68,7 @@ export interface GitWorktreeDeps {
   /** Lazily created Host worktree lifecycle (ports + store) shared with the agent runtime. */
   getWorktree(): GitWorktreeLifecycleReads;
   listWorktreeProvisioning?(): WorktreeProvisioningSnapshot[];
+  worktreeRestoreWrite?: { assertWritable(): void; profileHoldGeneration(): number };
   isOwnerCurrent?(stamp: HostIpcHandlerContext['owner']): boolean;
   isOwnerBoundaryPending?(): boolean;
 }
@@ -155,6 +156,9 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       hasWorktree: 'required', dirty: 'required', state: 'optional', orphanRebaseHead: 'optional',
       unmerged: 'optional',
     } satisfies ResultFields<Omit<WorktreeRemovalPreview, 'canDiscardChanges'>>,
+  },
+  'worktree:restore-for-session': {
+    result: { ok: 'required', snapshotApplied: 'optional', reason: 'optional' } satisfies ResultFields<Omit<WorktreeRestoreResult, 'detail'>>,
   },
   'worktree:restore-status': {
     'result|0': { state: 'required' },
@@ -572,6 +576,39 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
       return deps.getWorktree().browse.workspaceClutterSummary(scan.root, scan.input);
     }),
+    'worktree:restore-for-session': async (args, ctx) => {
+      try {
+        return await read(ctx, async admission => {
+          const sessionId = requireSessionId(args[0]);
+          const write = deps.worktreeRestoreWrite;
+          if (!write) throwIpcError('PRECONDITION_FAILED', 'Worktree restore is unavailable');
+          const generation = write.profileHoldGeneration();
+          const assertWritable = () => {
+            assertCurrent(ctx);
+            if (getCurrentDbClientSnapshot() !== admission.client) {
+              throwIpcError('OWNER_CHANGED', 'Worktree restore belongs to an inactive account');
+            }
+            write.assertWritable();
+            if (write.profileHoldGeneration() !== generation) {
+              throwIpcError('PRECONDITION_FAILED', 'Profile write access changed during worktree restore');
+            }
+          };
+          assertWritable();
+          const worktree = deps.getWorktree();
+          // Same task-before-resource order as a Host task update or delete.
+          return withSendToSessionLock(sessionId, () => worktree.restoreForSession(sessionId, async () => {
+            assertWritable();
+            const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+            if (scope.sessions.get(sessionId)?.status === 'deleted') scope.sessions.delete(sessionId);
+            return { scope, owner: admission.owner, budget: budgetFor(ctx),
+              checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry) };
+          }, assertWritable, ctx.signal), () => 'worktree-restore', ctx.signal);
+        });
+      } catch (error) {
+        if (isIpcError(error) && error.code === 'OWNER_CHANGED') throw new HostIpcOwnerScopeChangedError();
+        throw error;
+      }
+    },
     'worktree:restore-status': async (args, ctx) => {
       try {
         return await read(ctx, async (admission) => {

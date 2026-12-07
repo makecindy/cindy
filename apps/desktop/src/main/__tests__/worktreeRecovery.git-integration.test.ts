@@ -367,7 +367,13 @@ process.stdin.on('end', () => process.exit(0));
       expect(await git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
       if (change === 'resume') {
         expect(await git(meta.path, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${meta.branch}`);
-        expect((await readRecycleRecord(meta.path))?.multiboxRestore).toBeUndefined();
+        const restored = (await readRecycleRecord(meta.path))!;
+        expect(restored.multiboxRestore).toBeUndefined();
+        expect(await fs.readFile(path.join(meta.path, '.multibox.toml'), 'utf8')).toBe('[carry]\n');
+        await git(repo, 'update-ref', restored.snapshot!.ref, restored.snapshot!.commit);
+        await writeRecycleRecord({ ...restored, phase: 'restoring', multiboxRestore: true });
+        expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+        expect((await readRecycleRecord(meta.path))?.phase).toBe('restored');
       } else {
         expect(await git(repo, 'rev-parse', record.snapshot!.ref)).toBe(record.snapshot!.commit);
         expect((await readRecycleRecord(meta.path))?.phase).toBe('restoring');
@@ -1344,8 +1350,16 @@ process.stdin.on('end', () => process.exit(0));
     expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('base\n');
     const restored = (await readRecycleRecord(meta.path, meta.sessionId))!;
     expect(restored.phase).toBe('restored');
-    // A crash after registry persistence leaves the previous restoring journal on disk.
+    // A crash after registry persistence leaves the previous restoring journal and ref on disk.
+    await git(repo, 'update-ref', restored.snapshot!.ref, restored.snapshot!.commit);
     await writeRecycleRecord({ ...restored, phase: 'restoring', discardedSnapshot: record.discardedSnapshot });
+    const restoredFile = path.join(meta.path, 'tracked.txt');
+    await fs.writeFile(restoredFile, 'edited after recovery\n');
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(false);
+    expect(await fs.readFile(restoredFile, 'utf8')).toBe('edited after recovery\n');
+    expect(await git(repo, 'rev-parse', restored.snapshot!.ref)).toBe(restored.snapshot!.commit);
+    expect((await readRecycleRecord(meta.path, meta.sessionId))?.phase).toBe('restoring');
+    await fs.writeFile(restoredFile, 'base\n');
     expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
     await requestWorktreeRecycle(meta.sessionId, [meta.path]);
     expect((await readRecycleRecord(meta.path))?.generation).toBe(restored.restoredGeneration);

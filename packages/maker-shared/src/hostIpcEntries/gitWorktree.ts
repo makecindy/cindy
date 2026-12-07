@@ -3,10 +3,8 @@ import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 /**
  * Git context and Worktree state reads.
  *
- * Every channel here is a read: the window needs the current HEAD, the session's resolved
- * working directory, Worktree metadata, restore state or branch sync counters, and none of them
- * changes user data. Writes (create/checkout/sync/restore/cleanup) stay on their desktop-only
- * channels until a later batch carries their guards.
+ * The window reads Git and worktree state through the Host. Recorded worktree recovery
+ * is the only write in this family; it uses the same local audience and an explicit write contract.
  */
 
 const text = { type: 'string' } as const;
@@ -179,6 +177,10 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     interruptedOnRestart: optional(boolean),
   })) },
   { ...read, channel: 'worktree:removal-preview', params: [sessionId], result: removalPreview },
+  { ...read, channel: 'worktree:restore-for-session', access: 'write', timeoutMs: 300_000,
+    awaitsAcceptedWork: true, params: [sessionId], result: object({
+      ok: boolean, snapshotApplied: optional(boolean), reason: optional(choice('gone', 'no-worktree', 'git-error')),
+    }) },
   { ...read, channel: 'worktree:restore-status', params: [sessionId], result: {
     type: 'oneOf', variants: [
       object({ state: choice('no-worktree') }),

@@ -287,6 +287,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'worktree:list-branches': 'f41e381617158713',
   'worktree:provisioning:list': '597de952ca8913bd',
   'worktree:removal-preview': '2c95f09037da777c',
+  'worktree:restore-for-session': '6daa9aece805ee56',
   'worktree:restore-status': 'e38a96ac12e9e491',
   'worktree:storage-overview': 'f0e75df7575604b9',
   'worktree:suggest-name': '83b05349920f86ac',
