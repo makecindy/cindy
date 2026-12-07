@@ -24,6 +24,7 @@ const harness = vi.hoisted(() => ({
   untrustedSend: vi.fn(),
   destroyedSend: vi.fn(),
   assertTrusted: vi.fn(),
+  guardTrustedIpcOn: vi.fn((..._args: unknown[]) => true),
   sharedLegacyExclusive: true,
   sharedLegacyExclusiveChecks: 0,
   legacyClaimOwner: 'current' as 'current' | 'other' | 'missing',
@@ -93,6 +94,7 @@ vi.mock('../logger.js', () => ({
 
 vi.mock('../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: (...args: unknown[]) => harness.assertTrusted(...args),
+  guardTrustedAppRendererIpcOnEvent: (...args: unknown[]) => harness.guardTrustedIpcOn(...args),
   isTrustedAppRendererWindow: (w: { appContent?: boolean; isDestroyed: () => boolean }) =>
     w.appContent === true && !w.isDestroyed() && !harness.navigated,
 }));
@@ -188,6 +190,8 @@ describe('sidebarSettingsStore', () => {
     harness.untrustedSend.mockReset();
     harness.destroyedSend.mockReset();
     harness.assertTrusted.mockReset();
+    harness.guardTrustedIpcOn.mockReset();
+    harness.guardTrustedIpcOn.mockReturnValue(true);
     harness.sharedLegacyExclusive = true;
     harness.sharedLegacyExclusiveChecks = 0;
     harness.legacyClaimOwner = 'current';
@@ -552,13 +556,14 @@ describe('sidebarSettingsStore', () => {
     expect(fs.existsSync(markerPath)).toBe(false);
   });
 
-  it('rejects an untrusted Renderer before touching the legacy owner marker', () => {
-    harness.assertTrusted.mockImplementationOnce(() => {
-      throw new Error('untrusted renderer');
-    });
+  // 回归：sidebar-settings 的两个 sendSync 通道拒绝非可信/销毁期调用时不向主进程抛
+  // uncaughtException，且必须回写 event.returnValue = null 避免渲染进程永久挂死。
+  it('rejects an untrusted Renderer on sendSync channels with null returnValue and no marker write', () => {
+    harness.guardTrustedIpcOn.mockReturnValueOnce(false).mockReturnValueOnce(false);
     const markerPath = path.join(harness.root, sidebarTesting.LEGACY_RENDERER_OWNER_MARKER_FILE);
 
-    expect(() => claimLegacyRendererOwner()).toThrow('untrusted renderer');
+    expect(claimLegacyRendererOwner()).toBeNull();
+    expect(loadSnapshot()).toBeNull();
     expect(fs.existsSync(markerPath)).toBe(false);
   });
 

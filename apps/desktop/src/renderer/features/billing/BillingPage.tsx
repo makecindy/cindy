@@ -45,9 +45,11 @@ import {
   type BillingPaymentOrder,
   type BillingPaymentHistory,
   type BillingPaymentHistoryRecord,
+  type BillingRefundRequest,
   type BillingPendingPlanChange,
   type BillingPurchasedGiftCard,
   type BillingSubscription,
+  type BillingTaxInvoice,
 } from '../../../shared/billing';
 import type {
   ModelAccessBalance,
@@ -70,6 +72,8 @@ import { GiftCardPurchaseDialog } from './GiftCardPurchaseDialog';
 import { GiftCardEmailDialog } from './GiftCardEmailDialog';
 import { GiftCardPurchasedDialog } from './GiftCardPurchasedDialog';
 import { GiftCardRedeemDialog } from './GiftCardRedeemDialog';
+import { isActiveRefundRequest, RefundRequestDialog } from './RefundRequestDialog';
+import { isActiveTaxInvoice, TaxInvoiceDialog } from './TaxInvoiceDialog';
 import { giftCardOffersOf } from './giftCardPurchase';
 import { PurchasedGiftCardsCard } from './PurchasedGiftCardsCard';
 import { usePurchasedGiftCards } from './usePurchasedGiftCards';
@@ -81,6 +85,7 @@ import {
   type PlanChangeCandidate,
 } from './PlanChangeDialog';
 import { isGiftCardCheckout, useBillingCheckout } from './useBillingCheckout';
+import { useBillingRequestEmail } from './useBillingRequestEmail';
 import { usePlanChange, type PlanChangeSettledKind } from './usePlanChange';
 import { SETTINGS_SECTION_TITLE_CLASS, SettingsPageHeader } from '@/components/ui/settings-rows';
 import appI18n from 'i18next';
@@ -128,6 +133,34 @@ function maskedOrderId(orderId: string): string {
   if (orderId.length <= 2) return '*'.repeat(orderId.length);
   const visibleEdgeLength = Math.min(8, Math.floor((orderId.length - 1) / 2));
   return `${orderId.slice(0, visibleEdgeLength)}****${orderId.slice(-visibleEdgeLength)}`;
+}
+
+function isCurrentTaxInvoice(
+  candidate: BillingTaxInvoice | null | undefined,
+  current: BillingTaxInvoice | null | undefined,
+): candidate is BillingTaxInvoice {
+  // Both timestamps are validated as canonical UTC ISO strings in main.
+  return Boolean(candidate && (!current || candidate.updatedAt >= current.updatedAt));
+}
+
+function mergeTaxInvoice(order: BillingPaymentHistoryRecord, candidate?: BillingTaxInvoice | null) {
+  return isCurrentTaxInvoice(candidate, order.taxInvoice) && candidate !== order.taxInvoice
+    ? { ...order, taxInvoice: candidate }
+    : order;
+}
+
+function latestRefundRequest(
+  previous: BillingRefundRequest | null | undefined,
+  incoming: BillingRefundRequest | null | undefined,
+) {
+  if (!previous) return incoming;
+  if (!incoming) return previous;
+  // Match the server's latest-application order, then compare versions of the same application.
+  if (incoming.createdAt !== previous.createdAt) {
+    return incoming.createdAt > previous.createdAt ? incoming : previous;
+  }
+  if (incoming.id !== previous.id) return incoming.id > previous.id ? incoming : previous;
+  return incoming.updatedAt >= previous.updatedAt ? incoming : previous;
 }
 
 function decimalParts(value: string): { value: bigint; scale: number } | null {
@@ -293,6 +326,7 @@ export function BillingPage() {
       key={`billing:${dataOwnerId ?? 'none'}`}
       accountId={dataOwnerId}
       accountName={user?.name ?? null}
+      accountEmail={user?.email ?? null}
     />
   );
 }
@@ -300,10 +334,13 @@ export function BillingPage() {
 export function BillingSettingsSection({
   accountId,
   accountName = null,
+  accountEmail = null,
 }: {
   accountId: string | null;
   /** 账号昵称，礼品卡署名默认用它。 */
   accountName?: string | null;
+  /** 账号邮箱，自助开票默认预填接收邮箱。 */
+  accountEmail?: string | null;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -330,8 +367,11 @@ export function BillingSettingsSection({
   }>({ records: [], nextCursor: null, previousCursors: [] });
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [ordersError, setOrdersError] = useState(false);
-  const ordersGenerationRef = useRef(0);
-  const ordersRequestRef = useRef<{ cursor?: string; previousCursors: (string | undefined)[] }>({ previousCursors: [] });
+  const ordersRequestRef = useRef<{
+    cursor?: string;
+    previousCursors: (string | undefined)[];
+    invoiceChanges?: Map<string, BillingTaxInvoice>;
+  }>({ previousCursors: [] });
   const [subscriptionDialogOpen, setSubscriptionDialogOpen] = useState(false);
   const [topupDialogOpen, setTopupDialogOpen] = useState(false);
   const [giftCardDialog, setGiftCardDialog] = useState<{ open: boolean; code: string | null }>({
@@ -450,22 +490,39 @@ export function BillingSettingsSection({
   }, []);
 
   const loadOrders = useCallback(async (cursor?: string, previousCursors: (string | undefined)[] = []) => {
-    const generation = ++ordersGenerationRef.current;
-    ordersRequestRef.current = { cursor, previousCursors };
+    // Only the active read collects write receipts that arrive while it is pending.
+    const invoiceChanges = new Map<string, BillingTaxInvoice>();
+    const request = { cursor, previousCursors, invoiceChanges };
+    ordersRequestRef.current = request;
     setLoadingOrders(true);
     setOrdersError(false);
     try {
       const list = await billingApi.listPaymentHistory(ORDER_HISTORY_LIMIT, cursor);
-      if (generation !== ordersGenerationRef.current) return;
-      setOrderHistory({ ...list, cursor, previousCursors });
+      if (ordersRequestRef.current !== request) return;
+      setOrderHistory((current) => ({
+        ...list,
+        records: list.records.map((order) => {
+          const displayed = current.records.find(({ recordId }) => recordId === order.recordId);
+          return mergeTaxInvoice(mergeTaxInvoice({
+            ...order,
+            refundRequest: latestRefundRequest(displayed?.refundRequest, order.refundRequest),
+          }, displayed?.taxInvoice), invoiceChanges.get(order.recordId));
+        }),
+        ...(invoiceChanges.size > 0 && { taxInvoiceSupported: true }),
+        cursor,
+        previousCursors,
+      }));
     } catch {
-      if (generation === ordersGenerationRef.current) setOrdersError(true);
+      if (ordersRequestRef.current === request) setOrdersError(true);
     } finally {
-      if (generation === ordersGenerationRef.current) setLoadingOrders(false);
+      if (ordersRequestRef.current === request) {
+        ordersRequestRef.current = { cursor, previousCursors };
+        setLoadingOrders(false);
+      }
     }
   }, []);
 
-  useEffect(() => () => { ordersGenerationRef.current += 1; }, []);
+  useEffect(() => () => { ordersRequestRef.current = { previousCursors: [] }; }, []);
 
   const loadSubscription = useCallback(async (fallback: BillingSubscription | null = null) => {
     setLoadingSubscription(true);
@@ -1325,30 +1382,44 @@ export function BillingSettingsSection({
 
           {creditUsage && <PromotionalGrantsCard usage={creditUsage} />}
 
-          {(orderHistory.records.length > 0 || ordersError) && <BillingGroup
-            title={t('billing.orders.title')}
-            description={t('billing.orders.description')}
-            badge={
-              <Badge size="xs">
-                {t('billing.orders.count', { count: orderHistory.records.length })}
-              </Badge>
-            }
-          >
-            <OrderHistoryCard
-              orders={orderHistory.records}
-              hasMore={orderHistory.nextCursor !== null}
-              page={orderHistory.previousCursors.length + 1}
-              loading={loadingOrders}
-              error={ordersError}
-              onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
-              onNext={() => {
-                if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
-              }}
-              onPrevious={orderHistory.previousCursors.length > 0 ? () => {
-                void loadOrders(orderHistory.previousCursors.at(-1), orderHistory.previousCursors.slice(0, -1));
-              } : undefined}
-            />
-          </BillingGroup>}
+          <OrderHistoryCard
+            showHeading
+            orders={orderHistory.records}
+            taxInvoiceSupported={Boolean(orderHistory.taxInvoiceSupported)}
+            defaultInvoiceEmail={accountEmail ?? ''}
+            hasMore={orderHistory.nextCursor !== null}
+            page={orderHistory.previousCursors.length + 1}
+            loading={loadingOrders}
+            error={ordersError}
+            onTaxInvoiceChange={(recordId, invoice) => {
+              const pendingChanges = ordersRequestRef.current.invoiceChanges;
+              if (pendingChanges && isCurrentTaxInvoice(invoice, pendingChanges.get(recordId))) {
+                pendingChanges.set(recordId, invoice);
+              }
+              setOrderHistory((current) => ({
+                ...current,
+                records: current.records.map((item) =>
+                  item.recordId === recordId ? mergeTaxInvoice(item, invoice) : item,
+                ),
+              }));
+            }}
+            onRefundRequestChange={(recordId, request) => {
+              setOrderHistory((current) => ({
+                ...current,
+                records: current.records.map((order) => order.recordId === recordId
+                  ? { ...order, refundRequest: latestRefundRequest(order.refundRequest, request) }
+                  : order),
+              }));
+            }}
+            onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
+            onRefresh={() => void loadOrders(orderHistory.cursor, orderHistory.previousCursors)}
+            onNext={() => {
+              if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
+            }}
+            onPrevious={orderHistory.previousCursors.length > 0 ? () => {
+              void loadOrders(orderHistory.previousCursors.at(-1), orderHistory.previousCursors.slice(0, -1));
+            } : undefined}
+          />
         </div>
 
         <p className="mt-6 text-12 leading-5 text-[var(--text-secondary)]">
@@ -2152,42 +2223,108 @@ function PromotionalGrantStatus({ state }: { state: ModelAccessPromotionalGrantS
  * 加右侧数列),因为它们在同一页里是同一类东西:一条条只读流水。
  */
 type BillingRequest = {
-  kind: 'invoice' | 'refund';
   order: Pick<BillingPaymentHistoryRecord, 'amount' | 'currency' | 'provider' | 'providerTransactionId'> & {
     orderId: string;
   };
-};
+} & ({ kind: 'invoice' } | { kind: 'refund'; reason: string });
 
 export function OrderHistoryCard({
   orders,
+  showHeading = false,
+  taxInvoiceSupported = false,
+  defaultInvoiceEmail = '',
   hasMore,
   page,
   loading,
   error,
+  onTaxInvoiceChange,
+  onRefundRequestChange,
   onNext,
   onPrevious,
   onRetry,
+  onRefresh,
 }: {
   orders: readonly BillingPaymentHistoryRecord[];
+  showHeading?: boolean;
+  taxInvoiceSupported?: boolean;
+  defaultInvoiceEmail?: string;
   hasMore: boolean;
   page: number;
   loading: boolean;
   error: boolean;
+  onTaxInvoiceChange?: (recordId: string, invoice: BillingTaxInvoice) => void;
+  onRefundRequestChange?: (recordId: string, request: BillingRefundRequest) => void;
   onNext: () => void;
   onPrevious?: () => void;
   onRetry: () => void;
+  /** 读取退款进度或提交、撤回后，重新拉取当前显示的订单页。 */
+  onRefresh?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   const [request, setRequest] = useState<BillingRequest | null>(null);
-  const openRequest = (order: BillingPaymentHistoryRecord, kind: BillingRequest['kind']) => {
+  const [refundSelection, setRefundSelection] = useState<{
+    order: BillingPaymentHistoryRecord;
+    viewingProgress: boolean;
+  } | null>(null);
+  const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<BillingPaymentHistoryRecord | null>(null);
+  const orderHistoryRef = useRef<HTMLElement>(null);
+  const invoiceOpenerRef = useRef<string | null>(null);
+  const orderDialogOpen = selectedInvoiceOrder !== null || refundSelection !== null || request !== null;
+  const orderDialogOpenRef = useRef(orderDialogOpen);
+  useLayoutEffect(() => {
+    orderDialogOpenRef.current = orderDialogOpen;
+  }, [orderDialogOpen]);
+
+  const invoiceReturnFocus = () => {
+    // Radix also calls this when a view is replaced inside the open flow.
+    if (orderDialogOpenRef.current || invoiceOpenerRef.current === null) return null;
+    const recordId = invoiceOpenerRef.current;
+    invoiceOpenerRef.current = null;
+    const history = orderHistoryRef.current;
+    if (!history) return null;
+    return Array.from(history.querySelectorAll<HTMLButtonElement>('[data-invoice-opener]'))
+      .find((button) => button.dataset.invoiceOpener === recordId) ?? history;
+  };
+
+  const latestInvoiceOrder = selectedInvoiceOrder
+    ? orders.find((order) => order.recordId === selectedInvoiceOrder.recordId)
+    : undefined;
+  const viewingInvoice = isActiveTaxInvoice(selectedInvoiceOrder?.taxInvoice);
+  const activeTaxInvoiceOrder = viewingInvoice ? latestInvoiceOrder ?? selectedInvoiceOrder : selectedInvoiceOrder;
+  // Keep the request form mounted when a refresh discovers an existing invoice.
+  const existingInvoiceOrder = !viewingInvoice && latestInvoiceOrder && isActiveTaxInvoice(latestInvoiceOrder.taxInvoice)
+    ? latestInvoiceOrder
+    : undefined;
+  const refreshRefundStatus = onRefresh ?? onRetry;
+  const refundOrder = refundSelection
+    ? orders.find((order) => order.recordId === refundSelection.order.recordId) ?? refundSelection.order
+    : null;
+  const openRefundAction = (order: BillingPaymentHistoryRecord) => {
+    invoiceOpenerRef.current = null;
+    const viewingProgress = isActiveRefundRequest(order.refundRequest);
+    setRefundSelection({ order, viewingProgress });
+    if (viewingProgress) refreshRefundStatus();
+  };
+  const openRequest = (
+    order: BillingPaymentHistoryRecord,
+    draft: { kind: 'invoice' } | { kind: 'refund'; reason: string },
+  ) => {
     setRequest({
-      kind,
+      ...draft,
       order: {
         orderId: order.sourceId, amount: order.amount, currency: order.currency,
         provider: order.provider, providerTransactionId: order.providerTransactionId,
       },
     });
+  };
+  const openInvoiceAction = (order: BillingPaymentHistoryRecord) => {
+    invoiceOpenerRef.current = order.recordId;
+    if (taxInvoiceSupported || isActiveTaxInvoice(order.taxInvoice)) {
+      setSelectedInvoiceOrder(order);
+      return;
+    }
+    openRequest(order, { kind: 'invoice' });
   };
   const copyOrderId = async (orderId: string) => {
     try {
@@ -2198,8 +2335,12 @@ export function OrderHistoryCard({
     }
   };
   const showPaymentMethod = orders.some((order) => isSupportedBillingProvider(order.provider ?? undefined));
-  return (
-    <section className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+  const history = (
+    <section
+      ref={orderHistoryRef}
+      tabIndex={-1}
+      className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]"
+    >
       {error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3">
           <p className="text-12 text-[var(--text-secondary)]">{t('billing.orders.history.loadFailed')}</p>
@@ -2278,27 +2419,43 @@ export function OrderHistoryCard({
               <span
                 className="shrink-0 whitespace-nowrap text-11 text-[var(--text-secondary)]"
               >
-                {t(order.refundSummary.status === 'REFUNDED' ? 'billing.orders.history.refunded'
-                  : order.refundSummary.status === 'PARTIALLY_REFUNDED' ? 'billing.orders.history.partiallyRefunded'
-                    : order.amountPaidMinor === 0 ? 'billing.orders.history.noPayment'
-                      : 'billing.orders.states.completed')}
+                {t(orderStatusKey(order))}
               </span>
-              {order.amount !== null && (
+              {isActiveTaxInvoice(order.taxInvoice) ? (
                 <Button
                   variant="secondary"
-                  onClick={() => openRequest(order, 'invoice')}
+                  data-invoice-opener={order.recordId}
+                  onClick={() => openInvoiceAction(order)}
+                  className="whitespace-nowrap px-3"
+                >
+                  {t(`billing.orders.invoice.selfService.statuses.${order.taxInvoice.status}`)}
+                </Button>
+              ) : order.amount !== null && (!taxInvoiceSupported || (order.amountPaidMinor !== 0 && order.refundSummary.status !== 'REFUNDED' && !isActiveRefundRequest(order.refundRequest))) ? (
+                <Button
+                  variant="secondary"
+                  data-invoice-opener={order.recordId}
+                  onClick={() => openInvoiceAction(order)}
                   className="whitespace-nowrap px-3"
                 >
                   {t('billing.orders.invoice.action')}
                 </Button>
+              ) : null}
+              {canRequestRefund(order) ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => openRefundAction(order)}
+                  className="whitespace-nowrap px-3"
+                >
+                  <RefundActionLabel viewing={isActiveRefundRequest(order.refundRequest)} />
+                </Button>
+              ) : (
+                // 不可退款的行留出同宽空位，让上下行的按钮与状态继续对齐。
+                <span aria-hidden="true" className="invisible hidden lg:inline-flex">
+                  <Button variant="secondary" tabIndex={-1} className="whitespace-nowrap px-3">
+                    <RefundActionLabel viewing={false} />
+                  </Button>
+                </span>
               )}
-              <Button
-                variant="secondary"
-                onClick={() => openRequest(order, 'refund')}
-                className="whitespace-nowrap px-3"
-              >
-                {t('billing.orders.refund.action')}
-              </Button>
             </div>
           </div>
         ))}
@@ -2312,22 +2469,110 @@ export function OrderHistoryCard({
           </div>
         </div>
       )}
-      <BillingRequestDialog request={request} onClose={() => setRequest(null)} />
     </section>
   );
+
+  const showHistory = orders.length > 0 || error;
+  return (
+    <>
+      {showHeading ? (
+        showHistory && (
+          <BillingGroup
+            title={t('billing.orders.title')}
+            description={t('billing.orders.description')}
+            badge={<Badge size="xs">{t('billing.orders.count', { count: orders.length })}</Badge>}
+          >
+            {history}
+          </BillingGroup>
+        )
+      ) : history}
+      <TaxInvoiceDialog
+        order={activeTaxInvoiceOrder}
+        defaultEmail={defaultInvoiceEmail}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          invoiceReturnFocus()?.focus({ preventScroll: true });
+        }}
+        onViewExistingInvoice={existingInvoiceOrder ? () => setSelectedInvoiceOrder(existingInvoiceOrder) : undefined}
+        onClose={() => setSelectedInvoiceOrder(null)}
+        onInvoiceChange={(recordId, invoice) => {
+          onTaxInvoiceChange?.(recordId, invoice);
+        }}
+        onRefresh={onRetry}
+        onFallbackToMail={(fallbackOrder) => {
+          setSelectedInvoiceOrder(null);
+          openRequest(fallbackOrder, { kind: 'invoice' });
+        }}
+      />
+      <BillingRequestDialog request={request} onClose={() => setRequest(null)} restoreFocusTarget={invoiceReturnFocus} />
+      <RefundRequestDialog
+        order={refundOrder}
+        viewingProgress={refundSelection?.viewingProgress ?? false}
+        refreshing={loading}
+        onClose={() => setRefundSelection(null)}
+        onChanged={(recordId, request) => {
+          if (request) onRefundRequestChange?.(recordId, request);
+          refreshRefundStatus();
+        }}
+        onUnsupported={(order, reason) => openRequest(order, { kind: 'refund', reason })}
+      />
+    </>
+  );
+}
+
+/**
+ * 「申请退款」与「查看进度」叠在同一格里，按钮宽度取两者较长的那个：各行按钮同宽，
+ * 状态文字和开票按钮在任何语言下都上下对齐。
+ */
+function RefundActionLabel({ viewing }: { viewing: boolean }) {
+  const { t } = useTranslation();
+  const labels = [t('billing.orders.refund.action'), t('billing.orders.refundRequest.viewAction')];
+  const shown = viewing ? 1 : 0;
+  return (
+    <span className="grid">
+      {labels.map((label, index) => (
+        <span
+          key={index}
+          aria-hidden={index === shown ? undefined : true}
+          className={cn('col-start-1 row-start-1 text-center', index !== shown && 'invisible')}
+        >
+          {label}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** 行内状态：进行中或被拒的退款申请优先于订单本身的完成态。 */
+function orderStatusKey(order: BillingPaymentHistoryRecord): string {
+  const refundRequest = order.refundRequest ?? null;
+  if (refundRequest && isActiveRefundRequest(refundRequest)) return `billing.orders.refundRequest.status.${refundRequest.status}`;
+  if (order.refundSummary.status === 'REFUNDED') return 'billing.orders.history.refunded';
+  if (order.refundSummary.status === 'PARTIALLY_REFUNDED') return 'billing.orders.history.partiallyRefunded';
+  if (order.amountPaidMinor === 0) return 'billing.orders.history.noPayment';
+  if (refundRequest?.status === 'REJECTED') return 'billing.orders.refundRequest.status.REJECTED';
+  return 'billing.orders.states.completed';
+}
+
+/** 已全额退款或没有实付的订单不再提供退款入口；有进行中的申请时始终可查看进度。 */
+function canRequestRefund(order: BillingPaymentHistoryRecord): boolean {
+  if (isActiveRefundRequest(order.refundRequest)) return true;
+  return order.refundSummary.status !== 'REFUNDED' && order.amountPaidMinor !== 0;
 }
 
 function BillingRequestDialog({
   request,
   onClose,
+  restoreFocusTarget,
 }: {
   request: BillingRequest | null;
   onClose: () => void;
+  restoreFocusTarget: () => HTMLElement | null;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
-  const sendLockRef = useRef(false);
+  const { send, isSending } = useBillingRequestEmail();
   const order = request?.order;
   const isRefund = request?.kind === 'refund';
   const translationPrefix = isRefund ? 'billing.orders.refund' : 'billing.orders.invoice';
@@ -2339,7 +2584,7 @@ function BillingRequestDialog({
     ? t('billing.orders.history.unknownAmount')
     : formatMoney(order.amount, order.currency, billingLocale);
   const buildRequestEmail = () => {
-    if (!order) return null;
+    if (!request || !order) return null;
     const subject = t(`${translationPrefix}.emailSubject`, { orderId: order.orderId });
     const body = t(`${translationPrefix}.emailBody`, {
       orderId: order.orderId,
@@ -2347,7 +2592,9 @@ function BillingRequestDialog({
       application: 'Cindy',
       paymentMethod,
       amount,
-      invoiceTitleHint: t('billing.orders.invoice.invoiceTitleHint'),
+      ...(request.kind === 'refund'
+        ? { reason: request.reason }
+        : { invoiceTitleHint: t('billing.orders.invoice.invoiceTitleHint') }),
     });
     return { subject, body };
   };
@@ -2378,52 +2625,21 @@ function BillingRequestDialog({
       toast.error(t('billing.orders.invoice.emailCopyFailed'));
     }
   };
-  const openGmailFallback = async () => {
-    if (!gmailComposeUrl) return false;
-    try {
-      const confirmed = await confirm({
+  const sendRequest = () => {
+    if (!requestMailto) return;
+    void send({
+      mailto: requestMailto,
+      gmailComposeUrl,
+      confirmGmail: (signal) => confirm({
         title: t('billing.orders.invoice.gmailFallbackTitle'),
         description: t(`${translationPrefix}.gmailFallbackDescription`),
         confirmText: t('billing.orders.invoice.gmailFallbackConfirm'),
         cancelText: t('billing.actions.close'),
         autoFocusConfirm: true,
-      });
-      if (!confirmed) return false;
-      const result = await window.electronAPI.openExternal(gmailComposeUrl);
-      return result.success;
-    } catch {
-      return false;
-    }
-  };
-  const showSendFailed = () => {
-    toast.error(t('billing.orders.invoice.sendFailed', { email: recipient }));
-  };
-  const sendRequest = () => {
-    if (!order || !requestMailto || sendLockRef.current) return;
-    sendLockRef.current = true;
-    void window.electronAPI
-      .openExternal(requestMailto)
-      .then(async (result) => {
-        if (result.success) {
-          onClose();
-          return;
-        }
-        if (await openGmailFallback()) {
-          onClose();
-          return;
-        }
-        showSendFailed();
-      })
-      .catch(async () => {
-        if (await openGmailFallback()) {
-          onClose();
-          return;
-        }
-        showSendFailed();
-      })
-      .finally(() => {
-        sendLockRef.current = false;
-      });
+      }, signal),
+      onOpened: onClose,
+      onFailed: () => toast.error(t('billing.orders.invoice.sendFailed', { email: recipient })),
+    });
   };
 
   const requestContent = order ? (
@@ -2491,8 +2707,9 @@ function BillingRequestDialog({
   return (
     <ConfirmDialog
       open={request !== null}
+      restoreFocusTarget={restoreFocusTarget}
       onOpenChange={(open) => {
-        if (open || sendLockRef.current) return;
+        if (open || isSending()) return;
         onClose();
       }}
       title={t(`${translationPrefix}.title`)}

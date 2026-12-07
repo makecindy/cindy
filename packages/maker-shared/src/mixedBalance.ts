@@ -2,15 +2,24 @@
  * 只放得下一个数字的地方怎么写订阅余额，以及由它拼出来的「混合余额」(2026-11-29、11-30 用户裁决，规则见
  * docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」)。Desktop 的关系图、模型选择器、任务右下角的用量指示器，
  * 和 Mobile 的模型选择器、任务菜单用的是这一份，同一个账号、同一条路由在各端写的才是同一个数：
- *   - 一个账号：没过期的窗口里最紧的那个的剩余百分比——任何地方看到的数，都不比写两段(5 小时、周限)的地方更乐观。
+ *   - 一个账号：平时健康时直接取没过期的长窗（周限/月限）剩余百分比；仅当 5h 等短窗归零（<=0%）真正被限流卡住且长窗仍有余量时才切到 0%。
  *   - 几个成员合成的一格(几个账号的供应商、一台电脑、一条路由)：成员各自那个数的平均；没有订阅余额的成员
  *     (按量计费、读不到)不算。平均会盖住个别用完的成员，所以这种格子的明细要逐个列出成员。
- *   - 只提醒一件事：有超过一天的窗口(周限)快重置了、照现在的速度还用不完(「快过期」)。
+ *   - 只提示一件事：有超过一天的窗口(周限)快重置了、照现在的速度还用不完——这部分可以尽情用
+ *     (界面上叫「尽情用」，2026-12-05 用户裁决，取代「快过期」：是邀请，不是损失警告)。
  * 这里只有纯计算，不读数据、不带文案。
  */
 import { matchCodexBucketForModel, type BucketSnapshotLike } from './codexUsageBuckets';
-import { effectivePluginWindowMinutes, selectPluginWindowsForModel, type PluginQuotaModelRef, type PluginQuotaWindow } from './pluginEngineQuota';
-import { QUOTA_RESET_CRIT_MS, QUOTA_RESET_MIN_WINDOW_MS, QUOTA_RESET_WARN_MS, resetTimeLevel, type QuotaLevel } from './quotaLevel';
+import { effectivePluginWindowMinutes, parsePluginQuotaWindowLabel, selectPluginWindowsForModel, type PluginQuotaModelRef, type PluginQuotaWindow } from './pluginEngineQuota';
+import { isShortQuotaWindow, isSinglePluginQuotaPool, quotaWindowGroupKey } from './quotaPoolMath';
+import {
+  QUOTA_EXPIRING_MIN_UNUSED_PERCENT,
+  QUOTA_RESET_CRIT_MS,
+  QUOTA_RESET_MIN_WINDOW_MS,
+  QUOTA_RESET_WARN_MS,
+  resetTimeLevel,
+  type QuotaLevel,
+} from './quotaLevel';
 import { claudeModelFamily, matchScopedWindowForModel, scopedWindowBelongsToFamily, type ClaudeScopedUsageWindow } from './subscriptionUsage';
 
 const percent = (value: number): number => Math.round(Math.max(0, Math.min(100, value)));
@@ -98,7 +107,7 @@ const BRAND_GROUP_FILLER_TOKENS = new Set([
 ]);
 
 function brandGroupTokensOf(label: string): string[] | null {
-  const tokens = label
+  const tokens = (parsePluginQuotaWindowLabel(label).groupName ?? label)
     .toLowerCase()
     .split(/[\s&/,·•|:+()-]+/)
     .filter((token) => token.length > 0 && !BRAND_GROUP_FILLER_TOKENS.has(token));
@@ -148,8 +157,56 @@ export function scopedLabelAppliesToModel(
   );
 }
 
+const SHORT_WINDOW_MAX_MINUTES = 6 * 60;
+
 /**
- * 一个账号此刻还剩多少额度(%)：没过期的窗口里最紧的那个。读不到为 null。
+ * 同一组窗口（周期长窗 + 5h 短窗）对外显示的余量：
+ * 平时健康时直接取最紧的长窗（周限/月限）；仅当短窗真正耗尽（<=0%）被限流卡住且长窗仍有余量时才切到 0%；
+ * 没有长窗时取最紧短窗。
+ */
+function cycleOrBlockedShortRemaining(
+  longValues: readonly (number | null | undefined)[],
+  shortValues: readonly (number | null | undefined)[],
+): number | null {
+  const liveLong = longValues.filter(finite);
+  const liveShort = shortValues.filter(finite);
+  if (liveLong.length === 0) return liveShort.length > 0 ? percent(Math.min(...liveShort)) : null;
+  const cycle = percent(Math.min(...liveLong));
+  if (liveShort.length > 0 && Math.min(...liveShort) <= 0 && cycle > 0) return 0;
+  return cycle;
+}
+
+/**
+ * 通用窗口列表（分享账号等）对外显示的余量：与 `accountRemainingPercent` 同一口径——
+ * 平时健康时取最紧长窗，仅当短窗（`kind === 'session'` 或 `<= 6h`）耗尽（<=0%）且长窗仍有余量时返回 0%。
+ */
+export function windowsRemainingPercent(
+  windows: readonly {
+    remainingPercent: number;
+    windowMinutes?: number | null;
+    kind?: string | null;
+    label?: string | null;
+    groupKey?: string | null;
+  }[],
+): number | null {
+  const live = windows.filter((window) => finite(window.remainingPercent));
+  const singlePool = isSinglePluginQuotaPool(live);
+  const groups = new Map<string, { longs: number[]; shorts: number[] }>();
+  for (const window of live) {
+    const key = window.groupKey ?? (singlePool ? '' : quotaWindowGroupKey(window));
+    const group = groups.get(key) ?? { longs: [], shorts: [] };
+    if (isShortQuotaWindow({ kind: window.kind, windowMinutes: window.windowMinutes ?? 0 })) {
+      group.shorts.push(window.remainingPercent);
+    } else {
+      group.longs.push(window.remainingPercent);
+    }
+    groups.set(key, group);
+  }
+  return tightestRemainingPercent([...groups.values()].map(({ longs, shorts }) => cycleOrBlockedShortRemaining(longs, shorts)));
+}
+
+/**
+ * 一个账号此刻对外显示的额度(%)：平时健康时直接显示周限/长窗，仅当 5h 等短窗归零（0%）真正被限流卡住时切到 0%。读不到为 null。
  * 插件引擎的账号按插件报的剩余比例，只管某几个模型的窗口也算：有的引擎(Antigravity)每个窗口都按模型分，
  * 跳过它们这个账号就没有数可写。
  * `model`：问的是这个账号在某个具体模型上还剩多少(任务右下角、任务菜单、按模型排的来源)时，只看管这个模型的窗口：
@@ -166,23 +223,56 @@ export function accountRemainingPercent(
     ? selectPluginWindowsForModel(reported, model, nowMs, { strictModelMatch: false, includeExpired: false }).windows
     : reported
   )?.filter((window) => window.resetsAt === undefined || window.resetsAt > nowMs);
-  if (plugin?.length) return tightestRemainingPercent(plugin.map((window) => window.remainingPercent));
+  if (plugin?.length) {
+    const rawKeyOf = (window: PluginQuotaWindow): string => {
+      const modelsKey = window.models?.length ? [...new Set(window.models.map((id) => id.trim().toLowerCase()).filter(Boolean))].sort().join(',') : '';
+      return modelsKey || (parsePluginQuotaWindowLabel(window.label).groupName?.toLowerCase() ?? '');
+    };
+    const nonEmptyKeys = new Set(plugin.map(rawKeyOf).filter(Boolean));
+    const singlePool = Boolean(model) || nonEmptyKeys.size <= 1;
+    const groups = new Map<string, PluginQuotaWindow[]>();
+    for (const window of plugin) {
+      const key = singlePool ? '' : rawKeyOf(window);
+      const list = groups.get(key) ?? [];
+      list.push(window);
+      groups.set(key, list);
+    }
+    const perGroup = [...groups.values()].map((items) => {
+      const longs: number[] = [];
+      const shorts: number[] = [];
+      for (const item of items) {
+        const mins = effectivePluginWindowMinutes(item);
+        if (mins !== null && mins > 0 && mins <= SHORT_WINDOW_MAX_MINUTES) shorts.push(item.remainingPercent);
+        else longs.push(item.remainingPercent);
+      }
+      return cycleOrBlockedShortRemaining(longs, shorts);
+    });
+    return tightestRemainingPercent(perGroup);
+  }
   const live = (used: number | null | undefined, resetsAt: number | null | undefined): number | null =>
     (finite(used) && !(resetsAt != null && resetsAt * 1000 <= nowMs) ? 100 - used : null);
   if (usage?.claude) {
     const claude = usage.claude;
-    return tightestRemainingPercent([claude.fiveHour, claude.sevenDay, ...claudeScopedWindows(claude, model)]
-      .map((window) => (window ? live(window.utilization, window.resetsAt) : null)));
+    const longs = [claude.sevenDay, ...claudeScopedWindows(claude, model)]
+      .map((window) => (window ? live(window.utilization, window.resetsAt) : null));
+    const shorts = [claude.fiveHour ? live(claude.fiveHour.utilization, claude.fiveHour.resetsAt) : null];
+    return cycleOrBlockedShortRemaining(longs, shorts);
   }
   if (!usage?.codex) return null;
   // 指定了模型时按模型选桶；没指定时用通用那一组代表这个账号(与设置里的余额卡同一个挑法)。
   const bucket = matchCodexBucketForModel(usage.codex.buckets, codexModelIdOf(model), nowMs);
-  return tightestRemainingPercent([bucket?.primary, bucket?.secondary]
-    .map((window) => (window ? live(window.usedPercent, window.resetsAt) : null)));
+  const longs: (number | null)[] = [];
+  const shorts: (number | null)[] = [];
+  for (const window of [bucket?.primary, bucket?.secondary]) {
+    if (!window) continue;
+    const value = live(window.usedPercent, window.resetsAt);
+    if (value === null) continue;
+    const mins = window.windowMinutes;
+    if (typeof mins === 'number' && Number.isFinite(mins) && mins > 0 && mins <= SHORT_WINDOW_MAX_MINUTES) shorts.push(value);
+    else longs.push(value);
+  }
+  return cycleOrBlockedShortRemaining(longs, shorts);
 }
-
-/** 估计到重置时至少还剩这么多个百分点才提醒(用户说的是「有一定量的余额」)。 */
-const RESET_SOON_MIN_UNUSED = 10;
 
 /** 一个账号「快重置了、照现在的速度还用不完」的那份额度：还剩多少、什么时候重置、多急。 */
 export interface AccountResetSoon {
@@ -195,8 +285,9 @@ export interface AccountResetSoon {
 }
 
 /**
- * 这个账号有没有「快过期」的额度：只看超过一天的窗口(周限)，5 小时窗口总在一天内重置，不算。24 小时内重置、
- * 按当前速度到重置时估计还剩 RESET_SOON_MIN_UNUSED 个百分点以上才算；几个窗口都是时取最急的。没有时为 null。
+ * 这个账号有没有可以「尽情用」的额度：只看超过一天的窗口(周限)，5 小时窗口总在一天内重置，不算。24 小时内重置、
+ * 按当前速度到重置时估计还剩 QUOTA_EXPIRING_MIN_UNUSED_PERCENT 个百分点以上才算(与 willLeaveQuotaUnused 同一条，这里解成「从哪一刻起算」
+ * 好预约刷新)；几个窗口都是时取最急的。没有时为 null。
  * 给了 `model` 时只看管这个模型的窗口(含 Claude 对应模型的分模型周限、Codex 对应模型的桶、插件引擎对应模型的窗口)。
  */
 export function accountResetSoon(
@@ -227,7 +318,7 @@ export function accountResetSoon(
     const windowMs = window.minutes * 60_000;
     if (leftMs <= 0 || windowMs <= QUOTA_RESET_MIN_WINDOW_MS) continue;
     // 剩余至少 10% 等价于：已用百分比 / 已经过的窗口比例 ≤ 90%。
-    const paceAt = window.resetsAtMs - windowMs * (1 - Math.max(0, window.usedPercent) / (100 - RESET_SOON_MIN_UNUSED));
+    const paceAt = window.resetsAtMs - windowMs * (1 - Math.max(0, window.usedPercent) / (100 - QUOTA_EXPIRING_MIN_UNUSED_PERCENT));
     const warnAt = Math.ceil(Math.max(window.resetsAtMs - QUOTA_RESET_WARN_MS, paceAt));
     if (warnAt >= window.resetsAtMs) continue;
     if (nowMs < warnAt) {
@@ -247,6 +338,7 @@ export function accountResetSoon(
 /** 一份快过期、还没用完的额度：是谁的(成员或账号的名字)，连同 AccountResetSoon。`key` 让同一个账号经几条路连过来只算一次。 */
 export interface ExpiringQuota extends AccountResetSoon {
   key: string;
+  poolKey?: string;
   name: string;
 }
 

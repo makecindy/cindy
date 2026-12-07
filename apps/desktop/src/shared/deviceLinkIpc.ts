@@ -3,12 +3,17 @@
  * main / preload / renderer 共用,禁止 hardcode 字符串。
  */
 
+export type CachedAutomaticProjectIcon =
+  import('@cindy/maker-shared/project-alias-sync').AutomaticProjectIcon & { cacheExpiresAt?: number };
+
 /** renderer → main invoke */
 export const DEVICE_LINK_INVOKE = {
   /** 本机状态:{ remoteControlEnabled, linkStatus } */
   GET_STATE: 'device-link:get-state',
   /** 切换「允许同账号设备控制本机」开关 */
   SET_ENABLED: 'device-link:set-enabled',
+  /** 切换「允许远程终端」开关(本机显式 opt-in，默认关闭；关闭时立即断开所有远程终端会话) */
+  SET_REMOTE_TERMINAL_ENABLED: 'device-link:set-remote-terminal-enabled',
   /** 切换「保持电脑唤醒」开关(本机 powerSaveBlocker,防休眠、允许锁屏) */
   SET_KEEP_AWAKE: 'device-link:set-keep-awake',
   /** 控制端本地偏好:切换是否主动控制某个目标设备 */
@@ -73,18 +78,29 @@ export const DEVICE_LINK_INVOKE = {
    * teardownAuthAccountBoundary)。
    */
   MIRROR_CACHE_CLEAR: 'device-link:mirror-cache:clear',
+  /** 远程插件目录内容寻址图标缓存(iconRef -> iconDataUrl),重启后传 knownIcons 避免重传 ~1MB。 */
+  MIRROR_CACHE_GET_PLUGIN_ICONS: 'device-link:mirror-cache:plugin-icons:get',
+  MIRROR_CACHE_PUT_PLUGIN_ICONS: 'device-link:mirror-cache:plugin-icons:put',
   // —— 控制端:收件箱离线操作意图队列(见 main/device-link/offlineInboxIntentStore.ts)——
   // 纯本机持久化,不进 device-link 隧道 allowlist;目标电脑上线后由控制端校验重放。
   OFFLINE_INBOX_INTENTS_LIST: 'device-link:offline-inbox-intents:list',
   OFFLINE_INBOX_INTENTS_UPSERT: 'device-link:offline-inbox-intents:upsert',
   OFFLINE_INBOX_INTENTS_REMOVE: 'device-link:offline-inbox-intents:remove',
   OFFLINE_INBOX_INTENTS_CLEAR_DEVICE: 'device-link:offline-inbox-intents:clear-device',
+  // —— 同局域网 Cindy 代理 WOL 远程唤醒与可选电源闭环（本地 Renderer IPC，不进隧道 allowlist） ——
+  WOL_GET_STATUS: 'device-link:wol:get-status',
+  WOL_WAKE_DEVICE: 'device-link:wol:wake-device',
+  WOL_SET_REMOTE_POWER_ENABLED: 'device-link:wol:set-remote-power-enabled',
+  WOL_REMOTE_POWER_DEVICE: 'device-link:wol:remote-power-device',
+  WOL_SET_TRUSTED_PROXY: 'device-link:wol:set-trusted-proxy',
 } as const;
 
 /** main → renderer push */
 export const DEVICE_LINK_PUSH = {
   /** Local setting changed through UI or native consent; never a remote grant. */
   CONTROL_ENABLED_CHANGED: 'device-link:control-enabled-changed',
+  /** Local remote terminal opt-in changed; payload: { remoteTerminalEnabled: boolean }. Not a wire push. */
+  REMOTE_TERMINAL_ENABLED_CHANGED: 'device-link:remote-terminal-enabled-changed',
   /** Local peer recovery invalidates content readiness; payload: { deviceId }. Not a wire push. */
   PEER_LINK_RESET: 'device-link:peer-link-reset',
   /** Local recovery succeeded; payload: { deviceId }. Not a wire push. */
@@ -138,8 +154,15 @@ export const DEVICE_LINK_PUSH = {
    * renderer 据此显示「通路不稳定」降级态,恢复(探测拿到真实回包)时自动清除。
    */
   RESPONSIVENESS_CHANGED: 'device-link:responsiveness-changed',
+  /**
+   * 控制端:某目标设备的 Device Link 握手未通过 Agent-Net 传输模式签名校验（对端身份被拒/密钥不匹配），
+   * 本机按端到端加密反降级规则拒收链路。payload: { deviceId, untrusted: boolean }。Not a wire push.
+   */
+  UNTRUSTED_TRANSPORT_CHANGED: 'device-link:untrusted-transport-changed',
   /** 本机多窗口同步:当前账号的离线收件箱意图队列发生变化。payload: { intents }。Not a wire push. */
   OFFLINE_INBOX_INTENTS_CHANGED: 'device-link:offline-inbox-intents:changed',
+  /** 本机多窗口同步:「允许远程休眠/重启本机」开关变化。payload: { remotePowerControlEnabled: boolean }。Not a wire push. */
+  REMOTE_POWER_CONTROL_CHANGED: 'device-link:remote-power-control-changed',
 } as const;
 
 /** 控制本机的活动强度：viewing = 仅查看；executing = 已发出命令且本机正在执行或操控桌面。 */
@@ -203,11 +226,17 @@ export interface DeviceLinkIdentityConflict {
 /** GET_STATE 返回值 */
 export interface DeviceLinkState {
   remoteControlEnabled: boolean;
+  /** 「允许远程终端」显式开关(默认 false；仅限同账号设备，关闭时立即断开所有活跃远程终端) */
+  remoteTerminalEnabled?: boolean;
   /**
    * 「保持电脑唤醒」开关(本机本地偏好)。开启后 main 启动 powerSaveBlocker
    * (prevent-app-suspension):系统不休眠、后台 agent 持续运行,但允许显示器熄屏 / 锁屏。
    */
   keepAwake: boolean;
+  /**
+   * 「允许同账号设备远程休眠/重启本机」开关(本机本地偏好，默认 false)。
+   */
+  remotePowerControlEnabled?: boolean;
   linkStatus: DeviceLinkStatus;
   /** Optional local projection; never a device authorization or a wire capability. */
   directDataDeviceIds?: string[];
@@ -228,6 +257,11 @@ export interface DeviceLinkState {
    * push)。presence 在线但连续 invoke 超时的弱网 / 对端卡死态。
    */
   unresponsiveDeviceIds: string[];
+  /**
+   * Device Link 握手因 Agent-Net 传输模式签名校验未通过而被本机拒链的目标设备（初值，后续变化走
+   * UNTRUSTED_TRANSPORT_CHANGED push）。presence 可能仍在线，不能误显示为「已离线」。
+   */
+  untrustedTransportDeviceIds?: string[];
 }
 
 /** LIST_DEVICES 返回的设备视图(同 server REST DeviceView) */
@@ -340,4 +374,38 @@ export interface DeviceLinkPeerLinksSnapshot {
   relayTransport?: 'udp' | 'websocket';
   /** 本机到主 relay 的往返，取数据实际走的那条路:UDP 是登记到确认，WebSocket 是心跳;离线 / 未测得为 null */
   relayRttMs: number | null;
+}
+
+/** Renderer-safe WOL availability view for an offline computer (never contains raw MACs). */
+export interface DeviceLinkWolOfflineTargetView {
+  deviceId: string;
+  canWake: boolean;
+  proxyDeviceIds: string[];
+  proxyUpdateRequired: boolean;
+}
+
+export interface DeviceLinkWolStatusSnapshot {
+  offlineTargets: Record<string, DeviceLinkWolOfflineTargetView>;
+  remotePowerEnabledDeviceIds: string[];
+  outdatedProxyDeviceIds: string[];
+  /** Device IDs explicitly authorized on THIS computer to pull its raw WOL NIC profile. */
+  trustedProxyDeviceIds?: string[];
+}
+
+export interface DeviceLinkWolWakeResult {
+  ok: boolean;
+  alreadyOnline?: boolean;
+  proxyDeviceId?: string;
+  packetsSent?: number;
+  errorCode?: string;
+  message?: string;
+}
+
+export type DeviceLinkWolPowerAction = 'sleep' | 'restart';
+
+export interface DeviceLinkWolPowerResult {
+  ok: boolean;
+  action?: DeviceLinkWolPowerAction;
+  errorCode?: string;
+  message?: string;
 }

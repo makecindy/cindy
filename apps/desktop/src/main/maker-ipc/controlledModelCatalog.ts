@@ -1,4 +1,5 @@
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST, scrubSharedProviderCatalog, type InvokeResultPayload } from '@cindy/device-link';
+import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, MODEL_CATALOG_READ_CHANNELS, type ControlledModelLocation } from '../../shared/controlledModelCatalog.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import type { IpcErrorCode } from '../../shared/ipc-errors.js';
@@ -42,6 +43,7 @@ function temporarySourceFailure(code: unknown, message: unknown): IpcErrorCode |
 }
 
 export interface ControlledModelCatalogDeps {
+  isAccessRevokedByPeer?(deviceId: string): boolean;
   assertCaller(): void;
   captureOwner(): () => void;
   retryShareDirectory(agentDeviceId: string): Promise<{ receivedChangeSequence?: number }>;
@@ -155,6 +157,15 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
     }
     const deviceId = request.agentDeviceId;
     const snapshot = await admissionLocations(deviceId, assertOwner);
+    // A fresh directory and the short-lived admission cache both describe availability
+    // at an earlier instant. Only the task computer knows its current outbound grant.
+    const assertSourceAccess = () => {
+      assertOwner();
+      if (!isProviderShareAgentDeviceId(deviceId) && deps.isAccessRevokedByPeer?.(deviceId)) {
+        throwIpcError('DEVICE_LINK_ACCESS_REVOKED', 'The model computer has revoked access from the task computer');
+      }
+    };
+    assertSourceAccess();
     const source = snapshot.locations.find(location => location.agentDeviceId === deviceId);
     if (!source) {
       if (snapshot.status === 'degraded') throwIpcError('MODEL_VISIBILITY_NOT_READY', 'Model source directory is temporarily unavailable');
@@ -174,6 +185,10 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
         }),
       ]);
     } catch (error) {
+      assertSourceAccess();
+      if (!isProviderShareAgentDeviceId(deviceId) && isAccessRevokedRemoteError(error)) {
+        throwIpcError('DEVICE_LINK_ACCESS_REVOKED', 'The model computer has revoked access from the task computer');
+      }
       const row = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : {};
       const temporary = temporarySourceFailure(row.code, row.message);
       if (!temporary) throw error;
@@ -186,11 +201,15 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
     // A revoked/paused share or a disabled device must not publish a late catalog.
     // Always a directory read that ends after the source answered, never the admission reuse.
     const current = await readLocations(assertOwner);
+    assertSourceAccess();
     if (!current.locations.some(location => location.agentDeviceId === deviceId)) {
       if (current.status === 'degraded') throwIpcError('MODEL_VISIBILITY_NOT_READY', 'Model source directory is temporarily unavailable');
       throwIpcError('PRECONDITION_FAILED', 'Model source is no longer available');
     }
     if (!result.ok) {
+      if (!isProviderShareAgentDeviceId(deviceId) && result.error.code === 'ACCESS_REVOKED') {
+        throwIpcError('DEVICE_LINK_ACCESS_REVOKED', 'The model computer has revoked access from the task computer');
+      }
       // Keep source readiness/compatibility semantics across the extra hop.
       // Authorization above still wins over an obsolete source response.
       if (result.error.code === 'IPC_ERROR') {

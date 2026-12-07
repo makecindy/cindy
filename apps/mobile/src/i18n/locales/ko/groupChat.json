@@ -61,7 +61,9 @@
     "all": "모두",
     "allHint": "사람만",
     "label": "동반자 멘션",
-    "avatarHint": "초안 끝에 이 동반자를 멘션합니다.",
+    "memberAction": "@ {{name}}",
+    "copyName": "이름 복사",
+    "avatarHint": "탭하면 멤버 메뉴가 열리고 길게 누르면 멘션합니다.",
     "allBots": "모든 동반자",
     "groupBuddyTag": "그룹 동반자",
     "allBotsHint": "동반자만"
@@ -489,6 +491,9 @@
     "hintMany_one": "스레드 {{count}}개에 새 답글",
     "hintMany_other": "스레드 {{count}}개에 새 답글",
     "syncingHistory": "이전 스레드 불러오는 중…",
+    "loadMore": "스레드 더 불러오기",
+    "loadingMore": "스레드 더 불러오는 중…",
+    "loadFailed": "불러오지 못했습니다. 다시 시도",
     "rootKind": {
       "task": "작업",
       "image": "이미지",

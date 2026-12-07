@@ -889,7 +889,7 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
     expect(JSON.stringify(payload)).not.toMatch(/externalLink|storageKey|console\.example\.com/);
   });
 
-  it("host 回调抛错 → INTERNAL,不抛穿", async () => {
+  it("宿主故障（回调抛错）→ INTERNAL,不抛穿", async () => {
     const result = await handleGhostCall(
       fakeDeps({
         callGhostTool: async () => Promise.reject(new Error("pipe broke")),
@@ -1190,6 +1190,110 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
     );
     expect(payload.xdt_audio_tracks).toBeUndefined();
     expect(payload.hint).toBeUndefined();
+  });
+});
+
+describe("cindy_ghosts · ghost_call(args 兼容桥接层字符串化入参)", () => {
+  async function connectGhostCallClient(callGhostTool: ReturnType<typeof vi.fn>) {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const server = createCindyGhostsMcpServer(fakeDeps({ callGhostTool }));
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    return client;
+  }
+
+  it("对象与 JSON 文本两种入参到达插件时是同一份对象，省略仍补空对象", async () => {
+    const callGhostTool = vi.fn(async () => ({ ok: true, result: { done: true } }));
+    const client = await connectGhostCallClient(callGhostTool);
+    const args = { name: "gmail_schema", args: { command: "list" } };
+
+    const asObject = await client.callTool({
+      name: "ghost_call",
+      arguments: { ghost_id: "gmail", tool: "call_tool", args },
+    });
+    expect(asObject.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args }),
+    );
+
+    const asText = await client.callTool({
+      name: "ghost_call",
+      arguments: {
+        ghost_id: "gmail",
+        tool: "call_tool",
+        args: JSON.stringify(args),
+      },
+    });
+    expect(asText.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args }),
+    );
+    expect(callGhostTool).toHaveBeenCalledTimes(2);
+
+    const omitted = await client.callTool({
+      name: "ghost_call",
+      arguments: { ghost_id: "gmail", tool: "call_tool" },
+    });
+    expect(omitted.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args: {} }),
+    );
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实 MCP SDK（InMemoryTransport）调 ghost_call，观察插件收到的 args。
+  // - Bug 或规则依据：issue #16235 —— 桥接层把空对象 args 变成 JSON null 时，record 层
+  //   以 -32602 expected record 拒收；null 与省略对消费方同义，应归一成 {}。
+  // - 现有覆盖缺口：上面只测了字符串 "null"（仍应报错），未测真正的 JSON null。
+  // - 最小失败输入与 tier：unit；arguments.args = null，断言 isError 为假且插件收到 {}。
+  it("args 为 JSON null 时归一成空对象，不派发 -32602", async () => {
+    const callGhostTool = vi.fn(async () => ({ ok: true, result: { done: true } }));
+    const client = await connectGhostCallClient(callGhostTool);
+
+    const result = await client.callTool({
+      name: "ghost_call",
+      arguments: { ghost_id: "gmail", tool: "call_tool", args: null },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args: {} }),
+    );
+  });
+
+  it("坏 JSON、数组、null 与标量文本都在入参校验处报错，不派发给插件", async () => {
+    const callGhostTool = vi.fn(async () => ({ ok: true, result: { done: true } }));
+    const client = await connectGhostCallClient(callGhostTool);
+
+    for (const args of ["{not json", "[]", "null", "42", '"text"']) {
+      const result = await client.callTool({
+        name: "ghost_call",
+        arguments: { ghost_id: "gmail", tool: "call_tool", args },
+      });
+      expect(result.isError).toBe(true);
+    }
+    expect(callGhostTool).not.toHaveBeenCalled();
+  });
+
+  it("tools/list 仍把 args 声明成可选对象，模型看到的工具定义不漂移", async () => {
+    const client = await connectGhostCallClient(
+      vi.fn(async () => ({ ok: true, result: { done: true } })),
+    );
+    const { tools } = await client.listTools();
+    const ghostCall = tools.find((tool) => tool.name === "ghost_call");
+    const schema = ghostCall?.inputSchema as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    expect(schema.properties?.args).toEqual({
+      type: "object",
+      propertyNames: { type: "string" },
+      additionalProperties: {},
+      description: "工具参数(JSON 对象,按该工具的参数 schema;无参可省略)",
+    });
+    expect(schema.required ?? []).not.toContain("args");
   });
 });
 
@@ -2083,6 +2187,9 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     // ghost_call 仍保留自身基线描述(去重不等于把描述删空)。
     expect(callDesc).toContain("调用某个插件(Ghost)提供的工具。");
     expect(callDesc).toContain("ghost_info 或 ghost_list");
+    // 插件交卷失败与宿主故障是两个码：模型必须能按 message 自纠，不能笼统当成系统故障。
+    expect(callDesc).toContain("PLUGIN_TOOL_ERROR");
+    expect(callDesc).toContain("插件已执行并交卷失败");
     // PR #6731 权限协议：原生审核读取真实注册的工具/参数说明；不能因
     // “之后还有确认卡”的错误承诺放行。旧测试只覆盖 Full Access 总说明，
     // 漏掉 Auto 与四个参数入口。unit：核验模型可见协议，而非扫描源码。
@@ -2345,11 +2452,33 @@ it('routes plugin management with an exact device and namespace through the MCP 
     expect(updateMarket).toHaveBeenCalledExactlyOnceWith({
       ghostId: 'weather', namespace: null, device: 'test-device-b', pluginId: 'market-weather', releaseId: 'r2',
     }, expect.any(AbortSignal));
-    const settings = { action: 'update', key: 'digest', value: false, revision: 'r1' };
-    await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation: settings } });
-    expect(pluginSettings).toHaveBeenCalledExactlyOnceWith({
-      ghostId: 'weather', namespace: null, device: 'test-device-b',
-    }, settings, expect.any(AbortSignal));
+    // #15034: the production tools/list response accompanies even an ordinary chat turn.
+    const tool = (await client.listTools()).tools.find(entry => entry.name === 'ghost_plugin_settings');
+    // Check the advertised update value itself: a string-only declaration also has no refs.
+    expect(tool?.inputSchema.properties?.operation).toEqual(expect.objectContaining({
+      oneOf: expect.arrayContaining([expect.objectContaining({
+        properties: expect.objectContaining({
+          action: expect.objectContaining({ const: 'update' }),
+          value: { description: expect.any(String) },
+        }),
+        required: expect.arrayContaining(['value']),
+      })]),
+    }));
+    const update = { action: 'update', key: 'digest', revision: 'r1' };
+    for (const value of [false, 0, '', null, [{ a: 1 }], { nested: [null, { enabled: false }] }]) {
+      const settings = { ...update, value };
+      const result = await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation: settings } });
+      expect(result.isError).toBeFalsy();
+      expect(pluginSettings).toHaveBeenLastCalledWith({
+        ghostId: 'weather', namespace: null, device: 'test-device-b',
+      }, settings, expect.any(AbortSignal));
+    }
+    pluginSettings.mockClear();
+    for (const operation of [update, { ...update, value: true, revision: '' }]) {
+      const result = await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation } });
+      expect(result.isError).toBe(true);
+    }
+    expect(pluginSettings).not.toHaveBeenCalled();
     const choice = { action: 'select', revision: 3 };
     await client.callTool({ name: 'ghost_automation_host', arguments: { ...target, operation: choice } });
     expect(pluginAutomationHost).toHaveBeenCalledExactlyOnceWith({
@@ -2357,6 +2486,34 @@ it('routes plugin management with an exact device and namespace through the MCP 
     }, choice, expect.any(AbortSignal));
     await client.callTool({ name: 'ghost_plugin_operation', arguments: { device: target.device, operation_id: 'operation-a' } });
     expect(pluginOperationReceipt).toHaveBeenCalledExactlyOnceWith(target.device, 'operation-a', expect.any(AbortSignal));
+  } finally { await client.close(); await server.close(); }
+});
+
+it('advertises uninstall as destructive and forwards only the selected instance and device', async () => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const uninstallPlugin = vi.fn(async () => ({ ok: false, errorCode: 'GHOST_AMBIGUOUS', candidates: [
+    { ghost_id: 'weather', namespace: null, instance_id: 'weather' },
+    { ghost_id: 'weather', namespace: 'local', instance_id: '_ns__local__weather' },
+  ] }));
+  const server = createCindyGhostsMcpServer(fakeDeps({ uninstallPlugin }));
+  const client = new Client({ name: 'uninstall-plugin', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  try {
+    expect((await client.listTools()).tools.find(tool => tool.name === 'ghost_plugin_uninstall'))
+      .toMatchObject({ annotations: { destructiveHint: true } });
+    const result = await client.callTool({ name: 'ghost_plugin_uninstall', arguments: {
+      ghost_id: 'weather', namespace: null, instance_id: 'weather', device: 'desktop-b',
+    } });
+    expect(result.isError).toBe(true);
+    expect(JSON.parse((result.content as Array<{ text: string }>)[0].text)).toMatchObject({
+      errorCode: 'GHOST_AMBIGUOUS', candidates: [{ namespace: null }, { namespace: 'local' }],
+    });
+    expect(uninstallPlugin).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, instanceId: 'weather', device: 'desktop-b',
+    }, expect.any(AbortSignal));
   } finally { await client.close(); await server.close(); }
 });
 
@@ -2390,6 +2547,10 @@ describe('Cindy market MCP transport', () => {
       expect(connectAccount).toHaveBeenCalledWith({ kind: 'plugin', id: 'art', reauthorize: undefined }, expect.any(AbortSignal));
       await client.callTool({ name: 'connect_account', arguments: { kind: 'plugin', id: 'art', namespace: null } });
       expect(connectAccount).toHaveBeenCalledWith({ kind: 'plugin', id: 'art', namespace: null, reauthorize: undefined }, expect.any(AbortSignal));
+      await client.callTool({ name: 'connect_account', arguments: { kind: 'plugin', id: 'cindy-github', reauthorize: true, organization: 'acme' } });
+      expect(connectAccount).toHaveBeenLastCalledWith({ kind: 'plugin', id: 'cindy-github', reauthorize: true, organization: 'acme' }, expect.any(AbortSignal));
+      const badHostOrg = await client.callTool({ name: 'connect_account', arguments: { kind: 'host', id: 'grok', organization: 'acme' } });
+      expect(badHostOrg.isError).toBe(true);
       expect(callGhostTool).not.toHaveBeenCalled();
       // Host authorization continuation retries the original work through the same gateway.
       await client.callTool({ name: 'ghost_call', arguments: { ghost_id: 'art', tool: 'gen_image', args: {} } });
@@ -2479,6 +2640,53 @@ describe('personal community author MCP transport', () => {
     await client.connect(ct);
     return { client, close: async () => { await client.close(); await server.close(); } };
   }
+
+  // Unit, #11351: the SDK used to strip a misplaced arguments field before dispatch.
+  it('rejects misplaced ghost_call arguments before invoking the plugin', async () => {
+    const callGhostTool = vi.fn<CindyGhostsMcpDeps['callGhostTool']>(async ({ args }) => ({ ok: true, result: args }));
+    const { client, close } = await connected(fakeDeps({ callGhostTool }));
+    const invoke = (fields: Record<string, unknown>) => client.callTool({
+      name: 'ghost_call', arguments: { ghost_id: 'art', tool: 'gen_image', ...fields },
+    });
+    try {
+      const { tools } = await client.listTools();
+      const schema = tools.find(tool => tool.name === 'ghost_call')?.inputSchema;
+      expect.soft(schema?.additionalProperties).toBe(false);
+      for (const field of ['params', 'parameters']) {
+        expect.soft((await invoke({ [field]: {} })).isError).toBe(true);
+      }
+      for (const fields of [{ arguments: {} }, { args: {}, arguments: null }]) {
+        const result = await invoke(fields);
+        expect(result).toMatchObject({ isError: true, content: [
+          { type: 'text', text: expect.stringMatching(/arguments.*use.*args/i) },
+        ] });
+      }
+      expect(callGhostTool).not.toHaveBeenCalled();
+
+      // A bridge may serialize the contents of args as JSON (#12445).
+      expect((await invoke({ args: '{}' })).isError).toBeFalsy();
+      expect(callGhostTool).toHaveBeenLastCalledWith(expect.objectContaining({ args: {} }));
+
+      const setupStep = { id: 's', requirement_refs: ['r'], title: 'Connect', description: 'Connect account', action_id: 'a' };
+      const handoff = {
+        namespace: 'local', grant_only: true, attachments: ['attachment'], dir: '/in', save_dir: '/out',
+        setup_plan: { assessment_revision: 1, steps: [setupStep] },
+      };
+      expect((await invoke(handoff)).isError).toBeFalsy();
+      expect(callGhostTool).toHaveBeenLastCalledWith(expect.objectContaining({
+        namespace: 'local', grantOnly: true, attachments: ['attachment'], dir: '/in', saveDir: '/out',
+        setupPlan: expect.objectContaining({ assessmentRevision: 1 }),
+      }));
+
+      const nested = { arguments: { command: ['events'] }, params: {}, parameters: {} };
+      for (const fields of [{}, { args: nested }]) {
+        expect((await invoke(fields)).isError).toBeFalsy();
+        expect(callGhostTool).toHaveBeenLastCalledWith(expect.objectContaining({ args: fields.args ?? {} }));
+      }
+    } finally {
+      await close();
+    }
+  });
 
   // Unit: the real MCP catalog pins the startup definition and sends only the
   // approved target and validated arguments to the shared ghost_call handler.

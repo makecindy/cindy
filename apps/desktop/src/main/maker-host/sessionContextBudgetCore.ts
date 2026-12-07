@@ -10,7 +10,8 @@
 import type { AgentKind, Catalog } from '@cindy/model-providers';
 
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget.js';
-import { findContextWindowModels } from '../../shared/sessionContextWindow.js';
+import { findContextWindowModels, resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
+import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 import { resolveVerifiedContextWindow } from './catalog-to-descriptors.js';
 import { readModelContextLimit } from './model-context-limit-store.js';
 import type { ModelContextProviderResolver } from './routeModelEfforts.js';
@@ -21,6 +22,22 @@ export interface SessionContextBudgetOpts {
   agentKind: AgentKind | 'acp';
   providerId?: string | null;
   model?: string | null;
+  /** The Agent runs on this computer of the same account (or a provider share); its routes live there. */
+  agentDeviceId?: string | null;
+  /** An SSH host: the engine still runs here, so the local catalog stays authoritative. */
+  remoteHostId?: string | null;
+}
+
+/**
+ * The engine runs on another Cindy computer, whose catalog owns the route. This computer may not
+ * know the route at all (a subscription signed in only there), so it cannot settle the budget;
+ * the executor settles it against its own catalog when it starts the engine.
+ */
+export function contextWindowBudgetSettledElsewhere(opts: {
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
+}): boolean {
+  return typeof opts.agentDeviceId === 'string' && opts.agentDeviceId.length > 0 && !opts.remoteHostId;
 }
 
 export interface SessionContextBudgetPorts {
@@ -64,7 +81,9 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
    * 口径唯一：调用方（远程 / IM / 定时任务）显式带值时同样按目录物理上限与模型级上限
    * 重新收敛；未带则读本任务已保存的档位。按「未自定义」处理时不留下该字段，引擎回退
    * 到模型级上限 / 目录默认（旧行为零变化）；收敛不出值时**删掉**字段而不是透传未收敛的
-   * 数字（引擎侧按「已收敛」信任，部分引擎甚至不做 >0 校验）。
+   * 数字（引擎侧按「已收敛」信任，部分引擎甚至不做 >0 校验）。唯一例外是引擎在同账号另一台电脑上
+   * （contextWindowBudgetSettledElsewhere）：路由只在那台的目录里，本机收敛不出值时把保存值交给
+   * 执行端，由执行端按自己的线路收敛（remote-agent/host/hostedStartOptions.ts）。
    *
    * 为什么抽出来：会话启动有多个入口（createSession 的 prepareStartOptions 钩子、worker
    * 唤醒时的 resumeOrcaWorkerSessionIfMissing、goal 恢复…）。曾经只有钩子那一条注入预算，
@@ -75,12 +94,7 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
    */
   async function applySessionContextWindowBudgetToCreateOpts(
     sessionId: string,
-    opts: {
-      contextWindowBudget?: number | null;
-      agentKind: AgentKind | 'acp';
-      providerId?: string | null;
-      model?: string | null;
-    },
+    opts: SessionContextBudgetOpts,
     catalog: Pick<Catalog, 'providers'>,
   ): Promise<void> {
     // Plugin engines (docs/plans/acp-plugin-bridge.md) are not catalog routes.
@@ -104,6 +118,9 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
       catalog, opts.agentKind, opts.providerId ?? null, opts.model, requestedBudget,
     );
     if (resolvedBudget !== null) opts.contextWindowBudget = resolvedBudget;
+    // The route lives on the executing computer: hand it the saved value to settle there
+    // (wire.ts carries it; the executor clamps it to its own route before starting).
+    else if (contextWindowBudgetSettledElsewhere(opts)) opts.contextWindowBudget = requestedBudget;
     else delete opts.contextWindowBudget;
   }
 
@@ -165,16 +182,49 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     modelId: string;
     previous: number | null;
     next: number | null;
+    /** contextWindowBudgetSettledElsewhere: an unresolved budget still reaches that engine. */
+    settledElsewhere?: boolean;
   }): boolean {
-    const before = resolveConfiguredContextWindow(
-      input.catalog, input.agent, input.providerId, input.modelId, input.previous,
+    // Same value the start options carry (applySessionContextWindowBudgetToCreateOpts).
+    const effective = (budget: number | null) => resolveConfiguredContextWindow(
+      input.catalog, input.agent, input.providerId, input.modelId, budget,
+    ) ?? (input.settledElsewhere === true ? normalizeContextWindowBudget(budget) : null);
+    return effective(input.previous) !== effective(input.next);
+  }
+
+  function resolveSessionContextWindowBounds(input: {
+    catalog: Pick<Catalog, 'providers'>;
+    agent: AgentKind;
+    providerId: string | null | undefined;
+    modelId: string;
+    budget?: number | null;
+    budgetCustomized?: boolean;
+  }): SessionContextWindowBounds {
+    const source = ports.resolveContextProviderId(
+      input.catalog, input.agent, input.providerId, input.modelId,
     );
-    const after = resolveConfiguredContextWindow(
-      input.catalog, input.agent, input.providerId, input.modelId, input.next,
-    );
-    return before !== after;
+    const bounds = resolveRouteContextWindowBounds(input.catalog, input.agent, source, input.modelId);
+    const modelLimit = source ? readModelContextLimit(input.agent, source, input.modelId) : null;
+    const budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
+      ? Math.round(input.budget) : null;
+    return {
+      providerId: source,
+      defaultWindow: bounds?.defaultWindow ?? null,
+      maxWindow: bounds?.maxWindow ?? null,
+      defaultEffectiveWindow: resolveConfiguredContextWindow(
+        input.catalog, input.agent, source, input.modelId, null,
+      ),
+      maxEffectiveWindow: resolveVerifiedContextWindow(
+        input.catalog, input.agent, source, input.modelId, Number.MAX_SAFE_INTEGER,
+      ),
+      effectiveWindowsReported: true,
+      modelLimit: typeof modelLimit === 'number' && Number.isFinite(modelLimit) && modelLimit > 0
+        ? modelLimit : null,
+      budget,
+      budgetCustomized: input.budgetCustomized === true,
+    };
   }
 
   return { readStoredSessionContextWindowBudget, applySessionContextWindowBudgetToCreateOpts, resolveConfiguredContextWindow,
-    contextWindowBudgetChangesEffectiveWindow };
+    contextWindowBudgetChangesEffectiveWindow, resolveSessionContextWindowBounds };
 }

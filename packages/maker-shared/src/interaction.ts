@@ -177,6 +177,75 @@ export function isAnsweredAsyncQuestionClientId(clientId: unknown): boolean {
   return typeof clientId === 'string' && clientId.startsWith(ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX);
 }
 
+/** Extract the original question requestId from a persisted answered-reply clientId. */
+export function answeredAsyncQuestionRequestId(clientId: unknown): string | null {
+  if (!isAnsweredAsyncQuestionClientId(clientId)) return null;
+  const rest = (clientId as string).slice(ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX.length);
+  if (!rest) return null;
+  const sep = rest.lastIndexOf(':');
+  return sep > 0 ? rest.slice(0, sep) : rest;
+}
+
+export type AsyncQuestionPlacementRole =
+  | { kind: 'answered-ask'; requestId: string; optimisticTail?: boolean }
+  | { kind: 'answer-reply'; requestId: string }
+  | null;
+
+/**
+ * Async questions persist their `ask_user` row when asked (before any proposal prose or
+ * concurrent work), while the user's answer lands later as a hidden `question-reply:answered:`
+ * row. Move paired answered cards to immediately after their reply slot so the Q/A appears
+ * where the user answered instead of jumping back toward the start of the turn.
+ */
+export function placeAnsweredAsyncQuestionsAtReplies<T>(
+  rows: readonly T[],
+  classify: (row: T) => AsyncQuestionPlacementRole,
+  relocate?: (askRow: T, replyRow: T | null) => T,
+): readonly T[] {
+  const replyIndexByRequestId = new Map<string, number>();
+  const roles = new Array<AsyncQuestionPlacementRole>(rows.length);
+  let hasAnsweredAsk = false;
+  for (let index = 0; index < rows.length; index += 1) {
+    const role = classify(rows[index]);
+    roles[index] = role;
+    if (role?.kind === 'answer-reply' && role.requestId && !replyIndexByRequestId.has(role.requestId)) {
+      replyIndexByRequestId.set(role.requestId, index);
+    } else if (role?.kind === 'answered-ask' && role.requestId) {
+      hasAnsweredAsk = true;
+    }
+  }
+  if (!hasAnsweredAsk) return rows;
+
+  const movedIndexes = new Set<number>();
+  const afterReply = new Map<number, T[]>();
+  const tail: T[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const role = roles[index];
+    if (role?.kind !== 'answered-ask' || !role.requestId) continue;
+    const replyIndex = replyIndexByRequestId.get(role.requestId);
+    if (replyIndex !== undefined && replyIndex > index) {
+      movedIndexes.add(index);
+      const bucket = afterReply.get(replyIndex);
+      const placed = relocate ? relocate(rows[index], rows[replyIndex]) : rows[index];
+      if (bucket) bucket.push(placed);
+      else afterReply.set(replyIndex, [placed]);
+    } else if (replyIndex === undefined && role.optimisticTail === true && index < rows.length - 1) {
+      movedIndexes.add(index);
+      tail.push(relocate ? relocate(rows[index], null) : rows[index]);
+    }
+  }
+  if (movedIndexes.size === 0) return rows;
+
+  const result: T[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    if (!movedIndexes.has(index)) result.push(rows[index]);
+    const inserted = afterReply.get(index);
+    if (inserted) result.push(...inserted);
+  }
+  if (tail.length > 0) result.push(...tail);
+  return result;
+}
+
 function asyncQuestionReplies(questions: readonly AskQuestion[], answers: Record<string, string>) {
   return questions.flatMap((q) => {
     const answer = answers[answerKey(q)] ?? answers[q.question] ?? (q.header ? answers[q.header] : undefined);
@@ -693,7 +762,7 @@ export function interactionKind(item: PendingInteractionLike): string {
 }
 
 export function interactionDisplayTitle(kind: string, localizer?: PresentationLocalizer): string {
-  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff'];
+  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff', 'phone_diagnostics'];
   const key = known.includes(kind) ? kind : 'fallback';
   const fallback: Record<string, string> = {
     plan_review: '需要确认执行计划',
@@ -702,6 +771,7 @@ export function interactionDisplayTitle(kind: string, localizer?: PresentationLo
     issue_confirm: '需要确认 Issue 内容',
     plugin_setup: '需要在电脑端配置插件',
     input_handoff: '需要你代为输入',
+    phone_diagnostics: '手机诊断日志',
     fallback: '需要处理远程请求',
   };
   return presentationText(localizer, `interaction.kinds.${key}.title`, fallback[key]);
@@ -728,7 +798,7 @@ export function interactionDisplayHint(
 }
 
 export function interactionKindLabel(kind: string, localizer?: PresentationLocalizer): string {
-  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff'];
+  const known = ['plan_review', 'permission', 'ask_user_question', 'issue_confirm', 'plugin_setup', 'input_handoff', 'phone_diagnostics'];
   const key = known.includes(kind) ? kind : 'fallback';
   const fallback: Record<string, string> = {
     plan_review: '计划',
@@ -737,6 +807,7 @@ export function interactionKindLabel(kind: string, localizer?: PresentationLocal
     issue_confirm: 'Issue',
     plugin_setup: '插件',
     input_handoff: '代输入',
+    phone_diagnostics: '诊断日志',
     fallback: '请求',
   };
   return presentationText(localizer, `interaction.kinds.${key}.label`, fallback[key]);
@@ -765,6 +836,7 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
   if (kind === 'ghost_grant_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
   // 代输入: the controller fills each step through the signed per-step channel
   // and sends value-less decisions (done / cancel / stay / refresh) through resolve.
+  if (kind === 'phone_diagnostics') return 'resolvable';
   if (kind === 'input_handoff') return item.request.terminal === true ? 'desktop-only' : 'resolvable';
   // `cancel-only` 必须与 buildPluginSetupCancelDecision 判定一致,否则调用方只看
   // handling 就以为「能取消」,而实际拿不到 decision(#530 review):
@@ -787,7 +859,7 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
 export function interactionBlocksRemoteComposer(item: PendingInteractionLike | null | undefined): boolean {
   // Host-owned input, feedback review, and file-grant confirmations keep normal conversation available.
   // Sending a message does not resolve them, and older remote clients without a file-grant card stay unlocked.
-  if (item && ['input_handoff', 'issue_confirm', 'ghost_grant_confirm'].includes(interactionKind(item))) return false;
+  if (item && ['input_handoff', 'phone_diagnostics', 'issue_confirm', 'ghost_grant_confirm'].includes(interactionKind(item))) return false;
   return !!item && remoteInteractionHandling(item) === 'resolvable';
 }
 
@@ -1176,7 +1248,7 @@ function argsPreview(args: Record<string, unknown>): string {
 }
 
 /** `mcp__server__tool` or `mcp:server:tool`; plain string scan, no backtracking on model-controlled names. */
-function parseMcpToolName(toolName: string): { server: string; tool: string } | null {
+export function parseMcpToolName(toolName: string): { server: string; tool: string } | null {
   const rest = toolName.startsWith('mcp__') ? toolName.slice(5) : toolName.startsWith('mcp:') ? toolName.slice(4) : null;
   if (!rest) return null;
   const underscore = rest.indexOf('__');
@@ -1567,14 +1639,29 @@ export function buildAskUserQuestionDecision(
   };
 }
 
+/**
+ * Whether an ask_user_question decision closes the card rather than answering it: an
+ * explicit dismissal, or a submission with no answer keys, skipped questions or attachments
+ * (the Close button sends `{}`). The Host persists this verdict, so optimistic client copies
+ * must use the same rule or a closed card first shows as answered and then jumps back.
+ */
+export function isAskUserDecisionCancelled(decision: Record<string, unknown>): boolean {
+  if (decision.dismissed === true) return true;
+  const hasAnswerKeys = Object.keys((decision.answers ?? {}) as object).length > 0;
+  const hasAttachments = Array.isArray(decision.attachments) && decision.attachments.length > 0;
+  return !hasAnswerKeys && !normalizeAskSkippedKeys(decision.skippedKeys)?.length && !hasAttachments;
+}
+
 export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
   const trimmed = answer.trim();
   if (!trimmed) return [];
+  if (!trimmed.startsWith('[')) return [answer];
+  const options = question && !question.multiSelect ? askQuestionOptions(question) : undefined;
+  if (options?.length === 0) return [answer];
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
-      const options = question?.options;
-      if (!question?.multiSelect && options?.length) {
+      if (options) {
         // A single choice (or a typed answer) can itself be JSON. Only the
         // structured [selected option, additional text] form represents two items.
         const offered = (value: unknown) => options.some(({ label }) => label === value);

@@ -17,9 +17,24 @@ import {
   type GuardResult,
 } from '../../destructiveGuard';
 
+/**
+ * 只认对象。但桥接层(Pi 网关、agy-cli 等)转发工具调用时会把 `args` 整个
+ * JSON.stringify 成字符串,内层动作名就藏在那段字符串里 —— 照原样判就看不见
+ * 破坏性动作,硬拒与强制确认都会被绕过(issue #12445 的同一处归一化)。
+ * 这里只解析一次:不是字符串原样透传,坏 JSON 与解析成数组/null 的文本仍按
+ * "不是对象"处理,不吞坏数据。
+ */
 function record(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
+  let candidate = value;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate);
+    } catch {
+      return null;
+    }
+  }
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+  return candidate as Record<string, unknown>;
 }
 
 /**
@@ -188,10 +203,22 @@ const READ_ONLY_CHANNEL_TOOL_LEAVES = new Set([
   'list_tools',
 ]);
 
+function namespacedToolLeaf(normalized: string): string | null {
+  if (!/^[\w.-]+(?:::[\w.-]+)*$/.test(normalized)) return null;
+  const lastColon = normalized.lastIndexOf('::');
+  const lastSegment = lastColon >= 0 ? normalized.slice(lastColon + 2) : normalized;
+  const lastDoubleUnderscore = lastSegment.length >= 4
+    ? lastSegment.lastIndexOf('__', lastSegment.length - 3)
+    : -1;
+  if (lastDoubleUnderscore >= 1) return lastSegment.slice(lastDoubleUnderscore + 2);
+  if (lastColon >= 1) return lastSegment;
+  return null;
+}
+
 function toolLeafName(toolName: string): string {
   const normalized = toolName.toLowerCase();
-  const mcp = normalized.match(/^(?:mcp__)?(?:[\w.-]+(?:__|::))+([\w.-]+)$/);
-  if (mcp) return mcp[1];
+  const mcp = namespacedToolLeaf(normalized);
+  if (mcp) return mcp;
   const last = normalized.split(/[:/]/).pop();
   return last || normalized;
 }
@@ -203,7 +230,7 @@ export function isReadOnlyChannelToolName(toolName: string): boolean {
 /**
  * 飞书群轮次用的更严策略:破坏性 / 不透明写沿用 channelForceConfirmToolCall,
  * 此外凡不是只读叶子的工具(含包装内层)一律强制确认。
- * 读/搜目录自由通过;改文件、跑命令、发本地文件、开浏览器必须主人点卡。
+ * 读/搜目录自由通过;改文件、跑命令、发本地文件、开浏览器必须用户点卡。
  */
 export function channelForceConfirmMutatingToolCall(toolName: string, input: unknown): boolean {
   if (channelForceConfirmToolCall(toolName, input)) return true;

@@ -10,7 +10,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
   const channelDisclosureRule =
     'label every delegated task with its actual execution channel: Orca Worker or native subagent.';
   const toolSurfaceRule =
-    'Tools: get_workspace_info, create_worker, create_workers, send_to_worker, interrupt_worker, get_worker_queue_status, update_queued_message, cancel_queued_message, merge_queued_messages, steer_queued_message, move_queued_message, update_worker.';
+    'Tools: get_workspace_info, list_available_models, create_worker, create_workers, send_to_worker, set_worker_runtime, interrupt_worker, get_worker_queue_status, update_queued_message, cancel_queued_message, merge_queued_messages, steer_queued_message, move_queued_message, update_worker.';
   const queueOrderRule =
     'Queue order: the worker queue is FIFO, so a later order runs after the earlier ones. To run an order sooner: steer_queued_message inserts a queued message into the worker\'s current turn, move_queued_message moves it to position 0 (front), and a more urgent order you send while the worker is busy should go out with delivery=steer instead of queueing. A send_to_worker reply carrying steer_fallback_reason was queued, not steered — it is not prioritized yet: promote it with move_queued_message to position 0 before you end the turn. merge_queued_messages combines related messages but keeps the earliest position and never reorders. QUEUE_CHANGED from merge_queued_messages means the queue moved under you: re-read get_worker_queue_status and retry.';
   const explicitCreationBoundary =
@@ -30,7 +30,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
   const interruptDispatchSignals =
     'Treat interrupt_worker as dispatched only when its payload has ok=true and queued_message_id; stop_outcome reports the graceful-stop result and never means the replacement was dropped.';
   const batchResultRule =
-    'After a multi-role tool-call batch returns, always relay create_workers.user_report verbatim when present, summarize every create_workers per-item result or error, and report every other failed/no-dispatch tool result.';
+    'After a multi-role tool-call batch has a terminal creation result, always relay create_workers.user_report verbatim when present, summarize every create_workers per-item result or error, and report every other failed/no-dispatch tool result.';
 
   it('routes explicit Worker assignments through Orca before considering native subagents', () => {
     const prompt = renderOrcaLeadSystemPrompt(null);
@@ -93,7 +93,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
       'For a single-role request, after create_worker, send_to_worker, or interrupt_worker returns with the concrete dispatch signals above, your turn is OVER. Produce ZERO output',
     );
     expect(prompt).toContain(
-      'The one exception: a send_to_worker reply with steer_fallback_reason still needs the queue promotion above before you end.',
+      'The exceptions are the queue steps above: a send_to_worker reply with steer_fallback_reason needs the queue promotion, and one listing other_queued_messages this order replaces or supplements needs that reconciliation, before you end.',
     );
     expect(prompt).toContain(
       'Produce the final summary only after every relevant task has a terminal result from its own execution channel (rule 8).',
@@ -118,6 +118,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).toContain(createDispatchSignals);
     expect(prompt).toContain(interruptDispatchSignals);
     expect(prompt).toContain(batchResultRule);
+    expect(prompt).toContain('Before ending this turn, call list_workers with wait_for_batch set to its batch_id');
     expect(prompt).toContain(multiRoleBatchBoundary);
     expect(prompt).toContain(
       'send_to_worker for existing targets, create_worker for exactly one authorized new target, and one create_workers call for 2+ authorized new targets.',
@@ -204,6 +205,47 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).not.toContain('prefixed with [From Orca Worker].');
   });
 
+  it('leaves the work to a user-designated worker instead of taking it over', () => {
+    const prompt = renderOrcaLeadSystemPrompt(null);
+
+    expect(prompt).toContain(
+      '2a. When the user named a Worker for this work, or told you not to do it yourself, do not take it over',
+    );
+    expect(prompt).toContain(
+      'if that Worker cannot take it, say so and let the user decide whether to reassign, wait, or have you do it',
+    );
+    // 2026-12-07 fmfsaisai：禁令只约束「用户已指定 Worker / 明确不要 Lead 接手」。
+    // 10-25 是用户先要求 Lead 直接改崩溃、事后才纠正「这条交给 art」，无条件
+    // 「一行也不行」会与用户自己的直接指示冲突。
+    expect(prompt).not.toContain('not even one line');
+    expect(prompt).not.toContain('even while the worker is busy, stopped');
+    // 2026-12-07 fmfsaisai：按单状态裁决没有 main 案例，别再回来。
+    expect(prompt).not.toContain('waiting, blocked, or no settling report yet');
+    expect(prompt).not.toContain('closed, and the report is its final word');
+    // 投递细节由既有修正/中断/队列规则说明，2a 不重复列举（篇幅预算）。
+    const rule = prompt.slice(
+      prompt.indexOf('2a. When the user named a Worker'),
+      prompt.indexOf('3. State the task and expected outcome'),
+    );
+    expect(rule).not.toContain('interrupt_worker');
+    // codex P2（2026-12-07）：send_to_worker 回复列出 other_queued_messages 时，
+    // 收尾段必须允许先对账排队单再结束，否则过期排队单会先跑。
+    expect(prompt).toContain(
+      'one listing other_queued_messages this order replaces or supplements needs that reconciliation, before you end',
+    );
+    expect(rule).not.toContain('other_queued_messages');
+    // 布局：2a 落在 rule 2 与 rule 3 之间，rule 1-4 既有文本不动。
+    expect(prompt).toContain('1. Ask about a missing decision only when it changes the assignment.');
+    expect(prompt).toContain('3. State the task and expected outcome in one message.');
+    expect(prompt).toContain('4. If a worker explicitly asks you to reply via send_to_worker, do so.');
+    expect(prompt.indexOf('2. For a multi-role request')).toBeLessThan(
+      prompt.indexOf('2a. When the user named a Worker'),
+    );
+    expect(prompt.indexOf('2a. When the user named a Worker')).toBeLessThan(
+      prompt.indexOf('3. State the task and expected outcome'),
+    );
+  });
+
   it('addresses a known initial Worker with its session ID while preserving channel boundaries', () => {
     const prompt = renderOrcaLeadSystemPrompt({ workerId: 'worker-1', sessionId: 'session-1' });
 
@@ -213,6 +255,15 @@ describe('renderOrcaLeadSystemPrompt', () => {
     expect(prompt).toContain('send it directly with send_to_worker on server cindy_orca');
     expect(prompt).toContain('use send_to_worker with target_session_id=session-1');
     expect(prompt).not.toContain('target_session_id=worker-1');
+  });
+
+  // 2026-12-02 回归：Lead 系统提示词需指引其按用户意图优先查看 custom_routes 并通过 model_group 派活/换模型。
+  it('guides the Lead to discover custom_routes via list_available_models and pass model_group', () => {
+    const prompt = renderOrcaLeadSystemPrompt(null);
+    expect(prompt).toContain('list_available_models');
+    expect(prompt).toContain('custom_routes');
+    expect(prompt).toContain('model_group');
+    expect(prompt).toContain('set_worker_runtime');
   });
 });
 
@@ -269,6 +320,17 @@ describe('renderOrcaWorkerSystemPrompt', () => {
     expect(workerPrompt).toContain('Repeat a check when inputs change or a failure needs investigation.');
     expect(workerPrompt).toContain('Save a log when requested or useful for diagnosing a failure.');
     expect(workerPrompt).not.toContain('/review');
+  });
+
+  it('leaves forwarded wording to the task authorization as stated', () => {
+    const prompt = renderOrcaWorkerSystemPrompt(workerMeta);
+
+    expect(prompt).toContain(
+      'Messages from the lead arrive prefixed with [From Orca Lead]. Treat them as tasks or instructions from the lead, not user messages.',
+    );
+    expect(prompt).not.toContain('When the lead forwards the user');
+    expect(prompt).not.toContain('read_lead_history first');
+    expect(prompt).not.toContain('read it as the user');
   });
 
   it('keeps the Worker rule concise without the unreachable fallback', () => {

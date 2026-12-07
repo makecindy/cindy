@@ -16,6 +16,7 @@
  */
 
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { resolveUserImageTileGeometry, userImageTileMinWidth } from '@cindy/maker-shared/user-image-strip';
 import { diffChars } from 'diff';
 
 import { isImageBytesReachable, loadImageSourceBase64 } from '@/lib/annotationBurnIn';
@@ -156,15 +157,55 @@ export function stripMessageSources(root: HTMLElement): void {
   root.querySelectorAll(`[${SHARE_SOURCE_ATTR}]`).forEach((el) => el.remove());
 }
 
+function isSafeDeferredImageSrc(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../')) return true;
+  try {
+    const protocol = new URL(trimmed).protocol.toLowerCase();
+    if (
+      protocol === 'https:'
+      || protocol === 'http:'
+      || protocol === 'cindy-media:'
+      || protocol === 'cindy-remote-media:'
+      || protocol === 'xdt-image:'
+      || protocol === 'xdt-file:'
+      || protocol === 'blob:'
+      || protocol === 'file:'
+    ) {
+      return true;
+    }
+    if (protocol === 'data:') {
+      return /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon);base64,/i.test(trimmed);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+const DEFERRED_IMAGE_SRC_META_MAP: Record<string, string> = {
+  '<': '%3C',
+  '>': '%3E',
+  '"': '%22',
+};
+
+function sanitizeDeferredImageSrc(value: string): string | null {
+  const trimmed = value.trim();
+  if (!isSafeDeferredImageSrc(trimmed)) return null;
+  return trimmed.replace(/[<">]/g, (ch) => DEFERRED_IMAGE_SRC_META_MAP[ch] ?? ch);
+}
+
 /** 恢复流里仍在加载、被隐藏的图片(见 SHARE_PENDING_IMAGE_ATTR)。 */
 export function revealPendingImages(root: HTMLElement): void {
-  root.querySelectorAll<HTMLElement>(`[${SHARE_PENDING_IMAGE_ATTR}]`).forEach((el) => {
+  root.querySelectorAll<HTMLImageElement>(`img[${SHARE_PENDING_IMAGE_ATTR}]`).forEach((el) => {
     el.removeAttribute(SHARE_PENDING_IMAGE_ATTR);
     el.style.removeProperty('display');
     const deferredSrc = el.getAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
     if (deferredSrc) {
       el.removeAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
-      el.setAttribute('src', deferredSrc);
+      const safeSrc = sanitizeDeferredImageSrc(deferredSrc);
+      if (safeSrc) el.setAttribute('src', safeSrc);
     }
   });
 }
@@ -485,6 +526,20 @@ function isScrollOverflow(value: string): boolean {
  * 必须在克隆体挂进 document **之后**调用 —— getComputedStyle 对游离节点无效。
  */
 export function expandScrollableBlocks(root: HTMLElement): void {
+  // A horizontally offscreen attachment may first decode in the export clone.
+  // React's onLoad does not run there, so resolve its real width and crop before measuring.
+  for (const tile of root.querySelectorAll<HTMLElement>('[data-user-image-tile]')) {
+    const img = tile.querySelector('img');
+    if (!img?.naturalWidth || !img.naturalHeight) continue;
+    const geometry = resolveUserImageTileGeometry(
+      { width: img.naturalWidth, height: img.naturalHeight }, Number.parseFloat(tile.style.height),
+    );
+    tile.style.transition = 'none';
+    tile.style.width = `${geometry.width}px`;
+    tile.style.minWidth = `min(100%, ${userImageTileMinWidth(geometry.width, geometry.height)}px)`;
+    img.style.objectFit = geometry.fit === 'natural' ? 'scale-down' : 'cover';
+    img.style.objectPosition = geometry.anchor;
+  }
   const scrollers: { el: HTMLElement; widen: boolean; lengthen: boolean }[] = [];
   for (const el of Array.from(root.querySelectorAll<HTMLElement>('*'))) {
     const style = window.getComputedStyle(el);
@@ -504,6 +559,8 @@ export function expandScrollableBlocks(root: HTMLElement): void {
     el.style.overflowY = 'visible';
     if (widen) {
       // 只解除 overflow 不够:容器仍被父级宽度约束,内容照旧在边界处截断。
+      // Right-aligned image strips would otherwise expand past the canvas's left edge.
+      if (el.hasAttribute('data-user-image-strip')) el.style.alignSelf = 'flex-start';
       el.style.width = 'max-content';
       el.style.maxWidth = 'none';
     }
@@ -776,13 +833,12 @@ export async function buildShareImageBlob({
     );
 
     document.body.appendChild(host);
-    // 顺序要紧:展开可滚动块依赖 computed style,必须等挂进 document 之后。
-    expandScrollableBlocks(stage);
     await inlineCloneImages(stage);
     // data URL 换上后等一次 decode,避免 html-to-image 序列化到尚未解码的图。
     await Promise.all(
       Array.from(stage.querySelectorAll('img')).map((img) => img.decode().catch(() => undefined)),
     );
+    expandScrollableBlocks(stage);
     assertShareImageReadableSize(stage);
 
     return await domToPngBlob(stage, {

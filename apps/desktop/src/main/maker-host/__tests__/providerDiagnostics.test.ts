@@ -57,6 +57,7 @@ import {
   captureOpenAiGroupApiResponse,
   captureOpenAiGroupDirectRecovery,
   isOpenAiGroupAccountUnavailable,
+  localOpenAiKeyChecks,
   openAiGroupAccountResult,
   selectOpenAiGroupProbe,
   setOpenAiGroupAccountChangedListener,
@@ -353,6 +354,30 @@ describe('buildProbeRequest', () => {
     expect(body.model).toBe('deepseek-chat');
     expect(body.max_tokens).toBe(1);
   });
+
+  it('cc probe 剥掉 [1m] wire 后缀：真实会话经 cc 内核剥后缀,裸 ID 上游(智谱)只认 glm-5.3', () => {
+    const { init } = buildProbeRequest({
+      agent: 'claude-code',
+      baseUrl: 'https://open.bigmodel.cn/api/anthropic',
+      modelId: 'glm-5.3[1m]',
+      apiKey: 'sk-test',
+    });
+    expect(JSON.parse(String(init.body)).model).toBe('glm-5.3');
+  });
+
+  it.each(['pi', 'codex'] as const)(
+    '%s probe 保留字面 [1m] ID：仅 cc 有剥后缀约定,Pi/Codex 按字面 ID 路由',
+    (agent) => {
+      const { init } = buildProbeRequest({
+        agent,
+        wireProtocol: 'anthropic-messages',
+        baseUrl: 'https://provider.example/v1',
+        modelId: 'foo[1m]',
+        apiKey: 'sk-test',
+      });
+      expect(JSON.parse(String(init.body)).model).toBe('foo[1m]');
+    },
+  );
 
   it('codex wire：/responses + Bearer', () => {
     const { url, init } = buildProbeRequest({
@@ -720,6 +745,7 @@ it('keeps billing holds per key and uses Retry-After only for rate limits', asyn
   try {
     await captureOpenAiGroupApiResponse(accountTwo, 'codex')!({ ok: false, code: 'RATE_LIMITED' }, now + 5000);
     await captureOpenAiGroupApiResponse(accountTwo, 'codex')!({ ok: false, code: 'RATE_LIMITED' });
+    expect(localOpenAiKeyChecks().some(row => row.providerId === accountTwo)).toBe(false);
     expect(isOpenAiGroupAccountUnavailable(accountTwo, 'codex')).toBe(true);
     clock.mockReturnValue(now + 31 * 60_000);
     expect(isOpenAiGroupAccountUnavailable(accountTwo, 'codex')).toBe(false);
@@ -766,6 +792,18 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
     expect(isOpenAiGroupAccountUnavailable(otherId, 'codex')).toBe(false);
     expect(isOpenAiGroupAccountUnavailable(otherId, 'pi')).toBe(true);
     expect(openAiGroupAccountResult(connections[1]!)).toEqual({ checks: [{ agent: 'codex' }, { agent: 'pi', blocked: true, result: decline }] });
+    // The local Settings list exposes only the engine and the confirmed hold.
+    expect(localOpenAiKeyChecks()).toEqual(expect.arrayContaining([
+      { providerId: id, checks: [{ agent: 'codex', hold: decline.code }, { agent: 'pi', hold: decline.code }] },
+      { providerId: otherId, checks: [{ agent: 'codex' }, { agent: 'pi', hold: decline.code }] },
+    ]));
+    const unreadable = vi.spyOn(safeStorage, 'decryptString').mockImplementation(() => { throw new Error('unreadable'); });
+    try {
+      expect(localOpenAiKeyChecks().some(row => row.providerId === id)).toBe(false);
+      expect(unavailable('pi')).toBe(true);
+    } finally {
+      unreadable.mockRestore();
+    }
     const verifyOther = vi.fn<typeof fetch>(async (_url, init) => {
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer FAKE-independent-pi');
       return completed();

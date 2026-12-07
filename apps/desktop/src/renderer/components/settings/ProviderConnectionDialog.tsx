@@ -63,6 +63,7 @@ import {
 } from '@/components/settings/CustomProviderRuntimeFillOverlay';
 import { extractIpcError } from '@/utils/ipcError';
 import {
+  customProviderPartialSaveMessage,
   customProviderWireProtocolForSave,
   piCatalogProviderIdAfterRouteEdit,
   type RuntimeKeys,
@@ -2186,8 +2187,12 @@ export function ProviderConnectionDialog({
       const baseUrl = endpointTemplate?.includes('{')
         ? canonicalProviderEndpoint(endpointTemplate, typedBaseUrl) ?? typedBaseUrl
         : typedBaseUrl;
+      const savedClaude = initial?.runtimes['claude-code'];
       runtimes[a] = {
         baseUrl,
+        ...(a === 'claude-code' && rf.wireProtocol === 'anthropic-messages' && savedClaude?.supportsDeferredTools === true &&
+          savedClaude.baseUrl === baseUrl && (savedClaude.requestPath ?? '') === (requestPath ?? '')
+          ? { supportsDeferredTools: true } : {}),
         ...(rf.catalogPresetId ? { catalogPresetId: rf.catalogPresetId } : {}),
         ...(requestPath ? { requestPath } : {}),
         ...(savedWireProtocol ? { wireProtocol: savedWireProtocol } : {}),
@@ -2352,7 +2357,7 @@ export function ProviderConnectionDialog({
       onSaved();
     } catch (e) {
       const ipc = extractIpcError(e);
-      toast.error(ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
+      toast.error(customProviderPartialSaveMessage(e, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
       savingRef.current = false;
       setSaving(false); // 仅失败时复位:弹窗仍在,允许改后重试
     }
@@ -2414,7 +2419,7 @@ export function ProviderConnectionDialog({
         onSaved();
       } catch (error) {
         const ipc = extractIpcError(error);
-        toast.error(ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
+        toast.error(customProviderPartialSaveMessage(error, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
         savingRef.current = false;
         setSaving(false);
       }

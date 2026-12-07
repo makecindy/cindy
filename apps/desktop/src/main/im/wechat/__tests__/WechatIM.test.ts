@@ -176,6 +176,51 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
+  // #15756 / unit: a pending turn used to send a fifth identical notice.
+  // The real inbox pump uses a fake clock and transport to observe sends and typing.
+  it('limits processing notices while a personal WeChat turn stays pending', async () => {
+    vi.useFakeTimers();
+    const { im, db, transport } = restoredConnection(() => 0, false, Date.now);
+    let leased = false;
+    let finish!: (result: { kind: 'done' }) => void;
+    const terminal = new Promise<{ kind: 'done' }>(resolve => { finish = resolve; });
+    vi.mocked(db.tx).mockImplementation((async (name: string) => {
+      if (name !== 'wechatLeaseNextTask' || leased) return null;
+      leased = true;
+      return {
+        id: 'slow-task', bindingEpoch: 'epoch', peerId: 'owner', sessionId: 'slow-session',
+        conversationEpoch: 1,
+        payloadJson: JSON.stringify({ text: 'hello', attachments: [], unsupportedMedia: [] }),
+        context: encryptWechatContextToken('context', Buffer.alloc(32, 3), 'epoch', 'slow-task'),
+        attempts: 0, receivedAt: 1, expiresAt: Date.now() + 60 * 60_000,
+      };
+    }) as DbClient['tx']);
+    transport.getTypingTicket = vi.fn(async () => 'ticket');
+    transport.setTyping = vi.fn(async () => undefined);
+    transport.sendMessage = vi.fn(async ({ clientId }) => ({ clientId }));
+    const dispatchAgentTurn = vi.fn(async () => ({ kind: 'accepted', terminal }));
+    im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'bot', dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
+    try {
+      await im.init();
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(dispatchAgentTurn).toHaveBeenCalledOnce();
+      expect(transport.sendMessage).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(8 * 60_000);
+      expect(transport.sendMessage).toHaveBeenCalledTimes(4);
+      const typingCalls = vi.mocked(transport.setTyping).mock.calls.length;
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(transport.sendMessage).toHaveBeenCalledTimes(4);
+      expect(vi.mocked(transport.setTyping).mock.calls.length).toBeGreaterThan(typingCalls);
+      finish({ kind: 'done' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.setTyping).toHaveBeenLastCalledWith('owner', 'ticket', false, expect.anything());
+    } finally {
+      finish({ kind: 'done' });
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   // Exercise the durable inbox through the public host lifecycle. Only the
   // credential-verified owner can request native permissions on a resolved companion route.
   it.each([
@@ -1066,7 +1111,7 @@ function authorizationTransportReturning(credentials: WechatCredentials): Wechat
   } as unknown as WechatTransport;
 }
 
-function restoredConnection(queued: () => number, policyDisabled = false) {
+function restoredConnection(queued: () => number, policyDisabled = false, now?: () => number) {
   const credentials = { bindingEpoch: 'epoch', botToken: 'test-token', ilinkBotId: 'wechat-bot',
     userId: 'owner', baseUrl: 'https://ilinkai.weixin.qq.com', boundAt: 1 };
   const testHost = host({ secretRead: (name) => name === 'wechat_data_key_v1'
@@ -1080,6 +1125,6 @@ function restoredConnection(queued: () => number, policyDisabled = false) {
   });
   const transport = blockingLiveTransport();
   const im = new WechatIM(deps({ host: testHost, getDbClient: () => db, createTransport: () => transport,
-    isCompatibilityDisabled: () => policyDisabled }));
+    isCompatibilityDisabled: () => policyDisabled, now }));
   return { im, transport, db, testHost };
 }

@@ -13,10 +13,15 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options?: Record<string, string | null>) => {
       const translations: Record<string, string> = {
         'settings.composer.title': 'Message input',
-        'settings.composer.sendShortcut.label': 'Use {{shortcut}} to send',
+        'settings.composer.sendShortcut.label': 'Send shortcut',
         'settings.composer.sendShortcut.hint': 'Enter sends. Shift+Enter inserts a new line.',
+        'settings.composer.sendShortcut.hintSmart':
+          'Enter sends single lines. {{shortcut}} sends multi-line messages; Enter inserts a new line.',
         'settings.composer.sendShortcut.hintModifierEnter': '{{shortcut}} sends. Enter inserts a new line.',
-        'settings.composer.sendShortcut.ariaLabel': 'Use {{shortcut}} to send messages',
+        'settings.composer.sendShortcut.ariaLabel': 'Message send shortcut',
+        'settings.composer.sendShortcut.options.enter': 'Enter',
+        'settings.composer.sendShortcut.options.smart': 'Smart',
+        'settings.composer.sendShortcut.options.modifierEnter': '{{shortcut}}',
         'settings.composer.followUp.label': 'While a task is running',
         'settings.composer.followUp.hintQueue': 'Send button and {{send}} queue.',
         'settings.composer.followUp.hintSteer': 'Send button and {{send}} steer.',
@@ -82,19 +87,20 @@ describe('ComposerSendShortcutSection', () => {
     setPlatform('win32');
   });
 
-  it('shows the default Enter mode and platform-specific shortcut copy', () => {
+  it('shows the default Enter mode and platform-specific shortcut options', () => {
     setPlatform('darwin');
 
     render(<ComposerSendShortcutSection />);
 
-    expect(
-      screen.getByRole('switch', { name: 'Use ⌘+Enter to send messages' }).getAttribute('data-state'),
-    ).toBe('unchecked');
-    expect(screen.queryByText('Use ⌘+Enter to send')).not.toBeNull();
+    expect(screen.getByRole('radiogroup', { name: 'Message send shortcut' })).not.toBeNull();
+    expect(screen.queryByText('Send shortcut')).not.toBeNull();
+    expect(screen.getByRole('radio', { name: 'Enter' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('radio', { name: 'Smart' }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('radio', { name: '⌘+Enter' }).getAttribute('aria-checked')).toBe('false');
     expect(screen.queryByText('Enter sends. Shift+Enter inserts a new line.')).not.toBeNull();
   });
 
-  it('synchronizes mode B across subscribers and switches the copy to the modifier send key', () => {
+  it('synchronizes smart and modifier-enter modes across subscribers and updates hint copy', () => {
     render(
       <>
         <ComposerSendShortcutSection />
@@ -102,40 +108,55 @@ describe('ComposerSendShortcutSection', () => {
       </>,
     );
 
-    const switches = screen.getAllByRole('switch', { name: 'Use Ctrl+Enter to send messages' });
-    fireEvent.click(switches[0]);
+    const smartRadios = screen.getAllByRole('radio', { name: 'Smart' });
+    const modRadios = screen.getAllByRole('radio', { name: 'Ctrl+Enter' });
+    const enterRadios = screen.getAllByRole('radio', { name: 'Enter' });
 
+    fireEvent.click(smartRadios[0]);
+    expect(localStorage.getItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY)).toBe('smart');
+    expect(smartRadios[0].getAttribute('aria-checked')).toBe('true');
+    expect(smartRadios[1].getAttribute('aria-checked')).toBe('true');
+    expect(
+      screen.getAllByText(
+        'Enter sends single lines. Ctrl+Enter sends multi-line messages; Enter inserts a new line.',
+      ),
+    ).toHaveLength(2);
+    expect(screen.getAllByText('Send button and Enter / Ctrl+Enter queue.')).toHaveLength(2);
+
+    fireEvent.click(modRadios[0]);
     expect(localStorage.getItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY)).toBe('modifier-enter');
-    expect(switches[0].getAttribute('data-state')).toBe('checked');
-    expect(switches[1].getAttribute('data-state')).toBe('checked');
+    expect(modRadios[0].getAttribute('aria-checked')).toBe('true');
+    expect(modRadios[1].getAttribute('aria-checked')).toBe('true');
     expect(screen.getAllByText('Ctrl+Enter sends. Enter inserts a new line.')).toHaveLength(2);
 
-    fireEvent.click(switches[1]);
-
+    fireEvent.click(enterRadios[1]);
     expect(localStorage.getItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY)).toBeNull();
-    expect(switches[0].getAttribute('data-state')).toBe('unchecked');
-    expect(switches[1].getAttribute('data-state')).toBe('unchecked');
+    expect(enterRadios[0].getAttribute('aria-checked')).toBe('true');
+    expect(enterRadios[1].getAttribute('aria-checked')).toBe('true');
   });
 
-  it('rejects a Composer shortcut that is already used by Voice Input', () => {
-    setVoiceInputShortcut({
-      trigger: 'keyboard',
-      code: 'Enter',
-      key: 'Enter',
-      modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false },
-    });
+  it.each(['Smart', '⌘+Enter'] as const)(
+    'rejects selecting %s when Cmd+Enter is already used by Voice Input',
+    (optionLabel) => {
+      setVoiceInputShortcut({
+        trigger: 'keyboard',
+        code: 'Enter',
+        key: 'Enter',
+        modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false },
+      });
 
-    render(<ComposerSendShortcutSection />);
+      render(<ComposerSendShortcutSection />);
 
-    const switchControl = screen.getByRole('switch', { name: 'Use ⌘+Enter to send messages' });
-    fireEvent.click(switchControl);
+      fireEvent.click(screen.getByRole('radio', { name: optionLabel }));
 
-    expect(localStorage.getItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY)).toBeNull();
-    expect(switchControl.getAttribute('data-state')).toBe('unchecked');
-    expect(toastMocks.error).toHaveBeenCalledWith(
-      'Conflicts with the voice input shortcut. Change either shortcut.',
-    );
-  });
+      expect(localStorage.getItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY)).toBeNull();
+      expect(screen.getByRole('radio', { name: 'Enter' }).getAttribute('aria-checked')).toBe('true');
+      expect(screen.getByRole('radio', { name: optionLabel }).getAttribute('aria-checked')).toBe('false');
+      expect(toastMocks.error).toHaveBeenCalledWith(
+        'Conflicts with the voice input shortcut. Change either shortcut.',
+      );
+    },
+  );
 
   it('shows only the Queue/Steer choice, with no override badge or restore control', () => {
     setPlatform('darwin');

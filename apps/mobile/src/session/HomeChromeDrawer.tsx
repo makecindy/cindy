@@ -34,6 +34,7 @@ import Animated, {
   runOnUI,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { FullWindowOverlay } from "react-native-screens";
@@ -54,6 +55,7 @@ import {
   iconSize,
   iconStroke,
   lineHeight,
+  mobileDrawerSpring,
   motionDuration,
   motionEasing,
   radius,
@@ -133,6 +135,7 @@ export function HomeChromeDrawer({
   const progress = useSharedValue(0);
   const dragStartProgress = useSharedValue(0);
   const dragging = useSharedValue(false);
+  const gestureClosing = useSharedValue(false);
   const targetOpen = useSharedValue(open);
 
   const finishClose = useCallback(() => {
@@ -171,26 +174,31 @@ export function HomeChromeDrawer({
     runOnUI((opening: boolean, animate: boolean, instant: boolean) => {
       "worklet";
       targetOpen.value = opening;
+      if (!opening && gestureClosing.value && !instant && animate) {
+        // Already animating closed on the UI thread with the release velocity.
+        return;
+      }
+      gestureClosing.value = false;
       cancelAnimation(progress);
       if (!animate || (!opening && instant)) {
         progress.value = opening ? 1 : 0;
         if (!opening) runOnJS(finishClose)();
         return;
       }
-      progress.value = withTiming(
-        opening ? 1 : 0,
-        {
-          duration: opening ? motionDuration.enter : motionDuration.exit,
-          easing: opening
-            ? Easing.bezier(...motionEasing.out)
-            : Easing.bezier(...motionEasing.in),
-        },
-        (finished) => {
-          if (finished && !opening) runOnJS(finishClose)();
-        },
-      );
+      progress.value = opening
+        ? withSpring(1, mobileDrawerSpring)
+        : withTiming(
+          0,
+          {
+            duration: motionDuration.exit,
+            easing: Easing.bezier(...motionEasing.in),
+          },
+          (finished) => {
+            if (finished && !opening) runOnJS(finishClose)();
+          },
+        );
     })(open, reduceMotion === false, closeInstant);
-  }, [closeInstant, finishClose, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
+  }, [closeInstant, finishClose, gestureClosing, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
 
   // Android 返回键落在抽屉的 Dialog 窗口上:
   // - 打开态:转成关闭。
@@ -216,6 +224,7 @@ export function HomeChromeDrawer({
         .failOffsetY([-16, 16])
         .onStart(() => {
           "worklet";
+          gestureClosing.value = false;
           cancelAnimation(progress);
           dragging.value = true;
           dragStartProgress.value = progress.value;
@@ -231,27 +240,39 @@ export function HomeChromeDrawer({
           const shouldClose =
             progress.value < 1 - DRAWER_CLOSE_DISTANCE_RATIO ||
             event.velocityX < DRAWER_CLOSE_VELOCITY;
+          const releaseVelocity = event.velocityX / panelWidth;
           if (shouldClose) {
+            if (reduceMotion === false) {
+              // Start the exit spring immediately on the UI thread with the
+              // finger's release velocity instead of waiting for a JS round-trip.
+              gestureClosing.value = true;
+              progress.value = withSpring(
+                0,
+                { ...mobileDrawerSpring, velocity: releaseVelocity },
+                (finished) => {
+                  gestureClosing.value = false;
+                  if (finished) runOnJS(finishClose)();
+                },
+              );
+            }
             runOnJS(closeFromGesture)();
           } else {
-            progress.value = reduceMotion === false ? withTiming(1, {
-              duration: motionDuration.fast,
-              easing: Easing.bezier(...motionEasing.move),
-            }) : 1;
+            progress.value = reduceMotion === false
+              ? withSpring(1, { ...mobileDrawerSpring, velocity: releaseVelocity })
+              : 1;
           }
         })
         .onFinalize((_event, success) => {
           "worklet";
           const wasDragging = dragging.value;
           dragging.value = false;
-          if (success || !wasDragging || !targetOpen.value) return;
+          if (success || !wasDragging || !targetOpen.value || gestureClosing.value) return;
           // Interrupted gestures must not strand the panel halfway open.
-          progress.value = reduceMotion === false ? withTiming(1, {
-            duration: motionDuration.fast,
-            easing: Easing.bezier(...motionEasing.move),
-          }) : 1;
+          progress.value = reduceMotion === false
+            ? withSpring(1, mobileDrawerSpring)
+            : 1;
         }),
-    [closeFromGesture, dragging, dragStartProgress, open, panelWidth, progress, reduceMotion, targetOpen],
+    [closeFromGesture, dragging, dragStartProgress, finishClose, gestureClosing, open, panelWidth, progress, reduceMotion, targetOpen],
   );
 
   const scrimStyle = useAnimatedStyle(() => ({

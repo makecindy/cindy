@@ -57,8 +57,12 @@ const REGISTERED_TEXT_COLOR_USES = new Set([
   // Approved installation-source exceptions; mobile-design-guide §3.
   'src/session/McpAppCard.tsx inline warningFg',
   // DESIGN.md quota colors: model-picker reset durations share the existing pace/time rule.
-  'src/widgets/UsageQuotaColumns.tsx quotaResetWarn quotaBarWarn',
-  'src/widgets/UsageQuotaColumns.tsx quotaResetCrit quotaBarCrit',
+  // 2026-12-05 owner decision: the time until a quota refills with some still unused wears the one
+  // "use freely" teal (quotaBarSpare) instead of the yellow / red urgency scale.
+  'src/widgets/UsageQuotaColumns.tsx quotaResetSpare quotaBarSpare',
+  'src/session/UnifiedModelPickerView.tsx quotaResetSpare quotaBarSpare',
+  'src/session/UnifiedModelPickerView.ios.tsx foregroundStyle quotaBarSpare',
+  'src/session/SessionUsageSummary.tsx quotaSpare quotaBarSpare',
   'src/session/UnifiedModelPickerView.tsx quotaResetWarn quotaBarWarn',
   'src/session/UnifiedModelPickerView.tsx quotaResetCrit quotaBarCrit',
   'src/session/UnifiedModelPickerView.ios.tsx foregroundStyle quotaBarWarn',
@@ -88,7 +92,6 @@ const KNOWN_TEXT_COLOR_DEBT = new Map<string, number>([
   ['src/session/SessionUsageSummary.tsx quotaWarn quotaBarWarn', 1], // 额度条专用色,规范写明不用于百分比文字
   ['src/session/SessionUsageSummary.tsx quotaCrit quotaBarCrit', 1], // 同上
   ['src/session/BotGroupCreateSheet.tsx nameError statusError', 1], // statusError 仅限状态点 / 徽标,成段错误文案应为 errorText
-  ['src/session/ContextSheetCollabView.tsx inline statusError', 1], // 同上
   ['src/session/CompanionListRow.tsx unreadCount botUnread', 1], // 规范只登记 botUnread 用于未读点,计数文字未登记
   ['src/session/ContextSheetGoalView.tsx textColor prop statusRecording', 1], // 目标视图操作按钮文字用录制状态色,该 token 定义只供状态指示
   ['src/session/InteractionPanel.tsx inline statusReady', 1], // 就绪阶段文字用品牌 teal,规范只登记了状态点
@@ -342,4 +345,12 @@ describe('text color discipline', () => {
     expect(violations).toEqual([]);
     expect(stale, '已修复的存量请从 KNOWN_PLACEHOLDER_DEBT 删除或调低次数').toEqual([]);
   });
+});
+
+// The contrast test mounts the actual selector label and back button. Also check
+// their wiring in the routed form, where the asynchronous device name is resolved.
+it('connects the new-task wallpaper controls to the active device and wallpaper', () => {
+  const route = readFileSync(join(ROOT, 'app/sessions/new.tsx'), 'utf8');
+  expect(route).toMatch(/testID="newSession\.deviceSelector"\s+label=\{selectedDeviceLabel\}\s+disclosure=\{deviceHasChoices\}/);
+  expect(route).toMatch(/<ScreenBackButton[^>]*style=\{\[styles\.backButton, readingSurface\]\}[^>]*testID="newSession\.backButton"/);
 });

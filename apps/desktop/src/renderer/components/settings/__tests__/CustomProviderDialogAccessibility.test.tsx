@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
-import { customProviderModelConfigFromCatalogModel } from '@/lib/customProviders';
+import { customProviderModelConfigFromCatalogModel, providerViewToCustomProviderConfig } from '@/lib/customProviders';
+import { toast } from '@/lib/toast';
 
 import codexPackage from '../../../../../../../tools/codex-package/latest.json';
 import { ProviderConnectionDialog } from '../ProviderConnectionDialog';
@@ -92,6 +93,23 @@ it.each([
   expect(saved.baseUrl).toBe(newBase);
   expect(saved.catalogPresetId).toBe('sub2api');
   expect(saved.modelsUrl).toBeUndefined();
+});
+
+it.each([false, true])('preserves the saved Messages opt-in only on the original route (replace endpoint: %s)', async replaceEndpoint => {
+  const provider = buildUserProvider({ id: 'messages', name: 'Messages', auth: { method: 'none' },
+    runtimes: { 'claude-code': { baseUrl: 'http://127.0.0.1:4000', models: [{ id: 'chat', name: 'Chat' }], supportsDeferredTools: true } },
+  });
+  const initial = providerViewToCustomProviderConfig({ ...provider, connected: true });
+  render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+  await waitForInitialDialogFocus();
+  fireEvent.change(screen.getByDisplayValue('Messages'), { target: { value: 'Renamed' } });
+  if (replaceEndpoint) fireEvent.change(screen.getByDisplayValue('http://127.0.0.1:4000'), { target: { value: 'http://127.0.0.1:4001' } });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+  await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+  const [saved] = customProviderMocks.updateCustomProvider.mock.calls[0]!;
+  expect(saved.name).toBe('Renamed');
+  expect(saved.runtimes['claude-code'].baseUrl).toBe(replaceEndpoint ? 'http://127.0.0.1:4001' : 'http://127.0.0.1:4000');
+  expect(buildUserProvider(saved).routing['claude-code']?.supportsDeferredTools).toBe(replaceEndpoint ? undefined : true);
 });
 
 it('refreshes only the selected Token Rhythm runtime using that runtime stored key', async () => {
@@ -1060,6 +1078,23 @@ describe('ProviderConnectionDialog accessibility', () => {
     ).toBeTruthy();
     expect(onSaved).not.toHaveBeenCalled();
     expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledTimes(2);
+  });
+
+  // 4G-3b-2: the Host stopped the save after it wrote (the desktop took the settings over); the
+  // connection may lack its key, and the dialog says so instead of a generic failure.
+  it('says the key may be missing when the Host stopped the save part way', async () => {
+    const onSaved = vi.fn();
+    const shown = vi.spyOn(toast, 'error');
+    const { confirmation, user } = await renderImageGenerationReloadConfirmation(onSaved);
+    customProviderMocks.updateCustomProvider.mockRejectedValueOnce(new Error(
+      "Error invoking remote method 'maker:provider:custom:update': Error: [PRECONDITION_FAILED] credentials-not-written",
+    ));
+
+    await user.click(within(confirmation).getByRole('button', { name: '保存并停止' }));
+
+    await waitFor(() => expect(shown).toHaveBeenCalledWith('settings.providers.custom.toast.credentialsNotWritten'));
+    expect(onSaved).not.toHaveBeenCalled();
+    shown.mockRestore();
   });
 
   it('ignores consumed and IME Escape events, then restores focus after closing', async () => {

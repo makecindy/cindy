@@ -2,6 +2,8 @@ import { useUninstallPlugin } from './lib/useUninstallPlugin';
 import { CatalogDeviceScope, type CatalogDeviceControl } from './useCatalogDevice';
 import { RemotePluginCatalogSource } from './RemotePluginCatalogSource';
 import { PluginCatalogView } from './PluginCatalogView';
+import { PluginDetailEnableControl } from './PluginDetailHero';
+import { clearPluginReviewLocation } from './PluginReviewPage';
 import { LocalPluginShareView } from './LocalPluginShareView';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { rememberContributionIntent, consumeContributionIntent, matchesContributionIntent } from './lib/contributionIntent';
@@ -105,9 +107,12 @@ import {
   findInstalledGhostByIdentity,
   findInstalledGhostByInstanceId,
   installedGhostStoragePart,
+  pluginStoragePart,
 } from '../../../shared/pluginIdentity';
+import { isPluginMarketInstallEntry } from '../../../shared/pluginMarket';
 import type {
   PluginMarketDetail,
+  PluginMarketInstallEntry,
   PluginMarketInstallOptions,
   PluginMarketItem,
 } from '../../../shared/pluginMarket';
@@ -425,7 +430,10 @@ function PluginDetailHistoryBlocker({ onBack }: { onBack: () => void }) {
   useLayoutEffect(() => {
     displayedIndex.current = window.history.state?.idx;
   }, [location.key]);
-  const blocker = useBlocker(({ historyAction }) => {
+  const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) => {
+    if (currentLocation.state?.pluginReview && !nextLocation.state?.pluginReview
+      && currentLocation.pathname === nextLocation.pathname
+      && currentLocation.search === nextLocation.search && currentLocation.hash === nextLocation.hash) return false;
     const destinationIndex: unknown = window.history.state?.idx;
     return historyAction === 'POP'
       && typeof displayedIndex.current === 'number'
@@ -626,11 +634,18 @@ function LocalPluginCatalogSource({
   const [marketDetail, setMarketDetail] = useState<PluginMarketItem | PluginMarketDetail | null>(null);
   const [marketDetailError, setMarketDetailError] = useState<string | null>(null);
   const [marketDetailRefreshing, setMarketDetailRefreshing] = useState(false);
-  const relatedMarketTrail = useRef<{ owner: string; items: Array<PluginMarketItem | { installedId: string }> }>({ owner: catalogOwnerKey, items: [] });
+  const marketDetailEntry = useRef<{ owner: string; pluginId: string; source: PluginMarketInstallEntry } | undefined>(undefined);
+  const relatedMarketTrail = useRef<{
+    owner: string;
+    items: Array<{ item: PluginMarketItem; source: PluginMarketInstallEntry } | { installedId: string }>;
+  }>({ owner: catalogOwnerKey, items: [] });
   if (relatedMarketTrail.current.owner !== catalogOwnerKey) relatedMarketTrail.current = { owner: catalogOwnerKey, items: [] };
   useEffect(() => {
-    if (!marketDetail && !selectedId) relatedMarketTrail.current.items.length = 0;
-  }, [marketDetail, selectedId]);
+    if (!marketDetail && !selectedId && !marketDetailRefreshing) {
+      relatedMarketTrail.current.items.length = 0;
+      marketDetailEntry.current = undefined;
+    }
+  }, [marketDetail, marketDetailRefreshing, selectedId]);
   const detailCache = marketDetailCacheFor(catalogOwnerKey);
   const activeDetailCacheRef = useRef(detailCache);
   const foregroundDetailRefresh = useRef<(() => Promise<void>) | null>(null);
@@ -649,7 +664,9 @@ function LocalPluginCatalogSource({
       async () => retainMarketDetailIcon(await window.electronAPI.pluginMarket.detail(item.pluginId, fields), item),
       () => isCurrent() && lastDetailScrollRef.current === scrollStamp && activeDetailCacheRef.current === detailCache, fields);
   }, [detailCache]);
-  const contributionViewKey = JSON.stringify([location.key, selectedId, marketDetail?.pluginId]);
+  const viewKeyFor = (nextSelectedId: string | null, nextMarketPluginId: string | undefined) =>
+    JSON.stringify([location.key, nextSelectedId, nextMarketPluginId]);
+  const contributionViewKey = viewKeyFor(selectedId, marketDetail?.pluginId);
   const contributionView = useRef({ key: contributionViewKey, token: {} });
   if (contributionView.current.key !== contributionViewKey)
     contributionView.current = { key: contributionViewKey, token: {} };
@@ -1216,11 +1233,13 @@ function LocalPluginCatalogSource({
       pluginId: string;
       options: PluginMarketInstallOptions;
       isStillActive: () => boolean;
-    }): Promise<InstalledGhost | null> => {
+    }): Promise<{ ghost: InstalledGhost; deferred?: true } | null> => {
       const result = await window.electronAPI.pluginMarket.install(input.pluginId, input.options);
       if (!input.isStillActive()) return null;
-      setConsumedToday(current => new Set([...current, input.pluginId]));
-      return result.ghost;
+      if (!result.deferred) {
+        setConsumedToday(current => new Set([...current, input.pluginId]));
+      }
+      return result;
     },
     [],
   );
@@ -1262,18 +1281,23 @@ function LocalPluginCatalogSource({
           expectedInstalledApproval: ghostInstallApprovalToken(installedGhost.approval),
           allowSourceReplacement: false,
         };
-        const ghost = await installMarketPackage({
+        const installResult = await installMarketPackage({
           pluginId: next.pluginId,
           options,
           isStillActive: () => isMarketBusyLeaseActive(marketBusyLease),
         });
-        if (!ghost || !isMarketBusyLeaseActive(marketBusyLease)) return;
+        if (!installResult || !isMarketBusyLeaseActive(marketBusyLease)) return;
+        const { ghost, deferred } = installResult;
         succeedPluginInstallProgress(marketItem.pluginId);
         toast.success(
-          t('settings.ghosts.toast.updated', {
-            name: ghost.manifest.name,
-            version: ghost.manifest.version,
-          }),
+          deferred
+            ? t('settings.ghosts.toast.updateScheduled', {
+                name: ghost.manifest.name,
+              })
+            : t('settings.ghosts.toast.updated', {
+                name: ghost.manifest.name,
+                version: ghost.manifest.version,
+              }),
         );
         // 列表/详情共用此路径:成功后不切页面,方便连续点其它插件的更新。
         await refreshMarket();
@@ -1474,6 +1498,9 @@ function LocalPluginCatalogSource({
   // 打开插件详情并滚到「配置」区(就绪弹窗的「去配置」动作)。详情视图
   // 可能尚未挂载,滚动排到渲染之后的下一帧;减弱动效时改即时定位。
   const openGhostConfiguration = useCallback((id: string) => {
+    clearPluginReviewLocation(location, navigate);
+    marketDetailRequestRef.current += 1;
+    setMarketDetail(null);
     setSelectedId(id);
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     requestAnimationFrame(() => {
@@ -1483,13 +1510,17 @@ function LocalPluginCatalogSource({
           ?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
       });
     });
-  }, []);
+  }, [location, navigate]);
 
   const handleUseGhost = useCallback(
     async (id: string, displayName: string) => {
       const ghost = findInstalledGhostByInstanceId(ghosts, id) ?? null;
       if (!ghost) return;
       if (!ghost.manifest.command || ghost.retirement) return;
+      const owner = contributionOwnerRef.current;
+      const view = contributionView.current.token;
+      const stillHere = () => contributionMounted.current && contributionOwnerRef.current === owner &&
+        contributionView.current.token === view;
       // 使用前置门:点击时现查配置就绪度(main 侧确定性判定),未就绪先
       // 弹窗引导去配置。查询失败不拦——运行期 networkSlot 仍会兜底报错,
       // 这里拦不住只是少了一次前置提醒,不能因此把能用的插件挡在门外。
@@ -1500,6 +1531,7 @@ function LocalPluginCatalogSource({
         setupStatus = null;
       }
       if (setupStatus && !setupStatus.ready) {
+        if (!stillHere()) return;
         const goConfigure = await confirm({
           title: t('settings.ghosts.setupGate.title', { name: displayName }),
           description: formatSetupGateDescription(setupStatus, t),
@@ -1508,7 +1540,7 @@ function LocalPluginCatalogSource({
           // 主操作「去配置」非破坏性,默认焦点落主按钮(弹窗契约的适用场景)。
           autoFocusConfirm: true,
         });
-        if (goConfigure) openGhostConfiguration(id);
+        if (goConfigure && stillHere()) openGhostConfiguration(id);
         return;
       }
       const existing = getComposerDraft(NEW_MAKER_DRAFT_KEY);
@@ -1586,15 +1618,48 @@ function LocalPluginCatalogSource({
     }
   };
 
+  const marketCatalogEntry = query.trim() ? 'market_search' : 'market_list';
+  const entryMarker = location.state?.pluginInstallEntry;
+  const navigationEntry = entryMarker?.dataOwnerId === dataOwnerId &&
+    entryMarker?.dataOwnerGeneration === dataOwnerGeneration &&
+    isPluginMarketInstallEntry(entryMarker?.source) ? entryMarker : undefined;
+  const navigationEntryFor = useCallback((item: PluginMarketItem): PluginMarketInstallEntry | undefined => {
+    if (navigationEntry && (navigationEntry.pluginId === item.pluginId ||
+        (!navigationEntry.pluginId && navigationEntry.ghostId === item.ghostId &&
+          (navigationEntry.namespace === undefined || navigationEntry.namespace === (item.namespace ?? null)))))
+      return navigationEntry.source;
+  }, [navigationEntry]);
+  const consumeNavigationEntry = useCallback((item: PluginMarketItem) => {
+    if (!navigationEntryFor(item)) return;
+    const state = { ...location.state };
+    delete state.pluginInstallEntry;
+    void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state });
+  }, [location, navigate, navigationEntryFor]);
+  const guidedEntry = useCallback((item: PluginMarketItem): PluginMarketInstallEntry | undefined => {
+    const source = navigationEntryFor(item);
+    if (source) return source;
+    if (!recommendation || !pendingSuggestionIsForGhost(recommendation,
+      pluginStoragePart({ ghostId: item.ghostId, namespace: item.namespace ?? null }))) return undefined;
+    return recommendation.skillName ? 'composer_skill_setup' : 'composer_plugin_suggestion';
+  }, [navigationEntryFor, recommendation]);
+  const visibleMarketEntry = (pluginId: string): PluginMarketInstallEntry => {
+    const entry = marketDetailEntry.current;
+    return entry?.owner === catalogOwnerKey && entry.pluginId === pluginId ? entry.source : 'market_detail';
+  };
   const handleSelectMarket = useCallback(
-    async (item: PluginMarketItem | string, preferInstalled = false, navigation: 'catalog' | 'detail' | 'back' = 'catalog') => {
+    async (
+      item: PluginMarketItem | string, source: PluginMarketInstallEntry,
+      preferInstalled = false, navigation: 'catalog' | 'detail' | 'back' = 'catalog',
+    ) => {
       if (navigation !== 'back' && marketBusyLockRef.current) return;
       const pluginId = typeof item === 'string' ? item : item.pluginId;
       if (navigation === 'catalog') {
         relatedMarketTrail.current.items.length = 0;
         capturePluginCatalogScroll(pluginId);
+        if (typeof item !== 'string') consumeNavigationEntry(item);
       }
       const requestId = ++marketDetailRequestRef.current;
+      marketDetailEntry.current = { owner: catalogOwnerKey, pluginId, source };
       const owner = contributionOwnerRef.current;
       const current = () => contributionMounted.current && requestId === marketDetailRequestRef.current && contributionOwnerRef.current === owner && activeDetailCacheRef.current === detailCache;
       let cached = detailCache.peek(pluginId);
@@ -1644,23 +1709,25 @@ function LocalPluginCatalogSource({
         if (current()) setMarketDetailRefreshing(false);
       }
     },
-    [capturePluginCatalogScroll, detailCache, ghosts, marketItems, relatedCache, t],
+    [capturePluginCatalogScroll, catalogOwnerKey, consumeNavigationEntry, detailCache, ghosts, marketItems, relatedCache, t],
   );
   const handleMarketBack = useCallback(() => {
     const previous = relatedMarketTrail.current.items.pop();
     if (previous) {
       if ('installedId' in previous) {
         marketDetailRequestRef.current += 1;
+        marketDetailEntry.current = undefined;
         setMarketDetail(null);
         setSelectedId(previous.installedId);
       } else {
-        void handleSelectMarket(previous, false, 'back');
+        void handleSelectMarket(previous.item, previous.source, false, 'back');
       }
       return;
     }
     cancelPendingPluginSuggestion(recommendationNonce ?? undefined);
     requestPluginCatalogScrollRestore();
     marketDetailRequestRef.current += 1;
+    marketDetailEntry.current = undefined;
     setMarketDetail(null);
   }, [handleSelectMarket, recommendationNonce, requestPluginCatalogScrollRestore]);
 
@@ -1701,8 +1768,9 @@ function LocalPluginCatalogSource({
     const next = new URLSearchParams(searchParams);
     next.delete('market');
     setSearchParams(next, { replace: true });
-    void handleSelectMarket(pluginId, true);
-  }, [handleSelectMarket, marketBusyId, searchParams, setSearchParams]);
+    const source = navigationEntry?.pluginId === pluginId ? navigationEntry.source : 'market_detail';
+    void handleSelectMarket(pluginId, source, true);
+  }, [handleSelectMarket, marketBusyId, navigationEntry, searchParams, setSearchParams]);
   usePluginMarketLocaleRefresh(
     marketLocale,
     async () => {
@@ -1760,7 +1828,7 @@ function LocalPluginCatalogSource({
   };
 
   const runMarketInstallFlow = useCallback(
-    async (marketDetailArg: PluginMarketDetail) => {
+    async (marketDetailArg: PluginMarketDetail, installSource: PluginMarketInstallEntry) => {
       const pendingNonce = getPendingPluginSuggestion()?.nonce;
       const marketDetail = marketDetailArg;
       // 确认框等待期间也持有 lease。账号/模式切换会清除当前 lease,
@@ -1804,14 +1872,25 @@ function LocalPluginCatalogSource({
             : {}),
           // 来源隔离(#2043):仅用户显式选择的冲突替换允许切换来源;更新与原位安装不切换。
           allowSourceReplacement: marketDetail.installState === 'conflict',
+          installSource,
         };
-        const ghost = await installMarketPackage({
+        const installResult = await installMarketPackage({
           pluginId: marketDetail.pluginId,
           options,
           isStillActive: () => isMarketBusyLeaseActive(marketBusyLease),
         });
-        if (!ghost || !isMarketBusyLeaseActive(marketBusyLease)) return;
+        if (!installResult || !isMarketBusyLeaseActive(marketBusyLease)) return;
+        const { ghost, deferred } = installResult;
         succeedPluginInstallProgress(marketDetail.pluginId);
+        if (deferred) {
+          toast.success(
+            t('settings.ghosts.toast.updateScheduled', {
+              name: ghost.manifest.name,
+            }),
+          );
+          await refreshMarket();
+          return;
+        }
         if (await continueRecommendation(pendingNonce, installedGhostStoragePart(ghost))) return;
         // 市场首装装完即开(2026-07-26 定案),toast 用"已安装";更新路径如实
         // 用"已更新"(生效状态未被改变),并留在当前页方便连续更新多个插件。
@@ -1875,6 +1954,9 @@ function LocalPluginCatalogSource({
   );
   const handleInstallFromMarket = useCallback(async () => {
     if (!marketDetail || !('manifest' in marketDetail) || marketDetailError || marketDetailRefreshing) return;
+    const entry = marketDetailEntry.current;
+    const source = entry?.owner === catalogOwnerKey && entry.pluginId === marketDetail.pluginId
+      ? entry.source : 'market_detail';
     const requestId = marketDetailRequestRef.current;
     const owner = contributionOwnerRef.current;
     const view = contributionView.current.token;
@@ -1886,7 +1968,7 @@ function LocalPluginCatalogSource({
       const detail = await detailCache.load(marketDetail.pluginId, () => window.electronAPI.pluginMarket.detail(marketDetail.pluginId));
       if (!current()) return;
       setMarketDetail(detail);
-      await runMarketInstallFlow(detail);
+      await runMarketInstallFlow(detail, source === 'market_detail' ? guidedEntry(detail) ?? source : source);
     } catch (error) {
       if (current()) {
         if (marketDetailAccessRejected(error)) {
@@ -1898,12 +1980,14 @@ function LocalPluginCatalogSource({
     } finally {
       if (current()) setMarketDetailRefreshing(false);
     }
-  }, [detailCache, marketDetail, marketDetailError, marketDetailRefreshing, runMarketInstallFlow, t]);
+  }, [catalogOwnerKey, detailCache, guidedEntry, marketDetail, marketDetailError, marketDetailRefreshing, runMarketInstallFlow, t]);
   /** 推荐卡片上的直接「安装」:先取详情,再走与详情页相同的确认+安装流。 */
   const handleInstallMarketItem = useCallback(
-    async (pluginId: string) => {
+    async (item: PluginMarketItem | string, installSource: PluginMarketInstallEntry) => {
+      const pluginId = typeof item === 'string' ? item : item.pluginId;
       const marketBusyLease = acquireMarketBusy(pluginId);
       if (!marketBusyLease) return;
+      if (typeof item !== 'string') consumeNavigationEntry(item);
       // 点下去立刻显示「正在准备」;取到详情后安装流程按首装或替换重新起步。
       beginPluginInstallProgress(pluginId, 'install');
       let detail: PluginMarketDetail;
@@ -1925,13 +2009,13 @@ function LocalPluginCatalogSource({
       }
       releaseMarketBusy(marketBusyLease);
       try {
-        await runMarketInstallFlow(detail);
+        await runMarketInstallFlow(detail, installSource);
       } finally {
         // 安装流程未能开始(例如另一项操作抢先)时,不留下停在「准备」的圆环。
         endPluginInstallProgress(pluginId);
       }
     },
-    [acquireMarketBusy, isMarketBusyLeaseActive, releaseMarketBusy, runMarketInstallFlow, t],
+    [acquireMarketBusy, consumeNavigationEntry, isMarketBusyLeaseActive, releaseMarketBusy, runMarketInstallFlow, t],
   );
 
   useEffect(() => {
@@ -1969,6 +2053,9 @@ function LocalPluginCatalogSource({
     if (replacement) {
       const replacementId = installedGhostStoragePart(replacement);
       if (replacement.enabled) {
+        const nextViewKey = viewKeyFor(replacementId, marketDetail?.pluginId);
+        if (contributionView.current.key !== nextViewKey)
+          contributionView.current = { key: nextViewKey, token: {} };
         setSelectedId(replacementId);
         handlePrimaryAction(toGhostPluginListItem(replacement));
       } else {
@@ -1987,7 +2074,7 @@ function LocalPluginCatalogSource({
       }
       return;
     }
-    await handleInstallMarketItem(target.marketId);
+    await handleInstallMarketItem(target.marketId, 'retired_feature_replacement');
   };
 
   const showMyPlugins = searchParams.has('myPlugins');
@@ -2179,30 +2266,56 @@ function LocalPluginCatalogSource({
   />;
 
 
-  if (marketDetail) return (
-    <>
-    <PluginDetailHistoryBack active={active} onBack={handleMarketBack} />
-    <PluginCatalogView aside={panelAside} notice={recommendationNotice} detail={{ market: {
-      detail: marketDetail,
-      error: marketDetailError,
-      refreshing: marketDetailRefreshing,
-      onRetry: () => void handleSelectMarket(marketDetail, false, 'detail'),
-      busy: marketBusyId === marketDetail.pluginId,
-      showInstallProgress: true,
-      showAuthorUsage: true,
-      onBack: handleMarketBack,
-      backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
-      relatedCatalog,
-      onOpenRelated: item => {
-        if (marketBusyLockRef.current) return;
-        relatedMarketTrail.current.items.push(marketItemSummary(marketDetail));
-        void handleSelectMarket(item, false, 'detail');
-      },
-      onInstall: canOfferMarketInstall(mode, marketDetail.ghostId) ? handleInstallFromMarket : undefined,
-      onIconLoadError: handleMarketIconLoadError,
-    } }} />
-    </>
-  );
+  if (marketDetail) {
+    // Only an authoritative server detail and the matching approved local
+    // package can supply controls. Unmatched or conflicting installs keep the
+    // original market actions; remote catalogs never call these local handlers.
+    const boundGhost = !marketDetailError && marketDetail.sourceType === 'server' && 'manifest' in marketDetail &&
+      (marketDetail.installState === 'installed' || marketDetail.installState === 'update-available')
+      ? ghosts.find(ghost => marketItemMatchesInstalledGhost(marketDetail, ghost)) : undefined;
+    const boundDetail = boundGhost && !boundGhost.retirement ? toGhostPluginDetail(boundGhost,
+      marketPresentationForInstalledGhost(boundGhost, marketDetail)) : undefined;
+    const approved = boundGhost && boundDetail?.approvalState === 'approved';
+    const enabled = approved ? effectiveEnabled(boundDetail.id, boundGhost.enabled) : false;
+    const action = boundDetail ? ghostPrimaryAction(boundDetail) : 'manage';
+    const installedControls = approved ? {
+      enable: <PluginDetailEnableControl name={boundDetail.name} enabled={enabled}
+        disabled={scopeDir !== null && !boundGhost.enabled}
+        onToggle={next => void handleToggle(boundDetail.id, next, boundDetail.name)} />,
+      use: action !== 'manage' ? <Button type="button"
+        variant={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || boundGhost.oauthScopeStale ? 'secondary' : 'cta'}
+        size="lg" disabled={!enabled} onClick={() => handlePrimaryAction(boundDetail)}>
+        {action === 'command' ? <MessageCircle size={14} aria-hidden="true" /> : null}
+        {t(action === 'panel' ? 'settings.ghosts.detail.useAction' : 'settings.ghosts.detail.chatAction')}
+      </Button> : undefined,
+    } : undefined;
+    return (
+      <>
+      <PluginDetailHistoryBack active={active} onBack={handleMarketBack} />
+      <PluginCatalogView aside={panelAside} notice={recommendationNotice} detail={{ market: {
+        detail: marketDetail,
+        installedVersion: boundGhost?.manifest.version,
+        installedControls,
+        error: marketDetailError,
+        refreshing: marketDetailRefreshing,
+        onRetry: () => void handleSelectMarket(marketDetail, visibleMarketEntry(marketDetail.pluginId), false, 'detail'),
+        onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
+        busy: marketBusyId === marketDetail.pluginId,
+        showInstallProgress: true,
+        onBack: handleMarketBack,
+        backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
+        relatedCatalog,
+        onOpenRelated: item => {
+          if (marketBusyLockRef.current) return;
+          relatedMarketTrail.current.items.push({ item: marketItemSummary(marketDetail), source: visibleMarketEntry(marketDetail.pluginId) });
+          void handleSelectMarket(item, 'market_detail_related', false, 'detail');
+        },
+        onInstall: canOfferMarketInstall(mode, marketDetail.ghostId) ? handleInstallFromMarket : undefined,
+        onIconLoadError: handleMarketIconLoadError,
+      } }} />
+      </>
+    );
+  }
 
   if (selectedGhost?.retirement) {
     const target = featureRetirementById(selectedGhost.retirement.id)?.replacement;
@@ -2232,6 +2345,7 @@ function LocalPluginCatalogSource({
       sharePluginId: selectedMarketInstall?.sourceType === 'server' && selectedMarketInstall.scope === 'public' ? selectedMarketInstall.pluginId : undefined,
       detail: selectedDetail,
       marketItem: selectedMarketInstall,
+      onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
       installationPending: selectedMarketInstall !== null && marketInstallBusyId === selectedMarketInstall.pluginId,
       panelStatus,
       enabledOverride: selectedGhost ? effectiveEnabled(installedGhostStoragePart(selectedGhost), selectedGhost.enabled) : undefined,
@@ -2242,7 +2356,7 @@ function LocalPluginCatalogSource({
         if (marketBusyLockRef.current) return;
         relatedMarketTrail.current.items.push({ installedId: selectedDetail.id });
         setSelectedId(null);
-        void handleSelectMarket(item, false, 'detail');
+        void handleSelectMarket(item, 'market_detail_related', false, 'detail');
       },
       onToggle: enabled => void handleToggle(selectedDetail.id, enabled, selectedDetail.name),
       onUse: handleUse,
@@ -2353,9 +2467,9 @@ function LocalPluginCatalogSource({
           trackInstallProgress: true,
           renderItem: (item, featured, deck) => <MarketPluginCard compact featured={featured} item={item}
             recommendationDeck={deck} busy={marketBusyId !== null} pending={marketInstallBusyId === item.pluginId} showInstallProgress
-            onSelect={() => void handleSelectMarket(item)}
+            onSelect={() => void handleSelectMarket(item, guidedEntry(item) ?? 'market_home_recommendation')}
             onPrefetch={isCurrent => prefetchMarketDetail(item, isCurrent)}
-            onInstall={canOfferMarketInstall(mode, item.ghostId) ? () => void handleInstallMarketItem(item.pluginId) : undefined}
+            onInstall={canOfferMarketInstall(mode, item.ghostId) ? () => void handleInstallMarketItem(item, guidedEntry(item) ?? 'market_home_recommendation') : undefined}
             onIconLoadError={handleCardIconLoadError} />,
         } : undefined,
         scopeNotice: scopeDir ? (
@@ -2449,6 +2563,7 @@ function LocalPluginCatalogSource({
                 marketItem={item.marketItem}
                 author={item.author}
                 updateVersion={item.marketUpdate?.version ?? item.githubUpdate?.version}
+                updateScheduled={item.marketUpdate?.updateScheduled === true}
                 updateBusy={
                   ((item.marketUpdate !== null || item.githubUpdate !== null) && marketBusyId !== null) ||
                   batchRunning
@@ -2497,7 +2612,8 @@ function LocalPluginCatalogSource({
           visible: active && (!!query.trim() || catalogTab === 'market'),
           loadPage: window.electronAPI.pluginMarket.query,
           online: catalogOnline,
-          renderRevision: marketBusyId,
+          // The memoized cards keep their handlers until a surface changes.
+          renderRevision: JSON.stringify([marketBusyId, marketCatalogEntry, recommendation?.nonce, navigationEntry && location.key]),
           onCounts: counts => { if (!query.trim()) setMarketTotal(counts?.all ?? null); },
           total: marketTotal,
           renderPublicPreview: showInstalledEmpty ? publicItems => {
@@ -2529,10 +2645,10 @@ function LocalPluginCatalogSource({
           } : undefined,
           renderItem: (item, metric) => <MarketPluginCard key={item.pluginId} item={item} metric={metric}
             busy={marketBusyId !== null} pending={marketInstallBusyId === item.pluginId} showInstallProgress
-            onSelect={() => void handleSelectMarket(item)}
+            onSelect={() => void handleSelectMarket(item, guidedEntry(item) ?? marketCatalogEntry)}
             onPrefetch={isCurrent => prefetchMarketDetail(item, isCurrent)}
             onInstall={canOfferMarketInstall(mode, item.ghostId) && item.installState !== 'installed' && item.installState !== 'update-available'
-              ? () => void handleInstallMarketItem(item.pluginId) : undefined}
+              ? () => void handleInstallMarketItem(item, guidedEntry(item) ?? marketCatalogEntry) : undefined}
             onIconLoadError={handleCardIconLoadError} />,
         },
       }}
@@ -2918,6 +3034,7 @@ export function GhostPluginCard({
   marketItem,
   author,
   updateVersion,
+  updateScheduled = false,
   updateBusy = false,
   updatePending = false,
   updateProgressKey,
@@ -2936,6 +3053,7 @@ export function GhostPluginCard({
   author?: string | null;
   /** 市场存在新版本时的目标版本;与 onUpdate 同时提供。 */
   updateVersion?: string;
+  updateScheduled?: boolean;
   updateBusy?: boolean;
   updatePending?: boolean;
   /** 不走市场的更新（GitHub Release）用自己的进度键；缺省按市场 pluginId。 */
@@ -2993,10 +3111,15 @@ export function GhostPluginCard({
   // 失败的圆环只陪着还在的更新按钮出现;更新入口没了就不留一个孤零零的失败标记。
   const updateRing = updateProgress && (!updateFailed || updateOffered) ? updateProgress : null;
   const showUpdate = updateOffered || updateRing !== null;
-  const updateLabel = t('settings.ghosts.page.updateAria', {
-    name: item.name,
-    version: updateVersion ?? item.version ?? '',
-  });
+  const updateLabel = updateScheduled
+    ? t('settings.ghosts.installConsent.updateScheduledAria', {
+        name: item.name,
+        version: updateVersion ?? item.version ?? '',
+      })
+    : t('settings.ghosts.page.updateAria', {
+        name: item.name,
+        version: updateVersion ?? item.version ?? '',
+      });
   const primary = ghostPrimaryAction({
     canUse: item.canUse ?? false,
     tabPanel: item.tabPanel ?? false,
@@ -3201,7 +3324,11 @@ export function GhostPluginCard({
                 title={updateLabel}
                 className={cn('col-start-1 row-start-1 min-w-20', updateRing && 'invisible')}
               >
-                {t('settings.ghosts.installConsent.confirmUpdate')}
+                {t(
+                  updateScheduled
+                    ? 'settings.ghosts.installConsent.updateScheduled'
+                    : 'settings.ghosts.installConsent.confirmUpdate',
+                )}
               </Button>
             ) : null}
           </span> : null}

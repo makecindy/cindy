@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { execSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync } from 'node:fs';
+import { execFile, execSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 
@@ -139,8 +140,10 @@ vi.mock('../../maker-host/index.js', () => ({
 }));
 
 import {
+  ensureRemoteHostReady,
   getRemoteSshHostKeyStore,
   getRemoteSshPool,
+  isRemoteHostKeyKnown,
   onRemoteSshHostRemoved,
   setRemoteSshDeviceHostResolver,
   updateRemoteSshHost,
@@ -153,6 +156,26 @@ import {
   type PinnedDeviceHostSpec,
 } from '../index.js';
 import { listSetupSshHosts } from '../setupMigrationSsh.js';
+
+// Runner: a second process rotates a real pin after the production Desktop pool
+// caches it. New computer setup must export the exact committed fingerprint.
+it('exports the current setup pin after another process rotates it', async () => {
+  const config = host('setup-export', { hostname: 'setup.fixture' });
+  const store = getRemoteSshHostKeyStore();
+  const key = 'setup.fixture:22';
+  await store.set(key, 'SHA256:first');
+  expect(await store.get(key)).toBe('SHA256:first');
+  await getRemoteSshPool().hydrate([config]);
+  mocks.readSshConfigDetailed.mockResolvedValue(successfulRead([config]));
+  await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    const [module, profile, key] = process.argv.slice(1);
+    const adapter = await import(module);
+    const { createProfileHostKeyStore } = adapter.default ?? adapter;
+    await createProfileHostKeyStore(profile).replace(key, 'SHA256:first', 'SHA256:second', () => true);
+  `, new URL('../profileHostKeyStore.ts', import.meta.url).href, mocks.userData, key], { timeout: 20_000 });
+  expect(await store.get(key)).toBe('SHA256:first');
+  expect(await listSetupSshHosts()).toEqual([expect.objectContaining({ id: config.id, hostKey: 'SHA256:second' })]);
+}, 25_000);
 
 function host(id: string, overrides: Partial<HostConfig> = {}): HostConfig {
   return {
@@ -884,7 +907,8 @@ describe('remote SSH mutation runtime semantics', () => {
  * the HostKeyAlias, the block written with strict checking, a deleted host reported missing instead of re-added, an
  * alias that is someone else's left alone, connection fields of a device host refused in Settings, the
  * 「来自我的设备」 label on LIST, 「主机指纹已核对」 (hostKeyPinned) only for a key that really is pinned, and the removal
- * reaching the controller. Unit tier.
+ * reaching the controller. Also: the same device's host another Cindy profile on this computer keeps is not taken over
+ * on a first write, decided on the file as read at write time (device-link-ssh-access.md, 2026-12-04). Unit tier.
  */
 describe('hosts for the person\'s own devices', () => {
   const spec = (overrides: Partial<PinnedDeviceHostSpec> = {}): PinnedDeviceHostSpec => ({
@@ -944,6 +968,40 @@ describe('hosts for the person\'s own devices', () => {
     expect(await getRemoteSshHostKeyStore().get('cindy-device-abc123')).toBe('SHA256:pinned-second');
   });
 
+  // The official app and a development build share ~/.ssh/cindy.conf. A first write over the same device's host whose
+  // key is another profile's pointed that profile's alias at this profile's key, broken once this profile was removed.
+  it('on a first write, leaves the same device\'s host another profile keeps with its key still here, and takes one whose key is gone', async () => {
+    const otherProfile = mkdtempSync(join(tmpdir(), 'cindy-other-profile-'));
+    try {
+      const otherKey = join(otherProfile, 'id_ed25519');
+      writeFileSync(otherKey, 'another profile\'s key');
+      const theirs = spec({ identityFile: otherKey });
+      mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([onDisk(theirs)]));
+      await expect(upsertPinnedDeviceHost(spec(), { expectPresent: false })).resolves.toBe('alias-taken');
+      expect(mocks.updateManagedHostFields).not.toHaveBeenCalled();
+
+      // This profile's own recorded host is still brought up to date.
+      mocks.readSshConfigDetailed
+        .mockResolvedValueOnce(successfulRead([onDisk(theirs)]))
+        .mockResolvedValueOnce(successfulRead([onDisk(spec())]));
+      await expect(upsertPinnedDeviceHost(spec(), { expectPresent: true })).resolves.toBe('updated');
+      mocks.updateManagedHostFields.mockClear();
+
+      // That profile was removed: its host is taken over with this profile's key.
+      rmSync(otherKey);
+      mocks.readSshConfigDetailed
+        .mockResolvedValueOnce(successfulRead([onDisk(theirs)]))
+        .mockResolvedValueOnce(successfulRead([onDisk(spec())]));
+      await expect(upsertPinnedDeviceHost(spec(), { expectPresent: false })).resolves.toBe('updated');
+      expect(mocks.updateManagedHostFields).toHaveBeenCalledWith(
+        expect.objectContaining({ identityFile: spec().identityFile, hostKeyAlias: 'cindy-device-abc123' }),
+        expect.any(String), 'a'.repeat(64),
+      );
+    } finally {
+      rmSync(otherProfile, { recursive: true, force: true });
+    }
+  });
+
   // 「主机指纹已核对」 follows the pin itself, not the device-host flag: a device host whose key is missing from the store,
   // or whose block no longer requires a known key, is not reported pinned.
   it('reports a device host\'s key pinned only when its block requires a known key and Cindy\'s store holds one', async () => {
@@ -951,8 +1009,8 @@ describe('hosts for the person\'s own devices', () => {
     const pinned = onDisk(spec({ alias: 'cindy-cloud', hostKeyAlias: 'cindy-device-cloud01' }));
     const unpinned = onDisk(spec({ alias: 'cindy-mini', hostKeyAlias: 'cindy-device-mini01' }));
     const { strictHostKeyChecking: _strict, ...lax } = onDisk(spec({ alias: 'cindy-lax', hostKeyAlias: 'cindy-device-lax01' }));
-    await store.pin('cindy-device-cloud01', 'SHA256:cloud');
-    await store.pin('cindy-device-lax01', 'SHA256:lax');
+    await store.pin('cindy-device-cloud01', 'SHA256:cloud', null);
+    await store.pin('cindy-device-lax01', 'SHA256:lax', null);
     const hosts = [pinned, unpinned, lax, host('dev-server')];
     await getRemoteSshPool().hydrate(hosts);
     mocks.readSshConfigDetailed.mockImplementation(async () => successfulRead(hosts));
@@ -1003,5 +1061,57 @@ describe('hosts for the person\'s own devices', () => {
     } finally {
       stop();
     }
+  });
+
+  it('checks known-hosts under HostKeyAlias (not hostname:port) when verifying whether a pinned host key is known', async () => {
+    const store = getRemoteSshHostKeyStore();
+    await store.pin('cindy-device-known01', 'SHA256:known-alias', null);
+    await store.set('203.0.113.50:22', 'SHA256:address-only');
+
+    await expect(isRemoteHostKeyKnown('203.0.113.40', 22, 'cindy-device-known01')).resolves.toBe(true);
+    await expect(isRemoteHostKeyKnown('203.0.113.50', 22, 'cindy-device-unpinned01')).resolves.toBe(false);
+    await expect(isRemoteHostKeyKnown('203.0.113.50', 22)).resolves.toBe(true);
+    await expect(isRemoteHostKeyKnown('203.0.113.40', 22)).resolves.toBe(false);
+
+    const raw = JSON.parse(readFileSync(store.filePath, 'utf8')) as Record<string, string>;
+    delete raw['cindy-device-known01'];
+    writeFileSync(store.filePath, JSON.stringify(raw, null, 2));
+    await expect(isRemoteHostKeyKnown('203.0.113.40', 22, 'cindy-device-known01')).resolves.toBe(false);
+  });
+
+  it('invalidates the live host runtime when upsertPinnedDeviceHost rotates the pinned fingerprint on unchanged address fields', async () => {
+    const initial = spec({
+      alias: 'cindy-rekey',
+      hostKeyAlias: 'cindy-device-rekey01',
+      hostKeyFingerprint: 'SHA256:rekey-first',
+    });
+    const hostOnDisk = onDisk(initial);
+    await getRemoteSshHostKeyStore().pin(initial.hostKeyAlias, initial.hostKeyFingerprint, null);
+    await getRemoteSshPool().hydrate([hostOnDisk]);
+    const poolHost = getRemoteSshPool().get(initial.alias)!;
+    const disconnect = vi.spyOn(poolHost, 'disconnect').mockResolvedValue();
+
+    // Unchanged config + unchanged fingerprint: keep live connection intact.
+    mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([hostOnDisk]));
+    await expect(upsertPinnedDeviceHost(initial, { expectPresent: true })).resolves.toBe('unchanged');
+    expect(disconnect).not.toHaveBeenCalled();
+
+    // Unchanged config + rotated fingerprint: must invalidate the live runtime state.
+    const rotated = spec({
+      alias: 'cindy-rekey',
+      hostKeyAlias: 'cindy-device-rekey01',
+      hostKeyFingerprint: 'SHA256:rekey-second',
+    });
+    mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([hostOnDisk]));
+    await expect(upsertPinnedDeviceHost(rotated, { expectPresent: true })).resolves.toBe('unchanged');
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(await getRemoteSshHostKeyStore().get(initial.hostKeyAlias)).toBe('SHA256:rekey-second');
+
+    // ensureRemoteHostReady must still delegate through pool.connect on a ready host so RemoteHost can re-verify its trust record.
+    vi.spyOn(poolHost, 'getStatus').mockReturnValue('ready');
+    const connectSpy = vi.spyOn(getRemoteSshPool(), 'connect').mockResolvedValueOnce(undefined);
+    await expect(ensureRemoteHostReady(initial.alias, { allowFirstTrust: false })).resolves.toBeUndefined();
+    expect(connectSpy).toHaveBeenCalledExactlyOnceWith(initial.alias, { allowFirstTrust: false });
+    connectSpy.mockRestore();
   });
 });

@@ -66,6 +66,28 @@ it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a re
   expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
 });
 
+// #15408, unit: a failed selection still owns the queue head. Re-picking must
+// open this task's selector without sending. Once replaced, the same input can retry.
+it('offers model selection until the refused window is reselected', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] The target context window cannot be verified; choose the model again';
+  const retry = vi.fn();
+  const choose = vi.fn();
+  const banner = (onReselectFailedModel?: () => void) => <I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind="pi" retryText="original" onRetry={retry} onReselectFailedModel={onReselectFailedModel} />
+  </I18nextProvider>;
+  const { rerender } = render(banner(choose));
+  expect(screen.getByText(zhCN.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
+  expect(choose).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  rerender(banner());
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('original');
+});
+
 // #12924, unit: the live and historical notices name an upstream 5xx status —
 // the exact empty HTTP 550 and any other message naming "550 status code" get
 // the same upstream-status notice (#12970) — while the dispatch refusal keeps
@@ -228,6 +250,21 @@ it.each(['live', 'history'] as const)('explains a refused Pi history read in %s'
     ? <ErrorMessageCard message={message} />
     : <ErrorBanner error={message} agentKind="pi" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
   expect(screen.getByText(zhCN.chat.errorBanner.piRetryHistoryUnavailable)).toBeTruthy();
+});
+
+// 2026-12-06 incident, unit: a shared host refusal used to show only the
+// generic "not sent" line. Both surfaces must name the bounded cause.
+it.each([
+  ['live', '[SHARED_TURN_BUSY] Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.', 'sharedTurnBusy'],
+  ['history', '[SHARED_TURN_STOPPED] Your message was not sent. The computer running the Agent stopped this turn before it started.', 'sharedTurnStopped'],
+] as const)('explains a shared host refusal in %s', async (surface, outcomeMessage, key) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = `provider-rejected-before-dispatch: ${outcomeMessage}`;
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} />
+    : <ErrorBanner error={message} agentKind="codex" retryText="原消息" onRetry={vi.fn()} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
 });
 
 // #12970, unit: the refused-history-read cause must outrank every broad status

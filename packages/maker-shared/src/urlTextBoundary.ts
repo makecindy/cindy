@@ -393,7 +393,9 @@ function hostnameRange(raw: string): { start: number; end: number } {
 
 function isHostLabelChar(ch: string | undefined): boolean {
   if (ch == null || isIdnDomainDot(ch)) return false;
-  if (ch === '/' || ch === '?' || ch === '#' || ch === ':' || ch === '@') return false;
+  // ASCII 只按主机名 LDH 规则（字母、数字、`-`）计入标签；`)` `[` `*` `_` 等是包裹括号或
+  // markdown 标记，不能把 `例．例)后面`、`例．例例__` 并成一个超长 CJK 标签再整段切掉。
+  if (ch.charCodeAt(0) < 0x80) return /[A-Za-z0-9-]/.test(ch);
   return !isAutolinkPunctuationBoundary(ch);
 }
 

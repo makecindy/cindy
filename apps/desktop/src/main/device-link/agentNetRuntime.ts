@@ -17,7 +17,7 @@ import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
-import { acceptTransportStatement } from './agentNetTransportStatement.js';
+import { evaluateTransportStatement, type TransportStatementRejectReason } from './agentNetTransportStatement.js';
 import { deviceName } from './deviceName.js';
 import { authorizeAgentNetSharingRequest, prepareAgentNetSharingPrimary } from './agentNetSharingPolicy.js';
 import { createAgentNetSharingDiagnostics } from './agentNetSharingDiagnostics.js';
@@ -37,6 +37,7 @@ import {
 /** Relay connection lifecycle, keepalive and per-peer route changes (local log only). */
 const agentNetLog = createLogger('agent-net');
 let current: AgentNetWorkerSocket | null = null;
+let currentSocketScope: string | null = null;
 /**
  * 上一条主连接（关掉以后、新的连上之前）。只用来回答「这台设备是不是本账号的 Agent-Net 设备」：重连期间 current 为空，
  * 原来一律答「不是旧版设备」，只走 Device Link 的设备（没开 Agent-Net 的手机、旧版电脑）在中转连接好好的时候也连不上。
@@ -451,7 +452,7 @@ export function ensureOwnerAgentNetBootstrap(relayId: string, name: string): Boo
   return { networkId, name, rootPublicKey, ownerCertificate: certificate };
 }
 /**
- * 别人分享的中转(self-hosted-relay-plan.md §5.5):本账号在上面建自己的网络。根密钥与主人证书只在本机安全存储,
+ * 别人分享的中转(self-hosted-relay-plan.md §5.5):本账号在上面建自己的网络。根密钥与用户证书只在本机安全存储,
  * 中转只拿到公开的 bootstrap;配对证明用分享链接里的秘密,分享者电脑据此确认申请没被中转换掉。
  */
 export function createAgentNetTenantRequest(networkUuid: string, seed: string, input: { name: string; accountName: string; inviteCode: string; pairingSecret: string }): TenantJoinRequest {
@@ -487,8 +488,20 @@ export function isAgentNetActive(): boolean {
  * 「重新加入」 on this device lifts the revocation (`rejoinOfficialAgentNet`) and forgets the refusal.
  */
 let refusedSelection: string | null = null;
-const refusalScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
-export function agentNetIdentityRefused(): boolean { return refusedSelection !== null && refusedSelection === refusalScope(); }
+let refusedReason: string | null = null;
+const refusalListeners = new Set<() => void>();
+const agentNetRouteScope = () => JSON.stringify([activeOwnerScopeKey(), agentNetSelectionKey()]);
+function notifyRefusalChanged(): void {
+  for (const listener of [...refusalListeners]) {
+    try { listener(); } catch (error) { agentNetLog.error('agent-net refusal listener threw', error); }
+  }
+}
+export function onAgentNetIdentityRefusedChange(listener: () => void): () => void {
+  refusalListeners.add(listener);
+  return () => { refusalListeners.delete(listener); };
+}
+export function agentNetIdentityRefused(): boolean { return refusedSelection !== null && refusedSelection === agentNetRouteScope(); }
+export function agentNetIdentityRefusalReason(): string | null { return agentNetIdentityRefused() ? refusedReason : null; }
 /** The Agent-Net service refused this identity (relay 401/403, or a re-enrollment that needs approval). */
 export function isAgentNetIdentityRefusal(error: unknown): boolean {
   const message = error instanceof Error ? error.message : '';
@@ -497,8 +510,12 @@ export function isAgentNetIdentityRefusal(error: unknown): boolean {
 /** Record a refusal (see `refusedSelection`); false when 「仅使用 Agent-Net」 leaves no Device Link to run on. */
 export function noteAgentNetIdentityRefused(reason: string): boolean {
   if (agentNetRequiresEncryption()) return false;
-  if (!agentNetIdentityRefused()) agentNetLog.warn(`agent-net refused this device (${reason}); running on Device Link until the account or selection changes`);
-  refusedSelection = refusalScope();
+  const scope = agentNetRouteScope();
+  const changed = refusedSelection !== scope || refusedReason !== reason;
+  if (changed) agentNetLog.warn(`agent-net refused this device (${reason}); running on Device Link until the account or selection changes`);
+  refusedSelection = scope;
+  refusedReason = reason;
+  if (changed) notifyRefusalChanged();
   return true;
 }
 /**
@@ -508,13 +525,18 @@ export function noteAgentNetIdentityRefused(reason: string): boolean {
  */
 export async function rejoinOfficialAgentNet(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
   if (activeSelfHostedRelay() || !officialAgentNetBase()) { membership.reset(); return 'skipped'; }
-  if (options?.force !== true && !readRelaySecrets(officialAgentNetSlot())?.agentNet && readDeviceLinkSettings().agentNetEnabled !== true) {
+  const settings = readDeviceLinkSettings();
+  if (options?.force !== true && !readRelaySecrets(officialAgentNetSlot())?.agentNet
+    && settings.agentNetEnabled !== true && settings.agentNetRemoved !== true) {
     membership.reset();
     return 'skipped';
   }
   await ensureOfficialAgentNetClient(deviceName(), { rejoin: true });
+  const wasRefused = refusedSelection !== null;
   refusedSelection = null;
+  refusedReason = null;
   membership.reset();
+  if (wasRefused) notifyRefusalChanged();
   return 'rejoined';
 }
 /**
@@ -560,6 +582,7 @@ function noteAgentNetRemoved(): void {
   }
 }
 export function agentNetSupportsPeer(id: string): boolean { return current?.supports(id) ?? false; }
+export function agentNetKnowsPeer(id: string): boolean { return current?.knowsPeer(id) ?? false; }
 export function agentNetRequiresEncryption(): boolean {
   if (isAgentNetOnlyRelay(activeSelfHostedRelay())) return true;
   const settings = readDeviceLinkSettings();
@@ -581,17 +604,23 @@ export async function createAgentNetOrLegacySocket<T>(
   onTransport?: (encrypted: boolean) => void,
   identityConflict?: AgentNetIdentityConflictObserver,
 ): Promise<AgentNetAppSocket | T> {
-  const scope = refusalScope();
+  const scope = agentNetRouteScope();
   let encrypted: AgentNetAppSocket | null;
   try { encrypted = await createAgentNetAppSocket(identityConflict); }
   catch (error) {
-    if (scope !== refusalScope() || isAppSessionBoundaryPending()) throw error;
+    if (scope !== agentNetRouteScope() || isAppSessionBoundaryPending()) throw error;
     if (!activeSelfHostedRelay() && agentNetRequiresEncryption()
       && (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED') {
       throw new DeviceLinkRegistrationRemovedError();
     }
     if (!activeSelfHostedRelay() && (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED') noteAgentNetRemoved();
-    if (!isAgentNetIdentityRefusal(error) || !noteAgentNetIdentityRefused(error instanceof Error ? error.message : 'refused')) throw error;
+    const errorCode = (error as { code?: unknown } | null)?.code;
+    const refusalReason = typeof errorCode === 'string' && errorCode
+      ? errorCode
+      : error instanceof Error && error.message
+        ? error.message
+        : 'refused';
+    if (!isAgentNetIdentityRefusal(error) || !noteAgentNetIdentityRefused(refusalReason)) throw error;
     // This attempt's credentials were taken for Agent-Net; the next one (Device Link's usual retry) runs on Device Link.
     throw new Error('AGENT_NET_IDENTITY_REFUSED');
   }
@@ -644,6 +673,11 @@ export function agentNetClientForMediaSlot(slot: string, networkId: string): Age
   }
   return api?.certificate.networkId === networkId ? api : null;
 }
+/** Only advertise a node once this account and relay selection have opened it.
+ * A running node can still serve direct connections while its relay reconnects. */
+export function agentNetTransportCapabilities(): readonly string[] {
+  return current && isAgentNetActive() && currentSocketScope === agentNetRouteScope() ? ['agent-net-node-v2'] : [];
+}
 /** A V1 relay cannot forge whether a certified V2 device opted out of encryption. */
 export function agentNetTransportAttestation(peer: string, requestId: string): unknown {
   try {
@@ -656,16 +690,118 @@ export function agentNetTransportAttestation(peer: string, requestId: string): u
     return keys ? createTransportModeProof(keys, peer, requestId, false) : undefined;
   } catch { return undefined; }
 }
-export function verifyAgentNetTransportAttestation(peer: string, requestId: string, proof: unknown): boolean {
-  if (!current?.knowsPeer(peer)) return true;
+export type AgentNetAttestationRejectReason = TransportStatementRejectReason | 'no-client' | 'exception';
+export interface AgentNetAttestationRejection {
+  reason: AgentNetAttestationRejectReason;
+  hasCert: boolean;
+  offOnly: boolean;
+  at: number;
+}
+const lastAttestationRejections = new Map<string, AgentNetAttestationRejection>();
+const coldStartPendingStatements = new Map<string, { requestId: string; proof: unknown; at: number; scope: string }>();
+const coldStartAttestationFailedListeners = new Set<(peer: string, detail: AgentNetAttestationRejection | null) => void>();
+const attestationAcceptedListeners = new Set<(peer: string) => void>();
+const directoryChangeListeners = new Set<() => void>();
+function recordAttestationRejection(peer: string, rejection: Omit<AgentNetAttestationRejection, 'at'>): void {
+  if (lastAttestationRejections.size >= 256 && !lastAttestationRejections.has(peer)) {
+    const oldest = lastAttestationRejections.keys().next().value;
+    if (oldest !== undefined) lastAttestationRejections.delete(oldest);
+  }
+  lastAttestationRejections.set(peer, { ...rejection, at: Date.now() });
+}
+export function lastAgentNetAttestationRejection(peer: string): AgentNetAttestationRejection | null {
+  return lastAttestationRejections.get(peer) ?? null;
+}
+/**
+ * Legacy Device Link often connects before Agent-Net finishes cold-starting (`current === null`).
+ * Statements seen during that startup window are re-evaluated the moment `current` loads `/directory`;
+ * listeners are notified for any known Agent-Net peer whose cold-start handshake lacked valid attestation.
+ */
+export function onAgentNetColdStartAttestationFailed(
+  listener: (peer: string, detail: AgentNetAttestationRejection | null) => void,
+): () => void {
+  coldStartAttestationFailedListeners.add(listener);
+  return () => { coldStartAttestationFailedListeners.delete(listener); };
+}
+export function onAgentNetAttestationAccepted(listener: (peer: string) => void): () => void {
+  attestationAcceptedListeners.add(listener);
+  return () => { attestationAcceptedListeners.delete(listener); };
+}
+function notifyAttestationAccepted(peer: string): void {
+  for (const listener of attestationAcceptedListeners) {
+    try { listener(peer); } catch (error) { agentNetLog.warn('agent-net attestation-accepted listener failed', error); }
+  }
+}
+export function onAgentNetDirectoryChange(listener: () => void): () => void {
+  directoryChangeListeners.add(listener);
+  return () => { directoryChangeListeners.delete(listener); };
+}
+function notifyDirectoryChanged(): void {
+  for (const listener of directoryChangeListeners) {
+    try { listener(); } catch (error) { agentNetLog.warn('agent-net directory listener failed', error); }
+  }
+}
+function reverifyColdStartAttestations(socket: AgentNetAppSocket, directoryConfirmed: boolean): void {
+  if (current !== socket || coldStartPendingStatements.size === 0) return;
+  const scope = agentNetRouteScope();
+  for (const [peer, saved] of [...coldStartPendingStatements.entries()]) {
+    if (saved.scope !== scope) {
+      coldStartPendingStatements.delete(peer);
+      continue;
+    }
+    if (!socket.knowsPeer(peer)) {
+      if (directoryConfirmed) coldStartPendingStatements.delete(peer);
+      continue;
+    }
+    coldStartPendingStatements.delete(peer);
+    // Check freshness at receipt, and the directory, certificate and authorization at recheck.
+    if (!verifyAgentNetTransportAttestation(peer, saved.requestId, saved.proof, saved.at)) {
+      const detail = lastAgentNetAttestationRejection(peer);
+      for (const listener of coldStartAttestationFailedListeners) {
+        try { listener(peer, detail); } catch (error) { agentNetLog.warn('agent-net cold-start attestation listener failed', error); }
+      }
+    }
+  }
+}
+export function verifyAgentNetTransportAttestation(peer: string, requestId: string, proof: unknown, proofReceivedAt?: number): boolean {
+  if (!current) {
+    if (isAgentNetActive()) {
+      if (coldStartPendingStatements.size >= 256 && !coldStartPendingStatements.has(peer)) {
+        const oldest = coldStartPendingStatements.keys().next().value;
+        if (oldest !== undefined) coldStartPendingStatements.delete(oldest);
+      }
+      coldStartPendingStatements.set(peer, { requestId, proof, at: Date.now(), scope: agentNetRouteScope() });
+    }
+    lastAttestationRejections.delete(peer);
+    return true;
+  }
+  coldStartPendingStatements.delete(peer);
+  if (!current.knowsPeer(peer)) {
+    lastAttestationRejections.delete(peer);
+    notifyAttestationAccepted(peer);
+    return true;
+  }
   try {
     const certificate = current.certificateFor(peer), api = currentAgentNetClient();
-    if (!api) return false;
-    if (certificate) return acceptTransportStatement(api.rootPublicKey, certificate, current.deviceId, requestId, proof, agentNetDeviceAccepted(peer));
-    // Known here but gone from the signed directory (revoked there): only its own "off", checked with the certificate it last had.
-    return acceptTransportStatement(api.rootPublicKey, current.lastKnownCertificateFor?.(peer), current.deviceId, requestId, proof,
-      agentNetDeviceAccepted(peer), { offOnly: true });
-  } catch { return false; }
+    if (!api) {
+      recordAttestationRejection(peer, { reason: 'no-client', hasCert: Boolean(certificate), offOnly: !certificate });
+      return false;
+    }
+    const offOnly = !certificate;
+    const cert = certificate ?? current.lastKnownCertificateFor?.(peer);
+    const result = evaluateTransportStatement(api.rootPublicKey, cert, current.deviceId, requestId, proof,
+      agentNetDeviceAccepted(peer), { offOnly, proofReceivedAt });
+    if (result.accepted) {
+      lastAttestationRejections.delete(peer);
+      notifyAttestationAccepted(peer);
+      return true;
+    }
+    recordAttestationRejection(peer, { reason: result.reason, hasCert: Boolean(cert), offOnly });
+    return false;
+  } catch {
+    recordAttestationRejection(peer, { reason: 'exception', hasCert: false, offOnly: false });
+    return false;
+  }
 }
 export function agentNetPrefersPrimary(payload: unknown): boolean {
   const value = payload as { capabilities?: string[]; transportAttestation?: { enabled?: unknown } } | null;
@@ -920,6 +1056,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
       if ((error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED') throw error;
     }
   };
+  let directoryConfirmed = false;
   let socket: AgentNetWorkerSocket;
   const initialPeerPathPreferences = readDeviceLinkSettings().peerPathPreferences;
   try { socket = await AgentNetWorkerSocket.open({ workerFile, assertCurrent: assertOwner, client: api, module, log: agentNetLog, userId: api.certificate.subject, cachedDirectory, directoryExpiresAt, stunServers, relayUdpServer,
@@ -948,7 +1085,12 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
       for (const view of directory) if (view.notificationKey) notifyCovered.add(view.certificate.deviceId);
       // A read-only/full cache volume must not tear down an already authenticated live connection.
       // The owner-scope check above still fails closed; only this optional public cache is best effort.
+      directoryConfirmed = true;
       writeAgentNetDirectoryCache(directoryFile, directory);
+      if (current === socket) {
+        reverifyColdStartAttestations(socket, true);
+        notifyDirectoryChanged();
+      }
     },
   }); } catch (error) {
     approver.close();
@@ -966,7 +1108,12 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   } catch (error) { socket.close(); throw error; }
   peerConnectedAt.set(socket, connectedAt);
   notifyCoverage.set(socket, notifyCovered);
-  const previous = current; current = socket; previous?.close();
+  const previous = current;
+  current = socket;
+  currentSocketScope = agentNetRouteScope();
+  previous?.close();
+  reverifyColdStartAttestations(socket, directoryConfirmed);
+  notifyDirectoryChanged();
   if (allowPeerStun && peerStunLookup?.pending) {
     void peerStunLookup.pending.then((peerStun) => {
       if (current !== socket) return;

@@ -6,6 +6,8 @@ import type { BotCapabilities, BotModelRoute, BotProfile } from '../botStore';
 import { MainViewHistoryContext, type MainViewHistory } from '@/contexts/MainViewHistoryContext';
 import type { CustomMcpListContext, CustomMcpListResult } from '../../../../shared/customMcp';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import type { ModelGroupsPickerProps } from '@/components/new-chat/ModelGroupsPickerSection';
+import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
 
 // #6889 unit regression: the real settings picker must wait for crop
 // confirmation; the old upload-only assertion skipped cancellation entirely.
@@ -39,6 +41,7 @@ const mocks = vi.hoisted(() => {
   onboarding: false,
   selectableDevices: [] as Array<{ deviceId: string; name: string; platform: string; online: boolean }>,
   readSession: sessionGet,
+  locationState: null as unknown,
   initialSearch: '' as string,
   listCustomMcpServers: vi.fn<(context?: CustomMcpListContext) => Promise<CustomMcpListResult>>(),
   getSession: sessionGet,
@@ -77,6 +80,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
   return {
     ...actual,
     useParams: () => mocks.params,
+    useLocation: () => ({ state: mocks.locationState }),
     useNavigate: () => mocks.navigate,
     useSearchParams: () => {
       const [params, setParams] = useState(() => new URLSearchParams(mocks.initialSearch));
@@ -121,15 +125,29 @@ vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ unifiedAgents, onUnifiedSelect, modelId, onEffortChange, onNavigateToProviders }: {
+  ModelSelector: ({ unifiedAgents, onUnifiedSelect, modelId, onEffortChange, onNavigateToProviders, pluginEngines, modelGroups }: {
     onNavigateToProviders?: () => void;
     modelId: string;
     onEffortChange: (effort: string) => void;
     unifiedAgents: string[];
     onUnifiedSelect: (selection: unknown) => void;
+    pluginEngines?: PluginEnginesPickerProps;
+    modelGroups?: ModelGroupsPickerProps;
   }) => <>{onNavigateToProviders && <button type="button" onClick={onNavigateToProviders}>connect-source</button>}<button data-testid="current-model" onClick={() => onEffortChange('high')}>{modelId}</button>{(['pi', 'codex'] as const).filter((engine) => unifiedAgents.includes(engine)).map((engine) => (
     <button key={engine} data-testid={engine === 'pi' ? 'model-selector' : 'codex-model-selector'} onClick={() => onUnifiedSelect({ engine, providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false })}>select-{engine}-model</button>
-  ))}<button data-testid="remote-model-selector" onClick={() => onUnifiedSelect({ engine: 'codex', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false, agentDevice: { deviceId: 'share:one' } })}>select-remote-model</button></>,
+  ))}<button data-testid="remote-model-selector" onClick={() => onUnifiedSelect({ engine: 'codex', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false, agentDevice: { deviceId: 'share:one' } })}>select-remote-model</button>
+    {pluginEngines?.onSelectMerged && (
+      <button type="button" onClick={() => {
+        pluginEngines.onSelectMerged?.({ providerId: 'acp-plugin:sample:engine', modelId: 'sample-model', deviceId: 'other-computer', effort: 'high' }, 'plugin-source');
+      }}>select-merged-plugin-model</button>
+    )}
+    {modelGroups?.onAttach && (
+      <button type="button" onClick={() => {
+        onUnifiedSelect({ engine: 'pi', providerId: 'custom', modelId: 'custom-model', effort: 'high', fast: false });
+        modelGroups.onAttach?.({ type: 'route', id: 'builtin-source' }, 'high');
+      }}>select-merged-builtin-model</button>
+    )}
+  </>,
 }));
 vi.mock('@/hooks/useAvailableAgents', async () => {
   const { useSyncExternalStore } = await import('react');
@@ -250,6 +268,7 @@ beforeEach(() => {
   mocks.openPath.mockReset();
   mocks.openPath.mockResolvedValue({ success: true });
   mocks.initialSearch = '';
+  mocks.locationState = null;
   mocks.profiles = [];
   mocks.profilesLoaded = true;
   mocks.profileLoadError = false;
@@ -361,6 +380,23 @@ describe('Bot entry after deletion', () => {
     render(<BotsHomeView />);
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1', { replace: true });
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  // /bots 命中含健康 canonical 会话的伙伴时，直接跳往 /bots/:id/session/:sid（带直达标记），
+  // 不绕行 /bots/:id 再触发二次 sessionService.get。
+  it('redirects /bots directly to the active canonical session when the entry target already has one', () => {
+    mocks.profiles = [
+      bot({
+        canonicalSessionId: 'session-1',
+        sessions: [{ id: 'session-1', kind: 'chat', role: 'canonical', status: 'active', title: 'PR steward', updatedAt: 1 }],
+      }),
+    ];
+    render(<BotsHomeView />);
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1/session/session-1', {
+      replace: true,
+      state: { botDirectEntry: true },
+    });
+    expect(mocks.readSession).not.toHaveBeenCalled();
   });
 
   it('prefers the last viewed ID over Cindy, independent of renamed profiles', () => {
@@ -573,6 +609,25 @@ describe('Bot settings profile consolidation', () => {
     expect(mocks.updateBotProfile).not.toHaveBeenCalled();
   });
 
+  it('preserves the source message jump when opening the canonical buddy task', async () => {
+    const existing = bot();
+    mocks.profiles = [existing];
+    mocks.params = { botId: existing.id };
+    mocks.locationState = {
+      searchJump: {
+        kind: 'conversation-search', sessionId: existing.canonicalSessionId,
+        messageId: 'source-message', messageIdKind: 'clientId',
+      },
+    };
+    mocks.readSession.mockResolvedValue({ id: existing.canonicalSessionId, status: 'active', source: 'bot' });
+
+    render(<BotsHomeView />);
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1/session/bot-1-chat', {
+      replace: true, state: mocks.locationState,
+    }));
+  });
+
   it.each(['missing', 'archived', 'foreign'])('requires a model before rebuilding a %s canonical task', async (state) => {
     const existing = bot({ capabilities: capabilities({ modelChain: [], model: '' }) });
     mocks.profiles = [existing];
@@ -600,6 +655,31 @@ describe('Bot settings profile consolidation', () => {
     await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalledWith(emptyBot.id, expect.objectContaining({
       capabilities: expect.objectContaining({ modelChainOverride: [expect.objectContaining({ model: 'custom-model', providerId: 'custom' })] }),
     })));
+  });
+
+  // Recovery shares the editor with model settings. Built-in picks still attach their route via a second callback.
+  it.each([
+    ['plugin', { harness: 'acp', model: 'sample-model', providerId: 'acp-plugin:sample:engine', agentDeviceId: 'other-computer', modelGroup: 'plugin-source' }],
+    ['builtin', { harness: 'pi', model: 'custom-model', providerId: 'custom', modelGroup: 'builtin-source' }],
+  ])('saves the merged %s route in one update during empty-chain recovery', async (kind, selection) => {
+    const emptyBot = bot({
+      capabilities: capabilities({ modelChain: [], model: '' }),
+      sessions: [],
+      canonicalSessionId: undefined,
+    });
+    mocks.profiles = [emptyBot];
+    mocks.params = { botId: emptyBot.id };
+    mocks.selectableDevices = [{ deviceId: 'other-computer', name: 'Other computer', platform: 'win32', online: true }];
+    render(<BotsHomeView />);
+
+    fireEvent.click(screen.getByRole('button', { name: `select-merged-${kind}-model` }));
+
+    await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalledTimes(1));
+    const [[id, patch]] = mocks.updateBotProfile.mock.calls;
+    const route = { ...selection, effort: 'high', fastMode: false };
+    expect(id).toBe(emptyBot.id);
+    expect(patch.capabilities).toMatchObject({ modelChain: [route], modelChainOverride: [route] });
+    expect(patch.capabilities).not.toHaveProperty('modelGroup');
   });
 
   // Unit, BotsHomeView recovery: an online same-account computer may offer the only model.
@@ -819,7 +899,7 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByRole('textbox', { name: 'bots.nameLabel' })).toBeNull();
   });
 
-  it('lists messaging platforms after capabilities and opens it from the home row or a deep link', () => {
+  it('lists messaging platforms after capabilities and opens it from the home row or a deep link', async () => {
     const view = renderSettings();
     const rows = screen
       .getAllByRole('button')
@@ -827,7 +907,7 @@ describe('Bot settings profile consolidation', () => {
       .filter((text) => text === 'bots.capabilities.title' || text === 'bots.channels.title');
     expect(rows).toEqual(['bots.capabilities.title', 'bots.channels.title']);
     fireEvent.click(screen.getByRole('button', { name: 'bots.channels.title' }));
-    expect(screen.getByTestId('bot-channels-page').textContent).toBe('bot-1');
+    expect((await screen.findByTestId('bot-channels-page')).textContent).toBe('bot-1');
     expect(screen.getByRole('heading', { name: 'bots.channels.title' })).toBeTruthy();
     view.unmount();
 
@@ -835,7 +915,7 @@ describe('Bot settings profile consolidation', () => {
       <BotSettings bot={bot()} initialPage="channels" onBack={vi.fn()} onOpenSession={vi.fn()} />,
       { wrapper: ConfirmDialogProvider },
     );
-    expect(screen.getByTestId('bot-channels-page')).toBeTruthy();
+    expect(await screen.findByTestId('bot-channels-page')).toBeTruthy();
   });
 
   it('keeps the current inner page and its draft when saving before navigation fails', async () => {
@@ -1463,11 +1543,11 @@ it('opens voice settings from the companion settings list and supports the dedic
   const companion = { ...bot(), canonicalSessionId: 'canonical-voice' };
   const view = render(<BotSettings bot={companion} onBack={vi.fn()} onOpenSession={vi.fn()} />, { wrapper: ConfirmDialogProvider });
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.settingsTitle' }));
-  expect(screen.getByTestId('companion-voice-settings').textContent).toBe(`${companion.id}:canonical-voice`);
+  expect((await screen.findByTestId('companion-voice-settings')).textContent).toBe(`${companion.id}:canonical-voice`);
   fireEvent.click(screen.getByRole('button', { name: 'bots.settingsBack' }));
   await waitFor(() => expect(screen.queryByTestId('companion-voice-settings')).toBeNull());
   expect(screen.getByRole('button', { name: 'bots.voiceMode.settingsTitle' })).toBe(document.activeElement);
   view.unmount();
   render(<BotSettings bot={companion} initialPage="voice" onBack={vi.fn()} onOpenSession={vi.fn()} />, { wrapper: ConfirmDialogProvider });
-  expect(screen.getByTestId('companion-voice-settings')).toBeTruthy();
+  expect(await screen.findByTestId('companion-voice-settings')).toBeTruthy();
 });

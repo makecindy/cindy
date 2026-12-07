@@ -47,6 +47,7 @@ import {
   resolveSubmitGuardCatalog,
   resolveStartedDowngradeOrCommit,
   sessionFromCreateResult,
+  shouldDeferDialogueRuntimeStart,
   compensatePrecreatedWorktree,
   reconcileEffortAfterFallback,
   serializeNewSessionDeviceOptions,
@@ -491,9 +492,10 @@ describe('stored agent restore gating', () => {
 
   it('reads and writes the host new-task defaults instead of inferring from task history', () => {
     const source = newSessionSources;
-    // 读:与桌面远程新建同一读源,三个 agent 一次读齐。
+    // 读:与桌面远程新建同一读源,三个 agent 一次读齐(同时解析本机自定义路由默认)。
     expect(source).toContain('return maker.getNewMakerDefaults(agentKind);');
-    expect(source).toContain('return hostDraftRuntimeFromDefaults(defaults, agentKind);');
+    expect(source).toContain('hostDraftRuntimeFromDefaults(defaults, agentKind)');
+    expect(source).toContain('hostDraftModelGroupFromDefaults(defaults)');
     // 写:本页的模型选择写回被控电脑;远程 Agent 的模型属于另一台电脑,不写回。
     expect(source).toMatch(/active: true,\s+markModelChoice: hostChoiceRequest\.markModelChoice,/);
     expect(source).toContain('if (!selectedDeviceId || remoteAgentChoice || !draft.model) return;');
@@ -592,19 +594,23 @@ describe('isNewSessionRuntimePending', () => {
     expect(source).toContain('result.appliedDeviceId);');
   });
 
-  it('drops the previous computer\'s auto-picked model on device switch and gates goal creation too', () => {
+  it('drops the previous computer\'s runtime selection on device switch and gates goal creation too', () => {
     const source = newSessionSources;
     const selectStart = source.indexOf('const selectDevice = useCallback(');
     const selectDevice = source.slice(selectStart, source.indexOf('const handleBack = useCallback(', selectStart));
-    // 用户没手动选过模型时清掉旧电脑的自动选择并重新等待;手动选过的保留。
-    expect(selectDevice).toContain('option.deviceId !== selectedDeviceIdRef.current && !userTouchedRuntimeRef.current');
+    // 换了电脑后一律重置运行时与旧电脑草稿字段，防止旧电脑模型/来源/Fast 泄漏到新电脑且新电脑默认无法恢复。
+    expect(selectDevice).toContain('const deviceChanged = option.deviceId !== previousDeviceId;');
+    expect(selectDevice).toContain('userTouchedRuntimeRef.current = false;');
     expect(selectDevice).toContain('autoDefaultDeviceRef.current = null;');
     expect(selectDevice).toContain('setRuntimeSettledDeviceId(null);');
-    expect(selectDevice).toContain("...(clearAutoRuntime ? { model: '', providerId: null, fastMode: false } : {}),");
+    expect(selectDevice).toContain("...(deviceChanged ? { model: '', providerId: null, effort: '', fastMode: false } : {}),");
+    // 页内改选/取消远程模型或插件引擎时同步更新 newSessionPreferences 快照，避免同页 A→B→A 切回恢复已取消选择。
+    expect(source).toContain('applyNewSessionModelPreferencePatch(prev, patch)');
+    expect(source).not.toMatch(/saveNewSessionPreferences\(\{\s*(?:agentKind:[^\n]+\n\s*)?(?:remoteAgentForDevice|pluginEngineForDevice):/);
     // 目标模式是独立创建入口:表单禁用 + 函数内兜底。
     const goalStart = source.indexOf('const createGoalSession = useCallback(');
     expect(source.slice(goalStart, goalStart + 400)).toContain('if (runtimePendingRef.current) return;');
-    expect(source).toContain('disabled={worktreeCreateBlocked || creationPending}');
+    expect(source).toContain('disabled={worktreeCreateBlocked || creationPending || mainCheckoutBusy}');
     expect(source).toContain('pluginEngineChoice.controlledDeviceId === selectedDeviceId');
   });
 
@@ -2266,6 +2272,56 @@ describe('new session model', () => {
     expect(normalizeCreateSessionResult(null)).toBeNull();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：经 normalizeCreateSessionResult 与 shouldDeferDialogueRuntimeStart 验证
+  //   延迟创建的 session 回包只有 id 与非空 workingDir 均吻合才被采信，且仅普通本机非协同 dialogue
+  //   发出 deferRuntimeStart。
+  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-prewarm-and-remote-send-path.md（混合版本与字段校验）。
+  // - 现有覆盖缺口：原有测试未覆盖 createSession 返回 session 投影校验及延迟启动准入矩阵。
+  // - 最小失败输入：1) session.id / workingDir 不一致或为空；2) project / agentDeviceId / pluginEngine / orcaEnable / precreatedWorktree。
+  // - tier：unit（纯函数，毫秒级）。
+  it('accepts a deferred create session row only when id and non-empty workingDir match', () => {
+    const authoritative = {
+      id: 's-dialogue',
+      workingDir: '/dialogues/s-dialogue',
+      workspaceKind: 'dialogue',
+      source: null,
+    };
+    expect(normalizeCreateSessionResult({
+      sessionId: 's-dialogue',
+      agentKind: 'codex',
+      workDir: '/dialogues/s-dialogue',
+      session: authoritative,
+    })?.session).toEqual(authoritative);
+
+    for (const badSession of [
+      { ...authoritative, id: 'other-id' },
+      { ...authoritative, workingDir: '/dialogues/other' },
+      { ...authoritative, workingDir: '' },
+      'invalid',
+      ['not-an-object'],
+    ]) {
+      expect(normalizeCreateSessionResult({
+        sessionId: 's-dialogue',
+        agentKind: 'codex',
+        workDir: typeof badSession === 'object' && !Array.isArray(badSession) && badSession.workingDir === ''
+          ? ''
+          : '/dialogues/s-dialogue',
+        session: badSession,
+      })?.session).toBeUndefined();
+    }
+
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue' })).toBe(true);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'project' })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue', agentDeviceId: 'other-pc' })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({
+      workspaceKind: 'dialogue',
+      pluginEngine: { providerId: 'acp-plugin:p:h', model: 'm', effort: 'medium', permissionMode: 'auto' },
+    })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue' }, { hasOrcaEnable: true })).toBe(false);
+    expect(shouldDeferDialogueRuntimeStart({ workspaceKind: 'dialogue' }, { hasPrecreatedWorktree: true })).toBe(false);
+  });
+
   it('sessionFromCreateResult carries the draft providerId into the synthesized session (codex P1)', () => {
     const session = sessionFromCreateResult({ sessionId: 's-p' }, {
       agentKind: 'claude-code',
@@ -2421,7 +2477,7 @@ describe('new session worktree wiring (source locks)', () => {
 
   it('settles an unowned cleanup obligation before creating another worktree', () => {
     const recovery = newSource.indexOf(
-      'const recovery = await recoverPendingPrecreatedWorktrees(worktreeAccountId, {',
+      'const recovery = await recoverUnownedPrecreatedWorktrees(worktreeAccountId, {',
     );
     const pendingGuard = newSource.indexOf(
       '!recovery.storageReadable',
@@ -2455,7 +2511,7 @@ describe('new session worktree wiring (source locks)', () => {
     const ownerCapture = newSource.indexOf('const authOwnerAtCreate = getMobileAuthOwner();');
     const ownerCheck = newSource.indexOf('captureNewSessionOwner(', ownerCapture);
     const recovery = newSource.indexOf(
-      'const recovery = await recoverPendingPrecreatedWorktrees(worktreeAccountId, {',
+      'const recovery = await recoverUnownedPrecreatedWorktrees(worktreeAccountId, {',
       ownerCheck,
     );
     const recoveryFence = newSource.indexOf('isCurrent: isCurrentOwner,', recovery);
@@ -2579,6 +2635,25 @@ describe('new session worktree wiring (source locks)', () => {
     expect(newSource).not.toContain('return false;\n            }\n          },\n          shouldDefer:');
   });
 
+  it('keeps delete available when back-to-edit cleanup fails', () => {
+    const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const actionsStart = sessionSource.indexOf('const deleteAction = <ErrorNoticeAction');
+    const actionsEnd = sessionSource.indexOf('return (', actionsStart);
+    const interruptedEditActions = sessionSource.slice(actionsStart, actionsEnd);
+    expect(interruptedEditActions).toContain('removeOutboxItem(failedCreationRecord.item.clientId)');
+    expect(interruptedEditActions).toContain('{returningToEdit && deleteAction}');
+  });
+
+  it('picks a model group against the built-in draft instead of keeping the failed plugin', () => {
+    const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const groupPick = sessionSource.slice(sessionSource.indexOf('const pickPendingCreationModelGroup'),
+      sessionSource.indexOf('const pendingCreationModelGroupExtra'));
+    expect(groupPick).toContain('const baseDraft = applyPluginEnginePick(previousDraft, null);');
+    expect(groupPick).toContain('...baseDraft,');
+    expect(groupPick).toContain('keptModelName: baseDraft.model');
+    expect(groupPick).toContain('permissionModeAtSend: permissionMode');
+  });
+
   it('applies the protocol timeout override map to mobile invokes (worktree:create needs 300s)', async () => {
     // 2026-07-29 与 main 合并后,移动端逐通道超时统一走 invokeTimeouts 的
     // resolveMobileInvokeTimeoutMs(mobile 专属表 → 协议契约表 INVOKE_TIMEOUT_OVERRIDES_MS
@@ -2620,14 +2695,12 @@ describe('submit guard catalog wiring (source locks)', () => {
   });
 
   it('every catalog rebuild in the guards passes the keepSelected exemption pair', () => {
-    // 两处守卫内的 buildRows(2 处)带 effectiveDraft 豁免对 + 渲染期(1 处)带 draft
-    // + 轮次 35 create 管线 revalidate(1 处)带 effectiveDraft 豁免对 = 4 处
-    // (轮次 36 删除了 Goal 路径的旧 authResult fresh 校验——时间序错误,guard
-    // 已用 fetchDeviceProvidersFresh 强制刷新,不再二次校验)。
+    // 三处提交守卫(快速持久直写 + 兼容 create + Goal)带 effectiveDraft 豁免对 + 渲染期(1 处)带 draft
+    // + 轮次 35 create 管线 revalidate(1 处)带 effectiveDraft 豁免对 = 5 处。
     const selectedModel = newSource.match(/selectedModelId: (effectiveDraft|draft|selected)\.model,/g) ?? [];
     const selectedProvider = newSource.match(/selectedProviderId: (effectiveDraft|draft|selected)\.providerId,/g) ?? [];
-    expect(selectedModel.length).toBe(4);
-    expect(selectedProvider.length).toBe(4);
+    expect(selectedModel.length).toBe(5);
+    expect(selectedProvider.length).toBe(5);
   });
 
   it('both guards are device-guarded through to the handoff, with ACK-gated ledger compensation after precreate', () => {

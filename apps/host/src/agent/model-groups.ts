@@ -62,6 +62,11 @@ export interface HostModelGroupsPorts {
   readPendingSessionTarget?: ModelGroupHandlersPorts['readPendingSessionTarget'];
   markPendingModelGroupPick?: ModelGroupHandlersPorts['markPendingModelGroupPick'];
   onBindingChanged?(sessionId: string): void;
+  /**
+   * While a Cindy desktop app uses this profile, the expansion of an auxiliary-model route keeps its last
+   * pick: the pick's dry run reads the full provider views, which repair sign-in bindings.
+   */
+  isProfileHeld?(): boolean;
 }
 
 function parseCreatedAtMs(value: unknown): number | null {
@@ -125,8 +130,9 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       contextTokens: sessions.contextTokens,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
+      permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-    if (!row || row.scheduledModelBaseline) return null;
+    if (!row) return null;
     return {
       source: row.source,
       agentKind: row.agentKind,
@@ -139,6 +145,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: row.sdkSessionId,
       lastTurnEndedAt: row.lastTurnEndedAt,
       contextTokens: row.contextTokens,
+      scheduledModelBaseline: row.scheduledModelBaseline,
+      permissionMode: row.permissionMode,
     };
   }
 
@@ -210,7 +218,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         log.warn('model group start commit failed', { error: String(error) });
       }
     },
-    bind: (sessionId, selection, pickedKey) => bindModelGroupSession(sessionId, selection, pickedKey),
+    bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
     writeNote: (sessionId, note, { clientId, anchorClientId }) => {
       void (async () => {
         const userAt = await readUserMessageAt(sessionId, anchorClientId).catch(() => null);
@@ -232,6 +240,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const auxRefs = createAuxiliaryRouteRefs({
     resolveLocalRoute: (request) => runtime.resolver.resolve(request),
+    mayResolve: () => ports.isProfileHeld?.() !== true,
   });
 
   registerModelGroupStartBridge({
@@ -274,7 +283,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       if (!row || !isModelGroupRecoverySource(row.source)) return null;
       const binding = await readModelGroupBindingForDispatch(sessionId);
       if (!binding) return null;
-      const projected = projectModelGroupSessionBinding({
+      const project = () => projectModelGroupSessionBinding({
         binding,
         config: readModelGroupsConfigForSelected(),
         current: {
@@ -285,6 +294,11 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         },
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
+      let projected = project();
+      if (!projected) {
+        await runtime.refreshAutoModelGroupRoutes({ waitRemote: true }).catch(() => undefined);
+        projected = project();
+      }
       if (!projected) return null;
       return projected.autoSwitch ? 'enabled' : 'disabled';
     } catch {
@@ -381,6 +395,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readFallbackCandidate,
     readBeforeSendSessionRow,
     evaluateTurnRouting: runtime.evaluateTurnRouting,
+    pickModelGroupRoute: runtime.pickModelGroupRoute,
     describeTurnSwitchCause,
     expandAuxiliaryRouteRef: auxRefs.expandAuxiliaryRouteRef,
     subagentRouteMembers: (routeId: string) =>

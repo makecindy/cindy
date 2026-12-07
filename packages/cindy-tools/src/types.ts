@@ -158,6 +158,7 @@ export type CindyGhostCallErrorCode =
   | 'SETUP_CANCELLED' // 用户取消插件配置；原调用未派发，不要自动重试
   | 'ATTACHMENT_INVALID' // attachments 里的媒体地址无法过户(格式/找不到/超数)
   | 'DIR_INVALID' // dir 目录无法过户(不存在/不在会话 workdir 内/超限额)
+  | 'PLUGIN_TOOL_ERROR' // 插件已执行并交卷失败，但没给可用错误码；message 仅供核对，可能已生效的操作先查状态
   | 'INTERNAL'; // 其它 host 侧错误
 
 export type CindyGhostInfoErrorCode = Extract<
@@ -403,6 +404,10 @@ export type CindyHostConnectionId = 'grok' | 'im-telegram' | 'im-feishu' | 'im-w
 
 /** host 注入的依赖:总机的全部真实能力都在这几个回调里。 */
 export type PluginManagementTarget = { ghostId: string; namespace: string | null; device?: string };
+export type PluginUninstallTarget = Omit<PluginManagementTarget, 'namespace'> & {
+  namespace?: string | null;
+  instanceId?: string;
+};
 
 export type PluginSettingsAction =
   | { action: 'list' }
@@ -418,11 +423,12 @@ export interface CindyGhostsMcpDeps {
   updateMarket?(request: {
     pluginId: string; releaseId: string; ghostId: string; namespace: string | null; device?: string;
   }, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  uninstallPlugin?(target: PluginUninstallTarget, signal?: AbortSignal): Promise<Record<string, unknown>>;
   pluginSettings?(target: PluginManagementTarget, operation: PluginSettingsAction, signal?: AbortSignal): Promise<Record<string, unknown>>;
   pluginOperationReceipt?(device: string, operationId: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
   pluginAutomationHost?(target: PluginManagementTarget, operation: PluginAutomationHostAction, signal?: AbortSignal): Promise<Record<string, unknown>>;
   /** Host-owned connection card. No URLs or credentials may be supplied by the model. */
-  connectAccount?(target: { kind: 'plugin'; id: string; namespace?: string | null; reauthorize?: boolean } | { kind: 'host'; id: CindyHostConnectionId; reauthorize?: boolean }, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  connectAccount?(target: { kind: 'plugin'; id: string; namespace?: string | null; reauthorize?: boolean; organization?: string } | { kind: 'host'; id: CindyHostConnectionId; reauthorize?: boolean }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   /** Host-owned synchronous decision and reranking endpoints. */
   callEvaluate?(request: CindyEvaluateToolRequest, signal?: AbortSignal): Promise<Record<string, unknown>>;
   /** Cindy Core 原生媒体调用器；能力本身不依赖任何插件。 */

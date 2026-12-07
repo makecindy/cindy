@@ -2,12 +2,20 @@ import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { UnifiedModelEntry } from '@cindy/model-providers';
 
+import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { cn } from '@/lib/utils';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
 import { MODEL_PROTOCOL_LABEL } from '@/lib/modelProtocolLabel';
+import type { PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import { ModelCompatibilityNotice } from './ModelCompatibilityNotice';
 import { agentOptionOf } from './agentOptions';
 import { agentKindOfEngine, engineOfAgentKind, type UnifiedEngine } from './unifiedModelSelection';
+
+export interface HostRoutedPluginHarnessOption {
+  engine: PluginEngineChoice;
+  active: boolean;
+  onSelect: () => void;
+}
 
 /**
  * Harness choices for one model row, recommended first, then native protocols, then
@@ -38,6 +46,7 @@ export function ModelHarnessPicker({
   disabled = false,
   locked = false,
   selectOnClick = false,
+  pluginHarnesses,
   onChange,
 }: {
   entry: UnifiedModelEntry;
@@ -46,10 +55,14 @@ export function ModelHarnessPicker({
   locked?: boolean;
   /** An explicit choice also submits a model with a single available Harness. */
   selectOnClick?: boolean;
+  /** Host-routed plugin harnesses compatible with this model row. */
+  pluginHarnesses?: readonly HostRoutedPluginHarnessOption[];
   onChange: (engine: UnifiedEngine) => void;
 }) {
   const { t } = useTranslation();
   const engines = harnessChoicesOf(entry, value, locked);
+  const visiblePlugins = locked ? [] : (pluginHarnesses ?? []);
+  const pluginActive = visiblePlugins.some((item) => item.active);
   const current = entry.capabilities[agentKindOfEngine(value)];
   const nativeApi = current?.nativeApi;
   const labelOf = (engine: UnifiedEngine) =>
@@ -69,7 +82,7 @@ export function ModelHarnessPicker({
       .filter(Boolean)
       .join(' · ');
   };
-  const interactive = !disabled && !locked && (selectOnClick || engines.length > 1);
+  const interactive = !disabled && !locked && (selectOnClick || engines.length + visiblePlugins.length > 1);
 
   return (
     <div role="group" aria-label={t('settings.providers.models.advanced.engines')} className="pt-2">
@@ -77,7 +90,7 @@ export function ModelHarnessPicker({
         const capability = entry.capabilities[agentKindOfEngine(engine)];
         const mode = capability?.protocolMode ?? 'unknown';
         const option = agentOptionOf(engine);
-        const active = value === engine;
+        const active = !pluginActive && value === engine;
         return (
           <div
             key={engine}
@@ -128,6 +141,39 @@ export function ModelHarnessPicker({
           </div>
         );
       })}
+      {visiblePlugins.map(({ engine, active, onSelect }) => (
+        <div
+          key={`plugin:${engine.key}`}
+          className={cn(
+            'relative flex min-h-7 items-center gap-1 rounded-lg pr-1',
+            active && 'bg-sidebar-item-hover',
+            !disabled && 'hover:bg-sidebar-item-hover',
+          )}
+        >
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => !disabled && onSelect()}
+            aria-pressed={active}
+            aria-label={engine.name}
+            title={engine.description || engine.name}
+            data-engine-capsule={`acp:${engine.key}`}
+            data-engine-active={active ? 'true' : undefined}
+            className={cn(
+              'flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1 text-left text-[var(--model-item-text)]',
+              !disabled && 'cursor-pointer after:absolute after:inset-0 after:rounded-lg',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--model-dropdown-border)]',
+              disabled && 'cursor-default opacity-50',
+            )}
+          >
+            <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden>
+              <PluginEngineIcon iconDataUrl={engine.iconDataUrl} size={12} />
+            </span>
+            <span className="min-w-0 truncate text-12">{engine.name}</span>
+          </button>
+          <Check size={12} aria-hidden className={cn('shrink-0', !active && 'invisible')} />
+        </div>
+      ))}
     </div>
   );
 }

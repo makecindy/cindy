@@ -57,6 +57,32 @@ const readActivity = (sessionId: string): RemoteSessionActivity | undefined =>
   activities.get(sessionId);
 
 describe('buildAgentIslandRemoteSessionInputs', () => {
+  it('lights the remote Worker row but does not project it into the island notification pipeline', () => {
+    clearRemoteSessionActivity();
+    const worker = remoteSession('worker', 'device', { orcaRole: 'worker', orcaLeadSessionId: 'lead' });
+    const state = createAgentIslandState();
+    const sync = () => syncAgentIslandDeviceSessions(state, parseAgentIslandRemoteSessions(
+      buildAgentIslandRemoteSessionInputs([worker], MACHINE_ALL, getRemoteSessionActivity),
+    )!, 2000);
+    try {
+      applyRemoteSessionActivity('device', { sessionId: worker.id, phase: 'running', compactDetail: '', attention: false });
+      expect(remoteLampOf(worker.id, 'device')).toEqual({ running: true, tone: null });
+      expect(buildAgentIslandRemoteSessionInputs([worker], MACHINE_ALL, getRemoteSessionActivity)).toEqual([]);
+      sync();
+      expect(state.sessions.size).toBe(0);
+      applyRemoteSessionActivity('device', { sessionId: worker.id, phase: 'needs-interaction', interactionKind: 'permission', compactDetail: '', attention: false });
+      expect(remoteLampOf(worker.id, 'device')).toEqual({ running: false, tone: 'awaiting' });
+      sync();
+      expect(state.sessions.size).toBe(0);
+      applyRemoteSessionActivity('device', { sessionId: worker.id, phase: 'completed', compactDetail: '', attention: false });
+      expect(remoteLampOf(worker.id, 'device')).toBeNull();
+      sync();
+      expect(state.sessions.size).toBe(0);
+    } finally {
+      clearRemoteSessionActivity();
+    }
+  });
+
   // PR #11120 regression (unit): the former receipt test checked only attention,
   // missing consumers that interpret any terminal activity as unread. Exercise
   // the actual lamp and renderer -> IPC -> island projection after read/reconnect.
@@ -460,6 +486,7 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       knownSessionIds: ['l-normal', 'l-auto'],
       fallbackRules: {
         hideAutomations: true,
+        hideIm: false,
         hideTaskCreated: true,
         hideTeammates: false,
       },

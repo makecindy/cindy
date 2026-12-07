@@ -674,8 +674,8 @@ describe('Shared create project picker', () => {
     expect(controllableDevicesHookSource).toContain(
       'export function useSelectableDevices(): SelectableDevicesSnapshot',
     );
-    // 拉取失败(device-link 不可用)的空不作数,不得据此清掉用户选定的设备。
-    expect(controllableDevicesHookSource).toContain("const loaded = status === 'ready' ||");
+    // 拉取失败(device-link 不可用)或混合目录尚未权威完成时的空/局部快照不作数,不得据此清掉用户选定的设备。
+    expect(controllableDevicesHookSource).toContain("status === 'ready' && (list === null || authoritative)");
     expect(newMakerDraftRouteSource).toContain('if (!selectableDevicesLoaded) return;');
     expect(newMakerDraftRouteSource).not.toContain('if (selectableDevices.length === 0) return;');
   });
@@ -1041,7 +1041,7 @@ describe('Shared create project picker', () => {
     expect(controllableDevicesHookSource).toContain(
       'previous.devices.map((d) => (d.online ? { ...d, online: false } : d))',
     );
-    expect(controllableDevicesHookSource).toContain("const loaded = status === 'ready' ||");
+    expect(controllableDevicesHookSource).toContain("status === 'ready' && (list === null || authoritative)");
     const failure = deviceListSource.slice(
       deviceListSource.indexOf('markRequestFailed(error);'),
       deviceListSource.indexOf('finishRefresh(gen, background);',
@@ -1270,10 +1270,11 @@ describe('Shared create project picker', () => {
     );
     // 附件始终属于控制端，换目标设备不丢弃；发送时由上传层转成远端引用。
     expect(body).not.toContain('dropPathBackedAttachments');
-    // 三个无 TTL 快照:绑「指向一台**新**设备」或「用户主动重新验证了这台设备」,
-    // **不是**「指向设备就作废」—— 详见下面 does not evict… 那条用例的机制说明。
-    expect(body).toContain('if (req.deviceId && (deviceChanged || req.remoteSnapshot)) {');
+    // 三个无 TTL 快照:显式重新验证(remoteSnapshot)时直接驱逐 capabilities/providers，
+    // 普通换设备复用推送保鲜的已预热目录缓存，Git safety 设置每次换设备/重验仍刷新。
+    expect(body).toContain('if (req.deviceId && req.remoteSnapshot) {');
     expect(body).toContain('evictDeviceCapabilities(req.deviceId, { directOnly: true });');
+    expect(body).toContain('if (req.deviceId && (deviceChanged || req.remoteSnapshot)) {');
     // worktree 三态绑 (设备, 项目) 二元组 = 绑 repo。
     expect(body).toContain('if (deviceChanged || workingDirChanged) {');
     // 判据读 draft.workingDir,必须在依赖数组里,否则闭包比的是上一次渲染的值。
@@ -1282,25 +1283,26 @@ describe('Shared create project picker', () => {
     expect(deps.slice(0, deps.indexOf('  );'))).toContain('effectiveRemoteHostId,');
   });
 
-  // #807 review 第十九轮:被控端能力 / 供应商 / Git safety 快照是「拉一次、无 TTL、只在设备下线
-  // 才 evict」的,设备一直在线期间装了新模型或改了供应商,控制端不会知道 —— 切回它时 hook 的
-  // effect 虽因 deviceId 变化重跑,却直接命中旧缓存,composer 会向它提交已不支持的 model /
-  // provider。**每一条**把草稿指向某台被控设备的路径都必须先 evict。
-  it('evicts the target device snapshots on every path that points the draft at a device', () => {
-    // 本路由的转移路径共用一处 evict;条件见下一条用例(不是「指向设备就作废」)。
+  // 显式重新验证(remoteSnapshot)时驱逐目标设备的直接能力/供应商缓存，普通换设备则复用
+  // 由 onRemotePush(refreshRemoteCatalogSnapshot) 与断线重连维持保鲜的已预热目录缓存；
+  // Git safety 设置无实时推送通道，每次换设备或重验仍需驱逐。
+  it('evicts the target device snapshots on explicit re-verification while preserving warm catalogs across ordinary switches', () => {
     const action = newMakerDraftRouteSource.slice(
       newMakerDraftRouteSource.indexOf('const applyDraftTarget = useCallback('),
     );
-    const evictBlock = action.slice(
-      action.indexOf('if (req.deviceId && (deviceChanged || req.remoteSnapshot)) {'),
+    const snapshotEvictBlock = action.slice(
+      action.indexOf('if (req.deviceId && req.remoteSnapshot) {'),
     );
-    expect(evictBlock.slice(0, evictBlock.indexOf('      }'))).toContain(
+    expect(snapshotEvictBlock.slice(0, snapshotEvictBlock.indexOf('      }'))).toContain(
       'evictDeviceCapabilities(req.deviceId, { directOnly: true });',
     );
-    expect(evictBlock.slice(0, evictBlock.indexOf('      }'))).toContain(
+    expect(snapshotEvictBlock.slice(0, snapshotEvictBlock.indexOf('      }'))).toContain(
       'evictDeviceProviders(req.deviceId, { directOnly: true });',
     );
-    expect(evictBlock.slice(0, evictBlock.indexOf('      }'))).toContain(
+    const gitSafetyEvictBlock = action.slice(
+      action.indexOf('if (req.deviceId && (deviceChanged || req.remoteSnapshot)) {'),
+    );
+    expect(gitSafetyEvictBlock.slice(0, gitSafetyEvictBlock.indexOf('      }'))).toContain(
       'evictDeviceGitSafetySettings(req.deviceId);',
     );
     // 设备域浏览器那条额外 prefetch(它允许「目标就是当前设备」,deps 不变 → hook effect 不重跑,
@@ -1335,7 +1337,7 @@ describe('Shared create project picker', () => {
   it('pairs every eviction of a still-usable device with a refetch', () => {
     // ① 侧边栏「+ 新建」:deviceId 可能与当前草稿相同 → 必须显式 prefetch 三个。
     const handler = sidebarUpperSource.slice(
-      sidebarUpperSource.indexOf('const handleCreateInProject = useCallback('),
+      sidebarUpperSource.indexOf('const handleCreateInProject = useStableCallback('),
     );
     const body = handler.slice(0, handler.indexOf('navigate('));
     for (const call of [

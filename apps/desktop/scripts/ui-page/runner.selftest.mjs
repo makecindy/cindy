@@ -712,6 +712,31 @@ test('clipping audit ignores accessible-only text but retains visible clipping w
   assert.ok(!warnings.some(warning => warning.includes('Accessible quota warning')));
 });
 
+test('button audit warns on overflowing or wrapped fixed-height buttons and passes truncated ones', async () => {
+  const file = await entry('button-overflow-audit', `mountPage({render:()=> <main style={{width:140}}>
+    <button type="button" className="cindy-button inline-flex h-9 w-full items-center justify-center whitespace-nowrap rounded-full px-6 text-13">
+      Import from local apps overflowing
+    </button>
+    <button type="button" className="cindy-button inline-flex h-9 w-full min-w-0 items-center justify-center whitespace-nowrap rounded-full px-3 text-13" title="Import from local apps truncated">
+      <span className="min-w-0 truncate">Import from local apps truncated</span>
+    </button>
+    <button type="button" className="cindy-button inline-flex h-9 w-full items-center justify-center whitespace-normal rounded-full px-3 text-13">
+      Wrapped fixed-height button label
+    </button>
+    <button type="button" className="cindy-button inline-flex h-auto min-h-9 w-full items-center justify-center whitespace-normal rounded-full px-3 py-1.5 text-13">
+      Adaptive multiline button label that grows vertically
+    </button>
+  </main>});`);
+  const result = await run(['--entry', file, '--json']);
+  assert.equal(result.code, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  const warnings = report.variants.flatMap(variant => variant.warnings);
+  assert.ok(warnings.some(warning => warning.includes('button overflow-x') && warning.includes('Import from local apps overflowing')));
+  assert.ok(!warnings.some(warning => warning.includes('Import from local apps truncated')));
+  assert.ok(warnings.some(warning => warning.includes('button ') && warning.includes('wrapped') && warning.includes('Wrapped fixed-height button label')));
+  assert.ok(!warnings.some(warning => warning.includes('Adaptive multiline button label')));
+});
+
 // UI integration tier: multi-stage `--compare` overviews previously flattened all stages
 // into one 6–9 column strip with a hardcoded 440px img height and 1x scale, making text
 // unreadable. Verify 2-column before/after pairs, natural aspect ratio, visual-row paging,

@@ -64,6 +64,8 @@ export interface SidebarTabWindowsControllerDeps {
   notifyTabReturned: (payload: SidebarTabReturnedPayload) => void;
   /** 拖出窗口松手弹窗:首次展示前把窗口放到松手点附近(缺省不动)。 */
   positionWindow?: (win: BrowserWindow, point: { x: number; y: number }) => void;
+  /** 窗口使用/关闭后是否自动在后台补建一扇常驻隐藏 spare(缺省 true,低内存策略下可置 false)。 */
+  enableSpareReplenish?: boolean;
   isQuitting: () => boolean;
   log: ControllerLogger;
 }
@@ -493,6 +495,35 @@ export class SidebarTabWindowsController {
     return slot.win.webContents;
   }
 
+  /**
+   * 返回当前承载了指定会话页签且 renderer 已就绪的弹出窗口列表（只读查询用）。
+   * 仅包含已进入可见或已提交首帧的窗口，避免向仍在冷启或拆卸中的窗口派发只读 IPC；
+   * 每项附带该窗口在 `sessionId` 下实际承载的 `tabIds`，供调用方按归属过滤合并。
+   */
+  getReadOnlyTabHostsForSession(
+    sessionId: string,
+  ): Array<{ webContents: WebContents; tabIds: string[] }> {
+    const out: Array<{ webContents: WebContents; tabIds: string[] }> = [];
+    for (const slot of this.slots.values()) {
+      if (
+        !slot.assignment
+        || !slot.rendererReady
+        || (!slot.presentationReady && !slot.visible)
+        || slot.tearingDown
+        || slot.destroyingWindow
+        || slot.win.isDestroyed()
+      ) {
+        continue;
+      }
+      const tabIds = slot.assignment.tabs
+        .filter((tab) => tab.sessionId === sessionId)
+        .map((tab) => tab.tabId);
+      if (tabIds.length === 0) continue;
+      out.push({ webContents: slot.win.webContents, tabIds });
+    }
+    return out;
+  }
+
   isTabPoppedOut(tabId: string): boolean {
     const slot = this.slotForTab(tabId);
     return Boolean(slot && !slot.win.isDestroyed());
@@ -776,7 +807,7 @@ export class SidebarTabWindowsController {
   }
 
   private scheduleSpareReplenish(): void {
-    if (this.disposed || this.replenishTimer) return;
+    if (this.deps.enableSpareReplenish === false || this.disposed || this.replenishTimer) return;
     this.replenishTimer = setTimeout(() => {
       this.replenishTimer = null;
       this.prewarm();

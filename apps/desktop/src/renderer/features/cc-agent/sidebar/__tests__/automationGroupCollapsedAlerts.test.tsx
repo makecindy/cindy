@@ -38,9 +38,8 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty' as const, init: () => {} },
 }));
 
-vi.mock('react-router-dom', () => ({
-  useNavigate: () => vi.fn(),
-}));
+const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
 
 // 子行探针:只登记「哪些运行被渲染成行」,不拖进 SessionItem 的全套依赖。
 vi.mock('../SessionItem', () => ({
@@ -117,7 +116,12 @@ vi.mock('@/state/agentIslandActivity', () => ({
 }));
 
 vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
-  scheduleFocusPath: (id: string) => `/cc-agent/scheduled?focus=${id}`,
+  scheduleFocusPath: (id: string, deviceId?: string | null) =>
+    deviceId
+      ? `/cc-agent/scheduled?device=${encodeURIComponent(deviceId)}&focus=${encodeURIComponent(id)}`
+      : `/cc-agent/scheduled?focus=${encodeURIComponent(id)}`,
+  scheduleDevicePath: (deviceId: string) =>
+    `/cc-agent/scheduled?device=${encodeURIComponent(deviceId)}`,
 }));
 
 // mock 之后再 import,确保组件拿到探针版依赖。
@@ -246,7 +250,20 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  navigate.mockClear();
   for (const id of ALL_IDS) clearSessionAttention(id, { intent: 'explicit' });
+});
+
+it('opens the remote device automation settings from its group header', () => {
+  render(createElement(GroupHarness, {
+    sessions: [makeRun(0)],
+    notifications: [],
+    urgentSessionIds: new Set<string>(),
+    initialCollapsed: true,
+    deviceLinkDeviceId: 'studio',
+  }));
+  fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.scheduleBinding.viewTask' }));
+  expect(navigate).toHaveBeenCalledWith('/cc-agent/scheduled?device=studio&focus=sched-1');
 });
 
 describe('AutomationSessionGroupItem — 收起态的未处理告警', () => {

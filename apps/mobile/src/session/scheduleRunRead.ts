@@ -27,10 +27,13 @@ export async function markSessionScheduleRunsRead(
   sessionId: string,
   deviceId: string,
   isActive: () => boolean = () => true,
-  options: { onIndex?: (index: Map<string, RemoteSessionScheduleInfo>) => void } = {},
+  options: { archived?: boolean; onIndex?: (index: Map<string, RemoteSessionScheduleInfo>) => void } = {},
 ): Promise<string[]> {
   if (!sessionId || !deviceId || !isActive()) return [];
-  const index = await loadSharedSessionScheduleIndex(deviceId, maker, isActive);
+  const index = await loadSharedSessionScheduleIndex(deviceId, maker, isActive, {
+    includeHistory: options.archived,
+    coalesceEvents: false,
+  });
   if (!isActive()) return [];
   options.onIndex?.(index);
   const info = index.get(sessionId);

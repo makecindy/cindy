@@ -97,6 +97,8 @@ export interface ModelGroupSessionBindingView {
   taskEffortLevel?: string;
   /** 延迟切换待生效时，用户暂存的目标思考强度。 */
   deferredEffort?: string;
+  /** 延迟切换待生效时，用户暂存的目标速度档位。 */
+  deferredFastMode?: boolean | 'ultrafast';
 }
 
 /** 供应商提示缓存默认有效期：未知供应商统一按 5 分钟(model-groups.md §7.1)。 */
@@ -251,22 +253,13 @@ export function modelGroupResolveResultFromRemote(result: ModelGroupResolveResul
 
 export type ModelGroupAgentKind = 'cc' | 'codex' | 'pi' | 'acp';
 
-/**
- * 「自动」选法下的优先级档位(2026-12-03 用户裁决)：主力 → 备用 → 兜底。
- * 未显式指定时按来源类型自动归类：订阅与插件引擎为主力，企业 BYOK 与分享等读不到额度的非按量来源为备用，个人按量 API Key / Cindy AI 为兜底；
- * 用户可以在路由详情里逐个来源调整，改回默认时删除覆盖字段。
- */
+/** 「自动」选法下每个来源行的独立档位；未设置的行统一用主力。 */
 export const MODEL_GROUP_TIERS = ['primary', 'secondary', 'fallback'] as const;
 export type ModelGroupTier = (typeof MODEL_GROUP_TIERS)[number];
+export const DEFAULT_MODEL_GROUP_TIER: ModelGroupTier = 'primary';
 
 export function modelGroupTier(value: unknown): ModelGroupTier | undefined {
   return value === 'primary' || value === 'secondary' || value === 'fallback' ? value : undefined;
-}
-
-export function modelGroupTierRank(tier: ModelGroupTier): number {
-  if (tier === 'primary') return 0;
-  if (tier === 'secondary') return 1;
-  return 2;
 }
 
 /** 一个已连接的模型：与新任务选择器选中一行时得到的组合相同。 */
@@ -286,7 +279,7 @@ export interface ModelGroupCandidate {
   /** 「按权重」时这个来源的权重，1–1000；不设为 1。别的选法下保留不用。 */
   weight?: number;
   /**
-   * 「自动」选法下用户为这个来源显式设定的优先级档位(primary / secondary / fallback)；省略 = 按来源类型自动归类。
+   * 「自动」选法下用户为这个来源显式设定的优先级档位(primary / secondary / fallback)；省略 = 主力。
    * 其他选法下保留不用。
    */
   tier?: ModelGroupTier;
@@ -305,7 +298,7 @@ export interface ModelGroupCandidate {
   /**
    * 只在选路时带、不存盘、不发给别的设备：这一条是引用合并的供应商的那一行展开出来的一个真实成员(expandMergedSources)。
    * key = 它属于哪一行；strategy = 那条合并的供应商自己的选法(同一行的几个成员之间按它挑)；weight = 那一行在外层「按权重」时的权重；
-   * tier = 那一行在外层「自动」时的显式优先级档位(省略时沿用行内胜出成员的实际档位)。
+   * tier = 那一行在外层「自动」时的显式优先级档位(省略时为主力，独立于成员档位)。
    */
   via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number; tier?: ModelGroupTier };
 }
@@ -323,6 +316,8 @@ export type ModelGroupException =
 export interface ModelGroupRoute {
   id: string;
   name: string;
+  /** 用户写的用途说明（仅自定义路由）：让用户和 AI 在选模型时知道这条路由适合干什么。 */
+  note?: string;
   strategy: ModelGroupStrategy;
   candidates: ModelGroupCandidate[];
   exceptions?: ModelGroupException[];
@@ -371,7 +366,7 @@ export interface ModelGroupSource {
   off?: boolean;
   /** 「按权重」时的权重，1–1000；不设为 1。 */
   weight?: number;
-  /** 「自动」选法下用户为这个成员显式设定的优先级档位(primary / secondary / fallback)；省略 = 按来源类型自动归类。 */
+  /** 「自动」选法下用户为这个成员显式设定的优先级档位(primary / secondary / fallback)；省略 = 主力。 */
   tier?: ModelGroupTier;
   /**
    * 只在与其他成员同名的模型上参与(2026-11-29 用户裁决)：别家的插件引擎(如 Antigravity)里也有这一家的模型(Claude、GPT)时，
@@ -473,8 +468,13 @@ export function modelGroupAutoSwitchFor(config: ModelGroupsConfig, selection: Mo
 /** 自动供应商路由的 id 前缀(后面是那一家的标识)，以及展开出来的路由的 id 前缀。用户建的都不用这两个前缀。 */
 export const MODEL_GROUP_AUTO_PREFIX = 'auto:';
 export const MODEL_GROUP_EXPANDED_PREFIX = 'src:';
+/** 选模型面板里合并整个供应商的路由生成的虚拟条目 id 前缀(不是真实供应商，没有独立账号/额度接口)。 */
+export const SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
 export const isAutoModelGroupId = (id: string): boolean => id.startsWith(MODEL_GROUP_AUTO_PREFIX);
 export const isExpandedModelGroupId = (id: string): boolean => id.startsWith(MODEL_GROUP_EXPANDED_PREFIX);
+/** 面板里这一格是不是合并了整个供应商的路由(不是一个真实的供应商)。 */
+export const isSourceRouteProviderId = (providerId: string | null | undefined): boolean =>
+  typeof providerId === 'string' && providerId.startsWith(SOURCE_ROUTE_PROVIDER_PREFIX);
 
 export const MODEL_GROUPS_DEFAULTS: ModelGroupsConfig = { routes: [] };
 
@@ -490,7 +490,19 @@ export type ModelGroupEffort = (typeof MODEL_GROUP_EFFORTS)[number];
 /** 自定义智能路由默认目标推理强度：新建路由与旧版未指定强度的路由默认落此档，确保每条路由始终有明确档位。 */
 export const DEFAULT_MODEL_GROUP_EFFORT: ModelGroupEffort = 'medium';
 
-export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, id: 64, field: 256, effort: 32, weight: 1000 } as const;
+export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, note: 300, id: 64, field: 256, effort: 32, weight: 1000 } as const;
+
+/** 清理自定义路由的用途说明：保留换行、去除其他控制字符、去首尾空白并限长 300 字符；空字符串视为未设置。 */
+export function sanitizeModelGroupNote(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, MODEL_GROUP_LIMITS.note)
+    .trim();
+  return cleaned || undefined;
+}
 
 /** 草稿与选择器里选中的那一项。旧版的 type: 'mode' 读取时按没有选处理。 */
 export interface ModelGroupSelection {
@@ -519,7 +531,7 @@ export type ModelGroupTraceState = 'picked' | 'standby' | 'skipped';
  * picked：expiring / order / rotate / cheapest / drain / headroom / weighted 对应选法(cheapestFree = 还有订阅配额，不另外花钱；
  * drainNext = 上一个用完或用不了，换到了它；usageHabit = 自动模式下结合本机平时用量优先选它；autoBalance = 自动模式下按余量与均衡分担；
  * lessBusy = 自动模式下其他来源正在跑任务，先用空闲的它；secondaryFallback = 主力层级暂不可用或偏紧，改用备用层级；
- * paygFallback = 订阅与备用不可用，按量付费来源兜底；tierFallback = 主力与备用不可用，改用兜底层级)；
+ * paygFallback = 主力与备用不可用，按量付费来源兜底；tierFallback = 主力与备用不可用，改用兜底层级)；
  * only = 只有它能用；soonest = 全都用完了，选最早恢复的。
  * standby：这次没轮到；secondaryReserve = 备用层级，主力可用时暂不使用；paygReserve = 按量付费来源，前序不可用时兜底；
  * tierReserve = 兜底层级，前序不可用时再使用。
@@ -788,7 +800,7 @@ export function modelGroupCandidateEffort(
 }
 
 /**
- * 路由在选择器与设置摘要里展示的单一推理强度：
+ * 启用来源共同的有效推理强度，用于来源摘要和进行中任务的待切换状态：
  * - 合并供应商展开路由（带 `parent`）仅在其自带 `effort` 时返回；
  * - 自定义路由看全部启用来源的有效强度：完全一致（或暂无启用来源）时返回该唯一档位；存在不同自定义档位时返回 `null`。
  */
@@ -978,8 +990,9 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
         void _invalidEffort;
         return rest;
       });
+  const note = !isExpanded ? sanitizeModelGroupNote(value.note) : undefined;
   return {
-    id, name, strategy, candidates: normalizedCandidates,
+    id, name, ...(note ? { note } : {}), strategy, candidates: normalizedCandidates,
     ...(exceptions.length > 0 ? { exceptions } : {}),
     ...(resolvedEffort ? { effort: resolvedEffort } : {}),
     ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
@@ -1260,6 +1273,22 @@ export function sanitizeModelGroupSelection(raw: unknown): ModelGroupSelection |
   if (value.deviceId === undefined || value.deviceId === null) return { type: 'route', id };
   const deviceId = modelGroupAgentDeviceId(value.deviceId);
   return deviceId ? { type: 'route', id, deviceId } : null;
+}
+
+/** 仅允许本机自定义路由（排除 `src:` / `auto:` 供应商路由与指向另一台电脑的路由）；用于跨设备同步新建默认。 */
+export function sanitizeLocalCustomModelGroupSelection(
+  raw: unknown,
+): { type: 'route'; id: string } | null {
+  const selection = sanitizeModelGroupSelection(raw);
+  if (
+    !selection ||
+    selection.deviceId ||
+    isExpandedModelGroupId(selection.id) ||
+    isAutoModelGroupId(selection.id)
+  ) {
+    return null;
+  }
+  return { type: 'route', id: selection.id };
 }
 
 /** 发给模式所在那台电脑的选择：那边只认自己的模式，不带位置。 */

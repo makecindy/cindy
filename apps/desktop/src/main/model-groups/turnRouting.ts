@@ -59,6 +59,10 @@ export interface ModelGroupTurnContext {
   scheduled?: boolean;
   /** 如伙伴 profile 里配了 modelGroup，可作为会话无显式绑定时的托管来源。 */
   overrideSelection?: ModelGroupSelection | null;
+  /** 本次发前切源尝试中已经切换失败的候选 key，避免重复撞同一个不可用候选。 */
+  excludedCandidateKeys?: ReadonlySet<string>;
+  /** 调用方已确认当前路线准入失败（如远端设备离线），强制按不可用触发选源恢复。 */
+  forceCurrentUnavailable?: boolean;
 }
 
 export interface ModelGroupTurnDecisionKeep {
@@ -96,7 +100,7 @@ export interface ModelGroupTurnRoutingDeps {
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
   /** 任务在这个供应商账号池里实际绑定的账号；与选路记下的账号不一致(改绑被拒)时以它为准。 */
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
-  config(): ModelGroupsConfig;
+  config(): ModelGroupsConfig | Promise<ModelGroupsConfig>;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
@@ -152,7 +156,7 @@ export async function evaluateModelGroupBeforeSend(
   }
 
   const now = deps.now();
-  const config = deps.config();
+  const config = await deps.config();
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') {
     return { action: 'keep', reason: 'route-missing' };
@@ -204,9 +208,11 @@ export async function evaluateModelGroupBeforeSend(
   // 还在当前路由内时，检查是否被停用 / 不可用 / 配额用满。
   const hoursRedirected = target.via.some((e) => e.type === 'hours');
   const currentInRoute = currentIdx >= 0;
-  const currentUnavailable = currentInRoute
-    ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace))
-    : !hoursRedirected;
+  const currentUnavailable = turn.forceCurrentUnavailable === true
+    ? true
+    : currentInRoute
+      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace))
+      : !hoursRedirected;
 
   // 1) 不可用预检(仅当 autoSwitch 开启时自动换源)
   const triggerUnavailable = autoSwitchOn && currentUnavailable;
@@ -281,6 +287,7 @@ export async function evaluateModelGroupBeforeSend(
     b: { agentKind: ModelGroupAgentKind; providerId: string },
   ) => a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
 
+  const excludedCandidateKeys = turn.excludedCandidateKeys;
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
   if (cause === 'preflight-unavailable') {
     const sameExhaustedSource = isLimitedInTrace(currentTrace)
@@ -288,8 +295,10 @@ export async function evaluateModelGroupBeforeSend(
         && (c.agentDeviceId || undefined) === currentLocation
         && (!currentAccountId || !c.accountId || c.accountId === currentAccountId)
       : () => false;
-    const eligible = (c: ModelGroupCandidate) =>
-      modelGroupCandidateKey(c) !== currentKey && !sameExhaustedSource(c);
+    const eligible = (c: ModelGroupCandidate) => {
+      const key = modelGroupCandidateKey(c);
+      return key !== currentKey && !excludedCandidateKeys?.has(key) && !sameExhaustedSource(c);
+    };
     const tryBucket = (pred: (c: ModelGroupCandidate, idx: number) => boolean) => {
       const filtered = makeFilteredRoute((c, idx) => eligible(c) && pred(c, idx));
       if (!filtered.candidates.some((c) => !c.off)) return null;
@@ -308,8 +317,10 @@ export async function evaluateModelGroupBeforeSend(
       ?? tryBucket((c) => isSameEngine(c, current))
       ?? tryBucket(() => true);
   } else if (cause === 'image-input') {
-    const visionOnly = (c: ModelGroupCandidate, idx: number) =>
-      modelGroupCandidateKey(c) !== currentKey && facts[idx]?.acceptsImage === true;
+    const visionOnly = (c: ModelGroupCandidate, idx: number) => {
+      const key = modelGroupCandidateKey(c);
+      return key !== currentKey && !excludedCandidateKeys?.has(key) && facts[idx]?.acceptsImage === true;
+    };
     const tryBucket = (pred: (c: ModelGroupCandidate, idx: number) => boolean) => {
       const filtered = makeFilteredRoute((c, idx) => visionOnly(c, idx) && pred(c, idx));
       if (!filtered.candidates.some((c) => !c.off)) return null;

@@ -19,6 +19,7 @@ import { Spinner } from '@/components/ui/spinner';
  */
 
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -37,6 +38,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { useDeleteDeviceDialog } from './useDeleteDeviceDialog';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import { compareDevicesByName } from '@/features/device-link/deviceSort';
 import {
   DeviceUpdateDialog,
@@ -60,6 +62,12 @@ import appI18n from 'i18next';
 import type { SshDeviceHostView } from '../../../shared/sshAccess';
 import { SshDeviceHostRow } from './SshDeviceHostRow';
 import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
+import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
+import { forgetDeviceCustomIcon } from '@/features/remote-device/deviceIconStore';
+import {
+  DeviceIconEditorDialog,
+  type DeviceIconEditorTarget,
+} from '@/features/remote-device/DeviceIconEditorDialog';
 import { DeviceManagementCards } from '@/features/remote-device/DeviceManagementCards';
 
 function hardwareLabel(deviceInfo: DeviceLinkDeviceInfo | null | undefined): string | null {
@@ -150,6 +158,14 @@ export interface MyDevicesCloudSlot {
   extras(device: DeviceLinkDeviceView): ReactNode;
   /** Optional instance actions in the header row, before remote desktop; absent, the row is unchanged. */
   headerActions?(device: DeviceLinkDeviceView): ReactNode;
+  /**
+   * Optional: the instance's own actions as menu rows (DropdownMenuItem / Separator), placed in the
+   * device's shared 「⋯」 menu (card button, right-click, detail header). When present, that menu
+   * replaces headerActions in the device cards; null for other devices (or when it has no rows).
+   * `place` says where the menu opened: rows that act on the open details (展开 / 收起详情) only
+   * belong in `details`, since a click on the card is what opens them.
+   */
+  menuItems?(device: DeviceLinkDeviceView, place: DeviceMenuPlace): ReactNode;
   /** Optional footer below the access rows (e.g. Cloud Computer renewal strip and details). */
   footer?(device: DeviceLinkDeviceView): ReactNode;
   /** Cards after the directory's instances: unlinked/stopped cloud computers or CIS-only instances. */
@@ -164,6 +180,9 @@ export interface MyDevicesCloudSlot {
   refresh?(): void;
 }
 
+/** Where a device's shared 「⋯」 menu opened: on its card (button or right-click) or in its open details. */
+export type DeviceMenuPlace = 'card' | 'details';
+
 export interface MyDevicesStandaloneCloudCard {
   deviceId: string;
   name: string;
@@ -174,6 +193,8 @@ export interface MyDevicesStandaloneCloudCard {
   systemLabel?: string | null;
   badge?: ReactNode;
   headerActions?: ReactNode;
+  /** Optional: the same actions as menu rows for the card's shared 「⋯」 menu (see MyDevicesCloudSlot.menuItems). */
+  menuItems?: (place: DeviceMenuPlace) => ReactNode;
   extras?: ReactNode;
   footer?: ReactNode;
 }
@@ -357,13 +378,27 @@ function MyDevicesPanelBody({
   const { t } = useTranslation();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [iconEditorTarget, setIconEditorTarget] = useState<DeviceIconEditorTarget | null>(null);
   const [updateDialogTarget, setUpdateDialogTarget] = useState<DeviceUpdateDialogTarget | null>(null);
-  const { requestDelete, deleting, dialog } = useDeleteDeviceDialog(s.remove);
+  const removeDevice = useCallback(
+    async (deviceId: string) => {
+      const removed = await s.remove(deviceId);
+      if (removed) forgetDeviceCustomIcon(deviceId);
+      return removed;
+    },
+    [s],
+  );
+  const { requestDelete, deleting, dialog } = useDeleteDeviceDialog(removeDevice);
   // 被对方撤销了本机访问权限的设备(控制端内存推导)。
   const revokedByPeer = useSyncExternalStore(
     revokedDevicesStore.subscribe,
     revokedDevicesStore.getSnapshot,
     revokedDevicesStore.getSnapshot,
+  );
+  const untrustedTransport = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+    untrustedTransportDevicesStore.getSnapshot,
   );
   const peerUpdateSnapshot = useSyncExternalStore(
     peerUpdateStore.subscribe,
@@ -548,11 +583,52 @@ function MyDevicesPanelBody({
           className={cardClass}
         >
           <div className="flex items-center gap-3">
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: linkStatusColor }}
-              aria-hidden
-            />
+            {self ? (
+              <Tip text={t('remoteDevice.iconEditor.edit')} side="bottom">
+                <button
+                  type="button"
+                  data-settings-search-action="Customize the icon for this device"
+                  data-testid="self-device-icon-edit-button"
+                  aria-label={t('remoteDevice.iconEditor.edit')}
+                  onClick={() =>
+                    setIconEditorTarget({
+                      deviceId: self.deviceId,
+                      name: selfName || t('settings.devices.thisDevice'),
+                      platform: self.platform,
+                      isMobile: false,
+                      isCloudHost: false,
+                      modelLabel: self.deviceInfo?.modelLabel,
+                      osVersion: self.deviceInfo?.osVersion,
+                      app: self.app,
+                    })
+                  }
+                  className="group/icon relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                >
+                  <DeviceIcon
+                    deviceId={self.deviceId}
+                    platform={self.platform}
+                    isMobile={false}
+                    modelLabel={self.deviceInfo?.modelLabel}
+                    osVersion={self.deviceInfo?.osVersion}
+                    name={selfName || t('settings.devices.thisDevice')}
+                    app={self.app}
+                    size={16}
+                  />
+                  <span
+                    aria-hidden
+                    className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] transition-colors group-hover/icon:border-[var(--text-tertiary)] group-hover/icon:text-[var(--text-primary)]"
+                  >
+                    <Pencil size={9} />
+                  </span>
+                </button>
+              </Tip>
+            ) : (
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: linkStatusColor }}
+                aria-hidden
+              />
+            )}
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               {self && editingId === self.deviceId ? (
                 <div className="flex items-center gap-1.5">
@@ -672,12 +748,19 @@ function MyDevicesPanelBody({
       </ul>
       {dialog}
       {updateDialog}
+      {iconEditorTarget && (
+        <DeviceIconEditorDialog
+          target={iconEditorTarget}
+          onClose={() => setIconEditorTarget(null)}
+        />
+      )}
     </div>
   );
 
   // One device card, shared by the other-devices list and the cloud instance list.
   function renderDevice(d: DeviceLinkDeviceView) {
             const peerRevoked = revokedByPeer.has(d.deviceId);
+            const identityUntrusted = d.online && untrustedTransport.has(d.deviceId);
             const control = controlToggleState(d);
             const inbound = inboundToggleState(s.enabled, revokedControllers.has(d.deviceId));
             const isControlling = controlling.has(d.deviceId);
@@ -724,13 +807,15 @@ function MyDevicesPanelBody({
                   <span
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${isControlling ? 'animate-pulse' : ''}`}
                     style={{
-                      backgroundColor: isControlling
-                        ? 'var(--status-bar-accent)'
-                        : cloudStatus?.progress
-                          ? 'var(--remote-status-progress)'
-                          : (cloudStatus ? cloudStatus.live : d.online)
-                            ? 'var(--remote-status-ready)'
-                            : 'var(--remote-status-disconnected)',
+                      backgroundColor: identityUntrusted
+                        ? 'var(--error-fg)'
+                        : isControlling
+                          ? 'var(--status-bar-accent)'
+                          : cloudStatus?.progress
+                            ? 'var(--remote-status-progress)'
+                            : (cloudStatus ? cloudStatus.live : d.online)
+                              ? 'var(--remote-status-ready)'
+                              : 'var(--remote-status-disconnected)',
                     }}
                     aria-hidden
                   />
@@ -790,8 +875,14 @@ function MyDevicesPanelBody({
                         {cloudStatus.action}
                       </span>
                     ) : (
-                      <span className="break-words text-11 text-[var(--text-tertiary)]">
-                        {deviceSubtitle(d, t, { isControlling, statusOverride: cloudStatus?.label, extraMeta })}
+                      <span className={cn('break-words text-11', identityUntrusted ? 'text-[var(--error-fg)]' : 'text-[var(--text-tertiary)]')}>
+                        {deviceSubtitle(d, t, {
+                          isControlling,
+                          statusOverride: identityUntrusted
+                            ? t('settings.remoteControl.v2.attention.identityUntrusted')
+                            : cloudStatus?.label,
+                          extraMeta,
+                        })}
                       </span>
                     )}
                   </div>
@@ -892,6 +983,12 @@ function MyDevicesPanelBody({
                     </div>
                   )}
                 </div>
+
+                {identityUntrusted ? (
+                  <p className="mt-2 text-12 leading-[1.5] text-[var(--error-fg)]">
+                    {t('settings.remoteControl.myDevices.identityUntrustedHint')}
+                  </p>
+                ) : null}
 
                 {cloud?.extras(d) ?? null}
 

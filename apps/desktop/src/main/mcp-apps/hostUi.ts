@@ -117,11 +117,14 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   const capabilities = entry.host.capabilities ?? [];
   const watching = sessionId !== null && (capabilities.includes('draft') || capabilities.includes('context'))
     ? new AbortController() : undefined;
-  const assertCurrent = () => {
+  const assertBindingCurrent = () => {
     if (watching?.signal.aborted) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
     if (owner !== activeOwnerScopeKey() || readPluginHostUi(instance) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-    entry.config.plugin!.assertCurrent(sessionId ?? undefined);
     callerWindow(caller);
+  };
+  const assertCurrent = () => {
+    assertBindingCurrent();
+    entry.config.plugin!.assertCurrent(sessionId ?? undefined);
   };
   assertCurrent();
   const assertOperation = async () => { assertCurrent(); await assertScope?.(); assertCurrent(); };
@@ -149,7 +152,7 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   }));
   return {
     config: entry.config, id: `${instance}:${viewId}`, title: view.title, serverId: entry.config.id,
-    serverRevision: revision(entry.config), resourceUri: view.resourceUri, assertCurrent, assertOperation, hostTools: tools,
+    serverRevision: revision(entry.config), resourceUri: view.resourceUri, assertCurrent, assertBindingCurrent, assertOperation, hostTools: tools,
     ...(watching ? {
       async observeContext(changed: () => void, signal: AbortSignal) {
         const stop = () => { signal.removeEventListener('abort', stop); unlistenSession(); watching.abort(); };

@@ -12,6 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createHostService, HOST_PATHS_ALLOWED_WHILE_HELD } from './service.mjs';
+import { createHostWriteAdmission } from './agent/profile-hold.ts';
 
 const HELD = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held for this test';
 
@@ -21,7 +22,10 @@ function stubbedService(held) {
   const stub = (name) => new Proxy(async (...args) => { calls.push(name); return {}; }, {
     get: (target, key) => (key === 'then' ? undefined : stub(`${name}.${String(key)}`)),
   });
-  const deps = new Proxy({ profileHold: () => held() }, {
+  const deps = new Proxy({
+    profileHold: () => held(),
+    windowTerminal: { replyIdentity: [() => 'owner', () => '1'], invoke: stub('windowTerminal.invoke') },
+  }, {
     get: (target, key) => (key in target ? target[key] : stub(String(key))),
   });
   return { invoke: createHostService(deps), calls };
@@ -34,9 +38,21 @@ test('while held, reads, stops and answers to the running turn still reach their
   for (const [kind, paths] of Object.entries(HOST_PATHS_ALLOWED_WHILE_HELD)) {
     for (const path of paths) {
       const before = calls.length;
+      const trustedOnly = kind === 'trustedRead' || kind === 'trustedStop';
+      if (trustedOnly) {
+        const denied = await invoke(path, {}, { caller: 'device:test' }).then(
+          result => result.body?.error,
+          error => error?.code,
+        );
+        assert.equal(denied, 'PERMISSION_DENIED', `${kind} ${path} rejects untrusted callers even while held`);
+        assert.equal(calls.length, before);
+      }
       // `confirmed: false`: an install consent is answered only with a refusal while held (test below).
-      const result = await invoke(path, { sessionId: 'task', callId: 'call', agentKind: 'claude-code', request: {},
-        requestId: 'request', confirmed: false }, { caller: 'device:test' });
+      const result = await invoke(
+        path,
+        { sessionId: 'task', callId: 'call', agentKind: 'claude-code', request: {}, requestId: 'request', confirmed: false },
+        { caller: 'device:test', ...(trustedOnly ? { trustedNativeClient: true } : {}) },
+      );
       assert.equal(result.status, 200, `${kind} ${path} is answered`);
       assert.ok(calls.length > before, `${kind} ${path} reaches its handler`);
     }
@@ -70,6 +86,17 @@ test('while held, an install consent can be declined but not accepted; a plugin 
   assert.equal((await answer('/api/ghosts/confirm/resolve', true)).status, 200);
   assert.equal((await answer('/api/ghosts/confirm/resolve', false)).status, 200);
   assert.equal(calls.length, 3);
+});
+
+test('owner drain admits reads without opening desktop hold write exceptions', async () => {
+  const { reason } = createHostWriteAdmission(() => null, () => true);
+  const { invoke, calls } = stubbedService(reason);
+  for (const path of ['/api/ghosts/set-enabled', '/api/auth/refresh', '/api/plugin-engines/refresh',
+    '/api/notifications/clear-session-attention', '/api/input/enqueue']) {
+    await assert.rejects(invoke(path), { code: 'PRECONDITION_FAILED', reason: 'HOST_OWNER_WRITE_DRAINING' });
+  }
+  assert.deepEqual(calls, []);
+  assert.equal((await invoke('/api/ghosts')).status, 200);
 });
 
 // Each category of write, one path or more each; the last one is a path no handler knows yet.

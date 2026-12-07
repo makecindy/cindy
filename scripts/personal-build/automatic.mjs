@@ -26,6 +26,27 @@ const read = p => JSON.parse(fs.readFileSync(p, 'utf8'));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const root = c => path.join(c.runtime.stateDir, 'automatic');
+const startupResumeMarker = c => path.join(c.runtime.dataDir, 'resume-interrupted-tasks-on-startup.json');
+function requestInterruptedTaskResumeOnStartup(c) {
+  if (!c?.runtime?.dataDir) return () => {};
+  const file = startupResumeMarker(c);
+  const payload = { resume: true, reason: 'application-update', at: Date.now() };
+  try {
+    fs.mkdirSync(c.runtime.dataDir, { recursive: true, mode: 0o700 });
+    durableWrite(file, payload);
+    const expected = JSON.stringify(payload, null, 2) + '\n';
+    return () => {
+      try {
+        if (fs.readFileSync(file, 'utf8') === expected) fs.unlinkSync(file);
+      } catch { /* best effort */ }
+    };
+  } catch (e) {
+    try {
+      if (c.runtime.stateDir) status(c, 'startup-resume-marker-failed', { error: e.message });
+    } catch { /* best effort */ }
+    return () => {};
+  }
+}
 const journal = c => new RecoveryJournal(path.join(root(c), 'journal.json'));
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 const git = (cwd, ...args) => run('git', ['-C', cwd, ...args], cwd);
@@ -390,6 +411,7 @@ export async function trial(c, store, release, operations = {}) {
   const wait = operations.sleep || sleep;
   const stop = operations.stopLaunch || stopLaunch;
   let launched, pid, waitingForStartup = false;
+  const cancelStartupResume = requestInterruptedTaskResumeOnStartup(c);
   try {
     launched = startTrial(store, beforeSpawn => launch(c, release, { beforeSpawn }));
     waitingForStartup = true;
@@ -404,6 +426,7 @@ export async function trial(c, store, release, operations = {}) {
     if (store.read().phase === 'stable') return { launched, pid };
     throw new Error('Health probation failed');
   } catch (e) {
+    cancelStartupResume();
     if (store.read().phase === 'trial') store.reject(e.message);
     await stop(c, release, launched);
     // A probation, cleanup or preflight failure is never a retry signal.

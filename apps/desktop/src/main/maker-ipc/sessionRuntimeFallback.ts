@@ -67,12 +67,18 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
     control: { pending: unknown; generation: number; visitedRoutes: FallbackPick['visitedRoutes']; coolingRoutes?: readonly string[]; fallbackHop: number };
   } | null>;
   canApplyAutomaticRuntimeSelection(sessionId: string, generation: number): boolean;
-  readBotFallbackCandidate(sessionId: string, current: FallbackRouteProfile): Promise<{
+  readBotFallbackCandidate(sessionId: string, current: FallbackRouteProfile, unavailableDeviceId?: string): Promise<{
     isBot: boolean;
     candidate: FallbackRouteProfile | null;
     routeLocked?: boolean;
   }>;
-  readModelGroupFallbackCandidate?(sessionId: string, current: FallbackRouteProfile, visited: readonly string[], recovery: ModelGroupRecovery, generation: number): Promise<{
+  readModelGroupFallbackCandidate?(
+    sessionId: string,
+    current: FallbackRouteProfile,
+    visited: readonly string[],
+    recovery: Omit<ModelGroupRecovery, 'locationUnavailable'> & { unavailableDeviceId?: string },
+    generation: number,
+  ): Promise<{
     candidate: FallbackRouteProfile | null;
     bindCommittedRoute?(profile: FallbackRouteProfile): void;
     /**
@@ -173,7 +179,8 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       // Bot routes are explicit and ordered. They switch on the first recoverable
       // failure and never depend on the generic Session fallback toggle/catalog
       // guesser. Ordinary Sessions keep their existing second-attempt behavior.
-      const botFallback = await readBotFallbackCandidate(sessionId, profiles.effective);
+      const unavailableDeviceId = groupRecovery?.locationUnavailable ? profiles.effective.agentDeviceId || undefined : undefined;
+      const botFallback = await readBotFallbackCandidate(sessionId, profiles.effective, unavailableDeviceId);
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
       let expectedGeneration = profiles.control.generation;
       let currentForFallback: FallbackRouteProfile = profiles.effective;
@@ -185,17 +192,21 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       const readGroupCandidate = (
         current: FallbackRouteProfile,
         control: { generation: number; visitedRoutes: readonly string[]; coolingRoutes?: readonly string[] },
-        recovery: ModelGroupRecovery,
+        { locationUnavailable: _locationUnavailable, ...recovery }: ModelGroupRecovery,
       ) => {
         return readModelGroupFallbackCandidate?.(
           sessionId,
           current,
           recovery.manual ? [] : control.visitedRoutes,
-          recovery.manual ? recovery : { ...recovery, coolingRoutes: control.coolingRoutes },
+          {
+            ...recovery,
+            ...(unavailableDeviceId ? { unavailableDeviceId } : {}),
+            ...(!recovery.manual ? { coolingRoutes: control.coolingRoutes } : {}),
+          },
           control.generation,
         );
       };
-      const group = groupRecovery
+      const group = groupRecovery && !groupRecovery.botOnly
         ? await readGroupCandidate(profiles.effective, profiles.control, groupRecovery)
         : null;
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
@@ -210,9 +221,12 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       let groupLabels = usingGroup ? group?.labels : undefined;
       // The candidate being tried and its own commit callbacks; advancing the chain replaces both together.
       let groupStep = usingGroup ? group : null;
-      const switchedResult = (session: RuntimeSession | null): RuntimeFallbackResult<RuntimeSession> => ({
-        session, outcome: 'switched', ...(usingGroup && groupLabels ? { sourceSwitch: groupLabels } : {}),
-      });
+      const switchedResult = (session: RuntimeSession | null, selected: FallbackRouteProfile): RuntimeFallbackResult<RuntimeSession> => {
+        const from = profiles.effective.model || profiles.effective.agentKind;
+        const to = selected.model || selected.agentKind;
+        const sourceSwitch = groupLabels ?? { from, to };
+        return { session, outcome: 'switched', sourceSwitch };
+      };
       if (!botFallback.isBot && !group) {
         if (profiles.effective.agentKind === 'acp') return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
         if (await readSessionAgentDeviceId(sessionId)) return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
@@ -307,7 +321,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           }
         }
         if (!botFallback.isBot) return false;
-        const next = await readBotFallbackCandidate(sessionId, currentForFallback);
+        const next = await readBotFallbackCandidate(sessionId, currentForFallback, unavailableDeviceId);
         candidate = next.candidate;
         return candidate !== null;
       };
@@ -452,7 +466,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             toProviderId: selected.providerId,
             toModel: selected.model,
           });
-          return switchedResult(runtimeSession);
+          return switchedResult(runtimeSession, selected);
         }
         let result: Awaited<ReturnType<typeof applySessionRuntimeSelection>>;
         try {
@@ -509,7 +523,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           toModel: selected.model,
           applied: !result.superseded,
         });
-        return result.superseded ? { session: runtimeSession, outcome: 'superseded' } : switchedResult(runtimeSession);
+        return result.superseded ? { session: runtimeSession, outcome: 'superseded' } : switchedResult(runtimeSession, selected);
       }
       return { session: runtimeSession, outcome: 'exhausted' };
     } catch (error) {

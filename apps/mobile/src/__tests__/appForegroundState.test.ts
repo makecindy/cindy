@@ -1,0 +1,362 @@
+// Unit: verify foreground state reconciliation when iOS UIScene leaves React Native
+// AppState stuck in "background" — covering native UIWindowScene proof, human touch
+// recovery on old binaries, background-exit settle guard, suspension watchdog expiry,
+// and real integration with createBackgroundConnection so stopped links reconnect.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppStateStatus } from 'react-native';
+
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('react-native', () => ({
+  AppState: {
+    currentState: 'background',
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+  },
+}));
+
+import { createBackgroundConnection } from '@/device-link/backgroundConnection';
+import type { NativeForegroundState } from '@/notifications/backgroundWork';
+import {
+  BACKGROUND_TOUCH_SETTLE_MS,
+  NATIVE_PROBE_THROTTLE_MS,
+  RECONCILED_SUSPENSION_GAP_MS,
+  RECONCILED_WATCHDOG_INTERVAL_MS,
+  createAppForegroundStateController,
+  isNativeForegroundActive,
+} from '@/platform/appForegroundState';
+
+function createFixture(initialState: AppStateStatus = 'background') {
+  let rawState: AppStateStatus = initialState;
+  const rawListeners = new Set<(state: AppStateStatus) => void>();
+  const readNativeForegroundState = vi.fn<() => Promise<NativeForegroundState | null>>(async () => null);
+  const log = vi.fn<(event: string, data?: Record<string, unknown>) => void>();
+
+  const controller = createAppForegroundStateController({
+    getRawState: () => rawState,
+    addRawListener: (listener) => {
+      rawListeners.add(listener);
+      return { remove: () => rawListeners.delete(listener) };
+    },
+    readNativeForegroundState,
+    log,
+  });
+
+  const emitRaw = (next: AppStateStatus) => {
+    rawState = next;
+    for (const listener of [...rawListeners]) {
+      listener(next);
+    }
+  };
+
+  return {
+    controller,
+    readNativeForegroundState,
+    log,
+    setRawOnly: (next: AppStateStatus) => { rawState = next; },
+    emitRaw,
+  };
+}
+
+describe('appForegroundState reconciliation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['active application state with no window scene attached', { appState: 'active', windowSceneState: 'none', hasVisibleWindow: false, hasKeyWindow: false }, true],
+    ['foregroundActive UIWindowScene even when UIApplication lags in background', { appState: 'background', windowSceneState: 'foregroundActive', hasVisibleWindow: true, hasKeyWindow: true }, true],
+    ['backgrounded UIWindowScene even if legacy UIApplication.applicationState still lags active', { appState: 'active', windowSceneState: 'background', hasVisibleWindow: true, hasKeyWindow: true }, false],
+    ['background scene keeping visible key window (normal iOS backgrounded app)', { appState: 'background', windowSceneState: 'background', hasVisibleWindow: true, hasKeyWindow: true }, false],
+    ['foregroundInactive scene', { appState: 'background', windowSceneState: 'foregroundInactive', hasVisibleWindow: true, hasKeyWindow: true }, false],
+    ['headless background launch (no UIWindowScene)', { appState: 'background', windowSceneState: 'none', hasVisibleWindow: false, hasKeyWindow: false }, false],
+    ['old native binary (null snapshot)', null, false],
+  ] as const)('classifies passive native foreground proof safely: %s', (_label, snapshot, expected) => {
+    expect(isNativeForegroundActive(snapshot as NativeForegroundState | null)).toBe(expected);
+  });
+
+  it('reconciles a stuck background launch to active immediately when native UIWindowScene is foregroundActive', async () => {
+    const f = createFixture('background');
+    const seen: AppStateStatus[] = [];
+    const sub = f.controller.subscribe((next) => seen.push(next));
+
+    f.readNativeForegroundState.mockResolvedValueOnce({
+      appState: 'background',
+      windowSceneState: 'foregroundActive',
+      hasVisibleWindow: true,
+      hasKeyWindow: true,
+    });
+
+    const reconciled = await f.controller.reconcileFromNative('device-link-init', { force: true });
+    expect(reconciled).toBe(true);
+    expect(f.controller.getEffectiveState()).toBe('active');
+    expect(seen).toEqual(['active']);
+    expect(f.log).toHaveBeenCalledWith(
+      'app state reconciled',
+      expect.objectContaining({
+        source: 'native:device-link-init',
+        rawAppState: 'background',
+        windowSceneState: 'foregroundActive',
+      }),
+    );
+
+    sub.remove();
+    f.controller.dispose();
+  });
+
+  it('does not falsely wake a real background launch and throttles repeated passive probes', async () => {
+    const f = createFixture('background');
+    const seen: AppStateStatus[] = [];
+    const sub = f.controller.subscribe((next) => seen.push(next));
+
+    f.readNativeForegroundState.mockResolvedValue({
+      appState: 'background',
+      windowSceneState: 'background',
+      hasVisibleWindow: true,
+      hasKeyWindow: true,
+    });
+
+    expect(await f.controller.reconcileFromNative('network-path')).toBe(false);
+    expect(await f.controller.reconcileFromNative('network-path')).toBe(false);
+    expect(f.readNativeForegroundState).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(NATIVE_PROBE_THROTTLE_MS);
+    expect(await f.controller.reconcileFromNative('network-path')).toBe(false);
+    expect(f.readNativeForegroundState).toHaveBeenCalledTimes(2);
+    expect(f.controller.getEffectiveState()).toBe('background');
+    expect(seen).toEqual([]);
+
+    sub.remove();
+    f.controller.dispose();
+  });
+
+  it('recovers a stopped backgroundConnection on human touch (old binary without native probe) and stops again on real background exit', async () => {
+    const f = createFixture('background');
+    const stop = vi.fn();
+    const connect = vi.fn();
+    const lifecycle = createBackgroundConnection({
+      isBackground: () => f.controller.getEffectiveState() === 'background',
+      releaseTopics: () => [],
+      stop,
+      connect,
+      graceMs: 2_500,
+      releaseWaitMs: 1_000,
+      suspendMs: 10_000,
+    });
+    const sub = f.controller.subscribe((next) => {
+      if (next === 'active') lifecycle.active();
+      if (next === 'background') lifecycle.background();
+    });
+
+    // App started in stuck "background" -> background grace stops device-link.
+    lifecycle.background();
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(connect).not.toHaveBeenCalled();
+
+    // User taps the screen on an old binary (no native probe) -> immediate recovery.
+    expect(f.controller.noteUserForegroundInteraction('touch')).toBe(true);
+    expect(f.controller.getEffectiveState()).toBe('active');
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(connect).toHaveBeenLastCalledWith('active');
+
+    // Subsequent taps while reconciled do not emit duplicate active transitions.
+    expect(f.controller.noteUserForegroundInteraction('touch')).toBe(false);
+    expect(connect).toHaveBeenCalledTimes(1);
+
+    // User later leaves the app -> real inactive/background clears override and stops again.
+    f.emitRaw('inactive');
+    f.emitRaw('background');
+    expect(f.controller.getEffectiveState()).toBe('background');
+    expect(f.controller.isReconciledActive()).toBe(false);
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(stop).toHaveBeenCalledTimes(2);
+
+    sub.remove();
+    lifecycle.dispose();
+    f.controller.dispose();
+  });
+
+  it('ignores stale touches arriving right after a real foreground-to-background transition', () => {
+    const f = createFixture('active');
+    const seen: AppStateStatus[] = [];
+    const sub = f.controller.subscribe((next) => seen.push(next));
+
+    f.emitRaw('inactive');
+    f.emitRaw('background');
+    seen.length = 0;
+
+    vi.advanceTimersByTime(BACKGROUND_TOUCH_SETTLE_MS - 1);
+    expect(f.controller.noteUserForegroundInteraction('touch')).toBe(false);
+    expect(f.controller.getEffectiveState()).toBe('background');
+    expect(seen).toEqual([]);
+
+    vi.advanceTimersByTime(1);
+    expect(f.controller.noteUserForegroundInteraction('touch')).toBe(true);
+    expect(f.controller.getEffectiveState()).toBe('active');
+    expect(seen).toEqual(['active']);
+
+    sub.remove();
+    f.controller.dispose();
+  });
+
+  it('stops device-link when the native scene moves to background while JS keeps running', async () => {
+    const f = createFixture('background');
+    const stop = vi.fn();
+    const lifecycle = createBackgroundConnection({
+      isBackground: () => f.controller.getEffectiveState() === 'background',
+      releaseTopics: () => [],
+      stop,
+      connect: vi.fn(),
+      graceMs: 2_500,
+      releaseWaitMs: 1_000,
+      suspendMs: 10_000,
+    });
+    const sub = f.controller.subscribe((next) => {
+      if (next === 'active') lifecycle.active();
+      if (next === 'background') lifecycle.background();
+    });
+    const foreground: NativeForegroundState = {
+      appState: 'background',
+      windowSceneState: 'foregroundActive',
+      hasVisibleWindow: true,
+      hasKeyWindow: true,
+    };
+    f.readNativeForegroundState.mockResolvedValue(foreground);
+    expect(await f.controller.reconcileFromNative('device-link-init')).toBe(true);
+    await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS);
+    expect(f.controller.getEffectiveState()).toBe('active');
+    expect(stop).not.toHaveBeenCalled();
+
+    f.readNativeForegroundState.mockResolvedValue({ ...foreground, windowSceneState: 'background' });
+    await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS);
+    expect(f.controller.getEffectiveState()).toBe('background');
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    const probes = f.readNativeForegroundState.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS);
+    expect(f.readNativeForegroundState).toHaveBeenCalledTimes(probes);
+    sub.remove();
+    lifecycle.dispose();
+    f.controller.dispose();
+  });
+
+  it('revokes a touch override when its immediate native snapshot confirms background', async () => {
+    const f = createFixture('background');
+    const seen: AppStateStatus[] = [];
+    const sub = f.controller.subscribe((next) => seen.push(next));
+    f.readNativeForegroundState.mockResolvedValue({
+      appState: 'active',
+      windowSceneState: 'background',
+      hasVisibleWindow: true,
+      hasKeyWindow: true,
+    });
+
+    expect(f.controller.noteUserForegroundInteraction('touch')).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.controller.getEffectiveState()).toBe('background');
+    expect(seen).toEqual(['active', 'background']);
+    expect(f.controller.noteUserForegroundInteraction('touch')).toBe(false);
+
+    sub.remove();
+    f.controller.dispose();
+  });
+
+  it('expires touch-reconciled foreground state after OS process suspension without leaving background connections alive', async () => {
+    const f = createFixture('background');
+    const seen: AppStateStatus[] = [];
+    const sub = f.controller.subscribe((next) => seen.push(next));
+
+    expect(f.controller.noteUserForegroundInteraction('touch')).toBe(true);
+    expect(seen).toEqual(['active']);
+
+    // Steady foreground reading (normal 5s timer ticks, no suspension jump) keeps active.
+    await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS * 6);
+    expect(f.controller.getEffectiveState()).toBe('active');
+    expect(seen).toEqual(['active']);
+
+    // Simulate iOS suspending JS without firing AppState background: wall time jumps > 15s
+    // before the next watchdog tick runs upon a later background wake.
+    vi.setSystemTime(Date.now() + RECONCILED_SUSPENSION_GAP_MS + 5_000);
+    await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS);
+
+    expect(f.controller.isReconciledActive()).toBe(false);
+    expect(f.controller.getEffectiveState()).toBe('background');
+    expect(seen).toEqual(['active', 'background']);
+    expect(f.log).toHaveBeenCalledWith(
+      'app state reconciliation expired',
+      expect.objectContaining({ reason: 'suspended' }),
+    );
+
+    sub.remove();
+    f.controller.dispose();
+  });
+
+  it.each([
+    ['unavailable', false, false],
+    ['stale foreground', true, false],
+    ['fresh foreground', true, true],
+  ] as const)('rechecks suspension observed during an in-flight watchdog probe: %s', async (_label, before, after) => {
+    const f = createFixture('background');
+    const seen: AppStateStatus[] = [];
+    const sub = f.controller.subscribe((next) => seen.push(next));
+    const pending = Promise.withResolvers<NativeForegroundState | null>();
+    const foreground: NativeForegroundState = {
+      appState: 'background',
+      windowSceneState: 'foregroundActive',
+      hasVisibleWindow: true,
+      hasKeyWindow: true,
+    };
+    f.readNativeForegroundState
+      .mockResolvedValueOnce(foreground)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(after ? foreground : null);
+
+    expect(await f.controller.reconcileFromNative('device-link-init')).toBe(true);
+    await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS);
+    expect(f.readNativeForegroundState).toHaveBeenCalledTimes(2);
+
+    vi.setSystemTime(Date.now() + RECONCILED_SUSPENSION_GAP_MS);
+    await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS * 2);
+    expect(f.readNativeForegroundState).toHaveBeenCalledTimes(2);
+
+    pending.resolve(before ? foreground : null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.readNativeForegroundState).toHaveBeenCalledTimes(3);
+    expect(f.controller.getEffectiveState()).toBe(after ? 'active' : 'background');
+    expect(seen).toEqual(after ? ['active'] : ['active', 'background']);
+
+    sub.remove();
+    f.controller.dispose();
+  });
+
+  it('keeps reconciled state after a wall-clock jump if native probe confirms UIWindowScene is still foregroundActive', async () => {
+    const f = createFixture('background');
+    const seen: AppStateStatus[] = [];
+    const sub = f.controller.subscribe((next) => seen.push(next));
+
+    f.readNativeForegroundState.mockResolvedValue({
+      appState: 'background',
+      windowSceneState: 'foregroundActive',
+      hasVisibleWindow: true,
+      hasKeyWindow: true,
+    });
+
+    expect(f.controller.noteUserForegroundInteraction('touch')).toBe(true);
+    await Promise.resolve();
+
+    vi.setSystemTime(Date.now() + RECONCILED_SUSPENSION_GAP_MS + 5_000);
+    await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS);
+
+    expect(f.controller.isReconciledActive()).toBe(true);
+    expect(f.controller.getEffectiveState()).toBe('active');
+    expect(seen).toEqual(['active']);
+
+    sub.remove();
+    f.controller.dispose();
+  });
+});

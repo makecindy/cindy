@@ -26,7 +26,7 @@ import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentRunHandle
 import { createRemoteAgentHandle, parseStartedInfo } from '../controller/proxyHandle';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { LineSplitter } from '../eventLog';
-import { relayConnId, relayKeyFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
+import { relayConnId, relayKeyFor, relaySessionIdFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
 import { createGuestProviderRouteBinder, resolveGuestProviderId } from '../host/providerAccess';
 import { guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store';
 import { createProviderShareUsageStore } from '../../device-link/providerShareUsageStore';
@@ -53,6 +53,7 @@ interface Started {
   input: HostedStartInput;
   sends: unknown[];
   modelChanges: unknown[][];
+  modelProbes: unknown[][];
   /** 让这台上的 Agent 发出一个事件。 */
   emit(event: AgentEvent): void;
   /** 这台上是否正在运行一轮(写进状态)。 */
@@ -105,6 +106,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
         input,
         sends: [],
         modelChanges: [],
+        modelProbes: [],
         running: false,
         emit(event) {
           queue.push(event);
@@ -131,6 +133,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
         },
         async steer() {},
         async setModel(...args: unknown[]) { record.modelChanges.push(args); },
+        requiresModelSwitchRebuild(...args: unknown[]) { record.modelProbes.push(args); return false; },
         async abort() {},
         isTurnRunning: () => record.running,
         async close() {},
@@ -371,6 +374,7 @@ async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload
     },
     onRequest: async () => ({ type: 'callback', value: undefined }),
     onWs: () => undefined,
+    walkApproval: observer?.walkApproval,
     onClosed: (reason, error, idleReclaimed) => {
       closedReason = reason;
       observer?.onClosed?.(reason, error, idleReclaimed);
@@ -394,6 +398,35 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
+  // Refs #15392, unit: cover both registered RunClients and the owner poll parser.
+  // An outstanding guest prompt must retain its request id across repeated member polls.
+  it('renews only the current member connection while a guest walk prompt is open', async () => {
+    const observed: Array<{ connId: string; requestId: number }> = [];
+    const env = setup({ intercept: async (_device, request, forward) => {
+      if (request.op === 'poll') {
+        for (const run of request.runs as Array<{ walkApproval?: (typeof observed)[number] }>) {
+          if (run.walkApproval) observed.push(run.walkApproval);
+        }
+      }
+      return forward();
+    } });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION), {
+      walkApproval: () => ({ connId: 'r1-c2', requestId: 81 }),
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        env.memberStarted.mini[0].emit({ type: 'status', source: 'claude-code', data: { status: 'poll' } });
+        await waitFor(() => observed.length > i);
+      }
+      expect(observed).toContainEqual({ connId: 'c2', requestId: 81 });
+      expect(observed.every(entry => entry.connId === 'c2' && entry.requestId === 81)).toBe(true);
+    } finally {
+      await guest.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   // #9985 unit: G's real proxy must retain an unfinished M -> O -> G close.
   // Existing relay tests only observed closed frames, not the consuming handle.
   // An unfinished EOF also follows the existing group failure policy (§6.1).
@@ -484,6 +517,14 @@ describe('provider group relay for shared users', () => {
     try {
       const { client, started } = await openAsGuest(env, GUEST_A, openPayload(SESSION));
       if (operation === 'model') {
+        await expect(client.call('requiresModelSwitchRebuild', ['not-shared', { contextWindowBudget: null }]))
+          .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+        await expect(client.call('requiresModelSwitchRebuild', ['claude-sonnet', {
+          providerId: 'shared-provider', contextWindowBudget: null,
+        }])).resolves.toBe(false);
+        expect(env.memberStarted.mini[0].modelProbes).toEqual([
+          ['claude-sonnet', { providerId: 'anthropic-2', contextWindowBudget: null }],
+        ]);
         await expect(client.call('setModel', ['not-shared', {}])).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
         expect(env.memberStarted.mini[0].modelChanges).toHaveLength(0);
         await client.call('setModel', ['claude-sonnet', {}]);
@@ -851,7 +892,15 @@ describe('provider group relay for shared users', () => {
     expect(env.memberStarted.studio).toHaveLength(1);
     expect(env.relay.noteStartFailure).toHaveBeenCalledWith('shared-provider', MEMBER_MINI, expect.any(Error), 'claude-opus');
     expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({ exclude: new Set([MEMBER_MINI.memberKey]) }));
+    const archive = { op: 'worker-archive', sessionId: relaySessionIdFor(GUEST_A, SESSION) };
+    await expect(env.owner.handle(GUEST_A, { ...archive, sessionId: SESSION })).rejects.toThrow(/cannot be confirmed/);
+    await expect(env.members.mini.handle(OWNER_DEVICE, archive)).rejects.toThrow(/cannot be confirmed/);
     await client.close('close', 'navigation');
+    const successor = runId();
+    await env.members.mini.handle(OWNER_DEVICE, { op: 'open', runId: successor, agentKind: 'claude-code',
+      payload: { json: openPayload(archive.sessionId) } });
+    await waitForStarted(env.members.mini, OWNER_DEVICE, successor);
+    await expect(env.members.mini.handle(OWNER_DEVICE, { ...archive, runId: successor })).resolves.toMatchObject({ runtimeClosed: true });
   });
 
   it('moves on to the next computer when this computer was picked but its agent does not start', async () => {
@@ -1842,6 +1891,28 @@ describe('provider group relay for shared users', () => {
     }
   });
 
+  // #16159: the latest route may be shared even though the sending device
+  // belongs to the owner. Its open invalidates the previous native receipt.
+  it('retires the cached Worker receipt when a same-account controller opens a shared route', async () => {
+    const member = fakeAgentHost('member', [], { trust: () => 'owner' });
+    const target = { op: 'worker-archive', sessionId: 'worker' };
+    const open = async (id: string, extra = {}) => {
+      await member.handle(OWNER_DEVICE, { op: 'open', runId: id, agentKind: 'claude-code',
+        payload: { json: openPayload(target.sessionId, extra) } });
+      await waitForStarted(member, OWNER_DEVICE, id);
+    };
+    try {
+      const native = runId();
+      await open(native);
+      await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).resolves.toMatchObject({ runtimeClosed: true });
+      const shared = runId();
+      await open(shared, { relay: relayKeyFor(GUEST_A), groupAssigned: true });
+      await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
+      await member.handle(OWNER_DEVICE, { op: 'close', runId: shared, mode: 'close', reason: 'navigation' });
+      await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).rejects.toThrow(/cannot be confirmed/);
+    } finally { await member.dispose(); }
+  });
+
   it('runs a relayed task from a same-account computer as a shared user, never with owner trust', async () => {
     const started: Started[] = [];
     const member = fakeAgentHost('member', started, { trust: () => 'owner' });
@@ -1857,7 +1928,7 @@ describe('provider group relay for shared users', () => {
     expect(started[0].input.guest).toBe(true);
     expect(started[0].input.hostSessionId).toBe(hostSessionIdFor(`${OWNER_DEVICE}\0relay:${relayKeyFor(GUEST_A)}`, 'relayed'));
     expect(started[0].input.hostSessionId).not.toBe(hostSessionIdFor(`${GUEST_A}\0relay:${relayKeyFor(GUEST_A)}`, 'relayed'));
-    // 被中转的任务不能凭 id 接上这台主人自己的会话。
+    // 被中转的任务不能凭 id 接上这台用户自己的会话。
     await expect(new RemoteAgentRunClient(runId(), poller, {
       onEvent: () => undefined,
       onState: () => undefined,
@@ -3391,7 +3462,7 @@ describe('provider group "switch to another computer" for shared users', () => {
   });
 });
 
-// 转分享(docs/product-rules/provider-sharing.md §4.3)：受邀者 B 的组替 B 分享的人 C 转来的任务，只在本机主人 A 同意过 C 时运行。
+// 转分享(docs/product-rules/provider-sharing.md §4.3)：受邀者 B 的组替 B 分享的人 C 转来的任务，只在本机用户 A 同意过 C 时运行。
 describe('provider group reshare consent', () => {
   /** B 的组所在电脑在 A 这台上的身份(A 的受邀者)。 */
   const B_GROUP = providerShareGuestPeer('a-share', 'b-member', 'b-device');
@@ -3805,21 +3876,16 @@ it('does not acknowledge a repeated direct fork whose native index write failed'
 // coalesce into one JSON.stringify + atomic rename per batch (same-tick and in-flight), while
 // strict writes stay fail-closed and never drop waiting non-strict updates or leave stale tmps.
 it('coalesces concurrent non-strict guest-sessions writes, preserves strict isolation, and sweeps stale tmps', async () => {
-  const started: Started[] = [];
-  // Align the 9 burst runs right before phase-2 session registration so real mkdir/shadow/tunnel
-  // I/O jitter on loaded CI runners cannot stagger them into separate renames.
-  let burstBeforeStart = 0;
-  let releaseBurstStart!: () => void;
-  const burstStartBarrier = new Promise<void>((resolve) => { releaseBurstStart = resolve; });
-  const host = fakeAgentHost('index-coalesce', started, {
-    trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
+  const burstSize = 9;
+  const nativeStartGate = Promise.withResolvers<void>();
+  let nativeStartsReady = 0;
+  const host = fakeAgentHost('index-coalesce', [], {
     beforeStart: async () => {
-      if (burstBeforeStart < 9) {
-        burstBeforeStart += 1;
-        if (burstBeforeStart === 9) releaseBurstStart();
-        await burstStartBarrier;
-      }
+      // Workspace I/O can finish at different times. Start native registration as one burst.
+      if (++nativeStartsReady === burstSize) nativeStartGate.resolve();
+      await nativeStartGate.promise;
     },
+    trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
     directGuestExecution: {
       ownerScope: () => 'account-one', allocate: async () => null,
       status() {}, release: async () => {}, switch: async () => ({}), usage() {},
@@ -3838,16 +3904,15 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
 
   const realRename = fs.promises.rename.bind(fs.promises);
   let indexRenames = 0;
-  let holdFirstRename: (() => void) | null = null;
-  let firstRenameEntered!: () => void;
-  const firstRenameReady = new Promise<void>((resolve) => { firstRenameEntered = resolve; });
+  const firstRenameReady = Promise.withResolvers<void>();
+  const firstRenameGate = Promise.withResolvers<void>();
   let failStrictWrite = false;
   const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
     if (String(to) === file) {
       indexRenames++;
       if (indexRenames === 1) {
-        firstRenameEntered();
-        await new Promise<void>((resolve) => { holdFirstRename = resolve; });
+        firstRenameReady.resolve();
+        await firstRenameGate.promise;
       }
       if (failStrictWrite && fs.readFileSync(String(from), 'utf8').includes('share-strict')) {
         failStrictWrite = false;
@@ -3857,42 +3922,38 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
     return realRename(from, to);
   });
 
-  const openGuest = (index: number) => {
+  const openGuest = async (index: number) => {
     const peer = providerShareGuestPeer('share-burst', `member-${index}`, `guest-pc-${index}`);
-    return host.handle(peer, {
+    const id = runId();
+    await host.handle(peer, {
       op: 'open',
-      runId: runId(),
+      runId: id,
       agentKind: 'claude-code',
       payload: { json: openPayload(`task-${index}`) },
     });
+    return { peer, id };
   };
 
   try {
     // 1. Same-tick burst of 5 non-strict guest opens starts write #1; hold it in flight.
     const batch1 = Promise.all([0, 1, 2, 3, 4].map(openGuest));
-    await firstRenameReady;
+    await firstRenameReady.promise;
     // 2. While write #1 is in flight, 4 more non-strict opens arrive and join the single pending batch.
     const batch2 = Promise.all([5, 6, 7, 8].map(openGuest));
-    await Promise.all([batch1, batch2]);
-    // Drain the microtask queue so batch2's background startRun calls reach recordGuestSession
-    // while write #1 is still held at the rename barrier.
+    const guests = (await Promise.all([batch1, batch2])).flat();
+    // Let the open continuations enqueue initial registration against the already-loaded index.
     await new Promise<void>((resolve) => { setImmediate(resolve); });
-    holdFirstRename!();
-    await waitFor(() => started.length === 9);
-    await waitFor(() => {
-      if (!fs.existsSync(file)) return false;
-      const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, { nativeIds?: string[] }>;
-      const entries = Object.values(saved);
-      return entries.length === 9 && entries.every((entry) => (entry.nativeIds?.length ?? 0) > 0);
-    });
+    firstRenameGate.resolve();
+    await Promise.all(guests.map(({ peer, id }) => waitForStarted(host, peer, id)));
 
     // Without coalescing, 9 opens * 2 recordGuestSession calls = 18 full renames; coalescing cuts this sharply.
     expect(indexRenames).toBeLessThanOrEqual(6);
     const savedAfterBurst = JSON.parse(fs.readFileSync(file, 'utf8'));
-    for (let i = 0; i < 9; i++) {
-      const peer = providerShareGuestPeer('share-burst', `member-${i}`, `guest-pc-${i}`);
+    expect(Object.keys(savedAfterBurst)).toHaveLength(burstSize);
+    for (const { peer } of guests) {
       const d = createHash('sha256').update(peer).digest('hex').slice(0, 32);
       expect(savedAfterBurst[d]).toMatchObject({ controller: peer });
+      expect(savedAfterBurst[d].nativeIds.length).toBeGreaterThan(0);
     }
 
     // 3. A failing strict write must reject without dropping a concurrent non-strict update.
@@ -3905,15 +3966,17 @@ it('coalesces concurrent non-strict guest-sessions writes, preserves strict isol
     });
     const nonStrictOp = openGuest(9);
     await expect(strictOp).rejects.toThrow('injected strict failure');
-    await nonStrictOp;
+    const { peer, id } = await nonStrictOp;
+    await waitForStarted(host, peer, id);
     const dStrict = createHash('sha256').update(directPeer).digest('hex').slice(0, 32);
-    const dGuest9 = createHash('sha256').update(providerShareGuestPeer('share-burst', 'member-9', 'guest-pc-9')).digest('hex').slice(0, 32);
-    await waitFor(() => Boolean(JSON.parse(fs.readFileSync(file, 'utf8'))[dGuest9]?.nativeIds?.length));
+    const dGuest9 = createHash('sha256').update(peer).digest('hex').slice(0, 32);
     const savedFinal = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(savedFinal[dStrict]).toBeUndefined();
     expect(savedFinal[dGuest9]).toBeDefined();
+    expect(savedFinal[dGuest9].nativeIds.length).toBeGreaterThan(0);
   } finally {
-    releaseBurstStart();
+    firstRenameGate.resolve();
+    nativeStartGate.resolve();
     renameSpy.mockRestore();
     await host.dispose();
   }
@@ -3991,6 +4054,14 @@ describe('immediate pause/remove enforcement on existing guest sessions', () => 
     }))).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
     // MINI must never be opened again for the paused resume.
     expect(env.memberStarted.mini).toHaveLength(1);
+    await expect(env.owner.handle(GUEST_A, { op: 'worker-archive', sessionId: SESSION })).rejects.toThrow(/cannot be confirmed/);
+    const memberSession = relaySessionIdFor(GUEST_A, SESSION);
+    const successor = runId();
+    await env.members.mini.handle(OWNER_DEVICE, { op: 'open', runId: successor, agentKind: 'claude-code',
+      payload: { json: openPayload(memberSession) } });
+    await waitForStarted(env.members.mini, OWNER_DEVICE, successor);
+    await expect(env.members.mini.handle(OWNER_DEVICE, { op: 'worker-archive', sessionId: memberSession, runId: successor }))
+      .resolves.toMatchObject({ runtimeClosed: true });
     expect(stream.some((item) => typeof item.state.providerGroupSwitch === 'string')).toBe(true);
   });
 

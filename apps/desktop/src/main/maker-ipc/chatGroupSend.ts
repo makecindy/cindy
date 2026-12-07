@@ -6,7 +6,7 @@ import { buildBotGroupQuoteCard, readBotGroupThreadShareCard, type BotGroupAttac
 import { draftPlanSteps, type PlanStepDraft } from './botGroupDivision.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from './botGroupChatService.js';
 import { quoteAttachments, type ServerPlan } from './chatExecutionCore.js';
-import { chatSendJournal } from './chatSendJournal.js';
+import { chatSendJournal, type CommitChatSendReceipt } from './chatSendJournal.js';
 import { ChatResponseError, chatErrorDiagnostic, chatGroupFailure } from './chatServerErrors.js';
 import { bodyText, chatId as id, type ChatRequest, type Member, type Snapshot } from './chatServerGroupCore.js';
 import type { createChatMediaCore } from './chatServerMediaCore.js';
@@ -21,6 +21,28 @@ interface SavedChatSend {
 class MessagePostRateLimited extends ChatResponseError {}
 export const CHAT_SEND_RATE_LIMIT_FALLBACK_MS = 5_000;
 
+const sendInput = z.object({
+  conversationKind: z.literal('direct').optional(), groupId: id, text: z.string().max(8000), clientId: z.string().min(8).max(160),
+  mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()) }),
+  division: z.boolean().optional(), attachments: z.array(z.unknown()).optional(),
+  quote: z.object({ messageId: id }).strict().optional(),
+});
+function journalIdentity(input: z.infer<typeof sendInput>, controllerDeviceId?: string) {
+  return {
+    key: JSON.stringify([input.groupId, input.clientId, controllerDeviceId ?? null]),
+    signature: createHash('sha256').update(JSON.stringify({ ...input, attachments: undefined })).digest('hex'),
+  };
+}
+
+/** Recover an outbox receipt from the same endpoint, local-controller key and send signature. */
+export function readChatGroupSendReceipt(endpoint: string, input: unknown, assertCurrent: () => void): string | undefined {
+  assertCurrent();
+  const parsed = sendInput.safeParse(input);
+  if (!parsed.success) return;
+  const { key, signature } = journalIdentity(parsed.data);
+  return chatSendJournal(endpoint, () => { assertCurrent(); return true; }).readReceipt(key, signature);
+}
+
 /** The same send journal, mention resolution and arrangement lifecycle for Desktop and Host. */
 export function createChatGroupSend(ports: {
   endpoint: string;
@@ -29,7 +51,7 @@ export function createChatGroupSend(ports: {
   api: ChatRequest;
   changed(roomId: string): void;
   resolveGroup(groupId: string): Promise<string>;
-  resumeSend(roomId: string): Promise<void>;
+  resumeSend(roomId: string, direct: boolean): Promise<void>;
   groupSnapshot(roomId: string): Promise<Snapshot>;
   directSnapshot(roomId: string): Promise<Snapshot>;
   snapshotNeedsConfirmation(roomId: string): boolean;
@@ -37,7 +59,7 @@ export function createChatGroupSend(ports: {
   quoteSnapshot(roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean): Promise<BotGroupQuoteView & { recipientActorId?: string }>;
   isCompanion(member: Member): boolean;
   memberName(member: Member, members: Member[]): string;
-  /** The name other members read too (「伙伴名 (主人)」), still accepted for one's own companion. */
+  /** The name other members read too (「伙伴名 (所属用户)」), still accepted for one's own companion. */
   publicMemberName(member: Member, members: Member[]): string;
   markStartedHere(roomId: string, planId: string): void;
   media: Pick<ReturnType<typeof createChatMediaCore>, 'upload'>;
@@ -46,6 +68,7 @@ export function createChatGroupSend(ports: {
     supportsMemberMentionAll: boolean; supportsMentionAudiences: boolean; supportsPersonalMentionHistory: boolean };
   safe<T>(run: () => Promise<T>, failure: (error: unknown) => BotGroupFailure): Promise<T | BotGroupFailure>;
   deferredAt?(error: unknown): number | undefined;
+  outboxReceipt?(): ((receipt: string, confirm: CommitChatSendReceipt) => void) | undefined;
 }) {
   const { api, current, changed, localBot, isCompanion, memberName, publicMemberName, markStartedHere, media, resolveGroup, quoteSnapshot, safe, runtime: deps } = ports;
   const sendJournal = chatSendJournal<SavedChatSend>(ports.endpoint, current);
@@ -254,17 +277,15 @@ export function createChatGroupSend(ports: {
     mentions: BotGroupMention; recipients: string[] }>();
   const sendMessage: BotGroupChatService['sendMessage'] = (input, origin) => safe(async () => {
     const started = Date.now();
-    const i = z.object({ conversationKind: z.literal('direct').optional(), groupId: id, text: z.string().max(8000), clientId: z.string().min(8).max(160),
-      mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()) }), division: z.boolean().optional(), attachments: z.array(z.unknown()).optional(),
-      quote: z.object({ messageId: id }).strict().optional() }).parse(input);
-    const journalKey = JSON.stringify([i.groupId, i.clientId, origin?.controllerDeviceId ?? null]);
-    const signature = createHash('sha256').update(JSON.stringify({ ...i, attachments: undefined })).digest('hex');
+    const i = sendInput.parse(input);
+    const { key: journalKey, signature } = journalIdentity(i, origin?.controllerDeviceId);
+    const outboxReceipt = ports.outboxReceipt?.();
     const journal = sendJournal.read(journalKey, signature);
     if (journal?.receipt) return { ok: true as const, messageId: journal.receipt };
     const recovered = journal?.intent;
     i.groupId = recovered?.snapshot.room.id ?? await resolveGroup(i.groupId);
-    if (recovered) await ports.resumeSend(i.groupId);
     const direct = i.conversationKind === 'direct';
+    if (recovered) await ports.resumeSend(i.groupId, direct);
     if (direct && i.division) throw new Error('INVALID_INPUT');
     if (!i.text.trim() && !i.attachments?.length) throw new Error('INVALID_INPUT');
     // A single-speaker server cannot release a held request (no cancel-planning): a newer message
@@ -324,6 +345,7 @@ export function createChatGroupSend(ports: {
       ? (recovered.body as { independentReplies?: boolean } | null)?.independentReplies === true
       : !direct && !i.division && ports.caps().independentReplies;
     let result: { id: string };
+    let confirmOutbox: CommitChatSendReceipt | undefined;
     let posting = false;
     try {
       const mentions = recovered ? [] : knownQuote?.recipients ?? (membersRead ? resolveMentions(members, i.mentions, i.conversationKind) : []);
@@ -343,6 +365,7 @@ export function createChatGroupSend(ports: {
       };
       if (!recovered) sendJournal.save(journalKey, signature, { snapshot: s, plans, members, quote, mentions: i.mentions,
         shouldPlan: !!shouldPlan, route, body, attachments: prepared?.ok ? prepared.attachments : [] }, i.groupId);
+      if (outboxReceipt) confirmOutbox = sendJournal.captureConfirmation(journalKey, signature);
       posting = true;
       result = await api<{ id: string }>(route, 'POST', body);
     } catch (error) {
@@ -354,8 +377,9 @@ export function createChatGroupSend(ports: {
         throw new MessagePostRateLimited(error.message, error.status, error.retryAt);
       throw error;
     }
+    if (confirmOutbox) outboxReceipt?.(result.id, confirmOutbox);
     if (prepared?.ok) prepared.commit();
-    sendJournal.confirm(journalKey, signature, result.id);
+    if (!confirmOutbox) sendJournal.confirm(journalKey, signature, result.id);
     deps.log?.info?.('Chat group send confirmed', { groupId: i.groupId, messageId: result.id,
       trace: createHash('sha256').update(i.clientId).digest('hex').slice(0, 16), durationMs: Date.now() - started });
     // The message exists: the send is answered now and its receipt answers any retry, so the
@@ -365,10 +389,12 @@ export function createChatGroupSend(ports: {
     const roomId = i.groupId;
     const messageId = result.id;
     void (async () => {
+      if (!current()) return;
       // Installing the intent is synchronous, so a newer send or control action still
       // supersedes this one in order; only the cancels of replaced decisions are awaited.
       const installed = intentVersion > (acceptedIntentVersions.get(roomId) ?? 0) ? installPlanIntent(roomId, intentVersion) : null;
       if (installed) await cancelPlanningWithRetry(roomId, () => flushPlanCancels(roomId, installed.previousSourceId));
+      if (!current()) return;
       const intent = installed?.intent ?? null;
       if (shouldPlan) {
         // Overtaken by a newer message or control action: this message must not stay deferred,

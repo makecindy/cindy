@@ -252,8 +252,8 @@ export function BotModelChainEditor({
   };
   const pickSeq = useRef(0);
   /**
-   * 在合并整个供应商的路由下点了一个模型：面板先交来一个真实成员(onUnifiedSelect)，紧接着在同一次点击里补记路由(onAttach)。
-   * 两次改动之间链还没重新渲染，补记时把刚才那次改动一起带上，免得第二次改动用旧链盖掉第一次。
+   * 选择合并供应商里的内置模型时，面板先交来具体模型，再在同一次点击里补记路由(onAttach)。
+   * 链还没重新渲染时，把刚才选中的模型一起存下，免得补记路由用旧链盖掉选中的模型。
    */
   const lastUnified = useRef<{ index: number; patch: Partial<BotModelRoute> } | null>(null);
   /**
@@ -321,6 +321,17 @@ export function BotModelChainEditor({
     const routeIsPluginEngine = route.harness === 'acp' && !!route.providerId;
     const showPluginEngines = pluginEnginesAllowed
       && (pluginEngineChoices.length > 0 || pluginEngineDevices.length > 0 || routeIsPluginEngine);
+    const selectPluginModel = (selection: PluginEngineSelection, modelGroup?: string) => {
+      replace(index, {
+        harness: 'acp',
+        ...(route.agentDeviceId || selection.deviceId ? { agentDeviceId: selection.deviceId ?? null } : {}),
+        providerId: selection.providerId,
+        model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+        effort: selection.effort ?? '',
+        fastMode: false,
+        modelGroup,
+      });
+    };
     return (
       <div className={wrapperClassName}>
         <ModelRouteSelector
@@ -359,17 +370,8 @@ export function BotModelChainEditor({
                 }
               : null,
             readCatalogue: readPluginEngineCatalogues,
-            onSelect: (selection: PluginEngineSelection) => {
-              replace(index, {
-                harness: 'acp',
-                ...(route.agentDeviceId || selection.deviceId ? { agentDeviceId: selection.deviceId ?? null } : {}),
-                providerId: selection.providerId,
-                model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                effort: selection.effort ?? '',
-                fastMode: false,
-                modelGroup: undefined,
-              });
-            },
+            onSelect: (selection) => selectPluginModel(selection),
+            onSelectMerged: selectPluginModel,
           } : undefined}
           onUnifiedSelect={(selection) => {
             if (!visibleVendors.includes(selection.engine)) return false;
@@ -389,6 +391,8 @@ export function BotModelChainEditor({
           {...(groupsAllowed ? {
             modelGroups: {
               config: groupsConfig,
+              // A saved companion source only delegates when the owner explicitly chose a route.
+              memberPinned: !!route.providerId && !route.modelGroup,
               active: route.modelGroup && groupsConfig.routes.some((item) => item.id === route.modelGroup)
                 ? { type: 'route' as const, id: route.modelGroup }
                 : null,
@@ -418,6 +422,8 @@ export function BotModelChainEditor({
                     providerDisplayName(provider, t),
                     provider.openAiAccount?.identity?.trim() ||
                       provider.subscriptionAccount?.identity?.trim(),
+                    t,
+                    provider.customName,
                   )}
                 </p>
               ) : null;

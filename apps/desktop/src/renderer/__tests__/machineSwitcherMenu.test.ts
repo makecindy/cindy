@@ -108,8 +108,8 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
       '<div hidden={searchActive} className="flex flex-col gap-2">',
     );
     expect(sidebarUpperSource).toContain('freezeListScrollOnOpenRef.current = true');
-    expect(sidebarUpperSource).toContain('const restoreListScroll = useCallback');
-    expect(sidebarUpperSource).toContain('const restoreListScrollAfterPointer = useCallback');
+    expect(sidebarUpperSource).toContain('const restoreListScroll = useStableCallback');
+    expect(sidebarUpperSource).toContain('const restoreListScrollAfterPointer = useStableCallback');
     expect(sidebarUpperSource).toContain('restoreListScrollAfterPointer()');
     expect(sidebarUpperSource).toContain(
       "window.addEventListener('pointerup', onPointerEnd, true)",
@@ -281,10 +281,9 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(automationGroupSource).toContain('sourceLabel: sourceLabelMap?.get(session.id)');
     const cardSource = read('features', 'cc-agent', 'sidebar', 'SessionCard.tsx');
     expect(cardSource).toContain('sourceLabel,');
-    // Outside the inbox; the inbox leaves the project name to the row's project icon.
-    expect(cardSource).toContain('{showProject && sourceLabel && !inboxMode ? (');
+    expect(cardSource).toContain('{showInlineProjectIcon || showInlineProjectName ? (');
     const itemSource = read('features', 'cc-agent', 'sidebar', 'SessionItem.tsx');
-    expect(itemSource).toContain('{showProject && sourceLabel && !inboxMode ? (');
+    expect(itemSource).toContain('{showInlineProjectIcon || showInlineProjectName ? (');
   });
 
   // 2026-08-12 用户裁决:筛选各维度选中后菜单不关闭(常要连调几项);排序与显示
@@ -466,11 +465,9 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
   });
 
   it('MachineSwitcherMenu 展开菜单无标题行、无 trigger tooltip', () => {
-    // 「远程机器」标题行已移除(2026-07 用户定稿);有远程时菜单从「所有」开始,
-    // 无远程时从远程连接设置开始。trigger 也不包 <Tip>。
+    // 2026-08-13 定稿：段头触发按钮不包 Tip；菜单内的行级动作仍可有提示。
     expect(menuSource).not.toContain('py-1.5 text-xs font-medium');
-    expect(menuSource).not.toMatch(/<Tip\b/);
-    expect(menuSource).not.toContain("from '@/components/ui/tooltip'");
+    expect(menuSource).toMatch(/<DropdownMenu\s[^>]*>\s*<DropdownMenuTrigger asChild>\s*<button\b/);
   });
 
   it('菜单项默认单选(整体替换选择),多选走行尾 hover 浮现的多选框', () => {
@@ -557,7 +554,8 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(menuSource).toContain('{settingsItems}');
     expect(menuSource).toContain('MACHINE_ALL');
     expect(menuSource).toContain('MACHINE_LOCAL');
-    expect(menuSource).toContain("navigate('/settings?tab=remote-control')");
+    expect(menuSource).toContain("openDeviceStatusModal({ tab: 'devices' })");
+    expect(menuSource).not.toContain("navigate('/settings?tab=remote-control')");
     expect(menuSource).toContain('useMachineSwitcher');
     expect(menuSource).toContain('<MonitorCog size={14} strokeWidth={2}');
     expect(menuSource).not.toContain('EllipsisVertical');

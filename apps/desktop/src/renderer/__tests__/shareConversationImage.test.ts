@@ -12,6 +12,7 @@ vi.mock('@/lib/annotationBurnIn', () => ({
 
 const {
   SHARE_AVATAR_FALLBACK_ATTR,
+  SHARE_DEFERRED_IMAGE_SRC_ATTR,
   SHARE_EXCLUDE_ATTR,
   SHARE_IDENTITY_ATTR,
   SHARE_MESSAGE_ATTR,
@@ -149,6 +150,28 @@ describe('prepareShareMessageClone', () => {
     expect(img?.style.maxWidth).toBe('480px');
     // 原节点不受影响,流里照旧等加载完成。
     expect(node.querySelector('img')?.style.display).toBe('none');
+  });
+
+  it('恢复延迟图片地址时仅接受安全图片协议且不作用于非 img 元素', () => {
+    const node = root(`
+      <div ${SHARE_MESSAGE_ATTR}="media-2">
+        <img class="ok" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="cindy-media://blobs/a.png" style="display: none;" />
+        <img class="remote" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="cindy-remote-media://dev-1/blobs/a.png" style="display: none;" />
+        <img class="legacy" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="xdt-image://session/shot.png" style="display: none;" />
+        <img class="meta" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}='https://example.com/a"<b>.png?x=1&amp;y=2' style="display: none;" />
+        <img class="bad" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="javascript:alert(1)" style="display: none;" />
+        <iframe ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="https://example.com/frame"></iframe>
+      </div>
+    `).firstElementChild as HTMLElement;
+    const clone = prepareShareMessageClone(node);
+    expect(clone?.querySelector('img.ok')?.getAttribute('src')).toBe('cindy-media://blobs/a.png');
+    expect(clone?.querySelector('img.remote')?.getAttribute('src')).toBe('cindy-remote-media://dev-1/blobs/a.png');
+    expect(clone?.querySelector('img.legacy')?.getAttribute('src')).toBe('xdt-image://session/shot.png');
+    expect(clone?.querySelector('img.meta')?.getAttribute('src')).toBe(
+      'https://example.com/a%22%3Cb%3E.png?x=1&y=2',
+    );
+    expect(clone?.querySelector('img.bad')?.hasAttribute('src')).toBe(false);
+    expect(clone?.querySelector('iframe')?.hasAttribute('src')).toBe(false);
   });
 });
 
@@ -413,6 +436,17 @@ describe('assertShareImageReadableSize', () => {
 });
 
 describe('expandScrollableBlocks', () => {
+  it('sizes an offscreen user tile from the image first decoded in the export clone', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<span data-user-image-tile style="height:104px;width:139px"><img></span>';
+    const img = root.querySelector('img')!;
+    Object.defineProperties(img, { naturalWidth: { value: 400 }, naturalHeight: { value: 2000 } });
+    expandScrollableBlocks(root);
+    expect(img.parentElement!.style.width).toBe('73px');
+    expect(img.style.objectPosition).toBe('top');
+    expect(img.style.objectFit).toBe('cover');
+  });
+
   function withSize(
     el: HTMLElement,
     size: { scrollWidth: number; clientWidth: number; scrollHeight: number; clientHeight: number },

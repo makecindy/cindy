@@ -17,15 +17,31 @@ function fixture() {
   const invoke = vi.fn<ControlledModelCatalogDeps['invoke']>().mockResolvedValue({ ok: true, result: { providers: [{ id: 'a-provider' }] } });
   const assertOwner = vi.fn();
   const assertCaller = vi.fn();
+  const isAccessRevokedByPeer = vi.fn((_id: string) => false);
   const retryShareDirectory = vi.fn<ControlledModelCatalogDeps['retryShareDirectory']>(async () => ({ receivedChangeSequence: 4 }));
-  return { locations, invoke, assertOwner, assertCaller, retryShareDirectory,
-    read: createControlledModelCatalogReader({ locations, invoke, retryShareDirectory, assertCaller, captureOwner: () => assertOwner }) };
+  return { locations, invoke, assertOwner, assertCaller, isAccessRevokedByPeer, retryShareDirectory,
+    read: createControlledModelCatalogReader({ locations, invoke, retryShareDirectory, assertCaller, isAccessRevokedByPeer, captureOwner: () => assertOwner }) };
 }
 const request = (agentDeviceId = 'device-a') => ({
   op: 'read', agentDeviceId, channel: 'maker:provider:list', args: [],
 });
 
 describe('controlled model catalogs', () => {
+  it('rejects a revoked device despite cached admission, keeps shares and accepts renewed access', async () => {
+    const f = fixture();
+    await f.read({ op: 'locations' });
+    f.isAccessRevokedByPeer.mockImplementation(id => id === 'device-a');
+    await expect(f.read(request())).rejects.toThrow('DEVICE_LINK_ACCESS_REVOKED');
+    expect(f.invoke).not.toHaveBeenCalled();
+    await expect(f.read(request('share:b-only'))).resolves.toHaveProperty('providers');
+    f.isAccessRevokedByPeer.mockReturnValue(false);
+    await expect(f.read(request())).resolves.toHaveProperty('providers');
+    f.invoke.mockImplementationOnce(async () => {
+      f.isAccessRevokedByPeer.mockReturnValue(true);
+      return { ok: true, result: { providers: [] } };
+    });
+    await expect(f.read(request())).rejects.toThrow('DEVICE_LINK_ACCESS_REVOKED');
+  });
   // Unit: recovery must work even when the task host's failed discovery currently
   // omits the source. Keep the same caller and owner fences as catalog reads.
   it('recovers a task-host share before ordinary discovery without forwarding extra calls', async () => {
@@ -176,12 +192,15 @@ describe('controlled model catalogs', () => {
     const engineView = (key: string) => ({
       key, providerId: `acp-plugin:${key}`, name: key, models: [{ id: 'm', displayName: 'M' }],
       availability: { state: 'available' }, remoteUse: { supported: true, shareSupported: true, enabled: true },
+      ...(key === 'dsh:dsh' ? { hostToolsOnly: true } : {}),
       permissionModes: [], defaultPermissionMode: 'ask', reportsUsage: true,
     });
     f.invoke.mockResolvedValue({ ok: true, result: [engineView('dsh:dsh'), engineView('agy:agy'), { key: 'broken' }] });
     const link = { invoke: vi.fn(async (_host: string, _endpoint: string, payload: unknown[]) => f.read(payload[0])) };
     const engines = await invokeModelCatalog(link, modelCatalogKey(source, 'device-b')!, 'maker:list-plugin-engines', []) as Array<Record<string, unknown>>;
     expect(engines.map(engine => engine.providerId)).toEqual(providers);
+    expect(engines.filter(engine => engine.hostToolsOnly === true).map(engine => engine.providerId))
+      .toEqual(providers.filter(provider => provider === 'acp-plugin:dsh:dsh'));
     expect(engines.some(engine => 'reportsUsage' in engine)).toBe(false);
     expect(f.invoke).toHaveBeenCalledTimes(forwarded ? 1 : 0);
     await expect(f.read({ ...request(source), channel: 'maker:list-plugin-engines', args: [{}] })).rejects.toThrow('INVALID_PARAMS');

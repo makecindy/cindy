@@ -807,6 +807,59 @@ describe('onTurnError (automatic switch)', () => {
     expect(none.deps.continueSession).not.toHaveBeenCalled();
   });
 
+  it('checks the subscription pool before model fallback in a single-member group', () => {
+    const h = harness({ members: [LOCAL] });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    const service = createProviderGroupService({ ...h.deps, readAccountSwitch: vi.fn(async () => null) });
+    expect(service.mayHandleTurnError('s1', { sdkError: 'rate_limit' })).toBe(true);
+  });
+
+  it('keeps the local binding when its implicit provider becomes explicit', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    expect(await h.service.resolveSwitchTarget('s1', {
+      agentKind: 'pi', model: MODEL, providerId: 'anthropic', agentDeviceId: null,
+      current: { agentDeviceId: null, providerId: null },
+    })).toBeNull();
+  });
+
+  it('offers configured model recovery after exhausting same-model accounts', async () => {
+    const h = harness({ members: [LOCAL, MINI] });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    h.deps.switchAgentLocation.mockRejectedValue(new Error('[REMOTE_AGENT_MODEL_UNAVAILABLE]'));
+    // PR #11873 review: the transfer must find the group's reserved recovery budget returned, and the
+    // same recovery must not be committed as a finished group recovery afterwards.
+    const order: string[] = [];
+    const releaseExternalAutomaticRecovery = vi.fn(() => { order.push('release'); });
+    const commitExternalAutomaticRecovery = vi.fn();
+    const service = createProviderGroupService({ ...h.deps, releaseExternalAutomaticRecovery, commitExternalAutomaticRecovery });
+    const accountsExhausted = vi.fn(() => { order.push('transfer'); return true; });
+    await service.onTurnError('s1', { sdkError: 'rate_limit' }, 1, { accountsExhausted });
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+    expect(accountsExhausted).toHaveBeenCalledWith(1);
+    expect(order).toEqual(['release', 'transfer']);
+    expect(commitExternalAutomaticRecovery).not.toHaveBeenCalled();
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+
+  // PR #11873 review, unit: a failed group move can commit the target route before its start fails.
+  // Smart Routing's binding still names the original route, so model recovery could not own the turn;
+  // keep the existing quota-reset fallback instead of a transfer that would stop the task.
+  it('keeps the quota fallback when a failed move already changed the route', async () => {
+    const h = harness({ members: [LOCAL, MINI] });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    h.deps.switchAgentLocation.mockImplementation(async (_id, route) => {
+      h.row.agentDeviceId = route.agentDeviceId;
+      throw new Error('[REMOTE_AGENT_MODEL_UNAVAILABLE]');
+    });
+    h.deps.readSessionRow.mockImplementation(async () => ({ ...h.row }));
+    const accountsExhausted = vi.fn(() => true);
+    await h.service.onTurnError('s1', { sdkError: 'rate_limit' }, 1, { accountsExhausted });
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+    expect(accountsExhausted).not.toHaveBeenCalled();
+    expect(h.deps.fallback).toHaveBeenCalledTimes(1);
+  });
+
   // Unit, PR #12569: both declined and exhausted/rearmed turn recovery must use
   // the caller-owned fallback. The global fallback cannot carry a Schedule run.
   it.each(['declined', 'rearmed'] as const)('retains the turn-owned quota fallback: %s', async mode => {

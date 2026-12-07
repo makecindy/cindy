@@ -1,13 +1,40 @@
 import type { SessionActivityPayload } from '@cindy/device-link';
+import { isKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
 import type { AgentIslandSessionActivity } from '../../shared/agentIsland.js';
 
 const DEFAULT_MIN_INTERVAL_MS = 1_500;
 const MAX_REPLAY_TERMINAL_PAYLOADS = 200;
+const MAX_RECENT_WORKER_ACTIVITY_SESSIONS = 4_096;
 
 type Timer = ReturnType<typeof setTimeout>;
 
+// The role index covers live Workers. Retain recent activity IDs for copied
+// terminal payloads after a Worker is removed from that index. Original frames
+// held by replay are also marked, even if the bounded recent-ID cache rotates.
+const recentWorkerActivitySessionIds = new Set<string>();
+const workerPayloads = new WeakSet<object>();
+export function isOrcaWorkerActivityPayload(payload: unknown): boolean {
+  if (typeof payload !== 'object' || payload === null) return false;
+  if (workerPayloads.has(payload)) return true;
+  const sessionId = (payload as { sessionId?: unknown }).sessionId;
+  return typeof sessionId === 'string'
+    && (isKnownOrcaWorkerSession(sessionId) || recentWorkerActivitySessionIds.has(sessionId));
+}
+
+function markWorkerPayload(payload: SessionActivityPayload): SessionActivityPayload {
+  workerPayloads.add(payload);
+  const id = payload.sessionId;
+  recentWorkerActivitySessionIds.delete(id);
+  recentWorkerActivitySessionIds.add(id);
+  if (recentWorkerActivitySessionIds.size > MAX_RECENT_WORKER_ACTIVITY_SESSIONS) {
+    recentWorkerActivitySessionIds.delete(recentWorkerActivitySessionIds.values().next().value!);
+  }
+  return payload;
+}
+
 interface SessionActivityRelayOptions {
   minIntervalMs?: number;
+  isOrcaWorker?: (sessionId: string) => boolean;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => Timer;
   clearTimer?: (timer: Timer) => void;
@@ -16,6 +43,7 @@ interface SessionActivityRelayOptions {
 interface SessionActivityRelayEntry {
   lastSentAt: number;
   lastSignature: string;
+  worker: boolean;
   pending: SessionActivityPayload | null;
   timer: Timer | null;
 }
@@ -27,16 +55,20 @@ interface SessionActivityRelayEntry {
  */
 export class SessionActivityRelay {
   private readonly minIntervalMs: number;
+  private readonly isOrcaWorker: (sessionId: string) => boolean;
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => Timer;
   private readonly clearTimer: (timer: Timer) => void;
   private readonly entries = new Map<string, SessionActivityRelayEntry>();
   private readonly terminalReplayPayloads = new Map<string, SessionActivityPayload>();
+  // A busy collaboration must not evict ordinary task terminal receipts.
+  private readonly workerTerminalReplayPayloads = new Map<string, SessionActivityPayload>();
 
   constructor(
     private readonly emit: (payload: SessionActivityPayload) => void,
     options: SessionActivityRelayOptions = {},
   ) {
+    this.isOrcaWorker = options.isOrcaWorker ?? (() => false);
     this.minIntervalMs = Math.max(0, options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS);
     this.now = options.now ?? (() => Date.now());
     this.setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
@@ -48,7 +80,7 @@ export class SessionActivityRelay {
     for (const activity of list) {
       if (!activity.sessionId) continue;
       activeSessionIds.add(activity.sessionId);
-      this.publishOne(toSessionActivityPayload(activity));
+      this.publishOne(this.toPayload(activity));
     }
 
     for (const sessionId of [...this.entries.keys()]) {
@@ -63,6 +95,7 @@ export class SessionActivityRelay {
     }
     this.entries.clear();
     this.terminalReplayPayloads.clear();
+    this.workerTerminalReplayPayloads.clear();
   }
 
   /**
@@ -92,7 +125,10 @@ export class SessionActivityRelay {
    */
   ensureSessionTerminalClear(sessionId: string): void {
     if (this.entries.has(sessionId)) return;
-    const payload = toTerminalActivityPayload(sessionId);
+    const payload = this.terminalPayload(sessionId);
+    // Workers never carry unread attention, so a read receipt cannot change
+    // their sidebar state. The normal terminal clear/replay already owns it.
+    if (isOrcaWorkerActivityPayload(payload)) return;
     this.rememberTerminalReplayPayload(payload);
     this.emit(payload);
   }
@@ -113,20 +149,51 @@ export class SessionActivityRelay {
     // has discarded the relay's terminal replay history.
     if (sessionId !== undefined) {
       const activity = list.find((item) => item.sessionId === sessionId);
-      const payload = activity ? toSessionActivityPayload(activity) : null;
-      emit(payload && isPublishableActivity(payload) ? payload : toTerminalActivityPayload(sessionId));
+      const payload = activity ? this.toPayload(activity) : null;
+      emit(payload && isPublishableActivity(payload) ? payload : this.terminalPayload(sessionId));
       return;
     }
     const seenSessionIds = new Set<string>();
     for (const activity of list) {
       if (!activity.sessionId) continue;
       seenSessionIds.add(activity.sessionId);
-      const payload = toSessionActivityPayload(activity);
-      emit(isPublishableActivity(payload) ? payload : toTerminalActivityPayload(activity.sessionId));
+      const payload = this.toPayload(activity);
+      emit(isPublishableActivity(payload) ? payload : this.terminalPayload(activity.sessionId));
     }
-    for (const [sessionId, payload] of this.terminalReplayPayloads) {
-      if (!seenSessionIds.has(sessionId)) emit(payload);
+    for (const replayPayloads of [this.terminalReplayPayloads, this.workerTerminalReplayPayloads]) {
+      for (const [sessionId, payload] of replayPayloads) {
+        if (!seenSessionIds.has(sessionId)) {
+          emit(replayPayloads === this.workerTerminalReplayPayloads ? markWorkerPayload(payload) : payload);
+        }
+      }
     }
+  }
+
+  private toPayload(activity: AgentIslandSessionActivity): SessionActivityPayload {
+    if (!this.isOrcaWorker(activity.sessionId)) {
+      // A new authoritative ordinary activity may follow a role change; do not
+      // classify it solely by an earlier Worker turn using the same session ID.
+      recentWorkerActivitySessionIds.delete(activity.sessionId);
+      return toSessionActivityPayload(activity);
+    }
+    if (activity.phase !== 'running' && activity.phase !== 'needs-interaction') {
+      return markWorkerPayload(toTerminalActivityPayload(activity.sessionId));
+    }
+    return markWorkerPayload({
+      sessionId: activity.sessionId,
+      phase: activity.phase,
+      ...(activity.phase === 'needs-interaction' && activity.interactionKind
+        ? { interactionKind: activity.interactionKind } : {}),
+      compactDetail: '',
+      attention: false,
+    });
+  }
+
+  private terminalPayload(sessionId: string, wasWorker = false): SessionActivityPayload {
+    const payload = toTerminalActivityPayload(sessionId);
+    return wasWorker || this.isOrcaWorker(sessionId)
+      || this.workerTerminalReplayPayloads.has(sessionId)
+      ? markWorkerPayload(payload) : payload;
   }
 
   private publishOne(payload: SessionActivityPayload): void {
@@ -151,7 +218,7 @@ export class SessionActivityRelay {
     // 停留在过期的 running 活动上 —— 与 clear() 即时发收尾包同一理由。signature
     // 去重仍然生效,同一终态不会重复发。
     const isUnreadTerminal = payload.phase === 'completed' || payload.phase === 'error';
-    if (!entry || isUnreadTerminal || now - entry.lastSentAt >= this.minIntervalMs) {
+    if (!entry || isOrcaWorkerActivityPayload(payload) || isUnreadTerminal || now - entry.lastSentAt >= this.minIntervalMs) {
       this.emitNow(payload, signature, now, entry);
       return;
     }
@@ -179,7 +246,7 @@ export class SessionActivityRelay {
     if (!entry) return;
     if (entry.timer) this.clearTimer(entry.timer);
     this.entries.delete(sessionId);
-    const payload = toTerminalActivityPayload(sessionId);
+    const payload = this.terminalPayload(sessionId, entry.worker);
     this.rememberTerminalReplayPayload(payload);
     this.emit(payload);
   }
@@ -195,10 +262,12 @@ export class SessionActivityRelay {
       entry.timer = null;
     }
     this.terminalReplayPayloads.delete(payload.sessionId);
+    this.workerTerminalReplayPayloads.delete(payload.sessionId);
     this.emit(payload);
     this.entries.set(payload.sessionId, {
       lastSentAt: now,
       lastSignature: signature,
+      worker: isOrcaWorkerActivityPayload(payload),
       pending: null,
       timer: null,
     });
@@ -213,11 +282,14 @@ export class SessionActivityRelay {
 
   private rememberTerminalReplayPayload(payload: SessionActivityPayload): void {
     this.terminalReplayPayloads.delete(payload.sessionId);
-    this.terminalReplayPayloads.set(payload.sessionId, payload);
-    while (this.terminalReplayPayloads.size > MAX_REPLAY_TERMINAL_PAYLOADS) {
-      const oldestSessionId = this.terminalReplayPayloads.keys().next().value as string | undefined;
+    this.workerTerminalReplayPayloads.delete(payload.sessionId);
+    const replayPayloads = isOrcaWorkerActivityPayload(payload)
+      ? this.workerTerminalReplayPayloads : this.terminalReplayPayloads;
+    replayPayloads.set(payload.sessionId, payload);
+    while (replayPayloads.size > MAX_REPLAY_TERMINAL_PAYLOADS) {
+      const oldestSessionId = replayPayloads.keys().next().value as string | undefined;
       if (!oldestSessionId) break;
-      this.terminalReplayPayloads.delete(oldestSessionId);
+      replayPayloads.delete(oldestSessionId);
     }
   }
 }
@@ -226,6 +298,7 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
   return {
     ...(activity.completionToken ? { completionToken: activity.completionToken } : {}),
     ...(activity.completionNotification ? { completionNotification: activity.completionNotification } : {}),
+    ...(activity.turnInboxPolicy ? { turnInboxPolicy: activity.turnInboxPolicy } : {}),
     sessionId: activity.sessionId,
     phase: activity.phase,
     workingPhase: activity.workingPhase,
@@ -245,6 +318,7 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
 function isPublishableActivity(payload: SessionActivityPayload): boolean {
   return payload.phase === 'running'
     || payload.phase === 'needs-interaction'
+    || (payload.phase === 'completed' && payload.turnInboxPolicy !== undefined)
     || payload.attention === true;
 }
 
@@ -259,9 +333,11 @@ function toTerminalActivityPayload(sessionId: string): SessionActivityPayload {
 
 function activitySignature(payload: SessionActivityPayload): string {
   return [
+    isOrcaWorkerActivityPayload(payload) ? 'worker' : '',
     payload.completionToken ?? '',
     payload.phase,
     payload.completionNotification ?? '',
+    payload.turnInboxPolicy ?? '',
     payload.compactDetail,
     payload.summaryFormat ?? '',
     payload.workingPhase,

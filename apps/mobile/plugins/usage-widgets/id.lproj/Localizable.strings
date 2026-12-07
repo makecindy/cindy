@@ -13,3 +13,30 @@
 "activity.inProgress" = "Sedang berlangsung";
 "activity.pendingCount %lld" = "%lld tertunda";
 "activity.unreadCount %lld" = "%lld belum dibaca";
+
+// iOS 18+ Controls (Action Button, Control Center, Lock Screen)
+"Buddy" = "Rekan";
+"Default Buddy" = "Rekan default";
+"Cindy or your preferred Buddy" = "Cindy atau Rekan pilihan Anda";
+"Destination" = "Tujuan";
+"Pending Tasks" = "Tugas tertunda";
+"New Task" = "Tugas Baru";
+"Remote Desktop" = "Desktop Jarak Jauh";
+"Usage & Quota" = "Penggunaan & Kuota";
+"Automations" = "Otomasi";
+"Home" = "Beranda";
+"Launch Cindy Control" = "Jalankan Kontrol Cindy";
+"Action" = "Tindakan";
+"Computer ID" = "ID Komputer";
+"Buddy ID" = "ID Rekan";
+"Voice New Task" = "Tugas Baru via Suara";
+"Choose which computer starts the voice task." = "Pilih komputer yang memulai tugas suara.";
+"Open Cindy and start voice input immediately." = "Buka Cindy dan langsung mulai input suara.";
+"Voice Call" = "Panggilan Suara";
+"Choose which Buddy to call." = "Pilih Rekan untuk ditelepon.";
+"Start a real-time voice call with Cindy or a chosen Buddy." = "Mulai panggilan suara langsung dengan Cindy atau Rekan pilihan.";
+"Choose which computer receives the new task." = "Pilih komputer yang menerima tugas baru.";
+"Jump straight to creating a new Cindy task." = "Langsung buka pembuatan tugas Cindy baru.";
+"Open Cindy" = "Buka Cindy";
+"Choose which Cindy screen to open." = "Pilih halaman Cindy yang ingin dibuka.";
+"Jump to Pending Tasks, Remote Desktop, Usage, or Automations." = "Langsung ke Tugas tertunda, Desktop Jarak Jauh, Penggunaan, atau Otomasi.";

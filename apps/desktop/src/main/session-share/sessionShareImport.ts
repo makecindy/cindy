@@ -312,10 +312,18 @@ export interface CommitShareImportRuntimeScope {
   migration?: {
     sessionId: string;
     workingDir: string;
+    /** `workingDir` is a Cindy worktree the move created for this task; recorded on its row. */
+    worktreePath?: string;
     workers?: Array<{ sourceSessionId: string; sessionId: string; workingDir: string }>;
     agentPrefs?: Partial<Record<XdtshareAgentKind, ShareImportDraftPrefs>>;
+    /**
+     * A move keeps each Worker's own route and permission mode (new session id → prefs the target
+     * already resolved), instead of the per-engine defaults and fixed permission of a copy.
+     */
+    memberPrefs?: ReadonlyMap<string, ShareImportDraftPrefs>;
     /** Canonical ACP plugin engine provider ids (`acp-plugin:<ghostId>:<harnessId>`) enabled on this computer. */
     availableAcpProviders?: ReadonlySet<string>;
+    beforeCommit?: () => void;
     /** Transcript ref path → delivered file, for transcripts the exporter kept out of the zip. */
     externalTranscripts?: ReadonlyMap<string, string>;
   };
@@ -706,8 +714,8 @@ export async function commitShareImport(
   // 存活会话行已由上方 DB 预检兜住;落位层 INSERT OR IGNORE + wx 复用。
 
   // ── 写入阶段:journal 逆序回滚 ──
-  /** 非 null = 本次导入建了 worktree,session 行的 worktree_path 同步落它。 */
-  let worktreePath: string | null = null;
+  /** 非 null = 本次导入(或搬过来的任务)用的是 worktree,session 行的 worktree_path 同步落它。 */
+  let worktreePath: string | null = runtimeScope.migration?.worktreePath ?? null;
   const journal: Array<() => Promise<void>> = [];
   const notes: string[] = [];
   const rollback = async (): Promise<void> => {
@@ -1036,7 +1044,9 @@ export async function commitShareImport(
         .filter((plan) =>
           plan.manifest.agentKind !== 'acp' &&
           !hasDraftModel(
-            runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ?? draftPrefs,
+            runtimeScope.migration?.memberPrefs?.get(plan.newId) ??
+              runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ??
+              draftPrefs,
             !!runtimeScope.migration || plan.manifest.agentKind === manifest.agentKind,
           ),
         )
@@ -1102,16 +1112,17 @@ export async function commitShareImport(
               orcaRole: 'worker' as const,
               snapshot: plan.snapshot,
               draftPrefs:
-                runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ?? draftPrefs,
+                runtimeScope.migration?.memberPrefs?.get(plan.newId) ??
+                runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ??
+                draftPrefs,
               // 导入端草稿偏好按 vendor 存,跨 vendor 的 Worker 用新建任务默认模型。
               applyDraftPrefs:
                 !!runtimeScope.migration || plan.manifest.agentKind === manifest.agentKind,
               fallbackRoute: fallbackRoutes.get(plan.manifest.agentKind) ?? null,
-              // 普通分享沿用 auto；迁移不继承源机器的权限授权。
+              // 普通分享沿用 auto；复制不继承源机器的权限授权；搬走沿用该成员原来的权限模式。
               permissionModeOverride: runtimeScope.migration
-                ? plan.manifest.agentKind === 'cc'
-                  ? 'default'
-                  : 'ask'
+                ? (runtimeScope.migration.memberPrefs?.get(plan.newId)?.permissionMode ??
+                  (plan.manifest.agentKind === 'cc' ? 'default' : 'ask'))
                 : 'auto',
               status:
                 runtimeScope.migration && plan.snapshot.status === 'archived'
@@ -1185,6 +1196,7 @@ export async function commitShareImport(
         ) {
           throw codedError('SHARE_IMPORT_FAILED', 'MIGRATION_INCOMPLETE_CONTEXT');
         }
+        runtimeScope.migration?.beforeCommit?.();
         finalTxState.outcome = 'in-flight';
         await dbClient.tx('session.importShare', {
           session: leadSessionRow,

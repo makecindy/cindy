@@ -5,6 +5,7 @@
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import { isRoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
@@ -22,13 +23,14 @@ import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider
 import * as pluginEnginesIpc from '../maker-ipc/pluginEnginesIpc.js';
 import { readWorkerAgentLocations } from '../maker-ipc/workerAgentLocations.js';
 import { pluginEngineUsageWindows, subscriptionAccountUsageWindows } from '../menubar/collect.js';
-import type { MenubarSubscriptionInput, MenubarWindowInput, QuotaRoutingPoolAccount } from '../menubar/snapshot.js';
+import { isDisplayOnlyQuota, type MenubarSubscriptionInput, type MenubarWindowInput, type QuotaRoutingPoolAccount } from '../menubar/snapshot.js';
 import { coolingScope } from '../provider-group/cooling.js';
 import { isOpenAiGroupAccountUnavailable } from '../provider-group/localOpenAiAccounts.js';
 import { getProviderGroupRouter } from '../provider-group/runtime.js';
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
 import { onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
 import { quotaWindowsScheduleState } from '../provider-group/usage.js';
+import { registerMenubarRouteCatalogRefresh } from '../menubar/routeConfig.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
 import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -54,6 +56,7 @@ import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
 import type { ModelGroupInnerQuota } from './pick.js';
 import {
+  filterAcpQuotaWindowsForModel,
   modelGroupQuotaKey,
   MODEL_GROUP_REMOTE_WAIT_MS,
   scopedWindowApplies,
@@ -96,26 +99,31 @@ const autoUsageProfileStore = createAutoUsageProfileStore({
   readSamples: (sinceMs, nowMs) => readLocalAutoUsageSamples(sinceMs, nowMs),
 });
 
-function toModelGroupWindows(windows: readonly MenubarWindowInput[]): ModelGroupQuotaWindow[] {
-  return windows.map((window) => ({
-    usedPercent: window.usedPercent,
-    resetAtMs: window.resetsAtMs,
-    windowMs: window.windowMinutes * 60_000,
-    ...(window.models !== undefined ? { models: window.models } : {}),
-    ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
-  }));
+function toModelGroupWindows(windows: readonly MenubarWindowInput[], source?: Pick<MenubarSubscriptionInput, 'family' | 'routingAgent'>): ModelGroupQuotaWindow[] {
+  return windows.map((window) => {
+    const label = window.displayLabel ?? window.label ?? null;
+    return {
+      usedPercent: window.usedPercent,
+      resetAtMs: window.resetsAtMs,
+      windowMs: window.windowMinutes * 60_000,
+      ...(source && isRoutingQuotaPlan(source.family) ? { plan: source.family, agent: source.routingAgent } : {}),
+      ...(label ? { label } : {}),
+      ...(window.models !== undefined ? { models: window.models } : {}),
+      ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
+    };
+  });
 }
 
 function filterPoolWindowsForModel(
   windows: readonly ModelGroupQuotaWindow[],
-  source: { model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  source: { providerId: string; sourceName?: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  now: number,
 ): ModelGroupTraceQuota[] {
+  if (source.agentKind === 'acp') {
+    return filterAcpQuotaWindowsForModel(windows, source, now);
+  }
   return windows
-    .filter((window) => source.agentKind === 'acp'
-      ? (window.models !== undefined
-          ? window.models.includes(source.model)
-          : !window.scopedTo || scopedWindowApplies(window.scopedTo, source.model, source.modelName))
-      : (!window.scopedTo || scopedWindowApplies(window.scopedTo, source.model, source.modelName)))
+    .filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, source.model, source.modelName))
     .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
 }
 
@@ -125,7 +133,7 @@ function subscriptionKindOf(view: ProviderView | undefined, providerId: string):
 
 function evaluatePoolQuota(
   accounts: readonly QuotaRoutingPoolAccount[],
-  source: { model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  source: { providerId: string; sourceName?: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
   now: number,
   statusFromSnapshot = false,
 ): ModelGroupPoolQuotaFact {
@@ -134,7 +142,7 @@ function evaluatePoolQuota(
   const normalizedModel = source.model.replace(/^chatgpt\//, '');
   const modelScope = coolingScope(normalizedModel);
   const evaluated = usable.map((account) => {
-    const applicable = filterPoolWindowsForModel(toModelGroupWindows(account.windows), source);
+    const applicable = filterPoolWindowsForModel(toModelGroupWindows(account.windows), source, now);
     const state = applicable.length > 0 ? quotaWindowsScheduleState(applicable, now) : null;
     const accountWideCool = account.coolingScopes?.[''];
     const modelCool = modelScope ? account.coolingScopes?.[modelScope] : undefined;
@@ -142,8 +150,12 @@ function evaluatePoolQuota(
       typeof accountWideCool === 'number' && accountWideCool > now ? accountWideCool : 0,
       typeof modelCool === 'number' && modelCool > now ? modelCool : 0,
     );
+    // The remote ACP account status is derived from account-wide cooling and windows
+    // without models (including legacy Antigravity pool labels). Re-evaluate those
+    // details for this model; an unexplained limited status remains authoritative.
     const hasAccountLimitDetails = (source.agentKind === 'acp' && accountWideCool !== undefined)
-      || account.windows.some((window) => window.kind !== 'scoped' && window.models === undefined && window.usedPercent >= 100);
+      || account.windows.some(window => window.models === undefined && window.usedPercent >= 100
+        && (source.agentKind === 'acp' || window.kind !== 'scoped'));
     const statusLimited = account.status === 'limited' && !(statusFromSnapshot && hasAccountLimitDetails);
     const limited = statusLimited || coolingUntil > now || state?.limited === true;
     const resets = [
@@ -206,6 +218,7 @@ function readPoolQuota(
   source: {
     agentDeviceId?: string;
     providerId: string;
+    sourceName?: string;
     model: string;
     modelName: string;
     agentKind: ModelGroupAgentKind;
@@ -353,8 +366,9 @@ async function quotaWindows(options?: {
   const byProvider = new Map<string, ModelGroupQuotaWindow[]>();
   const sources = build?.routing?.subscriptions ?? build?.input.sources ?? [];
   for (const source of sources) {
-    if (source.kind !== 'subscription' || (source.device && source.lastSeenAtMs != null)) continue;
-    const windows = toModelGroupWindows(source.windows);
+    // The authorized console display account may not own the model API key.
+    if (source.kind !== 'subscription' || isDisplayOnlyQuota(source.family) || (source.device && source.lastSeenAtMs != null)) continue;
+    const windows = toModelGroupWindows(source.windows, source);
     const location = source.shared ? source.id : source.device?.id;
     if (!location && source.pooled) {
       const prefix = `${source.providerId}:account:`;
@@ -373,7 +387,9 @@ async function quotaWindows(options?: {
       continue;
     }
     const key = modelGroupQuotaKey(location, source.providerId);
-    if (windows.length > 0 || !byProvider.has(key)) byProvider.set(key, windows);
+    if (source.routingAgent) {
+      if (windows.length > 0) byProvider.set(key, [...(byProvider.get(key) ?? []), ...windows]);
+    } else if (windows.length > 0 || !byProvider.has(key)) byProvider.set(key, windows);
   }
   // Local pool accounts also populate directly from routing.pools (covers deduplicated accounts)
   // and fall back to synchronous cached subscription usage when quota-overview is cold.
@@ -415,7 +431,7 @@ function runningSessions(): ModelGroupRunningSession[] {
 }
 
 function accountDisplayLabel(label: string, index: number): string {
-  return label || (t('providerGroup.member.accountFallback' as never, { index: index + 1 } as never) as string);
+  return label || t('providerGroup.member.accountFallback').replaceAll('{{index}}', String(index + 1));
 }
 
 function readLocalAccounts(
@@ -680,6 +696,12 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   },
   now: () => Date.now(),
 });
+
+// The quota panel draws merged providers; it asks for the catalog here because it cannot import this module.
+registerMenubarRouteCatalogRefresh(({ remoteMaxAgeMs }) => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({
+  waitRemote: false,
+  ...(remoteMaxAgeMs !== undefined ? { remoteMaxAgeMs } : {}),
+}));
 
 export const resolver = desktopModelGroupRuntime.resolver;
 export const localProviderView = desktopModelGroupRuntime.localProviderView;

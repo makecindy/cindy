@@ -117,6 +117,16 @@ export function useMessageViewport(options: Options) {
   // (animateFocusScroll's tick): reconcile synchronously so the destination
   // commits before the current frame paints and same-paint corrections can
   // read the mounted heights, without calling flushSync when mounted rows stay unchanged.
+  const writeOwnedScrollTop = useCallback((value: number) => {
+    const root = latest.current.scrollRef.current;
+    if (!root) return;
+    internalScrollWrites.current += 1;
+    try {
+      root.scrollTop = value;
+    } finally {
+      internalScrollWrites.current -= 1;
+    }
+  }, []);
   const syncViewport = useCallback(() => {
     reconcileRef.current(true, true);
   }, []);
@@ -457,6 +467,7 @@ export function useMessageViewport(options: Options) {
     connectViewport,
     reconcileViewport,
     syncViewport,
+    writeOwnedScrollTop,
     shouldMount: (entry: Entry) => small || options.disabled || accessibilitySupport || pageTextAccess || keyboardOrSelection || entry.retain ||
       retained.current.has(entry.key) || selectedRows.current.has(entry.key) || keyboardRows.has(entry.key) || mounted.has(entry.key),
     placeholderHeight: (key: string) => heights.current.get(key) ?? ESTIMATE,

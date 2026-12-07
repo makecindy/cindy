@@ -10,6 +10,7 @@ import { buildSessionScheduleIndex, type RemoteSessionScheduleInfo } from '@/ses
 const SCHEDULE_INDEX_RUN_LIMIT = 50;
 
 type LoadSessionScheduleIndexOptions = {
+  includeHistory?: boolean;
   throwOnTransientRunListError?: boolean;
   /**
    * 该目标设备当前是否熔断 open(实时查询)。最后一项 listRuns 的超时恰好把
@@ -28,7 +29,14 @@ export async function loadSessionScheduleIndex(
   const schedules = normalizeScheduleList(await maker.schedule.list(undefined, { summaryOnly: true }));
   if (maker.schedule.listSidebarIndexRuns) {
     try {
-      return buildLightweightSessionScheduleIndex(await maker.schedule.listSidebarIndexRuns(), schedules);
+      // Request the opt-in compact projection (active sessions + bounded recent archived,
+      // trimmed fields/errorMsg); older Desktop/Host ignores the extra arg and returns full rows.
+      return buildLightweightSessionScheduleIndex(
+        await (options.includeHistory
+          ? maker.schedule.listSidebarIndexRuns()
+          : maker.schedule.listSidebarIndexRuns({ compact: true })),
+        schedules,
+      );
     } catch (error) {
       if (!hasRemoteErrorMarker(error, 'CHANNEL_NOT_ALLOWED')
         && !hasRemoteErrorMarker(error, 'UNSUPPORTED_CAPABILITY')
@@ -82,6 +90,7 @@ export const SCHEDULE_INDEX_FAILURE_TTL_MS = 30_000;
 interface ScheduleIndexThrottleEntry {
   at: number;
   promise: Promise<Map<string, RemoteSessionScheduleInfo>>;
+  acceptedIndex?: Map<string, RemoteSessionScheduleInfo>;
   pending: boolean;
   invalidated: boolean;
   /** 该轮加载失败的时刻;非 null 表示条目处于负缓存态。 */
@@ -94,8 +103,32 @@ interface ScheduleIndexThrottleEntry {
   failedOffline: boolean;
 }
 
-const scheduleIndexThrottleEntries = new Map<string, ScheduleIndexThrottleEntry>();
-const scheduleIndexInvalidationVersions = new Map<string, number>();
+type ScheduleIndexLoad = () => Promise<Map<string, RemoteSessionScheduleInfo>>;
+
+function createScheduleIndexCache() {
+  return {
+    entries: new Map<string, ScheduleIndexThrottleEntry>(),
+    versions: new Map<string, number>(),
+    lastRecoveryAt: new Map<string, number>(),
+    eventInvalidated: new Set<string>(),
+    lastLoadAt: new Map<string, number>(),
+    coalesced: new Map<string, {
+      promise: ReturnType<ScheduleIndexLoad>;
+      start: ScheduleIndexLoad;
+      flush: () => void;
+      cancel: () => void;
+    }>(),
+  };
+}
+
+const compactScheduleIndexCache = createScheduleIndexCache();
+const historyScheduleIndexCache = createScheduleIndexCache();
+const scheduleIndexCaches = [compactScheduleIndexCache, historyScheduleIndexCache];
+type ScheduleIndexCache = ReturnType<typeof createScheduleIndexCache>;
+
+function scheduleIndexCache(includeHistory = false): ScheduleIndexCache {
+  return includeHistory ? historyScheduleIndexCache : compactScheduleIndexCache;
+}
 /**
  * Sessions the last successful index of each device bound to an automation (target sessions and
  * sessions with runs), with the invalidation version it was loaded under. Lets a task page skip
@@ -152,18 +185,19 @@ function isDeviceOfflineError(error: unknown): boolean {
 export function loadSessionScheduleIndexThrottled(
   key: string,
   load: () => Promise<Map<string, RemoteSessionScheduleInfo>>,
-  options: { force?: boolean; ttlMs?: number; failureTtlMs?: number; now?: () => number } = {},
+  options: { force?: boolean; ttlMs?: number; failureTtlMs?: number; now?: () => number; includeHistory?: boolean; reloadInvalidated?: ScheduleIndexLoad } = {},
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? SCHEDULE_INDEX_THROTTLE_TTL_MS;
   const failureTtlMs = options.failureTtlMs ?? SCHEDULE_INDEX_FAILURE_TTL_MS;
-  const existing = scheduleIndexThrottleEntries.get(key);
+  const { entries } = scheduleIndexCache(options.includeHistory);
+  const existing = entries.get(key);
   if (existing?.pending) {
     if (options.force) existing.invalidated = true;
     // Invalidation can happen after this caller joined (including a blurred
     // initiator cancelling its retry). Recheck on settle so visible waiters
     // re-enter the existing cache with their own load/canStart, still single-flight.
-    const reload = () => loadSessionScheduleIndexThrottled(key, load, { ...options, force: false });
+    const reload = options.reloadInvalidated ?? (() => loadSessionScheduleIndexThrottled(key, load, { ...options, force: false }));
     return existing.promise.then(
       (value) => existing.invalidated ? reload() : value,
       (error) => { if (existing.invalidated) return reload(); throw error; },
@@ -195,26 +229,29 @@ export function loadSessionScheduleIndexThrottled(
     failedTransient: false,
     failedOffline: false,
   };
-  scheduleIndexThrottleEntries.set(key, entry);
+  entries.set(key, entry);
   promise.then(
-    () => {
+    (index) => {
       entry.pending = false;
       if (entry.invalidated) {
-        if (scheduleIndexThrottleEntries.get(key) === entry) scheduleIndexThrottleEntries.delete(key);
+        if (entries.get(key) === entry) entries.delete(key);
         return;
       }
       // TTL 语义是「完成后 TTL 内复用」:一轮 load 本身耗时较长(1+N 串行)时,
       // 若从启动时刻起算,可复用窗口会被吃掉大半甚至直接过期(review 反馈)。
       // 成功落定时把基准挪到 resolve 时刻;在途期间的复用由单飞(同一 promise)保证。
-      if (scheduleIndexThrottleEntries.get(key) === entry) entry.at = now();
+      if (entries.get(key) === entry) {
+        entry.at = now();
+        entry.acceptedIndex = index;
+      }
     },
     (error) => {
       entry.pending = false;
       if (entry.invalidated) {
-        if (scheduleIndexThrottleEntries.get(key) === entry) scheduleIndexThrottleEntries.delete(key);
+        if (entries.get(key) === entry) entries.delete(key);
         return;
       }
-      if (scheduleIndexThrottleEntries.get(key) === entry) {
+      if (entries.get(key) === entry) {
         entry.failedAt = now();
         // 末项竞态下抛出的是原始 INVOKE_TIMEOUT(见 loadSessionScheduleIndex
         // 注释),此时熔断已 open——补查 store(key 即 deviceId),保证这类失败
@@ -233,16 +270,38 @@ export function loadSessionScheduleIndexThrottled(
 }
 
 /**
+ * 连续链路恢复的冷却窗口:弱网下频繁的 transport-timeout / peer-recovery 重试会在短时间内
+ * 多次进入恢复路径。首次恢复(或超过冷却窗的真实重连)照常失效成功缓存以补齐断档推送;
+ * 窗口内的重复恢复跳过对成功/在途缓存的反复作废(瞬时断线负缓存仍始终立即清除)。
+ */
+export const SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS = 15_000;
+
+/**
  * Relay 重连或回前台可能漏过 completed/read 推送,成功缓存也必须重新对账。
  * 由共享恢复入口统一失效,在途扫描仍先结束再合并重拉。普通本机断线负缓存
  * 同时清除;设备离线、熔断和请求超时的负缓存继续走各自的恢复旁路。
  */
-export function invalidateScheduleIndexesAfterLinkRecovery(deviceId?: string): void {
-  const keys = deviceId === undefined ? scheduleIndexThrottleEntries.keys() : [deviceId];
-  for (const key of keys) {
-    const entry = scheduleIndexThrottleEntries.get(key);
-    if (entry && (entry.failedAt === null || entry.failedTransient)) {
-      invalidateScheduleIndexForDevice(key);
+export function invalidateScheduleIndexesAfterLinkRecovery(
+  deviceId?: string,
+  now: () => number = Date.now,
+): void {
+  const currentTime = now();
+  for (const cache of scheduleIndexCaches) {
+    const keys = deviceId === undefined
+      ? new Set([...cache.entries.keys(), ...cache.eventInvalidated, ...cache.coalesced.keys()])
+      : [deviceId];
+    for (const key of keys) {
+      const entry = cache.entries.get(key);
+      if (!entry && !cache.eventInvalidated.has(key) && !cache.coalesced.has(key)) continue;
+      if (!entry?.failedTransient) {
+        if (entry && entry.failedAt !== null) continue;
+        const lastRecoveryAt = cache.lastRecoveryAt.get(key);
+        if (lastRecoveryAt !== undefined && currentTime >= lastRecoveryAt
+          && currentTime - lastRecoveryAt < SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS) continue;
+        cache.lastRecoveryAt.set(key, currentTime);
+      }
+      invalidateScheduleIndexEntry(cache, key, false);
+      cache.coalesced.get(key)?.flush();
     }
   }
 }
@@ -254,11 +313,13 @@ export function invalidateScheduleIndexesAfterLinkRecovery(deviceId?: string): v
  * 仍离线设备的 30s 负缓存,请求风暴止损失效。
  */
 export function invalidateOfflineScheduleIndexFailureFor(deviceId: string): void {
-  const entry = scheduleIndexThrottleEntries.get(deviceId);
-  if (entry && entry.failedAt !== null && entry.failedOffline) {
-    scheduleIndexThrottleEntries.delete(deviceId);
+  for (const { entries } of scheduleIndexCaches) {
+    const entry = entries.get(deviceId);
+    if (entry?.failedOffline) entries.delete(deviceId);
   }
 }
+
+export const SCHEDULE_INDEX_EVENT_COALESCE_MS = 15_000;
 
 /**
  * Apply one authoritative schedule event to the shared cache. A run event names the task it binds
@@ -273,12 +334,10 @@ export function noteScheduleEventInIndexCache(
   const known = scheduleBoundSessionsByDevice.get(deviceId);
   const wasCurrent = known !== undefined
     && known.invalidationVersion === getScheduleIndexInvalidationVersion(deviceId);
-  if (change.invalidate) invalidateScheduleIndexForDevice(deviceId);
-  if (!known) return;
-  if (!wasCurrent || change.scheduleListChanged) {
-    scheduleBoundSessionsByDevice.delete(deviceId);
-    return;
+  if (change.invalidate) {
+    for (const cache of scheduleIndexCaches) invalidateScheduleIndexEntry(cache, deviceId, true);
   }
+  if (!known || !wasCurrent || change.scheduleListChanged) return;
   scheduleBoundSessionsByDevice.set(deviceId, {
     sessionIds: change.sessionId && !known.sessionIds.has(change.sessionId)
       ? new Set([...known.sessionIds, change.sessionId])
@@ -303,13 +362,16 @@ export function deviceHasFailedScheduleInIndexCache(deviceId: string, scheduleId
 
 export function invalidateScheduleIndexForDevice(deviceId: string): void {
   if (!deviceId) return;
-  const entry = scheduleIndexThrottleEntries.get(deviceId);
+  for (const cache of scheduleIndexCaches) invalidateScheduleIndexEntry(cache, deviceId, false);
+}
+
+function invalidateScheduleIndexEntry(cache: ScheduleIndexCache, deviceId: string, byEvent: boolean): void {
+  if (byEvent) cache.eventInvalidated.add(deviceId);
+  else cache.eventInvalidated.delete(deviceId);
+  const entry = cache.entries.get(deviceId);
   if (entry?.pending) entry.invalidated = true;
-  else scheduleIndexThrottleEntries.delete(deviceId);
-  scheduleIndexInvalidationVersions.set(
-    deviceId,
-    (scheduleIndexInvalidationVersions.get(deviceId) ?? 0) + 1,
-  );
+  else cache.entries.delete(deviceId);
+  cache.versions.set(deviceId, (cache.versions.get(deviceId) ?? 0) + 1);
 }
 
 /**
@@ -318,15 +380,30 @@ export function invalidateScheduleIndexForDevice(deviceId: string): void {
  * offline. The generation is monotonic per device and intentionally separate
  * from the TTL cache entry.
  */
-export function getScheduleIndexInvalidationVersion(deviceId: string): number {
-  return scheduleIndexInvalidationVersions.get(deviceId) ?? 0;
+export function getScheduleIndexInvalidationVersion(deviceId: string, includeHistory = false): number {
+  return scheduleIndexCache(includeHistory).versions.get(deviceId) ?? 0;
+}
+
+export function isCurrentSessionScheduleIndex(
+  deviceId: string,
+  index: Map<string, RemoteSessionScheduleInfo>,
+  includeHistory = false,
+): boolean {
+  return scheduleIndexCache(includeHistory).entries.get(deviceId)?.acceptedIndex === index;
 }
 
 /** Clear cache, invalidation generations and binding knowledge (account switch, tests). */
 export function clearSessionScheduleIndexCache(): void {
   scheduleIndexCacheGeneration += 1;
-  scheduleIndexThrottleEntries.clear();
-  scheduleIndexInvalidationVersions.clear();
+  for (const cache of scheduleIndexCaches) {
+    cache.entries.clear();
+    cache.versions.clear();
+    cache.lastRecoveryAt.clear();
+    cache.eventInvalidated.clear();
+    cache.lastLoadAt.clear();
+    for (const pending of cache.coalesced.values()) pending.cancel();
+    cache.coalesced.clear();
+  }
   scheduleBoundSessionsByDevice.clear();
 }
 
@@ -340,11 +417,20 @@ export function sessionMayHaveScheduleRuns(
   deviceId: string,
   sessionId: string,
   source?: string | null,
+  archived = false,
 ): boolean {
-  if (source === 'scheduler') return true;
+  if (archived || source === 'scheduler') return true;
   const known = scheduleBoundSessionsByDevice.get(deviceId);
   if (!known || known.invalidationVersion !== getScheduleIndexInvalidationVersion(deviceId)) return true;
   return known.sessionIds.has(sessionId);
+}
+
+/** Last confirmed binding for display. An invalidated record still needs a fresh scan. */
+export function isSessionBoundToScheduleInIndexCache(
+  deviceId: string,
+  sessionId: string,
+): boolean {
+  return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
 }
 
 export function loadDeviceSessionScheduleIndex(
@@ -352,34 +438,38 @@ export function loadDeviceSessionScheduleIndex(
   invoke: RemoteInvoke,
   canStart?: () => boolean,
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
-  return loadSharedSessionScheduleIndex(deviceId, createMobileMakerTransport({ deviceId, invoke }), canStart);
+  return loadSharedSessionScheduleIndex(deviceId, createMobileMakerTransport({ deviceId, invoke }), canStart, { coalesceEvents: true });
 }
 
-/** Every screen shares the strict load and its bounded retry, before negative caching. */
 export async function loadSharedSessionScheduleIndex(
   deviceId: string,
   maker: Pick<MobileMakerTransport, 'schedule'>,
   canStart: () => boolean = () => true,
+  { includeHistory = false, coalesceEvents = includeHistory }: { includeHistory?: boolean; coalesceEvents?: boolean } = {},
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
-  return loadSessionScheduleIndexThrottled(deviceId, () => {
-    // Check again when an invalidated in-flight scan finishes. Throw before
-    // creating an entry so an abandoned waiter cannot poison active consumers.
+  const cache = scheduleIndexCache(includeHistory);
+  const cacheGeneration = scheduleIndexCacheGeneration;
+  const start = () => loadSessionScheduleIndexThrottled(deviceId, () => {
     if (!canStart()) throw new Error('Schedule index consumer inactive');
-    const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId);
-    const cacheGeneration = scheduleIndexCacheGeneration;
+    cache.eventInvalidated.delete(deviceId);
+    cache.lastLoadAt.set(deviceId, Date.now());
+    const invalidationVersion = getScheduleIndexInvalidationVersion(deviceId, includeHistory);
     return withTransientRemoteRetry(() => {
       if (!canStart()) {
-        // Cancellation is not a device failure: discard this pending entry on
-        // settle so the next visible consumer can start immediately.
-        invalidateScheduleIndexForDevice(deviceId);
+        if (cacheGeneration === scheduleIndexCacheGeneration) {
+          const entry = cache.entries.get(deviceId);
+          if (entry?.pending) entry.invalidated = true;
+        }
         throw new Error('Schedule index consumer inactive');
       }
       return loadSessionScheduleIndex(maker, {
+        includeHistory,
         throwOnTransientRunListError: true,
         isDeviceUnresponsive: () => unresponsiveDevicesStore.has(deviceId),
       });
     }).then((index) => {
-      if (cacheGeneration === scheduleIndexCacheGeneration) {
+      if (!includeHistory && cacheGeneration === scheduleIndexCacheGeneration
+        && invalidationVersion === getScheduleIndexInvalidationVersion(deviceId)) {
         const failedScheduleIds = new Set<string>();
         for (const info of index.values()) {
           if (info.latestFailedRun || info.hasUnreadFailedRun) failedScheduleIds.add(info.scheduleId);
@@ -392,7 +482,45 @@ export async function loadSharedSessionScheduleIndex(
       }
       return index;
     });
+  }, {
+    includeHistory,
+    reloadInvalidated: async () => {
+      if (cacheGeneration !== scheduleIndexCacheGeneration) throw new Error('Schedule index cache cleared');
+      return loadSharedSessionScheduleIndex(deviceId, maker, canStart, { includeHistory, coalesceEvents });
+    },
   });
+
+  if (!coalesceEvents) return start();
+  const pending = cache.coalesced.get(deviceId);
+  if (pending) {
+    if (canStart()) pending.start = start;
+    return pending.promise;
+  }
+  const lastLoadAt = cache.lastLoadAt.get(deviceId);
+  const elapsed = lastLoadAt === undefined ? Number.POSITIVE_INFINITY : Date.now() - lastLoadAt;
+  if (!cache.eventInvalidated.has(deviceId) || elapsed < 0 || elapsed >= SCHEDULE_INDEX_EVENT_COALESCE_MS) {
+    return start();
+  }
+
+  const entry = { start, flush: () => {}, cancel: () => {} };
+  const promise = new Promise<Map<string, RemoteSessionScheduleInfo>>((resolve, reject) => {
+    entry.flush = () => {
+      clearTimeout(timer);
+      const pending = cache.coalesced.get(deviceId);
+      cache.coalesced.delete(deviceId);
+      void Promise.resolve().then(() => {
+        if (cacheGeneration !== scheduleIndexCacheGeneration) throw new Error('Schedule index cache cleared');
+        return (pending?.start ?? entry.start)();
+      }).then(resolve, reject);
+    };
+    const timer = setTimeout(entry.flush, SCHEDULE_INDEX_EVENT_COALESCE_MS - elapsed);
+    entry.cancel = () => {
+      clearTimeout(timer);
+      reject(new Error('Schedule index cache cleared'));
+    };
+  });
+  cache.coalesced.set(deviceId, { ...entry, promise });
+  return promise;
 }
 
 export function invalidateRunningSessionScheduleEntries(
@@ -423,6 +551,30 @@ export function replaceSessionScheduleIndexEntries(
   return scheduleInfoMapsEqual(current, merged) ? current : merged;
 }
 
+export function clearConfirmedScheduleRunReads(
+  current: Map<string, RemoteSessionScheduleInfo>,
+  sessionId: string,
+  markedRunIds: readonly string[],
+): Map<string, RemoteSessionScheduleInfo> {
+  const info = current.get(sessionId);
+  if (!info?.unreadRunIds.length || !markedRunIds.length) return current;
+  const marked = new Set(markedRunIds);
+  const unreadRunIds = info.unreadRunIds.filter((runId) => !marked.has(runId));
+  if (unreadRunIds.length === info.unreadRunIds.length) return current;
+  const unreadFailedRunIds = info.unreadFailedRunIds?.filter((runId) => !marked.has(runId));
+  const next = new Map(current);
+  next.set(sessionId, {
+    ...info,
+    unreadRunIds,
+    unreadFailedRunIds,
+    unreadCount: unreadRunIds.length,
+    hasUnreadFailedRun: unreadFailedRunIds
+      ? unreadFailedRunIds.length > 0
+      : unreadRunIds.length > 0 && info.hasUnreadFailedRun,
+  });
+  return next;
+}
+
 function scheduleInfoMapsEqual(
   a: ReadonlyMap<string, RemoteSessionScheduleInfo>,
   b: ReadonlyMap<string, RemoteSessionScheduleInfo>,
@@ -441,10 +593,12 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.scheduleName === b.scheduleName
     && a.unreadCount === b.unreadCount
     && !!a.hasUnreadFailedRun === !!b.hasUnreadFailedRun
+    && stringListsEqual(a.unreadFailedRunIds ?? [], b.unreadFailedRunIds ?? [])
     && a.latestFailedRun?.runId === b.latestFailedRun?.runId
     && a.latestFailedRun?.firedAt === b.latestFailedRun?.firedAt
     && a.latestFailedRun?.finishedAt === b.latestFailedRun?.finishedAt
     && a.latestFailedRun?.scheduleId === b.latestFailedRun?.scheduleId
+    && a.latestFailedRun?.scheduleStatus === b.latestFailedRun?.scheduleStatus
     && a.latestFailedRun?.failureKind === b.latestFailedRun?.failureKind
     && a.latestFailedRun?.nextFireAt === b.latestFailedRun?.nextFireAt
     && a.latestFailedRun?.errorMsg === b.latestFailedRun?.errorMsg
@@ -467,7 +621,7 @@ export const resetScheduleIndexThrottleForTesting = clearSessionScheduleIndexCac
 
 /** Existing lightweight host query; never starts the schedule list + per-run scan. */
 export async function loadLightweightSessionScheduleIndex(deviceId: string, invoke: RemoteInvoke): Promise<Map<string, RemoteSessionScheduleInfo>> {
-  const raw = await invoke<LightweightScheduleSnapshot>(deviceId, 'maker:schedule:list-sidebar-index-runs', []);
+  const raw = await invoke<LightweightScheduleSnapshot>(deviceId, 'maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
   return buildLightweightSessionScheduleIndex(raw);
 }
 

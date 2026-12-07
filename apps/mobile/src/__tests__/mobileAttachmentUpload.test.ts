@@ -879,3 +879,47 @@ describe('Agent-Net preferences readiness before attachment upload', () => {
     }
   });
 });
+
+describe('retryable upload error metadata', () => {
+  it('marks transport and 5xx upload errors as retryable without setting a wire .code prefix, while keeping 403 permanent', async () => {
+    vi.useFakeTimers();
+    try {
+      const captureError = async (work: () => Promise<void>) => {
+        const pending = work().then(() => null, (err) => err as Error & { retryable?: boolean; code?: string });
+        await vi.advanceTimersByTimeAsync(1_000);
+        return pending;
+      };
+
+      const transportErr = await captureError(() => putMobileAttachmentUploadFromFile(
+        'https://oss.example/upload',
+        'file:///tmp/x.png',
+        'image/png',
+        { uploadFile: vi.fn(async () => { throw new Error('The network connection was lost.'); }) },
+      ));
+      expect(transportErr).not.toBeNull();
+      expect(transportErr?.retryable).toBe(true);
+      expect(transportErr?.code).toBeUndefined();
+
+      const http503Err = await captureError(() => putMobileAttachmentUploadFromFile(
+        'https://oss.example/upload',
+        'file:///tmp/x.png',
+        'image/png',
+        { uploadFile: vi.fn(async () => ({ status: 503 })) },
+      ));
+      expect(http503Err).not.toBeNull();
+      expect(http503Err?.retryable).toBe(true);
+      expect(http503Err?.code).toBeUndefined();
+
+      const http403Err = await captureError(() => putMobileAttachmentUploadFromFile(
+        'https://oss.example/upload',
+        'file:///tmp/x.png',
+        'image/png',
+        { uploadFile: vi.fn(async () => ({ status: 403 })) },
+      ));
+      expect(http403Err).not.toBeNull();
+      expect(http403Err?.retryable).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -94,6 +94,7 @@ export function clearAllInteractionDrafts(): void {
 function cloneDraft(draft: AskUserDraft): AskUserDraft {
   return {
     answers: { ...draft.answers },
+    ...(draft.confirmedKeys !== undefined ? { confirmedKeys: [...draft.confirmedKeys] } : {}),
     ...(draft.skippedKeys?.length ? { skippedKeys: [...draft.skippedKeys] } : {}),
     currentIndex: Math.max(0, Math.floor(draft.currentIndex)),
     customInput: draft.customInput,

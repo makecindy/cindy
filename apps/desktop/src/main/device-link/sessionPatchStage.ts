@@ -29,6 +29,8 @@ export class SessionPatchStage {
     this.schedule();
   }
 
+  get size(): number { return this.pending.size; }
+
   take(sessionId: string): SessionPatch | undefined {
     const item = this.pending.get(sessionId);
     this.pending.delete(sessionId);
@@ -66,8 +68,16 @@ export class SessionPatchStage {
             && ['BACKPRESSURE', 'NOT_CONNECTED', 'LINK_NOT_OPEN'].includes(error.code)) break;
           this.failed(error);
         }
-        // A newer patch may have arrived while authorization was awaiting SQLite.
-        if (isCurrent()) this.pending.delete(key);
+        // A newer patch may have arrived while authorization was awaiting SQLite. Then this
+        // task goes to the back: re-sending it from the head every time it changes would
+        // starve every other task, including their deletions and revocations.
+        if (isCurrent()) {
+          this.pending.delete(key);
+        } else {
+          const latest = this.pending.get(key);
+          this.pending.delete(key);
+          if (latest && !this.disposed) this.pending.set(key, latest);
+        }
       }
     } finally {
       this.draining = false;

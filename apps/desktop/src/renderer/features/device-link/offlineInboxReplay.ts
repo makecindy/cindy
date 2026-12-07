@@ -4,6 +4,7 @@
  */
 
 import { SHARED_TASK_HOST_CHANNEL, type SharedTaskHostState } from '@cindy/device-link';
+import { isTaskBusyArchiveBlockedError } from '@cindy/maker-shared/device-link-contract';
 import {
   evaluateOfflineInboxIntentReplay,
   isOfflineArchiveIntent,
@@ -30,7 +31,7 @@ import {
   getOfflineInboxIntentsForDevice,
   removeOfflineInboxIntent,
 } from './offlineInboxIntentsStore';
-import { isTransientRemoteError, readRemoteScheduleIndex } from './refreshRemoteSessions';
+import { isTransientRemoteError, readAndSyncRemoteScheduleIndex } from './refreshRemoteSessions';
 import { remoteProjectsStore } from './remoteProjectsStore';
 import { getRemoteSessionActivity } from './remoteSessionActivityStore';
 
@@ -85,7 +86,10 @@ function isUnsupportedChannelError(err: unknown): boolean {
 function isTransientReplayError(err: unknown, connected: boolean): boolean {
   if (!connected) return true;
   const message = err instanceof Error ? err.message : String(err);
-  return isTransientRemoteError(message) || /LINK_NOT_OPEN|DEVICE_UNRESPONSIVE/i.test(message);
+  return (
+    isTransientRemoteError(message) ||
+    /LINK_NOT_OPEN|DEVICE_UNRESPONSIVE|Remote schedule refresh: superseded/i.test(message)
+  );
 }
 
 function extractActiveScheduleTargetSessionIds(raw: unknown): Set<string> | null {
@@ -124,6 +128,8 @@ function rejectToastKey(intent: OfflineInboxIntent, reason: OfflineInboxReplayRe
     }
   }
   switch (reason) {
+    case 'complete-failed':
+      return 'ccAgent.sidebar.inbox.completeFailed';
     case 'dirty-worktree':
       return 'ccAgent.sidebar.inbox.offlineCompleteRejectedDirty';
     case 'new-activity':
@@ -278,15 +284,19 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
     },
     markAutomationTaskRead: async (deviceId, sessionId) => {
       clearSessionAttentionMany([sessionId], { intent: 'explicit' });
+      let synced: Awaited<ReturnType<typeof readAndSyncRemoteScheduleIndex>>;
       try {
-        const index = await readRemoteScheduleIndex(deviceId);
-        const unreadRunIds = index.get(sessionId)?.unreadRunIds ?? [];
-        const { failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
-        return failed.length === 0 && firstError === undefined;
+        synced = await readAndSyncRemoteScheduleIndex(deviceId);
       } catch (err) {
         if (isUnsupportedChannelError(err)) return true;
         throw err;
       }
+      if (synced.status !== 'ok') throw new Error(`Remote schedule refresh: ${synced.status}`);
+      const unreadRunIds = synced.index.get(sessionId)?.unreadRunIds ?? [];
+      if (unreadRunIds.length === 0) return true;
+      const { failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
+      if (firstError !== undefined) throw new Error(firstError);
+      return failed.length === 0;
     },
     notifyRejected: (intent, reason) => {
       const title = intent.sessionTitle || i18n.t('ccAgent.common.unnamedSession');
@@ -425,17 +435,21 @@ export function replayOfflineInboxIntentsForDevice(
       if (automationStatus === 'active') {
         try {
           const ok = await deps.markAutomationTaskRead(deviceId, intent.sessionId);
-          if (ok && isStillCurrent(intent)) {
-            await safeRemoveIntent(intent.sessionId);
-          } else if (!ok && isStillCurrent(intent)) {
-            await safeRemoveIntent(intent.sessionId);
-            deps.notifyRejected(intent, 'preflight-unknown');
+          if (!isStillCurrent(intent)) continue;
+          if (!ok) throw new Error('Inbox mark-read failed');
+          if (freshSession?.inboxHandledAt !== undefined) {
+            const updated = await deps.patchMeta(deviceId, intent.sessionId, {
+              inboxHandled: freshSession.lastActivityAt ?? freshSession.userSendAt ?? null,
+            });
+            if (typeof updated?.inboxHandledAt !== 'string') throw new Error('UNSUPPORTED_CAPABILITY');
+            deps.applyPatchedSession(deviceId, intent.sessionId, { inboxHandledAt: updated.inboxHandledAt });
           }
+          if (isStillCurrent(intent)) await safeRemoveIntent(intent.sessionId);
         } catch (err) {
-          if (isTransientReplayError(err, deps.isDeviceConnected(deviceId))) continue;
-          log.warn('offline inbox replay mark-read failed', err);
+          if (!isStillCurrent(intent) || isTransientReplayError(err, deps.isDeviceConnected(deviceId))) continue;
+          log.warn('offline inbox replay completion failed', err);
           await safeRemoveIntent(intent.sessionId);
-          deps.notifyRejected(intent, 'preflight-unknown');
+          deps.notifyRejected(intent, 'complete-failed');
         }
         continue;
       }
@@ -488,7 +502,7 @@ export function replayOfflineInboxIntentsForDevice(
         await safeRemoveIntent(intent.sessionId);
         if (!isNotFoundError(err)) {
           log.warn('offline inbox replay archive failed', err);
-          deps.notifyRejected(intent, 'preflight-unknown');
+          deps.notifyRejected(intent, isTaskBusyArchiveBlockedError(err) ? 'running' : 'preflight-unknown');
         }
       }
     }

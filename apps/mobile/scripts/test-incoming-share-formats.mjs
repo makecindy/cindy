@@ -49,8 +49,9 @@ final class UnreadableFileURLProvider: NSItemProvider {
 // A modern provider can vend bytes without implementing legacy loadItem
 // or supplying a temporary file for loadFileRepresentation.
 final class BytesProvider: NSItemProvider {
+  var legacyItem: NSSecureCoding?
   override func loadItem(forTypeIdentifier identifier: String, options: [AnyHashable: Any]? = nil, completionHandler: NSItemProvider.CompletionHandler? = nil) {
-    completionHandler?(nil, CocoaError(.fileReadUnsupportedScheme))
+    completionHandler?(legacyItem, legacyItem == nil ? CocoaError(.fileReadUnsupportedScheme) : nil)
   }
   override func loadFileRepresentation(forTypeIdentifier identifier: String, completionHandler: @escaping (URL?, Error?) -> Void) -> Progress {
     completionHandler(nil, CocoaError(.fileReadUnsupportedScheme))
@@ -105,6 +106,19 @@ final class Adapter {
         precondition(try! Data(contentsOf: file) == bytes)
       }
     }
+    let article = URL(string: "https://mp.weixin.qq.com/s/example")!
+    let unusableItems: [NSSecureCoding?] = [nil, "" as NSString, URL(string: "relative/article")! as NSURL,
+                                           URL(fileURLWithPath: "/tmp/preview") as NSURL]
+    for item in unusableItems {
+      let articleProvider = BytesProvider()
+      articleProvider.legacyItem = item
+      articleProvider.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { done in
+        done(article.dataRepresentation, nil); return nil
+      }
+      let received = await adapter.parse(articleProvider)
+      precondition(received?.type == .url && received?.value == article.absoluteString)
+    }
+    print("PASS: article URL bytes survive unavailable, empty, relative and file URL items")
     print("PASS: text, photos and documents available only as data representations")
     // Byte-only providers bypass loadItem. Native UTF-16 accepts a BOM, while
     // the external representation defaults to big-endian without one.

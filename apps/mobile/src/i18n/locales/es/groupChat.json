@@ -63,7 +63,9 @@
     "all": "Todos",
     "allHint": "Solo personas",
     "label": "Menciona a un amigo",
-    "avatarHint": "Menciona a este amigo al final del borrador.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Copiar nombre",
+    "avatarHint": "Abre el menú del miembro. Mantén pulsado para mencionarlo.",
     "allBots": "Todos los amigos",
     "groupBuddyTag": "Amigo del grupo",
     "allBotsHint": "Solo amigos"
@@ -499,6 +501,9 @@
     "hintMany_many": "Nuevas respuestas en {{count}} hilos",
     "hintMany_other": "Nuevas respuestas en {{count}} hilos",
     "syncingHistory": "Cargando hilos anteriores…",
+    "loadMore": "Cargar más hilos",
+    "loadingMore": "Cargando más hilos…",
+    "loadFailed": "Error al cargar, reintentar",
     "rootKind": {
       "task": "Tarea",
       "image": "Imagen",

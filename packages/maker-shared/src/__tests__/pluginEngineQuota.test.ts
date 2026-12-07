@@ -10,8 +10,10 @@ import { describe, expect, it } from 'vitest';
 import {
   effectivePluginWindowMinutes,
   formatPluginQuotaPercent,
+  matchPluginEngineQuotaPool,
   orderPluginUsageCardWindows,
   parsePluginQuotaWindowLabel,
+  pickActivePluginEngineQuotaPool,
   pickPluginEngineQuotaPools,
   pickPluginEngineWeeklyQuota,
   pickPluginModelPickerWindow,
@@ -75,6 +77,37 @@ describe('pluginEngineQuota', () => {
     });
     expect(effectivePluginWindowMinutes({ label: 'Custom · 24h' })).toBe(1440);
     expect(effectivePluginWindowMinutes({ label: 'Custom', windowMinutes: 300 })).toBe(300);
+    expect(parsePluginQuotaWindowLabel('Gemini Models · 5 小时')).toEqual({
+      groupName: 'Gemini Models',
+      periodText: '5 小时',
+      inferredMinutes: 300,
+    });
+    expect(parsePluginQuotaWindowLabel('Gemini Models · 周限')).toEqual({
+      groupName: 'Gemini Models',
+      periodText: '周限',
+      inferredMinutes: 10080,
+    });
+    expect(parsePluginQuotaWindowLabel('Claude and GPT models · 周限')).toEqual({
+      groupName: 'Claude and GPT models',
+      periodText: '周限',
+      inferredMinutes: 10080,
+    });
+    const zhSelected = selectPluginWindowsForModel(
+      [
+        { label: 'Gemini Models · 5 小时', remainingPercent: 98, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300 },
+        { label: 'Gemini Models · 周限', remainingPercent: 95, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080 },
+        { label: 'Claude and GPT models · 5 小时', remainingPercent: 100, windowMinutes: 300 },
+        { label: 'Claude and GPT models · 周限', remainingPercent: 20, resetsAt: FIVE_HOURS_LATER + 24 * 3_600_000, windowMinutes: 10080 },
+      ],
+      { id: 'gemini', displayName: 'Gemini' },
+      NOW,
+      { strictModelMatch: true, includeExpired: false, knownMultiPool: true },
+    );
+    expect(zhSelected.matchedModel).toBe(true);
+    expect(zhSelected.windows.map((w) => w.label)).toEqual([
+      'Gemini Models · 5 小时',
+      'Gemini Models · 周限',
+    ]);
   });
 
   it('matches the active model group and sorts short windows before weekly windows', () => {
@@ -294,10 +327,9 @@ describe('pluginEngineQuota', () => {
     expect(formatPluginQuotaPercent(-5)).toBe('0%');
   });
 
-  // 2026-11-27 merge of #13257 into #13387: the engine-wide weekly summary took the tightest weekly
-  // window across pools, so Antigravity's Gemini header showed Claude & GPT quota. Pools must stay
-  // separate, each weekly-first, with the 5h warning confined to its own pool.
-  it('keeps separate model pools apart, each weekly-first with its own 5h warning', () => {
+  // 2026-11-27 + 2026-12-04: separate model pools stay independent, and an exhausted short window
+  // keeps pool level calm ('normal') instead of turning a healthy weekly percentage red.
+  it('keeps separate model pools apart, tracks exhaustedWindow, and resolves focused active pool', () => {
     const usage: PluginQuotaSnapshot = {
       updatedAt: NOW,
       windows: [
@@ -310,11 +342,76 @@ describe('pluginEngineQuota', () => {
     const pools = pickPluginEngineQuotaPools(usage, NOW);
     expect(pools?.map((pool) => [pool.label, pool.remaining, pool.level, pool.overview.limited])).toEqual([
       ['Gemini', 95, 'normal', false],
-      ['Claude & GPT', 60, 'crit', true],
+      ['Claude & GPT', 60, 'normal', true],
     ]);
     expect(pools?.[1]?.overview.recoveryResetsAt).toBe(NOW + 7_200_000);
+    expect(pools?.[1]?.overview.exhaustedWindow?.label).toBe('Claude and GPT models · 5h');
+
+    const models = [
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+    ];
+    expect(matchPluginEngineQuotaPool(usage, pools, models[0], NOW)?.label).toBe('Gemini');
+    expect(matchPluginEngineQuotaPool(usage, pools, models[1], NOW)?.label).toBe('Claude & GPT');
+    expect(pickActivePluginEngineQuotaPool(usage, pools, models, 'gemini-4-neon', NOW)?.label).toBe('Gemini');
+    expect(pickActivePluginEngineQuotaPool(usage, pools, models, 'claude-opus-4-6', NOW)?.label).toBe('Claude & GPT');
+    // Filtered list (e.g. searching "claude") follows the visible rows even if an earlier active model is hidden.
+    expect(pickActivePluginEngineQuotaPool(usage, pools, [models[1]!], 'gemini-4-neon', NOW)?.label).toBe('Claude & GPT');
+    expect(pickActivePluginEngineQuotaPool(usage, pools, models, null, NOW)?.label).toBe('Gemini');
+
+    // When the focused model's pool has expired (only another pool remains live), never borrow the unrelated pool.
+    const geminiExpiredUsage: PluginQuotaSnapshot = {
+      updatedAt: NOW,
+      windows: [
+        { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 19, resetsAt: NOW - 60_000 },
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 50, resetsAt: NOW + 6 * 86_400_000 },
+      ],
+    };
+    const claudeOnlyPools = pickPluginEngineQuotaPools(geminiExpiredUsage, NOW);
+    expect(claudeOnlyPools?.map((pool) => pool.label)).toEqual(['Claude & GPT']);
+    expect(pickActivePluginEngineQuotaPool(geminiExpiredUsage, claudeOnlyPools, models, 'gemini-4-neon', NOW)).toBeNull();
+    expect(pickActivePluginEngineQuotaPool(geminiExpiredUsage, claudeOnlyPools, [models[0]!], null, NOW)).toBeNull();
+    expect(pickActivePluginEngineQuotaPool(geminiExpiredUsage, claudeOnlyPools, models, null, NOW)).toBeNull();
+    expect(pickActivePluginEngineQuotaPool(geminiExpiredUsage, claudeOnlyPools, models, 'claude-opus-4-6', NOW)?.label).toBe('Claude & GPT');
+
+    // NaN / non-positive resetsAt on an exhausted window never produces a bogus recovery time,
+    // and fractional remaining that rounds to 0% stays calm ('normal').
+    const edgeUsage: PluginQuotaSnapshot = {
+      updatedAt: NOW,
+      windows: [
+        { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 0.4, resetsAt: NOW + 3 * 86_400_000 },
+        { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 50, resetsAt: NOW + 6 * 86_400_000 },
+        { label: 'Claude and GPT models · 5h', windowMinutes: 300, remainingPercent: 0, resetsAt: Number.NaN },
+      ],
+    };
+    const edgePools = pickPluginEngineQuotaPools(edgeUsage, NOW);
+    expect(edgePools?.[0]).toMatchObject({ label: 'Gemini', remaining: 0, level: 'normal' });
+    expect(edgePools?.[1]?.overview.limited).toBe(true);
+    expect(edgePools?.[1]?.overview.exhaustedWindow?.label).toBe('Claude and GPT models · 5h');
+    expect(edgePools?.[1]?.overview.recoveryResetsAt).toBeNull();
+
     expect(pickPluginEngineQuotaPools({ updatedAt: NOW, windows: [
       { label: 'Weekly', windowMinutes: 10080, remainingPercent: 70, resetsAt: NOW + 86_400_000 },
     ] }, NOW)).toBeNull();
+  });
+
+  it('uses only the focused model’s applicable windows in its matched pool', () => {
+    const weekly = { label: 'Gemini Models · weekly', remainingPercent: 75 };
+    const proOnly = { label: 'Gemini Models · 5h', remainingPercent: 0, models: ['gemini-pro'] };
+    const otherPool = { label: 'Claude and GPT models · weekly', remainingPercent: 19, models: ['gemini-pro', 'claude-opus'] };
+    const usage = { updatedAt: NOW, windows: [weekly, proOnly, otherPool] };
+    const pools = pickPluginEngineQuotaPools(usage, NOW);
+    const flash = { id: 'gemini-flash' };
+    const pro = { id: 'gemini-pro' };
+
+    expect(matchPluginEngineQuotaPool(usage, pools, flash, NOW)).toMatchObject({
+      label: 'Gemini', remaining: 75, level: 'normal', overview: { limited: false, liveWindows: [weekly] },
+    });
+    expect(pickActivePluginEngineQuotaPool(usage, pools, [pro, flash], flash.id, NOW)).toMatchObject({
+      label: 'Gemini', remaining: 75, overview: { limited: false, liveWindows: [weekly] },
+    });
+    expect(pickActivePluginEngineQuotaPool(usage, pools, [pro, flash], null, NOW)).toMatchObject({
+      label: 'Gemini', remaining: 75, overview: { limited: true, liveWindows: [proOnly, weekly] },
+    });
   });
 });

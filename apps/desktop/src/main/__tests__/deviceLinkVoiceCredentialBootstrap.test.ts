@@ -167,8 +167,10 @@ function providerRecoveryHarness() {
     providerShareDirectTargetActive: (target: string) => activeDirectTargets.has(target),
     revokedByRemote: revoked, readDeviceLinkSettings: () => ({ disabledControlDeviceIds: disabled }),
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,
+    isDelegatedToLiveDaemon: () => false, daemonEdgeState: null,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
+    clearPeerUntrustedTransport: () => {},
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },
     peerRestartTracker: { noteRecovered: () => {}, noteRestarting: () => {}, noteTerminallyClosed: () => {}, noteAuthorized: () => {} },
     primaryPeerRestartObserver: { observeFrame: () => {}, onPeerStreamAccepted: () => {}, onPeerRouteStateChanged: () => {}, onDisconnected: () => {} },
@@ -324,6 +326,7 @@ if (!modernTopicCapabilities) throw new Error('Missing production constant: MODE
 const inboundDispatch = new Script(ts.transpileModule([
   modernTopicCapabilities.getText(dispatchSource),
   productionFunction(dispatchSource, 'sanitizeControllerCapabilities'),
+  productionFunction(dispatchSource, 'sameAccountCapabilities'),
   productionFunction(dispatchSource, 'handleLinkOpen'),
   'handleLinkOpen;',
 ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText);
@@ -435,6 +438,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
     CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1: deviceLink.CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
     CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1: deviceLink.CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
     CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1: deviceLink.CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+    CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1: deviceLink.CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
     app: { getVersion: () => 'test' }, computeAllowlistHash: () => 'test', LEGACY_TOPIC: registry.LEGACY_TOPIC,
     markControllerLinkActive: noOp, syncForwarding: noOp, flushRemoteInvokeResultOutbox: noOp,
     flushMakerEventBatchesFor: noOp, drainOfflinePushQueueTo: noOp,
@@ -533,6 +537,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     // 验证恢复事件是否交给该 peer 的调度器。不是双机故障恢复的端到端验收。
     const callbacks: Array<(peer: string, streamId: string) => void> = [];
     const replayActiveSubscriptions = vi.fn();
+    const clearPeerUntrustedTransport = vi.fn();
     const broadcast = vi.fn();
     const sharedHostStreams = new Map<string, { streamId: string; epoch: number }>();
     if (sameStream) sharedHostStreams.set(peer, { streamId: 'accepted-stream', epoch: 1 });
@@ -542,6 +547,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       parseSharedTaskPeer,
       shortDeviceRef,
       replayActiveSubscriptions,
+      clearPeerUntrustedTransport,
       sharedHostStreams,
       sharedHostSourceEpoch: 1,
       presenceOnlineByDevice: new Map(),
@@ -554,6 +560,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     expect(replayActiveSubscriptions).not.toHaveBeenCalled();
 
     callbacks[0](peer, 'accepted-stream');
+    expect(clearPeerUntrustedTransport).toHaveBeenCalledExactlyOnceWith(peer);
     // #11120: even the same stream can have a gap with a tokenless completion.
     // Run the actual acceptance callback and verify notification precedes replay.
     if (parseSharedTaskPeer(peer)?.role === 'host') {
@@ -596,6 +603,8 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       requiresSessionLink, openRemoteLink: (peer: string) => open(a.client, peer),
       DeviceLinkError, DL_SUBSCRIBE_CHANNEL, deviceName: () => 'Desktop A',
       CONTROLLER_CAPABILITIES: [], responsivenessTracker: null,
+      daemonOutboundLinks: new Set<string>(), isDelegatedToLiveDaemon: () => false,
+      invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: null }),
     });
     const remoteSubscribe = remoteSubscribeEntry.runInContext(a.context) as
       (peer: string, topics: string[]) => Promise<InvokeResultPayload>;
@@ -624,6 +633,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
 
       Object.assign(a.context, {
         replayActiveSubscriptions: scheduler.replay, DEVICE_LINK_PUSH, broadcast: vi.fn(),
+        clearPeerUntrustedTransport: () => {},
         parseSharedTaskPeer, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
       });
       inboundAcceptedRegistration.runInContext(a.context);
@@ -732,13 +742,25 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     const dispatch = readFileSync(resolve(mainRoot, 'device-link/dispatch.ts'), 'utf8')
       .replace(/\r\n/g, '\n');
 
-    const presenceHandler = deviceLinkHost.indexOf('client.onPresenceChanged');
+    // The presence callback is now a shared handler so the daemon inbound
+    // subscription path and the direct client path both use it. Assert the
+    // registration points at that handler and the handler itself applies the
+    // authoritative display name.
+    expect(deviceLinkHost).toContain('client.onPresenceChanged(handlePresenceEvent);');
+    const handlerStart = deviceLinkHost.indexOf(
+      'const handlePresenceEvent = (received: PresenceSnapshot): void => {',
+    );
+    const handlerEnd = deviceLinkHost.indexOf(
+      'onIncomingPresence = handlePresenceEvent;',
+      handlerStart,
+    );
     const applyPresenceName = deviceLinkHost.indexOf(
       'noteControllerDisplayName(snap.deviceId, snap.deviceName,',
-      presenceHandler,
     );
-    expect(presenceHandler).toBeGreaterThanOrEqual(0);
-    expect(applyPresenceName).toBeGreaterThan(presenceHandler);
+    expect(handlerStart).toBeGreaterThanOrEqual(0);
+    expect(handlerEnd).toBeGreaterThan(handlerStart);
+    expect(applyPresenceName).toBeGreaterThan(handlerStart);
+    expect(applyPresenceName).toBeLessThan(handlerEnd);
     const nameUpdater = deviceLinkHost.slice(
       deviceLinkHost.indexOf('export function noteControllerDisplayName('),
       deviceLinkHost.indexOf('async function readSshAccessDeviceDirectory('),

@@ -1,3 +1,4 @@
+export { parseModelAccessExchangeRate } from './modelAccessExchangeRate.js';
 export { parseModelDisplayPricing, type ModelDisplayPricing, type ModelDisplayPricingSummary, type SummaryQuote } from './modelDisplayPricing.js';
 export { compactModelDisplayName } from './compactModelName.js';
 export { providerProtocolCandidates, type ProviderProtocolCandidate } from './providerProtocolProbe.js';
@@ -350,7 +351,7 @@ export type { ProviderModelRecord } from "./providerModelCatalog.js";
 export { providerEndpointBindings, bindProviderEndpoint, bindProviderPresetRuntime, canonicalProviderEndpoint } from "./providerEndpointTemplate.js";
 
 export { providerSetupLink } from './providerSetupLinks.js';
-export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract } from './providerPresetOAuth.js';
+export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract, githubCopilotOAuth, githubCopilotDomain, githubCopilotEnterpriseRuntimes, normalizeGitHubEnterpriseDomain } from './providerPresetOAuth.js';
 
 export { alignModelApiRoute, providerWireProtocolForApi, providerBaseUrlForApi } from "./providerInterfaceRoutes.js";
 
@@ -366,3 +367,6 @@ export {
 
 export { xaiAccountKey, effectiveSubscriptionAccountKeys, sameSubscriptionAccounts, subscriptionAccountsWithin, sameRunLocationProvider, duplicateSubscriptionProviders, subscriptionModelsCoveredBy, listedSourceFolds, effectiveRunLocation, RUN_LOCATION_LOCAL } from './subscriptionIdentity.js';
 export type { ListedSourceComputer, ListedSourceRef, ListedSourcesInput, ListedSourceFolds } from './subscriptionIdentity.js';
+
+// 账号级供应商清单与「供应商 × 电脑」使用方式表:格式、生效规则、修改怎么套到最新的值上。
+export * from './providerUse.js';

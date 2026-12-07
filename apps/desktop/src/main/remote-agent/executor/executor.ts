@@ -234,6 +234,11 @@ export class RemoteExecutor {
     return this.shell.stopBackgroundTask(taskId);
   }
 
+  /** 本执行器后台命令(运行中或已结束、尚未清理)的输出文件；不属于本执行器时返回 undefined。 */
+  findBackgroundTaskOutputFile(taskId: string): string | undefined {
+    return this.shell.findBackgroundTaskOutputFile(taskId);
+  }
+
   /** 远端重连后需同步给模型的本机后台命令摘要。 */
   listLocalBackgroundJobsForReconnectNotice(): LocalBackgroundJobReconnectSummary[] {
     return this.shell.listLocalBackgroundJobsForReconnectNotice();
@@ -250,7 +255,7 @@ export class RemoteExecutor {
    * 分享凭证卡；Git 命令核实后可免凭证确认，普通上限仍要批准时先用普通卡。上限本就放行、没有确认
    * 通道、任务已结束或用户没有允许时返回 false。
    */
-  async confirm(action: ExecutorAction, signal?: AbortSignal): Promise<boolean> {
+  async confirm(action: ExecutorAction, signal?: AbortSignal, onPrompt?: () => void): Promise<boolean> {
     const confirm = this.opts.confirm;
     if (this.closed || signal?.aborted || !confirm) return false;
     const credential = this.gate.needsCredentialConsent(action);
@@ -284,10 +289,10 @@ export class RemoteExecutor {
       onAbort = () => { settle(); resolve(false); };
       confirmationSignal.addEventListener('abort', onAbort, { once: true });
     });
-    const ask = (credential: boolean) => Promise.race([
-      confirm(action, confirmationSignal, credential).catch(() => false),
-      aborted,
-    ]);
+    const ask = (credential: boolean) => {
+      onPrompt?.();
+      return Promise.race([confirm(action, confirmationSignal, credential).catch(() => false), aborted]);
+    };
     const isApproved = (answer: ExecutorConfirmation) => isCurrent() && (answer === true || answer === 'session');
     try {
       if (previous) await Promise.race([previous, aborted]);
@@ -621,9 +626,13 @@ export class RemoteExecutor {
     const cwd = await this.shell.resolveCwd();
     await this.authorizeTool({ kind: 'exec', command, cwd }, signal);
     const timeout = optionalNumber(args, 'timeout');
+    // Agent 给命令写的一句话说明:后台任务列表用它当标题,命令原文另行保留。
+    const label = typeof args.description === 'string' && args.description.trim()
+      ? args.description.trim()
+      : undefined;
     try {
       const result = args.run_in_background === true
-        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout)
+        ? await this.shell.startBackground(command, cwd, startedEpoch, timeout, label)
         : await this.shell.run(command, cwd, timeout, signal);
       return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
     } finally {

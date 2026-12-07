@@ -16,27 +16,7 @@ import {
   type ThemeColors,
 } from '@/theme/tokens';
 
-// WCAG 2.1 对比度工具 —— 仅用于本文件 CTA 契约断言(sRGB 相对亮度法)。
-function hexToRgb(hex: string): [number, number, number] {
-  const h = hex.replace('#', '');
-  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
-  const n = parseInt(full, 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-function channel(c: number): number {
-  const s = c / 255;
-  return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-}
-function luminance(hex: string): number {
-  const [r, g, b] = hexToRgb(hex);
-  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
-}
-function contrastRatio(fg: string, bg: string): number {
-  const l1 = luminance(fg);
-  const l2 = luminance(bg);
-  const [hi, lo] = l1 >= l2 ? [l1, l2] : [l2, l1];
-  return (hi + 0.05) / (lo + 0.05);
-}
+import { contrastRatio, hexToRgb } from './wallpaperContrast';
 
 describe('theme tokens', () => {
   // P1-6: validate the optional status palette on every neutral surface that
@@ -56,10 +36,9 @@ describe('theme tokens', () => {
     }
   });
 
-  // P2-5: the home avatar ring is the one registered mobile status gradient (DESIGN.md §2).
-  // Its core stop must stay the semantic ink so the ring keeps reading as that state; the
-  // other stops need graphic contrast (WCAG 1.4.11, 3:1) on the toolbar and drawer surfaces,
-  // and the friendly palette must stay in the blue / orange families instead of green / red.
+  // Owner-approved full-bleed avatar (2026-12-07, DESIGN.md §2): offline stays frameless monochrome,
+  // connecting / reconnecting pairs monochrome with Desktop Stop's 8-hue comet spectrum (orange family
+  // anchored on warningFg in friendly mode), and connected restores full color with zero persistent ring.
   it('home avatar ring stops stay anchored to status inks, legible and color-blind safe', () => {
     const hue = (hex: string) => {
       const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
@@ -72,33 +51,32 @@ describe('theme tokens', () => {
       for (const friendly of [false, true]) {
         const inks = resolveThemeColors(mode, friendly);
         const ring = resolveHomeAvatarRingPalette(mode, friendly);
-        expect(ring.connected.core).toBe(inks.statusDone);
-        expect(ring.connecting.core).toBe(inks.warningFg);
-        expect(ring.sheen.opacity).toBeGreaterThan(0);
-        expect(ring.sheen.opacity).toBeLessThanOrEqual(1);
-        for (const [state, stops] of Object.entries({ connected: ring.connected, connecting: ring.connecting })) {
-          expect(new Set(Object.values(stops)).size, `${mode} ${state}`).toBe(4);
-          for (const stop of [stops.deep, stops.mid, stops.highlight]) {
+        expect(ring.comet.rimOpacity).toBeGreaterThan(0);
+        expect(ring.comet.rimOpacity).toBeLessThanOrEqual(1);
+        expect(ring.comet.washOpacity).toBeGreaterThan(0);
+        expect(ring.comet.washOpacity).toBeLessThanOrEqual(1);
+        if (friendly) {
+          expect(ring.comet.spectrum).toContain(inks.warningFg);
+          for (const stop of ring.comet.spectrum) {
+            expect(hue(stop), `${mode} friendly comet ${stop}`).toBeGreaterThanOrEqual(25);
+            expect(hue(stop), `${mode} friendly comet ${stop}`).toBeLessThanOrEqual(55);
             for (const surface of [inks.surface, inks.surfaceElevated]) {
-              expect(contrastRatio(stop, surface), `${mode} ${state} ${stop}`).toBeGreaterThanOrEqual(3);
+              expect(contrastRatio(stop, surface), `${mode} friendly comet ${stop}`).toBeGreaterThanOrEqual(3);
             }
           }
-          if (!friendly) continue;
-          const [low, high] = state === 'connected' ? [190, 230] : [25, 55];
-          for (const stop of Object.values(stops)) {
-            expect(hue(stop), `${mode} friendly ${state} ${stop}`).toBeGreaterThanOrEqual(low);
-            expect(hue(stop), `${mode} friendly ${state} ${stop}`).toBeLessThanOrEqual(high);
-          }
+        } else {
+          expect(ring.comet.spectrum).toHaveLength(8);
         }
       }
     }
     for (const geometry of Object.values(homeAvatarRingGeometry)) {
-      expect(Object.values(iconStroke)).toContain(geometry.stroke);
-      expect(geometry.inset).toBe(geometry.stroke + geometry.gap);
-      expect(geometry.gap).toBeGreaterThanOrEqual(1.75);
-      // The sheen arc stays inside the ring band, so neither layer clips the avatar edge.
-      expect(geometry.sheenOffset + geometry.sheenStroke / 2).toBeLessThanOrEqual(geometry.stroke / 2);
-      expect(geometry.sheenOffset - geometry.sheenStroke / 2).toBeGreaterThanOrEqual(-geometry.stroke / 2);
+      expect(geometry.inset).toBe(0);
+      expect(geometry.cometRim).toBeGreaterThan(0);
+    }
+    for (const colors of [lightColors, darkColors]) {
+      expect(colors.avatarMonochromeDesaturate).toBe('#808080');
+      expect(colors.avatarMonochromePhotoVeil).toMatch(/^rgba\(/);
+      expect(colors.avatarMonochromeMonogramVeil).toMatch(/^rgba\(/);
     }
   });
 
@@ -120,6 +98,7 @@ describe('theme tokens', () => {
 
   it('语义动效例外与 DESIGN.md §14.4 保持一致', () => {
     expect(motionDuration.spinnerCycle).toBe(1000);
+    expect(motionDuration.homeAvatarBeamCycle).toBe(3400);
     expect(motionDuration.sidebarTitleMarqueePerViewport).toBe(2400);
   });
 

@@ -91,21 +91,24 @@ describe('remote schedule binding badges', () => {
         <Badge deviceId="A" />
       </>,
     );
-    expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
     expect(ensure).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
     await act(async () => {
       await refreshRemoteDeviceSessions('A', undefined, { scope: 'schedule' });
     });
-    expect(screen.getAllByRole('img')).toHaveLength(3);
+    expect(screen.getAllByRole('button')).toHaveLength(3);
     expect(
       invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list'),
     ).toHaveLength(1);
     expect(remoteProjectsStore.getSessionScheduleBindings('B', 'task')).toEqual([]);
-    fireEvent.click(screen.getAllByRole('img')[0]);
-    expect(navigate).not.toHaveBeenCalled();
+    // 远程任务的自动化跳转至统一自动化页并锁定目标设备与 scheduleId。
+    window.location.hash = '#/cc-agent/session/task';
+    fireEvent.click(screen.getAllByRole('button')[0]);
+    expect(navigate).toHaveBeenCalledWith('/cc-agent/scheduled?device=A&focus=remote');
+    navigate.mockClear();
     rerender(<Badge deviceId="B" />);
-    expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
     rerender(<Badge />);
     fireEvent.click(screen.getByRole('button'));
     expect(navigate).toHaveBeenCalledWith('/cc-agent/scheduled?focus=local');

@@ -672,4 +672,70 @@ describe('terminate ownership validation', () => {
     ).toThrow('NOT_FOUND');
     expect(kill).not.toHaveBeenCalled();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：PROCESS_MONITOR_TERMINATE_CHANNEL 放行经 NodeService utility 形态
+  //   与活体 ACP 登记双重核验的任务树终止(含冻结与多级后代清理),同时拒绝未登记的共享插件 worker
+  //   与命令行形态不匹配的假登记。
+  // - Bug／规则依据：electron-security-and-process-boundaries.md §1(不信任 renderer pid)与
+  //   process-monitor 终止安全边界。
+  // - 现有覆盖缺口：ipc.test 此前仅验证带内置二进制 marker 的 claude/codex 终止路径。
+  // - 最小失败输入：同命令行形态的已登记 ACP harness 与未登记共享 worker,及非 utility 命令行的假 ACP 登记。
+  // - tier：unit(同步扫描与 signal 函数注入)。
+  it('terminates verified ACP task-host trees and rejects unregistered shared plugin workers or mismatched command lines', () => {
+    const nodeServiceCmd =
+      '/applications/cindy.app/contents/frameworks/electron helper --type=utility --utility-sub-type=node.mojom.nodeservice';
+    const acpRows = [
+      osRow({ pid: 980, ppid: SELF_PID, cmdLineLower: nodeServiceCmd }),
+      osRow({ pid: 981, ppid: 980, cmdLineLower: '/users/me/.local/bin/agy acp' }),
+      osRow({ pid: 982, ppid: 981, cmdLineLower: 'node vitest' }),
+      osRow({ pid: 985, ppid: SELF_PID, cmdLineLower: nodeServiceCmd }), // 未登记共享插件 worker
+      osRow({ pid: 986, ppid: SELF_PID, cmdLineLower: '/usr/bin/not-electron-utility' }),
+    ];
+    const signal = vi.fn();
+    let scanCount = 0;
+    register({
+      scanOsProcessesSync: vi.fn(() => {
+        scanCount += 1;
+        const rows =
+          scanCount === 1
+            ? acpRows
+            : acpRows.map((candidate) => ({ ...candidate, state: 'T' }));
+        return { rows, childrenByParent: buildChildrenByParent(rows) };
+      }),
+      classify: () => null,
+      resolveAgentProcessRegistration: (pid) => {
+        if (pid === 980 || pid === 986) {
+          return { kind: 'acp', role: 'task-host', sessionId: 'sess-1', label: 'Antigravity', instanceId: `gen:${pid}` };
+        }
+        return null;
+      },
+      signalProcess: signal,
+    });
+
+    // 未登记共享插件 worker 必须拒绝
+    expect(() =>
+      handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)({ sender: fakeSender() }, terminateRequest(985, 'gen:985')),
+    ).toThrow('NOT_FOUND');
+    // 命令行不是 NodeService utility 即使有登记也必须拒绝
+    expect(() =>
+      handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)({ sender: fakeSender() }, terminateRequest(986, 'gen:986')),
+    ).toThrow('NOT_FOUND');
+    expect(signal).not.toHaveBeenCalled();
+
+    scanCount = 0;
+    const result = handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)(
+      { sender: fakeSender() },
+      terminateRequest(980, 'gen:980'),
+    );
+    expect(result).toEqual({ pid: 980, kind: 'acp' });
+    expect(signal.mock.calls).toEqual([
+      [980, 'SIGSTOP'],
+      [981, 'SIGSTOP'],
+      [982, 'SIGSTOP'],
+      [982, 'SIGKILL'],
+      [981, 'SIGKILL'],
+      [980, 'SIGKILL'],
+    ]);
+  });
 });

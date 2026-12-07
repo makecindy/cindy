@@ -28,6 +28,7 @@ import {
   getSidebarFilterChangeSnapshot,
   loadCreators,
   loadHideAutomations,
+  loadHideIm,
   loadHideTaskCreated,
   loadLastActivity,
   loadProjects,
@@ -86,7 +87,7 @@ export function buildAgentIslandRemoteSessionInputs(
     const deviceId = session.deviceLinkDeviceId;
     // Archived tasks stay in history, but the island must forget them: a turn closed before
     // its terminal event leaves a truncation error behind that outlives the archive (#13473).
-    if (session.status === 'archived') continue;
+    if (session.status === 'archived' || isOrcaWorkerSession(session) || session.orcaLeadSessionId) continue;
     // `connecting` rows are cached/unverified (cold start, relay reconnect): their retained
     // activity may be stale, so it must not be presented as live in the island.
     const status = session.deviceLinkConnectionStatus;
@@ -139,6 +140,7 @@ export function buildAgentIslandSidebarVisibilityInput(
     knownSessionIds,
     fallbackRules: {
       hideAutomations: context.rules.hideAutomations,
+      hideIm: context.rules.hideIm === true,
       hideTaskCreated: context.rules.hideTaskCreated,
       hideTeammates: context.rules.creators === 'none',
     },
@@ -257,6 +259,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
       rules: {
         mode: taskListMode,
         hideAutomations: loadHideAutomations(taskListMode),
+        hideIm: loadHideIm(taskListMode),
         hideTaskCreated: loadHideTaskCreated(taskListMode),
         creators: normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions),
         projects: loadProjects(ownerId, taskListMode),

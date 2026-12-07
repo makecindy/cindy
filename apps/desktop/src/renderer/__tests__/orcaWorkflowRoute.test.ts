@@ -204,7 +204,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     // legacy /orca 路由(orcaMode)必须先被 `!orcaMode &&` 短路掉,否则它也会去跑项目
     // 策略查询并订阅刷新。
     expect(sessionViewSource).toContain(
-      'const collabPolicyEligible = !orcaMode && !botChatIdentity && collabEntry.eligible;',
+      'const collabPolicyEligible =\n    !orcaMode && (!botChatIdentity || canStartCollabFromBotChat) && collabEntry.eligible;',
     );
     expect(sessionViewSource).toContain('resolveCollabEntryPolicy({');
   });
@@ -298,8 +298,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('maps manual collaboration start failures through i18n instead of raw IPC messages', () => {
-    expect(sessionViewSource).toContain('getCollaborationStartErrorMessage(err, t, {');
-    expect(sessionViewSource).toContain('remoteDevice: Boolean(remoteDeviceId)');
+    expect(sessionViewSource).toContain('toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(remoteDeviceId)))');
     expect(sessionViewSource).not.toContain("ipcError?.message ?? t('newChat.collaboration.startFailed'");
   });
 
@@ -381,7 +380,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(sessionViewSource).not.toContain(
       "session ? session.agentKind === 'pi' || subagentRunsPresent : undefined",
     );
-    expect(mainLayoutSource).toContain('const declareRightSidebarSessionId = useCallback');
+    expect(mainLayoutSource).toContain('const declareRightSidebarSessionId = useStableCallback');
     expect(mainLayoutSource).toContain('const nextCollapsed = hasInitialCollapsed');
     expect(mainLayoutSource).toContain('setIsRightSidebarCollapsed(nextCollapsed);');
     expect(mainLayoutSource).toContain('writeCollapsedFor(sessionId, nextCollapsed);');

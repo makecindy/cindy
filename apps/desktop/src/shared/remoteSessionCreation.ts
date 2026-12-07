@@ -13,6 +13,11 @@ export const remoteSessionCreationSchema = z.object({
   baseRef: z.string().trim().min(1).max(1024).optional(),
   agentKind: z.enum(['claude-code', 'codex', 'pi', 'acp']).optional(),
   model: z.string().min(1).max(512).optional(),
+  /**
+   * Custom route / model group id on the destination computer.
+   * Sent only to hosts that advertise `ordinaryCreateModelGroup: 1`: older hosts reject unknown keys.
+   */
+  modelGroup: z.string().trim().min(1).max(64).optional(),
   /** Plugin engine provider id (`acp-plugin:...`) when `agentKind === 'acp'`. */
   providerId: z.string().trim().min(1).max(256).optional(),
   effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']).optional(),
@@ -43,6 +48,7 @@ export interface RemoteSessionCreated {
   /** Computer providing the task's model; null = the task computer itself. Absent from older hosts. */
   agentDeviceId?: string | null;
   model: string;
+  modelGroup?: string;
   providerId: string | null;
   effort: RemoteSessionCreation['effort'] | null;
   fastMode: boolean | 'ultrafast';

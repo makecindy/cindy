@@ -3,6 +3,8 @@ import type { AgentEvent, InteractionRequest } from '@cindy/maker-core';
 import { DEFAULT_TOOL_ROW_WORDING } from '@cindy/maker-shared/message-presentation';
 import { DEFAULT_AGENT_ISLAND_STRINGS } from '../../../shared/agentIsland.js';
 import { buildMenubarActivities } from '../../menubar/activity.js';
+import { toSessionActivity } from '../sessionActivitySnapshot.js';
+import { resolveMobileSessionRightStatus } from '../../../../../mobile/src/session/sessionRightStatus';
 
 import {
   acknowledgeAgentIslandSessionRead,
@@ -22,6 +24,7 @@ import {
   buildAgentIslandTaskOverview,
   buildLocalAgentIslandTaskOverview,
   buildAllSessionActivitySnapshots,
+  readSessionActivityFlags,
   closeAgentIslandSessionPreservingUnread,
   completedReplySummary,
   createAgentIslandState,
@@ -832,7 +835,8 @@ describe('Agent Island display state', () => {
       type: 'error',
       source: 'codex',
       data: {
-        message: 'Reconnecting... 2/5',
+        message: 'Reconnecting... 2/5 (401 Missing bearer)',
+        errorStatus: 401,
         isTerminal: false,
         willRetry: true,
       },
@@ -845,15 +849,21 @@ describe('Agent Island display state', () => {
     applyAgentIslandEvent(state, { sessionId: 's1' }, {
       type: 'error',
       source: 'codex',
+      data: { message: '401 Missing bearer', errorStatus: 401, willRetry: true, retryAttempt: 3, maxRetries: 5 },
+    }, start + 260);
+    expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
+
+    applyAgentIslandEvent(state, { sessionId: 's1' }, {
+      type: 'error',
+      source: 'codex',
       data: {
         message: 'Waiting before another automatic retry',
         isTerminal: false,
         willRetry: true,
       },
     }, start + 275);
-    expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
     expect(buildAgentIslandDisplayState(state, start + 275).sessions[0]?.compactDetail)
-      .not.toContain('2/5');
+      .toBe('Retrying automatically');
 
     applyAgentIslandEvent(state, { sessionId: 's1' }, textDeltaEvent('继续处理'), start + 300);
     expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
@@ -878,6 +888,43 @@ describe('Agent Island display state', () => {
       'user:run tests',
       'assistant:我会先继续处理并完成。',
     ]);
+  });
+
+  // Unit, #15777: Island progress uses retry fields even without a legacy suffix.
+  // A background retry or status update cannot replace a foreground retry.
+  it('shows structured retry progress only for the foreground turn', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 's1', title: 'Task', agentKind: 'claude-code' };
+    const retry = {
+      type: 'error' as const,
+      data: { message: 'Upstream temporarily unavailable', willRetry: true, retryAttempt: 2, maxRetries: 3 },
+    };
+    expect(applyAgentIslandEvent(state, meta, { ...retry, turnScope: 'background' }, 1_000)).toBe(false);
+    expect(state.sessions.size).toBe(0);
+    applyAgentIslandUserPrompt(state, meta, 'Run tests', 1_010);
+    applyAgentIslandEvent(state, meta, retry, 1_020);
+    expect(buildAgentIslandDisplayState(state, 1_020).sessions[0]?.compactDetail)
+      .toBe('Retrying automatically · 2/3');
+    applyAgentIslandEvent(state, meta, { ...retry, turnScope: 'background' }, 1_021);
+    applyAgentIslandEvent(state, meta, { type: 'status', turnScope: 'background', data: { isRunning: true } }, 1_021);
+    applyAgentIslandEvent(state, meta, { type: 'status', data: { isRunning: true } }, 1_022);
+    expect(buildAgentIslandDisplayState(state, 1_022).sessions[0]?.detail)
+      .toBe('Retrying automatically · 2/3');
+    applyAgentIslandEvent(state, meta, {
+      ...retry, data: { ...retry.data, reason: 'upstream-overload', errorStatus: 529 },
+    }, 1_023);
+    expect(buildAgentIslandDisplayState(state, 1_023).sessions[0]?.detail)
+      .toBe('Model busy — retrying (2/3)…');
+    applyAgentIslandEvent(state, meta, {
+      ...retry, data: { ...retry.data, reason: 'terminal-rate-limit-retry', errorStatus: 429 },
+    }, 1_024);
+    expect(buildAgentIslandDisplayState(state, 1_024).sessions[0]?.detail)
+      .toBe('Rate limited — retrying (2/3)…');
+    applyAgentIslandEvent(state, meta, { type: 'thinking', data: { text: 'Resumed reasoning' } }, 1_025);
+    expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
+    applyAgentIslandEvent(state, meta, { type: 'error', data: { message: 'Failed', isTerminal: true } }, 1_026);
+    expect(applyAgentIslandEvent(state, meta, retry, 1_027)).toBe(false);
+    expect(state.sessions.get('s1')).toMatchObject({ phase: 'error', reconnectStatus: null });
   });
 
   it('keeps whitespace-only assistant deltas pending for the next visible delta', () => {
@@ -1846,6 +1893,7 @@ describe('Agent Island display state', () => {
   // Clearing them on done drops the session's waiting state (task dot, teammate status, phone).
   it.each([
     ['ask_user_question', askUserQuestionRequest('r1')],
+    ['plan_review', { kind: 'plan_review', requestId: 'r1', plan: '1. Ship feature' }],
     ['input_handoff', { kind: 'input_handoff', requestId: 'r1', detail: 'Sign in' }],
   ] as const)('keeps %s waiting after a successful done instead of completing', (kind, request) => {
     const state = createAgentIslandState();
@@ -2017,26 +2065,61 @@ describe('Agent Island display state', () => {
     expect(display.currentSessionId).toBe('ask');
   });
 
-  it('clears a permission prompt when a Claude Code tool_use starts with a matching id', () => {
-    const state = createAgentIslandState();
-    applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, permissionRequest('toolu_claude_123'), 1_000);
-
-    applyAgentIslandEvent(
-      state,
-      { sessionId: 'ask', title: 'Ask' },
-      {
+  // Unit regression: Claude Code does not guarantee that the assistant tool_use
+  // arrives before canUseTool. The previous permission-only test expected that
+  // matching ID to clear the request, causing a spinner on the unopened phone row.
+  // Exercise the real state -> relay snapshot -> phone row projection with no
+  // locally loaded interactions; only dismissal or a matching result settles it.
+  it.each([
+    { request: permissionRequest('toolu_claude_123'), name: 'Bash', input: { command: 'pnpm test' } },
+    { request: askUserQuestionRequest('toolu_claude_123'), name: 'AskUserQuestion', input: { questions: [{ question: 'Continue?', header: 'Question' }] } },
+    { request: { kind: 'plan_review', requestId: 'toolu_claude_123', plan: '1. Ship feature' } as const, name: 'ExitPlanMode', input: { plan: '1. Ship feature' } },
+  ])('keeps $request.kind awaiting across either Claude Code tool_use ordering until settled', ({ request, name, input }) => {
+    for (const requestFirst of [true, false]) {
+      const state = createAgentIslandState();
+      const meta = { sessionId: 'ask', title: 'Ask', agentKind: 'claude-code' };
+      const toolUse: AgentEvent = {
         type: 'tool_use',
         source: 'claude-code',
-        data: { id: 'toolu_claude_123', name: 'Bash', input: { command: 'pnpm test' } },
-      },
-      1_100,
-    );
+        data: { id: request.requestId, name, input },
+      };
+      if (requestFirst) {
+        applyAgentIslandInteractionRequest(state, meta, request, 1_000);
+        applyAgentIslandEvent(state, meta, toolUse, 1_100);
+      } else {
+        applyAgentIslandEvent(state, meta, toolUse, 1_000);
+        applyAgentIslandInteractionRequest(state, meta, request, 1_100);
+      }
 
-    const display = buildAgentIslandDisplayState(state, 1_150);
-    expect(display.sessions[0]).toMatchObject({
-      phase: 'running',
-      permissionAction: null,
-    });
+      const phoneStatus = () => {
+        const activity = toSessionActivity(buildAllSessionActivitySnapshots(state)[0]);
+        return resolveMobileSessionRightStatus({
+          livePhase: activity.phase,
+          liveAttention: activity.attention,
+          pendingInteractionCount: 0,
+          running: true,
+          scheduleUnreadCount: 0,
+        });
+      };
+      expect(buildAllSessionActivitySnapshots(state)[0]).toMatchObject({
+        phase: 'needs-interaction',
+        interactionKind: request.kind,
+      });
+      expect(phoneStatus()).toBe('awaiting');
+
+      // Both explicit dismissal and the tool_result fallback release the wait.
+      if (requestFirst) {
+        applyAgentIslandInteractionDismissed(state, meta.sessionId, request.requestId, 1_200);
+      } else {
+        applyAgentIslandEvent(state, meta, {
+          type: 'tool_result',
+          source: 'claude-code',
+          data: { toolUseIds: [request.requestId] },
+        }, 1_200);
+      }
+      expect(buildAllSessionActivitySnapshots(state)[0].phase).toBe('running');
+      expect(phoneStatus()).toBe('running');
+    }
   });
 
   it('dismisses only the visible interaction card when multiple sessions are pending', () => {
@@ -2745,7 +2828,7 @@ describe('Agent Island display state', () => {
     expect(display.sessions[0]?.phase).toBe('running');
   });
 
-  it('clears a pending permission when the matching tool starts', () => {
+  it('keeps a pending permission when the matching tool_use arrives', () => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'ask', title: 'Ask' }, statusEvent(true, 'Running'), 1_000);
     applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, permissionRequest('r1'), 1_100);
@@ -2753,11 +2836,11 @@ describe('Agent Island display state', () => {
     applyAgentIslandEvent(state, { sessionId: 'ask', title: 'Ask' }, toolUseEvent('r1'), 1_200);
     const display = buildAgentIslandDisplayState(state, 1_250);
 
-    expect(display.pillSnapshot.pendingInteractionCount).toBe(0);
+    expect(display.pillSnapshot.pendingInteractionCount).toBe(1);
     expect(display.sessions[0]).toMatchObject({
-      phase: 'running',
-      interactionKind: undefined,
-      permissionAction: null,
+      phase: 'needs-interaction',
+      interactionKind: 'permission',
+      permissionAction: { requestId: 'r1' },
     });
   });
 
@@ -2777,7 +2860,7 @@ describe('Agent Island display state', () => {
     });
   });
 
-  it('restores the previous pending permission action when the matching tool starts', () => {
+  it('keeps both pending permissions when a queued matching tool_use arrives', () => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'ask', title: 'Ask' }, statusEvent(true, 'Running'), 1_000);
     applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, permissionRequest('r1'), 1_100);
@@ -2786,13 +2869,17 @@ describe('Agent Island display state', () => {
     applyAgentIslandEvent(state, { sessionId: 'ask', title: 'Ask' }, toolUseEvent('r2'), 1_300);
     const display = buildAgentIslandDisplayState(state, 1_350);
 
-    expect(display.pillSnapshot.pendingInteractionCount).toBe(1);
     expect(display.sessions[0]).toMatchObject({
       phase: 'needs-interaction',
       interactionKind: 'permission',
       permissionAction: {
         requestId: 'r1',
       },
+    });
+    applyAgentIslandInteractionDismissed(state, 'ask', 'r1', 1_400);
+    expect(buildAgentIslandDisplayState(state, 1_450).sessions[0]).toMatchObject({
+      phase: 'needs-interaction',
+      permissionAction: { requestId: 'r2' },
     });
   });
 
@@ -2842,7 +2929,7 @@ describe('Agent Island display state', () => {
     });
   });
 
-  it('restores the queued permission detail when the first matching tool starts', () => {
+  it('keeps the current permission detail when its tool_use arrives', () => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'ask', title: 'Ask' }, statusEvent(true, 'Running'), 1_000);
     applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, {
@@ -2858,8 +2945,8 @@ describe('Agent Island display state', () => {
     const display = buildAgentIslandDisplayState(state, 1_350);
 
     expect(display.sessions[0]).toMatchObject({
-      permissionAction: { requestId: 'r2' },
-      detail: '代码检查 · $ pnpm lint',
+      permissionAction: { requestId: 'r1' },
+      detail: '运行测试 · $ pnpm test',
     });
   });
 
@@ -2959,6 +3046,17 @@ describe('Agent Island error read semantics (已读以 App 内真实展示为准
     expect(acknowledgeAgentIslandSessionRead(state, 'err', 3_200, { source: 'explicit' })).toBe('cleared');
     expect(state.remoteUnreadTerminals.has('err')).toBe(false);
     expect(state.sessions.get('err')?.unread).toBe(false);
+  });
+
+  it('reads requested sidebar flags and retained unread terminals without inspecting chat previews', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandEvent(state, { sessionId: 'earlier' }, terminalErrorEvent('failure'), 2_000);
+    buildAgentIslandDisplayState(state, 2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 1);
+    applyAgentIslandUserPrompt(state, { sessionId: 'live' }, 'prompt', 3_000);
+    Object.defineProperty(state.sessions.get('live')!, 'messagePreview', { get() { throw new Error('preview read'); } });
+    expect(readSessionActivityFlags(state, ['live', 'earlier', 'absent'])).toEqual(new Map([
+      ['live', { phase: 'running', attention: false }], ['earlier', { phase: 'error', attention: true }],
+    ]));
   });
 
   it('keeps a ledger-only unread error through a fresh running turn and App badge mirror', () => {

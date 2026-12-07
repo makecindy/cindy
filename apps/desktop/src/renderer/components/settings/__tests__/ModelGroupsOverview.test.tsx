@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-// 2026-11-13 主人试用反馈：关系图里的来源只在被选中过之后才显示余量，同一个订阅账号的其它来源一片空白。
+// 2026-11-13 产品试用反馈：关系图里的来源只在被选中过之后才显示余量，同一个订阅账号的其它来源一片空白。
 // 余量现在来自打开总览时只看不选的解析(与「试一下」同一份)，从没被选中过的来源也要显示。
 // 真实入口：ModelGroupsOverview 渲染 + window.electronAPI.modelGroups 的 resolve / decisions。Tier: unit。
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -9,6 +9,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
 import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import { __testing as localGroups } from '@/features/provider-group/useLocalProviderGroups';
+import type { LocalProviderKeyChecks } from '../../../../shared/providerGroup';
 import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 
@@ -36,8 +38,15 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: ()
 vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({}) }));
 // 与真实 hook 一样返回稳定的函数(真实实现经 useCallback)。
 // 别的电脑上的来源：目录里那台电脑的供应商带着账号池(自己的电脑才有)，位置写它的 id。
-const namesOf = (candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
-  provider: candidate.agentDeviceId ? { subscriptionAccountPool: candidate.providerId } : undefined,
+const namesOf = (candidate: { agentKind?: string; model: string; providerId: string; agentDeviceId?: string }) => ({
+  provider: candidate.agentKind !== 'acp' && candidate.agentDeviceId ? { subscriptionAccountPool: candidate.providerId } : undefined,
+  pluginEngine: candidate.agentKind === 'acp'
+    ? {
+        providerId: candidate.providerId,
+        name: candidate.providerId,
+        ...(candidate.providerId.includes('antigravity') ? { accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] } } : {}),
+      }
+    : undefined,
   modelName: candidate.model, sourceName: candidate.providerId,
   sourceLabel: candidate.providerId, known: true, connected: true,
   ...(candidate.agentDeviceId ? { location: candidate.agentDeviceId } : {}),
@@ -307,6 +316,111 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     expect(onlyThere?.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBeNull();
   });
+
+  // 2026-12-04 用户要求(model-groups.md §3.5)：自己另一台电脑上声明了账号的插件引擎(如 Antigravity · Cindy's Mac mini)
+  // 也要把读得到的账号画在最右侧、与同指纹登录去重；未声明账号的插件引擎和别人分享来的不发账号池读取。
+  it('reads and draws accounts for own remote plugin engines that declare accounts, deduplicates by accountKey, and skips engines without accounts or shares', async () => {
+    const SHARE = 'share:22222222-2222-4222-8222-222222222222';
+    const AGY = 'acp-plugin:antigravity:agy';
+    const GROK = 'acp-plugin:grok:harness';
+    const agy = (agentDeviceId?: string) => ({ agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon', ...(agentDeviceId ? { agentDeviceId } : {}) }) as const;
+    const grok = (agentDeviceId: string) => ({ agentKind: 'acp', providerId: GROK, model: 'grok-4', agentDeviceId }) as const;
+    const routed = {
+      routes: [{
+        id: 'r-acp',
+        name: 'Plugin',
+        strategy: 'order',
+        candidates: [agy('cindy-mini'), agy('studio'), agy(SHARE), grok('cindy-mini')],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const pluginUsage = (remaining: number) => ({
+      plugin: {
+        windows: [{ label: 'Gemini', remainingPercent: remaining, resetsAt: Date.now() + 3_600_000, models: ['gemini-4-neon'] }],
+      },
+    });
+    const pluginAccount = (id: string, identity: string, accountKey: string, remaining: number) => ({
+      id, identity, accountKey, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0, usage: pluginUsage(remaining),
+    });
+    const remotePools: Record<string, unknown[]> = {
+      'cindy-mini': [
+        pluginAccount('acc-1', 'shared-agy@huang.co', 'plugin:antigravity:agy:fp-shared', 99),
+        pluginAccount('acc-2', 'mini-only@huang.co', 'plugin:antigravity:agy:fp-mini', 84),
+      ],
+      studio: [
+        pluginAccount('acc-studio', 'shared-agy@huang.co', 'plugin:antigravity:agy:fp-shared', 99),
+      ],
+    };
+    const invoke = vi.fn(async (deviceId: string, _channel: string, args: unknown[]) => {
+      const cmd = args[0] as { providerId?: string };
+      return remotePools[deviceId] && cmd?.providerId === AGY
+        ? { providerId: AGY, configured: true, strategy: 'expiring', accounts: remotePools[deviceId] }
+        : Promise.reject(new Error('not readable'));
+    });
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+
+    render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+
+    const accountCells = () => [...document.querySelectorAll('[data-model-group-node^="account:"]')].map((cell) => cell.getAttribute('data-model-group-node'));
+    await waitFor(() => expect(accountCells()).toEqual([
+      `account:cindy-mini\u0000${AGY}\u0000acc-1`,
+      `account:cindy-mini\u0000${AGY}\u0000acc-2`,
+    ]));
+    const miniOnly = [...document.querySelectorAll('[data-model-group-node^="account:"]')]
+      .find((cell) => cell.getAttribute('data-model-group-node') === `account:cindy-mini\u0000${AGY}\u0000acc-2`);
+    expect(miniOnly?.textContent).toMatch(/mini-only@huang\.co.*84%.*cindy-mini/);
+    // 只读了两台同账号电脑上声明了账号的 Antigravity；未声明账号的 Grok 与别人分享来的都不请求。
+    expect(invoke.mock.calls.map(([deviceId, , args]) => [deviceId, (args as [{ providerId: string }])[0].providerId]).sort())
+      .toEqual([['cindy-mini', AGY], ['studio', AGY]]);
+  });
+});
+
+// Unit via the real settings page. No pool knows this key. A generic unavailable
+// trace (including a 429) alone must never dim it, even in a Codex-only row.
+it('updates a standalone key in the map and route editor from all of its credential scopes', async () => {
+  const previous = config;
+  const candidate = { ...SOL, providerId: 'standalone' };
+  config = { routes: [{ ...config.routes[0]!, candidates: [candidate] }] };
+  localGroups.reset();
+  const token = beginProvidersRefresh();
+  commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providerOrder: [],
+    providers: [{ id: candidate.providerId, name: 'Fixture key', connected: true, models: {} } as ProviderView] });
+  const codex = { agent: 'codex', hold: 'QUOTA_EXCEEDED' } as const;
+  const pi = { agent: 'pi', hold: 'QUOTA_EXCEEDED' } as const;
+  let keyChecks: LocalProviderKeyChecks[] = [{ providerId: candidate.providerId, checks: [codex, pi] }];
+  let notify!: () => void;
+  const poolRead = vi.fn();
+  Object.assign(window, { electronAPI: {
+    providerGroup: { command: async () => ({ groups: {}, keyChecks }), onChanged: (fn: () => void) => { notify = fn; return () => {}; } },
+    subscriptionAccounts: { command: poolRead },
+    modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [{ ...candidate, why: 'unavailable', state: 'skipped' }] }) },
+  } });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+  try {
+    await screen.findByRole('button', { name: /billingRecovery/ });
+    expect(screen.getByTestId('model-groups-map').querySelector('path[stroke-dasharray]')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const row = detail.querySelector('[data-model-group-candidate="0"]')!;
+    expect(row.textContent).toContain('modelGroups.settings.billingRecovery');
+    expect(row.className).toContain('opacity-60');
+    for (const checks of [[codex, { agent: 'pi' } as const], []]) {
+      keyChecks = checks.length ? [{ providerId: candidate.providerId, checks }] : [];
+      await act(async () => notify());
+      expect(row.textContent).not.toContain('modelGroups.settings.billingRecovery');
+      expect(row.className).not.toContain('opacity-60');
+    }
+    expect(poolRead).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    localGroups.reset();
+    config = previous;
+    act(() => invalidateProvidersSnapshot());
+  }
 });
 
 // Tier: unit, #15304. A key's 429 can appear as unavailable, and the deadline of a
@@ -557,9 +671,19 @@ describe('ModelGroupsSection route edits', () => {
     }
   });
 
-  it('lets the same new name be saved again after a failed save', async () => {
+  it('supports inline header rename, cancels on Escape without leaving detail, and retries after a failed save', async () => {
     saveSpy.mockReset().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
     const detail = await openDetail();
+    // 点击页头标题进入原地编辑；按 Esc 取消不保存、也不退回列表。
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.name' }));
+    const firstInput = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
+    fireEvent.change(firstInput, { target: { value: 'Temp' } });
+    fireEvent.keyDown(firstInput, { key: 'Escape' });
+    expect(screen.getByTestId('model-group-route-detail')).toBeTruthy();
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // 重新点击标题输入新名字：首次保存失败后仍停留在输入框，可再次回车重试成功。
+    fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.name' }));
     const name = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
     fireEvent.change(name, { target: { value: 'Daily' } });
     fireEvent.keyDown(name, { key: 'Enter' });

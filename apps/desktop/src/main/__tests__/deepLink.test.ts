@@ -50,7 +50,7 @@ import {
   openMainWindowVoiceSettings,
   openMainWindowSession,
   openMainWindowPluginEngineSettings,
-  openMainWindowRemoteControlSettings,
+  openMainWindowDeviceManagement,
   setDeepLinkMainWindow,
   takePendingDeepLink,
   takePendingDeepLinkFromRenderer,
@@ -390,7 +390,7 @@ describe('internal main-window navigation', () => {
     }
   });
 
-  it.each(['providers', 'remote-control'] as const)('focuses the main window and routes settings to %s', (tab) => {
+  it.each(['providers', 'device-management'] as const)('focuses the main window and routes %s', (tab) => {
     const send = vi.fn();
     const mainWindow = {
       isDestroyed: () => false,
@@ -408,7 +408,7 @@ describe('internal main-window navigation', () => {
     };
     setDeepLinkMainWindow(mainWindow as unknown as BrowserWindow);
 
-    if (tab === 'remote-control') openMainWindowRemoteControlSettings();
+    if (tab === 'device-management') openMainWindowDeviceManagement();
     else openMainWindowVoiceSettings(tab);
 
     expect(mainWindow.show).toHaveBeenCalledOnce();
@@ -421,10 +421,10 @@ describe('internal main-window navigation', () => {
       expect(mainWindow.setAlwaysOnTop).toHaveBeenNthCalledWith(1, true);
       expect(mainWindow.setAlwaysOnTop).toHaveBeenNthCalledWith(2, false);
     }
-    expect(send).toHaveBeenCalledWith('deep-link:navigate', {
-      type: 'settings',
-      tab,
-    });
+    expect(send).toHaveBeenCalledWith(
+      'deep-link:navigate',
+      tab === 'device-management' ? { type: 'device-management' } : { type: 'settings', tab },
+    );
     setDeepLinkMainWindow(null);
   });
 });

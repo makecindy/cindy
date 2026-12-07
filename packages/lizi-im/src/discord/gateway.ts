@@ -40,7 +40,7 @@ export interface DiscordGatewayEvents {
 }
 
 export interface DiscordGateway {
-  connect(token: string): Promise<void>;
+  connect(token: string, beforeActivate?: () => void): Promise<void>;
   destroy(): Promise<void>;
   readonly client: Client | null;
   readonly appId: string;
@@ -122,6 +122,7 @@ export function connectedStatusForBotTag(botTag: string): IMStatus {
 class DiscordJsGateway implements DiscordGateway {
   #client: Client | null = null;
   #connectPromise: Promise<void> | null = null;
+  #pendingActivation: Client | null = null;
   #appId = '';
   #botTag = '';
   #dedup = createDedup(DEDUP_CAPACITY);
@@ -130,18 +131,18 @@ class DiscordJsGateway implements DiscordGateway {
   constructor(private readonly ev: DiscordGatewayEvents, private readonly options: DiscordGatewayOptions) {}
 
   get client(): Client | null {
-    return this.#client;
+    return this.#pendingActivation ? null : this.#client;
   }
 
   get appId(): string {
-    return this.#appId;
+    return this.#pendingActivation ? '' : this.#appId;
   }
 
   get botTag(): string {
-    return this.#botTag;
+    return this.#pendingActivation ? '' : this.#botTag;
   }
 
-  async connect(token: string): Promise<void> {
+  async connect(token: string, beforeActivate?: () => void): Promise<void> {
     if (this.#connectPromise) return this.#connectPromise;
     if (this.#client?.isReady()) return;
 
@@ -174,16 +175,30 @@ class DiscordJsGateway implements DiscordGateway {
       } }),
     });
     this.#client = client;
+    this.#pendingActivation = beforeActivate ? client : null;
     this.#dedup = createDedup(DEDUP_CAPACITY);
     this.#bindClient(client);
 
     const connectPromise = client
       .login(token)
-      .then(() => undefined)
-      .catch((error: unknown) => {
+      .then(() => {
+        if (!beforeActivate) return;
+        if (this.#client !== client) throw new Error('Discord Gateway connection changed');
+        // Login validates the candidate over the existing REST/Gateway path.
+        // The caller commits credentials synchronously before exposing this client.
+        beforeActivate();
+        this.#pendingActivation = null;
+        if (this.#botTag) this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
+      })
+      .catch(async (error: unknown) => {
         if (this.#client === client) {
-          this.ev.onStatus(mapDiscordLoginErrorToStatus(error));
-          this.#client = null;
+          if (beforeActivate) {
+            await this.destroy().catch(() => undefined);
+            if (!this.#client) this.ev.onStatus(mapDiscordLoginErrorToStatus(error));
+          } else {
+            this.ev.onStatus(mapDiscordLoginErrorToStatus(error));
+            this.#client = null;
+          }
         }
         throw error;
       })
@@ -200,6 +215,7 @@ class DiscordJsGateway implements DiscordGateway {
   async destroy(): Promise<void> {
     const client = this.#client;
     this.#client = null;
+    this.#pendingActivation = null;
     this.#connectPromise = null;
     this.#terminalGatewayCode = null;
     this.#appId = '';
@@ -215,11 +231,11 @@ class DiscordJsGateway implements DiscordGateway {
       this.#terminalGatewayCode = null;
       this.#appId = readyClient.application?.id ?? readyClient.user.id;
       this.#botTag = readyClient.user.tag;
-      this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
+      if (this.client === client) this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
     });
 
     client.on(Events.MessageCreate, (message) => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       if (message.author.id === client.user?.id || message.author.bot) return;
       const channelType = message.channel.type;
       if (channelType === ChannelType.DM) {
@@ -238,7 +254,7 @@ class DiscordJsGateway implements DiscordGateway {
     });
 
     client.on(Events.InteractionCreate, async (interaction) => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       if (!interaction.isButton()) return;
       try {
         await interaction.deferUpdate();
@@ -256,23 +272,23 @@ class DiscordJsGateway implements DiscordGateway {
       this.#handleClientError(client, `shard error shard=${shardId}`, error);
     });
     client.on(Events.ShardDisconnect, (event) => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       this.#terminalGatewayCode = event.code === 4004 || event.code === 4013 || event.code === 4014
         ? event.code : null;
       this.ev.onStatus(mapDiscordCloseCodeToStatus(event.code));
     });
     client.on(Events.ShardReconnecting, () => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       this.ev.onStatus(this.#terminalGatewayCode
         ? mapDiscordCloseCodeToStatus(this.#terminalGatewayCode)
         : { kind: 'connecting' });
     });
     client.on(Events.ShardResume, () => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
     });
     client.on(Events.ShardReady, () => {
-      if (this.#client !== client) return;
+      if (this.client !== client) return;
       this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
     });
   }

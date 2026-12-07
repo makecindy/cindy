@@ -1,4 +1,6 @@
 import { turnUsageAdmission } from '../usage/turnUsageAdmission.js';
+import { beginLocalCapacityBooking } from '../usage/subscriptionCapacityQuota.js';
+import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 import { observePluginEngineEvent } from '../maker-host/claude-session-background-activity.js';
 import { observeBotLearningEvent } from './botLearningFeedback.js';
 import { projectQuietScheduledOutput } from '../scheduler-host/silent-output.js';
@@ -68,11 +70,18 @@ export function handleSessionEvent(
     if (session.agentKind === 'acp') observePluginEngineEvent(session.id, prepared.event);
     return;
   }
+  const finishBooking = prepared.capacityGeneration !== undefined
+    && (event.type === 'done' || isTerminalTurnErrorEvent(event) || (
+      event.type === 'account_usage' && event.source === 'codex'
+      && (event.data as { type?: unknown } | undefined)?.type === 'codex/usage_receipt'
+    )) && admitUsage?.() !== false
+    ? beginLocalCapacityBooking(session.id, prepared.finalCapacityBooking, prepared.capacityGeneration)
+    : undefined;
   const delivery = deliverSessionEvent(deps, session, prepared, stream);
   const terminal = finishSessionTerminalEvent(deps, session, prepared, delivery);
   recordSessionEventSnapshots(session, prepared);
   const record = () => {
-    recordSessionClaudeTurnUsage(
+    const claudeBooking = recordSessionClaudeTurnUsage(
       deps,
       session,
       event,
@@ -80,12 +89,20 @@ export function handleSessionEvent(
       prepared.completedTurnWallClockMs,
       prepared.isContinuationBoundary,
     );
-    recordSessionCodexTurnUsage(deps, session, event, terminal.turnAssistantPersistId);
-    recordSessionPiTurnUsage(deps, session, event, terminal.turnAssistantPersistId);
+    const codexBooking = recordSessionCodexTurnUsage(deps, session, event, terminal.turnAssistantPersistId);
+    const piBooking = recordSessionPiTurnUsage(deps, session, event, terminal.turnAssistantPersistId);
     recordSessionAcpTurnUsage(session, event, terminal.turnAssistantPersistId);
+    const booking = claudeBooking ?? codexBooking ?? piBooking;
+    if (finishBooking) {
+      if (booking) void booking.then(finishBooking, finishBooking);
+      else finishBooking();
+    }
     deps.recordProviderPartyUsage?.(session, event);
   };
   if (admitUsage === undefined) record();
   else if (admitUsage()) turnUsageAdmission.run(admitUsage, record);
-  else observeUnbilledUsage?.();
+  else {
+    finishBooking?.();
+    observeUnbilledUsage?.();
+  }
 }

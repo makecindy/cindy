@@ -1,13 +1,13 @@
-import { ServerApiError, type ApiFetchOptions } from '../serverApiClient.desktop';
-import { skillhubApiFetch } from './hubApi';
+import { ServerApiError, type ApiFetchOptions } from '../serverApiClient';
 import { mapHubSkillInfoToDesktopInfo, type HubSkillInfoForDesktop } from './infoMapping';
 import { buildSkillhubSyncResponse, type SkillhubBatchDetailResponse, type SkillhubSyncRef } from './syncMapping';
-import { assertSkillhubVisibilityAllowed, assertSkillhubWriteAllowed } from './identityPolicy';
 import { registryService } from './registry';
 import { createLogger } from '../logger';
 import { skillhubCatalogKey, withSkillhubCatalogScope, type SkillhubCatalogScope } from '../../shared/skillhubCatalog';
 
 const SKILLHUB_SYNC_BATCH_SIZE = 100;
+/** Upper bound on concurrent batch-detail requests so one sync cannot fan out to the hub. */
+const SKILLHUB_SYNC_CONCURRENCY = 4;
 const HUB_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,127}$/;
 const log = createLogger('skillhub:marketService');
 
@@ -97,6 +97,10 @@ export interface SkillVisibilityUpdateResult {
  * Keeps broker URL construction, input normalization, and Hub-to-desktop DTO
  * mapping out of Electron IPC registration so it can be tested directly.
  */
+function rejectMarketWrite(): never {
+  throw new ServerApiError('UNSUPPORTED_CAPABILITY', 0, 'SkillHub market writes are not enabled');
+}
+
 export class SkillhubMarketService {
   private readonly fetch: SkillhubMarketFetcher;
   private readonly assertWriteAllowed: () => void | Promise<void>;
@@ -107,29 +111,34 @@ export class SkillhubMarketService {
     previousScope: SkillhubCatalogScope | undefined,
   ) => Promise<void>;
 
-  constructor(options: SkillhubMarketServiceOptions = {}) {
-    this.fetch = options.fetch ?? skillhubApiFetch;
-    this.assertWriteAllowed = options.assertWriteAllowed ?? assertSkillhubWriteAllowed;
-    this.assertVisibilityAllowed = options.assertVisibilityAllowed ?? assertSkillhubVisibilityAllowed;
+  constructor(options: SkillhubMarketServiceOptions & { fetch: SkillhubMarketFetcher }) {
+    this.fetch = options.fetch;
+    this.assertWriteAllowed = options.assertWriteAllowed ?? rejectMarketWrite;
+    this.assertVisibilityAllowed = options.assertVisibilityAllowed ?? rejectMarketWrite;
     this.updateRegistryCatalogScope = options.updateRegistryCatalogScope
       ?? registryService.updateCatalogScopeForSkill;
   }
 
-  async sync(params: { skills?: unknown; slugs?: string[] } | undefined) {
+  async sync(
+    params: { skills?: unknown; slugs?: string[] } | undefined,
+    options?: { signal?: AbortSignal },
+  ) {
     const refs = normalizeSkillhubSyncRefs(params?.skills ?? params?.slugs);
     const grouped = new Map<SkillhubCatalogScope | undefined, string[]>();
     for (const ref of refs.filter(({ slug }) => isValidHubSlug(slug))) {
       const scope = ref.catalogScope;
-      grouped.set(scope, [...(grouped.get(scope) ?? []), ref.slug]);
+      const slugs = grouped.get(scope);
+      if (slugs) slugs.push(ref.slug);
+      else grouped.set(scope, [ref.slug]);
     }
     const batches = [...grouped.entries()].flatMap(([catalogScope, slugs]) =>
       chunkSkillhubSlugs(slugs).map((batch) => ({ catalogScope, slugs: batch }))
     );
     const requests = batches.length > 0 ? batches : [{ catalogScope: 'market' as const, slugs: [] }];
-    const detailResponses = await Promise.all(requests.map(async ({ catalogScope, slugs }) => ({
+    const detailResponses = await mapWithConcurrencyLimit(requests, async ({ catalogScope, slugs }) => ({
       catalogScope,
-      response: await this.fetchSkillhubBatchDetail(slugs, catalogScope),
-    })));
+      response: await this.fetchSkillhubBatchDetail(slugs, catalogScope, options?.signal),
+    }), SKILLHUB_SYNC_CONCURRENCY, options?.signal);
     return buildSkillhubSyncResponse(refs, detailResponses);
   }
 
@@ -180,10 +189,10 @@ export class SkillhubMarketService {
   }
 
   async info(name: string, catalogScope?: SkillhubCatalogScope) {
-    const hub = await this.fetch<HubSkillInfoForDesktop | { deleted: true }>(
+    const hub = await this.fetch<(HubSkillInfoForDesktop & { deleted?: false }) | { deleted: true }>(
       withSkillhubCatalogScope(`/api/skills-hub/skills/${encodeURIComponent(name)}`, catalogScope),
     );
-    if ('deleted' in hub) {
+    if (hub.deleted === true) {
       return { success: true as const, deleted: true as const };
     }
     const info = mapHubSkillInfoToDesktopInfo(hub, { catalogScope });
@@ -251,7 +260,10 @@ export class SkillhubMarketService {
     return { success: true as const, result };
   }
 
-  async setPublishedVisibility({ name, visibility, previousCatalogScope, teamSlug, visibleSlugs }: SetPublishedVisibilityParams) {
+  async setPublishedVisibility(
+    { name, visibility, previousCatalogScope, teamSlug, visibleSlugs }: SetPublishedVisibilityParams,
+    { strictCatalogScope = false } = {},
+  ) {
     await this.assertWriteAllowed();
     await this.assertVisibilityAllowed(visibility);
     const result = await this.fetch<SkillVisibilityUpdateResult>(
@@ -265,13 +277,22 @@ export class SkillhubMarketService {
         },
       },
     );
-    // A public-review request has already moved the user's management view to
-    // the native record even while the old catalog visibility remains active.
-    const targetVisibility = result.requestedVisibility ?? result.visibility;
-    const catalogScope = targetVisibility === 'shared' ? 'team' as const : undefined;
-    await this.updateRegistryCatalogScope(name, catalogScope, previousCatalogScope).catch((err) => {
-      log.warn(`[visibility] registry catalog scope update failed name=${name}:`, err);
-    });
+    // An acknowledgement can confirm the requested tier or a pending public
+    // review while the old catalog visibility is still effective.
+    const effective = result?.visibility;
+    const hasEffectiveVisibility = effective === 'private' || effective === 'shared' || effective === 'public';
+    const pending = visibility === 'public' && result?.requestedVisibility === 'public' && result.reviewStatus === 'pending';
+    const applied = effective === visibility && result?.requestedVisibility === undefined && result?.reviewStatus === undefined;
+    if (!hasEffectiveVisibility || (!applied && !pending) || (result.slug !== undefined && result.slug !== name)) {
+      throw new ServerApiError('REMOTE_RESULT_UNKNOWN', 200, 'The visibility response did not confirm the requested state');
+    }
+    const catalogScope = visibility === 'shared' ? 'team' as const : undefined;
+    try {
+      await this.updateRegistryCatalogScope(name, catalogScope, previousCatalogScope);
+    } catch (error) {
+      if (strictCatalogScope) throw error;
+      log.warn(`[visibility] registry catalog scope update failed name=${name}:`, error);
+    }
     return { success: true as const, result };
   }
 
@@ -344,10 +365,16 @@ export class SkillhubMarketService {
     return { success: true as const, ...result };
   }
 
-  private fetchSkillhubBatchDetail(slugs: string[], catalogScope?: SkillhubCatalogScope): Promise<SkillhubBatchDetailResponse> {
+  private fetchSkillhubBatchDetail(
+    slugs: string[],
+    catalogScope?: SkillhubCatalogScope,
+    signal?: AbortSignal,
+  ): Promise<SkillhubBatchDetailResponse> {
     return this.fetch<SkillhubBatchDetailResponse>(withSkillhubCatalogScope('/api/skills-hub/skills/batch-detail', catalogScope), {
       method: 'POST',
       body: { slugs },
+      // A cancelled window must abort the requests already on the wire, not only stop new ones.
+      ...(signal ? { signal } : {}),
     });
   }
 }
@@ -397,6 +424,30 @@ function normalizeInstalledSkillsForHub(items: unknown): SkillhubInstalledSkillF
     bySlug.set(slug, version);
   }
   return [...bySlug.entries()].map(([slug, version]) => ({ slug, version }));
+}
+
+/**
+ * Run every item with a bounded number of in-flight calls. Items keep their input order in the
+ * result, and an aborted signal stops dispatching further items before they leave the process.
+ */
+async function mapWithConcurrencyLimit<T, R>(
+  items: readonly T[],
+  run: (item: T) => Promise<R>,
+  limit: number,
+  signal?: AbortSignal,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (!signal?.aborted) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      results[index] = await run(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (signal?.aborted) throw signal.reason ?? new Error('CANCELLED');
+  return results;
 }
 
 function chunkSkillhubSlugs(slugs: string[]) {

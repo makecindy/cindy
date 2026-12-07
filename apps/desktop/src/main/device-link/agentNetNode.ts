@@ -12,7 +12,7 @@ import { createHash, createPrivateKey, randomBytes } from 'node:crypto';
 import { AgentNetWorkerSocket, type AgentNetAppSocket, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
 import { identityFromSeed, publicBytes, verifyCertificate, type DeviceCertificate, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient, acceptEnrollment, createEnrollmentRequest, createTransportModeProof } from '@cindy/agent-net-relay/client';
-import { acceptTransportStatement } from './agentNetTransportStatement.js';
+import { evaluateTransportStatement } from './agentNetTransportStatement.js';
 import { agentNetStunServer } from '@cindy/agent-net-protocol';
 import { AgentNetMembership } from '@cindy/agent-net';
 import { normalizeAgentNetReportedName } from '@cindy/device-link';
@@ -94,6 +94,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
   /** The latest `openSocket` call: an earlier one still opening (the connection restarted meanwhile) closes what it opened. */
   let openAttempt = 0;
   const connectedAt = new Map<string, number>();
+  const attestationLogAt = new Map<string, number>();
   const assertCurrent = () => { if (!ports.current()) throw new Error('AGENT_NET_OWNER_CHANGED'); };
   /** Devices removed from the account in Device Link are refused here too; per account and service (membershipKey). */
   let membershipKey: string | null = null;
@@ -417,16 +418,32 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     },
     verifyTransportAttestation(peer: string, requestId: string, proof: unknown): boolean {
       if (!socket?.knowsPeer(peer)) return true;
+      const logRejection = (reason: string, hasCert: boolean, offOnly: boolean) => {
+        const now = Date.now();
+        const last = attestationLogAt.get(peer) ?? 0;
+        if (now - last < 30_000) return;
+        attestationLogAt.set(peer, now);
+        ports.log.warn(
+          `agent-net transport attestation rejected peer=${peer.slice(0, 8)} reason=${reason}`
+          + ` hasCert=${hasCert} offOnly=${offOnly} hasProof=${proof != null}`,
+        );
+      };
       try {
         const rule = membership?.rule();
         const accepted = !rule || (!rule.refused.includes(peer) && (rule.allowed === null || rule.allowed.includes(peer)));
-        if (!client) return false;
+        if (!client) { logRejection('no-client', false, false); return false; }
         const listed = socket.certificateFor(peer);
-        if (listed) return acceptTransportStatement(client.rootPublicKey, listed, socket.deviceId, requestId, proof, accepted);
-        // Gone from the signed directory (revoked there): only its own "off", with the certificate it last had.
-        return acceptTransportStatement(client.rootPublicKey, socket.lastKnownCertificateFor?.(peer), socket.deviceId, requestId, proof,
-          accepted, { offOnly: true });
-      } catch { return false; }
+        const offOnly = !listed;
+        const cert = listed ?? socket.lastKnownCertificateFor?.(peer);
+        const result = evaluateTransportStatement(client.rootPublicKey, cert, socket.deviceId, requestId, proof,
+          accepted, offOnly ? { offOnly: true } : undefined);
+        if (result.accepted) { attestationLogAt.delete(peer); return true; }
+        logRejection(result.reason, Boolean(cert), offOnly);
+        return false;
+      } catch {
+        logRejection('exception', false, false);
+        return false;
+      }
     },
     /** The relay closed this node as refused (4410 while connected); see `refusedFor`. */
     noteIdentityRefused,
@@ -435,8 +452,45 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       const mode = value?.transportAttestation?.enabled;
       return typeof mode === 'boolean' ? mode : value?.capabilities?.includes('agent-net-node-v2') === true;
     },
+    /** Export the enrolled revocable device certificate (no account token) when Agent-Net is active. */
+    async exportEnrolledIdentity(renew = true): Promise<{
+      relayUrl: string;
+      certificate: DeviceCertificate;
+      rootPublicKey: string;
+      signingPrivateKey: string;
+      transportPrivateKey: string;
+    } | null> {
+      if (!active() || !ports.current()) return null;
+      const base = ports.base(), subject = ports.subject();
+      if (!base || !subject) return null;
+      const deviceId = ports.deviceId();
+      const isCurrent = () => active() && base === ports.base() && subject === ports.subject() && deviceId === ports.deviceId();
+      const stored = await read(slotFor(base, subject)).catch(() => null);
+      const enrolled = stored?.agentNet;
+      if (!enrolled || !isCurrent()) return null;
+      if (renew && enrolled.certificate.expiresAt - Date.now() <= RENEWAL_MARGIN_MS) {
+        const renewed = await ensureClient();
+        if (!isCurrent() || renewed.base !== base.replace(/\/+$/, '') || renewed.certificate.subject !== subject ||
+            renewed.certificate.deviceId !== deviceId || renewed.certificate.expiresAt <= Date.now()) return null;
+        return {
+          relayUrl: base,
+          certificate: renewed.certificate,
+          rootPublicKey: renewed.rootPublicKey,
+          signingPrivateKey: String(renewed.identity.signingPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+          transportPrivateKey: String(renewed.identity.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+        };
+      }
+      if (enrolled.certificate.expiresAt <= Date.now()) return null;
+      return {
+        relayUrl: base,
+        certificate: enrolled.certificate,
+        rootPublicKey: enrolled.rootPublicKey,
+        signingPrivateKey: enrolled.signingPrivateKey,
+        transportPrivateKey: enrolled.transportPrivateKey,
+      };
+    },
     /** Closes the node; the stored identity stays for the statement (it is this device's own record). */
-    close() { socket?.close(); socket = null; client = null; connectedAt.clear(); membership?.reset(); },
+    close() { socket?.close(); socket = null; client = null; connectedAt.clear(); attestationLogAt.clear(); membership?.reset(); },
   };
 }
 export type AgentNetNode = ReturnType<typeof createAgentNetNode>;

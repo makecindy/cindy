@@ -39,6 +39,8 @@ export type MobileSystemCardType =
   | 'agent-switch'
   // 代输入结束留痕(隐藏续接行派生)。
   | 'input-handoff'
+  // The task moved between computers (desktop agentMeta.taskMove, read-side).
+  | 'task-move'
   | 'mcp-app';
 export type MobileSystemCardPresentation = SystemCardPresentation & { handoffNotice?: string };
 
@@ -117,7 +119,7 @@ export function buildMobileSystemCardData(
 ): Record<string, unknown> {
   // goal / auto-resume / agent-switch 卡的数据由桌面落库行派生,learn 卡的数据由
   // 发送侧 buildLearnCardData 直接组装,都不走本地 slash 命令的数据组装。
-  if (type === 'goal-complete' || type === 'goal-resumed' || type === 'plugin-model-route' || type === 'context-rebuild' || type === 'auto-resume' || type === 'learn' || type === 'agent-switch' || type === 'input-handoff' || type === 'mcp-app') return {};
+  if (type === 'goal-complete' || type === 'goal-resumed' || type === 'plugin-model-route' || type === 'context-rebuild' || type === 'auto-resume' || type === 'learn' || type === 'agent-switch' || type === 'input-handoff' || type === 'task-move' || type === 'mcp-app') return {};
   return buildSystemCardData(type, {
     ...options,
     localCommands: MOBILE_LOCAL_SYSTEM_COMMANDS,
@@ -131,6 +133,7 @@ export function formatMobileSystemCard(
 ): MobileSystemCardPresentation {
   if (type === 'compact') return formatCompactCard(data);
   if (type === 'context-rebuild') return formatContextRebuildCard(data);
+  if (type === 'task-move') return formatTaskMoveCard(data);
   if (type === 'goal-complete') return formatGoalCompleteCard(data);
   if (type === 'plugin-model-route') {
     const plugin = typeof data?.pluginName === 'string' ? data.pluginName : '';
@@ -147,14 +150,16 @@ export function formatMobileSystemCard(
     };
   }
   if (type === 'goal-resumed') {
-    // 两种续跑原因共用这张卡, 但说法必须分开(与桌面 GoalResumedCard 同口径):
-    // 上游过载那条只是干等了 60s、**没有**任何容量探测, 说「用量已恢复」是假信息;
-    // 账号限流那条的重置时刻来自账号额度信息, 有依据(review #844 codex P1)。
-    const isCapacity = data?.kind === 'capacity-resumed';
+    // 三种续跑原因共用这张卡, 但说法必须分开(与桌面 GoalResumedCard 同口径):
+    // 上游过载只是干等 60s、断网恢复是连通性恢复后继续、账号限流才说「用量已恢复」。
+    const key =
+      data?.kind === 'capacity-resumed'
+        ? 'message.systemCard.goalCapacityRetry'
+        : data?.kind === 'network-resumed'
+          ? 'message.systemCard.goalNetworkResumed'
+          : 'message.systemCard.goalResumed';
     return {
-      title: i18n.t(
-        isCapacity ? 'message.systemCard.goalCapacityRetry' : 'message.systemCard.goalResumed',
-      ),
+      title: i18n.t(key),
       rows: [],
     };
   }
@@ -188,6 +193,25 @@ function formatCompactCard(data: Record<string, unknown> | undefined): SystemCar
       : `${(durationMs / 1000).toFixed(1)}s`);
   }
   return { title: parts.join(' · '), rows: [] };
+}
+
+/** Same words as the desktop divider: from where to where, and a model it could not keep. */
+function formatTaskMoveCard(data: Record<string, unknown> | undefined): MobileSystemCardPresentation {
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+  const other = i18n.t('message.systemCard.taskMove.anotherComputer');
+  const model = data?.model && typeof data.model === 'object'
+    ? data.model as { from?: unknown; to?: unknown }
+    : null;
+  return {
+    title: i18n.t('message.systemCard.taskMove.moved', {
+      from: text(data?.from) || other,
+      to: text(data?.to) || other,
+    }),
+    rows: [],
+    ...(model && text(model.from) && text(model.to)
+      ? { handoffNotice: i18n.t('message.systemCard.taskMove.modelChanged', { from: text(model.from), to: text(model.to) }) }
+      : {}),
+  };
 }
 
 function formatContextRebuildCard(data: Record<string, unknown> | undefined): MobileSystemCardPresentation {

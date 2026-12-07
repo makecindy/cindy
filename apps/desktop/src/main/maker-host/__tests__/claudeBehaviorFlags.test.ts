@@ -137,23 +137,26 @@ describe('claudeBehaviorFlagsForSpawn', () => {
     expect(claudeBehaviorFlagsForSpawn(base).ENABLE_TOOL_SEARCH).toBe('false');
   });
 
-  it('reads the user override from host env first, then ~/.claude/settings.json env; ignores junk', () => {
+  it('reads the user override asynchronously from host env first, then ~/.claude/settings.json env; ignores junk', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-toolsearch-'));
+    const syncRead = vi.spyOn(fs, 'readFileSync');
     try {
-      expect(readUserToolSearchOverride({}, home)).toBeUndefined();
+      await expect(readUserToolSearchOverride({}, home)).resolves.toBeUndefined();
       fs.mkdirSync(path.join(home, '.claude'));
       const write = (body: string) => fs.writeFileSync(path.join(home, '.claude', 'settings.json'), body);
       write(JSON.stringify({ env: { ENABLE_TOOL_SEARCH: ' TRUE ' } }));
-      expect(readUserToolSearchOverride({}, home)).toBe('true');
-      expect(readUserToolSearchOverride({ ENABLE_TOOL_SEARCH: 'auto:10' }, home)).toBe('auto:10');
+      expect(await readUserToolSearchOverride({}, home)).toBe('true');
+      expect(await readUserToolSearchOverride({ ENABLE_TOOL_SEARCH: 'auto:10' }, home)).toBe('auto:10');
       write(JSON.stringify({ env: { ENABLE_TOOL_SEARCH: 'banana' } }));
-      expect(readUserToolSearchOverride({}, home)).toBeUndefined();
+      expect(await readUserToolSearchOverride({}, home)).toBeUndefined();
       // CLI 照常应用带 BOM / 注释 / 尾逗号的设置,这里也必须读到(否则显式 override 仍被覆盖)。
       write(`\uFEFF{\n  // keep tool search on\n  "env": { /* note */ "ENABLE_TOOL_SEARCH": "true", },\n}`);
-      expect(readUserToolSearchOverride({}, home)).toBe('true');
+      expect(await readUserToolSearchOverride({}, home)).toBe('true');
       write('{ not json');
-      expect(readUserToolSearchOverride({}, home)).toBeUndefined();
+      expect(await readUserToolSearchOverride({}, home)).toBeUndefined();
+      expect(syncRead.mock.calls.some(([file]) => file === path.join(home, '.claude', 'settings.json'))).toBe(false);
     } finally {
+      syncRead.mockRestore();
       fs.rmSync(home, { recursive: true, force: true });
     }
   });

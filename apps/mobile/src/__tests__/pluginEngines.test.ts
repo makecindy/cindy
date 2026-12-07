@@ -29,6 +29,7 @@ import {
 } from '@/session/newSession';
 import {
   buildPluginEngineGroups,
+  CONTROLLED_CATALOG_FAILURE_BACKOFF_MS,
   formatPluginEngineModelQuota,
   formatPluginEnginePickerQuota,
   MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS,
@@ -37,6 +38,8 @@ import {
   invalidateControlledPluginEnginesCache,
   invalidatePluginEnginesCache,
   isPluginEngineSwitchSourceAllowed,
+  isPureHostRoutedPluginEngine,
+  loadControlledPluginEngineLocations,
   loadControlledPluginEngines,
   loadPluginEngines,
   prefetchControlledPluginEngineIcons,
@@ -47,7 +50,9 @@ import {
   pluginEngineChoiceKey,
   pluginEngineExecutionDeviceId,
   pluginEngineSessionCapabilities,
+  resetControlledPluginEnginesBackoff,
   resolveMobilePluginEngineFavorite,
+  resolveNewSessionPluginEngineSelection,
   matchesPluginEngineFavoriteQuery,
   setCachedPluginEngines,
   type MobilePluginEngine,
@@ -281,6 +286,62 @@ describe('creating a task on a plugin engine', () => {
     expect(opts).not.toHaveProperty('agentDeviceId');
   });
 
+  it('creates a task with the bound host source and concrete model of a catalog-less harness', () => {
+    const engines = normalizePluginEngines([{
+      ...desktopView,
+      models: [],
+      defaultModelAllowed: false,
+      hostModelRouting: { protocols: ['openai-chat'], providers: ['xai'] },
+    }]);
+    const providerId = DSH + '@xai';
+    const model = 'grok-4';
+    const active = resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model, effort: 'high' }, 'default');
+    expect(active?.engine.providerId).toBe(DSH);
+    expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(draft, active ? {
+      providerId: active.providerId, model: active.modelId, effort: active.effort ?? '', permissionMode: active.permissionMode,
+    } : null))).toMatchObject({ agentKind: 'acp', providerId, model, effort: 'high' });
+    expect(resolveNewSessionPluginEngineSelection(engines, { providerId, modelId: model }, 'default')?.effort).toBeNull();
+  });
+
+  // 静态声明 hostModelRoutingDeclared（即使 CLI 尚未安装）被识别为纯宿主路由 Harness，
+  // 同时带有 accounts（如 Antigravity / Google Gemini）或自有模型的引擎不被误判为纯 Harness。tier: unit。
+  it('classifies declared pure host-routed harnesses while preserving account-backed and standalone engines', () => {
+    const [grokUnavailable, agyAccounts, dshStandalone] = normalizePluginEngines([
+      {
+        ...desktopView,
+        providerId: 'acp-plugin:grok-acp:grok',
+        name: 'Grok Harness',
+        models: [],
+        availability: { state: 'unavailable', message: 'not-installed' },
+        hostModelRoutingDeclared: true,
+      },
+      {
+        ...desktopView,
+        providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+        name: 'Antigravity',
+        models: [],
+        accounts: { methods: [{ id: 'google', label: 'Google', kind: 'browser' }] },
+        hostModelRoutingDeclared: true,
+      },
+      desktopView,
+    ]);
+    expect(isPureHostRoutedPluginEngine(grokUnavailable!)).toBe(true);
+    expect(isPureHostRoutedPluginEngine(agyAccounts!)).toBe(false);
+    expect(isPureHostRoutedPluginEngine(dshStandalone!)).toBe(false);
+  });
+
+  it.each([{ disabledModels: desktopView.models }, { standaloneProvider: true }])('keeps a routed provider with no enabled model: %o', providerEvidence => {
+    const [engine] = normalizePluginEngines([{
+      ...desktopView,
+      models: [],
+      hostModelRouting: { protocols: ['openai-responses'] },
+      hostModelRoutingDeclared: true,
+      ...providerEvidence,
+    }]);
+    expect(isPureHostRoutedPluginEngine(engine!)).toBe(false);
+    expect(engine?.hostModelRouting?.protocols).toEqual(['openai-responses']);
+  });
+
   // 桌面对插件引擎隐藏额外目录、引擎也不接受；手机此前仍把记住的额外目录带进创建。最小失败输入：extraDirs=['/docs']。
   it('does not send extra directories the engine cannot use', () => {
     const opts = buildRemoteCreateSessionOptions(applyPluginEnginePick({ ...draft, extraDirs: ['/docs'] }, {
@@ -345,6 +406,12 @@ describe('a task running on a plugin engine', () => {
       permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
     }]) as [MobilePluginEngine];
     expect(pluginEngineSessionCapabilities(host, withoutPlan, labels).planModeSupported).toBe(false);
+
+    const [fallbackOnly] = normalizePluginEngines([{
+      ...desktopView,
+      permissionModes: [],
+    }]) as [MobilePluginEngine];
+    expect(fallbackOnly.permissionModes.map((m) => m.id)).toEqual(['ask', 'auto', 'bypassPermissions']);
   });
 
   // 2026-11-20 用户反馈：只安装了插件但尚未登录/不可用(unavailable)的引擎不在模型选择器里占位；仅当前已选该引擎时保留提示。
@@ -463,11 +530,129 @@ describe('a task running on a plugin engine', () => {
         },
       ],
     });
-    // Model rows follow their own pool (weekly-first on Mobile) and never borrow the other pool.
+    // Focused narrowing for model picker headers: viewing Gemini models surfaces only Gemini,
+    // and an exhausted 5h pool surfaces calm neutral status text instead of hiding behind 50% or red.
+    const partialExhaustedUsage = {
+      updatedAt: now,
+      windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 19, resetsAt: now + 4 * 24 * 3_600_000 },
+        { label: 'Gemini Models · 5h', remainingPercent: 97, resetsAt: now + 3 * 3_600_000 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 6 * 24 * 3_600_000 },
+        { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+      ],
+    };
+    expect(formatPluginEnginePickerQuota(
+      partialExhaustedUsage,
+      now,
+      'en-US',
+      countdown,
+      undefined,
+      {
+        models: [
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+          { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
+        ],
+        activeModelId: 'gemini-4-neon',
+      },
+    )).toMatchObject({
+      summary: 'Gemini 19%',
+      remaining: 19,
+      level: 'warn',
+      groups: [{ id: 'label:gemini models', label: 'Gemini', remaining: 19 }],
+    });
+    expect(formatPluginEnginePickerQuota(
+      partialExhaustedUsage,
+      now,
+      'en-US',
+      countdown,
+      {
+        formatResetIn: (duration) => `Resets in ${duration}`,
+        exhaustedLabel: 'Quota exhausted',
+        fallbackWindowLabel: (minutes, raw) => (minutes === 300 ? '5 hours' : raw),
+      },
+      {
+        models: [{ id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' }],
+        activeModelId: 'claude-opus-4-6',
+      },
+    )).toMatchObject({
+      summary: 'Claude & GPT · 5 hours · Quota exhausted · Resets in 2h',
+      level: 'normal',
+      groups: [{
+        id: 'label:claude and gpt models',
+        label: 'Claude & GPT',
+        remaining: 50,
+        level: 'normal',
+        statusText: '5 hours · Quota exhausted · Resets in 2h',
+      }],
+    });
+    // Sources page (unfocused) prioritizes still-available pools for bar remaining (Gemini 50%, not exhausted Claude 10%).
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 50, resetsAt: now + 4 * 24 * 3_600_000 },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 10, resetsAt: now + 6 * 24 * 3_600_000 },
+          { label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 92 * 60_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+    )).toMatchObject({
+      remaining: 50,
+      level: 'normal',
+    });
+    // When the focused pool has expired while another pool stays live, return undefined instead of leaking the other pool.
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 19, resetsAt: now - 60_000 },
+          { label: 'Claude and GPT models · weekly', remainingPercent: 50, resetsAt: now + 6 * 24 * 3_600_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+      undefined,
+      {
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+        activeModelId: 'gemini-4-neon',
+      },
+    )).toBeUndefined();
+    // Single-pool exhausted window stays calm neutral ('normal'), exposes statusText, and omits reset-soon reminders.
+    expect(formatPluginEnginePickerQuota(
+      {
+        updatedAt: now,
+        windows: [
+          { label: 'Weekly', remainingPercent: 80, resetsAt: now + 24 * 3_600_000 },
+          { label: '5h', remainingPercent: 0, resetsAt: now + 2 * 3_600_000 },
+        ],
+      },
+      now,
+      'en-US',
+      countdown,
+      {
+        formatResetIn: (duration) => `Resets in ${duration}`,
+        exhaustedLabel: 'Quota exhausted',
+        fallbackWindowLabel: (minutes, raw) => (minutes === 300 ? '5 hours' : raw),
+      },
+    )).toEqual({
+      summary: '5 hours · Quota exhausted · Resets in 2h',
+      statusText: '5 hours · Quota exhausted · Resets in 2h',
+      sourceLabel: '5 hours · Quota exhausted · Resets in 2h',
+      remaining: 0,
+      cycleRemaining: 80,
+      level: 'normal',
+      accessibilityLabel: '5 hours · Quota exhausted · Resets in 2h',
+    });
+
+    // Model rows follow their own pool (weekly-first on Mobile) and surface exhausted 5h windows instead of healthy weekly %.
     expect(formatPluginEngineModelQuota(agyUsage, 'gemini-4-neon', now, countdown, 'Gemini 4 Neon')).toBe('144h · 89%');
     expect(formatPluginEngineModelQuota(agyUsage, 'gemini-pro-orchestrator-neon', now, countdown, 'Orchestrator (Neon)')).toBe('144h · 89%');
     expect(formatPluginEngineModelQuota(agyUsage, 'claude-sonnet-5-5', now, countdown, 'Claude Sonnet 5.5')).toBe('144h · 84%');
     expect(formatPluginEngineModelQuota(agyUsage, 'gpt-oss-120b-medium', now, countdown, 'GPT-OSS 120B (Medium)')).toBe('144h · 84%');
+    expect(formatPluginEngineModelQuota(partialExhaustedUsage, 'claude-opus-4-6', now, countdown, 'Claude Opus 4.6', 'Quota exhausted')).toBe('2h · Quota exhausted');
 
     expect(formatPluginEnginePickerQuota({
       updatedAt: now,
@@ -483,7 +668,7 @@ describe('a task running on a plugin engine', () => {
       updatedAt: now,
       balances: [{ currency: 'CNY', amount: '0' }],
     }, now, 'zh-CN', countdown)).toMatchObject({
-      level: 'crit',
+      level: 'normal',
     });
 
     expect(formatPluginEnginePickerQuota(null, now, 'en-US', countdown)).toBeUndefined();
@@ -783,6 +968,226 @@ describe('a task running on a plugin engine', () => {
       expect(listPluginEngines).toHaveBeenCalledTimes(2);
       expect(getCachedPluginEngines('desk-push')).toEqual([updatedEngine]);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('retries a returning source after an evicted read times out (cached: %s)', async (cached) => {
+    setMobileAuthOwner('acct-catalog-eviction');
+    try {
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const catalogMock = vi.fn().mockResolvedValue(offeredReply);
+      const catalogInvoke = catalogMock as unknown as RemoteInvoke;
+      const locations = [{ agentDeviceId: 'studio', name: 'Studio Mac' }];
+      const locationsInvoke = vi.fn()
+        .mockResolvedValueOnce({ locations })
+        .mockResolvedValueOnce({ locations: [] })
+        .mockResolvedValueOnce({ locations }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      if (cached) await loadControlledPluginEngines('host-a', 'studio', catalogInvoke);
+
+      let rejectStale!: (reason: unknown) => void;
+      catalogMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectStale = reject; }));
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { force: true });
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toEqual([]);
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      rejectStale(Object.assign(new Error('slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+      await staleRead;
+
+      await loadControlledPluginEngines('host-a', 'studio', catalogInvoke);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it('ignores a late successful catalog read after the source disappears and returns', async () => {
+    setMobileAuthOwner('acct-catalog-eviction');
+    try {
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+      const locations = [{ agentDeviceId: 'studio', name: 'Studio Mac' }];
+      const locationsInvoke = vi.fn()
+        .mockResolvedValueOnce({ locations: [] })
+        .mockResolvedValueOnce({ locations }) as unknown as RemoteInvoke;
+      let resolveStale!: (reply: unknown) => void;
+      const catalogInvoke = vi.fn()
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve; }))
+        .mockResolvedValueOnce(offeredReply) as unknown as RemoteInvoke;
+
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { deviceName: 'Old name' });
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      await loadControlledPluginEngineLocations('host-a', locationsInvoke, true);
+      const freshRead = loadControlledPluginEngines('host-a', 'studio', catalogInvoke, { deviceName: 'Studio Mac' });
+      resolveStale(offeredReply);
+      await Promise.all([staleRead, freshRead]);
+
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toMatchObject([{ deviceName: 'Studio Mac' }]);
+    } finally {
+      setMobileAuthOwner(null);
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：loadControlledPluginEngines / prefetchControlledPluginEngineIcons /
+  //   loadControlledPluginEngineLocations / resetControlledPluginEnginesBackoff / invalidateControlledPluginEnginesCache；
+  //   验证弱网连续瞬时失败按 5s → 10s → 20s → 60s（封顶）指数退避并按 peer/路由隔离、窗口内复用缓存且不轰炸通道、
+  //   force: true 穿透、成功后清零、重连/显式失效重置且在途过期失败不污染新状态、永久错误语义不变。
+  // - Bug／规则依据：2026-12-07 航班弱网日志实测 maker:model-catalog:read 出现 91 次慢调用（56 次 ok=false），
+  //   原实现瞬时失败后不写退避状态，每次重渲/预取立即重发；server-channel-review.md 失败退避要求。
+  // - 现有覆盖缺口：原有单测仅验证单次 timeout 保留缓存与 PRECONDITION_FAILED 逐出，未覆盖连续瞬时失败退避与各类重置边界。
+  // - 最小失败输入：连续 5 次 DEVICE_LINK_TIMEOUT 后窗口内重复非强制调用、同 host 不同 peer 隔离、force: true 穿透、重连后在途旧超时落回。
+  // - tier：unit（vi.useFakeTimers() 确定性假时钟，无原生依赖）。
+  it('backs off transient maker:model-catalog:read failures per peer/route with force bypass and reset on success, reconnect and invalidation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+    setMobileAuthOwner('acct-catalog-backoff');
+    try {
+      const timeoutError = () => Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      const offeredReply = [{ ...desktopView, remoteUse: { supported: true, enabled: true } }];
+
+      // Seed existing cached catalog so we verify backoff retains it during transient outages.
+      const seedInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', seedInvoke, { deviceName: 'Studio', force: true });
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+
+      // Move past the 15s fresh-read TTL so non-forced reads actually hit the wire.
+      await vi.advanceTimersByTimeAsync(16_000);
+
+      // 1) Consecutive transient failures follow 5s -> 10s -> 20s -> 60s -> 60s (capped).
+      const failingMock = vi.fn(async () => { throw timeoutError(); });
+      const failingInvoke = failingMock as unknown as RemoteInvoke;
+      const expectedSteps = [...CONTROLLED_CATALOG_FAILURE_BACKOFF_MS, CONTROLLED_CATALOG_FAILURE_BACKOFF_MS.at(-1)!];
+      for (let i = 0; i < expectedSteps.length; i++) {
+        const callsBefore = failingMock.mock.calls.length;
+        await loadControlledPluginEngines('host-a', 'studio', failingInvoke);
+        expect(failingMock).toHaveBeenCalledTimes(callsBefore + 1);
+        // Existing cached engines remain intact across transient failures.
+        expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+
+        const stepMs = expectedSteps[i]!;
+        await vi.advanceTimersByTimeAsync(stepMs - 1);
+        // Suppressed inside backoff window (both direct load and icon prefetch).
+        await loadControlledPluginEngines('host-a', 'studio', failingInvoke);
+        await prefetchControlledPluginEngineIcons('host-a', 'studio', failingInvoke);
+        expect(failingMock).toHaveBeenCalledTimes(callsBefore + 1);
+
+        // Exactly at deadline, next non-forced read is permitted.
+        await vi.advanceTimersByTimeAsync(1);
+      }
+
+      // 2) Per-route / per-peer isolation: host-a/studio backoff must not block host-a/laptop or host-b/studio.
+      await loadControlledPluginEngines('host-a', 'studio', failingInvoke); // now backed off for 60s
+      const otherRouteInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'laptop', otherRouteInvoke);
+      await loadControlledPluginEngines('host-b', 'studio', otherRouteInvoke);
+      expect(otherRouteInvoke).toHaveBeenCalledTimes(2);
+
+      // 3) force: true penetrates the active 60s backoff window; success resets failure streak back to 5s.
+      const recoverInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', recoverInvoke, { force: true });
+      expect(recoverInvoke).toHaveBeenCalledTimes(1);
+
+      // Move past fresh-read TTL and fail once -> backoff must start at 5s again (not 60s).
+      await vi.advanceTimersByTimeAsync(16_000);
+      const resetCheckInvoke = vi.fn(async () => { throw timeoutError(); }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(4_999);
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(2);
+
+      // 4) Explicit invalidation and reconnect reset clear backoff immediately.
+      invalidateControlledPluginEnginesCache('host-a', 'studio');
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(3);
+
+      // Source push invalidation also clears controlled routes targeting that source.
+      invalidatePluginEnginesCache('studio');
+      await loadControlledPluginEngines('host-a', 'studio', resetCheckInvoke);
+      expect(resetCheckInvoke).toHaveBeenCalledTimes(4);
+
+      // Reconnect reset clears backoff and prevents an already in-flight failure from re-poisoning backoff.
+      let rejectStale!: (reason?: unknown) => void;
+      const inFlightInvoke = vi.fn()
+        .mockImplementationOnce(() => new Promise((_res, rej) => { rejectStale = rej; }))
+        .mockResolvedValueOnce(offeredReply) as unknown as RemoteInvoke;
+      resetControlledPluginEnginesBackoff('host-a');
+      const staleRead = loadControlledPluginEngines('host-a', 'studio', inFlightInvoke, { force: true });
+      resetControlledPluginEnginesBackoff('host-a');
+      rejectStale(timeoutError());
+      await staleRead;
+      // Stale pre-reconnect timeout did not install backoff -> immediate non-forced read proceeds.
+      await loadControlledPluginEngines('host-a', 'studio', inFlightInvoke);
+      expect(inFlightInvoke).toHaveBeenCalledTimes(2);
+
+      // 5) Permanent error still evicts cache immediately and does not leave transient backoff behind.
+      const permInvoke = vi.fn(async () => {
+        throw Object.assign(new Error('[PRECONDITION_FAILED] revoked'), { code: 'PRECONDITION_FAILED' });
+      }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', permInvoke, { force: true });
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toEqual([]);
+      // Invalidating after permanent error immediately allows a fresh read (no lingering transient backoff).
+      invalidateControlledPluginEnginesCache('host-a', 'studio');
+      const afterPermInvoke = vi.fn(async () => offeredReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', afterPermInvoke);
+      expect(afterPermInvoke).toHaveBeenCalledTimes(1);
+      expect(getCachedControlledPluginEngines('host-a', 'studio')).toHaveLength(1);
+
+      // 6) loadControlledPluginEngineLocations follows the same capped backoff, cache retention, force bypass, isolation and reset.
+      const locReply = { locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] };
+      const locSeed = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+      expect(await loadControlledPluginEngineLocations('host-loc-a', locSeed, true)).toEqual([
+        { agentDeviceId: 'studio', name: 'Studio Mac' },
+      ]);
+      await vi.advanceTimersByTimeAsync(16_000);
+
+      const locFailMock = vi.fn(async () => { throw timeoutError(); });
+      const locFail = locFailMock as unknown as RemoteInvoke;
+      for (const stepMs of CONTROLLED_CATALOG_FAILURE_BACKOFF_MS) {
+        const before = locFailMock.mock.calls.length;
+        // Transient failure returns the cached locations instead of clearing them.
+        expect(await loadControlledPluginEngineLocations('host-loc-a', locFail)).toEqual([
+          { agentDeviceId: 'studio', name: 'Studio Mac' },
+        ]);
+        expect(locFailMock).toHaveBeenCalledTimes(before + 1);
+        await vi.advanceTimersByTimeAsync(stepMs - 1);
+        expect(await loadControlledPluginEngineLocations('host-loc-a', locFail)).toEqual([
+          { agentDeviceId: 'studio', name: 'Studio Mac' },
+        ]);
+        expect(locFailMock).toHaveBeenCalledTimes(before + 1);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      // Peer isolation: host-loc-b is unaffected while host-loc-a is in 60s backoff.
+      await loadControlledPluginEngineLocations('host-loc-a', locFail);
+      const locOther = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-loc-b', locOther);
+      expect(locOther).toHaveBeenCalledTimes(1);
+
+      // force: true penetrates locations backoff and success resets streak back to 5s.
+      const locRecover = vi.fn(async () => locReply) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-loc-a', locRecover, true);
+      expect(locRecover).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(16_000);
+      const locAfterRecoverFail = vi.fn(async () => { throw timeoutError(); }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngineLocations('host-loc-a', locAfterRecoverFail);
+      expect(locAfterRecoverFail).toHaveBeenCalledTimes(1);
+      // Reconnect reset clears locations backoff immediately.
+      resetControlledPluginEnginesBackoff('host-loc-a');
+      await loadControlledPluginEngineLocations('host-loc-a', locAfterRecoverFail);
+      expect(locAfterRecoverFail).toHaveBeenCalledTimes(2);
+
+      // Permanent error evicts cached locations immediately.
+      const locPerm = vi.fn(async () => {
+        throw Object.assign(new Error('[CHANNEL_NOT_ALLOWED] unsupported'), { code: 'CHANNEL_NOT_ALLOWED' });
+      }) as unknown as RemoteInvoke;
+      expect(await loadControlledPluginEngineLocations('host-loc-a', locPerm, true)).toEqual([]);
+    } finally {
+      setMobileAuthOwner(null);
       vi.useRealTimers();
     }
   });

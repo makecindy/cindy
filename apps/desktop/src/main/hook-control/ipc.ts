@@ -31,6 +31,8 @@ import { app, ipcMain, BrowserWindow, shell, type IpcMainInvokeEvent } from 'ele
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { createLogger } from '../logger.js';
+import { isHostClientMode } from '../host-client-mode.js';
+import { assertDesktopImWritable, registerUnsupportedClientHookControl } from '../im/clientImControl.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { slackFileConsentDescription } from '../../shared/slackFileConsentCopy.js';
 import { SlackUploadAuthorizer } from './slackUploadConsent.js';
@@ -181,7 +183,7 @@ function closeCloudAuthorizationWindows(): Promise<void> {
 onQuit('cloud-authorization-windows', () => cloudAuthorizationTeardown, 'async');
 let observedAuthRealm: ReturnType<typeof authManager.getActiveAuthRealm> | null = null;
 function hookControlAvailable(): boolean {
-  return getAppCapabilities().canUseCindyAccountServices;
+  return !isHostClientMode() && getAppCapabilities().canUseCindyAccountServices;
 }
 
 function requireHookControl(): void {
@@ -761,7 +763,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // 新建 hook 会话默认预建独立 worktree(并发隔离); deps 组装与
       // maker-ipc/register.ts 的 use_worktree 分支同款。失败由 dispatcher
       // 回退共享目录。
-      prepareWorktree: async (workingDir) => {
+      prepareWorktree: async (workingDir, options) => {
         try {
           const prep = await prepareHandoffWorktree(
             {
@@ -777,6 +779,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
             },
             undefined, // hook 派发没有 dispatcher session, 直接从 workingDir 解析 base repo
             workingDir,
+            options?.signal ? { signal: options.signal } : undefined,
           );
           if (!prep.ok) return { ok: false, message: prep.message };
           return {
@@ -1046,6 +1049,7 @@ export async function changeProviderCompanionBinding(
   botId: string | null,
   expectedBotId: string | null,
 ) {
+  assertDesktopImWritable(provider);
   if (provider === 'x') return changeXCompanionBinding(botId, expectedBotId);
   requireHookControl();
   const assertAccount = captureChannelAccount();
@@ -1095,8 +1099,19 @@ export function readXCompanionSummary(): { available: boolean; visible: boolean;
   };
 }
 
+/** The desktop hook setup flow has no equivalent Host IPC view or authorization session. */
+export function registerClientHookControlIpc(): void {
+  registerUnsupportedClientHookControl((channel, reject) => {
+    ipcMain.handle(channel, event => {
+      assertTrustedAppRendererEvent(event);
+      return reject();
+    });
+  });
+}
+
 /** 注册 IPC 并按配置 + 登录态拉起连接。bootstrap 里调用一次。 */
 export function registerHookControlIpc(): void {
+  if (isHostClientMode()) return;
   setOfficialTelegramRemoteStatus(() => manager && hookControlAvailable()
     ? projectOfficialTelegramStatus(manager.snapshot().telegram) : undefined);
   configureCloudHookManagement(() => { requireHookControl(); return ensureInstances().manager; });

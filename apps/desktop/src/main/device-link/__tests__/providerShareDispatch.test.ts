@@ -121,6 +121,14 @@ describe('legacy controller quota compatibility', () => {
   });
 });
 
+describe('provider share Worker project boundary', () => {
+  it('does not inherit the same-account Worker project context channel', async () => {
+    state.access = ACCESS;
+    await expect(runInvoke(GUEST, { channel: 'maker:worker:project-context', args: ['lead'] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+  });
+});
+
 describe('provider share link admission', () => {
   it('accepts an admitted guest that declares the capability, as a background link only', () => {
     state.access = ACCESS;
@@ -633,7 +641,7 @@ describe('provider share invoke', () => {
       expect(sharedGroupStatus).not.toHaveBeenCalled();
       const explicit = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [{ includeSharedGroupStatus: true, providerId: 'private-provider' }] });
       expect(explicit).toMatchObject({ ok: true, result: { providers: [{ id: 'anthropic', groupStatus: ['busy', 'needs-update'] }] } });
-      // 带上读状态的受邀者：分享来的组内电脑按它的主人是否同意过这个人显示(转分享，provider-sharing.md §4.3)。
+      // 带上读状态的受邀者：分享来的组内电脑按其拥有者是否同意过这个人显示(转分享，provider-sharing.md §4.3)。
       expect(sharedGroupStatus).toHaveBeenCalledWith('anthropic', GUEST);
       expect(JSON.stringify(explicit)).not.toContain('private-provider');
 

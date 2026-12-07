@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   askQuestionOptions,
   splitQuestionReferences,
+  answeredAsyncQuestionRequestId,
   asyncQuestionNeedsSupplement,
   asyncQuestionReplyDisplayText,
   formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement,
+  placeAnsweredAsyncQuestionsAtReplies,
   parseAsyncQuestionReplyWireText,
   withdrawnQuestionDraftText,
   buildAskQuestionProgressSummary,
@@ -110,6 +112,21 @@ describe('interaction shared model', () => {
     const custom = JSON.stringify([label]);
     expect(items(custom)).toEqual([custom]);
     expect(items(JSON.stringify([label, custom]))).toEqual([label, custom]);
+  });
+
+  // #16380: history treated typed arrays as encoded selections on free-text questions.
+  it.each([
+    { question: { question: 'Enter JSON' }, answer: '[]' },
+    { question: { question: 'Enter JSON', options: [] }, answer: '[1,2]' },
+    { question: { question: 'Enter JSON', options: [{ label: 'Other' }] }, answer: '["Other","details"]' },
+    { question: { question: 'Choose', options: [{ label: 'A' }, { label: '其他' }] }, answer: '["其他","备注"]' },
+  ])('keeps $answer as one answered history item', ({ question, answer }) => {
+    const card = classifyAskUserCard({
+      status: 'answered',
+      questions: [question],
+      answers: { [question.question]: answer },
+    });
+    expect(card.items[0]).toMatchObject({ status: 'answered', answerItems: [answer] });
   });
 
   // Unit regression: existing question presentation tests only covered prose.
@@ -1197,6 +1214,44 @@ describe('interaction shared model', () => {
       stepCount: 0,
       terminal: false,
     });
+  });
+
+  // Unit regression (async question reply parsing & relocation):
+  // Root cause: async requestIds contain colons (e.g. async-question:<uuid>:0), so parsing
+  // question-reply:answered:<requestId>:<digest> must split at the last colon; relocation
+  // moves only paired answered ask_user rows (or optimistic async tails) while leaving sync
+  // questions and unmatched rows untouched.
+  it('parses colon-bearing async requestIds and places answered async questions after their replies', () => {
+    expect(answeredAsyncQuestionRequestId('question-reply:answered:async-question:abc-1:0:deadbeef')).toBe('async-question:abc-1:0');
+    expect(answeredAsyncQuestionRequestId('question-reply:answered:q1:digest')).toBe('q1');
+    expect(answeredAsyncQuestionRequestId('question-reply:q1:digest')).toBeNull();
+    expect(answeredAsyncQuestionRequestId('user-1')).toBeNull();
+
+    type Row = { id: string; role: 'user' | 'ask' | 'assistant'; reqId?: string; optimisticTail?: boolean };
+    const rows: Row[] = [
+      { id: 'u1', role: 'user' },
+      { id: 'ask-async', role: 'ask', reqId: 'async-question:abc-1:0' },
+      { id: 'ask-sync', role: 'ask', reqId: 'sync-1' },
+      { id: 'proposal', role: 'assistant' },
+      { id: 'question-reply:answered:async-question:abc-1:0:deadbeef', role: 'user' },
+      { id: 'final', role: 'assistant' },
+    ];
+    const placed = placeAnsweredAsyncQuestionsAtReplies(rows, (row) => {
+      if (row.role === 'ask' && row.reqId) return { kind: 'answered-ask', requestId: row.reqId, optimisticTail: row.optimisticTail };
+      if (row.role === 'user') {
+        const reqId = answeredAsyncQuestionRequestId(row.id);
+        return reqId ? { kind: 'answer-reply', requestId: reqId } : null;
+      }
+      return null;
+    });
+    expect(placed.map((row) => row.id)).toEqual([
+      'u1',
+      'ask-sync',
+      'proposal',
+      'question-reply:answered:async-question:abc-1:0:deadbeef',
+      'ask-async',
+      'final',
+    ]);
   });
 
   // Regression: partial 1-of-4 answers and empty {} closes rendered as fully answered / skipped.

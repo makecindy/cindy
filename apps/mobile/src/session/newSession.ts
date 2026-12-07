@@ -81,6 +81,22 @@ export interface NewSessionDraft {
    * agentKind / model / providerId / Fast 不发；engine 只来自被控电脑的 listPluginEngines。
    */
   pluginEngine?: NewSessionPluginEngine | null;
+  /**
+   * 提交/失败恢复期间附带的本机自定义路由（含可选的「仅本次任务」强度覆盖）；
+   * 不经 buildRemoteCreateSessionOptions 发给 maker:create-session，仅用于校验与返回编辑恢复。
+   */
+  modelGroup?: NewSessionDraftModelGroup | null;
+}
+
+/** 记住的某台被控电脑自定义路由选择（仅路由身份与展示名，不含一次性任务强度覆盖）。 */
+export interface NewSessionModelGroupSelection {
+  id: string;
+  name?: string;
+}
+
+/** 提交/失败恢复期间附带在草稿上的自定义路由选择。 */
+export interface NewSessionDraftModelGroup extends NewSessionModelGroupSelection {
+  effort?: string;
 }
 
 /** 新任务选中的插件引擎(已按引擎规则校准：模型、思考深度、权限模式)。 */
@@ -185,10 +201,23 @@ export function applyRemoteAgentPick(
 
 export interface CreateSessionResult {
   sessionId: string;
+  session?: RemoteSession;
   agentKind?: string;
   workDir?: string;
   capabilities?: unknown;
   usedProjectContext?: boolean;
+}
+
+/** Ordinary local non-collaborative dialogues can persist before lazy first-send startup. */
+export function shouldDeferDialogueRuntimeStart(
+  draft: Pick<NewSessionDraft, 'workspaceKind' | 'agentDeviceId' | 'pluginEngine'>,
+  options?: { hasPrecreatedWorktree?: boolean; hasOrcaEnable?: boolean },
+): boolean {
+  return draft.workspaceKind === 'dialogue'
+    && !draft.agentDeviceId
+    && !draft.pluginEngine
+    && !options?.hasPrecreatedWorktree
+    && !options?.hasOrcaEnable;
 }
 
 export interface NewSessionDeviceOption {
@@ -251,6 +280,15 @@ export interface NewSessionStoredPreferences {
    * 选回内置模型或模型组时清掉。按账号保存，与 remoteAgentByDevice 同口径。
    */
   pluginEngineByDevice?: Record<string, import('./pluginEngines').MobilePluginEngineSelection>;
+  /**
+   * 每台被控电脑上次成功提交/选择的内置运行配置（用于长时间离线时兜底，不取代在线目录校验）。
+   */
+  runtimeByDevice?: Record<string, NewSessionRuntime & { fastMode?: boolean | 'ultrafast' }>;
+  /**
+   * 每台被控电脑上次在新建页选中的本机自定义路由（不含一次性任务强度覆盖）；
+   * 选回内置模型、远程模型或插件引擎时清掉。按账号保存，并与支持同步的主机默认双向对齐。
+   */
+  modelGroupByDevice?: Record<string, NewSessionModelGroupSelection>;
 }
 
 export interface NewSessionDraftSummary {
@@ -351,7 +389,9 @@ export function validateNewSessionDraft(
   if (draft.workspaceKind === 'project' && !draft.workingDir.trim()) {
     return i18n.t('session.new.enterProjectPath');
   }
-  if (!(draft.pluginEngine?.model ?? draft.model).trim()) return i18n.t('session.new.enterModel');
+  if (!(draft.modelGroup?.id?.trim() || draft.pluginEngine?.model?.trim() || draft.model.trim())) {
+    return i18n.t('session.new.enterModel');
+  }
   if (content.failedAttachmentName !== undefined) {
     return i18n.t('composer.attachments.retryUpload', { name: content.failedAttachmentName });
   }
@@ -371,7 +411,7 @@ export function isNewSessionDraftMissingPayloadOnly(
   content: NewSessionDraftContentState = {},
 ): boolean {
   if (draft.workspaceKind === 'project' && !draft.workingDir.trim()) return false;
-  if (!(draft.pluginEngine?.model ?? draft.model).trim()) return false;
+  if (!(draft.modelGroup?.id?.trim() || draft.pluginEngine?.model?.trim() || draft.model.trim())) return false;
   return !hasFirstMessagePayload(draft, content);
 }
 
@@ -383,12 +423,16 @@ export function summarizeNewSessionDraft(
   const agentLabel = draft.pluginEngine
     ? i18n.t('models.pluginEngines.genericName')
     : draft.agentKind === 'codex' ? 'Codex' : draft.agentKind === 'pi' ? 'Pi' : 'Claude';
-  const rawModel = draft.pluginEngine ? draft.pluginEngine.model.trim() : draft.model.trim();
-  const model = draft.pluginEngine && rawModel === 'default'
+  const rawModel = draft.modelGroup?.id?.trim()
+    ? (draft.modelGroup.name?.trim() || draft.modelGroup.id.trim())
+    : draft.pluginEngine ? draft.pluginEngine.model.trim() : draft.model.trim();
+  const model = !draft.modelGroup?.id?.trim() && draft.pluginEngine && rawModel === 'default'
     ? i18n.t('models.pluginEngines.defaultModel')
     : rawModel || i18n.t('session.new.noModelSelected');
-  const effort = (draft.pluginEngine ? (draft.pluginEngine.effort ?? '') : draft.effort).trim();
-  const fastLabel = draft.pluginEngine
+  const effort = (draft.modelGroup?.id?.trim()
+    ? (draft.modelGroup.effort ?? '')
+    : draft.pluginEngine ? (draft.pluginEngine.effort ?? '') : draft.effort).trim();
+  const fastLabel = draft.modelGroup?.id?.trim() || draft.pluginEngine
     ? null
     : draft.fastMode === 'ultrafast'
       ? i18n.t('models.options.speed.ultrafast')
@@ -949,6 +993,38 @@ export function isHostDraftDefaultsReady(defaults: unknown): boolean {
     && Object.prototype.hasOwnProperty.call(defaults, 'worktreeEnabled');
 }
 
+const CUSTOM_MODEL_GROUP_ID_MAX_LEN = 64;
+
+/** 仅接受本机自定义路由 id（排除 `src:` / `auto:` 供应商合并路由与超长/空白值）。 */
+export function sanitizeCustomModelGroupId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const id = raw.trim();
+  if (!id || id.length > CUSTOM_MODEL_GROUP_ID_MAX_LEN || id.startsWith('src:') || id.startsWith('auto:')) {
+    return null;
+  }
+  return id;
+}
+
+/**
+ * 从被控电脑 `maker:get-new-maker-defaults` 回包解析本机自定义路由默认：
+ * - `{ type: 'route', id }` = 新主机当前选中了该自定义路由；
+ * - `null` = 新主机明确未选中自定义路由；
+ * - `undefined` = 旧主机未提供该字段，或值畸形/非本机自定义路由（保守保留本地记忆）。
+ */
+export function hostDraftModelGroupFromDefaults(
+  defaults: unknown,
+): { type: 'route'; id: string } | null | undefined {
+  if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return undefined;
+  if (!Object.prototype.hasOwnProperty.call(defaults, 'selectedModelGroup')) return undefined;
+  const raw = (defaults as { selectedModelGroup?: unknown }).selectedModelGroup;
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const item = raw as { type?: unknown; id?: unknown; deviceId?: unknown };
+  if (item.type !== 'route' || (item.deviceId !== undefined && item.deviceId !== null)) return undefined;
+  const id = sanitizeCustomModelGroupId(item.id);
+  return id ? { type: 'route', id } : undefined;
+}
+
 /**
  * 被控电脑「新建任务默认」(maker:get-new-maker-defaults 回包)→ 该 agent 的默认运行配置。
  * 与桌面远程新建同一读源(deviceLinkDraftDefaults):在某台电脑上新建任务,默认就是那台电脑上
@@ -1371,8 +1447,19 @@ export function normalizeCreateSessionResult(value: unknown): CreateSessionResul
   const record = value as Record<string, unknown>;
   const sessionId = record.sessionId;
   if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+  const candidate = record.session && typeof record.session === 'object' && !Array.isArray(record.session)
+    ? record.session as RemoteSession
+    : null;
+  const session = candidate
+    && candidate.id === sessionId
+    && typeof candidate.workingDir === 'string'
+    && candidate.workingDir.length > 0
+    && candidate.workingDir === record.workDir
+    ? candidate
+    : undefined;
   return {
     sessionId,
+    ...(session ? { session } : {}),
     agentKind: readString(record.agentKind),
     workDir: readString(record.workDir),
     capabilities: record.capabilities,

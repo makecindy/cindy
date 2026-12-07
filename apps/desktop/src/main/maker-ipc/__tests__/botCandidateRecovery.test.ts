@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
-  modelGroupFailureScope,
+  isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
@@ -327,7 +327,7 @@ describe('Bot candidate recovery', () => {
   it('retains ordinary network auto-resume without requiring a route change', async () => {
     const h = harness(false);
     h.fallback.mockResolvedValue({ session: null, outcome: 'unchanged' });
-    h.onResumableTurnError('s', { message: 'Connection error.' }, h.item);
+    expect(h.onResumableTurnError('s', { message: 'Connection error.' }, h.item)).toMatchObject({ recoveryAction: 'retry' });
     await h.run();
     expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, false, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledOnce();
@@ -362,9 +362,35 @@ describe('Bot candidate recovery', () => {
 
   it.each([
     { reason: 'user-revoked', message: '[REMOTE_AGENT_UNAVAILABLE] The agent on the other computer stopped (controller-disconnected).' },
+    { reason: 'user-revoked', message: '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline' },
     { reason: 'remote_agent_restarted', message: '[REMOTE_AGENT_UNAVAILABLE] The provider process stopped; reconnecting to the original conversation.' },
-  ])('keeps an owner disconnect or same-computer reconnect out of the model chain %j', (signals) => {
+    { message: '[REMOTE_AGENT_TIMEOUT] peer did not reply in time' },
+    { message: '[REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE] cannot confirm send' },
+  ])('keeps an owner disconnect, same-computer reconnect, or unconfirmed remote timeout out of the model chain %j', (signals) => {
     expect(isBotCandidateUnavailable(signals)).toBe(false);
+    if (signals.reason !== 'remote_agent_restarted') {
+      expect(modelGroupFailureScope(signals)).toBeNull();
+    }
+  });
+
+  // Production entry: modelGroupFailureScope / isRemoteLocationUnavailableError / isBotCandidateUnavailable.
+  // Gap: remote peer offline/denied/paused-share startup failures previously fell into unknown transient retries. Tier: unit.
+  it('classifies offline/denied/paused remote agent errors as connection+locationUnavailable and allows Bot fallback', () => {
+    const offline = { message: '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline' };
+    expect(modelGroupFailureScope(offline)).toBe('connection');
+    expect(isRemoteLocationUnavailableError(offline)).toBe(true);
+    expect(isBotCandidateUnavailable(offline)).toBe(true);
+    expect(modelGroupSwitchCause(offline, 'connection')).toBe('unavailable');
+
+    const sharePaused = { message: 'LAZY_CREATE_FAILED: [REMOTE_AGENT_SHARE_PAUSED] paused' };
+    expect(modelGroupFailureScope(sharePaused)).toBe('connection');
+    expect(isRemoteLocationUnavailableError(sharePaused)).toBe(true);
+    expect(isBotCandidateUnavailable(sharePaused)).toBe(true);
+
+    const budgetPaused = { message: '[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] model budget paused' };
+    expect(modelGroupFailureScope(budgetPaused)).toBe('model');
+    expect(isRemoteLocationUnavailableError(budgetPaused)).toBe(false);
+    expect(isBotCandidateUnavailable(budgetPaused)).toBe(true);
   });
 
   it('moves a Bot to its next route after the remote agent closed', async () => {
@@ -603,7 +629,7 @@ describe('model group failure handling', () => {
       if (!progress) return null;
       await scheduled.shift()!();
       const call = fallback.mock.calls.at(-1)!;
-      return { requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
+      return { progress, requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
     };
     return { fail, fallback, delays, resume, finalize, log, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
@@ -655,12 +681,12 @@ describe('model group failure handling', () => {
   ] as const)('retries twice and then switches on %s', async (_name, signals) => {
     const h = groupHarness('enabled', false);
     for (let retry = 0; retry < 2; retry += 1) {
-      expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, recovery: { retrySameSource: true } });
+      expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 }, recovery: { retrySameSource: true } });
     }
     h.fallback.mockResolvedValueOnce({
       session: null, outcome: 'switched', sourceSwitch: { from: 'Model · A', to: 'Model · B' },
     });
-    expect(await h.fail(signals)).toMatchObject({ requireRouteChange: true, recovery: { retrySameSource: false } });
+    expect(await h.fail(signals)).toMatchObject({ requireRouteChange: true, progress: { recoveryAction: 'switch-source' }, recovery: { retrySameSource: false } });
     expect(h.delays).toEqual([3000, 6000, 0]);
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
       agentSwitch: { from: 'Model · A', to: 'Model · B', cause: 'failed' },
@@ -683,6 +709,7 @@ describe('model group failure handling', () => {
     for (let retry = 0; retry < 2; retry += 1) {
       expect(await h.fail(rateLimitSignals)).toMatchObject({
         requireRouteChange: false,
+        progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 },
         recovery: { retrySameSource: true, accountUnavailable: false },
       });
     }
@@ -691,6 +718,7 @@ describe('model group failure handling', () => {
     });
     expect(await h.fail(rateLimitSignals)).toMatchObject({
       requireRouteChange: true,
+      progress: { recoveryAction: 'switch-source' },
       recovery: { retrySameSource: false, accountUnavailable: false },
     });
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
@@ -762,7 +790,7 @@ describe('model group failure handling', () => {
   ] as const)('says on the continuation which source it moved to after %s', async (_name, signals, cause) => {
     const h = groupHarness();
     h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'Claude · A', to: 'GPT · B' } });
-    await h.fail(signals);
+    expect(await h.fail(signals)).toMatchObject({ progress: { recoveryAction: 'switch-source' } });
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 1, { agentSwitch: { from: 'Claude · A', to: 'GPT · B', cause } }]);
   });
 
@@ -783,6 +811,7 @@ describe('model group failure handling', () => {
     // First two overload failures stay on the same model/source with exponential backoff.
     for (let retry = 0; retry < 2; retry += 1) {
       expect(await h.fail(signals)).toMatchObject({
+        progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 },
         requireRouteChange: false,
         recovery: { retrySameSource: true, accountUnavailable: false },
       });
@@ -794,6 +823,7 @@ describe('model group failure handling', () => {
       session: null, outcome: 'switched', sourceSwitch: { from: 'GPT · A', to: 'GPT · B' },
     });
     expect(await h.fail(signals)).toMatchObject({
+      progress: { recoveryAction: 'switch-source' },
       requireRouteChange: true,
       recovery: { retrySameSource: false, accountUnavailable: false },
     });
@@ -988,6 +1018,41 @@ describe('model group failure handling', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：isBotCandidateUnavailable 与 modelGroupFailureScope；Antigravity ACP
+  //   遇到 `NOT_FOUND (code 404): Requested entity was not found.` 时可触发 Bot 候选回退并划为瞬时错误
+  //   （transient：同源重试后再切源），而显式控制/非回退拒绝（user_denied）与 thread not found 保持拦截。
+  // - Bug／规则依据：makecindy/cindy#14975，404 与 `Requested entity was not found.` 未进入
+  //   isBotCandidateUnavailable，导致同源重试耗尽或仅配置主备候选时无法自动切换。
+  // - 现有覆盖缺口：现有用例仅测 `401/402/403/429/503` 与 `model ... does not exist`，未覆盖 404 entity not found。
+  // - 最小失败输入：`{ reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }`。
+  // - tier：unit。
+  it('treats ACP 404 Requested entity was not found as recoverable transient candidate failure', () => {
+    const withStatus = {
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+    };
+    const statusless = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+    };
+    expect(isBotCandidateUnavailable(withStatus)).toBe(true);
+    expect(isBotCandidateUnavailable(statusless)).toBe(true);
+    expect(isBotCandidateUnavailable({
+      reason: 'user_denied',
+      errorStatus: 404,
+      message: 'Requested entity was not found.',
+    })).toBe(false);
+    expect(isBotCandidateUnavailable({ message: 'thread not found' })).toBe(false);
+    expect(modelGroupFailureScope(withStatus)).toBe('transient');
+    expect(modelGroupFailureScope({
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'HTTP 404: model does not exist',
+    })).toBe('model');
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：createInterruptedTurnAutoResumeHooks + InterruptedTurnAutoResumeGuard +
   //   shouldPreserveWaitingRuntimeRebuildAutoResume / shouldPreserveRuntimeFallbackAutoResume；
   //   验证单来源 Antigravity ACP 瞬态 404 的端到端续跑、250ms drain 关闭保活、未关闭旧进程时主动销毁重建
@@ -1154,5 +1219,80 @@ describe('model group failure handling', () => {
     guard.noteAttemptEvent(sid, 2);
     guard.noteAttemptSettled(sid, 2);
     expect(hooks.onResumableTurnError!(sid, { reason: 'acp-request-failed', message: AGY_404_MSG }, resumedItem)).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isBotCandidateUnavailable、modelGroupFailureScope、modelGroupSwitchCause 与
+  //   createInterruptedTurnAutoResumeHooks；验证仅在正文包含 `model_not_found`（无 sdkError）且同时带有
+  //   `NOT_FOUND (code 404): Requested entity was not found` 时，禁止同源重试，但仍保留 Bot 备用候选切源与
+  //   model-group 立即切源（scope = 'model', cause = 'unavailable'），且无可切候选时不回落重试同一模型。
+  // - Bug／规则依据：PR #15022 Codex P2 review 指出 `isAcpTransientEntityNotFoundError` 排除正文 `model_not_found`
+  //   后，无 sdkError 的 404 文本会因 `isBotCandidateUnavailable` 不认 `404` 和下划线 token `model_not_found` 而被彻底拒绝切源。
+  // - 现有覆盖缺口：既有测试仅覆盖带空格的 `model does not exist` 或显式 `sdkError: 'model_not_found'`。
+  // - 最小失败输入：`{ reason: 'acp-request-failed', errorStatus: 404, message: 'NOT_FOUND (code 404): Requested entity was not found (model_not_found)' }`。
+  // - tier：unit（内存 harness + vi.fn，无外部依赖）。
+  it('preserves Bot and model-group fallback for text-only model_not_found alongside 404 entity-not-found', async () => {
+    const signals = {
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found (model_not_found)',
+    };
+    const textOnlySignals = {
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'HTTP 404: model_not_found',
+    };
+
+    expect(isInterruptedTurnError(signals)).toBe(false);
+    expect(isInterruptedTurnError(textOnlySignals)).toBe(false);
+    expect(isBotCandidateUnavailable(signals)).toBe(true);
+    expect(isBotCandidateUnavailable(textOnlySignals)).toBe(true);
+    expect(modelGroupFailureScope(signals)).toBe('model');
+    expect(modelGroupFailureScope(textOnlySignals)).toBe('model');
+    expect(modelGroupSwitchCause(signals, 'model')).toBe('unavailable');
+    expect(modelGroupSwitchCause(textOnlySignals, 'model')).toBe('unavailable');
+
+    const switched = harness(true);
+    expect(switched.isResumableTurnErrorCandidate(signals, switched.item)).toBe(true);
+    expect(switched.onResumableTurnError('s-bot-model-not-found', signals, switched.item)).not.toBeNull();
+    await switched.run();
+    expect(switched.fallback).toHaveBeenCalledWith(
+      's-bot-model-not-found',
+      1,
+      1,
+      true,
+      expect.any(Function),
+      undefined,
+      'acp-request-failed',
+    );
+    expect(switched.resume).toHaveBeenCalledTimes(1);
+
+    const unchanged = harness(true);
+    unchanged.fallback.mockResolvedValueOnce({ session: null, outcome: 'unchanged' });
+    expect(unchanged.onResumableTurnError('s-bot-unchanged', signals, unchanged.item)).not.toBeNull();
+    await unchanged.run();
+    expect(unchanged.fallback).toHaveBeenCalledWith(
+      's-bot-unchanged',
+      1,
+      1,
+      true,
+      expect.any(Function),
+      undefined,
+      'acp-request-failed',
+    );
+    expect(unchanged.resume).not.toHaveBeenCalled();
+  });
+
+  // #16251 (unit, production classifier): subscription-accounts/runtime.ts throws
+  // "[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset"
+  // without the words "usage limit"; both model-group and companion static fallback classifiers must treat it
+  // as unavailable with cause 'usage-limit'.
+  it('classifies structured subscription startup quota refusals consistently across model-group and companion fallback', () => {
+    const signals = {
+      message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000',
+    };
+    expect(isBotCandidateUnavailable(signals)).toBe(true);
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+    expect(modelGroupSwitchCause(signals, 'connection')).toBe('usage-limit');
   });
 });

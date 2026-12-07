@@ -9,6 +9,7 @@ import type { WindowGeometry } from '@/platform/windowGeometry';
 const h = vi.hoisted(() => ({ size: { width: 669, height: 951, scale: 2, fontScale: 1 },
   listeners: new Set<() => void>(), commits: 0 }));
 vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
   Dimensions: { get: () => h.size, addEventListener: (_: string, fn: () => void) => { h.listeners.add(fn); return { remove: () => h.listeners.delete(fn) }; } },
   useWindowDimensions: () => useSyncExternalStore(fn => { h.listeners.add(fn); return () => h.listeners.delete(fn); }, () => h.size),
   View: ({ children, style }: any) => <div style={typeof style?.width === 'number' ? { width: style.width } : undefined}>{children}</div>, Pressable: ({ children }: any) => <div>{children}</div>,

@@ -3,10 +3,11 @@
  * 电脑名**。服务端仍存着旧链接里的电脑名、旧版本加入供应商组时的快照也可能是电脑名，界面一律不读它们。
  */
 import type { TFunction } from 'i18next';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 
 import { providerShareAgentDeviceId } from './providerShareFormat';
 import { useProviderShareReceived } from './providerShareStore';
+import { useReceivedShareNotes } from './receivedShareNotes';
 
 interface ShareNameSource {
   shareId: string;
@@ -32,6 +33,19 @@ export function providerShareDisplayNames(
     names.set(share.shareId, index > 1 ? t('providerShare.picker.numbered', { name: base, index }) : base);
   }
   return names;
+}
+
+/** Private notes only affect received-share settings and the model picker. */
+export function useProviderShareDisplayNames(shares: readonly ShareNameSource[], t: TFunction) {
+  const notes = useReceivedShareNotes();
+  return useMemo(() => {
+    const names = providerShareDisplayNames(shares, t);
+    for (const { shareId } of shares) {
+      const note = notes.get(shareId);
+      if (note) names.set(shareId, note);
+    }
+    return names;
+  }, [shares, t, notes]);
 }
 
 /**

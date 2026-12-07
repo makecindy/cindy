@@ -9,7 +9,7 @@
  *   「main 按原表单收口 renderer 回包」两条边界。
  * - 现有覆盖缺口:新模块,confirmSlot / ghostConfirmDialogBridge 的测试不覆盖表单字段校验、值收口、
  *   窗口归属回包、超时收起与窗口关闭结算。
- * - 最小失败输入:未声明 form 的插件请求;字段 key 为 id 的表单;renderer 回传不在选项里的下拉值、
+ * - 最小失败输入:未声明 form 的插件请求;字段 key 为 id 的表单;列表 collapsed 不是布尔值、或写了 true 没交给窗口;renderer 回传不在选项里的下拉值、
  *   超出 maxItems 的条目;model 字段 allowRemote=false 时带入远程 agentDeviceId、或回传畸形 route;
  *   另一个窗口拿同一 requestId 回包;超时后表单仍留在窗口里。
  * - tier:unit(纯逻辑 + 依赖注入,无真实窗口、无真实等待;超时用 fake timers)。
@@ -109,6 +109,7 @@ describe('formSlot · 资格审与载荷校验', () => {
     ['分段选项超过 5 个', { ...FORM, fields: [{ type: 'choice', key: 'a', label: 'x', options: 'abcdef'.split('').map((v) => ({ value: v, label: v })) }] }],
     ['列表里再套列表', { ...FORM, fields: [{ type: 'list', key: 'a', label: 'x', itemLabel: 'y', maxItems: 2, fields: [{ type: 'list', key: 'b', label: 'z', itemLabel: 'w', maxItems: 1, fields: [] }] }] }],
     ['maxItems 超上限', { ...FORM, fields: [{ ...FORM.fields[2], maxItems: 21 }] }],
+    ['list.collapsed 不是布尔值', { ...FORM, fields: [{ ...FORM.fields[2], collapsed: 'yes' }] }],
     ['额外操作 id 非法', { ...FORM, action: { id: 'un follow', text: '删除关注' } }],
     ['额外操作图标不在主机图标集里', { ...FORM, action: { id: 'unfollow', text: '删除关注', icon: 'skull' } }],
     ['model.allowRemote 不是布尔值', { ...FORM, fields: [{ type: 'model', key: 'route', label: '模型', allowRemote: 'yes' }] }],
@@ -136,6 +137,10 @@ describe('formSlot · 资格审与载荷校验', () => {
         { what: '一二三四五六七八九十', project: '' },
       ],
     });
+    // 列表没写 collapsed:按缺省(只有一条时直接展开)交给窗口;写了 true 原样交过去。
+    expect(shown.spec.fields[2]).toMatchObject({ type: 'list', collapsed: false });
+    await slot.handleRequest('form-ghost', { ...FORM, fields: [FORM.fields[0], FORM.fields[1], { ...FORM.fields[2], collapsed: true }] });
+    expect(showForm.mock.calls[1]![0].spec.fields[2]).toMatchObject({ type: 'list', collapsed: true });
   });
 });
 

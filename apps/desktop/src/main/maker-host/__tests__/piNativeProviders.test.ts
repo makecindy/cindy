@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { getSupportedThinkingLevels, type Model } from '@earendil-works/pi-ai';
+import { streamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 
-import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, providerModelRecord, buildUserProvider, providerPresetOAuth, providerPresetOAuthRuntimes, parseModelsListResponse, mergeDiscoveredRuntimeModels, type Catalog } from '@cindy/model-providers';
 
 // Skill discovery is covered by managed-skills.test.ts, not this runtime/auth fixture.
 vi.mock('../managed-skills.js', () => ({
@@ -67,6 +69,81 @@ import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '..
 import { deriveAvailableModels } from '../catalog-to-descriptors.js';
 
 type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
+
+// The Desktop Messages SDK and the separately shipped Pi executable serialize
+// requests independently. Verify the actual bytes from both regional presets.
+it.each([
+  ['minimax-cn', 'apiKey'], ['minimax-global', 'apiKey'],
+  ['minimax-cn', 'oauth'], ['minimax-global', 'oauth'],
+] as const)('serializes every declared M4 effort on %s with %s', async (id, method) => {
+  const preset = BUNDLED_CATALOG.presets!.find(item => item.id === id)!;
+  const runtime = (method === 'oauth' ? providerPresetOAuthRuntimes(preset) : preset.runtimes).pi!;
+  const auth = method === 'oauth' ? { method, oauth: providerPresetOAuth(id)! } : { method };
+  const config = { id: 'saved', name: preset.name, auth, runtimes: { pi: { ...runtime, catalogPresetId: id } } };
+  const proxy = 'http://127.0.0.1:18765';
+  const projected = buildUserProvider(config, BUNDLED_CATALOG);
+  const provider = buildPiNativeProvidersFromConfigs([config], () => 'fixture', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [projected] }, proxy).providers[0];
+  const native = provider.models.find(row => row.id === 'MiniMax-M4')!;
+  expect(native.requiredThinkingDefault).toBe('max');
+  expect(native.baseUrl ?? provider.baseUrl).toBe(method === 'oauth' ? proxy : runtime.baseUrl);
+  const flash = provider.models.find(row => row.id === 'MiniMax-M3.1-Flash')!;
+  expect(flash.compat?.forceAdaptiveThinking).toBe(true);
+  expect(flash.requiredThinkingDefault).toBeUndefined();
+  const model: Model<'anthropic-messages'> = {
+    ...native, name: native.name!, api: 'anthropic-messages', provider: provider.id, baseUrl: native.baseUrl ?? provider.baseUrl,
+    reasoning: native.reasoning!, input: native.input!, contextWindow: native.contextWindow!, maxTokens: native.maxTokens ?? 4096,
+    cost: native.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+  expect(getSupportedThinkingLevels(model)).toEqual(efforts);
+  for (const reasoning of efforts) {
+    const requests: unknown[] = [];
+    await streamSimple(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+      reasoning, apiKey: 'fixture', fetch: async (input, init) => {
+        const request = new Request(input, init);
+        requests.push(await request.json());
+        return new Response('{}', { status: 400 });
+      },
+    }).result();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ model: native.id, thinking: { type: 'adaptive' }, output_config: { effort: reasoning } });
+    expect(requests[0]).not.toHaveProperty('thinking.budget_tokens');
+  }
+});
+
+it.each([
+  ['https://relay.example/anthropic', undefined],
+  ['https://api.minimaxi.com/anthropic', '/custom/messages'],
+  ['https://api.minimax.io/anthropic', '/custom/messages'],
+] as const)('keeps custom M4 Messages routes independent (%s, %s)', (baseUrl, requestPath) => {
+  const config: Cfg = { id: 'saved', name: 'Saved', runtimes: { pi: {
+    baseUrl, requestPath, wireProtocol: 'anthropic-messages', piCatalogProviderId: 'minimax-cn',
+    models: [{ id: 'MiniMax-M4', reasoning: true, reasoningEfforts: ['low', 'high'] }],
+  } } };
+  const spec = buildPiNativeProvidersFromConfigs([config], () => 'fixture').providers[0].models[0];
+  expect(spec.compat?.forceAdaptiveThinking).not.toBe(true);
+  expect(spec.requiredThinkingDefault).toBeUndefined();
+});
+
+// #15368, unit: bound only explicit output on the mainland M4 Messages route.
+// A compatible proxy can advertise the same model with a different limit.
+it.each([
+  ['https://api.minimaxi.com/anthropic', 32_768, 32_768],
+  // Missing active metadata falls back to the mainland generation record.
+  ['https://api.minimaxi.com/anthropic', undefined, 262_144],
+  ['https://proxy.example/anthropic', undefined, undefined],
+  ['https://api.minimax.io/anthropic', 512_000, 512_000],
+] as const)('preserves the M4 output declaration on %s (%s)', (baseUrl, declared, expected) => {
+  const config = { id: 'saved', name: 'Saved', runtimes: { pi: {
+    baseUrl, wireProtocol: 'anthropic-messages' as const, models: [{ id: 'MiniMax-M4', name: 'MiniMax-M4' }],
+  } } };
+  const provider = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  provider.models.pi![0].maxOutput = declared;
+  const result = buildPiNativeProvidersFromConfigs([config], () => 'fixture', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [provider] });
+  expect(result.providers[0].models[0].maxTokens).toBe(expected);
+});
 
 /** 连接态判定只需要目录里的 provider 身份与 auth 家族标记。 */
 const catalogOf = (providers: unknown[]): Catalog =>

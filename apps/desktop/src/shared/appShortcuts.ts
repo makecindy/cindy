@@ -117,7 +117,22 @@ export const APP_SHORTCUT_IDS = [
   'switch-session-9',
 ] as const;
 
-export type AppShortcutId = (typeof APP_SHORTCUT_IDS)[number];
+const COMPANION_SHORTCUT_PREFIX = 'open-companion:' as const;
+export type CompanionShortcutId = `${typeof COMPANION_SHORTCUT_PREFIX}${string}`;
+type BuiltInShortcutId = (typeof APP_SHORTCUT_IDS)[number];
+export type AppShortcutId = BuiltInShortcutId | CompanionShortcutId;
+
+export function companionShortcutId(botId: string): CompanionShortcutId {
+  return `${COMPANION_SHORTCUT_PREFIX}${botId}`;
+}
+
+export function isCompanionShortcutId(id: unknown): id is CompanionShortcutId {
+  return typeof id === 'string' && id.startsWith(COMPANION_SHORTCUT_PREFIX) && id.length > COMPANION_SHORTCUT_PREFIX.length;
+}
+
+export function companionIdFromShortcut(id: CompanionShortcutId): string {
+  return id.slice(COMPANION_SHORTCUT_PREFIX.length);
+}
 
 /**
  * 侧边栏对话切换槽位: mod+1..9 跳转到侧边栏第 N 个可见对话(含置顶区, 按渲染
@@ -137,8 +152,8 @@ export const SWITCH_SESSION_SHORTCUT_IDS = [
   'switch-session-9',
 ] as const satisfies readonly AppShortcutId[];
 
-export interface AppShortcutDefinition {
-  id: AppShortcutId;
+export interface AppShortcutDefinition<Id extends AppShortcutId = AppShortcutId> {
+  id: Id;
   scope: AppShortcutScope;
   /** 设置页与速查表分组。 */
   group: AppShortcutGroup;
@@ -198,7 +213,7 @@ function modCombo(code: string, platform: string, extra: ComboModifiers = {}): A
 
 // 数组顺序即各分组内的默认展示顺序。所有新增带默认组合的条目一律设
 // yieldsToUserBindings: true, 确保老用户已有改绑（含框选截图与语音输入）始终胜出。
-export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
+export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<BuiltInShortcutId>> = [
   // ── 全局与导航 (navigation) ─────────────────────────────────────────────
   {
     id: 'command-palette',
@@ -735,7 +750,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   // 对话切换 9 槽位 (见 SWITCH_SESSION_SHORTCUT_IDS 注释)。保持 hiddenInSettings
   // 避免设置搜索刷屏，在设置页「全局与导航」组内以可展开子组供用户逐槽改绑。
   ...SWITCH_SESSION_SHORTCUT_IDS.map(
-    (id, index): AppShortcutDefinition => ({
+    (id, index): AppShortcutDefinition<BuiltInShortcutId> => ({
       id,
       scope: 'app',
       group: 'navigation',
@@ -753,12 +768,28 @@ const DEFINITION_MAP: ReadonlyMap<AppShortcutId, AppShortcutDefinition> = new Ma
   APP_SHORTCUT_DEFINITIONS.map((def) => [def.id, def]),
 );
 
+function lookupShortcut(id: AppShortcutId): AppShortcutDefinition | undefined {
+  if (!isCompanionShortcutId(id)) return DEFINITION_MAP.get(id);
+  return {
+    id, scope: 'app', group: 'navigation', rebindable: true, platforms: ['win32'],
+    labelKey: 'settings.shortcuts.openCompanion.label',
+    descriptionKey: 'settings.shortcuts.openCompanion.description',
+    getDefaultCombos: () => [],
+  };
+}
+
+export function shortcutDefinitionsWithOverrides(overrides: AppShortcutOverrides): readonly AppShortcutDefinition[] {
+  const companionIds = Object.keys(overrides).filter(isCompanionShortcutId);
+  if (!companionIds.length) return APP_SHORTCUT_DEFINITIONS;
+  return [...APP_SHORTCUT_DEFINITIONS, ...companionIds.map(getAppShortcutDefinition)];
+}
+
 export function isAppShortcutId(value: unknown): value is AppShortcutId {
-  return typeof value === 'string' && DEFINITION_MAP.has(value as AppShortcutId);
+  return isCompanionShortcutId(value) || (typeof value === 'string' && DEFINITION_MAP.has(value as AppShortcutId));
 }
 
 export function getAppShortcutDefinition(id: AppShortcutId): AppShortcutDefinition {
-  const def = DEFINITION_MAP.get(id);
+  const def = lookupShortcut(id);
   if (!def) throw new Error(`unknown app shortcut id: ${id}`);
   return def;
 }
@@ -768,7 +799,7 @@ export function isAppShortcutAvailableOnPlatform(
   platform: string,
   linuxX11 = false,
 ): boolean {
-  const def = DEFINITION_MAP.get(id);
+  const def = lookupShortcut(id);
   if (!def) return false;
   if (platform === 'linux' && def.linuxX11Only && !linuxX11) return false;
   if (!def.platforms) return true;
@@ -831,7 +862,7 @@ export function normalizeAppShortcutOverrides(raw: unknown, platform: string): A
   const result: AppShortcutOverrides = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (!isAppShortcutId(key)) continue;
-    const def = DEFINITION_MAP.get(key);
+    const def = lookupShortcut(key);
     if (!def || !def.rebindable) continue;
     // Keep X11 overrides when the same profile is opened on Wayland.
     if (!isAppShortcutAvailableOnPlatform(key, platform, true)) continue;
@@ -881,14 +912,15 @@ export function getEffectiveAppShortcuts(
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
   linuxX11 = false,
 ): Map<AppShortcutId, AppShortcutCombo[]> {
+  const definitions = shortcutDefinitionsWithOverrides(overrides);
   const overrideEntries: Array<{ id: AppShortcutId; scope: AppShortcutScope; combo: AppShortcutCombo }> = [];
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
+  for (const def of definitions) {
     if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
     const override = overrides[def.id];
     if (override) overrideEntries.push({ id: def.id, scope: def.scope, combo: override });
   }
   const result = new Map<AppShortcutId, AppShortcutCombo[]>();
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
+  for (const def of definitions) {
     if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
     const override = overrides[def.id];
     if (override === null) {
@@ -1088,28 +1120,200 @@ const DISPLAY_KEY_LABELS: Record<string, string> = {
   Numpad0: 'Num 0',
 };
 
+export interface ShortcutKeyToken {
+  label: string;
+  isSymbol: boolean;
+}
+
+export type AppShortcutModifiers = Pick<AppShortcutCombo, 'ctrl' | 'alt' | 'shift' | 'meta'>;
+
+const SYMBOL_KEY_LABELS = new Set(['⌃', '⌥', '⇧', '⌘', '⌫', '↑', '↓', '←', '→']);
+
+/** 修饰键逐键拆分: 供完整组合键与录制态实时修饰键回显共享单一事实来源。 */
+export function tokenizeAppShortcutModifiers(
+  modifiers: AppShortcutModifiers,
+  platform: string,
+): ShortcutKeyToken[] {
+  const isMac = platform === 'darwin';
+  const defs: ReadonlyArray<[boolean, string]> = isMac
+    ? [
+        [modifiers.ctrl, '⌃'],
+        [modifiers.alt, '⌥'],
+        [modifiers.shift, '⇧'],
+        [modifiers.meta, '⌘'],
+      ]
+    : [
+        [modifiers.ctrl, 'Ctrl'],
+        [modifiers.alt, 'Alt'],
+        [modifiers.shift, 'Shift'],
+        [modifiers.meta, 'Meta'],
+      ];
+  return defs.filter(([active]) => active).map(([, label]) => ({ label, isSymbol: isMac }));
+}
+
+/** 拆分为逐键渲染单元: 供独立物理键帽组件和纯文本格式化共享单一事实来源。 */
+export function tokenizeAppShortcutCombo(
+  comboValue: AppShortcutCombo,
+  platform: string,
+): ShortcutKeyToken[] {
+  const keyLabel = displayKeyForCode(comboValue.code, comboValue.key, platform);
+  return [
+    ...tokenizeAppShortcutModifiers(comboValue, platform),
+    { label: keyLabel, isSymbol: SYMBOL_KEY_LABELS.has(keyLabel) },
+  ];
+}
+
 /**
  * 跨平台显示格式化: mac 用 ⌃⌥⇧⌘ 无分隔符 (Apple 惯例顺序), 其它平台
  * Ctrl+Alt+Shift+Meta+Key。与 RolePillDropdown 既有的 '⌘N' / 'Ctrl+N' 呈现一致。
  */
 export function formatAppShortcutCombo(comboValue: AppShortcutCombo, platform: string): string {
-  const keyLabel = displayKeyForCode(comboValue.code, comboValue.key, platform);
-  if (platform === 'darwin') {
-    const parts: string[] = [];
-    if (comboValue.ctrl) parts.push('⌃');
-    if (comboValue.alt) parts.push('⌥');
-    if (comboValue.shift) parts.push('⇧');
-    if (comboValue.meta) parts.push('⌘');
-    parts.push(keyLabel);
-    return parts.join('');
+  const labels = tokenizeAppShortcutCombo(comboValue, platform).map((token) => token.label);
+  return platform === 'darwin' ? labels.join('') : labels.join('+');
+}
+
+/** 非显式 code 名的额外检索别名（供按键查询按词元匹配，不与修饰键别名混拼）。 */
+const CODE_SEARCH_ALIASES: Record<string, readonly string[]> = {
+  Period: ['dot'],
+  Backquote: ['backtick'],
+  Equal: ['+', 'plus'],
+  Enter: ['return'],
+  Escape: ['esc'],
+  Backspace: ['delete'],
+  Delete: ['del'],
+  ArrowUp: ['up'],
+  ArrowDown: ['down'],
+  ArrowLeft: ['left'],
+  ArrowRight: ['right'],
+  PageUp: ['pgup'],
+  PageDown: ['pgdn'],
+  NumpadAdd: ['num+', '+'],
+  NumpadSubtract: ['num-', '-'],
+  Numpad0: ['num0', '0'],
+};
+
+const MODIFIER_QUERY_ALIAS_MAP: ReadonlyMap<string, keyof AppShortcutModifiers> = new Map([
+  ['cmd', 'meta'],
+  ['command', 'meta'],
+  ['meta', 'meta'],
+  ['super', 'meta'],
+  ['win', 'meta'],
+  ['⌘', 'meta'],
+  ['ctrl', 'ctrl'],
+  ['control', 'ctrl'],
+  ['⌃', 'ctrl'],
+  ['alt', 'alt'],
+  ['opt', 'alt'],
+  ['option', 'alt'],
+  ['⌥', 'alt'],
+  ['shift', 'shift'],
+  ['⇧', 'shift'],
+]);
+
+const MAC_MODIFIER_GLYPH_CHARS = new Set(['⌃', '⌥', '⇧', '⌘']);
+
+function parseShortcutQueryTokens(rawQuery: string): string[] {
+  const normalized = rawQuery.trim().toLowerCase();
+  if (!normalized) return [];
+  const rawSegs = normalized.split(/\s+/).filter(Boolean);
+  const tokens: string[] = [];
+
+  for (let i = 0; i < rawSegs.length; i += 1) {
+    let seg = rawSegs[i];
+    // 保留独立的 "+" 按键查询（如 "cmd +" / "ctrl + +"），仅剥离位于修饰键与后续键之间的 "+" 连接符。
+    if (
+      seg === '+' &&
+      i > 0 &&
+      i < rawSegs.length - 1 &&
+      MODIFIER_QUERY_ALIAS_MAP.has(rawSegs[i - 1])
+    ) {
+      continue;
+    }
+    while (seg.length > 0 && MAC_MODIFIER_GLYPH_CHARS.has(seg[0])) {
+      tokens.push(seg[0]);
+      seg = seg.slice(1);
+    }
+    while (seg.length > 1) {
+      const plusIdx = seg.indexOf('+');
+      if (plusIdx <= 0) break;
+      const prefix = seg.slice(0, plusIdx);
+      if (!MODIFIER_QUERY_ALIAS_MAP.has(prefix)) break;
+      tokens.push(prefix);
+      seg = seg.slice(plusIdx + 1);
+    }
+    if (seg) tokens.push(seg);
   }
-  const parts: string[] = [];
-  if (comboValue.ctrl) parts.push('Ctrl');
-  if (comboValue.alt) parts.push('Alt');
-  if (comboValue.shift) parts.push('Shift');
-  if (comboValue.meta) parts.push('Meta');
-  parts.push(keyLabel);
-  return parts.join('+');
+  return tokens;
+}
+
+function getComboKeySearchTokens(comboValue: AppShortcutCombo, platform: string): Set<string> {
+  const tokens = new Set<string>();
+  tokens.add(displayKeyForCode(comboValue.code, comboValue.key, platform).toLowerCase());
+  // KeyX / DigitN 的前缀 "key" 含字母 k，不纳入键名集合，避免污染字母检索。
+  if (!/^(?:Key|Digit)/.test(comboValue.code)) {
+    tokens.add(comboValue.code.toLowerCase());
+  }
+  if (comboValue.key && comboValue.key.length === 1 && comboValue.key !== ' ') {
+    tokens.add(comboValue.key.toLowerCase());
+  }
+  const aliases = CODE_SEARCH_ALIASES[comboValue.code];
+  if (aliases) {
+    for (const alias of aliases) tokens.add(alias);
+  }
+  return tokens;
+}
+
+/**
+ * 判断单个快捷键组合是否命中按键检索（修饰键与主键分别匹配，避免 "cmd m" 因
+ * 修饰键别名 "command/meta" 含字母 m 而误中其它 ⌘ 快捷键）。
+ */
+export function matchesAppShortcutComboQuery(
+  comboValue: AppShortcutCombo,
+  query: string,
+  platform: string,
+): boolean {
+  const tokens = parseShortcutQueryTokens(query);
+  if (tokens.length === 0) return false;
+
+  const requiredMods = new Set<keyof AppShortcutModifiers>();
+  const keyTerms: string[] = [];
+  for (const token of tokens) {
+    const mod = MODIFIER_QUERY_ALIAS_MAP.get(token);
+    if (mod) requiredMods.add(mod);
+    else keyTerms.push(token);
+  }
+
+  for (const mod of requiredMods) {
+    if (!comboValue[mod]) return false;
+  }
+  if (keyTerms.length === 0) return requiredMods.size > 0;
+
+  const keyTokens = getComboKeySearchTokens(comboValue, platform);
+  return keyTerms.every((term) => {
+    if (term.length === 1) return keyTokens.has(term);
+    for (const candidate of keyTokens) {
+      if (candidate === term || candidate.startsWith(term)) return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * 统一快捷键搜索判定：要么所有词元命中名称/说明/ID 文本，要么命中任一绑定组合的按键检索。
+ * 两者独立判定，避免 "cmd m" 在修饰键命中组合的同时用字母 "m" 误中命令 ID。
+ */
+export function matchesAppShortcutSearch(
+  query: string,
+  textHaystack: string,
+  combos: readonly AppShortcutCombo[],
+  platform: string,
+): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return true;
+  const terms = normalized.split(/\s+/).filter(Boolean);
+  const lowerText = textHaystack.toLowerCase();
+  if (terms.every((term) => lowerText.includes(term))) return true;
+  return combos.some((comboValue) => matchesAppShortcutComboQuery(comboValue, normalized, platform));
 }
 
 function displayKeyForCode(code: string, key?: string, platform?: string): string {
@@ -1142,6 +1346,10 @@ const MODIFIER_CODES = new Set([
   'FnLock',
   'CapsLock',
 ]);
+
+export function isAppShortcutModifierCode(code: string): boolean {
+  return MODIFIER_CODES.has(code);
+}
 
 /** 设置页录制用: 纯修饰键事件返回 null (等用户按出主键)。 */
 export function createAppShortcutComboFromEvent(event: {
@@ -1264,10 +1472,10 @@ export function findAppShortcutConflict(
   platform: string,
   linuxX11 = false,
 ): AppShortcutId | null {
-  const selfDef = DEFINITION_MAP.get(id);
+  const selfDef = lookupShortcut(id);
   if (!selfDef) return null;
   const effective = getEffectiveAppShortcuts(overrides, platform, [], linuxX11);
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
+  for (const def of shortcutDefinitionsWithOverrides(overrides)) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
     // 未被 override 的让位槽位默认不构成占用: 用户显式改绑获胜 ——
@@ -1296,10 +1504,10 @@ export function findInteractiveAppShortcutConflict(
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
   linuxX11 = false,
 ): AppShortcutId | null {
-  const selfDef = DEFINITION_MAP.get(id);
+  const selfDef = lookupShortcut(id);
   if (!selfDef) return null;
   const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11);
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
+  for (const def of shortcutDefinitionsWithOverrides(overrides)) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
     const combos = effective.get(def.id);
@@ -1324,7 +1532,7 @@ export function findYieldedAppShortcutReason(
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
   linuxX11 = false,
 ): YieldedAppShortcutReason | null {
-  const def = DEFINITION_MAP.get(id);
+  const def = lookupShortcut(id);
   if (!def || !defaultYieldsToUserBindings(def, platform) || overrides[id] !== undefined) return null;
   if (!isAppShortcutAvailableOnPlatform(id, platform, linuxX11)) return null;
   const defaults = def.getDefaultCombos(platform);
@@ -1332,7 +1540,7 @@ export function findYieldedAppShortcutReason(
   const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11).get(id) ?? [];
   if (effective.length > 0) return null;
   for (const c of defaults) {
-    for (const other of APP_SHORTCUT_DEFINITIONS) {
+    for (const other of shortcutDefinitionsWithOverrides(overrides)) {
       if (other.id === id) continue;
       if (!isAppShortcutAvailableOnPlatform(other.id, platform, linuxX11)) continue;
       const otherOverride = overrides[other.id];

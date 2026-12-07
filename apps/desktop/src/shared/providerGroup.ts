@@ -181,7 +181,7 @@ export interface ProviderGroupMemberStatus {
   ownerName?: string;
   /** Cindy 应用版本；缺失表示旧端或分享来源未提供，不是 remote-agent 协议版本。 */
   appVersion?: string;
-  /** 仅描述接收分享任务的能力，不改变主人自己的可用状态。 */
+  /** 仅描述接收分享任务的能力，不改变用户自己的可用状态。 */
   guestSupport?: ProviderGroupGuestSupport;
   state: ProviderGroupMemberState;
   reason?: ProviderGroupUnavailableReason;
@@ -212,7 +212,7 @@ export interface ProviderGroupMemberStatus {
    */
   unreachableHere?: boolean;
   /**
-   * 分享来的电脑：这台的主人对本机分享出去的人逐人同意的结果(provider-sharing.md §4.3)。只在本机自己的组里、
+   * 分享来的电脑：这台电脑的拥有者对本机分享出去的人逐人同意的结果(provider-sharing.md §4.3)。只在本机自己的组里、
    * 组所在的供应商分享给了别人时有；不经设备互联发给其他电脑。
    */
   reshare?: ProviderGroupReshareSummary;
@@ -263,7 +263,7 @@ export function parseProviderGroupRebalanceSuggestion(raw: unknown): ProviderGro
   return label && quota ? { kind: value.kind, memberKey: value.memberKey, label, quota } : null;
 }
 
-/** 本机分享出去的一个人：分享来的那台电脑的主人是否同意他经组使用那台。 */
+/** 本机分享出去的一个人：分享来的那台电脑的拥有者是否同意他经组使用那台。 */
 export interface ProviderGroupReshareGuest {
   memberId: string;
   displayName: string;
@@ -349,7 +349,7 @@ export type ProviderGroupLocalCommand =
   /** 同账号另一台电脑上这个供应商的组与组内电脑状态(只读)。 */
   | { action: 'remote-view'; providerId: string; deviceId: string; display?: ProviderGroupDisplayRead }
   /** 本机全部组的设置(不读远端)。 */
-  | { action: 'list' }
+  | { action: 'list'; includeKeyChecks?: true }
   /** 这个任务此刻归哪个组(模型列表把它显示在组那一项下)。 */
   | { action: 'session-group'; sessionId: string }
   /** 用户发下一条消息前：要不要提议换号(provider-groups.md §6.2「任务进行中换号」)。 */
@@ -368,6 +368,16 @@ export type ProviderGroupCommand = ProviderGroupLocalCommand
  */
 export type ProviderGroupSessionGroup = { groupDeviceId: string | null; providerId: string } | null;
 
+export interface LocalProviderKeyChecks {
+  providerId: string;
+  checks: { agent: OpenAiGroupApiAgent; hold?: 'QUOTA_EXCEEDED' | 'AUTH_INVALID' }[];
+}
+
+export interface LocalProviderGroupList {
+  groups: Record<string, ProviderGroupConfig>;
+  keyChecks: LocalProviderKeyChecks[];
+}
+
 export type ProviderGroupCommandResult<C extends ProviderGroupCommand> =
   C extends { action: 'remote-manage'; request: infer R extends ProviderManagementRequest } ? ProviderManagementResult<R>
   : C extends { action: 'account-list' } ? OpenAiGroupAccount[]
@@ -376,6 +386,7 @@ export type ProviderGroupCommandResult<C extends ProviderGroupCommand> =
   : C extends { action: 'account-merge' } ? OpenAiGroupMergeResult
   : C extends { action: 'account-test' | 'account-remove' } ? OpenAiGroupProbeResult
   : C extends { action: 'account-allocation' } ? ProviderGroupConfig
+  : C extends { action: 'list'; includeKeyChecks: true } ? LocalProviderGroupList | Record<string, ProviderGroupConfig>
   : C extends { action: 'list' } ? Record<string, ProviderGroupConfig>
   : C extends { action: 'get' } ? ProviderGroupView
     : C extends { action: 'candidates' } ? ProviderGroupCandidate[]

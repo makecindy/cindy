@@ -34,7 +34,7 @@ describe('paid history projection', () => {
   it('projects settled invoice data and removes private provider fields', () => {
     const record = historyRecord({ quantity: 1 });
     expect(projectBillingPaymentHistory({ records: [{ ...record, providerSnapshot: { private: true } }], nextCursor: 'next_page' }))
-      .toEqual({ records: [record], nextCursor: 'next_page' });
+      .toEqual({ records: [{ ...record, refundRequest: null }], nextCursor: 'next_page' });
   });
 
   it('preserves legacy unknown amounts and payment times', () => {
@@ -44,7 +44,7 @@ describe('paid history projection', () => {
       refundSummary: { status: null, refundedMinor: 100, refundedAmount: '1.00' },
     });
     expect(projectBillingPaymentHistory({ records: [record], nextCursor: null }).records)
-      .toEqual([{ ...record, quantity: 1 }]);
+      .toEqual([{ ...record, quantity: 1, refundRequest: null }]);
   });
 
   // 带 includeGiftCards 的新服务端会混入礼品卡订单；张数缺失就说不清这笔买了几张，整页按异常处理。
@@ -72,6 +72,28 @@ describe('paid history projection', () => {
     { refundSummary: { status: 'REFUNDED', refundedMinor: -1, refundedAmount: '0' } },
   ])('fails the entire page rather than silently dropping a malformed paid record: %j', (overrides) => {
     expect(() => projectBillingPaymentHistory({ records: [historyRecord(), historyRecord(overrides)], nextCursor: null })).toThrow();
+  });
+
+  // 订单行附带最近一次退款申请（docs §6.4）：旧服务端没有该字段、或新服务端出现本版不认识的状态时，
+  // 只是这一行不显示申请进度，订单记录照常可读。最小输入：缺字段 / 未知状态；tier: unit。
+  it('attaches the latest refund request and degrades an unknown one to none', () => {
+    const request = {
+      id: 'rr_1', sourceType: 'SUBSCRIPTION_INVOICE', sourceId: 'invoice_1', status: 'REJECTED', reason: '不需要了',
+      message: '该账单已使用大部分额度', refundedAmount: null, createdAt: now, updatedAt: now,
+    };
+    const page = projectBillingPaymentHistory({
+      records: [
+        historyRecord({ refundRequest: request }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:o2', sourceType: 'CREDIT_TOPUP', sourceId: 'o2', refundRequest: { ...request, status: 'LATER_STATE' } }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:o3', sourceType: 'CREDIT_TOPUP', sourceId: 'o3' }),
+      ],
+      nextCursor: null,
+    });
+    expect(page.records.map((record) => record.refundRequest)).toEqual([
+      { id: 'rr_1', status: 'REJECTED', reason: '不需要了', message: '该账单已使用大部分额度', refundedAmount: null, createdAt: now, updatedAt: now },
+      null,
+      null,
+    ]);
   });
 
   it('rejects unbounded cursors at the main-process boundary', () => {
@@ -1249,5 +1271,47 @@ describe('gift card purchase projection', () => {
   it('accepts only a well-formed redeem code and returns it in display form', () => {
     expect(projectPurchasedGiftCardCode({ code: 'c012-3456-789a-bcde' })).toEqual({ code: 'C012-3456-789A-BCDE' });
     expect(() => projectPurchasedGiftCardCode({ code: 'C012-3456' })).toThrow();
+  });
+
+  // 生产入口：projectBillingPaymentHistory 识别新服务端下发的 taxInvoice 字段并向下兼容旧服务端。
+  // 覆盖缺口：既有测试不含 taxInvoice 投影与坏状态拒绝。最小失败输入：含未知 status 的 taxInvoice；tier: unit。
+  it('projects taxInvoice records, sets taxInvoiceSupported when present, and rejects malformed invoices', () => {
+    const taxInvoice = {
+      id: 'inv_1',
+      sourceType: 'SUBSCRIPTION_INVOICE',
+      sourceId: 'invoice_1',
+      status: 'ISSUED',
+      titleType: 'personal',
+      title: '张三',
+      deliveryEmail: 'user@example.com',
+      amount: '11.00',
+      currency: 'cny',
+      invoiceNumber: '26120400000000000001',
+      issuedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const projected = projectBillingPaymentHistory({
+      records: [
+        historyRecord({ quantity: 1, taxInvoice }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:ord_2', sourceType: 'CREDIT_TOPUP', sourceId: 'ord_2', quantity: 1, taxInvoice: null }),
+      ],
+      nextCursor: null,
+    });
+    expect(projected.taxInvoiceSupported).toBe(true);
+    expect(projected.records[0]?.taxInvoice).toEqual(taxInvoice);
+    expect(projected.records[1]?.taxInvoice).toBeNull();
+
+    const legacy = projectBillingPaymentHistory({
+      records: [historyRecord({ quantity: 1 })],
+      nextCursor: null,
+    });
+    expect(legacy.taxInvoiceSupported).toBeUndefined();
+    expect(legacy.records[0]?.taxInvoice).toBeUndefined();
+
+    expect(() => projectBillingPaymentHistory({
+      records: [historyRecord({ quantity: 1, taxInvoice: { ...taxInvoice, status: 'UNKNOWN' } })],
+      nextCursor: null,
+    })).toThrow();
   });
 });

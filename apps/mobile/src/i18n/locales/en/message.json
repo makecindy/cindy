@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Read aloud",
+    "stopReadAloud": "Stop reading",
+    "readAloudFailed": "Could not read this reply aloud",
     "title": "Voice Call",
     "saved": "Record saved",
     "you": "You",
@@ -120,7 +123,8 @@
       "modeSpeech": "Speech synthesis",
       "modeSpeechShort": "Uses the task chat model with TTS",
       "restoreFollowGlobal": "Restore follow global",
-      "companionOverrideFootnote": "Only mode and voice overrides are saved for this buddy. Models, speed, and sentence playback live in global Voice settings."
+      "companionOverrideFootnote": "Only mode and voice overrides are saved for this buddy. Models, speed, and sentence playback live in global Voice settings.",
+      "estimatedPerMinute": "About {{price}} / min, billed by usage"
     }
   },
   "piSubagentControl": {
@@ -312,6 +316,7 @@
     "mediaDeviceLinkHint": "Before opening, your phone asks the remote device to upload this media.",
     "controlDelete": "Delete message",
     "controlEdit": "Edit",
+    "editQueuedBatchFollower": "This message was sent in the same turn as earlier messages. Rewind that turn before sending again.",
     "controlRewind": "Back to here",
     "controlFork": "Start new session from here",
     "markdownDocAriaLabel": "Message body",
@@ -326,6 +331,9 @@
     "groupSentNamed": "Sent from group “{{name}}”",
     "groupSent": "Sent from a group",
     "sourceGroupId": "Group ID: {{id}}",
+    "groupRequestSent": "From group “{{group}}” · {{name}}",
+    "groupThreadSent": "Sent by “{{name}}” in a thread of “{{group}}”",
+    "groupViewChat": "View group chat",
     "selectText": "Select Text",
     "you": "You",
     "recentActivity": "Recent activity"
@@ -376,6 +384,8 @@
     "clearError": "Clear Error",
     "usageLimitAutoContinueAt": "Continues automatically at {{time}}",
     "usageLimitAutoContinueCancel": "Cancel Auto-Continue",
+    "networkRecoveryAutoContinue": "Continues automatically when network returns",
+    "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
     "noRetryContent": "No content is available to resend. Clear the error and enter your input again.",
     "piImageInputUnsupported": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi task.",
     "codexResumeNotReady": "Codex can't resume this task right now. Try again in a little while.",
@@ -453,6 +463,7 @@
       "failed": "Reconnect failed",
       "neutral": "Reconnect",
       "usageReset": "Usage reset, continued automatically",
+      "networkRecovered": "Network restored — continued automatically",
       "pending": "Reconnecting…",
       "continuingWithProgress": "Continuing automatically ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Reconnecting {{attempt}}/{{total}}…",
@@ -489,7 +500,13 @@
     "learnFailed": "Skill learning couldn't start",
     "learnBusyBody": "A learning task is already running. Try again after it finishes.",
     "learnFailedBody": "Failed to start: {{detail}}",
-    "unknownError": "Unknown error"
+    "unknownError": "Unknown error",
+    "goalNetworkResumed": "Network restored — resuming the goal",
+    "taskMove": {
+      "moved": "Moved from {{from}} to {{to}}",
+      "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
+      "anotherComputer": "another computer"
+    }
   },
   "queuePresentation": {
     "panel": {

@@ -326,6 +326,24 @@ describe('cross-device send_to_session sender', () => {
     }
   });
 
+  it('reports a task that moved away as not delivered, with where it continues', async () => {
+    const moved = setup({ ok: true, result: {
+      ok: false, errorCode: 'TASK_MOVED', message: 'TASK_MOVED: continues on "Studio"',
+      movedTo: { deviceId: 'studio', sessionId: 'continued', deviceName: 'Studio' },
+    } });
+    // Not "may have been delivered": the old copy took nothing, so the sender may send again.
+    expect(await moved.send()).toEqual({
+      ok: false, errorCode: 'TASK_MOVED', message: 'TASK_MOVED: continues on "Studio"',
+      movedTo: { deviceId: 'studio', sessionId: 'continued', deviceName: 'Studio' },
+    });
+    const malformed = setup({ ok: true, result: {
+      ok: false, errorCode: 'TASK_MOVED', message: 'moved', movedTo: { deviceId: 'a::b', sessionId: 'x' },
+    } });
+    expect(await malformed.send()).toEqual({ ok: false, errorCode: 'TASK_MOVED', message: 'moved' });
+    const moving = setup({ ok: true, result: { ok: false, errorCode: 'TASK_MOVING', message: 'TASK_MOVING: try again' } });
+    expect(await moving.send()).toEqual({ ok: false, errorCode: 'TASK_MOVING', message: 'TASK_MOVING: try again' });
+  });
+
   it('separates not-sent failures from an unknown delivery', async () => {
     const cases: Array<[unknown, string]> = [
       [new DeviceLinkError('DEVICE_OFFLINE', ''), 'REMOTE_DEVICE_OFFLINE'],
@@ -437,5 +455,75 @@ describe('cross-device send_to_session sender', () => {
     });
     expect(late).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
     expect(JSON.stringify(late)).not.toContain('old account task');
+  });
+
+  // Unit/protocol: silent=true must fail closed with REMOTE_UNSUPPORTED against older peers lacking
+  // silentDelivery: 1 (without sending the message) and send silent: true when supported.
+  it('gates silent=true behind silentDelivery capability and forwards it when supported', async () => {
+    const oldPeer = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1 } };
+      }
+      return { ok: true, result: accepted };
+    });
+    const sendOld = createRemoteSessionHandoff({ invoke: oldPeer, captureAccess: () => () => {} });
+    const refused = await sendOld(
+      { deviceId: 'mbp', sessionId: 's9' },
+      { message: 'quiet ping', sender: async () => ({ sessionId: 'me' }), silent: true },
+    );
+    expect(refused).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(oldPeer).toHaveBeenCalledTimes(1);
+
+    const newPeer = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1, silentDelivery: 1 } };
+      }
+      issued.push((args[0] as { taskActionReceipt: string }).taskActionReceipt);
+      return { ok: true, result: accepted };
+    });
+    const sendNew = createRemoteSessionHandoff({ invoke: newPeer, captureAccess: () => () => {} });
+    expect(await sendNew(
+      { deviceId: 'mbp', sessionId: 's9' },
+      { message: 'quiet ping', sender: async () => ({ sessionId: 'me' }), silent: true },
+    )).toEqual(accepted);
+    expect(newPeer.mock.calls[1]?.[2][0]).toMatchObject({ sessionId: 's9', message: 'quiet ping', silent: true });
+  });
+
+  // 2026-12-02 回归：跨电脑 send_to_session(device, model_group) 由 ordinaryCreateModelGroup: 1 门控；
+  // 旧接收端返回 REMOTE_UNSUPPORTED 不发创建请求，新接收端按 modelGroup 创建并透传回执中的 modelGroup。
+  it('gates remote creation with modelGroup on ordinaryCreateModelGroup capability', async () => {
+    const oldInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, ordinaryCreateVersion: 1 } };
+      }
+      throw new Error('old peer should not receive create with modelGroup');
+    });
+    const oldSend = createRemoteSessionHandoff({ invoke: oldInvoke, captureAccess: () => () => {} });
+    expect(await oldSend({ deviceId: 'old-mac', sessionId: 'new-1' }, {
+      message: '请用专家处理',
+      sender: async () => ({ sessionId: 'me' }),
+      create: async () => ({ permissionMode: 'ask', modelGroup: 'expert' }),
+    })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(oldInvoke).toHaveBeenCalledTimes(1);
+
+    const newInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const req = args[0] as { action?: string; create?: { modelGroup?: string }; taskActionReceipt?: string };
+      if (req.action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, ordinaryCreateVersion: 1, ordinaryCreateModelGroup: 1 } };
+      }
+      issued.push(req.taskActionReceipt!);
+      expect(req.create?.modelGroup).toBe('expert');
+      return {
+        ok: true,
+        result: { ...accepted, targetSessionId: 'new-2', wakeKind: 'created', modelGroup: 'expert' },
+      };
+    });
+    const newSend = createRemoteSessionHandoff({ invoke: newInvoke, captureAccess: () => () => {} });
+    expect(await newSend({ deviceId: 'new-mac', sessionId: 'new-2' }, {
+      message: '请用专家处理',
+      sender: async () => ({ sessionId: 'me' }),
+      create: async () => ({ permissionMode: 'ask', modelGroup: 'expert' }),
+    })).toMatchObject({ ok: true, wakeKind: 'created', modelGroup: 'expert' });
+    expect(newInvoke).toHaveBeenCalledTimes(2);
   });
 });

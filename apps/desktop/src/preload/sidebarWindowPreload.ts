@@ -214,6 +214,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onPayload(DEVICE_LINK_PUSH.CONTROL_TARGET_CHANGED, cb),
     onResponsivenessChanged: (cb: (payload: unknown) => void): (() => void) =>
       onPayload(DEVICE_LINK_PUSH.RESPONSIVENESS_CHANGED, cb),
+    onUntrustedTransportChanged: (cb: (payload: unknown) => void): (() => void) =>
+      onPayload(DEVICE_LINK_PUSH.UNTRUSTED_TRANSPORT_CHANGED, cb),
     onPeerLinkReopened: (cb: (payload: unknown) => void): (() => void) =>
       onPayload(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, cb),
     onPeerLinkReset: (cb: (payload: unknown) => void): (() => void) =>
@@ -300,6 +302,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     chatDownload: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:download', params),
     chatCancel: (requestId: string): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:cancel', requestId),
     chatStat: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:stat', params),
+    chatResolveHome: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:resolve-home', params),
   },
   terminal: {
     create: (params: unknown): Promise<unknown> => ipcRenderer.invoke('terminal:create', params),
@@ -307,8 +310,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resize: (id: string, cols: number, rows: number): Promise<unknown> => ipcRenderer.invoke('terminal:resize', id, cols, rows),
     dispose: (id: string): Promise<unknown> => ipcRenderer.invoke('terminal:dispose', id),
     restart: (id: string): Promise<unknown> => ipcRenderer.invoke('terminal:restart', id),
+    read: (id: string, cursor?: number, generation?: string, reattach?: boolean): Promise<unknown> => ipcRenderer.invoke('terminal:read', id, cursor, generation, reattach),
     onData: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:data', cb),
     onExit: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:exit', cb),
+    onRecover: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:recover', cb),
   },
   processMonitor: {
     subscribe: (): Promise<unknown> => ipcRenderer.invoke('process-monitor:subscribe'),
@@ -791,6 +796,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       getCodexRateLimits: (providerId?: string) => ipcRenderer.invoke('maker:usage:codex-rate-limits', providerId),
       getClaudeSubscription: (providerId?: string) => ipcRenderer.invoke('maker:usage:claude-subscription', providerId),
       getXaiSubscription: (providerId?: string) => ipcRenderer.invoke('maker:usage:xai-subscription', providerId),
+      getSubscriptionCapacity: (query: { providerId?: string | null; sessionId?: string | null }) =>
+        ipcRenderer.invoke('maker:usage:subscription-capacity', query),
       onCodexAccountChanged: (cb: (payload: unknown) => void, providerId?: string) =>
         onProviderUsage('usage:codex-account-changed', 'openai', cb, providerId),
       onClaudeSubscriptionChanged: (cb: (payload: unknown) => void, providerId?: string) =>
@@ -816,6 +823,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:get-workflow-progress', sessionId, taskId),
     listSessionBackgroundTasks: (sessionId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:session-background-tasks:list', sessionId),
+    // 后台任务面板的命令详情:输出尾部只读,路径由主进程按 (会话, 任务) 解析。
+    readBackgroundTaskOutputTail: (sessionId: string, taskId: string): Promise<unknown> =>
+      ipcRenderer.invoke('maker:background-task:output-tail', sessionId, taskId),
     stopAgentTask: (sessionId: string, taskId: string): Promise<unknown> =>
       ipcRenderer.invoke('maker:agent-task:stop', sessionId, taskId),
     controlPiSubagent: (input: unknown): Promise<unknown> =>
@@ -842,6 +852,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
       status: (): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:status'),
       thread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:thread', input),
+      listThreads: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reply', input),
       shareToMain: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:shareToMain', input),
@@ -940,6 +951,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // Only read operations required by the model selector; sharing/group management stays in the main UI.
   providerShare: {
+    readReceivedNotes: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>> =>
+      ipcRenderer.invoke(PROVIDER_SHARE_IPC.READ_NOTES, owner),
+    onReceivedNotesChanged: (cb: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => void) => onPayload(PROVIDER_SHARE_IPC.NOTES_CHANGED, cb),
     command: (command: ProviderShareCommand) => {
       if (!['received', 'received-snapshot', 'retry-model-catalog', 'quota-account'].includes(command.action) &&
           !(command.action === 'insights' && command.includeUsage === false))

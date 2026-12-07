@@ -3,7 +3,7 @@
  * slot so the main timeline stays unobstructed and list ↔ thread transitions happen in place.
  * Decouples findability (participated / @mentioned / followed) from notifications (follow).
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, MessagesSquare, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { prStatusKey, prStatusQuery, type PrIdentity } from '@cindy/maker-shared';
@@ -21,12 +21,24 @@ import { Button } from '@/components/ui/button';
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
-import { useRelativeTime, formatAbsolute } from '@/hooks/useRelativeTime';
+import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeText';
+import { formatAbsolute } from '@/hooks/useRelativeTime';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { PrStatusResult } from '@/lib/gitContext.types';
 import { MAX_STATUS_BATCH, MAX_TASK_STATUS_QUERIES } from '@/lib/prStatus';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import type { BotGroupMemberView, BotGroupThreadCodeRef, BotGroupThreadSummary } from '../../../shared/botGroupChat';
+import {
+  botGroupDeletedThreadRootIds,
+  botGroupFollowedRootIds,
+  botGroupLiveThreadsSignature,
+  botGroupThreadTailMutationCursor,
+  mergeBotGroupLiveThreadOverlay,
+  mergeBotGroupServerThreadHeadPage,
+  type BotGroupMemberView,
+  type BotGroupThreadCodeRef,
+  type BotGroupThreadSummary,
+} from '../../../shared/botGroupChat';
 import {
   PR_STATUS_ICON,
   prStatusIconColor,
@@ -39,6 +51,7 @@ import type { ThreadPanelResize } from './useThreadPanelResize';
 
 const key = (name: string) => `bots.groupChat.server.thread.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
+const MAX_RATE_LIMIT_LIVE_RETRIES = 2;
 
 function toPrIdentity(ref: BotGroupThreadCodeRef): PrIdentity {
   return {
@@ -96,7 +109,7 @@ function ThreadCodeRefChip({
           void window.electronAPI?.openExternal?.(codeRef.url);
         }}
         className={cn(
-          'inline-flex shrink-0 items-center gap-0.5 rounded px-1 -mx-1 py-0.5 font-mono text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
+          'inline-flex shrink-0 items-center gap-0.5 rounded px-1 -mx-1 py-0.5 font-mono text-11 leading-[1.455] text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
           FOCUS,
         )}
       >
@@ -141,12 +154,10 @@ function ThreadIndexRow({
   onLocateRoot?: () => void;
 }) {
   const { t } = useTranslation();
-  const [hovered, setHovered] = useState(false);
   const rootMember = memberFor(members, thread.rootAuthorBotId);
   const actionable = isBotGroupThreadActionable(thread);
   const activityMs = botGroupThreadActivityAt(thread);
   const activityIso = activityMs > 0 ? new Date(activityMs).toISOString() : undefined;
-  const relative = useRelativeTime(activityIso, { hovered });
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
   const prStatus = pr ? prStatuses.get(prStatusKey(toPrIdentity(pr))) : undefined;
   const rootTitle = formatBotGroupThreadRootTitle(thread, {
@@ -165,8 +176,6 @@ function ThreadIndexRow({
   return (
     <div
       data-thread-index-row={thread.rootId}
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
       className="group/row relative rounded-lg transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover)]"
     >
       <button
@@ -197,12 +206,12 @@ function ThreadIndexRow({
           >
             {rootTitle}
           </span>
-          {relative ? (
+          {activityIso ? (
             <span
               title={formatAbsolute(activityIso)}
               className="shrink-0 whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)] group-hover/row:opacity-0 group-focus-within/row:opacity-0"
             >
-              {relative}
+              <MessageRelativeTimeText createdAt={activityIso} />
             </span>
           ) : null}
         </span>
@@ -289,6 +298,19 @@ function ThreadIndexRow({
   );
 }
 
+export type ServerThreadListPageCache = {
+  threads: BotGroupThreadSummary[];
+  hasMore: boolean;
+  nextBefore: string | null;
+};
+
+const SERVER_THREAD_PAGE_LIMIT = 20;
+const SERVER_SEARCH_DEBOUNCE_MS = 200;
+
+function serverThreadPageCacheKey(groupId: string, historyRevision: string | undefined, scope: BotGroupThreadFilter): string {
+  return `${groupId}:${historyRevision ?? ''}:${scope}`;
+}
+
 export function ChatThreadListPanel({
   groupId,
   threads,
@@ -296,6 +318,11 @@ export function ChatThreadListPanel({
   filter,
   onFilterChange,
   syncing = false,
+  serverIndexed = false,
+  historyRevision,
+  threadReadSignature,
+  threadMutationSignature,
+  pageCache,
   onOpenThread,
   onLocateRoot,
   onRefresh,
@@ -310,6 +337,11 @@ export function ChatThreadListPanel({
   filter: BotGroupThreadFilter;
   onFilterChange: (filter: BotGroupThreadFilter) => void;
   syncing?: boolean;
+  serverIndexed?: boolean;
+  historyRevision?: string;
+  threadReadSignature?: string;
+  threadMutationSignature?: string;
+  pageCache?: Map<string, ServerThreadListPageCache>;
   onOpenThread: (rootId: string, focusMessageId?: string) => void;
   onLocateRoot?: (rootId: string) => void;
   onRefresh?: () => void;
@@ -320,10 +352,66 @@ export function ChatThreadListPanel({
 }) {
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
+  const windowShown = useWindowShown();
+  const panelShown = windowShown && visible;
+  const panelShownRef = useRef(panelShown);
+  panelShownRef.current = panelShown;
   const [query, setQuery] = useState('');
-  const [olderOpen, setOlderOpen] = useState(false);
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [olderExpandedOverride, setOlderExpandedOverride] = useState<boolean | null>(null);
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(new Set());
+  const [localFollowOverrides, setLocalFollowOverrides] = useState<ReadonlyMap<string, { following: boolean; baseSignature: string | undefined }>>(() => new Map());
   const [prStatuses, setPrStatuses] = useState<ReadonlyMap<string, PrStatusResult>>(() => new Map());
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const serverIndexEnabled = serverIndexed && typeof window.electronAPI?.maker?.chatServer?.listThreads === 'function';
+  const groupIdRef = useRef(groupId);
+  groupIdRef.current = groupId;
+  const historyRevisionRef = useRef(historyRevision);
+  historyRevisionRef.current = historyRevision;
+  const threadReadSignatureRef = useRef(threadReadSignature);
+  threadReadSignatureRef.current = threadReadSignature;
+  const threadMutationSignatureRef = useRef(threadMutationSignature);
+  threadMutationSignatureRef.current = threadMutationSignature;
+  const cacheKey = serverThreadPageCacheKey(groupId, historyRevision, filter);
+  const [serverState, setServerState] = useState<{
+    status: 'idle' | 'loading' | 'ready' | 'error';
+    refreshing: boolean;
+    items: BotGroupThreadSummary[];
+    olderItems: BotGroupThreadSummary[];
+    hasMore: boolean;
+    nextBefore: string | null;
+    loadingMore: boolean;
+    loadMoreError: boolean;
+  }>(() => {
+    if (!serverIndexEnabled) {
+      return { status: 'idle', refreshing: false, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
+    }
+    const cached = pageCache?.get(cacheKey);
+    return cached
+      ? { status: 'ready', refreshing: true, items: cached.threads, olderItems: [], hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+      : { status: 'loading', refreshing: true, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false };
+  });
+  const requestSeqRef = useRef(0);
+  const loadMoreTokenRef = useRef(0);
+  const headInFlightRef = useRef(false);
+  const pendingLiveRefreshRef = useRef(false);
+  const pendingQueryRef = useRef(false);
+  const liveRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rateLimitUntilRef = useRef(0);
+  const rateLimitRetriesRef = useRef(0);
+  const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
+  const liveInvalidationKey = useMemo(
+    () => `${botGroupLiveThreadsSignature(threads)}\n${threadReadSignature ?? ''}\n${threadMutationSignature ?? ''}`,
+    [threadMutationSignature, threadReadSignature, threads],
+  );
+  const lastLiveSignatureRef = useRef(liveInvalidationKey);
+  const prevFollowedIdsRef = useRef<Set<string> | null>(
+    threadReadSignature !== undefined ? botGroupFollowedRootIds(threadReadSignature) : null,
+  );
+  const pendingNewlyFollowedIdsRef = useRef<Set<string>>(new Set());
+  const syncedReadSignatureRef = useRef(threadReadSignature);
+  const syncedTailMutationCursorRef = useRef(botGroupThreadTailMutationCursor(threadMutationSignature));
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
@@ -331,27 +419,382 @@ export function ChatThreadListPanel({
   visibleRef.current = visible;
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  const clearScheduledLiveTimers = useCallback(() => {
+    if (liveRefreshTimerRef.current) {
+      clearTimeout(liveRefreshTimerRef.current);
+      liveRefreshTimerRef.current = null;
+    }
+    if (rateLimitTimerRef.current) {
+      clearTimeout(rateLimitTimerRef.current);
+      rateLimitTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAfterRateLimit = useCallback(() => {
+    if (!mountedRef.current || !panelShownRef.current || !pendingLiveRefreshRef.current) return;
+    if (rateLimitRetriesRef.current > MAX_RATE_LIMIT_LIVE_RETRIES) return;
+    const remaining = rateLimitUntilRef.current - Date.now();
+    if (remaining <= 0) {
+      if (!headInFlightRef.current) {
+        pendingLiveRefreshRef.current = false;
+        runHeadFetchRef.current('live');
+      }
+      return;
+    }
+    if (rateLimitTimerRef.current) return;
+    rateLimitTimerRef.current = setTimeout(() => {
+      rateLimitTimerRef.current = null;
+      if (!mountedRef.current || !panelShownRef.current || !pendingLiveRefreshRef.current) return;
+      if (rateLimitRetriesRef.current > MAX_RATE_LIMIT_LIVE_RETRIES) return;
+      if (headInFlightRef.current) return;
+      if (Date.now() < rateLimitUntilRef.current) {
+        scheduleAfterRateLimit();
+        return;
+      }
+      pendingLiveRefreshRef.current = false;
+      runHeadFetchRef.current('live');
+    }, remaining);
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+    return () => {
+      mountedRef.current = false;
+      clearScheduledLiveTimers();
+    };
+  }, [clearScheduledLiveTimers]);
+
+  runHeadFetchRef.current = (mode: 'query' | 'live') => {
+    if (!serverIndexEnabled) return;
+    const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
+    if (!listThreads) return;
+    if (mode === 'live') {
+      if (!panelShownRef.current || headInFlightRef.current) {
+        pendingLiveRefreshRef.current = true;
+        return;
+      }
+      if (Date.now() < rateLimitUntilRef.current) {
+        pendingLiveRefreshRef.current = true;
+        scheduleAfterRateLimit();
+        return;
+      }
+    } else if (!panelShownRef.current) {
+      pendingQueryRef.current = true;
+      return;
+    }
+    const seq = mode === 'query' ? ++requestSeqRef.current : requestSeqRef.current;
+    headInFlightRef.current = true;
+    pendingLiveRefreshRef.current = false;
+    const newlyFollowedSnapshot = mode === 'live' && filter === 'mine' && pendingNewlyFollowedIdsRef.current.size > 0
+      ? new Set(pendingNewlyFollowedIdsRef.current)
+      : undefined;
+    const threadReadChange = { before: syncedReadSignatureRef.current, after: threadReadSignatureRef.current };
+    const tailMutationCursorSnapshot = botGroupThreadTailMutationCursor(threadMutationSignatureRef.current);
+    const tailMutationChanged = mode === 'live' && tailMutationCursorSnapshot !== syncedTailMutationCursorRef.current;
+    const revPrefix = `${groupId}:${historyRevision ?? ''}:`;
+    const keyForCache = serverThreadPageCacheKey(groupId, historyRevision, filter);
+    if (mode === 'query') {
+      pendingQueryRef.current = false;
+      rateLimitRetriesRef.current = 0;
+      pendingNewlyFollowedIdsRef.current.clear();
+      prevFollowedIdsRef.current = threadReadSignatureRef.current !== undefined
+        ? botGroupFollowedRootIds(threadReadSignatureRef.current)
+        : null;
+      syncedReadSignatureRef.current = threadReadChange.after;
+      syncedTailMutationCursorRef.current = tailMutationCursorSnapshot;
+      if (pageCache) {
+        const roomPrefix = `${groupId}:`;
+        for (const existingKey of [...pageCache.keys()]) {
+          if (existingKey.startsWith(roomPrefix) && !existingKey.startsWith(revPrefix)) {
+            pageCache.delete(existingKey);
+          }
+        }
+      }
+      const cached = !debouncedQuery ? pageCache?.get(keyForCache) : undefined;
+      setServerState(cached
+        ? { status: 'ready', refreshing: true, items: cached.threads, olderItems: [], hasMore: cached.hasMore, nextBefore: cached.nextBefore, loadingMore: false, loadMoreError: false }
+        : { status: 'loading', refreshing: true, items: [], olderItems: [], hasMore: false, nextBefore: null, loadingMore: false, loadMoreError: false });
+    }
+    void (async () => {
+      try {
+        const result = await listThreads({
+          groupId,
+          scope: filter,
+          limit: SERVER_THREAD_PAGE_LIMIT,
+          ...(debouncedQuery ? { query: debouncedQuery } : {}),
+        });
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+        headInFlightRef.current = false;
+        if (!result.ok) {
+          const retryDeadline = result.retryAt !== undefined && Number.isFinite(result.retryAt)
+            ? result.retryAt
+            : result.errorCode === 'RATE_LIMITED' ? Date.now() + 5_000 : undefined;
+          if (retryDeadline !== undefined) {
+            rateLimitUntilRef.current = Math.max(rateLimitUntilRef.current, retryDeadline);
+            if (mode === 'live' || pendingLiveRefreshRef.current) {
+              rateLimitRetriesRef.current += 1;
+              pendingLiveRefreshRef.current = true;
+            }
+          }
+          setServerState(previous => (mode === 'live' && previous.items.length > 0
+            ? previous
+            : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
+        } else {
+          rateLimitRetriesRef.current = 0;
+          if (!debouncedQuery && pageCache) {
+            pageCache.delete(keyForCache);
+            pageCache.set(keyForCache, { threads: result.threads, hasMore: result.hasMore, nextBefore: result.nextBefore });
+            while (pageCache.size > 24) {
+              const oldestKey = pageCache.keys().next().value;
+              if (oldestKey === undefined) break;
+              pageCache.delete(oldestKey);
+            }
+          }
+          if (mode === 'live') {
+            syncedReadSignatureRef.current = threadReadChange.after;
+            syncedTailMutationCursorRef.current = tailMutationCursorSnapshot;
+            if (newlyFollowedSnapshot) {
+              for (const id of newlyFollowedSnapshot) pendingNewlyFollowedIdsRef.current.delete(id);
+            }
+            const deletedRootIds = botGroupDeletedThreadRootIds(threadMutationSignatureRef.current);
+            const mergeOptions = {
+              resetPagination: Boolean(debouncedQuery) || tailMutationChanged,
+              deletedRootIds,
+              newlyFollowedRootIds: newlyFollowedSnapshot,
+              threadReadChange,
+            };
+            setServerState(previous => {
+              const merged = mergeBotGroupServerThreadHeadPage(previous, result, mergeOptions);
+              if (merged.paginationReset) loadMoreTokenRef.current += 1;
+              return {
+                ...previous,
+                status: 'ready',
+                refreshing: false,
+                loadingMore: merged.paginationReset ? false : previous.loadingMore,
+                items: merged.items,
+                olderItems: merged.olderItems,
+                hasMore: merged.hasMore,
+                nextBefore: merged.nextBefore,
+              };
+            });
+          } else {
+            setServerState({
+              status: 'ready',
+              refreshing: false,
+              items: result.threads,
+              olderItems: [],
+              hasMore: result.hasMore,
+              nextBefore: result.nextBefore,
+              loadingMore: false,
+              loadMoreError: false,
+            });
+          }
+        }
+        if (pendingLiveRefreshRef.current && panelShownRef.current) {
+          scheduleAfterRateLimit();
+        }
+      } catch {
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+        headInFlightRef.current = false;
+        setServerState(previous => (mode === 'live' && previous.items.length > 0
+          ? previous
+          : { ...previous, status: 'error', refreshing: false, loadingMore: false }));
+        if (pendingLiveRefreshRef.current && panelShownRef.current) {
+          scheduleAfterRateLimit();
+        }
+      }
+    })();
+  };
+
+  useEffect(() => {
+    if (!serverIndexEnabled) return;
+    if (!panelShown) {
+      if (liveRefreshTimerRef.current) {
+        clearTimeout(liveRefreshTimerRef.current);
+        liveRefreshTimerRef.current = null;
+        pendingLiveRefreshRef.current = true;
+      }
+      if (rateLimitTimerRef.current) {
+        clearTimeout(rateLimitTimerRef.current);
+        rateLimitTimerRef.current = null;
+      }
+      return;
+    }
+    if (pendingQueryRef.current) {
+      runHeadFetchRef.current('query');
+      return;
+    }
+    if (pendingLiveRefreshRef.current && !headInFlightRef.current) {
+      scheduleAfterRateLimit();
+    }
+  }, [panelShown, scheduleAfterRateLimit, serverIndexEnabled]);
+
+  useEffect(() => {
+    if (!serverIndexEnabled) return;
+    if (threadReadSignature !== undefined) {
+      const nextFollowed = botGroupFollowedRootIds(threadReadSignature);
+      if (prevFollowedIdsRef.current !== null) {
+        for (const id of nextFollowed) {
+          if (!prevFollowedIdsRef.current.has(id)) pendingNewlyFollowedIdsRef.current.add(id);
+        }
+      }
+      prevFollowedIdsRef.current = nextFollowed;
+    }
+    if (lastLiveSignatureRef.current === liveInvalidationKey) return;
+    lastLiveSignatureRef.current = liveInvalidationKey;
+    rateLimitRetriesRef.current = 0;
+    if (!panelShownRef.current || headInFlightRef.current) {
+      pendingLiveRefreshRef.current = true;
+      return;
+    }
+    if (Date.now() < rateLimitUntilRef.current) {
+      pendingLiveRefreshRef.current = true;
+      scheduleAfterRateLimit();
+      return;
+    }
+    // Fixed coalescing deadline: keep an already-armed timer so continuous bursts cannot starve refreshes.
+    if (liveRefreshTimerRef.current) return;
+    liveRefreshTimerRef.current = setTimeout(() => {
+      liveRefreshTimerRef.current = null;
+      runHeadFetchRef.current('live');
+    }, 150);
+  }, [liveInvalidationKey, scheduleAfterRateLimit, serverIndexEnabled, threadReadSignature]);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!serverIndexEnabled || !trimmed) {
+      setDebouncedQuery(trimmed);
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedQuery(trimmed), SERVER_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [query, serverIndexEnabled]);
+
+  useEffect(() => {
+    if (!serverIndexEnabled) return;
+    clearScheduledLiveTimers();
+    loadMoreTokenRef.current += 1;
+    runHeadFetchRef.current('query');
+    return () => {
+      clearScheduledLiveTimers();
+      requestSeqRef.current += 1;
+      loadMoreTokenRef.current += 1;
+      headInFlightRef.current = false;
+      pendingLiveRefreshRef.current = false;
+      pendingQueryRef.current = false;
+      rateLimitRetriesRef.current = 0;
+    };
+  }, [clearScheduledLiveTimers, debouncedQuery, filter, groupId, historyRevision, pageCache, reloadNonce, serverIndexEnabled]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (!panelShownRef.current) return;
+    if (!serverIndexEnabled || serverState.refreshing || !serverState.hasMore || !serverState.nextBefore || serverState.loadingMore) return;
+    const listThreads = window.electronAPI?.maker?.chatServer?.listThreads;
+    if (!listThreads) return;
+    const seq = requestSeqRef.current;
+    const loadMoreToken = ++loadMoreTokenRef.current;
+    const cursor = serverState.nextBefore;
+    setServerState(previous => ({ ...previous, loadingMore: true, loadMoreError: false }));
+    try {
+      const result = await listThreads({
+        groupId,
+        scope: filter,
+        before: cursor,
+        limit: SERVER_THREAD_PAGE_LIMIT,
+        ...(debouncedQuery ? { query: debouncedQuery } : {}),
+      });
+      if (!mountedRef.current || seq !== requestSeqRef.current || loadMoreToken !== loadMoreTokenRef.current) return;
+      if (!result.ok) {
+        const retryDeadline = result.retryAt !== undefined && Number.isFinite(result.retryAt)
+          ? result.retryAt
+          : result.errorCode === 'RATE_LIMITED' ? Date.now() + 5_000 : undefined;
+        if (retryDeadline !== undefined) {
+          rateLimitUntilRef.current = Math.max(rateLimitUntilRef.current, retryDeadline);
+        }
+        setServerState(previous => (previous.loadingMore && previous.nextBefore === cursor
+          ? { ...previous, loadingMore: false, loadMoreError: true }
+          : previous));
+        return;
+      }
+      setServerState(previous => {
+        if (!previous.loadingMore || previous.nextBefore !== cursor) return previous;
+        const seen = new Set(previous.items.map(item => item.rootId));
+        const appended = result.threads.filter(item => !seen.has(item.rootId));
+        return {
+          ...previous,
+          status: 'ready',
+          items: [...previous.items, ...appended],
+          olderItems: [...previous.olderItems, ...appended],
+          hasMore: result.hasMore,
+          nextBefore: result.nextBefore,
+          loadingMore: false,
+          loadMoreError: false,
+        };
+      });
+      setOlderExpandedOverride(true);
+    } catch {
+      if (!mountedRef.current || seq !== requestSeqRef.current || loadMoreToken !== loadMoreTokenRef.current) return;
+      setServerState(previous => (previous.loadingMore && previous.nextBefore === cursor
+        ? { ...previous, loadingMore: false, loadMoreError: true }
+        : previous));
+    }
+  }, [debouncedQuery, filter, groupId, serverIndexEnabled, serverState.hasMore, serverState.loadingMore, serverState.nextBefore, serverState.refreshing]);
 
   const options = useMemo<readonly SegmentedOption<BotGroupThreadFilter>[]>(() => [
     { value: 'mine', label: t(key('filterMine')) },
     { value: 'all', label: t(key('filterAll')) },
   ], [t]);
 
-  const { unread, recent } = useMemo(
-    () => filterBotGroupThreads(threads, filter, query),
-    [threads, filter, query],
-  );
+  useEffect(() => {
+    setLocalFollowOverrides(previous => {
+      if (previous.size === 0) return previous;
+      let changed = false;
+      const next = new Map(previous);
+      for (const [rootId, entry] of next) {
+        if (entry.baseSignature !== threadReadSignature) {
+          next.delete(rootId);
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
+  }, [threadReadSignature]);
+
+  const activeFollowOverrides = useMemo<ReadonlyMap<string, boolean> | undefined>(() => {
+    if (localFollowOverrides.size === 0) return undefined;
+    const map = new Map<string, boolean>();
+    for (const [rootId, entry] of localFollowOverrides) {
+      if (entry.baseSignature === threadReadSignature) map.set(rootId, entry.following);
+    }
+    return map.size > 0 ? map : undefined;
+  }, [localFollowOverrides, threadReadSignature]);
+
+  const effectiveThreads = useMemo<readonly BotGroupThreadSummary[]>(() => {
+    if (!serverIndexEnabled) return threads;
+    if (serverState.items.length > 0) {
+      return mergeBotGroupLiveThreadOverlay(serverState.items, threads, filter, !debouncedQuery, threadReadSignature, activeFollowOverrides, threadMutationSignature);
+    }
+    if (!debouncedQuery && (serverState.status === 'loading' || (serverState.status === 'error' && threads.length > 0))) {
+      return threads;
+    }
+    return [];
+  }, [activeFollowOverrides, debouncedQuery, filter, serverIndexEnabled, serverState.items, serverState.status, threadMutationSignature, threadReadSignature, threads]);
+
+  const { unread, recent } = useMemo(() => {
+    if (serverIndexEnabled && debouncedQuery) {
+      return filterBotGroupThreads(effectiveThreads, 'all', '');
+    }
+    return filterBotGroupThreads(effectiveThreads, filter, query);
+  }, [debouncedQuery, effectiveThreads, filter, query, serverIndexEnabled]);
   const totalShown = unread.length + recent.length;
+  const effectiveSyncing = serverIndexEnabled
+    ? serverState.status === 'loading' || query.trim() !== debouncedQuery
+    : syncing;
 
   const weekStart = new Date();
   const dayStart = weekStart.setHours(0, 0, 0, 0);
   const cutoff = weekStart.setDate(weekStart.getDate() - 6);
   const searching = query.trim().length > 0;
-  const showOlder = olderOpen || searching;
   const sections = useMemo(() => {
     const today: BotGroupThreadSummary[] = [];
     const week: BotGroupThreadSummary[] = [];
@@ -369,6 +812,9 @@ export function ChatThreadListPanel({
       { label: 'ccAgent.sidebar.dateGroup.older', rows: older, older: true },
     ].filter(section => section.rows.length);
   }, [cutoff, dayStart, recent, unread]);
+  const hasRecent = sections.some(section => !section.older);
+  const olderOpen = olderExpandedOverride ?? !hasRecent;
+  const showOlder = olderOpen || searching;
   const visiblePrs = useMemo(() => {
     const map = new Map<string, PrIdentity>();
     for (const thread of sections.flatMap(section => section.older && !showOlder ? [] : section.rows)) {
@@ -432,19 +878,53 @@ export function ChatThreadListPanel({
     if (thread.following === undefined || togglingIds.has(thread.rootId)) return;
     const api = window.electronAPI?.maker?.chatServer;
     if (!api?.followThread) return;
+    const requestGroupId = groupId;
+    const baseSignature = threadReadSignatureRef.current;
     setTogglingIds(previous => new Set([...previous, thread.rootId]));
     try {
-      const result = await api.followThread({ groupId, rootId: thread.rootId, following: !thread.following });
+      const result = await api.followThread({ groupId: requestGroupId, rootId: thread.rootId, following: !thread.following });
+      if (!mountedRef.current || groupIdRef.current !== requestGroupId) return;
       if (!result.ok) toast.error(t(chatErrorKey(result.errorCode)));
-      else onRefresh?.();
+      else {
+        const readStateAdvanced = threadReadSignatureRef.current !== baseSignature;
+        if (serverIndexEnabled && !readStateAdvanced) {
+          setLocalFollowOverrides(previous => {
+            const next = new Map(previous);
+            next.set(thread.rootId, { following: result.following, baseSignature });
+            return next;
+          });
+          setServerState(previous => ({
+            ...previous,
+            items: previous.items.map(item => item.rootId === thread.rootId ? { ...item, following: result.following } : item),
+            olderItems: previous.olderItems.map(item => item.rootId === thread.rootId ? { ...item, following: result.following } : item),
+          }));
+          if (pageCache) {
+            for (const scope of ['mine', 'all'] as const) {
+              const scopeCacheKey = serverThreadPageCacheKey(requestGroupId, historyRevisionRef.current, scope);
+              const entry = pageCache.get(scopeCacheKey);
+              if (entry) {
+                pageCache.set(scopeCacheKey, {
+                  ...entry,
+                  threads: entry.threads.map(item => item.rootId === thread.rootId ? { ...item, following: result.following } : item),
+                });
+              }
+            }
+          }
+        }
+        onRefresh?.();
+      }
     } catch {
-      toast.error(t('bots.groupChat.server.requestFailed'));
+      if (mountedRef.current && groupIdRef.current === requestGroupId) {
+        toast.error(t('bots.groupChat.server.requestFailed'));
+      }
     } finally {
-      setTogglingIds(previous => {
-        const next = new Set(previous);
-        next.delete(thread.rootId);
-        return next;
-      });
+      if (mountedRef.current) {
+        setTogglingIds(previous => {
+          const next = new Set(previous);
+          next.delete(thread.rootId);
+          return next;
+        });
+      }
     }
   };
 
@@ -518,12 +998,27 @@ export function ChatThreadListPanel({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-          {totalShown === 0 && syncing ? (
+          {totalShown === 0 && effectiveSyncing ? (
             <div data-testid="bot-group-thread-syncing" className="flex flex-col items-center justify-center px-6 py-12 text-center">
               <Spinner size={18} className="text-[var(--text-tertiary)]" />
               <p className="mt-2.5 text-13 text-[var(--text-secondary)]">
                 {t(key('syncingHistory'))}
               </p>
+            </div>
+          ) : totalShown === 0 && serverIndexEnabled && serverState.status === 'error' ? (
+            <div data-testid="bot-group-thread-load-error" className="flex flex-col items-center justify-center px-6 py-12 text-center">
+              <MessagesSquare size={22} aria-hidden className="text-[var(--text-tertiary)]" />
+              <Button
+                type="button"
+                variant="secondary"
+                tone="quiet"
+                size="sm"
+                className="mt-3"
+                data-testid="bot-group-thread-retry"
+                onClick={() => setReloadNonce(n => n + 1)}
+              >
+                {t(key('loadFailed'))}
+              </Button>
             </div>
           ) : totalShown === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
@@ -531,7 +1026,7 @@ export function ChatThreadListPanel({
               <p className="mt-2.5 text-13 text-[var(--text-secondary)]">
                 {t(key(emptyKey))}
               </p>
-              {!query.trim() && filter !== 'all' && threads.length > 0 ? (
+              {!query.trim() && filter !== 'all' && (serverIndexEnabled || threads.length > 0) ? (
                 <Button
                   type="button"
                   variant="secondary"
@@ -552,7 +1047,7 @@ export function ChatThreadListPanel({
                     <button
                       type="button"
                       aria-expanded={olderOpen}
-                      onClick={() => setOlderOpen(open => !open)}
+                      onClick={() => setOlderExpandedOverride(!olderOpen)}
                       className={cn('flex w-full items-center gap-1.5 rounded-lg px-2.5 py-2 text-12 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)]', FOCUS)}
                     >
                       <ChevronRight size={13} aria-hidden className={olderOpen ? 'rotate-90' : undefined} />
@@ -577,7 +1072,53 @@ export function ChatThreadListPanel({
                   ))}
                 </section>
               ))}
-              {syncing ? (
+              {serverIndexEnabled && serverState.loadMoreError ? (
+                <div className="flex items-center justify-center px-3 py-2.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    tone="quiet"
+                    size="sm"
+                    data-testid="bot-group-thread-load-more-retry"
+                    onClick={() => void handleLoadMore()}
+                  >
+                    {t(key('loadFailed'))}
+                  </Button>
+                </div>
+              ) : serverIndexEnabled && serverState.loadingMore ? (
+                <div data-testid="bot-group-thread-loading-more" className="flex items-center justify-center gap-1.5 px-3 py-3 text-12 text-[var(--text-tertiary)]">
+                  <Spinner size={12} />
+                  <span>{t(key('loadingMore'))}</span>
+                </div>
+              ) : serverIndexEnabled && serverState.hasMore && serverState.nextBefore ? (
+                <div className="flex items-center justify-center px-3 py-2.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    tone="quiet"
+                    size="sm"
+                    className="w-full"
+                    disabled={serverState.refreshing}
+                    data-testid="bot-group-thread-load-more"
+                    onClick={() => void handleLoadMore()}
+                  >
+                    {t(key('loadMore'))}
+                  </Button>
+                </div>
+              ) : serverIndexEnabled && serverState.status === 'error' ? (
+                <div className="flex items-center justify-center px-3 py-2.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    tone="quiet"
+                    size="sm"
+                    data-testid="bot-group-thread-retry"
+                    onClick={() => setReloadNonce(n => n + 1)}
+                  >
+                    {t(key('loadFailed'))}
+                  </Button>
+                </div>
+              ) : effectiveSyncing ? (
                 <div data-testid="bot-group-thread-syncing" className="flex items-center justify-center gap-1.5 px-3 py-3 text-12 text-[var(--text-tertiary)]">
                   <Spinner size={12} />
                   <span>{t(key('syncingHistory'))}</span>

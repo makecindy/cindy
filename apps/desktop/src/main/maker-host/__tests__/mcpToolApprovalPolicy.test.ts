@@ -14,6 +14,8 @@ describe('desktop Claude read-only allowlist', () => {
   it('keeps plugin management writes bound to one call, including unnamed RPC envelopes', () => {
     for (const [toolName, toolParams] of [
       ['ghost_market_update', { plugin_id: 'catalog', release_id: 'r1', ghost_id: 'demo', namespace: null }],
+      ['ghost_plugin_uninstall', { ghost_id: 'demo' }],
+      ['ghost_plugin_uninstall', { ghost_id: 'demo', device: 'desktop-b', instance_id: '_ns__local__demo' }],
       ['ghost_automation_host', { ghost_id: 'demo', operation: { action: 'select', revision: 1 } }],
       ['ghost_plugin_settings', { ghost_id: 'demo', operation: { action: 'update', key: 'digest', value: false } }],
     ] as const) {
@@ -24,6 +26,7 @@ describe('desktop Claude read-only allowlist', () => {
     expect(getDesktopMcpToolApprovalPolicy({
       serverName: 'cindy', toolName: 'ghost_automation_host', toolParams: { operation: { action: 'read' } },
     })).toBe('auto-approve');
+    expect(getDesktopClaudeReadOnlyAllowedTools()).not.toContain('mcp__cindy__ghost_plugin_uninstall');
   });
 
   // unit: the real approval policy must not reuse a read grant for a later external Discord write.
@@ -684,7 +687,7 @@ describe('Telegram bot tool authorization', () => {
 
 describe('Feishu bot tool authorization', () => {
   it('silently runs lane sends / reactions / pins, frees read-only lookups, prompts per call for call_api / recall and when the tool name is missing', () => {
-    for (const toolName of ['send_text', 'send_markdown', 'send_file', 'set_reaction', 'remove_reaction', 'pin_message', 'unpin_message', 'list_tools', 'call_tool']) {
+    for (const toolName of ['send_text', 'interactive_card', 'send_markdown', 'send_file', 'set_reaction', 'remove_reaction', 'pin_message', 'unpin_message', 'list_tools', 'call_tool']) {
       expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_feishu_bot', toolName })).toBe('auto-approve');
     }
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_feishu_bot', toolName: 'get_chat' })).toBe('auto-approve');

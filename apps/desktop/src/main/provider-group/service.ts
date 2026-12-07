@@ -39,8 +39,17 @@ import type {
   ProviderGroupView,
   ProviderGroupUsageLimit,
 } from '../../shared/providerGroup.js';
-import { providerGroupLocalAccountKey, providerGroupMemberKey } from '../../shared/providerGroup.js';
+import { providerGroupMemberKey } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import {
+  localGroupMemberKey,
+  PROVIDER_GROUP_ADOPT_TIMEOUT_MS,
+  readProviderGroupSessionGroup,
+  remoteGroupMemberKey,
+  remoteGroupProviderId,
+  withTimeout,
+  type ProviderGroupSessionRow,
+} from './sessionGroupCore.js';
 import {
   interruptedTurnResumeDelayMs,
   type InterruptedTurnErrorSignals,
@@ -90,14 +99,8 @@ export class ProviderGroupMemberBlockedError extends Error {
   }
 }
 
-export interface ProviderGroupSessionRow {
-  agentKind: AgentKind;
-  model: string | null;
-  providerId: string | null;
-  agentDeviceId: string | null;
-  remoteHostId: string | null;
-  sdkSessionId: string | null;
-}
+export type { ProviderGroupSessionRow } from './sessionGroupCore.js';
+export { PROVIDER_GROUP_ADOPT_TIMEOUT_MS } from './sessionGroupCore.js';
 
 /** Session routing row for remote restart/reconnect waits, including plugin engines (`acp`). */
 export interface ProviderGroupRemoteSessionRow {
@@ -413,6 +416,8 @@ export interface ProviderGroupBeforeSendOptions {
 export interface ProviderGroupTurnErrorHooks {
   /** Group recovery declined or exhausted its candidates; true transfers to interrupted-turn recovery. */
   notHandled?(token: number): boolean;
+  /** Same-model accounts are exhausted; true transfers to configured model recovery (set only when that recovery is enabled). */
+  accountsExhausted?(token: number): boolean;
   /** 不换了，马上交回原有处理(报错与额度重置后自动继续)：先把错误放出来。 */
   beforeFallback?(): void;
   /** Per-turn fallback retains its caller's run identity even when the token is rearmed. */
@@ -448,9 +453,6 @@ export const PROVIDER_GROUP_RESTART_RECONNECT_MAX_ATTEMPTS = 6;
 /** 现读那台状态的上限：读不到按连不上算。 */
 export const PROVIDER_GROUP_PROBE_TIMEOUT_MS = 10_000;
 
-/** 纳入老任务时问组所在电脑的上限：读不到就照常启动 / 交回原有处理，出错时再补。 */
-export const PROVIDER_GROUP_ADOPT_TIMEOUT_MS = 3_000;
-
 /**
  * 那台离线超过多久算「已经确认用不了」：不再等它恢复，直接换电脑(2026-10-11 用户确认：确认用不了的直接换、
  * 组里都不能用就直接提示，只有刚断开的才先等)。比等它恢复的总时长(约一分钟)长一些。
@@ -465,20 +467,6 @@ export const PROVIDER_GROUP_PRE_SEND_FAILED_TTL_MS = 2 * 60_000;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-}
-
-/**
- * 等 `promise` 最多 `ms`：超时或失败返回 undefined(= 读不到)。不能用 null：组设置读到了「没有这个组」就是 null，
- * 组所在电脑慢一点不能被当成组已删除、把任务移出组。
- */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    promise.catch(() => undefined),
-    new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
 }
 
 type SourcePick =
@@ -1006,15 +994,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     invalidate(member) {
       deps.directory.invalidate(member.agentDeviceId ?? '', { providerIds: [member.providerId] });
     },
-    async memberKeyOf(groupProviderId, row) {
-      if (row.agentDeviceId) {
-        return row.providerId ? providerGroupMemberKey(row.agentDeviceId, row.providerId) : null;
-      }
-      const provider = row.providerId
-        ?? (row.model ? await deps.resolveImplicitProvider(row.agentKind, row.model) : null);
-      if (!provider) return null;
-      return provider === groupProviderId ? providerGroupMemberKey(null, provider) : providerGroupLocalAccountKey(provider);
-    },
+    memberKeyOf: (groupProviderId, row) => localGroupMemberKey(deps, groupProviderId, row),
     routeOf(member, localProviderId) {
       return member.kind === 'local'
         ? { agentDeviceId: null, providerId: member.key === 'local' ? localProviderId : member.providerId }
@@ -1024,13 +1004,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
 
   const remoteSources = new Map<string, GroupSource>();
 
-  async function remoteProviderId(row: ProviderGroupSessionRow): Promise<string | null> {
-    if (row.providerId) return row.providerId;
-    if (!row.model || !row.agentDeviceId || row.remoteHostId || isProviderShareAgentDeviceId(row.agentDeviceId)) return null;
-    return await withTimeout(
-      deps.resolveImplicitProvider(row.agentKind, row.model, row.agentDeviceId), PROVIDER_GROUP_ADOPT_TIMEOUT_MS,
-    ).catch(() => null) ?? null;
-  }
+  const remoteProviderId = (row: ProviderGroupSessionRow) => remoteGroupProviderId(deps, row);
 
   function remoteSource(ownerDeviceId: string): GroupSource {
     const existing = remoteSources.get(ownerDeviceId);
@@ -1107,20 +1081,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       invalidate() {
         remote.invalidate(ownerDeviceId);
       },
-      async memberKeyOf(groupProviderId, row) {
-        // 本机坐标 → 组所在电脑坐标。
-        if (row.agentDeviceId === ownerDeviceId) {
-          return await remoteProviderId(row) === groupProviderId ? providerGroupMemberKey(null, groupProviderId) : null;
-        }
-        if (row.agentDeviceId) {
-          return row.providerId ? providerGroupMemberKey(row.agentDeviceId, row.providerId) : null;
-        }
-        const me = self();
-        if (!me) return null;
-        const provider = row.providerId
-          ?? (row.model ? await deps.resolveImplicitProvider(row.agentKind, row.model) : null);
-        return provider ? providerGroupMemberKey(me, provider) : null;
-      },
+      // 本机坐标 → 组所在电脑坐标。
+      memberKeyOf: (groupProviderId, row) => remoteGroupMemberKey(deps, ownerDeviceId, groupProviderId, row),
       routeOf(member) {
         // 组所在电脑坐标 → 本机启动参数：它自己是组所在电脑；组里的「本机这台」就是这里。
         if (member.kind === 'local') return { agentDeviceId: ownerDeviceId, providerId: member.providerId };
@@ -1442,15 +1404,16 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     lease: object,
     run: SwitchRun,
     hooks: ProviderGroupTurnErrorHooks | undefined,
-    body: (isCurrent: () => boolean, handBack: () => void, setAccountSwitchChecked: (checked: boolean) => void) => Promise<void>,
+    body: (isCurrent: () => boolean, handBack: (accountsExhausted?: boolean) => void, setAccountSwitchChecked: (checked: boolean) => void) => Promise<void>,
   ): Promise<void> {
     const isCurrent = () => !run.superseded && deps.isLeaseCurrent(sessionId, lease) && (run.isCurrent?.() ?? true);
     if (!isCurrent()) return;
     let accountSwitchChecked = false;
-    const handBack = () => {
+    const handBack = (accountsExhausted = false) => {
       if (!isCurrent()) return;
-      hooks?.beforeFallback?.();
       const fallbackToken = deps.leaseRecovery(sessionId, token) ? token : deps.rearmContinue(sessionId, lease, null);
+      if (accountsExhausted && fallbackToken !== null && hooks?.accountsExhausted?.(fallbackToken)) return;
+      hooks?.beforeFallback?.();
       if (fallbackToken !== null) {
         if (hooks?.fallback) hooks.fallback(fallbackToken, accountSwitchChecked ? { accountSwitchChecked: true } : undefined);
         else if (accountSwitchChecked) deps.fallback(sessionId, signals, fallbackToken, { accountSwitchChecked: true });
@@ -1667,13 +1630,13 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         setAccountSwitchChecked,
         onRelocationMutationStart: run.onRelocationMutationStart,
       });
-      if (outcome !== 'exhausted' || !isCurrent()) return;
+      if ((outcome !== 'exhausted' && outcome !== 'accounts-exhausted') || !isCurrent()) return;
       if (signals.reason === 'remote_agent_restarted') {
         const fallbackToken = deps.leaseRecovery(sessionId, token) === lease
           ? token : deps.rearmContinue(sessionId, lease, null);
         if (fallbackToken !== null) result = fallbackToken;
       } else {
-        handBack();
+        handBack(outcome === 'accounts-exhausted');
       }
     });
     return result;
@@ -1979,11 +1942,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     current: ProviderGroupMember;
     lease: object;
     isCurrent: () => boolean;
-    handBack: () => void;
+    handBack: (accountsExhausted?: boolean) => void;
     setAccountSwitchChecked: (checked: boolean) => void;
     onRelocationMutationStart?: () => void;
     hooks: ProviderGroupTurnErrorHooks | undefined;
-  }): Promise<'exhausted' | void> {
+  }): Promise<'exhausted' | 'accounts-exhausted' | void> {
     const { sessionId, signals, decision, binding, source, config, row, current, lease, isCurrent, handBack, hooks } = input;
     const { cause } = decision;
     // 撞限、登录失效或过载的只是这台电脑上的一个账号：它的账号池里另一个账号此刻能接时，这台不冷却、不记试过，仍和其他
@@ -2010,6 +1973,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     // 分享来的电脑用分享者的昵称(不用电脑名)；读不到时为空，活动记录退回不写电脑的说法。
     let fromLabel = deps.directory.memberLabel(current);
     const skipped = createSkippedTargets();
+    let relocationAttempted = false;
+    // 组内账号耗尽后只在任务仍在原路线时移交模型恢复：失败的换机可能已把路线落库(启动没成功)，智能路由
+    // 绑定还指着原路线，模型恢复会认不出它而直接结束，那时仍按原有的额度重置后继续(PR #11873 review)。
+    const routeStillOriginal = async () => {
+      if (!relocationAttempted) return true;
+      const now = await deps.readSessionRow(sessionId).catch(() => null);
+      return !!now && now.agentKind === row.agentKind && now.model === row.model
+        && now.providerId === row.providerId && (now.agentDeviceId ?? null) === (row.agentDeviceId ?? null);
+    };
 
     for (;;) {
       if (!isCurrent()) return;
@@ -2034,7 +2006,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         }
         deps.log.info('provider group: no computer left to switch to', { sessionId, cause, tried: tried().size });
         resetRound(sessionId);
-        return 'exhausted';
+        const accountsExhausted = cause === 'usage-limit' && await routeStillOriginal();
+        if (!isCurrent()) return;
+        return accountsExhausted ? 'accounts-exhausted' : 'exhausted';
       }
       if (accountSwitch !== null && pick.member.key === current.key) {
         // 组策略挑中了原电脑：不交接到别处，续跑的发送前检查把任务交接到这台的另一个账号(与普通任务的账号间
@@ -2053,6 +2027,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       await deps.writeBinding(sessionId, bindingFor(source, binding.providerId, pick.member.key));
       try {
         input.setAccountSwitchChecked(false);
+        relocationAttempted = true;
         await deps.switchAgentLocation(sessionId, {
           agentKind: row.agentKind,
           model: row.model,
@@ -2404,6 +2379,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     async resolveSwitchTarget(sessionId, target) {
       const { providerId, agentDeviceId } = target;
       if (!providerId) return null;
+      const currentBinding = deps.readBinding(sessionId);
+      if (target.current.agentDeviceId === agentDeviceId && target.current.providerId === null &&
+          currentBinding?.providerId === providerId && currentBinding.memberKey === 'local' &&
+          (currentBinding.groupDeviceId ?? null) === agentDeviceId) return null;
       const source = agentDeviceId === null
         ? (deps.readGroup(providerId) ? localSource : null)
         : (deps.remote && !isProviderShareAgentDeviceId(agentDeviceId) ? remoteSource(agentDeviceId) : null);
@@ -2465,22 +2444,35 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       // 同机其他连接也能接替；只有当前成员时仍交回原有错误处理。
       return Boolean(
         config?.autoSwitch && !config.localAccountIds?.length && current
-          && (config.members.some((m) => m.key !== current.key) || localAccountFailure),
+          && (config.members.some((m) => m.key !== current.key) || localAccountFailure
+            || (decision.cause === 'usage-limit' && deps.readAccountSwitch !== undefined)),
       );
     },
 
     async onTurnError(sessionId, signals, token, hooks) {
+      // 交回中断恢复(组不接管，或组内账号耗尽后移交模型恢复)时，先归还这次预占的组恢复预算，
+      // 之后也不再按已完成的组恢复提交：否则续跑会被这份预占挡住，或同一次恢复被计两次。
+      let budgetReturned = false;
+      const returnBudget = () => {
+        if (budgetReturned) return;
+        budgetReturned = true;
+        deps.releaseExternalAutomaticRecovery?.(sessionId);
+      };
+      const accountsExhausted = hooks?.accountsExhausted;
+      const turnHooks = accountsExhausted
+        ? { ...hooks, accountsExhausted: (fallbackToken: number) => { returnBudget(); return accountsExhausted(fallbackToken); } }
+        : hooks;
       let handled: boolean | number = false;
       try {
-        handled = await failover(sessionId, signals, token, hooks);
+        handled = await failover(sessionId, signals, token, turnHooks);
       } catch (error) {
         deps.log.warn('provider group: automatic switch failed', { sessionId, error: errorText(error) });
       }
       if (handled === true) {
-        deps.commitExternalAutomaticRecovery?.(sessionId);
+        if (!budgetReturned) deps.commitExternalAutomaticRecovery?.(sessionId);
         return;
       }
-      deps.releaseExternalAutomaticRecovery?.(sessionId);
+      returnBudget();
       const fallbackToken = typeof handled === 'number' ? handled : token;
       if (hooks?.notHandled?.(fallbackToken)) return;
       hooks?.beforeFallback?.();
@@ -2840,16 +2832,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       deps.guestSwitch?.drop(sessionId);
     },
 
-    async sessionGroup(sessionId) {
-      const binding = deps.readBinding(sessionId);
-      if (!binding) return null;
-      const source = sourceFor(binding.groupDeviceId);
-      const row = source ? await deps.readSessionRow(sessionId) : null;
-      if (!source || !row) return null;
-      const located = await locatedMemberKey(source, binding.providerId, row);
-      return located === binding.memberKey
-        ? { groupDeviceId: binding.groupDeviceId ?? null, providerId: binding.providerId }
-        : null;
-    },
+    sessionGroup: (sessionId) => readProviderGroupSessionGroup({
+      readBinding: deps.readBinding, readSessionRow: deps.readSessionRow, sourceFor,
+    }, sessionId),
   };
 }

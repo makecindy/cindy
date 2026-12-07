@@ -28,6 +28,8 @@ import { canonicalSkillPath, snapshotDisabledSkillLaunch, currentDisabledSkillLa
  * 写「尚未支持」。跨设备控制仍走 device-link, 在目标设备本地启动 Pi。
  */
 
+import { detectSupportedImageMime } from '../shared/image-compressor.js';
+import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import { LIBRARY_READ_ROOT, libraryNativeReadContext } from '../shared/library-native-read.js';
 import { completedPiResponsesMessage, type PiResponsesCompletion } from './responses-completion.js';
 import { piCacheRouteKey, type PiCacheCompatibility } from './cache-compatibility.js';
@@ -134,6 +136,10 @@ import {
 import {
   normalizePiToolForAutoReview,
 } from './auto-review-policy.js';
+import {
+  buildStartupContextFootprint,
+  deriveContextSessionMode,
+} from '../shared/context-footprint.js';
 import {
   controlPiSubagentRuns,
   countPiSubagentRunDirectories,
@@ -551,10 +557,12 @@ function derivePiSubagentRouteToken(parentToken: string, sourceProviderId: strin
 }
 
 function slugifyForMemory(input: string, maxLen: number): string {
-  const s = input
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+  const raw = input.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw.charCodeAt(start) === 45) start += 1;
+  while (end > start && raw.charCodeAt(end - 1) === 45) end -= 1;
+  const s = raw.slice(start, end);
   return (s || 'anon').slice(0, maxLen);
 }
 
@@ -1711,7 +1719,7 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
         // 未 accepted / 事务回滚, 用户看到可恢复错误。
         let data: Buffer;
         try {
-          data = await fs.readFile(block.path);
+          data = await fs.readFile(await getDefaultImageResizer().process(block.path));
         } catch (err) {
           throw new Error(
             `pi: failed to read image attachment ${block.path}: ${err instanceof Error ? err.message : String(err)}`);
@@ -1719,7 +1727,7 @@ async function buildPiPrompt(message: UserMessage, opts?: { remote?: boolean }):
         images.push({
           type: 'image',
           data: data.toString('base64'),
-          mimeType: guessImageMime(block.path, block.mimeType),
+          mimeType: detectSupportedImageMime(data) ?? guessImageMime(block.path, block.mimeType),
         });
         break;
       }
@@ -1736,13 +1744,14 @@ export function piExtraDirsPrompt(
   libraryRoot?: string | null,
 ): string {
   const sections: string[] = [];
-  if (readOnlyDirs.length > 0) {
+  const dedupReadOnly = [...new Set(readOnlyDirs.filter((dir) => dir.trim()))];
+  if (dedupReadOnly.length > 0) {
     // #8812:用户添加的目录恢复列出完整路径(hosted 为供应商端虚拟路径),模型才能定位。
     // 插件 Library 根不进通用目录清单 —— 它的授权映射由每轮 <cindy-library-native-read>
     // 单独下发,维持 #3745 起不把 Library 绝对路径写进本段的约定。
-    const userDirs = [...new Set(
-      typeof libraryRoot === 'string' ? readOnlyDirs.filter((dir) => dir !== libraryRoot) : readOnlyDirs,
-    )];
+    const userDirs = typeof libraryRoot === 'string'
+      ? dedupReadOnly.filter((dir) => dir !== libraryRoot)
+      : dedupReadOnly;
     sections.push(
       '<cindy-extra-reference-directories>',
       'This task can read extra references as read-only. If a plugin library root is authorized as a host-owned extraDir, resolve the latest library:assets/<2>/<hash>/blob.<ext> relative key against that root; do not cache roots across directory changes. Do not modify them.',
@@ -1750,11 +1759,12 @@ export function piExtraDirsPrompt(
       '</cindy-extra-reference-directories>',
     );
   }
-  if (writableDirs.length > 0) {
+  const dedupWritable = [...new Set(writableDirs.filter((dir) => dir.trim()))];
+  if (dedupWritable.length > 0) {
     sections.push(
       '<cindy-extra-writable-directories>',
       'The user explicitly allowed additional writable locations for this task. Stay inside those grants; do not write the plugin library root.',
-      ...writableDirs.map((dir) => `- ${dir}`),
+      ...dedupWritable.map((dir) => `- ${dir}`),
       '</cindy-extra-writable-directories>',
     );
   }
@@ -2477,6 +2487,7 @@ export class PiAgent extends BaseAgent {
       const supportsImageInput = m.supportsImageInput !== false;
       gatewayImageInputByModel.set(m.id, supportsImageInput);
       const thinkingLevelMap = gatewayThinkingLevelMap(m.efforts, resolvedSpec?.thinkingLevelMap);
+      const maxTokens = m.maxOutputTokens && m.maxOutputTokens > 0 ? m.maxOutputTokens : piMaxTokensFallback(m.contextWindow);
       return [{
         id: m.id,
         name: m.displayName,
@@ -2502,7 +2513,9 @@ export class PiAgent extends BaseAgent {
         // Keep request capacity at least as large as the catalog default. A
         // smaller working budget is expressed by native compaction settings.
         contextWindow: Math.max(m.contextWindow, this.deps.resolveModelContextLimit?.(gatewayProviderId ?? 'xd', m.id) ?? 0),
-        maxTokens: m.maxOutputTokens && m.maxOutputTokens > 0 ? m.maxOutputTokens : piMaxTokensFallback(m.contextWindow),
+        // The XD MiniMax M4 Messages route rejects larger requests even when discovery advertises more.
+        maxTokens: m.id === 'minimax/minimax-m4' && api === 'anthropic-messages'
+          ? Math.min(maxTokens, 262_144) : maxTokens,
         // 计费单位与目录一致($/1M tokens);pi 按此自行计价,usage 事件的 cost 才有真值。
         cost: {
           input: m.cost?.input ?? 0,
@@ -2760,6 +2773,8 @@ export class PiAgent extends BaseAgent {
     }
     assertRemotePiContextProfileAvailable(opts.remoteHostId, opts.model, opts.providerId);
     const reviewMode = opts.reviewMode === true;
+    const readOnlyTools = opts.readOnlyTools === true;
+    const hardReadOnly = reviewMode || readOnlyTools;
     // A teammate's memory follows its own switch, also once it is a project (V2, no `bot:` scope).
     const botMemoryScope = opts.makerMemoryScopeKey?.startsWith('bot:') === true || opts.makerMemorySwitchOwned === true;
     const sessionMemoryEnabled = !reviewMode
@@ -2852,6 +2867,8 @@ export class PiAgent extends BaseAgent {
       nativeProviderBySourceId.get(providerId) ?? nativeProviderById.get(providerId);
     const resolveNativeModelId = (providerId: string, model: string): string =>
       nativeProviderById.get(providerId)?.modelIdAliases?.[model] ?? model;
+    const nativeModelFor = (provider: string, model: string) =>
+      nativeProviderById.get(provider)?.models.find(candidate => candidate.id === resolveNativeModelId(provider, model));
     // providerId 是模型来源的主键；同名模型可同时存在于 Cindy 网关和多个 BYOM provider。
     // 三态语义(与 session-provider-store 对齐):
     //   - 显式 BYOM id → 该 native provider(经上面的 model-combo fail-closed 校验);
@@ -3219,7 +3236,9 @@ export class PiAgent extends BaseAgent {
     let subagentModelRoutes = Object.fromEntries(
       [...subagentModelRouteCandidates].map(([id, candidates]) => [id, [...candidates.values()]]),
     );
-    const startupEffort = reconcilePiStartupEffort(opts.effort, selectedRuntimeModel);
+    const requiredDefault = nativeModelFor(initialProvider, opts.model)?.requiredThinkingDefault;
+    const startupEffort = reconcilePiStartupEffort(opts.effort, selectedRuntimeModel)
+      ?? ((!opts.resumeSessionId || opts.thinkingEnabled === false) ? requiredDefault : undefined);
     if (opts.effort && startupEffort !== opts.effort) {
       this.deps.logger.info('pi: reconciled persisted effort against current runtime model', {
         model: opts.model,
@@ -3243,9 +3262,7 @@ export class PiAgent extends BaseAgent {
     }
     const resolveAppliedEffortSnapshot = (providerId: string, modelId: string): readonly Effort[] | undefined => {
       if (providerId !== PI_PROVIDER_ID) {
-        return startupEffortsOfNativeModel(
-          nativeProviderById.get(providerId)?.models.find((model) => model.id === resolveNativeModelId(providerId, modelId)),
-        );
+        return startupEffortsOfNativeModel(nativeModelFor(providerId, modelId));
       }
       return appliedGatewayEfforts.get(modelId);
     };
@@ -3612,14 +3629,17 @@ export class PiAgent extends BaseAgent {
     const normalizePermissionMode = (mode: string | undefined): 'ask' | 'auto' | 'bypassPermissions' =>
       mode === 'bypassPermissions' ? 'bypassPermissions' : mode === 'auto' ? 'auto' : 'ask';
     let permissionMode =
-      reviewMode ? 'ask' : normalizePermissionMode(opts.permissionMode);
-    let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || reviewMode ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
+      hardReadOnly ? 'ask' : normalizePermissionMode(opts.permissionMode);
+    let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || hardReadOnly ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
     let mutableExtraDirs = [...(opts.extraDirs ?? [])];
-    let mutableWritableDirs = [...(opts.writableDirs ?? [])];
+    let mutableWritableDirs = hardReadOnly ? [] : [...(opts.writableDirs ?? [])];
     let reviewReadGrants: Awaited<ReturnType<typeof buildReviewReadGrants>> = [];
-    if (reviewMode) {
+    if (hardReadOnly) {
       try {
-        reviewReadGrants = await buildReviewReadGrants(opts.workingDir, opts.reviewReadPaths ?? []);
+        reviewReadGrants = await buildReviewReadGrants(
+          opts.workingDir,
+          reviewMode ? (opts.reviewReadPaths ?? []) : (opts.extraDirs ?? []),
+        );
       } catch (error) {
         // No Pi process exists until after the review grants are validated.
         throw new AgentStartupStoppedError(error);
@@ -3629,7 +3649,7 @@ export class PiAgent extends BaseAgent {
     // Keep ordinary permission files shape-compatible with older Cindy/Pi
     // sessions. The Review-only marker is capability-like: absence means the
     // normal bridge, while `true` selects the restricted Review bridge.
-    const reviewPathSnapshot = reviewMode ? { reviewReadPaths, reviewOnly: true as const } : {};
+    const reviewPathSnapshot = hardReadOnly ? { reviewReadPaths, reviewOnly: true as const } : {};
     // 与 Claude / Codex 一致，运行期 Orca 身份更新必须原地落在同一个对象上。
     // Desktop Pi MCP bridge 在 startSession 时持有这个引用；start_team 成功后 host
     // 调 setVendorOptions，后续 create_worker 等工具才能立即读到最新 Lead 身份。
@@ -4045,6 +4065,19 @@ export class PiAgent extends BaseAgent {
       text ? [{ source, text }] : []);
     const appendSections = promptSources.map(({ text }) => text);
     const appendSystemPrompt = appendSections.join('\n\n');
+    this.deps.logger.info('session startup context footprint', {
+      ...buildStartupContextFootprint({
+        engine: 'pi',
+        sessionMode: deriveContextSessionMode({
+          reviewMode,
+          remoteHostId: opts.remoteHostId,
+          isolatedBot: !!isolatedBotProfile(opts.botRuntimeProfile),
+          hostedGuest,
+        }),
+        systemBlocks: promptSourceEntries,
+        mcpServerNames: (mcpBridge?.servers ?? []).map((server) => server.name),
+      }),
+    });
 
     // 远端会话先 resolve 远端 pi 二进制路径(probe;plan-mode 扩展路径 / subagent
     // spawn env 都依赖它)。本地场景即 this.deps.binaryPath,无额外开销。
@@ -4294,7 +4327,7 @@ export class PiAgent extends BaseAgent {
         initialProvider,
         '--model',
         initialWireModel,
-        ...(reviewMode ? ['--tools', 'read,grep,find,ls'] : []),
+        ...(hardReadOnly ? ['--tools', 'read,grep,find,ls'] : []),
         ...(opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? ['--no-skills', '--no-context-files', '--no-prompt-templates'] : []),
         // Classic Bot sessions must not absorb project/global AGENTS.md or CLAUDE.md from
         // the cwd chain — their context is the Bot profile. V2 teammates load them like any task.
@@ -6094,7 +6127,7 @@ export class PiAgent extends BaseAgent {
         // 轮 40-w4-t12 HIGH-1:review-only 启动标记 —— 独立于权限文件(文件损坏/
         // 缺失时 bridge 仍保留 reviewOnly 语义, 不降级成普通 ask;见
         // cindy-bridge-source currentPermissionState fail-closed)。
-        ...(reviewMode ? { CINDY_PI_REVIEW_ONLY: '1' } : {}),
+        ...(hardReadOnly ? { CINDY_PI_REVIEW_ONLY: '1' } : {}),
         // 子代理能力与其全部控制面 env 一起注入。当前只支持本地 PI；远端会话不加载
         // 扩展，也不能看见一组指向 Desktop 本机文件的半残能力。
         ...(subagentRoutingEnabled ? {
@@ -7213,7 +7246,8 @@ export class PiAgent extends BaseAgent {
         }
       }
 
-      if (opts.thinkingEnabled === false) {
+      const initialEffort = startupEffort ?? (runtimeCaptureStage === 'ready' ? requiredDefault : undefined);
+      if (opts.thinkingEnabled === false && !requiredDefault) {
         // 启动/恢复侧记录的是宿主带来的用户意图（本机偏好镜像），不是会被用户看到的交互
         // 操作：这次下发即使被拒（只告警），标记也必须承认该意图——否则恢复失败一次就
         // 永久丢失「明确关闭」，之后无载体切模会按会话档位重开（2026-10-06 Greptile P1）。
@@ -7226,16 +7260,18 @@ export class PiAgent extends BaseAgent {
         if (!resp.success) {
           this.deps.logger.warn('pi set_thinking_level rejected', { effort: 'off', error: resp.error });
         }
-      } else if (startupEffort) {
+      } else if (initialEffort) {
         const resp = await proc.request({
           type: 'set_thinking_level',
-          level: effortToPiThinkingLevel(startupEffort),
+          level: effortToPiThinkingLevel(initialEffort),
         });
         if (!resp.success) {
           this.deps.logger.warn('pi set_thinking_level rejected', {
-            effort: startupEffort,
+            effort: initialEffort,
             error: resp.error,
           });
+        } else {
+          mutableEffort = initialEffort;
         }
       }
 
@@ -7915,6 +7951,8 @@ export class PiAgent extends BaseAgent {
      * Pi 拒绕（开启失败）或与当前能力对不上。
      */
     const applyThinkingEnabled = async (enabled: boolean, selectedEffort?: Effort): Promise<void> => {
+      const required = nativeModelFor(mutablePiProviderId, mutableModel)?.requiredThinkingDefault;
+      if (!enabled && required) throw new Error('This model requires thinking.');
       // 目标模型不支持思考（快照为空）时没有什么可开：下发 off 并**保留**用户原来的
       // 档位记忆。否则同路由重选这类模型会发 xhigh、成功后还把 mutableEffort 改成
       // xhigh，用户之后切回支持 xhigh 的模型就被静默改了档。
@@ -7924,7 +7962,7 @@ export class PiAgent extends BaseAgent {
       // 打开时回到会话当前的期望档位，而不是固定 xhigh：显式开关不该把用户选好的
       // max/medium 抹平——否则紧随其后的切模按 mutableEffort 归一化时又会把它降档。
       // 没有可用期望档位时才回到历史默认 xhigh。
-      const targetEffort = wanted ? remembered : null;
+      const targetEffort = wanted ? remembered ?? required : null;
       const level = targetEffort
         ? effortToPiThinkingLevel(targetEffort)
         : wanted
@@ -7992,6 +8030,8 @@ export class PiAgent extends BaseAgent {
       // effort 能力校验必须排在写路由快照**之前**:它会抛错中止本次切换,而快照一旦落盘就
       // 指向了新 provider —— 那正是父子路由分叉的形状(upstream #1451 与本 PR 的合并点)。
       const nextEffortSnapshot = resolveAppliedEffortSnapshot(provider, model);
+      const nativeTarget = nativeModelFor(provider, model);
+      const requiresThinking = !!nativeTarget?.requiredThinkingDefault;
       if (setOpts?.effort) {
         assertStartupEffortAllowed(nextEffortSnapshot, setOpts.effort);
       }
@@ -8040,7 +8080,7 @@ export class PiAgent extends BaseAgent {
         // An empty snapshot only accepts low as a UI placeholder, not a new remembered tier.
         const selectedEffort = nextEffortSnapshot?.length === 0 ? undefined : setOpts?.effort;
         if (typeof setOpts?.thinkingEnabled === 'boolean') {
-          await applyThinkingEnabled(setOpts.thinkingEnabled, selectedEffort);
+          await applyThinkingEnabled(requiresThinking || setOpts.thinkingEnabled, selectedEffort);
         } else if (selectedEffort) {
           // A same-route selection still owns its tier; do not reopen explicitly disabled thinking.
           if (thinkingExplicitlyOff) mutableEffort = selectedEffort;
@@ -8172,8 +8212,7 @@ export class PiAgent extends BaseAgent {
       mutablePiProviderId = provider;
       activeEffortSnapshot = nextEffortSnapshot;
       mutableProviderId = effectiveProviderId;
-      const explicitThinking =
-        setOpts && typeof setOpts.thinkingEnabled === 'boolean' ? setOpts.thinkingEnabled : undefined;
+      const explicitThinking = requiresThinking ? true : setOpts?.thinkingEnabled;
       // 用户最新显式意图是「关」（本次载体，或此前成功关掉的标记/启动声明）：
       // 下面 #5733 的档位恢复不得运行——它会把用户已关掉的思考复活，
       // 正是 "keeps thinking off after a carrier-less switch" 系列用例守的回归。
@@ -8256,11 +8295,6 @@ export class PiAgent extends BaseAgent {
       // 制造「Pi 已切模、宿主认为没切」的分裂。用户可在 UI 上重新选择。
       {
         const requestedEffort = setOpts?.effort ?? mutableEffort ?? startupEffort ?? null;
-        const nativeTarget = provider !== PI_PROVIDER_ID
-          ? nativeProviderById.get(provider)?.models.find(
-              (candidate) => candidate.id === resolveNativeModelId(provider, model),
-            )
-          : undefined;
         const targetReasoning = provider !== PI_PROVIDER_ID
           ? nativeTarget?.reasoning === true
           : nextEffortSnapshot === undefined
@@ -8288,7 +8322,7 @@ export class PiAgent extends BaseAgent {
           if (usable) {
             const preferredDefault =
               this.deps.resolvePiRuntimeModelDescriptor?.(mutableProviderId ?? null, model)
-                ?.defaultEffort ?? null;
+                ?.defaultEffort ?? nativeTarget?.requiredThinkingDefault ?? null;
             const reconciled =
               requestedEffort && usable.includes(requestedEffort)
                 ? requestedEffort
@@ -9206,10 +9240,11 @@ export class PiAgent extends BaseAgent {
       },
 
       async setPermissionMode(mode): Promise<void> {
-        if (reviewMode) {
+        if (hardReadOnly) {
           deps.logger.debug('pi setPermissionMode ignored for host-owned hard read-only session', {
             requested: mode,
             reviewMode,
+            readOnlyTools,
           });
           return;
         }
@@ -9250,7 +9285,7 @@ export class PiAgent extends BaseAgent {
       },
 
       async setExtraDirs(dirs: string[], libraryRoot?: string | null): Promise<void> {
-        if (reviewMode) return;
+        if (hardReadOnly) return;
         await writePermissionSnapshotOrFailClosed({
           ...requestedPermissionSnapshot,
           readOnlyRoots: [...dirs],
@@ -9259,7 +9294,7 @@ export class PiAgent extends BaseAgent {
       },
 
       async setWritableDirs(dirs: string[]): Promise<void> {
-        if (reviewMode) return;
+        if (hardReadOnly) return;
         await writePermissionSnapshotOrFailClosed({
           ...requestedPermissionSnapshot,
           writableRoots: [...dirs],
@@ -10511,7 +10546,7 @@ export class PiAgent extends BaseAgent {
        */
       const isFullAccessNow = (): boolean => getPermissionCtx().permissionMode === 'bypassPermissions';
       /**
-       * MCP 逐次确认、AI ask 和 IM 策略不覆盖主人当前选择的 Full access；
+       * MCP 逐次确认、AI ask 和 IM 策略不覆盖用户当前选择的 Full access；
        * 需要用户输入或明确确认的控制面操作仍保留。
        */
       const requestUserConfirmation = async (
@@ -10544,7 +10579,7 @@ export class PiAgent extends BaseAgent {
         // 已把普通 bypass 拦在冒泡之前,但档位是热切换的:confirm 冒泡之后用户仍可能切到 Full access。此时
         // MCP 策略 / 灰区审阅 / 弹窗都不该再改变「全放行」语义,也不该因为没有 resolver 就
         // 拒掉工具调用(与 auto 分支既有的 modeAfterReview bypass 收口同口径)。
-        // IM 任务中主人显式切档与普通任务一致，不再由本轮旧策略阻塞。
+        // IM 任务中用户显式切档与普通任务一致，不再由本轮旧策略阻塞。
         if (controlPlaneWrite) {
           sendPermissionResolution(await requestUserConfirmation({
             forcePrompt: true,

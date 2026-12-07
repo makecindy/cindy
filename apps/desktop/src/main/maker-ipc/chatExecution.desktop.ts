@@ -9,10 +9,11 @@ import type { ChatExecutionCorePorts } from './chatExecutionCore.js';
 import { prepareChatReplyFiles } from './chatServerReplyFiles.js';
 import { prepareChatReplyImages } from './chatServerReplyImages.js';
 import { chatServerAssistantSessions, chatServerTaskCards } from './chatServerWorkspaces.js';
+import { createGroupBotSettingsPort } from './groupBotSettingsStore.js';
 
 type DesktopExecutionPorts = Pick<ChatExecutionCorePorts, 'deviceName' | 'ensureLaneRoom' | 'joinLaneRoom'
   | 'prepareReplyFiles' | 'prepareReplyImages' | 'statFile' | 'translate' | 'taskCardStore' | 'assistantSessionStore'
-  | 'storedReply' | 'inputSender' | 'registerToolAuthority' | 'denyTool'>;
+  | 'storedReply' | 'inputSender' | 'registerToolAuthority' | 'denyTool' | 'groupBotSettings'>;
 
 export function desktopChatExecutionPorts(
   deps: BotGroupChatServiceDeps,
@@ -36,5 +37,6 @@ export function desktopChatExecutionPorts(
     inputSender: (...args) => (deps.readInputSenderTask ?? readPersistedInputSenderTask)(...args),
     registerToolAuthority: (sessionId, authority) => registerGroupToolAuthority(sessionId, authority),
     denyTool: () => new GroupToolAuthorizationError(),
+    groupBotSettings: createGroupBotSettingsPort(),
   };
 }

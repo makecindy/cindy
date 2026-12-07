@@ -296,6 +296,8 @@ function createRunnerHarness(
     getSessionMeta?: () => Promise<typeof meta>;
     admitPluginEngine?: ConstructorParameters<typeof MakerScheduleRunner>[0]['admitPluginEngine'];
     modelGroupStart?: ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart'];
+    recoverBoundModelGroup?: ConstructorParameters<typeof MakerScheduleRunner>[0]['recoverBoundModelGroup'];
+    schedulerQueue?: ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue'];
   } = {},
 ): RunnerHarness {
   const createSession = vi.fn(async () => h.session);
@@ -339,6 +341,8 @@ function createRunnerHarness(
     resolveDefaultModelRoute: opts.resolveDefaultModelRoute,
     ...(opts.admitPluginEngine ? { admitPluginEngine: opts.admitPluginEngine } : {}),
     ...(opts.modelGroupStart ? { modelGroupStart: opts.modelGroupStart } : {}),
+    ...(opts.recoverBoundModelGroup ? { recoverBoundModelGroup: opts.recoverBoundModelGroup } : {}),
+    ...(opts.schedulerQueue ? { schedulerQueue: opts.schedulerQueue } : {}),
   });
   return { runner, createSession, closeSession };
 }
@@ -488,6 +492,79 @@ describe('MakerScheduleRunner model selection', () => {
       const { modelGroupStart, selections } = await fireBound(false);
       expect(modelGroupStart.prepare).not.toHaveBeenCalled();
       expect(selections).toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
+    });
+
+    // 回归依据：合并供应商路由带 effort/fastMode 上下文新建任务时，runner 须把上下文交给 prepare 并保留返回 fastMode；
+    // validateModelSelection 在 modelGroup 兜底恰好为 ACP 时须先看 canRoute，且仅改 modelGroup 也须重校验。tier: unit。
+    it('forwards effort and fastMode context to modelGroupStart.prepare and keeps resolved fastMode', async () => {
+      const h = createSessionHarness();
+      const modelGroupStart = {
+        prepare: vi.fn(async () => ({
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6.2-sol',
+            providerId: 'openai-b',
+            effort: 'xhigh',
+            fastMode: 'ultrafast' as const,
+            agentDeviceId: null,
+          },
+          token: 'tok-fast',
+        })),
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+      };
+      const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-saved', workDir: '/work' }, {
+        modelGroupStart, resolveModelSelection: async (choice) => choice,
+      });
+      const opts = await fireToCompletion(harness, h, baseSchedule({
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.2-sol',
+        effort: 'xhigh',
+        fastMode: 'ultrafast',
+        modelGroup: 'src:auto:openai:gpt-6.2-sol',
+      })) as { model: string; effort?: string; fastMode?: boolean | 'ultrafast'; modelGroupStart?: string };
+      expect(modelGroupStart.prepare).toHaveBeenCalledWith('src:auto:openai:gpt-6.2-sol', {
+        scheduled: true,
+        keptModelName: 'gpt-6.2-sol',
+        localOnly: false,
+        context: { effort: 'xhigh', fastMode: 'ultrafast' },
+      });
+      expect(opts.model).toBe('gpt-6.2-sol');
+      expect(opts.effort).toBe('xhigh');
+      expect(opts.fastMode).toBe('ultrafast');
+      expect(opts.modelGroupStart).toBe('tok-fast');
+    });
+
+    it('admits a modelGroup schedule via canRoute even when its fallback is an unavailable ACP engine, and re-validates on modelGroup-only edits', async () => {
+      const h = createSessionHarness();
+      const canRoute = vi.fn(async () => true);
+      const admitPluginEngine = vi.fn(() => { throw new Error('ACP fallback unavailable'); });
+      const harness = createRunnerHarness(h, null, {
+        modelGroupStart: { ...picked(), canRoute },
+        admitPluginEngine,
+      });
+      const acpGrouped = baseSchedule({
+        agentKind: 'acp',
+        modelAgentKind: 'acp',
+        providerId: 'acp-plugin:_ns__local__demo:demo',
+        model: 'demo-model',
+        modelGroup: 'src:auto:antigravity:demo-model',
+      });
+      await expect(harness.runner.validateModelSelection(acpGrouped)).resolves.toBeUndefined();
+      expect(canRoute).toHaveBeenCalledWith('src:auto:antigravity:demo-model', { localOnly: false });
+      expect(admitPluginEngine).not.toHaveBeenCalled();
+
+      // When only modelGroup changes on update, validation must re-run and reject if both canRoute and fallback fail.
+      canRoute.mockResolvedValueOnce(false);
+      await expect(
+        harness.runner.validateModelSelection(
+          { ...acpGrouped, modelGroup: 'src:auto:antigravity:other-model' },
+          acpGrouped,
+        ),
+      ).rejects.toThrow('ACP fallback unavailable');
+      expect(canRoute).toHaveBeenLastCalledWith('src:auto:antigravity:other-model', { localOnly: false });
+      expect(admitPluginEngine).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -757,6 +834,177 @@ describe('MakerScheduleRunner model selection', () => {
       for (const [target, nextKind, nextDevice] of refusedCases) {
         expect(() => assertScheduledHarnessSupported(target, nextKind, nextDevice)).toThrow();
       }
+    });
+
+    // 测试价值
+    // - 生产入口与可观察结果：MakerScheduleRunner.fire（绑定离线 ACP 会话 + 配有 modelGroup）；
+    //   admitBoundPluginEngine 报 target device offline 后调用 recoverBoundModelGroup 切至内置引擎并顺利派发；
+    //   若恢复失败（返回 false），继续 fail-closed 抛出原错误且不发消息。
+    // - Bug／规则依据：2026-12-06 绑定离线 Cindy's Mac mini（ACP）的 4h 督导自动化虽配了专家 modelGroup 却直接失败。
+    // - 现有覆盖缺口：此前单测仅覆盖新建 ACP 或已有在线 ACP 的绑定调度，未覆盖离线 ACP 经 schedule.modelGroup 切源恢复与失败兜底。
+    // - 最小失败输入：targetSessionId 指向 offline-mini 的 acp 会话 + schedule.modelGroup='route-expert' + admitPluginEngine 抛 target device offline。
+    // - tier：unit。
+    it('recovers a bound offline ACP task via schedule.modelGroup onto a built-in engine, and fails closed when recovery declines', async () => {
+      const h = createSessionHarness();
+      const meta: { agentKind: 'acp' | 'claude-code'; model: string; effort?: string; workDir: string } = {
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        effort: 'xhigh',
+        workDir: '/work',
+      };
+      let currentRow = {
+        status: 'active' as const,
+        source: 'desktop' as const,
+        agentKind: 'acp' as const,
+        providerId: ENGINE,
+        userSendAt: null,
+        agentDeviceId: 'offline-mini' as string | null,
+        remoteHostId: null,
+      };
+      mocks.getSessionRowSnapshot.mockImplementation(async () => currentRow);
+      const admitPluginEngine = vi.fn(async (route: { agentDeviceId?: string | null }) => {
+        if (route.agentDeviceId === 'offline-mini') {
+          throw new Error('target device offline');
+        }
+        return { model: 'gemini-4-neon', effort: 'xhigh' };
+      });
+      const schedulerQueue = {
+        getLastUserActionAt: () => 0,
+        isSessionBusy: () => false,
+        hasQueuedPrompt: () => false,
+        enqueuePrompt: vi.fn(async (req: {
+          origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId: string };
+          onAccepted: (p?: { permissionMode?: string; planMode?: boolean }) => Promise<void> | void;
+        }) => {
+          void Promise.resolve(req.onAccepted({ permissionMode: 'ask', planMode: false })).then(() => {
+            h.emit({ type: 'done', data: {}, turnOrigin: req.origin });
+          });
+          return { clientId: 'queued-1', queuedBehindBusy: false };
+        }),
+        removeQueuedPrompt: vi.fn(),
+        releasePrompt: vi.fn(),
+        isPromptTracked: () => true,
+      };
+
+      // Case 1: recovery fails (e.g. detached or no online candidate) → fail-closed with original offline error.
+      const failHarness = createRunnerHarness(h, meta, {
+        admitPluginEngine,
+        schedulerQueue: schedulerQueue as never,
+        modelGroupStart: {
+          exists: vi.fn(async () => true),
+          canRoute: vi.fn(async () => true),
+          prepare: vi.fn(async () => null),
+        },
+        recoverBoundModelGroup: vi.fn(async () => false),
+      });
+      const boundSchedule = baseSchedule({
+        targetSessionId: h.session.id,
+        modelGroup: 'route-expert',
+      });
+      await expect(failHarness.runner.fire(boundSchedule, createFireContext())).rejects.toThrow('schedule route unavailable: target device offline');
+      expect(schedulerQueue.enqueuePrompt).not.toHaveBeenCalled();
+
+      // Case 2: recovery switches the bound session off offline ACP onto local Claude Code → dispatches cleanly.
+      const recoverBoundModelGroup = vi.fn(async () => {
+        meta.agentKind = 'claude-code';
+        meta.model = 'claude-opus-5-5';
+        meta.effort = 'xhigh';
+        currentRow = {
+          ...currentRow,
+          agentKind: 'claude-code' as unknown as 'acp',
+          providerId: 'anthropic',
+          agentDeviceId: null,
+        };
+        Object.assign(h.session, { agentKind: 'claude-code', model: 'claude-opus-5-5' });
+        return true;
+      });
+      const okHarness = createRunnerHarness(h, meta, {
+        admitPluginEngine,
+        schedulerQueue: schedulerQueue as never,
+        modelGroupStart: {
+          exists: vi.fn(async () => true),
+          canRoute: vi.fn(async () => true),
+          prepare: vi.fn(async () => null),
+        },
+        recoverBoundModelGroup,
+      });
+      const okResult = await okHarness.runner.fire(boundSchedule, createFireContext());
+      expect(recoverBoundModelGroup).toHaveBeenCalledWith(h.session.id, 'route-expert', expect.any(AbortSignal));
+      expect(okResult).toMatchObject({ sessionId: h.session.id });
+      expect(okResult.skipped).toBeFalsy();
+      expect(okHarness.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        providerId: 'anthropic',
+      }));
+    });
+
+    // 测试价值
+    // - 生产入口与可观察结果：MakerScheduleRunner.fire 经排队派发（applyQueuedHeartbeatRouting）；
+    //   跟随会话的绑定 ACP 任务入队后在派发前被模型组切至内置引擎时，不再误抛 PluginEngineUnsupportedError，
+    //   并按 live 的内置模型（而非陈旧 ACP baseline.model）通过 checkModelRoute 校验后派发。
+    // - Bug／规则依据：runner.ts:4504 对 baseline.agentKind==='acp' 且 live.agentKind!=='acp' 的跟随任务无条件拒发。
+    // - 现有覆盖缺口：此前仅测试排队前后均为 ACP 的场景，未覆盖跟随绑定任务在排队期间由 ACP 切到内置引擎。
+    // - 最小失败输入：targetSessionId 入队时为 acp/gemini-4-neon，onAccepted 时 live 已切换为 claude-code/claude-opus-5-5。
+    // - tier：unit。
+    it('dispatches a queued follow-session bound task that switched from ACP to a built-in engine before acceptance', async () => {
+      const h = createSessionHarness();
+      const meta = { agentKind: 'acp' as const, model: 'gemini-4-neon', effort: 'xhigh', workDir: '/work' };
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        source: 'desktop',
+        agentKind: 'acp',
+        providerId: ENGINE,
+        userSendAt: null,
+        agentDeviceId: null,
+        remoteHostId: null,
+      });
+      const checkModelRoute = vi.fn(async () => ({ kind: 'pass' as const }));
+      const admitPluginEngine = vi.fn(async () => ({ model: 'gemini-4-neon', effort: 'xhigh' }));
+      let capturedOnAccepted: ((queuedPermissions?: { permissionMode?: string; planMode?: boolean }) => Promise<void> | void) | undefined;
+      const schedulerQueue = {
+        getLastUserActionAt: () => 0,
+        isSessionBusy: () => false,
+        hasQueuedPrompt: () => false,
+        enqueuePrompt: vi.fn(async (req: { onAccepted: (queuedPermissions?: { permissionMode?: string; planMode?: boolean }) => Promise<void> | void }) => {
+          capturedOnAccepted = req.onAccepted;
+          return { clientId: 'queued-client-1', queuedBehindBusy: false };
+        }),
+        removeQueuedPrompt: vi.fn(),
+        releasePrompt: vi.fn(),
+        isPromptTracked: () => true,
+      };
+      const harness = createRunnerHarness(h, meta, {
+        admitPluginEngine,
+        checkModelRoute,
+        schedulerQueue: schedulerQueue as never,
+      });
+      const schedule = baseSchedule({ targetSessionId: h.session.id, model: undefined });
+      const firePromise = harness.runner.fire(schedule, createFireContext());
+
+      // Wait until enqueuePrompt is invoked, then simulate model-group switching live session to Claude Code.
+      await vi.waitFor(() => expect(schedulerQueue.enqueuePrompt).toHaveBeenCalledOnce());
+      Object.assign(h.session, {
+        agentKind: 'claude-code',
+        model: 'claude-opus-5-5',
+        stablePermissionModeState: { mode: 'ask' },
+        stablePlanModeState: { enabled: false },
+      });
+      await capturedOnAccepted?.({ permissionMode: 'ask', planMode: false });
+      const turnOrigin = {
+        kind: 'scheduler' as const,
+        scheduleId: schedule.id,
+        scheduleName: schedule.name,
+        runId: 'run-1',
+      };
+      h.emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] }, turnOrigin } as never);
+      h.emit({ type: 'done', data: {}, turnOrigin });
+
+      const fired = await firePromise;
+      expect(fired).toMatchObject({ sessionId: h.session.id });
+      expect(fired.skipped).toBeFalsy();
+      // Built-in route guard must validate the live built-in model, not the stale ACP model or provider.
+      expect(checkModelRoute).toHaveBeenCalledWith('claude-code', 'claude-opus-5-5', null);
     });
   });
 
@@ -1237,14 +1485,14 @@ describe('MakerScheduleRunner model selection', () => {
       const schedule = baseSchedule({ agentKind: 'codex', modelAgentKind: 'pi', model: 'shared-model',
         targetSessionId: h.session.id, persistentSession: true, effort: 'ultra', fastMode: true });
       let row = scheduleCreateToRow(schedule) as Parameters<typeof scheduleToCamel>[0];
+      const updateRow = vi.fn(async (_id: string, patch: Partial<Schedule>) => {
+        row = { ...row, ...schedulePatchToRow(patch) };
+        return scheduleToCamel(row);
+      });
       const scheduler = new Scheduler({ runner: harness.runner, storage: {
         get: async () => scheduleToCamel(row),
-        update: async (_id: string, patch: Partial<Schedule>) => {
-          row = { ...row, ...schedulePatchToRow(patch) };
-          return scheduleToCamel(row);
-        },
+        update: updateRow,
       } as unknown as ScheduleStorage });
-      const update = vi.spyOn(scheduler, 'update');
       harness.runner.attachScheduler(scheduler);
       const saved = structuredClone(schedule);
       const opts = await fireToCompletion(harness, h, schedule);
@@ -1257,9 +1505,14 @@ describe('MakerScheduleRunner model selection', () => {
       expect(h.setEffort.mock.calls.flat()).not.toContain('low');
       expect(schedule).toEqual(saved);
       expect(release).toHaveBeenCalledTimes(1);
+      const bindingWrites = updateRow.mock.calls
+        .filter(([, patch]) => Object.hasOwn(patch, 'targetSessionId'))
+        .map(([id, patch]) => [id, patch.targetSessionId]);
+      expect(bindingWrites).toEqual(status === 'active' ? [] : [
+        [schedule.id, undefined], [schedule.id, h.session.id],
+      ]);
+      expect((await scheduler.get(schedule.id))?.targetSessionId).toBe(h.session.id);
       if (status !== 'active') {
-        expect(update).toHaveBeenCalledWith(schedule.id, { targetSessionId: undefined });
-        expect((await scheduler.get(schedule.id))?.targetSessionId).toBe(h.session.id);
         expect(harness.createSession.mock.calls[0][0].id).not.toBe(schedule.targetSessionId);
       }
     });
@@ -1661,6 +1914,27 @@ describe('MakerScheduleRunner model selection', () => {
         expect(await harness.runner.fire(task, createFireContext())).toMatchObject({ skipped: true, sessionId: 'scheduler-session' });
       }
       expect(h.send).toHaveBeenCalledTimes(calls);
+    });
+
+    // Unit, #15631: a normal bound fire owns the remote model call through its single send.
+    // A local-only scheduler fixture could not detect a dropped ownership guard.
+    it('passes the current fire guard to the remote model switch before sending once', async () => {
+      const h = createSessionHarness();
+      Object.assign(h.session, { agentDeviceId: 'executor' });
+      const harness = createRunnerHarness(h, HEARTBEAT_META, { sessionAlive: true, resolveModelSelection: async route => route });
+      const ctx = createFireContext();
+      const canDispatch = vi.fn(() => true);
+      const task = baseSchedule({ model: 'claude-opus-4-8', targetSessionId: h.session.id });
+      const fire = harness.runner.fire(task, { ...ctx, canDispatch });
+      await vi.waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+      const options = h.setModel.mock.calls[0]?.[1] as { assertScheduledModelCurrent(): void };
+      expect(options.assertScheduledModelCurrent).not.toThrow();
+      canDispatch.mockReturnValueOnce(false);
+      expect(options.assertScheduledModelCurrent).toThrow('no longer current');
+      h.emit({ type: 'done', data: {} });
+      await fire;
+      expect(h.setModel).toHaveBeenCalledOnce();
+      expect(h.send).toHaveBeenCalledOnce();
     });
 
     it('schedule.model 显式设置时优先于绑定 session 的 meta.model，并同步给运行时 + 落库', async () => {
@@ -3159,7 +3433,7 @@ describe('Bot project schedule model inheritance', () => {
     await fireToCompletion(harness, h, review({ persistentSession: true, targetSessionId: 'scheduler-session' }));
     expect(acquire).toHaveBeenCalledWith('scheduler-session', expect.any(AbortSignal), expect.objectContaining({
       agentKind: 'codex', model: 'new-model', providerId: 'openai', agentDeviceId: 'remote', effort: 'high',
-    }));
+    }), undefined, expect.any(Function));
   });
 
   // An ordinary project may use the same ID. Missing project files must keep its old defaults.

@@ -5,6 +5,7 @@ import { Profiler } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
@@ -109,6 +110,21 @@ function menuButton(): HTMLElement {
 function wrapperOf(element: HTMLElement): HTMLElement {
   return element.parentElement as HTMLElement;
 }
+
+it('uses remote activity to breathe on a Worker before the workflow snapshot catches up', () => {
+  const current = worker({ status: 'idle' });
+  const { container } = renderToolbar({ worker: current, workers: [current], pluginEngineDeviceId: 'host' });
+  try {
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).toBeNull();
+    act(() => applyRemoteSessionActivity('host', { sessionId: current.sessionId, phase: 'running', attention: false, compactDetail: '' }));
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).not.toBeNull();
+    act(() => applyRemoteSessionActivity('host', { sessionId: current.sessionId, phase: 'completed', attention: false, compactDetail: '' }));
+    expect(container.querySelector('[data-worker-source-mark].session-status-breathing')).toBeNull();
+  } finally {
+    act(() => clearRemoteSessionActivity());
+    cleanup();
+  }
+});
 
 describe('WorkerLayoutMenu hover interaction', () => {
   beforeEach(() => {

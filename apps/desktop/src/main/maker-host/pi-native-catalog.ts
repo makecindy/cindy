@@ -523,7 +523,7 @@ export function buildPiNativeProvidersFromConfigs(
           (!bundledModel?.compat?.thinkingFormat || bundledModel.compat.thinkingFormat === 'openai') &&
           /^https:\/\/opencode\.ai\/(zen|inference)\/go\/v1\/?$/.test(modelBaseUrl ?? rt.baseUrl)
           ? resolved?.reasoningOffEffort : undefined;
-        const spec = {
+        const spec: PiNativeModelSpec = {
           id: m.id,
           ...(m.selectedInterface ? { wireId: m.selectedInterface.wireModelId } : {}),
           ...(authMethod === 'oauth' ? { cacheIdentityBaseUrl: modelBaseUrl ?? rt.baseUrl } : {}),
@@ -595,6 +595,25 @@ export function buildPiNativeProvidersFromConfigs(
             ? { samplingParams: structuredClone(bundledModel.samplingParams) }
             : {}),
         };
+        // M4 accepts adaptive effort and requires thinking on both official
+        // Messages routes. A relay serving the same wire ID owns its contract.
+        if ((spec.wireId ?? spec.id) === 'MiniMax-M4' && modelApi === 'anthropic-messages' &&
+            !explicitRoute?.requestPath && !rt.requestPath) {
+          const upstream = modelBaseUrl ?? rt.baseUrl;
+          const mainland = officialPiRouteMatches('minimax-cn', upstream, 'anthropic-messages');
+          if (mainland || officialPiRouteMatches('minimax', upstream, 'anthropic-messages')) {
+            const selectedLevels = m.reasoningEfforts?.filter(level => level !== 'minimal');
+            const levels = selectedLevels?.length ? selectedLevels : ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+            spec.reasoning = true;
+            spec.compat = { ...spec.compat, forceAdaptiveThinking: true };
+            spec.thinkingLevelMap = { ...catalogThinkingLevelMap(levels, undefined), off: null };
+            const preferred = resolved?.defaultEffort ?? 'max';
+            spec.requiredThinkingDefault = levels.find(level => level === preferred) ?? levels[0];
+          }
+          if (mainland && spec.maxTokens !== undefined && spec.maxTokens > 262_144) {
+            spec.maxTokens = 262_144;
+          }
+        }
         // StepFun's Messages API does not consume Anthropic's
         // thinking.budget_tokens. Pi's adaptive compat emits
         // thinking.type=adaptive plus output_config.effort instead.

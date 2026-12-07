@@ -8,7 +8,8 @@
 import { z } from 'zod';
 
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
-import { assertCronAndTimezoneValid, buildJsonResult, withScheduler } from './_shared.js';
+import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
+import { classifySchedulerError } from './errors.js';
 import { isLocalDevice, runOnDevice, writeDeviceShape } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
 import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
@@ -26,7 +27,7 @@ export function registerScheduleUpdateTool(
     name: 'schedule_update',
     category: 'scheduler',
     description:
-      '修改一条定时任务的部分字段（patch 形态）。默认改本机的；其它电脑上的任务传 device（此时不支持 bindToCurrentSession；null 可清空 intervalMs，以及支持模型位置选择的目标电脑上的 modelAgentDeviceId / modelAgentKind / model / providerId / effort，其它字段暂不支持；改 preRunHook 必须显式带 timeoutMs（数值，或 null 表示不限时）；targetSessionId 可传该电脑的 deviceId::sessionId 或其本机 id，不能指向别的电脑）。改 cronExpr / timezone 时 nextFireAt 会自动重算。要暂停 / 恢复请用 schedule_pause / schedule_resume，不要直接 patch status。把任务改成跟进**当前对话**的 heartbeat 请传 bindToCurrentSession=true（代码自动绑定本会话,无需也不要自己查 / 传 session id）。' +
+      '修改一条定时任务的部分字段（patch 形态）。默认改本机的；其它电脑上的任务传 device（此时不支持 bindToCurrentSession；null 可清空 intervalMs、groupDelivery，以及支持模型位置选择的目标电脑上的 modelAgentDeviceId / modelAgentKind / model / providerId / effort，其它字段暂不支持；改 preRunHook 必须显式带 timeoutMs（数值，或 null 表示不限时）；targetSessionId 可传该电脑的 deviceId::sessionId 或其本机 id，不能指向别的电脑）。改 cronExpr / timezone 时 nextFireAt 会自动重算。要暂停 / 恢复请用 schedule_pause / schedule_resume，不要直接 patch status。把任务改成跟进**当前对话**的 heartbeat 请传 bindToCurrentSession=true（代码自动绑定本会话,无需也不要自己查 / 传 session id）。' +
       '**目标值缺失时先问用户，禁止盲猜**：用户指令模糊（如"改一下时间"没说改到几点、"换个模型"没说换哪个）时，先用 AskUserQuestion（或一句话追问）确认目标值再 patch；只改用户点名的字段，不要顺手"优化"其它字段。',
     inputShape: {
       id: z.string().min(1).describe('Schedule id'),
@@ -78,7 +79,7 @@ export function registerScheduleUpdateTool(
         .max(64)
         .nullable()
         .optional()
-        .describe('模型组(模式) id，取 schedule_list_models 的 modelGroups[].id；新建任务时按模式选来源，发到已有任务时按那个任务自己的模式。传 null = 去掉模式、按 model 运行；省略 = 不修改，但本次改了 agentKind / modelAgentKind / model / providerId 时会一并去掉模式(选了具体模型)，要保留须一并重传。'),
+        .describe('自定义路由 / 模型组 id，取 schedule_list_models 的 customRoutes[].id（或 mergedProviderRoutes[].id）；新建任务时按路由选源，发到已有任务时按那个任务自己的模式。传 null = 去掉模式、按 model 运行；省略 = 不修改，但本次改了 agentKind / modelAgentKind / model / providerId 时会一并去掉模式(选了具体模型)，要保留须一并重传。'),
       workingDir: z
         .string()
         .nullable()
@@ -162,11 +163,32 @@ export function registerScheduleUpdateTool(
           feishu: z.boolean(),
         })
         .optional(),
+      groupDelivery: z
+        .strictObject({
+          groupId: z.string().uuid().describe('目标 Cindy 群聊 ID（UUID）'),
+          threadRootId: z.string().uuid().optional().describe('可选：目标群内话题根消息 ID（UUID）'),
+          sender: z
+            .enum(['assistant', 'bot'])
+            .optional()
+            .describe('群内发送身份：assistant=群里 @Cindy，bot=已入群伙伴（伙伴会话省略默认 bot，否则默认 assistant）'),
+          botId: z.string().min(1).max(128).optional().describe('sender=bot 时的伙伴 ID；伙伴会话内省略时自动取当前伙伴'),
+          groupName: z.string().min(1).max(128).optional().describe('可选：目标群名称（仅用于离线展示）'),
+        })
+        .nullable()
+        .optional()
+        .describe('Cindy 群聊投递目标，语义见 schedule_create 同名字段。传 null = 清除显式群投递；省略 = 不修改。'),
       expireAt: z.number().int().nullable().optional().describe('Unix ms 截止时间戳；省略保留，null 清除。到期后不再自动触发，已开始的运行继续完成。'),
       ...writeDeviceShape,
     },
     handler: async ({ id, bindToCurrentSession, device, ...patch }) => {
       const expected = deps.getApprovedScheduleGuard?.();
+      if (patch.groupDelivery) {
+        try {
+          patch.groupDelivery = await resolveGroupDeliveryInput(patch.groupDelivery, deps, getSessionContext?.());
+        } catch (err) {
+          return buildJsonResult({ ok: false, ...classifySchedulerError(err) }, true);
+        }
+      }
       if (!isLocalDevice(device)) {
         // The target's legacy Mobile normalizers identify full forms by these
         // three fields, clearing omitted interval/model settings. Keep MCP
@@ -207,8 +229,8 @@ export function registerScheduleUpdateTool(
           : (patch as { agentDeviceId?: string | null }).agentDeviceId !== undefined
             ? '其它电脑上的定时任务不能设运行位置 agentDeviceId'
           : Object.entries(patch).some(([key, value]) => value === null
-              && !['intervalMs', 'expireAt', 'prTrigger', 'webhookTrigger', 'modelAgentDeviceId', 'modelAgentKind', 'model', 'providerId', 'effort', 'modelGroup'].includes(key))
-            ? '其它电脑上的定时任务只支持用 null 清空间隔、截止时间、Webhook 和模型选择字段'
+              && !['intervalMs', 'expireAt', 'prTrigger', 'webhookTrigger', 'groupDelivery', 'modelAgentDeviceId', 'modelAgentKind', 'model', 'providerId', 'effort', 'modelGroup'].includes(key))
+            ? '其它电脑上的定时任务只支持用 null 清空间隔、截止时间、Webhook、群聊投递和模型选择字段'
             : null;
         if (unsupported) {
           return buildJsonResult(
@@ -288,6 +310,12 @@ export function registerScheduleUpdateTool(
           }
           input = { ...input, targetSessionId: sessionId };
         }
+        const authorizeDelivery = getSessionContext ? deps.captureFeishuDeliveryOwner?.(getSessionContext()) : undefined;
+        // 与桌面表单 / Host 同一规则：改提示词、目标会话、名称等不算群投递授权，
+        // 只有本次 patch 显式带 groupDelivery 才授权；否则路由保持待确认。
+        const authorizeGroupDelivery = getSessionContext && patch.groupDelivery
+          ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
+          : undefined;
         const updated = await scheduler.updateFromCurrent(id, async (existing) => {
           // worktree 模式以 workingDir 为基仓(workdir-resolver 会拒绝无目录的 worktree
           // 任务,每次 fire 都失败)。清目录时若任务仍开着 useWorktree 且本次没关,
@@ -336,6 +364,8 @@ export function registerScheduleUpdateTool(
             stabilizeCommand: deps.hookScript.stabilizeCommand,
           });
         }, expected);
+        await authorizeDelivery?.(updated);
+        await authorizeGroupDelivery?.(updated);
         return attachMultiPrSessionWarning(scheduler, updated);
       });
     },

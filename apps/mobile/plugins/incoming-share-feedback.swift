@@ -48,12 +48,12 @@ private extension ShareIntoViewController {
     }
   }
 
-  func showShareFeedback(received: Bool, tooMany: Bool = false) {
+  func showShareFeedback(received: Bool, tooMany: Bool = false, messageKey: String? = nil) {
     guard !shareClosed else { return }
     let prefix = tooMany ? "tooMany" : received ? "received" : "failed"
     let alert = UIAlertController(
       title: shareString(prefix + "Title"),
-      message: shareString(prefix + "Message"),
+      message: shareString(messageKey ?? (prefix + "Message")),
       preferredStyle: .alert
     )
     alert.addAction(UIAlertAction(title: shareString("done"), style: .default) { [weak self] _ in

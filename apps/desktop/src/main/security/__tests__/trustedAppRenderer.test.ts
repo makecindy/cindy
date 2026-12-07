@@ -3,23 +3,37 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const electronMocks = vi.hoisted(() => ({
   fromWebContents: vi.fn(),
+  logWarn: vi.fn(),
+  logDebug: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: electronMocks.fromWebContents },
 }));
 
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({
+    warn: electronMocks.logWarn,
+    debug: electronMocks.logDebug,
+    info: vi.fn(),
+    error: vi.fn(),
+  }),
+}));
+
 import { markAppContentWindow } from '../../windowFocusClassifier';
 import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEventForLocation,
   isTrustedAppRendererEventForLocation,
   isTrustedAppRendererUrl,
   isTrustedAppRendererWindowForLocation,
   isTrustedCindyRendererWindowForLocation,
   isTrustedTopLevelCindyRendererEventForLocation,
+  resetTrustedAppRendererIpcOnLogThrottleForTest,
 } from '../trustedAppRenderer';
 
 const packagedRendererFile = path.resolve('/Applications/Cindy/resources/app/renderer/index.html');
@@ -184,5 +198,144 @@ describe('trustedAppRenderer · 窗口级判据(出站推送用)', () => {
     expect(
       isTrustedTopLevelCindyRendererEventForLocation(disposedEvent, packagedOptions),
     ).toBe(false);
+  });
+});
+
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：guardTrustedAppRendererIpcOnEventForLocation 与 assertTrustedAppRendererEvent；
+ *   验证 ipcMain.on 路径在非可信来源和窗口销毁/forceQuit 竞态下返回 false 且不抛出 uncaughtException，
+ *   日志按 channel 节流且区分销毁期(debug)与存活非可信源(warn)，同时 ipcMain.handle 的断言仍抛 PERMISSION_DENIED。
+ * - Bug／规则依据：生产跨三端 FATAL uncaughtException（GLOBAL-3K6S-Y9MR、CN-82N8-MHME、CN-BJP4-3VAV、CN-5C2Q-K2ZC）；
+ *   docs/dev-rules/electron-security-and-process-boundaries.md §5。
+ * - 现有覆盖缺口：既有测试仅覆盖 isTrusted* 布尔判据，未覆盖 ipcMain.on 非抛错守卫、销毁期竞态、节流防风暴与 handle 差异。
+ * - 最小失败输入：已销毁主窗/已释放 senderFrame 或外部页面事件触发 guardTrustedAppRendererIpcOnEventForLocation。
+ * - tier：unit（纯内存 fake，无外部资源）。
+ */
+describe('trustedAppRenderer · ipcMain.on 非抛错来源闸', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    electronMocks.logWarn.mockReset();
+    electronMocks.logDebug.mockReset();
+    electronMocks.fromWebContents.mockReset();
+    resetTrustedAppRendererIpcOnLogThrottleForTest();
+  });
+
+  it('已登记主页面顶层 frame 正常放行且不打告警日志', () => {
+    const win = { isDestroyed: () => false };
+    markAppContentWindow(win as never);
+    electronMocks.fromWebContents.mockReturnValue(win);
+    const event = fakeEvent(pathToFileURL(packagedRendererFile).toString());
+
+    expect(
+      guardTrustedAppRendererIpcOnEventForLocation(event, 'theme:apply-vibrancy', packagedOptions),
+    ).toBe(true);
+    expect(electronMocks.logWarn).not.toHaveBeenCalled();
+    expect(electronMocks.logDebug).not.toHaveBeenCalled();
+  });
+
+  it('非可信存活渲染进程（外部页/子 frame/未登记窗/webview guest）安全返回 false 并按通道节流记 warn', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+
+    // 未登记窗口或 webview guest（fromWebContents 返回 null）
+    electronMocks.fromWebContents.mockReturnValue(null);
+    const guestEvent = fakeEvent('https://attacker.example/');
+
+    expect(
+      guardTrustedAppRendererIpcOnEventForLocation(guestEvent, 'update-relaunch', packagedOptions),
+    ).toBe(false);
+    expect(
+      guardTrustedAppRendererIpcOnEventForLocation(guestEvent, 'update-relaunch', packagedOptions),
+    ).toBe(false);
+    expect(electronMocks.logWarn).toHaveBeenCalledTimes(1);
+    expect(electronMocks.logWarn).toHaveBeenCalledWith(
+      'Blocked ipcMain.on event from untrusted renderer',
+      { channel: 'update-relaunch' },
+    );
+    expect(electronMocks.logDebug).not.toHaveBeenCalled();
+
+    // 超过 30 秒节流窗口后可再次记录
+    vi.advanceTimersByTime(30_000);
+    expect(
+      guardTrustedAppRendererIpcOnEventForLocation(guestEvent, 'update-relaunch', packagedOptions),
+    ).toBe(false);
+    expect(electronMocks.logWarn).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [
+      '主窗口已销毁（forceQuit 竞态）',
+      () => {
+        const win = { isDestroyed: () => true };
+        markAppContentWindow(win as never);
+        electronMocks.fromWebContents.mockReturnValue(win);
+        return fakeEvent(pathToFileURL(packagedRendererFile).toString());
+      },
+    ],
+    [
+      'sender WebContents 已销毁',
+      () => {
+        const win = { isDestroyed: () => false };
+        markAppContentWindow(win as never);
+        electronMocks.fromWebContents.mockReturnValue(win);
+        const mainFrame = { url: pathToFileURL(packagedRendererFile).toString(), parent: null };
+        return { sender: { mainFrame, isDestroyed: () => true }, senderFrame: mainFrame } as never;
+      },
+    ],
+    [
+      'senderFrame 为 null（帧已释放）',
+      () => {
+        electronMocks.fromWebContents.mockReturnValue(null);
+        return { sender: { mainFrame: null, isDestroyed: () => false }, senderFrame: null } as never;
+      },
+    ],
+    [
+      'senderFrame getter 抛 Render frame was disposed',
+      () => {
+        electronMocks.fromWebContents.mockReturnValue(null);
+        return {
+          sender: { isDestroyed: () => false },
+          get senderFrame(): never {
+            throw new Error('Render frame was disposed before WebFrameMain could be accessed');
+          },
+        } as never;
+      },
+    ],
+    [
+      'BrowserWindow.fromWebContents 在销毁期抛错',
+      () => {
+        electronMocks.fromWebContents.mockImplementation(() => {
+          throw new Error('Object has been destroyed');
+        });
+        return fakeEvent(pathToFileURL(packagedRendererFile).toString());
+      },
+    ],
+  ])('关窗/销毁竞态（%s）下返回 false、不抛异常、仅节流记 debug 不记 warn', (_label, makeEvent) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+
+    const event = makeEvent();
+    expect(
+      guardTrustedAppRendererIpcOnEventForLocation(event, 'ghosts:session-focused', packagedOptions),
+    ).toBe(false);
+    expect(
+      guardTrustedAppRendererIpcOnEventForLocation(event, 'ghosts:session-focused', packagedOptions),
+    ).toBe(false);
+    expect(electronMocks.logWarn).not.toHaveBeenCalled();
+    expect(electronMocks.logDebug).toHaveBeenCalledTimes(1);
+    expect(electronMocks.logDebug).toHaveBeenCalledWith(
+      'Dropped ipcMain.on event from destroyed/disposed renderer',
+      { channel: 'ghosts:session-focused' },
+    );
+  });
+
+  it('ipcMain.handle 路径使用的 assertTrustedAppRendererEvent 仍抛出 PERMISSION_DENIED', () => {
+    (globalThis as Record<string, unknown>).MAIN_WINDOW_VITE_DEV_SERVER_URL = '';
+    (globalThis as Record<string, unknown>).MAIN_WINDOW_VITE_NAME = 'main_window';
+    electronMocks.fromWebContents.mockReturnValue(null);
+    const untrusted = fakeEvent('https://attacker.example/');
+
+    expect(() => assertTrustedAppRendererEvent(untrusted)).toThrow('[PERMISSION_DENIED]');
   });
 });

@@ -22,7 +22,7 @@ import {
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates, type RouteWeightStep, type SchedulableMember } from '../provider-group/scheduler.js';
 import { concurrencyLimitPatch, effectiveConcurrencyLimit } from '../../shared/providerGroup.js';
 import { DEFAULT_ROUTE_STRATEGY } from '../../shared/routeStrategy.js';
-import { providerGroupMemberUsageState } from '../provider-group/usage.js';
+import { providerGroupMemberUsageState, providerGroupUsageSnapshot } from '../provider-group/usage.js';
 import {
   coolingScope,
   currentCooling,
@@ -41,6 +41,7 @@ import {
   mergeClaudeSubscriptionUsageDuringRead,
   parseClaudeSdkRateLimitInfo,
 } from '../../shared/claudeSubscriptionUsage.js';
+import { subscriptionBrandName } from '../../shared/subscriptionProviderName.js';
 import type {
   SubscriptionAccountCommand,
   SubscriptionAccountConfig,
@@ -116,13 +117,22 @@ import type { CatalogModel } from '@cindy/model-providers';
 import type { CodexModelListItem } from '@cindy/maker-core';
 import { readStoredAccountUsage, writeStoredAccountUsage } from '../usage/accountUsageStorage.js';
 import {
+  clearClaudeAccountCapacity,
+  clearCodexAccountCapacity,
+  flushSubscriptionCapacityStore,
+  observeClaudeCapacityQuota,
+  observeCodexCapacityQuota,
+  readClaudeCapacityEstimates,
+  readCodexCapacityEstimates,
+} from '../usage/subscriptionCapacityQuota.js';
+import {
   ADAPTIVE_QUOTA_TIERS,
   epochSecondsToMs,
   nextExponentialBackoffMs,
   shouldRefreshAdaptiveQuota,
 } from '../usage/adaptiveQuotaRefresh.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
-import { apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from './apiKeyMembers.js';
+import { apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, apiKeySessionAccountNumber, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers } from './apiKeyMembers.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -182,6 +192,8 @@ type Usage = {
   claudeUsage?: ReturnType<typeof parseClaudeSdkRateLimitInfo>;
   codexUsage?: ReturnType<typeof providerGroupCodexUsageFromReads>;
   codexCredits?: NonNullable<SubscriptionAccountUsage['codex']>['credits'];
+  /** Expiry times (ms) of this account's banked Codex reset credits; ranking only, never shared or persisted. */
+  codexResetCreditExpiries?: readonly number[];
   codexPlan?: string;
 };
 interface AccountSnapshot {
@@ -450,6 +462,11 @@ function isCurrentRuntime(state: OwnerRuntime): boolean {
   return state === runtime && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
 }
 
+function clearSlotCapacity(provider: SubscriptionProvider, id: string): void {
+  const cleared = provider === 'anthropic' ? clearClaudeAccountCapacity(id) : clearCodexAccountCapacity(id);
+  if (cleared) flushSubscriptionCapacityStore();
+}
+
 function accountStillPresent(state: OwnerRuntime, provider: SubscriptionProvider, id: string): boolean {
   if (!isCurrentRuntime(state)) return false;
   const pool = readPool(provider);
@@ -469,17 +486,26 @@ async function persistUsage(state: OwnerRuntime, provider: SubscriptionProvider,
     credits: info.usage.codexCredits, updatedAt: info.usageAt,
   };
   if (!payload) return;
+  const observedAt = Date.now();
+  if (provider === 'anthropic' && info.usage.claudeUsage) {
+    observeClaudeCapacityQuota(id, info.usage.claudeUsage, observedAt);
+  } else if (provider === 'openai' && info.usage.codexUsage) {
+    observeCodexCapacityQuota(id, info.usage.codexUsage, observedAt);
+  }
   await writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
     && state.cache.get(keyOf(provider, id)) === info).catch(() => log.warn('Account quota persistence unavailable'));
 }
 
-async function restoreUsage(provider: SubscriptionProvider, id: string, info: AccountSnapshot): Promise<AccountSnapshot> {
-  const fingerprint = usageFingerprint(provider, info);
-  if (!fingerprint || !info.auth.authenticated) return info;
+function readSavedUsage(provider: SubscriptionProvider, id: string) {
   const legacy = id === 'default' ? [provider === 'anthropic' ? 'claude-code' : 'codex']
     : provider === 'openai' && readLegacyCodexProviderId(id) ? [`codex:${readLegacyCodexProviderId(id)}`] : [];
-  const raw = await readStoredAccountUsage(provider, id, legacy).catch(() => null);
-  if (!raw || raw.accountFingerprint !== fingerprint) return info;
+  return readStoredAccountUsage(provider, id, legacy).catch(() => null);
+}
+
+function restoreUsage(
+  provider: SubscriptionProvider, info: AccountSnapshot, raw: Record<string, unknown> | null, fingerprint: string,
+): AccountSnapshot {
+  if (raw?.accountFingerprint !== fingerprint) return info;
   const usage: Usage = provider === 'anthropic'
     ? { claudeUsage: raw as unknown as NonNullable<Usage['claudeUsage']> }
     : { codexUsage: providerGroupCodexUsageSnapshot(raw),
@@ -1313,14 +1339,22 @@ async function snapshot(
         }
         // Auth reads yield: quota events may have replaced the captured cache.
         let current = state.cache.get(key);
-        if (!current?.usage && auth.authenticated) {
+        const confirmed = { auth, accountKey, at: Date.now() };
+        const fingerprint = auth.authenticated ? usageFingerprint(provider, confirmed) : undefined;
+        let previousFingerprint = current?.auth.authenticated ? usageFingerprint(provider, current) : undefined;
+        if (!current?.usage && fingerprint) {
           const beforeRestore = current;
-          const restored = await restoreUsage(provider, id, { auth, accountKey, at: Date.now() });
+          const savedUsage = await readSavedUsage(provider, id);
           assertOwner(state);
           // A task event may have arrived while SQLite was answering.
           const afterRestore = state.cache.get(key);
+          if (afterRestore?.auth.authenticated) previousFingerprint = usageFingerprint(provider, afterRestore);
+          previousFingerprint ??= typeof savedUsage?.accountFingerprint === 'string' ? savedUsage.accountFingerprint : undefined;
+          const restored = restoreUsage(provider, confirmed, savedUsage, fingerprint);
           current = afterRestore !== beforeRestore ? afterRestore ?? restored : restored;
         }
+        if (fingerprint && previousFingerprint !== fingerprint
+          && accountStillPresent(state, provider, id)) clearSlotCapacity(provider, id);
         const sameAccount = (previous: AccountSnapshot | undefined) => previous?.auth.identity === auth.identity
           && (provider !== 'openai' || (!!accountKey && previous?.accountKey === accountKey));
         const claudeThrottle = provider === 'anthropic' && auth.authenticated
@@ -1677,7 +1711,10 @@ export function listSubscriptionPoolSources(providerId: string): LocalSubscripti
       const cached = state.cache.get(keyOf(found.kind, account.id));
       const disconnected = disconnectedFor(found.pool, found.kind, account.id);
       const accountKey = cached?.auth.authenticated && !cached.unavailable && cached.accountKey ? cached.accountKey : undefined;
-      const label = cached?.auth.identity?.trim() || account.lastConfirmedIdentity?.trim() || '';
+      const label = readSubscriptionAccountName(found.kind, account.id)?.trim()
+        || cached?.auth.identity?.trim()
+        || account.lastConfirmedIdentity?.trim()
+        || '';
       const codexCatalog = found.kind === 'openai' && !readLegacyCodexProviderId(account.id)
         ? state.codexModels.get(account.id)
         : undefined;
@@ -2523,10 +2560,17 @@ export async function readSubscriptionPoolModelAvailability(
     if (imported && !legacyAccess?.legacyCodexAccountCanRun(imported, model, {
       remote: options.remote === true, ownComputer: options.ownComputer === true, newRoute: true,
     })) return false;
+    const now = Date.now();
     const usage = providerGroupMemberUsageState(info.usage ?? {},
       provider === 'openai' ? model.replace(/^chatgpt\//, '') : model,
-      Date.now(), provider === 'openai' ? 'codex' : 'claude-code');
-    return (provider === 'openai' || !usage.limited) && usage.quota !== null;
+      now, provider === 'openai' ? 'codex' : 'claude-code');
+    if (provider === 'openai') return usage.quota !== null;
+    if (usage.limited) return false;
+    if (usage.quota !== null) return true;
+    // Ranking needs a general week. A fresh window for this model can independently confirm quota.
+    const snapshot = providerGroupUsageSnapshot(info.usage?.claudeUsage, now);
+    const scoped = matchScopedWindowForModel(snapshot?.scoped, model);
+    return !!scoped && scoped.utilization < 100 && scoped.resetsAt != null && scoped.resetsAt * 1000 > now;
   });
 }
 
@@ -2644,7 +2688,7 @@ export async function readSubscriptionSessionAccount(
       return { providerId: provider, state: 'unavailable' };
     return { providerId: provider, state: 'bound', ...routeEcho,
       ...(switchAvailable && sameAccountAlias && api.providerId !== requestedRoute ? { replacementProviderId: api.providerId } : {}),
-      account: { kind: 'apiKey', isDefault: false, number: members.length + apiKeyPoolMembers(api.providerId).findIndex(member => member.id === api.id) + 1,
+      account: { kind: 'apiKey', isDefault: false, number: apiKeySessionAccountNumber(api.id, members.length, apiKeyPoolMembers(api.providerId)),
         paused: api.paused, status: blocked ? 'unavailable' : 'ready',
         ...(blocked ? { blocked: true, switchAvailable } : api.paused ? { switchAvailable } : {}) } };
   }
@@ -3021,6 +3065,14 @@ async function readSubscriptionPoolView(
                   : ('ready' as const),
         running: state.running.get(keyOf(provider, account.id))?.size ?? 0,
         ...(!disconnectedFor(pool, provider, account.id) && info.auth.authenticated ? accountUsage(info.usage) : {}),
+        ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated && info.usage
+          ? (() => {
+              const capacity = provider === 'anthropic'
+                ? readClaudeCapacityEstimates(account.id, info.usage.claudeUsage, undefined, undefined, { includeShort: true })
+                : readCodexCapacityEstimates(account.id, info.usage.codexUsage, undefined, undefined, { includeShort: true });
+              return capacity.length > 0 ? { capacity } : {};
+            })()
+          : {}),
         ...(!preview && !disconnectedFor(pool, provider, account.id) && info.auth.authenticated
           ? (() => {
               const coolingScopes = accountCoolingScopes(state, provider, account.id);
@@ -3901,6 +3953,7 @@ export async function acquireSubscriptionAccount(
     },
     ...(api ? { apiConnectionId: api.connectionId } : { account: {
       id: `${accountOwnerPrefix()}:${provider}:${selected}`,
+      ...(provider === 'anthropic' ? { contextProviderId: ref.providerId } : {}),
       configDir: directoryFor(provider, selected),
       defaultProfile: selected === 'default',
       assertCurrent,
@@ -4103,6 +4156,9 @@ export async function runSubscriptionAccountCommand(
         ...(command.paused === undefined ? {} : { paused: command.paused }) }], () => assertOwner(state));
     } else if (command.action === 'remove') {
       await restoreStandaloneApiKeyMember(api, () => assertOwner(state));
+      assertOwner(state);
+      await syncCreatedSubscriptionProviderDefaultName(state, provider, owned);
+      assertOwner(state);
     } else throw new Error('Unsupported API key account action');
     changed(provider);
     return readSubscriptionPool(owned);
@@ -4170,6 +4226,8 @@ export async function runSubscriptionAccountCommand(
       ...pool,
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
+    assertOwner(state);
+    for (const removedId of managed) clearSlotCapacity(provider, removedId);
     // The removal is already committed; a broken placement file must not skip the cleanup below.
     await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
       log.warn('failed to clear removed subscription account names', {
@@ -4189,6 +4247,8 @@ export async function runSubscriptionAccountCommand(
       state.overloadProbation.delete(keyOf(provider, id));
       await clearSubscriptionAccountCooling(provider, id);
     }
+    await syncCreatedSubscriptionProviderDefaultName(state, provider, owned);
+    assertOwner(state);
   } else {
     const initial = readPool(provider);
     const adding = command.action === 'add' || command.action === 'connect' || command.action === 'create';
@@ -4399,10 +4459,14 @@ export async function runSubscriptionAccountCommand(
       state.quotaCooling.delete(keyOf(provider, accountId));
       state.authCoolingUntil.delete(keyOf(provider, accountId));
       state.overloadProbation.delete(keyOf(provider, accountId));
-      // A separate provider is named after its account once the official CLI confirms who it is.
+      // A separate provider is named after its account once the official CLI confirms who it is;
+      // when it holds multiple accounts its auto-generated default name stays on the clean brand.
       if (createdProviderId && verified.auth.identity?.trim()) {
         await renameCreatedSubscriptionProvider(createdProviderId,
           `${providerBrandName(provider)} · ${verified.auth.identity.trim()}`);
+        assertOwner(state);
+      } else if (!createdProviderId) {
+        await syncCreatedSubscriptionProviderDefaultName(state, provider, owned);
         assertOwner(state);
       }
     } catch (error) {
@@ -4526,7 +4590,38 @@ async function changeLongLivedToken(
 
 /** Display name of a provider's brand; a created provider is renamed after its account. */
 function providerBrandName(kind: SubscriptionProvider): string {
-  return kind === 'anthropic' ? 'Claude' : 'OpenAI';
+  return subscriptionBrandName(kind);
+}
+
+/**
+ * Keep a created subscription provider's auto-generated default name aligned with its
+ * current membership: clean brand ("OpenAI" / "Claude") once it holds 2+ accounts so a
+ * multi-account pool never carries a stale single-account email, and "Brand · identity"
+ * when back down to a single identified account. Explicit user renames live in
+ * providerPresentation and always override this default name.
+ */
+async function syncCreatedSubscriptionProviderDefaultName(
+  state: OwnerRuntime,
+  kind: SubscriptionProvider,
+  providerId: string,
+): Promise<void> {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref?.created) return;
+  const pool = readPool(kind);
+  const native = pool ? providerAccounts(kind, pool.accounts, providerId) : [];
+  const apiMembers = kind === 'openai' ? apiKeyPoolMembers(providerId) : [];
+  const total = native.length + apiMembers.length;
+  if (total === 0) return;
+  const identities = native
+    .map((account) => state.cache.get(keyOf(kind, account.id))?.auth.identity?.trim() || account.lastConfirmedIdentity?.trim())
+    .filter((value): value is string => Boolean(value));
+  const brand = providerBrandName(kind);
+  const desired = total >= 2
+    ? brand
+    : native.length === 1 && identities[0]
+      ? `${brand} · ${identities[0]}`
+      : brand;
+  await renameCreatedSubscriptionProvider(providerId, desired, { onlyIfGenerated: true, identities });
 }
 
 /**
@@ -4553,6 +4648,13 @@ async function changeAccountPlacement(
     const move = async (target: string) => {
       assertOwner(state);
       await placeSubscriptionAccount(kind, [...managed], target);
+      assertOwner(state);
+      await syncCreatedSubscriptionProviderDefaultName(state, kind, ref.providerId);
+      assertOwner(state);
+      if (target !== ref.providerId) {
+        await syncCreatedSubscriptionProviderDefaultName(state, kind, target);
+        assertOwner(state);
+      }
     };
     if (command.target !== null) {
       await move(destination(command.target));
@@ -4583,6 +4685,9 @@ async function changeAccountPlacement(
       () => randomUUID().replaceAll('-', '').slice(0, 8),
       copyOverrides,
       [...managed].filter(id => id !== command.accountId));
+    assertOwner(state);
+    await syncCreatedSubscriptionProviderDefaultName(state, kind, ref.providerId);
+    assertOwner(state);
     return;
   }
   const accounts = providerAccounts(kind, pool.accounts, ref.providerId);
@@ -4595,6 +4700,9 @@ async function changeAccountPlacement(
     if (assertCanMerge && (accounts.length !== 1 || accounts[0]?.id !== ref.ownAccount))
       throw new Error('Subscription upgrade repair no longer applies');
     await placeSubscriptionAccount(kind, accounts.map(account => account.id), target, assertCanMerge);
+    assertOwner(state);
+    await syncCreatedSubscriptionProviderDefaultName(state, kind, target);
+    assertOwner(state);
     return;
   }
   // Deleting a created provider stops using its accounts; their CLI logins and histories stay.

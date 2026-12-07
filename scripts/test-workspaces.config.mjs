@@ -181,6 +181,8 @@ const desktopGuardInclude = [
   // Build fuses and Node worker entrypoints are a cross-file packaging contract.
   'src/main/cindy-brain/__tests__/nodeRuntimePackaging.test.ts',
   'src/renderer/components/settings/__tests__/settingsSearchCatalog.guard.test.ts',
+  // The providers page reaches this computer only through its source, so another device can show it.
+  'src/renderer/components/settings/__tests__/providersPageElectronApi.guard.test.ts',
   // User copy rule (2026-11-18): the Cindy background service is never called "Host" in any locale.
   'src/renderer/i18n/__tests__/hostWordInCopy.guard.test.ts',
   // Cloud snapshot coverage is a cross-repository protocol contract.
@@ -384,6 +386,7 @@ const requiredUnitWorkspace = (name, cwd, { workers = 1, execution, pool, exclud
 export default {
   workspaces: [
     requiredUnitWorkspace('cindy-headless', 'apps/cindy-headless'),
+    requiredUnitWorkspace('@cindy/remote-daemon', 'apps/remote-daemon'),
     noCollectableWorkspace('@cindy/host', 'apps/host',
       'Uses node:test and runs in the dedicated Host regressions CI job on macOS, Windows and Linux (pnpm --dir apps/host test).'),
     {

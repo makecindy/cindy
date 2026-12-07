@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { createElement, useCallback, useEffect } from 'react';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -75,8 +76,9 @@ const attentionCode = ts.transpileModule(
 function attentionSidebar() {
   const clearAttention = vi.fn();
   const bindings = {
-    useCallback, useEffect, window, isOrdinaryViewedSessionSource,
+    useCallback, useStableCallback, useEffect, window, isOrdinaryViewedSessionSource,
     activeSessionRemoteReceiptKey: undefined, activeRemoteAttentionRev: 0,
+    scheduleSessionIndex: new Map(), remoteScheduleIndex: new Map(),
     markAutomationSessionRunsRead: vi.fn(), clearSystemSessionAttention: clearAttention,
     resolveSidebarSessionClickAction: ({ id }: { id: string }) => ({ kind: 'navigate', anchorId: id, clearSelection: false }),
     isRemoteSessionWriteBlocked: () => false,
@@ -125,6 +127,7 @@ type NotificationSession = {
   deviceLinkDeviceId?: string;
   hiddenAt?: string | null;
   orcaRole?: 'lead' | 'worker';
+  orcaLeadSessionId?: string;
   companion?: { role: 'canonical' | 'history' | 'thread' | 'routine' | 'group' | 'channel' } | null;
 };
 const send = vi.fn();
@@ -139,6 +142,7 @@ function dispatcher(local: NotificationSession[], remote: NotificationSession[] 
     useMemo: (factory: () => unknown) => factory(),
     useRef: (current: unknown) => ({ current }),
     useCallback: (callback: unknown) => callback,
+    useStableCallback: (callback: unknown) => callback,
     sessionsHook: { sessions: local.filter(session => session.status !== 'archived') },
     allSessionsForAttention: local.filter(session => !isCindyMakeSource(session.source)),
     allSessionsForNotification: local,
@@ -357,6 +361,25 @@ describe('Orca Worker notification dispatch', () => {
     dispatcher([lead, worker])('worker', kind);
     expect(leadOfWorker).toHaveBeenCalledWith('worker');
     expect(send).toHaveBeenCalledWith('worker', '重构登录 · Worker · developer', kind);
+  });
+
+  it('preserves interaction and error alerts for a remote row with only a Lead link', () => {
+    // The list may have a Lead link before its authoritative role is loaded.
+    // This callback consumes maker events, not the sidebar activity mirror,
+    // so an incomplete role projection must not acquire a new blanket veto.
+    const fire = dispatcher([], [{
+      id: 'unresolved-role', title: 'Remote task', source: 'desktop',
+      deviceLinkDeviceId: 'host', orcaLeadSessionId: 'lead',
+    }]);
+    const handoff = { inputHandoff: true as const, inputHandoffRequestId: 'request' };
+    fire('unresolved-role', 'needs-reply', handoff);
+    fire('unresolved-role', 'error', { alertEventId: 'turn:100:error' });
+    expect(send).toHaveBeenCalledWith('unresolved-role', 'Remote task', 'needs-reply', {
+      remoteDevice: true, remoteDeviceId: 'host', ...handoff,
+    });
+    expect(send).toHaveBeenCalledWith('unresolved-role', 'Remote task', 'error', {
+      remoteDevice: true, remoteDeviceId: 'host', alertEventId: 'turn:100:error',
+    });
   });
 
   it('找不到 Lead 时退回 Worker 标题', () => {

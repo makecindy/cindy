@@ -22,6 +22,200 @@ const binary = process.env.CINDY_TEST_PI_BINARY ?? path.resolve('../../apps/pi-b
   `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'pi.exe' : 'pi');
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 
+// #15133, E2E: production config -> PiAgent -> real Pi Responses parser -> read
+// receipt. Chat/native-Google tests cannot expose malformed Responses events.
+// Minimum failure: only function_call_arguments.done.arguments is omitted;
+// valid arguments must still execute exactly once and reach the next request.
+// Other non-string types share this failure result and stay in the unit matrix.
+it.skipIf(!existsSync(binary)).each(['valid', 'missing'] as const)(
+  'diagnoses native Responses function arguments: %s', async mode => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-responses-arguments-'));
+    const file = path.join(root, 'sample.txt');
+    writeFileSync(file, 'responses-tool-receipt');
+    const requests: Array<{ input: unknown }> = [];
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      requests.push(body);
+      const call = { id: 'fc_fixture', type: 'function_call', call_id: 'call_fixture', name: 'read',
+        arguments: JSON.stringify({ path: file }) };
+      const message = { id: 'msg_fixture', type: 'message', status: 'completed', role: 'assistant',
+        content: [{ type: 'output_text', text: 'fixture-ok', annotations: [] }] };
+      const toolTurn = requests.length === 1;
+      const response = { id: `resp_fixture_${requests.length}`, object: 'response', created_at: 1,
+        model: body.model, status: 'completed', output: toolTurn ? [call] : [message],
+        usage: { input_tokens: 5, output_tokens: 5, total_tokens: 10,
+          input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } };
+      const frames = [
+        { type: 'response.created', response: { ...response, status: 'in_progress', output: [] } },
+        ...(toolTurn ? [
+          { type: 'response.output_item.added', output_index: 0, item: { ...call, arguments: '' } },
+          { type: 'response.function_call_arguments.delta', output_index: 0, item_id: call.id, delta: call.arguments },
+          { type: 'response.function_call_arguments.done', output_index: 0, item_id: call.id,
+            ...(mode === 'missing' ? {} : { arguments: call.arguments }) },
+          { type: 'response.output_item.done', output_index: 0, item: call },
+        ] : [
+          { type: 'response.output_item.added', output_index: 0, item: { ...message, content: [] } },
+          { type: 'response.output_item.done', output_index: 0, item: message },
+        ]),
+        { type: 'response.completed', response },
+      ];
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      frames.forEach((frame, sequence_number) => res.write(
+        `event: ${frame.type}\ndata: ${JSON.stringify({ ...frame, sequence_number })}\n\n`,
+      ));
+      res.end();
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const endpoint = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
+      const native = buildPiNativeProvidersFromConfigs([{ id: 'responses-fixture', name: 'Responses', runtimes: { pi: {
+        baseUrl: endpoint + '/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'gemini-3.7-flash', name: 'Fixture Gemini' }],
+      } } }], () => 'fixture-key');
+      handle = await new PiAgent({ binaryPath: binary, logger, runtimeConfig: { endpoint },
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        resolvePiAgentHome: () => path.join(root, 'agent'), resolvePiGlobalContextHome: () => root,
+        resolvePiNativeProviders: async () => native,
+      }).startSession({ sessionId: 'responses-arguments', workingDir: root, providerId: native.providers[0].id,
+        model: 'gemini-3.7-flash', permissionMode: 'bypassPermissions' });
+      await handle.send({ type: 'user', content: 'Read sample.txt then reply fixture-ok' });
+      const events: AgentEvent[] = [];
+      for await (const event of handle.events()) {
+        events.push(event);
+        if (event.type === 'done') break;
+      }
+      if (mode === 'valid') {
+        expect(events.at(-1)?.data).toMatchObject({ status: 'completed' });
+        expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
+        expect(requests).toHaveLength(2);
+        expect(JSON.stringify(requests[1].input)).toContain('responses-tool-receipt');
+      } else {
+        expect(events.at(-1)?.data).toMatchObject({ status: 'failed' });
+        expect(events.filter(event => event.type === 'error').map(event => event.data)).toEqual([
+          expect.objectContaining({ message: expect.stringContaining(
+            'response.function_call_arguments.done: arguments must be a string',
+          ) }),
+        ]);
+        expect(requests).toHaveLength(1);
+        expect(events.some(event => event.type === 'tool_use' || event.type === 'tool_result')).toBe(false);
+      }
+    } finally {
+      try { await handle?.close(); } finally {
+        server.closeAllConnections();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }, 30_000,
+);
+
+// #15368 / #16442: capture the actual Pi process's HTTP body, including its
+// default, live effort changes and the first turn after switching or resuming.
+it.skipIf(!existsSync(binary)).each(['minimax-cn', 'minimax-global'])(
+  'sends MiniMax-M4 Messages efforts and limits through the %s preset', async presetId => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-minimax-output-'));
+  const seen: Array<{ model: string; maxTokens: number; path?: string; thinking: unknown; effort?: string }> = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    seen.push({ model: body.model, maxTokens: body.max_tokens, path: req.url?.split('?')[0],
+      thinking: body.thinking, effort: body.output_config?.effort });
+    if (presetId === 'minimax-cn' && body.model === 'MiniMax-M4' && body.max_tokens > 262_144) {
+      res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
+        type: 'error', error: { type: 'invalid_request_error', message: 'max tokens > 262144 (2013)' },
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const event of [
+      { type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', model: body.model,
+        content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'OK' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+      { type: 'message_stop' },
+    ]) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    res.end();
+  });
+  let handle: AgentSessionHandle | undefined;
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const endpoint = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === presetId)!;
+    const runtime = preset.runtimes.pi!;
+    const config = { id: 'saved-minimax', name: preset.name, runtimes: { pi: {
+      ...runtime, catalogPresetId: preset.id,
+      models: runtime.models.filter(model => ['MiniMax-M3', 'MiniMax-M4'].includes(model.id))
+        .map(model => presetId === 'minimax-cn' ? model : { id: model.id, name: model.name }),
+    } } };
+    const projected = buildUserProvider(config, BUNDLED_CATALOG);
+    for (const model of projected.models.pi!) {
+      model.contextWindow = 1_048_576;
+      model.maxOutput = 512_000;
+    }
+    const native = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined,
+      { ...BUNDLED_CATALOG, providers: [projected] });
+    const provider = native.providers[0];
+    expect(provider.models.map(model => model.contextWindow)).toEqual([1_048_576, 1_048_576]);
+    provider.baseUrl = endpoint + '/anthropic';
+    const agent = new PiAgent({
+      binaryPath: binary, logger, runtimeConfig: { endpoint },
+      auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+        triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      resolvePiAgentHome: () => path.join(root, 'agent'), resolvePiGlobalContextHome: () => root,
+      resolvePiNativeProviders: async () => native,
+    });
+    const m4 = projected.models.pi!.find(model => model.id === 'MiniMax-M4')!;
+    expect(m4.defaultEffort).toBe('max');
+    expect(m4.thinkingToggle).not.toBe(true);
+    handle = await agent.startSession({ sessionId: 'minimax-switch', workingDir: root, providerId: provider.id,
+      model: m4.id });
+    async function turn(session: AgentSessionHandle) {
+      const before = seen.length;
+      await session.send({ type: 'user', content: 'Reply OK' });
+      for await (const event of session.events()) {
+        if (event.type === 'done') {
+          expect(event.data).toMatchObject({ status: 'completed' });
+          break;
+        }
+      }
+      expect(seen).toHaveLength(before + 1);
+      return seen.at(-1)!;
+    }
+    const expected = { path: '/anthropic/v1/messages', model: m4.id, thinking: { type: 'adaptive' },
+      maxTokens: presetId === 'minimax-cn' ? 262_144 : 512_000 };
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'max' });
+    await expect(handle.setThinkingEnabled!(false)).rejects.toThrow('requires thinking');
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      await handle.setEffort!(effort);
+      expect(await turn(handle)).toMatchObject({ ...expected, effort });
+    }
+    await handle.setModel!('MiniMax-M3', { providerId: provider.id, thinkingEnabled: false });
+    expect(await turn(handle)).toMatchObject({ model: 'MiniMax-M3', maxTokens: 512_000 });
+    await handle.setModel!(m4.id, { providerId: provider.id });
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'max' });
+    await handle.setModel!(m4.id, { providerId: provider.id, effort: 'xhigh' });
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'xhigh' });
+    const resumeSessionId = handle.id;
+    await handle.close();
+    handle = await agent.startSession({ sessionId: 'minimax-switch', workingDir: root, providerId: provider.id,
+      model: m4.id, resumeSessionId, effort: 'xhigh', thinkingEnabled: false });
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'xhigh' });
+  } finally {
+    try { await handle?.close(); } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+}, 30_000);
+
 // #10434, E2E: the native map alone cannot prove that a UI switch with no
 // intensity default survives startup, off and on again in the actual Pi SDK.
 describe.skipIf(!existsSync(binary))('MiMo thinking switch through real Pi', () => {

@@ -83,6 +83,38 @@ describe('host settings CAS and pure inspection', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('leaves a preexisting temporary symlink and its target untouched', async () => {
+    const { dir, file, store } = createTempStore();
+    try {
+      const target = path.join(dir, 'target');
+      fs.mkdirSync(target);
+      const sentinel = path.join(target, 'sentinel');
+      fs.writeFileSync(sentinel, 'keep');
+      fs.symlinkSync(target, file + '.tmp', 'junction');
+      await store.updateAtomic(() => ({ limit: 9 }));
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
+      expect(fs.readFileSync(sentinel, 'utf8')).toBe('keep');
+      expect(fs.lstatSync(file + '.tmp').isSymbolicLink()).toBe(true);
+      expect(fs.realpathSync(file + '.tmp')).toBe(fs.realpathSync(target));
+      expect(fs.readdirSync(dir).sort()).toEqual(['settings.json', 'settings.json.tmp', 'target']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('retains the previous preferences and removes its temporary file if replacement fails', async () => {
+    const { dir, file, store } = createTempStore();
+    fs.writeFileSync(file, '{"limit":7}');
+    const rename = fs.renameSync;
+    const fault = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === file) throw Object.assign(new Error('replacement failed'), { code: 'EIO' });
+      return rename(from, to);
+    });
+    try {
+      await expect(store.updateAtomic(() => ({ limit: 9 }))).rejects.toThrow('replacement failed');
+      expect(fs.readFileSync(file, 'utf8')).toBe('{"limit":7}');
+      expect(fs.readdirSync(dir)).toEqual(['settings.json']);
+    } finally { fault.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('keeps explicit default values and clears individual keys with same-lock CAS', async () => {
     const first = createTempStore();
     const second = createTempStore(first);
@@ -349,6 +381,26 @@ describe('createOverrideSettingsFile', () => {
       );
       expect(fs.readFileSync(file, 'utf-8')).toBe(original);
       expect(fs.existsSync(`${file}.tmp`)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('compacts an oversized atomic commit only when explicitly requested', async () => {
+    const original = JSON.stringify({ enabled: false });
+    const nested = { a: 1, b: 2 };
+    const compact = JSON.stringify({ enabled: false, nested });
+    const { dir, file, store } = createTempStore(undefined, { maxBytes: Buffer.byteLength(compact) });
+    try {
+      fs.writeFileSync(file, original);
+      await expect(store.commitAtomic({ set: { nested } })).rejects.toThrow(/byte limit/);
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+
+      await store.commitAtomic({ set: { nested } }, { compactIfOversized: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(compact);
+
+      await store.commitAtomic({ clear: ['nested'] }, { compactIfOversized: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(JSON.stringify({ enabled: false }, null, 2));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

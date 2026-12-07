@@ -458,7 +458,7 @@ describe('useDeviceProviders deviceId-aware cache', () => {
     expect(dev1).toHaveBeenCalledWith('evict');
     expect(dev2).not.toHaveBeenCalled();
 
-    // clearAll 通知代际表内所有设备(原因 evict),且发生在缓存清空之后
+    // clearAll 通知代际表内所有设备(原因 clear，避免切号时触发旧账号 maker 重拉),且发生在缓存清空之后
     mod.evictDeviceProviders('dev-2');
     dev1.mockClear();
     dev2.mockClear();
@@ -467,8 +467,8 @@ describe('useDeviceProviders deviceId-aware cache', () => {
       cacheAtNotify.push(mod.getCachedDeviceProviders('dev-1'));
     });
     mod.clearAllDeviceProviders();
-    expect(dev1).toHaveBeenCalledWith('evict');
-    expect(dev2).toHaveBeenCalledWith('evict');
+    expect(dev1).toHaveBeenCalledWith('clear');
+    expect(dev2).toHaveBeenCalledWith('clear');
     // 通知时缓存已清空(hook 收到后重拉不会命中旧账号缓存——codex review P2)
     expect(cacheAtNotify).toContain(undefined);
     offProbe();

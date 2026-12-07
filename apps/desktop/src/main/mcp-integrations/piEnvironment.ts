@@ -48,6 +48,12 @@ import {
   readDisabledBuiltinPluginIds,
 } from './codexBuiltinToolPolicy.js';
 import {
+  isOrcaWorkerVendorOptions,
+  isSlackSessionEnabled,
+  ORCA_WORKER_BRIDGE_MCP_SERVER_NAME,
+  SLACK_MCP_SERVER_NAME,
+} from './sessionMcpGating.js';
+import {
   CINDY_MAKE_MCP_SERVER_NAME,
   isCindyMakeVendorOptions,
 } from '../../shared/cindyMakeSession.js';
@@ -233,6 +239,19 @@ async function getPiExtraSpawnConfig(
         && !hasImChannelVendorOptions(sessionCtx?.vendorOptions, 'telegram')
       ) return false;
       if (server.name === 'cindy_imessage' && !hasImChannelVendorOptions(sessionCtx?.vendorOptions, 'imessage')) return false;
+      // orca_worker_bridge 仅供 Orca Worker / 远端 Worker 上报 Lead，普通会话和 Lead 会话过滤掉。
+      if (
+        server.name === ORCA_WORKER_BRIDGE_MCP_SERVER_NAME
+        && !isOrcaWorkerVendorOptions(sessionCtx?.vendorOptions)
+      ) return false;
+      // cindy_slack 在共享 bridge 预先注册以便绑定后无需重启其他活跃会话，逐会话按实时绑定状态过滤。
+      if (
+        server.name === SLACK_MCP_SERVER_NAME
+        && !isSlackSessionEnabled(providers, 'pi', {
+          workingDir: sessionCtx?.workingDir,
+          vendorOptions: sessionCtx?.vendorOptions,
+        })
+      ) return false;
       if (!isBotMcpServerAllowed(sessionCtx?.botMcpPolicy, server.name)) return false;
       if (!collabEnabled && REMOTE_COLLAB_SERVER_NAMES.has(server.name)) return false;
       // Custom HTTP MCPs are `s.remote` and skip the SSH URL rewriter. Desktop
@@ -397,17 +416,26 @@ async function getPiExtraSpawnConfig(
       // expectedCtx 代际比较由 bridge.unregisterSessionCtx 内部按引用做:同
       // session 覆盖注册后,旧 close 的迟到 dispose 不误删新 ctx。token 注销
       // 同理(expectedToken 比较),成对清理。
+      // 实例级 transport 必须先按 sessionInstanceId 精准关闭:若新实例已覆盖
+      // sessionCtxById,unregisterSessionCtx 会按引用保护早退、跳过按 sessionId
+      // 清扫,没有这一步旧实例名下 15–20+ 个 McpServer 会长期滞留主进程堆。
       disposeSessionCtx: () => {
         try {
           receiptRecorder?.dispose();
         } finally {
           try {
-            bridge.unregisterSessionCtx(sessionId, liziCtx);
+            if (sessionCtx?.sessionInstanceId) {
+              bridge.closeSessionInstance(sessionCtx.sessionInstanceId);
+            }
           } finally {
             try {
-              bridge.unregisterSessionToken(sessionId, sessionToken, tokenGeneration);
+              bridge.unregisterSessionCtx(sessionId, liziCtx);
             } finally {
-              disposeLease();
+              try {
+                bridge.unregisterSessionToken(sessionId, sessionToken, tokenGeneration);
+              } finally {
+                disposeLease();
+              }
             }
           }
         }

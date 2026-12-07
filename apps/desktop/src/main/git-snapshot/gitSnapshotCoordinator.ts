@@ -9,6 +9,7 @@ import path from 'node:path';
 
 import type { AgentKind } from '@cindy/maker-core';
 import {
+  currentOperationBudget,
   OperationBudget,
   operationCheckpoint,
   operationWait,
@@ -17,8 +18,9 @@ import {
 } from '../utils/operationBudget';
 import { GitExecError } from '../worktree/gitExec';
 
-import { createAfterEditLabel } from './gitSnapshotLabeler';
+import { deterministicLabel } from './gitSnapshotLabeler';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
+import { SnapshotGitIsolationError } from './isolatedGitExec';
 import { SnapshotCaptureBudgetExceededError } from './snapshotFileFilter';
 import type {
   CreateShadowMarkerInput,
@@ -71,12 +73,10 @@ export interface GitSnapshotCoordinatorDeps {
     context: GitSnapshotSessionContext,
     opts: { autoSnapshotEnabled: boolean; autoInitProjectGit?: boolean },
   ) => Promise<{ repoRoot?: string | null } | null>;
-  /** Session lookup used for workingDir detection and label-agent routing. */
+  /** Session lookup used for workingDir detection and rewind-chain capability. */
   getSessionContext: (sessionId: string) => Promise<GitSnapshotSessionContext | null>;
   /** Optional message anchor attached to the savepoint trailer metadata. */
   resolveAnchor?: (sessionId: string) => Promise<string | undefined>;
-  /** Optional last user prompt, used only as label context. */
-  getLastUserPrompt?: (sessionId: string) => Promise<string | undefined>;
   /** Shadow savepoint kernel dependency, injected for tests. */
   createShadowSavepoint: (
     repoPath: string,
@@ -87,14 +87,11 @@ export interface GitSnapshotCoordinatorDeps {
     repoPath: string,
     input: CreateShadowMarkerInput,
   ) => Promise<string | null>;
-  /** Out-of-band label generation dependency. */
-  oneShot: (agentKind: AgentKind, prompt: string) => Promise<string>;
   logger: CoordinatorLogger;
 }
 
 interface ResolvedSnapshotSession {
   repoRoot: string;
-  agentKind: AgentKind;
   /** 文件回退走保存点链(Codex / Pi，以及另一台电脑上运行的 Claude Code)。 */
   savepointRewind: boolean;
 }
@@ -130,7 +127,6 @@ interface TurnStartRecord extends Partial<TurnStartState> {
 
 export interface TurnStartMetadata {
   anchor?: string;
-  userPrompt?: string;
   attemptId?: string;
 }
 
@@ -161,6 +157,9 @@ function isSnapshotTimeoutError(err: unknown): boolean {
     !(err instanceof SnapshotDispatchIntentDeadlineError)
   ) {
     return true;
+  }
+  if (err instanceof SnapshotGitIsolationError) {
+    return isSnapshotTimeoutError((err as Error & { cause?: unknown }).cause);
   }
   return false;
 }
@@ -378,7 +377,6 @@ export class GitSnapshotCoordinator {
 
     const resolved = {
       repoRoot,
-      agentKind: ctx.agentKind,
       savepointRewind: ctx.agentKind === 'codex' || ctx.agentKind === 'pi' || ctx.savepointRewind === true,
     };
     operationCheckpoint();
@@ -388,7 +386,7 @@ export class GitSnapshotCoordinator {
 
   private async snapshotAfterEdit(
     sessionId: string,
-    { repoRoot, agentKind, savepointRewind }: ResolvedSnapshotSession,
+    { repoRoot, savepointRewind }: ResolvedSnapshotSession,
     turnStart: TurnStartRecord | undefined,
   ): Promise<void> {
     const baseline =
@@ -443,11 +441,7 @@ export class GitSnapshotCoordinator {
       result = await operationWait(this.deps.createShadowSavepoint(repoRoot, {
         sessionId,
         captureBudget: AUTO_CAPTURE_BUDGET,
-        label: (diff) =>
-          createAfterEditLabel(
-            { diff, userPrompt: metadata.userPrompt },
-            { oneShot: (prompt) => this.deps.oneShot(agentKind, prompt) },
-          ),
+        label: (diff) => deterministicLabel(diff.diffStat),
         meta: {
           kind: 'after-edit',
           baselineCommit: baseline,
@@ -579,14 +573,8 @@ export class GitSnapshotCoordinator {
   }
 
   private async resolveTurnStartMetadata(sessionId: string): Promise<TurnStartMetadata> {
-    const [anchor, userPrompt] = await Promise.all([
-      this.resolveOptional(sessionId, 'resolveAnchor', this.deps.resolveAnchor),
-      this.resolveOptional(sessionId, 'getLastUserPrompt', this.deps.getLastUserPrompt),
-    ]);
-    return {
-      ...(anchor ? { anchor } : {}),
-      ...(userPrompt ? { userPrompt } : {}),
-    };
+    const anchor = await this.resolveOptional(sessionId, 'resolveAnchor', this.deps.resolveAnchor);
+    return anchor ? { anchor } : {};
   }
 
   private async resolveOptional<T>(
@@ -616,6 +604,7 @@ export class GitSnapshotCoordinator {
     metadata: TurnStartMetadata,
   ): Promise<boolean> {
     operationCheckpoint();
+    const deadlineAtMs = currentOperationBudget()?.deadlineAtMs;
     const commit = await operationWait(this.deps.createShadowMarker(repoRoot, {
       sessionId,
       label,
@@ -623,6 +612,7 @@ export class GitSnapshotCoordinator {
         kind: 'rewind-blocked',
         ...(metadata.anchor ? { anchor: metadata.anchor } : {}),
       },
+      ...(deadlineAtMs !== undefined ? { deadlineAtMs } : {}),
     }));
     if (!commit) {
       // Marker tree could not be built (git fully unavailable); the failure

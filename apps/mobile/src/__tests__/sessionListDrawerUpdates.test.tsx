@@ -176,6 +176,7 @@ vi.mock("react-native-reanimated", async () => {
     cancelAnimation: native.cancel,
     runOnJS: (fn: unknown) => fn,
     withRepeat: (value: number) => value,
+    withSpring: (value: number, config: { duration?: number; velocity?: number; overshootClamping?: boolean; stiffness?: number }, done?: (finished: boolean) => void) => { native.timings.push({ to: value, config: { duration: config?.duration ?? 0, ...(config as Record<string, unknown>) }, done }); return value; },
     withTiming: (value: number, config: { duration: number }, done?: (finished: boolean) => void) => { native.timings.push({ to: value, config, done }); return value; },
   };
 });
@@ -635,7 +636,8 @@ describe('shared Home drawer host', () => {
     await act(async () => root.render(<Probe open />));
     expect(native.timings).toHaveLength(count);
     expect(motion!.progress.value).toBe(phase === 'running' ? 0.85 : 1);
-    expect(native.timings[0]!.config.duration).toBeCloseTo(motionDuration.enter * 0.2);
+    expect((native.timings[0]!.config as { velocity?: number }).velocity).toBeCloseTo(1200 / 320);
+    expect((native.timings[0]!.config as { overshootClamping?: boolean }).overshootClamping).toBe(true);
   });
   it.each([false, true, null])('uses the release position and respects reduced motion (%s)', async (preference) => {
     native.reduceMotion = preference as boolean;
@@ -656,7 +658,10 @@ describe('shared Home drawer host', () => {
     expect(onCancel).not.toHaveBeenCalled();
     expect(motion!.progress.value).toBe(1);
     expect(native.timings).toHaveLength(preference === false ? 1 : 0);
-    if (preference === false) expect(native.timings[0]!.config.duration).toBeCloseTo(50);
+    if (preference === false) {
+      expect((native.timings[0]!.config as { velocity?: number }).velocity).toBe(0);
+      expect((native.timings[0]!.config as { overshootClamping?: boolean }).overshootClamping).toBe(true);
+    }
   });
   it('takes over an unfinished rebound on horizontal activation and still closes a full left swipe', async () => {
     native.reduceMotion = false;
@@ -830,6 +835,61 @@ describe('shared Home drawer host', () => {
     expect(onClosed).toHaveBeenCalledOnce();
     await act(async () => vi.runAllTimers());
     expect(onClosed).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { surface: 'panel', velocityX: -10, finishes: true },
+    { surface: 'scrim', velocityX: 0, finishes: false },
+  ])('keeps a slow $surface swipe visible until the exit spring finishes or loses its completion', async ({ surface, velocityX, finishes }) => {
+    native.reduceMotion = false;
+    const overlay = () => container.querySelector('[data-testid="sessionDrawer.overlay"]');
+    const onClosed = vi.fn(() => expect(overlay()).toBeNull());
+    const render = (open: boolean) => root.render(<SessionListDrawer {...props} open={open} onClosed={onClosed} />);
+    await act(async () => render(true));
+    const gesture = surface === 'panel' ? native.gesture : native.pans.scrim!;
+    gesture.start!({ absoluteX: 400, translationX: 0 });
+    gesture.update!({ translationX: -128 });
+    gesture.end!({ translationX: -128, velocityX });
+    expect(props.onClose).toHaveBeenCalledOnce();
+    await act(async () => render(false));
+
+    await act(async () => vi.advanceTimersByTime(motionDuration.base + 1));
+    expect(overlay()).not.toBeNull();
+    expect(onClosed).not.toHaveBeenCalled();
+    const exit = native.timings.find(timing => timing.to === 0 && timing.done);
+    expect(exit?.config).toMatchObject({ velocity: velocityX / props.width });
+    await act(async () => exit!.done!(finishes));
+    if (!finishes) {
+      expect(overlay()).not.toBeNull();
+      await act(async () => vi.runAllTimers());
+    }
+    expect(overlay()).toBeNull();
+    expect(onClosed).toHaveBeenCalledOnce();
+    await act(async () => vi.runAllTimers());
+    expect(onClosed).toHaveBeenCalledOnce();
+  });
+  it('ignores a previous exit spring completion during a newer close', async () => {
+    native.reduceMotion = false;
+    const render = (open: boolean) => root.render(<SessionListDrawer {...props} open={open} />);
+    const swipe = () => {
+      native.gesture.start!();
+      native.gesture.update!({ translationX: -128 });
+      native.gesture.end!({ translationX: -128, velocityX: -10 });
+    };
+    await act(async () => render(true));
+    swipe();
+    await act(async () => render(false));
+    const firstExit = native.timings.at(-1)?.done;
+    await act(async () => render(true));
+    swipe();
+    await act(async () => render(false));
+    const secondExit = native.timings.at(-1)?.done;
+
+    await act(async () => firstExit!(true));
+    expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).not.toBeNull();
+    expect(props.onClosed).not.toHaveBeenCalled();
+    await act(async () => secondExit!(true));
+    expect(container.querySelector('[data-testid="sessionDrawer.overlay"]')).toBeNull();
+    expect(props.onClosed).toHaveBeenCalledOnce();
   });
   it('releases a quarter-open cancelled pull before a full exit would finish', async () => {
     native.reduceMotion = false;

@@ -51,6 +51,12 @@ const SNAPSHOT_CACHE_TTL_MS = 60_000;
 const MAX_CACHED_SNAPSHOTS = 3;
 /** Computers read for the sign-in question; the rest are not offered this time. */
 const MAX_FIRST_SIGN_IN_SOURCES = 3;
+/**
+ * Settings groups the Node Host owns in client mode: the window's local store is not the one the
+ * Host reads, so importing into it would report a change that never takes effect (and add a second
+ * writer of the shared file). A Host client shows them skipped.
+ */
+const HOST_OWNED_SETTINGS_GROUPS: ReadonlySet<string> = new Set(['memory', 'auxiliaryModels']);
 
 export interface SetupDeviceFact {
   deviceId: string;
@@ -104,6 +110,8 @@ export interface SetupMigrationServiceDeps {
   /** Built-in OAuth/subscription providers already connected on this computer. */
   connectedBuiltinOAuthIds?(): Promise<Set<string>>;
   settingsGroups: readonly SetupSettingsGroup[];
+  /** A Host client: the groups in HOST_OWNED_SETTINGS_GROUPS are not imported here. */
+  hostClient?: boolean;
   apply: Omit<SetupApplyDeps, 'windowPrompt' | 'assertCurrent' | 'settingsGroup' | 'transfer'>;
   /** Keys and SSH step bound to the computer the plan was read from. */
   transfer(deviceId: string): SetupTransferApplyDeps;
@@ -395,7 +403,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
           ...deps.apply,
           transfer: deps.transfer(stored.plan.source.deviceId),
           windowPrompt,
-          settingsGroup: (id) => deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
+          settingsGroup: (id) => deps.hostClient && HOST_OWNED_SETTINGS_GROUPS.has(id)
+            ? null : deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
           assertCurrent: () => {
             if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
           },

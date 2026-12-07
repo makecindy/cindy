@@ -193,9 +193,11 @@ export function registerHtmlPreviewIpc(remote: RemoteSource): void {
                     message,
                   )
                 ? 'HTML_PREVIEW_UNSUPPORTED'
-                : /NOT_FOUND|ENOENT/.test(message)
-                  ? 'NOT_FOUND'
-                  : 'BROWSER_FILE_OPEN_FAILED'));
+                : /\bFORBIDDEN\b|\[PERMISSION_DENIED\]|PERMISSION_DENIED/i.test(message)
+                  ? 'PERMISSION_DENIED'
+                  : /NOT_FOUND|ENOENT/.test(message)
+                    ? 'NOT_FOUND'
+                    : 'BROWSER_FILE_OPEN_FAILED'));
       if (code !== 'HTML_PREVIEW_CANCELLED') log.warn('Preview preparation failed', { code });
       throwIpcError(code, 'Could not prepare HTML preview');
     } finally {

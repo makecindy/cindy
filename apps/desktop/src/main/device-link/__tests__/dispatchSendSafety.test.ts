@@ -15,6 +15,7 @@ import {
   DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DL_SESSION_HANDOFF_CHANNEL,
   DL_SUBSCRIBE_CHANNEL,
@@ -31,6 +32,8 @@ import {
   CONTROLLER_CAPABILITY_TOOL_RESULT_LIVE_LIMIT_V1,
   CONTROLLER_CAPABILITY_TOOL_USE_EVENT_INPUT_OPTIONAL_V1,
 } from '@cindy/device-link';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { versionMessageBody } from '../sessionMessageReuse';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { encodeHistoryViewDelta } from '../historyViewDelta';
@@ -61,14 +64,16 @@ vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => deviceLinkSettings.value,
 }));
 
-import { __testing, dropAllControllers, getActiveControllers, getUpdateRelaunchControllers, runInvoke, setRemoteDesktopSessionActivity, wireInboundDispatch, setHistoryToolNameReader, setRemoteTurnChangeAction } from '../dispatch.desktop';
+import { __testing, dropAllControllers, getActiveControllers, getUpdateRelaunchControllers, runInvoke, setRemoteDesktopSessionActivity, wireInboundDispatch, pushSessionActivityToController, setHistoryToolNameReader, setRemoteTurnChangeAction } from '../dispatch.desktop';
 import { __testing as registry } from '../invoke-registry';
-import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
+import { setRemoteBotSessionLookup, type RemoteSessionLookupKind } from '../remoteBotSessionBoundary';
 import { botDeleteResponse } from '../../localDb/ipc/botRemoteSettingsResource';
 import { currentDbRpcAdmissionClass } from '../../localDb/client/rpcAdmission';
 import { getDeviceLinkInvokeContext } from '../invoke-context';
 import { HistoryViewController, type HistoryViewPage, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import * as subscriptions from '../subscriptions';
+import { SessionActivityRelay } from '../../agent-island/sessionActivityRelay';
+import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { setHistoryWorkPageReader } from '../historyViewPush';
 
 /** 最小 mock client:只实现被测路径用到的两个发送方法。 */
@@ -107,6 +112,66 @@ beforeEach(() => {
     revokedControllers: [],
   };
   __testing.reset();
+});
+
+// Actual relay -> dispatch admission (broadcast and directed replay). The
+// terminal receipt stays private to capable peers even after the Worker is forgotten.
+it.each(['completed', 'error'] as const)('only sends minimal Worker activity to capable controllers (%s)', async phase => {
+  const client = mkClient();
+  __testing.setActiveClient(client as never);
+  const peers = ['legacy', 'modern'];
+  for (const peer of peers) {
+    const capabilities = peer === 'modern' ? [CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1] : [];
+    __testing.handleLinkOpen(client as never, peer, 'open', {
+      controllerName: peer, protocolVersion: 1, appVersion: '1.0.0', capabilities,
+    });
+    __testing.handleSubscriptionFrame(peer, {
+      channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'], capabilities }],
+    });
+  }
+  let knownWorker = true;
+  const relay = new SessionActivityRelay(
+    payload => __testing.forwardPush(SESSION_ACTIVITY_CHANNEL, payload),
+    { isOrcaWorker: id => id === 'worker' && knownWorker },
+  );
+  const running = {
+    sessionId: 'worker', phase: 'running', compactDetail: 'Starting', recordStatus: 'active',
+    startedAtMs: 1, lastActivityAtMs: 1, currentActionSummary: 'Starting', attention: true,
+    workflow: null, turnGeneration: null, gracefulStopState: 'none', source: 'live',
+    completionToken: 'secret-progress', completionNotification: 'silent', summaryFormat: 'plain-text',
+  } satisfies AgentIslandSessionActivity;
+  const start = { sessionId: 'worker', phase: 'running', compactDetail: '', attention: false };
+  const end = { ...start, phase: 'completed' };
+  const frames = () => client.sendPush.mock.calls
+    .filter(([, channel]) => channel === SESSION_ACTIVITY_CHANNEL)
+    .map(([peer, , payload]) => [peer, payload]);
+  try {
+    relay.publish([running]);
+    for (let i = 0; i < 5; i++) relay.publish([{ ...running, compactDetail: String(i) }]);
+    await vi.waitFor(() => expect(frames()).toEqual([['modern', start]]));
+    client.sendPush.mockClear();
+    for (const peer of peers) relay.replay([running], payload => pushSessionActivityToController(peer, payload));
+    await vi.waitFor(() => expect(frames()).toEqual([['modern', start]]));
+    client.sendPush.mockClear();
+    relay.publish([{ ...running, phase }]);
+    await vi.waitFor(() => expect(frames()).toEqual([['modern', end]]));
+    knownWorker = false;
+    client.sendPush.mockClear();
+    for (const peer of peers) relay.replay([], payload => pushSessionActivityToController(peer, payload));
+    await vi.waitFor(() => expect(frames()).toEqual([['modern', end]]));
+
+    // Backpressure may keep a frame staged across a reconnect/downgrade.
+    // Recheck the current peer declaration before retrying that old frame.
+    client.sendPush.mockImplementation(() => { throw new DeviceLinkError('BACKPRESSURE', 'busy'); });
+    relay.replay([], payload => pushSessionActivityToController('modern', payload));
+    await vi.waitFor(() => expect(__testing.sessionActivityStageSize('modern')).toBe(1));
+    subscriptions.updateControllerMetadata('modern', 'modern', []);
+    client.sendPush.mockReset();
+    await vi.waitFor(() => expect(__testing.sessionActivityStageSize('modern')).toBe(0));
+    expect(client.sendPush).not.toHaveBeenCalled();
+  } finally {
+    relay.dispose();
+  }
 });
 
 // Unit / GitHub plugin attribution: subscribe metadata supplied by an old
@@ -779,6 +844,53 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
     expect(content.input?.command?.length).toBeLessThan(bigCommand.length);
   });
 
+  // #15873: the first history page on a controller may already be truncated.
+  it.each([{ locations: [{ path: '/repo/correct.js ' }] }, { locations: [] }, { locations: [{ path: '/repo/' + 'a'.repeat(1032) + '.js' }] }])('retains ACP locations $locations in a bounded tool envelope', ({ locations }) => {
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw tooLarge(); });
+    const row = { role: 'tool_use', id: 'm1', clientId: 'c1', sessionId: 's1', toolUseId: 'read',
+      content: { toolName: 'File', acpKind: 'read', acpLocations: locations,
+        input: { path: '/repo/wrong.js', padding: 'x'.repeat(160 * 1024) } } };
+    __testing.sendInvokeResultSafe(mkClient({ sendInvokeResult }) as never, 'ctrl', 'req',
+      { ok: true, result: [row] }, 'local-db:messages:list');
+    expect(sendInvokeResult.mock.calls[1][2].result[0]).toMatchObject({
+      content: { acpKind: 'read' },
+      agentMeta: { remoteContentTruncated: true },
+    });
+    const expected = (locations[0]?.path.length ?? 0) > 1024 ? undefined : locations;
+    const received = sendInvokeResult.mock.calls[1][2].result[0].content;
+    expect(received.acpLocations).toEqual(expected);
+    const presentation = mergeTruncatedToolPresentation(
+      { acp: readAcpToolPresentation({ acpLocations: locations }) },
+      { acp: readAcpToolPresentation(received) },
+    );
+    if (expected !== undefined) expect(received.input.path).toBe('/repo/wrong.js');
+    expect(describeToolUse(received.toolName, row.content.input, presentation)).toMatchObject({
+      kind: 'file', filePath: locations[0]?.path ?? '/repo/wrong.js',
+    });
+  });
+
+  it.each([512, 4096])('keeps ACP argument targets exact or absent at the %i-byte budget', budget => {
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw tooLarge(); });
+    const rows = ['file_path', 'path', 'AbsolutePath', 'TargetFile'].flatMap(key =>
+      [0, 1].map(excess => {
+        const path = ' 界' + 'x'.repeat(budget - 5 + excess) + ' ';
+        return { role: 'tool_use', content: { toolName: 'File', acpKind: 'read',
+          input: { [key]: path, padding: 'x'.repeat(160 * 1024) } } };
+      }));
+    const filler = budget === 512 ? Array.from({ length: 22 }, () => ({
+      role: 'assistant', content: 'x'.repeat(120 * 1024),
+    })) : [];
+    __testing.sendInvokeResultSafe(mkClient({ sendInvokeResult }) as never, 'ctrl', 'req',
+      { ok: true, result: [...rows, ...filler] }, 'local-db:messages:list');
+    const projected = sendInvokeResult.mock.calls[1][2].result;
+    rows.forEach((row, i) => {
+      const path = Object.values(row.content.input)[0];
+      const content = projected[i].content;
+      expect(describeToolUse(content.toolName, content.input, { acp: readAcpToolPresentation(content) }))
+        .toMatchObject({ kind: 'file', filePath: i % 2 === 0 ? path : '' });
+    });
+  });
+
   it('消息页单条内容未超限但整帧仍超限 → 二次压缩到 MAX_FRAME_BYTES 内', () => {
     const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
       throw tooLarge();
@@ -1239,7 +1351,7 @@ describe('remote companion Session visibility at the device-link boundary', () =
   it.each(['hidden', 'missing'] as const)('rejects a private thread when the viewer Bot is %s, using Bot identity rather than the opaque thread ID', async (access) => {
     const handler = vi.fn(() => ({ ok: true, thread: { messages: [{ content: 'private' }] } }));
     registry.register('maker:bot-direct-message-thread:get', handler);
-    const lookup = vi.fn(async (id: string, kind?: 'session' | 'bot') =>
+    const lookup = vi.fn(async (id: string, kind?: RemoteSessionLookupKind) =>
       kind === 'bot' && id === 'viewer-bot' ? access : 'ordinary' as const);
     setRemoteBotSessionLookup(lookup);
     expect(await runInvoke('ctrl-1', { channel: 'maker:bot-direct-message-thread:get', args: ['opaque-thread', 'viewer-bot'] }))

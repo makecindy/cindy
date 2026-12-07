@@ -77,7 +77,7 @@ export function ThreadPanelRoot({ children, replyCount, testId }: {
   const { t } = useTranslation();
   return <>
     {children}
-    <div data-testid={testId} data-thread-replies="" className="mt-3 flex select-none items-center gap-3 text-12 text-[var(--text-tertiary)]">
+    <div data-testid={testId} data-thread-replies="" className="mt-4 flex select-none items-center gap-3 text-12 text-[var(--text-tertiary)]">
       <span className="shrink-0">{replyCount ? t('bots.groupChat.server.replyCount', { count: replyCount }) : t('bots.groupChat.server.replies')}</span>
       <span aria-hidden className="h-px flex-1 bg-[var(--border-default)]" />
     </div>

@@ -2670,4 +2670,24 @@ describe('microphone-only mute', () => {
     expect(playOpeningGreeting).not.toHaveBeenCalled();
     controller.end();
   });
+
+  it('surfaces VOICE_QUOTA_EXCEEDED on start and quota realtime error events as quota error state', async () => {
+    const f = fixture();
+    const realtimeSelection = {
+      mode: 'realtime' as const,
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime' as const,
+      voice: 'marin',
+    };
+    f.api.start.mockRejectedValueOnce(
+      new Error('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.'),
+    );
+    await f.controller.start(realtimeSelection);
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'quota' });
+
+    await f.controller.start(realtimeSelection);
+    f.emit({ type: 'error', text: 'quota' });
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'quota' });
+  });
 });

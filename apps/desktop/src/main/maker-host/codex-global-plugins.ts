@@ -183,6 +183,29 @@ export function codexGlobalPluginsPaths(codexHome: string, homeDir = os.homedir(
   };
 }
 
+const CODEX_PLUGIN_BRIDGE_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index]!, index);
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
 /** 列出 source cache 下的 marketplace 目录名(跳过 `.` 开头的 staging / 内部目录)。 */
 async function listSourceMarketplaces(sourceCacheDir: string): Promise<string[]> {
   let entries: string[];
@@ -192,12 +215,13 @@ async function listSourceMarketplaces(sourceCacheDir: string): Promise<string[]>
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw err;
   }
-  const names: string[] = [];
-  for (const entry of entries) {
-    if (entry.startsWith('.')) continue;
-    if (await isDirectory(path.join(sourceCacheDir, entry))) names.push(entry);
-  }
-  return names;
+  const candidates = entries.filter((entry) => !entry.startsWith('.'));
+  const dirFlags = await mapWithConcurrency(
+    candidates,
+    CODEX_PLUGIN_BRIDGE_CONCURRENCY,
+    (entry) => isDirectory(path.join(sourceCacheDir, entry)),
+  );
+  return candidates.filter((_, index) => dirFlags[index]);
 }
 
 async function listDirectoryNames(dir: string): Promise<string[]> {
@@ -863,32 +887,36 @@ async function cleanupStaleLinks(cacheDir: string, liveNames: Set<string>): Prom
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw err;
   }
-  let changed = false;
-  for (const entry of entries) {
-    if (liveNames.has(entry)) continue;
-    const entryPath = path.join(cacheDir, entry);
-    let stat: import('node:fs').Stats;
-    try {
-      stat = await fsp.lstat(entryPath);
-    } catch {
-      continue;
-    }
-    if (stat.isSymbolicLink()) {
-      // 只清悬空链接(target 已不存在)。指向仍存在目标的 symlink 可能是用户手工
-      // 布置的,保守保留。
-      if ((await realPathOrNull(entryPath)) === null) {
-        changed = (await removeManagedLink(entryPath)) || changed;
+  const staleEntries = entries.filter((entry) => !liveNames.has(entry));
+  const changedFlags = await mapWithConcurrency(
+    staleEntries,
+    CODEX_PLUGIN_BRIDGE_CONCURRENCY,
+    async (entry) => {
+      const entryPath = path.join(cacheDir, entry);
+      let stat: import('node:fs').Stats;
+      try {
+        stat = await fsp.lstat(entryPath);
+      } catch {
+        return false;
       }
-      continue;
-    }
-    if (!stat.isDirectory()) continue;
-    const marker = await readManagedOverlayMarker(entryPath);
-    if (marker && (await realPathOrNull(marker.source)) === null) {
-      await fsp.rm(entryPath, { recursive: true, force: true });
-      changed = true;
-    }
-  }
-  return changed;
+      if (stat.isSymbolicLink()) {
+        // 只清悬空链接(target 已不存在)。指向仍存在目标的 symlink 可能是用户手工
+        // 布置的,保守保留。
+        if ((await realPathOrNull(entryPath)) === null) {
+          return removeManagedLink(entryPath);
+        }
+        return false;
+      }
+      if (!stat.isDirectory()) return false;
+      const marker = await readManagedOverlayMarker(entryPath);
+      if (marker && (await realPathOrNull(marker.source)) === null) {
+        await fsp.rm(entryPath, { recursive: true, force: true });
+        return true;
+      }
+      return false;
+    },
+  );
+  return changedFlags.some(Boolean);
 }
 
 async function collectCapabilityRoutingFailures(
@@ -1253,18 +1281,27 @@ async function prepareSourceMarketplaces(
     );
   }
 
+  const preparedList = await mapWithConcurrency(
+    sourceNames,
+    CODEX_PLUGIN_BRIDGE_CONCURRENCY,
+    async (name) => {
+      const itemWarnings: string[] = [];
+      const prepared = await prepareSourceMarketplace(
+        paths,
+        name,
+        overlaysByMarketplace.get(name),
+        cacheReady,
+        itemWarnings,
+      );
+      return { ...prepared, warnings: itemWarnings };
+    },
+  );
   const marketplaces: CodexGlobalPluginsMarketplaceResult[] = [];
   let changed = false;
-  for (const name of sourceNames) {
-    const prepared = await prepareSourceMarketplace(
-      paths,
-      name,
-      overlaysByMarketplace.get(name),
-      cacheReady,
-      warnings,
-    );
+  for (const prepared of preparedList) {
     marketplaces.push(prepared.result);
     changed = changed || prepared.changed;
+    warnings.push(...prepared.warnings);
   }
   const added = await syncPluginEntries(paths, new Set(sourceNames), warnings);
   return {

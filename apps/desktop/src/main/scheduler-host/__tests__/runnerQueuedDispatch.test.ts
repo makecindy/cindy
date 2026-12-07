@@ -63,6 +63,7 @@ const mocks = vi.hoisted(() => ({
   setSessionFastMode: vi.fn(),
   setSessionEffort: vi.fn(),
   executePreRunHook: vi.fn(),
+  movedTask: vi.fn(),
   isSessionInTurn: vi.fn(() => false),
 }));
 
@@ -111,6 +112,11 @@ vi.mock('../../maker-ipc/register.js', () => ({
 
 vi.mock('../workdir-resolver', () => ({
   resolveWorkingDir: mocks.resolveWorkingDir,
+}));
+
+vi.mock('../../task-migration/moveFence', () => ({
+  readTaskMoveStateSafely: mocks.movedTask,
+  taskMoveInputMessage: () => 'TASK_MOVING: please wait',
 }));
 
 vi.mock('../runners/_shared', async (importOriginal) => {
@@ -556,9 +562,114 @@ beforeEach(() => {
   mocks.getSessionProvider.mockReturnValue(null);
   mocks.setSessionProvider.mockReset();
   mocks.getSessionFsSnapshot.mockResolvedValue({ permissionMode: 'ask', planModeEnabled: false });
+  mocks.movedTask.mockReset();
 });
 
 describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
+  it('defers a queue rejection from the move fence even when the move has already failed', async () => {
+    const session = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true });
+    const { runner, notifier } = createRunnerHarness(session.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule({ recurring: false }), { ...createFireContext(), timed: true });
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+
+    enqueueLast(queue).onPersistedFailure?.('TASK_MOVING: please wait', false);
+
+    await expect(fire).resolves.toMatchObject({ deferred: true, deferReason: 'task-moving' });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(notifier.notify).not.toHaveBeenCalled();
+  });
+
+  it.each(['preparing', 'accepted'] as const)('defers an enqueued one-shot when its task starts moving (%s)', async (phase) => {
+    const session = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true });
+    const { runner, notifier } = createRunnerHarness(session.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule({ recurring: false }), { ...createFireContext(), timed: true });
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    mocks.movedTask.mockReturnValue({ state: 'moving', deviceId: 'studio', sessionId: 'new-task' });
+
+    if (phase === 'preparing') {
+      await queue.acceptRaw();
+    } else {
+      await expect(enqueueLast(queue).onAccepted({ permissionMode: 'ask', planMode: false }))
+        .rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
+    }
+    await expect(fire).resolves.toMatchObject({ deferred: true, deferReason: 'task-moving' });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(notifier.notify).not.toHaveBeenCalled();
+  });
+
+  // Unit: a terminal agent event alone used to mark the automation successful even when delivery failed.
+  it.each(['refusal', 'silent-completion', 'silent-run', 'prepare-error', 'desktop'] as const)(
+    'settles the queued model turn separately from Feishu delivery: %s', async mode => {
+    const delivery = await import('../feishuDelivery.js');
+    const match = vi.spyOn(delivery, 'scheduledFeishuTarget').mockReturnValue(mode === 'desktop' ? undefined : 'official');
+    const finish = vi.fn(async () => mode === 'refusal' ? 'Feishu delivery refused' : undefined);
+    const release = vi.fn();
+    const begin = vi.spyOn(delivery, 'beginScheduledFeishuDelivery').mockResolvedValue({ finish, release });
+    if (mode === 'prepare-error') begin.mockRejectedValueOnce(new Error('offline'));
+    try {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: true });
+      const { runner, notifier } = createRunnerHarness(h.session, queue.deps);
+      const schedule = heartbeatSchedule();
+      runner.attachScheduler({ get: async () => schedule, isRunSilenced: () => mode === 'silent-run' } as unknown as Scheduler);
+      const fire = runner.fire(schedule, createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      h.emit({ type: 'text', data: { text: 'final', isFinal: true, isFullText: true }, source: 'claude-code' });
+      h.emit({ type: 'done', data: { status: 'success' }, source: 'claude-code',
+        agentMeta: { silentCompletion: mode === 'silent-completion' } });
+      if (mode === 'refusal' || mode === 'prepare-error') {
+        const error = mode === 'refusal' ? 'Feishu delivery refused' : expect.stringMatching(/连接|connect|CONNECTION/i);
+        await expect(fire).rejects.toMatchObject({ message: error });
+        expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: error });
+      } else await expect(fire).resolves.toBeDefined();
+      if (mode === 'desktop' || mode === 'prepare-error') expect(finish).not.toHaveBeenCalled();
+      else {
+        const silent = mode !== 'refusal';
+        expect(finish).toHaveBeenCalledExactlyOnceWith(silent ? '' : 'final', silent);
+        expect(release).toHaveBeenCalledOnce();
+      }
+      if (mode === 'desktop') expect(begin).not.toHaveBeenCalled();
+    } finally { begin.mockRestore(); match.mockRestore(); }
+  });
+
+  it.each([
+    { result: '  NO_REPLY  ', group: true, stop: true },
+    { result: 'The literal NO_REPLY is documented', group: true, stop: false },
+    { result: 'NO_REPLY', group: false, stop: false },
+  ])('settles a Feishu-bound run with Cindy delivery=$group: $result', async ({ result, group, stop }) => {
+    const feishu = await import('../feishuDelivery.js');
+    const cindy = await import('../cindyGroupDelivery.js');
+    const match = vi.spyOn(feishu, 'scheduledFeishuTarget').mockReturnValue('official');
+    const finishFeishu = vi.fn(async () => undefined);
+    const finishCindy = vi.fn(async () => undefined);
+    const beginFeishu = vi.spyOn(feishu, 'beginScheduledFeishuDelivery').mockResolvedValue({ finish: finishFeishu, release: vi.fn() });
+    const groupId = '20000000-0000-4000-8000-000000000100';
+    const beginCindy = vi.spyOn(cindy, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
+      targetRoute: { groupId, sender: 'assistant', threadRootId: null, botId: null, implicit: false },
+      finish: finishCindy, advancePersistentBinding: vi.fn(),
+    });
+    try {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: true });
+      const { runner, notifier } = createRunnerHarness(h.session, queue.deps);
+      const schedule = heartbeatSchedule(group ? { groupDelivery: { groupId, sender: 'assistant' } } : {});
+      runner.attachScheduler({ get: async () => schedule, isRunSilenced: () => false } as unknown as Scheduler);
+      const fire = runner.fire(schedule, createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      h.emit({ type: 'text', data: { text: result, isFinal: true, isFullText: true }, source: 'claude-code' });
+      h.emit({ type: 'done', data: { status: 'success' }, source: 'claude-code' });
+      expect((await fire).resultText).toBe(stop ? undefined : result);
+      expect(finishFeishu).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
+      if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
+      else expect(beginCindy).not.toHaveBeenCalled();
+      if (stop) expect(notifier.notify).not.toHaveBeenCalled();
+    } finally { beginCindy.mockRestore(); beginFeishu.mockRestore(); match.mockRestore(); }
+  });
+
   // #10802 / unit: before accept there is no Session event listener. The
   // scheduler must settle from the queued failure callback, not its later poll.
   // Only the real typed snapshot deadline is handed to #10834's backoff recovery;
@@ -581,8 +692,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const snapshots = new GitSnapshotCoordinator({
       snapshotTimeoutMs: 50, recordTurnAttempt, readAutoSnapshotEnabled: () => false,
       detectRepoRoot: vi.fn(), getSessionContext: vi.fn(), resolveAnchor: vi.fn(),
-      getLastUserPrompt: vi.fn(), createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
-      oneShot: vi.fn(), logger: { ...createLogger(), debug: vi.fn() },
+      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
+      logger: { ...createLogger(), debug: vi.fn() },
     });
     const vendorSend = vi.fn();
     const persisted = vi.fn();
@@ -1153,9 +1264,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
 
   // Standard regression for PR #11549: exercise fire and the real dispatch callbacks.
   // The direct-send fixture bypassed both queue admission points for a fresh ACP task.
-  it.each([true, false])('dispatches a fresh ACP run only if its engine is still enabled (%s)', async (enabled) => {
+  // #15587: an admitted explicit model may be missing from a fresh session.
+  // Assert the run's failure reason and lack of dispatch through runner.fire (unit).
+  it.each(['enabled', 'disabled', 'model not applied'] as const)('checks a fresh ACP run before dispatch (%s)', async (scenario) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
-    Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
+    Object.assign(h.session, { agentKind: 'acp', model: scenario === 'model not applied' ? undefined : 'plugin-model' });
     mocks.setSessionProvider.mockImplementation((_id, providerId) => {
       mocks.getSessionProvider.mockReturnValue(providerId);
     });
@@ -1170,16 +1283,18 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }), ctx);
     const outcome = fire.then(result => ({ result }), error => ({ error }));
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
-    if (!enabled) admitPluginEngine.mockImplementation(() => { throw new Error('plugin disabled'); });
+    if (scenario === 'disabled') admitPluginEngine.mockImplementation(() => { throw new Error('plugin disabled'); });
     await queue.accept();
-    if (enabled) {
+    if (scenario === 'enabled') {
       await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
       h.emit({ type: 'done', data: {} });
       expect(await outcome).toMatchObject({ result: { sessionId: SESSION_ID } });
       expect(ctx.onTurnActive).toHaveBeenCalledOnce();
     } else {
-      expect(await outcome).toMatchObject({ error: { message: expect.stringContaining('plugin disabled') } });
+      const message = scenario === 'disabled' ? 'plugin disabled' : 'the plugin engine did not apply the scheduled model';
+      expect(await outcome).toMatchObject({ error: { message: expect.stringContaining(message) } });
       expect(ctx.onTurnActive).not.toHaveBeenCalled();
+      expect(h.session.send).not.toHaveBeenCalled();
     }
     expect(admitPluginEngine).toHaveBeenCalledTimes(2);
   });
@@ -1658,6 +1773,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       SESSION_ID,
       expect.any(AbortSignal),
       expect.objectContaining({ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }),
+      undefined,
+      expect.any(Function),
     );
     await overrideQueue.accept();
     await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
@@ -2523,8 +2640,14 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   // Unit regression: runner.fire + the registered terminal handler. The old
   // reconnect test never exercised a usage-limit from a still-live direct run.
   // Minimal input: one accepted Schedule turn, terminal quota error, usable group.
-  it.each(['switch', 'exhausted', 'unknown-reset', 'cancelled', 'consecutive-budget', 'episode-budget'] as const)(
-    'tries the selected provider group before scheduled quota waiting: %s', async outcome => {
+  it.each([
+    { outcome: 'switch', target: 'bound-busy' },
+    { outcome: 'switch', target: 'bound-idle' },
+    { outcome: 'switch', target: 'fresh' },
+    ...(['exhausted', 'unknown-reset', 'cancelled', 'consecutive-budget', 'episode-budget'] as const)
+      .map(outcome => ({ outcome, target: 'bound-busy' as const })),
+  ] as const)(
+    'tries the selected provider group before scheduled quota waiting: $outcome ($target)', async ({ outcome, target }) => {
     const budgetLimit = outcome === 'consecutive-budget'
       ? 5
       : outcome === 'episode-budget'
@@ -2557,12 +2680,17 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       log: createLogger(),
     });
     const session = createSessionHarness(async () => ({ accepted: true }));
-    const queue = createQueueHarness({ busy: true, autoResumePending: () => pending.has(SESSION_ID) });
-    const { runner } = createRunnerHarness(session.session, queue.deps);
+    const queue = createQueueHarness({ busy: target === 'bound-busy', autoResumePending: () => pending.has(SESSION_ID) });
+    const { runner, maker } = createRunnerHarness(session.session, queue.deps);
     const context = createFireContext();
-    const fire = runner.fire(heartbeatSchedule(), context);
+    if (target === 'fresh') vi.mocked(maker.isSessionAlive).mockReturnValue(false);
+    const fire = runner.fire(target === 'fresh'
+      ? heartbeatSchedule({ targetSessionId: undefined, workingDir: '/work', model: 'claude-opus-4-6', providerId: 'anthropic' })
+      : heartbeatSchedule(), context);
+    const settled = fire.then(result => result.resultText, () => 'failed');
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     await queue.accept();
+    expect(maker.createSession).toHaveBeenCalledTimes(target === 'bound-busy' ? 0 : 1);
     const signals = { codexErrorInfo: 'usageLimitExceeded', message: 'usage limit' };
     const item: AgentInputQueuedMessage = {
       clientId: 'scheduled', text: 'original work', persistedContent: 'original work', model: 'gpt-6.2-astra',
@@ -2576,7 +2704,6 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const groupStarted = onTurnError.mock.calls.length;
     const resetStarted = waitForReset.mock.calls.length;
     const waiting = session.listenerCount();
-    const settled = fire.then(result => result.resultText, () => 'failed');
     if (outcome === 'cancelled') { context.abortController.abort(); pending.clear(); }
     releaseGroup();
     await vi.waitFor(() => expect(onTurnError.mock.settledResults[0]?.type).toBe('fulfilled'));

@@ -7,7 +7,7 @@
  *
  * Zero React/Electron/Expo runtime dependencies.
  */
-import { buildPluginEngineUsagePresentation } from './pluginEngineUsage';
+import { buildPluginEngineUsagePresentation, matchPluginEngineQuotaGroup, type PluginEngineQuotaGroup } from './pluginEngineUsage';
 import { quotaLevelFromRemaining, strongerQuotaLevel, type QuotaLevel } from './quotaLevel';
 
 export interface PluginQuotaWindow {
@@ -64,6 +64,8 @@ export interface PluginEngineQuotaOverview {
   shortWindow: PluginQuotaWindow | null;
   /** True when any live window is exhausted (remainingPercent <= 0). */
   limited: boolean;
+  /** Exhausted live window with the latest reset time when `limited` is true. */
+  exhaustedWindow: PluginQuotaWindow | null;
   /** Recovery timestamp (epoch ms) when all exhausted windows carry a future resetsAt. */
   recoveryResetsAt: number | null;
   /** True when a short window is critically low (<= 10% left) without exhaustion. */
@@ -85,10 +87,26 @@ const MAX_WINDOW_MINUTES = 527_040;
 const NAMED_PERIOD_MINUTES: Readonly<Record<string, number>> = {
   hour: 60,
   hourly: 60,
+  每小时: 60,
+  每小時: 60,
   day: 1440,
   daily: 1440,
+  日限: 1440,
+  每日: 1440,
+  今日: 1440,
   week: PLUGIN_WEEKLY_WINDOW_MINUTES,
   weekly: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  周限: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  本周: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  每周: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  週限: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  本週: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  每週: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  month: 30 * 1440,
+  monthly: 30 * 1440,
+  月限: 30 * 1440,
+  本月: 30 * 1440,
+  每月: 30 * 1440,
 };
 
 const PERIOD_UNIT_MINUTES: Readonly<Record<string, number>> = {
@@ -97,18 +115,29 @@ const PERIOD_UNIT_MINUTES: Readonly<Record<string, number>> = {
   mins: 1,
   minute: 1,
   minutes: 1,
+  分: 1,
+  分钟: 1,
+  分鐘: 1,
   h: 60,
   hr: 60,
   hrs: 60,
   hour: 60,
   hours: 60,
+  时: 60,
+  小时: 60,
+  時: 60,
+  小時: 60,
   d: 1440,
   day: 1440,
   days: 1440,
+  天: 1440,
+  日: 1440,
   w: PLUGIN_WEEKLY_WINDOW_MINUTES,
   wk: PLUGIN_WEEKLY_WINDOW_MINUTES,
   week: PLUGIN_WEEKLY_WINDOW_MINUTES,
   weeks: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  周: PLUGIN_WEEKLY_WINDOW_MINUTES,
+  週: PLUGIN_WEEKLY_WINDOW_MINUTES,
 };
 
 /** Generic descriptor words ignored when matching a model name against a quota group name. */
@@ -182,7 +211,7 @@ function parsePeriodMinutes(text: string): number | null {
   if (Object.prototype.hasOwnProperty.call(NAMED_PERIOD_MINUTES, key)) {
     return NAMED_PERIOD_MINUTES[key]!;
   }
-  const match = /^(\d{1,6})\s*([a-z]+)$/.exec(key);
+  const match = /^(\d{1,6})\s*([a-z\u4e00-\u9fff]+)$/.exec(key);
   if (!match) return null;
   const unit = PERIOD_UNIT_MINUTES[match[2]!];
   if (!unit) return null;
@@ -327,7 +356,12 @@ export function selectPluginWindowsForModel(
   rawWindows: readonly PluginQuotaWindow[] | null | undefined,
   model: PluginQuotaModelRef | null | undefined,
   nowMs: number,
-  options?: { strictModelMatch?: boolean; includeExpired?: boolean },
+  options?: {
+    strictModelMatch?: boolean;
+    includeExpired?: boolean;
+    /** A known multi-pool engine may report just one named pool after other readings expire. */
+    knownMultiPool?: boolean;
+  },
 ): SelectedPluginQuotaWindows {
   const all = validWindows(rawWindows);
   if (all.length === 0) {
@@ -383,7 +417,7 @@ export function selectPluginWindowsForModel(
   }
 
   const groupNames = [...byGroup.keys()];
-  if (groupNames.length <= 1) {
+  if (groupNames.length === 0 || (groupNames.length === 1 && !options?.knownMultiPool)) {
     return {
       windows: sortByDurationAscending(filterExpired(all)),
       matchedModel: false,
@@ -539,6 +573,12 @@ export function pickPluginEngineWeeklyQuota(
   const shortWindow = pickTightestWindow(liveWindows.filter(isShortWindow));
   const exhausted = liveWindows.filter((row) => row.remainingPercent <= 0);
   const limited = exhausted.length > 0;
+  const validResetMs = (value: number | undefined): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : Number.POSITIVE_INFINITY;
+  const exhaustedWindow = exhausted.reduce<PluginQuotaWindow | null>((latest, row) => {
+    if (!latest) return row;
+    return validResetMs(row.resetsAt) >= validResetMs(latest.resetsAt) ? row : latest;
+  }, null);
   const recoveryResetsAt =
     limited && exhausted.every((row) => typeof row.resetsAt === 'number' && Number.isFinite(row.resetsAt) && row.resetsAt > 0)
       ? Math.max(...exhausted.map((row) => row.resetsAt!))
@@ -550,6 +590,7 @@ export function pickPluginEngineWeeklyQuota(
     primaryWindowMinutes: primary ? effectivePluginWindowMinutes(primary) : null,
     shortWindow,
     limited,
+    exhaustedWindow,
     recoveryResetsAt,
     shortLow,
     liveWindows,
@@ -608,8 +649,29 @@ export interface PluginEngineQuotaPool {
   overview: PluginEngineQuotaOverview;
   /** Rounded remaining percent of `overview.primary`. */
   remaining: number;
-  /** Severity: exhausted → crit, 5h critically low → at least warn, else from `remaining`. */
+  /**
+   * Severity for remaining quota display: exhausted pools stay `'normal'` (waiting on an
+   * automatic reset is not actionable and must not turn a healthy weekly percentage red);
+   * low short-window remaining raises the pool to at least `'warn'`.
+   */
   level: QuotaLevel;
+}
+
+function summarizePluginEngineQuotaPool(group: PluginEngineQuotaGroup, nowMs: number): PluginEngineQuotaPool | null {
+  const overview = pickPluginEngineWeeklyQuota({ updatedAt: nowMs, windows: group.windows }, nowMs);
+  if (!overview.primary) return null;
+  const remaining = Math.round(clampPluginQuotaPercent(overview.primary.remainingPercent));
+  const level: QuotaLevel = overview.limited || remaining <= 0
+    ? 'normal'
+    : strongerQuotaLevel(quotaLevelFromRemaining(remaining), overview.shortLow ? 'warn' : 'normal');
+  return {
+    id: group.id,
+    label: group.shortLabel || group.rawName || overview.primary.label,
+    rawName: group.rawName,
+    overview,
+    remaining,
+    level,
+  };
 }
 
 /**
@@ -628,20 +690,60 @@ export function pickPluginEngineQuotaPools(
   if (!presentation.isMultiGroup || presentation.groups.length === 0) return null;
   const pools: PluginEngineQuotaPool[] = [];
   for (const group of presentation.groups) {
-    const overview = pickPluginEngineWeeklyQuota({ ...usage, windows: group.windows }, nowMs);
-    if (!overview.primary) continue;
-    const remaining = Math.round(clampPluginQuotaPercent(overview.primary.remainingPercent));
-    const level: QuotaLevel = overview.limited
-      ? 'crit'
-      : strongerQuotaLevel(quotaLevelFromRemaining(remaining), overview.shortLow ? 'warn' : 'normal');
-    pools.push({
-      id: group.id,
-      label: group.shortLabel || group.rawName || overview.primary.label,
-      rawName: group.rawName,
-      overview,
-      remaining,
-      level,
-    });
+    const pool = summarizePluginEngineQuotaPool(group, nowMs);
+    if (pool) pools.push(pool);
   }
   return pools.length > 0 ? pools : null;
+}
+
+/**
+ * Maps a single model row to its governing `PluginEngineQuotaPool`, using the same strict
+ * model-scope and family-token rules as `matchPluginEngineQuotaGroup`. Only windows that apply
+ * to this model and belong to the matched pool contribute to its summary.
+ */
+export function matchPluginEngineQuotaPool(
+  usage: PluginQuotaSnapshot | null | undefined,
+  pools: readonly PluginEngineQuotaPool[] | null | undefined,
+  model: PluginQuotaModelRef | null | undefined,
+  nowMs: number,
+): PluginEngineQuotaPool | null {
+  if (!usage || !pools?.length || !model?.id) return null;
+  const presentation = buildPluginEngineUsagePresentation(usage, nowMs);
+  const group = matchPluginEngineQuotaGroup(presentation, {
+    id: model.id,
+    name: model.displayName ?? null,
+  });
+  if (!group) return null;
+  const pool = pools.find((candidate) => candidate.id === group.id);
+  if (!pool) return null;
+  const windows = pool.overview.liveWindows.filter((window) => group.windows.includes(window));
+  return windows.length === pool.overview.liveWindows.length
+    ? pool
+    : summarizePluginEngineQuotaPool({ ...group, windows }, nowMs);
+}
+
+/**
+ * Picks the single focused pool for a multi-pool engine header so viewing Gemini models never
+ * surfaces unrelated Claude & GPT balances or exhaustion. Prefers the active model's pool,
+ * then the first visible concrete model. If that model has no live pool (e.g. its pool just
+ * expired), return null rather than borrowing another model's pool. Falls back to `pools[0]`
+ * only when no concrete models exist.
+ */
+export function pickActivePluginEngineQuotaPool(
+  usage: PluginQuotaSnapshot | null | undefined,
+  pools: readonly PluginEngineQuotaPool[] | null | undefined,
+  models: readonly PluginQuotaModelRef[] | null | undefined,
+  activeModelId: string | null | undefined,
+  nowMs: number,
+): PluginEngineQuotaPool | null {
+  if (!pools?.length) return null;
+  if (activeModelId && activeModelId.trim() !== 'default') {
+    const activeRow = models?.length ? models.find((candidate) => candidate.id === activeModelId) : { id: activeModelId };
+    if (activeRow) return matchPluginEngineQuotaPool(usage, pools, activeRow, nowMs);
+  }
+  const firstConcrete = models?.find((model) => {
+    const id = model.id?.trim();
+    return id && id !== 'default';
+  });
+  return firstConcrete ? matchPluginEngineQuotaPool(usage, pools, firstConcrete, nowMs) : pools[0] ?? null;
 }

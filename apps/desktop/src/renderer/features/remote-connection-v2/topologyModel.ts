@@ -15,7 +15,7 @@ import { selfDeviceName } from '@/components/settings/deviceLabels';
 import type { DeviceLinkAgentNetPeerRouteView, DeviceLinkPeerPathPreference } from '../../../shared/deviceLinkIpc';
 
 export type TopologyStatus = 'direct' | 'relay' | 'connecting' | 'unlinked' | 'attention' | 'offline';
-export type AttentionReason = 'peer-control-off' | 'unresponsive';
+export type AttentionReason = 'peer-control-off' | 'unresponsive' | 'identity-untrusted';
 export type TopologyGroupKey = TopologyStatus;
 export type TopologySide = 1 | -1;
 
@@ -142,6 +142,7 @@ export interface BuildTopologyInput {
   selfHosted: boolean;
   controlledBy: readonly string[];
   unresponsive: readonly string[];
+  untrustedTransport?: readonly string[];
   showOffline: boolean;
 }
 
@@ -170,6 +171,7 @@ export function derivePeerNode(
   route: DeviceLinkAgentNetPeerRouteView | undefined,
   controlling: boolean,
   unresponsive: boolean,
+  identityUntrusted = false,
 ): TopologyNode {
   const isMobile = isMobilePlatform(d.platform);
   const control = link?.open ? link : undefined;
@@ -177,7 +179,8 @@ export function derivePeerNode(
   const path = control?.path ?? agentNetPath;
   const online = d.online || route !== undefined;
   let attention: AttentionReason | null = null;
-  if (online && unresponsive) attention = 'unresponsive';
+  if (online && identityUntrusted) attention = 'identity-untrusted';
+  else if (online && unresponsive) attention = 'unresponsive';
   // 手机 / 平板是控制端,没有被控能力,不算「没开被控」。
   else if (online && isCindyApp(d.app) && !isMobile && !d.remoteControlEnabled) attention = 'peer-control-off';
   const status: TopologyStatus = !online
@@ -271,6 +274,7 @@ export function buildTopology(input: BuildTopologyInput): TopologyModel {
   const routeById = new Map(input.agentNetRoutes?.map((route) => [route.deviceId, route] as const));
   const controlledBy = new Set(input.controlledBy);
   const unresponsive = new Set(input.unresponsive);
+  const untrustedTransport = new Set(input.untrustedTransport ?? []);
   const nodes = others
     .map((d) =>
       derivePeerNode(
@@ -279,6 +283,7 @@ export function buildTopology(input: BuildTopologyInput): TopologyModel {
         routeById.get(d.deviceId),
         controlledBy.has(d.deviceId),
         unresponsive.has(d.deviceId),
+        untrustedTransport.has(d.deviceId),
       ),
     )
     .sort(compareNodes);

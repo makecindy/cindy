@@ -7,6 +7,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
+import { SendStream, type SendStreamResetItem } from '@cindy/agent-net-core/node';
 import { createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import type { Delegation, DeviceView } from '@cindy/agent-net-protocol';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
@@ -263,6 +264,46 @@ it.each(['initial failure', 'fresh directory', 'channel close'])('redials an onl
     expect(socket.pathTo('b-remote')).toBe('relay');
   } finally { vi.useRealTimers(); socket.close(); }
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：`PortableSocket.dial` 拨目录里在线的同账号设备失败时，若当前中继路径正走 Relay UDP
+ *   则调用 `transport.relayStalled()` 触发 UDP 探活/挂起回退 WebSocket，而非只测 WebSocket 的 `probeRelay()`；
+ *   当前走 WebSocket 时仍调用 `uplink.probeRelay()`。
+ * - Bug／规则依据：2026-12-06 iOS Wi-Fi 切 5G 真机日志，后台回前台后全部 8 台电脑首拨在 3s 超时（`DEVICE_OFFLINE`）
+ *   持续 17 秒，首拨失败仅调 `probeRelay()` 无法让黑洞中的 Relay UDP 退回 WebSocket。
+ * - 现有覆盖缺口：上方 `redials an online device` 只覆盖未报 `relayRoute`（默认 WebSocket）路径，没有覆盖 `via: 'udp'` 分支。
+ * - 最小失败输入：目录在线对端首拨失败，分别注入 `relayRoute: () => ({ via: 'udp', rttMs: 25 })` 与 `via: 'websocket'`。
+ * - tier：unit（内存假传输，无真实等待）。
+ */
+it.each([['udp', true, false], ['websocket', false, true]] as const)(
+  'routes initial dial failure health check on %s relay path', async (via, expectRelayStalled, expectProbeRelay) => {
+    const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
+    const { root, bootstrap } = createPrivateNetwork('Relay UDP dial stall', local);
+    const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' });
+    const device: DeviceView = { certificate, name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [] };
+    const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [device], delegations: [],
+      probeRelay: vi.fn(), send() {}, presence() {}, onDatagram() {}, close() {} });
+    const relayStalled = vi.fn();
+    const connect = vi.fn(async (): Promise<PeerChannel> => { throw new Error('handshake timed out'); });
+    const socket = await AgentNetSocket.openWithBindings({
+      client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
+        connect: async () => uplink },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: { verifyCertificate, createTransport: async () => ({
+        id: 'local', dial: {}, connect, close: async () => undefined,
+        relayRoute: () => ({ via, rttMs: via === 'udp' ? 25 : null }),
+        relayStalled,
+      }) },
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connect).toHaveBeenCalledOnce();
+      expect(relayStalled).toHaveBeenCalledTimes(expectRelayStalled ? 1 : 0);
+      expect(uplink.probeRelay).toHaveBeenCalledTimes(expectProbeRelay ? 1 : 0);
+    } finally { vi.useRealTimers(); socket.close(); }
+  });
 
 /** 测试价值
  * - 生产入口与可观察结果：PortableSocket.openWithBindings 到业务层第一条 hello（Desktop worker、Node Host 与手机共用）。
@@ -1633,5 +1674,748 @@ it('avoids redundant verifyDelegation calls on hot scopedPeerTarget lookups and 
   } finally {
     dateNowSpy.mockRestore();
     socket.close();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：WASM `SendStream.drain()` 遇核心短写（`conn_send` 只接前 12 字节）后在下一轮前发生撤权，
+ *   验证 `drain()` 直接调用 `core.conn_abandon`、不提交任何后缀字节、不触发 `Endpoint.call` 重入，且随后的 `flushPartialRevoke()`
+ *   按序把替代帧与未撤权的后续帧回传给上层以便新建流恢复。
+ * - Bug 依据：PR #15381 评审（#6184555863 第 2 项）及 WASM `Endpoint.call` 不可重入约束。
+ * - 现有覆盖缺口：`nativeTransport.test.ts` 覆盖了原生 `NativeChannel` 短写撤权，此前缺少 WASM `SendStream` 路径直测。
+ * - 最小失败输入：首轮 `conn_send` 返回 12 截断 64 字节受保护帧，撤权后再执行 `drain()` 与 `flushPartialRevoke()`。
+ * - tier：unit，真实 `SendStream` 状态机 + 最小 WASM 导出替身。
+ */
+it('abandons WASM SendStream without submitting suffix or reentering Endpoint.call when revoked after a short write', () => {
+  const sendStreams = new Map<number, SendStream>();
+  const endpointCalls: string[] = [];
+  const fakeConnection = {
+    id: 7,
+    closed: false,
+    sendStreams,
+    endpoint: {
+      schedule() {},
+      call() {
+        endpointCalls.push('reentrant');
+        throw new Error('reentrant call into agent-net core');
+      },
+    },
+  };
+  const stream = new SendStream(fakeConnection as unknown as ConstructorParameters<typeof SendStream>[0], 4);
+  sendStreams.set(4, stream);
+
+  let authorized = true;
+  const secretFrame = Buffer.from('PREFIX_12345_SECRET_SUFFIX_NEVER_SENT_ON_WASM', 'utf8');
+  const replacementFrame = Buffer.from('DISABLED_REPLACEMENT', 'utf8');
+  const trailingDropFrame = Buffer.from('TRAILING_DATA_SECRET', 'utf8');
+  const trailingKeepFrame = Buffer.from('KEEP_WRITE_REPLY', 'utf8');
+
+  stream.write(secretFrame, { isAuthorized: () => authorized, replacement: replacementFrame });
+  stream.write(trailingDropFrame, { isAuthorized: () => authorized, replacement: null });
+  stream.write(trailingKeepFrame);
+
+  let revokedItems: SendStreamResetItem[] | null = null;
+  stream.onPartialRevoke((items) => {
+    revokedItems = items;
+  });
+
+  const ioBuf = new Uint8Array(256);
+  const submitted: Buffer[] = [];
+  const abandoned: Array<[number, number]> = [];
+  let acceptLimit = 12;
+  const fakeCore = {
+    conn_send(_connId: number, _now: number, _streamId: number, len: number) {
+      const take = Math.min(len, acceptLimit);
+      if (take > 0) submitted.push(Buffer.from(ioBuf.subarray(0, take)));
+      return take;
+    },
+    conn_finish() { return 1; },
+    conn_abandon(connId: number, streamId: number) {
+      abandoned.push([connId, streamId]);
+      return 0;
+    },
+  };
+
+  // Turn 1: short write accepts only first 12 bytes -> offset = 12 > 0.
+  expect(stream.drain(fakeCore as unknown as Parameters<SendStream['drain']>[0], () => ioBuf, 100)).toBe(true);
+  expect(Buffer.concat(submitted).toString('utf8')).toBe('PREFIX_12345');
+
+  // Revoke before turn 2 (even if conn_send now has unlimited space).
+  authorized = false;
+  acceptLimit = 1024;
+  expect(stream.drain(fakeCore as unknown as Parameters<SendStream['drain']>[0], () => ioBuf, 200)).toBe(false);
+
+  // Zero suffix submitted, core.conn_abandon invoked directly without reentering Endpoint.call, callback deferred until flush.
+  expect(Buffer.concat(submitted).toString('utf8')).toBe('PREFIX_12345');
+  expect(abandoned).toEqual([[7, 4]]);
+  expect(endpointCalls).toEqual([]);
+  expect(sendStreams.has(4)).toBe(false);
+  expect(stream.pendingBytes).toBe(0);
+  expect(revokedItems).toBeNull();
+
+  // Flushing outside Endpoint.call delivers replacement + surviving unguarded frame (dropping trailing revoked push).
+  stream.flushPartialRevoke();
+  expect(revokedItems).not.toBeNull();
+  expect(revokedItems!.map((item) => Buffer.from(item.bytes).toString('utf8'))).toEqual([
+    'DISABLED_REPLACEMENT',
+    'KEEP_WRITE_REPLY',
+  ]);
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：旧端回退路径触发 `onStreamReset` 后，验证：
+ *   1) 首次重拨失败时不丢弃幸存帧、按退避重试在第二次拨通后完整交付幸存 `invoke` 请求、禁用回包与 `closed(disabled)` 推送；
+ *   2) 重拨全部失败耗尽后保留原 `resend: false` 语义，对无法送达的 `invoke` 请求明确回报 `DEVICE_OFFLINE` 错误而非静默丢失。
+ * - Bug 依据：PR #15381 评审（#6185010398 第 3 项），此前 `onStreamReset` 将收回帧全标为 `resend: true` 且首次重拨失败即清空队列。
+ * - 现有覆盖缺口：此前重拨测试均在首次拨通时成功，未覆盖首败次胜与耗尽报错两条分支。
+ * - 最小失败输入：向 `onStreamReset` 交回 3 条幸存帧（`invoke`、`invoke-result(disabled)`、`push(closed)`），注入首次或全部 `connect` 失败。
+ * - tier：unit，真实 `AgentNetSocket` 状态机 + 假计时器 + 可控 `connect` 替身。
+ */
+it.each(['recover-on-second-dial', 'reject-after-exhausted-dials'] as const)(
+  'handles stream-reset redial backoff and explicit failure reporting (%s)',
+  async (mode) => {
+    vi.useFakeTimers();
+    const local = generateIdentity('a-host-reset');
+    const remote = generateIdentity('z-phone-reset');
+    const { root, bootstrap } = createPrivateNetwork('Stream reset redial', local);
+    const remoteView: DeviceView = {
+      certificate: issueCertificate(root, {
+        networkId: bootstrap.networkId,
+        subject: bootstrap.ownerCertificate.subject,
+        identity: remote,
+        role: 'member',
+      }),
+      name: 'Phone',
+      online: true,
+      remoteControlEnabled: true,
+      capabilities: [],
+    };
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [remoteView],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+
+    const makeChannel = () => {
+      const events = new ChannelEvents();
+      const sent: Array<{ kind: string; id?: string; payload?: unknown }> = [];
+      let resetHandler: ((surviving: import('../types.js').PeerChannelResetItem[]) => void) | null = null;
+      const channel: PeerChannel = {
+        remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+        send(bytes) {
+          sent.push(JSON.parse(Buffer.from(bytes).subarray(4).toString('utf8')));
+        },
+        onData(handler) { events.onData(handler); },
+        onClose(handler) { events.onClose(handler); },
+        onStreamReset(handler) { resetHandler = handler; },
+        close() { events.close(); },
+        path: () => 'relay',
+      };
+      return {
+        channel,
+        sent,
+        triggerReset(surviving: import('../types.js').PeerChannelResetItem[]) {
+          resetHandler?.(surviving);
+          events.close();
+        },
+      };
+    };
+
+    const initial = makeChannel();
+    const recovered = makeChannel();
+    let connectAttempt = 0;
+    let rejectFirstRedial: ((err: Error) => void) | null = null;
+    const socket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: local,
+        connect: async () => uplink,
+      },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: {
+        verifyCertificate,
+        createTransport: async () => ({
+          id: 'local',
+          dial: {},
+          connect: async () => {
+            connectAttempt += 1;
+            if (connectAttempt === 1) return initial.channel;
+            if (connectAttempt === 2) {
+              return new Promise<PeerChannel>((_resolve, reject) => {
+                rejectFirstRedial = reject;
+              });
+            }
+            if (mode === 'recover-on-second-dial') {
+              return recovered.channel;
+            }
+            throw new Error('PERSISTENT_DIAL_FAILED');
+          },
+          close: async () => undefined,
+        }),
+      },
+    });
+
+    const delivered: Array<{ kind: string; id?: string; payload?: unknown }> = [];
+    socket.on('message', (raw) => {
+      delivered.push(JSON.parse(raw.toString()));
+    });
+
+    const frameBytes = (env: object) => {
+      const body = Buffer.from(JSON.stringify(env), 'utf8');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(body.length, 0);
+      return Buffer.concat([len, body]);
+    };
+
+    try {
+      socket.send(JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'hello',
+        payload: { deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
+      }));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(connectAttempt).toBe(1);
+
+      const survivingInvoke = {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'req-survive-1',
+        dst: remote.deviceId,
+        payload: { channel: 'device-link:ping', args: [] },
+      };
+      const disabledReply = {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke-result',
+        id: 'req-read-disabled',
+        dst: remote.deviceId,
+        payload: {
+          ok: false,
+          error: { code: 'IPC_ERROR', message: '[REMOTE_TERMINAL_DISABLED] disabled' },
+        },
+      };
+      const closedPush = {
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        dst: remote.deviceId,
+        payload: {
+          channel: 'device-link:remote-terminal:event:v1',
+          payload: { sessionId: 'term-1', generation: 'g1', event: { type: 'closed', reason: 'disabled' } },
+        },
+      };
+
+      // Trigger fallback stream-reset with original delivery semantics preserved (resend undefined/false).
+      initial.triggerReset([
+        { bytes: frameBytes(disabledReply) },
+        { bytes: frameBytes(survivingInvoke) },
+        { bytes: frameBytes(closedPush) },
+      ]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(connectAttempt).toBe(2);
+      expect(rejectFirstRedial).not.toBeNull();
+
+      // Send a brand-new invoke via normal route() WHILE the first redial is still in flight!
+      // It must share the single recovery owner and NOT register a separate catch that wipes pending.
+      const concurrentInvoke = {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'req-new-during-redial',
+        dst: remote.deviceId,
+        payload: { channel: 'device-link:ping', args: ['during-redial'] },
+      };
+      socket.send(JSON.stringify(concurrentInvoke));
+
+      // Now first redial fails; neither survivingInvoke nor concurrentInvoke may be prematurely rejected!
+      rejectFirstRedial!(new Error('TRANSIENT_DIAL_FAILED'));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(delivered.some((m) => m.kind === 'relay-error' && m.id === 'req-survive-1')).toBe(false);
+      expect(delivered.some((m) => m.kind === 'relay-error' && m.id === 'req-new-during-redial')).toBe(false);
+
+      // Also enqueue a second new invoke during the backoff wait window (between dial #1 fail and dial #2).
+      const backoffInvoke = {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'req-during-backoff',
+        dst: remote.deviceId,
+        payload: { channel: 'device-link:ping', args: ['during-backoff'] },
+      };
+      socket.send(JSON.stringify(backoffInvoke));
+
+      if (mode === 'recover-on-second-dial') {
+        // Advance past first backoff timer -> second redial succeeds and flushes ALL 5 frames cleanly!
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(connectAttempt).toBe(3);
+        expect(recovered.sent.some((m) => m.kind === 'invoke-result' && m.id === 'req-read-disabled')).toBe(true);
+        expect(recovered.sent.some((m) => m.kind === 'invoke' && m.id === 'req-survive-1')).toBe(true);
+        expect(recovered.sent.some((m) => m.kind === 'invoke' && m.id === 'req-new-during-redial')).toBe(true);
+        expect(recovered.sent.some((m) => m.kind === 'invoke' && m.id === 'req-during-backoff')).toBe(true);
+        expect(recovered.sent.some((m) => m.kind === 'push' && (m.payload as { channel?: string })?.channel === 'device-link:remote-terminal:event:v1')).toBe(true);
+        expect(delivered.some((m) => m.kind === 'relay-error')).toBe(false);
+      } else {
+        // Advance past bounded backoff retries (3 failed redials) -> ALL non-resend invokes get explicit DEVICE_OFFLINE!
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(connectAttempt).toBeGreaterThanOrEqual(4);
+        for (const reqId of ['req-survive-1', 'req-new-during-redial', 'req-during-backoff']) {
+          expect(delivered).toContainEqual(
+            expect.objectContaining({
+              kind: 'relay-error',
+              id: reqId,
+              payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+            }),
+          );
+        }
+      }
+    } finally {
+      socket.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
+/** 测试价值
+ * - 生产入口与可观察结果：后台自动拨号（如 LAN 发现或目录自动拨号，调用方吞掉错误）在途期间，
+ *   `route()` 收到新的 `invoke` 请求并入队；当该拨号失败（例如 `CONNECTION_CLOSED` / `closed-before-admission`）时，
+ *   由 `dial()` 自身统一结算待发队列，立即向该请求回报 `DEVICE_OFFLINE`，不再遗留至超时。
+ * - Bug 依据：PR #15381 评审（#6185725419 第 1 项）及三平台 `native-host` CI `closed-before-admission` 失败。
+ * - 现有覆盖缺口：前一测试仅覆盖 `onStreamReset` 触发的恢复拨号，未覆盖普通 LAN/自动拨号期间入队并失败的路径。
+ * - 最小失败输入：挂起首次自动拨号、期间经 `socket.send` 入队 1 条 `invoke`，随后拒绝该拨号并断言立刻收到 `DEVICE_OFFLINE`。
+ * - tier：unit，真实 `AgentNetSocket` 路由与 `dial()` 状态机。
+ */
+it.each(['connect-rejects', 'closed-before-admission'] as const)(
+  'fails pending requests enqueued during an in-flight LAN or auto dial with DEVICE_OFFLINE (%s)',
+  async (mode) => {
+  const local = generateIdentity(`a-host-lan-${mode}`);
+  const remote = generateIdentity(`z-phone-lan-${mode}`);
+  const { root, bootstrap } = createPrivateNetwork('LAN dial fail', local);
+  const remoteView: DeviceView = {
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity: remote,
+      role: 'member',
+    }),
+    name: 'Phone',
+    online: false,
+    remoteControlEnabled: true,
+    capabilities: [],
+  };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [remoteView],
+    delegations: [],
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+
+  let resolveAutoDial: ((channel: PeerChannel) => void) | null = null;
+  let rejectAutoDial: ((err: Error) => void) | null = null;
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: async () => uplink,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local',
+        dial: {},
+        connect: async () => new Promise<PeerChannel>((resolve, reject) => {
+          resolveAutoDial = resolve;
+          rejectAutoDial = reject;
+        }),
+        close: async () => undefined,
+      }),
+    },
+  });
+
+  const delivered: Array<{ kind: string; id?: string; payload?: unknown }> = [];
+  socket.on('message', (raw) => {
+    delivered.push(JSON.parse(raw.toString()));
+  });
+
+  try {
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'hello',
+      payload: { deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false },
+    }));
+
+    // Simulate LAN discovery starting a dial and swallowing its rejection (portableSocket.ts:282).
+    void socket.dial(remote.deviceId).catch(() => undefined);
+    await vi.waitFor(() => { expect(rejectAutoDial).not.toBeNull(); });
+
+    // A normal request arrives while that LAN auto-dial is in flight.
+    socket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: 'req-during-lan-dial',
+      dst: remote.deviceId,
+      payload: { channel: 'device-link:ping', args: [] },
+    }));
+
+    if (mode === 'connect-rejects') {
+      rejectAutoDial!(new Error('DIAL_FAILED'));
+    } else {
+      // Simulate closed-before-admission: connect() resolves with a channel that already closed,
+      // causing adopt() to invoke onClose synchronously and throw CONNECTION_CLOSED.
+      const deadChannel: PeerChannel = {
+        remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+        bufferedAmount: 0,
+        send() {},
+        onData() {},
+        onClose(handler) { handler(); },
+        close() {},
+      };
+      resolveAutoDial!(deadChannel);
+    }
+
+    await vi.waitFor(() => {
+      expect(delivered).toContainEqual(
+        expect.objectContaining({
+          kind: 'relay-error',
+          id: 'req-during-lan-dial',
+          payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+        }),
+      );
+    });
+  } finally {
+    socket.close();
+  }
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：经真实 `DeviceLinkClient` -> `AgentNetSocket` 核验活动通道底层断连触发 `onStreamReset` 移交时的在线态与退避收敛：
+ *   1) 未被替换的活动通道断连（先 `onStreamReset` 后 `onClose`）且恢复重拨失败时，向 `DeviceLinkClient` 严格发一次 `presence-changed { online: false }`，
+ *      不会让上层长期停留在在线态，并在退避耗尽后对非重发请求回报 `DEVICE_OFFLINE`；
+ *   2) 已有新替换通道在线时，旧排空通道触发 `onStreamReset` + `onClose` 仅把幸存帧写入新通道，绝不向 `DeviceLinkClient` 误发 `presence-changed { online: false }`。
+ * - Bug 依据：PR #15381 第 18 轮评审（#6187510861 第 2 项），此前 `onStreamReset` 删除当前 `peer` 时漏发 `presence(deviceId, false)`，
+ *   导致随后的 `onClose` 提前返回，重拨失败后 `DeviceLinkClient` 永远收不到离线事件。
+ * - 现有覆盖缺口：既有 `onStreamReset` 单测仅检查 `relay-error` 与帧交付，未接入 `DeviceLinkClient` 验证 `presence-changed` 次数与替换通道隔离。
+ * - 最小失败输入：1 个已上线对端，分别测试「活动通道断连+重拨全败」与「替换通道已接管后旧通道断连」两条分支。
+ * - tier：unit，真实 `DeviceLinkClient` + 真实 `AgentNetSocket` + 假计时器。
+ */
+it.each(['active-drop-redial-fails', 'replaced-draining-drop'] as const)(
+  'emits presence offline exactly once on active channel handoff disconnect and never when replaced (%s)',
+  async (mode) => {
+    vi.useFakeTimers();
+    const local = generateIdentity(`a-host-pres-${mode}`);
+    const remote = generateIdentity(`z-phone-pres-${mode}`);
+    const { root, bootstrap } = createPrivateNetwork(`Presence handoff ${mode}`, local);
+    const remoteView: DeviceView = {
+      certificate: issueCertificate(root, {
+        networkId: bootstrap.networkId,
+        subject: bootstrap.ownerCertificate.subject,
+        identity: remote,
+        role: 'member',
+      }),
+      name: 'Phone',
+      online: true,
+      remoteControlEnabled: true,
+      capabilities: [],
+    };
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [remoteView],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+
+    const frameBytes = (env: object) => {
+      const body = Buffer.from(JSON.stringify(env), 'utf8');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(body.length, 0);
+      return Buffer.concat([len, body]);
+    };
+
+    const makeChannel = () => {
+      const events = new ChannelEvents();
+      const sent: Array<{ kind: string; id?: string; payload?: unknown }> = [];
+      let resetHandler: ((surviving: import('../types.js').PeerChannelResetItem[]) => void) | null = null;
+      const channel: PeerChannel = {
+        remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+        send(bytes) {
+          sent.push(JSON.parse(Buffer.from(bytes).subarray(4).toString('utf8')));
+        },
+        onData(handler) { events.onData(handler); },
+        onClose(handler) { events.onClose(handler); },
+        onStreamReset(handler) { resetHandler = handler; },
+        close() { /* draining until underlying close */ },
+        path: () => 'relay',
+      };
+      return {
+        channel,
+        sent,
+        deliver(env: object) { events.data(frameBytes(env)); },
+        triggerUnderlyingDisconnectWithHandoff(surviving: import('../types.js').PeerChannelResetItem[]) {
+          resetHandler?.(surviving);
+          events.close();
+        },
+      };
+    };
+
+    const first = makeChannel();
+    const replacement = makeChannel();
+    let incomingHandler: ((ch: PeerChannel) => void) | null = null;
+    let connectAttempt = 0;
+    let socket!: AgentNetSocket;
+
+    const client = new DeviceLinkClient({
+      getWsUrl: () => 'wss://agent-net.local',
+      getToken: async () => 'local-token',
+      getHello: () => ({
+        deviceId: local.deviceId,
+        deviceName: 'Host',
+        platform: 'test',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+        capabilities: [],
+      }),
+      createWebSocket: async () => {
+        socket = await AgentNetSocket.openWithBindings({
+          client: {
+            base: 'https://relay.example.test',
+            rootPublicKey: bootstrap.rootPublicKey,
+            certificate: bootstrap.ownerCertificate,
+            identity: local,
+            connect: async () => uplink,
+          },
+          userId: bootstrap.ownerCertificate.subject,
+          bindings: {
+            verifyCertificate,
+            createTransport: async (opts) => {
+              incomingHandler = opts.onIncoming;
+              return {
+                id: 'local',
+                dial: {},
+                connect: async () => {
+                  connectAttempt += 1;
+                  if (connectAttempt === 1) return first.channel;
+                  throw new Error('REDIAL_UNREACHABLE');
+                },
+                close: async () => undefined,
+              };
+            },
+          },
+        });
+        return socket;
+      },
+    });
+
+    const presenceEvents: Array<{ deviceId: string; online: boolean }> = [];
+    client.onPresenceChanged((snap) => {
+      if (snap.deviceId === remote.deviceId) {
+        presenceEvents.push({ deviceId: snap.deviceId, online: snap.online });
+      }
+    });
+
+    const rawDelivered: Array<{ kind: string; id?: string; payload?: unknown }> = [];
+    try {
+      client.start();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(connectAttempt).toBe(1);
+      socket.on('message', (raw) => {
+        rawDelivered.push(JSON.parse(raw.toString()));
+      });
+
+      // Peer announces online on first channel -> DeviceLinkClient marks peer online.
+      first.deliver({
+        v: PROTOCOL_VERSION,
+        kind: 'presence-changed',
+        payload: {
+          deviceId: remote.deviceId,
+          deviceName: 'Phone',
+          platform: 'ios',
+          appVersion: '1.0.0',
+          online: true,
+          remoteControlEnabled: true,
+          busy: false,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(5);
+      expect(presenceEvents.at(-1)).toEqual({ deviceId: remote.deviceId, online: true });
+
+      const handedOffFrame = {
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'req-handoff-pres',
+        dst: remote.deviceId,
+        payload: { channel: 'device-link:ping', args: [] },
+      };
+
+      if (mode === 'active-drop-redial-fails') {
+        // Long-lived connection (>= 30s) drops with pending handoff frame and all redials fail.
+        await vi.advanceTimersByTimeAsync(31_000);
+        first.triggerUnderlyingDisconnectWithHandoff([{ bytes: frameBytes(handedOffFrame) }]);
+        await vi.advanceTimersByTimeAsync(15_000);
+
+        const offlineEvents = presenceEvents.filter((e) => !e.online);
+        expect(offlineEvents).toHaveLength(1);
+        expect(presenceEvents.at(-1)).toEqual({ deviceId: remote.deviceId, online: false });
+        expect(connectAttempt).toBeGreaterThanOrEqual(4);
+        expect(rawDelivered).toContainEqual(
+          expect.objectContaining({
+            kind: 'relay-error',
+            id: 'req-handoff-pres',
+            payload: expect.objectContaining({ code: 'DEVICE_OFFLINE' }),
+          }),
+        );
+      } else {
+        // Replacement channel takes over first (past REDIAL_TAKEOVER_MS = 10_000ms), then old channel drops with handoff.
+        await vi.advanceTimersByTimeAsync(11_000);
+        incomingHandler!(replacement.channel);
+        await vi.advanceTimersByTimeAsync(10);
+
+        first.triggerUnderlyingDisconnectWithHandoff([{ bytes: frameBytes(handedOffFrame) }]);
+        await vi.advanceTimersByTimeAsync(50);
+
+        // Must route handed-off frame directly to replacement channel and NEVER emit offline presence!
+        expect(presenceEvents.filter((e) => !e.online)).toHaveLength(0);
+        expect(replacement.sent).toContainEqual(
+          expect.objectContaining({ kind: 'invoke', id: 'req-handoff-pres' }),
+        );
+      }
+    } finally {
+      client.stop();
+      vi.useRealTimers();
+    }
+  },
+);
+
+/** 测试价值（弱网优化 PR-5：networkChanged 探测活跃中转、高 RTT/重试拨号放宽超时及中转连接诊断回调）
+ * - 生产入口与可观察结果：`AgentNetSocket.openWithBindings`、`networkChanged()`、`replaceRelayConnection()` 与 `dial()`。
+ *   验证：1) `networkChanged()` 在 `uplink` 仍挂载时主动调 `uplink.probeRelay()` 排查半开；
+ *   2) `replaceRelayConnection()` 复位累积的 15s 退避至 500ms；
+ *   3) 中转拨号在重试阶梯或中转 RTT >= 500ms 时逐级传入 `timeoutMs: 6000 / 10000`（正常首拨保持省略）；
+ *   4) `onRelayConnectFailed` / `onRelayConnected` 准确上报脱敏错误码、尝试次数与下次退避时长。
+ * - Bug／规则依据：2026-12-07 航班弱网中转连接失败全程无日志、高 RTT 拨号撞死 3s 超时且 `networkChanged()` 对假活 `uplink` 无操作。
+ * - 现有覆盖缺口：原有 `networkChanged` 与 `dial` 用例未覆盖活跃 `uplink.probeRelay()`、高 RTT 拨号超时阶梯与连接诊断回调。
+ * - 最小失败输入：1) 活跃 `uplink` 调 `networkChanged()`；2) 2 次中转建连超时后成功；3) `relayRoute().rttMs = 950` 下首拨与重试。
+ * - tier：unit（纯假时钟）。
+ */
+it('probes active uplink on networkChanged, adapts relayed dial timeout on retries/high RTT, and reports relay connect lifecycle', async () => {
+  vi.useFakeTimers();
+  const local = generateIdentity('a-phone'), remote = generateIdentity('z-mac');
+  const { root, bootstrap } = createPrivateNetwork('Weak net socket', local);
+  const remoteCert = issueCertificate(root, {
+    networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member',
+  });
+  const devices = [
+    { certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] },
+    { certificate: remoteCert, name: 'Mac', online: true, remoteControlEnabled: true, capabilities: [] },
+  ];
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices,
+    delegations: [],
+    probeRelay: vi.fn(),
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  let connectAttempt = 0;
+  let activeUplink = makeUplink();
+  const connectRelay = vi.fn(async () => {
+    connectAttempt += 1;
+    if (connectAttempt <= 2) throw new Error('AGENT_NET_HANDSHAKE_TIMEOUT');
+    activeUplink = makeUplink();
+    return activeUplink;
+  });
+  let relayRttMs: number | null = null;
+  let recentUdpRttMs: number | null = null;
+  const dialCalls: Array<{ relayId?: string; timeoutMs?: number }> = [];
+  const connectPeer = vi.fn(async (entry: { dial: unknown }) => {
+    dialCalls.push(entry.dial as { relayId?: string; timeoutMs?: number });
+    throw new Error('handshake timed out');
+  });
+  const failedEvents: Array<{ reason: string; attempt: number; retryMs: number }> = [];
+  const connectedAttempts: number[] = [];
+
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: connectRelay,
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    cachedDirectory: devices,
+    directoryExpiresAt: Date.now() + 60_000,
+    onRelayConnectFailed: (reason, attempt, retryMs) => failedEvents.push({ reason, attempt, retryMs }),
+    onRelayConnected: (attempt) => connectedAttempts.push(attempt),
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local',
+        dial: {},
+        connect: connectPeer,
+        relayRoute: () => (relayRttMs === null ? { via: 'websocket', rttMs: null } : { via: 'udp', rttMs: relayRttMs }),
+        relayUdpRttMs: () => recentUdpRttMs,
+        close: async () => undefined,
+      }),
+    },
+  });
+  try {
+    // Attempt 1 failed during openWithBindings with retryMs=500 -> attempt 2 fails at +500ms with retryMs=1000 -> attempt 3 succeeds at +1000ms.
+    expect(failedEvents).toEqual([{ reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 1, retryMs: 500 }]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(failedEvents).toEqual([
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 1, retryMs: 500 },
+      { reason: 'AGENT_NET_HANDSHAKE_TIMEOUT', attempt: 2, retryMs: 1_000 },
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(connectedAttempts).toEqual([3]);
+
+    // With an active uplink, networkChanged() proactively probes the relay WS to catch half-open sockets.
+    socket.networkChanged();
+    expect(activeUplink.probeRelay).toHaveBeenCalledOnce();
+
+    // Relayed dial attempt 0 on normal RTT omits timeoutMs (3s transport default); redials widen to 6s then 10s.
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[0]).toEqual({ relayId: remote.deviceId });
+
+    // High relay RTT (>= 500ms) immediately bumps even step 0 to 6s.
+    relayRttMs = 950;
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[1]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
+
+    relayRttMs = null;
+    recentUdpRttMs = 950;
+    expect(socket.relayRoute()).toEqual({ via: 'websocket', rttMs: null });
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[2]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
+
+    // Advance hello so scheduleRedial tracks redial steps -> step 1 with high RTT widens to 10s cap.
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: {
+      deviceId: local.deviceId, deviceName: 'Phone', platform: 'ios', appVersion: '1.0.0', remoteControlEnabled: false, busy: false,
+    } }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(dialCalls.slice(3).some((d) => d.timeoutMs === 10_000)).toBe(true);
+
+    // replaceRelayConnection() resets stale backoff to 500ms when the replacement attempt fails.
+    connectRelay.mockRejectedValueOnce(new Error('AGENT_NET_SOCKET_ERROR'));
+    failedEvents.length = 0;
+    socket.replaceRelayConnection();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failedEvents).toEqual([{ reason: 'AGENT_NET_SOCKET_ERROR', attempt: 1, retryMs: 500 }]);
+  } finally {
+    socket.close();
+    vi.useRealTimers();
   }
 });

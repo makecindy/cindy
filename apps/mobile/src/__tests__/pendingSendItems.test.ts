@@ -22,6 +22,7 @@ import {
   pendingSendItemKey,
   pendingSendBubbleText,
   pendingSendSpins,
+  pendingSendPreparationKey,
   type MobilePendingSendActions,
 } from '@/session/pendingSendItems';
 import type { MobileOutboxDisplayItem } from '@/session/sessionOutbox';
@@ -328,6 +329,132 @@ describe('reply before user echo', () => {
 });
 
 describe('buildPendingSendItems', () => {
+  // User-reported cold-start wait: an acknowledged message must say Preparing,
+  // not Thinking, before the host starts the turn. Existing spinner tests only
+  // covered the message badge. Exercise the production projection and caption
+  // selector with ACK -> running / history, including older hosts without ACK.
+  // Minimal input: one accepted outbox row and no running evidence. Tier: unit.
+  // Local validation: 3 related files, 90.23s wall / 52.23s collection; this
+  // file's 52 cases executed in 844ms. The existing renderer/store fixture
+  // dominates collection; reuse it instead of adding another heavy test file.
+  it('shows preparing only between durable acknowledgement and execution or history', () => {
+    const input = { outbox: [outboxItem('preparing', { deliveryAccepted: true })] };
+    const status = { turnRunning: false, replyStreaming: false, runStatus: { isRunning: false, sideTaskRunning: false }, blocked: false };
+    const items = build(input);
+    expect(pendingSendPreparationKey(items, status)).toBe('session.screen.preparing');
+    for (const evidence of ['turnRunning', 'replyStreaming', 'blocked'] as const) {
+      expect(pendingSendPreparationKey(items, { ...status, [evidence]: true })).toBeNull();
+    }
+    expect(pendingSendPreparationKey(items, { ...status, runStatus: { ...status.runStatus, sideTaskRunning: true } })).toBeNull();
+    expect(pendingSendPreparationKey(build({ ...input, hiddenClientIds: new Set(['preparing']) }), status)).toBeNull();
+    // A legacy host can supply history without a new running notification.
+    expect(pendingSendPreparationKey(build({ outbox: [outboxItem('legacy', { dispatching: true })] }), status)).toBeNull();
+    expect(pendingSendPreparationKey(build({ queue: [queued('preparing')], ...input }), status)).toBeNull();
+    expect(pendingSendPreparationKey(build({ outbox: [outboxItem('failed', { deliveryAccepted: true, failed: true })] }), status)).toBeNull();
+  });
+
+  // PR #13895 real-device regression: enqueue preview already broadcasts running
+  // before cold startup. Previous selector tests bypassed the store signals used
+  // by the screen. Exercise those production signals with one accepted message;
+  // also restore execution from list-active when the start push was missed. Unit,
+  // in-memory only; reuse this file's store fixture/collection cost.
+  it('keeps the accepted message preparing through enqueue preview, then exits on runtime evidence', () => {
+    const id = 'preparing-runtime';
+    const items = build({ outbox: [outboxItem(id, { deliveryAccepted: true })] });
+    const caption = () => pendingSendPreparationKey(items, {
+      turnRunning: remoteSessionStore.isSessionMakerTurnRunning(id),
+      runStatus: remoteSessionStore.getSessionRunStatus(id),
+      activityPhase: remoteSessionStore.getSessionLiveActivity(id)?.phase,
+      replyStreaming: false,
+      blocked: false,
+    });
+    try {
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running', workingPhase: 'thinking' });
+      expect(remoteSessionStore.isSessionRunning(id)).toBe(true);
+      expect(caption()).toBe('session.screen.preparing');
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: false, activityPhase: 'running', activityAttention: false }]);
+      expect(caption()).toBe('session.screen.preparing');
+      // No maker status was received: reconnect's existing snapshot is enough.
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: true }]);
+      expect(remoteSessionStore.isSessionMakerTurnRunning(id)).toBe(false);
+      expect(caption()).toBeNull();
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', { sessionId: id, event: { type: 'done' } });
+      for (const phase of ['completed', 'error', 'running']) {
+        remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase, attention: true });
+        expect(caption()).toBe('session.screen.preparing');
+      }
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'needs-interaction' });
+      expect(caption()).toBeNull();
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running' });
+      const beforeStart = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', { sessionId: id, event: { type: 'status', data: { isRunning: true } } });
+      expect(caption()).toBeNull();
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: false }], beforeStart);
+      expect(caption()).toBeNull();
+      const beforeDone = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', { sessionId: id, event: { type: 'done' } });
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: true }], beforeDone);
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running' });
+      expect(caption()).toBe('session.screen.preparing');
+      // A mid-fetch activity preview or tool_use push must not block an authoritative
+      // isTurnRunning: true snapshot from restoring execution (nor drop isRunning on cold reopen),
+      // while an older isTurnRunning: false snapshot still yields to a newer running preview.
+      const beforePreview = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+      remoteSessionStore.applySessionActivity('dev', { sessionId: id, phase: 'running', workingPhase: 'thinking' });
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: false }], beforePreview);
+      expect(remoteSessionStore.isSessionRunning(id)).toBe(true);
+      expect(caption()).toBe('session.screen.preparing');
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: id, isTurnRunning: true }], beforePreview);
+      expect(caption()).toBeNull();
+      const coldId = 'preparing-cold-reopen';
+      const beforeTool = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+      remoteSessionStore.applyRemotePush('dev', 'maker:event', { sessionId: coldId, event: { type: 'tool_use', data: { name: 'Bash' } } });
+      expect(remoteSessionStore.isSessionRunning(coldId)).toBe(false);
+      remoteSessionStore.setActiveSessionSnapshots('dev', [{ sessionId: coldId, isTurnRunning: true }], beforeTool);
+      expect(remoteSessionStore.isSessionRunning(coldId)).toBe(true);
+      expect(remoteSessionStore.getSessionRunStatus(coldId).runtimeTurnRunning).toBe(true);
+    } finally {
+      remoteSessionStore.clear();
+    }
+  });
+
+  // PR #13895 device regression: a durable ACK arrived before cold Agent startup,
+  // but the message kept spinning until history arrived. Existing phase cases
+  // had no accepted outbox overlapping sending/settling projections.
+  // Production entry: buildPendingSendItems; observable: one stable, non-spinning
+  // bubble until history replaces it, without hiding unknown/failed delivery. Tier: unit.
+  it.each(['outbox', 'sending', 'settling'] as const)('stops the accepted %s bubble before history arrives', (stage) => {
+    const accepted = outboxItem('ack', { deliveryAccepted: true, dispatching: true });
+    const projection = stage === 'sending' ? { queue: [queued('ack')], sendingClientIds: new Set(['ack']) }
+      : stage === 'settling' ? { settling: [queued('ack')] } : {};
+    const input = { ...projection, outbox: [accepted], outboxWaitingFor: 'computer' as const };
+    const result = build(input);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ key: 'message-ack', phase: 'accepted' });
+    expect(pendingSendSpins(result[0].phase)).toBe(false);
+    expect(isPendingSendItemSelected(result[0], 'ack')).toBe(false);
+    expect(build({ ...input, hiddenClientIds: new Set(['ack']) })).toEqual([]);
+  });
+
+  it('keeps queued actions, in-flight steer, unknown receipts and later failures distinct from accepted delivery', () => {
+    const result = build({
+      queue: [queued('queued'), queued('steered')],
+      steeringClientIds: new Set(['steered']),
+      outbox: [
+        outboxItem('queued', { deliveryAccepted: true, dispatching: true }),
+        outboxItem('steered', { deliveryAccepted: true, dispatching: true }),
+        outboxItem('unknown', { dispatching: true }),
+        outboxItem('failed', { deliveryAccepted: true, failed: true, errorText: 'startup failed' }),
+        outboxItem('unconfirmed', { deliveryAccepted: true, historyConfirmation: 'unconfirmed' }),
+      ],
+    });
+    expect(result.map(row => row.phase)).toEqual(['queued', 'sending', 'sending', 'failed', 'failed']);
+    expect(pendingSendSpins(result[1].phase)).toBe(true);
+    expect(pendingSendSpins(result[2].phase)).toBe(true);
+    expect(result[3].errorText).toBe('startup failed');
+    expect(result[4].historyConfirmation).toBe('unconfirmed');
+  });
+
   // PR #9727: history can be absent while an answer is queued or settling.
   // Existing dedup tests did not cover card-only replies. Tier: unit.
   it.each(['queued', 'settling', 'outbox'] as const)('keeps card answers out of %s bubbles and menus', (phase) => {
@@ -690,4 +817,70 @@ it('decodes only attributed forwarded pending bubbles', () => {
   expect(pendingSendBubbleText(item)).toContain('第一段\n第二段');
   expect(item.persistedContent).toBe(content);
   expect(pendingSendBubbleText(queued('human', content))).toBe(content);
+});
+
+describe('lag-resilient ordering and creation failure deduplication', () => {
+  it('places an already host-accepted outbox message before newer queued and unsent messages while history lags', () => {
+    const queuedAt = Date.parse('2026-07-30T00:00:00.000Z');
+    const items = build({
+      queue: [queued('msg-b', 'second message')],
+      outbox: [
+        outboxItem('msg-a', { text: 'first message', deliveryAccepted: true, dispatching: true, sentAt: queuedAt - 1_000 }),
+        outboxItem('msg-c', { text: 'third message', sentAt: queuedAt + 1_000 }),
+      ],
+    });
+    expect(items.map((entry) => [entry.clientId, entry.phase])).toEqual([
+      ['msg-a', 'accepted'],
+      ['msg-b', 'queued'],
+      ['msg-c', 'sending'],
+    ]);
+  });
+
+  it('never promotes a newer accepted message ahead of an earlier queued message when ACK arrives before projection', () => {
+    const queuedAt = Date.parse('2026-07-30T00:00:00.000Z');
+    const items = build({
+      queue: [queued('msg-a', 'earlier queued message')],
+      outbox: [
+        outboxItem('msg-b', { text: 'newer acked before projection', deliveryAccepted: true, dispatching: true, sentAt: queuedAt + 1_000 }),
+      ],
+    });
+    expect(items.map((entry) => [entry.clientId, entry.phase])).toEqual([
+      ['msg-a', 'queued'],
+      ['msg-b', 'accepted'],
+    ]);
+  });
+
+  it('preserves same-phone outbox order for accepted items even under clock skew', () => {
+    const queuedAt = Date.parse('2026-07-30T00:00:00.000Z');
+    // msg-a is in queue; msg-b follows msg-a in outbox (ACK arrived before projection)
+    // with a skewed earlier sentAt -> must STILL stay after msg-a.
+    const ackBeforeProjection = build({
+      queue: [queued('msg-a', 'first')],
+      outbox: [
+        outboxItem('msg-a', { text: 'first', deliveryAccepted: true, dispatching: true, sentAt: queuedAt }),
+        outboxItem('msg-b', { text: 'second', deliveryAccepted: true, dispatching: true, sentAt: queuedAt - 5_000 }),
+      ],
+    });
+    expect(ackBeforeProjection.map((entry) => entry.clientId)).toEqual(['msg-a', 'msg-b']);
+
+    // msg-a precedes msg-b in outbox (msg-a drained from queue, msg-b still queued)
+    // even with a skewed later sentAt -> must STILL stay before msg-b.
+    const drainedBeforeQueued = build({
+      queue: [queued('msg-b', 'second')],
+      outbox: [
+        outboxItem('msg-a', { text: 'first', deliveryAccepted: true, dispatching: true, sentAt: queuedAt + 5_000 }),
+        outboxItem('msg-b', { text: 'second', deliveryAccepted: true, dispatching: true, sentAt: queuedAt }),
+      ],
+    });
+    expect(drainedBeforeQueued.map((entry) => entry.clientId)).toEqual(['msg-a', 'msg-b']);
+  });
+
+  it('forwards hideFailureNotice and marks creation-notice-owned failed rows non-interactive', () => {
+    const [item] = build({
+      outbox: [outboxItem('first', { failed: true, errorText: 'worktree conflict', hideFailureNotice: true })],
+    });
+    expect(item.phase).toBe('failed');
+    expect(item.hideFailureNotice).toBe(true);
+    expect(isPendingSendItemSelected(item, 'first')).toBe(false);
+  });
 });

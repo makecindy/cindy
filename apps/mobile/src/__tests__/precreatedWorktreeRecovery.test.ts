@@ -369,6 +369,50 @@ describe('precreated worktree recovery ledger', () => {
     expect(storage.size).toBe(0);
   });
 
+  it('only removes the ledger if an editor finishes cleanup while recovery probes the host', async () => {
+    await registerPendingPrecreatedWorktree(ACCOUNT, RECORD);
+    let released = false;
+    const cancelPrecreated = vi.fn();
+    const onDiscarded = vi.fn();
+    const result = await recoverPendingPrecreatedWorktrees(ACCOUNT, {
+      discardPrecreated: vi.fn(),
+      openLink: vi.fn(async () => undefined),
+      isSessionClaimed: async () => {
+        released = true;
+        return false;
+      },
+      isLocallyReleased: () => released,
+      cancelPrecreated,
+      onDiscarded,
+    });
+    expect(result).toMatchObject({ recovered: 1, deferred: 0, retained: 0 });
+    expect(cancelPrecreated).not.toHaveBeenCalled();
+    expect(onDiscarded).not.toHaveBeenCalled();
+    await expect(listPendingPrecreatedWorktrees(ACCOUNT)).resolves.toEqual([]);
+  });
+
+  it('preserves the worktree if a creation takes ownership while recovery probes the host', async () => {
+    await registerPendingPrecreatedWorktree(ACCOUNT, RECORD);
+    let owned = false;
+    const cancelPrecreated = vi.fn();
+    const onDiscarded = vi.fn();
+    const result = await recoverPendingPrecreatedWorktrees(ACCOUNT, {
+      discardPrecreated: vi.fn(),
+      openLink: vi.fn(async () => undefined),
+      isSessionClaimed: async () => {
+        owned = true;
+        return false;
+      },
+      shouldDefer: () => owned,
+      cancelPrecreated,
+      onDiscarded,
+    });
+    expect(result).toMatchObject({ deferred: 1, retained: 0, recovered: 0 });
+    expect(cancelPrecreated).not.toHaveBeenCalled();
+    expect(onDiscarded).not.toHaveBeenCalled();
+    await expect(listPendingPrecreatedWorktrees(ACCOUNT)).resolves.toEqual([RECORD]);
+  });
+
   it('recovers successfully and defers records owned by a live creation task', async () => {
     await registerPendingPrecreatedWorktree(ACCOUNT, RECORD);
     const openLink = vi.fn(async () => undefined);

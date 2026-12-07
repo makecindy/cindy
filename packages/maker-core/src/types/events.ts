@@ -95,6 +95,11 @@ export interface AgentErrorEventData {
   isTerminal?: boolean;
   /** Vendor 原始 retry 标记；isTerminal 缺失时也作为兼容 fallback。 */
   willRetry?: boolean;
+  /** Attempt counters from the provider when it reports a bounded retry. */
+  retryAttempt?: number;
+  maxRetries?: number;
+  /** An early capacity notice for presentation, before channel fallback consumes its retry budget. */
+  retryProgressOnly?: true;
   sdkError?: string;
   reason?: string;
   /** 账号用量受限时上游给出的重置时刻(unix ms)；未知时省略。 */

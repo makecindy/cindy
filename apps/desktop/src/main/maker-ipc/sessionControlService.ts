@@ -1,3 +1,4 @@
+import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { formatForwardedRequest, type CapturedAgentRequest } from './forwardedRequest.js';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type {
@@ -11,6 +12,14 @@ import type {
 import { assertTaskActionCurrent, bindTaskActionInput, captureTaskActionGuard, captureTaskActionDeliveryGuard, combineInputGuards, hasTaskActionAuthorization, settleTaskActionInput, type TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
+import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
+import {
+  projectSessionContextWindow,
+  resolveSessionContextWindowBudget,
+  type SessionContextWindowRequest,
+  type SessionContextWindowSource,
+  type SessionContextWindowView,
+} from './sessionContextWindowControl.js';
 
 import type {
   PendingSessionRuntimeMutation,
@@ -74,13 +83,14 @@ export interface SessionRuntimeRouteSource {
   providerDeviceName: string | null;
   accountId?: string | null;
   managedBy?: 'model-group' | 'provider-group' | null;
+  modelGroup?: { id: string; name: string } | null;
 }
 
 export interface SessionRuntimeDetails extends SessionActivitySnapshot {
   permissionMode?: PermissionMode;
   runtimeGeneration: number;
-  baselineProfile: SessionRuntimeProfile;
-  effectiveProfile: SessionRuntimeProfile;
+  baselineProfile: ToolRuntimeProfile<EngineKind>;
+  effectiveProfile: ToolRuntimeProfile<EngineKind>;
   pendingMutation: SessionRuntimePendingProjection | null;
   fallbackEnabled: boolean;
   routeSource?: SessionRuntimeRouteSource;
@@ -90,17 +100,28 @@ export interface SessionRuntimeDetails extends SessionActivitySnapshot {
 export type SessionRuntimeResult =
   { ok: true; runtime: SessionRuntimeDetails } | Failure<'NOT_FOUND'>;
 
-export type SessionRuntimeSetResult =
+export type SessionRuntimeSetResult<Kind extends EngineKind = AgentKind> =
   | {
       ok: true;
       status: 'applied' | 'deferred';
       effectiveBoundary?: 'next_send';
       generation: number;
-      effectiveProfile: SessionRuntimeProfile;
+      effectiveProfile: ToolRuntimeProfile<Kind>;
       pendingMutation: SessionRuntimePendingProjection | null;
       permissionMode?: PermissionMode;
+      modelGroup?: string;
+      /** model_group=null：是否真的解除了智能路由托管（false = 本来就没有托管）。 */
+      detached?: boolean;
     }
   | Failure<'NOT_FOUND' | 'CONFLICT' | 'INVALID_ARGS' | 'ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | 'INTERNAL'>;
+
+export type SessionContextWindowResult =
+  | { ok: true; contextWindow: SessionContextWindowView }
+  | Failure<'NOT_FOUND' | 'UNSUPPORTED_CAPABILITY'>;
+
+export type SessionContextWindowSetResult =
+  | { ok: true; changed: boolean; effectiveBoundary: 'next_send'; contextWindow: SessionContextWindowView }
+  | Failure<'NOT_FOUND' | 'UNSUPPORTED_CAPABILITY' | 'INVALID_ARGS'>;
 
 export interface SessionControlLiveSession {
   agentKind: EngineKind;
@@ -113,6 +134,8 @@ export interface SessionControlLiveSession {
   getTurnGeneration(): number;
   requestGracefulStop(): Promise<SessionGracefulStopResult>;
   getTurnControlSnapshot(): SessionTurnControlSnapshot;
+  /** 运行期用量快照；只读其中的工作窗口（get_session_context_window 以实际生效的值为准）。 */
+  getUsageSnapshot?(): { contextWindow: number };
 }
 
 export interface SessionSteerTurnIdentity {
@@ -133,6 +156,7 @@ export type SessionControlRemoteSteerSender =
       kind: 'session';
       senderSessionId: string;
       senderSessionTitle?: string;
+      senderMessageClientId?: string;
       autoReviewUserText: AgentRequestReceipt | string;
     }
   | {
@@ -167,16 +191,34 @@ export interface SessionControlServiceDeps {
     beforeMutation?: () => Promise<void>;
     /** Host-only: keep/replace model-group binding when switching via a model group. */
     preserveModelGroupBinding?: boolean;
+    builtinSourceOnly?: true;
     patch: {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
+      modelGroup?: string;
       providerId?: string | null;
       effort?: Effort | null;
       fastMode?: boolean | 'ultrafast';
       permissionMode?: PermissionMode;
     };
-  }): Promise<SessionRuntimeSetResult>;
+  }): Promise<SessionRuntimeSetResult<EngineKind>>;
+  /**
+   * 退出任务的智能路由托管（与任务里「退出智能路由」同一条：取消待生效的路由选择并解除绑定，
+   * 保留当前模型与来源）。返回是否真的解除了什么。Desktop 与 Node Host 都必须接入。
+   */
+  detachSessionModelGroup(sessionId: string, beforeMutation: () => Promise<void>): Promise<boolean>;
+  /**
+   * 任务窗口档位的事实（与上下文圆环浮层同一份权威边界）；null = 解不出路由（工具报不支持）。
+   * Desktop 与 Node Host 都必须接入。
+   */
+  readSessionContextWindow(sessionId: string): Promise<SessionContextWindowSource | null>;
+  /** 与浮层同一条写入链路（review 锁 + 落库 + 运行时应用）。 */
+  commitSessionContextWindowBudget(params: {
+    sessionId: string;
+    budget: number | null;
+    beforeMutation: () => Promise<void>;
+  }): Promise<void>;
   assertExternalInputAllowed(sessionId: string): Promise<void>;
   createQueuedMessage(params: {
     targetSessionId: string;
@@ -229,6 +271,53 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
     return (await deps.sessionExists(sessionId))
       ? null
       : { ok: false, errorCode: 'NOT_FOUND', message: `session ${sessionId} not found` };
+  }
+
+  async function getSessionContextWindow(params: {
+    targetSessionId: string;
+  }): Promise<SessionContextWindowResult> {
+    const missing = await ensureTarget(params.targetSessionId);
+    if (missing) return missing;
+    if (await deps.isPluginEngineTask(params.targetSessionId)) {
+      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+        message: 'This task runs on a plugin engine, whose context window is managed by the plugin.' };
+    }
+    const source = await deps.readSessionContextWindow(params.targetSessionId);
+    if (!source) {
+      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'This task has no model route with a context window yet.' };
+    }
+    const runtimeWindow = deps.getLiveSession(params.targetSessionId)?.getUsageSnapshot?.().contextWindow;
+    return { ok: true, contextWindow: projectSessionContextWindow(
+      runtimeWindow === undefined ? source : { ...source, runtimeWindow },
+    ) };
+  }
+
+  async function setSessionContextWindow(params: {
+    targetSessionId: string;
+    window: SessionContextWindowRequest;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionContextWindowSetResult> {
+    const beforeMutation = combineInputGuards(params.beforeMutation, assertTaskActionCurrent) ?? (async () => {});
+    const read = await getSessionContextWindow({ targetSessionId: params.targetSessionId });
+    if (!read.ok) return read;
+    const resolved = resolveSessionContextWindowBudget(read.contextWindow, params.window);
+    if (!resolved.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: resolved.message };
+    await beforeMutation();
+    if (resolved.budget === read.contextWindow.budget) {
+      return { ok: true, changed: false, effectiveBoundary: 'next_send', contextWindow: read.contextWindow };
+    }
+    await deps.commitSessionContextWindowBudget({
+      sessionId: params.targetSessionId,
+      budget: resolved.budget,
+      beforeMutation,
+    });
+    const after = await getSessionContextWindow({ targetSessionId: params.targetSessionId });
+    return {
+      ok: true,
+      changed: true,
+      effectiveBoundary: 'next_send',
+      contextWindow: after.ok ? after.contextWindow : read.contextWindow,
+    };
   }
 
   return {
@@ -580,39 +669,74 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       };
     },
 
+    getSessionContextWindow,
+    setSessionContextWindow,
+
     async setSessionRuntime(params: {
       targetSessionId: string;
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
       preserveModelGroupBinding?: boolean;
+      builtinSourceOnly?: true;
       patch: {
         harness?: AgentKind;
         agentDeviceId?: string | null;
         model?: string;
+        /** null = 退出智能路由托管（只能单独提交）。 */
+        modelGroup?: string | null;
         providerId?: string | null;
         effort?: Effort | null;
         fastMode?: boolean | 'ultrafast';
         permissionMode?: PermissionMode;
       };
-    }): Promise<SessionRuntimeSetResult> {
+    }): Promise<SessionRuntimeSetResult<EngineKind>> {
       const missing = await ensureTarget(params.targetSessionId);
       if (params.beforeMutation) await params.beforeMutation();
       if (missing) return missing;
-      // Plugin-engine tasks have no catalog runtime profile: say so instead of reporting the task missing (#14179).
-      if (await deps.isPluginEngineTask(params.targetSessionId)) {
+      if (params.patch.modelGroup === null) {
+        const { modelGroup: _detach, ...rest } = params.patch;
+        void _detach;
+        if (Object.keys(rest).length > 0) {
+          return { ok: false, errorCode: 'INVALID_ARGS', message: 'model_group=null (leave smart routing) must be sent on its own.' };
+        }
+        const plugin = deps.getPluginCaller?.();
+        const beforeMutation = combineInputGuards(params.beforeMutation, assertTaskActionCurrent, plugin && (async () => plugin.assertCurrent()));
+        const conflict = new Error('Runtime generation changed; read it again before retrying.');
+        let detached: boolean;
+        try {
+          detached = await deps.detachSessionModelGroup(params.targetSessionId, async () => {
+            const before = await deps.getSessionRuntimeDetails(params.targetSessionId);
+            await beforeMutation?.();
+            if (params.expectedGeneration !== undefined && before.runtimeGeneration !== params.expectedGeneration) throw conflict;
+          });
+        } catch (error) {
+          if (error !== conflict) throw error;
+          return { ok: false, errorCode: 'CONFLICT', message: conflict.message };
+        }
+        const after = await deps.getSessionRuntimeDetails(params.targetSessionId);
+        return { ok: true, status: 'applied', generation: after.runtimeGeneration,
+          effectiveProfile: after.effectiveProfile, pendingMutation: after.pendingMutation, detached };
+      }
+      // Plugin-engine tasks have no catalog runtime profile for in-place model/axis/permission changes (#14179),
+      // but switching off the plugin engine onto an explicit built-in harness or custom route (model_group) is supported.
+      const switchesOffPluginEngine = !params.builtinSourceOnly && params.patch.permissionMode === undefined
+        && (params.patch.harness !== undefined || (typeof params.patch.modelGroup === 'string' && params.patch.modelGroup.trim().length > 0));
+      if (!switchesOffPluginEngine && await deps.isPluginEngineTask(params.targetSessionId)) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
           message: 'This task runs on a plugin engine; set_session_runtime cannot change it. Change its model in the task\'s model picker.' };
       }
-      if (params.patch.permissionMode !== undefined) {
+      // model_group=null 已在上面单独处理；其余路径只会带具体路由 id。
+      const runtimeParams = { ...params, patch: params.patch as Omit<typeof params.patch, 'modelGroup'> & { modelGroup?: string } };
+      if (runtimeParams.patch.permissionMode !== undefined) {
         if (hasTaskActionAuthorization(params.targetSessionId)) {
           return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
             message: 'An admitted task cannot change its own permission mode, including in a mixed runtime patch.' };
         }
         if (!deps.setSessionPermissionMode) return { ok: false, errorCode: 'INVALID_ARGS', message: 'Permission control is unavailable.' };
         const beforeMutation = combineInputGuards(params.beforeMutation, assertTaskActionCurrent);
-        const { permissionMode, ...runtimePatch } = params.patch;
+        const { permissionMode, ...runtimePatch } = runtimeParams.patch;
         const hasRuntimePatch = Object.keys(runtimePatch).length > 0;
-        let result: SessionRuntimeSetResult;
+        let result: SessionRuntimeSetResult<EngineKind>;
         if (hasRuntimePatch) {
           const live = deps.getLiveSession(params.targetSessionId);
           if (live && (!live.capabilities.permissionModes?.some(mode => mode.id === permissionMode) ||
@@ -620,7 +744,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
             return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
               message: `The live ${live.agentKind} session does not support permission mode '${permissionMode}'. Runtime settings were not changed.` };
           }
-          result = await deps.setSessionRuntime({ ...params, patch: runtimePatch, beforeMutation });
+          result = await deps.setSessionRuntime({ ...runtimeParams, patch: runtimePatch, beforeMutation });
         } else {
           const details = await deps.getSessionRuntimeDetails(params.targetSessionId);
           await beforeMutation?.();
@@ -647,7 +771,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
         }
         return { ...result, permissionMode };
       }
-      return deps.setSessionRuntime({ ...params,
+      return deps.setSessionRuntime({ ...runtimeParams,
         beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent),
       });
     },
@@ -726,6 +850,8 @@ export function sessionQueueOriginForDispatcher(params: {
   dispatcherSessionId?: string;
   /** 来源会话当前标题快照；缺失时接收方 renderer 回退实时查询或通用文案。 */
   dispatcherSessionTitle?: string | null;
+  /** 来源会话发出这条消息所在对话的锚点消息 clientId（仅用于点击定位）。 */
+  dispatcherMessageClientId?: string | null;
   /** 来源会话所属伙伴；有则接收方标签显示「由伙伴「X」发送」。 */
   dispatcherBot?: { id: string; name: string } | null;
   message: string;
@@ -736,9 +862,11 @@ export function sessionQueueOriginForDispatcher(params: {
   if (params.explicitOrigin) return params.explicitOrigin;
   if (!params.dispatcherSessionId) return undefined;
   const senderSessionTitle = params.dispatcherSessionTitle?.trim();
+  const senderMessageClientId = sanitizeSourceMessageClientId(params.dispatcherMessageClientId);
   return {
     kind: 'session',
     senderSessionId: params.dispatcherSessionId,
+    ...(senderMessageClientId ? { senderMessageClientId } : {}),
     displayText: params.message,
     ...(senderSessionTitle ? { senderSessionTitle } : {}),
     ...(params.dispatcherBot

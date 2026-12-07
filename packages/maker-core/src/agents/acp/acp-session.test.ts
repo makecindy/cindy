@@ -66,6 +66,7 @@ import { AcpUpdateTranslator } from './translator.js';
 import {
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
+  LOCAL_AGENT_CLIENT,
   TurnPermissionPolicyUnsupportedError,
   type AgentSessionHandle,
   type SendOptions,
@@ -189,14 +190,49 @@ function createFakeAgent(options: FakeAgentOptions = {}) {
         toClient({ jsonrpc: '2.0', id, method: 'elicitation/create', params: { sessionId: 'sess-1', ...params } });
       });
     },
-    exit() {
+    exit(info: AcpTransportClosed = { reason: 'peer-exited', detail: 'exit code 1' }) {
       closed = true;
-      for (const listener of [...closeListeners]) listener({ reason: 'peer-exited', detail: 'exit code 1' });
+      for (const listener of [...closeListeners]) listener(info);
     },
   };
 }
 
 type FakeAgent = ReturnType<typeof createFakeAgent>;
+
+const applicationTools: Partial<OpenAcpSessionOptions> = {
+  hostToolsOnly: { mcpName: 'hhh', storageDirectory: '/app-state' },
+  mcpServers: [{ type: 'http', name: 'hhh', url: 'http://127.0.0.1:4711/mcp/hhh', headers: [] }],
+};
+
+describe('ACP application tool restrictions', () => {
+  it('closes an endpoint that did not acknowledge the restricted session', async () => {
+    const endpoint = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    await expect(open(endpoint, applicationTools)).rejects.toThrow('ACP_HOST_TOOLS_ONLY_UNCONFIRMED');
+    expect(endpoint.closedByClient).toBe(true);
+  });
+
+  it('denies non-application permissions and stops on a reported native tool', async () => {
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const { session, events, ended } = await open(endpoint, applicationTools);
+    await session.send({ type: 'user', content: 'App task' });
+    await vi.waitFor(() => expect(endpoint.prompts).toHaveLength(1));
+    const permission = await endpoint.requestPermission({
+      toolCall: { toolCallId: 'native', name: 'Bash', title: 'mcp:hhh:look_up' },
+      options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
+    });
+    expect(permission).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } });
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'app', name: 'mcp:hhh:look_up', status: 'in_progress' });
+    endpoint.update({ sessionUpdate: 'tool_call_update', toolCallId: 'app', status: 'completed' });
+    expect(endpoint.closedByClient).toBe(false);
+    endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'native', name: 'Bash', status: 'in_progress' });
+    await ended;
+    expect(endpoint.closedByClient).toBe(true);
+    expect(events.some(event => JSON.stringify(event).includes('ACP_HOST_TOOLS_ONLY_VIOLATION'))).toBe(true);
+  });
+});
 
 async function open(agent: FakeAgent, extra: Partial<OpenAcpSessionOptions> = {}): Promise<{ session: AcpSession; events: AgentEvent[]; ended: Promise<void> }> {
   const session = await openAcpSession({
@@ -276,6 +312,23 @@ describe('ACP line decoder (host stdout chunks)', () => {
   it('rejects a runaway line instead of buffering without bound', () => {
     const decoder = new AcpLineDecoder(() => {}, 8);
     expect(() => decoder.push('0123456789')).toThrow(AcpLineTooLongError);
+  });
+
+  // The decoder defers joining newline-free chunks (a multi-MB line used to be
+  // rescanned once per pipe chunk). The limit must still apply to the line's
+  // accumulated length, and deferred parts must join in order once it ends.
+  it('applies the limit to a line split over chunks and joins deferred chunks in order', () => {
+    const lines: string[] = [];
+    const decoder = new AcpLineDecoder((line) => lines.push(line), 8);
+    decoder.push('{"a"');
+    decoder.push(':1}');
+    decoder.push('\n{"b"');
+    decoder.push(':2}');
+    decoder.flush();
+    expect(lines).toEqual(['{"a":1}', '{"b":2}']);
+    decoder.push('0123');
+    decoder.push('4567');
+    expect(() => decoder.push('89')).toThrow(AcpLineTooLongError);
   });
 });
 
@@ -645,6 +698,39 @@ describe('openAcpSession handshake', () => {
     expect(agent.closedByClient).toBe(true);
   });
 
+  // #14989, unit: startup has no published session to map its close event. Interrupt the
+  // actual adapter during each pending startup RPC; ordinary exit 0 must remain generic.
+  it.each(['initialize', 'session/new', 'session/set_config_option', 'session/load', 'effort'])(
+    'preserves confirmed update attribution during startup %s', async stage => {
+      const method = stage === 'effort' ? 'session/set_config_option' : stage;
+      for (const update of [false, true]) {
+        const entered = deferred<void>();
+        const agent = createFakeAgent({
+          agentCapabilities: { loadSession: true },
+          configOptions: [
+            { id: 'model', name: 'Model', category: 'model', type: 'select',
+              currentValue: 'old', options: [{ value: 'old', name: 'Old' }, { value: 'next', name: 'Next' }] },
+            { id: 'thinking', name: 'Thinking', category: 'thought_level', type: 'select',
+              currentValue: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+          ],
+          handlers: { [method]: () => { entered.resolve(); return new Promise(() => {}); } },
+        });
+        const pending = createAcpAgent(() => agent.transport).startSession({
+          workingDir: '/w', model: stage === 'effort' ? 'old' : 'next', providerId: 'acp-plugin:fixture:engine',
+          ...(stage === 'effort' ? { effort: 'high' as const } : {}),
+          ...(method === 'session/load' ? { resumeSessionId: 'existing' } : {}),
+        }).catch((error: unknown) => error);
+        await entered.promise;
+        agent.exit({ reason: 'peer-exited', detail: 'exit 0', ...(update ? { hostStopReason: 'plugin-update' as const } : {}) });
+        const failure = await pending;
+        expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+        expect((failure as Error).message).toBe(update
+          ? 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.'
+          : 'ACP agent ended (peer-exited: exit 0)');
+      }
+    },
+  );
+
   it('closes transport eagerly and wraps AcpNetworkError in AgentStartupStoppedError on AcpAgent.startSession', async () => {
     const agent = createFakeAgent({
       handlers: {
@@ -900,6 +986,29 @@ describe('AcpSession turns', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // #15870: a sparse update can change only the kind or locations. Each change must
+  // refresh exactly one existing step even when no raw input ever arrives.
+  it('refreshes a running tool when only its ACP kind or locations arrive', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'read the fixture' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const title = 'File ../../fixtures/example.js';
+    const locations = [{ path: '../../fixtures/example.js' }];
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title });
+    for (const update of [{ kind: 'read' }, { locations }, { locations }, { locations: [] }, { locations: [] }, { status: 'completed' }]) {
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', ...update });
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    expect(events.filter(event => event.type === 'tool_use').map(event => event.data)).toMatchObject([
+      { toolUseId: 'read', toolName: title },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read' },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: locations },
+      { toolUseId: 'read', acpInputPatch: true, acpKind: 'read', acpLocations: [] },
+    ]);
   });
 
   it('streams thinking, text segments and tool calls in the shapes the built-in engines use', async () => {
@@ -2080,6 +2189,23 @@ describe('AcpSession stop and failure', () => {
     await expect(session.send({ type: 'user', content: 'again' })).rejects.toThrow('closed');
   });
 
+  // #14989 · unit: exit codes do not identify an update. Exercise the public session with a
+  // pending prompt: only explicit Host context may change the explanation; keep continuation reason.
+  it.each([false, true])('explains an update interruption only with Host stop context (%s)', async (update) => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.exit({ reason: 'peer-exited', detail: 'exit 0', ...(update ? { hostStopReason: 'plugin-update' as const } : {}) });
+    await ended;
+    expect(events.at(-1)).toMatchObject({ type: 'error', data: {
+      isTerminal: true, reason: 'acp-agent-exited',
+      message: update
+        ? 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.'
+        : 'The agent process ended unexpectedly.',
+    } });
+  });
+
   // 测试价值：AcpAgent.startSession 发出的 session/new 是否带 ACP `systemPrompt`。依据 #13515：远程供应商与
   // 分享供应商的插件引擎任务收不到用户的自定义提示词。托管任务的 `userPrompt` 是任务所在电脑随任务发来的
   // （remote-agent 启动参数，见 mirror.test.ts），不是执行端自己的设置，所以同账号与受邀者都要带上；
@@ -2452,6 +2578,97 @@ describe('AcpSession agent modes', () => {
     // Full access is Cindy's own answer to permission requests; the agent keeps its mode.
     await session.setPermissionMode('bypassPermissions');
     expect(modeChanges(agent)).toEqual(['accept-edits', 'plan', 'default']);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：openAcpSession + Session.setPermissionMode('auto' / 'ask') 面对未宣告自有 `auto` 模式的外部 ACP 引擎（含仅报 default/accept-edits/plan 或完全不报 mode 选项）时，仍在 capabilities.permissionModes 提供 `auto`，切到 `auto` 时将对端从 plan/accept-edits 切回 default 以交由 Cindy Auto-Review 裁决，且 `Session` 接受 `ask` ↔ `default` 等价切换而不抛 NotSupportedError。
+  // - 规则依据：2026-12-04 真实故障复盘（外部 IM 群切到远程 ACP 引擎后触发 `followImProject(permissionMode='auto')` 被 Session.assertPermissionModeSupported 拦死并误报模型不可用）。
+  // - 现有覆盖缺口：此前用例只覆盖了引擎自身宣告 `auto` 且直接调 AcpSession handle 的场景，未覆盖未宣告 `auto` 与经由 Session 外层校验的路径。
+  // - 最小失败输入与 tier：unit，ACP 仅上报 `[default, accept-edits, plan]` 或不报 mode 选项，经 Session 调用 `setPermissionMode('auto')` 与 `setPermissionMode('ask')`。
+  it('offers Cindy auto mode when an ACP agent omits auto, switches agent back to default, and accepts ask via Session', async () => {
+    const noAutoOptions = [
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'accept-edits',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ];
+    let currentMode = 'accept-edits';
+    const agent = createFakeAgent({
+      configOptions: noAutoOptions,
+      handlers: {
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'mode' && typeof value === 'string') currentMode = value;
+          return {
+            configOptions: noAutoOptions.map((opt) => (opt.id === 'mode' ? { ...opt, currentValue: currentMode } : opt)),
+          };
+        },
+      },
+    });
+    const review = vi.fn<AutoReviewDelegate>(async () => ({ verdict: 'allow', reason: 'safe command' }));
+    const { session: handle } = await open(agent, { reviewAutoPermissionAction: review });
+    expect(handle.capabilities.permissionModes.map((mode) => mode.id)).toEqual([
+      'default', 'acceptEdits', 'auto', 'plan', 'bypassPermissions',
+    ]);
+
+    const wrapped = new Session({
+      id: 'acp-no-auto-wrapped',
+      workDir: '/w',
+      agentKind: 'acp',
+      handle,
+      logger: silentLogger,
+      capabilities: handle.capabilities,
+      turnStallMs: 0,
+    });
+    await wrapped.setPermissionMode('auto');
+    expect(modeChanges(agent)).toEqual(['default']);
+    await wrapped.send({ type: 'user', content: 'run dry-run deploy check' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const answer = await agent.requestPermission({
+      toolCall: { toolCallId: 't-auto', title: 'Run deploy dry-run', kind: 'execute', rawInput: { command: 'npm run deploy -- --dry-run' } },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(wrapped.isTurnRunning()).toBe(false));
+
+    // Canonical 'ask' maps to the agent's 'default' mode through Session without throwing NotSupportedError.
+    await wrapped.setPermissionMode('plan');
+    await wrapped.setPermissionMode('ask');
+    expect(modeChanges(agent)).toEqual(['default', 'plan', 'default']);
+    expect(wrapped.stablePermissionModeState?.mode).toBe('ask');
+    await wrapped.close();
+
+    // An ACP agent with no mode config option at all still offers ask / auto / bypassPermissions.
+    const plainAgent = createFakeAgent({ configOptions: [] });
+    const { session: plain } = await open(plainAgent);
+    expect(plain.capabilities.permissionModes.map((mode) => mode.id)).toEqual(['ask', 'auto', 'bypassPermissions']);
+    await plain.close();
+  });
+
+  // PR #15535, unit: startup and live permission changes must reject Auto-review when the
+  // ACP agent reports plan but no safe target mode. The previous test covers the safe fallback.
+  it('rejects auto-review when the agent cannot leave plan in a compatible mode', async () => {
+    const planOnlyFallback = [{
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'plan',
+      options: [{ value: 'build', name: 'Build' }, { value: 'plan', name: 'Plan' }],
+    }];
+    const agent = createFakeAgent({ configOptions: planOnlyFallback });
+    const { session: handle } = await open(agent);
+    try {
+      expect(handle.capabilities.permissionModes.map((mode) => mode.id)).toEqual(['plan', 'bypassPermissions']);
+      await expect(handle.setPermissionMode('auto')).rejects.toThrow("permissionMode='auto'");
+      expect(handle.getPlanMode()).toBe(true);
+      expect(modeChanges(agent)).toEqual([]);
+    } finally {
+      await handle.close();
+    }
+    await expect(open(createFakeAgent({ configOptions: planOnlyFallback }), { permissionMode: 'auto' }))
+      .rejects.toThrow("permissionMode='auto'");
   });
 
   it('applies the stored mode when the task starts and still asks you about permission requests', async () => {
@@ -2835,6 +3052,36 @@ describe('AcpAgent (the acp engine)', () => {
     tunnelUrl: 'http://127.0.0.1:4711/', tunnelToken: 'tunnel-token', mcpServers: ['cindy', 'cindy_memory'],
   };
 
+  // Restricted application starts use the regular endpoint, with the app MCP as the only tool source.
+  it.each(['session/new', 'session/resume', 'session/load'])('binds only the application server on %s', async method => {
+    const connected = vi.fn();
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, loadSession: true,
+        ...(method === 'session/resume' ? { sessionCapabilities: { resume: {} } } : {}) },
+      handlers: { [method]: () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger, clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async (_key, options) => { connected(options); return endpoint.transport; } },
+    });
+    const mcp = { type: 'http', name: 'hhh', url: 'http://127.0.0.1:4711/mcp/hhh', headers: [{ name: 'Authorization', value: 'Bearer tunnel-token' }] };
+    const handle = await engine.startSession({
+      workingDir: '/shadow/p', model: '', providerId: 'acp-plugin:dsh-acp:dsh',
+      deviceHosted: { ...hosted, mcpServers: ['hhh'] },
+      [LOCAL_AGENT_CLIENT]: { mcpName: 'hhh', hostToolsOnly: true, storageDirectory: '/app-state', url: mcp.url, token: 'tunnel-token' },
+      ...(method === 'session/new' ? {} : { resumeSessionId: 'sess-1' }),
+    });
+    try {
+      expect(connected).toHaveBeenCalledWith({ remoteWorkspace: true, hostToolsOnly: true });
+      expect(endpoint.sent.find(message => message.method === method)?.params).toMatchObject({
+        mcpServers: [mcp], _meta: { cindy: { hostToolsOnly: true, storageDirectory: '/app-state' } },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('runs a task of another computer with its own tools off and every tool coming through the task tunnel', async () => {
     const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
     const connected: unknown[] = [];
@@ -2874,6 +3121,16 @@ describe('AcpAgent (the acp engine)', () => {
     });
     expect(connected).toEqual([{ remoteWorkspace: true }, { remoteWorkspace: true, guestWorkspace: true }]);
     expect(prepared).not.toHaveBeenCalled();
+
+    // Local sessions pass sessionId to endpoints.connect so the host process monitor can label the ACP tree.
+    await engine.startSession({
+      workingDir: '/local/p', model: '', providerId: 'acp-plugin:dsh-acp:dsh', sessionId: 'local-sess-42',
+    });
+    expect(connected).toEqual([
+      { remoteWorkspace: true },
+      { remoteWorkspace: true, guestWorkspace: true },
+      { sessionId: 'local-sess-42' },
+    ]);
   });
 
   // Review (#12294, P1)：托管任务与内置引擎一致，附任务所在电脑带来的花名册快照（隧道提供 cindy 时），不读本机花名册，
@@ -5847,6 +6104,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: state !== 'HTTP unsupported' } } });
       const connect = vi.fn(async () => agent.transport);
       const dispose = vi.fn();
+      const closeInstance = vi.fn();
       const engine = new AcpAgent({
         auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
         runtimeConfig: {}, logger: silentLogger, binaryPath: '', clientInfo: { name: 'cindy', version: 'test' },
@@ -5854,7 +6112,11 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
         preparePiExtraSpawnConfig: async () => {
           if (state === 'bridge throws') throw new Error('bridge down');
           const names = state === 'missing descriptor' ? ['cindy_orca'] : ['cindy_orca', 'orca_worker_bridge'];
-          return { disposeSessionCtx: dispose, mcpBridge: { token: 'fixture', servers: names.map(name => ({ name, url: 'http://127.0.0.1:1/mcp/' + name })) } };
+          return {
+            disposeSessionCtx: dispose,
+            closeSessionInstance: closeInstance,
+            mcpBridge: { token: 'fixture', servers: names.map(name => ({ name, url: 'http://127.0.0.1:1/mcp/' + name })) },
+          };
         },
       });
       const opts = { workingDir: '/repo', model: '', providerId: 'acp-plugin:example:example' };
@@ -5871,6 +6133,7 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
         const err = await engine.startSession({ ...opts, vendorOptions: { orcaRole: 'worker' } }).catch(error => error);
         expect(err.cause.message).toContain('orca_worker_bridge');
         expect(agent.closedByClient).toBe(true);
+        expect(closeInstance).toHaveBeenCalledOnce();
         expect(dispose).toHaveBeenCalledOnce();
         expect(agent.methods()).not.toContain('session/new');
       }
@@ -5993,10 +6256,12 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       getIndex: async () => '# Memory Index\n- user_pr-follow-preferences.md: never merge /pr automatically',
     }));
     const getProjectMemoryDirectory = vi.fn(() => undefined as string | undefined);
-    const fakeMemory = { getStore, getProjectMemoryDirectory } as unknown as NonNullable<ConstructorParameters<typeof AcpAgent>[0]['makerMemory']>;
+    const isEnabled = vi.fn(() => true);
+    const fakeMemory = { getStore, getProjectMemoryDirectory, isEnabled } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
 
     // 1. Local ACP task with accepted cindy_memory MCP gets both rules and defused index on first prompt only.
-    const localAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const memoryEndpoint = () => createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    let localAgent = memoryEndpoint();
     const localEngine = new AcpAgent({
       auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
       runtimeConfig: {},
@@ -6005,15 +6270,14 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
       clientInfo: { name: 'cindy', version: 'test' },
       makerMemory: fakeMemory,
       endpoints: { connect: async () => localAgent.transport },
-      preparePiExtraSpawnConfig: async () => ({
-        mcpBridge: { token: 't', servers: [{ name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' }] },
+      preparePiExtraSpawnConfig: async (_providers, ctx) => ({
+        mcpBridge: { token: 't', servers: ctx?.memoryEnabled ? [{ name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' }] : [] },
       }),
     });
     const localSession = await localEngine.startSession({
       workingDir: '/work/repo',
       model: '',
       providerId: 'acp-plugin:agy:agy',
-      makerMemoryEnabled: true,
     });
     await localSession.send({ type: 'user', content: 'check PR status' });
     await vi.waitFor(() => expect(localAgent.prompts).toHaveLength(1));
@@ -6025,6 +6289,22 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     expect(localUserMsg).toEqual({ type: 'text', text: 'check PR status' });
     localAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await localSession.close();
+
+    // The controller omits its own setting. Read the task computer's current switch on each start.
+    expect(isEnabled).toHaveBeenCalled();
+    getStore.mockClear();
+    isEnabled.mockReturnValue(false);
+    localAgent = memoryEndpoint();
+    const switchedOff = await localEngine.startSession({ workingDir: '/work/repo', model: '', providerId: 'acp-plugin:agy:agy' });
+    expect(getStore).not.toHaveBeenCalled();
+    await switchedOff.close();
+    isEnabled.mockReturnValue(true);
+    localAgent = memoryEndpoint();
+    const optedOut = await localEngine.startSession({
+      workingDir: '/work/repo', model: '', providerId: 'acp-plugin:agy:agy', makerMemoryEnabled: false,
+    });
+    expect(getStore).not.toHaveBeenCalled();
+    await optedOut.close();
 
     // 2. When cindy_memory MCP is not accepted, rules referencing MCP tools are omitted while index still reaches the agent.
     const noMcpAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: false } } });
@@ -6635,6 +6915,368 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 `openAcpSession` 驱动真实 `AcpSession.decidePermission`，验证
+  //   permissionGate turnId 缺失/错配、Auto-Review block（模型自由文本与固定 policyReason）、
+  //   确认超时、无确认处理器以及用户显式拒绝时，拒绝仍保持 fail-closed，但用户侧会看到
+  //   可解释的 `tool_use` + 失败 `tool_result_full` / 诊断 notice，主日志在 INFO/WARN 级别
+  //   留痕且不泄露对端自由文本。同调用的迟到结果不得新增工具卡或覆盖宿主失败原因。
+  // - Bug／规则依据：内部反馈（ACP 插件引擎调用 cindy_helper 工具被拒批时前端无卡片、无提示、
+  //   主日志无记录，引擎侧把 reject_once 压成 "user denied permission"）；
+  //   对齐 Codex `MCP_APPROVAL_*` 诊断契约与 log-upload-and-redaction 脱敏边界。
+  //   PR #15713 的评审复现了日志字段泄漏和已拒批调用跨回合重新出现的问题。
+  // - 现有覆盖缺口：acp-session.test 此前未覆盖 permissionGate turnId 错配，也未断言
+  //   Auto-Review block / 系统拒批会发出可观察的失败工具结果、notice 或 INFO/WARN 日志。
+  // - 最小失败输入：带 permissionGate 的会话收到缺/错 turnId 的 `session/request_permission`，
+  //   或 auto 档收到被 reviewer block 的 MCP `session/request_permission` 后引擎直接 `end_turn`。
+  //   权限请求夹带任意标识／名称文本，或在 `end_turn` 后补发同一 ID 的失败更新。
+  // - tier：unit（内存假 ACP 对端与 spy logger，无子进程或网络）。
+  it('leaves a visible failed tool row, notice, and redacted warn log when permissionGate turnId is missing or mismatched', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-gate-mismatch-'));
+    try {
+      const gateInit = (): AcpRecord => ({
+        protocolVersion: 1,
+        agentCapabilities: { mcpCapabilities: { http: true } },
+        authMethods: [],
+        _meta: { permissionGate: { supported: true } },
+      });
+      const logger = {
+        trace: vi.fn(),
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        fatal: vi.fn(),
+        child: () => logger,
+      };
+      const agent = createFakeAgent({ handlers: { initialize: gateInit } });
+      const { session, events } = await open(agent, {
+        cwd: dir,
+        permissionMode: 'auto',
+        logger,
+        mcpServers: [
+          { type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp/cindy_helper', headers: [] },
+        ],
+      });
+
+      await session.send({ type: 'user', content: 'Send a note to the other project task' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      const toolCallId = 'gate-missing-/private/request-id';
+      // Missing turnId during an active turn -> rejected fail-closed, yet leaves visible trace & warn log.
+      const missingTurnId = await agent.requestPermission({
+        toolCall: {
+          toolCallId,
+          title: 'mcp__cindy_helper__private tool text',
+          kind: 'private kind text',
+          rawInput: { name: 'send_to_session', args: { target_session_id: 'other-proj', message: 'TOP_SECRET_MSG' } },
+        },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(missingTurnId).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+
+      // Agent immediately ends the turn without sending a tool_call_update(failed).
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+      const toolUses = events.filter((e) => e.type === 'tool_use');
+      expect(toolUses).toHaveLength(1);
+      expect(toolUses[0]!.data).toMatchObject({ toolUseId: toolCallId });
+
+      const failedResult = events.find((e) => e.type === 'tool_result_full' && (e.data as AcpRecord).toolUseId === toolCallId);
+      expect(failedResult?.data).toMatchObject({
+        toolUseId: toolCallId,
+        isError: true,
+        fullText: expect.stringContaining('Cindy could not approve this tool call'),
+      });
+      expect(events.some((e) => e.type === 'tool_result' && (e.data as AcpRecord).summary === 'failed')).toBe(true);
+      expect(events.some((e) =>
+        e.type === 'error'
+        && (e.data as AcpRecord).isTerminal === false
+        && String((e.data as AcpRecord).message).startsWith('[MCP_APPROVAL_CONFIRMATION_UNAVAILABLE]'),
+      )).toBe(true);
+
+      // Only host-authored denial context can enter logs.
+      expect(logger.warn).toHaveBeenCalledWith(
+        'acp: permission denied',
+        {
+          source: 'system',
+          cause: 'permission-gate-turn-mismatch',
+          hasActiveTurn: true,
+          hasBackgroundPermission: false,
+          hasRequestTurnId: false,
+        },
+      );
+
+      // The peer can report the denial while idle, or repeat it during a later turn.
+      const lateFailure = {
+        sessionUpdate: 'tool_call_update',
+        toolCallId,
+        status: 'failed',
+        rawOutput: 'user denied permission',
+      };
+      agent.update(lateFailure);
+      // After a cancelled turn clears backgroundPermission, a late request logs warn without creating an unsolicited tool card.
+      await session.send({ type: 'user', content: 'Cancel me' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      agent.update(lateFailure);
+      await session.abort();
+      agent.prompts[1]!.settle.resolve({ stopReason: 'cancelled' });
+      await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+      expect(events.filter((e) => e.type === 'tool_use')).toEqual(toolUses);
+      expect(events.filter((e) => e.type === 'tool_result_full')).toEqual([failedResult]);
+
+      const beforeIdleCount = events.length;
+      const idleReply = await agent.requestPermission({
+        toolCall: { toolCallId: 'gate-idle-1', name: 'mcp__cindy_helper__call_tool', rawInput: { secret: 'NO_LEAK' } },
+        options: PERMISSION_OPTIONS,
+        _meta: { permissionGate: { turnId: 'stale-turn-id' } },
+      });
+      expect(idleReply).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(events.slice(beforeIdleCount).some((e) => e.type === 'tool_use')).toBe(false);
+      expect(logger.warn).toHaveBeenCalledWith(
+        'acp: permission denied',
+        expect.objectContaining({
+          cause: 'permission-gate-no-active-turn',
+          hasActiveTurn: false,
+          hasRequestTurnId: true,
+        }),
+      );
+
+      await session.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #16048: drive the host permission gate with a synthetic MCP call and an in-memory
+  // peer. A sibling failure is not another permission denial, and end_turn and cancelled
+  // must retain their own status even if the peer never explains the denial.
+  it.each([
+    { stopReason: 'end_turn', answer: '', userStopped: false },
+    { stopReason: 'cancelled', answer: '', userStopped: false },
+    { stopReason: 'end_turn', answer: 'I can finish the read-only portion.', userStopped: false },
+    { stopReason: 'cancelled', answer: '', userStopped: true },
+    { stopReason: 'end_turn', answer: 'The preview is ready.', userStopped: false, beforePermission: true },
+  ])('ends a rejected ACP prompt with an explanation ($stopReason, "$answer", user stop=$userStopped)', async ({ stopReason, answer, userStopped, beforePermission }) => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const reason = 'This simulated write exceeds the requested scope.';
+    const review = vi.fn(async () => ({ verdict: 'block' as const, reason }));
+    const { session, events } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: review,
+      mcpServers: [{ type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    });
+    try {
+      await session.send({ type: 'user', content: 'Preview the task.' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'tool_call', toolCallId: 'parallel-read', status: 'in_progress' });
+      if (beforePermission) agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
+      const reply = await agent.requestPermission({
+        toolCall: { toolCallId: 'preview', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(reply).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(review).toHaveBeenCalledTimes(1);
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'parallel-read', status: 'failed' });
+      if (answer && !beforePermission) agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer } });
+      if (userStopped) await session.abort();
+      agent.prompts[0]!.settle.resolve({ stopReason });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+      const results = events.filter(e => e.type === 'tool_result_full').map(e => e.data);
+      expect(results).toEqual([
+        expect.objectContaining({ toolUseId: 'preview', isError: true, fullText: expect.stringContaining(reason) }),
+        expect.objectContaining({ toolUseId: 'parallel-read', isError: true, fullText: expect.not.stringContaining(reason) }),
+      ]);
+      expect(events.filter(e => e.type === 'error' && String((e.data as AcpRecord).message)
+        .includes('[MCP_APPROVAL_AUTO_BLOCKED]'))).toHaveLength(1);
+      const expectedText = userStopped ? '' : answer || expect.stringContaining('Cindy Auto-review');
+      expect.soft(events.at(-1)?.data).toMatchObject({
+        status: stopReason === 'cancelled' ? 'cancelled' : 'completed', stopReason, result: expectedText,
+      });
+      expect.soft(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal).map(e => (e.data as AcpRecord).text))
+        .toEqual(userStopped ? [] : [expectedText]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each([
+    {
+      name: 'auto-block-model',
+      mode: 'auto' as const,
+      reviewDecision: { verdict: 'block' as const, reason: 'Cross-project send_to_session SECRET_MODEL_NOTE is outside workspace.' },
+      resolverDecision: null as InteractionDecision | null,
+      expectNoticePrefix: '[MCP_APPROVAL_AUTO_BLOCKED]',
+      expectNoticeContains: 'No user rejection was received.',
+      expectNoticeOmits: 'SECRET_MODEL_NOTE',
+      expectResultContains: 'Cindy Auto-review denied this tool call',
+      expectLogLevel: 'info' as const,
+      expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
+    },
+    {
+      name: 'auto-block-policy',
+      mode: 'auto' as const,
+      reviewDecision: {
+        verdict: 'block' as const,
+        reason: 'Directory permissions changed; retry with the current scope.',
+        hostReason: true as const,
+      },
+      resolverDecision: null as InteractionDecision | null,
+      expectNoticePrefix: '[MCP_APPROVAL_AUTO_BLOCKED]',
+      expectNoticeContains: 'Directory permissions changed; retry with the current scope.',
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: 'Directory permissions changed; retry with the current scope.',
+      expectLogLevel: 'info' as const,
+      expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
+    },
+    {
+      name: 'confirm-timeout',
+      mode: 'ask' as const,
+      reviewDecision: null,
+      resolverDecision: { kind: 'permission' as const, behavior: 'deny' as const, reason: 'interaction_timeout' },
+      expectNoticePrefix: '[MCP_APPROVAL_CONFIRMATION_TIMEOUT]',
+      expectNoticeContains: 'timed out',
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: 'the user did not reject it',
+      expectLogLevel: 'warn' as const,
+      expectCause: 'MCP_APPROVAL_CONFIRMATION_TIMEOUT',
+    },
+    {
+      name: 'confirm-no-resolver',
+      mode: 'ask' as const,
+      reviewDecision: null,
+      resolverDecision: null,
+      expectNoticePrefix: '[MCP_APPROVAL_CONFIRMATION_UNAVAILABLE]',
+      expectNoticeContains: 'No user rejection was received.',
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: 'Cindy could not approve this tool call',
+      expectLogLevel: 'warn' as const,
+      expectCause: 'no-resolver',
+    },
+    {
+      name: 'user-deny',
+      mode: 'ask' as const,
+      reviewDecision: null,
+      resolverDecision: { kind: 'permission' as const, behavior: 'deny' as const },
+      expectNoticePrefix: null,
+      expectNoticeContains: null,
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: 'User denied this tool call via Cindy.',
+      expectLogLevel: 'info' as const,
+      expectCause: 'user-denied',
+    },
+  ])('records explainable failure, notice, and redacted log on permission denial ($name)', async ({
+    mode,
+    reviewDecision,
+    resolverDecision,
+    expectNoticePrefix,
+    expectNoticeContains,
+    expectNoticeOmits,
+    expectResultContains,
+    expectLogLevel,
+    expectCause,
+  }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-deny-trace-'));
+    try {
+      const logger = {
+        trace: vi.fn(),
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        fatal: vi.fn(),
+        child: () => logger,
+      };
+      const agent = createFakeAgent({
+        agentCapabilities: { mcpCapabilities: { http: true } },
+      });
+      const { session, events } = await open(agent, {
+        cwd: dir,
+        permissionMode: mode,
+        logger,
+        mcpServers: [
+          { type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp/cindy_helper', headers: [] },
+        ],
+        ...(reviewDecision
+          ? { reviewAutoPermissionAction: vi.fn(async () => reviewDecision) }
+          : {}),
+      });
+      if (resolverDecision) {
+        session.setInteractionResolver(async () => resolverDecision);
+      }
+
+      await session.send({ type: 'user', content: 'Notify the linked project' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      const outcome = await agent.requestPermission({
+        toolCall: {
+          toolCallId: 'mcp-deny-1',
+          name: 'mcp__cindy_helper__call_tool',
+          rawInput: { name: 'send_to_session', args: { target_session_id: 'p2', message: 'SECRET_ARG_VALUE' } },
+        },
+        options: PERMISSION_OPTIONS,
+      });
+      expect(outcome).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+
+      // Even if the agent ends the turn immediately without sending a tool_call_update(failed),
+      // the rejected tool call is already settled as failed with a truthful reason.
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+      const resultFull = events.find((e) => e.type === 'tool_result_full' && (e.data as AcpRecord).toolUseId === 'mcp-deny-1');
+      expect(resultFull?.data).toMatchObject({
+        toolUseId: 'mcp-deny-1',
+        isError: true,
+        fullText: expect.stringContaining(expectResultContains),
+      });
+      const finalText = events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal);
+      if (mode === 'auto') {
+        expect(finalText).toHaveLength(1);
+        const summary = String((finalText[0]!.data as AcpRecord).text);
+        expect(summary).toContain('Cindy Auto-review');
+        expect(summary).not.toContain('SECRET_MODEL_NOTE');
+        if (reviewDecision?.hostReason) expect(summary).toContain(reviewDecision.reason);
+        expect(events.at(-1)?.data).toMatchObject({ result: summary });
+      } else {
+        expect(finalText).toEqual([]);
+        expect(events.at(-1)?.data).toMatchObject({ result: '' });
+      }
+      const resultSummary = events.find((e) => e.type === 'tool_result');
+      expect(resultSummary?.data).toMatchObject({ summary: 'failed', toolUseIds: ['mcp-deny-1'] });
+
+      const notices = events.filter((e) =>
+        e.type === 'error'
+        && (e.data as AcpRecord).isTerminal === false
+        && String((e.data as AcpRecord).message).includes('[MCP_APPROVAL_'),
+      );
+      if (expectNoticePrefix) {
+        expect(notices).toHaveLength(1);
+        const noticeMsg = String((notices[0]!.data as AcpRecord).message);
+        expect(noticeMsg.startsWith(expectNoticePrefix)).toBe(true);
+        if (expectNoticeContains) expect(noticeMsg).toContain(expectNoticeContains);
+        expect(noticeMsg).not.toContain(expectNoticeOmits);
+      } else {
+        expect(notices).toHaveLength(0);
+      }
+
+      const logFn = logger[expectLogLevel];
+      expect(logFn).toHaveBeenCalledWith(
+        'acp: permission denied',
+        expect.objectContaining({
+          cause: expectCause,
+        }),
+      );
+      expect(JSON.stringify(logFn.mock.calls)).not.toContain('SECRET_ARG_VALUE');
+      expect(JSON.stringify(logFn.mock.calls)).not.toContain('SECRET_MODEL_NOTE');
+
+      await session.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 // 测试价值
@@ -7005,5 +7647,30 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(withScheduler).toContain('cindy_scheduler');
     const withoutScheduler = renderPluginEngineCapabilityBriefing({ pluginRoster: '', skills: [] }, ['cindy']);
     expect(withoutScheduler).not.toContain('cindy_scheduler');
+  });
+
+  // Unit: ACP stopReason='refusal' must surface as a terminal provider-safety-refusal error instead of a successful done.
+  it('translates ACP stopReason=refusal into a terminal provider-safety-refusal error', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'analyze request' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'partial',
+      content: { type: 'text', text: 'Starting...' },
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'refusal' });
+
+    await vi.waitFor(() => expect(events.some((e) => e.type === 'error')).toBe(true));
+    expect(events.find((e) => e.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'provider-safety-refusal',
+      stopReason: 'refusal',
+    });
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    expect(session.isTurnRunning()).toBe(false);
+    await session.close();
   });
 });

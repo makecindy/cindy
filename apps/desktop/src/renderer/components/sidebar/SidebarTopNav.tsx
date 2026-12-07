@@ -43,6 +43,7 @@ import { matchPath, useLocation, useNavigate, useMatch, useNavigation } from 're
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { CountBadge } from '@/components/ui/badge';
@@ -80,6 +81,8 @@ import { useHoverOpenMenu } from './useHoverOpenMenu';
 import { useNewTaskWindowContextMenu } from './useNewTaskWindowContextMenu';
 import {
   SIDEBAR_NAVIGATION_ITEM_ICONS,
+  appEntryId,
+  clearTopLevelSidebarAppUnseen,
   ghostIdOfEntry,
   isBuiltInEntry,
   markSidebarAppArrivalsSeen,
@@ -94,7 +97,7 @@ import {
 
 /** 列表行通用样式 —— 各行同款 pill 行。 */
 const ROW_CLASS =
-  'flex h-8 w-full items-center gap-2.5 rounded-full px-3 text-sm font-normal text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover';
+  'relative flex h-8 w-full items-center gap-2.5 rounded-full px-3 text-sm font-normal text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover';
 /** 命中当前视图（自动任务 / Plugin 与 Skill 管理）时的高亮 —— 与下方会话列表
  *  选中行同款反相胶囊(sidebar-item-active 族;2026-07-21 用户裁决,替代原 chat-input-chip
  *  灰 chip,顶部导航选中态与对话选中样式统一)。hover:bg-sidebar-item-active 抵消
@@ -192,8 +195,12 @@ function useSidebarNavigationEntries(): {
   markSeen: () => void;
 } {
   const { dataOwnerId } = useAuth();
-  const prefs = useSidebarNavigationPrefs(dataOwnerId);
   const { sidebarVisible } = useGhostMainViews();
+  const defaultTopAppIds = sidebarVisible.filter(item => item.defaultAtTop).map(item => appEntryId(item.instanceId));
+  const defaultTopAppIdsRef = useRef(defaultTopAppIds);
+  defaultTopAppIdsRef.current = defaultTopAppIds;
+  const prefs = useSidebarNavigationPrefs(dataOwnerId, defaultTopAppIds);
+  const appsAtTopKey = prefs.appsAtTop.join('\n');
   const rosterReady = useInstalledGhosts().length > 0;
   const sidebarGhostIds = sidebarVisible.map((item) => item.instanceId).join('\n');
   // Plugins entering the sidebar for the first time start in More, flagged as new.
@@ -204,9 +211,20 @@ function useSidebarNavigationEntries(): {
         dataOwnerId,
         sidebarGhostIds ? sidebarGhostIds.split('\n') : [],
         rosterReady,
+        defaultTopAppIdsRef.current,
       );
     }
   }, [dataOwnerId, sidebarGhostIds, rosterReady]);
+  // Placement changes (catalog promotion or manual pinning) only clear stale New tags
+  // and must never re-run the first-run baseline migration.
+  useEffect(() => {
+    if (dataOwnerId) {
+      clearTopLevelSidebarAppUnseen(
+        dataOwnerId,
+        appsAtTopKey ? (appsAtTopKey.split('\n') as SidebarNavigationAppEntryId[]) : [],
+      );
+    }
+  }, [dataOwnerId, appsAtTopKey]);
   const unseenGhostIds = useSidebarUnseenApps(dataOwnerId);
   const apps = new Map(sidebarVisible.map((item) => [item.instanceId, item]));
   const order = resolveSidebarNavigationOrder(prefs.order, sidebarVisible.map((item) => item.instanceId));
@@ -552,6 +570,7 @@ export function SidebarTopNav({
         onMouseEnter={action.onIntent}
         onFocus={action.onIntent}
         className={cn(ROW_CLASS, action.active && ROW_ACTIVE_CLASS)}
+        {...themeDecorRowProps(action.active)}
         aria-label={action.label}
         aria-current={action.active ? 'page' : undefined}
         aria-description={action.count?.value ? action.count.label : undefined}
@@ -614,6 +633,7 @@ export function SidebarTopNav({
           type="button"
           // Keep the row lit while the pointer is over its menu.
           className={cn(ROW_CLASS, 'data-[state=open]:bg-sidebar-item-hover')}
+          {...themeDecorRowProps(false)}
           aria-label={entries.unseen.size > 0
             ? `${t('sidebar.navigation.more')} · ${t('sidebar.navigation.new')}`
             : t('sidebar.navigation.more')}
@@ -703,6 +723,7 @@ export function SidebarTopNav({
             onKeyDown={newTaskMenu.onKeyDown}
             aria-haspopup="menu"
             className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
+            {...themeDecorRowProps(false)}
             aria-label={t('ccAgent.layout.new')}
           >
             <CirclePlus

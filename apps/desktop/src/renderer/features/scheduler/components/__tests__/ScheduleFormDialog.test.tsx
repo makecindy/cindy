@@ -182,6 +182,18 @@ beforeEach(() => {
 afterEach(cleanup);
 afterEach(() => vi.unstubAllGlobals());
 
+it('keeps the saved sender visible but does not offer an unavailable group sender', async () => {
+  const targets = vi.fn(async () => []);
+  window.electronAPI.maker.schedule.groupDeliveryTargets = targets;
+  mount(schedule({
+    groupDelivery: { groupId: '6883471d-130a-4908-a3de-c94466fc51a1', groupName: 'Legacy group', sender: 'assistant' },
+  }));
+  await waitFor(() => expect(targets).toHaveBeenCalledOnce());
+  const sender = screen.getByRole<HTMLButtonElement>('button', { name: 'scheduler.editor.fields.groupSenderAssistant' });
+  expect(sender.disabled).toBe(true);
+  expect(screen.getByRole('button', { name: 'Legacy group' })).toBeTruthy();
+});
+
 // User-reported: a plugin engine received through a provider share (`share:<id>`) could be used
 // for new tasks but never appeared in the automation model picker, because the dialog only read
 // sources from useModelRouteDevices (built-in provider shares). Main already admits such routes.
@@ -331,6 +343,18 @@ it('sends the explicit local Harness and location when generating a bound hook',
   await waitFor(() => expect(generatePreRunHook).toHaveBeenCalledWith(expect.objectContaining({
     targetSessionId: 'bound', modelAgentDeviceId: '', agentKind: 'codex', model: 'shared', resolveBoundSessionRoute: true,
   })));
+});
+
+// PR 15400, unit/jsdom: a missing Node dependency must render the localized
+// repair text after Generate rejects with the desktop IPC error.
+it('translates the missing Node dependency when generating a hook', async () => {
+  const generatePreRunHook = vi.fn().mockRejectedValue(new Error('[INTERNAL] HOOK_NODE_REQUIRED'));
+  vi.stubGlobal('electronAPI', { maker: { schedule: { generatePreRunHook, webhookReceiver: async () => 'cloud' } } });
+  mount(schedule({ preRunHook: { command: 'node check.mjs' } }));
+  fireEvent.click(await screen.findByRole('button', { name: 'scheduler.editor.preRunHook.aiModify' }));
+  fireEvent.change(screen.getByPlaceholderText('scheduler.editor.preRunHook.aiPlaceholder'), { target: { value: 'check changes' } });
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.preRunHook.aiGenerate' }));
+  await waitFor(() => expect(state.error).toHaveBeenCalledWith('schedulerNodeMissing.generate'));
 });
 
 // A saved Webhook remains selected but its address settings cannot be configured while signed out.
@@ -1115,4 +1139,56 @@ it('does not offer buddy inheritance for a lookalike project outside the active 
   await waitFor(() => expect((screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }) as HTMLButtonElement).disabled).toBe(false));
   expect(screen.queryByRole('button', { name: 'scheduler.chips.model.followTeammate' })).toBeNull();
   expect(readFile).not.toHaveBeenCalled();
+});
+
+it('loads remote host plugin engine catalogue so remote ACP automations can be saved', async () => {
+  const remoteEngine = {
+    key: 'ghost:remote-acp',
+    providerId: 'acp-plugin:ghost:remote-acp',
+    ghostId: 'ghost',
+    harnessId: 'remote-acp',
+    name: 'Remote ACP',
+    availability: { state: 'available' as const },
+    models: [{ id: 'acp-pro', displayName: 'ACP Pro' }],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+    defaultPermissionMode: 'ask',
+  };
+  Object.assign(window.electronAPI, {
+    deviceLink: {
+      invoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'maker:list-plugin-engines') return [remoteEngine];
+        return [];
+      }),
+    },
+  });
+  const onSubmit = vi.fn(async () => {});
+  const initial = schedule({
+    name: 'Remote plugin task',
+    agentKind: 'acp',
+    providerId: 'acp-plugin:ghost:remote-acp',
+    model: 'acp-pro',
+    modelAgentKind: 'acp',
+    modelAgentDeviceId: '',
+  });
+  render(
+    <ScheduleFormDialog
+      open
+      initial={initial}
+      targetDeviceId="studio"
+      targetDeviceName="Studio"
+      selectableDevices={[{ deviceId: 'studio', name: 'Studio', platform: 'darwin', online: true }]}
+      onOpenChange={() => {}}
+      onSubmit={onSubmit}
+    />,
+  );
+  // Confirm the remote host's plugin engine is loaded into the model picker even when local has none.
+  await screen.findByRole('button', { name: 'Remote ACP acp-pro' });
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }) as HTMLButtonElement).disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+  expect(state.warning).not.toHaveBeenCalled();
 });

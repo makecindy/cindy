@@ -34,9 +34,13 @@ export default {
   cases: {
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
     exhausted: { about: 'Combined subscription route with a spent weekly window and a ready account', data: { sourceStatus: true, exhausted: true }, viewport: { width: 1024, height: 1080 } },
+    'standalone-billing': { about: 'Billing hold on a local key with no pool membership', data: { sourceStatus: true, standalone: true }, viewport: { width: 1024, height: 1080 } },
+    'standalone-custom': { about: 'Standalone billing hold in a weighted custom route', data: { sourceStatus: true, standalone: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
+    'standalone-connection': { about: 'The same key on its provider details page', data: { sourceStatus: true, standalone: true, connectionDetail: true }, viewport: { width: 1024, height: 1080 } },
     'custom-billing': { about: 'A billing reason leaves all three weighted route model fields at their usual width', data: { sourceStatus: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
     billing: { about: 'Connected API key on billing hold for both Codex and Pi, alongside a disabled share', data: { sourceStatus: true }, viewport: { width: 1024, height: 1080 } },
     default: { about: 'One route by model and two that combine whole providers' },
+    'command-quota': { about: 'Readable and unavailable subscription balances beside a metered API key', data: { commandQuota: true }, viewport: { width: 1180, height: 760 } },
     'quota-history': { about: '#14738: current local OpenAI balance with only a historical remote reading', data: { quotaHistory: true } },
     harness: { about: 'A model route picks a Harness through the Session model selector, then reopens the saved choice', data: { harness: true } },
     empty: { about: 'No task has used a route yet: the row under the map still opens, onto one plain sentence', data: { empty: true } },
@@ -46,6 +50,14 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.data.connectionDetail) {
+      const panel = page.getByTestId('openai-account-group');
+      const billing = await ui.t('openAiAccountGroup.billingPaused');
+      await panel.getByRole('status').filter({ hasText: billing }).first().waitFor();
+      assert.equal(await panel.getByRole('status').filter({ hasText: billing }).count(), 2);
+      await ui.capture('connection-detail');
+      return;
+    }
     if (ui.data.exhausted) {
       const spent = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'week@example.com' });
       await spent.waitFor();
@@ -101,10 +113,21 @@ export default {
       assert.ok(widths.every(width => width >= 200 && width === widths[0]), 'a source reason must not squeeze its model field');
       return;
     }
-    if (ui.case === 'billing') {
+    if (ui.case === 'billing' || ui.case === 'standalone-billing') {
       const key = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Demo API Key' });
       const billing = await ui.t('modelGroups.settings.billingRecovery');
       const off = await ui.t('modelGroups.why.off');
+      if (ui.data.standalone && ui.role === 'before') {
+        await key.waitFor();
+        assert.equal(await key.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '1');
+        await ui.capture('availability-map');
+        await page.locator('[data-model-group-node="route:auto:openai"]').click();
+        const row = page.locator('[data-source-route-provider="demo-key"]');
+        await row.waitFor();
+        assert.equal(await row.getByText(billing, { exact: true }).count(), 0);
+        await ui.capture('availability-detail');
+        return;
+      }
       await page.getByRole('button', { name: new RegExp(billing) }).first().waitFor();
       const keyLabel = await key.getAttribute('aria-label');
       assert.equal(await key.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '0.6');
@@ -175,6 +198,24 @@ export default {
       await page.getByTestId('model-groups-source-route').getByRole('button').first().click();
       await root.waitFor();
       assert.equal(await reads(), 1);
+      return;
+    }
+    if (ui.data.commandQuota) {
+      const sources = page.locator('[data-model-group-node^="source:"]');
+      const ready = sources.filter({ hasText: 'Command Code' }).filter({ hasText: '48%' });
+      await ready.waitFor();
+      const pending = sources.filter({ hasText: 'Command Code 2' });
+      const tip = page.locator('[data-side] [data-testid="quota-hover-card"]:visible');
+      const payg = await ui.t('modelGroups.overview.balance.paygNote');
+      await sources.filter({ hasText: 'Kimi Coding' }).filter({ hasText: '70%' }).waitFor();
+      for (const source of [pending, sources.filter({ hasText: 'Bailian Token Plan' })]) {
+        await source.hover();
+        await tip.filter({ hasText: await ui.t('modelGroups.overview.balance.unreadable') }).first().waitFor();
+      }
+      await sources.filter({ hasText: 'API' }).hover();
+      await tip.filter({ hasText: payg }).first().waitFor();
+      await ready.hover();
+      await ui.capture('command-code-quota');
       return;
     }
     if (ui.case === 'quota-history') {
@@ -248,13 +289,12 @@ export default {
       await ui.capture('route-detail-narrow-wrap');
       await page.setViewportSize({ width: 1100, height: 980 });
       const mergedTier = page.locator('[data-model-group-candidate-merged] [data-model-group-candidate-tier]').first().getByRole('combobox');
-      const followSource = await ui.t('modelGroups.settings.tierFollowSource');
-      await mergedTier.getByText(followSource, { exact: true }).waitFor();
+      const primary = await ui.t('modelGroups.settings.tierOptions.primary');
+      await mergedTier.getByText(primary, { exact: true }).waitFor();
       await mergedTier.click();
       const options = page.getByRole('listbox').getByRole('option');
       assert.deepEqual(await options.allTextContents(), [
-        followSource,
-        await ui.t('modelGroups.settings.tierOptions.primary'),
+        primary,
         await ui.t('modelGroups.settings.tierOptions.secondary'),
         await ui.t('modelGroups.settings.tierOptions.fallback'),
       ]);
@@ -444,13 +484,13 @@ export default {
     assert.match(await textOf(kai), /kai@example\.com.*72%/);
     await page.mouse.move(4, 4);
     assert.match(await textOf(kai), /kai@example\.com.*72%/);
-    // Every level states what is left of the subscription (2026-11-29 user decision, one rule for the whole app): an
-    // account its tightest window, a cell with cells behind it the average of those. OpenAI's two accounts have 65% and
-    // 8% left, so its own cell says 37%; the Anthropic group averages the accounts of its computers (95%, 70% and 40%).
+    // Every level states what is left of the subscription (updated 2026-12-05): single accounts show
+    // their tightest window, while runnable multi-account pools show capacity-weighted cycle remaining.
+    // OpenAI's two accounts have 65% and 8% left → 37%; Anthropic's three runnable accounts have weekly
+    // 95%, 80% and 55% → 77%; the OpenAI route flattens its 3 active members (65%, 8%, 60%) → 44%.
     assert.match(await textOf('source:provider\u0000\u0000openai'), /37%/);
-    assert.match(await textOf('source:provider\u0000\u0000anthropic'), /68%/);
-    // A route averages its sources: OpenAI (37%) and the key that reports 60%.
-    assert.equal(await cell('route:auto:openai').locator('[data-model-group-node-left]').textContent(), '49%');
+    assert.match(await textOf('source:provider\u0000\u0000anthropic'), /77%/);
+    assert.equal(await cell('route:auto:openai').locator('[data-model-group-node-left]').textContent(), '44%');
     // Colours follow the shared rule (30% or less is a warning, 10% or less critical), not one of the map's own.
     assert.match(await page.locator('[data-model-group-node^="account:"]', { hasText: 'lin@example.com' }).locator('[data-model-group-node-left]').getAttribute('class'), /quota-bar-crit/);
     // The group's computers: the accounts of this computer and of the Mac mini, which is the user's own, hang off the

@@ -26,6 +26,8 @@ import { BrowserWindow, app, ipcMain, nativeTheme, screen, shell, type Rectangle
 import path from 'node:path';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { isHostClientMode } from './host-client-mode.js';
 import { createLogger } from './logger.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
 import { isAppContentWindow, markAppContentWindow } from './windowFocusClassifier.js';
@@ -69,6 +71,7 @@ import { readWindowThemeSnapshot } from './window-theme-mode-store.js';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
+import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { sendToLiveWindow } from './sendToLiveWindow.js';
 import {
   SECONDARY_WINDOW_ASSIGN_CHANNEL,
@@ -118,6 +121,7 @@ export const SECONDARY_WINDOW_MIN_HEIGHT = 420;
 
 let quittingFlag = false;
 let secondaryWindowIpcRegistered = false;
+let bindForegroundInput: ((win: BrowserWindow) => void) | undefined;
 
 interface SecondaryWindowCreateContext {
   platformOptions:
@@ -203,7 +207,7 @@ function applyVibrancyToWindow(win: BrowserWindow, familyId: string, isDark: boo
   const requested = resolveWindowVibrancyConfig(win, familyId, isDark, process.platform);
   const config =
     process.platform === 'win32'
-      ? fitWindowsBackdropToWindow(requested, isWindowsTransparentWindow(win))
+      ? fitWindowsBackdropToWindow(requested, isWindowsTransparentWindow(win), isDark)
       : process.platform === 'darwin'
         ? fitMacBackdropToWindow(requested, isMacTransparentWindow(win))
         : requested;
@@ -300,6 +304,7 @@ function createSecondaryBrowserWindow(
         createVoiceGlobalShortcutSupportedArgument(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
+        ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : []),
         ...(ctx.gpuFallback ? [createGpuFallbackArgument()] : []),
       ],
       sandbox: true,
@@ -322,7 +327,9 @@ function createSecondaryBrowserWindow(
     },
   });
   markAppContentWindow(win);
+  bindForegroundInput?.(win);
   installWindowHiddenBroadcast(win);
+  installWindowNavigationGestures(win, { role: 'main' });
   if (process.platform === 'win32' && ctx.windowTransparent) markWindowsTransparentWindow(win);
   if (process.platform === 'darwin' && ctx.windowTransparent) markMacTransparentWindow(win);
   installWindowsTransparentTitleBar(win);
@@ -427,12 +434,14 @@ export function disposeSecondaryWindowSpare(): void {
 
 /** 注册副窗预热握手与右侧栏归属移交 IPC(仅本机受信任窗口，不进 device-link 白名单)。 */
 export function registerSecondaryWindowIpc(deps?: {
+  bindForegroundInput?: (win: BrowserWindow) => void;
   getMainWindow?: () => BrowserWindow | null;
   getDetachedSidebarForSession?: (sessionId: string) => BrowserWindow | null;
   closeDetachedSidebarForSession?: (sessionId: string) => boolean;
 }): void {
   if (deps) {
-    const { getMainWindow, ...detached } = deps;
+    const { getMainWindow, bindForegroundInput: bindInput, ...detached } = deps;
+    bindForegroundInput = bindInput;
     rightSidebarCoordinator.configure({
       ...detached,
       getLiveAppContentWindows: () => {
@@ -643,6 +652,7 @@ export function applyVibrancyToSecondaryWindows(familyId: string, isDark: boolea
 /** 仅测试用:重置本地模块级预热/移交状态。 */
 export function __resetSecondaryWindowsForTests(): void {
   quittingFlag = false;
+  bindForegroundInput = undefined;
   sparePool.destroySpare();
   rightSidebarCoordinator.resetForTests();
 }

@@ -24,6 +24,7 @@ import {
   ChevronRight,
   Info,
   Layers,
+  MonitorUp,
   Plug,
   RefreshCw,
   Sparkles,
@@ -32,6 +33,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { summarizeContextTextEstimate } from '@cindy/maker-shared/session-controls';
+import { formatModelRecoveryAction, formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import { useNavigate } from 'react-router-dom';
 
 import {
@@ -97,7 +99,8 @@ interface SystemCardProps {
     | 'bot-direct-message'
     | 'bot-authorization'
     | 'context-rebuild'
-    | 'session-import';
+    | 'session-import'
+    | 'task-move';
   data?: Record<string, unknown>;
   /**
    * 这条自愈记录此刻是否真的在飞（会话有在跑的 turn，且它就是那个 turn 的发起者）。
@@ -927,7 +930,11 @@ function GoalResumedCard({ data }: { data?: { kind?: string } }) {
   //     假恢复通知, 紧接着又是一次容量失败(review #844 codex P1)。
   // 存档里的 kind 仍是 'capacity-resumed'(已落库的卡片按这个值渲染), 只有文案改。
   const label =
-    data?.kind === 'capacity-resumed' ? t('goal.capacityRetryNotice') : t('goal.usageResumeNotice');
+    data?.kind === 'capacity-resumed'
+      ? t('goal.capacityRetryNotice')
+      : data?.kind === 'network-resumed'
+        ? t('goal.networkResumeNotice')
+        : t('goal.usageResumeNotice');
   return (
     <div
       className="flex w-full items-center gap-3 py-2 select-none"
@@ -1017,11 +1024,13 @@ function AutoResumeActionRow({
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  // 用量上限重置后的自动继续不是重连：不展示「第几次重试 / 累计重连」。
+  // 用量上限重置或断网恢复后的自动继续不是重连：不展示「第几次重试 / 累计重连」。
   const usageLimitReset = info.usageLimitReset === true;
+  const networkRecovery = info.networkRecovery === true;
   const hasProgress =
-    !usageLimitReset && info.attempt !== undefined && info.maxAttempts !== undefined;
-  const showSessionTotal = !usageLimitReset && info.sessionTotal !== undefined;
+    !usageLimitReset && !networkRecovery && info.recoveryAction !== 'switch-source'
+    && info.attempt !== undefined && info.maxAttempts !== undefined;
+  const showSessionTotal = !usageLimitReset && !networkRecovery && !info.recoveryAction && info.sessionTotal !== undefined;
   // **转圈的判据是"此刻真的有 turn 在跑",不是"是不是 ephemeral 行"。**
   //
   // 一次中断的进行中状态跨两种载体:退避那 3–20 秒是 ephemeral 行(state='live'),续跑
@@ -1036,13 +1045,11 @@ function AutoResumeActionRow({
   //   - 已回填          → ✓ / ✗ 定格,`inFlight` 不参与(终态优先)
   const live = state === 'live' || (inFlight === true && info.outcome === undefined);
   const outcome = live ? undefined : info.outcome;
+  const routeRecovery = formatModelRecoveryAction(info, live, t);
   const label = info.groupSwitchPending
     ? t('chat.systemCard.autoResumePending.groupSwitch')
     : info.agentSwitch
-    ? t(`chat.systemCard.autoResume.agentSwitch.${info.agentSwitch.cause}`, {
-        from: info.agentSwitch.from,
-        to: info.agentSwitch.to,
-      })
+    ? formatModelSourceSwitch(info.agentSwitch, t)
     : info.agentReconnect
     ? info.agentReconnect.computer
       ? t('chat.systemCard.autoResume.agentReconnect.named', { computer: info.agentReconnect.computer })
@@ -1053,6 +1060,10 @@ function AutoResumeActionRow({
     ? t('chat.geminiRateLimit.retried')
     : usageLimitReset
     ? t('chat.systemCard.autoResume.labelUsageReset')
+    : networkRecovery
+    ? t('chat.systemCard.autoResume.labelNetworkRecovered')
+    : routeRecovery !== null
+    ? routeRecovery
     : live
     ? hasProgress
       ? t(
@@ -1078,7 +1089,7 @@ function AutoResumeActionRow({
         : t('chat.systemCard.autoResume.labelNeutral');
   // 供应商组正在换电脑时错误先不呈现：行内不带原始错误(它只用来认出终态 event 的回声)。
   const shownError = info.groupSwitchPending ? undefined : info.error;
-  const summary = info.reconnectStalled && !info.groupSwitchPending
+  const summary = live && info.recoveryAction && !info.agentSwitch ? undefined : info.reconnectStalled && !info.groupSwitchPending
     ? t('logic.errors.codexReconnectStalled')
     : summarizeInterruption(shownError);
   const canExpand = Boolean(shownError) || hasProgress || showSessionTotal;
@@ -1123,18 +1134,21 @@ function AutoResumeActionRow({
             <RefreshCw size={13} />
           )}
         </span>
-        <span className="text-14 text-[var(--msg-tool-card-chevron)] shrink-0">{label}</span>
+        <span
+          aria-live={live && routeRecovery ? 'polite' : undefined}
+          className={cn('text-14 text-[var(--msg-tool-card-chevron)]', routeRecovery ? 'min-w-0 break-words' : 'shrink-0')}
+        >{label}</span>
         {/* param 位:中断原因摘要。与动词同色同字号(工具行的命令同款处理),
             不加色 —— 设计规范禁止在正文里引入 chromatic 色。 */}
         {summary && (
           <span
             title={summary}
-            className="min-w-0 truncate text-14 text-[var(--msg-tool-card-chevron)]"
+            className={cn('min-w-0 truncate text-14 text-[var(--msg-tool-card-chevron)]', routeRecovery && 'flex-1')}
           >
             {summary}
           </span>
         )}
-        <span className="flex-1" />
+        {(!routeRecovery || !summary) && <span className="flex-1" />}
         <span aria-hidden="true" className={ACTIVITY_ROW_CHEVRON_SLOT_CLASS}>
           {canExpand ? expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} /> : null}
         </span>
@@ -1426,6 +1440,39 @@ function ContextRebuildCard({ data }: { data?: Record<string, unknown> }) {
   );
 }
 
+/** The task moved between computers here: one line in both conversations. */
+function TaskMoveSeparator({ data }: { data?: Record<string, unknown> }) {
+  const { t } = useTranslation();
+  const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : '');
+  const from = text(data?.from) || t('taskMove.divider.anotherComputer');
+  const to = text(data?.to) || t('taskMove.divider.anotherComputer');
+  const label = t('taskMove.divider.moved', { from, to });
+  const model =
+    data?.model && typeof data.model === 'object'
+      ? (data.model as { from?: unknown; to?: unknown })
+      : null;
+  const modelNote =
+    model && text(model.from) && text(model.to)
+      ? t('taskMove.divider.modelChanged', { from: text(model.from), to: text(model.to) })
+      : '';
+  return (
+    <div className="flex w-full select-none flex-col items-center gap-1 py-2" role="separator" aria-label={label}>
+      <div className="flex w-full items-center gap-3">
+        <div className="h-px flex-1 bg-[var(--msg-tool-card-border)]" />
+        {/* Both computer names matter here, so a narrow pane wraps the line instead of cutting it. */}
+        <div className="flex max-w-[78%] shrink-0 items-center gap-1.5 rounded-[12px] border border-[var(--msg-tool-card-border)] bg-background/50 px-2.5 py-1 text-11 text-muted-foreground">
+          <MonitorUp size={12} className="shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+        </div>
+        <div className="h-px flex-1 bg-[var(--msg-tool-card-border)]" />
+      </div>
+      {modelNote && (
+        <span className="max-w-[78%] text-center text-11 text-[var(--text-tertiary)]">{modelNote}</span>
+      )}
+    </div>
+  );
+}
+
 const IMPORT_HARNESS_LABEL: Record<string, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' };
 
 /** 任务导入的时间线标记：开头说明来源与原文件夹，结尾一条分隔说明之后由谁接着做。 */
@@ -1635,6 +1682,8 @@ export function SystemCard({
       return <ContextRebuildCard data={data} />;
     case 'session-import':
       return <SessionImportCard data={data} />;
+    case 'task-move':
+      return <TaskMoveSeparator data={data} />;
     case 'learn':
       return <LearnStatusCard data={data} contextSessionId={sessionId} />;
     case 'review':

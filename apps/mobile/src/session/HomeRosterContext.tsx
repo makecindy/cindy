@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { useIsFocused } from 'expo-router';
 import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { useTeammateRoster } from './useTeammateRoster';
@@ -48,7 +48,8 @@ export function HomeRosterProvider({ children }: { children: ReactNode }) {
 function HomeRosterContent({ children, enabled }: { children: ReactNode; enabled: boolean }) {
   const roster = useTeammateRoster(enabled);
   const groups = useBotGroupRoster(roster.groupTargets, enabled);
-  return <RosterContext.Provider value={{ roster, groups }}>{children}</RosterContext.Provider>;
+  const value = useMemo(() => ({ roster, groups }), [roster, groups]);
+  return <RosterContext.Provider value={value}>{children}</RosterContext.Provider>;
 }
 export const useHomeRoster = () => useContext(RosterContext);
 
