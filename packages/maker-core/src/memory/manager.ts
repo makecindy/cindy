@@ -729,15 +729,17 @@ export class MakerMemoryManager {
       if (localMemoryPathIdentity(dir) === storageIdentity) continue;
       const absPath = await readUnmergedScopePath(dir);
       if (absPath === null || !path.isAbsolute(absPath)) continue;
-      const relative = path.relative(scopeIdentity, localMemoryPathIdentity(absPath));
-      if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue;
       if (this.deps.isIndependentScope?.(absPath) === true || this.deps.isProjectlessScope?.(absPath) === true) continue;
+      const relative = path.relative(scopeIdentity, localMemoryPathIdentity(absPath));
       if (!relative) {
         if (memoryScopeDirName(absPath) === entry) sources.push(dir);
         continue;
       }
+      const outsideRoot = relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
       let probe = normalizeLocalMemoryPath(absPath);
-      if (isRepositoryRoot) {
+      if (outsideRoot) {
+        if (!isRepositoryRoot || !hasLegacyShardsSync(dir) || !fsSync.existsSync(probe)) continue;
+      } else if (isRepositoryRoot) {
         while (localMemoryPathIdentity(probe) !== scopeIdentity && !fsSync.existsSync(probe)) {
           const parent = path.dirname(probe);
           if (parent === probe) break;

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -221,11 +221,12 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
   it.each(['resetAll', 'resetDigests'] as const)(
     '%s refuses ambiguous directory ownership without reporting a successful clear',
     async (resetMethod) => {
-      const scope = path.resolve(path.sep, 'bot-project-0123456789abcdef');
+      const scope = path.join(path.sep, 'bot-project-0123456789abcdef');
+      const dir = path.join(rootA, 'maker-memory', memoryScopeDirName(scope));
       const deps = {
         basePath: rootA, sqliteFactory: trackingSqlite().factory,
         ownerScopeKey: () => 'cloud:abc:1',
-        agents: {}, logger: noopLogger, initialEnabled: true,
+        agents: {}, logger: noopLogger, initialEnabled: true, resolveStorageDir: () => dir,
       };
       const writer = new MakerMemoryManager(deps);
       try {
@@ -236,9 +237,8 @@ describe('MakerMemoryManager · owner scope guard (#2341)', () => {
       } finally {
         writer.dispose();
       }
-      const dir = path.join(rootA, 'maker-memory', memoryScopeDirName(scope));
       const metaPath = path.join(dir, 'meta.json');
-      const originalMeta = await readFile(metaPath, 'utf8');
+      const originalMeta = JSON.stringify({ absPath: scope });
       const manager = new MakerMemoryManager(deps);
       try {
         const previouslyOpen = resetMethod === 'resetAll' ? await manager.getStore(scope) : null;
@@ -1041,6 +1041,35 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     expect((await store.list()).map((r) => r.filename)).toEqual(['project_ab.md']);
   });
 
+  it.each(['store', 'list'] as const)('migrates a legacy repository subdirectory opened through an external link via %s', async (entryPoint) => {
+    const { execFileSync } = await import('node:child_process');
+    const actualRoot = await realpath(rootA);
+    const repo = path.join(actualRoot, 'repo');
+    const nested = path.join(repo, 'nested');
+    const otherRepo = path.join(actualRoot, 'outer-repo');
+    const alias = path.join(otherRepo, 'alias');
+    await mkdir(nested, { recursive: true });
+    await mkdir(otherRepo);
+    execFileSync('git', ['init', '-q', repo]);
+    execFileSync('git', ['init', '-q', otherRepo]);
+    await symlink(nested, alias, 'junction');
+    await manager.write(alias, record('project', 'through-link'));
+    await manager.write(otherRepo, record('project', 'separate-repo'));
+    manager.dispose();
+    manager = createManager();
+
+    if (entryPoint === 'list') {
+      expect(await manager.listScopes()).toContainEqual({ scopeKey: repo, kind: 'project', count: 1 });
+    }
+    const store = await manager.getStore(repo, { createIfMissing: false });
+    expect((await store?.list())?.map(({ filename }) => filename)).toEqual(['project_through-link.md']);
+    const otherStore = await manager.getStore(otherRepo, { createIfMissing: false });
+    expect((await otherStore?.list())?.map(({ filename }) => filename)).toEqual(['project_separate-repo.md']);
+    const legacyDir = path.join(rootA, 'maker-memory', memoryScopeDirName(alias));
+    expect(existsSync(path.join(legacyDir, 'project_through-link.md'))).toBe(true);
+    expect(existsSync(path.join(legacyDir, '.cindy-memory-merged-v1.json'))).toBe(true);
+  });
+
   it.each(['store', 'list'] as const)('Windows 旧路径别名经 %s 归并到同一目录', async (entryPoint) => {
     const project = path.join(rootA, 'project');
     await mkdir(project);
@@ -1102,8 +1131,7 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     await mkdir(subDir, { recursive: true });
     execFileSync('git', ['init', '-q', upperRepo]);
     if (!existsSync(lowerRepo)) {
-      const { symlink } = await import('node:fs/promises');
-      await symlink(upperRepo, lowerRepo);
+      await symlink(upperRepo, lowerRepo, 'junction');
     }
 
     const legacy = createManager();
