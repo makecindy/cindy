@@ -13,7 +13,12 @@ const state = vi.hoisted(() => ({
   sessions: [{ id: 'file-task', title: 'file-task', status: 'active', workingDir: '/synthetic-project', workspaceKind: 'project' }],
   empty: [] as never[],
 }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => state.navigate, useParams: () => ({ sessionId: 'file-task' }), useSearchParams: () => [new URLSearchParams(), vi.fn()] }));
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-router-dom')>(),
+  useNavigate: () => state.navigate,
+  useParams: () => ({ sessionId: 'file-task' }),
+  useSearchParams: () => [new URLSearchParams(), vi.fn()],
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: state.sessions, patchLocal: vi.fn(), refreshSessions: vi.fn() }) }));
 vi.mock('@/lib/sessionService', () => ({ setStatus: state.setStatus }));
