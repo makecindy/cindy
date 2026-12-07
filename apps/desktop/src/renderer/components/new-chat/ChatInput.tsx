@@ -10483,16 +10483,20 @@ export function ChatInput({
                     visualVariant={isCreateAgentVariant ? 'create-agent' : 'default'}
                   />
                 </div>
-                {pluginUiCandidates.inlineToolbar && (
-                  <PluginUiSlot position="composer.toolbar" toolbarGroup="inline" sessionId={sessionId} />
+                {pluginUiCandidates.toolbarAlignments.has('left') && (
+                  <div className="hidden min-w-0 shrink overflow-x-auto [&:has([data-plugin-composer-toolbar]:not(:empty))]:block">
+                    <div className="w-max">
+                      <PluginUiSlot position="composer.toolbar" toolbarAlign="left" sessionId={sessionId} />
+                    </div>
+                  </div>
                 )}
                 {useNarrowToolbar && !useCompactMiddleToolbar && <>{middleToolbarSlot}</>}
               </div>
-              {hasPluginToolbar && (
+              {pluginUiCandidates.toolbarAlignments.has('center') && (
                 // Keep a scrollable share for actual controls, without reserving a fixed
                 // minimum for remote tasks or plugins that hide all their contributions.
                 <div
-                  className={cn('mx-1 w-max min-w-0 shrink-0 overflow-x-auto [&:has([data-plugin-composer-toolbar]:empty)]:hidden',
+                  className={cn('mx-1 hidden w-max min-w-0 shrink-0 overflow-x-auto [&:has([data-plugin-composer-toolbar]:not(:empty))]:block',
                     allowToolbarWrap ? 'max-w-[60%]' : useNarrowToolbar ? 'max-w-[33%]' : 'max-w-[50%]')}
                   onFocus={(event) => {
                     if (event.target instanceof HTMLElement) {
@@ -10501,7 +10505,7 @@ export function ChatInput({
                   }}
                 >
                   <div className="w-max">
-                    <PluginUiSlot position="composer.toolbar" toolbarGroup="legacy" sessionId={sessionId} />
+                    <PluginUiSlot position="composer.toolbar" toolbarAlign="center" sessionId={sessionId} />
                   </div>
                 </div>
               )}
@@ -10519,6 +10523,13 @@ export function ChatInput({
                       : 'flex min-w-0 shrink items-center justify-end gap-2',
                 )}
               >
+                {pluginUiCandidates.toolbarAlignments.has('right') && (
+                  <div className="hidden min-w-0 shrink overflow-x-auto [&:has([data-plugin-composer-toolbar]:not(:empty))]:block">
+                    <div className="w-max">
+                      <PluginUiSlot position="composer.toolbar" toolbarAlign="right" sessionId={sessionId} />
+                    </div>
+                  </div>
+                )}
                 {(!useNarrowToolbar || useCompactMiddleToolbar) &&
                   (useCompactMiddleToolbar ? (
                     (compactMiddleToolbarSlot ?? <>{middleToolbarSlot}</>)

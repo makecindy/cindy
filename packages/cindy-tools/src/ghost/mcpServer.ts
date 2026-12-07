@@ -196,6 +196,7 @@ const D_RERANK = [
 const D_GHOST_FORGE_GUIDE = [
   "读取内置 cindy-plugin-creator Skill 中的插件编写参考资料，随当前主机版本发布。",
   "创建、修改、调试、打包或发布 Cindy 插件时使用该 Skill；本工具保留按章读取同一份资料的兼容入口。",
+  "新插件的命名规则见设计对齐（§0）。用户未命名时，由作者根据插件用途拟定显示名称。",
   '不传参数返回目录。传 section（完整章号，例如 "7.1"，或标题关键词）读取对应章节或小节。',
   'section "pages" 返回 MCP Apps 页面生成手册。',
   "本工具只读文档，不安装或发布插件。",
@@ -204,6 +205,7 @@ const D_GHOST_FORGE_GUIDE = [
 
 const D_GHOST_FORGE_SCAFFOLD = [
   "在一个全新的目录里生成可直接修改的 Cindy 插件源码骨架，绝不覆盖已有目录或文件。",
+  "用户已命名则沿用；未命名时，按用户语言拟一个简短、自然、体现主要用途的显示名称，直接作为 name 传入。",
   "template 可选:plain(普通沙箱工具)、agent-action(卡片点击后让 Agent 继续/分叉/新建)、",
   "node-json-rpc(普通随包 Node 服务)、node-mcp(随包 stdio MCP)。Node 模板只写零依赖示例",
   "源码，不会执行 npm install / npx / postinstall。修改源码后按需求选择 ghost_forge_pack 或 ghost_forge_install。",
@@ -1776,7 +1778,7 @@ export function createCindyGhostsMcpServer(
         ),
       withUi: z.boolean().optional().describe("可选：叠加 MCP Apps 交互页面，最低版本不低于 0.1.122-beta"),
       id: z.string().describe("插件 id:小写字母、数字、连字符，1–32 位"),
-      name: z.string().describe("给用户看的插件名称"),
+      name: z.string().describe("插件显示名称；用户给出名称时沿用，否则按其语言和插件用途拟定后填入"),
       description: z
         .string()
         .optional()
