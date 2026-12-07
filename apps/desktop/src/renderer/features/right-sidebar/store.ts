@@ -23,6 +23,8 @@ import { createIpcError } from '../../../shared/ipc-errors';
 import { MAX_STATE_JSON_BYTES } from '../../../shared/rightSidebarTabState';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { getTabKind } from './registry';
+import { commitClosing, finishClosing } from './lib/tabClosingSignal';
+import { exportTerminalDraft, importTerminalDraft } from './plugins/terminal/lib/xtermEntries';
 import { browserWebviewPool } from './lib/browserWebviewPool';
 import { unmarkPopupSpawnedTab } from './lib/popupTabs';
 import { closeNativePopupForTab } from './lib/nativePopupTabs';
@@ -30,7 +32,7 @@ import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { clearTabGroup, setTabGroup, type TabGroupId } from './tabGroups';
-import type { TabKindId, TabState } from './types';
+import type { TabCloseSettlement, TabKindId, TabState } from './types';
 import type { RsbWindowTabSnapshot } from '../../../shared/rightSidebarWindow';
 import type { SidebarTabReturnSnapshot } from '../../../shared/sidebarTabWindow';
 
@@ -497,21 +499,28 @@ export function getBucket(sessionId: string | null | undefined): TabBucket {
   return cache.get(sessionId) ?? EMPTY_BUCKET;
 }
 
-/** Export the current renderer-owned tab bucket for a merge-back handoff. */
+function snapshotTab({ id, kind, state }: TabState, persistable: boolean) {
+  return { id, kind, state: persistable ? null : state, ...(kind === 'terminal' ? { terminalDraft: exportTerminalDraft(id) } : {}) };
+}
+
+/** Export memory-only tab state and ephemeral terminal drafts for either kind of session. */
 export function getTabSnapshot(sessionId: string | null | undefined): RsbWindowTabSnapshot | null {
   if (!sessionId) return null;
   const bucket = cache.get(sessionId);
-  if (!bucket?.hydrated || shouldPersist(sessionId)) return null;
+  if (!bucket?.hydrated) return null;
+  const persistable = shouldPersist(sessionId);
+  const tabs = bucket.tabs.filter(tab => !persistable || tab.kind === 'terminal').map(tab => snapshotTab(tab, persistable));
+  if (persistable && tabs.length === 0) return null;
   return {
     sessionId,
-    tabs: bucket.tabs.map(({ id, kind, state }) => ({ id, kind, state })),
-    activeTabId: bucket.activeTabId,
-    persistable: false,
+    tabs,
+    activeTabId: persistable ? null : bucket.activeTabId,
+    persistable,
   };
 }
 
 /**
- * Import a non-persistable tab bucket received before the previous host is destroyed.
+ * Restore runtime drafts before mounting; import tab buckets only for memory-only sessions.
  *
  * `onlyTabIds`:页签独立窗口收到**后续**指派(搬入新页签)时,只把这些页签的数据并进现有桶,
  * 其它页签保持本窗口当前的内存态——整桶替换会把窗口里刚改的 URL / 刚新建的页签抹掉。
@@ -520,12 +529,18 @@ export function importTabSnapshot(
   snapshot: RsbWindowTabSnapshot,
   opts: { onlyTabIds?: ReadonlySet<string> } = {},
 ): void {
-  if (snapshot.persistable || !snapshot.sessionId) return;
+  if (!snapshot.sessionId) return;
+  for (const tab of snapshot.tabs) {
+    if (tab.id && tab.kind === 'terminal' && 'terminalDraft' in tab && (!opts.onlyTabIds || opts.onlyTabIds.has(tab.id))) {
+      importTerminalDraft(tab.id, tab.terminalDraft);
+    }
+  }
+  if (snapshot.persistable) return;
   if (opts.onlyTabIds) {
     const existing = cache.get(snapshot.sessionId);
     const incoming = snapshot.tabs
       .filter((tab) => tab.id && tab.kind && opts.onlyTabIds!.has(tab.id))
-      .map((tab) => ({ ...tab, kind: tab.kind as TabKindId }));
+      .map(({ id, kind, state }) => ({ id, kind: kind as TabKindId, state }));
     if (incoming.length === 0) return;
     memoryOnlySessions.add(snapshot.sessionId);
     const byId = new Map((existing?.tabs ?? []).map((tab) => [tab.id, tab]));
@@ -544,7 +559,7 @@ export function importTabSnapshot(
       seen.add(tab.id);
       return true;
     })
-    .map((tab) => ({ ...tab, kind: tab.kind as TabKindId }));
+    .map(({ id, kind, state }) => ({ id, kind: kind as TabKindId, state }));
   const activeTabId =
     snapshot.activeTabId && seen.has(snapshot.activeTabId) ? snapshot.activeTabId : null;
   const bucket: TabBucket = { hydrated: true, tabs, activeTabId };
@@ -572,17 +587,18 @@ export function removeTabLocally(sessionId: string, tabId: string): void {
   forgetClosedTab(sessionId, tabId, tab.kind);
 }
 
-/** 弹出窗口合并回侧边栏时交回的单页签内存态(仅不可持久化会话;其余返回 null)。 */
+/** 弹出窗口交回的单页签快照：持久化页签仅携带运行期终端草稿。 */
 export function getSingleTabSnapshot(
   sessionId: string | null | undefined,
   tabId: string,
 ): SidebarTabReturnSnapshot | null {
   if (!sessionId) return null;
   const bucket = cache.get(sessionId);
-  if (!bucket?.hydrated || shouldPersist(sessionId)) return null;
+  if (!bucket?.hydrated) return null;
+  const persistable = shouldPersist(sessionId);
   const tab = bucket.tabs.find((t) => t.id === tabId);
-  if (!tab) return null;
-  return { sessionId, tab: { id: tab.id, kind: tab.kind, state: tab.state } };
+  if (!tab || (persistable && tab.kind !== 'terminal')) return null;
+  return { sessionId, tab: snapshotTab(tab, persistable), ...(persistable ? { persistable: true } : {}) };
 }
 
 /**
@@ -591,6 +607,10 @@ export function getSingleTabSnapshot(
  * 所以只做替换;桶未加载时无处可放,记日志丢弃(重开会话即重建)。
  */
 export function importReturnedTabState(snapshot: SidebarTabReturnSnapshot): void {
+  if (snapshot.tab.kind === 'terminal' && 'terminalDraft' in snapshot.tab) {
+    importTerminalDraft(snapshot.tab.id, snapshot.tab.terminalDraft);
+  }
+  if (snapshot.persistable) return;
   const bucket = cache.get(snapshot.sessionId);
   if (!bucket?.hydrated) {
     log.warn('returned tab state dropped: session bucket not hydrated here', {
@@ -1080,6 +1100,10 @@ export function hasTabCloseInterceptor(tabId: string): boolean {
  * close tab-op / guest 自关)都汇聚到 closeTab,标记不会随某条路径泄漏。
  */
 function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): void {
+  // Removal is committed. Renderer cleanup must never turn it into a rollback.
+  try { commitClosing(tabId); } catch (err) {
+    log.warn('committed tab cleanup failed', { tabId, err });
+  }
   const key = tabStateWriteKey(sessionId, tabId);
   patchRevisions.delete(key);
   persistedStateBaselines.delete(key);
@@ -1124,6 +1148,7 @@ export async function closeTab(
   // 先调 close interceptor / plugin onBeforeClose,后改 cache + IPC。
   // 在 cache 改之前调,plugin 拿到的还是 closing tab 的稳定状态。
   const plugin = getTabKind(tab.kind);
+  let settleClose: TabCloseSettlement | undefined;
   if (!opts.skipBeforeClose) {
     const interceptor = closeInterceptors.get(tabId);
     if (interceptor) {
@@ -1144,6 +1169,7 @@ export async function closeTab(
       try {
         const shouldContinue = await plugin.onBeforeClose(tab.state, { tabId, sessionId });
         if (shouldContinue === false) return;
+        if (typeof shouldContinue === 'function') settleClose = shouldContinue;
       } catch (err) {
         log.warn('plugin onBeforeClose failed (ignored)', {
           sessionId,
@@ -1156,6 +1182,7 @@ export async function closeTab(
   }
 
   closingTabIds.add(tabId);
+  let committed = false;
   const mutation = enqueueCloseMutation(sessionId, async () => {
     // 队列内重取快照:排在前面的关闭可能已经动过这个 bucket(甚至已经关掉了本
     // tab)。用旧快照算 nextTabs / 回滚基线正是并发出错的根源。
@@ -1163,6 +1190,10 @@ export async function closeTab(
     const idx = prev.tabs.findIndex((t) => t.id === tabId);
     if (idx < 0) return;
     const closingKind = prev.tabs[idx].kind;
+    const commitRemoval = () => {
+      committed = true;
+      forgetClosedTab(sessionId, tabId, closingKind);
+    };
     const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
     let nextActiveId = prev.activeTabId;
     if (tabId === prev.activeTabId) {
@@ -1189,7 +1220,7 @@ export async function closeTab(
       //    不存在"复活失败 tab"的问题)——调用方至少拿到真实结果与日志留痕。
       await settleTabStateWrites(sessionId, tabId);
       await cleanupOrphanTabRow(sessionId, tabId, 'closeTab');
-      forgetClosedTab(sessionId, tabId, closingKind);
+      commitRemoval();
       return;
     }
     try {
@@ -1260,12 +1291,12 @@ export async function closeTab(
           }
         }
       }
-      forgetClosedTab(sessionId, tabId, closingKind);
+      commitRemoval();
     } catch (err) {
       // NOT_FOUND:行已被并发的 addTab rollback cleanup 或另一个 closeTab 删掉,
       // cache 的乐观删除与 DB 已一致,不需要重新插回——回滚反而造成 cache/DB 分叉。
       if (isTabRowMissingError(err)) {
-        forgetClosedTab(sessionId, tabId, closingKind);
+        commitRemoval();
         return;
       }
       log.error('closeTab IPC failed; rolling back cache', { sessionId, tabId, err });
@@ -1291,8 +1322,15 @@ export async function closeTab(
       }
       throw err;
     }
-  }).finally(() => {
-    closingTabIds.delete(tabId);
+  }).finally(async () => {
+    try {
+      if (settleClose) await settleClose(committed);
+    } catch (err) {
+      log.warn('tab close settlement failed', { tabId, err });
+    } finally {
+      closingTabIds.delete(tabId);
+      if (!opts.skipBeforeClose) finishClosing(tabId);
+    }
   });
   return mutation;
 }

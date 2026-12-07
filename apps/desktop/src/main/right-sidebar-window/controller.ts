@@ -29,6 +29,7 @@ import type {
   RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import {
+  hasOnlyTerminalDrafts,
   RSB_WINDOW_STATE_CHANGED_CHANNEL,
   RSB_WINDOW_LOCALE_CHANGED_CHANNEL,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
@@ -990,7 +991,7 @@ export class RsbWindowController {
     const currentSessionId = this.lastContext?.available ? this.lastContext.sessionId : null;
     const snapshots = handoff.snapshots.filter(
       (snapshot) =>
-        !snapshot.persistable &&
+        (!snapshot.persistable || hasOnlyTerminalDrafts(snapshot.tabs)) &&
         (allowStaleSession || (currentSessionId !== null && snapshot.sessionId === currentSessionId)),
     );
     return snapshots.length > 0 ? { snapshots } : null;

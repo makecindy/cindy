@@ -174,6 +174,17 @@ afterEach(() => {
 });
 
 describe('SidebarTabWindowsController', () => {
+  it('limits the remote close target to the assigned task and device', () => {
+    const h = makeHarness();
+    const tab = request('tab-a');
+    h.controller.open({ ...tab, context: { ...tab.context, deviceLinkDeviceId: 'device-a' } });
+    const contents = h.wc(h.created[0]);
+
+    expect(h.controller.getWebContentsForTab('tab-a', { sessionId: 's1', deviceId: 'device-a' })).toBe(contents);
+    expect(h.controller.getWebContentsForTab('tab-a', { sessionId: 's1', deviceId: 'other' })).toBeNull();
+    expect(h.controller.getWebContentsForTab('tab-a', { sessionId: 'other', deviceId: 'device-a' })).toBeNull();
+  });
+
   it('prewarms a hidden spare and only shows it after the assigned tab presents content', () => {
     const h = makeHarness();
     h.controller.prewarm();

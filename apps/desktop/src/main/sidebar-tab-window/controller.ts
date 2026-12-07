@@ -489,9 +489,15 @@ export class SidebarTabWindowsController {
   }
 
   /** 页签所在弹出窗口的 WebContents;未弹出返回 null。tab-op / 命令按页签路由用。 */
-  getWebContentsForTab(tabId: string): WebContents | null {
+  getWebContentsForTab(tabId: string, task?: { sessionId: string; deviceId?: string | null }): WebContents | null {
     const slot = this.slotForTab(tabId);
     if (!slot || slot.win.isDestroyed()) return null;
+    if (task) {
+      const assignment = slot.assignment;
+      if (!assignment || assignment.sessionId !== task.sessionId) return null;
+      const { deviceLinkDeviceId, remoteHostId } = assignment.context;
+      if ((!deviceLinkDeviceId && !remoteHostId) || (deviceLinkDeviceId ?? null) !== (task.deviceId ?? null)) return null;
+    }
     return slot.win.webContents;
   }
 

@@ -12492,14 +12492,28 @@
       }
     },
     "terminal": {
+      "closeFailed": "Terminal tidak dapat ditutup. Tab tetap terbuka.",
+      "remote": {
+        "selectAgain": "Pilih kembali koneksi dari daftar, atau ubah host atau nama pengguna.",
+        "setupDescription": "Sambungkan menggunakan host atau alias SSH. Koneksi ini akan disimpan untuk tujuan ini.",
+        "host": "Alamat atau alias SSH",
+        "user": "Nama pengguna",
+        "optional": "Opsional",
+        "connect": "Sambungkan ke terminal",
+        "selectedHost": "Pilih koneksi SSH yang ada",
+        "targetUnavailable": "Direktori atau kepemilikan sesi jarak jauh tidak dapat diverifikasi",
+        "hostInvalid": "Masukkan host atau alias SSH yang valid tanpa spasi",
+        "userInvalid": "Masukkan nama pengguna yang valid tanpa spasi",
+        "editConnection": "Ubah koneksi"
+      },
       "defaultTitle": "Terminal",
       "processExited": "Proses berhenti (kode {{code}})",
       "processKilled": "Proses dihentikan (sinyal {{signal}})",
       "restart": "Mulai ulang",
       "shellNotFound": "Shell tidak ditemukan: {{detail}}",
       "spawnFailed": "Gagal memulai terminal: {{detail}}",
-      "remoteUnavailableTitle": "Belum tersedia untuk sesi jarak jauh",
-      "remoteUnavailableDescription": "Terminal saat ini hanya tersedia untuk sesi yang berjalan di perangkat ini."
+      "remoteUnavailableTitle": "Memeriksa lokasi terminal",
+      "remoteUnavailableDescription": "Menunggu konfirmasi perangkat tempat sesi ini berjalan."
     },
     "review": {
       "turn": {

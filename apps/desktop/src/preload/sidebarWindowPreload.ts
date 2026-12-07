@@ -1,4 +1,5 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import type { RemoteTerminalContext, RemoteTerminalDescription, TerminalDescribeRemoteParams } from '../shared/terminal-bridge';
 import { invokeOpenPath } from './openPath';
 import { COPY_PNG_TO_CLIPBOARD_CHANNEL, type CopyPngToClipboardParams } from '../shared/pngClipboard';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu';
@@ -303,10 +304,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     chatResolveHome: (params: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-file:resolve-home', params),
   },
   terminal: {
+    describeRemote: (params: TerminalDescribeRemoteParams): Promise<RemoteTerminalDescription & { ticket?: string }> => ipcRenderer.invoke('terminal:describe-remote', params),
     create: (params: unknown): Promise<unknown> => ipcRenderer.invoke('terminal:create', params),
     write: (id: string, data: string): Promise<unknown> => ipcRenderer.invoke('terminal:write', id, data),
     resize: (id: string, cols: number, rows: number): Promise<unknown> => ipcRenderer.invoke('terminal:resize', id, cols, rows),
-    dispose: (id: string): Promise<unknown> => ipcRenderer.invoke('terminal:dispose', id),
+    dispose: (id: string, context?: RemoteTerminalContext): Promise<unknown> => ipcRenderer.invoke('terminal:dispose', id, context),
+    settleClose: (token: string, committed: boolean): Promise<void> => ipcRenderer.invoke('terminal:settle-close', token, committed),
     restart: (id: string): Promise<unknown> => ipcRenderer.invoke('terminal:restart', id),
     onData: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:data', cb),
     onExit: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:exit', cb),
