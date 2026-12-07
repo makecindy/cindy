@@ -22040,6 +22040,7 @@
       "pluginDraftIgnoredFormOpen": "« {{name}} » a demandé à créer une automatisation, mais un formulaire est déjà ouvert. Vos modifications ont été conservées : enregistrez-le ou fermez-le, puis relancez la demande.",
       "markedAllRead": "Exécutions non lues marquées comme lues",
       "markAllReadFailed": "Échec du marquage comme lu",
+      "markAllReadPartial": "{{processed}} marquées comme lues, {{failed}} ont échoué",
       "hydrateFailed": "Impossible de charger les détails de l’automatisation : {{error}}"
     },
     "deleteDialog": {

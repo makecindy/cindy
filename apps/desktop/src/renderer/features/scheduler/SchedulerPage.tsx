@@ -68,7 +68,6 @@ import { loadStatusFilter, persistStatusFilter } from './lib/statusFilterStorage
 import {
   loadDeviceScope,
   persistDeviceScope,
-  resolveEffectiveDeviceScope,
 } from './lib/deviceScopeStorage';
 import {
   ALL_SCHEDULE_DEVICES,
@@ -141,18 +140,26 @@ export function SchedulerPage() {
   const focusId = params.get('focus');
   const editToken = params.get('edit');
 
-  // 页面独立的设备范围：默认 'local' 并记住上次主动选择；URL ?device= 仅作本次定位不覆写持久化。
+  // 页面独立的设备范围：默认 'local' 并记住上次主动选择；
+  // URL ?device= 仅作本次定位不覆写持久化；带 ?focus= / ?workingDir= 但未带 ?device=
+  // 代表本机任务直达链接，显式定位到本机而不被已保存的远程设备范围劫持。
+  const urlExplicitScope = useMemo<SchedulerDeviceScope | null>(() => {
+    if (urlDeviceParam?.trim()) return urlDeviceParam.trim();
+    if (focusId || filterWorkingDir) return LOCAL_SCHEDULE_DEVICE;
+    return null;
+  }, [filterWorkingDir, focusId, urlDeviceParam]);
   const [savedScope, setSavedScope] = useState<SchedulerDeviceScope>(loadDeviceScope);
   const [urlScopeOverride, setUrlScopeOverride] = useState<SchedulerDeviceScope | null>(
-    () => (urlDeviceParam?.trim() ? urlDeviceParam.trim() : null),
+    () => urlExplicitScope,
   );
   useEffect(() => {
-    setUrlScopeOverride(urlDeviceParam?.trim() ? urlDeviceParam.trim() : null);
-  }, [urlDeviceParam]);
+    setUrlScopeOverride(urlExplicitScope);
+  }, [urlExplicitScope]);
 
   const rawScope = urlScopeOverride ?? savedScope;
 
   const {
+    effectiveScope,
     items,
     localSchedules,
     localLoading,
@@ -165,15 +172,6 @@ export function SchedulerPage() {
     refreshScope,
     hydrateSchedule,
   } = useMultiDeviceSchedules(rawScope);
-
-  const availableRemoteIds = useMemo(
-    () => new Set(remoteDevices.filter((d) => !d.revoked).map((d) => d.deviceId)),
-    [remoteDevices],
-  );
-  const effectiveScope = useMemo(
-    () => resolveEffectiveDeviceScope(rawScope, availableRemoteIds, devicesLoaded),
-    [availableRemoteIds, devicesLoaded, rawScope],
-  );
 
   const selectedRemoteDevice = useMemo(() => {
     if (effectiveScope === LOCAL_SCHEDULE_DEVICE || effectiveScope === ALL_SCHEDULE_DEVICES) {
@@ -259,13 +257,20 @@ export function SchedulerPage() {
   });
 
   const targetFocusDeviceId = useMemo(() => {
-    if (urlDeviceParam && urlDeviceParam !== LOCAL_SCHEDULE_DEVICE && urlDeviceParam !== ALL_SCHEDULE_DEVICES) {
-      return urlDeviceParam;
+    const explicitDevice = urlDeviceParam?.trim() || null;
+    if (explicitDevice) {
+      return explicitDevice !== LOCAL_SCHEDULE_DEVICE && explicitDevice !== ALL_SCHEDULE_DEVICES
+        ? explicitDevice
+        : null;
+    }
+    if (focusId) {
+      // 未带 ?device= 的 ?focus= 链接固定指向本机任务。
+      return null;
     }
     return effectiveScope !== LOCAL_SCHEDULE_DEVICE && effectiveScope !== ALL_SCHEDULE_DEVICES
       ? effectiveScope
       : null;
-  }, [effectiveScope, urlDeviceParam]);
+  }, [effectiveScope, focusId, urlDeviceParam]);
 
   const matchFocusedItem = useCallback(
     (list: readonly ScopedSchedule[]): ScopedSchedule | undefined => {
@@ -275,9 +280,12 @@ export function SchedulerPage() {
           (item) => item.deviceId === targetFocusDeviceId && item.schedule.id === focusId,
         );
       }
+      if (!urlDeviceParam?.trim() || urlDeviceParam.trim() === LOCAL_SCHEDULE_DEVICE) {
+        return list.find((item) => item.deviceId === null && item.schedule.id === focusId);
+      }
       return list.find((item) => item.schedule.id === focusId);
     },
-    [focusId, targetFocusDeviceId],
+    [focusId, targetFocusDeviceId, urlDeviceParam],
   );
 
   useEffect(() => {
@@ -662,7 +670,14 @@ export function SchedulerPage() {
     setMarkingAllRead(true);
     try {
       const result = await markScopedSchedulesRead(sorted, unreadRunCounts);
-      if (result.processed > 0) {
+      if (result.processed > 0 && result.failed > 0) {
+        toast.warning(
+          t('scheduler.toast.markAllReadPartial', {
+            processed: result.processed,
+            failed: result.failed,
+          }),
+        );
+      } else if (result.processed > 0) {
         toast.success(t('scheduler.toast.markedAllRead'));
       } else if (result.failed > 0) {
         toast.error(t('scheduler.toast.markAllReadFailed'));
@@ -1135,7 +1150,7 @@ export function SchedulerPage() {
             <>
               <span
                 aria-hidden
-                className="select-none text-sm font-light text-[var(--border-strong)]"
+                className="select-none text-sm text-[var(--border-strong)]"
               >
                 /
               </span>
@@ -1150,7 +1165,7 @@ export function SchedulerPage() {
             </>
           )}
           {filterWorkingDir && (
-            <span className="truncate rounded-md bg-[var(--chat-input-chip-bg)] px-2 py-0.5 text-11 text-[var(--text-secondary)]">
+            <span className="truncate rounded-lg bg-[var(--chat-input-chip-bg)] px-2 py-0.5 text-11 text-[var(--text-secondary)]">
               {filterWorkingDir}
             </span>
           )}
@@ -1310,11 +1325,17 @@ export function SchedulerPage() {
       {/* 从模板创建弹窗：非空态随时可复用模板库，不给主界面增加额外入口负担 */}
       <Dialog.Root open={templatesOpen} onOpenChange={setTemplatesOpen}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-modal bg-[var(--overlay-scrim)]" />
+          <Dialog.Overlay
+            className="modal-scrim fixed inset-0 z-modal"
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          />
           <Dialog.Content
+            aria-describedby={undefined}
+            onPointerDownOutside={(e) => e.preventDefault()}
+            onInteractOutside={(e) => e.preventDefault()}
             className={cn(
-              'fixed left-1/2 top-1/2 z-modal flex max-h-[82vh] w-[min(720px,92vw)] -translate-x-1/2 -translate-y-1/2 flex-col',
-              'overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-xl outline-none',
+              'modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[82vh] w-[min(720px,92vw)] -translate-x-1/2 -translate-y-1/2 flex-col',
+              'overflow-hidden outline-none',
             )}
           >
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3.5">

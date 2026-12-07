@@ -32,6 +32,7 @@ import {
   type ScopedSchedule,
   type SchedulerDeviceScope,
 } from '../lib/schedulerTransport';
+import { resolveEffectiveDeviceScope } from '../lib/deviceScopeStorage';
 
 const REMOTE_EVENT_REFRESH_DEBOUNCE_MS = 800;
 
@@ -78,6 +79,8 @@ function isSummarySchedule(schedule: Schedule): boolean {
 }
 
 export interface UseMultiDeviceSchedulesResult {
+  /** 归一化后的实际生效设备范围（已移除/被拒设备在加载完成后自动回落到 'local'）。 */
+  effectiveScope: SchedulerDeviceScope;
   /** 当前展示范围内合并后的任务列表（已过滤 bot 专属调度）。 */
   items: ScopedSchedule[];
   /** 本机任务快照（用于空态、计数、菜单展示）。 */
@@ -246,15 +249,30 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
     }
   }, []);
 
+  const devicesLoaded =
+    deviceListStatus === 'ready' || deviceListStatus === 'error' || deviceList !== null;
+
+  const availableRemoteIds = useMemo(
+    () => new Set(peerDescriptors.filter((d) => !d.revoked).map((d) => d.deviceId)),
+    [peerDescriptors],
+  );
+
+  // 设备列表就绪后，若当前 scope 指向已解绑或被撤销控制权的设备，立即回落到本机，
+  // 保证 items、远程同步和顶部选择器始终使用同一份 effectiveScope。
+  const effectiveScope = useMemo(
+    () => resolveEffectiveDeviceScope(scope, availableRemoteIds, devicesLoaded),
+    [availableRemoteIds, devicesLoaded, scope],
+  );
+
   // 需要活跃同步的在线远程设备 ID 列表
   const activeRemoteDeviceIds = useMemo(() => {
-    if (scope === LOCAL_SCHEDULE_DEVICE) return [];
-    if (scope === ALL_SCHEDULE_DEVICES) {
+    if (effectiveScope === LOCAL_SCHEDULE_DEVICE) return [];
+    if (effectiveScope === ALL_SCHEDULE_DEVICES) {
       return peerDescriptors.filter((d) => d.online).map((d) => d.deviceId);
     }
-    const target = peerDescriptors.find((d) => d.deviceId === scope);
+    const target = peerDescriptors.find((d) => d.deviceId === effectiveScope);
     return target?.online ? [target.deviceId] : [];
-  }, [peerDescriptors, scope]);
+  }, [effectiveScope, peerDescriptors]);
 
   const activeRemoteSignature = activeRemoteDeviceIds.join('|');
 
@@ -342,7 +360,7 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
 
   const items = useMemo<ScopedSchedule[]>(() => {
     const out: ScopedSchedule[] = [];
-    if (scope === LOCAL_SCHEDULE_DEVICE || scope === ALL_SCHEDULE_DEVICES) {
+    if (effectiveScope === LOCAL_SCHEDULE_DEVICE || effectiveScope === ALL_SCHEDULE_DEVICES) {
       for (const s of local.schedules) {
         if (s.source === 'bot') continue;
         out.push({
@@ -355,11 +373,11 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
         });
       }
     }
-    if (scope !== LOCAL_SCHEDULE_DEVICE) {
+    if (effectiveScope !== LOCAL_SCHEDULE_DEVICE) {
       const targetDevices =
-        scope === ALL_SCHEDULE_DEVICES
+        effectiveScope === ALL_SCHEDULE_DEVICES
           ? remoteDevices
-          : remoteDevices.filter((d) => d.deviceId === scope);
+          : remoteDevices.filter((d) => d.deviceId === effectiveScope);
       for (const device of targetDevices) {
         const bucket = buckets[device.deviceId];
         if (!bucket) continue;
@@ -377,7 +395,7 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
       }
     }
     return out;
-  }, [buckets, local.schedules, remoteDevices, scope, selfDevice.platform]);
+  }, [buckets, effectiveScope, local.schedules, remoteDevices, selfDevice.platform]);
 
   const runtimeSnapshotsByDevice = useMemo(() => {
     const map = new Map<string, SchedulerRuntimeSnapshot>();
@@ -405,14 +423,14 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
 
   const refreshScope = useCallback(async () => {
     const tasks: Promise<void>[] = [];
-    if (scope === LOCAL_SCHEDULE_DEVICE || scope === ALL_SCHEDULE_DEVICES) {
+    if (effectiveScope === LOCAL_SCHEDULE_DEVICE || effectiveScope === ALL_SCHEDULE_DEVICES) {
       tasks.push(local.refresh());
     }
     for (const id of activeRemoteDeviceIds) {
       tasks.push(fetchRemoteDevice(id));
     }
     await Promise.allSettled(tasks);
-  }, [activeRemoteDeviceIds, fetchRemoteDevice, local, scope]);
+  }, [activeRemoteDeviceIds, effectiveScope, fetchRemoteDevice, local]);
 
   const hydrateSchedule = useCallback(
     async (deviceId: string | null, schedule: Schedule): Promise<Schedule> => {
@@ -432,10 +450,8 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
     [],
   );
 
-  const devicesLoaded =
-    deviceListStatus === 'ready' || deviceListStatus === 'error' || deviceList !== null;
-
   return {
+    effectiveScope,
     items,
     localSchedules: local.schedules,
     localLoading: local.loading,

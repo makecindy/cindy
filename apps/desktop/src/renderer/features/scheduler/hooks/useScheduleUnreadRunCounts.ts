@@ -8,13 +8,17 @@ import { activeScheduleFailures, isUnreadScheduleRun } from '@cindy/maker-shared
 import { loadScheduleSidebarIndexRuns } from '../lib/scheduleSidebarIndexRuns';
 import {
   markScheduleRunsReadAndSync,
+  subscribeDeviceScheduleRunReadSync,
   subscribeScheduleRunReadSync,
 } from '../lib/scheduleRunReadSync';
 import {
+  LOCAL_SCHEDULE_DEVICE,
   listScheduleSidebarIndexRunsOnDevice,
   scheduleItemKey,
   type ScopedSchedule,
 } from '../lib/schedulerTransport';
+
+const REMOTE_UNREAD_REFRESH_DEBOUNCE_MS = 800;
 
 const log = createLogger('ScheduleUnreadRunCounts');
 
@@ -95,7 +99,7 @@ export function useScheduleUnreadRunCounts(
 
 /**
  * 跨设备未读运行计数：按 `scheduleItemKey(deviceId, scheduleId)` 汇总本机与在线远程设备
- * 的未读运行数，单台设备查询失败不影响其余设备。
+ * 的未读运行数。按设备分桶缓存与单机刷新，远程推送按设备防抖，避免单机事件触发全量查询。
  */
 export function useMultiDeviceScheduleUnreadRunCounts(
   items: readonly ScopedSchedule[],
@@ -111,7 +115,16 @@ export function useMultiDeviceScheduleUnreadRunCounts(
   const [counts, setCounts] = useState<ReadonlyMap<string, number>>(() => new Map());
   const countsRef = useRef(counts);
   countsRef.current = counts;
-  const refreshSeqRef = useRef(0);
+  const countsByDeviceRef = useRef<Map<string, Map<string, number>>>(new Map());
+  const seqByDeviceRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const itemsByDevice = useMemo(() => {
     const map = new Map<string | null, Set<string>>();
@@ -129,44 +142,108 @@ export function useMultiDeviceScheduleUnreadRunCounts(
   const itemsByDeviceRef = useRef(itemsByDevice);
   itemsByDeviceRef.current = itemsByDevice;
 
-  const refresh = useCallback(async () => {
-    const entries = [...itemsByDeviceRef.current.entries()];
-    const seq = refreshSeqRef.current + 1;
-    refreshSeqRef.current = seq;
-    if (entries.length === 0) {
+  const publishMergedCounts = useCallback(() => {
+    const merged = new Map<string, number>();
+    for (const [deviceId, visibleIds] of itemsByDeviceRef.current.entries()) {
+      const bucketKey = deviceId ?? LOCAL_SCHEDULE_DEVICE;
+      const bucket = countsByDeviceRef.current.get(bucketKey);
+      if (!bucket) continue;
+      for (const [itemKey, count] of bucket.entries()) {
+        // 仅输出当前仍可见的条目，避免旧桶残留已删除任务。
+        const sepIdx = itemKey.indexOf(':');
+        const schedId = sepIdx >= 0 ? itemKey.slice(sepIdx + 1) : itemKey;
+        if (visibleIds.has(schedId)) {
+          merged.set(itemKey, count);
+        }
+      }
+    }
+    setCounts(merged);
+  }, []);
+
+  const refreshDeviceCounts = useCallback(
+    async (deviceId: string | null) => {
+      const bucketKey = deviceId ?? LOCAL_SCHEDULE_DEVICE;
+      const visibleIds = itemsByDeviceRef.current.get(deviceId);
+      const nextSeq = (seqByDeviceRef.current.get(bucketKey) ?? 0) + 1;
+      seqByDeviceRef.current.set(bucketKey, nextSeq);
+
+      if (!visibleIds || visibleIds.size === 0) {
+        countsByDeviceRef.current.delete(bucketKey);
+        if (mountedRef.current) publishMergedCounts();
+        return;
+      }
+
+      try {
+        const runs = await listScheduleSidebarIndexRunsOnDevice(deviceId);
+        if (!mountedRef.current || seqByDeviceRef.current.get(bucketKey) !== nextSeq) return;
+        const latestVisibleIds = itemsByDeviceRef.current.get(deviceId);
+        if (!latestVisibleIds || latestVisibleIds.size === 0) {
+          countsByDeviceRef.current.delete(bucketKey);
+          publishMergedCounts();
+          return;
+        }
+        const activeFailures = activeScheduleFailures(
+          runs.map((run) => ({ ...run, id: run.runId })),
+        );
+        const deviceBucket = new Map<string, number>();
+        for (const run of runs) {
+          if (!latestVisibleIds.has(run.scheduleId)) continue;
+          if (!isUnreadScheduleRun(run)) continue;
+          if (run.status !== 'success' && !activeFailures.has(run.runId)) continue;
+          const key = scheduleItemKey(deviceId, run.scheduleId);
+          deviceBucket.set(key, (deviceBucket.get(key) ?? 0) + 1);
+        }
+        countsByDeviceRef.current.set(bucketKey, deviceBucket);
+        publishMergedCounts();
+      } catch (error) {
+        if (!mountedRef.current || seqByDeviceRef.current.get(bucketKey) !== nextSeq) return;
+        log.warn('failed to refresh device schedule unread run counts', {
+          deviceId: bucketKey,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    [publishMergedCounts],
+  );
+
+  // 可见范围变化时：清理已离席/离线设备的旧计数桶，并并行刷新当前范围内所有在线设备。
+  useEffect(() => {
+    const activeKeys = new Set<string>();
+    const activeDevices: Array<string | null> = [];
+    for (const deviceId of itemsByDeviceRef.current.keys()) {
+      activeKeys.add(deviceId ?? LOCAL_SCHEDULE_DEVICE);
+      activeDevices.push(deviceId);
+    }
+    for (const existingKey of [...countsByDeviceRef.current.keys()]) {
+      if (!activeKeys.has(existingKey)) {
+        countsByDeviceRef.current.delete(existingKey);
+      }
+    }
+    if (activeDevices.length === 0) {
       setCounts(new Map());
       return;
     }
+    publishMergedCounts();
+    for (const deviceId of activeDevices) {
+      void refreshDeviceCounts(deviceId);
+    }
+  }, [publishMergedCounts, refreshDeviceCounts, scopeKey]);
 
-    const next = new Map<string, number>();
-    await Promise.allSettled(
-      entries.map(async ([deviceId, visibleIds]) => {
-        try {
-          const runs = await listScheduleSidebarIndexRunsOnDevice(deviceId);
-          const activeFailures = activeScheduleFailures(
-            runs.map((run) => ({ ...run, id: run.runId })),
-          );
-          for (const run of runs) {
-            if (!visibleIds.has(run.scheduleId)) continue;
-            if (!isUnreadScheduleRun(run)) continue;
-            if (run.status !== 'success' && !activeFailures.has(run.runId)) continue;
-            const key = scheduleItemKey(deviceId, run.scheduleId);
-            next.set(key, (next.get(key) ?? 0) + 1);
-          }
-        } catch (error) {
-          log.warn('failed to refresh device schedule unread run counts', {
-            deviceId: deviceId ?? 'local',
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }),
-    );
-    if (refreshSeqRef.current !== seq) return;
-    setCounts(next);
-  }, [scopeKey]);
-
+  // 订阅事件与本地已读同步：严格按事件归属设备单机刷新，远程推送按设备防抖。
   useEffect(() => {
-    void refresh();
+    const remoteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+    const scheduleRemoteRefresh = (deviceId: string) => {
+      if (remoteTimers.has(deviceId)) return;
+      const timer = setTimeout(() => {
+        remoteTimers.delete(deviceId);
+        if (mountedRef.current && itemsByDeviceRef.current.has(deviceId)) {
+          void refreshDeviceCounts(deviceId);
+        }
+      }, REMOTE_UNREAD_REFRESH_DEBOUNCE_MS);
+      remoteTimers.set(deviceId, timer);
+    };
+
     const shouldRefreshForEvent = (event: SchedulerEvent, deviceId: string | null) =>
       event.type === 'completed' ||
       (event.type === 'failed' && !event.silenced) ||
@@ -182,7 +259,7 @@ export function useMultiDeviceScheduleUnreadRunCounts(
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
       if (!itemsByDeviceRef.current.has(null)) return;
       if (shouldRefreshForEvent(raw as SchedulerEvent, null)) {
-        void refresh();
+        void refreshDeviceCounts(null);
       }
     });
     const offRemote = window.electronAPI?.deviceLink?.onRemotePush?.((push, stamp) => {
@@ -191,16 +268,28 @@ export function useMultiDeviceScheduleUnreadRunCounts(
       if (!isDeviceLinkRemotePushCurrent(push, stamp)) return;
       const event = push.payload as SchedulerEvent | undefined;
       if (event && shouldRefreshForEvent(event, push.deviceId)) {
-        void refresh();
+        scheduleRemoteRefresh(push.deviceId);
       }
     });
-    const offReadSync = subscribeScheduleRunReadSync(() => void refresh());
+    const offReadSync = subscribeDeviceScheduleRunReadSync((readDeviceId) => {
+      if (!itemsByDeviceRef.current.has(readDeviceId)) return;
+      if (readDeviceId) {
+        const pending = remoteTimers.get(readDeviceId);
+        if (pending) {
+          clearTimeout(pending);
+          remoteTimers.delete(readDeviceId);
+        }
+      }
+      void refreshDeviceCounts(readDeviceId);
+    });
     return () => {
       offLocal();
       offRemote?.();
       offReadSync();
+      for (const timer of remoteTimers.values()) clearTimeout(timer);
+      remoteTimers.clear();
     };
-  }, [refresh]);
+  }, [refreshDeviceCounts]);
 
   return counts;
 }
@@ -227,8 +316,9 @@ export async function markScopedSchedulesRead(
 
   let processed = 0;
   let failed = 0;
-  await Promise.allSettled(
-    [...byDevice.entries()].map(async ([deviceId, scheduleIds]) => {
+  const entries = [...byDevice.entries()];
+  const settled = await Promise.allSettled(
+    entries.map(async ([deviceId, scheduleIds]) => {
       const runs = await listScheduleSidebarIndexRunsOnDevice(deviceId);
       const activeFailures = activeScheduleFailures(runs.map((r) => ({ ...r, id: r.runId })));
       const unreadIds = runs
@@ -245,5 +335,14 @@ export async function markScopedSchedulesRead(
       failed += result.failed.length;
     }),
   );
+  settled.forEach((outcome, index) => {
+    if (outcome.status !== 'rejected') return;
+    const [deviceId, scheduleIds] = entries[index]!;
+    failed += Math.max(1, scheduleIds.size);
+    log.warn('failed to mark device schedules read', {
+      deviceId: deviceId ?? LOCAL_SCHEDULE_DEVICE,
+      error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+    });
+  });
   return { processed, failed };
 }

@@ -21667,6 +21667,7 @@
       "pluginDraftIgnoredFormOpen": "\"{{name}}\"에서 자동화 만들기를 요청했지만 편집 중인 양식이 열려 있습니다. 입력한 내용은 그대로 유지했습니다. 저장하거나 닫은 뒤 다시 요청하세요.",
       "markedAllRead": "읽지 않은 실행 결과를 읽음으로 표시했습니다",
       "markAllReadFailed": "읽음 표시에 실패했습니다",
+      "markAllReadPartial": "{{processed}}건 읽음 표시 완료, {{failed}}건 실패",
       "hydrateFailed": "자동화 세부 정보를 불러오지 못했습니다: {{error}}"
     },
     "deleteDialog": {

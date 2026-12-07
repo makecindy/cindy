@@ -19,10 +19,12 @@
 import { refreshRemoteDeviceSessions } from '../../device-link/refreshRemoteSessions';
 
 type Listener = () => void;
+type DeviceListener = (deviceId: string | null) => void;
 
 const listeners = new Set<Listener>();
+const deviceListeners = new Set<DeviceListener>();
 
-/** 订阅"刚发生了一次标记已读动作"。返回退订函数。 */
+/** 订阅"本机刚发生了一次标记已读动作"。返回退订函数。 */
 export function subscribeScheduleRunReadSync(listener: Listener): () => void {
   listeners.add(listener);
   return () => {
@@ -30,8 +32,21 @@ export function subscribeScheduleRunReadSync(listener: Listener): () => void {
   };
 }
 
-function emit(): void {
+/** 订阅"本机或某台远程设备刚发生了一次标记已读动作"，回调收到归属 deviceId（null = 本机）。 */
+export function subscribeDeviceScheduleRunReadSync(listener: DeviceListener): () => void {
+  deviceListeners.add(listener);
+  return () => {
+    deviceListeners.delete(listener);
+  };
+}
+
+function emitLocal(): void {
   for (const listener of [...listeners]) listener();
+  for (const listener of [...deviceListeners]) listener(null);
+}
+
+function emitRemote(deviceId: string): void {
+  for (const listener of [...deviceListeners]) listener(deviceId);
 }
 
 export interface MarkScheduleRunsReadResult {
@@ -82,9 +97,11 @@ export async function markScheduleRunsReadAndSync(
     } catch (error) {
       firstError ??= error instanceof Error ? error.message : String(error);
     } finally {
-      emit();
+      // Only notify device-scoped subscribers for the owning remote device; keep local-only
+      // listeners (subscribeScheduleRunReadSync) isolated from remote reads.
+      emitRemote(deviceId);
     }
-  } else emit();
+  } else emitLocal();
   return firstError === undefined ? { processed, failed } : { processed, failed, firstError };
 }
 
@@ -105,6 +122,6 @@ export async function markAllScheduleRunsReadAndSync(): Promise<number> {
   try {
     return await window.electronAPI.maker.schedule.markAllRunsRead();
   } finally {
-    emit();
+    emitLocal();
   }
 }

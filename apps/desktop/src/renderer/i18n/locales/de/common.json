@@ -21795,6 +21795,7 @@
       "pluginDraftIgnoredFormOpen": "„{{name}}“ hat angefragt, eine Automatisierung zu erstellen, aber ein Formular ist bereits geöffnet. Deine Änderungen bleiben erhalten — speichere oder schließe es und löse die Anfrage dann erneut aus.",
       "markedAllRead": "Ungelesene Läufe als gelesen markiert",
       "markAllReadFailed": "Markieren als gelesen fehlgeschlagen",
+      "markAllReadPartial": "{{processed}} als gelesen markiert, {{failed}} fehlgeschlagen",
       "hydrateFailed": "Automatisierungsdetails konnten nicht geladen werden: {{error}}"
     },
     "deleteDialog": {

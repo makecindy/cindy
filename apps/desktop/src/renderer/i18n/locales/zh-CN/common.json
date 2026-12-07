@@ -21667,6 +21667,7 @@
       "pluginDraftIgnoredFormOpen": "「{{name}}」请你新建自动化，但当前有正在编辑的自动化表单。已保留你填写的内容；保存或关闭后请再点一次。",
       "markedAllRead": "已将未读运行结果标为已读",
       "markAllReadFailed": "标记已读失败",
+      "markAllReadPartial": "已标记 {{processed}} 条为已读，{{failed}} 项失败",
       "hydrateFailed": "读取自动化详情失败：{{error}}"
     },
     "deleteDialog": {

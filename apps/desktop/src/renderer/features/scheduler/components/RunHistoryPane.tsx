@@ -147,12 +147,18 @@ export function RunHistoryPane({
   //   schedule 的数据，照常展示（含 RECENT RUNS 计数和卡片），等新数据原子替换
   // - runsItemKey === currentKey → 已经是当前任务的真数据，可以走 error / empty 分支
   const currentItemKey = scheduleItemKey(deviceId, s.id);
-  const { runs, runsItemKey, hasLoaded, error } = useRuns(
+  const { runs, runsDeviceId, runsItemKey, hasLoaded, error } = useRuns(
     actionsDisabledByOffline ? null : s.id,
     50,
     deviceId,
   );
   const isCurrent = runsItemKey === currentItemKey;
+  // 跨设备切换任务过渡期（!isCurrent）仍保留上一条任务的 runs，
+  // 所有会话解析与卡片操作必须继续绑定到旧 runs 实际归属的 runsDeviceId，绝不能误发给新设备。
+  const effectiveRunsDeviceId = isCurrent ? deviceId : runsDeviceId;
+  const effectiveRunsDeviceName = isCurrent ? deviceName : null;
+  const effectiveRunsDeviceOnline = isCurrent ? deviceOnline : false;
+  const canMutateRenderedRuns = isCurrent && !actionsDisabledByOffline;
   const busyScheduleIdsRef = useRef<Set<string>>(new Set());
   const [busyScheduleIds, setBusyScheduleIds] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedSessionIds, setExpandedSessionIds] = useState<ReadonlySet<string>>(
@@ -249,7 +255,7 @@ export function RunHistoryPane({
     () => runs.flatMap((run) => (run.sessionId ? [run.sessionId] : [])),
     [runs],
   );
-  const sessionReferences = useSessionReferences(runSessionIds, deviceId);
+  const sessionReferences = useSessionReferences(runSessionIds, effectiveRunsDeviceId);
   const sessionAgentMap = useMemo(() => {
     const m = new Map<string, ScheduleAgentKind>();
     for (const sess of allSessions) {
@@ -540,12 +546,12 @@ export function RunHistoryPane({
                 {s.name}
               </h2>
               {isPaused && (
-                <span className="shrink-0 rounded-md bg-[var(--chat-input-chip-bg)] px-1.5 py-0.5 text-11 font-medium text-[var(--text-tertiary)]">
+                <span className="shrink-0 rounded-full bg-[var(--chat-input-chip-bg)] px-2 py-0.5 text-11 font-medium text-[var(--text-tertiary)]">
                   {t('scheduler.cell.subtitlePaused')}
                 </span>
               )}
               {isExpired && (
-                <span className="shrink-0 rounded-md bg-[var(--chat-input-chip-bg)] px-1.5 py-0.5 text-11 font-medium text-[var(--text-tertiary)]">
+                <span className="shrink-0 rounded-full bg-[var(--chat-input-chip-bg)] px-2 py-0.5 text-11 font-medium text-[var(--text-tertiary)]">
                   {t('scheduler.deadline.expired')}
                 </span>
               )}
@@ -743,7 +749,7 @@ export function RunHistoryPane({
               <ChevronDown
                 size={13}
                 className={cn(
-                  'shrink-0 text-[var(--text-tertiary)] transition-transform duration-150',
+                  'shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--motion-fast)]',
                   briefOpen && 'rotate-180',
                 )}
                 aria-hidden
@@ -972,13 +978,13 @@ export function RunHistoryPane({
                         run={r}
                         scheduleName={s.name}
                         agentKind={resolveRunAgent(r)}
-                        deviceId={deviceId}
-                        deviceName={deviceName}
-                        deviceOnline={deviceOnline}
+                        deviceId={effectiveRunsDeviceId}
+                        deviceName={effectiveRunsDeviceName}
+                        deviceOnline={effectiveRunsDeviceOnline}
                         highlighted={highlightedRunId === r.id}
                         sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
-                        onDelete={actionsDisabledByOffline ? undefined : handleDeleteRun}
-                        onRestart={actionsDisabledByOffline ? undefined : handleRestartRun}
+                        onDelete={canMutateRenderedRuns ? handleDeleteRun : undefined}
+                        onRestart={canMutateRenderedRuns ? handleRestartRun : undefined}
                       />
                     </li>
                   );
@@ -1027,7 +1033,7 @@ export function RunHistoryPane({
                             <ChevronDown
                               size={12}
                               className={cn(
-                                'transition-transform duration-150',
+                                'transition-transform duration-[var(--motion-fast)]',
                                 isExpanded && 'rotate-180',
                               )}
                               aria-hidden
@@ -1042,15 +1048,15 @@ export function RunHistoryPane({
                                   run={r}
                                   scheduleName={s.name}
                                   agentKind={resolveRunAgent(r)}
-                                  deviceId={deviceId}
-                                  deviceName={deviceName}
-                                  deviceOnline={deviceOnline}
+                                  deviceId={effectiveRunsDeviceId}
+                                  deviceName={effectiveRunsDeviceName}
+                                  deviceOnline={effectiveRunsDeviceOnline}
                                   highlighted={highlightedRunId === r.id}
                                   sessionReference={
                                     r.sessionId ? sessionReferences.get(r.sessionId) : undefined
                                   }
-                                  onDelete={actionsDisabledByOffline ? undefined : handleDeleteRun}
-                                  onRestart={actionsDisabledByOffline ? undefined : handleRestartRun}
+                                  onDelete={canMutateRenderedRuns ? handleDeleteRun : undefined}
+                                  onRestart={canMutateRenderedRuns ? handleRestartRun : undefined}
                                 />
                               </li>
                             ))}
@@ -1117,13 +1123,13 @@ export function RunHistoryPane({
                                 run={r}
                                 scheduleName={s.name}
                                 agentKind={resolveRunAgent(r)}
-                                deviceId={deviceId}
-                                deviceName={deviceName}
-                                deviceOnline={deviceOnline}
+                                deviceId={effectiveRunsDeviceId}
+                                deviceName={effectiveRunsDeviceName}
+                                deviceOnline={effectiveRunsDeviceOnline}
                                 highlighted={highlightedRunId === r.id}
                                 sessionReference={r.sessionId ? sessionReferences.get(r.sessionId) : undefined}
-                                onDelete={actionsDisabledByOffline ? undefined : handleDeleteRun}
-                                onRestart={actionsDisabledByOffline ? undefined : handleRestartRun}
+                                onDelete={canMutateRenderedRuns ? handleDeleteRun : undefined}
+                                onRestart={canMutateRenderedRuns ? handleRestartRun : undefined}
                               />
                             </li>
                           ))}

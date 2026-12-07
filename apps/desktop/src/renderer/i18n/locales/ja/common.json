@@ -21667,6 +21667,7 @@
       "pluginDraftIgnoredFormOpen": "「{{name}}」が自動化の作成を求めましたが、編集中のフォームが開いています。入力内容はそのまま保持しました。保存または閉じたあと、もう一度実行してください。",
       "markedAllRead": "未読の実行結果を既読にしました",
       "markAllReadFailed": "既読にできませんでした",
+      "markAllReadPartial": "{{processed}}件を既読にしました（{{failed}}件失敗）",
       "hydrateFailed": "自動化の詳細の読み込みに失敗しました: {{error}}"
     },
     "deleteDialog": {

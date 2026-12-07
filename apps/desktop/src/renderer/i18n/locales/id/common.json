@@ -21763,6 +21763,7 @@
       "pluginDraftIgnoredFormOpen": "“{{name}}” meminta kamu membuat otomasi baru, tetapi formulir otomasi sedang terbuka. Isianmu tetap tersimpan; simpan atau tutup formulir itu, lalu picu permintaannya lagi.",
       "markedAllRead": "Eksekusi belum dibaca ditandai dibaca",
       "markAllReadFailed": "Gagal menandai sebagai dibaca",
+      "markAllReadPartial": "{{processed}} ditandai dibaca, {{failed}} gagal",
       "hydrateFailed": "Gagal memuat detail otomasi: {{error}}"
     },
     "deleteDialog": {

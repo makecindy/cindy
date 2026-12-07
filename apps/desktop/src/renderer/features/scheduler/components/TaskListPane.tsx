@@ -326,7 +326,7 @@ export function TaskListPane({
         <div key={group.collapseKey} className="mb-1.5 flex flex-col">
           <div
             className={cn(
-              'group/proj flex h-6 items-center gap-1 rounded-md px-1.5',
+              'group/proj flex h-6 items-center gap-1 rounded-lg px-1.5',
               'cursor-pointer text-11 font-medium text-[var(--text-tertiary)] transition-colors',
               'hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]',
             )}
@@ -347,7 +347,7 @@ export function TaskListPane({
               <span
                 className={cn(
                   'flex shrink-0 items-center gap-0.5',
-                  'opacity-0 transition-opacity duration-150',
+                  'opacity-0 transition-opacity duration-[var(--motion-fast)]',
                   'group-hover/proj:opacity-100 focus-within:opacity-100',
                 )}
               >
@@ -360,7 +360,7 @@ export function TaskListPane({
                       e.stopPropagation();
                       onCreateProjectSchedule(targetWorkingDir, group.deviceId);
                     }}
-                    className="flex size-5 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
+                    className="flex size-5 items-center justify-center rounded-lg text-[var(--text-tertiary)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
                   >
                     <SquarePen size={12} strokeWidth={2} />
                   </button>
@@ -383,7 +383,7 @@ export function TaskListPane({
                         e.stopPropagation();
                         void onOpenProjectConfig(targetWorkingDir, group.deviceId);
                       }}
-                      className="flex size-5 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
+                      className="flex size-5 items-center justify-center rounded-lg text-[var(--text-tertiary)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
                     >
                       {isRemoteGroup ? (
                         <Copy size={11} strokeWidth={2} />
@@ -400,7 +400,7 @@ export function TaskListPane({
                           e.stopPropagation();
                           void onReloadProject(targetWorkingDir, group.deviceId);
                         }}
-                        className="flex size-5 items-center justify-center rounded-md text-[var(--text-tertiary)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
+                        className="flex size-5 items-center justify-center rounded-lg text-[var(--text-tertiary)] hover:bg-[var(--confirm-btn-secondary-hover)] hover:text-[var(--msg-assistant-text)]"
                       >
                         <RefreshCw size={11} strokeWidth={2} />
                       </button>
@@ -503,7 +503,7 @@ export function TaskListPane({
             onChange={(e) => onSearchQueryChange(e.target.value)}
             placeholder={t('scheduler.list.searchPlaceholder')}
             aria-label={t('scheduler.list.searchAria')}
-            className="min-w-0 flex-1 bg-transparent text-12 text-[var(--msg-assistant-text)] outline-none placeholder:text-[var(--text-tertiary)]"
+            className="min-w-0 flex-1 bg-transparent text-12 text-[var(--msg-assistant-text)] outline-none placeholder:text-[var(--text-placeholder)]"
           />
           {searchQuery ? (
             <button
@@ -517,7 +517,7 @@ export function TaskListPane({
           ) : (
             <kbd
               aria-hidden
-              className="shrink-0 rounded border border-[var(--border-default)] px-1 font-mono text-10 leading-4 text-[var(--text-tertiary)] opacity-75"
+              className="shrink-0 rounded border border-[var(--border-default)] px-1 font-mono text-10 leading-[1.6] text-[var(--text-tertiary)]"
             >
               /
             </kbd>

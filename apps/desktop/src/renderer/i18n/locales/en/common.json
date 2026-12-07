@@ -21793,6 +21793,7 @@
       "pluginDraftIgnoredFormOpen": "“{{name}}” asked to create an automation, but a form is already open. Your edits were kept — save or close it, then trigger the request again.",
       "markedAllRead": "Marked unread runs as read",
       "markAllReadFailed": "Failed to mark runs as read",
+      "markAllReadPartial": "Marked {{processed}} as read; {{failed}} failed",
       "hydrateFailed": "Failed to load automation details: {{error}}"
     },
     "deleteDialog": {

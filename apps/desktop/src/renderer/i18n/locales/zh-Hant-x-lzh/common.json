@@ -21667,6 +21667,7 @@
       "pluginDraftIgnoredFormOpen": "「{{name}}」請君立自運，然今有自運之表方修。君所填者已留；存之或闔之後，請再點一次。",
       "markedAllRead": "已盡標未閱之績為已閱",
       "markAllReadFailed": "標閱未遂",
+      "markAllReadPartial": "已標 {{processed}} 條為閱，{{failed}} 項未遂",
       "hydrateFailed": "取自動化詳錄未遂：{{error}}"
     },
     "deleteDialog": {

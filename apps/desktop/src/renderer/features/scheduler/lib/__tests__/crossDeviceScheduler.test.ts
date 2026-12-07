@@ -14,6 +14,7 @@ import {
   type ScheduleFormState,
 } from '../scheduleFormLogic';
 import { flattenVisualScheduleKeys } from '../../components/TaskListPane';
+import { markScopedSchedulesRead } from '../../hooks/useScheduleUnreadRunCounts';
 import {
   ALL_SCHEDULE_DEVICES,
   LOCAL_SCHEDULE_DEVICE,
@@ -334,5 +335,75 @@ describe('scheduler i18n key completeness invariant', () => {
       }
     }
     expect(missing).toEqual([]);
+  });
+});
+
+describe('markScopedSchedulesRead failure accounting', () => {
+  afterEach(() => {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  });
+
+  const makeScoped = (deviceId: string | null, id: string): ScopedSchedule => ({
+    key: scheduleItemKey(deviceId, id),
+    deviceId,
+    deviceName: deviceId ? 'Studio' : null,
+    deviceOnline: true,
+    devicePlatform: 'darwin',
+    schedule: {
+      id,
+      name: id,
+      prompt: 'p',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '',
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  });
+
+  it('counts rejected device run fetches as failures instead of hiding partial or total failures', async () => {
+    const markRunRead = vi.fn(async () => undefined);
+    const listSidebarIndexRuns = vi.fn(async () => ({
+      runs: [
+        {
+          runId: 'local-run-1',
+          scheduleId: 'sched-local',
+          status: 'success',
+          firedAt: 100,
+          readAt: null,
+        },
+      ],
+    }));
+    const invoke = vi.fn(async () => {
+      throw new Error('device timeout');
+    });
+    window.electronAPI = {
+      maker: { schedule: { markRunRead, listSidebarIndexRuns } },
+      deviceLink: { invoke },
+    } as unknown as typeof window.electronAPI;
+
+    const localItem = makeScoped(null, 'sched-local');
+    const remoteItem = makeScoped('studio', 'sched-remote');
+    const unread = new Map<string, number>([
+      [localItem.key, 1],
+      [remoteItem.key, 1],
+    ]);
+
+    await expect(markScopedSchedulesRead([localItem, remoteItem], unread)).resolves.toEqual({
+      processed: 1,
+      failed: 1,
+    });
+    await expect(markScopedSchedulesRead([remoteItem], unread)).resolves.toEqual({
+      processed: 0,
+      failed: 1,
+    });
   });
 });

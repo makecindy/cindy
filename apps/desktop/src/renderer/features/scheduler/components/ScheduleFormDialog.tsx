@@ -87,7 +87,12 @@ import {
 } from '../lib/scheduleFormLogic';
 import type { RunMode, ScheduleFormState } from '../hooks/useScheduleForm';
 import { BoundSessionCard } from './BoundSessionCard';
-import { requestPluginEnginesRefresh, useDevicesPluginEngines, usePluginEngines } from '@/hooks/usePluginEngines';
+import {
+  requestPluginEnginesRefresh,
+  useDevicesPluginEngines,
+  usePluginEngines,
+  useRemotePluginEngines,
+} from '@/hooks/usePluginEngines';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { deviceDisplayName } from '@/lib/deviceName';
 import {
@@ -425,8 +430,19 @@ export function ScheduleFormDialog({
   });
   // 插件引擎(docs/plans/acp-plugin-bridge.md)支持本机与同账号其他电脑及分享开放的插件引擎，
   // 可用于新建任务、持续会话、绑定非 SSH 任务、伙伴例行任务与项目自动化；仅脚本执行不可用。
+  // 当表单目标宿主为远程电脑（isRemoteHost）时，改为读取该远程宿主的插件引擎目录，避免拿本机目录
+  // 误判远程电脑本地安装的插件引擎为“不可用”。
   const pluginEnginesAllowed = !isScriptMode;
-  const pluginEngineList = usePluginEngines(pluginEnginesAllowed || !!form.pluginEngine);
+  const pluginEngineList = usePluginEngines(!isRemoteHost && (pluginEnginesAllowed || !!form.pluginEngine));
+  const remoteHostPluginActive = open && isRemoteHost && !isTargetHostOffline && (pluginEnginesAllowed || !!form.pluginEngine);
+  const remoteHostPluginCatalogue = useRemotePluginEngines(
+    isRemoteHost && !isTargetHostOffline ? (activeTargetDeviceId ?? undefined) : undefined,
+    remoteHostPluginActive ? 'once' : false,
+    remoteHostPluginActive,
+  );
+  const hostPluginEngineList = isRemoteHost
+    ? (remoteHostPluginCatalogue.engines ?? [])
+    : pluginEngineList;
   const pluginEngineChoice = pluginEnginesAllowed ? form.pluginEngine ?? null : null;
   const pluginRouteDevices = useModelRouteDevices({
     controlledDeviceId: null,
@@ -438,9 +454,9 @@ export function ScheduleFormDialog({
   const {
     pluginEngineDevices: sharedPluginEngineDevices,
     nameFor: providerShareDeviceName,
-  } = useProviderShareAgentDevices(pluginEnginesAllowed ? [rememberedPluginEngineDeviceId] : []);
+  } = useProviderShareAgentDevices(pluginEnginesAllowed && !isRemoteHost ? [rememberedPluginEngineDeviceId] : []);
   const remotePluginSources = useMemo<readonly PluginEngineSource[]>(() => {
-    if (!open || !pluginEnginesAllowed || form.primaryHostKey) return [];
+    if (!open || !pluginEnginesAllowed || form.primaryHostKey || isRemoteHost) return [];
     const sources: PluginEngineSource[] = (pluginRouteDevices.devices ?? [])
       .filter(({ deviceId }) => !isProviderShareAgentDeviceId(deviceId))
       .map(({ deviceId, name }) => ({ deviceId, name }));
@@ -455,6 +471,7 @@ export function ScheduleFormDialog({
     open,
     pluginEnginesAllowed,
     form.primaryHostKey,
+    isRemoteHost,
     pluginRouteDevices.devices,
     sharedPluginEngineDevices,
     rememberedPluginEngineDeviceId,
@@ -475,25 +492,34 @@ export function ScheduleFormDialog({
   }, [open, activeRemotePluginDeviceListed, activeRemotePluginDeviceId, readRemotePluginCatalogues]);
   const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
+    if (isRemoteHost) return hostPluginEngineList;
     const remote = remotePluginEngineChoices(
       remotePluginSources,
       remotePluginCatalogues,
       deviceDisplayName,
-      pluginEngineList,
+      hostPluginEngineList,
       remoteDisable,
     );
-    return remote.length ? [...pluginEngineList, ...remote] : pluginEngineList;
-  }, [pluginEngineList, remotePluginSources, remotePluginCatalogues, remoteDisable]);
+    return remote.length ? [...hostPluginEngineList, ...remote] : hostPluginEngineList;
+  }, [isRemoteHost, hostPluginEngineList, remotePluginSources, remotePluginCatalogues, remoteDisable]);
   const hasLocalPluginEnginesRef = useRef(false);
   hasLocalPluginEnginesRef.current = pluginEngineList.length > 0;
   const readPluginEngineCatalogues = useCallback(() => {
+    if (isRemoteHost) {
+      remoteHostPluginCatalogue.refresh();
+      return;
+    }
     if (hasLocalPluginEnginesRef.current) requestPluginEnginesRefresh();
     readRemotePluginCatalogues();
-  }, [readRemotePluginCatalogues]);
-  // 远程电脑列表尚未读回(null)时不误报不可用，保存时由主进程实时准入裁决。
+  }, [isRemoteHost, remoteHostPluginCatalogue, readRemotePluginCatalogues]);
+  // 远程宿主或远程电脑目录尚未读回(null/未 settle)时不误报不可用，保存时由目标主进程实时准入裁决。
+  const hostPluginCatalogueUnknown = isRemoteHost
+    && !activeRemotePluginDeviceId
+    && (remoteHostPluginCatalogue.engines === null || !remoteHostPluginCatalogue.settled);
   const remotePluginCatalogueUnknown = !!activeRemotePluginDeviceId
     && (remotePluginCatalogues.get(activeRemotePluginDeviceId) ?? null) === null;
   const pluginEngineUnavailable = !!pluginEngineChoice
+    && !hostPluginCatalogueUnknown
     && !remotePluginCatalogueUnknown
     && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice);
   const schedulePluginEngines = useMemo(
@@ -920,13 +946,13 @@ export function ScheduleFormDialog({
     navigate('/settings?tab=im-bot&imGroup=personal');
   };
 
-  const localProjectOptions = useProjectPickerOptions();
+  const projectOptions = useProjectPickerOptions();
   const remoteProjects = useDeviceLinkProjects(
     activeTargetDeviceId,
     activeTargetDeviceName,
     open && isRemoteHost && !isTargetHostOffline,
   );
-  const projectOptions = isRemoteHost ? remoteProjects.projects : localProjectOptions;
+  const effectiveProjectOptions = isRemoteHost ? remoteProjects.projects : projectOptions;
   const remoteProjectScope = useMemo(
     () =>
       activeTargetDeviceId
@@ -1501,7 +1527,7 @@ export function ScheduleFormDialog({
                                       setField('workspaceKind', v);
                                       if (v === 'dialogue') setField('useWorktree', false);
                                     }}
-                                    projectOptions={projectOptions}
+                                    projectOptions={effectiveProjectOptions}
                                     deviceScope={remoteProjectScope}
                                     onRemoveRemoteProject={isRemoteHost ? remoteProjects.removeProject : undefined}
                                     disabled={isProjectAutomationMode || isTargetHostOffline}
