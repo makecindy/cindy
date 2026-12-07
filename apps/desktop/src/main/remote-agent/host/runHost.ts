@@ -3894,6 +3894,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const modelProbe = method === 'requiresModelSwitchRebuild' || method === 'previewModelSwitch';
       const targetOptions = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1])
         ? args[1] as Record<string, unknown> : undefined;
+      const currentWindow = run.contextWindowBudget;
+      const supplied = targetOptions?.contextWindowBudget;
+      const requestedWindow = supplied === null ? null : normalizeContextWindowBudget(supplied) ?? currentWindow?.requested ?? null;
       if (access && (method === 'setModel' || (run.trust === 'owner' && modelProbe))) {
         const explicitProvider = targetOptions !== undefined && 'providerId' in targetOptions;
         const requested = explicitProvider ? targetOptions.providerId : run.providerId;
@@ -3901,7 +3904,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         runtimeAxes = run.trust === 'owner' && method !== 'previewModelSwitch'
           ? readRemoteRuntimeAxes(targetOptions?.remoteRuntimeAxes)
           : undefined;
-        if (method === 'setModel' || runtimeAxes || (modelProbe && explicitProvider && run.contextWindowBudget?.requested != null)) {
+        if (method === 'setModel' || runtimeAxes || (modelProbe && explicitProvider && currentWindow && requestedWindow !== null)) {
           const resolved = await access.resolve(
             builtinKindOf(run.kind), model, typeof requested === 'string' ? requested : null,
             run.controller, run.sessionId, runtimeAxes ? { runtimeAxes } : undefined,
@@ -3915,15 +3918,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
       }
       let nextWindow: Run['contextWindowBudget'];
-      const currentWindow = run.contextWindowBudget;
       if (currentWindow && (method === 'setModel' || modelProbe) && typeof args[0] === 'string') {
-        const supplied = targetOptions?.contextWindowBudget;
-        const requested = supplied === null ? null : normalizeContextWindowBudget(supplied) ?? currentWindow.requested;
         const provider = resolvedModelProvider ?? (typeof targetOptions?.providerId === 'string'
           ? targetOptions.providerId : boundProvider(run));
-        const applied = settleRunWindow(run, args[0], provider, requested);
-        nextWindow = { requested, applied };
-        if (requested !== null || currentWindow.applied !== null || supplied !== undefined) {
+        const applied = settleRunWindow(run, args[0], provider, requestedWindow);
+        nextWindow = { requested: requestedWindow, applied };
+        if (requestedWindow !== null || currentWindow.applied !== null || supplied !== undefined) {
           callArgs = [args[0], { ...targetOptions,
             ...(nextProviderId || resolvedModelProvider ? { providerId: nextProviderId ?? resolvedModelProvider } : {}),
             contextWindowBudget: applied,

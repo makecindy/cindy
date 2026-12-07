@@ -184,7 +184,10 @@ vi.mock('../../remote-agent/host/transcripts', () => ({}));
 vi.mock('../../cindy-media/generatedImageStorage', () => ({}));
 vi.mock('../../goal-host/usageLimit.js', () => ({}));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({}));
-vi.mock('../../maker-host/session-provider-store.js', () => ({ bindHostedSessionProvider() {} }));
+vi.mock('../../maker-host/session-provider-store.js', () => ({
+  bindHostedSessionProvider() {},
+  getSessionProvider: () => null,
+}));
 vi.mock('../../maker-host/guest-provider-route-store.js', () => ({}));
 vi.mock('../../usage/providerPartyUsageStore.js', () => ({
   flushProviderPartyUsage: async () => {}, currentProviderPartyUsageStore: () => ({}),

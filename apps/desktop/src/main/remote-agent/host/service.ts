@@ -1132,7 +1132,7 @@ export function installRemoteAgentHost(options: {
       });
     },
     settleContextWindowBudget: options.settleContextWindowBudget,
-    readHostedSessionProvider: getSessionProvider,
+    readHostedSessionProvider: (hostSessionId) => getSessionProvider(hostSessionId),
     forkHosted: (kind, opts) => options.getMaker().forkSdkSession(kind, opts),
     bindOwnerProviderRoute: bindHostedSessionProvider,
     ownerModelAllowed: (hostSessionId, providerId, kind, model) => hasHostedSessionModelAccess(hostSessionId)

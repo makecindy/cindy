@@ -3035,7 +3035,7 @@ export interface AgentSessionHandle {
    */
   requiresModelSwitchRebuild?(
     model: string,
-    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes },
+    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null },
   ): boolean | Promise<boolean>;
 
   /** 运行时切换 effort */

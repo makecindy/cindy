@@ -1754,7 +1754,10 @@ describe('remote agent round trip', () => {
       },
       settleContextWindowBudget: settle,
       readHostedSessionProvider: () => 'bound-route',
-      providerAccess: { resolve: async (_kind, _model, providerId) => providerId ?? 'open-route', isAllowed: () => true },
+      providerAccess: {
+        resolve: async (_kind, _model, providerId) => providerId === 'route-alias' ? 'bound-route' : providerId ?? 'open-route',
+        isAllowed: () => true,
+      },
       runtimeSelectionDeviceId: () => 'agent-computer',
       isControllerAuthorized: () => authorized, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
     });
@@ -1798,6 +1801,8 @@ describe('remote agent round trip', () => {
         expect(modelCalls.at(-1)).toEqual(['m', { contextWindowBudget: 500_000 }]);
         await handle.setModel!('m', { contextWindowBudget: null });
         expect(modelCalls.at(-1)).toEqual(['m', { contextWindowBudget: null }]);
+        expect(await handle.requiresModelSwitchRebuild!('m', { providerId: 'route-alias', contextWindowBudget: 500_000 })).toBe(true);
+        expect(settle).toHaveBeenLastCalledWith('pi', 'bound-route', 'm', 500_000);
       }
     } finally {
       await handle.close({ reason: 'navigation' });
