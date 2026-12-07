@@ -17,8 +17,13 @@ const watchHeadDirectory: WatchHeadDirectory = (directory, changed, failed) => {
   return () => watcher.close();
 };
 
+interface WatchDocument {
+  pending: number;
+  confirmed: boolean;
+}
+
 interface Watch {
-  documents: Set<string>;
+  documents: Map<string, WatchDocument>;
   active?: { abort: AbortController; ready?: Promise<void>; stop?: () => void; timer?: ReturnType<typeof setTimeout>; head?: string; reading: boolean; dirty: boolean };
 }
 
@@ -52,23 +57,21 @@ export function createHostGitWatcher(deps: {
     };
   }
 
-  async function start(stream: string, owner: HostIpcOwnerStamp, workdir: string, entry: Watch, signal?: AbortSignal) {
+  async function start(stream: string, owner: HostIpcOwnerStamp, workdir: string, entry: Watch) {
     if (entry.active) return entry.active.ready;
     if (deps.held() || deps.boundaryPending() || !matchesHostIpcOwnerStamp(owner, deps.owner())) return;
     const active: NonNullable<Watch['active']> = {
       abort: new AbortController(), reading: false, dirty: false,
     };
     entry.active = active;
-    active.ready = startSubscription(stream, owner, workdir, entry, active, signal);
+    active.ready = startSubscription(stream, owner, workdir, entry, active);
     return active.ready;
   }
 
   async function startSubscription(stream: string, owner: HostIpcOwnerStamp, workdir: string, entry: Watch,
-    active: NonNullable<Watch['active']>, signal?: AbortSignal) {
+    active: NonNullable<Watch['active']>) {
     function stopSafely() { if (entry.active === active) stop(entry); }
-    signal?.addEventListener('abort', stopSafely, { once: true });
     try {
-      signal?.throwIfAborted();
       const scopeIsCurrent = deps.captureScope();
       const current = () => entry.active === active && !deps.held() && !deps.boundaryPending()
         && matchesHostIpcOwnerStamp(owner, deps.owner()) && scopeIsCurrent();
@@ -90,7 +93,6 @@ export function createHostGitWatcher(deps: {
         return common !== null && scopeAuthorizesDirectory(roots, common);
       }
       if (!gitDir || !(await authorize(gitDir, readScope))) throwIpcError('PERMISSION_DENIED', 'Repository is outside this account projects');
-      signal?.throwIfAborted();
       if (!current() || db !== getCurrentDbClientSnapshot()) {
         if (deps.held() && matchesHostIpcOwnerStamp(owner, deps.owner())) return stopSafely();
         throwIpcError('PRECONDITION_FAILED', 'Git watch startup was interrupted');
@@ -131,8 +133,6 @@ export function createHostGitWatcher(deps: {
     } catch (error) {
       if (entry.active === active) stop(entry);
       throw error;
-    } finally {
-      signal?.removeEventListener('abort', stopSafely);
     }
   }
 
@@ -148,37 +148,51 @@ export function createHostGitWatcher(deps: {
       }
       const workdir = path.resolve(directory);
       let entry = connection.watches.get(workdir);
+      const releaseIfIdle = (watch: Watch) => {
+        if (watch.documents.size || connection.watches.get(workdir) !== watch) return;
+        connection.watches.delete(workdir);
+        stop(watch);
+      };
       if (!enabled) {
         if (!entry) return;
         entry.documents.delete(doc);
-        if (!entry.documents.size) { connection.watches.delete(workdir); stop(entry); }
+        releaseIfIdle(entry);
         return;
       }
+      ctx.signal.throwIfAborted();
       if (!entry) {
         if (connection.watches.size >= 64) throwIpcError('PRECONDITION_FAILED', 'Too many Git watches');
-        entry = { documents: new Set() };
+        entry = { documents: new Map() };
         connection.watches.set(workdir, entry);
       }
-      if (entry.documents.size >= 64 && !entry.documents.has(doc)) throwIpcError('PRECONDITION_FAILED', 'Too many Git watch documents');
-      entry.documents.add(doc);
+      let registration = entry.documents.get(doc);
+      if (!registration) {
+        if (entry.documents.size >= 64) throwIpcError('PRECONDITION_FAILED', 'Too many Git watch documents');
+        registration = { pending: 0, confirmed: false };
+        entry.documents.set(doc, registration);
+      }
+      registration.pending++;
+      const cancelled = Promise.withResolvers<never>();
+      const onAbort = () => cancelled.reject(ctx.signal.reason);
+      ctx.signal.addEventListener('abort', onAbort, { once: true });
       try {
-        await start(stream, connection.owner, workdir, entry, ctx.signal);
+        await Promise.race([start(stream, connection.owner, workdir, entry), cancelled.promise]);
         ctx.signal.throwIfAborted();
-      } catch (error) {
-        if (!entry.active && !deps.held() && connection.watches.get(workdir) === entry)
-          connection.watches.delete(workdir);
-        throw error;
+        registration.confirmed = true;
+      } finally {
+        ctx.signal.removeEventListener('abort', onAbort);
+        if (--registration.pending === 0 && !registration.confirmed && entry.documents.get(doc) === registration) {
+          entry.documents.delete(doc);
+          releaseIfIdle(entry);
+        }
       }
     },
     pause() {
       for (const connection of streams.values()) for (const entry of connection.watches.values()) stop(entry);
     },
     resume() {
-      for (const [stream, connection] of streams) for (const [workdir, entry] of connection.watches) {
-        void start(stream, connection.owner, workdir, entry).catch(() => {
-          if (connection.watches.get(workdir) === entry && !entry.active) connection.watches.delete(workdir);
-        });
-      }
+      for (const [stream, connection] of streams) for (const [workdir, entry] of connection.watches)
+        void start(stream, connection.owner, workdir, entry).catch(() => {});
     },
     clear() {
       for (const connection of streams.values()) {

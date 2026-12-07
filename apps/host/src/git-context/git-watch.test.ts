@@ -452,6 +452,48 @@ test('concurrent Git watch documents share startup failure and successful retry'
   assert.equal(host.listeners.size, 0);
 });
 
+for (const abortFirst of [false, true]) test('aborting one startup waiter releases its unconfirmed document only: ' + (abortFirst ? 'first' : 'second'), deadline, async t => {
+  const host = await fixture(t);
+  const stream = randomUUID();
+  await host.stream(stream);
+  const cancelled = new AbortController();
+  const change = (callerDocument: string, enabled: boolean, signal = new AbortController().signal) => host.watches.change({
+    owner, caller: 'local', callerDocument, signal,
+  }, stream, host.repo, enabled);
+  const pending = Promise.allSettled([
+    change('document-a', true, abortFirst ? cancelled.signal : undefined),
+    change('document-b', true, abortFirst ? undefined : cancelled.signal),
+  ]);
+  cancelled.abort();
+  assert.deepEqual((await pending).map(result => result.status), abortFirst ? ['rejected', 'fulfilled'] : ['fulfilled', 'rejected']);
+  assert.equal(host.listeners.size, 1);
+  await change(abortFirst ? 'document-b' : 'document-a', false);
+  assert.equal(host.listeners.size, 0);
+});
+
+test('retired watch calls do not remove a confirmed or replacement document registration', deadline, async t => {
+  const host = await fixture(t);
+  const stream = randomUUID();
+  await host.stream(stream);
+  const change = (callerDocument: string, enabled: boolean, signal = new AbortController().signal) => host.watches.change({
+    owner, caller: 'local', callerDocument, signal,
+  }, stream, host.repo, enabled);
+  const duplicate = new AbortController();
+  const retired = new AbortController();
+  const active = change('first', true);
+  const cancelledDuplicate = assert.rejects(change('first', true, duplicate.signal), { name: 'AbortError' });
+  const cancelledRegistration = assert.rejects(change('second', true, retired.signal), { name: 'AbortError' });
+  duplicate.abort();
+  retired.abort();
+  await change('second', false);
+  await Promise.all([active, cancelledDuplicate, cancelledRegistration, change('second', true)]);
+  assert.equal(host.started(), 1);
+  await change('second', false);
+  assert.equal(host.listeners.size, 1);
+  await change('first', false);
+  assert.equal(host.listeners.size, 0);
+});
+
 test('same-directory renewal restarts a stopped Host watch without adding a consumer', deadline, async t => {
   const host = await fixture(t);
   const stream = randomUUID();

@@ -1,4 +1,6 @@
+import { EventEmitter } from 'node:events';
 import path from 'node:path';
+import type { IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../logger', () => ({
@@ -16,6 +18,7 @@ vi.mock('../headReader', () => ({
 }));
 
 import { GitContextService } from '../GitContextService';
+import { createGitWatchHandlers } from '../watchIpc';
 
 function setup() {
   h.gitDir = path.resolve('/repo/.git');
@@ -78,6 +81,36 @@ describe('GitContextService unwatch 宽限期', () => {
     expect(unsubscribe).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['destroyed', 'did-navigate', 'render-process-gone'])('%s releases only the retiring window and keeps the unwatch grace', async (lifecycle) => {
+    const { service, subscribeFn, unsubscribe } = setup();
+    const handlers = createGitWatchHandlers(service);
+    const first = Object.assign(new EventEmitter(), { id: 1 });
+    const second = Object.assign(new EventEmitter(), { id: 2 });
+    const eventFor = (sender: typeof first) => ({ sender }) as unknown as IpcMainInvokeEvent;
+    await handlers.watch(eventFor(first), '/repo', 'consumer');
+    await handlers.watch(eventFor(second), '/repo', 'consumer');
+    second.emit(lifecycle);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(subscribeFn).toHaveBeenCalledTimes(1);
+    await handlers.unwatch(eventFor(first), '/repo', 'consumer');
+    const entry = service['watches'].get(path.resolve('/repo'));
+    expect(entry).toBeDefined();
+    expect(entry?.consumers.size).toBe(0);
+    expect(entry?.graceTimer).toBeTruthy();
+    expect(unsubscribe).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+
+    if (lifecycle === 'destroyed') return;
+    await handlers.watch(eventFor(second), '/repo', 'consumer');
+    await handlers.watch(eventFor(second), '/repo', 'consumer');
+    expect(second.listenerCount(lifecycle)).toBe(1);
+    second.emit('destroyed');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
   });
 
   it('dispose 无视宽限期立即清理', async () => {
