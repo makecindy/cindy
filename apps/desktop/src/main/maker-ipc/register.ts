@@ -476,6 +476,7 @@ import {
 } from '../device-link/remoteControlAccess.js';
 import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, isDeviceLinkPeerOnline, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
+import { desktopAccountPreferenceChanges } from '../account-preferences/accountPreferences.desktop.js';
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import {
   deriveAutoTitleSeed,
@@ -17493,6 +17494,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // A turn is running or queued in a companion's main task: no context rebuild, no hand-over.
   const companionTurnActive = (sessionId: string) => !!maker.getSession(sessionId)?.isTurnRunning?.()
     || inputCoordinator.getQueueControlSnapshot(sessionId).pendingQueue.length > 0;
+  // 同账号中转目录(自建中转):另一台设备列出或申请加入这台电脑的中转。
+  desktopAccountPreferenceChanges.subscribe(notifyRelayAccountPreferenceChanged);
   const botGroupChatDeps: BotGroupChatServiceDeps = {
     refineTopicTitle: refineGroupTopic,
     chatHistoryStore: (endpoint, human, reader, current) => createSqliteChatHistoryStore(getDbClient(), endpoint, human, reader, current),
@@ -17806,8 +17809,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onChatGroupAttention: (groupId, input, current) => {
       if (current()) getAgentIslandService()?.setGroupChat(groupId, input);
     },
-    // 同账号中转目录(自建中转):另一台设备列出或申请加入这台电脑的中转。
-    onAccountPreferenceChanged: notifyRelayAccountPreferenceChanged,
+    // 账号私有的设置项有变(这台或同账号其他设备写的):分发给登记过的使用方,各自只重读自己的键。
+    onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;
