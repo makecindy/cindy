@@ -60,7 +60,6 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
     const maker = deps.maker();
     if (!maker || !deps.isReady()) throwIpcError('PRECONDITION_FAILED', 'Learn runtime is not ready');
     if (active && !active.scope.isCurrentWriter(owner)) retire();
-    // Capture before waiting. A whole hold cycle or owner transition also invalidates this request.
     const scope = storage.writer(owner);
     if (draining) await draining;
     signal?.throwIfAborted();
@@ -96,7 +95,6 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
       };
       active = started;
       void started.startup.catch(() => {
-        // A failed disk load must be retried on the next admitted operation.
         if (active === started) retire();
       });
     }
@@ -129,8 +127,6 @@ export function createHostLearnRuntime(deps: HostLearnRuntimeDeps) {
             } catch (error) {
               if (!committed || !isIpcError(error) || error.code !== 'PRECONDITION_FAILED'
                 || deps.profileHoldGeneration() === holdGeneration) throw error;
-              // The durable install receipt is already on disk. Recovery can
-              // finish its bookkeeping when this same owner can write again.
               current.scope.assertRead();
               return committed;
             }

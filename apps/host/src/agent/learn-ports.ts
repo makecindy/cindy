@@ -111,7 +111,6 @@ export function createLearnPorts(
       scope.assertRead();
       if (dir.startsWith(staging.stagingRoot() + path.sep)) scope.verifyStagingPath(dir);
       const stat = await fs.promises.lstat(dir).catch(() => undefined);
-      // The .agents → Claude projection has already been validated when the candidate was produced.
       return stat?.isDirectory() === true || (stat?.isSymbolicLink() === true
         && dir === skillDirectories(path.basename(dir))[0]);
     },

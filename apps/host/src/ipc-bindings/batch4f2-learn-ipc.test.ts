@@ -1,8 +1,3 @@
-/*
- * Host regression tier. The Desktop proxy, HTTP server, assembly manifest and
- * Learn runtime share an owner fixture. The fake engine and reply/storage latches
- * expose behavior the lower-layer Learn storage and turn tests cannot observe.
- */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { startHostEventBridge } from '../../../desktop/src/main/host-delegation.js';
@@ -163,15 +158,16 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
     entries: HOST_IPC_FAMILIES.learn, bindings, instanceId, readOwnerStamp: () => owner, assertWritable: gate,
     captureReplyScope: createHostReplyScopes(assembly),
   });
+  const routed = { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
+    const reply = await route.handle(request);
+    if (request.channel === (options.replyChannel ?? 'learn:list-runs')) await beforeReply?.();
+    return reply;
+  } };
   const server = createHostServer({
     instanceId, token, probe: () => ({}), isOwnerReady: () => true, webAuth: createWebAuth(), events,
     getAuthState: () => owner, readSessionOwnerStamp: () => owner,
     requiresNativeOwnerEvent: createHostNativeOwnerEvents(),
-    ipcRoute: { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
-      const reply = await route.handle(request);
-      if (request.channel === (options.replyChannel ?? 'learn:list-runs')) await beforeReply?.();
-      return reply;
-    } },
+    ipcRoute: routed,
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -219,7 +215,7 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
       return createLearnPorts(ports, maker, scope, new AbortController().signal, quiet).collectProfile(null);
     },
     invokeFromDevice: (channel: string, args: unknown[], assertAuthorized?: () => void) =>
-      invokeHostLearnFromDevice(route, instanceId, owner, channel, args, assertAuthorized),
+      invokeHostLearnFromDevice(routed, instanceId, owner, channel, args, assertAuthorized),
     status: () => status, creations: () => creations, provider: provider.promise,
     end: () => acceptTurn.resolve(), detach: () => proxy.invalidate(),
     hold() { held = true; generation++; return learn.retire(); },
@@ -277,6 +273,18 @@ test('Learn finalizes a list reply against the owner generation after the handle
   gate.release();
   await assert.rejects(pending, /OWNER_CHANGED|owner_scope_changed/i);
   assert.equal(f.status(), 409);
+});
+
+test('Device Link finalizes a Learn list reply after the Host handler resolves', async t => {
+  const f = await fixture(t);
+  f.seed(seedRun('private', 'failed'));
+  const gate = f.pauseReply();
+  const pending = f.invokeFromDevice('learn:list-runs', []);
+  await gate.reached;
+  await f.switchOwner('fixture-b');
+  await f.switchOwner(ownerId);
+  gate.release();
+  await assert.rejects(pending, /owner_scope_changed/i);
 });
 
 test('Learn serves review, install and discard through the same runtime and saves diff review silently', async t => {

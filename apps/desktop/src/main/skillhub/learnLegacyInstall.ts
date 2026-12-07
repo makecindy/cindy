@@ -20,7 +20,6 @@ function locations(name: string, home: string, root: LegacyRoot, token: string, 
   };
 }
 
-/** Pick the first preserved directory with the same precedence as settlement. */
 export function learnLegacyBackupLocations(legacy: LearnLegacyInstall, target: string, name: string, token: string, owner: string) {
   const root = LEGACY_SKILL_ROOTS.find(candidate => legacy[candidate]);
   return root ? locations(name, baseOf(target, name), root, token, owner) : undefined;

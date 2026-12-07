@@ -39,7 +39,6 @@ export type HostLearnAssemblyPorts = Pick<HostLearnRuntimeDeps,
 
 const runtimes = new WeakMap<HostAssemblyContext, ReturnType<typeof createHostLearnRuntime>>();
 
-/** IPC and process lifecycle hooks share one Learn runtime per assembly context. */
 export function learnRuntimeFor(ctx: HostAssemblyContext) {
   const existing = runtimes.get(ctx);
   if (existing) return existing;
@@ -131,7 +130,6 @@ export const learnAssembly: HostFamilyAssembly = {
 
 export type LearnCall = Pick<HostIpcHandlerContext, 'owner' | 'signal' | 'assertCallerAuthorized'>;
 
-/** Only reached from the Device Link same-account registry after peer admission. */
 export async function invokeHostLearnFromDevice(
   route: ReturnType<typeof createHostIpcRoute>, instance: string, owner: HostIpcOwnerStamp,
   channel: string, args: unknown[], assertCallerAuthorized?: () => void,
@@ -143,7 +141,8 @@ export async function invokeHostLearnFromDevice(
     headers: { 'x-cindy-host-instance': instance, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) },
     body: { args, owner }, assertCallerAuthorized,
   });
-  const reply = response.finalizeReply?.() ?? response;
+  const finalizeReply = await response.prepareReply?.();
+  const reply = finalizeReply ? finalizeReply() : response;
   if (!reply.body.ok) throw new Error(`[${reply.body.error.code}] ${reply.body.error.message}`);
   return reply.body.result;
 }

@@ -457,8 +457,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     for (const entry of HOST_IPC_FAMILIES.learn) {
       registry.register(entry.channel, async args => {
         const { controllerDeviceId } = remoteResourceContext(entry.channel);
-        // Hold is checked by the Learn writer; a hold change must not invalidate
-        // a completed request. Remote authorization retains its own generations.
         const assertAuthorized = captureResourceAccess(controllerDeviceId, false);
         assertAuthorized();
         const result = await invokeLearn(entry.channel, args, assertAuthorized);

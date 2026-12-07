@@ -648,8 +648,6 @@ export interface HostEventBridgeInput {
 export function startHostEventBridge(input: HostEventBridgeInput) {
   const client = createHostClient(input);
   async function eventInstance(signal: AbortSignal): Promise<string | undefined> {
-    // Pinned launchers confirm the instance on the SSE request itself. An
-    // unpinned owner-bound stream uses the same authenticated attachment as IPC.
     if (input.instanceId || !input.owner) return input.instanceId;
     const reply = await client.request('/control/attachment', null, signal) as {
       protocol?: unknown; instanceId?: unknown;
