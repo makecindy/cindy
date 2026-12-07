@@ -44,6 +44,7 @@ export type MergedBranchRefreshSkipReason =
   | 'not-merged'
   | 'working-directory-not-in-base'
   | 'ignored-file-collision'
+  | 'manual-restore'
   | 'git-error';
 
 async function text(args: readonly string[], cwd: string): Promise<string> {
@@ -119,6 +120,7 @@ export async function refreshMergedTaskBranch(input: {
   baseRepo: string;
   worktreePath: string;
   branch: string;
+  canMoveBranch: () => boolean;
   readWorkingDirectories: () => Promise<readonly string[] | null>;
   fetchBudgetMs?: number;
 }): Promise<MergedBranchRefreshResult> {
@@ -129,6 +131,7 @@ export async function refreshMergedTaskBranch(input: {
       return { refreshed: false, reason: 'head-not-on-branch' };
     }
     if (!(await isClean(worktreePath))) return { refreshed: false, reason: 'uncommitted-changes' };
+    if (!input.canMoveBranch()) return { refreshed: false, reason: 'manual-restore' };
 
     const source = await resolveFreshSourceBranch(baseRepo, branch, input.fetchBudgetMs ?? FETCH_BUDGET_MS);
     if (!source.sourceBranch.startsWith('refs/remotes/')) return { refreshed: false, reason: 'no-remote-base' };
@@ -156,7 +159,8 @@ export async function refreshMergedTaskBranch(input: {
       if (await wouldOverwriteIgnoredFiles(worktreePath, previousHead, base)) {
         return { refreshed: false, reason: 'ignored-file-collision' } as const;
       }
-      await gitExec(['reset', '--keep', base], worktreePath, localOpts);
+      if (!input.canMoveBranch()) return { refreshed: false, reason: 'manual-restore' } as const;
+      await gitExec(['reset', '--keep', base], worktreePath, { ...localOpts, repairSafeDirectory: false });
       // 旧上游指向已合并的远端分支：保留它会让状态显示「已分叉」、推送被拒。新工作推送时再设。
       if (await optionalText(['config', '--get', `branch.${branch}.remote`], worktreePath)) {
         await gitExec(['branch', '--unset-upstream', branch], worktreePath, localOpts).catch((error) => {

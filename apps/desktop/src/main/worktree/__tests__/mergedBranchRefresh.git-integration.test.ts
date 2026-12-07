@@ -89,9 +89,29 @@ function squashMergeUpstream(file: string, content: string) {
 function refresh(task: ReturnType<typeof taskWorktree>, directories = [task.worktreePath]) {
   return refreshMergedTaskBranch({
     baseRepo: task.repo, worktreePath: task.worktreePath, branch: task.branch,
+    canMoveBranch: () => true,
     readWorkingDirectories: async () => directories,
   });
 }
+
+it('does not move the branch when a manual restore joins after the initial eligibility check', async () => {
+  const task = taskWorktree('feature-manual-veto');
+  squashMergeUpstream('feature-manual-veto', 'task ' + path.basename(task.worktreePath));
+  let allowFreshStart = true;
+
+  const result = await refreshMergedTaskBranch({
+    baseRepo: task.repo, worktreePath: task.worktreePath, branch: task.branch,
+    canMoveBranch: () => allowFreshStart,
+    readWorkingDirectories: async () => {
+      allowFreshStart = false;
+      return [task.worktreePath];
+    },
+  });
+
+  expect(result).toEqual({ refreshed: false, reason: 'manual-restore' });
+  expect(git(task.worktreePath, 'rev-parse', 'HEAD')).toBe(task.taskCommit);
+  expect(git(task.worktreePath, 'config', '--get', 'branch.' + task.branch + '.remote')).toBe('origin');
+});
 
 it('moves a squash-merged, clean task branch to the freshly fetched default branch', async () => {
   const t = taskWorktree('feature-a');

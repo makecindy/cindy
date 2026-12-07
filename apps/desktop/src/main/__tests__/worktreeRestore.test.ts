@@ -1253,7 +1253,7 @@ describe('worktree restore', () => {
     const freshResult = { refreshed: true, baseRef: 'refs/remotes/origin/main', baseLabel: 'origin/main', head: 'a'.repeat(40), previousHead: 'b'.repeat(40) };
 
     /** Rebuild `xdt/wt1` from its local branch; the Store returns what restore registered. */
-    function rebuildable(options: { addFails?: () => boolean } = {}) {
+    function rebuildable(options: { addFails?: () => boolean; afterAdd?: () => Promise<void> } = {}) {
       let registered: { branch: string } | null = null;
       storeSetMock.mockImplementation(async (_id: string, meta: { branch: string }) => { registered = meta; });
       storeGetMock.mockImplementation((id: string) => (id === 's1' ? registered : null));
@@ -1262,6 +1262,7 @@ describe('worktree restore', () => {
         if (args[0] === '-c' && args[2] === 'worktree' && args[3] === 'add') {
           if (options.addFails?.()) throw new Error('branch checked out elsewhere');
           fsSync.mkdirSync(wtPath, { recursive: true });
+          await options.afterAdd?.();
         }
         return { stdout: '', stderr: '' };
       });
@@ -1282,6 +1283,7 @@ describe('worktree restore', () => {
       expect(refreshMergedTaskBranchMock).toHaveBeenCalledOnce();
       expect(refreshMergedTaskBranchMock).toHaveBeenCalledWith({
         baseRepo, worktreePath: wtPath, branch: 'xdt/wt1', readWorkingDirectories: expect.any(Function),
+        canMoveBranch: expect.any(Function),
       });
       expect(storeSetMock).toHaveBeenLastCalledWith(
         's1',
@@ -1338,6 +1340,47 @@ describe('worktree restore', () => {
       await expect(mod.restoreWorktreeForSession('s1')).resolves.toEqual({ ok: true, snapshotApplied: true });
       await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
 
+      expect(refreshMergedTaskBranchMock).not.toHaveBeenCalled();
+    });
+
+    it('lets a manual restore veto a send-time refresh after its checks have started', async () => {
+      rebuildable();
+      const checksStarted = Promise.withResolvers<void>();
+      const finishChecks = Promise.withResolvers<void>();
+      const moveBranch = vi.fn(() => freshResult);
+      refreshMergedTaskBranchMock.mockImplementation(async ({ readWorkingDirectories, canMoveBranch }) => {
+        await readWorkingDirectories();
+        checksStarted.resolve();
+        await finishChecks.promise;
+        return canMoveBranch?.() === false ? { refreshed: false, reason: 'manual-restore' } : moveBranch();
+      });
+      const listener = vi.fn();
+      mod.setWorktreeFreshStartListener(listener);
+
+      const sending = mod.getManagedWorktreeReadinessForSession('s1', wtPath);
+      await checksStarted.promise;
+      const manual = mod.restoreWorktreeForSession('s1');
+      finishChecks.resolve();
+
+      await expect(Promise.all([sending, manual])).resolves.toEqual(['ready', { ok: true, snapshotApplied: true }]);
+      expect(moveBranch).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+      expect(storeSetMock).toHaveBeenCalledOnce();
+    });
+
+    it('does not upgrade a manual restore when a send joins before the rebuild finishes', async () => {
+      const added = Promise.withResolvers<void>();
+      const finishAdd = Promise.withResolvers<void>();
+      rebuildable({ afterAdd: async () => { added.resolve(); await finishAdd.promise; } });
+      refreshMergedTaskBranchMock.mockResolvedValue(freshResult);
+
+      const manual = mod.restoreWorktreeForSession('s1');
+      await added.promise;
+      const automatic = mod.restoreWorktreeForSession('s1', { startFreshWhenMerged: true });
+      finishAdd.resolve();
+
+      expect(automatic).toBe(manual);
+      await expect(manual).resolves.toEqual({ ok: true, snapshotApplied: true });
       expect(refreshMergedTaskBranchMock).not.toHaveBeenCalled();
     });
 

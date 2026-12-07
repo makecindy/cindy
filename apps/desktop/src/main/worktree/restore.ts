@@ -70,8 +70,13 @@ import type { WorktreeMeta } from './types';
 export type { WorktreeRestoreStatus } from './restorePlanCore';
 
 const log = createLogger('worktreeRestore');
-const restoreInFlight = new Map<string, Promise<WorktreeRestoreResult>>();
-const restoreInFlightVersions = new Map<string, number>();
+interface InFlightRestore {
+  result: Promise<WorktreeRestoreResult>;
+  version: number;
+  allowFreshStart: boolean;
+}
+
+const restoreInFlight = new Map<string, InFlightRestore>();
 const sendReadyWorktrees = new Map<string, number>();
 
 interface RestoredWorktreeExtras {
@@ -477,7 +482,7 @@ export function setWorktreeFreshStartListener(listener: FreshStartListener | nul
  * 只在刚重建出目录、且快照（如有）已完整放回之后调用；仍持有该会话的恢复互斥。
  * 判断不成立或出错时什么都不改，等同原来的「恢复原分支」。
  */
-async function startFreshIfMerged(sessionId: string): Promise<void> {
+async function startFreshIfMerged(sessionId: string, canMoveBranch: () => boolean): Promise<void> {
   const meta = store.get(sessionId);
   if (!meta?.branch || !isManagedWorktreeBranchForName(meta.branch, meta.name)) return;
   const worktreeKey = pathKey(meta.path);
@@ -487,6 +492,7 @@ async function startFreshIfMerged(sessionId: string): Promise<void> {
     baseRepo: meta.baseRepo,
     worktreePath: meta.path,
     branch: meta.branch,
+    canMoveBranch,
     readWorkingDirectories: async () => {
       const rows = await getDbClient().drizzle
         .select({ id: sessions.id, workingDir: sessions.workingDir })
@@ -520,35 +526,42 @@ async function startFreshIfMerged(sessionId: string): Promise<void> {
 /**
  * 同一 session 的 UI 恢复与发送期自愈共享一次 git mutation，避免并发 worktree add。
  * `startFreshWhenMerged` 只由发送期自愈传入：目录是这次重建出来的、旧工作已全部进入最新
- * 默认分支且没有未提交改动时，把任务分支移到最新默认分支（见 mergedBranchRefresh.ts）。
+ * 默认分支且没有未提交改动时，才允许移动分支。移动开始前加入的手动恢复会禁止移动，
+ * 但仍共享同一次目录重建和快照恢复。
  */
 export function restoreWorktreeForSession(
   sessionId: string,
   options?: { startFreshWhenMerged?: boolean },
 ): Promise<WorktreeRestoreResult> {
   const existing = restoreInFlight.get(sessionId);
-  if (existing) return existing;
+  if (existing) {
+    if (!options?.startFreshWhenMerged) existing.allowFreshStart = false;
+    return existing.result;
+  }
   const tracked = withWorktreeRestoreMutation(sessionId, async () => {
     const worktreePath = store.get(sessionId)?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath;
     const { rebuilt, ...result } = await (worktreePath
       ? withWorktreeResourceLock(worktreePath, () => restoreWorktreeForSessionOnce(sessionId))
       : restoreWorktreeForSessionOnce(sessionId));
     if (result.ok) autoRestoreFailedSessions.delete(sessionId);
-    if (options?.startFreshWhenMerged && result.ok && rebuilt && result.snapshotApplied !== false) {
-      await startFreshIfMerged(sessionId).catch((error) => {
+    if (attempt.allowFreshStart && result.ok && rebuilt && result.snapshotApplied !== false) {
+      await startFreshIfMerged(sessionId, () => attempt.allowFreshStart).catch((error) => {
         log.warn('[restore] fresh start check failed:', error instanceof Error ? error.message : String(error));
       });
     }
     return result;
   },
   ).finally(() => {
-    if (restoreInFlight.get(sessionId) === tracked) {
+    if (restoreInFlight.get(sessionId) === attempt) {
       restoreInFlight.delete(sessionId);
-      restoreInFlightVersions.delete(sessionId);
     }
   });
-  restoreInFlight.set(sessionId, tracked);
-  restoreInFlightVersions.set(sessionId, getWorktreeRestoreMutationVersion(sessionId));
+  const attempt: InFlightRestore = {
+    result: tracked,
+    version: getWorktreeRestoreMutationVersion(sessionId),
+    allowFreshStart: options?.startFreshWhenMerged === true,
+  };
+  restoreInFlight.set(sessionId, attempt);
   return tracked;
 }
 
@@ -608,10 +621,8 @@ async function ensureOwnedWorktreeReady(
   // send in that window must join the same restore instead of treating the directory as ready.
   const restoring = restoreInFlight.get(ownerSessionId);
   if (restoring) {
-    const restoreVersion =
-      restoreInFlightVersions.get(ownerSessionId) ??
-      getWorktreeRestoreMutationVersion(ownerSessionId);
-    const result = await restoring;
+    const restoreVersion = restoring.version;
+    const result = await restoring.result;
     noteAutoRestoreOutcome(ownerSessionId, result);
     if (!result.ok || result.snapshotApplied === false) return result.reason === 'gone' && await confirmedMissingWorktree(worktreePath) ? 'gone' : 'retry';
     const ready = await markSendReadyIfMutationStable(
@@ -645,7 +656,7 @@ async function ensureOwnedWorktreeReady(
 
   const restore = restoreWorktreeForSession(ownerSessionId, { startFreshWhenMerged: true });
   const restoreVersion =
-    restoreInFlightVersions.get(ownerSessionId) ??
+    restoreInFlight.get(ownerSessionId)?.version ??
     getWorktreeRestoreMutationVersion(ownerSessionId);
   const result = await restore;
   noteAutoRestoreOutcome(ownerSessionId, result);
