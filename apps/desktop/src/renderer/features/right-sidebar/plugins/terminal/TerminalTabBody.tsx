@@ -239,7 +239,6 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       const request = { revision };
       pending = request;
       const isReattach = state.created;
-      const submittedDraft = entry.remoteDraft?.submitted ? entry.remoteDraft : undefined;
       setAttachmentPending(true);
       const previousExit = getXtermExit(tabId);
       attachedEntryRef.current = null;
@@ -272,10 +271,6 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
         if (clearStaleExit) {
           setXtermExit(tabId, null);
           setRuntimeExit(null);
-        }
-        if (remote?.ticket && submittedDraft && entry.remoteDraft === submittedDraft) {
-          entry.remoteDraft = undefined;
-          entry.pendingSubmittedHandoff = undefined;
         }
         const slot = slotRef.current;
         if (isRemote) {

@@ -548,6 +548,49 @@ describe('openTerminalExternalLink', () => {
     expect(getOrCreateXterm('race')).toBe(entry);
   });
 
+  it.each([
+    { operation: 'ticketed', outcome: 'success', pendingHandoff: false, cleared: true },
+    { operation: 'ticketless', outcome: 'success', pendingHandoff: false, cleared: true },
+    { operation: 'restart', outcome: 'success', pendingHandoff: false, cleared: true },
+    { operation: 'ticketless', outcome: 'success', pendingHandoff: true, cleared: false },
+    { operation: 'restart', outcome: 'success', pendingHandoff: true, cleared: false },
+    { operation: 'ticketed', outcome: 'success', pendingHandoff: true, cleared: true },
+    { operation: 'ticketed', outcome: 'failure', pendingHandoff: false, cleared: false },
+    { operation: 'ticketed', outcome: 'replaced', pendingHandoff: false, cleared: false },
+    { operation: 'ticketed', outcome: 'closing', pendingHandoff: false, cleared: false },
+  ] as const)('settles a submitted draft ($operation, $outcome, pending handoff=$pendingHandoff)', async ({ operation, outcome, pendingHandoff, cleared }) => {
+    const id = 'submitted-ssh';
+    const draft = { contextKey: 'ssh-context', submitted: true, connection: { host: 'submitted-host' } };
+    const entry = getOrCreateXterm(id);
+    entry.remoteDraft = draft;
+    entry.pendingSubmittedHandoff = pendingHandoff || undefined;
+    const result = { shellId: 'sh' as const, shellDisplayName: 'SSH', pid: 42 };
+    let resolve!: (value: typeof result) => void;
+    let reject!: (error: Error) => void;
+    const reply = new Promise<typeof result>((yes, no) => { resolve = yes; reject = no; });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { terminal: {
+      create: () => reply, restart: () => reply, onData: () => vi.fn(), onExit: () => vi.fn(),
+    } } });
+    const params = { id, cwd: '/tmp', remote: { sessionId: 'ssh-task', ...(operation === 'ticketed' ? { ticket: 'prepared' } : {}) } };
+    const pending = operation === 'restart' ? restartXterm(params) : attachXterm(params);
+    detachXterm(id);
+    if (outcome === 'replaced') {
+      entry.remoteDraft = { ...draft, connection: { host: 'new-host' } };
+      entry.pendingSubmittedHandoff = true;
+    } else if (outcome === 'closing') markClosing(id);
+    if (outcome === 'failure') {
+      reject(new Error('spawn failed'));
+      await expect(pending).rejects.toThrow('spawn failed');
+    } else {
+      resolve(result);
+      await pending;
+    }
+    if (outcome === 'closing') finishClosing(id);
+    expect(entry.remoteDraft).toEqual(cleared ? undefined : outcome === 'replaced'
+      ? { ...draft, connection: { host: 'new-host' } } : draft);
+    expect(entry.pendingSubmittedHandoff).toBe(cleared ? undefined : pendingHandoff || outcome === 'replaced' || undefined);
+  });
+
   // Unit: switching tasks unmounts TabBody; the old component-only subscriptions
   // lost final output/exit. Send the smallest native data + exit after detaching.
   it('captures output and exit while unmounted, releases the view, then restores history', async () => {

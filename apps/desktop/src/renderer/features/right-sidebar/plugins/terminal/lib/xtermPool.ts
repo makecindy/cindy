@@ -184,11 +184,27 @@ export function restartXterm(params: TerminalCreateParams, canRetry = () => true
       if (params.remote || !canRetry()) throw error;
       return window.electronAPI.terminal.create(params);
     }
-  });
+  }, completeXtermAttachment(entry, Boolean(params.remote), false));
 }
 
 export function attachXterm(params: TerminalCreateParams): Promise<TerminalCreateResult> {
-  return transitionXterm(params.id, () => window.electronAPI.terminal.create(params));
+  return transitionXterm(
+    params.id,
+    () => window.electronAPI.terminal.create(params),
+    completeXtermAttachment(pool.get(params.id), Boolean(params.remote), Boolean(params.remote?.ticket)),
+  );
+}
+
+function completeXtermAttachment(entry: XtermEntry | undefined, remote: boolean, usedTicket: boolean) {
+  const draft = remote ? entry?.remoteDraft : undefined;
+  return (current: XtermEntry) => {
+    if (current.closing) return;
+    current.ptyAttached = true;
+    if (draft?.submitted && current.remoteDraft === draft && (usedTicket || !current.pendingSubmittedHandoff)) {
+      current.remoteDraft = undefined;
+      current.pendingSubmittedHandoff = undefined;
+    }
+  };
 }
 
 /** Edit uses the same transition lifetime as attach/restart; commit intent only on release. */
@@ -202,7 +218,7 @@ export function releaseXtermConnection(tabId: string, onReleased: () => void): P
 async function transitionXterm<T>(
   tabId: string,
   invoke: () => Promise<T>,
-  onSuccess = (entry: XtermEntry) => { if (!entry.closing) entry.ptyAttached = true; },
+  onSuccess: (entry: XtermEntry) => void,
 ): Promise<T> {
   const entry = pool.get(tabId);
   const attachmentRevision = entry?.ptyAttachmentRevision;
