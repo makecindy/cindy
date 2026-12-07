@@ -48,6 +48,15 @@ vi.mock('node:fs', async (original) => {
   };
 });
 vi.mock('../_generated/extension/src/infra/ports.js', () => ({ ensurePortAvailable: vi.fn() }));
+vi.mock('../shim/_local/tmp-dir.js', async () => {
+  const { tmpdir } = await import('node:os');
+  const nodePath = await import('node:path');
+  const dir = nodePath.join(tmpdir(), 'openclaw-test');
+  return {
+    POSIX_OPENCLAW_TMP_DIR: dir,
+    resolvePreferredOpenClawTmpDir: () => dir,
+  };
+});
 vi.mock('../_generated/extension/src/browser/output-directories.js', () => ({ ensureOutputDirectory: vi.fn() }));
 vi.mock('../_generated/extension/src/browser/chrome.profile-decoration.js', () => ({
   isProfileDecorated: () => true,
