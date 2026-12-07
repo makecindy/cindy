@@ -32,6 +32,11 @@ export function reshareKeyForGuest(guestController: string): string | undefined 
   return peer?.role === 'guest' ? reshareKeyFor(peer.shareId, peer.memberId) : undefined;
 }
 
+/** The session namespace reserved for group relay recovery checks. */
+export function isRelaySessionId(id: string): boolean {
+  return /^g[0-9a-f]{40}$/.test(id);
+}
+
 /** 受邀者任务在组内电脑上的任务 id。 */
 export function relaySessionIdFor(guestController: string, sessionId: string): string {
   return `g${createHash('sha256').update(`${guestController}\0${sessionId}`).digest('hex').slice(0, 40)}`;

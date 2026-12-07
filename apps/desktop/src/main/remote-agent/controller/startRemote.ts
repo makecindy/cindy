@@ -19,6 +19,7 @@ import { readRemoteProviderGroupUsageLimit } from '../../provider-group/failureP
 import os from 'node:os';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isRecoveryArchiveRunId } from '../archiveIdentity.js';
 
 import {
   REMOTE_AGENT_GROUP_SWITCH_STATE_KEY,
@@ -760,6 +761,7 @@ async function prepareAndStartRemoteAgentSession(
   /** 正在连或连着的那条连接(Codex 的执行环境帧经它推给对方)。 */
   let active: RemoteAgentRunClient | null = null;
   let latestRunId: string | undefined;
+  let archiveRecoveryCheck: { recoveryId: string; runId: string } | undefined;
   let linkState: LinkState = 'connecting';
   let idleReclaimedByHost = false;
   /** 远端连回成功后待附带给下一条 send 的一次性本机后台命令说明标记。 */
@@ -1593,8 +1595,20 @@ async function prepareAndStartRemoteAgentSession(
 
   const link: RemoteAgentLink = {
     guardRunForArchive(runId, phase) {
-      if (latestRunId !== runId || reconnecting || releasing || inflight || relay?.busy()
+      if (reconnecting || releasing || inflight || relay?.busy()
         || controller?.hasActiveTurn() || linkState === 'connecting') return false;
+      if (isRecoveryArchiveRunId(runId)) {
+        // The provider restarted: its new recovery ID is not this proxy's old
+        // run ID. Accept only a released proxy, pinned to the same local run
+        // across the check/pre-send/receipt/seal sequence.
+        if (linkState !== 'released' || active || !latestRunId) return false;
+        if (archiveRecoveryCheck?.recoveryId === runId) {
+          if (archiveRecoveryCheck.runId !== latestRunId) return false;
+        } else {
+          if (phase !== 'check') return false;
+          archiveRecoveryCheck = { recoveryId: runId, runId: latestRunId };
+        }
+      } else if (latestRunId !== runId) return false;
       if (phase === 'seal') {
         linkState = 'closed';
         if (active) {

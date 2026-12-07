@@ -1910,6 +1910,9 @@ describe('provider group relay for shared users', () => {
       await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
       await member.handle(OWNER_DEVICE, { op: 'close', runId: shared, mode: 'close', reason: 'navigation' });
       await expect(member.handle(OWNER_DEVICE, { ...target, runId: native })).rejects.toThrow(/cannot be confirmed/);
+      // Even with no live shared run and no current archive generation, this
+      // process still knows the scope's latest route was not an owned Worker.
+      await expect(member.handle(OWNER_DEVICE, target)).rejects.toThrow(/cannot be confirmed/);
     } finally { await member.dispose(); }
   });
 
