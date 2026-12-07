@@ -1,5 +1,6 @@
 import type { ScrollViewInstance, ViewInstance } from 'react-native';
 import { ComposerFrame, nativeComposerFrameAvailable } from './ComposerFrame';
+import * as ReactNative from 'react-native';
 import {
   Animated,
   Platform,
@@ -28,7 +29,7 @@ import { useTranslation } from 'react-i18next';
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { motionDuration, motionEasing, radius, spacing } from '@/theme/tokens';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
-import { useIosKeyboardFocusRecovery } from '@/session/useIosKeyboardFocusRecovery';
+import { useIosKeyboardFocusRecovery, type KeyboardEventSource } from '@/session/useIosKeyboardFocusRecovery';
 import { useVoicePillWidthStyle } from './voicePillWidthMotion';
 import {
   COMPOSER_SINGLE_LINE_HEIGHT,
@@ -89,6 +90,11 @@ const COMPOSER_CARD_PADDING_TOP = 26;
 const RESIZE_GRABBER_HIT_HEIGHT = Platform.OS === 'ios' ? COMPOSER_CARD_PADDING_TOP_IOS : COMPOSER_CARD_PADDING_TOP;
 const isExpoGo =
   Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+const rnKeyboard: KeyboardEventSource | null =
+  Object.prototype.hasOwnProperty.call(ReactNative, 'Keyboard')
+  && typeof (ReactNative as unknown as { Keyboard?: KeyboardEventSource }).Keyboard?.addListener === 'function'
+    ? ((ReactNative as unknown as { Keyboard?: KeyboardEventSource }).Keyboard ?? null)
+    : null;
 
 export interface MobileComposerInputRowProps {
   entryTransitionId?: string;
@@ -302,23 +308,66 @@ export function MobileComposerInputRow({
   const rowSurface = !collapsedPreview || nativeComposerFrameAvailable
     ? null
     : (StyleSheet.flatten(rowStyle)?.backgroundColor ?? styles.row.backgroundColor);
-  const focusInputKeepingSelection = () => {
-    if (editable === false) return;
-    (inputRef as { current?: { focus?(): void } | null } | undefined)?.current?.focus?.();
-  };
+  const rawTextInputRef = useRef<{ focus?(): void; blur?(): void } | null>(null);
+  const getRawTextInputTarget = () =>
+    rawTextInputRef.current
+    ?? (inputRef as { current?: { focus?(): void; blur?(): void } | null } | undefined)?.current;
   const onBlurRef = useRef(onBlur);
   onBlurRef.current = onBlur;
+  const wrapTextInputRef = Platform.OS === 'ios' && inputElement == null;
   const keyboardRecovery = useIosKeyboardFocusRecovery({
-    enabled: Platform.OS === 'ios' && inputElement == null,
+    enabled: wrapTextInputRef,
     editable: editable !== false,
     blur: () => {
-      (inputRef as { current?: { blur?(): void } | null } | undefined)?.current?.blur?.();
+      getRawTextInputTarget()?.blur?.();
     },
     focus: () => {
-      (inputRef as { current?: { focus?(): void } | null } | undefined)?.current?.focus?.();
+      getRawTextInputTarget()?.focus?.();
     },
     onBlurFallback: () => onBlurRef.current?.({} as never),
+    keyboard: rnKeyboard,
   });
+  const keyboardRecoveryRef = useRef(keyboardRecovery);
+  keyboardRecoveryRef.current = keyboardRecovery;
+  const setTextInputRef = useCallback((node: ({ focus?(): void; blur?(): void } & object) | null) => {
+    rawTextInputRef.current = node;
+    const exposedNode = node && wrapTextInputRef && typeof Proxy === 'function'
+      ? new Proxy(node, {
+          get(target, prop) {
+            if (prop === 'focus') {
+              return () => {
+                if (!keyboardRecoveryRef.current.recoverIfNeeded()) {
+                  target.focus?.();
+                }
+              };
+            }
+            if (prop === 'blur') {
+              return () => {
+                keyboardRecoveryRef.current.reset();
+                target.blur?.();
+              };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        })
+      : node;
+    if (typeof inputRef === 'function') {
+      (inputRef as (instance: unknown) => void)(exposedNode);
+    } else if (inputRef && typeof inputRef === 'object' && 'current' in inputRef) {
+      (inputRef as MutableRefObject<unknown>).current = exposedNode;
+    }
+  }, [inputRef, wrapTextInputRef]);
+  const focusInputKeepingSelection = () => {
+    if (editable === false) return;
+    if (inputElement == null) {
+      if (!keyboardRecoveryRef.current.recoverIfNeeded()) {
+        getRawTextInputTarget()?.focus?.();
+      }
+      return;
+    }
+    (inputRef as { current?: { focus?(): void } | null } | undefined)?.current?.focus?.();
+  };
   // iOS composer dock pill: every end control sits concentric with the pill,
   // i.e. its visible circle is as far from the pill edge as from the top and
   // bottom. The leading attachment keeps its 44pt hit area (its visible 34pt
@@ -363,7 +412,7 @@ export function MobileComposerInputRow({
   }, [showAccessoryAbove, onAccessoryAboveHeightChange]);
   const textInputElement = (
     <TextInput
-      ref={inputRef as never}
+      ref={setTextInputRef as never}
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={accessibilityHint ?? (collapsedPlaceholder ? placeholder : undefined)}
       autoFocus={autoFocus}

@@ -285,6 +285,9 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('AsyncFunction("focus") { (view: CindyComposerView) in view.focus() }');
     expect(source).toContain('AsyncFunction("blur") { (view: CindyComposerView) in view.blur() }');
     expect(source).toContain('guard !releasingForPresentation else { return }');
+    expect(source).toContain('isSoftwareKeyboardFrame');
+    expect(source).toContain('let wasVisible = softwareKeyboardVisible');
+    expect(source).toContain('DispatchQueue.main.async { [weak self] in');
     expect(source).toContain('recoverKeyboardIfNeeded()');
     expect(source).toContain('if !editor.isScrollEnabled && editor.contentOffset != .zero');
     // Older native binaries without keyboardRecovery fall back to JS OTA recovery.
