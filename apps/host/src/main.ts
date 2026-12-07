@@ -325,7 +325,6 @@ import {
 } from './profile-settings.mjs';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
-import { createHostImBindingReads } from './ipc-bindings/im-bindings.js';
 import { createHostSshRuntime } from './ssh/runtime.js';
 import { createHostIpcLogger } from './ipc-bindings/remote-ssh.js';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
@@ -3084,17 +3083,12 @@ const hostProviderSettings = {
   },
 };
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
-const imBindingReads = createHostImBindingReads({
-  readOwner: readSessionOwnerStamp,
-  readDisplayName: () => projectAuthState().user?.name ?? null,
-});
-
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
   canPublishSkillhub,
-  imBindings: { getImBindingReads: () => imBindingReads },
+  imBindings: { readOwner: readSessionOwnerStamp, readDisplayName: () => projectAuthState().user?.name ?? null },
   remoteSsh: { getSshRuntime: () => hostSsh },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
