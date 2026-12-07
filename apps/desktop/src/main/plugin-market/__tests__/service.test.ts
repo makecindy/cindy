@@ -137,6 +137,7 @@ vi.mock('../../logger.js', () => ({
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
   refreshPluginUsageBindings: vi.fn(async () => undefined),
+  republishGhostRoster: vi.fn(),
   confirmLegacyLibraryReattach: (plugin: unknown) => runtime.confirmLegacyLibraryReattach(plugin),
   getGhostManager: () => runtime.receiptManager ?? ({
     isInstallationScanComplete: () => runtime.installationScanComplete,
@@ -1794,6 +1795,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(snapshot.items[0]?.installState).toBe('installed');
     expect(h.ledger.installationForGhost(item.ghostId)).toEqual({
       ...legacyRecord,
+      defaultInstall: false,
       serverRoot: runtime.pluginApiBaseUrl,
       rawManifestSha256: crypto.createHash('sha256').update(bytes).digest('hex'),
     });
@@ -3050,6 +3052,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     });
     expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({
       source: 'market',
+      defaultInstall: true,
       releaseId: 'release-1',
       manifestDigest: ghostManifestDigest(manifest()),
     });
@@ -3693,6 +3696,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
 
     expect(h.ledger.installationForGhost('cindy-github')).toEqual({
       ...original,
+      defaultInstall: false,
       serverRoot: runtime.pluginApiBaseUrl,
       manifestDigest: ghostManifestDigest(rawManifest),
       rawManifestSha256: crypto.createHash('sha256').update(packageBytes).digest('hex'),
@@ -4066,7 +4070,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
         expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
       }, TEST_INSTALL_CONTEXT),
     ).rejects.toThrow('placement failed');
-    expect(h.ledger.installationForGhost(item.ghostId)).toEqual(previousRecord);
+    expect(h.ledger.installationForGhost(item.ghostId)).toEqual({
+      ...previousRecord, defaultInstall: item.defaultInstall,
+    });
     expect(h.ledger.isDefaultInstallSuppressed('user-1', item.id)).toBe(false);
     runtime.install.mockImplementationOnce(async (_file, options) => {
       options.beforeCommitInLock?.();
@@ -7545,6 +7551,27 @@ describe('PluginMarketService install consent', () => {
     expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-1' });
   });
 
+  // Maintenance regression from the sidebar policy review (unit). Current-release
+  // backfills miss the installed old release while a permission-growing update is held.
+  it.each([undefined, true])('withdraws sidebar default policy from %s even while the newer release awaits consent', async previous => {
+    const { item, h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const old = {
+      ...h.ledger.installationForGhost(item.ghostId)!,
+      sha256: 'b'.repeat(64),
+      defaultInstall: previous,
+    };
+    h.ledger.upsertInstallation(old);
+    const { republishGhostRoster } = await import('../../cindy-brain/index.js');
+    vi.mocked(republishGhostRoster).mockClear();
+
+    const snapshot = await h.service.snapshot();
+
+    expect(snapshot.items[0]).toMatchObject({ installState: 'update-available', updateRequiresConsent: true });
+    expect(runtime.install).not.toHaveBeenCalled();
+    expect(h.ledger.installationForGhost(item.ghostId)).toEqual({ ...old, defaultInstall: false });
+    expect(republishGhostRoster).toHaveBeenCalledExactlyOnceWith({ projectionOnly: true });
+  });
+
   it('keeps the Renderer consent listener when background maintenance has no listener', async () => {
     const { h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
     const onConsentHoldsChanged = vi.fn();
@@ -7827,12 +7854,16 @@ describe('PluginMarketService install consent', () => {
       releaseId: 'release-1',
       version: '1.0.0',
       installed: true,
+      defaultInstall: true,
       manifestDigest: ghostManifestDigest(manifest(item.ghostId, '1.0.0')),
     });
+    const { republishGhostRoster } = await import('../../cindy-brain/index.js');
+    vi.mocked(republishGhostRoster).mockClear();
 
     const first = await h.service.snapshot();
 
     expect(h.ledger.isDefaultInstallSuppressed('user-1', item.id)).toBe(false);
+    expect(republishGhostRoster).toHaveBeenCalledExactlyOnceWith({ projectionOnly: true });
     expect(first.items[0]).toMatchObject({ installState: 'installed', version: '2.0.0' });
     expect(first.items[0]?.updateRequiresConsent).not.toBe(true);
     expect(runtime.install).toHaveBeenCalledWith(
@@ -8735,4 +8766,26 @@ describe('429 Retry-After cooldown for background market sync', () => {
       vi.useRealTimers();
     }
   });
+});
+
+// Production maintenance snapshot, configuration-and-overrides §2: old installed rows
+// must learn policy flips without reinstalling or touching updatedAt. Existing default
+// install tests only cover installation. Unit; minimal matching public release ledger,
+// including an old catalog without namespace that must still backfill the reporting root.
+it.each([
+  { previous: undefined, catalogIdentity: {} },
+  { previous: true, catalogIdentity: { namespace: null } },
+  { previous: false, catalogIdentity: { namespace: null } },
+])('reconciles defaultInstall from $previous and emits one projection refresh', async ({ previous, catalogIdentity }) => {
+  const item = summary({ ...catalogIdentity, defaultInstall: previous !== true });
+  const h = harness([item]);
+  const old = recordForTest(item, { namespace: null, defaultInstall: previous });
+  h.ledger.upsertInstallation(old);
+  const { republishGhostRoster } = await import('../../cindy-brain/index.js');
+  vi.mocked(republishGhostRoster).mockClear();
+  await h.service.snapshot();
+  expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({
+    defaultInstall: item.defaultInstall, updatedAt: old.updatedAt, serverRoot: runtime.pluginApiBaseUrl,
+  });
+  expect(republishGhostRoster).toHaveBeenCalledExactlyOnceWith({ projectionOnly: true });
 });

@@ -1,7 +1,7 @@
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
-
+import { resolveDefaultInstallSubject } from '../plugin-market/defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from './confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
 import { readGithubAppToken } from '../git-context/githubAppAuthorization.desktop.js';
@@ -44,7 +44,7 @@ import { projectPluginWorkdir, resolvePluginWorkdir } from './remotePluginProjec
 import { takePeerAttachment } from '../device-link/peerAttachmentStore.js';
 import { parsePeerAttachmentRef } from '@cindy/device-link';
 import { capturePluginOauthPeer } from '../plugin-oauth/runtime.js';
-import { projectPluginPublishingSource, projectPluginInstallationSource } from './pluginPublishingSource.js';
+import { projectPluginPublishingSource, projectPluginInstallationSource, projectPluginDefaultSidebarPlacement } from './pluginPublishingSource.js';
 import { readMobilePreview } from './mobilePreview.js';
 import { createMailReader, mailReaderRemoteProvider } from './mailReader.js';
 import { resolveForgeInstallTarget, ghostInstallTargetContext } from './ghostInstallTarget.js';
@@ -2455,27 +2455,39 @@ export function getGhostManager(): GhostManager {
         }
       },
       sourcesForInstance: (record, receipt) => {
-        let lookup: ReturnType<ReturnType<typeof getPluginMarketLedger>['lookupInstallationForAuthorization']>;
         try {
-          lookup = getPluginMarketLedger().lookupInstallationForAuthorization({ ghostId: record.ghostId, namespace: record.namespace });
+          const snapshot = getPluginMarketLedger().createListingLookup();
+          const lookup = snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace });
+          const subject = resolveDefaultInstallSubject(getActiveAppSession());
+          return {
+            publishingSource: projectPluginPublishingSource(record, receipt, lookup),
+            installationSource: projectPluginInstallationSource(record, receipt, lookup),
+            defaultSidebarPlacement: subject === null ? undefined
+              : projectPluginDefaultSidebarPlacement(record, receipt, lookup,
+                id => snapshot.isDefaultInstallSuppressed(subject, id)),
+          };
         } catch {
-          lookup = { kind: 'invalid' };
+          return {
+            publishingSource: projectPluginPublishingSource(record, receipt, { kind: 'invalid' }),
+            installationSource: projectPluginInstallationSource(record, receipt, { kind: 'invalid' }),
+          };
         }
-        return {
-          publishingSource: projectPluginPublishingSource(record, receipt, lookup),
-          installationSource: projectPluginInstallationSource(record, receipt, lookup),
-        };
       },
       prepareListingSources: () => {
         try {
           const snapshot = getPluginMarketLedger().createListingLookup();
+          const subject = resolveDefaultInstallSubject(getActiveAppSession());
           return {
-            project: (record, receipt) => ({
-              publishingSource: projectPluginPublishingSource(record, receipt,
-                snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace })),
-              installationSource: projectPluginInstallationSource(record, receipt,
-                snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace })),
-            }),
+            project: (record, receipt) => {
+              const lookup = snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace });
+              return {
+                publishingSource: projectPluginPublishingSource(record, receipt, lookup),
+                installationSource: projectPluginInstallationSource(record, receipt, lookup),
+                defaultSidebarPlacement: subject === null ? undefined
+                  : projectPluginDefaultSidebarPlacement(record, receipt, lookup,
+                    id => snapshot.isDefaultInstallSuppressed(subject, id)),
+              };
+            },
             isCurrent: snapshot.isCurrent,
           };
         } catch {
@@ -9682,6 +9694,7 @@ async function installOrUpdateMarketGhostPackageLocked(
       // 所有前置校验(保留前缀/能力上限/签名/解压上限)都会作用在旧字节上。
       // 本地 .cindy 装入通道已强制此对账,市场通道同一口径。
       const installedGhost = await installAndDock(manager, cindyFilePath, {
+        notify: false,
         manifestSource: expected.pendingMarketRecord?.source === 'market' ? 'stored-release' : undefined,
         ghostId: expected.ghostId,
         enable: true,
@@ -9746,6 +9759,7 @@ async function installOrUpdateMarketGhostPackageLocked(
       // Enter the manager lane before any credential lock. Source archival
       // releases its own lock before it acquires consumers' credential locks.
       result = await manager.update(cindyFilePath, {
+          notify: false,
           withCredentialMutation: expected.sourceChanged ? undefined
             : run => withActiveOwnerGhostOauthMutationLock(installedGhostStoragePart(installed), run),
           manifestSource: expected.pendingMarketRecord?.source === 'market' ? 'stored-release' : undefined,
@@ -9851,8 +9865,8 @@ async function installOrUpdateMarketGhostPackageLocked(
     }
   } finally {
     releaseBrowserUpdate?.();
-    // The manager's package-change event precedes the provenance ledger commit.
-    // Publish the completed facts, including failures/rollback, while the owner lease is held.
+    // Publish the package and its committed ledger together, or the actual roster
+    // after a failure/rollback. Keep the owner lease until publication finishes.
     try { if (releaseMutation) broadcastGhostsChanged(getGhostManager().list()); }
     finally {
       releaseSync?.();
@@ -13394,8 +13408,8 @@ function broadcastGhostProvisioning(active: boolean): void {
  * 否则会把用户的未读整批误清。缺省 false = 保守。
  */
 /** Re-publish the roster after a ledger-only change (a failed source replacement restoring its route). */
-export function republishGhostRoster(): void {
-  broadcastGhostsChanged(getGhostManager().list());
+export function republishGhostRoster(opts?: { projectionOnly?: boolean }): void {
+  broadcastGhostsChanged(getGhostManager().list(), false, opts);
 }
 
 function broadcastGhostsChanged(

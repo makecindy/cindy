@@ -81,6 +81,7 @@ import { useHoverOpenMenu } from './useHoverOpenMenu';
 import { useNewTaskWindowContextMenu } from './useNewTaskWindowContextMenu';
 import {
   SIDEBAR_NAVIGATION_ITEM_ICONS,
+  appEntryId,
   ghostIdOfEntry,
   isBuiltInEntry,
   markSidebarAppArrivalsSeen,
@@ -193,8 +194,10 @@ function useSidebarNavigationEntries(): {
   markSeen: () => void;
 } {
   const { dataOwnerId } = useAuth();
-  const prefs = useSidebarNavigationPrefs(dataOwnerId);
   const { sidebarVisible } = useGhostMainViews();
+  const defaultTopAppIds = sidebarVisible.filter(item => item.defaultAtTop).map(item => appEntryId(item.instanceId));
+  const prefs = useSidebarNavigationPrefs(dataOwnerId, defaultTopAppIds);
+  const placementKey = JSON.stringify([defaultTopAppIds, prefs.appsAtTop]);
   const rosterReady = useInstalledGhosts().length > 0;
   const sidebarGhostIds = sidebarVisible.map((item) => item.instanceId).join('\n');
   // Plugins entering the sidebar for the first time start in More, flagged as new.
@@ -205,9 +208,10 @@ function useSidebarNavigationEntries(): {
         dataOwnerId,
         sidebarGhostIds ? sidebarGhostIds.split('\n') : [],
         rosterReady,
+        defaultTopAppIds,
       );
     }
-  }, [dataOwnerId, sidebarGhostIds, rosterReady]);
+  }, [dataOwnerId, sidebarGhostIds, rosterReady, placementKey]);
   const unseenGhostIds = useSidebarUnseenApps(dataOwnerId);
   const apps = new Map(sidebarVisible.map((item) => [item.instanceId, item]));
   const order = resolveSidebarNavigationOrder(prefs.order, sidebarVisible.map((item) => item.instanceId));

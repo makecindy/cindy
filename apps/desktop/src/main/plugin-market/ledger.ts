@@ -40,6 +40,7 @@ export interface PluginMarketInstallationRecord {
   /** Missing is a pre-namespace record. null is root; a string is an organization. */
   namespace?: string | null;
   source: 'market' | 'legacy-adopted' | 'git-market' | 'local-market';
+  defaultInstall?: boolean;
   installed: boolean;
   updatedAt: string;
   /**
@@ -334,6 +335,7 @@ function validRecord(value: unknown): value is PluginMarketInstallationRecord {
       record.source === 'legacy-adopted' ||
       record.source === 'git-market' ||
       record.source === 'local-market') &&
+    (record.defaultInstall === undefined || typeof record.defaultInstall === 'boolean') &&
     typeof record.installed === 'boolean' &&
     typeof record.updatedAt === 'string' &&
     (record.sourceKey === undefined || typeof record.sourceKey === 'string') &&
@@ -712,10 +714,11 @@ export class PluginMarketLedger {
     const current = this.installationForPlugin(record);
     if (!current) return false;
     // A verified reporting-root backfill does not replace the captured installation.
-    // Every other provenance field (and an already pinned root) still participates in CAS.
+    // Provenance fields (and an already pinned root) still participate in CAS.
     const expected = record.serverRoot === undefined && current.serverRoot
       ? { ...record, serverRoot: current.serverRoot } : record;
-    if (!sameInstallationRecord(current, expected)) return false;
+    // Default placement policy is metadata, not an installation replacement.
+    if (!sameInstallationRecord(current, { ...expected, defaultInstall: current.defaultInstall })) return false;
     this.markRemovedRecord(current, userId);
     return true;
   }
@@ -744,12 +747,16 @@ export class PluginMarketLedger {
   /** Display facts for one scan only. Authorization always reads current files. */
   createListingLookup(): {
     lookup: (target: PluginMarketAuthorizationTarget) => PluginMarketAuthorizationLookup;
+    isDefaultInstallSuppressed: (userId: string, pluginId: string) => boolean;
     isCurrent: () => boolean;
   } {
     const files = this.readFiles();
     const captured = JSON.stringify(files);
+    const optOuts = this.mergeInstallations(files.main, files.custom, files.namespaced).defaultInstallOptOuts;
     return {
       lookup: this.installationLookup(files),
+      isDefaultInstallSuppressed: (userId, pluginId) =>
+        optOuts[userId]?.includes(pluginId) ?? false,
       // An async scan yields between plugins. Compare all parsed/raw facts before
       // publishing so external edits, corruption and recovery also invalidate it.
       isCurrent: () => {
@@ -895,6 +902,17 @@ export class PluginMarketLedger {
       expected.rawManifestSha256 === binding.rawManifestSha256);
     if (matches.length !== 1) return false;
     this.replaceRecord(data, matches[0]!, { ...matches[0]!, remoteOperationBinding: binding });
+    this.write(data);
+    return true;
+  }
+
+  /** Compare the complete record so a concurrent install or route change wins. */
+  updateDefaultInstall(expected: PluginMarketInstallationRecord, defaultInstall: boolean): boolean {
+    const data = this.read();
+    const current = data.installations[pluginLedgerRecordKey(expected)];
+    if (!current || !current.installed || !SERVER_SOURCES.has(current.source) ||
+        current.defaultInstall === defaultInstall || !sameInstallationRecord(current, expected)) return false;
+    data.installations[pluginLedgerRecordKey(current)] = { ...current, defaultInstall };
     this.write(data);
     return true;
   }
