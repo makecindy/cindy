@@ -39,8 +39,6 @@ it('projects local authoring identity without treating it as an enterprise or a 
   expect(projectPluginPublishingSource(local, receipt, { kind: 'absent' }).kind).toBe('unavailable');
 });
 
-// Card/source display is separate from publishing authority. Evidence conflicts
-// must never remove the warning on a local replacement (unit / Host projection).
 it('projects display source from the current receipt and exact installation ledger', async () => {
   const { projectPluginInstallationSource: project } = await import('../pluginPublishingSource');
   const installed = { ...record, source: 'market' as const, pluginId: market.pluginId };
@@ -59,9 +57,6 @@ it('projects display source from the current receipt and exact installation ledg
   expect(project({ ...record, source: 'legacy' }, receipt, { kind: 'absent' })).toEqual({ kind: 'unknown' });
 });
 
-// Host projection / unit: only verified organization default installs can change placement.
-// Existing provenance tests do not exercise placement or account opt-outs. Minimal input:
-// one confirmed org receipt + matching market ledger; timings in delivery report.
 it('defaults only verified, subscribed organization installations to the top level', () => {
   const org = { ...record, source: 'market' as const, namespace: 'acme', pluginId: market.pluginId };
   const fact = { ...receipt, namespace: 'acme' };

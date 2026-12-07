@@ -1,8 +1,3 @@
-/**
- * ghostOauthFlow 单测:通用声明式 OAuth 引擎(规则 14,零 Electron)。
- * 假浏览器 = 测试进程直接 HTTP 请求 loopback 回调端口;假 token 端点 = 注入
- * fetchImpl。凭证字节断言只在测试夹具内流转。
- */
 import { createHash } from 'node:crypto';
 import * as http from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
@@ -32,7 +27,6 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-/** 从 openExternal 捕获的授权 URL 中提取回调地址与 state,模拟浏览器完成授权。 */
 function browserRedirect(
   authorizeUrl: string,
   params: (u: URL) => Record<string, string>,
@@ -43,8 +37,6 @@ function browserRedirect(
   if (!redirectUri) throw new Error('authorize URL 缺 redirect_uri');
   const cb = new URL(redirectUri);
   for (const [k, v] of Object.entries(params(url))) cb.searchParams.set(k, v);
-  // openExternal 会 await 本 Promise:loopback 传输失败必须原样暴露,不能吞掉后
-  // 让 OAuth flow 等到 Vitest 的外层超时。消费 body 后再结算,避免连接悬空。
   return new Promise((resolve, reject) => {
     setImmediate(() => {
       void (async () => {
@@ -55,7 +47,6 @@ function browserRedirect(
   });
 }
 
-/** 探一个当前空闲的 loopback 端口。它只保证"探测那一刻"空闲,见 pinnedPortCase。 */
 async function probeFreePort(): Promise<number> {
   const probe = http.createServer();
   const port = await new Promise<number>((resolve) => {
@@ -68,18 +59,6 @@ async function probeFreePort(): Promise<number> {
   return port;
 }
 
-/**
- * 钉死端口(redirectPort)的用例统一走这里。probeFreePort 关掉探测 socket 之后,
- * 端口在引擎真正 listen 之前可能被并发用例抢走 —— threads 池下同一进程里跑着
- * 多个测试文件,这个窗口不再可以忽略。引擎把"钉死端口绑不上"精确报成
- * LISTEN_FAILED,所以只在命中该错误时换端口重跑整段。
- *
- * 判据只看 body 返回的**第一单**:第一单 LISTEN_FAILED 说明这一轮连初始 bind 都
- * 没抢到端口,换端口重来是对的。而后续单子的 LISTEN_FAILED 恰恰相反 —— 钉死端口
- * 的交接/自愈(第二单顶掉第一单后立刻复用同一端口)本身就是被测行为,它报
- * LISTEN_FAILED 就是回归,必须原样交给断言。若也一并重试,换个端口跑一次碰巧成功
- * 就把回归掩盖掉了。所以 body 的第一个元素必须是"初始 bind 那一单"的结果。
- */
 async function pinnedPortCase<T extends readonly unknown[]>(
   body: (port: number) => Promise<T>,
   attempts = 5,
@@ -92,7 +71,6 @@ async function pinnedPortCase<T extends readonly unknown[]>(
   return last;
 }
 
-/** 只认引擎明确报出的 LISTEN_FAILED;形状不符的值一律不算"端口被抢"。 */
 function isListenFailed(value: unknown): boolean {
   return (
     typeof value === 'object' &&
@@ -120,7 +98,6 @@ describe('startGhostOauthFlow', () => {
     let capturedAuthorizeUrl = '';
     const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const form = new URLSearchParams(String(init?.body ?? ''));
-      // PKCE:verifier 的 S256 必须等于授权 URL 里的 challenge。
       const challenge = new URL(capturedAuthorizeUrl).searchParams.get('code_challenge');
       const verifier = form.get('code_verifier');
       expect(verifier).toBeTruthy();
@@ -167,7 +144,6 @@ describe('startGhostOauthFlow', () => {
       expect(result.bundle.refreshToken).toBe('rt-1');
       expect(result.bundle.grantedScope).toBe('read:a');
       expect(result.bundle.expiresAt).toBeGreaterThan(Date.now());
-      // 60s 安全余量已扣除。
       expect(result.bundle.expiresAt).toBeLessThanOrEqual(Date.now() + 3600 * 1000);
     }
   });
@@ -237,7 +213,6 @@ describe('startGhostOauthFlow', () => {
         const u = new URL(url);
         expect(u.searchParams.get('access_type')).toBe('offline');
         expect(u.searchParams.get('audience')).toBe('api.example.com');
-        // 保留参数不被意识声明顶掉。
         expect(u.searchParams.get('client_id')).toBe('client-123');
         expect(u.searchParams.get('state')).not.toBe('EVIL-STATE');
         return browserRedirect(url, (au) => ({
@@ -249,7 +224,6 @@ describe('startGhostOauthFlow', () => {
 
     expect(result.ok).toBe(true);
     if (result.ok) {
-      // 服务商没发 refresh token / expires_in 时的降级形态。
       expect(result.bundle.refreshToken).toBeNull();
       expect(result.bundle.expiresAt).toBeNull();
     }
@@ -277,9 +251,6 @@ describe('startGhostOauthFlow', () => {
   });
 
   it('state 不匹配 → 400 拒绝但不结算登录:陈旧/伪造回调后,正确回调仍能完成授权', async () => {
-    // 与第一方 grok 监听器同口径(#841 review):跨源投递时代表旧登录尝试的
-    // consent 页可能带旧 state 持续重试,不能让它杀死新发起的登录。伪造 state
-    // 的 code 也绝不能进 token 交换。
     const fetchImpl = vi.fn(async () => jsonResponse({ access_token: 'at-stale' }));
     let forgedStatus = 0;
     const result = await startGhostOauthFlow({
@@ -305,7 +276,6 @@ describe('startGhostOauthFlow', () => {
     });
     expect(result).toMatchObject({ ok: true });
     expect(forgedStatus).toBe(400);
-    // token 交换只发生一次(用正确回调的 code),伪造 code 不进交换。
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -314,7 +284,6 @@ describe('startGhostOauthFlow', () => {
       config: BASE_CONFIG,
       fetchImpl: vi.fn() as unknown as typeof fetch,
       openExternal: (url) => {
-        // state 先行校验后,error 参数只在 state 匹配时才结算(与 grok 同口径)。
         return browserRedirect(url, (au) => ({
           error: 'access_denied',
           state: au.searchParams.get('state') ?? '',
@@ -345,10 +314,10 @@ describe('startGhostOauthFlow', () => {
     });
     expect(result).toMatchObject({ ok: false, error: 'CALLBACK_INVALID' });
     await vi.waitFor(() => expect(bodyText.length).toBeGreaterThan(0));
-    expect(bodyText).not.toContain('{detail}'); // $ 模式展开会把占位符字面量漏出来
-    expect(bodyText).not.toContain('<b>'); // HTML 仍被转义
+    expect(bodyText).not.toContain('{detail}');
+    expect(bodyText).not.toContain('<b>');
     expect(bodyText).toContain('&lt;b&gt;');
-    expect(bodyText).toContain('授权服务器返回错误'); // Accept-Language 命中中文
+    expect(bodyText).toContain('授权服务器返回错误');
   });
 
   it('超时 → TIMEOUT', async () => {
@@ -378,7 +347,6 @@ describe('startGhostOauthFlow', () => {
       config: BASE_CONFIG,
       fetchImpl: vi.fn(async () => jsonResponse({ access_token: 'at-5' })) as unknown as typeof fetch,
       openExternal: () => {
-        // 第一单拉起浏览器后,立刻发起第二单。
         secondDone = startGhostOauthFlow({
           config: BASE_CONFIG,
           fetchImpl: vi.fn(async () => jsonResponse({ access_token: 'at-6' })) as unknown as typeof fetch,
@@ -467,8 +435,6 @@ describe('startGhostOauthFlow', () => {
         const fixedPort = Number(new URL(redirectUri).port);
         if (!fixedPort) throw new Error('redirect_uri 缺端口');
 
-        // 第一单已由系统分配并占住端口;第二单复用该端口进场——必须等到
-        // 第一单监听真正关闭后成功 listen,而不是 LISTEN_FAILED。
         secondDone = startGhostOauthFlow({
           config: { ...BASE_CONFIG, pkce: false, redirectPort: fixedPort },
           fetchImpl: vi.fn(async () => jsonResponse({ access_token: 'at-heal' })) as unknown as typeof fetch,
@@ -499,8 +465,6 @@ describe('startGhostOauthFlow', () => {
         const fixedPort = Number(new URL(redirectUri).port);
         if (!fixedPort) throw new Error('redirect_uri 缺端口');
 
-        // 第一单已由系统分配并占住端口;第二单进场(排队等第一单收尾),
-        // 紧接着第三单进场顶掉排队中的第二单,两单都显式复用第一单的实际端口。
         secondDone = startGhostOauthFlow({
           config: { ...BASE_CONFIG, pkce: false, redirectPort: fixedPort },
           fetchImpl: vi.fn() as unknown as typeof fetch,
@@ -523,7 +487,6 @@ describe('startGhostOauthFlow', () => {
     expect(firstResult).toMatchObject({ ok: false, error: 'CANCELLED' });
     expect(secondResult).toMatchObject({ ok: false, error: 'CANCELLED' });
     expect(thirdResult).toMatchObject({ ok: true });
-    // 排队期即被顶掉的单不该拉起浏览器(不弹无主授权页)。
     expect(neverOpen).not.toHaveBeenCalled();
   });
 
@@ -537,7 +500,6 @@ describe('startGhostOauthFlow', () => {
     });
     const reclaimPort = vi.fn(async (p: number) => {
       expect(p).toBe(heldPort);
-      // 模拟"强杀占用进程":关掉占用监听后放行重试。
       await new Promise((r) => blocker.close(r));
       return true;
     });
@@ -591,7 +553,6 @@ describe('startGhostOauthFlow', () => {
           expect(slug).toBe('jira');
           expect(params.code).toBe('c-broker');
           expect(params.redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
-          // PKCE:broker 收到的 verifier 必须与授权页 challenge 对得上(S256)。
           expect(typeof params.codeVerifier).toBe('string');
           const digest = createHash('sha256')
             .update(params.codeVerifier as string)
@@ -674,7 +635,6 @@ describe('startGhostOauthFlow', () => {
     let secondDone: Promise<unknown> = Promise.resolve();
     const hanging: GhostOauthBrokerClient = {
       bootstrap: vi.fn(() => {
-        // 前一单卡在请求上时，用户再次点连接。
         secondDone = startGhostOauthFlow({
           config: BASE_CONFIG,
           fetchImpl: vi.fn(async () => jsonResponse({ access_token: 'at-next' })) as unknown as typeof fetch,
@@ -763,7 +723,6 @@ describe('startGhostOauthFlow', () => {
           exchange: vi.fn(async (slug: string, params: { code: string; redirectUri: string }) => {
             expect(slug).toBe('jira');
             expect(params.code).toBe('c-pub');
-            // 双地址模型:code 交换带的 redirect_uri 必须与 authorize 时一致 = 公网弹跳地址。
             expect(params.redirectUri).toBe(PUBLIC_URI);
             return {
               ok: true as const,
@@ -778,8 +737,6 @@ describe('startGhostOauthFlow', () => {
           broker: brokerClient,
           openExternal: (url) => {
             captured = new URL(url).searchParams.get('redirect_uri');
-            // 假浏览器模拟弹跳路由的 302:公网地址打不通,直接回打本机 loopback
-            // 缺省 /callback(未声明 callbackPath 时监听路径不变)。
             const cb = new URL(`http://127.0.0.1:${fixedPort}/callback`);
             cb.searchParams.set('code', 'c-pub');
             cb.searchParams.set('state', new URL(url).searchParams.get('state') ?? '');
@@ -793,7 +750,6 @@ describe('startGhostOauthFlow', () => {
     );
     expect(result).toMatchObject({ ok: true });
     if (result.ok) expect(result.bundle.accessToken).toBe('at-pub');
-    // 报给服务商的 redirect_uri 是公网弹跳地址,而不是 loopback。
     expect(capturedRedirectParam).toBe(PUBLIC_URI);
     expect(broker.exchange).toHaveBeenCalledTimes(1);
   });
@@ -807,12 +763,10 @@ describe('startGhostOauthFlow', () => {
           fetchImpl: vi.fn(async () => jsonResponse({ access_token: 'at-cbp' })) as unknown as typeof fetch,
           openExternal: (url) => {
             const u = new URL(url);
-            // 单地址模型下 redirect_uri 直接带声明的 callbackPath。
             expect(u.searchParams.get('redirect_uri')).toBe(`http://127.0.0.1:${fixedPort}/slack-mcp/callback`);
             const state = u.searchParams.get('state') ?? '';
             setImmediate(() => {
               void (async () => {
-                // 先打缺省 /callback:非声明路径 404,不结算本单。
                 const res404 = await fetch(`http://127.0.0.1:${fixedPort}/callback?code=x&state=${state}`);
                 status = res404.status;
                 await fetch(`http://127.0.0.1:${fixedPort}/slack-mcp/callback?code=c-cbp&state=${state}`);
@@ -843,17 +797,14 @@ describe('startGhostOauthFlow', () => {
             const state = new URL(url).searchParams.get('state') ?? '';
             const cb = `http://127.0.0.1:${fixedPort}/callback`;
             browserWork = (async () => {
-              // 声明域(authorizeUrl 的 origin)发预检:必须拿到 CORS + PNA 头。
               const preflightAllowed = await fetch(cb, {
                 method: 'OPTIONS',
                 headers: { origin: 'https://auth.example.com' },
               });
-              // 任意其它网站发预检:204 但不带 CORS 头(浏览器会拦下后续请求)。
               const preflightEvil = await fetch(cb, {
                 method: 'OPTIONS',
                 headers: { origin: 'https://evil.example' },
               });
-              // 声明域的页面 JS 跨源 GET 投递 code(xAI 新版流程形态)。
               const delivery = await fetch(`${cb}?code=c-cors&state=${state}`, {
                 headers: { origin: 'https://auth.example.com' },
               });
@@ -861,8 +812,6 @@ describe('startGhostOauthFlow', () => {
             })();
           },
         });
-        // 初始 bind 就没抢到端口时 openExternal 不会被调用,browserWork 仍为 null;
-        // 这一轮的结果会被 pinnedPortCase 丢弃重跑,占位对象不会进入断言。
         return [flow, (await browserWork) ?? ({} as CorsProbes)];
       },
     );
@@ -896,7 +845,6 @@ describe('startGhostOauthFlow', () => {
             ...BASE_CONFIG,
             pkce: false,
             redirectPort: fixedPort,
-            // xAI 形态:authorizeUrl 在 auth 域,实际投递来自 hosts 白名单里的 accounts 域。
             corsDeliveryHosts: ['accounts.example.org', '*.wild.example.org'],
           },
           fetchImpl: vi.fn(async () => jsonResponse({ access_token: 'at-hosts' })) as unknown as typeof fetch,
@@ -909,7 +857,6 @@ describe('startGhostOauthFlow', () => {
                   method: 'OPTIONS',
                   headers: { origin: 'https://accounts.example.org' },
                 });
-                // hosts 白名单没有的域拿不到 CORS 头;http 形态的白名单域同样不放行。
                 other = await fetch(cb, {
                   method: 'OPTIONS',
                   headers: { origin: 'http://accounts.example.org' },
@@ -1189,8 +1136,6 @@ describe('fetchGhostOauthIdentity', () => {
 });
 
 describe('fetchGhostOauthAvatar', () => {
-  // 头像对所有插件开放(2026-11-02 去特权),地址是身份响应里的任意 https:
-  // 每一跳都必须经注入的受防护单跳通道,跳转在这里手动复核,body 限量限时。
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
   const imageResponse = (mime: string, bytes: Buffer = pngBytes): Response =>
     new Response(new Uint8Array(bytes), { status: 200, headers: { 'Content-Type': mime } });
@@ -1236,7 +1181,6 @@ describe('fetchGhostOauthAvatar', () => {
     await expect(fetchGhostOauthAvatar({
       url: 'https://cdn.example.com/a.html', fetchHop: hopOf(() => imageResponse('text/html')).hop,
     })).resolves.toBeNull();
-    // 超限按已读字节判定:分块流在越过上限的那一块就放弃,不先整包读进内存。
     let pulled = 0;
     const endless = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -1265,19 +1209,6 @@ describe('fetchGhostOauthAvatar', () => {
   });
 });
 
-/*
- * 测试价值(设备码登录,RFC 8628)
- * - 生产入口与可观察结果:startGhostOauthFlow 在声明 deviceAuthorizationUrl 时不起 loopback,
- *   向设备码端点申请验证码、拉起确认页(远程交给控制端)、按 interval 轮询 tokenUrl,
- *   返回与授权码模式同形的令牌包或结构化错误。
- * - 规则依据:plugin-security-and-authoring.md「网络、凭证与资源交接」——授权页只能落在插件
- *   声明的授权面内、user_code 只在需要手输时交给宿主展示;远程单不得回退到在执行设备开浏览器。
- * - 现有覆盖缺口:既有用例只覆盖授权码 + loopback,设备码分支此前不存在。
- * - 最小失败输入:确认页域名不在声明面内、服务商回 slow_down / access_denied / expired_token、
- *   远程单与轮询中途取消。
- * - tier:unit(注入 fetchImpl 与假计时器,不起真实网络与 loopback)。
- * - 实测耗时:见 PR 描述。
- */
 describe('设备码登录(RFC 8628)', () => {
   const DEVICE_CONFIG: GhostOauthClientConfig = {
     ...BASE_CONFIG,
@@ -1346,7 +1277,6 @@ describe('设备码登录(RFC 8628)', () => {
         scope: 'read:a write:b',
       });
       expect(polls).toHaveLength(3);
-      // 两类请求都带 client 凭证,不得跟随重定向把表单带出白名单。
       expect(calls.every((call) => call.init.redirect === 'error')).toBe(true);
       expect(Object.fromEntries(new URLSearchParams(String(polls[0]!.init.body)))).toEqual({
         grant_type: 'urn:ietf:params:oauth:grant-type:device_code',

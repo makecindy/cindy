@@ -159,8 +159,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     });
   });
 
-  // Regression: a device::task receipt used to render inert text. Existing link tests
-  // did not exercise the teammate receipt consumers. Unit tier: click production UI.
   it.each(['footer', 'chip', 'letter'] as const)('opens a cross-device %s task reference', async (kind) => {
     const task = { sessionId: 'remote-mac::remote-task', title: 'Remote work', created: true };
     render(kind === 'footer' ? <BotStartedTasksFooter tasks={[task]} />
@@ -172,8 +170,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('remote-task', { id: 'remote-task' }, { remote: true });
   });
 
-  // Device priority is observable through the routed transport origin: a wrong
-  // fallback sends the owner to another computer's task. Existing cases had no host.
   it.each([
     { receipt: 'task-a', expectedDevice: 'chat-mac', remote: true },
     { receipt: 'receipt-mac::task-a', expectedDevice: 'receipt-mac', remote: true },
@@ -204,9 +200,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  // 2026-11-21: the started-task line shows the task's live state so the owner and the teammate
-  // see a stalled or blocked task without opening it. Unit tier: real run and attention stores
-  // drive the production footer; a task nobody reports on shows no state rather than a guess.
   it('shows the live state of a started task beside its link', () => {
     const sessionId = `started-status-${Math.random().toString(36).slice(2, 8)}`;
     const update = (isRunning: boolean) => makerChatStore.__applyStatusUpdateForTest(sessionId, {
@@ -228,8 +221,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // Review of d7d084eac8: the standalone chip is one button whose aria-label names the action,
-  // which hides the state inside it from screen readers. The state must describe the button.
   it('describes a started-task chip button with its live state for screen readers', () => {
     const sessionId = `chip-status-${Math.random().toString(36).slice(2, 8)}`;
     try {
@@ -243,8 +234,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // Walk-through for #12051: a task this computer knows reads Idle; an archived one keeps only its
-  // link, instead of reading Idle only when the archive list happens to be loaded. Unit tier.
   it('reads idle for a known active task and nothing for an archived one', async () => {
     const now = new Date().toISOString();
     const rows = [
@@ -253,8 +242,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     ];
     mocks.listSessions.mockResolvedValueOnce(rows);
     await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
-    // Review of 0a74014b87: archiving keeps an error dot (only deletion clears it); the archived
-    // row must still show no state at all.
     act(() => addSessionAttention('known-archived', 'error'));
     try {
       render(<BotStartedTasksFooter tasks={[
@@ -267,9 +254,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // Review of #15026 (Codex P2): in a local chat, a cross-computer receipt (`remote-mac::id` or
-  // `cindy://session/id?device=remote-mac`) must not borrow a colliding local task's title from
-  // sessionsStore; when the receipt explicitly targets this computer (`this-mac::id`), read live local title.
   it('scopes started-task title lookup to the target computer instead of borrowing a colliding local title', async () => {
     const now = new Date().toISOString();
     mocks.listSessions.mockResolvedValueOnce([
@@ -291,8 +275,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // Review of #12031: in a chat hosted on another computer, a receipt naming this computer
-  // (`this-mac::id`) fell back to the chat's computer and read the wrong feed. Unit tier.
   it('reads this computer for a receipt that names it, even in a remote chat', () => {
     mocks.getSessionDeviceId.mockImplementation((id) => id === 'host-chat' ? 'chat-mac' : undefined);
     const sessionId = `own-task-${Math.random().toString(36).slice(2, 8)}`;
@@ -342,8 +324,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // #7115: same-id copies on two computers must use the linked computer's
-  // route metadata as well as its transport origin; unit, real chip activation.
   it('selects the linked remote computer when another snapshot has the same task id', async () => {
     const wrong = { id: 'same', title: 'Wrong', deviceLinkDeviceId: 'mac-a', orcaRole: 'worker' as const };
     const right = { id: 'same', title: 'Right', deviceLinkDeviceId: 'mac-b', orcaRole: null };
@@ -767,13 +747,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d', undefined);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：正文任务链接与左侧栏共用会话离开守卫；当前会话有未保存图片标注时
-  //   普通导航被挡住，目标已在保留分屏 pane 时不挡。
-  // - Bug／规则依据：#11952 round 72 review PRRT_kwDOTgdRUs7AMixP。
-  // - 现有覆盖缺口：旧链接测试只覆盖 raw navigate 的目标解析，未覆盖 route-owner 的标注宿主守卫。
-  // - 最小失败输入：unsaved preview guard=true -> 点任务链接；修复前直接 navigate。
-  // - tier：unit；复用现有 jsdom 入口，单独运行低于 5s。
   it('guards chat-body session links unless the target stays in a split pane', async () => {
     window.history.pushState({}, '', '/');
     window.location.hash = '#/cc-agent/current-session';
@@ -796,13 +769,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     window.history.pushState({}, '', '/');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：伙伴会话路径中的正文任务链接仍按 owning session id 触发未保存标注守卫；
-  //   修复前 currentSessionId 为 null，跨任务导航会直接卸载当前聊天。
-  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6q_。
-  // - 现有覆盖缺口：旧守卫测试只覆盖 /cc-agent/:id，没有 companion route identity。
-  // - 最小失败输入：hash 为 /bots/bot-a/session/companion-session + unsaved marker -> 点跨任务链接。
-  // - tier：unit；复用现有链接组件 fixture，单独运行低于 5s。
   it('guards companion-session chat links by the owning session id', async () => {
     window.history.pushState({}, '', '/');
     window.location.hash = '#/bots/bot-a/session/companion-session';
@@ -819,13 +785,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：当前会话未保存预览存在时，同会话 ?message 锚点跳转仍可导航；
-  //   跨会话跳转仍被会话 teardown 守卫挡住。
-  // - Bug／规则依据：#11952 round 75 review PRRT_kwDOTgdRUs7ANjMs。
-  // - 现有覆盖缺口：旧守卫只看 split pane 例外，未区分同 path searchJump。
-  // - 最小失败输入：hash 当前会话 + unsaved marker -> 点同会话消息链接；修复前 navigate 被挡。
-  // - tier：unit；复用现有 jsdom 入口，单独运行低于 5s。
   it('allows same-session message jumps without a session teardown guard', async () => {
     window.history.pushState({}, '', '/');
     window.location.hash = '#/cc-agent/current-session';

@@ -4,7 +4,6 @@ import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../loc
 import { recomputePrRefsForSession } from '../git-context/prRefsStore';
 import { throwIpcError } from '../utils/ipcValidate';
 
-/** Bind native navigation, persistence and publication to the initiating account generation. */
 export function assertSessionTreeOwner(
   owner: CurrentDbClientSnapshot | null,
 ): asserts owner is CurrentDbClientSnapshot {
@@ -14,7 +13,6 @@ export function assertSessionTreeOwner(
   }
 }
 
-/** Caller holds the existing send lock until native history and its derived PRs settle. */
 export async function navigateAndRehydrateSessionTree(
   sessionId: string,
   owner: CurrentDbClientSnapshot,

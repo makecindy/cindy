@@ -4,7 +4,6 @@ import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// 工作台在右侧栏里有自己的数据订阅，这里只验证伙伴对话的挂载与读位。
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -27,7 +26,6 @@ const mocks = vi.hoisted(() => {
 vi.mock('../botStore', () => ({
   useBotProfiles: () => mocks.cached,
   getBotProfiles: () => mocks.cached,
-  // A loaded roster stays usable while refreshes are queued; the gate must not wait on them.
   ensureBotProfilesLoaded: () => new Promise(() => {}),
   hasLoadedBotProfiles: () => true,
   getBotUnreadCounts: () => mocks.unread,
@@ -48,7 +46,6 @@ vi.mock('react-router-dom', () => ({
   useLocation: () => ({ search: '', state: mocks.locationState }),
   Navigate: ({ to }: { to: string }) => { mocks.redirectTo.push(to); return <div data-testid="original-task" />; },
 }));
-// The private-chat topic host belongs to the chat surface these tests isolate.
 vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ botUnreadBoundaryAt, onBotReadThrough, readOnly, botIdentity, botMentions }: { botUnreadBoundaryAt?: number | null; onBotReadThrough?: (at: number) => void; readOnly?: boolean; botIdentity?: { canonicalChat?: boolean; name: string }; botMentions?: unknown }) => {
@@ -105,7 +102,6 @@ beforeEach(() => {
   messageListeners = [];
   window.localStorage.clear();
   resetBotReadStateForTests();
-  // The application AuthContext commits this fence before selecting its read namespace.
   setDataOwnerGeneration('owner-1', 1);
   setBotReadStateOwner('owner-1');
   mocks.params = { botId: 'bot-1', sessionId: 'session-1' };
@@ -127,8 +123,6 @@ afterEach(() => {
 });
 
 describe('Bot conversation read position', () => {
-  // Reopening must render the existing local chat before delayed metadata returns.
-  // Existing tests only observed the final resolved gate. Unit: a cached binding + pending IPC.
   it('shows the cached chat read-only during validation and removes it on a revoked binding', async () => {
     mocks.cached = [readyBot];
     let resolve!: (value: unknown) => void;
@@ -143,7 +137,6 @@ describe('Bot conversation read position', () => {
   it('waits for a rendered reply rather than marking a mounted chat read to wall-clock time', async () => {
     const view = render(<BotSessionView />);
     await waitFor(() => expect(view.getByTestId('chat')).toBeTruthy());
-    // Private-chat actions (add to group) belong to the canonical chat only.
     expect(view.getByTestId('chat').dataset.canonicalChat).toBe('true');
     expect(getBotLastReadAt('bot-1')).toBeNull();
     act(() => mocks.read?.(3_000));
@@ -153,8 +146,6 @@ describe('Bot conversation read position', () => {
   });
   it('preserves the entry boundary and ignores message arrival without a viewport receipt', async () => {
     markBotRead('bot-1', 5_000);
-    // The roster's unread count (the sidebar badge source) decides the boundary; opening
-    // the chat no longer re-reads the whole roster for this one number.
     mocks.unread = { 'bot-1': 2 };
     const view = render(<BotSessionView />);
     await waitFor(() => expect(view.getByTestId('chat').dataset.unreadBoundary).toBe('5000'));
@@ -170,16 +161,12 @@ describe('Bot conversation read position', () => {
     installElectronApi({ ...readyBot, sessions: [{ id: 'session-1', kind: 'chat', role: 'history', status: 'active' }] });
     const view = render(<BotSessionView />);
     await waitFor(() => expect(view.getByTestId('original-task')).toBeTruthy());
-    // Without the sidebar's direct-entry state the old URL still opens that exact task.
     expect(mocks.redirectTo.at(-1)).toContain('session-1');
     expect(view.queryByTestId('chat')).toBeNull();
     expect(mocks.read).toBeUndefined();
     expect(getBotLastReadAt('bot-1')).toBe(5_000);
   });
 
-  // The sidebar now skips /bots/:botId when the roster shows a healthy main chat
-  // (cindy-bots-runtime §3.1: a lost or deleted main chat must still reach repair).
-  // Unit: a direct-entry route whose fresh read no longer has that main chat.
   it.each([
     ['the main chat was deleted', { ...readyBot, sessions: [] }],
     ['the main chat was replaced', { ...readyBot, sessions: [{ id: 'session-2', kind: 'chat', role: 'canonical', status: 'active' }] }],
@@ -200,8 +187,6 @@ describe('Bot conversation read position', () => {
     expect(getBotLastReadAt('bot-1')).toBeNull();
   });
 
-  // localDb.bots.get 返回未变更的伙伴元数据时，BotSessionView 应复用 mentions 数组引用，
-  // 避免首帧后对 CCAgentSessionView / MessageStream 造成无意义重渲染。
   it('reuses mentions reference when bots.get confirms unchanged metadata', async () => {
     const secondBot = { ...readyBot, id: 'bot-2', name: 'Review mate', sessions: [] };
     mocks.cached = [readyBot, secondBot];
@@ -216,8 +201,6 @@ describe('Bot conversation read position', () => {
 });
 
 describe('a demoted copy', () => {
-  // #16039: A and B have different canonical session ids. Cloud home/rename can
-  // arrive before the local demotion marker or the next local roster refresh.
   it.each(['macbook', 'mini'])('uses the published home on %s before local demotion', async (selfDeviceId) => {
     mocks.cloudCache = { enabled: true, selfDeviceId, humanActorId: 'user', demotedBotIds: mocks.demoted,
       actors: [{ id: 'actor', externalId: readyBot.id, homeDeviceId: 'mini', name: 'Updated on Mini', avatar: null }] };

@@ -28,7 +28,6 @@ import { ImageGalleryContext } from './ImageGalleryContext';
 
 export type CollectionImageProps = NonNullable<AttachmentCollectionItem['image']>;
 
-/** Snapshot the opening collection and file origin. Live messages cannot retarget an open viewer. */
 export function AttachmentCollectionPreview({
   items: openingItems,
   source,
@@ -54,8 +53,6 @@ export function AttachmentCollectionPreview({
 }) {
   useLightboxLayerPresence();
   const [snapshot] = useState(() => [...openingItems]);
-  // Keep the opening order and identity, but read live annotation metadata for
-  // those stable ids so returning to an item does not restore a stale draft.
   const items = snapshot.map((item) => {
     const live = openingItems.find((next) => next.id === item.id);
     return live
@@ -75,8 +72,6 @@ export function AttachmentCollectionPreview({
   const [origin] = useState(fileContext);
   const beforeLeave = useRef<PreviewLeaveGuard | null>(null);
   const scopeRef = useRef<HTMLElement | null>(null);
-  // One owner for a collection page change observed while an independent image
-  // operation is busy; the newest requested index is replayed after it settles.
   const pendingIndexRef = useRef<number | null>(null);
   const item = items[index]!;
   const closing = useRef(false);
@@ -92,14 +87,10 @@ export function AttachmentCollectionPreview({
   };
   const select = (next: number) => {
     if (next < 0 || next >= items.length) return;
-    // Reselecting the displayed item is the user's newest intent: cancel a
-    // queued page change before treating the selection as a no-op.
     if (next === index) {
       pendingIndexRef.current = null;
       return;
     }
-    // Record the intent before the async guard settles so a reselect-current
-    // or newer request cannot be overwritten by an older leave outcome.
     pendingIndexRef.current = next;
     const leave = () => {
       if (pendingIndexRef.current !== next) return;
@@ -112,7 +103,6 @@ export function AttachmentCollectionPreview({
       return;
     }
     void beforeLeave.current(leave).then((outcome) => {
-      // A newer selection owns the pending intent; stale outcomes are inert.
       if (pendingIndexRef.current !== next) return;
       if (outcome === 'applied' || outcome === 'busy') return;
       pendingIndexRef.current = null;
@@ -130,8 +120,6 @@ export function AttachmentCollectionPreview({
     replayPendingCollectionIndex();
     onLeaveSettled?.();
   };
-  // Host source changes must settle through the currently mounted collection
-  // item, not the unmounted initial item's guard.
   useEffect(() => {
     if (!leaveGuardRef) return;
     const guard: PreviewLeaveGuard = async (leave) => {
@@ -154,9 +142,6 @@ export function AttachmentCollectionPreview({
       if (target?.closest('input, textarea, [contenteditable="true"], video, audio, [role="menu"]'))
         return;
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      // The image preview is non-modal: its collection arrows must not consume
-      // keys whose focus belongs to the conversation behind the float. Modal
-      // viewers keep their existing document-level navigation.
       const panel = scopeRef.current;
       if (panel && !lightboxOwnsShortcutTarget(event.target, panel)) return;
       event.preventDefault();

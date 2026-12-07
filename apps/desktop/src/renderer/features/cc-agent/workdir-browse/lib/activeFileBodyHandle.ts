@@ -1,9 +1,3 @@
-/**
- * Per-host registry for FileBodyView handles. Several sidebar file-browser bodies
- * can stay mounted while hidden, so a single global "last registered" handle
- * can belong to an inactive tab. Callers pass the host id that owns the switch.
- */
-
 import type { FileBodyHandle } from '../FileBodyView';
 
 const handles = new Map<string, FileBodyHandle>();

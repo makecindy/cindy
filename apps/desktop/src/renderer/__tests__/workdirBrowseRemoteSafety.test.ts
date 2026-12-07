@@ -232,19 +232,10 @@ describe('workdir browse remote safety', () => {
   });
 
   it('routes remote sessions through the remote file-service instead of local fs', () => {
-    // 旧安全语义是"remote 直接 redirect 走人"(防止拿远端路径读本机 fs);
-    // 现在 remote 会话由 main 按 remoteHostId 路由到远端 file-service,新的
-    // 安全语义变成:doc 模式的读(useFileContent)与写(FileBodyView 保存)
-    // 必须显式携带 remoteHostId,漏传 = 远端路径落到本机 fs 上。
-    // 三路归属:device-link 会话 deviceId 优先(嵌套时其 remoteHostId 是被控端的
-    // SSH host,由被控端 device-op 二跳,控制端不得把它发给自己的 main)。
     expect(routeSource).toContain('const remoteHostId = deviceId ? null : currentSession?.remoteHostId ?? null');
     expect(routeSource).toContain('useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId)');
     expect(routeSource).toContain('remoteHostId={remoteHostId}');
     expect(routeSource).toContain('deviceId={deviceId}');
-    // sidebar 侧同理:树 / 文件名索引 / 搜索 / 增删改全部带 remoteHostId,
-    // 且"显示所在文件夹"这类本机-only 菜单在 remote 下不可用。
-    // useFileTree 的参数会被格式化折行,取调用块本身断言而不是整行文本。
     const treeCall = sidebarBrowseSource.match(/useFileTree\(\{[^}]*\}/)?.[0] ?? '';
     expect(treeCall).toContain('workdir');
     expect(treeCall).toContain('remoteHostId');
@@ -380,13 +371,6 @@ describe('workdir browse remote safety', () => {
   });
 
 
-  // 测试价值
-  // - 生产入口与可观察结果：文件树切文件、搜索跳转和关闭 active tab 前，
-  //   active FileBodyView 的嵌套图片未保存预览会阻止宿主卸载。
-  // - Bug／规则依据：#11952 round 52 review PRRT_kwDOTgdRUs7AC6XS。
-  // - 现有覆盖缺口：切文件守卫只检查文本编辑器 dirty，Markdown 图片预览没有宿主身份。
-  // - 最小失败输入：FileBodyView 内打开图片并标注 -> 选择另一个文件；修复前直接卸载宿主。
-  // - tier：guard；本文件集中校验跨兄弟组件的切文件守卫契约，失效会丢失未保存笔迹。
   it('checks the active file body preview before every file-switch host unmount', () => {
     expect(dirtyConfirmSource).toContain('hasUnsavedAnnotationPreview()');
     expect(routeSource).toContain('hasUnsavedAnnotationPreview()');
@@ -403,13 +387,6 @@ describe('workdir browse remote safety', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：FileBodyView 的 Source 按钮、查找快捷键和跳转 effect 三条
-  //   svgSource 切换路径都先走文件体宿主守卫，避免卸载带未保存标注的 SVG 预览。
-  // - Bug／规则依据：#11952 round 58 review PRRT_kwDOTgdRUs7AGRCS。
-  // - 现有覆盖缺口：上一轮只保护文件切换，未覆盖同一文件内的预览/源码切换。
-  // - 最小失败输入：SVG 预览标注后点 Source；修复前直接 setSvgSource 卸载 ImagePreview。
-  // - tier：guard；本文件集中校验跨兄弟组件的宿主守卫契约。
   it('guards every SVG source-mode transition before unmounting the preview host', () => {
     const guardCalls = fileBodySource.match(/focusAnnotationPreviewForHost\(fileBodyHostId\)/g) ?? [];
     expect(guardCalls.length).toBeGreaterThanOrEqual(4);
@@ -420,13 +397,6 @@ describe('workdir browse remote safety', () => {
     expect(fileBodySource).toContain('setSvgSource((value) => !value)');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：生成文件列表的折叠按钮与托盘缩略图激活分别守住未保存预览、
-  //   分配新 requestId；这两条路径上一轮会直接卸载 chip 或保留旧集合页。
-  // - Bug／规则依据：#11952 round 59 review PRRT_kwDOTgdRUs7AGg05 / PRRT_kwDOTgdRUs7AGg1A。
-  // - 现有覆盖缺口：既有静态守卫只覆盖文件浏览宿主与 Markdown 图片宿主，没有生成文件 / 托盘入口。
-  // - 最小失败输入：展开第七张图并标注后点 Show less；或翻到 B 后重点 A 托盘缩略图。
-  // - tier：guard；本文件集中校验跨兄弟组件的宿主身份契约。
   it('guards generated-file folds and gives tray activations a fresh request', () => {
     const foldGuardCalls =
       generatedFilesCardSource.match(/focusAnnotationPreviewForHosts\(/g) ?? [];
@@ -441,13 +411,6 @@ describe('workdir browse remote safety', () => {
     expect(composerAttachmentsSource).toContain('requestId={imageRequestId}');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：普通/伙伴成果/相关文件三种折叠只检查实际会被卸载的 chip 宿主；
-  //   前六张保留 chip 的未保存标注不再阻止收起。
-  // - Bug／规则依据：#11952 round 60 review PRRT_kwDOTgdRUs7AG_TV。
-  // - 现有覆盖缺口：上一轮所有 chip 共享 generatedFilesHostId，守卫无法区分保留项与移除项。
-  // - 最小失败输入：展开超过阈值的列表，标注第一张图，点 Show less；修复前折叠被误拦截。
-  // - tier：guard；复用本文件已读取的源码，不新增 sourceReads。
   it('scopes generated-file fold guards to chips being removed', () => {
     expect(generatedFilesCardSource).toContain(
       'const chipHostId = (file: GeneratedFileRef): string =>',
@@ -466,13 +429,6 @@ describe('workdir browse remote safety', () => {
     );
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：伙伴私聊进入/退出编辑会把附件从气泡内布局切到兄弟布局；
-  //   两个布局共用宿主 ID，所有 setEditing 入口先守住未保存标注预览。
-  // - Bug／规则依据：#11952 round 62 review PRRT_kwDOTgdRUs7AH9kv。
-  // - 现有覆盖缺口：上一轮只保护工作区文件/生成文件宿主，UserMessage 编辑态仍直接卸载 ChatImageView。
-  // - 最小失败输入：历史图打开并标注 -> 点编辑；修复前 setEditing(true) 立即卸载预览宿主。
-  // - tier：guard；复用本文件已读取的源码，不新增 sourceReads。
   it('guards companion edit transitions that move image attachment hosts', () => {
     expect(userMessageSource).toContain('const userMessageHostId = useId();');
     expect(userMessageSource).toContain(
@@ -487,13 +443,6 @@ describe('workdir browse remote safety', () => {
     ).toBeGreaterThanOrEqual(2);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：关闭单个侧栏页签、关闭其他、关闭所有及历史页签清理都要先守住
-  //   viewer-local 未保存标注；每个 tab 子树发布稳定宿主与祖先宿主标识。
-  // - Bug／规则依据：#11952 round 66 review PRRT_kwDOTgdRUs7AKVpy。
-  // - 现有覆盖缺口：文件浏览器 interceptor 测试只覆盖注册入口，未覆盖 Shell 的批量关闭与宿主发布。
-  // - 最小失败输入：带未保存预览的 tab -> close others/all；修复前批量入口直接 closeTab。
-  // - tier：guard；新增一份 guard-tier 源码读取，断言跨文件接线。
   it('guards sidebar tab teardown with one tab-scoped preview predicate', () => {
     expect(rightSidebarShellSource).toContain(
       'if (focusAnnotationPreviewForHost(tabId)) return;',
@@ -509,14 +458,6 @@ describe('workdir browse remote safety', () => {
     );
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：右侧栏普通图片预览页签即使没有 pooled webview guest，也会把
-  //   owning session 发布到 preview ancestors；任务切换前会话守卫和后台 body 保留用同一宿主谓词。
-  // - Bug／规则依据：#11952 round 70 review PRRT_kwDOTgdRUs7ALjVs。
-  // - 现有覆盖缺口：上一轮只覆盖 tab.id 宿主与批量关闭，未覆盖 session-only ancestry 和
-  //   无 pooled guest 的后台 body 卸载。
-  // - 最小失败输入：file-browser 图片预览 -> 点另一个任务；修复前 ancestry 无 sessionId 且 body 被 drop。
-  // - tier：guard；新增两份 guard-tier 源码读取，断言跨文件接线。
   it('publishes the owning session to sidebar preview guards', () => {
     expect(rightSidebarShellSource).toContain(
       '[...parentPreviewAncestors, sessionId, tab.id]',
@@ -535,14 +476,6 @@ describe('workdir browse remote safety', () => {
     );
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：正文任务链接、交接卡、自动化来源和 /jump-session 共用 guarded
-  //   navigate；Orca Worker 切换前检查当前 worker session 的未保存预览宿主。
-  // - Bug／规则依据：#11952 round 72 review PRRT_kwDOTgdRUs7AMixP、PRRT_kwDOTgdRUs7AMixU。
-  // - 现有覆盖缺口：上一轮只覆盖左侧栏 guardedNavigate 与右侧栏 session/tab ancestry，未覆盖
-  //   正文链接和同页签 Worker 替换。
-  // - 最小失败输入：当前会话有未保存预览 -> 点正文任务链接 / 切换 Worker；修复前直接卸载宿主。
-  // - tier：guard；新增跨文件源码读取，断言同一守卫接线。
   it('routes background session navigation through one annotation guard', () => {
     expect(embeddedNavigationSource).toContain(
       'export function useGuardedSessionNavigate(): NavigateFunction',
@@ -563,25 +496,11 @@ describe('workdir browse remote safety', () => {
     );
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：执行 CCAgentSessionView 真实 handleSend 闭包的两组 guard-tier
-  //   harness 必须绑定 guardedNavigate；否则 /jump-session 分支会在 Source-contract guards 报 ReferenceError。
-  // - Bug／规则依据：#11952 round 73 `Source-contract guards` / run 47581764532。
-  // - 现有覆盖缺口：上一轮只给侧栏 AST harness 补了 guardedNavigate，漏了 session view 的两份 harness。
-  // - 最小失败输入：执行 handleSend 源码闭包 -> tryHandleNavigationCommand 分支引用 guardedNavigate。
-  // - tier：guard；新增两份 guard-tier 源码读取，断言跨文件接线。
   it('binds guarded navigation in extracted session-view send harnesses', () => {
     expect(sessionSlashDispatchSource).toContain('guardedNavigate: vi.fn()');
     expect(sessionBaselineRecoverySource).toContain('guardedNavigate: navigate');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：非浏览器页签保留候选、工作过程展开替换守卫、标注外部删除判据
-  //   分别由单一 owner 接线，避免三个同族问题再次只修半边。
-  // - Bug／规则依据：#11952 round 74 review PRRT_kwDOTgdRUs7ANOy2 / ANOy6 / ANOy8。
-  // - 现有覆盖缺口：上一轮只覆盖已有 unsaved marker 的页签和展开后的折叠守卫。
-  // - 最小失败输入：非浏览器页签打开预览后切 pane / 折叠预览展开 / 本地 Undo 后兄弟新增。
-  // - tier：guard；新增跨文件源码读取，断言同一套不变量。
   it('keeps preview replacement guards tied to their single owners', () => {
     expect(retainedTabHostsSource).toContain('previous.current = hosts;');
     expect(workGroupBlockSource).toContain(
@@ -598,13 +517,6 @@ describe('workdir browse remote safety', () => {
     );
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：兄弟编辑器合并草稿时，本地重做只补齐 parentBase 尚不存在的笔迹；
-  //   同一笔迹被第一个编辑器恢复后，第二个编辑器不得重复发布。
-  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7APerJ。
-  // - 现有覆盖缺口：旧源码契约只断言外部删除来自 last published snapshot，没有约束 parentBase + added 的并集。
-  // - 最小失败输入：saved X -> 两编辑器 Undo -> 先后 Redo；修复前 reconciled 为 [X, X]。
-  // - tier：guard；复用本文件已读取的 imageLightboxSource，不新增 sourceReads。
   it('deduplicates reconciled strokes against the parent base', () => {
     expect(imageLightboxSource).toContain('...added.filter(');
     expect(imageLightboxSource).toContain(
@@ -613,13 +525,6 @@ describe('workdir browse remote safety', () => {
     expect(imageLightboxSource).not.toContain('reconciled = [...parentBase, ...added];');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：运行摘要的 tail 模式切换先查 persistent narration 专属守卫；
-  //   正文导航守卫仍从当前路径解析 session owner，避免 companion 路由出现身份空洞。
-  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6q_ / AN6rC。
-  // - 现有覆盖缺口：旧源码契约只断言通用宿主守卫，未断言 tail 专属守卫与当前路径身份解析。
-  // - 最小失败输入：collapsed/expanded 切换且 tail 有 persistent 预览，或当前路径为 /bots/.../session/...。
-  // - tier：guard；复用本文件已读取的源码，不新增 sourceReads。
   it('keeps tail-mode and companion-route guards wired to their owners', () => {
     expect(workGroupBlockSource).toContain('tailModeChangesOnToggle &&');
     expect(workGroupBlockSource).toContain(
@@ -631,13 +536,6 @@ describe('workdir browse remote safety', () => {
     expect(embeddedNavigationSource).toContain('getSessionRouteOwnerId(currentPath)');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：文件正文 dirty/标注句柄按 hostId 注册，detach 入口先守标注，
-  //   同会话 searchJump 不触发 teardown 守卫。
-  // - Bug／规则依据：#11952 round 75 review PRRT_kwDOTgdRUs7ANjMj / ANjMp / ANjMs。
-  // - 现有覆盖缺口：旧实现用 renderer-global singleton、无 detach 守卫、守卫不区分同会话跳转。
-  // - 最小失败输入：隐藏 B 后注册 / detach unsaved tab / 同 path searchJump with unsaved marker。
-  // - tier：guard；新增跨文件源码读取，断言同一套不变量。
   it('ties preview guards to the exact host and navigation event', () => {
     expect(activeFileBodyHandleSource).toContain('const handles = new Map<string, FileBodyHandle>();');
     expect(activeFileBodyHandleSource).toContain(
@@ -650,13 +548,6 @@ describe('workdir browse remote safety', () => {
     expect(embeddedNavigationSource).toContain('!sameSessionMessageJump &&');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：单 pane 任务切换时，侧栏所有 navigate 路径先守住当前会话的
-  //   viewer-local 未保存图片标注；MessageStream 把 sessionId 发布为直接宿主与祖先宿主。
-  // - Bug／规则依据：#11952 round 68 review PRRT_kwDOTgdRUs7AKw3J。
-  // - 现有覆盖缺口：分屏与右侧栏守卫只覆盖各自卸载路径，单 pane 左栏 navigate 没有会话级守卫。
-  // - 最小失败输入：当前会话有未保存预览标记 -> 点另一个任务；修复前直接 navigate 卸载 MessageStream。
-  // - tier：guard；新增两份 guard-tier 源码读取，断言跨文件接线。
   it('guards single-pane session navigation with one session-scoped predicate', () => {
     expect(sidebarUpperSource).toContain(
       'const guardedNavigate = useStableCallback(',
@@ -674,13 +565,6 @@ describe('workdir browse remote safety', () => {
     );
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：Orca 卡片正文拥有独立预览宿主，折叠前先守住未保存图片标注；
-  //   侧栏切到已保留分屏任务不再被会话级守卫误挡。
-  // - Bug／规则依据：#11952 round 70 review PRRT_kwDOTgdRUs7ALTV- / PRRT_kwDOTgdRUs7ALTWB。
-  // - 现有覆盖缺口：会话级守卫只验证发布 host，未覆盖 Orca Markdown body 与已保留 pane 例外。
-  // - 最小失败输入：Orca body 未保存预览 -> 折叠；或 A/B 分屏中点 B；修复前前者丢标注、后者被挡。
-  // - tier：guard；复用本文件已读取的源码，不新增 sourceReads。
   it('guards only teardown that removes an annotation host', () => {
     expect(userMessageSource).toContain('const orcaBodyHostId = useId();');
     expect(userMessageSource).toContain(
@@ -700,9 +584,6 @@ describe('workdir browse remote safety', () => {
   });
 
   it('文件树标题图标钮带可见的键盘焦点环', () => {
-    // G3 全局规则把非输入元素的 outline 一律去掉了(focus-visible:outline-none 必
-    // 自配):纯图标钮若不自带环,键盘 Tab 时就没有任何可见焦点指示 —— 包括新增的
-    // 「显示被忽略的目录」开关(评审 P1)。
     const source = readFileSync(
       resolve(
         __dirname,
@@ -719,9 +600,7 @@ describe('workdir browse remote safety', () => {
     expect(source).toContain('focus-visible:ring-[var(--focus-ring)]');
   });
 
-  it('persists expanded-set rename under the effective reveal scope', () => {    // device-link 老被控端不支持「显示被忽略的目录」时，useFileTree 会退回隐藏态
-    // store；rename 迁移若仍按用户偏好写 reveal scope，迁移会落在不生效的那一格
-    // （隐藏 scope 仍存旧路径，面板重挂载后请求已不存在的目录、新目录展开态丢失）。
+  it('persists expanded-set rename under the effective reveal scope', () => {
     expect(sidebarBrowseSource).toContain(
       'const scopedShowIgnoredDirs = showIgnoredDirs && tree.showIgnoredDirsSupported !== false;',
     );

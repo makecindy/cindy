@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// Run: node apps/desktop/scripts/check-wallpaper-video-compositing.mjs [Chromium executable]
-// Uses production CSS and a deterministic video poster in an isolated browser.
-// The companion WallpaperVideo.test.tsx checks the CSS contract in normal unit/CI runs.
-// Requires an installed Chromium executable argument or a Playwright Chromium cache.
-// playwright-core does not download a browser; this script does not install one.
-// Guards blending/visibility without relying on codec availability. HDR/driver behavior still
-// requires the Windows FP16 screen-capture regression described in the test output.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
@@ -37,8 +30,6 @@ try {
     await image.decode();
   }, poster);
   let checked = 0;
-  // The bright red still fallback deliberately differs from the video. It must
-  // never bleed through a ready, partially transparent video canvas.
   for (const [theme, surface] of [
     ['dark', [24, 24, 24]],
     ['light', [242, 242, 237]],
@@ -81,8 +72,6 @@ try {
       checked++;
     }
   }
-  // Loading and exit still expose the underlying still canvas, rather than
-  // leaving an opaque theme-colored rectangle behind.
   await page.evaluate(() => {
     document.documentElement.style.setProperty('--app-wallpaper-veil', '0%');
     document.querySelector('.app-wallpaper-video').style.opacity = '0';
@@ -95,8 +84,6 @@ try {
     .raw()
     .toBuffer();
   assert.deepEqual([...hidden.subarray(0, 3)], [255, 0, 0]);
-  // A uniform poster must remain uniform even at the viewport edges with blur.
-  // This catches transparent filter margins and an accidentally blurred backing.
   for (const surface of [[24, 24, 24], [242, 242, 237]]) {
     await page.evaluate((surface) => {
       const root = document.documentElement;

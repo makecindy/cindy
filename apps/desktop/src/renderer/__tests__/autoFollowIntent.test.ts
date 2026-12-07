@@ -1,11 +1,3 @@
-/**
- * autoFollowIntent 单测 — auto-follow 解除 / 恢复判定纯函数。
- *
- * 背景(2026-07 用户实报):流式输出期间上滚一格滚轮(~40px)距底仍 < 100px
- * 阈值,被距离判定认为「在底」,下一帧又被 pinToBottom 钉回,必须快速滚多行
- * 才能停止自动滚动。修复后解除跟随走事件意图(wheel / touch / 键盘),恢复
- * 跟随走「距离 + 向下方向」。三个纯函数的规则见 autoFollowIntent.ts 模块注释。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -40,7 +32,6 @@ import {
   UNPIN_MIN_SCROLLABLE_PX,
 } from '../components/chat/autoFollowIntent';
 
-/** 可滚容器的基准几何:内容 2000px,视口 800px。 */
 const SCROLLABLE = { scrollHeight: 2000, clientHeight: 800 };
 
 describe('shouldUnpinOnWheel', () => {
@@ -391,8 +382,6 @@ describe('resolveRenderPinDecision', () => {
     ).toEqual({ clearRestoring: false, pinToBottom: false });
   });
 
-  // #2194: IM 渠道 / 手机端 / 定时任务注入的 user 消息没有本端发送意图，
-  // 不应夺走视口——按普通新内容处理（贴底才跟随）。
   it('externally injected user message does not steal a scrolled-up viewport', () => {
     expect(
       resolveRenderPinDecision({
@@ -845,7 +834,6 @@ describe('MessageStream send-window handoff wiring', () => {
     expect(readSendFollowCancelGeneration(bindings.sessionId)).toBe(startGeneration + Number(nearBottom));
     if (nearBottom) expect(bindings.setIsNearBottom).toHaveBeenCalledExactlyOnceWith(false);
     else expect(bindings.setIsNearBottom).not.toHaveBeenCalled();
-    // Leftover upward input away from the tail must not cancel another send.
     unpin(...Object.values(bindings));
     expect(readSendFollowCancelGeneration(bindings.sessionId)).toBe(startGeneration + Number(nearBottom));
   });

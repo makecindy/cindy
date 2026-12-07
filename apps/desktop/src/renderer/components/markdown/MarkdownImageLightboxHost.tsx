@@ -1,15 +1,3 @@
-/**
- * MarkdownImageLightboxHost
- *
- * Bridges the vanilla-DOM CodeMirror image widget (see
- * `markdownImageLivePreview.ts`) to the React `ImageLightbox` overlay.
- *
- * Same pattern as `MermaidLightboxHost`: the widget can't import React, so
- * it dispatches a CustomEvent on `window` when the user clicks a rendered
- * image; this component listens and mounts the lightbox. Mount once above
- * the editor — FileBodyView is the natural place.
- */
-
 import { useEffect, useRef, useState } from 'react';
 
 import { AttachmentCollectionContext, PreviewHostScope } from '@/components/chat/AttachmentCollectionContext';
@@ -29,10 +17,7 @@ export function MarkdownImageLightboxHost({
   sessionId,
   hostId,
 }: {
-  /** 宿主会话 id:文件浏览器不在 ChatSessionFileContext provider 内,显式传给
-   *  lightbox 才能启用"发送到对话"。不传则该动作不显示。 */
   sessionId?: string;
-  /** Stable FileBodyView identity for the nested preview host guard. */
   hostId: string;
 }) {
   const sessionRef = useRef(sessionId);

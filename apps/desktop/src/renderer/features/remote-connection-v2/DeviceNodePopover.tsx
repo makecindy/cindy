@@ -1,14 +1,3 @@
-/**
- * DeviceNodePopover —— 点一台设备 / 这台电脑后的卡片(共享 Popover,不透明)。
- * ---------------------------------------------------------------------------
- * 拓扑图只管拓扑(用户裁决 2026-11-07):卡片只展示连接信息——名字、型号 / 系统 / 版本、状态、路径、
- * 消息、最近测得的往返、最后在线、谁在控制本机,能远程时给「远程桌面」;这台电脑的卡片是与中转的连接、
- * 连接问题与待机说明。本机设置直接使用同页上方「我的设备」的本机卡片。
- * 原型(规则见 agent-net.md「远程切换其他电脑的连接方式」):设备卡片底部可以远程切换对方的连接方式
- * (切到 Agent-Net / 切回 Device Link)。打开卡片先问对方能不能切；切换中列出三步，没连回来时写已自动退回；
- * 切不了的写原因。见 agentNetRemoteSwitch.ts。
- */
-
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isCindyApp } from '@cindy/maker-shared/device-list';
@@ -61,7 +50,6 @@ import {
   selfProtocolKind,
 } from './topologyPresentation';
 
-/** 卡片里的「路径」只写怎么连;要处理的原因写在「状态」里。 */
 function routeOf(node: TopologyNode): TopologyNode {
   return node.attention ? { ...node, attention: null } : node;
 }
@@ -73,7 +61,6 @@ function Row({
   children,
 }: {
   label: string;
-  /** 纯文字值，也用作悬停提示;给了 children 时只作提示 */
   value: string;
   valueClassName?: string;
   children?: ReactNode;
@@ -88,10 +75,6 @@ function Row({
   );
 }
 
-/**
- * 连接方式:「协议 · 底层传输协议」(如 Agent-Net · UDP),与路径拆开避免长中转名把信息截断。经中转的 Agent-Net 两段
- * 各走各的，写成「本机 WS · 对方 UDP」(2026-11-27,和拓扑图上两段线一致);对方是旧版没说时只写本机那段。
- */
 function ConnectionRow({ node, selfRelayTransport }: { node: TopologyNode; selfRelayTransport: LinkTransport | null }) {
   const { t } = useTranslation();
   const kind = protocolKind(node);
@@ -210,7 +193,6 @@ function stepText(step: RemoteSwitchStep, target: RemoteSwitchTarget, t: (k: str
   return t(`settings.remoteControl.v2.peerSwitch.steps.${step}`);
 }
 
-/** 切换中:三步，做完的打勾、正在做的转圈；没连回来时第三步换成「正在退回」(红)。 */
 function SwitchSteps({ entry }: { entry: Extract<RemoteSwitchEntry, { kind: 'running' }> }) {
   const { t } = useTranslation();
   const current = entry.step === 'revert' ? 2 : STEPS.indexOf(entry.step);
@@ -256,10 +238,6 @@ function SwitchSteps({ entry }: { entry: Extract<RemoteSwitchEntry, { kind: 'run
 const CHECKING: PeerProbe = { kind: 'checking' };
 const selectProbes = () => remoteSwitchStore.getSnapshot().probes;
 
-/**
- * 卡片底部切换区的说明文字与按钮;没有可说的就都为 null。打开卡片时先问对方一次(probePeer):
- * 旧版 Cindy 写「需要更新」，打不开 Agent-Net 写原因，都不给按钮。
- */
 function useSwitchArea(
   node: TopologyNode,
   entry: RemoteSwitchEntry | null,
@@ -272,7 +250,6 @@ function useSwitchArea(
   useEffect(() => {
     if (shouldAsk) void probePeer(node.id);
   }, [shouldAsk, node.id]);
-  // 切换中对方会短暂断开(图块落到「未建链」)，步骤照常显示。
   if (onSwitch && entry?.kind === 'running') return { body: <SwitchSteps entry={entry} />, action: null };
   if (!onSwitch || !availability.visible) return { body: null, action: null };
   const hint = (text: string, tone?: 'error' | 'success') => (
@@ -292,7 +269,6 @@ function useSwitchArea(
   );
   const onAgentNet = node.encrypted === true;
   if (availability.block) {
-    // 已经在用 Agent-Net 又切不了的设备不必解释。
     return { body: onAgentNet ? null : hint(t(`settings.remoteControl.v2.peerSwitch.blocked.${availability.block}`)), action: null };
   }
   const probe = probes.get(node.id) ?? CHECKING;
@@ -348,7 +324,6 @@ export function DeviceNodePopover({
 }: {
   node: TopologyNode;
   relayName: string;
-  /** 这台电脑到中转那一段走 UDP 还是 WS(拓扑中转点那一段),经中转的 Agent-Net 设备在「连接方式」里和对方那段一起写。 */
   selfRelayTransport?: LinkTransport | null;
   onDelete?: () => void;
   onRemoteDesktop: (node: TopologyNode) => void;
@@ -386,7 +361,6 @@ export function DeviceNodePopover({
   ]
     .filter(Boolean)
     .join(' · ');
-  // 要处理的设备,「状态」直接写原因(红);拓扑上没有别处列问题,点开卡片就能看到(用户裁决 2026-11-07)。
   const statusText =
     running
       ? t(running.target === 'agent-net' ? 'settings.remoteControl.v2.peerSwitch.status.toAgentNet' : 'settings.remoteControl.v2.peerSwitch.status.toDeviceLink')
@@ -429,7 +403,6 @@ export function DeviceNodePopover({
         isMobile={node.isMobile}
       />
       <div className="flex flex-col gap-1.5">
-        {/* 与拓扑同一套颜色:要处理是红、忙碌是心动橙(卡片在 Popover 里,拿不到拓扑容器上的变量,直接用全局 token) */}
         <Row label={t('settings.remoteControl.v2.popover.status')} value={statusText} valueClassName={statusClass} />
         {node.status !== 'offline' && !reconnecting ? <ConnectionRow node={node} selfRelayTransport={selfRelayTransport} /> : null}
         {node.status !== 'offline' && !showRoutePanel ? (
@@ -451,6 +424,11 @@ export function DeviceNodePopover({
           <Row label={t('settings.remoteControl.v2.popover.encryption')} value={t(node.encrypted === true
             ? 'settings.remoteControl.v2.popover.encrypted' : node.encrypted === false
               ? 'settings.remoteControl.v2.popover.legacyConnection' : 'settings.remoteControl.v2.popover.encryptionUnknown')} />
+        ) : null}
+        {node.attention === 'identity-untrusted' ? (
+          <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+            {t('settings.remoteControl.myDevices.identityUntrustedHint')}
+          </p>
         ) : null}
         {node.path && node.encrypted === false && !reconnecting ? (
           <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t('settings.remoteControl.v2.popover.legacyEncryptionHint')}</p>
@@ -523,17 +501,13 @@ export function HubNodePopover({
 }: {
   model: TopologyModel;
   linkStatus: DeviceLinkLinkStatus;
-  /** 连接问题的说明;没有为 null */
   issue: string | null;
-  /** 本机另一个 Cindy 实例占着远程连接 */
   standby: boolean;
   onUpdate?: (target: PeerUpdateConfirmTarget) => void;
 }) {
   const { t } = useTranslation();
-  // 这台电脑用的连接方式单独一行，与拓扑里名字下面同一个图标 + 名称(用户要求 2026-11-18)。
   const kind = selfProtocolKind(model, linkStatus);
   const protocol = protocolKindLabel(kind, t);
-  // 与中转的连接：在线时写经中转的数据走 UDP 还是 WS,往返是那条路的(用户要求 2026-11-18)。
   const online = linkStatus === 'online';
   const relayStatus = [
     t(`settings.devices.linkStatus.${linkStatus}`),

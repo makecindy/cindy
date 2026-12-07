@@ -1,23 +1,3 @@
-/**
- * selectedFileStore — per-workdir "last opened file" persistence.
- *
- * Why URL search param `?file=` isn't enough:
- *   When the user navigates away from /cc-agent/files/:sessionId (e.g. back
- *   to a regular session, or to /skillhub) and later returns via the
- *   sidebar's file-text button, the URL is reset to the bare route — the
- *   `?file=` they were viewing is gone. localStorage gets us "last open
- *   file" continuity across that navigation.
- *
- * Storage shape:
- *   {
- *     "<workdir>": "Assets/Scripts/Engine/AssetService.cs",
- *     ...
- *   }
- *
- * Cap: 100 workdirs (LRU evict on save). Each entry is a single string so
- * total bag size is well within localStorage quota.
- */
-
 const STORAGE_KEY = 'cc-agent.workdirBrowse.selectedFile.v1';
 const MAX_WORKDIRS = 100;
 
@@ -46,7 +26,6 @@ function saveBag(bag: Bag): void {
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(bag));
   } catch {
-    // localStorage full / disabled — degrade silently.
   }
 }
 

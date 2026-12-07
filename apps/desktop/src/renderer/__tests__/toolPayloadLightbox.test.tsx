@@ -165,14 +165,6 @@ describe('ToolPayloadLightbox editable text mode', () => {
     expect(textPreview.selectionEnd).toBe(textPreview.value.length);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：ToolPayloadLightbox 挂载后由 PreviewHeader 登记为激活的
-  //   前景层并抬到 modal 层级；旧图片预览不再盖住新查看器。
-  // - Bug／规则依据：#11952 round 10 review PRRT_kwDOTgdRUs66pjK-；
-  //   docs/dev-rules/engineering-conventions.md §3.2。
-  // - 现有覆盖缺口：既有工具载荷用例只测文本与复制，既有前景层用例未覆盖这个根节点。
-  // - 最小失败输入：仅挂载 ToolPayloadLightbox；修复前根节点没有 data-lightbox-layer。
-  // - tier：unit；复用现有 jsdom 文件，定向套件实测约 0.34s。
   it('registers the viewer as the active foreground layer', () => {
     vi.useFakeTimers();
     renderEditable();

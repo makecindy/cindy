@@ -506,7 +506,6 @@ function TaxInvoiceRequestForm({
             )}
           </div>
 
-          {/* The modal hides the global toast container from the accessibility tree. */}
           <div className="sr-only" role="alert">{submitError}</div>
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 px-6 pb-5 pt-4">
             <Button

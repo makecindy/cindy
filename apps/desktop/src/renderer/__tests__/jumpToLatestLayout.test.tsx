@@ -12,11 +12,6 @@ import { focusBlockingAnnotationPreview } from '../components/chat/messageStream
 const STREAM_A = 'message-stream-A';
 const STREAM_B = 'message-stream-B';
 
-// Execute the real callbacks against React commits: the old history window and
-// the latest window have different heights. A source-string contract would not
-// detect measuring the old DOM before React finishes switching windows. The
-// force-follow and manual-scroll callbacks are extracted from the same production
-// component so no tail-return entry point can silently skip the leave guard.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -60,19 +55,27 @@ const manualTailCode = ts.transpileModule(manualTailStatement!.getText(source), 
 }).outputText;
 
 let railReanchorStatement: ts.IfStatement | undefined;
+const railEffectStatement = component.body!.statements.find(
+  (node): node is ts.ExpressionStatement =>
+    ts.isExpressionStatement(node) &&
+    ts.isCallExpression(node.expression) &&
+    ts.isIdentifier(node.expression.expression) &&
+    node.expression.expression.text === 'useLayoutEffect' &&
+    node.getText(source).includes('lastAppliedRailJumpRef.current === railJumpRequest.seq'),
+)!;
+const railEffectCallback = (railEffectStatement.expression as ts.CallExpression).arguments[0];
 const visitRailStatements = (node: ts.Node): void => {
   if (
     ts.isIfStatement(node) &&
     node.expression.getText(source).includes('!visibleRenderItems.some') &&
-    node.getText(source).includes('blockAnnotationRenderWindowTrim') &&
-    node.getText(source).includes('Re-anchoring outside the current window')
+    node.getText(source).includes('blockAnnotationRenderWindowTrim')
   ) {
     railReanchorStatement = node;
     return;
   }
   ts.forEachChild(node, visitRailStatements);
 };
-visitRailStatements(component.body!);
+visitRailStatements(railEffectCallback);
 const railReanchorCode = ts.transpileModule(railReanchorStatement!.getText(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -167,13 +170,6 @@ function mountJumpFixture(
   };
 }
 
-// 测试价值
-// - 生产入口与可观察结果：真实 scrollToBottomSmooth 在无阻断预览时切到尾窗，
-//   并按 React commit 后的最新高度滚动。
-// - Bug／规则依据：#11952 round 34 review PRRT_kwDOTgdRUs6-BRkp。
-// - 现有覆盖缺口：历史窗口锚点切换与 DOM 高度测量需要在同一次 React commit 中验证。
-// - 最小失败输入：旧历史窗口 + 无阻断预览 -> 调用 jump；修复前测量旧高度。
-// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
 it('measures the latest window after its React commit when jumping out of history', async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
@@ -192,16 +188,6 @@ it('measures the latest window after its React commit when jumping out of histor
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 scrollToBottomSmooth 在消息流内未保存标注预览时
-//   保留历史窗口，不把持有预览的消息行裁掉；背景跳到底部不会静默卸载浮窗与笔迹。
-// - Bug／规则依据：#11952 round 34 review PRRT_kwDOTgdRUs6-BRkp、用户 2026-11-20
-//   「预览窗浮在原界面之上，背景消息保持可读/可滚动」以及未保存标注守卫。
-// - 现有覆盖缺口：既有 jump 测试只验证切到尾窗后的测量高度，没有覆盖前景浮窗
-//   与历史窗口裁剪的冲突。
-// - 最小失败输入：历史窗口 + 消息流预览标记两个属性 -> 调用 jump；
-//   修复前 firstVisibleItemKey 被清空。
-// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
 it('keeps the historical window while a message image preview has unsaved annotation', async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
@@ -221,15 +207,6 @@ it('keeps the historical window while a message image preview has unsaved annota
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 scrollToBottomSmooth 在托盘父级已持有草稿时仍
-//   正常跳到底部；消息流外的预览不再全局阻断滚动。
-// - Bug／规则依据：#11952 round 37 review PRRT_kwDOTgdRUs6-XeXr。
-// - 现有覆盖缺口：上一轮保护只按 data-preview-annotation-unsaved 全局查询，
-//   会把不会被历史窗口裁剪卸载的托盘草稿也当作阻断条件。
-// - 最小失败输入：历史窗口 + 仅有未保存标记的托盘预览（无消息流作用域标记）-> jump；
-//   修复前 scrollTo 从未调用。
-// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
 it('does not let a composer-owned tray draft block jump-to-bottom', async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
@@ -246,15 +223,6 @@ it('does not let a composer-owned tray draft block jump-to-bottom', async () => 
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实发送消息的强制跟随 effect 在历史图片预览持有
-//   viewer-local 未保存笔迹时保留历史窗口、不 pinToBottom。
-// - Bug／规则依据：#11952 round 36 review PRRT_kwDOTgdRUs6-Eg6X。
-// - 现有覆盖缺口：上一轮只保护了 scrollToBottomSmooth；发送入口直接清空
-//   firstVisibleItemKey，绕过该守卫。
-// - 最小失败输入：历史窗口 + clearHistoryWindowAnchor 返回 false；修复前
-//   setFirstVisibleItemKey(null) 与 pinToBottom 都会执行并卸载消息行。
-// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
 it('keeps the historical window when force-follow would unmount an annotation preview', async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
@@ -306,16 +274,6 @@ it('keeps the historical window when force-follow would unmount an annotation pr
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 handleScroll 的手动滚回末尾分支在阻断预览存在时
-//   保留历史窗口且不清空未读/跟随状态；无阻断时仍由唯一 clearHistoryWindowAnchor
-//   入口清空锚点并恢复跟随。
-// - Bug／规则依据：#11952 round 38 review PRRT_kwDOTgdRUs6-aNfB。
-// - 现有覆盖缺口：上一轮只覆盖跳底按钮与发送 effect；handleScroll 仍直接
-//   setFirstVisibleItemKey(null)。
-// - 最小失败输入：effectiveNearBottom 从 false 变 true + 历史锚点 + 消息流未保存
-//   预览；修复前直接清空锚点。
-// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
 it('guards the manual scroll-to-tail render-window trim', () => {
   const preview = document.body.appendChild(document.createElement('div'));
   preview.dataset.previewAnnotationUnsaved = 'true';
@@ -369,14 +327,6 @@ it('guards the manual scroll-to-tail render-window trim', () => {
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实轮次导航重锚分支在未保存标注预览存在时保留当前窗口；
-//   无阻断预览时才重锚并恢复初始前向窗口。
-// - Bug／规则依据：#11952 round 39 review PRRT_kwDOTgdRUs6-a4PI。
-// - 现有覆盖缺口：上一轮只覆盖 anchor→null 的尾窗返回；轮次导航直接设置目标锚点。
-// - 最小失败输入：目标不在 visibleRenderItems + blockAnnotationRenderWindowTrim 返回 true；
-//   修复前 setFirstVisibleItemKey(targetKey) 直接卸载当前消息行。
-// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
 it('guards rail navigation re-anchor outside the current window', () => {
   const setFirstVisibleItemKey = vi.fn();
   const setAnchoredForwardItems = vi.fn();
@@ -410,14 +360,6 @@ it('guards rail navigation re-anchor outside the current window', () => {
   expect(setAnchoredForwardItems).toHaveBeenCalledWith(15);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实任务聚焦重锚分支在未保存标注预览存在时保留当前窗口；
-//   无阻断预览时才把窗口锚定到任务目标并恢复初始前向窗口。
-// - Bug／规则依据：#11952 round 60 review PRRT_kwDOTgdRUs7AG_TS。
-// - 现有覆盖缺口：上一轮只保护轮次导航重锚，背景任务聚焦仍直接替换 firstVisibleItemKey。
-// - 最小失败输入：目标不在 visibleRenderItems + blockAnnotationRenderWindowTrim 返回 true；
-//   修复前 setFirstVisibleItemKey(targetKey) 直接卸载当前图片宿主。
-// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
 it('guards task-focus re-anchor outside the current window', () => {
   const setFirstVisibleItemKey = vi.fn();
   const setAnchoredForwardItems = vi.fn();
@@ -451,23 +393,6 @@ it('guards task-focus re-anchor outside the current window', () => {
   expect(setAnchoredForwardItems).toHaveBeenCalledWith(15);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 blockAnnotationRenderWindowTrim 在默认尾窗
-//   （firstVisibleItemKeyRef=null）且明确会裁剪当前宿主时仍聚焦未保存标注预览；
-//   默认参数不裁剪时不聚焦。
-// - Bug／规则依据：#11952 round 40 review PRRT_kwDOTgdRUs6-b5fn。
-// - 现有覆盖缺口：上一轮把“已有历史锚点”当成唯一裁剪条件，默认尾窗出发的轮次
-//   重锚直接跳过 DOM 查询。
-// - 最小失败输入：默认尾窗 + 未保存预览 + hostWillBeTrimmed=true；修复前返回 false。
-// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
-
-// 测试价值
-// - 生产入口与可观察结果：focusBlockingAnnotationPreview 按 MessageStream 实例 id
-//   匹配裁窗标记；分屏 A/B 各有一张未保存预览时，A 的导航不会聚焦 B 的预览。
-// - Bug／规则依据：#11952 round 52 review PRRT_kwDOTgdRUs7AC6XV。
-// - 现有覆盖缺口：上一轮 document.querySelector 命中任意裁窗预览，跨 pane 误拦截。
-// - 最小失败输入：A/B 两个 trim-host 标记 + guard(true, STREAM_A)；修复前可能聚焦 B。
-// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
 it('matches only the initiating message stream instance', () => {
   const makePreview = (streamId: string) => {
     const preview = document.body.appendChild(document.createElement('div'));
@@ -490,13 +415,6 @@ it('matches only the initiating message stream instance', () => {
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：目标窗口保留了预览所属的 keyed 消息行时，裁窗守卫不再
-//   误拦截；目标窗口移除该行时仍聚焦并保留未保存标注预览。
-// - Bug／规则依据：#11952 round 61 review PRRT_kwDOTgdRUs7AHfVy。
-// - 现有覆盖缺口：上一轮只按是否存在历史锚点判断是否裁窗，默认尾窗保留同一行也会被锁住。
-// - 最小失败输入：row key 在 retainedRowKeys 中 -> 不聚焦；不在集合中 -> 聚焦。
-// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
 it('exempts preview rows retained by the target window', () => {
   const preview = document.body.appendChild(document.createElement('div'));
   preview.dataset.previewAnnotationUnsaved = 'true';

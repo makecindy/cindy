@@ -1,12 +1,3 @@
-/**
- * GitHub Copilot 来源适配器（换引擎续做）：同时覆盖 Copilot CLI 与 VS Code Copilot Chat。
- *
- * - CLI：`~/.copilot/session-state/<id>/events.jsonl`（同级 `workspace.yaml` 含 cwd 与 summary）
- *   及扁平 `~/.copilot/session-state/<id>.jsonl`；
- * - VS Code Chat：`<VS Code>/User/workspaceStorage/<hash>/chatSessions/*.json`（通过同级
- *   `workspace.json` 的 `folder` URI 还原精确工作目录）。
- */
-
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 
@@ -162,7 +153,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
   const seen = new Set<string>();
   let unreadableCount = 0;
 
-  // 1. Copilot CLI (~/.copilot/session-state)
   const cliDir = copilotSessionStateDir(ctx.homeDir);
   if (await dirExists(cliDir)) {
     const files = await walkFiles(cliDir, (name) => name === 'events.jsonl' || name.endsWith('.jsonl'), { maxDepth: 2 });
@@ -200,7 +190,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
     }
   }
 
-  // 2. VS Code Copilot Chat (workspaceStorage/*/chatSessions/*.json)
   for (const wsRoot of editorWorkspaceStorageDirs(ctx.homeDir, VSCODE_PRODUCTS)) {
     if (!(await dirExists(wsRoot))) continue;
     const files = await walkFiles(

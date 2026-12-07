@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { settingsWebResultSchema, settingsWebUpdateSchema } from '../settingsWeb.js';
 
-// Same neutral wire fixtures are maintained in the client and CIS repositories.
 function result(count: number, label = 'Model') {
   return { ok: true, settings: {
     status: 'ready', domain: 'modelVisibility', revision: 'fixture-revision',

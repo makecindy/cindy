@@ -1,6 +1,3 @@
-// Integration: the login bridge must not report ready without a durable
-// runtime receipt. Exercise the actual local transport (synthetic credentials)
-// to cover identity rejection, concurrent writes, lost replies and stale sockets.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +9,6 @@ import { startAuthRecoveryControl, type AuthRecoveryRequest } from '../auth-reco
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const stop of cleanup.splice(0).reverse()) stop(); });
 function fixture() {
-  // Short Unix paths also work with macOS's 104-byte socket limit.
   const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'ar-'));
   fs.chmodSync(directory, 0o700);
   cleanup.push(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -31,8 +27,6 @@ function send(socket: string, input: unknown) {
   });
 }
 
-// Auth recovery listens on a Unix socket in a 0700 directory on the Linux instance.
-// Windows has neither; Linux CI keeps these cases.
 const unixSocket = process.platform !== 'win32';
 
 it.runIf(unixSocket)('isolates identities and joins a durable receipt without repeating the write', async () => {

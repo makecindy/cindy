@@ -10,9 +10,6 @@ export const MAX_IMAGE_BASE64_LENGTH = 5 * 1024 * 1024;
 export const TOTAL_IMAGE_BASE64_BUDGET = 20 * 1024 * 1024;
 export const MAX_INPUT_BASE64_LENGTH = 20 * 1024 * 1024;
 
-// Sharp holds the decoded input and resized output concurrently. Keep one worker per
-// request, then additionally serialize all requests sharing the same native codec
-// instance below so large-but-admissible images cannot multiply that peak.
 const IMAGE_NORMALIZE_CONCURRENCY = 1;
 const codecNormalizeTails = new WeakMap<AnthropicImageCodec, Promise<void>>();
 const ALLOWED_IMAGE_MEDIA_TYPES = new Set([
@@ -265,10 +262,6 @@ async function normalizeAtTier(
   codec: AnthropicImageCodec | undefined,
 ): Promise<{ data: string; mediaType: string; tier: number } | null> {
   if (!codec) {
-    // A host without a native decoder cannot resize or fully validate the payload.
-    // Preserve supported inputs here and let the deterministic guard below enforce
-    // per-image/count/request budgets. Unknown dimensions are intentionally fail-open
-    // for <=20 images, matching Anthropic's own validation boundary.
     return ALLOWED_IMAGE_MEDIA_TYPES.has(mediaType)
       ? { data, mediaType, tier: startTier }
       : null;
@@ -298,10 +291,6 @@ interface NormalizedEntry {
   live: boolean;
 }
 
-/**
- * Normalize inline images in memory, preserving newest screenshots at the highest
- * fidelity. URL images are counted by the deterministic guard but are never fetched.
- */
 export async function normalizeAnthropicImages(
   messages: unknown[],
   options: { codec?: AnthropicImageCodec; tierBias?: number } = {},
@@ -382,7 +371,6 @@ export async function normalizeAnthropicImages(
   enforceAnthropicImageLimits(messages);
 }
 
-/** Deterministic backstop for inputs a native codec could not shrink or inspect. */
 export function enforceAnthropicImageLimits(messages: unknown[]): void {
   const refs = collectImageRefs(messages);
   if (refs.length === 0) return;

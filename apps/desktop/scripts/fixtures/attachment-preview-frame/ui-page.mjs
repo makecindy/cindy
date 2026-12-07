@@ -34,7 +34,6 @@ export default {
           document.body.innerText.includes('核对步骤') ||
           document.querySelector('[role=dialog]')?.innerText.includes('59.7 KB')),
     );
-    // 入场淡入结束后再截图。
     await page.waitForTimeout(300);
   },
   async check(page, ui) {
@@ -66,7 +65,6 @@ export default {
         assert(initial.left >= viewport.width * 0.45, 'right dock leaves the left conversation readable');
       }
 
-      // Background text remains selectable while the non-modal preview is open.
       const selected = await page.evaluate(() => {
         const node = document.querySelector('[data-conversation-copy]');
         if (!node) return '';
@@ -79,7 +77,6 @@ export default {
       });
       assert(selected.includes('已整理完成'), 'conversation text can still be selected and copied');
 
-      // The image viewer must not lock the conversation scroller.
       const scroll = await page.evaluate(() => {
         const el = document.querySelector('[data-scroll-container]');
         if (!el) return { overflowY: 'missing', changed: false, scrollable: false };
@@ -96,7 +93,6 @@ export default {
       const header = page.locator('[data-preview-drag-handle]');
       const headerBox = await header.boundingBox();
       assert(headerBox, 'image preview has a drag handle');
-      // 窄窗口里标题栏左侧只剩拖动把手，必须从它起手，避免落到停靠按钮上。
       const startX = headerBox.x + 12;
       const startY = headerBox.y + headerBox.height / 2;
       await page.mouse.move(startX, startY);
@@ -152,25 +148,21 @@ export default {
     });
     assert.equal(panel.radius, '12px');
     if (ui.case === 'default' || ui.case === 'stale') {
-      // 打不开的文件用居中小窗。
       assert.equal(panel.right - panel.left, 480);
       assert.equal(panel.bottom - panel.top, 360);
       assert(Math.abs(panel.left - (viewport.width - panel.right)) <= 1);
       assert(Math.abs(panel.top - (viewport.height - panel.bottom)) <= 1);
     } else {
-      // 其它查看器仍用四边 40px、顶部让出标题栏的模态预览窗。
       assert.equal(panel.top, MARGIN);
       assert.equal(panel.left, MARGIN);
       assert.equal(viewport.width - panel.right, MARGIN);
       assert.equal(viewport.height - panel.bottom, MARGIN);
     }
     if (ui.case === 'stale') {
-      // 远端不可达:手上只有历史副本,头部标出来,别让人以为是最新版。
       const stale = page.getByText(await ui.t('chat.remoteFile.staleBadge'));
       assert.equal(await stale.count(), 1);
     }
     if (ui.case === 'changed') {
-      // 预览期间文件被改动:右上角给出「文件已变更」,点一下才刷新内容。
       const badge = page.getByRole('button', { name: await ui.t('chat.filePreview.changed') });
       assert.equal(await badge.count(), 1);
       const header = page.locator('header').filter({ has: badge });
@@ -184,10 +176,8 @@ export default {
     await page.getByRole('button', { name: await ui.t('attachmentPreview.more') }).click();
     assert.equal(await page.getByRole('menuitem', { name: await ui.t('ccAgent.workdirBrowse.systemPreview') }).count(), 1);
     await page.getByRole('menuitem', { name: await ui.t('chat.lightbox.openInExplorer') }).click();
-    // The menu replaced the button that reported a failed reveal.
     const revealError = await ui.t('ccAgent.common.openFolderFailed');
     await page.getByText(revealError, { exact: true }).waitFor({ state: 'visible', timeout: 3000 });
-    // 点遮罩关闭预览。
     await page.mouse.click(viewport.width / 2, viewport.height - 12);
     await page.waitForFunction(() => !document.querySelector('[data-preview-scrim]'));
   },

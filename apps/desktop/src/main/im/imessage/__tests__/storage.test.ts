@@ -10,8 +10,6 @@ vi.mock('../../ownerScopedStorage', () => ({ ownerScopedImUserDataPath: (...part
 h.directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-imessage-receipts-'));
 afterAll(() => fs.rmSync(h.directory, { recursive: true, force: true }));
 
-// Tier 1: real host persistence, representative nonempty history and interrupted append.
-// Transport tests use memory storage and cannot detect checkpoint/journal data loss.
 it('preserves 11002 existing receipts, new confirmations and uncertain sends across reopen and a torn append', () => {
   const storage = blueBubblesStateStorage('0123456789ab');
   const initial: BlueBubblesState = { version: 1, activatedAt: 1, cursors: { owner: 500 }, inbox: {}, outbox: {} };
@@ -38,9 +36,6 @@ it('preserves 11002 existing receipts, new confirmations and uncertain sends acr
   expect(blueBubblesStateStorage('0123456789ab').read()!.inbox.new.state).toBe('accepted');
 });
 
-// Tier 1, #9250 review4503403200: a failed append followed by a successful
-// append used to turn a recoverable torn tail into an unreadable complete line.
-// Existing restart coverage never continued writing after the partial failure.
 it.each([false, true])('recovers from partial ENOSPC before accepting another append (rollback fails: %s)', rollbackFails => {
   const id = rollbackFails ? '0123456789ad' : '0123456789ac';
   const storage = blueBubblesStateStorage(id);
@@ -58,9 +53,6 @@ it.each([false, true])('recovers from partial ENOSPC before accepting another ap
     write(file, Buffer.from(String(data)).subarray(0, 12));
     throw diskFull;
   });
-  // Windows O_APPEND lacks FILE_WRITE_DATA, which truncation requires. Model
-  // that permission on all platforms, retaining real file I/O for writable fds.
-  // CI run42406330220 exposed the otherwise macOS-only passing rollback.
   const truncate = vi.spyOn(fs, 'ftruncateSync').mockImplementation((fd, length) => {
     if (rollbackFails) throw Object.assign(new Error('test rollback failed'), { code: 'EIO' });
     if (fd === appendFd) throw Object.assign(new Error('append handle cannot truncate'), { code: 'EPERM' });
@@ -73,7 +65,6 @@ it.each([false, true])('recovers from partial ENOSPC before accepting another ap
       const broken = fs.readFileSync(journal, 'utf8');
       expect(() => storage.update!(next)).toThrow('BLUEBUBBLES_RECEIPT_JOURNAL_NEEDS_REPAIR');
       expect(fs.readFileSync(journal, 'utf8')).toBe(broken);
-      // Explicit reload repairs the torn tail before this instance can append.
       expect(storage.read()!.inbox.failed).toBeUndefined();
     } else {
       expect(fs.readFileSync(journal, 'utf8')).toBe(before);

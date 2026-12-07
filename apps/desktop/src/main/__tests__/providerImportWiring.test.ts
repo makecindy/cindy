@@ -1,12 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-// Guard tier: cross-file provider-import credential and IPC contracts in the
-// Electron entrypoint, preload and renderer (engineering-conventions.md §3.2).
-// Runtime deepLink/controller tests cannot detect a caller leaving credentials
-// in argv for relaunch, or dropping a payload at the context-bridge boundary.
-// Minimal privacy regression: move argv redaction after either dispatch path.
-// Keep the security wiring covered without booting Electron or real credentials.
 const bootstrap = readFileSync(new URL('../bootstrap-electron.ts', import.meta.url), 'utf8');
 const register = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
 const updateService = readFileSync(new URL('../updateService.ts', import.meta.url), 'utf8');
@@ -15,9 +9,6 @@ const preload = readFileSync(new URL('../../preload/preload.ts', import.meta.url
 
 describe('provider import wiring', () => {
   it('forwards provider-share deep-link events through the preload bridge', () => {
-    // Electron preload is a context-bridge adapter; keep this source guard next to
-    // the existing wiring checks so the runtime allowlist cannot drift from the
-    // renderer contract without a real Electron bootstrap in the test.
     expect(preload).toMatch(/onDeepLinkNavigate:[\s\S]*?\{ type: 'provider-share-join'; link: string \}/);
     expect(preload).toMatch(/p\.type === 'provider-share-join'[\s\S]*?p\.link\.length <= 4096[\s\S]*?callback\(\{ type: 'provider-share-join', link: p\.link \}\)/);
     expect(preload).toMatch(/takePendingDeepLink:[\s\S]*?\{ type: 'provider-share-join'; link: string \}/);
@@ -36,8 +27,6 @@ describe('provider import wiring', () => {
     expect(bootstrap).toMatch(/redactConsumedDeepLinkInArgv\(process.argv\);\s*const args = process.argv.slice\(1\);\s*spawn\(exe, args,/);
   });
   it('redacts received argv before dispatch for cold-start and second-instance delivery', () => {
-    // Both the shared handoff and the ordinary Electron path must see argv
-    // already redacted; accepting either branch alone would miss the other.
     expect(bootstrap).toMatch(/redactConsumedDeepLinkInArgv\(argv, url\);\s*if \(windowsHandoff\) windowsHandoff.dispatch\(url, additionalData, 'second-instance'\);\s*else handleIncomingDeepLink\(url, 'second-instance'\)/);
     expect(bootstrap).toMatch(/redactConsumedDeepLinkInArgv\(process.argv, coldStartUrl\);\s*handleIncomingDeepLink\(coldStartUrl, 'cold-start-argv'\)/);
   });

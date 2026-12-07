@@ -1,11 +1,3 @@
-/**
- * Visibility audience for an organization plugin publish (#1541).
- *
- * Before the confirmation screen, Main asks the server what this publish may do with the audience
- * (#1593 publish-context) and what the screen starts with. After confirmation it decides whether
- * the prepare request carries the field: only a real change is sent, so a publish never overwrites
- * someone else's edit with an unchanged copy.
- */
 import { ORGANIZATION_ROLES, parseVisibilityAudience, type VisibilityAudience } from '@cindy/plugin-protocol';
 
 import {
@@ -34,7 +26,6 @@ export interface AudienceContextDeps {
   api: Pick<PluginAuthorApi, 'publishContext' | 'departments' | 'searchColleagues'>;
 }
 
-/** Errors the upload itself would return for anyone; publish-context answers with them first. */
 function deniedReason(error: unknown): PublisherDeniedReason | null {
   if (!(error instanceof ServerApiError)) return null;
   if (error.statusCode === 403) return 'forbidden';
@@ -65,11 +56,6 @@ export function normalizeAudienceHint(hint: PublisherAudienceHint | undefined): 
   return normalized.departments.length + normalized.members.length + normalized.emails.length > 0 ? normalized : null;
 }
 
-/**
- * Matches the names the user said to exactly one department or active member. Fuzzy server
- * search results only count when the name or email matches exactly; several exact matches are
- * "ambiguous" and left for the user to pick. Unmatched names are reported, never guessed.
- */
 export async function resolveAudienceHint(
   api: AudienceContextDeps['api'],
   hint: Required<PublisherAudienceHint>,
@@ -106,11 +92,8 @@ export async function resolveAudienceHint(
     let found: Colleague[] = [];
     let truncated = false;
     try {
-      // The colleague search accepts at most 254 characters; longer text cannot match anyone.
       if (text.length <= COLLEAGUE_SEARCH_MAX_LENGTH) {
         const results = await api.searchColleagues(text, signal);
-        // The server returns at most COLLEAGUE_SEARCH_LIMIT people, not ordered by relevance:
-        // a full page may hide another person with the same name.
         truncated = results.length >= COLLEAGUE_SEARCH_LIMIT;
         found = results.filter((member) => member.active);
       }
@@ -118,14 +101,11 @@ export async function resolveAudienceHint(
       found = [];
     }
     const lower = text.toLowerCase();
-    // Text shaped like an email is an email: only an exact email matches, never a display name
-    // that happens to equal it.
     const isEmail = isAudienceEmail(text);
     const matches = isEmail
       ? found.filter((member) => member.email?.toLowerCase() === lower)
       : found.filter((member) => member.displayName?.trim() === text);
     if (truncated && !isEmail) {
-      // Only an exact email is certain on a full page; a name may belong to someone not shown.
       unresolved.push({ kind: 'member', text, reason: 'ambiguous' });
     } else if (matches.length === 1) {
       const [match] = matches;
@@ -136,7 +116,6 @@ export async function resolveAudienceHint(
         });
       }
     } else if (matches.length === 0 && isEmail) {
-      // A full email with no active member still matches whoever joins with it.
       if (!emails.includes(lower)) emails.push(lower);
     } else {
       unresolved.push({ kind: 'member', text, reason: matches.length > 1 ? 'ambiguous' : 'not_found' });
@@ -154,18 +133,12 @@ export async function resolveAudienceHint(
   return { departmentIds, members, emails, unresolved };
 }
 
-/**
- * Reads what the confirmation screen may do with the audience (#1593 publish-context). Never throws:
- * an upload that would fail for anyone is `denied`; any other read failure keeps the current
- * audience untouched.
- */
 export async function loadPublisherAudienceContext(
   deps: AudienceContextDeps,
   input: { ghostId: string; hint?: PublisherAudienceHint },
   signal: AbortSignal,
 ): Promise<PublisherAudienceContext> {
   const hint = normalizeAudienceHint(input.hint);
-  // An explicit request the screen cannot honour must stop the publish, never keep the audience.
   const keep = (reason?: 'legacyRoles'): PublisherAudienceContext =>
     hint ? { kind: 'blocked', reason: reason ?? 'locked' } : { kind: 'locked', ...(reason ? { reason } : {}) };
   let context: Awaited<ReturnType<PluginAuthorApi['publishContext']>>;
@@ -179,12 +152,8 @@ export async function loadPublisherAudienceContext(
   let members: AuthorMemberReference[] = [];
   const isNew = !context.exists;
   if (context.exists) {
-    // Not the creator, a maintainer or a plugin manager: the audience is neither shown nor sent.
     if (!context.canEdit) return keep();
     current = context.visibilityAudience;
-    // The upload parses roles strictly, so an audience with role names outside the five current
-    // ones cannot be resent or changed here; the author changes it in plugin details after
-    // publishing, where the PATCH keeps legacy roles.
     if (hasLegacyRoles(current)) return keep('legacyRoles');
     members = context.visibilityAudienceMembers;
   }
@@ -213,23 +182,16 @@ function hasLegacyRoles(audience: AuthorVisibilityAudience): boolean {
     (audience.roles ?? []).some((role) => !(ORGANIZATION_ROLES as readonly string[]).includes(role));
 }
 
-/** Thrown when the user's choice cannot be sent as a valid audience. */
 export class PublisherAudienceInvalidError extends Error {}
 
-/**
- * The audience to put on the prepare request, or undefined to leave the plugin's audience as is.
- * Sends only a real change, so an unchanged copy never overwrites someone else's edit.
- */
 export function audienceToSend(
   context: PublisherAudienceContext | null,
   decision: PluginPublisherConfirmDecision,
 ): VisibilityAudience | undefined {
   if (!context || context.kind !== 'editable' || decision.visibilityAudience === undefined) return undefined;
-  // Unchanged even if the stored value carries conditions this client cannot validate.
   if (sameAuthorAudience(decision.visibilityAudience, context.current)) return undefined;
   let chosen: VisibilityAudience;
   try {
-    // Roles already on the plugin may be kept or removed (even legacy names); none may be added.
     const existingRoles = context.current.type === 'matchAny' ? context.current.roles ?? [] : [];
     chosen = parseVisibilityAudience(decision.visibilityAudience, 'visibilityAudience', { existingRoles });
   } catch {

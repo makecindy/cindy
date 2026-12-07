@@ -187,13 +187,6 @@ describe('SplitGroup', () => {
     expect(view.container.querySelector('[data-split-drop-target="single"]')).toBeTruthy();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：单栏拖入另一个任务会首次创建分栏并把 children 替换为 SplitGroupActive；
-  //   当前会话有未保存图片标注时，创建分栏前应先聚焦浮窗并保持单栏。
-  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7APerD。
-  // - 现有覆盖缺口：旧守卫只存在于已挂载的 SplitGroupActive，覆盖不到首次进入分栏的过渡。
-  // - 最小失败输入：single drop target + session-a 的未保存预览 -> 拖入 session-b；修复前直接 addSession。
-  // - tier：unit；复用现有 jsdom 拖放置，单独运行低于 5s。
   it('首次拖入分栏前保留单栏会话的未保存标注预览', async () => {
     const view = renderSplitGroup('session-a');
     const dropTarget = view.container.querySelector('[data-split-drop-target="single"]');
@@ -537,14 +530,6 @@ describe('SplitGroup', () => {
     );
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：侧栏直接 navigate 到另一任务时，SplitGroup 会替换实际 owner pane；
-  //   该 pane 若有 viewer-local 未保存标注，必须保留 pane 并把焦点交给浮窗编辑器。
-  // - Bug／规则依据：#11952 round 67 review PRRT_kwDOTgdRUs7AKgp2。
-  // - 现有覆盖缺口：上一轮只保护带 pendingPaneNavigationRef 的 pane 内子路由动作。
-  // - 最小失败输入：两个 pane + owner pane 祖先 host 未保存浮窗 -> activeSessionId 改为 session-c；
-  //   修复前 replaceSession 仍执行。
-  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
   it('guards sidebar route replacement without an in-pane navigation intent', () => {
     act(() => {
       splitGroupStore.addSession('session-b', 'session-a', 'right');
@@ -585,8 +570,6 @@ describe('SplitGroup', () => {
     });
     const view = renderSplitGroup('session-b');
 
-    // `/cc-agent/new` 没有 activeSessionId，SplitGroupActive 会暂时卸载，但外层
-    // layout 仍在；新任务创建后路由会直接变成 session-c。
     act(() => {
       view.rerender(
         <MemoryRouter>
@@ -796,13 +779,6 @@ describe('SplitGroup', () => {
     expect(navigateMock).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：分屏 pane 的关闭按钮与「关闭全部」都会卸载该 pane 的会话子树；
-  //   其中若有 viewer-local 未保存标注，必须保留 pane 并把焦点交给浮窗编辑器。
-  // - Bug／规则依据：#11952 round 64 review PRRT_kwDOTgdRUs7AI2Yn。
-  // - 现有覆盖缺口：既有分屏关闭测试只覆盖路由主权，没有覆盖 portaled 图片编辑器的数据保全。
-  // - 最小失败输入：两个 pane + 目标 pane 作为祖先 host 的未保存浮窗 -> 点关闭；修复前 pane 被删除。
-  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
   it('关闭 pane 时保留该 pane 的未保存标注预览', () => {
     useCCSessionsMock.mockReturnValue({
       sessions: [
@@ -833,13 +809,6 @@ describe('SplitGroup', () => {
     expect(document.activeElement).toBe(marker);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：双栏中关闭干净的非 owner pane 会退出分屏并重建存活 pane；
-  //   存活 pane 的 viewer-local 未保存标注必须阻止这次整体子树替换。
-  // - Bug／规则依据：#11952 round 76 review PRRT_kwDOTgdRUs7AN6q9。
-  // - 现有覆盖缺口：旧关闭守卫只检查被关闭 pane，未覆盖 paneCount < 2 时 children 重挂载。
-  // - 最小失败输入：A 有 ancestor-only 未保存浮窗、B 干净 -> 关闭 B；修复前 A 被重挂载丢笔迹。
-  // - tier：unit；复用现有双栏 fixture，单独运行低于 5s。
   it('关闭双栏中的干净 pane 时保留存活 pane 的未保存标注预览', () => {
     useCCSessionsMock.mockReturnValue({
       sessions: [
@@ -1416,7 +1385,6 @@ describe('SplitGroup', () => {
     expect(separator.getAttribute('aria-valuenow')).toBe('55');
 
     act(() => {
-      // 行方向分割线忽略纵向按键，比例保持不变。
       fireEvent.keyDown(separator, { key: 'ArrowUp' });
     });
     root = splitGroupStore.getSnapshot().root;
@@ -1642,8 +1610,6 @@ describe('SplitGroup', () => {
     expect(resolveSessionRouteMock).not.toHaveBeenCalled();
   });
 
-  // 回归保护（follow-up to #9311/#9310）：防止 macOS 常驻滚动条 + 亚像素取整引发的
-  // ResizeObserver 死循环、双轴滚动条互锁死锁以及奇数像素下的 0.5px 接缝偏移。
   it('亚像素取整、经典滚动条级联与回宽解耦均保持确定性整像素布局', () => {
     let resizeCallback: ResizeObserverCallback | null = null;
     const originalResizeObserver = globalThis.ResizeObserver;
@@ -1672,7 +1638,6 @@ describe('SplitGroup', () => {
         );
       const getSeparator = () => view.container.querySelector('[role="separator"]') as HTMLElement;
 
-      // 1. 视口含小数（clientWidth 向上进位为 1040），向下取整后为奇数 1039px（axisSize=1033 -> 半宽 516.5px）。
       Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 1040 });
       Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 728 });
       vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
@@ -1702,7 +1667,6 @@ describe('SplitGroup', () => {
       expect(panes1[1]?.style.left).toBe('523px');
       expect(panes1[1]?.style.width).toBe('516px');
 
-      // 2. 单轴高度不足（215 < 220）导致 15px 纵向经典滚动条挤占宽度（560 < 566）时，双轴同步开启滚动。
       Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 560 });
       Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 200 });
       vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
@@ -1726,7 +1690,6 @@ describe('SplitGroup', () => {
       expect(canvas.style.width).toBe('566px');
       expect(canvas.style.height).toBe('220px');
 
-      // 3. 外框回宽到 575×225（已可容纳 566×220）且上一帧滚动条仍使 clientWidth=560/clientHeight=210 时立即解锁隐藏滚动条。
       Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 560 });
       Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 210 });
       vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({

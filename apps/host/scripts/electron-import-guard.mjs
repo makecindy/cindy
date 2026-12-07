@@ -1,13 +1,7 @@
-// Module resolve hook for check-e2e-imports.mjs: an import of electron fails with the chain of
-// importers that reached it. Registered by that script's child process, after tsx and the raw
-// loader, so it sees every specifier first.
-// Covers ESM imports (static and dynamic) and CommonJS loads, including createRequire.
-
 import { Module } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
 const root = new URL('../../../', import.meta.url).href;
-/** First importer seen for each resolved module URL. */
 const parents = new Map();
 const short = (url) => (url.startsWith(root) ? url.slice(root.length) : url);
 

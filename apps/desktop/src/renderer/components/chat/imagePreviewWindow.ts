@@ -1,14 +1,3 @@
-/**
- * 图片预览浮窗几何与手势
- * ---------------------------------------------------------------------------
- * 只服务 ImageLightbox:图片预览默认是贴右的非模态浮窗,让消息正文继续可读、
- * 可滚动、可选中。标题栏拖动整个浮窗、右下角调整尺寸、贴左/贴右/居中快捷动作
- * 都共用这里的纯几何函数;放大后图片内容的平移仍在 ImageLightbox 内,互不抢事件。
- *
- * 所有矩形都按当前浏览器视口夹取。顶部保留 PREVIEW_PANEL_MARGIN,避开 Electron
- * 顶部窗口拖拽区;窄到 320px 时退化为视口内的小浮窗,不产生横向溢出。
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PREVIEW_PANEL_MARGIN } from './PreviewChrome';
 
@@ -69,7 +58,6 @@ export function readPreviewViewport(): PreviewViewport {
   };
 }
 
-/** 把任意矩形夹在视口内;宽高先收敛,再据此夹左上角。 */
 export function clampPreviewRect(
   rect: PreviewWindowRect,
   viewport: PreviewViewport,
@@ -85,7 +73,6 @@ export function clampPreviewRect(
   };
 }
 
-/** 三种预设位置。贴左/贴右只占约 44% 宽度,居中用于主动展开大图。 */
 export function dockPreviewRect(
   mode: PreviewDockMode,
   viewport: PreviewViewport,
@@ -109,7 +96,6 @@ export function dockPreviewRect(
   return clampPreviewRect({ x, y: PREVIEW_PANEL_MARGIN, width, height }, viewport);
 }
 
-/** 从八个方向之一调整尺寸;最终仍由 clampPreviewRect 保证不越界。 */
 export function resizePreviewRect(
   start: PreviewWindowRect,
   direction: PreviewResizeDirection,
@@ -161,10 +147,6 @@ function cancelFrame(handle: FrameHandle): void {
   window.clearTimeout(handle);
 }
 
-/**
- * 持有浮窗矩形与手势状态。拖动过程用 rAF 合并 state 写入,避免每个 pointermove
- * 都让整张图重排;松手前同步提交最后一帧,视觉位置与 React 状态不脱节。
- */
 export function useImagePreviewWindow(options: {
   onGestureEnd?: (moved: boolean) => void;
 } = {}) {
@@ -219,7 +201,6 @@ export function useImagePreviewWindow(options: {
         target.releasePointerCapture?.(pointerId);
       }
     } catch {
-      // A detached handle or stale pointer id cannot keep a gesture alive.
     }
   }, []);
 
@@ -256,7 +237,6 @@ export function useImagePreviewWindow(options: {
         target.setPointerCapture(pointerId);
         captureTargetRef.current = target;
       } catch {
-        // Pointer capture is best-effort; window pointerup/cancel/blur still end the gesture.
       }
     },
     [],

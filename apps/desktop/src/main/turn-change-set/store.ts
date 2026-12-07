@@ -42,7 +42,6 @@ const MAX_CAPTURED_FILES = 200;
 const MAX_SUMMARY_FILES = 50;
 const MAX_CAPTURE_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_CAPTURE_TOTAL_BYTES = 12 * 1024 * 1024;
-// Bounds the whole copy-on-write cycle, including both preimages and after-images.
 const MAX_CAPTURE_IO_BYTES = 24 * 1024 * 1024;
 const MAX_DETAIL_STORAGE_BYTES = 16 * 1024 * 1024;
 const MAX_SESSION_DETAIL_BYTES = 32 * 1024 * 1024;
@@ -218,9 +217,6 @@ function filterSensitiveDiffBlocks(
   const safeBlocks: string[] = [];
   for (const block of blocks) {
     const files = parseDiffs(pending.id, block);
-    // Diff payloads are persisted in the sidecar before any Undo/Reapply
-    // validation runs.  Fail closed here so malformed or out-of-workspace
-    // paths can never be written to userData or exposed by the review UI.
     if (
       files.length !== 1
       || files.some((file) => (
@@ -253,16 +249,11 @@ function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
   ) {
     return false;
   }
-  // An after-image read while another turn overlapped in the same workspace may
-  // contain the other turn's writes; applying it in either direction could undo
-  // work this turn never did. Keep overlapped captures review-only.
   if (value.incompleteReasons.includes('concurrent-workspace')) return false;
   if (/^(?:GIT binary patch|Binary files .* differ)$/m.test(value.unifiedDiff)) return false;
   if (/^(?:old mode|new mode)\s+/m.test(value.unifiedDiff)) return false;
   if (/\b160000\b/.test(value.unifiedDiff)) return false;
   const fileModes = [...value.unifiedDiff.matchAll(/^(?:new file mode|deleted file mode)\s+(\d+)$/gm)];
-  // Reformatting add/delete patches makes them work outside Git repositories, but
-  // does not carry executable-bit metadata. Keep those records review-only.
   if (fileModes.some((match) => match[1] !== '100644')) return false;
 
   const diffs = parseDiffs(value.id, value.unifiedDiff);
@@ -273,10 +264,6 @@ function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
     if (diff.oldPath && !safeRelativeTarget(value.cwd, diff.oldPath)) return false;
     if (diff.status === 'renamed' && !diff.oldPath) return false;
     if (diff.status === 'modified' && diff.hunks.length === 0) return false;
-    // A zero-context insertion/deletion inside an existing file cannot prove
-    // that its location stayed attached to the same surrounding content after
-    // unrelated line shifts. Whole-file add/delete remains safe because Git
-    // validates the file's existence or complete contents.
     if (
       (diff.status === 'modified' || diff.status === 'renamed')
       && diff.hunks.some((hunk) => hunk.oldLines === 0 || hunk.newLines === 0)
@@ -497,8 +484,6 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
           const rawDetail = await fs.readFile(currentDetailPath, 'utf8').catch(() => null);
           const detail = rawDetail === null ? null : parsePersisted(rawDetail);
           isReversible = detail ? isReversiblePatch(detail) : false;
-          // A transient read failure must remain retryable. Otherwise the next normal
-          // persist could write a false capability into v3 permanently.
           if (rawDetail !== null) {
             legacyReversibleCapabilityByDetailPath.set(currentDetailPath, isReversible);
           }
@@ -541,8 +526,6 @@ export function normalizeTurnChangeSetWorkspaceKey(cwd: string): string {
   try {
     resolved = realpathSync.native(lexical);
   } catch {
-    // A removed workspace cannot be mutated; retain the stable lexical key so
-    // concurrent failure paths still serialize with one another.
   }
   return process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved;
 }
@@ -567,11 +550,6 @@ function cancelPendingBegin(sessionId: string): void {
   beginEpochBySession.set(sessionId, (beginEpochBySession.get(sessionId) ?? 0) + 1);
 }
 
-/**
- * Tracks in-flight after-image persistence per workspace. The next dispatch in the
- * same directory waits for prior snapshots to seal before its turn may mutate files.
- * This wait is bounded capture I/O — never the duration of a running turn.
- */
 function registerWorkspaceSeal(cwd: string, operation: Promise<unknown>): void {
   const key = normalizeTurnChangeSetWorkspaceKey(cwd);
   const settled = operation.then(() => undefined, () => undefined);
@@ -592,13 +570,6 @@ async function waitForWorkspaceSeals(cwd: string): Promise<void> {
   }
 }
 
-/**
- * Optimistic concurrency for one shared workdir: overlapping turns are never
- * serialized (a turn has no bounded duration). Instead every capture that overlaps
- * another session's active capture is marked — the record stays reviewable, but an
- * after-image read during overlap may contain the other turn's writes, so both
- * sides become review-only (see isReversiblePatch).
- */
 function markConcurrentWorkspaceCapture(sessionId: string): void {
   const key = pendingWorkspaceBySession.get(sessionId);
   const own = pendingBySession.get(sessionId);
@@ -658,14 +629,12 @@ function trackAction<T>(promise: Promise<T>): Promise<T> {
   return promise;
 }
 
-/** Drains destructive workspace actions before an account owner is torn down. */
 export async function waitForTurnChangeSetActions(): Promise<void> {
   while (activeActionPromises.size > 0) {
     await Promise.allSettled([...activeActionPromises]);
   }
 }
 
-/** Drains queued sidecar persistence before the Desktop process exits. */
 export async function waitForTurnChangeSetPersistence(): Promise<void> {
   while (sessionWriteChains.size > 0) {
     await Promise.allSettled([...sessionWriteChains.values()]);
@@ -717,8 +686,6 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
     if (currentDetailBytes > MAX_DETAIL_STORAGE_BYTES) {
       throw new Error('Turn change-set detail exceeds storage limit');
     }
-    // Detail ids are immutable and unique. Write them asynchronously before publishing the
-    // bounded index so a multi-megabyte patch never blocks Electron's main thread.
     const currentDetailPath = detailPath(value.sessionId, value.id);
     await fs.writeFile(currentDetailPath, detailContents, {
       encoding: 'utf8',
@@ -770,7 +737,6 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
   });
 }
 
-/** The desktop injects its window fan-out; the host leaves it unset. */
 let windowBroadcast: ((payload: TurnChangeSetUpdatedPayload, ownerStamp?: unknown) => void) | null = null;
 
 export function setTurnChangeSetWindowBroadcast(
@@ -819,7 +785,6 @@ function ensurePending(
   return pending;
 }
 
-/** Establishes the Cindy product-turn identity before vendor dispatch. */
 export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promise<void> {
   if (input.remote) {
     clearPendingTurnChangeSets(input.sessionId);
@@ -837,9 +802,6 @@ export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promis
     unregisterPendingWorkspace(input.sessionId);
   }
   const epoch = beginEpochBySession.get(input.sessionId) ?? 0;
-  // Bounded waits only: prior after-image seals and user-triggered undo/reapply in
-  // this workspace. Dispatch never waits for another session's running turn — an
-  // overlapping turn degrades both captures instead (markConcurrentWorkspaceCapture).
   await waitForWorkspaceSeals(input.cwd);
   await waitForWorkspaceActions(input.cwd);
   if ((beginEpochBySession.get(input.sessionId) ?? 0) !== epoch) return;
@@ -932,16 +894,11 @@ async function readTextFileForCapture(
   }
 }
 
-/** Low-I/O copy-on-write capture for tools whose target path is known before execution. */
 export async function captureKnownFileBefore(input: KnownFileWriteCapture): Promise<void> {
   if (input.remote) return;
   const pending = ensurePending(input.sessionId, input.provider, input.cwd);
   const target = safeRelativeTarget(input.cwd, input.targetPath);
   if (!target) {
-    // Literal out-of-workspace targets are deliberately skipped without recording
-    // a reason because the workspace tree was never touched. The realpath escape
-    // check below still records 'outside-workspace' when a workspace path resolves
-    // beyond that tree, which is worth flagging.
     return;
   }
   if (detectSensitivePath(target.relativePath, { allowEnvTemplates: true })) {
@@ -987,12 +944,6 @@ export async function captureKnownFileBefore(input: KnownFileWriteCapture): Prom
   return captureTask;
 }
 
-/**
- * Records an exact text preimage supplied by a structured diff (for example ACP
- * `tool_call_update` content diffs under `bypassPermissions`). Honors all workspace
- * containment, sensitivity, file-count and byte-budget guards, and never overwrites
- * an earlier authoritative preimage for the same file within the same turn.
- */
 export async function recordKnownFilePreimage(input: KnownFilePreimageCapture): Promise<void> {
   if (input.remote) return;
   const pending = ensurePending(input.sessionId, input.provider, input.cwd);
@@ -1049,7 +1000,6 @@ export async function recordKnownFilePreimage(input: KnownFilePreimageCapture): 
   return captureTask;
 }
 
-/** Marks an executed tool whose filesystem writes cannot be determined ahead of time. */
 export function noteOpaqueTurnChange(input: OpaqueTurnChangeCapture): void {
   if (input.remote) return;
   const pending = ensurePending(input.sessionId, input.provider, input.cwd);
@@ -1071,11 +1021,8 @@ export function noteTurnDiffEvent(sessionId: string, event: AgentEvent, remote =
   pending.incompleteReasons.delete('sensitive-file');
   pending.incompleteReasons.delete('diff-too-large');
   const safeDiff = filterSensitiveDiffBlocks(pending, data.diff);
-  // A diff the host dropped at the app-server line limit is always above this limit too.
   if (data.omitted === 'oversized' || byteLength(safeDiff) > TURN_CHANGE_SET_MAX_DIFF_BYTES) {
     pending.nativeDiff = null;
-    // Without the immutable detail payload, showing file rows would imply that they
-    // can be reviewed exactly. Keep only an explicit partial-coverage card instead.
     pending.nativeFiles = [];
     addIncompleteReason(pending, 'diff-too-large');
     return;
@@ -1147,20 +1094,12 @@ async function persistPending(
 ): Promise<void> {
   await Promise.all(pending.captureTasks.values());
   if (terminalState === 'partial') addIncompleteReason(pending, 'turn-failed');
-  // Remote workspaces are deliberately unsupported in this phase. Do not retain a
-  // patch that no local renderer is allowed to review.
   if (pending.incompleteReasons.has('remote-session')) return;
   const unifiedDiff = pending.nativeDiff !== undefined
     ? (pending.nativeDiff ?? '')
     : await buildCapturedPatch(pending);
   const diffs = unifiedDiff ? parseDiffs(pending.id, unifiedDiff) : [];
   const files = diffs.length > 0 ? summarizeDiffs(diffs) : pending.nativeFiles;
-  // An opaque tool with no known paths is still important turn metadata. Persist a
-  // zero-file partial entry so the UI never silently represents it as fully tracked.
-  // 'turn-failed' and 'concurrent-workspace' alone are not such evidence: a turn
-  // that failed or merely overlapped another session without any capture activity
-  // (no tools, no files) has nothing to record, so persisting an empty partial card
-  // would claim untracked changes that never existed.
   if (
     files.length === 0
     && [...pending.incompleteReasons].every(
@@ -1217,13 +1156,10 @@ export function finalizeTurnChangeSet(
     .finally(() => {
       unregisterPendingWorkspace(sessionId);
     });
-  // The next dispatch in this workspace must not let its turn mutate files while
-  // this after-image is still being read (registered synchronously on purpose).
   registerWorkspaceSeal(pending.cwd, write);
   return write;
 }
 
-/** Prevents the next product turn from mutating files before the prior after-image is sealed. */
 export async function waitForTurnChangeSetSeal(sessionId: string): Promise<void> {
   await (sessionWriteChains.get(sessionId) ?? Promise.resolve());
 }
@@ -1309,8 +1245,6 @@ async function validatePatchTargets(value: PersistedTurnChangeSetV1): Promise<vo
 }
 
 function patchApplyArgs(revert: boolean, check: boolean): string[] {
-  // The patch already records its line endings. Global autocrlf must not rewrite
-  // a non-Git workspace (or make check/apply disagree with the captured bytes).
   const args = ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', 'apply'];
   if (revert) args.push('-R');
   if (check) args.push('--check');
@@ -1335,8 +1269,6 @@ function directionalPatch(
   revert: boolean,
 ): { patch: string; useReverseFlag: boolean } {
   if (!usesPortableTextPatch(value)) {
-    // Rename metadata is not represented by `diff`'s StructuredPatch type.
-    // Preserve the vendor patch verbatim and let Git reverse it as one unit.
     return { patch: value.unifiedDiff, useReverseFlag: revert };
   }
   const patches = parsePatch(value.unifiedDiff);
@@ -1412,7 +1344,6 @@ async function applyRecordedPatch(
   }
 }
 
-/** Applies the immutable turn patch without mutating chat history or Git's index. */
 export function applyTurnChangeSetAction(
   sessionId: string,
   id: string,
@@ -1423,8 +1354,6 @@ export function applyTurnChangeSetAction(
   const releaseSessionDir = retainSessionDir(sessionId);
   const operation = (async () => {
     try {
-      // If pruning was already in flight when the lease was acquired, let that
-      // storage operation settle before reading the immutable detail.
       await storageWriteChain.catch(() => undefined);
       return await enqueueSessionWrite(sessionId, async () => {
         assertOwnerScopeCurrent(ownerScope);
@@ -1462,8 +1391,6 @@ export function applyTurnChangeSetAction(
           const canApply = await canApplyRecordedPatch(value, revert);
           assertOwnerScopeCurrent(ownerScope);
           if (!canApply) {
-            // A workspace mutation may have succeeded immediately before a state-file write failed.
-            // Heal that narrow crash window when the opposite direction proves the target state.
             const targetAlreadyApplied = await canApplyRecordedPatch(value, !revert);
             assertOwnerScopeCurrent(ownerScope);
             if (!targetAlreadyApplied) {
@@ -1520,14 +1447,6 @@ async function validAnchorIds(sessionId: string, summaries: readonly TurnChangeS
   return new Set(rows.map((row) => row.clientId));
 }
 
-/**
- * A zero-file entry whose incomplete reasons are at most 'turn-failed' carries no
- * change information (see persistPending). Earlier builds persisted such entries for
- * every failed turn; hide them on read so legacy sidecars self-heal without a
- * migration. The reasons-empty shape is deliberately included: no build has ever
- * persisted it (the write guard drops it), and if a corrupted sidecar produced one
- * it would render an equally information-free "+0 -0" card, so it is hidden too.
- */
 function isEmptyFailedTurnEntry(summary: TurnChangeSetSummary): boolean {
   return summary.fileCount === 0
     && summary.incompleteReasons.every((reason) => reason === 'turn-failed');

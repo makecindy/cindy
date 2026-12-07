@@ -19,7 +19,6 @@ export function useAssistantComputerOptions(group: AssistantComputerGroup): {
   formatTriggerLabel: (computer: GroupAssistantComputerOption) => string;
 } {
   const { t } = useTranslation();
-  // Guard against unit test mocks that only stub `useRemoteDeviceIdentity`.
   const directorySnapshot = typeof useRemoteDeviceDirectory === 'function' ? useRemoteDeviceDirectory() : null;
   const fallbackIdentity = useRemoteDeviceIdentity();
   const directory = directorySnapshot?.devices ?? fallbackIdentity;
