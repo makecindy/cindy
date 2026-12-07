@@ -445,7 +445,7 @@ test('window PTY normalizes the inherited locale before applying explicit worktr
   }
 });
 
-test('Host snapshot restore returns the current PTY and shell metadata in the first replay page', async t => {
+test('window terminal replay returns the current PTY grid even for read-only recovery', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-terminal-snapshot-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const fake = fakeSpawn();
@@ -459,20 +459,23 @@ test('Host snapshot restore returns the current PTY and shell metadata in the fi
   const old = await invoke('/api/terminal/create', { cwd: root, cols: 100, rows: 40 }) as PtySnapshot;
   [...fake.sessions.values()][0].exit(7);
   const replacement = await invoke('/api/terminal/restart') as PtySnapshot;
+  await invoke('/api/terminal/resize', { cols: 132, rows: 36 });
   const pty = [...fake.sessions.values()][0];
   pty.emit('new output');
   pty.exit(9);
   held = true;
   const cursor = { cursor: 4, generation: old.generation };
-  const page = await invoke('/api/terminal/read', { ...cursor, includeSession: true }) as PtyOutput;
+  const page = await invoke('/api/terminal/read', cursor) as PtyOutput;
   assert.notEqual(page.generation, old.generation);
   assert.equal(page.generation, replacement.generation);
   assert.equal(page.exit!.code, 9);
   assert.deepEqual(page.chunks, [{ sequence: 1, data: 'new output' }]);
   assert.deepEqual(page.session, {
     shellId: replacement.shellId, shellDisplayName: replacement.shellDisplayName, pid: replacement.pid,
-    cols: 100, rows: 40,
+    cols: 132, rows: 36,
   });
-  assert.equal((await invoke('/api/terminal/read', cursor) as PtyOutput).session, undefined);
+  const next = await invoke('/api/terminal/read', { cursor: page.cursor, generation: page.generation }) as PtyOutput;
+  assert.equal(next.resetRequired, false);
+  assert.deepEqual(next.session, page.session);
   assert.equal(fs.existsSync(path.join(root, 'prefs.json')), false);
 });

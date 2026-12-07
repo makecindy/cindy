@@ -26,8 +26,13 @@ const page = (generation: string, data: string, exit: Page['exit'] = null): Page
   generation, chunks: [{ sequence: 1, data }], cursor: 1, hasMore: false, resetRequired: false, exit,
 });
 
-it.each(['different', 'matching', 'exited', 'handed-off', 'closed', 'restore-retry'] as const)(
-  'synchronizes only the current running Host attachment grid (%s)', async outcome => {
+const gridOutcomes = ['different', 'matching', 'exited', 'handed-off', 'closed'] as const;
+it.each([
+  ...gridOutcomes.map(outcome => ({ outcome, replacement: false })),
+  ...gridOutcomes.map(outcome => ({ outcome, replacement: true })),
+  { outcome: 'restore-retry' as const, replacement: false },
+])(
+  'synchronizes only the current running Host attachment grid ($outcome, replacement=$replacement)', async ({ outcome, replacement }) => {
     const tabId = 'retained-grid';
     const entry = getOrCreateXterm(tabId);
     vi.spyOn(entry.terminal, 'open').mockImplementation(() => {});
@@ -38,9 +43,22 @@ it.each(['different', 'matching', 'exited', 'handed-off', 'closed', 'restore-ret
     const session = { ...shell('G1'), ...reported };
     const started = Promise.withResolvers<void>();
     const reply = Promise.withResolvers<typeof session>();
+    const readingReplacement = Promise.withResolvers<void>();
+    const replacementPage = Promise.withResolvers<Page>();
     const exit = outcome === 'exited' ? { code: 1, signal: null } : null;
     const create = vi.fn(() => { started.resolve(); return reply.promise; });
     const read = vi.fn().mockResolvedValue(page('G1', 'retained', exit));
+    if (replacement) {
+      read.mockImplementationOnce(() => {
+        readingReplacement.resolve();
+        return replacementPage.promise;
+      });
+      if (outcome === 'different') {
+        read.mockResolvedValueOnce({
+          ...page('G2', ''), chunks: [], session: { ...shell('G2'), ...reported },
+        });
+      }
+    }
     const resize = vi.fn(async () => {});
     if (outcome === 'restore-retry') {
       entry.needsHostRestore = true;
@@ -62,13 +80,24 @@ it.each(['different', 'matching', 'exited', 'handed-off', 'closed', 'restore-ret
     } else {
       await started.promise;
       expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(requested));
+      if (replacement) {
+        await act(async () => { reply.resolve({ ...session, ...requested }); await readingReplacement.promise; });
+        expect(read).toHaveBeenCalledExactlyOnceWith(tabId, 0, 'G1');
+      }
       expect(resize).not.toHaveBeenCalled();
       if (outcome === 'handed-off') markPtyDetached(tabId);
       if (outcome === 'closed') {
         view.unmount();
         disposeXterm(tabId);
       }
-      await act(async () => reply.resolve(session));
+      await act(async () => {
+        if (replacement) {
+          replacementPage.resolve({
+            ...page('G2', 'replacement', exit), resetRequired: true, hasMore: outcome === 'different',
+            session: { ...shell('G2'), ...(outcome === 'different' ? requested : reported) },
+          });
+        } else reply.resolve(session);
+      });
     }
     expect(resize.mock.calls).toEqual(outcome === 'different' || outcome === 'restore-retry'
       ? [[tabId, requested.cols, requested.rows]] : []);

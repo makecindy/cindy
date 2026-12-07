@@ -256,7 +256,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         setRuntimeExit(currentExit);
         // A font can finish loading while create is in flight. Ensure the PTY
         // receives the final dimensions even if the earlier resize arrived too soon.
-        reconcilePtySize(entry, tabId, { cols: result.cols ?? cols, rows: result.rows ?? rows });
+        reconcilePtySize(entry, tabId, result.generation ? result : { cols, rows });
         // re-attach 路径不重复 patchState —— 持久化字段没变,写一遍只是无谓 IPC。
         if (!isReattach || result.generation && (Boolean(currentExit) !== Boolean(state.exited)
           || currentExit?.code !== state.exited?.code || currentExit?.signal !== state.exited?.signal
@@ -400,9 +400,14 @@ function fitNow(entry: XtermEntry, slot: HTMLElement): void {
   }
 }
 
-function reconcilePtySize(entry: XtermEntry, tabId: string, actual: Pick<TerminalCreateResult, 'cols' | 'rows'>): void {
+function reconcilePtySize(
+  entry: XtermEntry,
+  tabId: string,
+  actual: Pick<TerminalCreateResult, 'cols' | 'rows'> & { replayFailure?: unknown },
+): void {
   const { cols, rows } = entry.lastSize;
   if (!entry.ptyAttached || getXtermExit(tabId)
+    || (actual.replayFailure && (actual.cols === undefined || actual.rows === undefined))
     || !Number.isFinite(cols) || !Number.isFinite(rows) || cols < 1 || rows < 1
     || (cols === actual.cols && rows === actual.rows)) return;
   void window.electronAPI.terminal.resize(tabId, cols, rows).catch(() => undefined);

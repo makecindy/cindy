@@ -234,7 +234,7 @@ export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
       if (!Number.isSafeInteger(cursor) || (cursor as number) < 0)
         throw new Error('INVALID_TERMINAL_CURSOR');
       const generation = typeof record.generation === 'string' ? record.generation : undefined;
-      return service.read(current, bodyString(body, 'id'), cursor as number, generation, record.includeSession === true);
+      return service.read(current, bodyString(body, 'id'), cursor as number, generation, true);
     }
     if (pathname === "/api/terminal/shutdown") {
       const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};

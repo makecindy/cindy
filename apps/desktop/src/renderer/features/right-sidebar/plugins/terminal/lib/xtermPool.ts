@@ -233,11 +233,13 @@ async function transitionXterm(tabId: string, invoke: () => Promise<TerminalCrea
       setOutputGeneration(tabId, entry, generation);
       try {
         const page = await startReplay(tabId, entry, generation).done;
-        if (page && page.generation !== generation) {
+        if (page && (page.session || page.generation !== generation)) {
           return { ...result, ...page.session, generation: page.generation, cols: page.session?.cols, rows: page.session?.rows };
         }
       } catch (error) {
-        return { ...result, generation: entry.output?.generation, replayFailure: { error } };
+        const current = entry.output?.generation;
+        const grid = current === generation ? { cols: result.cols, rows: result.rows } : { cols: undefined, rows: undefined };
+        return { ...result, ...grid, generation: current, replayFailure: { error } };
       }
     }
   }
@@ -348,7 +350,7 @@ async function replayTerminal(tabId: string, state: ReplayState): Promise<Termin
     && pool.get(tabId) === entry && entry.ptyAttachmentRevision === state.revision;
   if (!isCurrentReplay()) return;
   let generation = state.generation;
-  let firstPage: TerminalReplayPage | undefined;
+  let sessionPage: TerminalReplayPage | undefined;
   let exit: TerminalExitInfo | null = null;
   let previousGapCursor: number | undefined;
   for (let page = 0; page < 64; page += 1) {
@@ -366,7 +368,7 @@ async function replayTerminal(tabId: string, state: ReplayState): Promise<Termin
     }
     if (!isCurrentReplay() || !result.generation
       || (requestedGeneration !== undefined && requestedGeneration !== result.generation && !result.resetRequired)) return;
-    if (!firstPage || firstPage.generation !== result.generation) firstPage = result;
+    if (result.session || sessionPage?.generation !== result.generation) sessionPage = result;
     const unknownGeneration = generation === undefined;
     generation = result.generation;
     state.generation = generation;
@@ -410,7 +412,7 @@ async function replayTerminal(tabId: string, state: ReplayState): Promise<Termin
   } else if (exit && !getXtermExit(tabId)) {
     setXtermExit(tabId, exit, generation || undefined);
   }
-  return firstPage;
+  return sessionPage;
 }
 
 /** Keep receiving output while a running tab's body is unmounted. */
