@@ -24,10 +24,12 @@
 
 import * as path from 'node:path';
 import * as fsSync from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type Database from 'better-sqlite3';
 
+import { MemoryFts } from './fts.js';
 import { MakerMemoryStore, memoryScopeDirName, parseFilename } from './store.js';
-import { parseBotMemoryScopeKey } from './storage.js';
+import { MemoryStorage, parseBotMemoryScopeKey } from './storage.js';
 import {
   MemoryError,
   type MemoryConfig,
@@ -203,6 +205,53 @@ function removeLinkedDatabaseFilesSync(dbPath: string): void {
 }
 
 export class MakerMemoryManager {
+  private readonly writeAdmission = new AsyncLocalStorage<() => void>();
+
+  /** Keep the caller's write fence even when it uses an already pooled store. */
+  withWriteAdmission<T>(assertWritable: () => void, operation: () => Promise<T>): Promise<T> {
+    return this.writeAdmission.run(assertWritable, operation);
+  }
+
+  /** Use the same storage paths and parsing without opening or repairing a disk index. */
+  readStore(scope: string, projectDirs?: readonly string[], extraDir?: string): Pick<MakerMemoryStore, 'list' | 'read' | 'search'> {
+    this.ensureOwnerScope();
+    const root = this.resolvedBasePath!;
+    const previous = path.join(root, MEMORY_SUBDIR, memoryScopeDirName(scope));
+    const target = this.deps.resolveStorageDir?.(scope, root) || previous;
+    const dirs = projectDirs ? [...projectDirs] : [target];
+    if (!projectDirs && previous !== target && !fsSync.existsSync(path.join(target, STORAGE_MIGRATION_RECEIPT))) dirs.push(previous);
+    if (extraDir) dirs.push(extraDir);
+    const native = this.getProjectMemoryDirectory(scope) !== undefined;
+    const readers = [...new Set(dirs)].map(dir => new MemoryStorage(dir, undefined, undefined, native));
+    const list = async () => {
+      const records = new Map<string, Awaited<ReturnType<MemoryStorage['read']>>>();
+      for (const reader of readers) {
+        for (const record of await reader.list()) if (!records.has(record.filename)) records.set(record.filename, record);
+      }
+      return [...records.values()];
+    };
+    return {
+      list,
+      async read(filename) {
+        for (const reader of readers) {
+          try { return await reader.read(filename); }
+          catch (error) { if (!(error instanceof MemoryError && error.code === 'not-found')) throw error; }
+        }
+        throw new MemoryError('not-found', 'Memory not found');
+      },
+      search: async (query, options) => {
+        const records = await list();
+        const db = this.deps.sqliteFactory(':memory:');
+        try {
+          const fts = new MemoryFts(db);
+          fts.init();
+          fts.rebuild(records);
+          return await fts.search(query, options);
+        } finally { db.close(); }
+      },
+    };
+  }
+
   /** Discover a project-local store without opening SQLite or creating any files. */
   getProjectMemoryDirectory(scopeKey: string): string | undefined {
     this.ensureOwnerScope();
@@ -551,6 +600,7 @@ export class MakerMemoryManager {
     absWorkdir: string,
     opts?: { skipDisabledCheck?: boolean },
   ): Promise<MakerMemoryStore> {
+    this.writeAdmission.getStore()?.();
     if (!absWorkdir || absWorkdir.length === 0) {
       throw new Error('MakerMemoryManager.getStore: absWorkdir required');
     }
@@ -615,6 +665,7 @@ export class MakerMemoryManager {
     // 挂起于 import 时开始 — resetInFlight 在先前检查之后变正, scope-only 检查
     // 会放行 mkdir/open, Windows 上阻塞并发 fs.rm / POSIX 返回被删目录的 store。
     this.assertScopeUnchanged(scopeAtEntry);
+    this.writeAdmission.getStore()?.();
     if (!independentScope && this.resetInFlight > 0) {
       throw new MemoryError('not-ready', 'memory reset started; retry shortly');
     }
@@ -666,9 +717,10 @@ export class MakerMemoryManager {
       // manager 守卫之外被调用方使用 (withStore fn / agent prompt 注入路径),
       // 后置复核无法撤销已发生的写操作 —— 锚定 store 创建时 scope, 每次
       // write/delete/consolidate 前复核, scope 已变即抛 not-ready。
-      ...(this.deps.ownerScopeKey
-        ? { scopeCheck: () => this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope) }
-        : {}),
+      scopeCheck: () => {
+        if (this.deps.ownerScopeKey) this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope);
+        this.writeAdmission.getStore()?.();
+      },
     });
     try {
       await store.init();

@@ -242,6 +242,7 @@ import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostAssemblyContext, type HostAssemblyEvent } from './assembly/context.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
+import { migrateAssembledBotResources } from './assembly/bot-resources.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -771,6 +772,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       modelAccess?.resumeAfterProfileHold();
       recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       notifyProfileWritable();
+      void migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
       void resumeGeneratedImageRecovery();
@@ -2146,6 +2148,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       payload: { sessionId, route },
     });
   });
+  if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
@@ -3061,6 +3064,8 @@ const hostAssemblyContext = createHostAssemblyContext({
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
     realm: () => account.realm, serverApi, onHold: profileHolds.subscribe, onOwnerStop: ownerBoundary.onStop,
   },
+  botResources: { ...taskWriteAdmission, legacyHostCwd: process.cwd(), memory: () => makerMemory,
+    refreshRuntime: inputQueue.refreshCompanionResources },
   providerCustom: {
     ...hostProviderSettings,
     providerCustom: {

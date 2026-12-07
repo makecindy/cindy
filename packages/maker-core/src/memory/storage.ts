@@ -20,7 +20,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { mkdirSync, promises as fs, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import matter from 'gray-matter';
 
@@ -75,23 +75,6 @@ const mutationQueues = new Map<string, Promise<unknown>>();
 const BRIEF_LOCK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const BRIEF_LOCK_BACKOFF_MS = [10, 20, 40, 80, 160];
 
-async function renameRetryingBriefLocks(from: string, to: string, beforeReplace?: () => void): Promise<void> {
-  for (let attempt = 0; ; attempt += 1) {
-    // Rechecked before every attempt: the owner may switch accounts during a backoff, and a
-    // replacement made after that cannot be undone by the checks that run after the write.
-    beforeReplace?.();
-    try {
-      await fs.rename(from, to);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      const delay = BRIEF_LOCK_BACKOFF_MS[attempt];
-      if (delay === undefined || !code || !BRIEF_LOCK_CODES.has(code)) throw error;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
-}
-
 /**
  * Writes `content` to `target` without following a link there: a fresh temp file (never an
  * existing path) is renamed over it. A memory folder can sit inside a project its tasks edit
@@ -99,12 +82,19 @@ async function renameRetryingBriefLocks(from: string, to: string, beforeReplace?
  */
 async function writeFileNoFollow(target: string, content: string, beforeReplace?: () => void): Promise<void> {
   const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  await fs.writeFile(tmp, content, { encoding: 'utf8', flag: 'wx' });
-  try {
-    await renameRetryingBriefLocks(tmp, target, beforeReplace);
-  } catch (error) {
-    await fs.unlink(tmp).catch(() => {});
-    throw error;
+  for (let attempt = 0; ; attempt += 1) {
+    beforeReplace?.();
+    writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx' });
+    try {
+      renameSync(tmp, target);
+      return;
+    } catch (error) {
+      unlinkSync(tmp);
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const delay = BRIEF_LOCK_BACKOFF_MS[attempt];
+      if (delay === undefined || !code || !BRIEF_LOCK_CODES.has(code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
   }
 }
 
@@ -311,7 +301,8 @@ export class MemoryStorage {
   }
 
   private async initLocked(absWorkdir: string): Promise<void> {
-    await fs.mkdir(this.dir, { recursive: true });
+    this.beforeFileWrite?.();
+    mkdirSync(this.dir, { recursive: true });
     const metaPath = path.join(this.dir, META_FILENAME);
     if (await fs.access(metaPath).then(() => true, () => false)) return;
     // 首次打开副作用也 fail-closed (review #2388 Codex 16th P1): 异步初始化
@@ -539,7 +530,8 @@ export class MemoryStorage {
       throw new MemoryError('shard-too-large', `raw ${Buffer.byteLength(raw, 'utf8')} bytes > 上限 ${maxBytes}`);
     }
     return this.mutate(async () => {
-      await fs.mkdir(this.dir, { recursive: true });
+      this.beforeFileWrite?.();
+      mkdirSync(this.dir, { recursive: true });
       this.beforeFileWrite?.();
       await writeFileNoFollow(path.join(this.dir, filename), raw, this.beforeFileWrite);
       if (filename === INDEX_FILENAME) {
@@ -665,7 +657,7 @@ export class MemoryStorage {
     // 边界在 fs.unlink / rebuildIndex 之间发生仍会删旧 owner 文件并重建索引。
     this.beforeFileWrite?.();
     try {
-      await fs.unlink(fullPath);
+      unlinkSync(fullPath);
     } catch (e) {
       if (isENOENT(e)) throw new MemoryError('not-found', `${filename} 不存在`);
       throw new MemoryError('io-error', `unlink failed: ${(e as Error).message}`);

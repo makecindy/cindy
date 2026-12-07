@@ -1,0 +1,366 @@
+/*
+ * Tier: integration, Desktop IPC proxy → authenticated loopback Host → production assembly,
+ * with a temporary owner DB and real on-disk companion resources. The parent writers seed
+ * the old Home, active/disabled shelves, memory and project directory before the Host binds.
+ * Minimal failing inputs: an unbound channel, a cold read of an old shelf, and a paused
+ * write or reply whose account, DB, or hold generation changes while the request is in flight.
+ */
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { buildBotMemoryScopeKey, MakerMemoryManager, resolveMemoryScopeKey } from '@cindy/maker-core';
+import { BOT_RESOURCES_IPC, findHostIpcEntry, HOST_INSTANCE_HEADER,
+  HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { createBetterSqliteDatabase } from '../../../desktop/src/main/localDb/betterSqliteFactory.js';
+import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { botProfileDir, botProfileMemoryDir, writeBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { saveBotSkill, saveBotSkillSource, setBotProjectSkillsDir, setBotSkillEnabled } from '../../../desktop/src/main/maker-ipc/botSkillStore.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import type { BotMemoryDetail, BotMemorySummary } from '../../../desktop/src/shared/botMemory.js';
+import type { BotCoreSkill, BotSkillDetail, BotSkillSummary } from '../../../desktop/src/shared/botSkill.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createHostMemoryManager } from '../agent/memory.js';
+import { holdError } from '../agent/profile-hold.js';
+import { LOGGER } from '../agent/runtime.js';
+import { migrateAssembledBotResources } from '../assembly/bot-resources.js';
+import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
+import type { HostAssemblySources } from '../assembly/context.js';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostServer } from '../server.mjs';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { mergeHostIpcBindings } from './index.js';
+
+const ownerId = 'fixture-companion-a';
+const instanceId = 'fixture-companion-resources';
+const token = 'fake-bot-resources-token';
+const bot = 'legacy-companion';
+const projectBot = 'v2-companion';
+const channel = (action: string) => `local-db:bots:${action}`;
+const seedMemory = { type: 'project', name: 'preference', title: 'Existing memory', description: 'Project facts',
+  body: 'An existing durable preference.' } as const;
+const seedSkill = { name: 'Existing skill', description: 'Recorded before upgrade', slug: 'legacy-skill', body: '## Old procedure' };
+
+async function fixture(t: TestContext) {
+  const cleanup = lifoCleanup(t);
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-5g2-')));
+  cleanup.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  configureUserDataDir(profile);
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId });
+  cleanup.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
+  const layout = hostRuntimeLayout();
+  const open = () => openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  let opened = await open();
+  const makeClient = (db: typeof opened) => createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => { db.db.close(); } });
+  let client = makeClient(opened);
+  setCurrentDbClient(client, ownerId);
+  cleanup.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
+  let held = false;
+  let generation = 0;
+  const root = ownerScopedPath(profile, ownerId);
+  const legacyHostCwd = path.join(profile, 'legacy-host-cwd');
+  const refreshes: string[] = [];
+  const manager = () => createHostMemoryManager({ userDataDir: profile, ownerId, profileHold: () => held ? 'Fixture hold' : null });
+  let memory = manager();
+  cleanup.after(() => memory.dispose());
+  const admission = {
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => generation,
+    assertWritable() { if (held) throw holdError('Fixture hold'); },
+  };
+  const auth = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+  const assembly = testAssemblyContext({
+    profileDir: profile, runtime: { owner: ownerId }, eventHub: { publish() {} },
+    assertWritable: admission.assertWritable,
+    github: {
+      owner: admission.readOwnerStamp, isBoundaryPending: admission.isOwnerBoundaryPending,
+      profileHoldGeneration: admission.profileHoldGeneration, held: () => held, realm: () => 'global',
+      serverApi() { throw new Error('This fixture serves only companion resources'); },
+      onHold() {}, onOwnerStop() {},
+    },
+    botResources: { ...admission, legacyHostCwd, memory: () => memory, refreshRuntime: id => refreshes.push(id) },
+  } satisfies Omit<HostAssemblySources, 'providerCustom'>);
+  const bindings = mergeHostIpcBindings(assembleHostFamilies(
+    HOST_FAMILY_ASSEMBLY.filter(family => family.family === 'bot-resources'), assembly,
+  ));
+  const mismatches: string[] = [];
+  const route = createHostIpcRoute({ ...admission, instanceId, entries: BOT_RESOURCES_IPC, bindings,
+    captureReplyScope: createHostReplyScopes(assembly),
+    log: event => { if (event.outcome === 'result_mismatch') mismatches.push(event.channel); },
+  });
+  let pauseReply: (() => Promise<void>) | undefined;
+  const server = createHostServer({
+    token, instanceId, getAuthState: auth, isOwnerReady: () => true, probe: () => ({ runtime: { state: 'ready' } }),
+    ipcRoute: { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
+      const response = await route.handle(request);
+      if (pauseReply) await pauseReply();
+      return response;
+    } },
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  cleanup.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    assert.deepEqual(mismatches, []);
+  });
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const proxy = createHostIpcProxy({ baseUrl, token, instanceId, readOwner: auth, applyAuthState() {} });
+
+  const invoke = <T>(action: string, ...args: unknown[]) => proxy.invoke(findHostIpcEntry(channel(action))!, args) as Promise<T>;
+  const request = (action: string, ...args: unknown[]) => {
+    const entry = findHostIpcEntry(channel(action))!;
+    return fetch(baseUrl + hostIpcPath(entry.channel), { method: 'POST', headers: {
+      authorization: `Bearer ${token}`, origin: baseUrl, 'content-type': 'application/json',
+      [HOST_INSTANCE_HEADER]: instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+    }, body: JSON.stringify({ owner: getActiveDataOwnerPushStamp(), args }) });
+  };
+  const fingerprint = () => ({
+    files: fs.readdirSync(profile, { recursive: true }).map(String).sort().flatMap(name => {
+      const file = path.join(profile, name);
+      const st = fs.lstatSync(file);
+      // SQLite's shared-memory read marks can change on SELECT. The DB, WAL and
+      // total_changes still cover persistence, as do the byte hashes of resource files.
+      return st.isFile() && !name.endsWith('.db-shm')
+        ? [[name, st.mtimeMs, createHash('sha256').update(fs.readFileSync(file)).digest('hex')]]
+        : [[name]];
+    }),
+    changes: opened.db.prepare('SELECT total_changes()').pluck().get(),
+  });
+  async function addBot(id: string, projectMode = false) {
+    await client.drizzle.insert(sessions).values({ id: id + '-session', source: 'bot', title: id, createdAt: 1, updatedAt: 1 }).run();
+    await client.drizzle.insert(botProfiles).values({ id, displayName: id, canonicalSessionId: id + '-session',
+      createdAt: 1, updatedAt: 1 }).run();
+    await client.drizzle.insert(botSessionLinks).values({ id: id + '-canonical', botId: id, sessionId: id + '-session',
+      role: 'canonical', createdAt: 1 }).run();
+    await client.drizzle.insert(botProfileVersions).values({ id: id + '-v1', botId: id, version: 1,
+      identitySource: 'Existing identity', createdAt: 1, capabilitiesJson: JSON.stringify({ projectMode }) }).run();
+  }
+  return {
+    root, profile, legacyHostCwd, refreshes, memory: () => memory, addBot, invoke, request, fingerprint,
+    migrate: () => migrateAssembledBotResources(assembly),
+    async reopen() {
+      memory.dispose();
+      clearCurrentDbClient(client);
+      await client.dispose();
+      opened = await open();
+      client = makeClient(opened);
+      setCurrentDbClient(client, ownerId);
+      memory = manager();
+    },
+    hold(value: boolean) { if (value) generation++; held = value; },
+    replaceDb() { setCurrentDbClient(client, ownerId); },
+    switchOwner() { configureHostOwner({ userDataDir: profile, ownerId: 'fixture-companion-b' }); },
+    lateReply(pause: () => Promise<void>) { pauseReply = pause; },
+  };
+}
+
+async function seedLegacy(h: Awaited<ReturnType<typeof fixture>>) {
+  await h.addBot(bot);
+  await h.addBot(projectBot, true);
+  await writeBotProfileFolder(h.profile, bot, { identitySource: 'Existing identity' });
+  const oldWorkspace = teammateWorkspaceDir(h.profile, bot);
+  await fsp.mkdir(oldWorkspace, { recursive: true });
+  await fsp.writeFile(path.join(oldWorkspace, 'existing.txt'), 'Existing workspace data');
+  const { filename } = await (await h.memory().getStore(buildBotMemoryScopeKey(bot), { skipDisabledCheck: true })).write(seedMemory);
+  const oldHome = botProfileDir(h.profile, bot);
+  await saveBotSkill(h.profile, bot, seedSkill);
+  await saveBotSkillSource(h.profile, bot, 'disabled', '---\nname: disabled\ndescription: Older skill\nallowed-tools: Read\n---\n\nDisabled body\n');
+  await setBotSkillEnabled(h.profile, bot, 'disabled', false);
+  const oldShelf = path.join(h.profile, 'bot-skills', bot);
+  await fsp.mkdir(oldShelf, { recursive: true });
+  for (const leaf of ['skills', 'disabled-skills', '.claude-plugin']) await fsp.rename(path.join(oldHome, leaf), path.join(oldShelf, leaf));
+  const projectWorkspace = teammateWorkspaceDir(h.root, projectBot);
+  await fsp.mkdir(projectWorkspace, { recursive: true });
+  setBotProjectSkillsDir(h.root, projectBot, true);
+  await saveBotSkill(h.root, projectBot, { ...seedSkill, slug: 'project-skill' });
+  const projectMemory = await h.memory().getStore(await resolveMemoryScopeKey(projectWorkspace), { skipDisabledCheck: true });
+  await projectMemory.writeRaw('notes.md', '# Retained project note\n\nOld workspace facts\n');
+  return filename;
+}
+
+test('parent companion memory, home and project skills survive Host reopen and can be edited in place', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  const filename = await seedLegacy(h);
+  await h.reopen();
+  await h.migrate();
+  const home = botProfileDir(h.root, bot);
+  assert.equal(await fsp.readFile(path.join(home, 'workspace', 'existing.txt'), 'utf8'), 'Existing workspace data');
+  const before = h.fingerprint();
+  h.hold(true);
+  const core = await h.invoke<BotCoreSkill>('skills:core');
+  assert.ok(core.name && core.body);
+  const summaries = await h.invoke<BotSkillSummary[]>('skills:list', bot);
+  assert.deepEqual(summaries.map(s => [s.slug, s.enabled]).sort(), [['disabled', false], ['legacy-skill', undefined]]);
+  const disabled = await h.invoke<BotSkillDetail>('skills:read', bot, 'disabled');
+  assert.equal(disabled.enabled, false);
+  assert.equal((await h.invoke<BotSkillSummary[]>('skills:list', projectBot))[0]?.slug, 'project-skill');
+  assert.equal((await h.invoke<BotMemorySummary[]>('memory:list', bot, 'durable'))[0]?.filename, filename);
+  const memory = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
+  assert.equal(memory.body, seedMemory.body);
+  const projectMemory = await h.invoke<BotMemoryDetail>('memory:read', projectBot, 'notes.md');
+  assert.match(projectMemory.body, /Old workspace facts/);
+  assert.deepEqual(h.fingerprint(), before, 'held cold reads never touch disk');
+
+  h.hold(false);
+  const edit = { botId: bot, filename, title: memory.title, body: 'Edited by the window', expectedUpdatedAt: memory.updatedAt };
+  const updated = await h.invoke<BotMemoryDetail>('memory:update', edit);
+  await assert.rejects(h.invoke('memory:update', edit), { code: 'PRECONDITION_FAILED' });
+  await h.invoke('skills:save', bot, { slug: 'disabled', name: disabled.name, description: disabled.description,
+    body: 'Edited disabled skill', expectedUpdatedAt: disabled.updatedAt });
+  assert.match(await fsp.readFile(path.join(home, 'disabled-skills', 'disabled', 'SKILL.md'), 'utf8'), /allowed-tools: Read/);
+  await h.invoke('skills:set-enabled', bot, 'disabled', true);
+  await h.invoke('skills:delete', bot, 'legacy-skill');
+  await h.invoke('memory:delete', { botId: bot, filename, expectedUpdatedAt: updated.updatedAt });
+  await h.reopen();
+  await h.migrate();
+  assert.deepEqual((await h.invoke<BotSkillSummary[]>('skills:list', bot)).map(skill => skill.slug), ['disabled']);
+  assert.equal(await h.invoke('skills:read', bot, 'legacy-skill'), null);
+  assert.deepEqual(await h.invoke('memory:list', bot), []);
+  assert.match((await h.invoke<BotMemoryDetail>('memory:read', projectBot, 'notes.md')).body, /Old workspace facts/);
+  assert.ok(h.refreshes.includes(bot + '-session'));
+});
+
+test('previous Host memory at the misplaced path is imported once and is writable in the owner Home', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  const old = new MakerMemoryManager({
+    basePath: h.root,
+    sqliteFactory: createBetterSqliteDatabase,
+    agents: {},
+    logger: LOGGER.child('legacy-companion-memory-fixture'),
+    resolveStorageDir: () => path.resolve(h.legacyHostCwd, botProfileMemoryDir(bot, h.root)),
+  });
+  let filename: string;
+  try {
+    ({ filename } = await (await old.getStore(buildBotMemoryScopeKey(bot))).write(seedMemory));
+  } finally { old.dispose(); }
+  h.hold(true);
+  const before = h.fingerprint();
+  const legacy = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
+  assert.equal(legacy.body, seedMemory.body);
+  assert.deepEqual(h.fingerprint(), before);
+  h.hold(false);
+  await h.migrate();
+  assert.ok(fs.existsSync(path.join(botProfileMemoryDir(h.root, bot), filename)));
+  await h.invoke('memory:delete', { botId: bot, filename, expectedUpdatedAt: legacy.updatedAt });
+  await h.reopen();
+  await h.migrate();
+  assert.deepEqual(await h.invoke('memory:list', bot), []);
+});
+
+test('the five companion resource writes are refused with zero side effects while held', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  const filename = await seedLegacy(h);
+  await h.reopen();
+  h.hold(true);
+  const held = h.fingerprint();
+  const input = { botId: bot, filename, title: 'New title', body: 'New body', expectedUpdatedAt: 'old' };
+  for (const [action, ...args] of [
+    ['memory:update', input], ['memory:delete', { botId: bot, filename, expectedUpdatedAt: 'old' }],
+    ['skills:save', bot, seedSkill], ['skills:set-enabled', bot, 'legacy-skill', false], ['skills:delete', bot, 'legacy-skill'],
+  ] as const) {
+    const response = await h.request(action, ...args);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).error.code, 'PRECONDITION_FAILED');
+  }
+  assert.deepEqual(h.fingerprint(), held);
+  assert.deepEqual(h.refreshes, []);
+});
+
+test('the commit fence rechecks a full hold cycle during a skill source read', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await seedLegacy(h);
+  await h.migrate();
+  const latch = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
+  const read = fsp.readFile;
+  let blocked = false;
+  t.mock.method(fsp, 'readFile', async (file: string, options: never) => {
+    const value = await read(file, options);
+    if (!blocked && String(file).endsWith(path.join('legacy-skill', 'SKILL.md'))) {
+      blocked = true;
+      latch.resolve();
+      await proceed.promise;
+    }
+    return value;
+  });
+  const before = h.fingerprint();
+  const response = h.request('skills:save', bot, { ...seedSkill, body: 'Never committed' });
+  await latch.promise;
+  h.hold(true);
+  h.hold(false);
+  proceed.resolve();
+  assert.equal((await response).status, 409);
+  assert.deepEqual(h.fingerprint(), before);
+  assert.deepEqual(h.refreshes, []);
+});
+
+test('a queued memory edit rechecks the hold epoch and rejects a same-owner database replacement', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  const filename = await seedLegacy(h);
+  await h.migrate();
+  const current = await h.invoke<BotMemoryDetail>('memory:read', bot, filename);
+  const read = fsp.readFile;
+  const run = h.request;
+  for (const change of [() => { h.hold(true); h.hold(false); }, h.replaceDb]) {
+    const latch = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
+    let blocked = false;
+    const hook = t.mock.method(fsp, 'readFile', async (file: string, options: never) => {
+      const result = await read(file, options);
+      if (!blocked && String(file).endsWith(filename)) {
+        blocked = true;
+        latch.resolve();
+        await proceed.promise;
+      }
+      return result;
+    });
+    const before = h.fingerprint();
+    const response = run('memory:update', { botId: bot, filename, title: 'Uncommitted',
+      body: 'Uncommitted', expectedUpdatedAt: current.updatedAt });
+    await latch.promise;
+    change();
+    proceed.resolve();
+    const reply = await response;
+    hook.mock.restore();
+    assert.equal(reply.status, 409);
+    const code = change === h.replaceDb ? 'owner_scope_changed' : 'PRECONDITION_FAILED';
+    assert.equal((await reply.json()).error.code, code);
+    assert.deepEqual(h.fingerprint(), before);
+  }
+  assert.deepEqual(h.refreshes, []);
+});
+
+test('finalizeReply discards a previous owner or DB result at the HTTP write boundary', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await seedLegacy(h);
+  await h.migrate();
+  for (const change of [h.replaceDb, h.switchOwner]) {
+    const latch = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
+    h.lateReply(() => { latch.resolve(); return proceed.promise; });
+    const response = h.request('skills:list', bot);
+    await latch.promise;
+    change();
+    proceed.resolve();
+    const reply = await response;
+    assert.equal(reply.status, 409);
+    assert.equal((await reply.json()).error.code, 'owner_scope_changed');
+  }
+  assert.deepEqual(h.refreshes, []);
+});

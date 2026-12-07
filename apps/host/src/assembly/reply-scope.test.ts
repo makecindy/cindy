@@ -72,7 +72,7 @@ test('every git-github channel is registered with the GitHub family scope', () =
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
   assert.equal(github.replyChannels?.length, 11);
   assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels).map(entry => entry.family),
-    ['git-github', 'im-bindings']);
+    ['bot-resources', 'git-github', 'im-bindings']);
 });
 
 test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {

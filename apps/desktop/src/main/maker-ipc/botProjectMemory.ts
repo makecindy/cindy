@@ -5,10 +5,11 @@
  * project's memory stays outside its folder (`<owner>/maker-memory/<scope>`), never in a user's
  * repository. Shared by the memory store (maker-memory-host.ts), the V2 upgrade and cloud companions.
  */
-import { lstatSync, promises as fs } from 'node:fs';
+import { constants, copyFileSync, lstatSync, mkdirSync, promises as fs, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { CORE_MEMORY_INDEX_MAX_BYTES, MemoryError, memoryScopeDirName, readProjectCoreMemoryIndex, resolveMemoryScopeKey } from '@cindy/maker-core';
+import { CORE_MEMORY_INDEX_MAX_BYTES, isSafeMemoryMarkdownFilename, MEMORY_STORAGE_MIGRATION_RECEIPT, MemoryError,
+  memoryScopeDirName, readProjectCoreMemoryIndex, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import { botProfileDir, botProfileMemoryDir } from './botProfileFolder.js';
@@ -18,6 +19,7 @@ import { TEAMMATE_PROJECT_MEMORY_SEGMENTS } from './botProjectGitignore.js';
 export const TEAMMATE_V2_RECEIPT_FILE = 'v2-migration.json';
 /** Written once the teammate's project memory moved into its project folder (botProjectMode.ts). */
 export const TEAMMATE_MEMORY_MOVE_RECEIPT_FILE = 'project-memory-move.json';
+const HOST_MEMORY_IMPORT_RECEIPT = '.cindy-host-resource-memory-v1.json';
 /** The memory folder, relative to the teammate's project (defined beside its `.gitignore` entries). */
 export { TEAMMATE_PROJECT_MEMORY_SEGMENTS };
 
@@ -106,8 +108,48 @@ export async function teammateMemoryDirs(ownerRoot: string, botId: string, proje
   const workspace = teammateWorkspaceDir(ownerRoot, botId);
   const dirs = [unlinkedTeammateProjectMemoryDir(workspace)];
   if (!await hasTeammateMemoryMoved(ownerRoot, botId)) dirs.push(await legacyTeammateProjectMemoryDir(ownerRoot, workspace));
-  if (!await hasTeammateUpgraded(ownerRoot, botId)) dirs.push(old);
+  if (!await hasTeammateUpgraded(ownerRoot, botId) && !await exists(path.join(dirs[0], HOST_MEMORY_IMPORT_RECEIPT))) dirs.push(old);
   return dirs;
+}
+
+/** Reuse the Desktop fallback order when a pre-move record must become writable in the project. */
+export async function migrateHostTeammateProjectMemory(ownerRoot: string, botId: string, assertWritable: () => void) {
+  const [target, ...old] = await teammateMemoryDirs(ownerRoot, botId, true);
+  if (await exists(path.join(target, HOST_MEMORY_IMPORT_RECEIPT))) return;
+  let found = false;
+  const root = botProfileDir(ownerRoot, botId);
+  for (const dir of old) {
+    if ((await fs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    }))?.isDirectory() !== true) continue;
+    const records = await fs.readdir(dir, { withFileTypes: true });
+    for (const record of records) {
+      if (!record.isFile() || !isSafeMemoryMarkdownFilename(record.name, { allowIndex: true })) continue;
+      // A V1 MEMORY.md is a generated index. A V2 project's MEMORY.md is curated.
+      if (record.name === 'MEMORY.md' && dir === botProfileMemoryDir(ownerRoot, botId)) continue;
+      const source = path.join(dir, record.name);
+      const destination = path.join(target, record.name);
+      assertWritable();
+      unlinkedTeammateProjectMemoryDir(teammateWorkspaceDir(ownerRoot, botId));
+      const stat = lstatSync(source);
+      if (!stat.isFile()) continue;
+      found = true;
+      mkdirSync(target, { recursive: true });
+      try { copyFileSync(source, destination, constants.COPYFILE_EXCL); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        throw error;
+      }
+      utimesSync(destination, stat.atime, stat.mtime);
+    }
+  }
+  if (!found) return;
+  assertWritable();
+  for (const receipt of [path.join(target, MEMORY_STORAGE_MIGRATION_RECEIPT),
+    path.join(root, TEAMMATE_MEMORY_MOVE_RECEIPT_FILE), path.join(target, HOST_MEMORY_IMPORT_RECEIPT)]) {
+    try { writeFileSync(receipt, '{"schemaVersion":1}\n', { flag: 'wx' }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+  }
 }
 
 /**

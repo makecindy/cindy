@@ -36,9 +36,9 @@ import {
   saveBotSkill,
   saveBotSkillSource,
   setBotSkillEnabled,
-  type BotSkillSummary,
 } from './botSkillStore.js';
 import type { BotSkillFile, LocalBotSkillFile } from './botSkillFiles.js';
+import { botSkillSettingsSummary } from './botSkillSettingsCore.js';
 import type {
   BotSkillDetail,
   BotSkillSummary as SharedBotSkillSummary,
@@ -60,16 +60,6 @@ export type BotSkillResult<T extends Record<string, unknown>> =
  * 与 shared 的线型同一份,避免两处各写一遍再漂移。
  */
 export type BotSkillWireSummary = SharedBotSkillSummary;
-
-function toWire(item: BotSkillSummary): BotSkillWireSummary {
-  return {
-    slug: item.slug,
-    name: item.name,
-    description: item.description,
-    updatedAt: item.updatedAt,
-    ...(item.enabled === false ? { enabled: false } : {}),
-  };
-}
 
 /** 默认由启动器绑定 userData 根，测试也可注入。 */
 export interface BotSkillServiceDeps {
@@ -290,7 +280,7 @@ export async function listBotSkillsForBot(
   deps: BotSkillServiceDeps = {},
 ): Promise<BotSkillWireSummary[]> {
   const boundary = captureOwnerBoundary(deps);
-  const result = (await listBotSkills(await skillHomeOf(deps, botId, boundary), botId)).map(toWire);
+  const result = (await listBotSkills(await skillHomeOf(deps, botId, boundary), botId)).map(botSkillSettingsSummary);
   assertOwnerBoundary(deps, boundary);
   return result;
 }

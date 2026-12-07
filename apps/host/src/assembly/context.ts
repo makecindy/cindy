@@ -13,6 +13,7 @@ import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { ImBindingsDeps } from '../ipc-bindings/im-bindings.js';
 import type { RemoteSshDeps } from '../ipc-bindings/remote-ssh.js';
+import type { HostBotResourceAssemblyPorts } from './bot-resources.js';
 
 export interface HostAssemblyEvent {
   readonly type: string;
@@ -41,6 +42,7 @@ export interface HostAssemblyContext {
   readonly assertWritable: () => void;
   /** Publishes on the Host event stream (main.ts eventHub). */
   readonly publish: (event: HostAssemblyEvent) => void;
+  readonly botResources: HostBotResourceAssemblyPorts;
   /** The custom provider family's ports (assembly/provider-custom.ts). */
   readonly providerCustom: HostProviderCustomAssemblyPorts;
 }
@@ -55,6 +57,7 @@ export interface HostAssemblySources {
   readonly runtime: { readonly owner: string | null };
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
+  readonly botResources: HostBotResourceAssemblyPorts;
   readonly providerCustom: HostProviderCustomAssemblyPorts;
 }
 
@@ -71,6 +74,9 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
       sources.eventHub.publish(event);
     },
     // Family port groups: read from the sources when a family binds, not while the context is built.
+    get botResources() {
+      return sources.botResources;
+    },
     get providerCustom() {
       return sources.providerCustom;
     },

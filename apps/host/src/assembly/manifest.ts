@@ -12,12 +12,18 @@ import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.
 import { BUILTIN_API_KEY_REPLY_SCOPE } from '../ipc-bindings/builtin-api-key.js';
 import { REMOTE_SSH_REPLY_SCOPE } from '../ipc-bindings/remote-ssh.js';
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
+import { botResourcesFamily } from './bot-resources.js';
 import { gitGithubFamily } from './git-github.js';
 import type { HostAssemblyContext, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { imBindingsAssembly } from './im-bindings.js';
 import { providerCustomFamily } from './provider-custom.js';
 
-export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [gitGithubFamily, imBindingsAssembly, providerCustomFamily];
+export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
+  botResourcesFamily,
+  gitGithubFamily,
+  imBindingsAssembly,
+  providerCustomFamily,
+];
 
 /** Reply scopes of families still wired inline in main.ts, one line each. */
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [

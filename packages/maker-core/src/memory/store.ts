@@ -225,11 +225,18 @@ export class MakerMemoryStore {
     // 让 manager.write 直接路径 (Pi compaction) 改旧 owner 的 fts.db。
     this.assertScopeOk();
     // FTS 同步 — 失败只 warn, 文件已落盘
-    try {
-      const rec = await this.storage.read(result.filename);
+    const rec = await this.storage.read(result.filename).catch(e => {
+      this.logger.warn('memory fts source read failed (file written ok, will rebuild on next sanity)', {
+        filename: result.filename,
+        error: String(e),
+      });
+      return null;
+    });
       // reread await 后、upsert 前复核 (review #2388 Codex 16th P1): 边界
       // 不得让 FTS 写入旧 owner 的 fts.db; not-ready 透传 (fail-closed)。
-      this.assertScopeOk();
+    this.assertScopeOk();
+    if (!rec) return result;
+    try {
       this.syncedFileStats = null;
       this.fts.upsert(rec);
     } catch (e) {

@@ -190,6 +190,7 @@ export function createInputQueue(deps) {
     const routeStartup = new AbortController();
     if (profileHold) routeStartup.abort(holdError(profileHold.reason));
     const states = new Map();
+    const companionResourceRefreshes = new Map();
     const schedulePreparations = new Map();
     const scheduleDiscardWatchers = new Map();
     const scheduleAdmissions = new Map();
@@ -513,13 +514,20 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: deps.createContextRecoveryRollover ? async id => {
+      prepareUnhealthySession: async id => {
         assertCurrent();
-        const rebuilt = await rollover.prepareUnhealthySession(id);
+        const refresh = companionResourceRefreshes.get(id);
+        if (refresh) {
+          refuseWhileHeld();
+          await executor.closeRuntime(id, true);
+          assertCurrent();
+          if (companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
+        }
+        const rebuilt = await rollover?.prepareUnhealthySession(id);
         // A healthy result also crosses an await before the transaction reads the live session.
         assertCurrent();
         return rebuilt;
-      } : undefined,
+      },
       getRecoveryRollover: deps.createContextRecoveryRollover ? () => rollover : deps.getRecoveryRollover,
       prepareUserMessage: attachments?.prepareUserMessage,
       isClearBoundaryCurrent: (id, boundary, generation) => coordinator.getClearBoundaryMs(id) === boundary
@@ -911,6 +919,11 @@ export function createInputQueue(deps) {
       isTurnContinuationPending: id => executor.isRecovering(id) || isAutoResumeHeld(id),
       /** Closes a task's idle runtime with the executor letting go of it first (turn-executor.mjs). */
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      /** The current turn keeps its resources. The next send rehydrates an idle runtime. */
+      refreshCompanionResources(id) {
+        assertCurrent();
+        companionResourceRefreshes.set(id, {});
+      },
       /** No input can enter while companion removal stops the task and commits its final status. */
       async withTaskInputSuspended(ids, work) {
         assertCurrent();

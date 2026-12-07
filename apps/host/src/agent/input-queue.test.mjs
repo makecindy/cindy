@@ -208,6 +208,29 @@ function createHarness(overrides = {}) {
   return { maker, events, persisted, queue, onHubEvent };
 }
 
+// Tier: unit through the Host queue and its production send transaction, with the fake engine.
+// One resource edit during a running turn defers the close until the next admitted send.
+test('companion resource refresh retires the old runtime on the next send', { timeout: 30_000 }, async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'refresh-companion-resources';
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const before = h.maker.getSession(id);
+  h.queue.refreshCompanionResources(id);
+  assert.equal(h.maker.getSession(id), before);
+  const delivered = Promise.withResolvers();
+  t.after(h.maker.onSent(sessionId => {
+    if (sessionId === id && h.maker.getSession(id)?.sent.includes('second')) delivered.resolve();
+  }));
+  before.emit({ type: 'done', data: {} });
+  await h.queue.enqueue(id, { clientId: 'second', text: 'second' });
+  await delivered.promise;
+  const after = h.maker.getSession(id);
+  assert.notEqual(after, before);
+  assert.deepEqual(before.sent, ['first']);
+  assert.deepEqual(after.sent, ['second']);
+});
+
 // #14970: control_session(pause) is a pause the user asked for and it survives
 // ordinary queue writes. A write guards dispatch with the same execution lock and
 // used to lift it unconditionally, so one send resumed the queue and the next turn

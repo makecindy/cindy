@@ -203,10 +203,12 @@
 | `away-guard:set-enabled` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop/awayGuardService.ts` |
 | `billing:cancel-current-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:cancel-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:cancel-refund-request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:cancel-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:cancel-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:confirm-plan-change` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-gift-card-order` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
+| `billing:create-refund-request` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-subscription` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-tax-invoice` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
 | `billing:create-topup` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `billing/index.ts` |
@@ -621,10 +623,10 @@
 | `local-db:bots:get` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:history` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:list` | invoke | contract | — | 5 | `localDb/ipc/bots.ts` |
-| `local-db:bots:memory:delete` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:memory:list` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:memory:read` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:memory:update` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:memory:delete` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:memory:list` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:memory:read` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:memory:update` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:model-chain-settings-get` | invoke | contract | — | 6 | `localDb/ipc/bots.ts` |
 | `local-db:bots:model-chain-settings-reset` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:model-chain-settings-set` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
@@ -635,12 +637,12 @@
 | `local-db:bots:read-state:get` | invoke | contract | — | 1 | `maker-ipc/botReadStateIpc.ts` |
 | `local-db:bots:read-state:update` | invoke | contract | — | 6 | `maker-ipc/botReadStateIpc.ts` |
 | `local-db:bots:search-history` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:skills:core` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
-| `local-db:bots:skills:delete` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
-| `local-db:bots:skills:list` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
-| `local-db:bots:skills:read` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
-| `local-db:bots:skills:save` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
-| `local-db:bots:skills:set-enabled` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
+| `local-db:bots:skills:core` | invoke | contract | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
+| `local-db:bots:skills:delete` | invoke | contract | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
+| `local-db:bots:skills:list` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:skills:read` | invoke | contract | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
+| `local-db:bots:skills:save` | invoke | contract | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
+| `local-db:bots:skills:set-enabled` | invoke | contract | — | 0 | `localDb/ipc/botSkillSettingsIpc.ts` |
 | `local-db:bots:update` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:workbench:follow-scopes` | invoke | contract | — | 1 | `localDb/ipc/bots.ts` |
 | `local-db:bots:workspace-migration:cancel` | invoke | A（伙伴与 IM） | — | 0 | `bootstrap-electron.ts` |
@@ -805,6 +807,7 @@
 | `maker:chat-server:acceptInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:createInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:followThread` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:chat-server:listThreads` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:manage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:mask` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:mentions` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -1342,7 +1345,6 @@
 | `plugin-contributions:submission` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:submit` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-market:add-source` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
-| `plugin-market:author-usage` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:cached-server-icon` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:cancel-official-model-plugins` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:consume-removal-notice` | invoke | A（插件、技能与 MCP） | — | 1 | `plugin-market/registerIpc.ts` |

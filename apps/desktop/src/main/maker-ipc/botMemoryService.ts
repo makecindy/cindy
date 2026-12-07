@@ -64,6 +64,7 @@ interface BotMemoryOwner {
 
 export interface BotMemoryServiceDeps {
   getStore(scopeKey: string): Promise<MakerMemoryStore>;
+  getReadStore?(scopeKey: string): Promise<Pick<MakerMemoryStore, 'list' | 'read' | 'search'>>;
   /** 当前账号下的伙伴;不存在或正在删除时返回 null。 */
   readBot(botId: string): Promise<BotMemoryOwner | null>;
   requestRefresh(sessionId: string): Promise<unknown>;
@@ -202,6 +203,15 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
     return storeForOwner(botId, owner);
   }
 
+  async function readStoreForOwner(botId: string, owner: BotMemoryOwner) {
+    owner.assertCurrent?.();
+    const store = deps.getReadStore
+      ? await deps.getReadStore(owner.scopeKey ?? buildBotMemoryScopeKey(botId)).catch(translateStoreError)
+      : (await storeForOwner(botId, owner)).store;
+    owner.assertCurrent?.();
+    return store;
+  }
+
   function scheduleRefresh(owner: BotMemoryOwner, changedFilename?: string): void {
     // V2 project teammates only inject MEMORY.md at session start; editing ordinary topic notes
     // on disk does not need a session runtime epoch rebuild (keeps prompt cache warm).
@@ -280,7 +290,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       scheduleRefresh(owner);
     },
     async list(botId: string, rawQuery?: unknown): Promise<BotMemorySummary[]> {
-      const { store } = await storeOf(botId);
+      const store = await readStoreForOwner(botId, await ownerOf(botId));
       const query = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 200) : '';
       try {
         if (!query) {
@@ -307,7 +317,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
     async read(botId: string, rawFilename: unknown): Promise<BotMemoryDetail> {
       const owner = await ownerOf(botId);
       const filename = readFilename(rawFilename, !!owner.scopeKey);
-      const { store } = await storeForOwner(botId, owner);
+      const store = await readStoreForOwner(botId, owner);
       return toDetail(await store.read(filename).catch(translateStoreError));
     },
 

@@ -11,11 +11,12 @@ import {
   saveBotSkillSourceForBot,
   setBotSkillEnabledForBot,
 } from '../../maker-ipc/botSkillService.js';
-import { BotSkillStoreError, patchCustomBotSkillSource } from '../../maker-ipc/botSkillStore.js';
+import { BotSkillStoreError } from '../../maker-ipc/botSkillStore.js';
+import { patchBotSkillForSettings, readBotCoreSkill } from '../../maker-ipc/botSkillSettingsCore.js';
 import { requestBotRuntimeEpochRefresh } from '../../maker-ipc/botRuntimeEpochRefreshSignal.js';
-import { buildTeammateGuide, TEAMMATE_GUIDE_DESCRIPTION, TEAMMATE_GUIDE_NAME } from '../../maker-ipc/teammateGuide.js';
 import { getBotRemoteResourceSource, getBotRemoteSettingsSource } from './bots';
-import type { BotCoreSkill, BotSkillDetail, BotSkillSaveInput } from '../../../shared/botSkill.js';
+import type { BotSkillDetail, BotSkillSaveInput } from '../../../shared/botSkill.js';
+export { readBotCoreSkill };
 
 /**
  * The capability page's Skill actions (cindy-bots-runtime.md §6「伙伴技能分层」): read the shared core, and view,
@@ -42,11 +43,6 @@ async function canonicalSessionOf(botId: string, scope: BotSkillSettingsScope): 
   return source.canonicalSessionId ?? null;
 }
 
-/** The shared core file every teammate on this computer mounts (it does not state per-teammate switches). */
-export function readBotCoreSkill(): BotCoreSkill {
-  return { name: TEAMMATE_GUIDE_NAME, description: TEAMMATE_GUIDE_DESCRIPTION, body: buildTeammateGuide() };
-}
-
 export async function readBotSkillForSettings(botId: string, slug: string, scope: BotSkillSettingsScope = {}): Promise<BotSkillDetail | null> {
   const owner = captureOwner();
   await canonicalSessionOf(botId, scope);
@@ -63,9 +59,7 @@ export async function saveBotSkillForSettings(botId: string, input: BotSkillSave
   owner.assertCurrent();
   if (!canonical) throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
   // An imported skill keeps its own frontmatter (allowed-tools and the like); name, description and body change.
-  let patched: string | null = null;
-  try { patched = source === null ? null : patchCustomBotSkillSource(source, { ...input, updatedAt: new Date().toISOString() }); }
-  catch (error) { throwIpcError('PRECONDITION_FAILED', error instanceof BotSkillStoreError ? error.message : 'Skill could not be saved'); }
+  const patched = source === null ? null : patchBotSkillForSettings(source, input);
   if (patched !== null) {
     try { await saveBotSkillSourceForBot(botId, input.slug, patched, { expectedUpdatedAt: input.expectedUpdatedAt }); }
     catch (error) {

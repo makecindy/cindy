@@ -45,7 +45,7 @@ export function hostMemoryManagerPorts({ userDataDir, ownerId, generation, readE
     readEnabled,
     sqliteFactory,
     logger: LOGGER.child('maker-memory'),
-    botMemoryDir: (botId, ownerRoot) => botProfileMemoryDir(ownerRoot, botId),
+    botMemoryDir: botProfileMemoryDir,
     // Same function as the desktop (maker-host/maker-memory-host.ts:65). It maps a scope that is one
     // of this owner's teammate projects to the project's own memory folder and every other scope to
     // null (the historical place), so both processes sharing the profile put one scope in one place.
