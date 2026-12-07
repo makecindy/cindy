@@ -4562,8 +4562,6 @@
           "apiKeyEditPlaceholder": "Sin cambios (guardado)",
           "apiKeyHelp": "Opcional. Déjalo en blanco si administras la autenticación mediante encabezados de solicitud.",
           "apiKeySaved": "Guardado",
-          "models": "Modelos",
-          "modelIdPlaceholder": "ID del modelo",
           "modelNamePlaceholder": "Nombre para mostrar",
           "modelContextWindowPlaceholder": "Contexto (tokens)",
           "modelType": "Tipo de modelo",
@@ -5089,7 +5087,6 @@
       "wizard": {
         "title": "Agregar proveedor",
         "titleWith": "Añadir · {{name}}",
-        "closeAria": "Cerrar",
         "stepPick": "Elige proveedor",
         "stepConnect": "Conectar",
         "stepModels": "Elige modelos",
@@ -5103,14 +5100,12 @@
           "subscription": "Cuenta de suscripción"
         },
         "groupApiKey": "Más proveedores",
-        "groupCustom": "Personalizado",
         "metaOAuth": "Cuenta de suscripción",
         "metaApiKey": "Clave API",
         "metaNoAuth": "Local/autohospedado · sin autenticación",
         "customAction": "¿No aparece? Añadir personalizado",
         "oauthDesc": "Inicie sesión a través de su navegador. No se requiere clave API.",
         "deviceOAuthDesc": "Autorizar en la página de verificación del proveedor con un código de dispositivo único",
-        "authorizeInBrowser": "Autorizar en el navegador",
         "authorizeWithDeviceCode": "Usar código de dispositivo",
         "copilot": {
           "hostLabel": "Tipo de cuenta de GitHub",
