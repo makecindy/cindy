@@ -559,8 +559,8 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   }
   private relayDialTimeoutMs(deviceId: string): number | undefined {
     const step = this.redialSteps.get(deviceId) ?? 0;
-    const route = this.transport?.relayRoute?.();
-    const highRtt = typeof route?.rttMs === 'number' && route.rttMs >= RELAY_DIAL_HIGH_RTT_MS;
+    const rtt = this.transport?.relayUdpRttMs?.() ?? this.transport?.relayRoute?.()?.rttMs;
+    const highRtt = typeof rtt === 'number' && rtt >= RELAY_DIAL_HIGH_RTT_MS;
     const tier = Math.min(RELAY_DIAL_TIMEOUT_LADDER_MS.length - 1, step + (highRtt ? 1 : 0));
     return tier === 0 ? undefined : RELAY_DIAL_TIMEOUT_LADDER_MS[tier];
   }

@@ -2337,6 +2337,7 @@ it('probes active uplink on networkChanged, adapts relayed dial timeout on retri
     return activeUplink;
   });
   let relayRttMs: number | null = null;
+  let recentUdpRttMs: number | null = null;
   const dialCalls: Array<{ relayId?: string; timeoutMs?: number }> = [];
   const connectPeer = vi.fn(async (entry: { dial: unknown }) => {
     dialCalls.push(entry.dial as { relayId?: string; timeoutMs?: number });
@@ -2365,6 +2366,7 @@ it('probes active uplink on networkChanged, adapts relayed dial timeout on retri
         dial: {},
         connect: connectPeer,
         relayRoute: () => (relayRttMs === null ? { via: 'websocket', rttMs: null } : { via: 'udp', rttMs: relayRttMs }),
+        relayUdpRttMs: () => recentUdpRttMs,
         close: async () => undefined,
       }),
     },
@@ -2393,14 +2395,18 @@ it('probes active uplink on networkChanged, adapts relayed dial timeout on retri
     await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
     expect(dialCalls[1]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
 
-    // Advance hello so scheduleRedial tracks redial steps -> step 1 with high RTT widens to 10s cap.
     relayRttMs = null;
+    recentUdpRttMs = 950;
+    expect(socket.relayRoute()).toEqual({ via: 'websocket', rttMs: null });
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[2]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
+
+    // Advance hello so scheduleRedial tracks redial steps -> step 1 with high RTT widens to 10s cap.
     socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: {
       deviceId: local.deviceId, deviceName: 'Phone', platform: 'ios', appVersion: '1.0.0', remoteControlEnabled: false, busy: false,
     } }));
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(dialCalls.some((d) => d.timeoutMs === 6_000)).toBe(true);
-    expect(dialCalls.some((d) => d.timeoutMs === 10_000)).toBe(true);
+    expect(dialCalls.slice(3).some((d) => d.timeoutMs === 10_000)).toBe(true);
 
     // replaceRelayConnection() resets stale backoff to 500ms when the replacement attempt fails.
     connectRelay.mockRejectedValueOnce(new Error('AGENT_NET_SOCKET_ERROR'));

@@ -1246,6 +1246,37 @@ it('refuses to reset relay UDP backoff on degraded high-retransmit windows or fe
   expect(path.suspension).toEqual({ reason: 'unacked-sends', cooldownMs: RELAY_UDP_DATA_COOLDOWNS_MS[2] });
 });
 
+it('keeps the probe retry and deadline fixed when a faster registration ACK arrives mid-probe', async () => {
+  fakeTimers();
+  const credentials: UdpRelayCredentials = { session: new Uint8Array(8).fill(39), key: new Uint8Array(32).fill(40), probe: true };
+  const { path, sent, registrations } = open(credentials);
+  const probes = () => sent.map(packet => verifyUdpProbe(packet, credentials.key)).filter(probe => probe !== null);
+
+  await vi.waitFor(() => expect(registrations()).toHaveLength(1));
+  vi.advanceTimersByTime(2_100);
+  const slow = registrations()[0]!;
+  const fast = registrations().at(-1)!;
+  expect(fast.counter).toBeGreaterThan(slow.counter);
+  path.intercept(encodeUdpRegisterAck(credentials, slow.counter, true, COOKIE));
+  expect(probes()).toHaveLength(1);
+  expect(path.rttMs).toBeNull();
+  expect(path.recentRttMs).toBeGreaterThanOrEqual(1_000);
+
+  path.intercept(encodeUdpRegisterAck(credentials, fast.counter, true, COOKIE));
+  expect(path.recentRttMs).toBeLessThan(500);
+  vi.advanceTimersByTime(2_100);
+  expect(probes()).toHaveLength(1);
+  vi.advanceTimersByTime(1_100);
+  expect(path.suspension).toBeNull();
+  expect(probes().length).toBeGreaterThan(1);
+
+  const probe = probes()[0]!;
+  path.intercept(encodeUdpProbeAck(credentials, probe.counter, probe.size));
+  expect(path.up).toBe(true);
+  path.networkChanged();
+  expect(path.recentRttMs).toBeNull();
+});
+
 /** 测试价值（弱网优化 PR-5：高 RTT ~1000ms 机载/卫星链路探针超时与单窗零确认宽容）
  * - 生产入口与可观察结果：`RelayUdpPath` 在实测 RTT >= 500ms（如 1000ms 航班 Wi-Fi）时，满尺寸探针超时自动放宽至 ~4.5s
  *   （不在固定 2.5s 误杀重试中的探针），且单个 5 秒零确认抖动窗口不立刻熔断，连续两个窗口（10 秒）仍恶化才熔断。

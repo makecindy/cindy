@@ -166,7 +166,7 @@ export class RelayUdpPath {
   /** 支持满尺寸探测的中继下，是否已通过至少一次满尺寸双向探测。 */
   private probeVerified = false;
   private probeAckedAt = Number.NEGATIVE_INFINITY;
-  private probeStartedAt: number | null = null;
+  private probeTiming: { startedAt: number; retryMs: number; timeoutMs: number } | null = null;
   private probeLastSentAt = Number.NEGATIVE_INFINITY;
   /** 最近一次被认下的登记或探测从发出到确认的毫秒数；换会话、换中继地址后清空。 */
   private rtt: number | null = null;
@@ -257,7 +257,7 @@ export class RelayUdpPath {
     this.provenAddress = false;
     this.probeVerified = false;
     this.probeAckedAt = Number.NEGATIVE_INFINITY;
-    this.probeStartedAt = null;
+    this.probeTiming = null;
     this.pendingProbes.clear();
     this.pending.clear();
     this.ackedAt = Number.NEGATIVE_INFINITY;
@@ -297,6 +297,10 @@ export class RelayUdpPath {
    * 远程连接页在中转走 UDP 时显示它，而不是 WebSocket 心跳的往返（2026-11-18 用户要求：走 UDP 就显示 UDP 的延迟）。
    */
   get rttMs(): number | null { return this.up ? this.rtt : null; }
+
+  get recentRttMs(): number | null {
+    return performance.now() - Math.max(this.ackedAt, this.probeAckedAt) < ACK_FRESH_MS ? this.rtt : null;
+  }
 
   /** 走 UDP 发出去了返回 true；否则调用方改走 WebSocket。 */
   send(relayId: string, datagram: Uint8Array): boolean {
@@ -364,7 +368,7 @@ export class RelayUdpPath {
     if (!wasUp && this.up) this.resetSendWindow();
     const sameCookie = !!sent.cookie && Buffer.from(sent.cookie).equals(cookie);
     // 支持满尺寸探测时：地址一经认定、且尚未通过大包探测（含冷却到期后），立刻发 1350B 探针验证第 1 跳。
-    if (this.probeSupported && proven && !this.probeVerified && now >= this.suspendedUntil && this.probeStartedAt === null) {
+    if (this.probeSupported && proven && !this.probeVerified && now >= this.suspendedUntil && this.probeTiming === null) {
       this.startProbe(now);
       return;
     }
@@ -375,24 +379,15 @@ export class RelayUdpPath {
     else if (now >= this.suspendedUntil && !wasUp && this.up) this.register();
   }
 
-  private probeRetryMs(): number {
-    if (this.rtt === null) return PROBE_RETRY_MS;
-    return Math.min(PROBE_RETRY_MAX_MS, Math.max(PROBE_RETRY_MS, Math.round(this.rtt * 1.5)));
-  }
-
-  private probeTimeoutMs(): number {
-    if (this.rtt === null) return PROBE_TIMEOUT_MS;
-    return Math.min(PROBE_TIMEOUT_MAX_MS, Math.max(PROBE_TIMEOUT_MS, Math.round(this.rtt * 3 + this.probeRetryMs())));
-  }
-
   /** 中继确认了第 `counter` 次满尺寸探测：实锤第 1 跳上下行大包均通。 */
   private acknowledgeProbe(counter: bigint): void {
     const now = performance.now();
+    const timing = this.probeTiming;
     const sentAt = this.pendingProbes.get(counter);
-    if (sentAt === undefined || now - sentAt >= this.probeTimeoutMs()) return;
+    if (!timing || sentAt === undefined || now - timing.startedAt >= timing.timeoutMs) return;
     const wasUp = this.up;
     this.pendingProbes.clear();
-    this.probeStartedAt = null;
+    this.probeTiming = null;
     this.probeAckedAt = now;
     this.lastVerifiedAt = now;
     this.rtt = Math.round(now - sentAt);
@@ -411,7 +406,10 @@ export class RelayUdpPath {
 
   private startProbe(now: number): void {
     if (!this.server || !this.credentials || !this.probeSupported) return;
-    this.probeStartedAt = now;
+    const rtt = this.recentRttMs ?? 0;
+    const retryMs = Math.min(PROBE_RETRY_MAX_MS, Math.max(PROBE_RETRY_MS, Math.round(rtt * 1.5)));
+    const timeoutMs = Math.min(PROBE_TIMEOUT_MAX_MS, Math.max(PROBE_TIMEOUT_MS, rtt * 3 + retryMs));
+    this.probeTiming = { startedAt: now, retryMs, timeoutMs };
     this.sendProbe(now);
   }
 
@@ -446,7 +444,7 @@ export class RelayUdpPath {
       return;
     }
     this.clearHealthyProgress();
-    if (this.probeStartedAt === null) this.startProbe(now);
+    if (this.probeTiming === null) this.startProbe(now);
   }
 
   private async resolve(): Promise<void> {
@@ -482,7 +480,7 @@ export class RelayUdpPath {
     this.provenAddress = false;
     this.probeVerified = false;
     this.probeAckedAt = Number.NEGATIVE_INFINITY;
-    this.probeStartedAt = null;
+    this.probeTiming = null;
     this.pendingProbes.clear();
     this.pending.clear();
     this.ackedAt = Number.NEGATIVE_INFINITY;
@@ -512,14 +510,13 @@ export class RelayUdpPath {
     }
     if (!current) return;
     // 在途的满尺寸探测：超时则实锤第 1 跳大包不通；未超时按 RTT 适配间隔补发一次。
-    if (this.probeStartedAt !== null) {
-      if (now - this.probeStartedAt >= this.probeTimeoutMs()) {
-        this.probeStartedAt = null;
-        this.pendingProbes.clear();
+    const probe = this.probeTiming;
+    if (probe) {
+      if (now - probe.startedAt >= probe.timeoutMs) {
         this.suspend('probe-failed', now);
         return;
       }
-      if (now - this.probeLastSentAt >= this.probeRetryMs()) this.sendProbe(now);
+      if (now - this.probeLastSentAt >= probe.retryMs) this.sendProbe(now);
     }
     if (this.silentSince !== null && this.up && now - this.silentSince >= DATA_SILENCE_MS
       && this.silentResends >= DATA_SILENCE_MIN_RESENDS && this.silentLastSend - this.silentSince >= DATA_SILENCE_MIN_SPAN_MS) {
@@ -540,7 +537,7 @@ export class RelayUdpPath {
       if (now - this.registeredAt >= regInterval) this.register();
       // 冷却时长（15s/30s/60s/120s）恰好是 KEEPALIVE_MS（15s）的整数倍，轻微计时器抖动会让 ackedAt 略超 15s；
       // 只要地址已认定且最近一次确认仍在中继保活有效期内（ACK_FRESH_MS），冷却一到就立即发起无感满尺寸探测。
-      if (this.provenAddress && now - this.ackedAt < ACK_FRESH_MS && this.probeStartedAt === null) this.startProbe(now);
+      if (this.provenAddress && now - this.ackedAt < ACK_FRESH_MS && this.probeTiming === null) this.startProbe(now);
       return;
     }
     if (this.suspendedUntil > Number.NEGATIVE_INFINITY && this.registeredAt < this.suspendedUntil) {
@@ -657,7 +654,7 @@ export class RelayUdpPath {
     this.suspensions += 1;
     this.suspendedUntil = now + this.suspendedFor;
     this.probeVerified = false;
-    this.probeStartedAt = null;
+    this.probeTiming = null;
     this.pendingProbes.clear();
     this.silentSince = null;
     this.silentResends = 0;

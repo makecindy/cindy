@@ -152,7 +152,9 @@ const transport = vi.hoisted(() => {
     getConnectionEpoch = () => 1;
     needsLinkRecovery = (_deviceId: string) => false;
     getReliableSendQueueDepth = () => 0;
+    getPeerLinkSnapshots = (): ReturnType<DeviceLinkClient['getPeerLinkSnapshots']> => [];
     onPeerRouteStateChanged = () => () => {};
+    onPeerSendProgress = () => () => {};
     onPeerStreamAccepted = () => () => {};
     onInboundPeerReleased = () => () => {};
     hasOnlineConnection = () => this.status === 'online' || this.separate?.status === 'online';
