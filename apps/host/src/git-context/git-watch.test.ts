@@ -122,7 +122,7 @@ async function fixture(t: TestContext, ports: Partial<GithubHostDeps> = {}, befo
     await fs.rm(profile, { recursive: true, force: true });
   });
   return {
-    repo, db, listeners, started: () => started, disconnected: disconnected.promise,
+    repo, db, listeners, watches: github.watches!, started: () => started, disconnected: disconnected.promise,
     failWatches() { for (const failed of failures) failed(); },
     isHeld: () => held,
     onAdmission(callback: () => void) { onAdmission = callback; },
@@ -425,6 +425,31 @@ test('Git watch retries a missing HEAD location rather than confirming it', dead
   await fs.rename(movedDir, gitDir);
   assert.equal((await host.invoke(watch, [host.repo, stream])).status, 200);
   assert.equal(host.listeners.size, 1);
+});
+
+test('concurrent Git watch documents share startup failure and successful retry', deadline, async t => {
+  const host = await fixture(t);
+  const stream = randomUUID();
+  await host.stream(stream);
+  const gitDir = path.join(host.repo, '.git');
+  const movedDir = path.join(host.repo, '.git-away');
+  await fs.rename(gitDir, movedDir);
+  const change = (callerDocument: string, enabled: boolean) => host.watches.change({
+    owner, caller: 'local', callerDocument, signal: new AbortController().signal,
+  }, stream, host.repo, enabled);
+  const concurrentWatch = () => [change('document-a', true), change('document-b', true)];
+  const failed = await Promise.allSettled(concurrentWatch());
+  assert.deepEqual(failed.map(result => result.status), ['rejected', 'rejected']);
+  assert.equal(host.listeners.size, 0);
+
+  await fs.rename(movedDir, gitDir);
+  await Promise.all(concurrentWatch());
+  assert.equal(host.started(), 1);
+  assert.equal(host.listeners.size, 1);
+  await change('document-a', false);
+  assert.equal(host.listeners.size, 1);
+  await change('document-b', false);
+  assert.equal(host.listeners.size, 0);
 });
 
 test('same-directory renewal restarts a stopped Host watch without adding a consumer', deadline, async t => {

@@ -47,7 +47,7 @@ import {
 } from './githubReadHost';
 import type { GithubReadService } from './githubReadService';
 import type { GithubReadMethod } from '@cindy/maker-shared';
-import { optionalNullableString, requireString, throwIpcError } from '../utils/ipcValidate';
+import { optionalNullableString, requireBoundedString, requireString, throwIpcError } from '../utils/ipcValidate';
 import { registerGithubSetupIpc } from './githubSetupIpc.js';
 import { GitContextService } from './GitContextService.js';
 import {
@@ -555,14 +555,16 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     }
   });
 
-  ipcMain.handle(GIT_CONTEXT_INVOKE.WATCH, async (_e, workdir: unknown) => {
+  ipcMain.handle(GIT_CONTEXT_INVOKE.WATCH, async (event, workdir: unknown, consumer: unknown) => {
     const dir = requireString(workdir, 'workdir');
-    await gitContextService!.watch(dir);
+    const id = requireBoundedString(consumer, 'watch consumer', 128);
+    await gitContextService!.watch(dir, `${event.sender.id}:${id}`);
   });
 
-  ipcMain.handle(GIT_CONTEXT_INVOKE.UNWATCH, async (_e, workdir: unknown) => {
+  ipcMain.handle(GIT_CONTEXT_INVOKE.UNWATCH, async (event, workdir: unknown, consumer: unknown) => {
     const dir = requireString(workdir, 'workdir');
-    await gitContextService!.unwatch(dir);
+    const id = requireBoundedString(consumer, 'watch consumer', 128);
+    await gitContextService!.unwatch(dir, `${event.sender.id}:${id}`);
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_LIST, async (_e, sessionId: unknown) => {

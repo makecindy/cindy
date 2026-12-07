@@ -37,7 +37,7 @@ describe('GitContextService unwatch 宽限期', () => {
 
   it('watch:向 host 订阅 gitDir 并带 ignore 预剪列表', async () => {
     const { service, subscribeFn } = setup();
-    await service.watch('/repo');
+    await service.watch('/repo', 'consumer');
     expect(subscribeFn).toHaveBeenCalledTimes(1);
     const [dir, ignore] = (subscribeFn as ReturnType<typeof vi.fn>).mock.calls[0] as [string, string[]];
     expect(dir).toBe(h.gitDir);
@@ -46,10 +46,10 @@ describe('GitContextService unwatch 宽限期', () => {
 
   it('unwatch→宽限内 re-watch:零 native 操作(切 session 抖动回归)', async () => {
     const { service, subscribeFn, unsubscribe } = setup();
-    await service.watch('/repo');
-    await service.unwatch('/repo');
+    await service.watch('/repo', 'consumer');
+    await service.unwatch('/repo', 'consumer');
     await vi.advanceTimersByTimeAsync(10);
-    await service.watch('/repo');
+    await service.watch('/repo', 'consumer');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(subscribeFn).toHaveBeenCalledTimes(1);
     expect(unsubscribe).not.toHaveBeenCalled();
@@ -57,27 +57,32 @@ describe('GitContextService unwatch 宽限期', () => {
 
   it('unwatch 宽限过后真正 unsubscribe', async () => {
     const { service, unsubscribe } = setup();
-    await service.watch('/repo');
-    await service.unwatch('/repo');
+    await service.watch('/repo', 'consumer');
+    await service.unwatch('/repo', 'consumer');
     await vi.advanceTimersByTimeAsync(2_000);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
-  it('refcount:多 watcher 叠加时中途 unwatch 不拆订阅', async () => {
-    const { service, unsubscribe } = setup();
-    await service.watch('/repo');
-    await service.watch('/repo');
-    await service.unwatch('/repo');
+  it('same-directory renewals preserve one reference per consumer until the last release', async () => {
+    const { service, subscribeFn, unsubscribe } = setup();
+    await service.watch('/repo', 'first');
+    await service.watch('/repo', 'first');
+    await service.watch('/repo', 'second');
+    await service.watch('/repo', 'first');
+    await service.unwatch('/repo', 'first');
+    await service.unwatch('/repo', 'first');
     await vi.advanceTimersByTimeAsync(5_000);
+    expect(subscribeFn).toHaveBeenCalledTimes(1);
     expect(unsubscribe).not.toHaveBeenCalled();
-    await service.unwatch('/repo');
+    await service.unwatch('/repo', 'second');
+    expect(unsubscribe).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 
   it('dispose 无视宽限期立即清理', async () => {
     const { service, unsubscribe } = setup();
-    await service.watch('/repo');
+    await service.watch('/repo', 'consumer');
     await service.dispose();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
