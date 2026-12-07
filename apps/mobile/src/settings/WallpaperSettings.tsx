@@ -131,7 +131,7 @@ export function WallpaperSettings({
 
   return <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={[styles.screen, { backgroundColor: colors.surface }]}>
     <WallpaperBackdrop choice={previewChoice} />
-    <SimpleStackHeader scrollEdge title={title} onBack={() => goBackGuarded(router, isBuddyMode ? '/' : '/settings')} />
+    <SimpleStackHeader wallpaper={previewChoice} scrollEdge title={title} onBack={() => goBackGuarded(router, isBuddyMode ? '/' : '/settings')} />
     <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="settings.wallpaper.screen">
       <SettingsCardFill.Provider value={!backdropActive ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode, previewChoice.appearance)}>
         <SettingsGroup footer={buddyFooter}>

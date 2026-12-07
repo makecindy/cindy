@@ -1,6 +1,6 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
-import { companionWallpaperKey } from '@/theme/wallpaper';
+import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -57,6 +57,7 @@ export default function CompanionDirectMessages() {
   const { t, i18n } = useTranslation();
   const router = useRouter();
   const { colors } = useTheme();
+  const wallpaper = useWallpaper();
   const styles = useThemedStyles(makeStyles);
   const { user } = useAuth();
   const userId = user?.id ?? '';
@@ -100,7 +101,7 @@ export default function CompanionDirectMessages() {
   const messages = Array.isArray(thread?.messages) ? thread.messages : [];
   return <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.screen}>
       <WallpaperBackdrop />
-    <SimpleStackHeader scrollEdge title={viewer && peer ? `${viewer.name} ⇄ ${peer.name}` : t('devices.companions.messages')}
+    <SimpleStackHeader wallpaper={wallpaper} scrollEdge title={viewer && peer ? `${viewer.name} ⇄ ${peer.name}` : t('devices.companions.messages')}
       onBack={() => goBackGuarded(router)} />
     <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="companion.directThread"
       refreshControl={<RefreshControl refreshing={pulling} onRefresh={pullRefresh} tintColor={colors.textSecondary} />}>

@@ -3,13 +3,15 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ nativeHeaders: [] as Array<{ title: string; hasBack: boolean; hasRight: boolean }> }));
+const h = vi.hoisted(() => ({ mode: 'dark' as 'dark' | 'light', selected: 'none' as 'none' | 'custom', nativeHeaders: [] as Array<{ title: string; hasBack: boolean; hasRight: boolean }> }));
 
 vi.mock('react-native', async () => {
   const { createElement: el } = await import('react');
   return {
+    Platform: { OS: 'android', select: (p: any) => p.android ?? p.default },
+    Pressable: ({ children, testID }: any) => el('button', { 'data-testid': testID }, children),
     StyleSheet: { create: (styles: unknown) => styles },
-    View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
+    View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID, 'data-fill': Object.assign({}, ...[style].flat()).backgroundColor }, children),
     ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   };
 });
@@ -21,27 +23,36 @@ vi.mock('@/components/AppText', async () => {
   const { createElement: el } = await import('react');
   return { Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children) };
 });
-vi.mock('@/platform/chrome', () => ({
-  SimpleStackHeader: ({ title, onBack, right }: any) => {
-    h.nativeHeaders.push({ title, hasBack: Boolean(onBack), hasRight: Boolean(right) });
-    return null;
-  },
-  simpleScrollInsetProps: {},
-  simpleScrollScreenSafeAreaEdges: () => [],
-}));
+vi.mock('@/platform/chrome', async () => {
+  const chrome = await import('@/platform/chrome/SimpleStackHeader');
+  return { ...chrome, SimpleStackHeader: (props: React.ComponentProps<typeof chrome.SimpleStackHeader>) => {
+    h.nativeHeaders.push({ title: props.title, hasBack: Boolean(props.onBack), hasRight: Boolean(props.right) });
+    return <chrome.SimpleStackHeader {...props} />;
+  } };
+});
+vi.mock('lucide-react-native', () => ({ ChevronLeft: () => null, ImagePlus: () => null }));
+vi.mock('@/components/QuietSyncIndicator', () => ({ QuietSyncIndicator: () => null }));
+vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: () => {} }));
 vi.mock('@/platform/chrome/NativeChromeBackButton', async () => {
   const { createElement: el } = await import('react');
   return { NativeChromeBackButton: ({ testID, onPress }: any) => el('button', { 'data-testid': testID, onClick: onPress }) };
 });
-vi.mock('@/session/SettingsGroupRows', () => ({ SettingsCardFill: { Provider: ({ children }: any) => children } }));
+vi.mock('@/session/SettingsGroupRows', () => ({ SettingsCardFill: { Provider: ({ children }: any) => children }, SettingsGroup: () => null, ActionInfoRow: () => null, useSettingsRowStyles: () => ({}) }));
 vi.mock('@/session/SessionHeaderNativeControls', () => ({ SessionHeaderNativeBlur: () => null }));
 vi.mock('@/session/useOptionalHeaderHeight', () => ({ useOptionalHeaderHeight: () => 0 }));
-vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {}, mode: 'light' }), useThemedStyles: (fn: any) => fn({}) }));
+vi.mock('@/theme', async () => {
+  const tokens = await import('@/theme/tokens');
+  return { ...tokens, useTheme: () => ({ colors: tokens.palettes[h.mode], mode: h.mode }), useThemedStyles: (fn: any) => fn(tokens.palettes[h.mode]) };
+});
 vi.mock('@/theme/WallpaperBackdrop', async () => {
   const { createElement: el } = await import('react');
   return { WallpaperBackdrop: () => el('div', { 'data-testid': 'wallpaper' }) };
 });
-vi.mock('@/theme/wallpaper', () => ({ useAppWallpaper: () => ({ selected: 'none' }), wallpaperRaisedFill: () => undefined }));
+vi.mock('@/theme/wallpaper', async importOriginal => ({
+  ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useAppWallpaper: () => ({ selected: h.selected, appearance: { visibility: 100, blur: 0 } }),
+}));
+vi.mock('@/theme/useFocusedCompanionWallpaper', () => ({ useFocusedCompanionWallpaper: () => {} }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: vi.fn() }));
 vi.mock('@/voice-call/mobileVoiceCallStore', () => ({ useMobileVoiceFloatingTopInset: () => 0 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({}) }));
@@ -55,7 +66,7 @@ const byTestID = (id: string) => host.querySelector(`[data-testid="${id}"]`);
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  h.nativeHeaders = [];
+  h.nativeHeaders = []; h.selected = 'none';
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -73,6 +84,38 @@ const page = (
 );
 
 describe('SettingsSubpage', () => {
+  it.each(['dark', 'light'] as const)('keeps Android settings navigation readable in %s mode', async mode => {
+    const { wallpaperReadingFill } = await import('@/theme/wallpaper');
+    const { palettes } = await import('@/theme/tokens');
+    h.mode = mode;
+    for (const selected of ['custom', 'none'] as const) {
+      h.selected = selected;
+      for (const split of [true, false]) {
+        act(() => root.render(<SettingsPaneProvider value={split}>{React.cloneElement(page)}</SettingsPaneProvider>));
+        const title = byTestID('settings.voice.title')!;
+        const bar = split ? title.parentElement : byTestID('settings.voice.backButton')!.parentElement;
+        expect(bar?.contains(title)).toBe(true);
+        expect(bar?.getAttribute('data-fill')).toBe(selected === 'none' ? null :
+          wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
+      }
+    }
+  });
+
+  it('uses the current wallpaper picker preview for the Android back button and title', async () => {
+    const { WallpaperSettings } = await import('@/settings/WallpaperSettings');
+    const { wallpaperReadingFill } = await import('@/theme/wallpaper');
+    const { darkColors } = await import('@/theme/tokens');
+    h.mode = 'dark';
+    for (const selected of ['custom', 'none'] as const) {
+      h.selected = selected;
+      act(() => root.render(<WallpaperSettings />));
+      const bar = byTestID('screen.backButton')!.parentElement!;
+      expect(bar.textContent).toContain('settings.appearance.wallpaper.title');
+      expect(bar.getAttribute('data-fill')).toBe(selected === 'none' ? null :
+        wallpaperReadingFill(darkColors.surface, 'dark', { visibility: 100, blur: 0 }));
+    }
+  });
+
   it('renders a full page with the native header and its own wallpaper', () => {
     act(() => root.render(page));
     expect(h.nativeHeaders).toEqual([{ title: 'Voice', hasBack: true, hasRight: true }]);
