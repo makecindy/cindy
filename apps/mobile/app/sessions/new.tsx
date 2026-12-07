@@ -834,7 +834,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [invoke, recentWorkspaces, registeredProjects, selectedDeviceId, t]);
   const [workspaceQuery, setWorkspaceQuery] = useState('');
   const visibleWorkspaces = useMemo(
-    () => filterRecentWorkspaceOptions(recentWorkspaces, workspaceQuery, workspaceQuery.trim() ? undefined : 6),
+    () => filterRecentWorkspaceOptions(recentWorkspaces, workspaceQuery),
     [recentWorkspaces, workspaceQuery],
   );
   const workspaceCatalogPending = !registeredProjects.settled || !projectAliasesSettled;

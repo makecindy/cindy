@@ -176,10 +176,11 @@ export function useRemoteProjectAliasesState(
     }
     const reachable = JSON.parse(reachableKey) as string[];
     const settled =
-      state.owner === accountGeneration &&
-      reachable.every((id) => state.devices.has(id));
+      status !== 'online' ||
+      (state.owner === accountGeneration &&
+        reachable.every((id) => state.devices.has(id)));
     return { aliases, settled };
-  }, [state, accountGeneration, idsKey, reachableKey]);
+  }, [state, accountGeneration, idsKey, reachableKey, status]);
 }
 
 export function useRemoteProjectAliases(
