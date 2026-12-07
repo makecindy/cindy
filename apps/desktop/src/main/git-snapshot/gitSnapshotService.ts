@@ -437,8 +437,8 @@ export interface CreateShadowSavepointInput {
   /** Reject incomplete after-edit trees before publishing a completion record. */
   baselineSkippedFingerprints?: readonly SkippedFileFingerprint[];
   sessionId: string;
-  /** Commit label or a factory used after staging when diff context is needed. */
-  label: string | SnapshotLabelFactory;
+  /** Commit label or a factory over staged, repository-relative changed paths. */
+  label: string | ((changedPaths: readonly string[]) => string | Promise<string>);
   /** Trailer metadata; sessionId/branch/baseHead are filled in by the kernel. */
   meta: Omit<SnapshotMeta, 'sessionId' | 'branch' | 'baseHead'>;
   /**
@@ -711,7 +711,7 @@ export async function createShadowSavepoint(
               // Diff against the turn baseline, not HEAD: the worktree stays
               // dirty across turns now, so a HEAD-based diff would describe the
               // cumulative session delta instead of this turn's changes.
-              await collectStagedDiff(repoPath, commitPathspecs, extraEnv, input.skipIfTreeEquals, deadlineAtMs),
+              await collectStagedPaths(repoPath, commitPathspecs, extraEnv, input.skipIfTreeEquals, deadlineAtMs),
             ))
           : input.label;
       const [branch, baseHead, parent] = await commitMetaPromise;
@@ -1115,6 +1115,26 @@ function normalizeListSnapshotsMaxCount(maxCount: number | undefined): number {
     return DEFAULT_LIST_SNAPSHOTS_MAX_COUNT;
   }
   return Math.floor(maxCount);
+}
+
+async function collectStagedPaths(
+  repoPath: string,
+  pathspecs: readonly string[],
+  extraEnv: Record<string, string>,
+  diffBase?: string,
+  deadlineAtMs?: number,
+): Promise<string[]> {
+  const baseArgs = ['diff', '--cached', '--name-only', '-z', '--find-renames', ...(diffBase ? [diffBase] : [])];
+  const paths: string[] = [];
+  for (const chunk of chunkPathspecArgs(pathspecs)) {
+    // With -z, Git returns unquoted full paths; --name-only prints a rename's destination.
+    const stdout = await safeGitStdout([...baseArgs, '--', ...chunk], repoPath, extraEnv, deadlineAtMs);
+    for (const file of stdout.split('\0')) {
+      if (file) paths.push(file);
+    }
+  }
+  checkSnapshotCaptureDeadline(deadlineAtMs);
+  return paths;
 }
 
 async function collectStagedDiff(
