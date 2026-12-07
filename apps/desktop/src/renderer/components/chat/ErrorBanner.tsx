@@ -807,7 +807,7 @@ export function ErrorBanner({
                 : t('chat.errorBanner.switchClaudeSubscription')}
             </Button>
           )}
-          {isGatewayQuotaExhausted && onViewBalance && (
+          {isGatewayQuotaExhausted && !autoReviewQuotaExhausted && onViewBalance && (
             // 与「切换到 Claude.ai 并重试」同一档低打扰内联恢复动作:不弹窗、不抢焦点。
             <Button
               size="sm"
