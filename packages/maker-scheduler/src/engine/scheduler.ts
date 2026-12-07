@@ -529,6 +529,7 @@ export class Scheduler extends EventEmitter {
   private readonly silencedRuns = new Set<string>();
   private readonly residentEnsures = new Map<AbortController, ResidentEnsureRecord>();
   private readonly residentReleaseSettlements = new Set<Promise<void>>();
+  private readonly residentReleasePending = new Map<string, Set<Promise<void>>>();
   private readonly residentExecutorHolders = new Map<string, Schedule>();
   private readonly claimTeardownAbortedRunIds = new Set<string>();
 
@@ -649,6 +650,30 @@ export class Scheduler extends EventEmitter {
     return { ...input, workingDir: undefined, workspaceKind: 'dialogue' };
   }
 
+  private trackResidentReleasePending(scheduleId: string, release: Promise<void>): void {
+    let pending = this.residentReleasePending.get(scheduleId);
+    if (!pending) {
+      pending = new Set();
+      this.residentReleasePending.set(scheduleId, pending);
+    }
+    pending.add(release);
+    const forget = (): void => {
+      const current = this.residentReleasePending.get(scheduleId);
+      if (!current) return;
+      current.delete(release);
+      if (current.size === 0) this.residentReleasePending.delete(scheduleId);
+    };
+    void release.then(forget, forget);
+  }
+
+  private async awaitPendingResidentReleases(scheduleId: string): Promise<void> {
+    for (;;) {
+      const pending = this.residentReleasePending.get(scheduleId);
+      if (!pending || pending.size === 0) return;
+      await Promise.all([...pending].map((release) => release.catch(() => undefined)));
+    }
+  }
+
   private async ensureResidentExecutorForFire(
     schedule: Schedule,
     outerSignal: AbortSignal,
@@ -657,6 +682,10 @@ export class Scheduler extends EventEmitter {
     if (!this.runner.ensureResidentExecutor) {
       throw new Error('Resident executor is not ready: runner does not implement ensureResidentExecutor');
     }
+    if (this.stopRequested) {
+      throw new Error('Resident executor ensure rejected: scheduler stop has begun');
+    }
+    await this.awaitPendingResidentReleases(schedule.id);
     if (this.stopRequested) {
       throw new Error('Resident executor ensure rejected: scheduler stop has begun');
     }
@@ -806,6 +835,7 @@ export class Scheduler extends EventEmitter {
 
   private releaseResidentExecutorQuiet(schedule: Schedule): Promise<void> {
     const release = this.performResidentExecutorRelease(schedule);
+    this.trackResidentReleasePending(schedule.id, release);
     this.residentReleaseSettlements.add(release);
     const forget = (): void => {
       this.residentReleaseSettlements.delete(release);

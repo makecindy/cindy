@@ -12924,6 +12924,54 @@ describe('resident lifecycle (持续运行)', () => {
     expect(releaseCalls).toBeGreaterThan(baseline);
   });
 
+  it('r38 守卫：退役释放进行中的手动派发要等它落定，不启动即将被旧释放杀掉的替补', async () => {
+    const clock = new FakeClock();
+    let ensureCount = 0;
+    let releaseEntered!: () => void;
+    const releaseEnteredPromise = new Promise<void>((resolve) => {
+      releaseEntered = resolve;
+    });
+    let finishRelease!: () => void;
+    const releaseGate = new Promise<void>((resolve) => {
+      finishRelease = resolve;
+    });
+    let releaseStarted = false;
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: async () => {
+        ensureCount += 1;
+      },
+      releaseResidentExecutor: async () => {
+        if (releaseStarted) return;
+        releaseStarted = true;
+        releaseEntered();
+        await releaseGate;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r38b' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create({
+      ...residentInput,
+      recurring: true,
+      expireAt: clock.now() + 10_000,
+    });
+    await tickOnce(h, clock);
+    const ensuresAfterFirstFire = ensureCount;
+    clock.advance(10_001);
+    await tickOnce(h, clock);
+    await releaseEnteredPromise;
+    const ensuresAtRelease = ensureCount;
+    const manual = h.scheduler.runNow(s.id).catch(() => undefined);
+    await yieldUntil(() => false, 120);
+    expect(ensureCount).toBe(ensuresAtRelease);
+    finishRelease();
+    await manual;
+    await yieldUntil(() => ensureCount > ensuresAtRelease, 400);
+    expect(ensuresAfterFirstFire).toBeGreaterThan(0);
+    expect(ensureCount).toBeGreaterThan(ensuresAtRelease);
+    await h.scheduler.stop();
+  });
+
   it('r32 守卫：过期收口不得抢走手动强投正在使用的执行体', async () => {
     const clock = new FakeClock();
     const order: string[] = [];
