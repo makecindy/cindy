@@ -123,6 +123,8 @@ vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
+  isDataOwnerPushCurrent: () => true,
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
 }));

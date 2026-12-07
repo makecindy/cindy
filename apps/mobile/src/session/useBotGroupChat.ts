@@ -199,11 +199,14 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   /** Run a group action; rejects with the host's error (see `botGroupErrorCode`). */
   const act = useCallback(async (actionId: BotGroupRemoteActionId, input?: Record<string, unknown>): Promise<RemoteActionInvokeResponse> => {
     if (actionId === 'mask' && input?.action && !BOT_GROUP_PERSONAL_REPLIES_ENABLED) throw new Error('UNSUPPORTED_OPERATION');
+    const owner = getMobileAuthOwner();
+    const mentionRead = actionId === 'mask-mentions' && Array.isArray(input?.readIds);
+    const current = () => isMobileAuthOwnerCurrent(owner) && (mentionRead || identityRef.current === identity);
     try {
       await openLink(host.deviceId);
-      if (identityRef.current !== identity) throw new Error('OWNER_CHANGED');
+      if (!current()) throw new Error('OWNER_CHANGED');
       const receipt = await invokeRemoteResourceAction(<T,>(deviceId: string, channel: string, args?: unknown[]) =>
-        invoke<T>(deviceId, channel, args, { preSend: () => { if (identityRef.current !== identity) throw new Error('OWNER_CHANGED'); } }), host, {
+        invoke<T>(deviceId, channel, args, { preSend: () => { if (!current()) throw new Error('OWNER_CHANGED'); } }), host, {
         collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
         actionId,
         resourceRef: botGroupResourceRef(groupId),

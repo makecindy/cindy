@@ -896,7 +896,7 @@ it.each(['group', 'direct'])('preserves explicit self only in groups and exclude
   await act(async () => { await send({ text: 'hello', clientId: 'broadcast-only', mentions: { all: true, botIds: [] } }); });
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/messages`, expect.objectContaining({ method: 'POST', body: { operationId: 'broadcast-only', content: [{ type: 'text', text: 'hello' }], mentions: [other] } }));
 });
-it('imports read_seq and acknowledges only displayed incoming messages with their exact sequences', async () => {
+it.each([false, true])('acknowledges only displayed incoming messages with exact sequences (offline: %s)', async offline => {
   await clearRemoteResourceCache();
   const first = '9007199254740992', second = '9007199254740993';
   const messages = [first, second].map((seq, index) => ({ id: `00000000-0000-4000-8000-${String(index + 20).padStart(12, '0')}`, seq, authorId: id,
@@ -904,7 +904,10 @@ it('imports read_seq and acknowledges only displayed incoming messages with thei
     createdAt: '2026-10-09T10:00:00.123Z', deleted: false, threadRootId: null }));
   const original = h.auth.apiFetch.getMockImplementation()!;
   h.auth.apiFetch.mockImplementation(async (path, options) => {
-    if (path.endsWith('/read')) return { readSeq: options.body.readSeq };
+    if (path.endsWith('/read')) {
+      if (offline) throw Object.assign(new Error('SERVICE_UNAVAILABLE'), { status: 503 });
+      return { readSeq: options.body.readSeq };
+    }
     if (path.includes('/messages?')) return messages;
     const value = await original(path, options);
     return path.endsWith('/snapshot') ? { ...value, messages, cursor: second, reads: [{ thread_key: 'main', read_seq: first }] } : value;
@@ -919,7 +922,7 @@ it('imports read_seq and acknowledges only displayed incoming messages with thei
   await act(async () => { await chat.markRead!([messages[0].id, messages[1].id]); });
   expect(unread()).toBe(false);
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/read`, expect.objectContaining({
-    method: 'POST', body: { operationId: `read-main:${second}`, readSeq: second },
+    method: 'POST', body: { operationId: `read-main:${id}:${second}`, readSeq: second },
   }));
   await act(async () => { await chat.markRead!([messages[0].id, messages[1].id]); });
   expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/read'))).toHaveLength(1);

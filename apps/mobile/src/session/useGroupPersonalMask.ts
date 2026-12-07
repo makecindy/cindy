@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import { useIsFocused } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, type ChatMaskAction, type ChatMaskMention, type ChatMaskOriginal, type ChatMaskSettings, type ChatMaskState, type BotGroupRemoteActionId } from '@cindy/maker-shared/botGroupChat';
-import { createOptimisticMentionReadStore, type MentionReadSendResult } from '@cindy/maker-shared/optimistic-read-state';
+import { createOptimisticMentionReadStore, type MentionReadBatch, type MentionReadSendResult } from '@cindy/maker-shared/optimistic-read-state';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { THREAD_BACKFILL_MAX_MESSAGES, type ChatMessage } from '@/chat/chatServerClient';
 import { useChatClient } from '@/chat/useChatServer';
@@ -14,6 +14,38 @@ const mobileMentionReads = createOptimisticMentionReadStore({
   current: () => getMobileAuthOwner(),
   isCurrent: owner => isMobileAuthOwnerCurrent(owner),
 });
+const pendingMentionSenders = new Map<string, (batch: MentionReadBatch) => Promise<MentionReadSendResult>>();
+let stopMentionRecovery: (() => void) | undefined;
+
+function trackMobileMentionRecovery(key: string, send: (batch: MentionReadBatch) => Promise<MentionReadSendResult>): void {
+  if (!mobileMentionReads.hasPending(key)) return;
+  pendingMentionSenders.set(key, send);
+  if (stopMentionRecovery) return;
+  const replay = () => {
+    for (const [roomKey, sender] of pendingMentionSenders) void mobileMentionReads.flush(roomKey, sender);
+  };
+  const prune = mobileMentionReads.subscribe(() => {
+    for (const roomKey of pendingMentionSenders.keys()) {
+      if (!mobileMentionReads.hasPending(roomKey)) pendingMentionSenders.delete(roomKey);
+    }
+    if (pendingMentionSenders.size === 0) stopMentionRecovery?.();
+  });
+  const app = AppState.addEventListener('change', value => { if (value === 'active') replay(); });
+  let network: { remove(): void } | undefined;
+  const stop = () => {
+    app.remove();
+    network?.remove();
+    prune();
+    stopMentionRecovery = undefined;
+  };
+  stopMentionRecovery = stop;
+  void import('expo-network').then(({ addNetworkStateListener }) => {
+    if (stopMentionRecovery !== stop) return;
+    network = addNetworkStateListener(state => {
+      if (state.isConnected && state.isInternetReachable !== false) replay();
+    });
+  }).catch(() => undefined);
+}
 subscribeMobileAuthOwner(() => {
   mobileMentionReads.reset();
 });
@@ -241,18 +273,30 @@ export function useGroupPersonalMask(groupId: string, deviceId: string, enabled:
     if (!current()) return;
     const generation = authority.current;
     const valid = () => current() && generation === authority.current;
+    const owner = getMobileAuthOwner();
+    const remote = deps.current.act;
+    const send = async (batch: MentionReadBatch): Promise<MentionReadSendResult> => {
+      if (!isMobileAuthOwnerCurrent(owner)) return 'drop';
+      try {
+        if (deviceId) {
+          const response = await remote('mask-mentions', { readIds: batch.readIds, operationId: batch.operationId }) as { result?: unknown };
+          if (!response.result) throw new Error('INVALID_MASK_RESPONSE');
+        } else {
+          await api.writeMaskMentionRead(groupId, batch);
+        }
+        return 'ok';
+      } catch (error) {
+        return classifyMobileMentionReadError(error);
+      }
+    };
+    trackMobileMentionRecovery(key, send);
     const deliveredIds: string[] = [];
     const outcome = await mobileMentionReads.flush(key, async batch => {
-      if (!api.current()) return 'drop';
-      if (!valid()) return 'retry';
-      try {
-        await call('mask-mentions', { readIds: batch.readIds, operationId: batch.operationId });
-        deliveredIds.push(...batch.readIds);
-        return 'ok';
-      } catch (e) {
-        return classifyMobileMentionReadError(e);
-      }
+      const result = await send(batch);
+      if (result === 'ok') deliveredIds.push(...batch.readIds);
+      return result;
     }, { includeFailed });
+    trackMobileMentionRecovery(key, send);
     if (!valid()) return;
     if (deliveredIds.length > 0) {
       const done = new Set(deliveredIds);
@@ -260,7 +304,7 @@ export function useGroupPersonalMask(groupId: string, deviceId: string, enabled:
     }
     if (outcome.permanentFailure) setError(true);
     else setError(failed.current.size > 0);
-  }, [api, call, current, key]);
+  }, [api, current, deviceId, groupId, key]);
   flushMentionReadsRef.current = flushMentionReads;
   const markRead = useCallback((ids: string[]) => {
     if (!current() || !ids.length) return;

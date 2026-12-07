@@ -23,9 +23,43 @@ const desktopMentionReads = createOptimisticMentionReadStore({
   current: () => getDataOwnerGeneration(),
   isCurrent: owner => isDataOwnerGenerationCurrent(owner),
 });
-subscribeDataOwnerGeneration(() => {
-  desktopMentionReads.reset();
-});
+const pendingMentionRooms = new Set<string>();
+let stopMentionRecovery: (() => void) | undefined;
+
+async function sendDesktopMentionRead(groupId: string, batch: { readIds: string[]; operationId: string }) {
+  const send = window.electronAPI?.maker?.chatServer?.mentions;
+  return send?.({ groupId, ...batch });
+}
+
+function trackDesktopMentionRecovery(groupId: string): void {
+  if (!desktopMentionReads.hasPending(groupId)) return;
+  pendingMentionRooms.add(groupId);
+  if (stopMentionRecovery) return;
+  const replay = () => {
+    for (const roomId of pendingMentionRooms) {
+      void desktopMentionReads.flush(roomId, async batch => {
+        const result = await sendDesktopMentionRead(roomId, batch);
+        return !result ? 'retry' : result.ok ? 'ok' : classifyDesktopMentionReadError(result.errorCode);
+      });
+    }
+  };
+  const prune = desktopMentionReads.subscribe(() => {
+    for (const roomId of pendingMentionRooms) {
+      if (!desktopMentionReads.hasPending(roomId)) pendingMentionRooms.delete(roomId);
+    }
+    if (pendingMentionRooms.size === 0) stopMentionRecovery?.();
+  });
+  const stopOwner = subscribeDataOwnerGeneration(desktopMentionReads.reset);
+  window.addEventListener('online', replay);
+  window.addEventListener('focus', replay);
+  stopMentionRecovery = () => {
+    window.removeEventListener('online', replay);
+    window.removeEventListener('focus', replay);
+    prune();
+    stopOwner();
+    stopMentionRecovery = undefined;
+  };
+}
 function classifyDesktopMentionReadError(errorCode: string): MentionReadSendResult {
   if (MASK_TERMINAL_READ_ERRORS.has(errorCode) || errorCode === 'FORBIDDEN' || errorCode === 'PERMISSION_DENIED' || errorCode === 'NOT_FOUND') return 'drop';
   if (MASK_TRANSIENT_MENTION_READ_ERRORS.has(errorCode) || errorCode.startsWith('ERR_')) return 'retry';
@@ -189,7 +223,7 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
   const [mentions,setMentions]=useState<ChatMaskMention[]>([]);
   const mentionReadVersion = useSyncExternalStore(desktopMentionReads.subscribe, desktopMentionReads.getVersion, desktopMentionReads.getVersion);
   const [saving,setSaving]=useState(false), [error,setError]=useState(false), [connectionLost,setConnectionLost]=useState(false);
-  const [readFailed, setReadFailed] = useState(() => desktopMentionReads.hasPermanentFailure(groupId));
+  const readFailed = desktopMentionReads.hasPermanentFailure(groupId);
   const alive=useRef(true), version=useRef(0), authority=useRef(0), busy=useRef(false), pending=useRef(false);
   const readerRef = useRef<ReturnType<typeof createGroupMaskReader> | null>(null);
   const stateRef=useRef(state); stateRef.current=state;
@@ -217,7 +251,6 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
         if ('mentionError' in snapshot) throw snapshot.mentionError;
         desktopMentionReads.reconcile(groupId, snapshot.mentions, readVersion);
         setMentions(snapshot.mentions);
-        setReadFailed(desktopMentionReads.hasPermanentFailure(groupId));
         setError(failed.current.size > 0 || desktopMentionReads.hasPermanentFailure(groupId));
         setConnectionLost(false);
         if (desktopMentionReads.hasPending(groupId)) flushMentionReadsRef.current(false);
@@ -225,7 +258,7 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
     } catch (e) {
       if (current()) {
         if (e instanceof Error && ['CONVERSATION_NOT_FOUND', 'OWNER_CHANGED', 'HUMAN_REQUIRED', 'UNSUPPORTED_OPERATION'].includes(e.message)) {
-          authority.current++; failed.current.clear(); operations.current.clear(); desktopMentionReads.forgetGroup(groupId); stateRef.current=null; setState(null); setMentions([]); setReadFailed(false); setDrafts(new Map());
+          authority.current++; failed.current.clear(); operations.current.clear(); desktopMentionReads.forgetGroup(groupId); stateRef.current=null; setState(null); setMentions([]); setDrafts(new Map());
         } else { setError(true); setConnectionLost(true); }
       }
     }
@@ -299,11 +332,8 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
         let latestMentions: ChatMaskMention[] | undefined;
         const outcome = await desktopMentionReads.flush(groupId, async batch => {
           if (!alive.current || !isDataOwnerGenerationCurrent(owner) || generation !== authority.current) return 'retry';
-          const result = await window.electronAPI.maker.chatServer.mentions!({
-            groupId,
-            readIds: batch.readIds,
-            operationId: batch.operationId,
-          });
+          const result = await sendDesktopMentionRead(groupId, batch);
+          if (!result) return 'retry';
           if (result.ok) {
             deliveredIds.push(...batch.readIds);
             latestMentions = result.mentions;
@@ -320,25 +350,16 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
             return base.filter(m => !done.has(m.messageId));
           });
         }
-        setReadFailed(outcome.permanentFailure);
         setError(failed.current.size > 0 || outcome.permanentFailure);
         if (deliveredIds.length > 0 && latestHasMore) void reload();
       } finally {
+        trackDesktopMentionRecovery(groupId);
         if (alive.current) setSaving(false);
       }
     };
     queue.current = queue.current.then(run, run);
   }, [groupId, reload]);
   flushMentionReadsRef.current = flushMentionReads;
-  useEffect(() => {
-    const replay = () => { if (desktopMentionReads.hasPending(groupId)) flushMentionReads(false); };
-    window.addEventListener('online', replay);
-    window.addEventListener('focus', replay);
-    return () => {
-      window.removeEventListener('online', replay);
-      window.removeEventListener('focus', replay);
-    };
-  }, [groupId, flushMentionReads]);
   const visibleMentions = useMemo(
     () => desktopMentionReads.filterUnread(groupId, mentions),
     [groupId, mentions, mentionReadVersion],
@@ -348,6 +369,7 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
     if (!ids.length) return;
     // Immediately mark read locally before the request settles; transient errors replay on reconnect.
     desktopMentionReads.acknowledge(groupId, ids, () => crypto.randomUUID());
+    trackDesktopMentionRecovery(groupId);
     flushMentionReads(false);
   }, [visibleMentions, groupId, flushMentionReads]);
   const retryRead = useCallback(() => {

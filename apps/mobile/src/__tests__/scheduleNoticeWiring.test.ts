@@ -11,6 +11,7 @@ import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting, sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import { markSessionScheduleRunsRead } from '@/session/scheduleRunRead';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 
 // Keep the historical session-bound/visibility regression, but execute the
 // production focus-effect expression and real mark-read orchestration instead
@@ -52,6 +53,7 @@ it.each(['binding-event', 'history-ready', 'app-active'] as const)(
     const setScheduleFailure = vi.fn();
     const stable = { useCallback, useFocusEffect, maker, withTransientRemoteRetry,
       sessionMayHaveScheduleRuns, markSessionScheduleRunsRead, setScheduleFailure,
+      getMobileAuthOwner, isMobileAuthOwnerCurrent,
       deviceId: 'notice-device', sessionId: 'task', connectionEpoch: 1, invoke: vi.fn(),
       sessionSourceForSchedule: 'desktop', scheduleNoticeSource: 'owner/notice-device/task',
       messageScreenFocusedRef: { current: true }, messageAppActiveRef: { current: true },

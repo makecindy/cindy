@@ -490,11 +490,12 @@ function commitOptimisticGroupUnread(
 ): (ok: boolean) => void {
   ensureOwner();
   const capturedOwner = owner;
-  patchBotGroupDetailRead(groupId, { ...detailPatch, serverUnread });
+  const revertDetail = patchBotGroupDetailRead(groupId, { ...detailPatch, serverUnread });
+  const settleDetail = (ok: boolean) => { if (!ok) revertDetail(); };
   const index = snapshot.groups.findIndex(group => group.id === groupId);
-  if (index < 0) return () => {};
+  if (index < 0) return settleDetail;
   const current = snapshot.groups[index]!;
-  if (!current.serverUnread) return () => {};
+  if (!current.serverUnread) return settleDetail;
   const previousUnread = current.serverUnread;
   optimisticReadEpoch += 1;
   const guard: OptimisticGroupReadGuard = {
@@ -515,6 +516,7 @@ function commitOptimisticGroupUnread(
     persistList();
   }
   return (ok: boolean) => {
+    settleDetail(ok);
     if (!isDataOwnerGenerationCurrent(capturedOwner) || optimisticReadGuards.get(groupId) !== guard) return;
     if (ok) {
       guard.pending = false;

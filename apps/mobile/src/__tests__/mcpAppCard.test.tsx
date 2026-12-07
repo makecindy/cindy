@@ -1010,7 +1010,7 @@ it.each([undefined, 'document-load'] as const)('uses the bound native Session re
 // Review P1, unit: the real mobile page issues the passive receipt, with
 // foreground and View identity changing between document load and that receipt.
 // A named provider must not add an identity row under the native task header.
-it('marks a loaded static Session only in the foreground and fences its released View', async () => {
+it.each([false, true])('marks a loaded static Session and preserves its eligible receipt (background during retry: %s)', async backgroundDuringRetry => {
   state.invoke.mockImplementation(async (_device, _channel, [id, input]) => {
     if (input.op === 'open-session') return id === 'static'
       ? { ...doc, viewId: id, readyWhen: 'document-load' } : { ...doc, viewId: id };
@@ -1032,9 +1032,16 @@ it('marks a loaded static Session only in the foreground and fences its released
   expect(state.maker.clearSessionAttention).not.toHaveBeenCalled();
   await act(async () => changeAppState('active'));
   await act(async () => load());
+  if (backgroundDuringRetry) state.maker.clearSessionAttention.mockRejectedValueOnce(new Error('DEVICE_LINK_TIMEOUT'));
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
   expect(container.textContent).not.toContain('Provider identity');
+  if (backgroundDuringRetry) {
+    await act(async () => changeAppState('background'));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(state.maker.clearSessionAttention.mock.calls).toEqual([['static', 'passive'], ['static', 'passive']]);
+    return;
+  }
 
   const oldMessage = state.props.onMessage;
   const oldKey = state.prepare.mock.calls.at(-1)![1];

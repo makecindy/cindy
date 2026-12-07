@@ -40,8 +40,9 @@ export function patchBotGroupDetailRead(
     serverUnread?: { count: number; mentioned: boolean };
     clearedThreadRootId?: string;
   },
-): void {
+): () => void {
   const owner = getDataOwnerGeneration();
+  const restore: Array<() => void> = [];
   const ownerPrefix = JSON.stringify([owner.dataOwnerId, owner.generation]).slice(0, -1) + ',';
   for (const [key, entry] of entries) {
     if (!key.startsWith(ownerPrefix)) continue;
@@ -86,8 +87,16 @@ export function patchBotGroupDetailRead(
         };
       }
     }
-    if (next !== group) entry.group = next;
+    if (next !== group) {
+      entry.group = next;
+      restore.push(() => {
+        if (entries.get(key) === entry && entry.group === next) entry.group = group;
+      });
+    }
   }
+  return () => {
+    if (isDataOwnerGenerationCurrent(owner)) for (const rollback of restore) rollback();
+  };
 }
 
 function applyChange(payload: BotGroupChangedPayload) {

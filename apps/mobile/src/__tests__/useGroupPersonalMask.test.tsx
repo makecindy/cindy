@@ -7,13 +7,20 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import type { ChatMaskState } from '@cindy/maker-shared/botGroupChat';
 
-const h = vi.hoisted(() => ({ client: { mask: vi.fn(), maskMentions: vi.fn() }, online: true }));
+const h = vi.hoisted(() => ({ client: { mask: vi.fn(), maskMentions: vi.fn() }, online: true,
+  network: null as ((state: { isConnected: boolean }) => void) | null }));
+vi.mock('expo-network', () => ({ addNetworkStateListener(listener: typeof h.network) {
+  h.network = listener;
+  return { remove() { h.network = null; } };
+} }));
 vi.mock('react-native', () => ({ AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } }));
 vi.mock('expo-router', () => ({ useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ getPresenceAvailability: () => h.online }) }));
 vi.mock('@/chat/useChatServer', () => {
-  const api = { owner: 'owner', current: () => true, client: h.client };
+  const api = { owner: 'owner', current: () => true, client: h.client,
+    writeMaskMentionRead: (room: string, batch: { readIds: string[]; operationId: string }) =>
+      h.client.maskMentions(room, undefined, batch.readIds, batch.operationId, false) };
   return { useChatClient: () => api };
 });
 import { resetMobileMentionReadStoreForTests, useGroupPersonalMask } from '@/session/useGroupPersonalMask';
@@ -184,7 +191,7 @@ it('loads and acknowledges mentions without fetching personal settings while pau
   expect(h.client.mask).not.toHaveBeenCalled();
 });
 
-it('optimistically hides mentions on transient NETWORK_ERROR and replays with the same operationId on recovery', async () => {
+it.each([false, true])('replays the same mention receipt on recovery (left room: %s)', async leftRoom => {
   let offline = true;
   let unread = true;
   h.client.maskMentions.mockImplementation(async (_room, _before, readIds) => {
@@ -205,9 +212,13 @@ it('optimistically hides mentions on transient NETWORK_ERROR and replays with th
   expect(result.mentions).toEqual([]);
   expect(result.error).toBe(false);
 
-  // Network recovers -> reload() succeeds and automatically replays the exact same operationId.
+  if (leftRoom) {
+    await vi.waitFor(() => expect(h.network).not.toBeNull());
+    await act(async () => root?.unmount());
+    root = undefined;
+  }
   offline = false;
-  await act(async () => { await result.reload(); });
+  await act(async () => { if (leftRoom) h.network?.({ isConnected: true }); else await result.reload(); });
   const writes = h.client.maskMentions.mock.calls.filter(call => call[2]);
   expect(writes).toHaveLength(2);
   expect(writes[1]![2]).toEqual(['offline-q']);

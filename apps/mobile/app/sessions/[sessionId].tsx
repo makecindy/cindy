@@ -2751,6 +2751,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     false,
   );
   const lastAckKeyRef = useRef<string | null>(null);
+  const permanentReadFailureRef = useRef<{ owner: ReturnType<typeof getMobileAuthOwner>; key: string; epoch: number } | null>(null);
   const sessionResourceCards = useSessionResourceCards(
     deviceId, deviceName, sessionId, currentSession?.source, remoteSessionRunning,
   );
@@ -2821,6 +2822,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const ackKey = `${deviceId}:${sessionId}:${connectionEpoch}`;
       if (!liveAttention && lastAckKeyRef.current === ackKey) return undefined;
       const owner = getMobileAuthOwner();
+      const incomingEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0;
+      const permanent = permanentReadFailureRef.current;
+      if (permanent?.key === ackKey && permanent.epoch === incomingEpoch && isMobileAuthOwnerCurrent(permanent.owner)) return undefined;
       const timer = setTimeout(() => {
         if (!isMobileAuthOwnerCurrent(owner)) return;
         // 门槛代号快照:退避重试期间 liveAttention 上升沿会递增代号——旧回执不得在
@@ -2836,7 +2840,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (!isMobileAuthOwnerCurrent(owner)) {
             throw new Error('OWNER_CHANGED');
           }
-          if (readAckGateGenRef.current !== gateGenAtFire) {
+          if (readAckGateGenRef.current !== gateGenAtFire
+            || (remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0) !== optimistic.incomingEpoch) {
             throw new Error('RECEIPT_SUPERSEDED');
           }
           return maker.clearSessionAttention(sessionId, 'explicit');
@@ -2859,6 +2864,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               }
               return;
             }
+            permanentReadFailureRef.current = { owner, key: ackKey, epoch: optimistic.incomingEpoch };
             if (optimistic.cleared && !isWorktreeChannelNotAllowedError(err)) {
               remoteSessionStore.revertOptimisticSessionAttention?.(sessionId, optimistic.incomingEpoch, optimistic.previous);
             }

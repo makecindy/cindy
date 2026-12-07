@@ -2495,7 +2495,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const readExecutions = () => request<Execution[]>(`/conversations/${roomId}/executions`);
     const executionsRead = direct || previous || knownInactive ? undefined : readExecutions();
     for (const read of [messagesRead, executionsRead]) read?.catch(() => undefined);
-    const s = shownSnapshot(withOptimisticReads(roomId, initialSnapshot ?? await snapshotRead));
+    const s = shownSnapshot(initialSnapshot ?? await snapshotRead);
     if (optimisticReads.hasPending(roomId)) void flushOptimisticReads(roomId);
     const inactive = isInactiveRoom(s.room);
     if (!direct && s.room.archived === false && !s.room.dissolved_at
@@ -2657,7 +2657,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const rowQuery = new URLSearchParams({ limit: '20' });
       mainChat = await mainChatForRow(roomId, s, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
     }
-    const projected = groupProjection.summary(s, direct, groupCapabilities(), mainChat);
+    const readSnapshot = withOptimisticReads(roomId, s);
+    const projected = groupProjection.summary(readSnapshot, direct, groupCapabilities(), mainChat);
     // The snapshot's list is server-authoritative, but a server that has the group's Cindy may still
     // omit it (mixed replicas / staged rollout). That group still needs a computer: start from the
     // server's list, or from this one, so the choice never becomes a dead end.
@@ -2677,7 +2678,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       ...(singleSpeaker ? { autoContinue: workspace?.autoContinue === true } : {}), speakingBotIds: speakers.map(s => s.botId), planningBotId: planning.get(roomId)?.botId ?? null, openPlan: open ? { id: open.id, status: open.status, currentStep: open.currentStep, stepCount: open.steps.length, currentBotName: open.steps[open.currentStep ?? 0]?.botName ?? null, currentStepStatus: open.steps[open.currentStep ?? 0]?.status ?? null, ...(open.kind ? { kind: open.kind } : {}) } : null,
       ...(metadataRetryAt ? { metadataRetryAt } : {}),
       messages, ...(!summaryOnly ? hiddenNoticePageBoundary(fullPage, page.length) : {}), ...(projection ? { historyRevision: projection.generation, messageUpdates } : {}), executionFailures, ...(threadShareUpdates && Object.keys(threadShareUpdates).length ? { threadShareUpdates } : {}),
-      ...(shares ? { threadShareVersion: shares.version } : {}), ...(threadList ? { threads: threadList } : {}), ...(threadsSyncing ? { threadsSyncing: true } : {}), ...(threadsReady ? { threadsReady: true } : {}), ...(!summaryOnly ? groupProjection.readPosition(s) : {}), ...(o.afterSequence !== undefined ? { forwardCursor: fullPage.length === (o.limit ?? 100) ? fullPage.at(-1)!.seq : null } : {}),
+      ...(shares ? { threadShareVersion: shares.version } : {}), ...(threadList ? { threads: threadList } : {}), ...(threadsSyncing ? { threadsSyncing: true } : {}), ...(threadsReady ? { threadsReady: true } : {}), ...(!summaryOnly ? groupProjection.readPosition(readSnapshot) : {}), ...(o.afterSequence !== undefined ? { forwardCursor: fullPage.length === (o.limit ?? 100) ? fullPage.at(-1)!.seq : null } : {}),
       hasMoreBefore: fullPage.length === (o.limit ?? 100), plans,
       ...(assistantDeviceWaits.length ? { assistantDeviceWaits } : {}),
       round: { canStop: !!deciding || serverPlans.some(p => canStopBotGroupPlan(p, selfId, (bot, requester) => mayStopWork(s.members, bot, requester)) && ['proposed', 'running', 'waiting'].includes(p.status)) || groupWork.some(e => ['queued', 'running', 'needs_input'].includes(e.status)

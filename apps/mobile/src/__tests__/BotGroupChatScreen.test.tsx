@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type BotGroupRemoteChatData, type ChatMaskState } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupView, chatRoomRow, createChatServerClient, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
+import { chatGroupView, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -987,11 +987,8 @@ describe('group timeline', () => {
         members: [], cursor: '2', messages: [rootMessage, notice], reads: [
           { thread_key: 'main', read_seq: '1' }, ...(thread ? [{ thread_key: rootId, read_seq: '1', following: true }] : []),
         ] } };
-    const unread = () => chatRoomRow(page.snapshot.room, page.snapshot, selfId).chatUnread?.count;
-    expect(unread()).toBe(1);
-    const request = vi.fn().mockResolvedValue({ readSeq: '2' });
-    const client = createChatServerClient(request);
-    h.chat = { ...h.chat, server: true, markRead: (ids: string[]) => client.markRead(roomId, page, ids),
+    const markRead = vi.fn();
+    h.chat = { ...h.chat, server: true, markRead,
       state: { kind: 'ready', group: chatGroupView(page, selfId) } };
     await act(async () => root.render(el(BotGroupChatScreen, { deviceId: '', deviceName: '', groupId: roomId,
       threadRootId: page.threadRootId })));
@@ -1001,14 +998,10 @@ describe('group timeline', () => {
       h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
       h.scroll.onContentSizeChange(400, 2000);
     });
-    expect(request).not.toHaveBeenCalled();
-    expect(unread()).toBe(1);
+    expect(markRead).not.toHaveBeenCalled();
     await act(async () => h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 1500 },
       contentSize: { height: 2000 }, layoutMeasurement: { height: 500 } } }));
-    expect(request).toHaveBeenCalledWith(`/conversations/${roomId}/read`, 'POST', {
-      operationId: `read-${thread ? rootId : 'main'}:2`, readSeq: '2', ...(thread ? { threadRootId: rootId } : {}),
-    });
-    expect(unread()).toBe(0);
+    expect(markRead).toHaveBeenCalledWith(expect.arrayContaining([noticeId]));
   });
 
   it('returns from history without new messages and resumes following the tail', async () => {

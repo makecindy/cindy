@@ -6,6 +6,7 @@ import { i18n } from '@/i18n';
 import { projectScheduleEvent } from '@cindy/maker-shared/schedule-events';
 import { applyRemoteScheduleTimingsToIndex, type RemoteScheduleTimingPatch } from '@/scheduler/remoteScheduleEvents';
 import { replaceSessionScheduleIndexEntries } from '@/session/scheduleIndex';
+import { reconcileMobileScheduleUnreadRuns } from '@/session/remoteReadReplay';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeConnectionFeedback } from '@/components/connectionBannerVisibility';
@@ -1120,11 +1121,12 @@ describe('Home list sync wiring', () => {
       homeSyncGenerationByDeviceRef: { current: new Map([['dev', 1]]) },
       screenFocusedRef: { current: true }, AppState: { currentState: 'active' },
       markHomeScheduleIndexDirty: () => 1, homeScheduleIndexDirtyRef: { current: new Map() },
+      refreshDeviceScheduleIndexRef: { current: null },
       isCurrentHomeSyncTarget: () => true, getScheduleIndexInvalidationVersion: () => 0,
       homeDeviceSyncLimiterRef: { current: { run: (task: () => Promise<unknown>) => task() } },
       loadDeviceSessionScheduleIndex: () => load, invoke: vi.fn(),
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
-      applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries,
+      applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
       setScheduleIndex: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
     };
     const run = new Function(...Object.keys(bindings), code + '; return refreshDeviceScheduleIndex;')(...Object.values(bindings));

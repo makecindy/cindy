@@ -25,6 +25,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: ()
 vi.mock('@/components/ui/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/lib/sessionsBus', () => ({ onPatch: () => h.offLocal }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => 1,
   isDataOwnerGenerationCurrent: () => true,
   isDataOwnerPushCurrent: () => true,

@@ -469,7 +469,7 @@ describe('chat interaction controls', () => {
     expect(writes[1]![0]).toMatchObject({ readIds: ['question'], operationId: writes[0]![0].operationId });
     expect(mocks.mask).not.toHaveBeenCalled();
   });
-  it('optimistically hides mentions on transient NETWORK_ERROR and replays with the same operationId when network recovers', async () => {
+  it.each([false, true])('replays the same mention receipt on recovery (left room: %s)', async leftRoom => {
     const mention = { messageId: 'offline-mention', sequence: '1', authorName: 'Peer', text: 'Check offline' };
     let unread = true;
     let offline = true;
@@ -486,7 +486,7 @@ describe('chat interaction controls', () => {
         mentions={history?.unreadMentions} saving={history?.saving}
         onReadMentions={() => history?.markMentionsRead()} onRetryMentionRead={history?.retryRead} />;
     }
-    render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
+    const view = render(<GroupMaskProvider groupId="room"><Inbox /></GroupMaskProvider>);
     fireEvent.click(await screen.findByTestId('group-attention-hint'));
     const readsBeforeMark = mocks.mentions.mock.calls.filter(([input]) => !input.readIds).length;
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.mask.catchup.markAll' }));
@@ -495,7 +495,7 @@ describe('chat interaction controls', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     expect(mocks.mentions.mock.calls.filter(([input]) => !input.readIds)).toHaveLength(readsBeforeMark);
 
-    // Network recovers -> window 'online' replays the exact same operationId automatically.
+    if (leftRoom) view.unmount();
     offline = false;
     await act(async () => { window.dispatchEvent(new Event('online')); });
     await waitFor(() => expect(mocks.mentions.mock.calls.filter(([input]) => input.readIds)).toHaveLength(2));

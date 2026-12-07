@@ -334,6 +334,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
    */
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const groupRef = useRef(group);
+  groupRef.current = group;
   const read = useCallback(async (before?: number, rereadOnly = false, onAccepted?: () => void) => {
     if (!visibleRef.current || !aliveRef.current) return;
     const owner = getDataOwnerGeneration();
@@ -367,7 +369,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         if (threadAccessLost(result.errorCode)) clearHistory(result.errorCode !== 'MESSAGE_NOT_FOUND');
         setError(t(chatErrorKey(result.errorCode))); return;
       }
-      if (markRead) applyOptimisticBotGroupThreadRead?.(group.id, rootId, group);
+      if (markRead && result.readBefore !== undefined) {
+        const newest = result.replies.reduce((sequence, reply) => Math.max(sequence, reply.sequence), 0);
+        const currentGroup = groupRef.current;
+        const latestUnread = currentGroup.threads?.find(thread => thread.rootId === rootId)?.unread.latest;
+        if (newest > result.readBefore && (latestUnread ?? 0) <= newest) {
+          applyOptimisticBotGroupThreadRead?.(group.id, rootId, currentGroup);
+        }
+      }
       const nextRoot = applyBufferedAttachments([result.root], readAttachmentSeq)[0]!;
       const nextReplies = applyBufferedAttachments(result.replies, readAttachmentSeq);
       const nextMessageUpdates = result.messageUpdates

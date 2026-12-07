@@ -272,6 +272,13 @@ export function useChatClient() {
       },
     }, file);
     return { interruptDeliveryReads() { session.interruptDiscovery(); client.interruptPendingReads(); }, owner, realm, userId: auth.user?.id ?? '', current, baseUrl, endpoint, request, client, upload, uploadAvatar,
+      async writeMaskMentionRead(roomId: string, batch: { readIds: string[]; operationId: string }) {
+        await session.request(`/conversations/${chatId(roomId)}/mentions/read`, 'POST', {
+          operationId: batch.operationId,
+          messageIds: batch.readIds.map(chatId),
+        });
+        if (session.current()) session.peekHistory(session.identity.known?.id ?? '')?.invalidate(roomId);
+      },
       knownSelfId: () => session.identity.known?.id,
       rateLimitRemainingMs: session.rateLimitRemainingMs,
       noteRateLimit: session.noteRateLimit,

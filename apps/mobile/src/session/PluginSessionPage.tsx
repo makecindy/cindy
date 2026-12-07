@@ -88,31 +88,21 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
     void subscribe(owner, deviceId, [topic]).catch(() => undefined);
     return () => { void unsubscribe(owner, deviceId, [topic]).catch(() => undefined); };
   }, [connectionEpoch, deviceId, focused, foreground, online, session.id, subscribe, unsubscribe]);
-  const pageStateRef = useRef({ mounted: true, focused, foreground, sessionId: session.id, deviceId });
-  pageStateRef.current = { mounted: pageStateRef.current.mounted, focused, foreground, sessionId: session.id, deviceId };
-  useEffect(() => {
-    pageStateRef.current.mounted = true;
-    return () => { pageStateRef.current.mounted = false; };
-  }, []);
   useEffect(() => {
     if (!focused || !foreground || !online || !ready || shared || attention?.attention !== true) return;
     const owner = getMobileAuthOwner();
     const targetSessionId = session.id;
     const targetDeviceId = deviceId;
     const timer = setTimeout(() => {
-      // Do not tie retry lifetime to this effect's cleanup: our own optimistic clear changes
-      // `attention` and re-runs this effect, which must not self-cancel transient retries.
+      if (!isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active') return;
       const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(targetSessionId, 'passive');
       const hasEpochApi = typeof remoteSessionStore.getSessionActivityIncomingEpoch === 'function';
       const incomingEpoch = optimistic?.incomingEpoch;
       void withTransientRemoteRetry(() => {
-        const live = pageStateRef.current;
-        const stillViewing = live.mounted && live.focused && live.foreground
-          && live.sessionId === targetSessionId && live.deviceId === targetDeviceId;
         const activityUnchanged = hasEpochApi && incomingEpoch !== undefined
           ? remoteSessionStore.getSessionActivityIncomingEpoch(targetSessionId) === incomingEpoch
           : remoteSessionStore.getSessionLiveActivity(targetSessionId, targetDeviceId) === attention;
-        if (!stillViewing || !isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active' || !activityUnchanged)
+        if (!isMobileAuthOwnerCurrent(owner) || !activityUnchanged)
           throw new Error('RECEIPT_SUPERSEDED');
         return maker.clearSessionAttention(targetSessionId, 'passive');
       })
