@@ -239,17 +239,20 @@ describe('complete selection commit boundaries', () => {
   });
 
   // Test value
-  // - Production entry and observable result: the actual direct-send lease keeps an Agent-registered target route until the send consumer applies it.
-  // - Bug basis: #8263; automatic scheduled-baseline restoration can cross Harnesses before pending Agent intent is consumed.
-  // - Existing coverage gap: picker intent tests do not combine runtimeSource='agent' with a saved scheduled baseline.
-  // - Minimal failure input: one pending Agent Harness intent plus a baseline whose Harness differs from the current route.
+  // - Production entry and observable result: the actual direct-send lease keeps a complete Agent or config-staged route until the send consumer applies it.
+  // - Bug basis: #8263; an automatic scheduled baseline must not overwrite an Agent or system-selected route on a later send.
+  // - Existing coverage gap: picker intent tests do not combine a complete route intent with a saved scheduled baseline.
+  // - Minimal failure input: one pending complete route plus a baseline whose Harness differs from the current route.
   // - Tier: unit; in-memory scope and send-lock dependencies, no Electron or external process.
   // - Measured file runtime: 88.44s on Windows / Node 24.22.1; 87.12s was collection and test execution was 214ms.
-  it('consumes an Agent runtime intent before a scheduled baseline can overwrite it', async () => {
-    const sessionId = 'agent-with-scheduled-baseline';
+  it.each([
+    { label: 'Agent runtime', fields: { runtimeSource: 'agent' as const, sameAgentSelection: true } },
+    { label: 'system configuration', fields: { configStaged: true, sameAgentSelection: true } },
+  ])('consumes a $label route before a scheduled baseline can overwrite it', async ({ fields }) => {
+    const sessionId = 'complete-route-with-scheduled-baseline';
     const pending = createPendingAgentSwitchRegistry();
     const intent: PendingAgentSwitchIntent = {
-      runtimeSource: 'agent', sameAgentSelection: true, targetAgentKind: 'pi', model: 'agent-model', providerId: 'agent-provider',
+      ...fields, targetAgentKind: 'pi', model: 'agent-model', providerId: 'agent-provider',
     };
     pending.set(sessionId, intent);
     let baseline: string | null = JSON.stringify({
@@ -293,11 +296,11 @@ describe('complete selection commit boundaries', () => {
         ...liveProfile, agentKind: selection.targetAgentKind, model: selection.model!,
         providerId: selection.providerId ?? null,
       };
-      await onAgentRouteSelectionLanded(id);
       return { deferred: false };
     });
     const agentSwitchDeps = {
       pendingSwitches: pending, getLiveSession: () => undefined, selectSameAgentModel,
+      onAgentRouteSelectionLanded,
       log: { info: vi.fn(), warn: vi.fn() },
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const adapter = compile(directSendAdapter, {
@@ -310,7 +313,7 @@ describe('complete selection commit boundaries', () => {
     });
     const directSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: adapter });
     await expect(directSend(sessionId)).rejects.toThrow('baseline cleanup failed');
-    expect(pending.get(sessionId)).toEqual(intent); // failed cleanup keeps the Agent route retryable
+    expect(pending.get(sessionId)).toEqual(intent); // failed cleanup keeps the route retryable
     expect(baseline).not.toBeNull();
     const lease = await directSend(sessionId);
     try {
@@ -319,7 +322,7 @@ describe('complete selection commit boundaries', () => {
       expect(selectSameAgentModel).toHaveBeenCalledTimes(2);
       expect(liveProfile).toMatchObject({ agentKind: 'pi', model: 'agent-model', providerId: 'agent-provider' });
       expect(updateScheduledPreference).toHaveBeenCalledWith(sessionId, null);
-      expect(baseline).toBeNull(); // Successful Agent selection retires the stale scheduled restore record.
+      expect(baseline).toBeNull(); // Successful complete route retires the stale scheduled restore record.
     } finally {
       if (typeof lease === 'function') lease();
       else lease.release();
