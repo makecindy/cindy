@@ -126,7 +126,7 @@ export function createMessageHandler(
         });
         return;
       }
-      if (pureTextCommandInput && looksLikeSlashCommand(event.text)) {
+      if (notificationSessionId && pureTextCommandInput && looksLikeSlashCommand(event.text)) {
         await im.sendMarkdownText(event.senderId, adapter.notificationReplyText!.commands, { threadTs: event.scopeKey });
         return;
       }

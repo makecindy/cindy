@@ -1254,52 +1254,60 @@ async function confirmReplyFileReceipt(lane: string, receipt: FileDeliveryReceip
 }
 
 export async function recoverReplyFiles(authorize: (payload: FileDeliveryPayload) => Promise<boolean>): Promise<boolean> {
+  const client = ensureClient();
+  const epoch = S().accountEpoch;
+  const identity = replyFileIdentity();
+  const assertCurrent = () => {
+    if (ensureClient() !== client || S().accountEpoch !== epoch || replyFileIdentity() !== identity)
+      throw new Error('DELIVERY_AUTHORIZATION_CHANGED');
+  };
   const ledger = replyFileLedger();
   let pending = false;
   for (const entry of await ledger.recoveryEntries()) {
-    const payload = entry.payload!;
-    if (!payload || typeof payload.base64 !== 'string' || payload.base64.length > 42 * 1024 * 1024 ||
-        typeof payload.createdAt !== 'number' || Date.now() - payload.createdAt > 24 * 60 * 60 * 1000 ||
-        payload.identity !== replyFileIdentity() || !await authorize(payload)) continue;
-    const bytes = Buffer.from(payload.base64, 'base64');
-    if (createHash('sha256').update(bytes).digest('hex') !== payload.digest) throw new Error('DELIVERY_SNAPSHOT_INVALID');
-    if (entry.state === 'uncertain') {
-      if (!entry.messageId) continue;
-      const client = ensureClient();
-      const epoch = S().accountEpoch;
-      const assertIdentity = () => {
-        if (ensureClient() !== client || epoch !== S().accountEpoch || payload.identity !== replyFileIdentity())
-          throw new Error('DELIVERY_AUTHORIZATION_CHANGED');
-      };
-      const reconciled = await ledger.reconcile(entry.key, assertIdentity, async candidate => {
-        const verified = await verifyReplyFileReceipt(payload.lane, candidate.messageId!);
-        return verified && await authorize(payload);
-      });
-      const topic = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(payload.lane);
-      if (reconciled.ok && reconciled.messageId && topic) {
-        unknownTopicReceipts().removeVerifiedMessage(reconciled.messageId);
+    assertCurrent();
+    try {
+      const payload = entry.payload!;
+      if (!payload || typeof payload.base64 !== 'string' || payload.base64.length > 42 * 1024 * 1024 ||
+          typeof payload.createdAt !== 'number' || Date.now() - payload.createdAt > 24 * 60 * 60 * 1000 ||
+          payload.identity !== replyFileIdentity() || !await authorize(payload)) continue;
+      assertCurrent();
+      const bytes = Buffer.from(payload.base64, 'base64');
+      if (createHash('sha256').update(bytes).digest('hex') !== payload.digest) {
+        getLog().warn('Feishu attachment snapshot invalid; receipt retained');
+        continue;
       }
-      continue;
-    }
-    const receipt = await withSendTarget(payload.lane, undefined, async target => {
-      const client = ensureClient();
-      const assertIdentity = () => {
-        ensureClient();
-        if (payload.identity !== replyFileIdentity()) throw new Error('DELIVERY_AUTHORIZATION_CHANGED');
-      };
-      return ledger.deliver(entry.key, assertIdentity, async () => {
-        if (!await authorize(payload)) return { ok: false, reason: 'PERMISSION_DENIED' };
-        const result = await sendFileSourceToTarget(client, target, {
-          absPath: payload.filePath, size: bytes.length, createReadStream: () => bytes,
-          assertCurrent: async () => { assertIdentity(); if (!await authorize(payload)) throw new Error('DELIVERY_AUTHORIZATION_CHANGED'); },
-        }, payload.name, entry.key.slice(0, 32));
-        const confirmed = await confirmReplyFileReceipt(payload.lane, result, assertIdentity);
-        if (!await authorize(payload)) return { ok: false, reason: 'DELIVERY_UNKNOWN', messageId: result.messageId };
-        return confirmed;
+      if (entry.state === 'uncertain') {
+        if (!entry.messageId) continue;
+        const reconciled = await ledger.reconcile(entry.key, assertCurrent, async candidate => {
+          const verified = await verifyReplyFileReceipt(payload.lane, candidate.messageId!);
+          return verified && await authorize(payload);
+        });
+        const topic = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(payload.lane);
+        if (reconciled.ok && reconciled.messageId && topic) {
+          unknownTopicReceipts().removeVerifiedMessage(reconciled.messageId);
+        }
+        continue;
+      }
+      const receipt = await withSendTarget(payload.lane, undefined, async target => {
+        return ledger.deliver(entry.key, assertCurrent, async () => {
+          if (!await authorize(payload)) return { ok: false, reason: 'PERMISSION_DENIED' };
+          const result = await sendFileSourceToTarget(client, target, {
+            absPath: payload.filePath, size: bytes.length, createReadStream: () => bytes,
+            assertCurrent: async () => { assertCurrent(); if (!await authorize(payload)) throw new Error('DELIVERY_AUTHORIZATION_CHANGED'); },
+          }, payload.name, entry.key.slice(0, 32));
+          const confirmed = await confirmReplyFileReceipt(payload.lane, result, assertCurrent);
+          if (!await authorize(payload)) return { ok: false, reason: 'DELIVERY_UNKNOWN', messageId: result.messageId };
+          return confirmed;
+        });
       });
-    });
-    if (!receipt.ok) { getLog().warn('Feishu attachment delivery pending: ' + receipt.reason); pending ||= receipt.reason === 'UPLOAD_FAIL'; }
+      if (!receipt.ok) { getLog().warn('Feishu attachment delivery pending: ' + receipt.reason); pending ||= receipt.reason === 'UPLOAD_FAIL'; }
+    } catch {
+      assertCurrent();
+      getLog().warn('Feishu attachment recovery deferred; receipt retained');
+      pending ||= entry.state === 'pending';
+    }
   }
+  assertCurrent();
   return pending;
 }
 

@@ -1,4 +1,5 @@
 import fsSync from 'node:fs';
+import { createHash } from 'node:crypto';
 import * as childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -19,13 +20,15 @@ const mocks = vi.hoisted(() => ({
   deleteReaction: vi.fn(),
   createMessage: vi.fn(async () => ({ data: { message_id: 'om_sent' } })),
   getMessage: vi.fn(),
+  listMessages: vi.fn(),
+  replyMessage: vi.fn(),
 }));
 
 vi.mock('@larksuiteoapi/node-sdk', () => ({
   Client: class {
     im = {
       v1: {
-        message: { create: mocks.createMessage, get: mocks.getMessage },
+        message: { create: mocks.createMessage, get: mocks.getMessage, list: mocks.listMessages, reply: mocks.replyMessage },
         messageReaction: { create: vi.fn(), delete: mocks.deleteReaction },
         image: { create: mocks.createImage },
       },
@@ -186,6 +189,64 @@ describe('Feishu parent-chat file reuse', () => {
       } finally { outbound.unbindClient(); }
     });
   });
+
+  it.each(['anchor lookup', 'authorization', 'corrupt snapshot', 'account replacement'])(
+    'isolates %s during recovery without replaying uncertain deliveries', async (failure) => {
+      const storageKey = 'feishu_reply_file_deliveries_v1';
+      const payload = { sessionId: 'task', lane: 'g/oc_original', root: '/synthetic', name: 'report.md',
+        filePath: '/synthetic/report.md', identity: JSON.stringify(['cli_isolation', 'feishu', 'ou_owner']),
+        digest: createHash('sha256').update('report').digest('hex'), base64: Buffer.from('report').toString('base64'), createdAt: Date.now() };
+      const entries = [
+        { key: 'first', state: 'pending', payload: { ...payload,
+          lane: failure === 'anchor lookup' ? 'g/oc_original/omt_topic' : payload.lane,
+          digest: failure === 'corrupt snapshot' ? 'invalid' : payload.digest } },
+        { key: 'uncertain', state: 'uncertain', payload },
+        { key: 'healthy', state: 'pending', payload },
+      ];
+      const secrets = new Map([[storageKey, JSON.stringify({ version: 1, entries })]]);
+      const host = { secrets: {
+        readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+        write: (key: string, value: string) => { secrets.set(key, value); return true; },
+      } } as IMHost;
+      await runInScope(createFeishuScope({ host }), async () => {
+        outbound.bindClient({ appId: 'cli_isolation', appSecret: 'test', service: 'feishu' });
+        try {
+          mocks.createFile.mockResolvedValue({ file_key: 'recovered' });
+          mocks.listMessages.mockRejectedValueOnce(new Error('lookup offline')).mockResolvedValue({ code: 0, data: { items: [
+            { message_id: 'om_anchor', chat_id: 'oc_original', thread_id: 'omt_topic' },
+          ] } });
+          mocks.replyMessage.mockResolvedValue({ data: { message_id: 'om_topic_sent' } });
+          mocks.getMessage.mockImplementation(async ({ path: target }) => ({ code: 0, data: { items: [
+            { message_id: target.message_id, chat_id: 'oc_original', msg_type: 'file',
+              ...(target.message_id === 'om_topic_sent' ? { thread_id: 'omt_topic' } : {}) },
+          ] } }));
+          const authorize = vi.fn(async () => true);
+          if (failure === 'authorization') authorize.mockRejectedValueOnce(new Error('authorization unavailable'));
+          if (failure === 'account replacement') authorize.mockImplementationOnce(async () => {
+            outbound.bindClient({ appId: 'cli_other', appSecret: 'test', service: 'feishu' });
+            throw new Error('account changed');
+          });
+          if (failure === 'account replacement') {
+            await expect(outbound.recoverReplyFiles(authorize)).rejects.toThrow();
+            expect(mocks.createFile).not.toHaveBeenCalled();
+            expect(mocks.createMessage).not.toHaveBeenCalled();
+            return;
+          }
+          await expect(outbound.recoverReplyFiles(authorize)).resolves.toBe(failure !== 'corrupt snapshot');
+          expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+          expect(mocks.createFile).toHaveBeenCalledTimes(1);
+          expect(JSON.parse(secrets.get(storageKey)!).entries).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: 'first', state: 'pending' }),
+            expect.objectContaining({ key: 'uncertain', state: 'uncertain' }),
+            expect.objectContaining({ key: 'healthy', state: 'sent' }),
+          ]));
+          await expect(outbound.recoverReplyFiles(authorize)).resolves.toBe(false);
+          expect(mocks.createFile).toHaveBeenCalledTimes(failure === 'corrupt snapshot' ? 1 : 2);
+          expect(mocks.createMessage.mock.calls.length + mocks.replyMessage.mock.calls.length)
+            .toBe(failure === 'corrupt snapshot' ? 1 : 2);
+        } finally { outbound.unbindClient(); }
+      });
+    });
 
   it('reconciles an accepted attachment after restart without uploading or sending it again', async () => {
     mocks.createFile.mockResolvedValue({ file_key: 'verification-key' });
