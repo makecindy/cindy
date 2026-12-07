@@ -832,6 +832,44 @@ describe('update_plan tool_use persistence', () => {
     expect(writeCodexPlanUpdate).not.toHaveBeenCalled();
   });
 
+  it('rejects a TodoWrite row with blank content before it can replace the snapshot', async () => {
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'todo-1',
+        toolName: 'TodoWrite',
+        input: {
+          todos: [
+            { content: 'Pull upstream', status: 'completed' },
+            { content: 'Package 0.1.166', status: 'in_progress' },
+          ],
+        },
+      },
+      null,
+    );
+    await flushWrites();
+
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'todo-2',
+        toolName: 'TodoWrite',
+        input: { todos: [{ content: '   ', status: 'in_progress' }] },
+      },
+      null,
+    );
+    await flushWrites();
+
+    // 空白条目调用在扩展执行端必然被拒,快照必须保持第一份有效清单。
+    expect(writeCodexPlanUpdate).toHaveBeenLastCalledWith(SESSION, {
+      turnId: 'todo-1',
+      plan: [
+        { step: 'Pull upstream', status: 'completed' },
+        { step: 'Package 0.1.166', status: 'in_progress' },
+      ],
+    });
+  });
+
   it('does not restore a queued plan update after /clear advances the session boundary', async () => {
     noteSessionAgentKind(SESSION, 'codex');
     onToolUseEvent(

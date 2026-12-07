@@ -82,8 +82,11 @@ export function parseTodoWritePlanUpdate(
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
     const row = item as Record<string, unknown>;
     const status = normalizePlanStatus(row.status);
-    if (typeof row.content !== 'string' || !status) return null;
-    plan.push({ step: row.content, status });
+    // 与扩展 normalizeTodos 同口径:空白条目整单拒绝(该调用执行必然失败,
+    // 快照不得被未经执行校验的输入覆盖)。
+    const content = typeof row.content === 'string' ? row.content.trim() : '';
+    if (content.length === 0 || !status) return null;
+    plan.push({ step: content, status });
   }
   return plan ? { turnId: data.toolUseId, plan } : null;
 }
