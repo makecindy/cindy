@@ -80,6 +80,8 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'local-db:bots:read-state:get': '08320264acce472f',
   'local-db:bots:read-state:update': 'ac5f0de5275860d1',
   'local-db:bots:workbench:follow-scopes': '107f6b1a0d3f06f4',
+  'local-db:messages:updateAgentMeta': '580f2db10fa00089',
+  'local-db:recent-workdirs:remove': '3754ff3349882e25',
   'maker:agent-resource-settings:get': '011f76a065a9992e',
   'maker:agent-resource-settings:reset': 'e57f23c4f3761241',
   'maker:agent-resource-settings:set': 'ea0799a30c25603d',

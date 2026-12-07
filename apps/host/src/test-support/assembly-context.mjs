@@ -27,6 +27,12 @@ export function testAssemblyContext(sources = {}) {
       getStatus() { throw new Error('No Goal runtime configured for this test'); },
       set() { throw new Error('No Goal runtime configured for this test'); },
     },
+    localDbAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => 0,
+      assertWritable: () => { throw new Error('testAssemblyContext: localDbAdmission not configured'); },
+    },
     github: {
       owner: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
       isBoundaryPending: () => false,
