@@ -276,8 +276,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!handoffWindow) return;
     event.preventDefault();
     if (!keyboardEnabled || !control || composing || document.activeElement !== keyboardInput) return;
-    releaseKey(macKeyboard ? "MetaLeft" : "ControlLeft", true);
+    const modifier = macKeyboard ? "MetaLeft" : "ControlLeft";
+    const held = releaseKey(modifier, true);
     sendKeyboardText(event.clipboardData?.getData("text/plain") ?? "");
+    if (held) pressKey(modifier);
   });
   listen(keyboardInput, "compositionstart", () => {
     composing = true;

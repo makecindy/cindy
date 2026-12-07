@@ -251,15 +251,27 @@ it.each([true, false])('pastes through focused window text input with local Mac 
   const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
   const key = new KeyboardEvent('keydown', { code: 'KeyV', metaKey: macKeyboard, ctrlKey: !macKeyboard,
     bubbles: true, cancelable: true });
+  const modifier = macKeyboard ? 'MetaLeft' : 'ControlLeft';
+  const flags = { metaKey: macKeyboard, ctrlKey: !macKeyboard, bubbles: true };
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: modifier, ...flags }));
   input.dispatchEvent(key);
   expect(key.defaultPrevented).toBe(false);
   const paste = new Event('paste', { bubbles: true, cancelable: true });
   Object.defineProperty(paste, 'clipboardData', { value: { getData: (type: string) => type === 'text/plain' ? 'fixture value' : '' } });
   input.dispatchEvent(paste);
   expect(paste.defaultPrevented).toBe(true);
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', ...flags }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyA', ...flags }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: modifier, bubbles: true }));
   vi.advanceTimersByTime(34);
   expect(events().filter(event => event.kind === 'key' || event.kind === 'text')).toEqual([
+    { kind: 'key', code: modifier, down: true },
+    { kind: 'key', code: modifier, down: false },
     { kind: 'text', text: 'fixture value' },
+    { kind: 'key', code: modifier, down: true },
+    { kind: 'key', code: 'KeyA', down: true },
+    { kind: 'key', code: 'KeyA', down: false },
+    { kind: 'key', code: modifier, down: false },
   ]);
   expect(messages.some(message => message.type === 'clipboardIntent')).toBe(false);
   viewer.receive({ type: 'control', enabled: false });

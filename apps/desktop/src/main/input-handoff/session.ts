@@ -1598,8 +1598,9 @@ export class InputHandoffSession {
   }
 
   /** Some forms enable their button only after input events settle. */
-  private async pressSettled(binding: ControlBinding & { kind: 'press' }): Promise<boolean> {
+  private async pressSettled(binding: ControlBinding & { kind: 'press' }, plannedStep?: ExtractedStep): Promise<boolean> {
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt && plannedStep && await this.sameFields(plannedStep) !== true) return false;
       if (await this.act(binding, 'press')) return true;
       await this.sleep(300);
     }
@@ -1709,11 +1710,7 @@ export class InputHandoffSession {
     // The owner only typed; confirm with the page's own main button, as they would, else Return.
     if (step.plannedAction) {
       const action = step.bindings.get(step.plannedAction.id);
-      // A stale target must not be rediscovered by fingerprint in a different form.
-      if (action?.kind !== 'press' || !this.target || this.ended) return false;
-      const result = await this.options.driver.act({ pid: this.target.pid, window: this.target.window,
-        ref: action.ref, fp: action.fp, kind: 'press' });
-      return result.ok === true;
+      return action?.kind === 'press' && this.pressSettled(action, step);
     }
     const primary = step.controls.find((control) => control.kind === 'button' && control.primary);
     const button = primary && step.bindings.get(primary.id);

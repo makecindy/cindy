@@ -121,7 +121,7 @@ function answer(step: InputHandoffSnapshot) {
 
 describe('代输入 secrets', () => {
   // Remote card entry and native action dispatch on two independent, synthetic AX forms.
-  it.each(['unique', 'single form', 'duplicate label', 'second submit', 'no form boundary', 'cross form'])(
+  it.each(['unique', 'delayed submit', 'single form', 'duplicate label', 'second submit', 'no form boundary', 'cross form'])(
     'binds a planned login separately from the newsletter: %s', async (mode) => {
       const page = loginPage();
       const html = readFileSync(resolve(__dirname, '../../../../scripts/fixtures/input-handoff/login-newsletter.html'), 'utf8');
@@ -162,7 +162,9 @@ describe('代输入 secrets', () => {
         return raw;
       };
       const act = page.driver.act;
+      let pressAttempts = 0;
       page.driver.act = async request => {
+        if (request.kind === 'press' && ++pressAttempts === 1 && mode === 'delayed submit') return { error: 'disabled' };
         const element = targets.get(request.ref)!;
         if (request.kind === 'press') (element as HTMLButtonElement).click();
         if (request.kind === 'text') (element as HTMLInputElement).value = request.value!;
@@ -177,7 +179,7 @@ describe('代输入 secrets', () => {
       ]);
       try {
         await session.start();
-        if (mode !== 'unique' && mode !== 'single form') {
+        if (!['unique', 'delayed submit', 'single form'].includes(mode)) {
           expect(latest().picture).toBe(true);
           expect(page.acts).toEqual([]);
           expect(submitted).toEqual([]);
@@ -190,6 +192,7 @@ describe('代输入 secrets', () => {
           ['0.0.0', 'text'], ['0.0.1', 'text'], ['0.0.2', 'press'],
         ]);
         expect(submitted).toEqual(['Fixture sign in']);
+        expect(pressAttempts).toBe(mode === 'delayed submit' ? 2 : 1);
         expect(newsletter.querySelector('input')!.value).toBe('');
       } finally {
         session.cancel();
