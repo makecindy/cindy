@@ -71,8 +71,6 @@ describe("remote desktop receive statistics", () => {
     }
     expect(measure(report(1000, 2000), previous).bytesPerSecond).toBe(0);
   });
-  // Unit (§3.2): byte/RTT coverage doesn't distinguish actual decoded FPS from
-  // settings or interval loss from lifetime loss. Drive the shipped WebView script.
   it("measures decoded frames and signed packet loss independently", () => {
     const video = (time: number, values: Record<string, unknown>, path = "pair") => {
       const stats = report(NaN, time, "host", path);

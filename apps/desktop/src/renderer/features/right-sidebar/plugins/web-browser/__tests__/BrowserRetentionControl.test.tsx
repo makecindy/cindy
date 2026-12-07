@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// #16277 unit: explicit UI control goes through the same-source production bridge;
-// unknown acknowledgements are not rendered as success or retried as writes.
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrowserRetentionControl } from '../BrowserRetentionControl';

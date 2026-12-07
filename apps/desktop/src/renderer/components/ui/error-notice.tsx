@@ -17,10 +17,8 @@ interface ErrorNoticeProps extends Omit<ComponentPropsWithoutRef<'div'>, 'childr
   message: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
-  /** 面向用户的「了解原因」结构化说明；与排障向的原始 `details` 分工展示。 */
   explain?: NoticeExplainContent;
   details?: string;
-  /** Offered only after the user expands details; the caller decides where diagnosis happens. */
   onDiagnose?: () => void;
   icon?: ReactNode;
   onDismiss?: () => void;
@@ -28,7 +26,6 @@ interface ErrorNoticeProps extends Omit<ComponentPropsWithoutRef<'div'>, 'childr
   children?: ReactNode;
 }
 
-/** Shared error presentation; callers retain all recovery and dismissal decisions. */
 export const ErrorNotice = forwardRef<HTMLDivElement, ErrorNoticeProps>(function ErrorNotice(
   {
     message,

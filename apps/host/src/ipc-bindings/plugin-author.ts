@@ -1,28 +1,3 @@
-/**
- * Host IPC bindings for the `plugin-author` registry family:
- * - `plugin-author:add-maintainer`
- * - `plugin-author:cancel-review`
- * - `plugin-author:department-members`
- * - `plugin-author:departments`
- * - `plugin-author:list-plugins`
- * - `plugin-author:lookup-colleagues`
- * - `plugin-author:maintainers`
- * - `plugin-author:plugin`
- * - `plugin-author:releases`
- * - `plugin-author:remove-maintainer`
- * - `plugin-author:search-colleagues`
- * - `plugin-author:update-plugin`
- *
- * The Desktop and the Host share the zero-Electron handlers in
- * `plugin-author/handlersCore.ts`; only the API client wiring differs. Each call
- * gets its own (stateless) client whose every physical request carries the
- * admission captured when the call entered: the owner, the profile hold
- * generation and the call's abort signal. The last check runs in the same
- * synchronous step as the transport dispatch, so a hold or an account switch
- * that lands while a token, a proxy route or a preceding read is awaited stops
- * the write before it leaves. A write already dispatched is never replayed.
- */
-
 import { PluginProtocolError } from '@cindy/plugin-protocol';
 import { z } from 'zod';
 
@@ -45,14 +20,11 @@ export interface PluginAuthorIpcDeps {
     pluginBaseUrl(): string;
     authBaseUrl(): string;
     clientVersion(): string;
-    /** Stable org identity of the signed-in member; null outside an organization. */
     ownerKey(): string | null;
     isOwnerCurrent(owner: HostIpcOwnerStamp): boolean;
     isOwnerBoundaryPending(): boolean;
   };
-  /** Profile-writability guard (the hold for a desktop handover). */
   assertWritable(): void;
-  /** Hold generation; a write admitted before a whole hold cycle must not go out after it. */
   profileHoldGeneration(): number;
 }
 
@@ -155,7 +127,6 @@ export function pluginAuthorIpcBindings(
     }
   };
 
-  /** Handlers whose requests are admitted for this call only. Runs synchronously at entry. */
   const handlersFor = (ctx: HostIpcHandlerContext): Handlers => {
     const holdGeneration = profileHoldGeneration();
     const admitRead = () => {
@@ -192,9 +163,6 @@ export function pluginAuthorIpcBindings(
   };
 
   const handler = (action: (handlers: Handlers, raw: unknown) => unknown): HostIpcBinding => async ([raw], ctx) => {
-    // The route checked the ingress owner; a response that arrives after the
-    // account moved on is dropped here before the route maps it to
-    // owner_scope_changed.
     assertCurrent(ctx);
     try {
       const result = await action(handlersFor(ctx), raw);
@@ -205,8 +173,6 @@ export function pluginAuthorIpcBindings(
         throwIpcError('INVALID_PARAMS', 'Invalid plugin author request');
       }
       if (error instanceof RequestNotSentError) {
-        // Not sent: report the admission that refused it. An aborted caller is answered
-        // by the route; the other non-IPC refusal is the server API's own account check.
         if (isIpcError(error.cause) || ctx.signal.aborted) throw error.cause;
         throwIpcError('OWNER_CHANGED', 'Active account changed');
       }

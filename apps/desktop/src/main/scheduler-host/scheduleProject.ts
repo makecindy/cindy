@@ -4,7 +4,6 @@ import type { projectForNewTask } from '../mcp-integrations/projectManagementCor
 
 export type ScheduleProjectLookup = typeof projectForNewTask;
 
-/** Resolve the original project or checkout before using a per-run execution directory. */
 export async function projectForScheduledTask(schedule: Schedule, lookup?: ScheduleProjectLookup) {
   if (!lookup) return { workspaceKind: 'dialogue' as const, projectDir: null };
   if (schedule.inheritedProjectDir) {

@@ -11,8 +11,6 @@ import { webContents } from 'electron';
 import { beginAppSessionBoundary, commitActiveAppSession, commitVolatileAppSession } from '../../appSessionState.js';
 import { getRsbBrowserBridge, _resetRsbBrowserBridgeForTests } from '../index.js';
 
-// #16277: use the real pre-commit notification ordering, not a mock that fires
-// after updating the owner. No account files or credentials are read/written.
 function retainedGuest(id = 101) {
   const guest = Object.assign(new EventEmitter(), { id, isDestroyed: () => false });
   vi.mocked(webContents.fromId).mockReturnValue(guest as unknown as Electron.WebContents);

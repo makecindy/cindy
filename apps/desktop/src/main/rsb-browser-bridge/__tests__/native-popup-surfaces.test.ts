@@ -145,7 +145,6 @@ describe('main-owned RSB native popup surfaces', () => {
     vi.useRealTimers();
   });
 
-  // #16356 unit: claimed native surfaces reload without a renderer dom-ready report.
   it('keeps native registration and its surface pin across repeated crash/reload until close', async () => {
     _resetRsbNativePopupSurfacesForTests();
     const host = makeContents(1);
@@ -174,11 +173,9 @@ describe('main-owned RSB native popup surfaces', () => {
     await electronMocks.handlers.get(RSB_NATIVE_POPUP_CLOSE_CHANNEL)!({ sender: host }, { surfaceId });
     expect(realRegistry.listAll()).toEqual([]);
     expect(realRegistry.isPinned(record.tabId)).toBe(false);
-    expect(popup.listenerCount('render-process-gone')).toBe(1); // only surface's own listener remains
+    expect(popup.listenerCount('render-process-gone')).toBe(1);
   });
 
-  // Unit regression #10449: setVisible alone cannot return keyboard input to
-  // a native WebContentsView. Existing bounds tests did not exercise focus.
   it('restores the native guest after showing, but never for hidden or background surfaces', async () => {
     const host = makeContents(1);
     const popup = makeContents(42);

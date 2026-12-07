@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Regression: the native right-pane maximize hid only chat-main, leaving its
- * chat-column and bottom group occupying half the window. The engine must hide
- * siblings as a view state without remounting browser hosts or persisting widths.
- * Tier: unit; real LayoutRoot, synthetic panels/layout IPC. Real guest bounds and
- * unsaved buffers are additionally checked in the isolated Electron evidence.
- */
 import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

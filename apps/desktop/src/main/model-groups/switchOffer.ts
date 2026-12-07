@@ -1,10 +1,3 @@
-/**
- * 任务中间撞配额或来源不可用时的「换到下一个来源继续」提议与自动接替候选计算(model-groups.md §4、§6.1)。
- * 2026-11-27 升级：覆盖所有可绑定智能路由的任务形态(含 Orca、目标、伙伴、IM/Hook、插件任务、远程 Agent、
- * 宿主权下的共享任务、SSH)，并支持跨运行位置(本机 ↔ 分享 ↔ 另一台电脑)交接；仅排除 `review` 锁定任务，
- * SSH 任务强制锁定本机直传/SSH 原生源，不跨运行位置。
- * 纯函数，所有事实由调用方注入。
- */
 import {
   modelGroupAutoSwitchFor,
   modelGroupCandidateAccountId,
@@ -21,7 +14,6 @@ import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from './pick.j
 import { modelGroupRouteFor } from './routeFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
-/** 会话行里判断任务归属、运行位置与当前来源所需的字段。 */
 export interface ModelGroupSwitchOfferSessionRow {
   source?: string | null;
   agentKind?: string | null;
@@ -35,9 +27,7 @@ export interface ModelGroupSwitchOfferSessionRow {
 export interface ModelGroupSwitchOfferDeps {
   readBinding(sessionId: string): ModelGroupSessionBinding | null;
   readSession(sessionId: string): Promise<ModelGroupSwitchOfferSessionRow | null>;
-  /** 正在共享给别的账号。 */
   isShared(sessionId: string): boolean;
-  /** 这个任务有目标。 */
   hasGoal(sessionId: string): Promise<boolean>;
   config(): ModelGroupsConfig;
   candidateFacts(
@@ -52,11 +42,6 @@ function isModelGroupAgentKind(value: unknown): value is ModelGroupAgentKind {
   return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp';
 }
 
-/**
- * 哪些来源的任务参与智能路由持续托管与接替(2026-11-27 全面放开)：
- * 除复核(`review`，锁定源任务配置)外，所有落成任务的入口(desktop、scheduler、bot、IM、hook、plugin、orca 等)
- * 统一按绑定路由接替。
- */
 export function isModelGroupRecoverySource(source: string | null | undefined): boolean {
   return source !== 'review';
 }
@@ -67,14 +52,9 @@ export interface ModelGroupRecoveryRequest {
   coolingRoutes?: readonly string[];
   accountUnavailable: boolean;
   hasImages?: boolean;
-  /**
-   * 用户点了横幅「换到 X 继续」(§6.1)：按横幅提议的同一套顺序挑，并且不看路由的「出问题时自动换来源」开关
-   * (那个开关只管自动接替，用户亲手点的提议照样要换过去)。
-   */
   manual?: true;
-  /** 见 {@link ModelGroupSwitchOfferHint.providerGroupExhausted}。 */
   providerGroupExhausted?: true;
-  /** 允许在已有独立覆盖选择(如伙伴 profile modelGroup)时无需 sessionBindings 直接解析。 */
+  unavailableDeviceId?: string;
   overrideSelection?: ModelGroupSessionBinding['selection'];
   recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
   current: {
@@ -87,14 +67,7 @@ export interface ModelGroupRecoveryRequest {
   };
 }
 
-/** 横幅提议的附加事实(旧主机忽略)。 */
 export interface ModelGroupSwitchOfferHint {
-  /**
-   * 任务这次是被供应商组整组拒绝的(`REMOTE_AGENT_GROUP_USAGE_LIMIT`：组里这个模型能用的账号都到了上限)。
-   * 组把自己账号下的各台电脑当成一个来源分配，换到同一个供应商在别的自有电脑上的候选，仍会被这个组接过去、再撞同一个上限
-   * (2026-11-29 用户报告：横幅提议的「Fable 5.2 · Claude」点了换不过去)。所以同一个供应商在任何自有位置上的候选都跳过；
-   * 分享来的同名供应商不是这份额度，保留。
-   */
   providerGroupExhausted?: boolean;
 }
 
@@ -133,8 +106,6 @@ export async function computeModelGroupSwitchOffer(
     ? storedBinding.selection
     : recovery?.overrideSelection ?? null;
   if (!selection) {
-    // 模型或来源此刻不是记下的这个(用户自己换了，或别处换了)：不提议。记录不删 —— 跨引擎的换模型
-    // 可能只是登记了「下一条消息再换」，任务还在旧模型上跑；等真换过去时记录要照样有效。
     return null;
   }
   const lastPickedKey = bindingMatchesCurrent ? storedBinding.pickedKey : currentKey;
@@ -149,9 +120,7 @@ export async function computeModelGroupSwitchOffer(
   const sshHostId = row.remoteHostId || undefined;
   const accountUnavailable = recovery?.accountUnavailable ?? true;
   const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
-  // 同一运行位置上的同一个供应商连接是同一个账号、同一份配额：一并跳过，连同正在用的这个。
-  // 不同电脑或不同分享上即使 providerId 同名，也不是同一份额度，保留为可用接替候选。
-  // SSH 任务不能跨 agentDeviceId，仅允许本机直传/SSH 原生候选。
+  const unavailableDeviceId = recovery?.unavailableDeviceId;
   const eligible: ModelGroupRoute = {
     ...route,
     candidates: route.candidates.map((candidate) => {
@@ -161,6 +130,7 @@ export async function computeModelGroupSwitchOffer(
       const sameGroup = groupExhausted && candidate.providerId === current.providerId
         && !isProviderShareAgentDeviceId(candidate.agentDeviceId) && !isProviderShareAgentDeviceId(currentLocation);
       const failed = key === currentKey || sameGroup
+        || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId)
         || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount);
       if (failed) recovery?.recordUnavailable(candidate);
       const locationBlocked = (!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId;
@@ -171,8 +141,6 @@ export async function computeModelGroupSwitchOffer(
   };
   if (!eligible.candidates.some((candidate) => !candidate.off)) return null;
 
-  // 供应商路由下的任务：接替到另一个成员时沿用任务此刻的思考深度与 Fast(那个成员支持时)，不退回模型默认档。
-  // 自定义路由手动覆盖过思考强度时：沿用记住的目标档位(taskEffortLevel)并在目标模型不支持时就近钳位。
   const wanted = recovery?.current;
   const preferredTaskEffort = storedBinding?.taskEffort
     ? (storedBinding.taskEffortLevel ?? wanted?.effort ?? undefined)
@@ -193,13 +161,11 @@ export async function computeModelGroupSwitchOffer(
     !!route.exceptions?.some((item) => item.when.type === 'image')
     || route.candidates.some((item, index) => !item.off && facts[index]?.acceptsImage === true)
   );
-  // 「轮流」从正在用的这个往后数；不读也不改新任务用的轮流位置。
   const pickFrom = (candidates: ModelGroupRoute) => pickModelGroupCandidate(candidates, facts, {
     now,
     lastPickedKey,
     needsImage,
   });
-  // 能用的都撞了上限时 pick 仍会选最早恢复的那个(带 limitedUntilMs)；换过去一样要等，不算选到。
   const usablePick = (pick: ReturnType<typeof pickFrom>) =>
     pick.index !== null && !('limitedUntilMs' in pick.trace[pick.index]) ? pick : null;
   const isSameEngine = (
@@ -220,11 +186,6 @@ export async function computeModelGroupSwitchOffer(
 
   let picked: ReturnType<typeof pickFrom> | null = null;
   if (recovery && !recovery.manual) {
-    // 自动接替梯度：
-    // 1. 同引擎 + 同位置(零上下文损失、免交接；不同插件引擎 providerId 视为跨引擎)
-    // 2. 同引擎 + 跨位置(自有电脑可原生迁移历史，分享走有界交接)
-    // 3. 跨引擎 + 同位置
-    // 4. 跨引擎 + 跨位置
     const pickAutomatic = (source: ModelGroupRoute) =>
       tryBucket(filterRoute(source, (c) => isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation))
       ?? tryBucket(filterRoute(source, (c) => isSameEngine(c, current)))
@@ -236,7 +197,6 @@ export async function computeModelGroupSwitchOffer(
       const withoutCooldown = (source: ModelGroupRoute) =>
         filterRoute(source, (c) => !cooling.has(modelGroupCandidateKey(c)));
       if (needsImage) {
-        // Check vision across the full eligible route before falling back to a text-only source.
         const vision = filterRoute(eligible, (_candidate, index) => facts[index]?.acceptsImage === true);
         picked = pickAutomatic(withoutCooldown(vision)) ?? pickAutomatic(vision);
       }
@@ -244,7 +204,6 @@ export async function computeModelGroupSwitchOffer(
     }
     picked ??= pickAutomatic(eligible);
   } else {
-    // 手动横幅提议：按路由自身顺序优先本位置，没有才跨位置，由用户点击确认。
     picked =
       tryBucket(filterRoute(eligible, (c) => (c.agentDeviceId || undefined) === currentLocation))
       ?? usablePick(pickFrom(eligible));
@@ -252,7 +211,6 @@ export async function computeModelGroupSwitchOffer(
   if (!picked || picked.index === null) return null;
   const entry = picked.trace[picked.index];
   const candidate = route.candidates[picked.index];
-  // 正在用的那个来源的名字(活动行「{from} …，已换到 {to} 继续」)，在 trace 里与其他候选一起算好了。
   const currentIndex = route.candidates.findIndex((item) => modelGroupCandidateKey(item) === currentKey);
   const fromEntry = currentIndex >= 0 ? picked.trace[currentIndex] : undefined;
   const crossLocation = (candidate.agentDeviceId || undefined) !== currentLocation;

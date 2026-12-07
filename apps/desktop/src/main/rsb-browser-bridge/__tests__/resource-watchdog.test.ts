@@ -1,14 +1,3 @@
-/**
- * resource-watchdog.test.ts
- * ---------------------------------------------------------------------------
- * 覆盖 BrowserGuestResourceWatchdog 的阶梯策略(全部依赖注入,不碰 Electron):
- *   - 后台内存超限 → 立即 evict
- *   - 后台高 CPU 连击 → evict;发声 / pinned 豁免;中断清零
- *   - 前台内存超限 → kill-notice + forcefullyCrashRenderer
- *   - 前台高 CPU 连击 → cpu-alert + 冷却,不杀进程
- *   - ForegroundTabTracker 的 per-sender 状态语义
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -55,7 +44,6 @@ function makeGuest(pid: number): FakeGuest {
   };
 }
 
-/** 单 tab harness:metric / 前台 / pin 状态可逐 tick 调整。 */
 function makeHarness() {
   const guest = makeGuest(1001);
   const metric: GuestProcessMetric = {
@@ -125,7 +113,7 @@ describe('BrowserGuestResourceWatchdog', () => {
       h.watchdog.tick();
     }
     h.metric.cpu.percentCPUUsage = 5;
-    h.watchdog.tick(); // 清零
+    h.watchdog.tick();
     h.metric.cpu.percentCPUUsage = BG_CPU_PERCENT + 10;
     for (let i = 0; i < BG_CPU_EVICT_STRIKES - 1; i += 1) {
       h.watchdog.tick();
@@ -172,7 +160,6 @@ describe('BrowserGuestResourceWatchdog', () => {
   it('does NOT kill a foreground guest below the memory hard limit', () => {
     const h = makeHarness();
     h.flags.foreground = true;
-    // 后台早就该淘汰的量,前台必须容忍。
     h.metric.memory.workingSetSize = BG_MEMORY_EVICT_KB + 1;
     h.watchdog.tick();
     expect(h.guest.crashed).toBe(false);
@@ -190,13 +177,11 @@ describe('BrowserGuestResourceWatchdog', () => {
     expect(h.notifyCpuAlert).toHaveBeenCalledWith('t1', FG_CPU_PERCENT + 5);
     expect(h.guest.crashed).toBe(false);
 
-    // 冷却期内即便持续高 CPU 也不重复告警。
     for (let i = 0; i < FG_CPU_ALERT_COOLDOWN_TICKS - 1; i += 1) {
       h.watchdog.tick();
     }
     expect(h.notifyCpuAlert).toHaveBeenCalledTimes(1);
 
-    // 冷却结束 + 再次连击 → 第二次告警。
     for (let i = 0; i < FG_CPU_ALERT_STRIKES + 1; i += 1) {
       h.watchdog.tick();
     }
@@ -205,7 +190,6 @@ describe('BrowserGuestResourceWatchdog', () => {
 
   it('foreground/background transition resets the other side strike counter', () => {
     const h = makeHarness();
-    // 后台攒 strikes 差一次就淘汰,切前台后回到后台需要重新累计。
     h.metric.cpu.percentCPUUsage = BG_CPU_PERCENT + 10;
     for (let i = 0; i < BG_CPU_EVICT_STRIKES - 1; i += 1) {
       h.watchdog.tick();
@@ -226,7 +210,7 @@ describe('BrowserGuestResourceWatchdog', () => {
     h.metric.cpu.percentCPUUsage = BG_CPU_PERCENT + 10;
     h.watchdog.tick();
     h.flags.registered = false;
-    h.watchdog.tick(); // listTabs 为空 → states 清空,不抛
+    h.watchdog.tick();
     h.flags.registered = true;
     for (let i = 0; i < BG_CPU_EVICT_STRIKES - 1; i += 1) {
       h.watchdog.tick();
@@ -259,7 +243,6 @@ describe('BrowserGuestResourceWatchdog', () => {
 });
 
 describe('BrowserGuestResourceWatchdog — shared renderer process (PID) grouping', () => {
-  /** 双 tab harness:两个 tab 可指向同一个或不同的 guest 进程。 */
   function makePairHarness(opts: { samePid: boolean }) {
     const pidA = 2001;
     const pidB = opts.samePid ? pidA : 2002;
@@ -322,12 +305,10 @@ describe('BrowserGuestResourceWatchdog — shared renderer process (PID) groupin
 
   it('a background sibling of a foreground process is not evicted for shared metrics', () => {
     const h = makePairHarness({ samePid: true });
-    h.flags.foreground.add('ta'); // tb 后台,但与 ta 同进程
-    // 进程级内存超后台淘汰线但低于前台强杀线:tb 不能替前台负载背锅被淘汰。
+    h.flags.foreground.add('ta');
     h.metricA.memory.workingSetSize = BG_MEMORY_EVICT_KB + 1;
     h.watchdog.tick();
     expect(h.notifyEvict).not.toHaveBeenCalled();
-    // 对照组:不同进程时,后台 tb 自己的内存超线照常淘汰。
     const h2 = makePairHarness({ samePid: false });
     h2.flags.foreground.add('ta');
     h2.metricB.memory.workingSetSize = BG_MEMORY_EVICT_KB + 1;
@@ -337,15 +318,12 @@ describe('BrowserGuestResourceWatchdog — shared renderer process (PID) groupin
 
   it('kills a shared process at most once per tick, noticing every sibling tab', () => {
     const h = makePairHarness({ samePid: true });
-    // 只有 ta 前台;tb 是同进程后台兄弟 —— 遍历顺序无论先命中谁,kill-notice
-    // 都要覆盖进程内全部 tab(它们的 guest 会一起崩,各自 banner 都要显示原因)。
     h.flags.foreground.add('ta');
     h.metricA.memory.workingSetSize = FG_MEMORY_KILL_KB;
     h.watchdog.tick();
     expect(h.notifyKillNotice).toHaveBeenCalledTimes(2);
     expect(h.notifyKillNotice).toHaveBeenCalledWith('ta');
     expect(h.notifyKillNotice).toHaveBeenCalledWith('tb');
-    // 同一进程:两个 guest fake 各自记 crashed,但只允许对进程杀一次。
     expect(Number(h.guestA.crashed) + Number(h.guestB.crashed)).toBe(1);
   });
 });
@@ -376,7 +354,6 @@ describe('ForegroundTabTracker', () => {
     expect(tracker.isForeground('a')).toBe(true);
     expect(tracker.isForeground('b')).toBe(true);
 
-    // 同一 sender 的新声明覆盖旧声明。
     tracker.set(1, 'c');
     expect(tracker.isForeground('a')).toBe(false);
     expect(tracker.isForeground('c')).toBe(true);
@@ -391,15 +368,12 @@ describe('ForegroundTabTracker', () => {
   it('isForegroundFor only accepts the claim from the specified sender', () => {
     const tracker = new ForegroundTabTracker();
     tracker.set(1, 'a');
-    // sender 1 声明了 a → 只有以 sender 1 的身份查询才算前台;
-    // 别的 renderer(如 tab 实际宿主是 2)冒领不生效。
     expect(tracker.isForegroundFor('a', 1)).toBe(true);
     expect(tracker.isForegroundFor('a', 2)).toBe(false);
     expect(tracker.isForegroundFor('b', 1)).toBe(false);
   });
 });
 
-// #16277 unit regression: explicit retention outlives tool pins and task focus.
 it('enforces the hard memory limit even when retention is unconfirmed and eviction is ignored', () => {
   const h = makeHarness();
   h.metric.memory.workingSetSize = FG_MEMORY_KILL_KB;
@@ -467,7 +441,6 @@ it('does not charge a replacement guest for the previous generation CPU strikes'
   expect(h.guest.crashed).toBe(false);
 });
 
-// A stable WebContents can outlive its renderer process after crash/reload.
 describe.each(['webContents', 'pid', 'pid-zero', 'pid-throws'] as const)('watchdog identity reset: %s', (transition) => {
   it.each(['background', 'foreground', 'retained'] as const)('restarts the %s CPU budget for the new process', (policy) => {
     const h = makeHarness();

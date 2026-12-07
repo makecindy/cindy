@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * useRemoteSessionExit.test.tsx —— 驱动真实 remoteProjectsStore + stickySessionOrigin +
- * useRemoteSessionExit hook 验证远端会话退出与 toast 触发条件:
- *  1. 整库 clear() / 过滤 clear() (如 HMR / MainLayout 重挂 / stopped) 不踢人、不误弹 toast;
- *  2. 明确 removeDevice() 在 ownsWindowRoute=true 时弹出提示并退回;
- *  3. ownsWindowRoute=false (右侧栏内嵌 / 非焦点分屏) 绝不弹全局 toast 也不触发共享结束弹窗;
- *  4. clear() 后补来的 removeDevice() 或不含该会话的新快照仍能正确收敛。
- */
 
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,7 +38,6 @@ interface HarnessProps {
 }
 
 function useExitHarness(props: HarnessProps) {
-  // 与 CCAgentSessionView 同一条订阅链:从真实 remoteProjectsStore 与 stickySessionOrigin 派生。
   const mirroredSession = useRemoteProjectSessions().find((session) => session.id === props.sessionId);
   const storeRemoteDeviceId = props.sessionId ? getSessionDeviceId(props.sessionId) : undefined;
   const remoteDeviceId = props.sessionId ? getStickySessionDeviceId(props.sessionId) : undefined;
@@ -96,7 +87,6 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
       },
     });
 
-    // 模拟 useDeviceLinkRemoteProjects cleanup 调 clear()，但主进程 relay 仍 online（remoteConn 变为 host-offline）。
     act(() => {
       remoteProjectsStore.clear();
     });
@@ -112,7 +102,6 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
     expect(onToastEnded).not.toHaveBeenCalled();
     expect(onExit).not.toHaveBeenCalled();
 
-    // 重新 bootstrap 写回同一会话，继续保持正常。
     act(() => {
       remoteProjectsStore.setDeviceSessions(devId, 'Mac Studio', [makeSession(sessionId)]);
     });
@@ -181,7 +170,6 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
     expect(onToastEnded).toHaveBeenCalledTimes(1);
     expect(onExit).toHaveBeenCalledTimes(1);
 
-    // 之后设备重新恢复上线，explicitlyRemoved 标记应清除。
     act(() => {
       remoteProjectsStore.setDeviceSessions(devId, 'Mac mini', [makeSession('sess-new')]);
     });

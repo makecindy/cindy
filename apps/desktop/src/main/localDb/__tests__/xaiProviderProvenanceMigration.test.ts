@@ -1,7 +1,6 @@
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 
-// Migration companion scripts intentionally use CommonJS so the runtime loader can replay them.
 const { default: migration0090 } = (await import(
   '../../../../drizzle/scripts/0090_distinguish_xai_provider_provenance'
 )) as { default: { run(db: Database.Database): void } };

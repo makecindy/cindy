@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// #16277: exercise the actual pool and hook admission handshake. Releasing a
-// protection must unblock the waiting visible page without closing another tab.
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { browserWebviewPool } from '../../lib/browserWebviewPool';
@@ -24,7 +22,6 @@ it.each([false, true])('preserves capacity failure across actions (previous gues
   view.rerender({ visible: true });
   expect(view.result.current.crash?.reason).toBe('capacity-protected');
   act(() => {
-    // Toolbar, host and guest shortcuts all call this same production action.
     view.result.current.reload();
   });
   expect(view.result.current.crash?.reason).toBe('capacity-protected');

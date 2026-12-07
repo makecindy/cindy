@@ -1,12 +1,9 @@
-// Unit: the cloud IM settings channel. Owner-gated, closed call list, Slack is never turned on
-// here, saved credentials stay on the instance and the reply names the owner generation.
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CLOUD_IM_SETTINGS_CALLS, CLOUD_IM_SETTINGS_READS } from '../../../shared/cloudImSettings';
 import { connectTestMaintenanceGate, disconnectTestMaintenanceGate } from './maintenanceGateFixture';
 import { hasCloudManagementCall, registerCloudDomainCall } from '../../host-settings/managementCalls';
 import { createImSettingsChannel, type ImSettingsChannelDeps } from '../imSettingsChannel';
 
-// The call table fills only on a managed cloud instance.
 vi.mock('../config.js', () => ({ getInstanceConfig: () => ({}) }));
 
 const OWNER = { dataOwnerId: 'owner-1', ownerGeneration: 3 };
@@ -34,8 +31,6 @@ function setup(result: unknown = { ok: true }, overrides: Partial<ImSettingsChan
 }
 
 describe('cloud IM settings channel', () => {
-  // Unit: an IM change counts as maintenance work; once maintenance has begun it is refused with a
-  // retryable code before reaching Main, while reads still answer.
   it('refuses IM changes once maintenance has begun and still reads', async () => {
     const gate = connectTestMaintenanceGate();
     onTestFinished(disconnectTestMaintenanceGate);
@@ -69,8 +64,6 @@ describe('cloud IM settings channel', () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  // Unit: the Feishu card declares select_device, and the cloud channel must accept its
-  // native handler. The reply must follow the actual acknowledged selection.
   it('waits for the native working-computer selection and preserves its owner stamp', async () => {
     let finish!: (value: unknown) => void;
     const { channel } = setup(undefined, {
@@ -176,7 +169,6 @@ describe('cloud IM settings channel', () => {
   });
 
   it('lists only calls the cloud management adapter compiles in', () => {
-    // Unlisted names are ignored by the adapter, so a missing name would never become callable.
     for (const name of CLOUD_IM_SETTINGS_CALLS) {
       registerCloudDomainCall(name, () => null);
       expect(hasCloudManagementCall(name)).toBe(true);

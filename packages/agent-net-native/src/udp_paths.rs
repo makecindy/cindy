@@ -1,75 +1,57 @@
-//! Side paths on the engine's UDP port, the same ones the Desktop driver runs next to the core
-//! (packages/agent-net/src/stun.ts and relayUdp.ts):
-//! - STUN: this port's address outside the NAT, announced to peers as a candidate for hole punching.
-//! - Relay UDP: datagrams relayed through the Agent-Net relay go over UDP instead of its WebSocket
-//!   (wire format: packages/agent-net-relay/src/udpRelay.ts; docs/dev-rules/protocol-compatibility/agent-net-udp-relay.md).
-//! The state machine follows relayUdp.ts step for step, with the same times. Both run inside `poll`;
-//! host names resolve on a short-lived thread so a slow DNS answer never blocks a poll.
 use std::{cell::Cell, collections::BTreeMap, io, net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs, UdpSocket}, sync::{Arc, Mutex}, thread};
 use serde_json::{Value, json};
 use ring::{digest, hmac};
 
-/// Consecutive non-transient UDP send errors that trigger a socket rebind (mirrors transport.ts `UDP_SEND_ERROR_REBIND_THRESHOLD`).
 const UDP_SEND_ERROR_REBIND_THRESHOLD: u32 = 3;
-/// RFC 7050 well-known IPv4 addresses returned under a carrier NAT64 `/96` prefix when resolving `ipv4only.arpa`.
 const RFC7050_IPV4_A: [u8; 4] = [192, 0, 0, 170];
 const RFC7050_IPV4_B: [u8; 4] = [192, 0, 0, 171];
 
-/// Whether a UDP `send_to` error means the underlying socket descriptor was permanently invalidated
-/// (e.g. macOS `NETransparentProxyProvider` tore down an intercepted UDP flow, leaving EPIPE/EBADF/ENOTSOCK).
 fn is_fatal_udp_send_error(err: &io::Error) -> bool {
     if err.kind() == io::ErrorKind::BrokenPipe { return true; }
     match err.raw_os_error() {
         #[cfg(target_vendor = "apple")]
-        Some(9 | 32 | 38) => true, // EBADF, EPIPE, ENOTSOCK
+        Some(9 | 32 | 38) => true,
         #[cfg(all(unix, not(target_vendor = "apple")))]
-        Some(9 | 32 | 88) => true, // EBADF, EPIPE, ENOTSOCK
+        Some(9 | 32 | 88) => true,
         #[cfg(windows)]
-        Some(10009 | 10038) => true, // WSAEBADF, WSAENOTSOCK
+        Some(10009 | 10038) => true,
         _ => false,
     }
 }
 
-/// Whether a UDP `send_to` error indicates no route for that IP family (e.g. IPv4 send on an IPv6-only NAT64
-/// cellular network, or IPv6 send on an IPv4-only LAN).
 fn is_route_unavailable_error(err: &io::Error) -> bool {
     if matches!(err.kind(), io::ErrorKind::NetworkUnreachable | io::ErrorKind::HostUnreachable | io::ErrorKind::AddrNotAvailable) {
         return true;
     }
     match err.raw_os_error() {
         #[cfg(target_vendor = "apple")]
-        Some(47 | 49 | 50 | 51 | 64 | 65) => true, // EAFNOSUPPORT, EADDRNOTAVAIL, ENETDOWN, ENETUNREACH, EHOSTDOWN, EHOSTUNREACH
+        Some(47 | 49 | 50 | 51 | 64 | 65) => true,
         #[cfg(all(unix, not(target_vendor = "apple")))]
-        Some(97 | 99 | 100 | 101 | 112 | 113) => true, // EAFNOSUPPORT, EADDRNOTAVAIL, ENETDOWN, ENETUNREACH, EHOSTDOWN, EHOSTUNREACH
+        Some(97 | 99 | 100 | 101 | 112 | 113) => true,
         #[cfg(windows)]
         Some(10047 | 10049 | 10050 | 10051 | 10064 | 10065) => true,
         _ => false,
     }
 }
 
-/// Globally routable IPv4 (excludes RFC 1918, CGNAT, loopback, link-local, unspecified, multicast).
-/// NAT64 gateways only translate public IPv4 destinations.
 pub(crate) fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast()
         || ip.is_multicast() || ip.is_documentation() || (a == 100 && (64..128).contains(&b)))
 }
 
-/// Extracts a valid RFC 7050 NAT64 `/96` prefix from DNS answers for `ipv4only.arpa`.
 pub(crate) fn extract_nat64_prefix(addrs: impl IntoIterator<Item = IpAddr>) -> Option<[u8; 12]> {
     for addr in addrs {
         let IpAddr::V6(v6) = addr else { continue; };
         let octets = v6.octets();
         if octets[12..16] != RFC7050_IPV4_A && octets[12..16] != RFC7050_IPV4_B { continue; }
         let prefix: [u8; 12] = octets[..12].try_into().ok()?;
-        // Reject unspecified (`::`), loopback (`::1`), and IPv4-mapped (`::ffff:0:0/96`) prefixes.
         if prefix == [0; 12] || prefix == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff] { continue; }
         return Some(prefix);
     }
     None
 }
 
-/// Synthesizes a NAT64 IPv6 destination (`prefix/96 || ipv4`) for an IPv4 address.
 pub(crate) fn synthesize_nat64(prefix: [u8; 12], v4: SocketAddrV4) -> SocketAddrV6 {
     let mut octets = [0u8; 16];
     octets[..12].copy_from_slice(&prefix);
@@ -77,7 +59,6 @@ pub(crate) fn synthesize_nat64(prefix: [u8; 12], v4: SocketAddrV4) -> SocketAddr
     SocketAddrV6::new(Ipv6Addr::from(octets), v4.port(), 0, 0)
 }
 
-/// Unmaps a NAT64 IPv6 source address back into its underlying IPv4 `SocketAddrV4` when its `/96` prefix matches.
 pub(crate) fn unmap_nat64(prefix: [u8; 12], v6: SocketAddrV6) -> Option<SocketAddrV4> {
     let octets = v6.ip().octets();
     if octets[..12] != prefix { return None; }
@@ -85,14 +66,12 @@ pub(crate) fn unmap_nat64(prefix: [u8; 12], v6: SocketAddrV6) -> Option<SocketAd
     Some(SocketAddrV4::new(ip, v6.port()))
 }
 
-/// Best-effort non-blocking companion IPv6 socket (`[::]:0`); returns `None` when IPv6 is disabled on the host.
 pub(crate) fn bind_optional_v6() -> Option<UdpSocket> {
     let socket = UdpSocket::bind("[::]:0").ok()?;
     socket.set_nonblocking(true).ok()?;
     Some(socket)
 }
 
-/// Non-blocking RFC 7050 `ipv4only.arpa` resolver, triggered lazily only if IPv4 sends fail with route-unavailable.
 struct Nat64Lookup {
     started: Cell<bool>,
     done: Cell<bool>,
@@ -132,8 +111,6 @@ impl Nat64Lookup {
     }
 }
 
-/// The engine's UDP sockets (IPv4 + optional companion IPv6 for native IPv6 and RFC 7050 NAT64 cellular fallback),
-/// counting bytes sent and received as the Desktop driver does (`udpTraffic`), for the computer's UDP traffic meter.
 pub(crate) struct Udp {
     socket: UdpSocket,
     socket_v6: Option<UdpSocket>,
@@ -181,7 +158,6 @@ impl Udp {
                         Ok(sent)
                     },
                     Err(err) => {
-                        // Do not rebind the primary IPv4 socket merely because a host has no IPv6 route to a peer's v6 candidate.
                         if is_fatal_udp_send_error(&err) {
                             self.fatal_send_error.set(true);
                         }
@@ -276,7 +252,6 @@ impl Udp {
             }
         }
     }
-    /// Returns true once when a fatal fd error (EPIPE/EBADF/ENOTSOCK) or repeated send errors warrant rebinding the socket.
     pub(crate) fn take_send_error_trigger(&self) -> bool {
         let fatal = self.fatal_send_error.replace(false);
         let streak = self.consecutive_send_errors.get();
@@ -287,11 +262,9 @@ impl Udp {
             false
         }
     }
-    /// Bytes sent and received on the socket so far.
     pub(crate) fn traffic(&self) -> [u64; 2] { [self.sent.get(), self.received.get()] }
 }
 
-/// `host:port` (IPv6 literals in brackets).
 pub(crate) fn split_host_port(server: &str) -> Option<(String, u16)> {
     if server.len() > 260 { return None; }
     let index = server.rfind(':')?;
@@ -301,8 +274,6 @@ pub(crate) fn split_host_port(server: &str) -> Option<(String, u16)> {
     Some((host.to_owned(), port))
 }
 
-/// One name lookup. `take` is `None` while it runs, then once `Some(answer)`.
-/// Prefers IPv4 when available, falling back to IPv6 (including DNS64-synthesized NAT64 answers on IPv6-only cellular).
 struct Lookup(Arc<Mutex<Option<Option<SocketAddr>>>>);
 impl Lookup {
     fn start(host: &str, port: u16, allow_ipv6: bool) -> Self {
@@ -331,14 +302,11 @@ impl Lookup {
     fn take(&self) -> Option<Option<SocketAddr>> { self.0.lock().map(|mut slot| slot.take()).unwrap_or(Some(None)) }
 }
 
-// ─── STUN (RFC 5389 Binding, as stun.ts) ───────────────────────────────────
-
 const MAGIC_COOKIE: u32 = 0x2112_a442;
 const BINDING_REQUEST: u16 = 0x0001;
 const BINDING_SUCCESS: u16 = 0x0101;
 const MAPPED_ADDRESS: u16 = 0x0001;
 const XOR_MAPPED_ADDRESS: u16 = 0x0020;
-/// Three tries, half a second each (stun.ts: 1.5 s split in three).
 const STUN_ATTEMPTS: u8 = 3;
 const STUN_ATTEMPT_US: u64 = 500_000;
 pub(crate) const MAX_STUN_SERVERS: usize = 4;
@@ -369,7 +337,6 @@ impl Stun {
             lookup: None, address: None, transaction: None, attempts: 0, retry_at: 0, mapped: None, finished: false }).collect() }
     }
 
-    /// The network changed: ask again (and look the names up again).
     pub(crate) fn restart(&mut self) {
         for server in &mut self.servers {
             *server = StunServer { host: std::mem::take(&mut server.host), port: server.port, lookup: None, address: None,
@@ -428,7 +395,6 @@ impl Stun {
         }
     }
 
-    /// An answer to one of this side's requests: taken here, never given to the core.
     pub(crate) fn intercept(&mut self, packet: &[u8]) -> bool {
         if packet.len() < 20 || packet[4..8] != MAGIC_COOKIE.to_be_bytes() { return false; }
         let Some(server) = self.servers.iter_mut().find(|server| server.transaction.as_ref().is_some_and(|id| id[..] == packet[8..20])) else { return false; };
@@ -444,8 +410,6 @@ impl Stun {
         found
     }
 
-    /// Raw per-server STUN observations without deduplication, so JS NAT classification can distinguish
-    /// multiple servers agreeing on the same address (`cone`) from a single STUN response (`single-server`).
     pub(crate) fn observations(&self) -> Vec<SocketAddr> {
         self.servers.iter().filter_map(|server| server.mapped).collect()
     }
@@ -469,7 +433,6 @@ fn parse_mapped(message: &[u8]) -> Option<SocketAddr> {
                 if xor { return Some(address); }
                 plain = Some(address);
             } else if family == 0x02 && value.len() >= 20 {
-                // RFC 5389 §15.2: IPv6 XOR-MAPPED-ADDRESS XORs the 16-byte address with MAGIC_COOKIE || transaction_id (`message[4..20]`).
                 let mut octets = [0u8; 16];
                 for i in 0..16 {
                     octets[i] = value[4 + i] ^ if xor { message[4 + i] } else { 0 };
@@ -479,13 +442,10 @@ fn parse_mapped(message: &[u8]) -> Option<SocketAddr> {
                 plain = Some(address);
             }
         }
-        // Attributes are aligned to four bytes.
         offset += 4 + length + (4 - length % 4) % 4;
     }
     plain
 }
-
-// ─── Relay UDP (udp-relay-v2, as relayUdp.ts) ──────────────────────────────
 
 const UDP_RELAY_REGISTER: u8 = 0xe1;
 const UDP_RELAY_REGISTER_ACK: u8 = 0xe2;
@@ -499,9 +459,7 @@ const COOKIE_BYTES: usize = 16;
 const HASH_BYTES: usize = 8;
 const MAC_BYTES: usize = 16;
 const COUNTER_BYTES: usize = 8;
-/// What the relay adds around an upward datagram (`UDP_RELAY_UP_OVERHEAD`).
 pub(crate) const UP_OVERHEAD: usize = 1 + SESSION_BYTES + COUNTER_BYTES + HASH_BYTES + MAC_BYTES;
-/// The relay forwards on UDP up to 1350 bytes of payload; anything longer keeps the WebSocket.
 const MAX_UDP_PAYLOAD: usize = 1350;
 const PROBE_BYTES: usize = 1350;
 const PROBE_MIN_BYTES: usize = 1 + SESSION_BYTES + COUNTER_BYTES + MAC_BYTES;
@@ -534,7 +492,6 @@ const LEGACY_COOLDOWNS_US: [u64; 3] = [30_000_000, 300_000_000, 1_800_000_000];
 const PROBE_COOLDOWNS_US: [u64; 4] = [15_000_000, 30_000_000, 60_000_000, 120_000_000];
 const MAX_PENDING_REGISTRATIONS: usize = 16;
 
-/// The device id's tag inside relay UDP packets (`udpRelayPeerHash`).
 pub(crate) fn peer_hash(device_id: &str) -> [u8; HASH_BYTES] {
     let mut context = digest::Context::new(&digest::SHA256);
     context.update(b"cindy-agent-net/udp-relay/1\0");
@@ -551,7 +508,6 @@ fn same(expected: &[u8], actual: &[u8]) -> bool {
     expected.len() == actual.len() && expected.iter().zip(actual).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
-/// One relay WebSocket session's UDP credentials, from its hello.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Credentials { pub session: [u8; SESSION_BYTES], pub key: [u8; KEY_BYTES], pub probe: bool }
 impl Drop for Credentials { fn drop(&mut self) { zeroize::Zeroize::zeroize(&mut self.key); } }
@@ -652,9 +608,7 @@ pub(crate) struct RelayUdp {
     up_counter: u64,
     probe_counter: u64,
     cookie: Option<[u8; COOKIE_BYTES]>,
-    /// Sent and not yet acknowledged registrations: counter → (sent at, cookie it carried).
     pending: BTreeMap<u64, (u64, Option<[u8; COOKIE_BYTES]>)>,
-    /// Sent and not yet acknowledged full-size probes: counter → sent at.
     pending_probes: BTreeMap<u64, u64>,
     acked_at: Option<u64>,
     rtt_us: Option<u64>,
@@ -701,8 +655,6 @@ impl RelayUdp {
 
     fn probe_supported(&self) -> bool { self.credentials.as_ref().is_some_and(|c| c.probe) }
 
-    /// Update the configured server address without discarding this session's monotonic counters: a temporary DNS fallback
-    /// from a numeric IP back to the host name may still talk to the same relay session, which rejects reset counters.
     pub(crate) fn set_server(&mut self, server_name: &str) -> bool {
         if self.server_name == server_name { return true; }
         let Some((host, port)) = split_host_port(server_name) else { return false; };
@@ -722,7 +674,6 @@ impl RelayUdp {
         true
     }
 
-    /// The relay WebSocket reconnected (another session) or this side has none: the old registration is void.
     pub(crate) fn set_credentials(&mut self, credentials: Option<Credentials>) {
         if self.credentials == credentials { return; }
         self.credentials = credentials;
@@ -732,7 +683,6 @@ impl RelayUdp {
         self.reset_registration();
     }
 
-    /// Network changed (Wi-Fi ↔ cellular, VPN toggled): clear stale suspension and re-verify on the new route.
     pub(crate) fn network_changed(&mut self, now: u64, socket: &Udp) {
         self.suspended_until = None;
         self.suspended_for_us = 0;
@@ -756,19 +706,16 @@ impl RelayUdp {
         if self.server.is_some() && self.credentials.is_some() { self.register(now, socket); }
     }
 
-    /// A relayed datagram came in, over relay UDP or the relay WebSocket: data comes back. Over UDP on a legacy relay, cooldowns reset.
     pub(crate) fn note_inbound(&mut self, via_udp: bool) {
         self.silent_since = None;
         self.silent_resends = 0;
         if via_udp && !self.probe_supported() { self.suspensions = 0; }
     }
 
-    /// Whether `observe_relayed_sends` is due to take its next per-second sample while relay UDP is up.
     pub(crate) fn sample_due(&self, now: u64) -> bool {
         self.up(now) && self.last_sample_at.is_none_or(|at| now.saturating_sub(at) >= RETRANSMIT_SAMPLE_US)
     }
 
-    /// Session request to a relayed peer timed out; two within 60 s trigger a hop-1 probe (or suspend on legacy relays).
     pub(crate) fn note_stall(&mut self, now: u64, socket: &Udp) {
         if !self.up(now) { return; }
         self.stalls.retain(|at| now.saturating_sub(*at) < STALL_WINDOW_US);
@@ -779,7 +726,6 @@ impl RelayUdp {
         }
     }
 
-    /// Watches per-connection relay-path retransmissions so a broken uplink triggers a hop-1 probe (or suspends on legacy relays) even while downlink keeps arriving.
     pub(crate) fn observe_relayed_sends(&mut self, now: u64, socket: &Udp, connections: &[(u32, bool, u64, u64, u64)]) {
         if !self.up(now) {
             self.reset_send_window();
@@ -902,7 +848,6 @@ impl RelayUdp {
 
     fn suspended(&self, now: u64) -> bool { self.suspended_until.is_some_and(|until| now < until) }
 
-    /// Latest timestamp (µs) at which this relay UDP path received a verified registration or full-size probe ack.
     pub(crate) fn verified_at(&self) -> Option<u64> {
         match (self.acked_at, self.probe_acked_at) {
             (Some(a), Some(b)) => Some(a.max(b)),
@@ -911,20 +856,16 @@ impl RelayUdp {
         }
     }
 
-    /// How long (µs) the earliest pending registration has been waiting without an ack (0 when none pending).
     pub(crate) fn unacked_duration_us(&self, now: u64) -> u64 {
         self.unacked_since.map_or(0, |since| now.saturating_sub(since))
     }
 
-    /// Sends a lightweight registration probe (throttled to 1s) without clearing any suspension cooldown,
-    /// to test whether the underlying UDP socket can still reach the relay during a suspected silent blackhole.
     pub(crate) fn probe_registration_now(&mut self, now: u64, socket: &Udp) {
         if self.server.is_none() || self.credentials.is_none() { return; }
         if self.registered_at.is_some_and(|at| now.saturating_sub(at) < REGISTER_RETRY_US) { return; }
         self.register(now, socket);
     }
 
-    /// Both directions work: registration fresh, not suspended, and full-size probe verified when supported.
     pub(crate) fn up(&self, now: u64) -> bool {
         self.server.is_some() && self.credentials.is_some()
             && self.acked_at.is_some_and(|at| now.saturating_sub(at) < ACK_FRESH_US)
@@ -933,8 +874,6 @@ impl RelayUdp {
             && (!self.probe_supported() || self.probe_verified)
     }
 
-    /// How relayed datagrams travel now, for the Desktop's remote-access panel and logs (`NativeTransport.relayRoute`): over UDP
-    /// with its registration/probe round trip, or over the WebSocket, and why while relay UDP is suspended.
     pub(crate) fn route(&self, now: u64) -> Value {
         let up = self.up(now);
         let mut route = json!({"via": if up { "udp" } else { "websocket" }, "rttMs": if up { self.rtt_us.map(|us| (us + 500) / 1000) } else { None }});
@@ -944,7 +883,6 @@ impl RelayUdp {
         route
     }
 
-    /// Sent over UDP: true. False: the caller sends it on the relay WebSocket.
     pub(crate) fn send(&mut self, now: u64, socket: &Udp, destination: &[u8; HASH_BYTES], datagram: &[u8]) -> bool {
         if !self.up(now) || datagram.len() + UP_OVERHEAD > MAX_UDP_PAYLOAD { return false; }
         let (Some(server), Some(credentials)) = (self.server, self.credentials.as_ref()) else { return false; };
@@ -968,14 +906,11 @@ impl RelayUdp {
             return Intercepted::Consumed;
         }
         if packet[0] == UDP_RELAY_DOWN && let Some((source, datagram)) = verify_down(packet, &credentials.key) {
-            // Counted as data coming back once the engine delivers it (only from a peer admitted now; engine.rs `network`).
             return Intercepted::Deliver(source, datagram);
         }
         Intercepted::Consumed
     }
 
-    /// Only a registration still waiting and sent less than UNACKED_DOWN_US ago counts, each once: a replayed
-    /// or delayed acknowledgement cannot make the path look up.
     fn acknowledge(&mut self, now: u64, socket: &Udp, counter: u64, proven: bool, cookie: [u8; COOKIE_BYTES]) {
         let Some(&(sent_at, sent_cookie)) = self.pending.get(&counter) else { return; };
         if now.saturating_sub(sent_at) >= UNACKED_DOWN_US { return; }
@@ -1061,17 +996,14 @@ impl RelayUdp {
                     self.resolved_at = Some(now);
                     self.next_resolve_at = now + RESOLVE_REFRESH_US;
                     self.resolve_retry_us = RESOLVE_RETRY_FIRST_US;
-                    // The relay moved: registrations, acknowledgements, probes and cookies were for the old address.
                     if self.server != Some(address) { self.server = Some(address); self.reset_registration(); }
                 },
                 None => {
-                    // Offline start, DNS down: stay on the WebSocket and retry with backoff.
                     self.next_resolve_at = now + self.resolve_retry_us;
                     self.resolve_retry_us = (self.resolve_retry_us * 2).min(RESOLVE_RETRY_MAX_US);
                 },
             }
         }
-        // Down for long: the relay may have changed its address, look it up early (never past the DNS failure backoff).
         let down_too_long = self.server.is_some() && self.credentials.is_some() && !self.up(now)
             && self.resolved_at.is_none_or(|at| now.saturating_sub(at) >= RESOLVE_WHEN_DOWN_US)
             && self.unacked_since.is_none_or(|at| now.saturating_sub(at) >= RESOLVE_WHEN_DOWN_US);
@@ -1167,14 +1099,9 @@ mod tests {
         packet
     }
 
-    // Regression (2026-11-25): Mobile/Desktop native RelayUdp must gate admission on a full-size 1350B probe when the relay
-    // supports udp-relay-probe-v1, stay on UDP when data-silence / uplink retransmits / stalls are cleared by a passing
-    // hop-1 probe, fall back to WebSocket when full-size probes drop (even while downlink keeps arriving), and recover
-    // immediately on network_changed.
     #[test]
     fn full_size_probe_gates_admission_handles_blackhole_and_recovers_on_network_change() {
         let relay_sock = UdpSocket::bind("127.0.0.1:0").expect("bind relay");
-        // Short read timeout (instead of nonblocking) so macOS BSD loopback netisr finishes delivering queued datagrams.
         relay_sock.set_read_timeout(Some(std::time::Duration::from_millis(20))).expect("timeout");
         let relay_addr = relay_sock.local_addr().expect("addr");
         let client_raw = UdpSocket::bind("127.0.0.1:0").expect("bind client");
@@ -1207,7 +1134,6 @@ mod tests {
             seen
         };
 
-        // 1. Resolve + register: 50B register succeeds, 1350B probe is dropped -> never enters UDP, suspends after 2.5s.
         relay.tick(now, &client_sock);
         relay.tick(now, &client_sock);
         let seen = pump(&mut relay, now, false);
@@ -1219,7 +1145,6 @@ mod tests {
         assert!(!relay.up(now));
         assert_eq!(relay.route(now)["udpSuspension"], json!({"reason":"probe-failed","cooldownMs":15_000}));
 
-        // 2. Network change clears suspension; now 1350B probe succeeds -> enters UDP immediately.
         now += 500_000;
         relay.network_changed(now, &client_sock);
         let _ = pump(&mut relay, now, true);
@@ -1228,7 +1153,6 @@ mod tests {
         assert!(relay.route(now)["rttMs"].is_u64());
         assert!(relay.send(now, &client_sock, &[9; HASH_BYTES], &[0u8; 64]));
 
-        // 3. Data silence while hop-1 probe still succeeds -> stays on UDP.
         now += PROBE_FRESH_US + 1_000_000;
         for _ in 0..4 {
             assert!(relay.send(now, &client_sock, &[9; HASH_BYTES], &[0u8; 64]));
@@ -1238,8 +1162,6 @@ mod tests {
         }
         assert!(relay.up(now));
 
-        // 4. Downlink keeps arriving (clearing silent_since) while uplink breaks (retransmits with 0 ACK) ->
-        //    observe_relayed_sends triggers 1350B probe; probe failure suspends back to WebSocket.
         now += PROBE_FRESH_US + 1_000_000;
         let (mut retrans, mut sent) = (0u64, 0u64);
         for _ in 0..7 {
@@ -1256,7 +1178,6 @@ mod tests {
         let _ = pump(&mut relay, now, false);
         assert!(!relay.up(now));
 
-        // 5. Recover on network_changed, then verify note_stall triggers probe even while downlink keeps arriving.
         now += 500_000;
         relay.network_changed(now, &client_sock);
         let _ = pump(&mut relay, now, true);
@@ -1401,9 +1322,6 @@ mod tests {
         assert_eq!(fixture.path.route(fixture.now), json!({"via":"websocket","rttMs":null}));
     }
 
-    // Regression (2026-11-26): Updating only the relay server string (e.g. a temporary DNS refresh timeout falling back
-    // from a numeric IP to the hostname) must keep monotonic register/uplink/probe counters for the same relay session so
-    // the relay never drops subsequent packets as replays.
     #[test]
     fn set_server_preserves_session_counters_while_resetting_registration() {
         let relay_sock = UdpSocket::bind("127.0.0.1:0").expect("bind relay");
@@ -1456,7 +1374,6 @@ mod tests {
         drain(&mut relay, now, &mut last);
         assert!(last.0 >= 2 && last.1 >= 1 && last.2 == 1);
 
-        // Simulate DNS refresh fallback to hostname (different string) then back to IP, with identical credentials.
         assert!(relay.set_server(&format!("localhost:{}", relay_addr.port())));
         relay.set_credentials(Some(creds.clone()));
         assert!(!relay.up(now), "registration state resets on server string change");
@@ -1472,8 +1389,6 @@ mod tests {
         assert!(last.0 >= 4 && last.1 >= 2 && last.2 == 2);
     }
 
-    // Regression (2026-11-27): `Stun::mapped()` deduplicates identical external addresses for candidate announcements,
-    // while `Stun::observations()` must retain every server's response so NAT diagnostics distinguish `cone` from `single-server`.
     #[test]
     fn stun_observations_preserve_duplicate_server_answers_for_cone_nat() {
         let s1 = UdpSocket::bind("127.0.0.1:0").expect("bind stun1");
@@ -1494,7 +1409,6 @@ mod tests {
         }
         assert!(stun.servers.iter().all(|s| s.transaction.is_some()), "both STUN requests should be sent");
 
-        // Build RFC 5389 XOR-MAPPED-ADDRESS success responses returning the exact same external IP:port from both servers.
         let make_response = |tx: [u8; 12], ip: [u8; 4], port: u16| -> Vec<u8> {
             let mut msg = vec![0u8; 32];
             msg[0..2].copy_from_slice(&BINDING_SUCCESS.to_be_bytes());
@@ -1503,7 +1417,7 @@ mod tests {
             msg[8..20].copy_from_slice(&tx);
             msg[20..22].copy_from_slice(&XOR_MAPPED_ADDRESS.to_be_bytes());
             msg[22..24].copy_from_slice(&8u16.to_be_bytes());
-            msg[25] = 0x01; // IPv4
+            msg[25] = 0x01;
             let xport = port ^ ((MAGIC_COOKIE >> 16) as u16);
             let xip = u32::from_be_bytes(ip) ^ MAGIC_COOKIE;
             msg[26..28].copy_from_slice(&xport.to_be_bytes());
@@ -1558,11 +1472,9 @@ mod tests {
         assert_eq!(synth.port(), 54205);
         assert_eq!(unmap_nat64(prefix, synth), Some(target));
 
-        // Unrelated native IPv6 address must never be unmapped as NAT64.
         let native_v6: SocketAddrV6 = "[2400:cb00:2048:1::1]:443".parse().unwrap();
         assert_eq!(unmap_nat64(prefix, native_v6), None);
 
-        // Reject IPv4-mapped `::ffff:0:0/96`, unspecified prefix, and non-RFC7050 suffixes.
         let rejected = [
             "::ffff:192.0.0.170".parse::<IpAddr>().unwrap(),
             "::192.0.0.170".parse::<IpAddr>().unwrap(),
@@ -1589,7 +1501,7 @@ mod tests {
         msg[8..20].copy_from_slice(&tx);
         msg[20..22].copy_from_slice(&XOR_MAPPED_ADDRESS.to_be_bytes());
         msg[22..24].copy_from_slice(&20u16.to_be_bytes());
-        msg[25] = 0x02; // IPv6
+        msg[25] = 0x02;
         let xport = port ^ ((MAGIC_COOKIE >> 16) as u16);
         msg[26..28].copy_from_slice(&xport.to_be_bytes());
         let octets = v6.octets();
@@ -1601,7 +1513,6 @@ mod tests {
 
     #[test]
     fn dual_socket_udp_exchanges_ipv6_loopback_and_ignores_missing_v6_for_rebind_trigger() {
-        // Without a companion v6 socket, sending to a peer's IPv6 candidate must not trigger a false v4 socket rebind.
         let v4_only_raw = UdpSocket::bind("127.0.0.1:0").expect("bind v4");
         v4_only_raw.set_nonblocking(true).expect("nonblocking");
         let v4_only = Udp::new(v4_only_raw);
@@ -1611,7 +1522,6 @@ mod tests {
         }
         assert!(!v4_only.take_send_error_trigger(), "missing IPv6 socket must never trigger v4 send-error rebind");
 
-        // When IPv6 loopback is available on the host, dual-socket Udp sends/receives IPv6 packets and wakes `wait::readable`.
         let Ok(peer_v6) = UdpSocket::bind("[::1]:0") else { return; };
         peer_v6.set_read_timeout(Some(std::time::Duration::from_millis(200))).expect("timeout");
         let Some(sock_v6) = bind_optional_v6() else { return; };

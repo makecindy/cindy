@@ -90,7 +90,6 @@ it.each([
   [409, 'INSTANCE_QUOTA_EXCEEDED', 'QUOTA_EXCEEDED'],
   [409, 'CLOUD_INSTANCE_TRANSFERRED', 'INSTANCE_TRANSFERRED'],
   [409, 'CLOUD_INSTANCE_HANDOVER_IN_PROGRESS', 'TRANSFER_IN_PROGRESS'],
-  // Anything else keeps the status mapping, and nothing but a known code is kept.
   [403, 'SOMETHING_ELSE', 'SCOPE_CHANGED'],
   [409, 'toString', 'SCOPE_CHANGED'],
 ] as const)('keeps the CIS refusal %s %s as its own code', async (status, remote, code) => {

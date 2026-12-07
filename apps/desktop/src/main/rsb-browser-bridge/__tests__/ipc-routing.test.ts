@@ -89,8 +89,6 @@ afterEach(() => {
 });
 
 describe('RSB browser bridge ownership routing', () => {
-  // #11392, unit: preview links need task attribution without exposing local
-  // documents as browser automation targets. Exercise the real IPC and registry.
   it('attributes preview links to their host for the lifetime of the guest', () => {
     const owner = { id: 7, send: vi.fn(), isDestroyed: () => false };
     const mockGuest = { ...fakeGuest(7), hostWebContents: owner, once: vi.fn() };
@@ -109,7 +107,6 @@ describe('RSB browser bridge ownership routing', () => {
     expect(registry.findByWebContentsId(101)).toEqual(record);
     expect(registry.listBySession('source-task')).toEqual([]);
     expect(registry.getWebContentsByTabId('file-preview')).toBeNull();
-    // Native child windows keep their opener alive via an ordinary pin lease.
     const closeChild = registry.acquirePinLease(record.tabId);
     expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_PIN_CHANNEL, { tabId: record.tabId });
     closeChild();
@@ -120,8 +117,6 @@ describe('RSB browser bridge ownership routing', () => {
     vi.mocked(webContents.fromId).mockReset();
   });
 
-  // #11392, unit: use the registered preview IPC and the real watchdog timer.
-  // A synthetic memory sample exercises the limits without allocating that memory.
   it('routes preview resource limits to its owner and preserves the automation boundary', () => {
     vi.useFakeTimers();
     try {
@@ -194,7 +189,6 @@ describe('RSB browser bridge ownership routing', () => {
   });
 });
 
-// #16277 unit: actual handler + actual registry, controlled Electron ownership.
 it('retention requires a trusted host, the registered source and the exact guest', () => {
   const guest = { ...fakeGuest(7), on: vi.fn(), once: vi.fn(), removeListener: vi.fn() } as unknown as WebContents;
   vi.mocked(webContents.fromId).mockReturnValue(guest);
@@ -213,7 +207,6 @@ it('retention requires a trusted host, the registered source and the exact guest
   expect(retain(event, { ...request, retained: false })).toEqual({ retained: false, webContentsId: 101 });
 });
 
-// #16356 unit: actual registry -> pin IPC -> pool admission after a crashed tool guest.
 it.each(['crash', 'replace-live', 'replace-dead'])('restores pool capacity and lease independence after %s', (transition) => {
   const owner = { id: 7, isDestroyed: () => false, send: vi.fn((channel: string, payload: { tabId: string }) => {
     if (channel === RSB_BROWSER_BRIDGE_PIN_CHANNEL) browserWebviewPool.pinForAutomation(payload.tabId);
@@ -234,8 +227,8 @@ it.each(['crash', 'replace-live', 'replace-dead'])('restores pool capacity and l
   expect(() => browserWebviewPool.acquire('next')).toThrow('BROWSER_CAPACITY_PROTECTED');
   if (transition === 'crash') {
     guest.emit('render-process-gone', {}, { reason: 'crashed' });
-    registry.report(record); // ordinary webview reload reports the same live WebContents
-    finishTool(); // backend finally / disposal releases its original lease
+    registry.report(record);
+    finishTool();
   } else {
     const replacement = Object.assign(new EventEmitter(), fakeGuest(owner.id), { id: 202, hostWebContents: owner });
     vi.mocked(webContents.fromId).mockImplementation((id) =>
@@ -243,7 +236,7 @@ it.each(['crash', 'replace-live', 'replace-dead'])('restores pool capacity and l
     registry.report({ ...record, webContentsId: 202 });
     expect(browserWebviewPool.isPinnedForAutomation(record.tabId)).toBe(false);
     const finishReplacement = registry.acquirePinLease(record.tabId);
-    finishTool(); // old lease must not remove the replacement's protection
+    finishTool();
     expect(browserWebviewPool.isPinnedForAutomation(record.tabId)).toBe(true);
     finishReplacement();
   }

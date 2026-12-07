@@ -1,10 +1,3 @@
-/**
- * cardStoreDb.test.ts — ghost_cards 持久层单测。
- * 内存 SQLite + 真实 0072 migration SQL 建表(与生产 schema 同源),直测
- * 注入 db 的纯函数(规则 14)。覆盖:upsert 幂等(过程版被终版覆盖)、
- * 取件 null 语义、GC 上限按最旧淘汰。
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -60,9 +53,6 @@ beforeEach(() => {
 afterEach(() => { clearCurrentDbClient(); vi.restoreAllMocks(); });
 
 describe('cardStoreDb', () => {
-  // #14908, unit/in-memory DB: persisted children must be discoverable after a
-  // controller restart. Existing full-session reads do not test scoped keyset
-  // discovery. One root with two children is the minimum pagination input.
   it('lists child IDs by literal root, session and plugin with keyset pagination', async () => {
     for (const [callId, sessionId, ghostId] of [
       ['root_%::sp1', 's', 'g1'], ['root_%::sp2', 's', 'g1'],
@@ -73,10 +63,6 @@ describe('cardStoreDb', () => {
     expect(await store.listGhostSpawnCallIds('s', 'root_%', 'g1', 'root_%::sp1', 2, db)).toEqual(['root_%::sp2']);
     expect(await store.listGhostSpawnCallIds('s', 'root_%', 'g2', undefined, 2, db)).toEqual(['root_%::sp5']);
   });
-  // 2026-11-10: plugin provisioning discarded DbClient-not-ready, so aliases
-  // remained on old cards. Existing relocation tests had an already-open DB.
-  // Unit/in-memory SQLite: run the real owner coordinator + DB repair after a
-  // controlled slow open; inspect persisted rows, including idempotent replay.
   it('completes renamed builtin card repair after slow DB readiness without changing card contents', async () => {
     await store.upsertGhostCard(row('mivo', { ghostId: 'cindy-mivo', sessionId: 'task' }), db);
     await store.upsertGhostCard(row('feishu', { ghostId: 'cindy-feishu' }), db);
@@ -207,13 +193,11 @@ describe('cardStoreDb', () => {
 
   it('GC:超上限按 updatedAt 淘汰最旧', async () => {
     const total = store.GHOST_CARDS_MAX_ROWS + 3;
-    // 直插底表绕过抽样计数,末尾显式触发裁剪。
     for (let i = 0; i < total; i++) {
       await store.upsertGhostCard(row(`c${i}`, { updatedAt: i }), db);
     }
     const pruned = await store.pruneGhostCards(db);
     expect(pruned).toBeGreaterThanOrEqual(0);
-    // 无论抽样是否已触发过,最终不超上限,且最旧的必然出局、最新的仍在。
     expect(await store.getGhostCard('c0', db)).toBeNull();
     expect(await store.getGhostCard(`c${total - 1}`, db)).not.toBeNull();
   });

@@ -1,24 +1,3 @@
-/**
- * Controlled-computer side of the transfer baseline.
- *
- * Production pieces in use:
- *  - the real Desktop SQLite schema (full `drizzle/` migration replay) and
- *    `createDbClientForHandle`, so `local-db:*` handlers read real rows;
- *  - `installInvokeCapture` + `registerMessageIpc` / `registerSessionIpc`: the
- *    same `ipcMain.handle` registrations remote invokes are dispatched to;
- *  - `dispatch.desktop` (`createInboundDispatch` with Desktop ports): admission,
- *    subscriptions, history notices / work patches, maker:event batching, mobile
- *    projection, list-message reuse and `invoke-result` transfer encoding;
- *  - `DeviceLinkClient` with `desktopTransferCodec` (gzip + content tags) and the
- *    reliable transport, over a real WebSocket to the loopback relay.
- *
- * Not production: the Electron shell (stubbed by the Desktop vitest config), the
- * `RoutedDeviceLinkClient` direct-path layer (relay only here) and the Agent runtime.
- * Live-turn events are injected at the main-process broadcast boundary
- * (`tapWindowBroadcast`, the call `broadcastToAllWindows` makes) with the payload
- * shape `register.ts` publishes, and persisted rows go through the real
- * `createMessage`, which emits the real `local-db:messages:created` broadcast.
- */
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -76,7 +55,6 @@ import type { WireMeter } from './wireMeter';
 
 const desktopRoot = path.resolve(__dirname, '../../..');
 
-/** Heartbeats are periodic, not part of any stage; keep them out of the measured window. */
 export const QUIET_TIMING: Partial<DeviceLinkTiming> = { pingIntervalMs: 3_600_000 };
 
 const quietLogger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -89,26 +67,19 @@ let activeWeakNetState: WeakNetFixtureBundle | null = null;
 export interface BaselineHost {
   client: DeviceLinkClient;
   deviceId: string;
-  /** Mark a task as running/idle for the history projection (`registerMessageIpc` running reader). */
   setRunning(sessionId: string, running: boolean): void;
-  /** Main-process broadcast boundary, as `broadcastToAllWindows` taps it. */
   broadcast(channel: string, payload: unknown): void;
   makerEvent(sessionId: string, event: { type: string; data: unknown }, persistId?: string): void;
-  /** Persist through the real `createMessage` (emits `local-db:messages:created`). */
   persist(sessionId: string, row: Omit<FixtureMessageRow, 'id' | 'sessionId'>): Promise<Message>;
   patchSession(sessionId: string, patch: Record<string, unknown>): void;
   noteToolName(toolUseId: string, toolName: string): void;
-  /** Apply one deterministic minimal mutation across the active weak-net high-traffic fixtures. */
   mutateWeakNet(step: number): void;
-  /** How many times this host has seen a controller's presence go offline (`online === false`). */
   peerOfflineCount(deviceId: string): number;
   close(): Promise<void>;
 }
 
 async function openFixtureDatabase(dir: string, fixture: { sessions: FixtureSessionRow[]; messages: FixtureMessageRow[]; tags?: FixtureTag[] }) {
   const db = createBetterSqliteDatabase(path.join(dir, 'baseline.db'));
-  // The migration chain creates vec0 tables; load the bundled extension through the
-  // same loader the DB worker uses (file names as in sqliteVecLoader.ts libFilename).
   const vecFile = process.platform === 'win32' ? 'vec0.dll' : process.platform === 'linux' ? 'vec0.so' : 'vec0.dylib';
   configureSqliteVecExtPath(path.join(desktopRoot, 'native', 'sqlite-vec', `${process.platform}-${process.arch}`, vecFile));
   const vec = loadSqliteVec(db);
@@ -135,7 +106,6 @@ async function openFixtureDatabase(dir: string, fixture: { sessions: FixtureSess
       listMessageCount: row.messageCount,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
-      // Realistic-row mode (TRANSFER_BASELINE_REALISTIC_ROWS) fills the remaining columns.
       ...row.columns,
     } as typeof sessions.$inferInsert);
   }
@@ -157,13 +127,6 @@ async function openFixtureDatabase(dir: string, fixture: { sessions: FixtureSess
   return { db, orm };
 }
 
-/**
- * Small reads the controllers issue alongside history whose real handlers live in the
- * Maker runtime / settings modules (not assembled here). They answer with the empty
- * value an idle fixture host would return, so request counts and envelope overhead
- * stay real while their (tiny) bodies are fixtures. Reported as `stub` channels
- * unless the stage ran with a rich weak-net fixture.
- */
 export const STUB_CHANNELS: Record<string, (...args: unknown[]) => unknown> = {
   'maker:get-pending-interactions': () => [],
   'maker:input:get-projection': (_event, sessionId) => ({ sessionId, queue: [], queuePaused: false }),
@@ -175,7 +138,6 @@ export const STUB_CHANNELS: Record<string, (...args: unknown[]) => unknown> = {
   'maker:schedule:list': () => [],
 };
 
-/** Channels backed by non-empty weak-net fixture handlers (not empty stubs). */
 export const RICH_WEAK_NET_CHANNELS: ReadonlySet<string> = new Set([
   'maker:schedule:list-sidebar-index-runs',
   PROJECT_AUTO_ICON_CHANNEL,
@@ -218,7 +180,6 @@ function createBaselineRemoteResourceRegistry(): RemoteResourceRegistry {
 function registerFixtureHandlers(): void {
   for (const [channel, handler] of Object.entries(STUB_CHANNELS)) ipcMain.handle(channel, handler as never);
 
-  // Non-empty deterministic project auto-icon handler matching AutomaticProjectIcon contract.
   ipcMain.handle(PROJECT_AUTO_ICON_CHANNEL, (_event, input: unknown) => {
     const projectKey = input && typeof input === 'object' && !Array.isArray(input)
       ? (input as { projectKey?: unknown }).projectKey
@@ -227,7 +188,6 @@ function registerFixtureHandlers(): void {
     return activeWeakNetState.projectAutoIcons[projectKey] ?? EMPTY_AUTOMATIC_PROJECT_ICON;
   });
 
-  // Real production composer-list projection & iconRefs/knownIcons bounding logic.
   const composerHandler = createGhostComposerListHandlerCore({
     list: () => activeWeakNetState?.composerPlugins ?? [],
     disabledIds: () => [],
@@ -235,14 +195,12 @@ function registerFixtureHandlers(): void {
   });
   ipcMain.handle(GHOST_COMPOSER_LIST_CHANNEL, composerHandler as never);
 
-  // Real production remote-resources IPC handlers over a per-baseline registry.
   const registry = createBaselineRemoteResourceRegistry();
   registerRemoteResourceHandlers(
     { handle: (channel, handler) => ipcMain.handle(channel, handler as never) },
     registry,
   );
 
-  // Real production controlled model-catalog reader over deterministic multi-location fixtures.
   const readModelCatalog = createControlledModelCatalogReader({
     assertCaller: () => {},
     captureOwner: () => () => {},
@@ -279,9 +237,7 @@ export async function startBaselineHost(options: {
   credential: string;
   meter: WireMeter;
   fixture: { sessions: FixtureSessionRow[]; messages: FixtureMessageRow[]; tags?: FixtureTag[] };
-  /** Optional rich non-empty fixtures for the 2026-12-07 weak-net high-traffic channels. */
   weakNetFixture?: WeakNetFixtureBundle;
-  /** Optional DeviceLinkTiming overrides (e.g., scaled transportRetryIntervalMs under LinkShaper). */
   timing?: Partial<DeviceLinkTiming>;
 }): Promise<BaselineHost> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-transfer-baseline-host-'));
@@ -304,7 +260,6 @@ export async function startBaselineHost(options: {
     dispatch.setHistoryToolNameReader((_sessionId, toolUseId) => toolNames.get(toolUseId) ?? '');
   }
 
-  // Isolate mutable weak-net fixture state per host instance so profiles never cross-contaminate.
   const hostWeakNetState: WeakNetFixtureBundle | null = options.weakNetFixture
     ? {
         scheduleIndex: {
@@ -328,8 +283,6 @@ export async function startBaselineHost(options: {
     : null;
   activeWeakNetState = hostWeakNetState;
 
-  // Wire production RemoteDesktopController behind requestRemoteDesktop for weak-net fixtures
-  // (avoids OS screen/permission probes while running the real dispatch + settings + controller path).
   const originalRemoteDesktopRequest = remoteDesktop.request.bind(remoteDesktop);
   let patchedRemoteDesktop = false;
   if (hostWeakNetState) {
@@ -353,7 +306,6 @@ export async function startBaselineHost(options: {
     patchedRemoteDesktop = true;
   }
 
-  // Same lookup the Node host assembles (apps/host/src/device-link.ts); Desktop bootstrap wires the equivalent.
   setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
   await writeDeviceLinkSetting('remoteControlEnabled', true);
   if (hostWeakNetState) await writeDeviceLinkSetting('remoteDesktopEnabled', true);
@@ -369,7 +321,6 @@ export async function startBaselineHost(options: {
       remoteControlEnabled: true,
       busy: false,
     }),
-    // Same options as apps/desktop/src/main/device-link/index.ts connectionOptions.
     transferCodec: desktopTransferCodec,
     peerResetReadRetry: true,
     timing: { ...QUIET_TIMING, ...options.timing },
@@ -389,7 +340,6 @@ export async function startBaselineHost(options: {
   });
   const offlineEvents = new Map<string, number>();
   const offPresence = client.onPresenceChanged((presence) => {
-    // Same reading as the client: only an explicit `online: false` is a departure.
     if (presence.online === false) offlineEvents.set(presence.deviceId, (offlineEvents.get(presence.deviceId) ?? 0) + 1);
     if (presence.online) {
       setControllerPlatform(presence.deviceId, presence.platform ?? null);

@@ -3,7 +3,6 @@ import { insertUnsentInputs } from '@cindy/maker-shared/agent-input-projection';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { RenderItem } from './messageWorkGroups';
 
-/** Append after grouping: queued input must never close the current assistant turn. */
 export function appendPendingQueueItems(
   rendered: RenderItem[],
   pending: readonly ChatMessage[],
@@ -14,8 +13,6 @@ export function appendPendingQueueItems(
   const extra: RenderItem[] = [];
   const unsent: RenderItem[] = [];
   for (const message of pending) {
-    // Skip hidden queue items (answered async question already on its card, or
-    // internal cindy_exec background-command wakeup).
     if (isHiddenPendingQueueClientId(message.clientId) || seen.has(message.clientId)) continue;
     seen.add(message.clientId);
     const rows = message.unsentInputReceivedAt === undefined ? extra : unsent;

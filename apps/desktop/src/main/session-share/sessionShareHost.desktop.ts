@@ -12,7 +12,6 @@ import { cleanupReplacedSessionMediaRefs, commitShareImport, type CommitShareImp
   type CommitShareImportResult } from './sessionShareImport.js';
 import { SHARE_FILE_EXT } from './xdtshareFormat.pure.js';
 
-/** Package file name from the task title, shared by the save dialog and the Settings export folder. */
 export async function sessionShareExportFileName(sessionId: string): Promise<string> {
   const row = await getDbClient().queryOne<{ title: string | null }>('SELECT title FROM sessions WHERE id = ? LIMIT 1', [sessionId]);
   const name = (row?.title || 'session')
@@ -21,7 +20,6 @@ export async function sessionShareExportFileName(sessionId: string): Promise<str
   return `${name}${SHARE_FILE_EXT}`;
 }
 
-/** Existing native save location and filename, shared by the UI and Agent tools. */
 export async function chooseSessionShareExportPath(sessionId: string): Promise<string | null> {
   const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
   if (!win) return null;
@@ -30,7 +28,6 @@ export async function chooseSessionShareExportPath(sessionId: string): Promise<s
   return result.canceled ? null : result.filePath ?? null;
 }
 
-/** One owner-bound transaction and lifecycle cleanup for UI, Agent and plugin imports. */
 export async function commitSessionShareOnHost(options: CommitShareImportOptions,
   assertCallerCurrent: () => void = () => {}): Promise<CommitShareImportResult> {
   const ownerScopeKey = activeOwnerScopeKey();
@@ -48,7 +45,6 @@ export async function commitSessionShareOnHost(options: CommitShareImportOptions
     dbClient: importDbClient, assertStillValid, refCompensationScope,
     requestWorktreeRecycle: sessionId => requestSessionWorktreeRecycle(importDbClient.drizzle, sessionId),
   });
-  // Only the committed replacement graph may clean up runtime/UI and media references.
   for (const replaced of result.replacedSessions) {
     if (!isStillCurrent()) break;
     clearSessionAttention(replaced.id, 'explicit');

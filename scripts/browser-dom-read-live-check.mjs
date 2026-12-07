@@ -1,7 +1,3 @@
-/** Integration tier: real Chrome verifies the read optimization against page
- * prototype overrides, same-origin/cross-origin login frames and the unchanged
- * evaluate guard. Uses only synthetic pages in a disposable browser profile.
- * Run: node --import tsx scripts/browser-dom-read-live-check.mjs */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -181,8 +177,6 @@ try {
       });
       assert.deepEqual(observed.loginWall?.fields, fields);
     }
-    // Integration regression: a modal appearing during the read must return
-    // blockedByDialog, rather than leave a protocol command pending behind it.
     const page = await getPageForTargetId({
       cdpUrl: `http://127.0.0.1:${cdpPort}`,
       targetId,
@@ -246,7 +240,6 @@ try {
       await alertDone;
       await Promise.all(modalDetaches);
     }
-    // Same-URL SPA content still requires its business readiness condition.
     await call({ action: "navigate", url: base + "/dynamic" });
     await dataRequested;
     const statusSpec = { fields: { status: "#status" } };
@@ -269,8 +262,6 @@ try {
         .records[0].status,
       "ready",
     );
-    // PR #7432: use the production recipe runner, checking the unguarded fast
-    // path and that adding a guard still enforces identity before reading.
     const recipeRead = (guard) =>
       runRecipe(
         {
@@ -308,7 +299,6 @@ try {
     assert.ok(navigationGraceTimers > beforeRecipeTimers);
     await call({ action: "navigate", url: base + "/cross-only" });
 
-    // Count actual sessions and execution contexts on this disposable page.
     const context = page.context();
     const originalSession = context.newCDPSession.bind(context);
     const observer = await originalSession(page);
@@ -351,7 +341,6 @@ try {
     };
     const resourceSamples = [];
     try {
-      // Force a real reload after evaluation but before result validation.
       replaceAfterRead = true;
       const stale = await registry.call("browser", {
         targetId,
