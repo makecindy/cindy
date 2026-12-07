@@ -429,6 +429,7 @@ export async function commitGuardedInstall(
   check: () => void,
   prepare: (previous: StoredInstall | undefined, registryPath: string) => StoredInstall,
   alternates: readonly string[] = [],
+  beforePrepare?: () => Promise<void>,
 ): Promise<void> {
   await withLock(skillName, async () => {
     check();
@@ -468,6 +469,10 @@ export async function commitGuardedInstall(
     const migrated = entry && migrateStoredManifest({
       schemaVersion: 1, skillName, installs: { [registryPath]: entry },
     }).manifest.installs[registryPath];
+    if (beforePrepare) {
+      await beforePrepare();
+      check();
+    }
     const next = prepare(migrated, registryPath);
     const installs = { ...previous?.installs, [registryPath]: { ...next, catalogScopeMigrated: true } };
     const json = JSON.stringify({ schemaVersion: 1, skillName, installs });

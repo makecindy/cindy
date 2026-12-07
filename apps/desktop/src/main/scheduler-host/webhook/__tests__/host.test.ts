@@ -528,7 +528,7 @@ describe('ScheduleWebhookHost', () => {
     expect(host.status(scheduler.schedules[0]!)?.limitReachedAt).toBeUndefined();
   });
 
-  it('rearms deferred PR schedules when delivery degrades after reconnect verification reports healthy', async () => {
+  it.each(['notified', 'silent', 'unverified'] as const)('rearms deferred PR schedules on %s webhook health loss', async (mode) => {
     const prUrl = 'https://github.com/example/project/pull/42';
     scheduler.schedules = [{
       id: 'pr-follow-42',
@@ -550,21 +550,27 @@ describe('ScheduleWebhookHost', () => {
         logger: {},
       },
     });
-    await host.start();
-
-    // Initially unverified -> not healthy, no rearm.
-    expect(host.githubEventsHealthy(prUrl)).toBe(false);
-    expect(scheduler.rearmDeferredPrSchedules).not.toHaveBeenCalled();
-
-    // Reconnect verification finishes and notifies onChanged -> recorded as healthy.
-    remoteTransport.healthyUrls.add(prUrl.toLowerCase());
-    remoteTransport.deps?.onChanged?.();
-    expect(host.githubEventsHealthy(prUrl)).toBe(true);
-    expect(scheduler.rearmDeferredPrSchedules).not.toHaveBeenCalled();
-
-    // Subsequent disconnect drops health -> immediately rearms the PR schedule.
-    remoteTransport.healthyUrls.clear();
-    remoteTransport.deps?.onChanged?.();
-    expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledWith([prUrl.toLowerCase()]);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await host.start();
+      expect(host.githubEventsHealthy(prUrl)).toBe(false);
+      if (mode !== 'unverified') {
+        remoteTransport.healthyUrls.add(prUrl.toLowerCase());
+        remoteTransport.deps?.onChanged?.();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(host.githubEventsHealthy(prUrl)).toBe(true);
+      }
+      expect(scheduler.rearmDeferredPrSchedules).not.toHaveBeenCalled();
+      remoteTransport.healthyUrls.clear();
+      if (mode === 'notified') remoteTransport.deps?.onChanged?.();
+      else await vi.advanceTimersByTimeAsync(30_000);
+      expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledExactlyOnceWith([prUrl.toLowerCase()]);
+      await host.stop();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.stop();
+      vi.useRealTimers();
+    }
   });
 });

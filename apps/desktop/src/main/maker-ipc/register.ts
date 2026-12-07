@@ -21765,8 +21765,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       stage: (sessionId, route, current) => stageSessionRouteSelection(
         sessionId, { ...route, agentDeviceId: route.agentDeviceId ?? null }, current.agentKind, current.providerId),
       isIdle: isSessionIdleForRouteApply,
-      applyPendingSwitch: (sessionId) => applyPendingAgentSwitchIfIdle(
-        agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true }),
+      applyPendingSwitch: async (sessionId) => {
+        const staged = agentSwitchPending.get(sessionId);
+        try {
+          await applyPendingAgentSwitchIfIdle(
+            agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true },
+          );
+        } catch (error) {
+          // 系统配置对齐失败时撤回本轮登记的 configStaged 意图，避免阻塞后续受授权故障接替。
+          if (staged?.configStaged && agentSwitchPending.get(sessionId) === staged) {
+            await cancelPendingAgentSwitchHolder?.(sessionId);
+          }
+          throw error;
+        }
+      },
       hasPendingSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
       onApplied: async (sessionId) => { await updateScheduledPreference(sessionId, null); },
     }),
@@ -22325,9 +22337,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return fallback.outcome === 'switched';
   };
 
+  const hasActiveScheduledModelBaseline = (raw: string | null | undefined): boolean => {
+    if (!raw) return false;
+    const parsed = parseScheduledModelBaseline(raw);
+    return !parsed || !parsed.pendingBotProfileVersion;
+  };
+  const readPendingBotProfileBaseline = async (sessionId: string): Promise<string | null> => {
+    const row = await getSessionRowSnapshot(sessionId);
+    const raw = row?.scheduledModelBaseline ?? null;
+    if (!raw) return null;
+    return parseScheduledModelBaseline(raw)?.pendingBotProfileVersion ? raw : null;
+  };
+
   canUseModelGroupOverloadFallbackHolder = async (sessionId) => {
     const row = await getSessionRowSnapshot(sessionId);
-    if (!row || row.status !== 'active' || row.scheduledModelBaseline || !isModelGroupRecoverySource(row.source)) {
+    if (!row || row.status !== 'active' || hasActiveScheduledModelBaseline(row.scheduledModelBaseline) || !isModelGroupRecoverySource(row.source)) {
       return false;
     }
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
@@ -22338,7 +22362,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   canUseBotRuntimeFallbackHolder = async (sessionId) => {
     const row = await getSessionRowSnapshot(sessionId);
-    if (!row || row.status !== 'active' || row.scheduledModelBaseline) return false;
+    if (!row || row.status !== 'active' || hasActiveScheduledModelBaseline(row.scheduledModelBaseline)) return false;
     if (await hasExplicitSessionTaskModel(sessionId)) return false;
     const binding = await activeModelGroupBinding(sessionId, row);
     if (binding && !(await isModelGroupAutoSwitchEnabledForSelection(binding.selection))) {
@@ -22358,12 +22382,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return Boolean(link);
   };
 
-  tryChannelModelGroupOverloadFallbackHolder = createChannelModelGroupOverloadFallback<Session>({
+  tryChannelModelGroupOverloadFallbackHolder = createChannelModelGroupOverloadFallback({
     canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId),
     canUseBotFallback: (sessionId) => canUseBotRuntimeFallback(sessionId),
     isSessionBusy: (sessionId) => isSessionInTurn(sessionId) || maker.getSession(sessionId)?.isTurnRunning() === true,
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
+    readPreSwitchToken: async (sessionId) => {
+      const staged = agentSwitchPending.get(sessionId);
+      return {
+        pendingBotProfileBaseline: await readPendingBotProfileBaseline(sessionId),
+        configStagedIntent: staged?.configStaged ? staged : undefined,
+      };
+    },
+    onSwitched: async (sessionId, preSwitch) => {
+      if (preSwitch.configStagedIntent && agentSwitchPending.get(sessionId) === preSwitch.configStagedIntent) {
+        await cancelPendingAgentSwitchHolder?.(sessionId);
+      }
+      if (preSwitch.pendingBotProfileBaseline) {
+        const cleared = await updateScheduledPreference(
+          sessionId,
+          null,
+          preSwitch.pendingBotProfileBaseline,
+        ).catch(() => false);
+        if (cleared === false) return;
+      }
+      await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => undefined);
+    },
     log,
   });
 

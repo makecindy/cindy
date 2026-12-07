@@ -166,6 +166,7 @@ export class ScheduleWebhookHost {
   private byEndpoint = new Map<string, Schedule>();
   private trackedGithubPrUrls = new Set<string>();
   private healthyGithubPrUrls = new Set<string>();
+  private githubHealthTimer: ReturnType<typeof setInterval> | undefined;
   private server: Server | null = null;
   private port: number | undefined;
   private stopped = false;
@@ -273,6 +274,10 @@ export class ScheduleWebhookHost {
     this.releasePluginEvents = setPluginEventSink((plugin, event) => this.acceptPluginEvent(plugin, event));
     this.scheduler.on('changed', this.onChanged);
     await this.refresh();
+    if (!this.stopped && this.remote && !this.options.local) {
+      this.githubHealthTimer = setInterval(() => this.reconcileGithubPrHealth(true), 30_000);
+      this.githubHealthTimer.unref?.();
+    }
     if (!this.stopped) await this.sweepOrphans();
   }
 
@@ -293,6 +298,7 @@ export class ScheduleWebhookHost {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    clearInterval(this.githubHealthTimer);
     const previouslyHealthy = [...this.healthyGithubPrUrls];
     this.trackedGithubPrUrls.clear();
     this.healthyGithubPrUrls.clear();
@@ -559,17 +565,16 @@ export class ScheduleWebhookHost {
    * Detect GitHub PRs whose webhook health degraded (disconnect, suspension, batch error, auth loss)
    * and immediately pull back any long-deferred fallback timers to normal polling cadence.
    */
-  private reconcileGithubPrHealth(): void {
+  private reconcileGithubPrHealth(checkUnverified = false): void {
+    if (this.stopped) return;
     const nextHealthy = new Set<string>();
+    const degraded: string[] = [];
     for (const url of this.trackedGithubPrUrls) {
       if (this.githubEventsHealthy(url)) nextHealthy.add(url);
-    }
-    const degraded: string[] = [];
-    for (const url of this.healthyGithubPrUrls) {
-      if (!nextHealthy.has(url)) degraded.push(url);
+      else if (checkUnverified || this.healthyGithubPrUrls.has(url)) degraded.push(url);
     }
     this.healthyGithubPrUrls = nextHealthy;
-    if (degraded.length > 0 && !this.stopped) {
+    if (degraded.length > 0) {
       void this.scheduler.rearmDeferredPrSchedules(degraded).catch((error) => {
         this.logger.warn?.('[schedule-webhook] failed to rearm deferred PR schedules', { error: String(error) });
       });

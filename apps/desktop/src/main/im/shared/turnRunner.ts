@@ -189,10 +189,12 @@ import {
 import {
   isQuotaExhaustionFailure,
   openAiSubscriptionReconnectNotice,
+  subscriptionAccountErrorNotice,
   countsAsInTurnOverloadRetry,
   terminalErrorText,
   turnRetryNotice,
 } from './turnRetryNotice';
+import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import {
   decideChannelFallbackRecovery,
   formatChannelRecoveryNotice,
@@ -200,6 +202,8 @@ import {
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
+  isPreDispatchAccountSwitchError,
+  isPreDispatchFallbackCandidateError,
 } from './overloadAutoRetry';
 import type { ModelGroupSwitchCause } from '../../maker-ipc/botCandidateRecovery.js';
 import type {
@@ -1358,41 +1362,78 @@ export function createTurnRunner(
     // the later prepareSend guard from ever applying the new selection.
     const coldCompanion = target.botOwned && !sessionStates.has(target.row.id)
       && !wiringInFlight.has(target.row.id) && !getMaker().getSession(target.row.id);
+    const turnHasImages = attachments.some((att) => att.kind === 'image');
     if (coldCompanion && deps.companion?.prepareSend) {
-      let blocked: string | null;
+      let blocked: string | null = null;
+      let prepError: unknown = null;
+      let hasPrepError = false;
       try {
         if (target.botOwned?.lane === 'channel') {
           coldWiringVendorOptions.set(target.row.id, adapter.buildVendorOptions(userId, target.scopeKey));
         }
-        blocked = await deps.companion.prepareSend(target.row.id);
-        if (!blocked) {
+        try {
+          blocked = await deps.companion.prepareSend(target.row.id);
+        } catch (err) {
+          if (isImAccountScopeClosedError(err)) throw err;
+          const recovery = await tryColdPreDispatchRecovery(target.row.id, err, {
+            hasImages: turnHasImages,
+            allowAccountSwitch: true,
+          });
+          if (recovery === 'switched') {
+            blocked = null;
+          } else if (recovery === 'account-switched') {
+            try {
+              blocked = await deps.companion.prepareSend(target.row.id);
+            } catch (retryErr) {
+              if (isImAccountScopeClosedError(retryErr)) throw retryErr;
+              const botFallbackRecovery = await tryColdPreDispatchRecovery(target.row.id, retryErr, {
+                hasImages: turnHasImages,
+                allowAccountSwitch: false,
+              });
+              if (botFallbackRecovery === 'switched') {
+                blocked = null;
+              } else {
+                prepError = retryErr;
+                hasPrepError = true;
+              }
+            }
+          } else {
+            prepError = err;
+            hasPrepError = true;
+          }
+        }
+        if (!hasPrepError && !blocked) {
           const refreshed = await repo.peekSessionById(target.row.id);
           if (!refreshed) throw new Error(`companion session ${target.row.id} missing after route preparation`);
           target = { ...target, row: refreshed };
         }
       } catch (err) {
         if (isImAccountScopeClosedError(err)) throw err;
-        const normalized = normalizeSendError(err);
+        prepError = err;
+        hasPrepError = true;
+      } finally {
+        coldWiringVendorOptions.delete(target.row.id);
+      }
+      if (hasPrepError) {
+        const normalized = normalizeSendError(prepError);
+        const rejection = formatPreDispatchRejection(prepError, normalized);
         log.error(`${channel} companion preparation failed before dispatch`, {
           kind: 'session-dispatch',
           source: 'companion.prepareSend',
           sessionId: hashLogSessionId(target.row.id),
-          reason: normalized.reason,
+          reason: rejection.reason,
           error: normalized.error,
         });
         await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
         if (args.queueMode === 'internal') {
           try {
-            const text = ui.agent.sendInternalError(normalized.reason);
-            const consumed = (await args.onEarlyReject?.(normalized.reason, text)) ?? false;
-            if (!consumed) await sendTextClaimingOpener(userId, text, target.scopeKey);
+            const consumed = (await args.onEarlyReject?.(rejection.reason, rejection.text)) ?? false;
+            if (!consumed) await sendTextClaimingOpener(userId, rejection.text, target.scopeKey);
           } catch {
             /* A failed notice must still return a definite pre-dispatch rejection. */
           }
         }
-        return { kind: 'rejected', reason: normalized.reason };
-      } finally {
-        coldWiringVendorOptions.delete(target.row.id);
+        return { kind: 'rejected', reason: rejection.reason };
       }
       if (blocked) {
         const text = ui.agent.companionUnavailable?.(blocked) ?? ui.agent.runtimeError(blocked);
@@ -1413,30 +1454,58 @@ export function createTurnRunner(
       let release: (() => void) | undefined;
       const releaseOnce = () => { const held = release; release = undefined; held?.(); };
       const id = target.row.id;
+      const acquireOpts = {
+        channelOwned: !target.attached && !target.notificationReply && !target.botOwned,
+        ...(turnHasImages ? { hasImages: true } : {}),
+      };
       try {
         let refreshed: ImSessionRow;
         try {
           if ((!target.attached && !target.notificationReply && !target.botOwned) || target.botOwned?.lane === 'channel')
             coldWiringVendorOptions.set(id, adapter.buildVendorOptions(userId, target.scopeKey));
-          release = await deps.acquirePendingAgentSwitch(id, {
-            channelOwned: !target.attached && !target.notificationReply && !target.botOwned,
-            ...(attachments.some((att) => att.kind === 'image') ? { hasImages: true } : {}),
-          });
+          try {
+            release = await deps.acquirePendingAgentSwitch(id, acquireOpts);
+          } catch (err) {
+            if (isImAccountScopeClosedError(err)) throw err;
+            const recovery = await tryColdPreDispatchRecovery(id, err, {
+              hasImages: turnHasImages,
+              allowAccountSwitch: true,
+            });
+            if (recovery === 'none') throw err;
+            try {
+              release = await deps.acquirePendingAgentSwitch(id, acquireOpts);
+            } catch (retryErr) {
+              if (isImAccountScopeClosedError(retryErr)) throw retryErr;
+              if (recovery === 'account-switched') {
+                const botFallbackRecovery = await tryColdPreDispatchRecovery(id, retryErr, {
+                  hasImages: turnHasImages,
+                  allowAccountSwitch: false,
+                });
+                if (botFallbackRecovery === 'switched') {
+                  release = await deps.acquirePendingAgentSwitch(id, acquireOpts);
+                } else {
+                  throw retryErr;
+                }
+              } else {
+                throw retryErr;
+              }
+            }
+          }
           const current = await repo.peekSessionById(id);
           if (!current) throw new Error(`session ${id} missing after cold route preparation`);
           refreshed = current;
         } catch (err) {
           if (isImAccountScopeClosedError(err)) throw err;
           const normalized = normalizeSendError(err);
+          const rejection = formatPreDispatchRejection(err, normalized);
           await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
           if (args.queueMode === 'internal') {
             try {
-              const text = ui.agent.sendInternalError(normalized.reason);
-              const consumed = (await args.onEarlyReject?.(normalized.reason, text)) ?? false;
-              if (!consumed) await sendTextClaimingOpener(userId, text, target.scopeKey);
+              const consumed = (await args.onEarlyReject?.(rejection.reason, rejection.text)) ?? false;
+              if (!consumed) await sendTextClaimingOpener(userId, rejection.text, target.scopeKey);
             } catch { /* Keep the definite pre-dispatch rejection if its notice fails. */ }
           }
-          return { kind: 'rejected', reason: normalized.reason };
+          return { kind: 'rejected', reason: rejection.reason };
         }
         return await dispatchPreparedAgentTurn(args, { ...target, authChecked: false }, {
           row: refreshed, release: releaseOnce,
@@ -2650,11 +2719,13 @@ export function createTurnRunner(
         if (await tryStartupFallback(startupErrorData, outcome.reason)) {
           return await dispatchQueuedSend(state, userId, item);
         }
+        const localizedStartupError = subscriptionAccountErrorNotice(startupErrorData);
         await handleSendPreDispatchFailure(state, userId, {
           turn: item.turn,
           source: outcome.source,
           reason: outcome.reason,
           context: outcome.context,
+          ...(localizedStartupError ? { localizedError: localizedStartupError } : {}),
           onEarlyReject: item.onEarlyReject,
         });
         return { kind: 'rejected', reason: outcome.reason };
@@ -2744,33 +2815,80 @@ export function createTurnRunner(
         armDispatchRetry(state, userId);
         return { kind: 'busy', reason: 'queued_internally' };
       }
-      if (
-        failureSource === 'session.send' &&
-        deps.tryModelGroupOverloadFallback &&
+      const canRecoverSendException =
         !item.turn.stopRequested &&
         !state.disposalIntent &&
-        isChannelFallbackCandidateError(err)
-      ) {
-        const [modelGroupAutoSwitch, botFallback] = await Promise.all([
+        (
+          (failureSource === 'session.send' && isChannelFallbackCandidateError(err)) ||
+          (failureSource === 'session.prepare' && isPreDispatchFallbackCandidateError(err))
+        );
+      if (canRecoverSendException) {
+        const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
           deps.canUseModelGroupOverloadFallback
             ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
             : Promise.resolve(false),
           deps.canUseBotRuntimeFallback
             ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
             : Promise.resolve(false),
+          failureSource === 'session.prepare' &&
+            item.turn.overloadRetryCount === 0 &&
+            deps.canSwitchAccount &&
+            deps.prepareUnhealthySession &&
+            isPreDispatchAccountSwitchError(err)
+            ? deps.canSwitchAccount(rowId).catch(() => false)
+            : Promise.resolve(false),
         ]);
-        const decision = decideChannelFallbackRecovery({
-          errorData: err,
-          sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
-          totalAttempt: item.turn.overloadRetryCount,
-          hasOutput: false,
-          hadInTurnOverloadRetry: false,
-          canSwitchAccount: false,
-          modelGroupAutoSwitch,
-          botFallback,
-          fromStartupFailure: true,
-        });
-        if (decision.action === 'switch-model-group') {
+        // Warm companion `prepareSend` runs before `prepareUnhealthySession`; when not owned by Smart Routing,
+        // allow a single bounded authorized same-pool subscription account failover just like cold startup.
+        if (
+          failureSource === 'session.prepare' &&
+          !modelGroupAutoSwitch &&
+          canSwitchAccount &&
+          deps.prepareUnhealthySession &&
+          item.turn.overloadRetryCount === 0
+        ) {
+          releaseAgentSwitchLock();
+          releaseAgentSwitchLock = (): void => {};
+          let accountSwitched = false;
+          try {
+            accountSwitched = Boolean(await deps.prepareUnhealthySession(rowId));
+          } catch (accountErr) {
+            if (isImAccountScopeClosedError(accountErr)) throw accountErr;
+            log.warn(
+              `[${channel}/turn] warm preparation subscription account failover failed: ${accountErr instanceof Error ? accountErr.message : String(accountErr)}`,
+            );
+          }
+          if (
+            accountSwitched &&
+            sessionStates.get(rowId) === state &&
+            !item.turn.stopRequested &&
+            !state.disposalIntent
+          ) {
+            item.turn.overloadRetryCount += 1;
+            item.turn.sameSourceOverloadRetryCount = 0;
+            releaseTurnInteractionRoute(item.turn, 'overload_retry');
+            item.turn.releaseHeadlessSetupTurn?.();
+            item.turn.releaseHeadlessSetupTurn = null;
+            const idx = state.queue.indexOf(item.turn);
+            if (idx >= 0) state.queue.splice(idx, 1);
+            await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+            return await dispatchQueuedSend(state, userId, item);
+          }
+        }
+        const decision = deps.tryModelGroupOverloadFallback
+          ? decideChannelFallbackRecovery({
+              errorData: err,
+              sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
+              totalAttempt: item.turn.overloadRetryCount,
+              hasOutput: false,
+              hadInTurnOverloadRetry: false,
+              canSwitchAccount: false,
+              modelGroupAutoSwitch,
+              botFallback,
+              fromStartupFailure: true,
+            })
+          : { action: 'stop' as const };
+        if (decision.action === 'switch-model-group' && deps.tryModelGroupOverloadFallback) {
           showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
           releaseAgentSwitchLock();
           releaseAgentSwitchLock = (): void => {};
@@ -2820,15 +2938,17 @@ export function createTurnRunner(
           }
         }
       }
+      const rejection = formatPreDispatchRejection(err, normalized);
       await handleSendPreDispatchFailure(state, userId, {
         turn: item.turn,
         source: normalized.source,
-        reason: normalized.reason,
+        reason: rejection.reason,
         context: buildSendContext(rowId),
         error: normalized.error,
+        ...(rejection.localizedError ? { localizedError: rejection.localizedError } : {}),
         onEarlyReject: item.onEarlyReject,
       });
-      return { kind: 'rejected', reason: normalized.reason };
+      return { kind: 'rejected', reason: rejection.reason };
     } finally {
       if (item.turn.permissionWait === permissionWait) item.turn.permissionWait = undefined;
       releaseAgentSwitchLock();
@@ -4598,6 +4718,7 @@ export function createTurnRunner(
       reason: string;
       context: string;
       error?: SanitizedSendOutcomeError;
+      localizedError?: string;
       onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
     },
   ): Promise<void> {
@@ -4641,7 +4762,9 @@ export function createTurnRunner(
             ? typeof unsupportedCopy === 'function'
               ? unsupportedCopy(rejectedMode)
               : unsupportedCopy
-            : imText('imBot.text.shared.turn.agentStartFailed', { reason: failure.reason }));
+            : failure.localizedError
+              ? imText('imBot.text.shared.turn.error', { message: failure.localizedError })
+              : imText('imBot.text.shared.turn.agentStartFailed', { reason: failure.reason }));
         // 早期拒绝终态交调用方消费(群主流 @ 开话题时 patch 开场白卡),
         // 消费了就不再另发。
         const consumed =
@@ -4715,6 +4838,124 @@ export function createTurnRunner(
       `sessionId=${hashLogSessionId(sessionId)}`,
       'action=send-user-message',
     ].join(' ');
+  }
+
+  function formatPreDispatchRejection(
+    err: unknown,
+    normalized: { source: string; reason: string; error: SanitizedSendOutcomeError },
+  ): { reason: string; text: string; localizedError?: string } {
+    const localizedError = subscriptionAccountErrorNotice(err);
+    if (localizedError) {
+      const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+      const code = parseAgentErrorCode(rawMessage)?.code;
+      return {
+        reason: code ?? normalized.reason,
+        text: imText('imBot.text.shared.turn.error', { message: localizedError }),
+        localizedError,
+      };
+    }
+    return {
+      reason: normalized.reason,
+      text: ui.agent.sendInternalError(normalized.reason),
+    };
+  }
+
+  /**
+   * 冷启动准备（`companion.prepareSend` / `acquirePendingAgentSwitch`）遇订阅限额等
+   * 启动前错误时的受限单次接替：严格沿用既有授权边界（智能路由 autoSwitch → 非模型组
+   * 同池换号 → 伙伴静态备用链），绝不扩大换卡权限，也不循环重试。
+   */
+  async function tryColdPreDispatchRecovery(
+    sessionId: string,
+    err: unknown,
+    opts: { hasImages: boolean; allowAccountSwitch: boolean },
+  ): Promise<'switched' | 'account-switched' | 'none'> {
+    if (!isPreDispatchFallbackCandidateError(err)) return 'none';
+    const allowPoolSwitch = opts.allowAccountSwitch && isPreDispatchAccountSwitchError(err);
+    const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
+      deps.canUseModelGroupOverloadFallback
+        ? deps.canUseModelGroupOverloadFallback(sessionId).catch(() => false)
+        : Promise.resolve(false),
+      deps.canUseBotRuntimeFallback
+        ? deps.canUseBotRuntimeFallback(sessionId).catch(() => false)
+        : Promise.resolve(false),
+      allowPoolSwitch && deps.canSwitchAccount && deps.prepareUnhealthySession
+        ? deps.canSwitchAccount(sessionId).catch(() => false)
+        : Promise.resolve(false),
+    ]);
+    if (modelGroupAutoSwitch && deps.tryModelGroupOverloadFallback) {
+      const decision = decideChannelFallbackRecovery({
+        errorData: err,
+        sameSourceAttempt: 0,
+        totalAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+        botFallback,
+        fromStartupFailure: true,
+      });
+      if (decision.action === 'switch-model-group') {
+        try {
+          const fallbackResult = await deps.tryModelGroupOverloadFallback(sessionId, {
+            hasImages: opts.hasImages,
+            accountUnavailable: decision.accountUnavailable,
+            providerGroupExhausted: decision.providerGroupExhausted,
+            fallbackReason: decision.cause,
+            allowBotFallback: decision.allowBotFallback,
+          });
+          if (fallbackResult.outcome === 'switched') return 'switched';
+        } catch (fallbackErr) {
+          if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
+          log.warn(
+            `[${channel}/turn] cold preparation Smart Routing fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+          );
+        }
+      }
+      return 'none';
+    }
+    if (canSwitchAccount && deps.prepareUnhealthySession) {
+      try {
+        const switched = await deps.prepareUnhealthySession(sessionId);
+        if (switched) return 'account-switched';
+      } catch (accountErr) {
+        if (isImAccountScopeClosedError(accountErr)) throw accountErr;
+        log.warn(
+          `[${channel}/turn] cold preparation subscription account failover failed: ${accountErr instanceof Error ? accountErr.message : String(accountErr)}`,
+        );
+      }
+    }
+    if (botFallback && deps.tryModelGroupOverloadFallback) {
+      const decision = decideChannelFallbackRecovery({
+        errorData: err,
+        sameSourceAttempt: 0,
+        totalAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: true,
+        fromStartupFailure: true,
+      });
+      if (decision.action === 'switch-model-group') {
+        try {
+          const fallbackResult = await deps.tryModelGroupOverloadFallback(sessionId, {
+            hasImages: opts.hasImages,
+            accountUnavailable: decision.accountUnavailable,
+            providerGroupExhausted: decision.providerGroupExhausted,
+            fallbackReason: decision.cause,
+            allowBotFallback: true,
+          });
+          if (fallbackResult.outcome === 'switched') return 'switched';
+        } catch (fallbackErr) {
+          if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
+          log.warn(
+            `[${channel}/turn] cold preparation companion fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+          );
+        }
+      }
+    }
+    return 'none';
   }
 
   function hashLogSessionId(sessionId: string): string {
@@ -5554,7 +5795,7 @@ export function createTurnRunner(
         // 建卡失败 → 下面按"没有输出面"处理(另发一条消息)。
       }
     }
-    const msg = reconnect ?? terminalErrorText(
+    const msg = reconnect ?? subscriptionAccountErrorNotice(errData) ?? terminalErrorText(
       errData,
       isQuotaExhaustionFailure(errData) ? {
         ...(await resolveSessionErrorContext(state.makerSession.id)),

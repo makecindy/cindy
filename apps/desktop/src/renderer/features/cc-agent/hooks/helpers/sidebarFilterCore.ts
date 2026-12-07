@@ -977,8 +977,8 @@ export function migrateLegacyManualSort(): void {
 
 /* ============================== taskInfo load/persist ============================== */
 
-// Version 3 elegant defaults: only project icon (left anchor in ungrouped / pinned / inbox rows)
-// and activity time are enabled by default. Other row identifiers remain opt-in.
+// Version 4 defaults: only activity time is enabled. The project icon became opt-in because rows
+// under the same project all repeated one icon and stopped helping users tell tasks apart.
 const ROW_IDENTITY_FIELDS = [
   'project',
   'projectName',
@@ -993,6 +993,7 @@ const LEGACY_V2_DEFAULT_SET: ReadonlySet<string> = new Set([
   'project',
   'teammate',
 ]);
+const LEGACY_V3_DEFAULT_SET: ReadonlySet<string> = new Set(['time', 'project']);
 const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'time',
   'pr',
@@ -1001,14 +1002,19 @@ const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'cost',
   ...ROW_IDENTITY_FIELDS,
 ]);
-/** 默认仅显示最近活动时间与左锚点项目图标。任务标签不属于可选信息项，始终跟在标题后显示。 */
-export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time', 'project'];
+/** 默认仅显示最近活动时间；项目图标改为可选。任务标签不属于可选信息项，始终跟在标题后显示。 */
+export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time'];
+
+function matchesFieldSet(fields: readonly TaskInfoField[], expected: ReadonlySet<string>): boolean {
+  return fields.length === expected.size && fields.every((field) => expected.has(field));
+}
 
 /**
  * 兼容旧 string[] 与带版本号的字段列表，保留字段及顺序（全不选合法）。
  * 旧版本存下的 'tags' 已不是信息项，按未知值静默丢弃。
- * v2 未改动的旧默认组合（time + harness + project + teammate）自动迁至 v3 精简默认（time + project）；
- * 用户显式定制过的选择保持原样。
+ * 未改动过的旧默认组合迁至当前默认：v2（time + harness + project + teammate）与
+ * v3（time + project，与顺序无关）；用户显式定制过的选择保持原样。
+ * legacy / v1 时代项目图标不是可选项，存量值里没有 'project' 不代表用户选择过它，按当前默认不再补入。
  */
 export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[] {
   const storage = safeStorage();
@@ -1024,7 +1030,8 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
   try {
     const parsed = JSON.parse(raw);
     const legacy = Array.isArray(parsed);
-    if (!legacy && parsed?.version !== 1 && parsed?.version !== 2 && parsed?.version !== 3) {
+    const version = legacy ? 0 : parsed?.version;
+    if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) {
       return [...DEFAULT_TASK_INFO_FIELDS];
     }
     const values = legacy ? parsed : parsed.fields;
@@ -1036,12 +1043,9 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
       seen.add(value);
       cleaned.push(value as TaskInfoField);
     }
-    if (legacy || parsed.version === 1) {
-      if (!seen.has('project')) cleaned.push('project');
-    } else if (
-      parsed.version === 2 &&
-      cleaned.length === LEGACY_V2_DEFAULT_SET.size &&
-      cleaned.every((field) => LEGACY_V2_DEFAULT_SET.has(field))
+    if (
+      (version === 2 && matchesFieldSet(cleaned, LEGACY_V2_DEFAULT_SET)) ||
+      (version === 3 && matchesFieldSet(cleaned, LEGACY_V3_DEFAULT_SET))
     ) {
       return [...DEFAULT_TASK_INFO_FIELDS];
     }
@@ -1056,7 +1060,7 @@ export function persistTaskInfoFields(fields: readonly TaskInfoField[], mode: Ta
   const storage = safeStorage();
   if (!storage) return;
   try {
-    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 3, fields }));
+    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 4, fields }));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist taskInfo:', err);
   }
