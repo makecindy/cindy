@@ -6,7 +6,6 @@ import {
   getSessionRouteOwnerId,
   isOrcaLeadSession,
   isOrcaWorkerSession,
-  shouldRevealOrcaWorkerInLead,
   orcaWorkerSessionRoute,
   resolveSessionRoute,
 } from '@/lib/orcaSessionIdentity';
@@ -78,13 +77,6 @@ describe('orcaSessionIdentity', () => {
     expect(getSessionRouteOwnerId('/cc-agent/lead-1?worker=worker-1')).toBe('lead-1');
     expect(getSessionRouteOwnerId('/cc-agent/session%20one#message')).toBe('session one');
     expect(getSessionRouteOwnerId('/cc-agent')).toBeNull();
-  });
-
-  it('keeps an explicitly opened receipt history on its exact Worker instead of redirecting to the Lead', () => {
-    const archivedWorker = { id: 'archived-b', orcaRole: 'worker' as const };
-    expect(shouldRevealOrcaWorkerInLead(archivedWorker, { orcaReceiptHistorySessionId: 'archived-b' })).toBe(false);
-    expect(shouldRevealOrcaWorkerInLead(archivedWorker, { orcaReceiptHistorySessionId: 'other-b' })).toBe(true);
-    expect(shouldRevealOrcaWorkerInLead(archivedWorker, null)).toBe(true);
   });
 
   it('retains the original device and query when a Worker entry redirects to its Lead', () => {

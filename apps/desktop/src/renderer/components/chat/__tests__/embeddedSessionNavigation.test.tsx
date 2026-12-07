@@ -61,7 +61,6 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteSessionTitle: () => null,
   getSessionDeviceId: mocks.getSessionDeviceId,
   remoteProjectsStore: {
-    subscribe: () => () => undefined,
     getSessionDeviceId: mocks.getSessionDeviceId,
     getVisibleMergedRemoteSessions: () => mocks.remoteSessions,
     pinSessionOrigin: mocks.pinSessionOrigin,
@@ -273,7 +272,7 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  it('opens only a cached historical Worker session and never another team member', async () => {
+  it('renders archived and missing Workers as text without changing team focus or navigating', async () => {
     workerProjection.workers = [{ workerId: 'current-a', sessionId: 'session-a', role: 'test', label: 'A', focused: true }];
     mocks.listSessions.mockResolvedValueOnce([{ id: 'archived-b', title: 'B', status: 'archived', source: 'desktop', orcaRole: 'worker' }]);
     await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
@@ -282,11 +281,11 @@ describe('sidebar-embedded session navigation boundary', () => {
         { sessionId: 'archived-b', title: 'B', created: true, orcaDispatch: true },
         { sessionId: 'missing-c', title: 'C', created: true, orcaDispatch: true },
       ]} />);
+      expect(screen.getByText('B').closest('button')).toBeNull();
       expect(screen.getByText('C').closest('button')).toBeNull();
+      fireEvent.click(screen.getByText('B'));
       fireEvent.click(screen.getByText('C'));
       expect(mocks.navigate).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByText('B'));
-      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/archived-b', { state: { orcaReceiptHistorySessionId: 'archived-b' } });
       expect(hostSwitchFocus).not.toHaveBeenCalled();
       expect(refreshProjection).not.toHaveBeenCalled();
       expect(mocks.getSession).not.toHaveBeenCalled();

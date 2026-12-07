@@ -7,7 +7,7 @@ import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import { useRemoteSessionTitle, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { useRemoteSessionTitle } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -296,7 +296,6 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
   const navigationMode = useSessionNavigationMode();
   const { workers } = useWorkerProjection(hostSessionId);
   const deviceId = getStickySessionDeviceId(hostSessionId);
-  const selfDeviceId = useOptionalAuthDeviceId();
   const clickVersion = useRef(0);
   useEffect(() => () => { clickVersion.current += 1; }, [hostSessionId, deviceId]);
   const id = useId();
@@ -309,18 +308,6 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
   const canExpand = named.length > ORCA_DISPATCH_NAME_LIMIT;
   const visible = expanded ? named : named.slice(0, ORCA_DISPATCH_NAME_LIMIT);
   const showUnnamed = unnamed > 0 && (!canExpand || expanded);
-  const historical = visible.filter(target => target.sessionId && !workers.some(worker => worker.sessionId === target.sessionId));
-  const remoteDevice = deviceId && deviceId !== selfDeviceId && deviceId !== 'local' ? deviceId : undefined;
-  const historyAvailable = useSyncExternalStore(
-    historical.length === 0 ? () => () => undefined : remoteDevice ? remoteProjectsStore.subscribe : sessionsStore.subscribe,
-    () => historical.map(target => {
-      const row = remoteDevice
-        ? remoteProjectsStore.getDeviceSessions(remoteDevice).find(item => item.id === target.sessionId)
-        : sessionsStore.findById(target.sessionId!);
-      return row && row.status !== 'deleted' ? '1' : '0';
-    }).join(''),
-  );
-  const knownHistoryIds = new Set(historical.filter((_, index) => historyAvailable[index] === '1').map(target => target.sessionId));
   const buttonLabel = expanded ? t('chat.botStartedTasks.orcaCollapse') : t('chat.botStartedTasks.orcaMore', { count: targets.length });
   return (
     <div className="flex min-w-0 items-baseline gap-1.5 text-13 leading-5 text-[var(--text-secondary)]" data-testid="orca-dispatch-line">
@@ -330,17 +317,12 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
         <span id={id}>
           {visible.map(({ key, title, sessionId }, index) => {
             const worker = workers.find(item => item.sessionId === sessionId);
-            const knownHistory = knownHistoryIds.has(sessionId);
-            const canOpen = hostSessionId && sessionId && (worker || knownHistory) && navigationMode !== 'sidebar-embedded';
+            const canOpen = hostSessionId && worker && navigationMode !== 'sidebar-embedded';
             const open = () => {
-              if (!hostSessionId || !sessionId) return;
+              if (!hostSessionId || !worker) return;
               const version = ++clickVersion.current;
               const owner = getDataOwnerGeneration();
               const isCurrent = () => clickVersion.current === version && isDataOwnerGenerationCurrent(owner);
-              if (!worker) {
-                navigate(standardSessionRoute(sessionId, deviceId), { state: { orcaReceiptHistorySessionId: sessionId } });
-                return;
-              }
               void switchOrcaWorkerFocus(hostSessionId, worker.workerId, {
                 isDone: worker.status === 'done',
                 refresh: async () => {
