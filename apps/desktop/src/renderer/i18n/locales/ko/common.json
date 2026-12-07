@@ -19506,6 +19506,11 @@
       "markedAsRead_one": "{{count}}개 실행을 읽음으로 표시했습니다",
       "markedAsRead_other": "{{count}}개 실행을 읽음으로 표시했습니다",
       "markAllReadFailed": "모두 읽음 처리 실패: {{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "원격 연결 상태가 변경되었습니다. 다시 시도하세요",
+        "gaveUp": "원격 컴퓨터에 일시적으로 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요",
+        "revoked": "이 컴퓨터에 대한 접근 권한이 취소되었습니다"
+      },
       "apiKeyDialog": {
         "title": "Cindy AI 연결 필요",
         "description": "메시지를 보내기 전에 모델 제공자에서 Cindy AI를 연결하세요. 아래 버튼으로 설정을 여세요",

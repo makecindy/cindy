@@ -19506,6 +19506,11 @@
       "markedAsRead_one": "已標 {{count}} 次運行為已讀",
       "markedAsRead_other": "已標 {{count}} 次運行為已讀",
       "markAllReadFailed": "盡標已讀未成：{{error}}",
+      "markAllReadRefreshReason": {
+        "superseded": "遠端連繫有變，請再試之",
+        "gaveUp": "遠機暫不可達，請核連繫後再試",
+        "revoked": "此機之存取權柄已撤"
+      },
       "apiKeyDialog": {
         "title": "須連 Cindy AI",
         "description": "遣訊之前，須先於「模型供方」連 Cindy AI，點下方往設之",
