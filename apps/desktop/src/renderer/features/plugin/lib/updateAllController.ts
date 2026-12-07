@@ -1,12 +1,3 @@
-/**
- * Window-level controller for the "update all plugins" batch flow.
- *
- * The controller owns only batch progress and serial execution. Main validates
- * every downloaded package against its market manifest (or, for GitHub Release
- * rows, the release asset digest of its own fresh check) before atomic placement.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { i18n } from '@/i18n';
 import { toast } from '@/lib/toast';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
@@ -44,7 +35,6 @@ export interface UpdateAllBatchState {
 }
 
 interface UpdateAllBatchHooks {
-  /** 页面存在时刷新市场；页面卸载期间缺席，重新进入会全量刷新。 */
   refreshMarket?: () => Promise<void>;
 }
 
@@ -107,7 +97,6 @@ async function refreshMarketIfMounted(): Promise<void> {
   try {
     await hooks.refreshMarket?.();
   } catch {
-    // 批次结果不依赖刷新成功；重新进入页面会再取完整快照。
   }
 }
 
@@ -146,18 +135,15 @@ export function startUpdateAllBatch(
   void runQueue(generation);
 }
 
-/** Main 对 GitHub 更新的回答 → 行结果。done 时 `updated` 区分真的装了新包还是已是最新。 */
 export function githubRowOutcome(
   reply: GithubPluginReleaseResult,
 ): { status: 'done'; updated: boolean; version?: string } | { status: 'failed'; errorText: string } {
   if (reply.status === 'updated') return { status: 'done', updated: true, version: reply.version };
   if (reply.status === 'current') return { status: 'done', updated: false };
-  // A changed asset refreshes the offer. This batch did not install the version the user saw.
   const copy = reply.status === 'available' ? 'unavailable' : reply.status;
   return { status: 'failed', errorText: i18n.t(`settings.ghosts.detail.githubRelease.${copy}`) };
 }
 
-/** GitHub 行：按当前已装实例重新取目标，交给 Main 复核 release 后下载、校验并落位。 */
 async function installGithubRow(row: UpdateAllRow): Promise<GithubPluginReleaseResult | 'gone'> {
   const installed = row.instanceId
     ? findInstalledGhostByInstanceId(readInstalledGhostsSnapshot(), row.instanceId)
@@ -167,7 +153,6 @@ async function installGithubRow(row: UpdateAllRow): Promise<GithubPluginReleaseR
   return runGithubReleaseUpdate({ target, assetId: row.assetId, progressKey: row.pluginId });
 }
 
-/** 串行执行，每个 install() 自己在 Main 中下载、校验并提交同一真实包。 */
 async function runQueue(generation: number): Promise<void> {
   if (state.running || !isGenerationCurrent(generation)) return;
   emit({ ...state, running: true });
@@ -252,7 +237,6 @@ async function runQueue(generation: number): Promise<void> {
           voidStaleBatch();
           return;
         }
-        // 新版本权限变多时 Main 会逐个弹确认；用户取消只跳过这一个插件。
         if (extractIpcError(error)?.code === 'MUTATION_CANCELLED') {
           patchRow(generation, next.pluginId, { status: 'skipped' });
           continue;
@@ -281,7 +265,6 @@ async function settleBatchTail(generation: number): Promise<void> {
   maybeFinishToast();
 }
 
-/** 页面外的已装/市场事实变化只用于收束尚未开始的行。 */
 export function reconcileUpdateAllBatch(marketItems: readonly PluginMarketItem[] = []): void {
   if (state.rows === null) return;
   if (!batchOwnerCurrent()) {
@@ -298,7 +281,6 @@ export function reconcileUpdateAllBatch(marketItems: readonly PluginMarketItem[]
   for (const row of state.rows) {
     if (row.status !== 'pending') continue;
     if (row.source === 'github') {
-      // GitHub 行不在市场快照里：只按已装实例收束——没了就跳过，已到目标版本就算完成。
       const ghost = row.instanceId
         ? findInstalledGhostByInstanceId(installedGhosts, row.instanceId)
         : undefined;
@@ -342,7 +324,6 @@ export function reconcileUpdateAllBatch(marketItems: readonly PluginMarketItem[]
   if (changed) emit({ ...state, rows });
 }
 
-/** 仅测试用：清空模块级批次状态。 */
 export function __resetUpdateAllBatchForTest(): void {
   state = { rows: null, running: false };
   finishToastShown = false;

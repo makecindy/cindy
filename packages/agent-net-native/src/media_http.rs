@@ -1,5 +1,3 @@
-//! Loopback-only player adapter. The host supplies authenticated plaintext in
-//! bounded blocks; no network credential, remote URL or media key enters here.
 use std::{collections::{BTreeMap, VecDeque}, io::{Read, Write}, net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, SyncSender}}, thread, time::{Duration, Instant}};
 use serde_json::{Value, json};
@@ -13,12 +11,9 @@ struct Ticket {
 }
 impl Ticket {
     fn update(&mut self, state: &str, loaded: u64, now: Instant) -> Result<(), &'static str> {
-        // A 1 MiB HTTP range can straddle two authenticated 1 MiB blocks,
-        // each with a 16-byte tag. Wire progress is not plaintext length.
         if loaded > 2 * BLOCK + 32 || loaded < self.loaded || !["queued", "active"].contains(&state) {
             return Err("INVALID_MEDIA_PROGRESS");
         }
-        // Only a read that has not received bytes may be put on the file queue.
         if state == "queued" {
             if self.loaded != 0 || loaded != 0 { return Err("INVALID_MEDIA_PROGRESS"); }
             self.queued = true;
@@ -42,9 +37,6 @@ struct Shared {
 impl Shared {
     fn expired(&self, id: u64, now: Instant) -> bool {
         let last_poll = *self.last_poll.lock().unwrap();
-        // Reply owns the sender after removing its ticket, while decoding and
-        // handing data to the channel. Absence is not a timeout: recv will
-        // deliver that reply or report Disconnected if its validation fails.
         self.tickets.lock().unwrap().get(&id).is_some_and(|t| t.expired(now, last_poll))
     }
 }
@@ -105,7 +97,6 @@ impl MediaHttp {
                 *self.shared.last_poll.lock().unwrap() = now;
                 let requests: Vec<_> = self.shared.requests.lock().unwrap().drain(..).collect();
                 let mut tickets = self.shared.tickets.lock().unwrap();
-                // Legacy JS has no activity callbacks: dequeue starts its idle budget.
                 for r in &requests { if let Some(ticket) = tickets.get_mut(&r.id) {
                     ticket.queued = false; ticket.last_progress = now;
                 } }
@@ -192,7 +183,6 @@ fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &s
             if state.stopped.load(Ordering::Acquire) { break None; }
             let now = Instant::now();
             if state.expired(id, now) { break None; }
-            // A cancelled player must not hold a queued read alive just because JS polls.
             stream.set_nonblocking(true)?;
             let disconnected = match stream.peek(&mut [0; 1]) {
                 Ok(0) => true,
@@ -213,8 +203,6 @@ fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &s
 #[cfg(test)]
 mod tests {
     use super::*;
-    // #10142: the real ticket policy is independent of elapsed transfer/queue
-    // duration. No sleeps: exercise the same Instant-based expiry predicate.
     #[test]
     fn progress_and_queue_have_separate_idle_budgets() {
         let now = Instant::now(); let (sender, _) = mpsc::sync_channel(1);
@@ -241,8 +229,6 @@ mod tests {
             last_poll: Mutex::new(now), clients: Mutex::new(BTreeMap::new()), requests: Mutex::new(VecDeque::new()),
             tickets: Mutex::new(BTreeMap::from([(1, Ticket { length: 1, sender, queued: false, loaded: 0, last_progress: now })])) };
         assert!(state.expired(1, now + INACTIVITY));
-        // Same order as httpMediaReply: claim ticket, decode, then send. A
-        // concurrent recv_timeout boundary must keep waiting during the gap.
         let reply = state.tickets.lock().unwrap().remove(&1).unwrap();
         assert!(!state.expired(1, now + INACTIVITY));
         reply.sender.send(Ok(vec![74])).unwrap();

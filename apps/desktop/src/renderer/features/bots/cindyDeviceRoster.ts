@@ -17,14 +17,10 @@ export interface CindyDeviceOption {
   route: string;
 }
 
-/** Names and avatars are editable, so neither can identify the built-in teammate.
- * Older remote rosters omit template IDs; their provisioned Cindy has this stable ID.
- * Unknown/custom profiles stay separate rather than disappearing into this group. */
 export function isCindyDeviceBot(bot: { id: string; templateId?: string }): boolean {
   return bot.templateId === 'cindy' || bot.id === 'cindy-default';
 }
 
-/** Task filtering follows the built-in teammate across computers, including historical tasks. */
 export function taskCreatorFilterKey(
   bot: { id: string; deviceId?: string; templateId?: string; filterKey?: string },
   cloud?: CompanionCloudSnapshot,
@@ -51,7 +47,6 @@ export function legacyCindyDeviceOptions(
     devices, unreadByBotId, localLabel);
 }
 
-/** Presentation only: every option retains its original device and Bot route. */
 export function cindyDeviceOptions(
   bots: readonly BotProfile[],
   remoteBots: readonly RemoteBot[],

@@ -38,7 +38,6 @@ export function TeammateFolderDialog({ request, organization, submit, close, res
       : request.kind === 'delete' ? t('bots.folders.delete')
         : t(request.kind === 'move-buddy' ? 'bots.folders.moveBuddy' : 'bots.folders.move');
   const rootLabel = t(request.kind === 'move-folder' ? 'bots.folders.root' : 'bots.folders.ungrouped');
-  // Keep literal names distinguishable from hierarchy separators and the virtual destination.
   const path = (id: string | null | undefined) => teammateFolderPath(folders, id)
     .map(({ name }) => name.includes('/') || name.includes('"') || (moving && name === rootLabel) ? JSON.stringify(name) : name)
     .join(' / ');

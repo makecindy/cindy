@@ -1,4 +1,3 @@
-/** Desktop type adapter for the framework-agnostic shared activity projection. */
 import {
   projectLiveWorkPreview as projectSharedLiveWorkPreview,
   projectWorkActivities as projectSharedWorkActivities,
@@ -21,7 +20,6 @@ export type WorkActivityProjection = SharedWorkActivityProjection<ChatMessage>;
 
 const projectSnapshot = createMessageProjectionCache<ChatMessage, WorkActivityProjection>();
 
-/** Folded running preview, slow running call included (shared rule). */
 export function projectLiveWorkPreview(
   childItems: readonly ProjectableWorkChild<ChatMessage>[],
   isStreaming: boolean,
@@ -34,9 +32,6 @@ export function projectWorkActivities(
   isStreaming: boolean,
   preserveRepeatedReads = false,
 ): WorkActivityProjection {
-  // Group wrappers and result Maps are reconstructed on mount. Their immutable
-  // source messages and the exact values consumed by the projector are stable.
-  // Never retain rendered-child closures in the cross-mount cache.
   const dependencies: unknown[] = [isStreaming, preserveRepeatedReads];
   let first: ChatMessage | undefined;
   for (const child of childItems) {

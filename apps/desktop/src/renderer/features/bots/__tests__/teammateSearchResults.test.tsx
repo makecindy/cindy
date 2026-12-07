@@ -74,8 +74,6 @@ describe('teammates in the sidebar-wide search', () => {
     }
   });
 
-  // #8585, unit: search must share the real roster's same-home shadow recovery
-  // route, then return to the local buddy after restoration (previously absent).
   it('finds a same-home shadow once and returns to its local route after recovery', () => {
     mocks.profiles = [bot('writer', 'Writer')];
     mocks.remoteBots = [];
@@ -87,11 +85,6 @@ describe('teammates in the sidebar-wide search', () => {
     view.rerender();
     expect(view.result.current.map(match => match.route)).toEqual(['/bots/writer']);
   });
-  // Issue #6575 P1: task-ID filtering did not constrain the leading roster hits.
-  // Existing global-query tests never lock a dialogue group. Unit regression:
-  // one matching local bot, remote bot and group must disappear while locked,
-  // then become navigable again after unlocking through the real hook/results.
-  // Standalone: 3.02s including pnpm (Vitest 1.18s), no module resets.
   it('excludes teammates and group chats while search is locked to a dialogue group', () => {
     mocks.profiles = [bot('local', 'Needle local')];
     mocks.remoteBots = [{ id: 'remote', deviceId: 'mac', deviceName: 'Mac', name: 'Needle remote', description: '' }];
@@ -199,8 +192,6 @@ describe('teammates in the sidebar-wide search', () => {
     }
   });
 
-  // Issue #13461 (unit): sidebar search must continue finding remote companions hidden
-  // locally in the teammates section by name, description, or device name and open them.
   it('still finds locally hidden remote companions by name, description, and device name', () => {
     localStorage.clear();
     mocks.remoteBots = [

@@ -177,8 +177,6 @@ describe('useBranches stale-while-revalidate', () => {
       result.current.refetch();
     });
 
-    // While refetch is in flight for the same target, previously resolved values
-    // remain visible so the capsule label does not shrink from `origin/main` to `main`.
     expect(result.current.loading).toBe(false);
     expect(result.current.failed).toBe(false);
     expect(result.current.remoteDefaultBranch).toBe('refs/remotes/origin/main');

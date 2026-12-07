@@ -23,7 +23,6 @@ function findNode<T extends ts.Node>(matches: (node: ts.Node) => node is T): T {
   return nodes[0]!;
 }
 
-// Execute the production expressions without mounting the full session/runtime.
 function evaluate(expression: ts.Expression, scope: Record<string, unknown>): unknown {
   const { outputText } = ts.transpileModule(`return (${expression.getText(ast)});`, {
     fileName: 'composer-expression.tsx',
@@ -48,7 +47,6 @@ describe('Cindy Make composer presentation', () => {
     expect(mask).toBeGreaterThan(promptHost);
     expect(input).toBeGreaterThan(mask);
     const promptEnd = sessionView.indexOf('</InteractionPromptHost>');
-    // Parse the real guard so grouping/formatting does not change the contract.
     let condition: ts.Expression | undefined;
     const visit = (node: ts.Node) => {
       if (ts.isConditionalExpression(node) && node.getStart(ast) > promptEnd && node.getStart(ast) < mask
@@ -105,7 +103,6 @@ describe('Cindy Make composer presentation', () => {
         remoteMakeCards: { blocked: false, handlesSession: false, supported: false },
       });
 
-    // Recovery must still reach ChatInput, never replace it with a blocking card.
     for (let child: ts.Node = input; !ts.isJsxExpression(child.parent); child = child.parent) {
       const parent = child.parent;
       if (!ts.isConditionalExpression(parent)) continue;

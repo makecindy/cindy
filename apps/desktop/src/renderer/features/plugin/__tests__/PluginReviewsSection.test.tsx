@@ -28,8 +28,6 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function subject(onChanged?: () => void) { return <><PluginSharedUsage detail={detail} /><PluginReviewsSection request={{ pluginId: target.pluginId }} name="Example" onChanged={onChanged} /></>; }
 
-// 生产入口：详情评价区与共享指标。契约 §4.3：未装只读、已装可修改、覆盖共享同一事实、
-// 异步旧页不能覆盖提交。已有详情测试只测配置/安装。最小输入：纯星评与在途旧页；unit。
 describe('PluginReviewsSection', () => {
   it('opens an existing star-only review for editing without a withdrawal action', async () => {
     const onChanged = vi.fn();
@@ -48,8 +46,6 @@ describe('PluginReviewsSection', () => {
     expect(putMyReview).not.toHaveBeenCalled();
     expect(onChanged).not.toHaveBeenCalled();
   });
-  // 未安装的市场详情仍展示公开评分；私有评价入口不能触发无安装资格的本人请求。
-  // 生产入口为详情评价区，最小失败输入是 installedVersion=null；unit。
   it('reads public reviews while uninstalled without requesting or showing my review', async () => {
     reviewTarget.mockResolvedValue({ ...target, installedVersion: null });
     myReview.mockRejectedValue(new Error('[PLUGIN_NOT_INSTALLED] no installation'));
@@ -64,7 +60,6 @@ describe('PluginReviewsSection', () => {
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });
-  // Unit: an account-free install can read public comments without a signed-in author.
   it('keeps an account-free installation read-only without a failed private review request', async () => {
     reviewTarget.mockResolvedValue({ ...target, canReadOwnReview: false });
     myReview.mockRejectedValue(new Error('[PERMISSION_DENIED] Sign in to review'));
@@ -102,7 +97,6 @@ describe('PluginReviewsSection', () => {
     expect(screen.getByText('settings.ghosts.reviews.moderationPending')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.edit' })).toBeNull();
   });
-  // The real detail observer can fire twice before React commits and pages can overlap after a review is updated.
   it('loads the visible next page once and merges reviews by id', async () => {
     const observed = vi.fn();
     let intersect!: () => void;
@@ -169,7 +163,6 @@ describe('PluginReviewsSection', () => {
     expect(putMyReview).toHaveBeenCalledWith(target, { anonymous: true, stars: 5, text: 'Updated' });
     expect(onChanged).toHaveBeenCalledOnce();
   });
-  // Unit: two open editors for the same review must not send competing writes.
   it('blocks a second editor while the same review is saving and keeps its draft', async () => {
     const firstWrite = deferred<unknown>();
     const latest = { ...mine, text: 'Second draft', textModerationStatus: 'pending' };

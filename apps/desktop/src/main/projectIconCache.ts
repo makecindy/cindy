@@ -1,15 +1,3 @@
-/**
- * Local persistent cache for project icons (both manually uploaded `cindy-media://blobs/<sha256>.png`
- * and automatically discovered project icons) across local and remote (`device-link`) computers.
- *
- * - Manual icons are content-addressed by SHA-256 and never expire by TTL: once copied into this
- *   computer's `cindy-media` integration cache, restarts and offline peers reuse the local blob URL
- *   with zero network traffic until `HostProjectAliasesSnapshot.icons[projectKey]` changes hash.
- * - Remote automatic icons persist metadata (`source`, `kind`, `candidate`, `checkedAt`, local
- *   `cindy-media://` URL) in an account-scoped file store, reusing the Host's 24h hit / 1h miss
- *   freshness window and stale-while-revalidate refresh (retaining the previous cached icon if
- *   the remote computer is offline or fails).
- */
 import { createHash } from 'node:crypto';
 import { parseBase64DataUrl } from '@cindy/maker-shared';
 import {

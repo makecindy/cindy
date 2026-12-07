@@ -1,7 +1,3 @@
-/**
- * 任务导入给 Agent 工具（cindy_helper control 类）的回调：与设置页走同一套扫描与导入。
- */
-
 import type { SessionImportCallbacks } from '@cindy/mcps';
 
 import { importJob, latestImportJob, recoverInterruptedImports, startImport } from './executor.js';

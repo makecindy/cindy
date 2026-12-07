@@ -34,10 +34,8 @@ function Sections() {
     }}
   /></div>}</>;
 }
-// The production sidebar lives in the shell, outside child route elements.
 mountPage({
   route: ctx.data.route as string,
-  // Pointer-down prefetch stays real; only its local database reads use fixture data.
   host: () => ({
     sidebarSettings: {
       claimLegacyRendererOwner: () => ({

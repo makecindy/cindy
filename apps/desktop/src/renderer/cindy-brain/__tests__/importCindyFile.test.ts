@@ -17,9 +17,6 @@ function setup(result: CindyFileOpenResult) {
 }
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
-/** Unit: the shared renderer import entry, absent from plugin-only installFlow
- * coverage. A theme must refresh the list without entering plugin approvals;
- * old files must still use the original inspect → hash-bound install flow. */
 describe('Cindy file import routing', () => {
   it('keeps legacy plugin installation and its package hash unchanged', async () => {
     const { inspect, install } = setup({ type: 'plugin' });

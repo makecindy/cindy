@@ -1,20 +1,3 @@
-/**
- * cindy_docsToolRegistry.ts
- * ---------------------------------------------------------------------------
- * 与 XdtHelperToolRegistry / SchedulerToolRegistry 同构:cindy_docs 的细粒度工具
- * 注册在这里,而不是直接挂到 McpServer 上。MCP server 会把注册结果投影成六个
- * 顶层文档工具；registry 只负责统一 schema 校验、错误格式和 handler 分派。
- *
- * Category 分三类:
- *  - 'author'  : 从结构化输入直接生成 Office 文件 (make_docx / make_pptx / make_xlsx)
- *  - 'convert' : 把已有内容转成 PDF (render_pdf)
- *  - 'read'    : 只读解析已有表格文件 (read_sheet)
- *
- * 拆成三类而不是一锅端,是因为模型的意图天然分这三种:「我有内容要出文件」、
- * 「我有文件要转格式」、「我要读表格里的数」。工具描述直接进入模型上下文，
- * 因此每个工具的 description 必须把选型与排版工序说完整。
- */
-
 import { z } from 'zod';
 import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
@@ -109,8 +92,6 @@ export class DocsToolRegistry {
       };
     }
 
-    // strict:未知字段直接判失败(而非默默剥掉)。与 xdt-helper registry 同口径——
-    // 拼错字段若被静默忽略,模型会以为参数生效了,实际出来的文件跟它想的不一样。
     ensureZodDefaultLocale();
     let objSchema = this.compiledSchemas.get(def.name);
     if (!objSchema) {
@@ -134,8 +115,6 @@ export class DocsToolRegistry {
               errorCode: 'INVALID_ARGS',
               data: {
                 tool: name,
-                // received: 回显收到的顶层 keys — 只回 schema 时模型看不出自己是多包了一层信封
-                // (keys=["args"]) 还是拍平了 (keys=参数字段), 实测 2026-10-31 三个会话因此连续盲试。
                 received: rawArgs && typeof rawArgs === 'object'
                   ? Object.keys(rawArgs as Record<string, unknown>)
                   : [],

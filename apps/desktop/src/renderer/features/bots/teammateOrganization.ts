@@ -42,7 +42,6 @@ export type TeammateOrganizationAction =
 type OrganizationBuddy = { id: string; deviceId?: string; templateId?: string };
 export const LEGACY_CINDY_ORGANIZATION_KEY = JSON.stringify(['cindy']);
 
-/** A merged row can reuse one member's settings without copying them to its other devices. */
 export function mergedCindyOrganizationKey(state: TeammateOrganization, memberKeys: readonly string[]): string {
   const hasOrganization = (key: string) => Object.hasOwn(state.membership, key) || Object.hasOwn(state.folderEdits ?? {}, key) ||
     state.pins.includes(key) || state.legacyUnpinned.includes(key);
@@ -56,7 +55,6 @@ export function singletonCindyKey(local: readonly OrganizationBuddy[], remote: r
   return candidates.size === 1 ? candidates.values().next().value : undefined;
 }
 
-/** Only the verified home and the exact roster ID can claim a device-scoped record. */
 export function teammateCloudOrganizationAliases(cloud: CompanionCloudSnapshot): ReadonlyMap<string, string> {
   const aliases = new Map<string, string>();
   const ambiguous = new Set<string>();
@@ -103,7 +101,6 @@ export function migrateTeammateOrganizationKeys(
       const current = pinSources.get(target) ?? target;
       const hasCurrent = pinned.has(current) || unpinned.has(current);
       const newer = (pinEdits[source] ?? 0) > (pinEdits[current] ?? 0);
-      // Keep the old pin order when only unversioned device records conflict.
       const legacyPinWins = current !== target && !pinEdits[source] && !pinEdits[current] &&
         (pinned.get(source) ?? Infinity) < (pinned.get(current) ?? Infinity);
       pinSources.set(target, !hasCurrent || newer || legacyPinWins ? source : current);
@@ -155,7 +152,6 @@ function reconcileTeammatePinOrder(
     }
   });
 
-  // Replay the newer relative order in the canonical slots, keeping other pins in place.
   const deviceRevisions = new Set([...edits].flatMap(([target, edit]) => edit.source === target ? [] : [edit.revision]));
   const moved = new Map([...edits].filter(([, edit]) => deviceRevisions.has(edit.revision)));
   const ordered = [...moved].sort(([, a], [, b]) => a.index - b.index).map(([key]) => key);
@@ -216,7 +212,6 @@ function promoteTeammateFolders(
 ): TeammateFolder[] {
   const taken = new Set(folders.filter(folder => folder.parentId === parentId)
     .map(folder => normalizedFolderName(folder.name)));
-  // Reserve the children's original names before assigning suffixes in folder order.
   const childNames = new Set(folders.filter(shouldPromote)
     .map(folder => normalizedFolderName(folder.name)));
   return folders.map(folder => {
@@ -248,7 +243,6 @@ export function reduceTeammateOrganization(state: TeammateOrganization, action: 
   if (action.type === 'move-buddy') {
     if (action.folderId !== null && !folders.some(folder => folder.id === action.folderId)) return state;
     const membership = { ...state.membership };
-    // The edit number records an explicit move to Ungrouped after membership is removed.
     if (action.folderId === null) delete membership[action.key];
     else membership[action.key] = action.folderId;
     return { ...state, membership, folderEdits: { ...state.folderEdits, [action.key]: nextOrganizationEdit(state) } };
@@ -272,8 +266,6 @@ export function reduceTeammateOrganization(state: TeammateOrganization, action: 
     pins[from] = action.adjacent;
     pins[to] = action.key;
     const edit = nextOrganizationEdit(state);
-    // Unverified device entries can still share slots with their stored cloud entries.
-    // Record the visible peers so verification can recover their relative order too.
     const pinOrderEdits = { ...state.pinOrderEdits, [action.key]: edit, [action.adjacent]: edit };
     const pinned = new Set(pins);
     for (const key of action.visiblePins ?? []) {
@@ -326,7 +318,6 @@ function validOrganizationEdits(edits: unknown): edits is Record<string, number>
     Object.values(edits).every(edit => Number.isSafeInteger(edit) && edit > 0));
 }
 
-/** Reject corrupt or newer records so a user action cannot overwrite them. */
 export function parseTeammateOrganization(raw: string | null): TeammateOrganization | null {
   if (raw === null) return emptyTeammateOrganization;
   try {
@@ -346,7 +337,6 @@ export function parseTeammateOrganization(raw: string | null): TeammateOrganizat
     for (const folder of folders) {
       const depth = teammateFolderPath(folders, folder.id).length;
       if (!depth) return null;
-      // Older builds allowed deeper trees. Lift each overflowing branch intact, preserving all IDs and memberships.
       if (depth > 1 && (depth - 1) % MAX_TEAMMATE_FOLDER_DEPTH === 0) liftedIds.add(folder.id);
     }
     const normalizedFolders = liftedIds.size ? promoteTeammateFolders(folders, null, folder => liftedIds.has(folder.id)) : folders;

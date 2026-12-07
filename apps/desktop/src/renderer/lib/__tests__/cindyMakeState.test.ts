@@ -217,8 +217,6 @@ describe('read-only Main Cindy Make state', () => {
     expect(cindyMakeState.getSnapshot()).toBe(next);
   });
 
-  // 启动日志回归：CINDY_MAKE_ENABLED=false 时渲染进程仍订阅了 cindyMakeState，
-  // 导致主进程 app:get-cindy-make-state 在每次启动抛出 UNSUPPORTED_CAPABILITY 错误。
   it('skips IPC subscription and reads when Cindy Make is disabled', async () => {
     feature.enabled = false;
     subscribe();

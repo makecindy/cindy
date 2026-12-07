@@ -1,27 +1,3 @@
-/**
- * Host IPC bindings for the `ghosts` registry family (19 channels):
- * - `ghosts:activate-browser`
- * - `ghosts:card:report-height`
- * - `ghosts:clear-unread`
- * - `ghosts:control-points:candidates`
- * - `ghosts:control-points:get`
- * - `ghosts:errand-prefs:set`
- * - `ghosts:event-sources`
- * - `ghosts:file-opener:get`
- * - `ghosts:file-opener:set`
- * - `ghosts:mark-used`
- * - `ghosts:models:list`
- * - `ghosts:readme`
- * - `ghosts:reload`
- * - `ghosts:session-focused`
- * - `ghosts:setup-status`
- * - `ghosts:ui-prompts`
- * - `ghosts:workdir-prefs`
- * - `ghosts:workdir-prefs:set`
- *
- * Delegates to `HostGhostsIpcService` (`apps/host/src/plugins/ghosts-ipc-service.ts`).
- */
-
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
 import type {
   GhostControlPointCandidate,
@@ -209,8 +185,8 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
     'ghosts:session-focused': async ([sessionId], ctx) => {
       service().noteSessionFocused(sessionId as string | null | undefined, ctx.owner);
     },
-    'ghosts:setup-status': async ([id]) =>
-      service().getSetupStatus(id as string),
+    'ghosts:setup-status': async ([id], ctx) =>
+      service().getSetupStatus(id as string, ctx.uiLocale),
     'ghosts:ui-prompts': async (_args, ctx) =>
       service().listUiPrompts(ctx.uiLocale),
     'ghosts:workdir-prefs': async ([workdir]) =>

@@ -67,8 +67,6 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); });
 
-// Unit: the roster may use its cached home before the owner-scoped live answer
-// arrives, but that cache must not authorize persistent organization migration.
 it('exposes cached homes to the roster before exposing live homes to migration', async () => {
   let publishLive!: (value: CompanionCloudSnapshot) => void;
   maker.chatDisplayCache.mockResolvedValue(snapshot('laptop'));
@@ -90,7 +88,6 @@ it('exposes cached homes to the roster before exposing live homes to migration',
   expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(1);
 });
 
-// Integration tier: slow/failing IPC must not obscure a locally saved transcript.
 it('renders the saved cloud transcript before the remote read and preserves it on failure', async () => {
   maker.chatDisplayCache.mockResolvedValue({ messages: [{ id: 'saved', seq: '1', text: 'Saved cloud chat', role: 'user', createdAt: 1 }] });
   let fail!: (error: Error) => void;
@@ -102,8 +99,6 @@ it('renders the saved cloud transcript before the remote read and preserves it o
 });
 
 describe('presentation helpers', () => {
-  // #8585, unit: same-home installation demotion has no profileFailure. Keep a
-  // cloud recovery row without exposing a runnable local copy or auto-taking it.
   it('retains same-home installation shadows as read-only recovery rows until restored', () => {
     const cloud = snapshot('desk');
     cloud.demotedBotIds = ['mia'];
@@ -117,7 +112,6 @@ describe('presentation helpers', () => {
     expect(cloudRemoteBots(cloud, [])).toEqual([]);
     expect(withoutShadowedBots([{ id: 'mia' }], cloud)).toEqual([{ id: 'mia' }]);
   });
-  // #10112, unit tier: a rejected shadow must have a recovery entry, never a runnable copy.
   it('retains a read-only entry for a rejected local restore, then removes it on recovery', () => {
     const cloud = snapshot('desk');
     cloud.demotedBotIds = ['mia'];
@@ -132,7 +126,6 @@ describe('presentation helpers', () => {
   it('hides demoted copies and adds unseen cloud homes as offline rows', () => {
     const cloud = { ...snapshot('laptop'), demotedBotIds: ['mia'] };
     expect(withoutShadowedBots([{ id: 'mia' }, { id: 'ada' }], cloud)).toEqual([{ id: 'ada' }]);
-    // Persisted demotion holds with the feature off or the server unreachable.
     expect(withoutShadowedBots([{ id: 'mia' }], { ...cloud, enabled: false })).toEqual([]);
     const extra = cloudOnlyRemoteBots(cloud, []);
     expect(extra).toMatchObject([{ id: 'mia', deviceId: 'laptop', deviceName: 'Laptop', online: false }]);
@@ -146,7 +139,6 @@ describe('presentation helpers', () => {
     expect(withoutShadowedBots([{ id: 'mia' }, { id: 'ada' }], snapshot('laptop'))).toEqual([{ id: 'ada' }]);
     expect(withoutShadowedBots([{ id: 'mia' }], snapshot('desk'))).toEqual([{ id: 'mia' }]);
     expect(withoutShadowedBots([{ id: 'mia' }], snapshot(null))).toEqual([{ id: 'mia' }]);
-    // Feature off: per-computer behaviour unchanged.
     expect(withoutShadowedBots([{ id: 'mia' }], snapshot('laptop', false))).toEqual([{ id: 'mia' }]);
   });
 
@@ -158,11 +150,9 @@ describe('presentation helpers', () => {
   it('lists a companion once, on its main computer, dropping old computers\' cached copies', () => {
     const row = (deviceId: string, id = 'mia') => ({ id, deviceId, deviceName: deviceId, name: id, avatar: '', avatarColor: 'violet',
       description: '', preview: '', activityAt: 0, sessionId: null, online: false, connectionKnown: true }) as const;
-    // The old computer is offline and only its cached row is left: replaced by the main computer's row.
     expect(cloudRemoteBots(snapshot('laptop'), [row('old-mac'), row('old-mac', 'ada')]).map((bot) => `${bot.deviceId}/${bot.id}`))
       .toEqual(['old-mac/ada', 'laptop/mia']);
     expect(cloudRemoteBots(snapshot('laptop'), [row('old-mac'), row('laptop')]).map((bot) => bot.deviceId)).toEqual(['laptop']);
-    // Homed here: other computers' copies are not separate entries.
     expect(cloudRemoteBots(snapshot('desk'), [row('old-mac')])).toEqual([]);
     expect(cloudRemoteBots(snapshot('laptop', false), [row('old-mac')])).toHaveLength(1);
   });
@@ -176,9 +166,6 @@ describe('presentation helpers', () => {
 });
 
 describe('CloudCompanionOfflineView', () => {
-  // #8585, unit: the real cloud view exposes the existing shadow recovery action
-  // for a same-home install conflict, without calling takeOver on mount. Existing
-  // tests cover remote/offline homes and profile rejection, not this input.
   it('shows local shadow recovery without announcing an offline computer or taking over on mount', async () => {
     const cloud = snapshot('desk');
     cloud.demotedBotIds = ['mia'];
@@ -200,8 +187,6 @@ describe('CloudCompanionOfflineView', () => {
     expect(maker.takeOverCompanion).toHaveBeenCalledTimes(2);
     expect(maker.takeOverCompanion).toHaveBeenLastCalledWith('mia');
   });
-  // #10112, integration tier: enter through the failed companion, edit the complete
-  // 12001-character source, retain edits on a failed save, then return to the recovered buddy.
   it('corrects the rejected profile through its real form and preserves edits when saving fails', async () => {
     maker.getCompanionTranscript.mockResolvedValue({ messages: [] });
     const source = 'x'.repeat(12001);
@@ -249,8 +234,6 @@ describe('CloudCompanionOfflineView', () => {
     expect(h.navigate).not.toHaveBeenCalled();
   });
 
-  // #10112, integration tier: actual error UI and retry API; an unchanged source
-  // stays visible, a corrected source returns to the local companion.
   it('shows the permanent source rejection and retries without losing the cloud conversation', async () => {
     const failure = { field: 'identitySource' as const, maxLength: 12000 };
     maker.getCompanionTranscript.mockResolvedValue({ messages: [{ id: 'kept', seq: '1', role: 'user', text: 'Keep this conversation', createdAt: 1 }] });
@@ -377,8 +360,6 @@ describe('CloudCompanionOfflineView', () => {
     expect(h.navigate).not.toHaveBeenCalled();
   });
 
-  // #9960: a demoted copy can still reserve this computer's singleton, but its settings
-  // are read-only in BotSettingsDrawer. Do not offer a route that cannot open that drawer.
   it.each(['already demoted', 'demoted during profile read'])('respects settings eligibility when the conflict is %s', async boundary => {
     const cloud = snapshot('laptop');
     if (boundary === 'already demoted') cloud.demotedBotIds = ['local-orphan'];
@@ -481,7 +462,6 @@ describe('BotHomeComputerSetting', () => {
     openMenu();
     expect(await screen.findByText('bots.cloud.switchTo:{"device":"Tablet"}')).toBeTruthy();
     fireEvent.click(screen.getByText('bots.cloud.switchHere'));
-    // The move reaches this computer, which builds the companion before it opens.
     h.ensureLoaded.mockImplementation(async () => {
       resetCompanionCloudStoreForTests(arrived);
       return [{ id: 'mia', status: 'active' }];
@@ -499,8 +479,6 @@ describe('BotHomeComputerSetting', () => {
     expect(await screen.findByText('bots.cloud.homeOutdated:{"name":"Mia","device":"Laptop"}')).toBeTruthy();
   });
 
-  // #13976 follow-up, unit: the same outdated flag needs a different next step
-  // for a cloud target and for a desktop that can be upgraded.
   it.each([
     { target: cloud, item: 'projectUnavailableItem', note: 'projectUnavailableNote' },
     { target: laptop, item: 'targetOutdatedItem', note: 'olderTargetNote' },
@@ -517,8 +495,6 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', target.deviceId, undefined));
   });
 
-  // #14006 follow-up (unit): a cloud destination alone does not imply that its
-  // notification limit applies. The old confirmation always showed the caveat.
   it.each([
     { target: cloud, hasProjectAutomations: true, showNotice: true },
     { target: cloud, hasProjectAutomations: false, showNotice: false },
@@ -567,8 +543,6 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/local-orphan?settings=1'));
   });
 
-  // #12112 and #13976 follow-up, unit: preserve the refusal and skill detail,
-  // and offer an update only for a desktop destination.
   const skill = { slug: 'research-paper-writing', bodyBytes: 71_560 };
   it.each([
     { target: laptop, code: 'OFFLINE', key: 'switchOffline' },
@@ -685,7 +659,6 @@ describe('CompanionShadowBanner', () => {
     }
   });
 
-  // #13642, unit: a background model diagnosis arrives after an unsuccessful manual take-over.
   it('replaces the previous take-over error when the local home needs a model', async () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
     const cloud = snapshot('desk');
@@ -729,7 +702,6 @@ describe('CompanionShadowBanner', () => {
     await waitFor(() => expect(h.ensureLoaded).toHaveBeenCalledWith(true));
   });
 
-  // 2026-11-25 missing profile snapshot confirmation: another computer asks once before continuing with default profile.
   it('asks for confirmation on PROFILE_SNAPSHOT_MISSING and retries with allowMissingProfile', async () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
     resetCompanionCloudStoreForTests(snapshot('laptop'));

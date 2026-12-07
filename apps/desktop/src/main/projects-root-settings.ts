@@ -4,7 +4,6 @@ import { createOverrideSettingsFile } from './maker-host/override-settings-file.
 import { createLogger } from './logger.js';
 
 interface Settings {
-  /** null = no explicit choice; the location is inferred when read. */
   directory: string | null;
 }
 
@@ -32,7 +31,6 @@ export function readProjectsRootDirectory(): string | null {
   return store.read().directory;
 }
 
-/** Only Main's native folder picker or a picker-approved dialog choice calls this. */
 export async function writeProjectsRootDirectory(directory: string | null): Promise<void> {
   if (directory !== null && !validDirectory(directory)) throw new Error('Invalid projects root directory');
   await store.updateAtomic(() => ({ directory }));

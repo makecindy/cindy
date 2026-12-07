@@ -56,7 +56,6 @@ export function updateTeammateOrganization(
   if (mapped && 'key' in mapped && (mapped.key === LEGACY_CINDY_ORGANIZATION_KEY ||
       (mapped.type === 'reorder' && mapped.adjacent === LEGACY_CINDY_ORGANIZATION_KEY))) {
     const previousSource = migrated.singletonCindyDeviceKey;
-    // An old aggregate with unknown or different provenance cannot be claimed by a later edit.
     if (!hasLegacyCindyOrganization(migrated) || previousSource !== singletonCindyDeviceKey) {
       next = { ...next, singletonCindyDeviceKey: hasLegacyCindyOrganization(migrated) ? undefined : singletonCindyDeviceKey };
     }

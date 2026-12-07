@@ -6,7 +6,6 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 
 export type CommitChatSendReceipt = (receipt: string, assertWritable: () => void) => boolean;
 
-/** Immutable HTTP intent survives a lost response and a client restart. */
 export function chatSendJournal<T>(endpoint: string, current: () => boolean) {
   const hash = (text: string) => createHash('sha256').update(text).digest('hex');
   const root = ownerScopedUserDataPath('chat-send-journal', hash(endpoint));
@@ -19,9 +18,7 @@ export function chatSendJournal<T>(endpoint: string, current: () => boolean) {
   };
   const confirm = (key: string, signature: string, receipt: string, assertWritable = check) => {
     write(key, { version: 1, signature, receipt }, assertWritable);
-    // The atomic backup otherwise retains the full message after compaction.
     rmSync(`${file(key)}.bak`, { force: true });
-    // A byte budget for old receipts; unconfirmed user intent is never evicted.
     try {
       const files = readdirSync(root).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).map(name => {
         const filename = path.join(root, name); const stat = statSync(filename); return { filename, size: stat.size, at: stat.mtimeMs };
@@ -32,7 +29,7 @@ export function chatSendJournal<T>(endpoint: string, current: () => boolean) {
         if (entry.filename === file(key) || !JSON.parse(readAtomicFileSync(entry.filename) ?? '{}').receipt) continue;
         rmSync(`${entry.filename}.bak`, { force: true }); rmSync(entry.filename, { force: true }); bytes -= entry.size;
       }
-    } catch { /* Receipt collection must not change an acknowledged send. */ }
+    } catch { }
   };
   const readWithoutRepair = (key: string) => readAtomicFileSync(file(key), { repair: false });
   return {
@@ -54,8 +51,6 @@ export function chatSendJournal<T>(endpoint: string, current: () => boolean) {
       const value = JSON.parse(raw ?? 'null');
       if (!raw || value?.version !== 1 || value.signature !== signature || !value.intent) throw new Error('INVALID_INPUT');
       const expected = hash(raw);
-      // The endpoint and owner directory were fixed when this request began.
-      // A later settlement supplies its own write admission and compares the original intent.
       return (receipt, assertWritable) => {
         assertWritable();
         const current = readWithoutRepair(key);
@@ -77,8 +72,6 @@ export function chatSendJournal<T>(endpoint: string, current: () => boolean) {
         const filename = path.join(root, name);
         const value = JSON.parse(readAtomicFileSync(filename) ?? '{}');
         if (value.roomId !== roomId) continue;
-        // No background process replays this journal. Remove private request content
-        // when its room is hidden/deleted or access is revoked, including atomic backups.
         atomicWriteFileSync(filename, JSON.stringify({ version: 1, signature: value.signature }));
         rmSync(`${filename}.bak`, { force: true }); rmSync(filename, { force: true });
       }

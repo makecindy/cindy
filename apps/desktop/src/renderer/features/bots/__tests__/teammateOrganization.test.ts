@@ -1,5 +1,3 @@
-// Tier: renderer unit. Folder actions, stable cloud identity and owner persistence have no prior coverage.
-// Minimal regression inputs: three nested folders, one legacy pin and two computers sharing a bot ID.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { EMPTY_COMPANION_CLOUD_SNAPSHOT } from '../../../../shared/companionCloud';
@@ -76,7 +74,6 @@ describe('teammate sidebar organization', () => {
     expect(teammateFolderPath(load('owner-a').folders, 'child').map(folder => folder.id)).toEqual(['root', 'branch', 'child']);
   });
 
-  // PR #14913: the move dialog builds its destination labels from these paths.
   it.each([null, '项目'])('keeps promoted folder paths distinct after deleting a parent under %s', destination => {
     const longName = '资'.repeat(35) + '😀ABC';
     const entry = (id: string, name: string, parentId: string | null) => ({ id, name, parentId, collapsed: id === 'docs' });

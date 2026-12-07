@@ -15,10 +15,8 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn() } }));
 
-// Execute the actual preload adapter, with its IPC subscription injected. This
-// fixture substitutes OS protocol delivery, never registering a real handler.
 const start = source.indexOf('  onDeepLinkNavigate: (');
-const end = source.indexOf('  // 冷启动时', start);
+const end = source.indexOf('  takePendingDeepLink: (', start);
 const compiled = ts.transpileModule(`const bridge = {${source.slice(start, end)}};`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -70,8 +68,6 @@ it.each(['darwin', 'win32', 'linux'].flatMap(platform => [false, true].map(alrea
   anchor.href = `cindy://chat-invite/${token}`;
   anchor.addEventListener('click', event => {
     event.preventDefault();
-    // Exercise the platform-specific focus branch on every CI host. Restore
-    // process.platform synchronously before any asynchronous renderer work.
     const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
     try {
       Object.defineProperty(process, 'platform', { value: platform });
@@ -82,7 +78,7 @@ it.each(['darwin', 'win32', 'linux'].flatMap(platform => [false, true].map(alrea
   });
   await act(async () => { anchor.click(); anchor.click(); });
   if (!alreadyOpen) {
-    expect(listener).toBeUndefined(); // login has not mounted the authenticated consumer
+    expect(listener).toBeUndefined();
     handleIncomingDeepLink('cindy://focus/desktop-login', 'open-url');
     setDeepLinkMainWindow(win); connect(); await pull();
   }
@@ -91,7 +87,6 @@ it.each(['darwin', 'win32', 'linux'].flatMap(platform => [false, true].map(alrea
   expect(previewInvite).toHaveBeenCalledExactlyOnceWith({ link: anchor.href });
   expect(acceptInvite).not.toHaveBeenCalled();
   expect(takePendingDeepLink()).toBeNull();
-  // Malformed events must not be forwarded by preload.
   listener?.({ type: 'chat-invite', token: '../bad-token' });
   fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
   expect(screen.queryByRole('dialog')).toBeNull();

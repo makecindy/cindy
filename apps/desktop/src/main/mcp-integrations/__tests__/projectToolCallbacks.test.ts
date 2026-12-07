@@ -1,6 +1,3 @@
-// Unit: the shared production tool router was previously embedded in Desktop.
-// Cover full profiles, target capability/version and account revocation using
-// fake transport/storage ports; no real devices, Git or user files are touched.
 import { expect, it, vi } from 'vitest';
 import { createProjectToolCallbacks, type ProjectToolPorts } from '../projectToolCallbacks.js';
 import type { HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
@@ -29,7 +26,6 @@ function fixture(version = 7) {
   const invokeRemote = vi.fn<ProjectToolPorts['invokeRemote']>(
     async (_device, channel, _args, options) => {
       if (channel !== 'sidebar-settings:get-project-aliases') beforeWrite();
-      // Desktop calls preSend synchronously after reconnecting.
       options?.preSend?.();
       if (channel === 'sidebar-settings:get-project-aliases') {
         afterRead();
@@ -230,8 +226,6 @@ it('does not send a notification-mute write or report a value on a host older th
   if (result.ok) expect(result.project).not.toHaveProperty('notifications_muted');
 });
 
-// Unit, shared project callbacks: owner-scoped plugins do not have a caller task.
-// Exercise the existing pre-send revocation case with and without a caller ID.
 it.each(['task', undefined])('rechecks authority between target lookup and mutation for caller %s', async (callerSessionId) => {
   const f = fixture();
   f.onRead(f.revoke);
