@@ -9,12 +9,26 @@ const env = vi.hoisted(() => ({
   appStateListeners: new Set<(state: string) => void>(),
   lastImageProps: null as Record<string, unknown> | null,
   imageMounts: 0,
+  platform: { OS: 'ios' as 'ios' | 'android' | 'web', Version: '26.0' as string | number },
 }));
 
 vi.mock('react-native', async () => {
   const { createElement: h } = await import('react');
-  const View = ({ children, style, testID }: { children?: ReactNode; style?: unknown; testID?: string }) =>
-    h('div', { 'data-testid': testID, 'data-style': JSON.stringify(style) }, children);
+  const View = ({
+    children,
+    shouldRasterizeIOS,
+    style,
+    testID,
+  }: {
+    children?: ReactNode;
+    shouldRasterizeIOS?: boolean;
+    style?: unknown;
+    testID?: string;
+  }) => h('div', {
+    'data-testid': testID,
+    'data-rasterize': shouldRasterizeIOS ? 'true' : undefined,
+    'data-style': JSON.stringify(style),
+  }, children);
   return {
     AppState: {
       addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -22,6 +36,7 @@ vi.mock('react-native', async () => {
         return { remove: () => env.appStateListeners.delete(listener) };
       },
     },
+    Platform: env.platform,
     StyleSheet: {
       create: <T,>(styles: T): T => styles,
       hairlineWidth: 1,
@@ -52,7 +67,8 @@ vi.mock('expo-image', async () => {
 vi.mock('@/components/AppText', async () => {
   const { createElement: h } = await import('react');
   return {
-    Text: ({ children }: { children?: ReactNode }) => h('span', { 'data-testid': 'avatar.initial' }, children),
+    Text: ({ children, style }: { children?: ReactNode; style?: unknown }) =>
+      h('span', { 'data-testid': 'avatar.initial', 'data-style': JSON.stringify(style) }, children),
   };
 });
 
@@ -75,6 +91,8 @@ describe('MobileUserAvatar', () => {
     env.appStateListeners.clear();
     env.lastImageProps = null;
     env.imageMounts = 0;
+    env.platform.OS = 'ios';
+    env.platform.Version = '26.0';
     localNetworkStore.update({ type: 'WIFI', isConnected: true, isInternetReachable: true });
   });
 
@@ -413,6 +431,77 @@ describe('MobileUserAvatar', () => {
         secondAOnError?.();
       });
       expect(node.querySelector('img')?.getAttribute('src')).toBe('https://cdn.example.com/avatar-a.png');
+    } finally {
+      await unmount();
+    }
+  });
+
+  // 依据：离线与重连中头像采用无外框纯黑白表现（2026-12-07），需同时兼容 iOS CoreAnimation 隔离、Android 10+ 混合模式、Android < 10 降级与首字母回退。
+  // 覆盖缺口：此前缺少 monochrome 层渲染与旧版 Android 降级回归，若在 API < 29 仍挂实色饱和度层会把照片盖成纯灰块。
+  // 最小失败输入：monochrome=true 分别在 iOS 照片、Android API 28 照片及加载失败回退首字母态渲染。
+  // tier: unit
+  it('renders isolated monochrome saturation on iOS/Android 10+, degrades without opaque tint on Android < 10, and mutes monograms', async () => {
+    const { node, root, unmount } = mount();
+    try {
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/avatar.png"
+            name="Dash"
+            monochrome
+            testID="avatar"
+          />,
+        );
+      });
+      const container = node.querySelector('[data-testid="avatar"]');
+      expect(container?.getAttribute('data-rasterize')).toBe('true');
+      expect(container?.getAttribute('data-style')).toContain('"isolation":"isolate"');
+      const desaturate = node.querySelector('[data-testid="avatar.monochromeDesaturate"]');
+      expect(desaturate?.getAttribute('data-style')).toContain('"mixBlendMode":"saturation"');
+      expect(node.querySelector('[data-testid="avatar.monochromeVeil"]')).not.toBeNull();
+
+      // Photo failure switches to monogram veil + muted initial ink and releases rasterization/saturation overlay.
+      await act(async () => {
+        (env.lastImageProps?.onError as (() => void) | undefined)?.();
+      });
+      expect(node.querySelector('[data-testid="avatar.monochromeDesaturate"]')).toBeNull();
+      expect(container?.getAttribute('data-rasterize')).toBeNull();
+      expect(node.querySelector('[data-testid="avatar.monochromeVeil"]')).not.toBeNull();
+      expect(node.querySelector('[data-testid="avatar.initial"]')?.getAttribute('data-style')).toContain('#858581');
+
+      // Android API 28 lacks BlendMode.SATURATION: omit the opaque gray overlay and fall back to image opacity.
+      env.platform.OS = 'android';
+      env.platform.Version = 28;
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/android-old.png"
+            name="Dash"
+            monochrome
+            testID="avatar"
+          />,
+        );
+      });
+      expect(node.querySelector('[data-testid="avatar.monochromeDesaturate"]')).toBeNull();
+      expect(node.querySelector('[data-testid="avatar.monochromeVeil"]')).not.toBeNull();
+      expect(JSON.stringify(env.lastImageProps?.style)).toContain('"opacity":0.48');
+
+      // Restoring connected state (monochrome=false) removes all monochrome overlays cleanly.
+      env.platform.OS = 'ios';
+      env.platform.Version = '26.0';
+      await act(async () => {
+        root.render(
+          <MobileUserAvatar
+            imageUrl="https://cdn.example.com/android-old.png"
+            name="Dash"
+            monochrome={false}
+            testID="avatar"
+          />,
+        );
+      });
+      expect(node.querySelector('[data-testid="avatar.monochromeDesaturate"]')).toBeNull();
+      expect(node.querySelector('[data-testid="avatar.monochromeVeil"]')).toBeNull();
+      expect(container?.getAttribute('data-rasterize')).toBeNull();
     } finally {
       await unmount();
     }

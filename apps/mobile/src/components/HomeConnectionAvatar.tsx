@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, ReduceMotion, useAnimatedStyle,
@@ -85,7 +85,7 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
   /** `glass` lets monogram initials sit directly on the iOS Liquid Glass disc without a double backing circle. */
   surface?: 'glass' | 'plain';
 }) {
-  const { colors, mode, colorBlindFriendly } = useTheme();
+  const { mode, colorBlindFriendly } = useTheme();
   const palette = resolveHomeAvatarRingPalette(mode, colorBlindFriendly);
   // Toolbar and drawer avatars can mount together; SVG paint ids are document-wide on some renderers.
   const gradientKey = useId().replace(/[^A-Za-z0-9_-]/g, '');
@@ -102,17 +102,10 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
   const washInnerCircumference = 2 * Math.PI * washInnerRadius;
   const washOuterRadius = center - geometry.washOuterOffset;
   const washOuterCircumference = 2 * Math.PI * washOuterRadius;
-  const offlineRadius = center - geometry.offlineStroke / 2;
-  const offlineCircumference = 2 * Math.PI * offlineRadius;
   const connected = connection === 'connected';
   const offline = connection === 'offline';
   const waiting = !offline && !connected;
-  const normalizedImageUrl = imageUrl?.trim() || null;
-  const [failedPhotoUrl, setFailedPhotoUrl] = useState<string | null>(null);
-  const hasPhoto = normalizedImageUrl !== null && failedPhotoUrl !== normalizedImageUrl;
-  const handlePhotoVisibleChange = useCallback((photoVisible: boolean) => {
-    setFailedPhotoUrl(photoVisible ? null : normalizedImageUrl);
-  }, [normalizedImageUrl]);
+  const monochrome = !connected;
 
   // Derive settling in the same commit that clears waiting so the comet keeps turning as it fades out.
   const [prevWaiting, setPrevWaiting] = useState(waiting);
@@ -209,9 +202,8 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
         inset={geometry.inset}
         bordered={false}
         transparentSurface={surface === 'glass'}
-        dimImage={offline}
+        monochrome={monochrome}
         retryOnline={connected}
-        onPhotoVisibleChange={handlePhotoVisibleChange}
       />
 
       {showComet && (
@@ -290,33 +282,6 @@ export const HomeConnectionAvatar = memo(function HomeConnectionAvatar({
             />
           </Svg>
         </Animated.View>
-      )}
-
-      {offline && (
-        <Svg width={diameter} height={diameter} style={StyleSheet.absoluteFill}>
-          {hasPhoto && (
-            <Circle
-              cx={center}
-              cy={center}
-              r={offlineRadius}
-              fill="none"
-              stroke={palette.offlinePhoto.halo}
-              strokeWidth={geometry.offlineHaloStroke}
-              strokeLinecap="round"
-              strokeDasharray={[offlineCircumference * 0.065, offlineCircumference * 0.06]}
-            />
-          )}
-          <Circle
-            cx={center}
-            cy={center}
-            r={offlineRadius}
-            fill="none"
-            stroke={hasPhoto ? palette.offlinePhoto.dash : colors.textTertiary}
-            strokeWidth={geometry.offlineStroke}
-            strokeLinecap="round"
-            strokeDasharray={[offlineCircumference * 0.065, offlineCircumference * 0.06]}
-          />
-        </Svg>
       )}
     </Animated.View>
   );

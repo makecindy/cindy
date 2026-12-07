@@ -128,7 +128,11 @@ import { DrawerUsage } from '@/widgets/UsageDashboard';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
 import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
-import { resolveHomeAvatarConnection } from './homeAvatarConnection';
+import {
+  resolveHomeAvatarConnection,
+  resolveHomeAvatarNoticeState,
+  type AvatarConnection,
+} from './homeAvatarConnection';
 import { TEAMMATE_COLLECTION_ID } from '@/session/useTeammateRoster';
 import { AccountSwitcherSheet } from '@/session/AccountSwitcherSheet';
 import { HomeChromeFrost } from '@/session/HomeChromeFrost';
@@ -799,6 +803,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [homeViewPreferencesHydrated, setHomeViewPreferencesHydrated] = useState(restoredView);
   const [refreshing, setRefreshing] = useState(false);
   const [homeAppActive, setHomeAppActive] = useState(AppState.currentState === 'active');
+  const [homeAppBackgrounded, setHomeAppBackgrounded] = useState(AppState.currentState === 'background');
   const displayOrderScopeRef = useRef('');
   const [displayOrderSeed, setDisplayOrderSeed] = useState<HomeDisplayOrder | null>(null);
   const [displayOrderRevision, setDisplayOrderRevision] = useRetainedHomeState(viewSession, 'displayOrderRevision', 0);
@@ -2360,6 +2365,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     startSilentHomeSync();
     const subscription = AppState.addEventListener('change', (nextState) => {
       setHomeAppActive(nextState === 'active');
+      setHomeAppBackgrounded(nextState === 'background');
       // 退后台后连接会在宽限期后停掉，期间的推送无从补齐：回前台一律按需重拉。
       if (nextState === 'background') homeListFreshnessRef.current.invalidateAll();
       if (nextState === 'active') startSilentHomeSync();
@@ -3328,9 +3334,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const activeConnectionIssue = status !== 'online' || connectionIssue?.kind === 'unstable' ? connectionIssue : null;
   const network = useLocalNetworkStatus();
   const networkUnavailable = network === 'unavailable';
-  const avatarConnection = useMemo(() => resolveHomeAvatarConnection(
+  const rawAvatarConnection = useMemo(() => resolveHomeAvatarConnection(
     networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState,
   ), [networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState, presenceVersion, connectionEpoch]);
+  const avatarNotice = resolveHomeAvatarNoticeState(
+    rawAvatarConnection, networkUnavailable, connectionIssue?.kind, homeAppBackgrounded,
+  );
+  const showAvatarDisconnected = useDelayedConnectionNotice(avatarNotice.active, avatarNotice.immediate);
+  const avatarConnection: AvatarConnection = showAvatarDisconnected ? rawAvatarConnection : 'connected';
   const avatarValue = t(`deviceLink.avatarConnection.${avatarConnection}`);
   const avatarName = user?.name.trim() || user?.email;
   const avatarImage = user?.avatar;
