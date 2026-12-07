@@ -15,7 +15,7 @@ import type { createInputQueue } from './input-queue.mjs';
 import type { createEventHub } from '../events.mjs';
 import type { createHostCompanionEntry } from './companion-entry.js';
 import { createHostCompanionLocal } from './companion-local.js';
-import { startHostCompanionRuntime } from './companion-runtime.js';
+import { startHostCompanionRuntime, type HostCompanionReadSource } from './companion-runtime.js';
 import { createHostCompanionMedia } from './companion-media.js';
 
 type InputQueue = ReturnType<typeof createInputQueue>;
@@ -54,14 +54,14 @@ export function createHostCompanionAssembly(ports: {
   input: Pick<InputQueue, 'enqueueCompanion' | 'stopCompanion' | 'isTurnRunning' | 'isTurnRecovering' | 'hasPendingQueuedWork'
     | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>;
   entry: ReturnType<typeof createHostCompanionEntry>;
-  request<T>(scope: Scope, path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string): Promise<T>;
+  request<T>(scope: Scope, ...args: Parameters<RuntimePorts['request']>): Promise<T>;
   openSocket(url: URL): Promise<WebSocket>;
   token(): string | null;
   refreshToken(): Promise<unknown>;
   local(scope: Scope, current: () => boolean): Omit<LocalPorts, 'current' | 'captureDelivery' | 'enqueue' | 'readDelivery' | 'isTurnActive'
     | 'rebuildContext' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
     | 'onChanged' | 'localChanges' | 'log'>;
-  coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'uploadAvatar'>;
+  coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'homeLink' | 'uploadAvatar'>;
   supportsProjectAutomation(): boolean;
   onProfileChanged?(botId: string): void;
   changed(): void;
@@ -69,13 +69,14 @@ export function createHostCompanionAssembly(ports: {
   media?: RuntimePorts['media'];
 }) {
   let bound: { scope: Scope; runtime: ReturnType<typeof startHostCompanionRuntime>; local: ReturnType<typeof createHostCompanionLocal> } | null = null;
+  let heldReads: HostCompanionReadSource | null = null;
   let knownSnapshot: CurrentDbClientSnapshot | null = null;
   const knownSessions = new Map<string, string>();
 
-  const capture = (): Scope | null => {
+  const capture = (allowHeld = false): Scope | null => {
     const f = ports.facts();
     if (!f.remoteIdentityReady || !f.authenticated || f.authClosed || !f.device || !f.endpoint || !f.snapshot || !f.graphReady
-      || !f.runtimeReady || f.boundaryPending || ports.input.isHeldForDesktop()) return null;
+      || !f.runtimeReady || f.boundaryPending || (!allowHeld && ports.input.isHeldForDesktop())) return null;
     return { owner: f.owner, realm: f.realm, device: f.device, endpoint: f.endpoint, snapshot: f.snapshot,
       holdGeneration: ports.input.profileHoldGeneration() };
   };
@@ -84,6 +85,7 @@ export function createHostCompanionAssembly(ports: {
     && next.holdGeneration === scope.holdGeneration;
 
   const stop = () => {
+    heldReads = null;
     const previous = bound;
     bound = null;
     previous?.runtime.dispose();
@@ -93,6 +95,16 @@ export function createHostCompanionAssembly(ports: {
   return {
     stop,
     runtime: () => bound?.runtime ?? null,
+    cloudReads: () => bound?.runtime ?? heldReads,
+    hold() {
+      const scope = capture(true);
+      const previous = bound;
+      const readScopeCurrent = () => !!scope && ports.input.isHeldForDesktop() && isCurrent(scope, capture(true));
+      const projection = scope && previous && isCurrent({ ...scope, holdGeneration: previous.scope.holdGeneration }, previous.scope)
+        ? previous.runtime.captureHeldCloudReads(readScopeCurrent) : null;
+      stop();
+      heldReads = projection;
+    },
     local: () => bound?.local ?? null,
     receiveVersion() {
       if (!bound?.runtime.ready()) return 0;
@@ -104,7 +116,7 @@ export function createHostCompanionAssembly(ports: {
     },
     refresh(authChanged = false) {
       const scope = capture();
-      if (!scope) { stop(); return; }
+      if (!scope) { if (!ports.input.isHeldForDesktop()) stop(); return; }
       if (bound && isCurrent(bound.scope, scope)) {
         if (authChanged) void bound.runtime.authChanged();
         else void bound.runtime.refresh();

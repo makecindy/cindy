@@ -110,6 +110,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
       if (alive.current && isDataOwnerGenerationCurrent(owner)) {
         if (/FORBIDDEN|PERMISSION_DENIED/.test(String(error))) {
           revision.current++; transcriptPages.delete(botId); setMessages([]); setNextBefore(undefined);
+          void api.chatDisplayCache?.({ action: 'remove', key: `companion:${botId}`, owner }).catch(() => undefined);
         }
         setLoadFailed(true);
       }

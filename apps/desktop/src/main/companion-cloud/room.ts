@@ -94,6 +94,20 @@ export function transcriptPageOf(messages: readonly CompanionTranscriptMessage[]
   return { messages: page, ...(start > 0 && page.length ? { nextBefore: String(page[0]!.createdAt) } : {}) };
 }
 
+/** Cache a recent full scan for older display pages in the same owner runtime. */
+export function createCompanionTranscriptCache() {
+  const entries = new Map<string, { at: number; messages: CompanionTranscriptMessage[] }>();
+  return {
+    async read(roomId: string, before: string | undefined, load: () => Promise<CompanionTranscriptMessage[]>) {
+      const cached = entries.get(roomId);
+      const messages = before && cached && Date.now() - cached.at < 5 * 60_000 ? cached.messages : await load();
+      entries.set(roomId, { at: Date.now(), messages });
+      return transcriptPageOf(messages, before ? Number(before) : undefined);
+    },
+    invalidate(roomId: string) { entries.delete(roomId); },
+  };
+}
+
 export interface CompanionRoomSearchHit {
   teammateId: string; teammateName: string; messageId: string; role: 'user' | 'assistant'; text: string; createdAt: number;
 }

@@ -2046,7 +2046,13 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
-      if (channel === IM_BINDING_CHANGED) {
+      if (channel === MAKER_PUSH.COMPANION_CLOUD_CHANGED) {
+        if (payload !== null || isAppSessionBoundaryPending()
+          || !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, null, ownerStamp);
+        }
+      } else if (channel === IM_BINDING_CHANGED) {
         const current = readImOwner();
         if (current?.dataOwnerId && isDataOwnerPushStamp(ownerStamp) &&
           matchesHostIpcOwnerStamp(current, ownerStamp)) refreshWindowBindings();

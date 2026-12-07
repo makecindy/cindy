@@ -106,7 +106,8 @@ function start(): () => void {
         if (!isDataOwnerPushCurrent(ownerStamp)) return;
         ensureOwner();
         pushes += 1;
-        accept(next);
+        if (next === null) refreshCompanionCloud();
+        else accept(next);
       });
     }
     refreshCompanionCloud();

@@ -838,16 +838,16 @@
 | `maker:compaction:reset-pct` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:compaction:set-pct` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:companion-avatar:resolve` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:attachment` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:cindy-copies` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:attachment` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:cindy-copies` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:dismiss-notices` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:home-choices` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:home-choices` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:merge-cindy` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:repair-profile` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:state` | invoke | A（伙伴与 IM） | — | 1 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:state` | invoke | contract | — | 1 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:switch-home` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:take-over` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:companion-cloud:transcript` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:transcript` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-live:read` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-payload-plugins` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:computer:cancel-permission-grant` | invoke | B（图形能力，由窗口替 Agent 执行（平台 RPC）） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `maker-ipc/register.ts` |

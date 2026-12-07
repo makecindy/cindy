@@ -35,6 +35,8 @@ import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
 import { BUILTIN_API_KEY_IPC } from './hostIpcEntries/builtinApiKey.js';
 import { CINDY_MEDIA_IPC } from './hostIpcEntries/cindyMedia.js';
 import { CLOUD_COMPUTER_IPC } from './hostIpcEntries/cloudComputer.js';
+import { COMPANION_CLOUD_IPC } from './hostIpcEntries/companionCloud.js';
+export { isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
@@ -232,6 +234,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'builtin-api-key': BUILTIN_API_KEY_IPC,
   'cindy-media': CINDY_MEDIA_IPC,
   'cloud-computer': CLOUD_COMPUTER_IPC,
+  'companion-cloud': COMPANION_CLOUD_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'ghosts': GHOSTS_IPC,
   'git-github': GIT_GITHUB_IPC,

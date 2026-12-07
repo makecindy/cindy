@@ -76,6 +76,7 @@ interface HostCompanionLocalPorts {
     stopTurn(sessionId: string): Promise<void>;
     listDevices: CompanionCloudHostPorts['listDevices'];
     receiveVersion: NonNullable<CompanionCloudHostPorts['receiveCompanionVersion']>;
+    homeLink?: CompanionCloudHostPorts['homeLink'];
     uploadAvatar(image: { buffer: Buffer; mimeType: string }, assertCurrent: () => void): Promise<string>;
   };
   rebuildContext: CompanionCloudHostPorts['rebuildContext'];
@@ -221,6 +222,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
   }
 
   const host = createCompanionCloudHostCore({
+    repairStateOnRead: false,
     createProfile: writer.createBotProfile,
     updateProfile: writer.updateBotProfile,
     restoreAvatar: restoreCloudAvatar,
@@ -261,6 +263,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     stopTurn: ports.coordination?.stopTurn,
     listDevices: ports.coordination?.listDevices ?? (async () => []),
     receiveCompanionVersion: ports.coordination?.receiveVersion,
+    homeLink: ports.coordination?.homeLink,
     selfDeviceId: ports.selfDeviceId,
     log: ports.log,
   });

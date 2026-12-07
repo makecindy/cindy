@@ -240,6 +240,7 @@ import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostAssemblyContext, type HostAssemblyEvent } from './assembly/context.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
 import { createProviderSettingsQueues } from './ipc-bindings/provider-custom.js';
+import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -741,7 +742,10 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       queue: { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), releaseDesktopHold: () => inputQueue.releaseDesktopHold() },
       hold: message => {
         if (holdHostCompanionProfile({ holdForDesktop: inputQueue.holdForDesktop, isHeldForDesktop: inputQueue.isHeldForDesktop },
-          message, stopCompanionRuntime)) {
+          message, () => {
+            groupEntry?.stopExecution();
+            companionAssembly?.hold();
+          })) {
           hostWorktreeProvisioning?.onOwnerChanged();
         }
       },
@@ -3048,9 +3052,16 @@ const imBindingReads = createHostImBindingReads({
 
 /** Ports for the families in assembly/manifest.ts; each forwards to the state below when called. */
 const canPublishSkillhub = () => account.authenticated && !!accountUser && !!currentSessionToken;
+const companionCloudReads = createHostCompanionCloudReadPort({
+  runtime: () => companionAssembly?.cloudReads() ?? null,
+  assertWritable: assertHostIpcWritable,
+  readOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
+  holdGeneration: taskWriteAdmission.profileHoldGeneration,
+});
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable,
   canPublishSkillhub,
+  companionCloudReads: () => companionCloudReads,
   imBindings: { getImBindingReads: () => imBindingReads },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
@@ -5213,6 +5224,14 @@ function startDeviceLink(): void {
     coordination: {
       listDevices: async () => await deviceLink?.listCompanionDevices() ?? [],
       receiveVersion: async id => await deviceLink?.getCompanionReceiveVersion(id) ?? 0,
+      homeLink: {
+        version: async id => await deviceLink?.companionHomeLink.version(id) ?? 0,
+        targets: async (id, botId) => {
+          const link = deviceLink?.companionHomeLink;
+          if (!link) throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
+          return link.targets(id, botId);
+        },
+      },
       async uploadAvatar(image, assertCurrent) {
         assertCurrent();
         const base = chatEndpoints(chatRealm()).ossApiBaseUrl;
@@ -5232,6 +5251,8 @@ function startDeviceLink(): void {
     onProfileChanged: publishCompanionProfileChanged,
     changed() {
       eventHub.publish({ type: 'companion_roster_changed' });
+      eventHub.publish({ type: 'plugin_push', channel: 'maker:companion-cloud:changed',
+        payload: null, ownerStamp: getActiveDataOwnerPushStamp() });
       groupEntry?.refreshExecution();
     },
     log: companionLog,

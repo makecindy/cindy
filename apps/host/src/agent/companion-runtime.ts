@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
+import { createCompanionTranscriptCache, readAllRoomMessages } from '../../../desktop/src/main/companion-cloud/room.js';
+import { companionCloudView } from '../../../desktop/src/main/companion-cloud/view.js';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
 import { hasCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import {
@@ -16,7 +18,7 @@ import type { CompanionCloudControl } from '../../../desktop/src/main/companion-
 
 type Profiles = Array<{ id: string; status: string; canonicalSessionId?: string | null }>;
 type Registry = NonNullable<Awaited<ReturnType<ReturnType<typeof createHostCompanionEntry>['readRegistry']>>>;
-type RoomMedia = ReturnType<typeof createChatMediaCore>;
+type RoomMedia = ReturnType<typeof createChatMediaCore> & { dispose?(): void };
 
 const REGISTRY_REFRESH_MS = 45_000;
 const REFRESH_TIMEOUT_MS = 30_000;
@@ -58,12 +60,27 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
   });
 }
 
+type CompanionReads = Pick<CompanionCloudRuntime, 'homeChoices' | 'cindyCopies' | 'transcript' | 'attachment'>;
+
+export interface CompanionReadAdmission {
+  signal: AbortSignal;
+  assertCurrent(): void;
+  assertWritable(): void;
+}
+
+export interface HostCompanionReadSource {
+  readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>): Promise<T>;
+  readCloudState(): ReturnType<typeof companionCloudView>;
+}
+
 export function startHostCompanionRuntime(ports: {
   entry: ReturnType<typeof createHostCompanionEntry>;
   endpoint: string;
   selfDeviceId: string;
   current(): boolean;
-  request<T>(path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string): Promise<T>;
+  request<T>(path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
+    assertCurrent?: () => void, readOnly?: boolean, prepareHop?: () => Promise<void> | void,
+    beforeDispatch?: () => void): Promise<T>;
   token(): string | null;
   refreshToken(): Promise<unknown>;
   openSocket(url: URL): Promise<WebSocket>;
@@ -101,6 +118,7 @@ export function startHostCompanionRuntime(ports: {
   const retirements = new Map<string, Promise<boolean>>();
   const retirementRetryAt = new Map<string, number>();
   const actionAccess = new AsyncLocalStorage<{ assertAccess(): void; active: boolean }>();
+  const readAccess = new AsyncLocalStorage<CompanionReadAdmission>();
   const current = () => !shutdown.signal.aborted && ports.current();
   const check = () => { if (!current() || identityBlocked) throw new Error('OWNER_CHANGED'); };
   const assertActionAccess = () => {
@@ -113,8 +131,17 @@ export function startHostCompanionRuntime(ports: {
     assertActionAccess();
     gate.check();
     try {
-      const result = await ports.request<T>(path, shutdown.signal, method, body, actorId);
+      const read = readAccess.getStore();
+      const beforeDispatch = read && (() => {
+        if (method === 'GET') read.assertCurrent();
+        else read.assertWritable();
+      });
+      beforeDispatch?.();
+      const signal = read ? AbortSignal.any([shutdown.signal, read.signal]) : shutdown.signal;
+      const result = await ports.request<T>(path, signal, method, body, actorId,
+        beforeDispatch, read !== undefined, undefined, beforeDispatch);
       check();
+      read?.assertCurrent();
       return result;
     } catch (error) {
       gate.observe(error);
@@ -602,6 +629,27 @@ export function startHostCompanionRuntime(ports: {
 
   return {
     captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    async readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>) {
+      admission.assertCurrent();
+      const active = runtime;
+      const identity = registry;
+      const assertCurrent = () => {
+        admission.assertCurrent();
+        if (!current() || identityBlocked || registry !== identity || !identity?.isFresh())
+          throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
+      };
+      if (!active) throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
+      assertCurrent();
+      const assertWritable = () => { assertCurrent(); admission.assertWritable(); };
+      const result = await readAccess.run({ ...admission, assertCurrent, assertWritable }, () => read(active, assertWritable));
+      assertCurrent();
+      return result;
+    },
+    async readCloudState() {
+      const snapshot = ports.host.homes.snapshot();
+      return companionCloudView(snapshot, ports.host.listDevices ?? (async () => []),
+        botId => runtime?.arrivalNotices(botId) ?? []);
+    },
     async deleteHere(botId: string, expectedActorId: string, confirmName: string, assertAccess: () => void) {
       return withAccess(assertAccess, async () => {
         const active = runtime;
@@ -641,6 +689,53 @@ export function startHostCompanionRuntime(ports: {
           clearTimeout(timer);
         }
       });
+    },
+    /** Keep a read-only projection for this owner's hold. The writer is disposed separately. */
+    captureHeldCloudReads(isHeldScopeCurrent: () => boolean): HostCompanionReadSource | null {
+      const active = runtime;
+      const authority = registry;
+      if (!active || identityBlocked || !authority?.isFresh()) return null;
+      const snapshot = ports.host.homes.snapshot();
+      const known = new Map(snapshot.actors.flatMap(actor => {
+        const state = active.state.bot(actor.externalId);
+        return state?.actorId === actor.id && state.roomId && /^[0-9a-f-]{1,64}$/i.test(state.roomId)
+          ? [[actor.externalId, { roomId: state.roomId, actorId: actor.id }] as const]
+          : [];
+      }));
+      const transcripts = createCompanionTranscriptCache();
+      const notices = new Map(snapshot.actors.map(actor => [actor.externalId, active.arrivalNotices(actor.externalId)]));
+      const unavailable = () => throwIpcError('PRECONDITION_FAILED', 'Cloud companion data is not available while the profile is held');
+      const check = () => { if (!isHeldScopeCurrent()) unavailable(); };
+      return {
+        readCloudState() {
+          check();
+          return companionCloudView(snapshot, ports.host.listDevices ?? (async () => []), id => notices.get(id) ?? []);
+        },
+        async readCloud(admission, read) {
+          const assertCurrent = () => { admission.assertCurrent(); check(); };
+          assertCurrent();
+          return read({
+            homeChoices: unavailable, cindyCopies: unavailable, attachment: unavailable,
+            async transcript(botId, before) {
+              const room = known.get(botId);
+              if (!room) return unavailable();
+              const api: CompanionApi = async <T>(route: string) => {
+                assertCurrent();
+                gate.check();
+                try {
+                  return await ports.request<T>(route, admission.signal, 'GET', undefined, undefined, assertCurrent, true);
+                } catch (error) {
+                  gate.observe(error);
+                  throw error;
+                }
+              };
+              const result = await transcripts.read(room.roomId, before, () => readAllRoomMessages(api, room.roomId, room.actorId));
+              assertCurrent();
+              return result;
+            },
+          }, unavailable);
+        },
+      };
     },
     projectAutomationRestoreIssues(botId: string) {
       const actor = registry?.actors.get(botId);
@@ -702,6 +797,7 @@ export function startHostCompanionRuntime(ports: {
       ws?.terminate();
       work.invalidate();
       runtime?.dispose();
+      media.dispose?.();
       runtime = null; registry = null;
       ports.host.homes.reset();
     },

@@ -13,6 +13,8 @@ import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.
 import type { HostProviderCustomAssemblyPorts } from './provider-custom.js';
 import type { ImBindingsDeps } from '../ipc-bindings/im-bindings.js';
 
+import type { CompanionCloudReadPort } from '../ipc-bindings/companion-cloud.js';
+
 export interface HostAssemblyEvent {
   readonly type: string;
   readonly [key: string]: unknown;
@@ -35,6 +37,7 @@ export interface HostAssemblyContext {
   readonly canPublishSkillhub: () => boolean;
   /** The signed-in owner at call time; null before sign-in. */
   readonly ownerId: () => string | null;
+  readonly companionCloudReads: () => CompanionCloudReadPort | undefined;
   /** Refuses a write while the desktop holds the profile (main.ts assertHostIpcWritable). */
   readonly assertWritable: () => void;
   /** Publishes on the Host event stream (main.ts eventHub). */
@@ -50,6 +53,7 @@ export interface HostAssemblySources {
   readonly imBindings?: ImBindingsDeps;
   readonly canPublishSkillhub?: () => boolean;
   readonly runtime: { readonly owner: string | null };
+  readonly companionCloudReads?: () => CompanionCloudReadPort | undefined;
   readonly eventHub: { publish(event: HostAssemblyEvent): unknown };
   readonly assertWritable: () => void;
   readonly providerCustom: HostProviderCustomAssemblyPorts;
@@ -62,6 +66,7 @@ export function createHostAssemblyContext(sources: HostAssemblySources): HostAss
     imBindings: { getImBindingReads: () => sources.imBindings?.getImBindingReads?.() },
     canPublishSkillhub: () => sources.canPublishSkillhub?.() ?? false,
     ownerId: () => sources.runtime.owner ?? null,
+    companionCloudReads: () => sources.companionCloudReads?.(),
     assertWritable: () => sources.assertWritable(),
     publish: (event) => {
       sources.eventHub.publish(event);

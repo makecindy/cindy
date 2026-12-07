@@ -40,7 +40,7 @@ import { BotConnectionStatus } from '../BotConnectionStatus';
 const maker = {
   chatDisplayCache: vi.fn(),
   getCompanionCloudState: vi.fn(),
-  onCompanionCloudChanged: vi.fn(() => () => undefined),
+  onCompanionCloudChanged: vi.fn((_listener: (payload: CompanionCloudSnapshot | null) => void): (() => void) => () => undefined),
   getCompanionTranscript: vi.fn(),
   getCompanionAttachment: vi.fn(),
   takeOverCompanion: vi.fn(),
@@ -622,6 +622,26 @@ describe('companionCloudStore', () => {
     const { result } = renderHook(() => useCompanionCloud());
     await waitFor(() => expect(result.current.demotedBotIds).toEqual(['mia']));
     expect(result.current.actors[0]?.externalId).toBe('mia');
+  });
+
+  it('re-reads the Host roster on invalidation and keeps the displayed roster while it waits', async () => {
+    const { renderHook } = await import('@testing-library/react');
+    resetCompanionCloudStoreForTests(snapshot('desk'));
+    maker.getCompanionCloudState.mockResolvedValue(snapshot('desk'));
+    let invalidate = () => {};
+    maker.onCompanionCloudChanged.mockImplementation(listener => {
+      invalidate = () => listener(null);
+      return () => undefined;
+    });
+    const { result } = renderHook(() => useCompanionCloud());
+    await waitFor(() => expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(1));
+    const next = Promise.withResolvers<CompanionCloudSnapshot>();
+    maker.getCompanionCloudState.mockReturnValueOnce(next.promise);
+    act(invalidate);
+    await waitFor(() => expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(2));
+    expect(result.current.actors[0]?.homeDeviceId).toBe('desk');
+    await act(async () => next.resolve(snapshot('laptop')));
+    expect(result.current.actors[0]?.homeDeviceId).toBe('laptop');
   });
 
   it('keeps a newer push when an older refresh answers later', async () => {

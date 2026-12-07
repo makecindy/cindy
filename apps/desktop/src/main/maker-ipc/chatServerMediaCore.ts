@@ -65,6 +65,9 @@ export interface ChatMediaPorts {
   supportedMime(mimeType: string): boolean;
   cacheGeneration(): number;
   captureCacheValidity(): () => void;
+  /** A foreground caller can avoid the background media cache and its LRU writes. */
+  findForegroundFile?(roomId: string, mediaId: string, size: number): BotGroupAttachment | undefined;
+  persistForegroundFile?(roomId: string, mediaId: string, name: string, mimeType: string, bytes: Buffer, check: () => void): BotGroupAttachment;
   isTransientGetTransportReset(error: unknown): boolean;
   persistentImageCache(endpoint: string, roomId: string, mediaId: string, check: () => void): {
     get(size: number): Promise<{ bytes: Buffer; mimeType: string; url: string } | null>;
@@ -231,7 +234,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
       }
     },
-    async download(roomId: string, mediaId: string, downloadOptions?: { forceRetry?: boolean }): Promise<BotGroupAttachment> {
+    async download(roomId: string, mediaId: string, downloadOptions?: { forceRetry?: boolean; assertWritable?(): void }): Promise<BotGroupAttachment> {
       check();
       const permanentKey = `${roomId}\n${mediaId}`;
       if (downloadOptions?.forceRetry) {
@@ -282,17 +285,21 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
       const parsedSize = Number(media.size);
       if (Number.isFinite(parsedSize) && parsedSize >= 0) mediaSize = parsedSize;
       const isImage = media.type.startsWith('image/') && ports.supportedMime(media.type);
-      const checkDownload = () => { check(); if (isImage) assertCacheCurrent(); };
+      const foreground = downloadOptions?.assertWritable;
+      const checkDownload = () => { check(); foreground?.(); if (isImage) assertCacheCurrent(); };
       checkDownload();
-      const persistent = isImage ? ports.persistentImageCache(endpoint, roomId, mediaId, checkDownload) : null;
+      const persistent = isImage && !foreground ? ports.persistentImageCache(endpoint, roomId, mediaId, checkDownload) : null;
       const key = JSON.stringify([roomId, mediaId, isImage ? generation : null]);
-      if (!cache.has(key)) cache.set(key, (async () => {
+      const load = async (): Promise<BotGroupAttachment> => {
         stage = 'size';
         const size = Number(media.size);
         if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_SIZE) {
           throw Object.assign(new Error('INVALID_MEDIA_SIZE'), { permanent: true });
         }
-        const root = ownerScopedUserDataPath();
+        if (foreground) {
+          const file = ports.findForegroundFile?.(roomId, mediaId, size);
+          if (file) return file;
+        }
         const base = { id: mediaId, name: media.name, mimeType: media.type, size };
         if (isImage) {
           const hit = await persistent?.get(size);
@@ -334,6 +341,13 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
           buffer = await downloadBytes();
         }
         checkDownload();
+        if (foreground && ports.persistForegroundFile) {
+          const verified = isImage && sniffMediaMime(buffer, media.type);
+          if (isImage && (typeof verified !== 'string' || !verified.startsWith('image/'))) throw new Error('INVALID_MEDIA_IMAGE');
+          const mimeType = verified || mediaType || 'application/octet-stream';
+          const name = safeAttachmentFileName(media.name);
+          return ports.persistForegroundFile(roomId, mediaId, name, mimeType, buffer, checkDownload);
+        }
         if (isImage) {
           stage = 'cache';
           const stored = await persistent?.put(buffer, media.type);
@@ -343,12 +357,18 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         }
         // Non-media files use the existing account/group attachment directory.
         stage = 'write';
-        const dir = path.join(botGroupAttachmentsPath(root, roomId), mediaId);
+        const dir = path.join(botGroupAttachmentsPath(ownerScopedUserDataPath(), roomId), mediaId);
         await fs.mkdir(dir, { recursive: true }); check();
         const file = path.join(dir, safeAttachmentFileName(media.name));
         await fs.writeFile(file, buffer); check();
         return { ...base, category: 'file' as const, url: null, path: file };
-      })().then(value => {
+      };
+      // An IPC cancellation belongs to one caller and must not cancel background imports.
+      if (foreground) {
+        try { return await load(); }
+        catch (error) { noteFailure(error); throw error; }
+      }
+      if (!cache.has(key)) cache.set(key, load().then(value => {
         if (isImage) cache.delete(key);
         return value;
       }, error => {

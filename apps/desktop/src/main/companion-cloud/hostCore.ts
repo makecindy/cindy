@@ -90,6 +90,7 @@ export interface CompanionCloudHostPorts {
   getAssistantSamplingRuntimeId(sessionId: string): string | null;
   onProfileChanged(botId: string): void;
   onWorkbenchChanged?(botId: string): void;
+  repairStateOnRead?: boolean;
   onLocalChange?: CompanionCloudHost['onLocalChange'];
   resolveBlob(url: string): { absPath: string; mimeType: string };
   parseBlobUrl(url: string): { hash: string } | null;
@@ -425,7 +426,7 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
   const readCompanionValues = createCompanionValuesReader(input);
   // Every reader (send guards, routines, lists) sees only the active owner's homes, and that
   // owner's persisted demotion, even before its Chat Server instance has started.
-  companionHomes.bindOwner(activeOwnerScopeKey, () => companionShadowStore().read());
+  companionHomes.bindOwner(activeOwnerScopeKey, () => companionShadowStore(input.repairStateOnRead).read());
   const samplingRows = async (sessionId: string, read: () => Promise<CompanionMirrorRow[]>) => {
     if (!await input.flushAssistantSamplingMetadata(sessionId)) throw new Error('COMPANION_STILL_CHANGING');
     const samplingRuntimeId = input.getAssistantSamplingRuntimeId(sessionId);
@@ -444,7 +445,7 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
     openState: (endpoint, humanActorId, current) => createCompanionCloudState({
       filePath: ownerScopedUserDataPath('companion-cloud',
         `${createHash('sha256').update(`${endpoint}\n${humanActorId}`).digest('hex')}.json`),
-      current, log: input.log,
+      current, log: input.log, repairOnRead: input.repairStateOnRead,
     }),
     async hasProjectAutomations(botId) {
       const owner = activeOwnerScopeKey();
