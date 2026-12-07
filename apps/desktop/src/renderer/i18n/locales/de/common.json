@@ -10804,27 +10804,7 @@
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",
         "downloadsValue": "{{value}} Downloads",
         "usesValue": "{{value}} Nutzungen",
-        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis.",
-        "author": {
-          "title": "Aktive Geräte",
-          "average": "Tagesdurchschnitt der letzten 7 Tage",
-          "caption": "Die Tage richten sich nach UTC. Ein Gerät kann in mehreren Kategorien erscheinen. In der Gesamtsumme zählt jedes Gerät pro Tag einmal.",
-          "kind": "Kategorie",
-          "below_minimum": "Weniger als 5",
-          "suppressed": "Ausgeblendet",
-          "unavailable": "Keine Daten",
-          "kinds": {
-            "total": "Gesamt",
-            "tool": "Tool-Aufrufe",
-            "execution": "Ausführungen",
-            "main-view": "Plugin-Seiten",
-            "panel": "Seitenleisten-Panels",
-            "task-view": "Aufgabenseiten",
-            "card-action": "Kartenaktionen",
-            "control-point": "Kontrollpunkte",
-            "engine-turn": "Engine-Runden"
-          }
-        }
+        "usesExplanation": "Kumulierte gemeinsame Tool-Aufrufe über alle Releases im autorisierten Nutzerkreis."
       },
       "contribution": {
         "unreadReview": "Neues Plugin-Ergebnis",
@@ -18805,13 +18785,6 @@
       "openInCurrentWindow": "Im aktuellen Fenster öffnen",
       "locateProject": "Projekt finden",
       "shiftClick": "Umschalt+Klick"
-    },
-    "pluginRecommendation": {
-      "title": "Empfohlene Plugins",
-      "install": "{{name}} installieren",
-      "mute": "Nicht mehr empfehlen",
-      "muteNamed": "{{name}} nicht mehr empfehlen",
-      "installed": "Installiert"
     },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",

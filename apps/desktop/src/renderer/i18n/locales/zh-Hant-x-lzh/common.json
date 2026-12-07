@@ -10727,27 +10727,7 @@
         "downloadExplanation": "累計下載請求次數：每成功取得安裝包下載位址，計一次，含更新、重新安裝及重取位址之重試；非成功安裝之數。",
         "downloadsValue": "取下 {{value}}",
         "usesValue": "用 {{value}}",
-        "usesExplanation": "今共享範圍內各版本累計之工具呼叫次數。",
-        "author": {
-          "title": "活躍裝置",
-          "average": "近 7 日均數",
-          "caption": "以 UTC 計日。一裝置可見於數項，總數每日僅計每裝置一次。",
-          "kind": "分項",
-          "below_minimum": "少於 5",
-          "suppressed": "已隱",
-          "unavailable": "尚無資料",
-          "kinds": {
-            "total": "總數",
-            "tool": "工具呼叫",
-            "execution": "執行",
-            "main-view": "法器頁",
-            "panel": "側欄面板",
-            "task-view": "任務頁",
-            "card-action": "卡片操作",
-            "control-point": "控制點",
-            "engine-turn": "引擎回合"
-          }
-        }
+        "usesExplanation": "今共享範圍內各版本累計之工具呼叫次數。"
       },
       "contribution": {
         "unreadReview": "有新處置之果",
@@ -18739,13 +18719,6 @@
       "openInCurrentWindow": "於此視窗開",
       "locateProject": "定位其案",
       "shiftClick": "Shift+點"
-    },
-    "pluginRecommendation": {
-      "title": "薦用法器",
-      "install": "置 {{name}}",
-      "mute": "勿復薦",
-      "muteNamed": "勿復薦 {{name}}",
-      "installed": "已置"
     },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",

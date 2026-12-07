@@ -10741,27 +10741,7 @@
         "downloadExplanation": "ダウンロード URL の累計リクエスト数です。パッケージ URL の発行成功ごとに 1 回と数え、更新、再インストール、新しい URL を取得する再試行も含みます。インストール成功数ではありません。",
         "downloadsValue": "{{value}} ダウンロード",
         "usesValue": "{{value}} 利用",
-        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。",
-        "author": {
-          "title": "アクティブなデバイス",
-          "average": "過去 7 日間の 1 日平均",
-          "caption": "日付は UTC 基準です。同じデバイスが複数の項目に含まれる場合があります。合計ではデバイスごとに 1 日 1 回数えます。",
-          "kind": "項目",
-          "below_minimum": "5 未満",
-          "suppressed": "非表示",
-          "unavailable": "データなし",
-          "kinds": {
-            "total": "合計",
-            "tool": "ツール呼び出し",
-            "execution": "実行",
-            "main-view": "プラグインページ",
-            "panel": "サイドパネル",
-            "task-view": "タスクページ",
-            "card-action": "カード操作",
-            "control-point": "制御ポイント",
-            "engine-turn": "エンジンのターン"
-          }
-        }
+        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。"
       },
       "contribution": {
         "unreadReview": "新しい処理結果があります",
@@ -18748,13 +18728,6 @@
       "openInCurrentWindow": "現在のウィンドウで開く",
       "locateProject": "プロジェクトを表示",
       "shiftClick": "Shift+クリック"
-    },
-    "pluginRecommendation": {
-      "title": "おすすめのプラグイン",
-      "install": "{{name}} をインストール",
-      "mute": "今後はおすすめしない",
-      "muteNamed": "今後 {{name}} をおすすめしない",
-      "installed": "インストール済み"
     },
     "ghostSummon": {
       "directiveLabel": "モデルに追加された指示",
