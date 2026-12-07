@@ -32,6 +32,7 @@ import { releasePluginAppearance } from '../mcp-apps/appearance.js';
 import { checkGhostSecret } from './runtime/ghostSecretCheck.js';
 import { PluginDeviceSync } from './deviceSyncSlot.js';
 import { executePluginSettings, type AgentPluginOperation } from './agentPluginManagement.js';
+import { bindAgentPluginUninstall, createAgentPluginUninstallPreparer } from './agentPluginUninstall.js';
 import { pluginAutomationHostKey } from '../../shared/pluginIdentity.js';
 import { pluginAutomationAccount, type AutomationHostChoice } from '../device-link/pluginAutomationHost.desktop.js';
 import { deviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
@@ -9908,6 +9909,17 @@ export async function uninstallGhostAndCleanup(
   });
 }
 
+export const prepareAgentPluginUninstall = createAgentPluginUninstallPreparer(
+  () => availableGhostsIn(getGhostManager, { readOnly: true }),
+  ghost => {
+    const owner = getActiveDataOwnerPushStamp();
+    const physicalId = installedGhostPhysicalRelId(ghost);
+    const version = ghost.manifest.version;
+    return bindAgentPluginUninstall(ghost, findGhostForInstanceId, (id, approval, assertCurrent) =>
+      uninstallGhostAndCleanup(id, { assertCurrent, confirmed: { owner, physicalId, approval, version } }));
+  },
+);
+
 const cleanupUninstalledGhostData = createDesktopGhostUninstallDataCleanup({
   withCredentialMutation: (id, remove) => withActiveOwnerGhostOauthMutationLock(id, remove),
   publishedModels: () => publishedModelsStore(),
@@ -10408,6 +10420,7 @@ export function registerGhostIpc(
       }
     },
     agentOperation: executeAgentPluginOperation,
+    prepareAgentPluginUninstall,
     publication: {
       prepare: async (id, expected) => {
         const host = await import('../plugin-contributions/host.js');

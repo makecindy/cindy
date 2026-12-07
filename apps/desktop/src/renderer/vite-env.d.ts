@@ -1967,7 +1967,6 @@ interface ElectronAPI {
     recommendations: (pluginIds?: string[]) => Promise<import('../shared/pluginMarket').PluginMarketItem[]>;
     snapshot: () => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
-    authorUsage: (pluginId: string) => Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null>;
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions) => Promise<import('../shared/share').ShareContent>;
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean) => Promise<import('../shared/share').SharePreparation>;
     localShareDetail: (snapshotId: string) => Promise<import('@cindy/plugin-protocol').LocalPluginShareSnapshot>;
@@ -3118,7 +3117,7 @@ interface ElectronAPI {
   binding: {
     resolveSession: (sessionId: string) => Promise<{
       attached: boolean;
-      identity?: { channel: string; botContextId: string; userId: string } | null;
+      identity?: { channel: string; botContextId: string; userId: string; scopeKey?: string } | null;
       displayName?: string | null;
     }>;
     revoke: (sessionId: string) => Promise<{
@@ -3127,12 +3126,12 @@ interface ElectronAPI {
     }>;
     listAttached: () => Promise<{ sessionIds: string[] }>;
     onChanged: (
-      callback: (payload: {
+      callback: (payload?: {
         sessionId: string | null;
         attached: boolean;
         channel: string | null;
         userId: string | null;
-      }) => void,
+      } | { unavailable: true }) => void,
     ) => () => void;
   };
 

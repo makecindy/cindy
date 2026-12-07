@@ -24,6 +24,8 @@ export interface RunningBashTask {
   title?: string;
   /** 长驻服务(本地预览服务、文件监听等);缺省是会自己结束的工作。 */
   service?: boolean;
+  /** 发起它的 Bash 工具调用 id(状态栏浮层据此取命令原文与开始时间)。 */
+  toolUseId?: string;
 }
 
 /** 状态栏文案用:仍在工作的后台命令数(不含长驻服务)。 */
@@ -50,6 +52,7 @@ export function listRunningClaudeBashTasks(
       taskId: update.taskId,
       ...(update.title ? { title: update.title } : {}),
       ...(update.backgroundCommandKind === 'service' ? { service: true } : {}),
+      ...(update.parentToolUseId ? { toolUseId: update.parentToolUseId } : {}),
     });
   }
   return [...out.values()];

@@ -1843,6 +1843,8 @@
     },
     "detail": {
       "balanceCaption": "Saldo",
+      "allowanceCredits": "{{remaining}} / {{total}} créditos",
+      "allowanceTokens": "{{remaining}} / {{total}} tokens",
       "quotaCaption": "Cota restante",
       "apiKey": "Chave de API",
       "subscription": "Assinatura",
@@ -3469,7 +3471,13 @@
         "busy": "Outra atualização do Pi está em andamento.",
         "installFailed": "A instalação do Pi falhou. A versão anterior continua selecionada. Verifique sua conexão e o espaço disponível em disco e tente novamente.",
         "openFailed": "Não foi possível abrir as notas de versão.",
-        "restartRequired": "O Pi {{version}} está instalado. Reinicie o Cindy para ativar o Pi."
+        "restartRequired": "O Pi {{version}} está instalado. Reinicie o Cindy para ativar o Pi.",
+        "verifying": "Verificando o resultado…",
+        "selectedRestart": "{{version}} selecionada. Reinicie o Cindy para usar",
+        "notApplied": "O Pi {{version}} não foi instalado. A versão anterior continua selecionada. Você pode tentar novamente.",
+        "notNewer": "Esta versão do Pi ou uma mais recente já está em uso.",
+        "versionUnknown": "Não foi possível confirmar a versão atual do Pi agora. Tente de novo daqui a pouco.",
+        "selectionInvalid": "A versão selecionada não está disponível. Instale uma versão para recuperar."
       },
       "autoUpdateWindowLabel": "Janela de atualização automática",
       "autoUpdateWindowDescription": "Reinicia para aplicar atualizações apenas nesta janela quando o computador estiver ocioso e sem tarefas em execução.",
@@ -5097,6 +5105,13 @@
         "deviceOAuthDesc": "Autorize na página de verificação do provedor com um código de dispositivo de uso único",
         "authorizeInBrowser": "Autorizar no navegador",
         "authorizeWithDeviceCode": "Usar código de dispositivo",
+        "copilot": {
+          "hostLabel": "Tipo de conta do GitHub",
+          "enterpriseDomain": "Domínio do GitHub Enterprise da empresa",
+          "enterpriseDomainHint": "O endereço do GitHub da sua empresa, por exemplo company.ghe.com.",
+          "enterpriseDomainInvalid": "Digite um domínio do GitHub Enterprise, por exemplo company.ghe.com.",
+          "notEntitled": "Esta conta do GitHub não tem o Copilot. Assine o Copilot ou peça à sua organização para atribuir uma licença a você."
+        },
         "preparingDeviceCode": "Preparando um código de dispositivo…",
         "deviceCodePrompt": "Insira este código de dispositivo de uso único na página de verificação:",
         "deviceCodeWaiting": "Mantenha esta janela aberta enquanto conclui a autorização.",
@@ -10891,27 +10906,7 @@
         "downloadExplanation": "Total acumulado de solicitações de URLs de download. Cada URL de pacote emitida com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitam uma nova URL. Não é uma contagem de instalações concluídas.",
         "downloadsValue": "{{value}} downloads",
         "usesValue": "{{value}} usos",
-        "usesExplanation": "Total acumulado de chamadas de ferramentas compartilhadas em todas as versões para o público autorizado.",
-        "author": {
-          "title": "Dispositivos ativos",
-          "average": "Média diária dos últimos 7 dias",
-          "caption": "As datas seguem o fuso UTC. Um dispositivo pode aparecer em várias categorias. O total conta cada dispositivo uma vez por dia.",
-          "kind": "Categoria",
-          "below_minimum": "Menos de 5",
-          "suppressed": "Oculto",
-          "unavailable": "Sem dados",
-          "kinds": {
-            "total": "Total",
-            "tool": "Chamadas de ferramentas",
-            "execution": "Execuções",
-            "main-view": "Páginas do plug-in",
-            "panel": "Painéis laterais",
-            "task-view": "Páginas de tarefas",
-            "card-action": "Ações em cartões",
-            "control-point": "Pontos de controle",
-            "engine-turn": "Turnos do motor"
-          }
-        }
+        "usesExplanation": "Total acumulado de chamadas de ferramentas compartilhadas em todas as versões para o público autorizado."
       },
       "contribution": {
         "unreadReview": "Novo resultado do plugin",
@@ -13080,7 +13075,32 @@
       "back": "Voltar",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} tokens",
-      "noProgress": "Ainda não há detalhes de progresso"
+      "noProgress": "Ainda não há detalhes de progresso",
+      "serviceRunning": "Serviço · em execução",
+      "exitCode": "Código de saída {{code}}",
+      "duration": "Duração {{duration}}",
+      "startedAt": "Início",
+      "endedAt": "Fim",
+      "lastOutput": "Última saída",
+      "ago": "há {{time}}",
+      "outputSize": "Tamanho da saída",
+      "runsOn": "Em execução em {{name}}",
+      "serviceUrlHint": "Endereço local encontrado na saída",
+      "openInSidebar": "Abrir na barra lateral",
+      "command": "Comando",
+      "output": "Saída",
+      "outputUpdated": "atualizada há {{time}}",
+      "finalOutput": "resultado final",
+      "wrap": "Quebrar linhas",
+      "revealOutput": "Mostrar saída completa na pasta",
+      "truncated": "Somente os últimos {{limit}} · saída completa {{size}}",
+      "jumpToLatest": "Ir para o mais recente",
+      "locateInChat": "Mostrar na conversa",
+      "viewInChat": "Ver na conversa",
+      "hintWork": "Ao terminar, o {{appName}} continua a tarefa automaticamente",
+      "hintService": "Serviços continuam rodando e não terminam sozinhos",
+      "hintEnded": "O {{appName}} recebeu este resultado",
+      "outputUnavailableTitle": "Saída indisponível"
     },
     "resourceUsage": {
       "sections": {
@@ -14320,6 +14340,9 @@
           "indexEmptySearch": "Nenhum tópico correspondente",
           "viewAllThreads": "Ver todos os tópicos",
           "syncingHistory": "Carregando tópicos anteriores…",
+          "loadMore": "Carregar mais tópicos",
+          "loadingMore": "Carregando mais tópicos…",
+          "loadFailed": "Falha ao carregar, tentar novamente",
           "rootKind": {
             "task": "Tarefa",
             "image": "Imagem",
@@ -17138,6 +17161,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "Não é possível retomar o controle nesta janela.",
+      "desktopOnly": "O controle de tarefas pode ser assumido e retomado no modo desktop.",
+      "bindingUnavailable": "O status do controle está temporariamente indisponível.",
       "remoteUser": "Usuário remoto",
       "channels": {
         "feishu": "FeiShu"
@@ -18379,6 +18405,37 @@
       "remoteStopUnreachable": "O computador remoto não está respondendo agora, então a tarefa em segundo plano não foi interrompida. Tente novamente mais tarde",
       "bashWorkStatus_many": "Trabalhando em segundo plano ({{count}} comandos)…",
       "bashServiceStatus_many": "{{count}} serviços em segundo plano em execução"
+    },
+    "backgroundCommands": {
+      "title": "Comandos em segundo plano",
+      "viewTooltip": "Ver comandos em segundo plano",
+      "workingCount_one": "{{count}} em andamento",
+      "workingCount_other": "{{count}} em andamento",
+      "workingCount_many": "{{count}} em andamento",
+      "serviceCount_one": "{{count}} serviço",
+      "serviceCount_other": "{{count}} serviços",
+      "serviceCount_many": "{{count}} serviços",
+      "openInPanel": "Ver no painel",
+      "groupWork": "Em andamento",
+      "groupService": "Serviços",
+      "service": "Serviço",
+      "outputAgo": "Saída há {{time}}",
+      "stalled": "Sem saída nova há {{time}}",
+      "expand": "Mostrar detalhes",
+      "collapse": "Ocultar detalhes",
+      "stop": "Parar este comando",
+      "copyCommand": "Copiar comando",
+      "copyOutput": "Copiar saída",
+      "copied": "Copiado",
+      "openService": "Abrir {{url}} no navegador lateral",
+      "serviceOnOtherComputer": "Este endereço está no computador que executa o comando e não pode ser aberto aqui",
+      "footerWork": "Quando o comando terminar, o {{appName}} vai retomar esta tarefa automaticamente",
+      "footerMixed": "O {{appName}} continua automaticamente quando os comandos de trabalho terminam; os serviços seguem rodando até você pará-los",
+      "footerService": "A tarefa terminou, mas o serviço ainda está rodando. Pare-o quando não precisar mais para liberar a porta e os recursos",
+      "outputUnavailable": "Não é possível ler a saída deste comando agora",
+      "outputUnavailableRemote": "A saída do outro computador não está disponível. O {{appName}} de lá pode estar desatualizado; atualize-o para ver aqui",
+      "outputUnavailableEnded": "O comando terminou e a saída não pode mais ser lida",
+      "outputCleaned": "O arquivo de saída já foi removido"
     },
     "interruptedBanner": {
       "text": "Esta tarefa foi interrompida porque o aplicativo foi fechado durante a execução.",
@@ -21034,6 +21091,13 @@
           "truncatedNotice": "Exibindo as primeiras {{shownRows}} linhas e {{shownCols}} colunas de {{totalRows}} linhas e {{totalCols}} colunas",
           "truncatedRowsNotice": "Exibindo as primeiras {{shownRows}} de {{totalRows}} linhas",
           "truncatedColsNotice": "Exibindo as primeiras {{shownCols}} de {{totalCols}} colunas"
+        },
+        "outline": {
+          "title": "Estrutura",
+          "ariaLabel": "Estrutura do documento",
+          "toggleAria": "Alternar estrutura do documento",
+          "showTooltip": "Mostrar estrutura",
+          "hideTooltip": "Ocultar estrutura"
         }
       },
       "sessionTabs": {
@@ -23577,6 +23641,7 @@
       "moreSettings": "Mais configurações",
       "executionDeviceLabel": "Executar em",
       "thisComputer": "Local",
+      "leadComputer": "Computador do Lead",
       "deviceOnline": "Online",
       "deviceNeedsUpdate": "Precisa de atualização",
       "executionDeviceHint": "São listados apenas os computadores desta conta que estão online e com controle remoto ativado.",
@@ -23682,7 +23747,10 @@
       "emptyRepo": "Este repositório ainda não tem commits, então não é possível criar um worktree. O Worker trabalhará em {{directory}}.",
       "detachedHead": "HEAD desanexado · {{sha}}",
       "directDetached": "As alterações serão feitas diretamente em {{project}} em {{branch}}",
-      "loadFailed": "Não foi possível ler o diretório do projeto."
+      "loadFailed": "Não foi possível ler o diretório do projeto.",
+      "remoteUnsupported": "Não foi possível confirmar o suporte a projetos de Worker no computador remoto. Nenhum Worker foi criado.",
+      "fallbackDefault": "Ainda é possível criar o Worker na pasta padrão do Lead.",
+      "useDefault": "Usar a pasta padrão do Lead"
     },
     "editWorker": {
       "title": "Editar Worker",
@@ -24137,9 +24205,42 @@
         "emailSubject": "Solicitação de reembolso Cindy - {{orderId}}",
         "sendAction": "Enviar solicitação de reembolso",
         "gmailFallbackDescription": "Sua solicitação de reembolso inclui dados do pedido. Abrir o Gmail compartilhará essas informações com o Google. Continuar?",
-        "emailBody": "Olá, gostaria de solicitar o reembolso do pedido abaixo. Vocês podem me ajudar com essa solicitação?\n\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor pago: {{amount}}\n\nProblema encontrado:\n(Descreva brevemente o que aconteceu)\n\nObrigado.",
+        "emailBody": "Olá, gostaria de solicitar o reembolso do pedido abaixo. Vocês podem me ajudar com essa solicitação?\n\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor pago: {{amount}}\n\nProblema encontrado:\n{{reason}}\n\nObrigado.",
         "fields": {
           "amount": "Valor pago"
+        }
+      },
+      "refundRequest": {
+        "title": "Solicitar reembolso",
+        "progressTitle": "Status do reembolso",
+        "viewAction": "Ver status",
+        "description": "Conte brevemente por que você quer o reembolso. Se aprovado, o valor volta para a forma de pagamento original e avisaremos por e-mail.",
+        "reasonLabel": "Motivo",
+        "reasonPlaceholder": "Por exemplo: comprei por engano, cobrança duplicada, não era o que eu esperava",
+        "submit": "Enviar solicitação",
+        "submitted": "Solicitação de reembolso enviada",
+        "submitFailed": "Não foi possível enviar. Tente novamente mais tarde.",
+        "notAvailable": "No momento, não é possível solicitar reembolso deste pedido",
+        "cancelAction": "Retirar solicitação",
+        "canceled": "Solicitação de reembolso retirada",
+        "cancelFailed": "Não foi possível retirar. Tente novamente mais tarde.",
+        "status": {
+          "SUBMITTED": "Reembolso em análise",
+          "WAITING_INVOICE_VOID": "Aguardando cancelamento da nota",
+          "REFUNDING": "Reembolso em andamento",
+          "REFUNDED": "Reembolsado",
+          "REJECTED": "Reembolso recusado",
+          "ESCALATED": "Em análise manual",
+          "CANCELED": "Retirada"
+        },
+        "statusHint": {
+          "SUBMITTED": "Recebemos sua solicitação e estamos analisando. Enviaremos o resultado por e-mail.",
+          "WAITING_INVOICE_VOID": "Foi emitida uma nota fiscal para este pedido. Ela precisa ser cancelada primeiro e, depois, o reembolso será feito automaticamente.",
+          "REFUNDING": "O reembolso foi iniciado e está sendo processado pelo provedor de pagamento.",
+          "REFUNDED": "O valor foi devolvido para a forma de pagamento original.",
+          "REJECTED": "Esta solicitação não foi aprovada. Se tiver dúvidas, você pode solicitar novamente com mais detalhes.",
+          "ESCALATED": "Uma pessoa da equipe precisa analisar com mais cuidado. Enviaremos o resultado por e-mail.",
+          "CANCELED": "Você retirou esta solicitação."
         }
       },
       "invoice": {

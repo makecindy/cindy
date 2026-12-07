@@ -2102,8 +2102,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('plugin-market:snapshot'),
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }): Promise<import('../shared/pluginMarket').PluginMarketDetail> =>
       options ? ipcRenderer.invoke('plugin-market:detail', pluginId, options) : ipcRenderer.invoke('plugin-market:detail', pluginId),
-    authorUsage: (pluginId: string): Promise<import('@cindy/plugin-protocol').PluginAuthorUsage | null> =>
-      ipcRenderer.invoke('plugin-market:author-usage', pluginId),
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions): Promise<import('../shared/share').ShareContent> =>
       ipcRenderer.invoke('plugin-market:prepare-share', pluginId, options),
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean): Promise<import('../shared/share').SharePreparation> =>
@@ -3615,7 +3613,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       sessionId: string,
     ): Promise<{
       attached: boolean;
-      identity?: { channel: string; botContextId: string; userId: string } | null;
+      identity?: { channel: string; botContextId: string; userId: string; scopeKey?: string } | null;
       displayName?: string | null;
     }> => ipcRenderer.invoke('binding:resolve-session', sessionId),
     /** desktop UI 收回按钮: 触发 detach + 通知对应 IM 用户 */
@@ -3770,6 +3768,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(BILLING_INVOKE.REVEAL_PURCHASED_GIFT_CARD, payload),
     sendPurchasedGiftCardEmail: (payload) =>
       ipcRenderer.invoke(BILLING_INVOKE.SEND_PURCHASED_GIFT_CARD_EMAIL, payload),
+    createRefundRequest: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CREATE_REFUND_REQUEST, payload),
+    cancelRefundRequest: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CANCEL_REFUND_REQUEST, payload),
     createTaxInvoice: (payload) =>
       ipcRenderer.invoke(BILLING_INVOKE.CREATE_TAX_INVOICE, payload),
     cancelTaxInvoice: (payload) =>
@@ -7702,6 +7704,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:chat-server:status'),
       thread: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['thread']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['thread']> =>
         ipcRenderer.invoke('maker:chat-server:thread', input),
+      listThreads: (input: Parameters<NonNullable<import('../shared/botGroupChat').ChatServerApi['listThreads']>>[0]): ReturnType<NonNullable<import('../shared/botGroupChat').ChatServerApi['listThreads']>> =>
+        ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['followThread']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['followThread']> =>
         ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['reply']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['reply']> =>

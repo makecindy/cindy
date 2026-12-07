@@ -81,7 +81,7 @@ import {
   PLUGIN_MARKET_CUSTOM_ICON_SOURCE_TOKEN_LENGTH,
   pluginMarketCustomIconProjectionToken,
 } from '../../shared/pluginMarket.js';
-import { getAccessToken, getActiveAuthRealm, getAuthState, getCurrentUserId } from '../authManager.js';
+import { getAccessToken, getAuthState, getCurrentUserId } from '../authManager.js';
 import {
   confirmLegacyLibraryReattach,
   getGhostManager,
@@ -3068,28 +3068,6 @@ export class PluginMarketService {
       if (!isValidPluginResourceId(target.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
       // Withdrawal depends on ownership, including after uninstall or delisting.
       await this.api.deleteMyReview(target.pluginId, context);
-    });
-  }
-
-  /** Read the server's author-authorized aggregate, independent of catalog visibility. */
-  async authorUsage(pluginId: string) {
-    if (!isValidPluginResourceId(pluginId) || !canCaptureMarketOwner()) return null;
-    return this.runForOwner(async owner => {
-      if (owner.mode !== 'cloud') return null;
-      const userId = getCurrentUserId();
-      const token = getAccessToken();
-      const realm = getActiveAuthRealm();
-      const serverRoot = getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
-      if (!userId || userId !== owner.dataOwnerId || !token || !serverRoot) return null;
-      return this.api.authorUsage(pluginId, {
-        token, serverRoot, ownerScope: JSON.stringify([realm, owner.dataOwnerId, owner.generation]),
-        assertCurrent: () => {
-          requireSameMarketOwner(owner);
-          if (getCurrentUserId() !== userId || getActiveAuthRealm() !== realm ||
-              getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '') !== serverRoot)
-            throwIpcError('PRECONDITION_FAILED', 'Plugin usage scope changed');
-        },
-      });
     });
   }
 

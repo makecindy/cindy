@@ -1786,6 +1786,8 @@
     },
     "detail": {
       "balanceCaption": "残高",
+      "allowanceCredits": "{{remaining}} / {{total}} クレジット",
+      "allowanceTokens": "{{remaining}} / {{total}} トークン",
       "quotaCaption": "今期のクォータ残り",
       "apiKey": "API Key",
       "subscription": "サブスクリプション",
@@ -3383,7 +3385,13 @@
         "busy": "別の Pi 更新が進行中です。",
         "installFailed": "Pi のインストールに失敗しました。以前のバージョンを引き続き使用します。ネットワークとディスクの空き容量を確認し、再試行してください。",
         "openFailed": "リリースノートを開けませんでした。",
-        "restartRequired": "Pi {{version}} をインストールしました。Cindy を再起動すると使用できます。"
+        "restartRequired": "Pi {{version}} をインストールしました。Cindy を再起動すると使用できます。",
+        "verifying": "結果を確認中…",
+        "selectedRestart": "{{version}} を選択済み。Cindy の再起動後に有効",
+        "notApplied": "Pi {{version}} はインストールされませんでした。以前のバージョンを引き続き使用します。再試行できます。",
+        "notNewer": "この Pi バージョン以降をすでに使用しています。",
+        "versionUnknown": "現在の Pi のバージョンを確認できませんでした。しばらくしてからもう一度お試しください。",
+        "selectionInvalid": "選択したバージョンを利用できません。復旧するにはバージョンをインストールしてください。"
       },
       "autoUpdateWindowLabel": "自動更新の時間帯",
       "autoUpdateWindowDescription": "指定時間帯内で、コンピュータがアイドルかつ実行中のタスクがない場合のみ自動で再起動して更新します。",
@@ -4958,6 +4966,13 @@
         "deviceOAuthDesc": "ワンタイムデバイスコードを使い、プロバイダーの認証ページで認証します",
         "authorizeInBrowser": "ブラウザで認証",
         "authorizeWithDeviceCode": "デバイスコードを使用",
+        "copilot": {
+          "hostLabel": "GitHub アカウントの種類",
+          "enterpriseDomain": "会社の GitHub Enterprise ドメイン",
+          "enterpriseDomainHint": "会社の GitHub のアドレス（例: company.ghe.com）。",
+          "enterpriseDomainInvalid": "GitHub Enterprise のドメインを入力してください（例: company.ghe.com）。",
+          "notEntitled": "この GitHub アカウントでは Copilot を利用できません。Copilot を契約するか、組織にシートの割り当てを依頼してください。"
+        },
         "preparingDeviceCode": "デバイスコードを準備しています…",
         "deviceCodePrompt": "認証ページで、次のワンタイムデバイスコードを入力してください：",
         "deviceCodeWaiting": "認証が完了するまで、このウィンドウを開いたままにしてください。",
@@ -10726,27 +10741,7 @@
         "downloadExplanation": "ダウンロード URL の累計リクエスト数です。パッケージ URL の発行成功ごとに 1 回と数え、更新、再インストール、新しい URL を取得する再試行も含みます。インストール成功数ではありません。",
         "downloadsValue": "{{value}} ダウンロード",
         "usesValue": "{{value}} 利用",
-        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。",
-        "author": {
-          "title": "アクティブなデバイス",
-          "average": "過去 7 日間の 1 日平均",
-          "caption": "日付は UTC 基準です。同じデバイスが複数の項目に含まれる場合があります。合計ではデバイスごとに 1 日 1 回数えます。",
-          "kind": "項目",
-          "below_minimum": "5 未満",
-          "suppressed": "非表示",
-          "unavailable": "データなし",
-          "kinds": {
-            "total": "合計",
-            "tool": "ツール呼び出し",
-            "execution": "実行",
-            "main-view": "プラグインページ",
-            "panel": "サイドパネル",
-            "task-view": "タスクページ",
-            "card-action": "カード操作",
-            "control-point": "制御ポイント",
-            "engine-turn": "エンジンのターン"
-          }
-        }
+        "usesExplanation": "許可された共有範囲の全バージョンにおける累計ツール呼び出し数です。"
       },
       "contribution": {
         "unreadReview": "新しい処理結果があります",
@@ -12898,7 +12893,32 @@
       "back": "戻る",
       "progressSummary": "{{done}}/{{total}} Agent",
       "tokens": "{{value}} tokens",
-      "noProgress": "進行状況の詳細はまだありません"
+      "noProgress": "進行状況の詳細はまだありません",
+      "serviceRunning": "常駐サービス · 実行中",
+      "exitCode": "終了コード {{code}}",
+      "duration": "所要時間 {{duration}}",
+      "startedAt": "開始",
+      "endedAt": "終了",
+      "lastOutput": "最後の出力",
+      "ago": "{{time}} 前",
+      "outputSize": "出力サイズ",
+      "runsOn": "{{name}} で実行中",
+      "serviceUrlHint": "出力から見つかったローカルアドレス",
+      "openInSidebar": "サイドバーで開く",
+      "command": "コマンド",
+      "output": "出力",
+      "outputUpdated": "{{time}} 前に更新",
+      "finalOutput": "最終結果",
+      "wrap": "折り返し",
+      "revealOutput": "出力全体をフォルダーで表示",
+      "truncated": "最後の {{limit}} のみ表示 · 出力全体 {{size}}",
+      "jumpToLatest": "最新へ移動",
+      "locateInChat": "会話内で表示",
+      "viewInChat": "会話で確認",
+      "hintWork": "終了すると {{appName}} が自動でタスクを続けます",
+      "hintService": "サービスは自動では終了しません",
+      "hintEnded": "{{appName}} はこの結果を受け取りました",
+      "outputUnavailableTitle": "出力を表示できません"
     },
     "resourceUsage": {
       "sections": {
@@ -14121,6 +14141,9 @@
           "indexEmptySearch": "一致するスレッドがありません",
           "viewAllThreads": "すべてのスレッドを見る",
           "syncingHistory": "以前のスレッドを読み込み中…",
+          "loadMore": "さらにスレッドを読み込む",
+          "loadingMore": "スレッドを読み込み中…",
+          "loadFailed": "読み込みに失敗しました。再試行",
           "rootKind": {
             "task": "タスク",
             "image": "画像",
@@ -16910,6 +16933,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "このウィンドウでは操作を取り戻せません。",
+      "desktopOnly": "タスクの引き継ぎと解除はデスクトップ実行モードで利用できます。",
+      "bindingUnavailable": "引き継ぎの状態を一時的に取得できません。",
       "remoteUser": "リモートユーザー",
       "channels": {
         "feishu": "Feishu"
@@ -18144,6 +18170,35 @@
       "stopping": "停止中…",
       "remoteStopUnsupported": "リモートのパソコンの {{appName}} のバージョンが古いため、ここからバックグラウンドタスクを停止できません。アップデート後にもう一度お試しください",
       "remoteStopUnreachable": "リモートのパソコンが現在応答していないため、バックグラウンドタスクを停止できませんでした。しばらくしてからもう一度お試しください"
+    },
+    "backgroundCommands": {
+      "title": "バックグラウンドコマンド",
+      "viewTooltip": "バックグラウンドコマンドを表示",
+      "workingCount_one": "{{count}} 件が作業中",
+      "workingCount_other": "{{count}} 件が作業中",
+      "serviceCount_one": "サービス {{count}} 件",
+      "serviceCount_other": "サービス {{count}} 件",
+      "openInPanel": "パネルで表示",
+      "groupWork": "作業中",
+      "groupService": "常駐サービス",
+      "service": "常駐サービス",
+      "outputAgo": "{{time}} 前に出力",
+      "stalled": "{{time}} 新しい出力なし",
+      "expand": "詳細を表示",
+      "collapse": "詳細を隠す",
+      "stop": "このコマンドを停止",
+      "copyCommand": "コマンドをコピー",
+      "copyOutput": "出力をコピー",
+      "copied": "コピーしました",
+      "openService": "{{url}} をサイドバーのブラウザで開く",
+      "serviceOnOtherComputer": "このアドレスはコマンドを実行しているコンピューター上のもので、ここでは開けません",
+      "footerWork": "コマンドが終わると、{{appName}} が自動でこのタスクの続きを進めます",
+      "footerMixed": "作業コマンドが終わると {{appName}} が自動で続行します。サービスは停止するまで動き続けます",
+      "footerService": "タスクは完了していますが、サービスはまだ実行中です。不要になったら停止して、ポートとリソースを解放してください",
+      "outputUnavailable": "このコマンドの出力を今は読み込めません",
+      "outputUnavailableRemote": "もう一方のコンピューターの出力を表示できません。相手の {{appName}} が古い可能性があります。更新すると表示できます",
+      "outputUnavailableEnded": "コマンドは終了しており、出力は読み込めなくなりました",
+      "outputCleaned": "出力ファイルは削除されています"
     },
     "interruptedBanner": {
       "text": "実行中にアプリが終了したため、タスクが中断されました。",
@@ -20664,6 +20719,13 @@
           "truncatedNotice": "先頭 {{shownRows}} 行・{{shownCols}} 列のみ表示しています（全 {{totalRows}} 行・{{totalCols}} 列）",
           "truncatedRowsNotice": "先頭 {{shownRows}} 行のみ表示しています（全 {{totalRows}} 行）",
           "truncatedColsNotice": "先頭 {{shownCols}} 列のみ表示しています（全 {{totalCols}} 列）"
+        },
+        "outline": {
+          "title": "アウトライン",
+          "ariaLabel": "ドキュメントのアウトライン",
+          "toggleAria": "ドキュメントのアウトラインを切り替え",
+          "showTooltip": "アウトラインを表示",
+          "hideTooltip": "アウトラインを隠す"
         }
       },
       "sessionTabs": {
@@ -23186,6 +23248,7 @@
       "moreSettings": "その他の設定",
       "executionDeviceLabel": "実行デバイス",
       "thisComputer": "このデバイス",
+      "leadComputer": "Lead のコンピューター",
       "deviceOnline": "オンライン",
       "deviceNeedsUpdate": "要アップデート",
       "executionDeviceHint": "同じアカウントで、オンラインかつリモート操作が有効なコンピューターのみ表示します。",
@@ -23289,7 +23352,10 @@
       "emptyRepo": "このリポジトリにはまだコミットがないため、worktree を作成できません。Worker は {{directory}} で作業します。",
       "detachedHead": "Detached HEAD · {{sha}}",
       "directDetached": "{{project}} の {{branch}} で直接変更します",
-      "loadFailed": "プロジェクトのディレクトリを読み取れませんでした。"
+      "loadFailed": "プロジェクトのディレクトリを読み取れませんでした。",
+      "remoteUnsupported": "リモートコンピューターが Worker のプロジェクト設定に対応しているか確認できません。Worker は作成されていません。",
+      "fallbackDefault": "Lead の既定のディレクトリで Worker を作成できます。",
+      "useDefault": "Lead の既定のディレクトリを使う"
     },
     "editWorker": {
       "title": "Worker を編集",
@@ -23740,9 +23806,42 @@
         "emailSubject": "Cindy 返金申請 - {{orderId}}",
         "sendAction": "返金申請を送信",
         "gmailFallbackDescription": "返金申請には注文情報が含まれます。Gmailを開くと、この情報がGoogleに共有されます。続行しますか？",
-        "emailBody": "以下の注文の返金を申請したく、ご連絡しました。ご対応をお願いいたします。\n\n注文 ID：{{orderId}}\n決済取引ID：{{providerTransactionId}}\nアプリケーション：{{application}}\n支払い方法：{{paymentMethod}}\n支払金額：{{amount}}\n\nお困りのこと：\n（状況を簡単にご記入ください）\n\nよろしくお願いいたします。",
+        "emailBody": "以下の注文の返金を申請したく、ご連絡しました。ご対応をお願いいたします。\n\n注文 ID：{{orderId}}\n決済取引ID：{{providerTransactionId}}\nアプリケーション：{{application}}\n支払い方法：{{paymentMethod}}\n支払金額：{{amount}}\n\nお困りのこと：\n{{reason}}\n\nよろしくお願いいたします。",
         "fields": {
           "amount": "支払金額"
+        }
+      },
+      "refundRequest": {
+        "title": "返金を申請",
+        "progressTitle": "返金の状況",
+        "viewAction": "状況を見る",
+        "description": "返金の理由を簡単にお書きください。承認されると元の支払い方法に返金され、結果はメールでお知らせします。",
+        "reasonLabel": "返金の理由",
+        "reasonPlaceholder": "例：誤って購入した、二重に支払った、期待した機能ではなかった",
+        "submit": "申請する",
+        "submitted": "返金を申請しました",
+        "submitFailed": "申請できませんでした。しばらくしてからもう一度お試しください。",
+        "notAvailable": "この注文は現在返金を申請できません",
+        "cancelAction": "申請を取り下げる",
+        "canceled": "返金申請を取り下げました",
+        "cancelFailed": "取り下げできませんでした。しばらくしてからもう一度お試しください。",
+        "status": {
+          "SUBMITTED": "返金審査中",
+          "WAITING_INVOICE_VOID": "請求書の取消待ち",
+          "REFUNDING": "返金処理中",
+          "REFUNDED": "返金済み",
+          "REJECTED": "返金不可",
+          "ESCALATED": "担当者が確認中",
+          "CANCELED": "取り下げ済み"
+        },
+        "statusHint": {
+          "SUBMITTED": "申請を受け付け、確認しています。結果はメールでお知らせします。",
+          "WAITING_INVOICE_VOID": "この注文は請求書（発票）が発行済みのため、先に取り消す必要があります。完了後、自動で返金されます。",
+          "REFUNDING": "返金を開始しました。決済サービスでの反映をお待ちください。",
+          "REFUNDED": "元の支払い方法に返金しました。",
+          "REJECTED": "今回の申請は承認されませんでした。ご不明な点があれば、詳しい説明を添えて再度申請できます。",
+          "ESCALATED": "担当者による確認が必要です。結果はメールでお知らせします。",
+          "CANCELED": "この申請は取り下げられました。"
         }
       },
       "invoice": {

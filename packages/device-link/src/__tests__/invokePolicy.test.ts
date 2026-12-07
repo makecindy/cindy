@@ -293,6 +293,25 @@ describe('remote invoke policy boundaries', () => {
     const keys = new Set(distinctCases.map((args) => normalizeRemoteListingArgsKey('local-db:sessions:list', args)?.key));
     expect(keys.size).toBe(distinctCases.length);
     expect(keys.has(base!.key)).toBe(false);
+
+    // Schedule sidebar index: equivalent non-compact spellings share one key while `{ compact: true }`
+    // stays strictly isolated for both coalescing and delta caches.
+    const scheduleFull = normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', []);
+    expect(scheduleFull).toEqual({ key: 'maker:schedule:list-sidebar-index-runs\u0000[]', fresh: false });
+    for (const equiv of [undefined, [undefined], [null], [{}], [{ compact: false }]]) {
+      expect(normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', equiv)).toEqual(scheduleFull);
+    }
+    const scheduleCompact = normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
+    expect(scheduleCompact).toEqual({
+      key: 'maker:schedule:list-sidebar-index-runs\u0000[{"compact":true}]',
+      fresh: false,
+    });
+    expect(scheduleCompact!.key).not.toBe(scheduleFull!.key);
+    expect(
+      normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', [{ compact: true }], {
+        preserveWireEncodingFlags: false,
+      }),
+    ).toEqual(scheduleCompact);
   });
 });
 

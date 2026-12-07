@@ -14,6 +14,7 @@ import { REMOTE_SSH_RESULT_FIELDS, remoteSshIpcBindings, type RemoteSshDeps } fr
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
+import { AGENT_BINARIES_RESULT_FIELDS, agentBinariesIpcBindings, type AgentBinariesIpcDeps } from './agent-binaries.js';
 import { MAKER_BINARY_VERSION_RESULT_FIELDS, makerBinaryVersionIpcBindings, type MakerBinaryVersionDeps } from './maker-binary-version.js';
 import { AGENT_RESOURCE_SETTINGS_RESULT_FIELDS, agentResourceSettingsIpcBindings, type AgentResourceSettingsIpcDeps } from './agent-resource-settings.js';
 import { CINDY_MEDIA_RESULT_FIELDS, cindyMediaIpcBindings, type CindyMediaDeps } from './cindy-media.js';
@@ -163,6 +164,7 @@ export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K>
 export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, 'optional' | 'required'>>>>>>;
 
 const INLINE_HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+  ...AGENT_BINARIES_RESULT_FIELDS,
   ...AGENT_RESOURCE_SETTINGS_RESULT_FIELDS,
   ...BOT_DIRECTORY_RESULT_FIELDS,
   ...BOT_IM_SETTINGS_RESULT_FIELDS,
@@ -214,6 +216,7 @@ export function hostIpcResultFields(manifest: readonly HostFamilyAssembly[]): Ho
 export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = hostIpcResultFields(HOST_FAMILY_ASSEMBLY);
 
 export type HostIpcBindingsDeps =
+  & AgentBinariesIpcDeps
   & AgentResourceSettingsIpcDeps
   & BotDirectoryDeps
   & BotImSettingsDeps
@@ -265,6 +268,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
     'ghosts': ghostsIpcBindings(deps),
     'git-worktree': gitWorktreeIpcBindings(deps),
+    'maker-agent-binaries': agentBinariesIpcBindings(deps),
     'maker-agent-resource-settings': agentResourceSettingsIpcBindings(deps),
     'maker-binary-version': makerBinaryVersionIpcBindings(deps),
     'maker-bot-group-outbox': makerBotGroupOutboxIpcBindings(deps),

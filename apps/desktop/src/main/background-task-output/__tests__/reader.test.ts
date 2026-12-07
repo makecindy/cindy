@@ -156,4 +156,29 @@ describe('readSessionBackgroundTaskOutputTail', () => {
       reason: 'forbidden',
     });
   });
+
+  // 依据:命令结束后任务出了运行登记,详情面板仍要显示最终输出;路径仍只来自会话登记。
+  it('reads an ended task through the session lookup, still under the same path checks', async () => {
+    const ended = path.join(dir, 'ended.output');
+    await fs.writeFile(ended, 'FAIL e2e\n');
+    const outside = path.join(dir, 'secret.txt');
+    await fs.writeFile(outside, 'not an output file\n');
+    const source = {
+      listBackgroundTasks: () => [],
+      findBackgroundTaskOutputFile: (taskId: string) =>
+        taskId === 'ended' ? ended : taskId === 'odd' ? outside : undefined,
+    };
+    expect(await readSessionBackgroundTaskOutputTail(source, 'ended')).toMatchObject({
+      ok: true,
+      text: 'FAIL e2e\n',
+    });
+    expect(await readSessionBackgroundTaskOutputTail(source, 'odd')).toEqual({
+      ok: false,
+      reason: 'forbidden',
+    });
+    expect(await readSessionBackgroundTaskOutputTail(source, 'gone')).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+  });
 });
