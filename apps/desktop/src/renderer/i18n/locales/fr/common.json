@@ -21120,6 +21120,45 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "resident": {
+      "label": "Exécuteur",
+      "stateAria": "État de l’exécuteur : {{status}}",
+      "uptime": "Actif depuis {{duration}}",
+      "restarts": "{{count}} redémarrages",
+      "memory": "Mémoire {{mb}} Mo",
+      "restart": "Redémarrer l’exécuteur",
+      "logShow": "Afficher les journaux",
+      "logHide": "Masquer les journaux",
+      "logTitle": "Journaux récents",
+      "logRefresh": "Actualiser",
+      "logEmpty": "Aucune sortie pour l’instant",
+      "logUnavailable": "Impossible de lire les journaux",
+      "restartMarker": "Redémarrage n° {{count}}",
+      "notificationTitle": "Exécuteur arrêté après plusieurs échecs",
+      "notificationBody": "Plusieurs sorties anormales ont suspendu les redémarrages automatiques. Il réessaiera après le délai de refroidissement ; vous pouvez aussi le redémarrer depuis la page de détails.",
+      "state": {
+        "starting": "Démarrage",
+        "running": "En cours",
+        "restarting": "Redémarrage",
+        "unresponsive": "Ne répond pas",
+        "circuit_open": "Arrêté après échecs",
+        "ended": "Terminé",
+        "stopping": "Arrêt en cours",
+        "stopped": "Arrêté",
+        "unknown": "Inconnu"
+      },
+      "desc": {
+        "starting": "L’exécuteur démarre.",
+        "running": "L’exécuteur est en cours et attend ou traite des événements.",
+        "restarting": "Il s’est arrêté anormalement et redémarre automatiquement.",
+        "unresponsive": "L’exécuteur s’est arrêté et n’a pas encore récupéré.",
+        "circuit_open": "Trop de sorties anormales. Attendez le délai de refroidissement ou redémarrez-le manuellement.",
+        "ended": "Le script s’est terminé de lui-même ; l’automatisation a expiré.",
+        "stopping": "L’exécuteur s’arrête.",
+        "stopped": "L’automatisation est désactivée.",
+        "unknown": "L’état de l’exécuteur est indisponible."
+      }
+    },
     "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",
     "feishuUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion Feishu et la conversation associée.",
     "feishuConfirmChanged": "Le plan ou son association a changé. Rouvrez les détails.",

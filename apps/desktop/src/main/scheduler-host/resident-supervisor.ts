@@ -153,6 +153,8 @@ interface Instance {
   readyWaiters: Array<{ resolve(): void; reject(error: Error): void }>;
   pendingEvent: PendingEvent | null;
   releaseWaiters: Array<() => void>;
+  /** 日志分界：boundary 是重启时保留下来的行数，count 是第几次重启。 */
+  stderrMarkers: Array<{ boundary: number; count: number }>;
 }
 
 type EnsureInput = ResidentExecutorEnsureInput;
@@ -448,6 +450,25 @@ export class ResidentSupervisor {
     return this.instances.get(scheduleId)?.executor?.stderrTail ?? null;
   }
 
+  /**
+   * 日志尾部：至多 200 行（执行体环形缓冲上限）+ 重启分界。读不到执行体返回
+   * null，由调用方给明确空态。分界用行号表达，文案与渲染留给界面。
+   */
+  logTailFor(scheduleId: string): {
+    lines: string[];
+    restartMarkers: Array<{ afterLine: number; count: number }>;
+  } | null {
+    const inst = this.instances.get(scheduleId);
+    const executor = inst?.executor;
+    if (!inst || !executor) return null;
+    const lines = executor.stderrTail ? executor.stderrTail.split('\n') : [];
+    const evicted = executor.stderrEvictedCount;
+    const restartMarkers = inst.stderrMarkers
+      .map(({ boundary, count }) => ({ afterLine: boundary - evicted, count }))
+      .filter(({ afterLine }) => afterLine >= 0 && afterLine <= lines.length);
+    return { lines, restartMarkers };
+  }
+
   /** Test seam / host teardown. */
   dispose(): void {
     this.clearWatchdog();
@@ -502,6 +523,7 @@ export class ResidentSupervisor {
       readyWaiters: [],
       pendingEvent: null,
       releaseWaiters: [],
+      stderrMarkers: [],
     };
     this.instances.set(schedule.id, inst);
     this.ensureWatchdog();
@@ -629,6 +651,14 @@ export class ResidentSupervisor {
       // 旧执行体在换代谢幕期间仍可能来帧，必须一律丢弃。
       const stillCurrent = () => executor !== null && inst.executor === executor;
       const previousStderr = inst.executor?.stderrTail ?? '';
+      if (inst.executor) {
+        // 重启分隔：保留旧执行体日志时记下分界位置，界面据此画出「重启 #N」。
+        inst.stderrMarkers.push({
+          boundary: previousStderr ? previousStderr.split('\n').length : 0,
+          count: (inst.stderrMarkers.at(-1)?.count ?? 0) + 1,
+        });
+        if (inst.stderrMarkers.length > 20) inst.stderrMarkers.splice(0, inst.stderrMarkers.length - 20);
+      }
       executor = this.createExecutor({
         initialStderrLines: previousStderr ? previousStderr.split('\n') : undefined,
         schedule: {

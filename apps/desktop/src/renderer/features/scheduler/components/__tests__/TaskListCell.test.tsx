@@ -9,8 +9,11 @@ import { TaskListCell } from '../TaskListCell';
 
 // t 直接回传 key,断言用 i18n key 即可。
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (k: string, options?: { reason?: string }) =>
-    k === 'scheduler.cell.subtitleDeferredForSession' ? `${k}:${options?.reason}` : k }),
+  useTranslation: () => ({ t: (k: string, options?: { reason?: string; status?: string }) => {
+    if (k === 'scheduler.cell.subtitleDeferredForSession') return `${k}:${options?.reason}`;
+    if (k === 'scheduler.resident.stateAria') return `${k}:${options?.status}`;
+    return k;
+  } }),
 }));
 
 const schedule: Schedule = {
@@ -165,5 +168,41 @@ describe('TaskListCell 并发等待提示', () => {
     );
     expect(screen.getByText('scheduler.cell.subtitlePaused')).toBeTruthy();
     expect(screen.queryByText(/scheduler.cell.subtitleDeferredForSession/)).toBeNull();
+  });
+});
+
+describe('持续运行任务的列表呈现', () => {
+  const resident: Schedule = {
+    ...schedule,
+    id: 'resident-1',
+    name: 'Resident task',
+    lifecycle: 'resident',
+    intervalMs: 60_000,
+    lastFiredAt: Date.now() - 10 * 60_000,
+    nextFireAt: Date.now() + 60_000,
+  };
+
+  it('shows the executor state dot instead of the last run time', () => {
+    render(createElement(TaskListCell, {
+      schedule: resident,
+      selected: false,
+      onSelect: () => undefined,
+      residentState: 'circuit_open',
+    }));
+
+    expect(screen.getByRole('img', { name: 'scheduler.resident.stateAria:scheduler.resident.state.circuit_open' }))
+      .toBeTruthy();
+    expect(screen.queryByText('scheduler.presentation.time.last')).toBeNull();
+    // 下一次触发仍然可见。
+    expect(screen.getByText(/scheduler\.presentation\.time\.next/)).toBeTruthy();
+  });
+
+  it('leaves one-shot automations untouched', () => {
+    const { container } = render(createElement(TaskListCell, {
+      schedule,
+      selected: false,
+      onSelect: () => undefined,
+    }));
+    expect(container.querySelector('[role="img"]')).toBeNull();
   });
 });

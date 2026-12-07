@@ -33,6 +33,7 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
 
 import { useRuns } from '../hooks/useRuns';
+import { useResidentExecutor } from '../hooks/useResidentExecutor';
 import { useSessionReferences } from '../hooks/useSessionReferences';
 import { cronToConfig, formatIntervalDuration, summarizeConfig } from '../lib/cronCodexPreset';
 import { describeDestination, humanizeAgentKind } from '../lib/formatters';
@@ -41,6 +42,9 @@ import { groupRunsForHistory } from '../lib/runHistoryGrouping';
 import { deferralReasonKey } from '../lib/deferralReason';
 
 import { RunHistoryCard } from './RunHistoryCard';
+import { ResidentExecutorPanel } from './ResidentExecutorPanel';
+import { ResidentRestartButton } from './ResidentRestartButton';
+import { ScheduleDeadlineNotice } from './ScheduleDeadlineNotice';
 import { WebhookTriggerPanel } from './WebhookTriggerPanel';
 import appI18n from 'i18next';
 
@@ -75,6 +79,12 @@ export function RunHistoryPane({
   deferral,
 }: Props) {
   const { t } = useTranslation();
+  const resident = s.lifecycle === 'resident';
+  const { status: residentStatus, restart: restartResident } = useResidentExecutor(
+    s.id,
+    resident,
+    s.status === 'active',
+  );
   // 插件引擎自动任务按引擎自己的名字显示(插件停用后用通用名称；另一台电脑时从该电脑目录读取)。
   const pluginEngineIdentity = usePluginEngineIdentity(
     s.agentKind === 'acp' ? s.providerId : null,
@@ -363,10 +373,7 @@ export function RunHistoryPane({
               </p>
             )}
             {s.expireAt != null && (
-              <p className="text-xs text-[var(--text-secondary)]">
-                {t('scheduler.deadline.label')} · {new Date(s.expireAt).toLocaleString(appI18n.language)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
-                {isExpired && s.expireAt <= Date.now() && <> · {t('scheduler.deadline.expired')}</>}
-              </p>
+              <ScheduleDeadlineNotice expireAt={s.expireAt} expired={isExpired} />
             )}
             <p className="truncate text-xs text-[var(--cmd-palette-item-meta)]" title={titleText}>
               {cronText} · {agentText} ·{' '}
@@ -424,6 +431,20 @@ export function RunHistoryPane({
               icon={<Play size={12} strokeWidth={2.25} />}
               label={t('scheduler.button.runNow')}
             />
+            {resident && (
+              <ResidentRestartButton
+                status={residentStatus}
+                automationStatus={s.status}
+                busy={busy}
+                onRestart={() => wrap(s.id, async () => {
+                  try {
+                    await restartResident();
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : String(err));
+                  }
+                })}
+              />
+            )}
             <PillButton
               onClick={() => onEdit(s)}
               disabled={busy}
@@ -462,6 +483,15 @@ export function RunHistoryPane({
 
       {/* 连接引导与执行结果一起滚动，较小窗口仍能看完密钥和测试步骤。 */}
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
+        {resident && (
+          <ResidentExecutorPanel
+            scheduleId={s.id}
+            status={residentStatus}
+            refreshKey={residentStatus
+              ? `${residentStatus.startedAt ?? ''}:${residentStatus.restartCount}`
+              : ''}
+          />
+        )}
         {rules.some(rule => isGithubPrTriggerUrl(rule.url)) && connectionSetupVisible && <GithubAppCard automation timedPrCheck={!s.manual}
           repositories={rules.filter(rule => isGithubPrTriggerUrl(rule.url)).map(rule => rule.url.split('/').slice(3, 5).join('/'))} />}
         {s.webhookTrigger && <WebhookTriggerPanel key={s.id} schedule={s} connectionSetupVisible={connectionSetupVisible} />}

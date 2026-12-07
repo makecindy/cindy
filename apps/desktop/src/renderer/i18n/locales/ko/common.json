@@ -20749,6 +20749,45 @@
     "ultra": "극한"
   },
   "scheduler": {
+    "resident": {
+      "label": "실행기",
+      "stateAria": "실행기 상태: {{status}}",
+      "uptime": "실행 시간 {{duration}}",
+      "restarts": "재시작 {{count}}회",
+      "memory": "메모리 {{mb}} MB",
+      "restart": "실행기 재시작",
+      "logShow": "로그 보기",
+      "logHide": "로그 숨기기",
+      "logTitle": "최근 로그",
+      "logRefresh": "새로 고침",
+      "logEmpty": "아직 출력 없음",
+      "logUnavailable": "로그를 읽을 수 없습니다",
+      "restartMarker": "재시작 #{{count}}",
+      "notificationTitle": "실행기가 중지되었습니다",
+      "notificationBody": "비정상 종료가 반복되어 자동 재시작을 멈췄습니다. 쿨다운 후 다시 시도하며, 상세 페이지에서 직접 재시작할 수도 있습니다.",
+      "state": {
+        "starting": "시작 중",
+        "running": "실행 중",
+        "restarting": "재시작 중",
+        "unresponsive": "응답 없음",
+        "circuit_open": "연속 실패로 중지",
+        "ended": "종료됨",
+        "stopping": "중지 중",
+        "stopped": "중지됨",
+        "unknown": "알 수 없음"
+      },
+      "desc": {
+        "starting": "실행기를 시작하는 중입니다.",
+        "running": "실행기가 실행 중이며 이벤트를 기다리거나 처리하고 있습니다.",
+        "restarting": "비정상 종료 후 자동으로 재시작하는 중입니다.",
+        "unresponsive": "실행기가 종료되었고 아직 복구되지 않았습니다.",
+        "circuit_open": "비정상 종료가 반복되었습니다. 쿨다운을 기다리거나 직접 재시작하세요.",
+        "ended": "스크립트가 스스로 끝나 자동화가 만료되었습니다.",
+        "stopping": "실행기를 중지하는 중입니다.",
+        "stopped": "자동화가 비활성화되어 있습니다.",
+        "unknown": "실행기 상태를 읽을 수 없습니다."
+      }
+    },
     "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
     "feishuUnavailable": "결과는 이 컴퓨터에 보관됩니다. 기존 Feishu 연결과 대화 연결을 확인하세요.",
     "feishuConfirmChanged": "계획이나 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",

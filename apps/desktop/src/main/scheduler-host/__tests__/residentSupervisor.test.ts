@@ -83,6 +83,7 @@ function fakeExecutor(events: {
     hasExited: false,
     lastActiveAtValue: Date.now(),
     stderrTail: '',
+    stderrEvictedCount: 0,
     appendRestartMarker: () => {},
     start: () => {
       options = (executor as unknown as { options: ResidentExecutorOptions }).options;
@@ -260,6 +261,42 @@ describe('ResidentSupervisor', () => {
     await ensure();
     expect(created).toBe(2);
     expect(supervisor.statusFor(input.id).state).toBe('ready');
+  });
+
+  it('returns null for a log tail it has never supervised', () => {
+    const supervisor = new ResidentSupervisor({ leaseStore: new MemoryLeaseStore(), callCapability: async () => null });
+    expect(supervisor.logTailFor('missing')).toBeNull();
+  });
+
+  it('records a restart boundary in the log tail and shifts it as old lines are evicted', async () => {
+    const leaseStore = new MemoryLeaseStore();
+    let executorCount = 0;
+    const supervisor = new ResidentSupervisor({
+      leaseStore,
+      callCapability: async () => null,
+      createExecutor: options => {
+        executorCount += 1;
+        const fake = fakeExecutor({ onOptions: () => {}, exitOnStop: true });
+        fake.setOptions(options);
+        const executor = fake.executor as unknown as { stderrTail: string; stderrEvictedCount: number };
+        executor.stderrTail = executorCount === 1 ? 'boot\nboom' : 'boom\nagain';
+        executor.stderrEvictedCount = executorCount === 2 ? 1 : 0;
+        return fake.executor;
+      },
+    });
+    const input = schedule();
+    const config = input.residentConfig as Required<ScheduleResidentConfig>;
+    await supervisor.ensure({ schedule: input, config, signal: new AbortController().signal });
+    expect(supervisor.logTailFor(input.id)).toEqual({
+      lines: ['boot', 'boom'],
+      restartMarkers: [],
+    });
+
+    await supervisor.restart(input);
+    expect(supervisor.logTailFor(input.id)).toEqual({
+      lines: ['boom', 'again'],
+      restartMarkers: [{ afterLine: 1, count: 1 }],
+    });
   });
 
   it('reports unknown for schedules it has never supervised', () => {

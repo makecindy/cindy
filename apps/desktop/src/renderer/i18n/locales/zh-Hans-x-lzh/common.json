@@ -20749,6 +20749,45 @@
     "ultra": "穷极"
   },
   "scheduler": {
+    "resident": {
+      "label": "執行體",
+      "stateAria": "執行體之狀：{{status}}",
+      "uptime": "已行 {{duration}}",
+      "restarts": "已重啟 {{count}} 次",
+      "memory": "內存 {{mb}} MB",
+      "restart": "重啟執行體",
+      "logShow": "觀其誌",
+      "logHide": "收其誌",
+      "logTitle": "邇來之誌",
+      "logRefresh": "更新",
+      "logEmpty": "尚無所出",
+      "logUnavailable": "誌不可讀",
+      "restartMarker": "重啟 #{{count}}",
+      "notificationTitle": "執行體已熔斷",
+      "notificationBody": "屢失常而退，自動重啟已止。待其冷卻自試，亦可於詳情手動重啟。",
+      "state": {
+        "starting": "啟動中",
+        "running": "運行中",
+        "restarting": "重啟中",
+        "unresponsive": "無回應",
+        "circuit_open": "已熔斷",
+        "ended": "已終",
+        "stopping": "停止中",
+        "stopped": "已止",
+        "unknown": "未知"
+      },
+      "desc": {
+        "starting": "執行體方啟。",
+        "running": "執行體方行，待事或治事。",
+        "restarting": "失常而退，正自重啟。",
+        "unresponsive": "執行體已退，尚未復。",
+        "circuit_open": "屢失常而退，須待冷卻或手動重啟。",
+        "ended": "腳本自終，自動化已屆期。",
+        "stopping": "正止執行體。",
+        "stopped": "自動化已停用。",
+        "unknown": "執行體之狀不可讀。"
+      }
+    },
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
     "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
     "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",

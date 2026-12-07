@@ -697,6 +697,10 @@ export const MAKER_INVOKE = {
   /** script 任务能力选择器的运行时可用性探测(意识装入/唤醒态);只做提示,不过滤清单。 */
   SCHEDULE_SCRIPT_CAPABILITY_STATUS: 'maker:schedule:script-capability-status',
   SCHEDULE_WEBHOOK_STATUS: 'maker:schedule:webhook-status',
+  /** 持续运行执行体的状态、日志尾部与手动重启（桌面宿主专有，Host 无监督器）。 */
+  SCHEDULE_RESIDENT_STATUS: 'maker:schedule:resident-status',
+  SCHEDULE_RESIDENT_LOG: 'maker:schedule:resident-log',
+  SCHEDULE_RESIDENT_RESTART: 'maker:schedule:resident-restart',
   SCHEDULE_FEISHU_DELIVERY: 'maker:schedule:feishu-delivery',
   SCHEDULE_GROUP_DELIVERY: 'maker:schedule:group-delivery',
   SCHEDULE_GROUP_DELIVERY_TARGETS: 'maker:schedule:group-delivery-targets',

@@ -30,6 +30,7 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import type { Schedule } from '@cindy/maker-scheduler';
+import type { ResidentExecutorState } from '@cindy/maker-shared/resident-executor';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -82,6 +83,8 @@ interface Props {
   queuedForSession?: boolean;
   /** 本任务连续顺延重试时的瞬时诊断状态。 */
   deferredForSession?: { count: number; firstAt: number; lastReason?: string };
+  /** 持续运行自动化的执行体状态（列表用状态点，读不到 unknown）。 */
+  residentState?: ResidentExecutorState;
 }
 
 export function TaskListCell({
@@ -101,6 +104,7 @@ export function TaskListCell({
   waitingForResources,
   queuedForSession = false,
   deferredForSession,
+  residentState,
 }: Props) {
   const { t } = useTranslation();
   // 右键菜单：复用 ProjectNode 的"controlled DropdownMenu + 不可见 trigger 跟 click 坐标"模式。
@@ -155,6 +159,7 @@ export function TaskListCell({
   // 而不是"上次跑完是什么时候"。长跑任务在 running 中也能立刻看到 "Last HH:mm"。
   const lastText = formatLastRun(s.lastFiredAt, Date.now(), t);
   const nextText = s.status === 'active' ? formatNextRun(s.nextFireAt, Date.now(), t) : null;
+  const isResident = s.lifecycle === 'resident';
   const prRule = schedulePrTriggers(s)[0];
   let subtitle: string | null;
   if (queuedForSession) {
@@ -173,6 +178,9 @@ export function TaskListCell({
     });
   } else if (s.status === 'paused') {
     subtitle = t('scheduler.cell.subtitlePaused');
+  } else if (isResident) {
+    // 持续运行：上次运行时间被状态点取代；下一次何时触发仍有意义。
+    subtitle = nextText;
   } else if (s.manual) {
     subtitle = lastText ?? (prRule ? t(`scheduler.prTrigger.${prRule.change}`) : s.webhookTrigger
       ? t(s.webhookTrigger.source?.preset === 'plugin' ? 'scheduler.webhook.pluginTitle' : 'scheduler.webhook.title') : t('scheduler.cell.subtitleManual'));
@@ -364,6 +372,7 @@ export function TaskListCell({
           />
         ) : (
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            {isResident && <ResidentListDot state={residentState ?? 'unknown'} />}
             {/* 未读点走全端统一"完成未读=绿"(失败结局的红色语义由运行历史卡与
                 侧栏组头表达,本 cell 只有未读计数,不做失败聚合)。 */}
             {hasUnreadRuns && <AttentionDot size={6} className="shrink-0" />}
@@ -505,5 +514,25 @@ export function TaskListCell({
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
+  );
+}
+
+/** 列表状态点：运行中为呼吸点，熔断/无响应为红点，其余灰点；颜色语义沿用统一状态点规范。 */
+function ResidentListDot({ state }: { state: ResidentExecutorState }) {
+  const { t } = useTranslation();
+  const label = t(`scheduler.resident.state.${state}`);
+  if (state === 'stopped') return null;
+  const tone = state === 'circuit_open' || state === 'unresponsive'
+    ? 'bg-[var(--card-status-error)]'
+    : state === 'running' || state === 'starting' || state === 'restarting'
+      ? 'bg-[var(--msg-assistant-text)] animate-pulse'
+      : 'bg-[var(--settings-section-desc)]';
+  return (
+    <span
+      role="img"
+      aria-label={t('scheduler.resident.stateAria', { status: label })}
+      title={label}
+      className={cn('h-1.5 w-1.5 shrink-0 rounded-full', tone)}
+    />
   );
 }

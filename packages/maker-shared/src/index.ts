@@ -3,6 +3,7 @@ export * from './appIcons.js';
 export * from './projectSymbolIcons.js';
 export * from './agentInputProjection.js';
 export * from './agentTask.js';
+export * from './residentExecutor.js';
 export * from './branding.js';
 export * from './brandIdentity.js';
 export * from './commandIntent.js';

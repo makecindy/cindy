@@ -91,6 +91,12 @@ import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
+import { projectResidentExecutorStatus } from '@cindy/maker-shared/resident-executor';
+import {
+  residentLogSnapshot,
+  residentStatusSnapshot,
+  residentSupervisorForIpc,
+} from '../scheduler-host/resident-control.js';
 import { createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
 import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
 import {
@@ -760,6 +766,34 @@ export function registerScheduleHandlers(
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ROTATE_URL, async (_e, id: unknown) =>
     withWebhookHost(id, (host, schedule) => host.rotateUrl(schedule)));
+
+  // 持续运行执行体：读走监督器的公开查询，读不到给明确空态；重启只碰执行体，
+  // 不经过 scheduler 的启停写入，所以不会改变自动化状态。
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_RESIDENT_STATUS, async (_e, id: unknown) =>
+    residentStatusSnapshot(requireString(id, 'id')));
+
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_RESIDENT_LOG, async (_e, id: unknown) =>
+    residentLogSnapshot(requireString(id, 'id')));
+
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_RESIDENT_RESTART, async (_e, id: unknown) => {
+    const scheduleId = requireString(id, 'id');
+    return withScheduler(async ({ scheduler }) => {
+      const schedule = await scheduler.get(scheduleId);
+      if (!schedule) throwIpcError('NOT_FOUND', `schedule ${scheduleId} not found`);
+      if (schedule.lifecycle !== 'resident') {
+        throwIpcError('INVALID_PARAMS', 'only resident automations have an executor');
+      }
+      if (schedule.status !== 'active') {
+        throwIpcError('INVALID_PARAMS', 'automation is not active');
+      }
+      const supervisor = residentSupervisorForIpc();
+      if (!supervisor || supervisor.statusFor(scheduleId).state === 'unknown') {
+        throwIpcError('INVALID_PARAMS', 'resident executor is not running');
+      }
+      await supervisor.restart(schedule);
+      return projectResidentExecutorStatus(supervisor.statusFor(scheduleId));
+    });
+  });
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_SCRIPT_CAPABILITY_STATUS, async () => {
     // 查询型 handler(规则 13 例外):探测失败不该挡住表单——返回空列表,

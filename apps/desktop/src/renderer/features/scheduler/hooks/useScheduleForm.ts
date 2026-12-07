@@ -307,7 +307,7 @@ export function makeFormFromSchedule(s: Schedule | null): ScheduleFormState {
       ? String(Math.round(s.residentConfig.heartbeatTimeoutMs / 1000))
       : '',
     // 界面只改两项心跳阀值，其余项保存时原样带回（见 buildResidentConfig）。
-    residentConfigBase: s.residentConfig,
+    residentConfigBase: s.residentConfig ?? undefined,
     scriptCommand: s.scriptConfig?.command ?? '',
     scriptTimeoutSec: s.scriptConfig?.timeoutMs
       ? String(Math.round(s.scriptConfig.timeoutMs / 1000))

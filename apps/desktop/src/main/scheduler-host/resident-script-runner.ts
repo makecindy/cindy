@@ -91,6 +91,8 @@ export class ResidentScriptExecutor {
   private readonly stderrDecoder = new StringDecoder('utf8');
   private stdoutBuffer = '';
   private stderrLines: string[] = [];
+  /** 环形缓冲挤掉的旧行数：外部按下标定位日志分界时用来重算相对位置。 */
+  private stderrEvicted = 0;
   private stderrBuffer = '';
   private stderrWindowStart = Date.now();
   private stderrWindowCount = 0;
@@ -141,6 +143,11 @@ export class ResidentScriptExecutor {
   /** Recent stderr lines for failed-run diagnostics (drop-oldest ring). */
   get stderrTail(): string {
     return this.stderrLines.join('\n');
+  }
+
+  /** 环形缓冲已经挤掉的旧行数（日志分界定位用）。 */
+  get stderrEvictedCount(): number {
+    return this.stderrEvicted;
   }
 
   /** Lines dropped by the per-second rate limit since the executor started. */
@@ -366,12 +373,15 @@ export class ResidentScriptExecutor {
     const line = raw.length > STDERR_LINE_CAP ? `${raw.slice(0, STDERR_LINE_CAP)}…` : raw;
     this.stderrLines.push(line);
     if (this.stderrLines.length > STDERR_RING_LINES) {
-      this.stderrLines.splice(0, this.stderrLines.length - STDERR_RING_LINES);
+      const dropped = this.stderrLines.length - STDERR_RING_LINES;
+      this.stderrLines.splice(0, dropped);
+      this.stderrEvicted += dropped;
     }
     let total = 0;
     for (const entry of this.stderrLines) total += entry.length + 1;
     while (total > STDERR_RING_CAP && this.stderrLines.length > 1) {
       total -= (this.stderrLines.shift()?.length ?? 0) + 1;
+      this.stderrEvicted += 1;
     }
   }
 

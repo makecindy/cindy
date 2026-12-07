@@ -21,6 +21,7 @@ import { useProjectLabel } from '../hooks/useProjectLabel';
 import type { Schedule, SchedulerRuntimeSnapshot } from '@cindy/maker-scheduler';
 
 import { TaskListCell } from './TaskListCell';
+import { useResidentStates } from '../hooks/useResidentExecutor';
 import { TaskListFilterPopover, type StatusFilter } from './TaskListFilterPopover';
 
 const COLLAPSE_KEY = 'xdt:scheduler.collapsedProjects';
@@ -101,6 +102,7 @@ export function TaskListPane({
   onCleanMergedPausedPrs,
 }: Props) {
   const { t } = useTranslation();
+  const residentStates = useResidentStates(schedules);
   const [collapsed, toggleCollapsed] = useCollapsedProjects();
   const projectLabel = useProjectLabel();
   const waitingScheduleIds = useMemo(
@@ -323,6 +325,7 @@ export function TaskListPane({
                         }
                         queuedForSession={queuedScheduleIds.has(s.id)}
                         deferredForSession={deferredByScheduleId.get(s.id)}
+                        residentState={residentStates.get(s.id)}
                       />
                     </li>
                   ))}

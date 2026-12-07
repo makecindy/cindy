@@ -21120,6 +21120,45 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "resident": {
+      "label": "Executor",
+      "stateAria": "Estado do executor: {{status}}",
+      "uptime": "Em execução há {{duration}}",
+      "restarts": "{{count}} reinícios",
+      "memory": "Memória {{mb}} MB",
+      "restart": "Reiniciar executor",
+      "logShow": "Ver registro",
+      "logHide": "Ocultar registro",
+      "logTitle": "Registro recente",
+      "logRefresh": "Atualizar",
+      "logEmpty": "Ainda sem saída",
+      "logUnavailable": "Não foi possível ler o registro",
+      "restartMarker": "Reinício nº {{count}}",
+      "notificationTitle": "Executor interrompido após falhas",
+      "notificationBody": "Saídas anormais repetidas pausaram os reinícios automáticos. Ele tentará de novo após o resfriamento; você também pode reiniciá-lo manualmente na página de detalhes.",
+      "state": {
+        "starting": "Iniciando",
+        "running": "Em execução",
+        "restarting": "Reiniciando",
+        "unresponsive": "Sem resposta",
+        "circuit_open": "Interrompido após falhas",
+        "ended": "Encerrado",
+        "stopping": "Interrompendo",
+        "stopped": "Interrompido",
+        "unknown": "Desconhecido"
+      },
+      "desc": {
+        "starting": "O executor está iniciando.",
+        "running": "O executor está em execução e aguarda ou processa eventos.",
+        "restarting": "Saiu de forma anormal e está reiniciando automaticamente.",
+        "unresponsive": "O executor saiu e ainda não se recuperou.",
+        "circuit_open": "Saídas anormais demais. Aguarde o resfriamento ou reinicie manualmente.",
+        "ended": "O script terminou sozinho, então a automação expirou.",
+        "stopping": "O executor está sendo interrompido.",
+        "stopped": "A automação está desativada.",
+        "unknown": "O estado do executor não está disponível."
+      }
+    },
     "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
     "feishuUnavailable": "Os resultados ficam neste computador. Verifique a conexão do Feishu e a conversa vinculada.",
     "feishuConfirmChanged": "O plano ou o vínculo mudou. Reabra os detalhes para confirmar.",

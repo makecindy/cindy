@@ -9820,6 +9820,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
       resume: (id: string): Promise<unknown> => ipcRenderer.invoke('maker:schedule:resume', id),
       runNow: (id: string): Promise<{ runId: string }> =>
         ipcRenderer.invoke('maker:schedule:run-now', id),
+      /** 持续运行执行体的状态；没有执行体时返回 state: 'unknown'，不报错。 */
+      residentStatus: (id: string): Promise<{
+        state: 'starting' | 'running' | 'restarting' | 'unresponsive' | 'circuit_open'
+          | 'ended' | 'stopping' | 'stopped' | 'unknown';
+        startedAt: number | null;
+        restartCount: number;
+        memoryMb: number | null;
+        lastError: string | null;
+        pid: number | null;
+      }> => ipcRenderer.invoke('maker:schedule:resident-status', id),
+      /** 执行体日志尾部（至多 200 行）与重启分界；没有执行体时为空。 */
+      residentLog: (id: string): Promise<{
+        lines: string[];
+        restartMarkers: Array<{ afterLine: number; count: number }>;
+      }> => ipcRenderer.invoke('maker:schedule:resident-log', id),
+      /** 手动重启执行体（不改自动化启停状态）。 */
+      restartResident: (id: string): Promise<{
+        state: 'starting' | 'running' | 'restarting' | 'unresponsive' | 'circuit_open'
+          | 'ended' | 'stopping' | 'stopped' | 'unknown';
+        startedAt: number | null;
+        restartCount: number;
+        memoryMb: number | null;
+        lastError: string | null;
+        pid: number | null;
+      }> => ipcRenderer.invoke('maker:schedule:resident-restart', id),
       /** 这台电脑能否接收 Webhook;signed-out / unavailable 时隐藏开关。 */
       webhookReceiver: (): Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'> =>
         ipcRenderer.invoke('maker:schedule:webhook-receiver'),

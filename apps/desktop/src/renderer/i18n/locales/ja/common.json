@@ -20749,6 +20749,45 @@
     "ultra": "究極"
   },
   "scheduler": {
+    "resident": {
+      "label": "実行体",
+      "stateAria": "実行体の状態：{{status}}",
+      "uptime": "稼働時間 {{duration}}",
+      "restarts": "再起動 {{count}} 回",
+      "memory": "メモリ {{mb}} MB",
+      "restart": "実行体を再起動",
+      "logShow": "ログを表示",
+      "logHide": "ログを隠す",
+      "logTitle": "最近のログ",
+      "logRefresh": "更新",
+      "logEmpty": "出力はまだありません",
+      "logUnavailable": "ログを読み取れませんでした",
+      "restartMarker": "再起動 #{{count}}",
+      "notificationTitle": "実行体が停止しました",
+      "notificationBody": "異常終了が続いたため自動再起動を停止しました。クールダウン後に再試行します。詳細画面から手動で再起動することもできます。",
+      "state": {
+        "starting": "起動中",
+        "running": "実行中",
+        "restarting": "再起動中",
+        "unresponsive": "応答なし",
+        "circuit_open": "連続失敗で停止",
+        "ended": "終了",
+        "stopping": "停止処理中",
+        "stopped": "停止",
+        "unknown": "不明"
+      },
+      "desc": {
+        "starting": "実行体を起動しています。",
+        "running": "実行体は実行中で、イベントを待機または処理しています。",
+        "restarting": "異常終了したため自動で再起動しています。",
+        "unresponsive": "実行体は終了し、まだ復旧していません。",
+        "circuit_open": "異常終了が続いています。クールダウンを待つか手動で再起動してください。",
+        "ended": "スクリプトが自ら終了したため、自動化は期限切れになりました。",
+        "stopping": "実行体を停止しています。",
+        "stopped": "自動化は無効です。",
+        "unknown": "実行体の状態を読み取れません。"
+      }
+    },
     "feishuConfirm": "今後の結果を「{{name}}」に送ることを確認",
     "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
     "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",

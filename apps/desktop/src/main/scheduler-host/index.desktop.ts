@@ -3,6 +3,8 @@ import * as path from 'node:path';
 import { ResidentStateStore } from './resident-state-store.js';
 import { DrizzleResidentLeaseStore } from './resident-lease-store.js';
 import { ResidentSupervisor } from './resident-supervisor.js';
+import { setResidentSupervisorForIpc } from './resident-control.js';
+import { t } from '../i18n.desktop.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { app, Notification } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
@@ -219,9 +221,13 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         const scheduler = getSchedulerIfInitialized();
         return scheduler ? scheduler.update(schedule.id, { expireAt: Date.now() }).then(() => undefined) : undefined;
       },
-      notify: ({ schedule, reason }) => showAutomationNotification(schedule.name, reason),
+      notify: ({ schedule, reason }) => showAutomationNotification(
+        `${schedule.name} · ${t('scheduler.resident.notificationTitle')}`,
+        reason ? `${t('scheduler.resident.notificationBody')}\n${reason}` : t('scheduler.resident.notificationBody'),
+      ),
     });
     residentSupervisor = supervisor;
+    setResidentSupervisorForIpc(supervisor);
     const scriptRunner = new ScriptScheduleRunner({
       residentSupervisor: supervisor,
       broker,

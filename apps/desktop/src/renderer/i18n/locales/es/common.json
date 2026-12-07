@@ -21120,6 +21120,45 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "resident": {
+      "label": "Ejecutor",
+      "stateAria": "Estado del ejecutor: {{status}}",
+      "uptime": "En marcha desde {{duration}}",
+      "restarts": "{{count}} reinicios",
+      "memory": "Memoria {{mb}} MB",
+      "restart": "Reiniciar ejecutor",
+      "logShow": "Ver registro",
+      "logHide": "Ocultar registro",
+      "logTitle": "Registro reciente",
+      "logRefresh": "Actualizar",
+      "logEmpty": "Aún no hay salida",
+      "logUnavailable": "No se pudo leer el registro",
+      "restartMarker": "Reinicio n.º {{count}}",
+      "notificationTitle": "Ejecutor detenido tras varios fallos",
+      "notificationBody": "Varias salidas anómalas seguidas pausaron los reinicios automáticos. Reintentará tras el enfriamiento; también puede reiniciarlo manualmente en la página de detalles.",
+      "state": {
+        "starting": "Iniciando",
+        "running": "En ejecución",
+        "restarting": "Reiniciando",
+        "unresponsive": "Sin respuesta",
+        "circuit_open": "Detenido tras fallos",
+        "ended": "Finalizado",
+        "stopping": "Deteniendo",
+        "stopped": "Detenido",
+        "unknown": "Desconocido"
+      },
+      "desc": {
+        "starting": "El ejecutor se está iniciando.",
+        "running": "El ejecutor está en ejecución y espera o procesa eventos.",
+        "restarting": "Salió de forma anómala y se está reiniciando automáticamente.",
+        "unresponsive": "El ejecutor salió y aún no se ha recuperado.",
+        "circuit_open": "Demasiadas salidas anómalas. Espere el enfriamiento o reinícielo manualmente.",
+        "ended": "El script terminó por su cuenta y la automatización caducó.",
+        "stopping": "El ejecutor se está deteniendo.",
+        "stopped": "La automatización está desactivada.",
+        "unknown": "El estado del ejecutor no está disponible."
+      }
+    },
     "feishuConfirm": "Confirmar el envío de futuros resultados a {{name}}",
     "feishuUnavailable": "Los resultados quedan en este equipo. Comprueba la conexión de Feishu y el chat vinculado.",
     "feishuConfirmChanged": "El plan o su vínculo ha cambiado. Vuelve a abrir los detalles.",
