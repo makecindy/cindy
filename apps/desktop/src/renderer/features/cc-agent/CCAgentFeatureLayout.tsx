@@ -3,11 +3,14 @@ import { matchPath, Outlet, UNSAFE_DataRouterContext, useBlocker, useLocation, u
 
 import { focusAnnotationPreviewForHosts } from '@/components/chat/messageStreamAnnotationGuard';
 import { resolveAgentIslandVisibleSessionIdFromPath } from '@/lib/agentIslandVisibleSessionRoute';
+import { getSessionRouteOwnerId } from '@/lib/orcaSessionIdentity';
 import { companionChatTarget } from '../bots/companionChatTarget';
 import { SplitGroup } from './SplitGroup';
 import { getSplitPanes, useSplitGroup } from './splitGroupStore';
 import { useRegisterCCAgentSidebar } from './useRegisterCCAgentSidebar';
 import { saveLastChatView, saveLastDocView } from './lib/lastViewStore';
+import { focusOrcaWorkerPreviewBeforeSelection } from './lib/orcaWorkerAnnotationGuard';
+import { resolveOrcaWorkerRouteIntent } from './lib/orcaWorkerRouteIntent';
 
 function splitRouteOwner({ pathname, search }: Pick<Location, 'pathname' | 'search'>) {
   return resolveAgentIslandVisibleSessionIdFromPath(pathname) ?? companionChatTarget(pathname, search);
@@ -21,10 +24,17 @@ function RouteAnnotationBlocker({
   split: boolean;
 }) {
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    const nextOwner = splitRouteOwner(nextLocation);
     const retainsLayout = split
-      ? splitRouteOwner(nextLocation) !== null
-      : currentLocation.pathname === nextLocation.pathname;
-    return !retainsLayout && focusAnnotationPreviewForHosts(hostIds);
+      ? nextOwner !== null
+      : currentLocation.pathname === nextLocation.pathname && splitRouteOwner(currentLocation) === nextOwner;
+    if (!retainsLayout && focusAnnotationPreviewForHosts(hostIds)) return true;
+
+    const leadSessionId = getSessionRouteOwnerId(nextLocation.pathname);
+    if (!leadSessionId) return false;
+    const workerIntent = resolveOrcaWorkerRouteIntent(leadSessionId, nextLocation.search, nextLocation.state);
+    return workerIntent !== null &&
+      focusOrcaWorkerPreviewBeforeSelection(leadSessionId, workerIntent.workerSessionId);
   });
   useEffect(() => {
     if (blocker.state === 'blocked') blocker.reset();
@@ -38,10 +48,10 @@ export function CCAgentFeatureLayout() {
   const activeSessionId = splitRouteOwner(location);
   const panes = getSplitPanes(useSplitGroup().root);
   const split = activeSessionId !== null && panes.length > 1;
-  const taskHostId = resolveAgentIslandVisibleSessionIdFromPath(location.pathname) ??
+  const routeHostId = activeSessionId ??
     matchPath('/cc-agent/files/:sessionId', location.pathname)?.params.sessionId ??
     matchPath('/cc-agent/orca/:sessionId', location.pathname)?.params.sessionId;
-  const previewHostIds = split ? panes.map((pane) => pane.key) : taskHostId ? [taskHostId] : [];
+  const previewHostIds = split ? panes.map((pane) => pane.key) : routeHostId ? [routeHostId] : [];
   useRegisterCCAgentSidebar();
 
   useTrackLastView();

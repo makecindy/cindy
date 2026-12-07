@@ -20,7 +20,6 @@ const mocks = vi.hoisted(() => ({
   switchFocus: vi.fn(async () => undefined),
   idleWorker: vi.fn(async () => ({ ok: true as const, workerId: 'worker-b' })),
   toastError: vi.fn(),
-  focusAnnotationPreviewForHost: vi.fn((..._args: unknown[]) => false),
   getCapabilities: vi.fn(),
 }));
 
@@ -54,11 +53,6 @@ vi.mock('@/lib/toast', () => ({
   toast: {
     error: mocks.toastError,
   },
-}));
-
-vi.mock('@/components/chat/messageStreamAnnotationGuard', () => ({
-  focusAnnotationPreviewForHost: (...args: unknown[]) =>
-    mocks.focusAnnotationPreviewForHost(...args),
 }));
 
 import { useOrcaWorkerSelection as useOrcaWorkerSelectionImpl } from '../useOrcaWorkerSelection';
@@ -115,8 +109,6 @@ describe('useOrcaWorkerSelection', () => {
     mocks.idleWorker.mockClear();
     mocks.idleWorker.mockResolvedValue({ ok: true, workerId: 'worker-b' });
     mocks.toastError.mockClear();
-    mocks.focusAnnotationPreviewForHost.mockReset();
-    mocks.focusAnnotationPreviewForHost.mockReturnValue(false);
     mocks.getCapabilities.mockReset().mockResolvedValue({ supportsOrcaWorkerProject: true, supportsOrcaWorkerModelGroup: true });
     __resetWorkerAttentionStoreForTest();
     mocks.createWorker.mockReset().mockResolvedValue(undefined);
@@ -140,22 +132,6 @@ describe('useOrcaWorkerSelection', () => {
     });
     expect(hasWorkerAttention('worker-b')).toBe(false);
     expect(mocks.refresh).toHaveBeenCalled();
-  });
-
-  it('keeps the current worker selected while its unsaved preview is open', async () => {
-    mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
-    const { result } = renderHook(
-      () => useOrcaWorkerSelection({ leadSessionId: 'lead-1' }),
-      { wrapper },
-    );
-    expect(result.current.workerSessionId).toBe('session-a');
-
-    act(() => result.current.handleSwitchFocus('worker-b'));
-
-    expect(mocks.focusAnnotationPreviewForHost).toHaveBeenCalledWith('session-a');
-    expect(mocks.switchFocus).not.toHaveBeenCalled();
-    expect(mocks.refresh).not.toHaveBeenCalled();
-    expect(result.current.workerSessionId).toBe('session-a');
   });
 
   it('does not acknowledge or clear a done worker selected while its conversation is not visible', async () => {

@@ -538,6 +538,7 @@ import {
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
+import { resolveOrcaWorkerRouteIntent } from './lib/orcaWorkerRouteIntent';
 import {
   SessionNavigationModeProvider,
   useGuardedSessionNavigate,
@@ -574,11 +575,6 @@ interface HandoffFromState {
   dispatcherTitle?: string | null;
 }
 
-interface OrcaWorkersRevealState {
-  leadSessionId: string | null;
-  focusWorkerSessionId: string | null;
-}
-
 function parseHandoffState(state: unknown): HandoffFromState | null {
   if (!state || typeof state !== 'object') return null;
   const from = (state as { from?: unknown }).from;
@@ -603,22 +599,6 @@ function parseHandoffState(state: unknown): HandoffFromState | null {
 function parseSearchJumpState(state: unknown): ConversationSearchJump | null {
   if (!state || typeof state !== 'object') return null;
   return parseConversationSearchJump((state as { searchJump?: unknown }).searchJump);
-}
-
-function parseOrcaWorkersRevealState(state: unknown): OrcaWorkersRevealState | null {
-  if (!state || typeof state !== 'object') return null;
-  const candidate = (state as { orcaWorkersReveal?: unknown }).orcaWorkersReveal;
-  if (!candidate || typeof candidate !== 'object') return null;
-  const focusWorkerSessionId = (candidate as { focusWorkerSessionId?: unknown })
-    .focusWorkerSessionId;
-  const leadSessionId = (candidate as { leadSessionId?: unknown }).leadSessionId;
-  return {
-    leadSessionId: typeof leadSessionId === 'string' && leadSessionId ? leadSessionId : null,
-    focusWorkerSessionId:
-      typeof focusWorkerSessionId === 'string' && focusWorkerSessionId
-        ? focusWorkerSessionId
-        : null,
-  };
 }
 
 interface CCAgentSessionViewProps {
@@ -1130,10 +1110,6 @@ function CCAgentSessionContent({
   const handoffFrom = useMemo(() => parseHandoffState(location.state), [location.state]);
   const locationSearchJump = useMemo(() => parseSearchJumpState(location.state), [location.state]);
   const searchJump = searchJumpProp !== undefined ? searchJumpProp : locationSearchJump;
-  const orcaWorkersReveal = useMemo(() => {
-    const reveal = parseOrcaWorkersRevealState(location.state);
-    return reveal?.leadSessionId && reveal.leadSessionId !== sessionId ? null : reveal;
-  }, [location.state, sessionId]);
   const [focusedMessageTarget, setFocusedMessageTarget] = useState<{
     clientId: string;
     requestId: number;
@@ -3383,19 +3359,11 @@ function CCAgentSessionContent({
     };
   }, [botChatIdentity, composerDraftKey, createWorkerOpen, messages]);
   const passiveOrcaWorkersRevealSessionRef = useRef<string | null>(null);
-  const routeWorkerHint = useMemo(() => {
-    const params = new URLSearchParams(location.search);
-    const raw = params.get('worker');
-    return {
-      hasWorkerParam: params.has('worker'),
-      workerSessionId: raw && raw !== 'new' ? raw : null,
-    };
-  }, [location.search]);
-  const hasWorkerSearchJump = Boolean(
-    searchJump?.sessionId && sessionId && searchJump.sessionId !== sessionId,
+  const routeWorkerIntent = useMemo(
+    () => sessionId ? resolveOrcaWorkerRouteIntent(sessionId, location.search, location.state, searchJump) : null,
+    [location.search, location.state, searchJump, sessionId],
   );
-  const hasExplicitOrcaWorkersReveal =
-    routeWorkerHint.hasWorkerParam || !!orcaWorkersReveal || hasWorkerSearchJump;
+  const hasExplicitOrcaWorkersReveal = routeWorkerIntent !== null;
   const rightSidebarCollapsedRecord = sessionId
     ? readPanelCollapsedRecord('right-tabs', { sessionId })
     : null;
@@ -3424,20 +3392,12 @@ function CCAgentSessionContent({
       passiveOrcaWorkersRevealSessionRef.current = sessionId;
     }
     const shouldRevealWorkersTab = hasExplicitOrcaWorkersReveal || shouldPassiveRevealWorkersTab;
-    const focusWorkerSessionId = hasExplicitOrcaWorkersReveal
-      ? routeWorkerHint.hasWorkerParam
-        ? routeWorkerHint.workerSessionId
-        : (orcaWorkersReveal?.focusWorkerSessionId ??
-          (hasWorkerSearchJump ? (searchJump?.sessionId ?? null) : null))
-      : null;
-    const workerSearchJump =
-      focusWorkerSessionId && searchJump?.sessionId === focusWorkerSessionId
-        ? searchJump
-        : undefined;
+    const focusWorkerSessionId = routeWorkerIntent?.workerSessionId ?? null;
+    const workerSearchJump = routeWorkerIntent?.workerSearchJump;
     let cancelled = false;
     let retryTimer: number | null = null;
     const clearConsumedIntent = () => {
-      if (!routeWorkerHint.hasWorkerParam && !orcaWorkersReveal && !workerSearchJump) return;
+      if (!routeWorkerIntent?.shouldClearRoute && !workerSearchJump) return;
       const params = new URLSearchParams(location.search);
       params.delete('worker');
       params.delete('workerAgent');
@@ -3486,18 +3446,14 @@ function CCAgentSessionContent({
   }, [
     collabEnabled,
     hasExplicitOrcaWorkersReveal,
-    hasWorkerSearchJump,
     isCompactRail,
     location.pathname,
     location.search,
     location.state,
     navigate,
-    orcaWorkersReveal,
     ownsRoute,
     rightSidebarCollapsedRecord,
-    routeWorkerHint.hasWorkerParam,
-    routeWorkerHint.workerSessionId,
-    searchJump,
+    routeWorkerIntent,
     sessionId,
     shouldFirstFrameRevealOrcaWorkers,
   ]);

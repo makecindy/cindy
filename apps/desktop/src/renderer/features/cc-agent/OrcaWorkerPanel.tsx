@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { Columns2, X } from 'lucide-react';
 
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { WorkGroupPreviewAncestors } from '@/components/chat/AttachmentCollectionContext';
+import { focusAnnotationPreviewForHost, focusAnnotationPreviewForHosts } from '@/components/chat/messageStreamAnnotationGuard';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { BotAvatar } from '@/features/bots/BotAvatar';
@@ -21,6 +23,7 @@ import { WorkerListToolbar } from './RolePillDropdown';
 import { useOrcaWorkerSelection } from './hooks/useOrcaWorkerSelection';
 import { useWorkerAgentDevices } from './hooks/useWorkerAgentDevices';
 import { subscribeNewWorkerShortcut } from './lib/newWorkerShortcut';
+import { focusOrcaWorkerPreviewBeforeSelection, orcaWorkerPreviewHost } from './lib/orcaWorkerAnnotationGuard';
 import type { ConversationSearchJump } from '../../../shared/conversationSearchJump';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 
@@ -74,6 +77,12 @@ function sameVisibleSessionPayload(
   if (a === b) return true;
   if (!Array.isArray(a) || !Array.isArray(b)) return false;
   return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function OrcaWorkerPreviewScope({ hostId, children }: { hostId: string; children: ReactNode }) {
+  const parent = useContext(WorkGroupPreviewAncestors);
+  const hosts = useMemo(() => [...parent, hostId], [parent, hostId]);
+  return <WorkGroupPreviewAncestors.Provider value={hosts}>{children}</WorkGroupPreviewAncestors.Provider>;
 }
 
 export function OrcaWorkerPanel({
@@ -143,14 +152,31 @@ export function OrcaWorkerPanel({
     if (pinned) return pinned;
     return workers.find((w) => w.workerId !== shownWorker.workerId) ?? null;
   }, [shownWorker, splitWorkerId, workers]);
+  const primaryPreviewHost = orcaWorkerPreviewHost(leadSessionId, 'primary');
+  const secondaryPreviewHost = orcaWorkerPreviewHost(leadSessionId, 'secondary');
+  const handleCollapseSplitWorker = useCallback(() => {
+    if (!focusAnnotationPreviewForHost(secondaryPreviewHost)) setSplitWorkerId(null);
+  }, [secondaryPreviewHost]);
   const handleToggleSplitWorker = useCallback(() => {
     if (secondaryWorker) {
-      setSplitWorkerId(null);
+      handleCollapseSplitWorker();
       return;
     }
     const candidate = workers.find((w) => w.workerId !== shownWorker?.workerId);
     if (candidate) setSplitWorkerId(candidate.workerId);
-  }, [secondaryWorker, shownWorker?.workerId, workers]);
+  }, [handleCollapseSplitWorker, secondaryWorker, shownWorker?.workerId, workers]);
+  const handleGuardedWorkerFocus = useCallback((workerId: string) => {
+    const target = workers.find((worker) => worker.workerId === workerId);
+    if (!focusOrcaWorkerPreviewBeforeSelection(leadSessionId, target?.sessionId ?? null)) {
+      handleSwitchFocus(workerId);
+    }
+  }, [handleSwitchFocus, leadSessionId, workers]);
+  const handleGuardedWorkerArchive = useCallback((workerId: string) => {
+    const affectedHosts = workerId === shownWorker?.workerId
+      ? [primaryPreviewHost, secondaryPreviewHost]
+      : workerId === secondaryWorker?.workerId ? [secondaryPreviewHost] : [];
+    if (!focusAnnotationPreviewForHosts(affectedHosts)) handleArchiveWorker(workerId);
+  }, [handleArchiveWorker, primaryPreviewHost, secondaryPreviewHost, secondaryWorker?.workerId, shownWorker?.workerId]);
   const remoteDevice =
     shownWorker && shownWorker.sessionId === workerSessionId
       ? shownWorker.executionDevice
@@ -246,7 +272,13 @@ export function OrcaWorkerPanel({
   }, [leadSessionId]);
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-content-area">
+    <div
+      className="flex h-full min-h-0 w-full flex-col bg-content-area"
+      data-orca-worker-lead={leadSessionId}
+      data-orca-worker-primary={workerSessionId ?? undefined}
+      data-orca-worker-secondary={secondaryWorker?.sessionId}
+      data-orca-worker-secondary-pinned={secondaryWorker?.workerId === splitWorkerId || undefined}
+    >
       <div className="flex h-8 shrink-0 items-center border-b border-border/40 px-3 text-11 font-medium leading-none text-muted-foreground">
         <WorkerListToolbar
           leadSessionId={leadSessionId}
@@ -256,11 +288,11 @@ export function OrcaWorkerPanel({
           activeWorkerCount={activeWorkerCount}
           softLimit={softLimit}
           hardLimit={hardLimit}
-          onSwitchFocus={handleSwitchFocus}
+          onSwitchFocus={handleGuardedWorkerFocus}
           onOpenCreate={() => void handleOpenCreate()}
           onOpenSettings={isSidebarWindow() || deviceId !== null ? undefined : handleOpenSettings}
           pluginEngineDeviceId={typeof deviceId === 'string' ? deviceId : undefined}
-          onArchiveWorker={handleArchiveWorker}
+          onArchiveWorker={handleGuardedWorkerArchive}
           onEditWorker={canEditWorker ? handleOpenEditWorker : undefined}
           clearAttentionWhenVisible={workerConversationVisible}
           trailingActions={
@@ -334,15 +366,17 @@ export function OrcaWorkerPanel({
               </div>
             ) : null}
             <div className="min-h-0 flex-1">
-              <RemoteWorkerSessionPane
-                key={workerSessionId}
-                leadSessionId={leadSessionId}
-                device={remoteDevice}
-                viewVisible={viewVisible}
-                chatRealtime={chatRealtime}
-                searchJumpProp={searchJump}
-                onSearchJumpConsumed={onSearchJumpConsumed}
-              />
+              <OrcaWorkerPreviewScope hostId={primaryPreviewHost}>
+                <RemoteWorkerSessionPane
+                  key={workerSessionId}
+                  leadSessionId={leadSessionId}
+                  device={remoteDevice}
+                  viewVisible={viewVisible}
+                  chatRealtime={chatRealtime}
+                  searchJumpProp={searchJump}
+                  onSearchJumpConsumed={onSearchJumpConsumed}
+                />
+              </OrcaWorkerPreviewScope>
             </div>
           </div>
         ) : workerSessionId && !workerOriginReady ? null : workerSessionId ? (
@@ -365,19 +399,21 @@ export function OrcaWorkerPanel({
               </div>
             ) : null}
             <div className="min-h-0 flex-1">
-              <CCAgentSessionView
-                key={workerSessionId}
-                sessionIdProp={workerSessionId}
-                compact
-                orcaMode
-                compactToolbar
-                viewVisible={viewVisible}
-                chatRealtime={chatRealtime}
-                searchJumpProp={searchJump}
-                onSearchJumpConsumed={onSearchJumpConsumed}
-                navigationMode="sidebar-embedded"
-                sidebarTargetSessionId={leadSessionId}
-              />
+              <OrcaWorkerPreviewScope hostId={primaryPreviewHost}>
+                <CCAgentSessionView
+                  key={workerSessionId}
+                  sessionIdProp={workerSessionId}
+                  compact
+                  orcaMode
+                  compactToolbar
+                  viewVisible={viewVisible}
+                  chatRealtime={chatRealtime}
+                  searchJumpProp={searchJump}
+                  onSearchJumpConsumed={onSearchJumpConsumed}
+                  navigationMode="sidebar-embedded"
+                  sidebarTargetSessionId={leadSessionId}
+                />
+              </OrcaWorkerPreviewScope>
             </div>
           </div>
         ) : (
@@ -407,33 +443,35 @@ export function OrcaWorkerPanel({
                 type="button"
                 aria-label={t('orca.split.collapseSplitWorkers')}
                 className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]"
-                onClick={() => setSplitWorkerId(null)}
+                onClick={handleCollapseSplitWorker}
               >
                 <X size={12} aria-hidden />
               </button>
             </div>
             <div className="min-h-0 flex-1">
-              {secondaryRemoteDevice ? (
-                <RemoteWorkerSessionPane
-                  key={secondaryWorker.sessionId}
-                  leadSessionId={leadSessionId}
-                  device={secondaryRemoteDevice}
-                  viewVisible={viewVisible}
-                  chatRealtime={chatRealtime}
-                />
-              ) : (
-                <CCAgentSessionView
-                  key={secondaryWorker.sessionId}
-                  sessionIdProp={secondaryWorker.sessionId}
-                  compact
-                  orcaMode
-                  compactToolbar
-                  viewVisible={viewVisible}
-                  chatRealtime={chatRealtime}
-                  navigationMode="sidebar-embedded"
-                  sidebarTargetSessionId={leadSessionId}
-                />
-              )}
+              <OrcaWorkerPreviewScope hostId={secondaryPreviewHost}>
+                {secondaryRemoteDevice ? (
+                  <RemoteWorkerSessionPane
+                    key={secondaryWorker.sessionId}
+                    leadSessionId={leadSessionId}
+                    device={secondaryRemoteDevice}
+                    viewVisible={viewVisible}
+                    chatRealtime={chatRealtime}
+                  />
+                ) : (
+                  <CCAgentSessionView
+                    key={secondaryWorker.sessionId}
+                    sessionIdProp={secondaryWorker.sessionId}
+                    compact
+                    orcaMode
+                    compactToolbar
+                    viewVisible={viewVisible}
+                    chatRealtime={chatRealtime}
+                    navigationMode="sidebar-embedded"
+                    sidebarTargetSessionId={leadSessionId}
+                  />
+                )}
+              </OrcaWorkerPreviewScope>
             </div>
           </div>
         ) : null}

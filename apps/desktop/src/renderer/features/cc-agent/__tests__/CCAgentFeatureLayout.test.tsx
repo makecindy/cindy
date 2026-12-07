@@ -25,15 +25,27 @@ vi.mock('../useRegisterCCAgentSidebar', () => ({
 const routers: ReturnType<typeof createMemoryRouter>[] = [];
 const taskPath = '/cc-agent/task-first';
 
-function renderLayout(hostId: string, initialPath = taskPath, previousPath?: string) {
+function renderLayout(
+  hostId: string,
+  initialPath = taskPath,
+  previousPath?: string,
+  workerPanel?: { primary: string; secondary?: string; pinned?: boolean },
+) {
   const draft = (
-    <button
-      type="button"
-      data-preview-annotation-unsaved="true"
-      data-preview-ancestor-hosts={JSON.stringify([hostId])}
+    <div
+      data-orca-worker-lead={workerPanel ? 'task-first' : undefined}
+      data-orca-worker-primary={workerPanel?.primary}
+      data-orca-worker-secondary={workerPanel?.secondary}
+      data-orca-worker-secondary-pinned={workerPanel?.pinned || undefined}
     >
-      Image draft
-    </button>
+      <button
+        type="button"
+        data-preview-annotation-unsaved="true"
+        data-preview-ancestor-hosts={JSON.stringify([hostId])}
+      >
+        Image draft
+      </button>
+    </div>
   );
   const otherView = <div>Other view</div>;
   const router = createMemoryRouter([
@@ -44,6 +56,9 @@ function renderLayout(hostId: string, initialPath = taskPath, previousPath?: str
         { path: '/cc-agent/scheduled', element: otherView },
         { path: '/cc-agent/:sessionId', element: draft },
         { path: '/cc-agent/files/:sessionId', element: draft },
+        { path: '/bots/:botId/session/:sessionId', element: draft },
+        { path: '/bots/remote/:deviceId/:botId/session/:sessionId', element: draft },
+        { path: '/bots/groups/:groupId', element: draft },
       ],
     },
     { path: '*', element: otherView },
@@ -171,5 +186,84 @@ describe('task route annotation protection', () => {
 
     expect(router.state.location.pathname).toBe(taskPath);
     expect(document.activeElement).toBe(draft);
+  });
+
+  it.each([
+    ['/bots/writer/session/chat-1', '/bots/writer'],
+    ['/bots/remote/device-1/writer/session/chat-1', '/bots/remote/device-1/writer'],
+  ])('protects the single companion preview at %s on a global route exit', async (route, hostId) => {
+    const router = renderLayout(hostId, route);
+    const draft = screen.getByRole('button', { name: 'Image draft' });
+
+    await act(() => router.navigate('/cc-agent/scheduled'));
+
+    expect(router.state.location.pathname).toBe(route);
+    expect(document.activeElement).toBe(draft);
+    draft.removeAttribute('data-preview-annotation-unsaved');
+    await act(() => router.navigate('/cc-agent/scheduled'));
+    expect(router.state.location.pathname).toBe('/cc-agent/scheduled');
+  });
+
+  it('protects the single group preview when the same route switches conversation kind', async () => {
+    const route = '/bots/groups/group-1';
+    const router = renderLayout(route, route);
+
+    await act(() => router.navigate(route + '?conversationKind=direct'));
+
+    expect(router.state.location.search).toBe('');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Image draft' }));
+  });
+});
+
+describe('Worker route annotation protection', () => {
+  const primaryHost = JSON.stringify(['orca-worker-preview', 'task-first', 'primary']);
+  const secondaryHost = JSON.stringify(['orca-worker-preview', 'task-first', 'secondary']);
+  const workerJump = (sessionId: string) => ({
+    searchJump: { kind: 'conversation-search', sessionId, messageId: 'm1', messageClientId: 'm1' },
+  });
+
+  it.each([
+    [taskPath + '?worker=worker-b', workerJump('worker-b')],
+    [taskPath, workerJump('worker-b')],
+    [taskPath, { orcaWorkersReveal: { leadSessionId: 'task-first', focusWorkerSessionId: 'worker-b' } }],
+  ])('blocks %s before a message jump or focus hint can replace the dirty Worker', async (route, state) => {
+    const router = renderLayout(primaryHost, taskPath, undefined, { primary: 'worker-a' });
+    const draft = screen.getByRole('button', { name: 'Image draft' });
+    const location = router.state.location;
+
+    await act(() => router.navigate(route, { state }));
+
+    expect(router.state.location).toBe(location);
+    expect(document.activeElement).toBe(draft);
+    draft.removeAttribute('data-preview-annotation-unsaved');
+    await act(() => router.navigate(route, { state }));
+    expect(router.state.location.state).toEqual(state);
+  });
+
+  it('allows a message jump to the Worker that is already mounted after its URL hint was consumed', async () => {
+    const router = renderLayout(primaryHost, taskPath, undefined, { primary: 'worker-a' });
+    const draft = screen.getByRole('button', { name: 'Image draft' });
+
+    await act(() => router.navigate(taskPath + '?worker=worker-a', { state: workerJump('worker-a') }));
+
+    expect(router.state.location.search).toBe('?worker=worker-a');
+    expect(screen.getByRole('button', { name: 'Image draft' })).toBe(draft);
+    expect(document.activeElement).not.toBe(draft);
+  });
+
+  it.each([
+    ['worker-b', true, false],
+    ['worker-c', true, true],
+    ['worker-b', false, true],
+  ])('guards only a secondary Worker that the jump to %s would replace (pinned: %s)', async (target, pinned, blocked) => {
+    const router = renderLayout(secondaryHost, taskPath, undefined, {
+      primary: 'worker-a', secondary: 'worker-c', pinned,
+    });
+    const draft = screen.getByRole('button', { name: 'Image draft' });
+
+    await act(() => router.navigate(taskPath + '?worker=' + target, { state: workerJump(target) }));
+
+    expect(router.state.location.search).toBe(blocked ? '' : '?worker=' + target);
+    expect(document.activeElement === draft).toBe(blocked);
   });
 });

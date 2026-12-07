@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useSearchParams } from 'react-router-dom';
 
-import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { orcaWorkflowsFor, orcaWorkflowsForDevice } from '@/lib/makerTransport';
@@ -363,13 +362,6 @@ export function useOrcaWorkerSelection({
   const handleSwitchFocus = useCallback(
     (workerId: string) => {
       const worker = workersRef.current.find((item) => item.workerId === workerId);
-      if (
-        worker?.sessionId !== workerSessionId &&
-        workerSessionId &&
-        focusAnnotationPreviewForHost(workerSessionId)
-      ) {
-        return;
-      }
       clearSelectionHints();
       const isDone = worker?.status === 'done';
       const acknowledgeDone = isDone && viewVisible;
@@ -397,7 +389,7 @@ export function useOrcaWorkerSelection({
         }
       })();
     },
-    [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, viewVisible, workerSessionId],
+    [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, viewVisible],
   );
 
   const handleArchiveWorker = useCallback(
