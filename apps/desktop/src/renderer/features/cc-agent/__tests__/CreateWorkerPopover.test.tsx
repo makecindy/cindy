@@ -120,6 +120,7 @@ const mocks = vi.hoisted(() => ({
   // useDeviceProviders 最近一次读的电脑(Worker 的模型目录按哪台读)。
   deviceProvidersFor: undefined as string | undefined,
   deviceProviderReads: [] as Array<string | undefined>,
+  capabilityReads: [] as Array<{ agent: string; deviceId?: string }>,
   controllerDevices: [] as Array<{ deviceId: string; name: string; platform: string | null; online: boolean }>,
   // 每次渲染时面板是否订阅本机插件引擎列表。
   pluginEngineSubscriptions: [] as boolean[],
@@ -227,8 +228,9 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: {} }));
 
 vi.mock('@/hooks/useAgentCapabilities', () => ({
-  useAgentCapabilities: (agent: 'codex' | 'claude-code') => ({
-    capabilities: mocks.capabilitiesByAgent[agent],
+  useAgentCapabilities: (agent: 'codex' | 'claude-code' | null, deviceId?: string) => ({
+    ...(agent ? (mocks.capabilityReads.push({ agent, deviceId }), {}) : {}),
+    capabilities: agent ? mocks.capabilitiesByAgent[agent] : null,
     loading: mocks.capabilitiesLoading,
     error: null,
   }),
@@ -3001,14 +3003,16 @@ describe('CreateWorkerPopover execution device', () => {
     listExecutionDevices.mockResolvedValue({ devices: [
       { deviceId: 'controller', name: 'Controller', supported: true },
       { deviceId: 'blocked-pc', name: 'Blocked PC', supported: true },
-      { deviceId: 'mac-mini', name: 'Mac mini', supported: true },
+      { deviceId: 'mac-mini', name: 'Mac mini', supported: true, supportsAgentDevice: true },
     ] });
     mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
     const invoke = vi.fn(async (_device: string, channel: string) =>
-      channel === 'maker:orca:execution-devices' ? listExecutionDevices() : undefined);
+      channel === 'maker:orca:execution-devices' ? listExecutionDevices()
+        : channel === 'maker:orca:remote-worker:models' ? { locations: [] } : undefined);
     Object.assign(window.electronAPI, { deviceLink: { invoke } });
     const onCreate = vi.fn();
-    const props = { open: true, leadSessionId: 'lead', deviceId: 'controlled-pc', executionDevicesEnabled: true, onClose: vi.fn(), onCreate };
+    const props = { open: true, leadSessionId: 'lead', deviceId: 'controlled-pc', executionDevicesEnabled: true,
+      pluginEnginesEnabled: true, remoteAgentDevices: [], onClose: vi.fn(), onCreate };
     const view = render(<CreateWorkerPopover {...props} />);
     await openMoreSettings();
     const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
@@ -3023,15 +3027,42 @@ describe('CreateWorkerPopover execution device', () => {
     fireEvent.click(screen.getByRole('option', { name: /Mac mini/ }));
     expect(mocks.deviceProvidersFor).toBe('mac-mini');
 
-    // An existing selection must not silently fall back when controller access is withdrawn.
+    // The selected host had active reads and a folder browser before access was withdrawn.
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:models', [{}]));
+    expect(mocks.pluginEngineCalls).toContainEqual({ enabled: true, hostDeviceId: 'mac-mini' });
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
+    expect(screen.getByTestId('choose-worker-folder')).toBeTruthy();
+
+    // The device remains selected but all readers and the open folder browser detach.
+    invoke.mockClear();
+    mocks.deviceProviderReads = [];
+    mocks.capabilityReads = [];
+    mocks.pluginEngineCalls = [];
     mocks.controllerDevices = [];
-    view.rerender(<CreateWorkerPopover {...props} />);
+    view.rerender(<CreateWorkerPopover {...props} remoteAgentDevices={[{ deviceId: 'agent-pc', name: 'Agent PC' }]} />);
     expect(picker.textContent).toContain('Mac mini');
-    expect(screen.getByText('settings.remote.deviceUnavailable')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'settings.remote.deviceUnavailable' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId('model-selector')).toBeNull();
+    expect(screen.queryByTestId('choose-worker-folder')).toBeNull();
+    expect((screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }) as HTMLButtonElement).disabled).toBe(true);
+    // Changing the Lead's model-source list and window focus cannot restart blocked reads.
+    view.rerender(<CreateWorkerPopover {...props} remoteAgentDevices={[{ deviceId: 'agent-pc', name: 'Agent PC updated' }]} />);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(invoke.mock.calls.some(([device]) => device === 'mac-mini')).toBe(false);
+    expect(mocks.deviceProviderReads).not.toContain('mac-mini');
+    expect(mocks.deviceProviderReads).not.toContain('controlled-pc');
+    expect(mocks.capabilityReads.filter(({ deviceId }) => deviceId === 'mac-mini')).toEqual([]);
+    expect(mocks.pluginEngineCalls.every(call => !call.enabled)).toBe(true);
     const submit = screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
     fireEvent.click(submit);
     expect(onCreate).not.toHaveBeenCalled();
+    mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
+    view.rerender(<CreateWorkerPopover {...props} />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:models', [{}]));
+    expect(screen.getByTestId('model-selector')).toBeTruthy();
+    expect(screen.queryByTestId('choose-worker-folder')).toBeNull();
     fireEvent.keyDown(picker, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: 'orca.createWorker.leadComputer' }));
     await waitFor(() => expect(submit.disabled).toBe(false));
