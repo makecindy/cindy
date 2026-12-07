@@ -148,6 +148,21 @@ export function buildPlanReconcileNote(summary: OpenPlanSummary): string {
   ].join('\n');
 }
 
+/**
+ * 会话计划对账的能力门:由引擎能力决定谁消费对账,而不是逐行猜计划归属。
+ * codex 没有任何自保鲜机制,对账是它唯一的计划提醒;pi 取决于 TodoWrite 是否
+ * 挂载(工具不在,清单永远无法更新,对账只剩噪音);claude 引擎自带使用间隔
+ * 提醒,宿主再对账只会双重催促。未知引擎沿用旧口径(codex 时代的行)。
+ */
+export function shouldReconcileSessionPlan(
+  agentKind: string | null | undefined,
+  todoWriteEnabled: boolean,
+): boolean {
+  if (agentKind === 'claude-code') return false;
+  if (agentKind === 'pi') return todoWriteEnabled;
+  return true;
+}
+
 export function buildCompletedPlanGuardNote(): string {
   return [
     '[计划状态]上一轮计划已全部完成并收口。',

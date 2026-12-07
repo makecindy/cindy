@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCompletedPlanGuardNote,
   buildPlanReconcileNote,
+  shouldReconcileSessionPlan,
   summarizeOpenPlan,
   type PlanReconcileCandidateRow,
 } from '../planReconcile';
@@ -238,5 +239,23 @@ describe('buildCompletedPlanGuardNote', () => {
     expect(note).toContain('不要因为用户只说“继续”');
     expect(note).toContain('没有未完成计划');
     expect(note).toContain('以下是用户的新消息');
+  });
+});
+
+describe('shouldReconcileSessionPlan', () => {
+  it('skips claude sessions that already nudge via the engine reminder', () => {
+    expect(shouldReconcileSessionPlan('claude-code', true)).toBe(false);
+    expect(shouldReconcileSessionPlan('claude-code', false)).toBe(false);
+  });
+
+  it('skips pi sessions only while the TodoWrite tool is not mounted', () => {
+    expect(shouldReconcileSessionPlan('pi', true)).toBe(true);
+    expect(shouldReconcileSessionPlan('pi', false)).toBe(false);
+  });
+
+  it('keeps codex and legacy rows reconciled', () => {
+    expect(shouldReconcileSessionPlan('codex', false)).toBe(true);
+    expect(shouldReconcileSessionPlan(null, false)).toBe(true);
+    expect(shouldReconcileSessionPlan(undefined, false)).toBe(true);
   });
 });
