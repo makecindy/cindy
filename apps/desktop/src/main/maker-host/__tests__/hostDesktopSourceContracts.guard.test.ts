@@ -51,6 +51,28 @@ function call(source: string, start: string): string {
   return source.slice(at, end).replace(/\/\/[^\n]*/g, '').replace(/\s+/g, '').replace(/,([)\]}])/g, '$1');
 }
 
+function unwrapExpression(node: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
+    || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node)) node = node.expression;
+  return node;
+}
+
+function staticPropertyName(name: ts.PropertyName): string | null {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) return name.text;
+  if (!ts.isComputedPropertyName(name)) return null;
+  const key = unwrapExpression(name.expression);
+  return ts.isStringLiteral(key) || ts.isNumericLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key) ? key.text : null;
+}
+
+function mayWriteProperty(prop: ts.ObjectLiteralElementLike, name: string): boolean {
+  if (ts.isSpreadAssignment(prop)) {
+    const source = unwrapExpression(prop.expression);
+    return !ts.isObjectLiteralExpression(source) || source.properties.some(entry => mayWriteProperty(entry, name));
+  }
+  const key = prop.name && staticPropertyName(prop.name);
+  return key == null || key === name;
+}
+
 /**
  * Why main.ts does not hand the Host IPC route the reply-scope registry built with the assembly
  * context the manifest families get, or null when it does. Compares AST nodes: local constants are
@@ -82,9 +104,8 @@ function replyScopeWiringProblem(source: string): string | null {
   visit(tree);
   const resolve = (node: ts.Expression): ts.Expression => {
     for (const seen = new Set<string>(); ;) {
-      if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
-        || ts.isNonNullExpression(node)) node = node.expression;
-      else if (ts.isIdentifier(node) && constants.has(node.text) && !seen.has(node.text)) {
+      node = unwrapExpression(node);
+      if (ts.isIdentifier(node) && constants.has(node.text) && !seen.has(node.text)) {
         seen.add(node.text);
         node = constants.get(node.text)!;
       } else return node;
@@ -98,13 +119,17 @@ function replyScopeWiringProblem(source: string): string | null {
   if (routes.length !== 1) return `expected one Host IPC route, found ${routes.length}`;
   const deps = routes[0].arguments[0] && resolve(routes[0].arguments[0]);
   if (!deps || !ts.isObjectLiteralExpression(deps)) return 'the route deps are not an object literal';
-  const property = (name: string) => deps.properties.filter(prop => prop.name && ts.isIdentifier(prop.name) && prop.name.text === name);
+  const property = (name: string) => deps.properties.filter(prop => prop.name && staticPropertyName(prop.name) === name);
   const scopes = property('captureReplyScope');
   if (scopes.length !== 1) return `expected one captureReplyScope, found ${scopes.length}`;
-  const scope = ts.isShorthandPropertyAssignment(scopes[0]) ? resolve(scopes[0].name)
-    : ts.isPropertyAssignment(scopes[0]) ? resolve(scopes[0].initializer) : null;
+  const [scopeProp] = scopes;
+  const scope = ts.isShorthandPropertyAssignment(scopeProp) ? resolve(scopeProp.name)
+    : ts.isPropertyAssignment(scopeProp) ? resolve(scopeProp.initializer) : null;
   if (!scope || !callTo(scope, registry) || scope.arguments.length !== 1) {
     return 'captureReplyScope is not createHostReplyScopes(<assembly context>) alone';
+  }
+  if (deps.properties.slice(deps.properties.indexOf(scopeProp) + 1).some(prop => mayWriteProperty(prop, 'captureReplyScope'))) {
+    return 'a later route dependency may override captureReplyScope';
   }
   const [bindings] = property('bindings');
   const bindingsCall = bindings && ts.isPropertyAssignment(bindings) ? resolve(bindings.initializer) : null;
@@ -323,23 +348,40 @@ describe('Host main.ts wiring', () => {
   // 按 AST 的调用与实参节点比对：换行、改别名、提取成局部常量不算违规；删掉、外面再拼一层、另造上下文都算。
   // 失效后果：登记了答复范围的通道在换库或换授权后照样把旧答复写回窗口。
   it('hands the IPC route the reply-scope registry built with the assembly context', () => {
-    const source = read(path.join(hostSrc, 'main.ts'));
-    assert.equal(replyScopeWiringProblem(source), null);
+    assert.equal(replyScopeWiringProblem(read(path.join(hostSrc, 'main.ts'))), null);
+  });
+
+  it('distinguishes legal reply-scope wiring from missing, changed, or overwritten wiring', () => {
     const wired = 'captureReplyScope: createHostReplyScopes(hostAssemblyContext),';
-    assert.ok(source.includes(wired));
+    const source = [
+      "import { createHostReplyScopes } from './assembly/manifest.js';",
+      "import { createHostAssemblyContext } from './assembly/context.js';",
+      'const hostAssemblyContext = createHostAssemblyContext({});',
+      'const ipcRoute = createSkillhubHostIpcRoute({',
+      wired,
+      'bindings: createHostIpcBindings({}, hostAssemblyContext),',
+      '});',
+    ].join('\n');
     const legal = {
+      baseline: source,
       'line breaks': source.replace(wired, 'captureReplyScope: createHostReplyScopes(\n    hostAssemblyContext,\n  ),'),
       'an import alias': source.replace('import { createHostReplyScopes }', 'import { createHostReplyScopes as replyScopeRegistry }')
         .replace(wired, 'captureReplyScope: replyScopeRegistry(hostAssemblyContext),'),
       'a local constant': source.replace(wired, 'captureReplyScope: hostReplyScopes,')
         .replace('const ipcRoute = ', 'const hostReplyScopes = createHostReplyScopes(hostAssemblyContext);\nconst ipcRoute = '),
+      'an earlier spread with the same key': source.replace(wired, '...otherDeps,\n...({ captureReplyScope: () => undefined }),\n' + wired),
+      'a later spread with unrelated keys': source.replace(wired, wired + '\n...({ ...{ instanceId }, ["readOwner"]: readOwner } as const),'),
     };
     for (const [name, variant] of Object.entries(legal)) assert.equal(replyScopeWiringProblem(variant), null, name);
     const broken = {
       removed: source.replace(wired, ''),
       chained: source.replace(wired, 'captureReplyScope: channel => createHostReplyScopes(hostAssemblyContext)(channel) ?? undefined,'),
       'extra claims': source.replace(wired, 'captureReplyScope: createHostReplyScopes(hostAssemblyContext, [], []),'),
-      'another context': source.replace(wired, 'captureReplyScope: createHostReplyScopes(createHostAssemblyContext({ profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, github: undefined as never })),'),
+      'another context': source.replace(wired, 'captureReplyScope: createHostReplyScopes(createHostAssemblyContext({})),'),
+      'a later spread with the same key': source.replace(wired, wired + '\n...({ captureReplyScope: () => undefined }),'),
+      'a later nested spread with the same key': source.replace(wired, wired + '\n...({ ...{ ["captureReplyScope"]: () => undefined } }),'),
+      'a later spread from an unknown source': source.replace(wired, wired + '\n...otherDeps,'),
+      'a later spread with an unknown key': source.replace(wired, wired + '\n...({ [dependencyName]: () => undefined }),'),
     };
     for (const [name, variant] of Object.entries(broken)) assert.notEqual(replyScopeWiringProblem(variant), null, name);
   });

@@ -7,5 +7,5 @@ export const imBindingsAssembly = {
   resultFields: IM_BINDINGS_RESULT_FIELDS,
   bind: ctx => imBindingsIpcBindings(ctx.imBindings),
   replyChannels: [IM_BINDING_LIST, IM_BINDING_RESOLVE],
-  replyScope: ctx => ctx.imBindings.getImBindingReads?.()?.captureReplyScope(),
+  replyScope: ctx => ctx.imBindings.getImBindingReads?.()?.captureReplyScope() ?? (() => true),
 } satisfies HostFamilyAssembly;
