@@ -57,6 +57,7 @@ export function ExtraDirsButton({
   const { t } = useTranslation();
   const dirs = partitionExtraDirs(extraDirs).user;
   const count = extraDirsCount;
+  const showDirectoryPaths = count > 0 && dirs.length > 0;
   const isCreateAgentVariant = visualVariant === 'create-agent';
 
   return (
@@ -76,10 +77,12 @@ export function ExtraDirsButton({
           text={
             count === 0
               ? t('extraDirs.tooltipEmpty')
-              : dirs.length > 0
+              : showDirectoryPaths
                 ? dirs.join('\n')
                 : t('extraDirs.tooltipCount', { count })
           }
+          mono={showDirectoryPaths}
+          contentClassName={showDirectoryPaths ? 'whitespace-pre-wrap' : undefined}
           side="top"
         >
           <button
