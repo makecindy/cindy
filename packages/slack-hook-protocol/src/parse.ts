@@ -1,3 +1,4 @@
+import { validateFeishuCardFrame } from './feishuCards';
 /**
  * slack-hook-protocol/parse.ts
  * ---------------------------------------------------------------------------
@@ -29,6 +30,9 @@ import {
   TELEGRAM_REPLY_QUOTE_DM,
   TELEGRAM_REPLY_QUOTE_GROUP,
   TURN_DELIVERY_STATES,
+  X_MEDIA_SEGMENT_MAX_BYTES,
+  X_MEDIA_STEPS,
+  type XMediaStep,
   TURN_END_STATUSES,
   type BindUpdatePayload,
   type HookMessage,
@@ -84,6 +88,13 @@ function isSafeHttpsUrl(v: unknown): v is string {
   } catch {
     return false;
   }
+}
+
+/** One-time bind code: 4-32 uppercase letters or digits, inner hyphens allowed. */
+const PROVIDER_BIND_CODE_PATTERN = /^[A-Z0-9][A-Z0-9-]{2,30}[A-Z0-9]$/;
+
+function isProviderBindCode(v: unknown): v is string {
+  return typeof v === 'string' && PROVIDER_BIND_CODE_PATTERN.test(v);
 }
 
 function validateProvider(v: unknown, path: string): string | null {
@@ -219,6 +230,8 @@ function validateDispatchOptions(v: unknown): string | null {
 
 /** 附件数组上限(粗防御, 精细限额在生产端)。 */
 const MAX_ATTACHMENTS = 16;
+const MAX_X_MEDIA_IDS = 4;
+const X_MEDIA_ID_RE = /^\d{1,19}$/;
 
 /** 附件数组校验(入站 task.dispatch 与出站 turn.end 共用, label 定位错误)。 */
 function validateAttachments(v: unknown, label: string): string | null {
@@ -288,6 +301,12 @@ function validateSource(v: unknown): string | null {
           (entry.authorId !== undefined && !isNonEmptyString(entry.authorId)) ||
           (entry.replyToMessageId !== undefined && !isNullableNonEmptyString(entry.replyToMessageId))) {
         return `task.dispatch.source.threadContext[${i}] has invalid message identity`;
+      }
+      if (entry.ownerPrincipalId !== undefined && (!isNonEmptyString(entry.ownerPrincipalId) || entry.ownerPrincipalId.length > 128)) {
+        return `task.dispatch.source.threadContext[${i}].ownerPrincipalId must be a non-empty string of at most 128 chars`;
+      }
+      if (entry.ownerName !== undefined && (!isNonEmptyString(entry.ownerName) || entry.ownerName.length > 128)) {
+        return `task.dispatch.source.threadContext[${i}].ownerName must be a non-empty string of at most 128 chars`;
       }
     }
   }
@@ -376,7 +395,70 @@ function validateTurnEnd(p: Record<string, unknown>): string | null {
       return 'turn.end.clientFinal must be { complete: boolean }';
     }
   }
+  if (p.xMediaIds !== undefined) {
+    if (!Array.isArray(p.xMediaIds) || p.xMediaIds.length > MAX_X_MEDIA_IDS
+      || !p.xMediaIds.every((id) => typeof id === 'string' && X_MEDIA_ID_RE.test(id))) {
+      return `turn.end.xMediaIds must be at most ${MAX_X_MEDIA_IDS} numeric media ids`;
+    }
+  }
   return validateAttachments(p.attachments, 'turn.end');
+}
+
+function validateXMediaTarget(p: Record<string, unknown>, label: string): string | null {
+  if (!isNonEmptyString(p.uploadId) || p.uploadId.length > 128) {
+    return `${label}.uploadId must be a non-empty string of at most 128 characters`;
+  }
+  return isNonEmptyString(p.requestId) ? null : `${label}.requestId must be a non-empty string`;
+}
+
+function validateXMediaInit(p: Record<string, unknown>): string | null {
+  const target = validateXMediaTarget(p, 'x.media.init');
+  if (target) return target;
+  if (!isNonEmptyString(p.mimeType)) return 'x.media.init.mimeType must be a non-empty string';
+  if (!Number.isSafeInteger(p.totalBytes) || (p.totalBytes as number) <= 0) {
+    return 'x.media.init.totalBytes must be a positive safe integer';
+  }
+  return null;
+}
+
+function validateXMediaAppend(p: Record<string, unknown>): string | null {
+  const target = validateXMediaTarget(p, 'x.media.append');
+  if (target) return target;
+  if (!Number.isSafeInteger(p.segmentIndex) || (p.segmentIndex as number) < 0) {
+    return 'x.media.append.segmentIndex must be a non-negative safe integer';
+  }
+  if (!isNonEmptyString(p.dataBase64)) return 'x.media.append.dataBase64 must be a non-empty string';
+  const encoded = p.dataBase64;
+  if (encoded.length > Math.ceil(X_MEDIA_SEGMENT_MAX_BYTES / 3) * 4) {
+    return 'x.media.append.dataBase64 exceeds the segment byte limit';
+  }
+  const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
+  if (encoded.length % 4 !== 0 || /[^A-Za-z0-9+/]/.test(encoded.slice(0, encoded.length - padding))) {
+    return 'x.media.append.dataBase64 must be valid padded base64';
+  }
+  if (encoded.length / 4 * 3 - padding > X_MEDIA_SEGMENT_MAX_BYTES) {
+    return 'x.media.append.dataBase64 exceeds the segment byte limit';
+  }
+  return null;
+}
+
+function validateXMediaResult(p: Record<string, unknown>): string | null {
+  if (!isNonEmptyString(p.uploadId)) return 'x.media.result.uploadId must be a non-empty string';
+  if (!X_MEDIA_STEPS.includes(p.step as XMediaStep)) {
+    return `x.media.result.step must be one of: ${X_MEDIA_STEPS.join(', ')}`;
+  }
+  if (p.segmentIndex !== null && (!Number.isSafeInteger(p.segmentIndex) || (p.segmentIndex as number) < 0)) {
+    return 'x.media.result.segmentIndex must be null or a non-negative safe integer';
+  }
+  if (p.mediaId !== null && (typeof p.mediaId !== 'string' || !X_MEDIA_ID_RE.test(p.mediaId))) {
+    return 'x.media.result.mediaId must be null or a numeric media id';
+  }
+  if (p.error === null) return null;
+  if (!isPlainObject(p.error) || !isNonEmptyString(p.error.code) || typeof p.error.message !== 'string'
+    || typeof p.error.retryable !== 'boolean') {
+    return 'x.media.result.error must be null or { code, message, retryable }';
+  }
+  return null;
 }
 
 function validateTurnDelivery(p: Record<string, unknown>): string | null {
@@ -464,6 +546,7 @@ const MESSAGE_OP_PURPOSE_KINDS: Record<string, readonly string[]> = {
   'turn-progress': ['send', 'edit', 'delete'],
   'turn-final': ['send', 'media'],
   'interaction-card': ['send', 'edit'],
+  'turn-notice': ['send', 'edit'],
 };
 
 /**
@@ -472,6 +555,19 @@ const MESSAGE_OP_PURPOSE_KINDS: Record<string, readonly string[]> = {
  */
 function validateMessageOpPurpose(p: Record<string, unknown>, kind: unknown): string | null {
   const purpose = p.purpose;
+  if (p.purpose !== 'turn-notice' && p.questionMode !== undefined) return 'questionMode only applies to turn-notice';
+  if (p.purpose === 'turn-notice') {
+    const action = p.action as Record<string, unknown>;
+    if (!isNonEmptyString(p.requestId) || !isNonEmptyString(p.interactionId)
+      || (p.questionMode !== 'blocking' && p.questionMode !== 'async')
+      || !['send', 'edit'].includes(String(kind)) || !['html', 'plain'].includes(String(action.tier))
+      || !Array.isArray(action.buttons) || action.delivery !== undefined
+      || action.replyToMessageId !== undefined || action.effectId !== undefined || action.silent !== undefined
+      || p.finalPart !== undefined || (p.interactionClosed !== undefined
+        && (kind !== 'edit' || typeof p.interactionClosed !== 'boolean'))) {
+      return 'turn-notice requires a question identity and a card send/edit without placement fields';
+    }
+  }
   if (purpose === undefined) {
     if (p.finalPart !== undefined || p.interactionId !== undefined || p.interactionClosed !== undefined) {
       return 'msg.op.finalPart / interactionId / interactionClosed require a matching purpose';
@@ -483,7 +579,7 @@ function validateMessageOpPurpose(p: Record<string, unknown>, kind: unknown): st
     typeof purpose === 'string' && Object.hasOwn(MESSAGE_OP_PURPOSE_KINDS, purpose)
       ? MESSAGE_OP_PURPOSE_KINDS[purpose]
       : undefined;
-  if (!kinds) return 'msg.op.purpose must be one of: turn-progress, turn-final, interaction-card';
+  if (!kinds) return 'msg.op.purpose must be one of: turn-progress, turn-final, interaction-card, turn-notice';
   // purpose 按 requestId 归属到一轮(服务端据此核验设备归属并登记消息), 缺了它服务端
   // 无从判断这条消息归谁清理。
   if (!isNonEmptyString(p.requestId)) return `msg.op.requestId is required when purpose is ${purpose}`;
@@ -497,7 +593,7 @@ function validateMessageOpPurpose(p: Record<string, unknown>, kind: unknown): st
   } else if (p.finalPart !== undefined) {
     return 'msg.op.finalPart only applies to purpose turn-final';
   }
-  if (purpose === 'interaction-card') {
+  if (purpose === 'interaction-card' || purpose === 'turn-notice') {
     if (!isNonEmptyString(p.interactionId)) {
       return 'msg.op.interactionId is required when purpose is interaction-card';
     }
@@ -785,6 +881,19 @@ function validateProviderBindRevoke(p: Record<string, unknown>): string | null {
   return null;
 }
 
+function validateProviderBindSelect(p: Record<string, unknown>): string | null {
+  return validateProviderBindRevoke(p)?.replaceAll('provider.bind.revoke', 'provider.bind.select') ?? null;
+}
+function validWorkingDevice(value: unknown): boolean {
+  return isPlainObject(value) && isNullableNonEmptyString(value.name) && typeof value.isCurrent === 'boolean';
+}
+function validateProviderBindSelection(p: Record<string, unknown>): string | null {
+  return validateProviderBindRevoke(p)?.replaceAll('provider.bind.revoke', 'provider.bind.selection')
+    ?? (typeof p.ok === 'boolean' ? null : 'provider.bind.selection.ok must be boolean')
+    ?? (p.workingDevice !== undefined && (p.provider !== 'feishu' || p.ok !== true || !validWorkingDevice(p.workingDevice))
+      ? 'provider.bind.selection.workingDevice is invalid' : null);
+}
+
 const PROVIDER_BIND_ID_FIELDS = [
   'attemptId',
   'bindingId',
@@ -801,6 +910,23 @@ const PROVIDER_BIND_FAILURE_STATES = [
   'revoked',
   'superseded',
 ] as const;
+
+/** Compare binding data, excluding snapshot carriers and request correlation. */
+function sameProviderBindingProjection(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const fields = ['provider', 'state', 'attemptId', 'bindingId', 'principalId', 'principalName',
+    'scopeId', 'scopeName', 'connectUrl', 'bindCode', 'expiresAt', 'reason', 'remediationUrl', 'tenantKey'] as const;
+  if (!fields.every((field) => (a[field] ?? null) === (b[field] ?? null))) return false;
+  if (!Array.isArray(a.actions) || !Array.isArray(b.actions)
+    || a.actions.length !== b.actions.length || a.actions.some((action, index) => action !== (b.actions as unknown[])[index])) return false;
+  const aDevice = isPlainObject(a.workingDevice) ? a.workingDevice : null;
+  const bDevice = isPlainObject(b.workingDevice) ? b.workingDevice : null;
+  if (aDevice === null || bDevice === null) { if (aDevice !== bDevice) return false; }
+  else if (aDevice.name !== bDevice.name || aDevice.isCurrent !== bDevice.isCurrent) return false;
+  const left = isPlainObject(a.appInfo) ? a.appInfo : null;
+  const right = isPlainObject(b.appInfo) ? b.appInfo : null;
+  if (left === null || right === null) return left === right;
+  return ['appId', 'brand', 'appType', 'botName', 'organization', 'tenantName'].every((key) => left[key] === right[key]);
+}
 
 /** provider.bind.update/state share one strict, replacement-safe snapshot shape. */
 function validateProviderBindStatus(
@@ -823,6 +949,11 @@ function validateProviderBindStatus(
   if (p.connectUrl !== null && !isSafeHttpsUrl(p.connectUrl)) {
     return `${label}.connectUrl must be a safe HTTPS URL or null`;
   }
+  // Optional field: peers that predate it omit it entirely.
+  const bindCode = p.bindCode === undefined ? null : p.bindCode;
+  if (bindCode !== null && !isProviderBindCode(bindCode)) {
+    return `${label}.bindCode must be 4-32 uppercase letters, digits or inner hyphens, or null`;
+  }
   if (p.remediationUrl !== null && !isSafeHttpsUrl(p.remediationUrl)) {
     return `${label}.remediationUrl must be a safe HTTPS URL or null`;
   }
@@ -838,6 +969,81 @@ function validateProviderBindStatus(
   if (p.actions.length > 16) return `${label}.actions must have at most 16 items`;
   if (new Set(p.actions).size !== p.actions.length) {
     return `${label}.actions must not contain duplicates`;
+  }
+
+  if (p.workingDevice !== undefined && (p.provider !== 'feishu' || p.state !== 'confirmed' || !validWorkingDevice(p.workingDevice))) {
+    return `${label}.workingDevice is invalid`;
+  }
+  const validApp = (app: unknown): app is Record<string, unknown> => isPlainObject(app)
+    && isNonEmptyString(app.appId) && ['feishu', 'lark'].includes(app.brand as string)
+    && ['self_built', 'store'].includes(app.appType as string)
+    && (app.botName === null || typeof app.botName === 'string')
+    && (app.organization === null || typeof app.organization === 'string')
+    && (app.tenantName === undefined || app.tenantName === null || isNonEmptyString(app.tenantName));
+  if (p.appInfo !== undefined && (p.provider !== 'feishu' || !validApp(p.appInfo) || p.appInfo.appId !== p.scopeId)) return `${label}.appInfo is invalid`;
+  if (p.applications !== undefined) {
+    if (label !== 'provider.bind.state' || p.provider !== 'feishu' || !Array.isArray(p.applications)
+      || p.applications.length > 16) return `${label}.applications is invalid`;
+    if (p.applications.length === 0) {
+      if (p.state !== 'none' || p.scopeId !== null || p.scopeName !== null || p.appInfo !== undefined || p.actions.length !== 0
+        || (p.bindings !== undefined && (!Array.isArray(p.bindings) || p.bindings.length !== 0))) return `${label}.applications empty set must have an empty legacy projection`;
+    } else {
+      const apps = new Set<string>(); const ids = new Set<string>();
+      for (const entry of p.applications) {
+        if (!isPlainObject(entry) || !validApp(entry.app) || !Array.isArray(entry.bindings)
+          || apps.has(entry.app.appId as string)) return `${label}.applications contains an invalid app`;
+        apps.add(entry.app.appId as string);
+        const principals = new Set<string>();
+        for (const row of entry.bindings) {
+          if (!isPlainObject(row) || row.applications !== undefined || row.bindings !== undefined
+            || row.provider !== 'feishu' || row.state !== 'confirmed' || row.completedAttemptId !== undefined
+            || row.scopeId !== entry.app.appId || validateProviderBindStatus(row, label) !== null
+            || ids.has(row.bindingId as string) || principals.has(row.principalId as string)) return `${label}.applications contains an invalid binding`;
+          const info = row.appInfo;
+          const enclosingApp = entry.app;
+          if (isPlainObject(info) && ['appId', 'brand', 'appType'].some((key) => info[key] !== enclosingApp[key])) {
+            return `${label}.applications binding appInfo must match the enclosing app identity`;
+          }
+          ids.add(row.bindingId as string); principals.add(row.principalId as string);
+        }
+        if (entry.app.appType === 'self_built' && entry.bindings.length > 1) return `${label}.applications self-built apps have one identity`;
+      }
+      if (!apps.has(p.scopeId as string)) return `${label}.applications must include the legacy scope`;
+      const projection = p.applications.find((entry: Record<string, unknown>) => (entry.app as Record<string, unknown>).appId === p.scopeId)!.bindings as Array<Record<string, unknown>>;
+      if (p.state === 'confirmed' ? (projection.length === 0 || !sameProviderBindingProjection(p, projection[0]!))
+        : p.state !== 'none' || projection.length !== 0) return `${label}.applications must agree with the legacy state`;
+      if (p.bindings !== undefined && (!Array.isArray(p.bindings) || p.bindings.length !== projection.length
+        || p.bindings.some((row: unknown, index: number) => !isPlainObject(row) || !sameProviderBindingProjection(row, projection[index]!)))) return `${label}.applications must agree with bindings`;
+    }
+  }
+  if (p.tenantKey !== undefined && (p.provider !== 'feishu' || !isNullableNonEmptyString(p.tenantKey))) {
+    return `${label}.tenantKey must be a Feishu installation tenant or null`;
+  }
+  if (p.completedAttemptId !== undefined && (p.provider !== 'feishu' || p.state !== 'confirmed'
+    || !isNonEmptyString(p.completedAttemptId))) {
+    return `${label}.completedAttemptId must identify a completed Feishu attempt`;
+  }
+  if (p.bindings !== undefined) {
+    if (label !== 'provider.bind.state' || p.provider !== 'feishu' || !Array.isArray(p.bindings)) {
+      return `${label}.bindings is only valid on a Feishu state snapshot`;
+    }
+    const ids = new Set<string>();
+    const principals = new Set<string>();
+    for (const row of p.bindings) {
+      if (!isPlainObject(row) || row.bindings !== undefined || row.applications !== undefined || row.completedAttemptId !== undefined
+        || row.provider !== 'feishu' || row.state !== 'confirmed' || row.scopeId !== p.scopeId
+        || validateProviderBindStatus(row, label) !== null) {
+        return `${label}.bindings must contain confirmed bindings in the same scope`;
+      }
+      const id = row.bindingId as string;
+      const principal = row.principalId as string;
+      if (ids.has(id) || principals.has(principal)) return `${label}.bindings must not contain duplicate identities`;
+      ids.add(id); principals.add(principal);
+    }
+    if (p.bindings.length === 0 ? p.state !== 'none' : p.state !== 'confirmed'
+      || !sameProviderBindingProjection(p, p.bindings[0] as Record<string, unknown>)) {
+      return `${label}.bindings must agree with the legacy binding`;
+    }
   }
 
   const state = p.state as ProviderBindStatusPayload['state'];
@@ -874,6 +1080,9 @@ function validateProviderBindStatus(
   if (state !== 'pending' && p.connectUrl !== null) {
     return `${label}.connectUrl must be null unless state is pending`;
   }
+  if (state !== 'pending' && bindCode !== null) {
+    return `${label}.bindCode must be null unless state is pending`;
+  }
   if (state === 'confirmed') {
     for (const field of ['bindingId', 'principalId', 'scopeId'] as const) {
       if (!isNonEmptyString(p[field])) {
@@ -908,6 +1117,12 @@ function validateQueryRequest(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.queryId)) return 'query.request.queryId must be a non-empty string';
   if (!QUERY_KINDS.includes(p.kind as never)) {
     return `query.request.kind must be one of: ${QUERY_KINDS.join(', ')}`;
+  }
+  if (
+    p.recipient !== undefined &&
+    !(isPlainObject(p.recipient) && isNonEmptyString(p.recipient.scopeId) && isNonEmptyString(p.recipient.principalId))
+  ) {
+    return 'query.request.recipient must be { scopeId, principalId } non-empty strings when present';
   }
   if (p.kind === 'session-new') {
     if (!isPlainObject(p.sessionNew)) {
@@ -954,6 +1169,9 @@ function validateAgentModels(v: unknown): string | null {
         return `${path}.defaultEffort must be a string or null`;
       if (m.group !== undefined && !isNullableString(m.group)) {
         return `${path}.group must be a string or null when present`;
+      }
+      if (m.provider !== undefined && !isNullableString(m.provider)) {
+        return `${path}.provider must be a string or null when present`;
       }
     }
     // permissionModes 可选(旧版 desktop 不发); present 时校验形状
@@ -1060,7 +1278,11 @@ function validateInteractionRequest(p: Record<string, unknown>): string | null {
   if (!isNonEmptyString(p.kind)) return 'interaction.request.kind must be a non-empty string';
   if (!isNonEmptyString(p.title)) return 'interaction.request.title must be a non-empty string';
   if (typeof p.body !== 'string') return 'interaction.request.body must be a string';
-  if (!Array.isArray(p.buttons) || p.buttons.length === 0) {
+  if (p.questionMode !== undefined && (p.kind !== 'ask_user_question'
+    || !['blocking', 'async'].includes(p.questionMode as string)
+    || typeof p.questionCode !== 'string' || !/^Q[0-9a-f]{16}$/.test(p.questionCode))) return 'invalid question metadata';
+  if (p.questionCode !== undefined && p.questionMode === undefined) return 'questionCode requires questionMode';
+  if (!Array.isArray(p.buttons) || (p.buttons.length === 0 && p.questionMode === undefined)) {
     return 'interaction.request.buttons must be a non-empty array';
   }
   if (p.buttons.length > MAX_INTERACTION_BUTTONS) {
@@ -1085,6 +1307,8 @@ function validateInteractionRequest(p: Record<string, unknown>): string | null {
 }
 
 function validateInteractionDecision(p: Record<string, unknown>): string | null {
+  if (p.answerText !== undefined && (p.buttonId !== 'question:reply' || typeof p.answerText !== 'string'
+    || !p.answerText.trim() || p.answerText.length > 4096)) return 'invalid question answerText';
   if (!isNonEmptyString(p.requestId))
     return 'interaction.decision.requestId must be a non-empty string';
   if (!isNonEmptyString(p.interactionId)) {
@@ -1504,8 +1728,40 @@ function validateGroupMessage(p: Record<string, unknown>): string | null {
   if (p.author.username !== undefined && !isGroupMessageAuthorUsername(p.author.username)) {
     return 'group.message.author.username must match [A-Za-z0-9_]{1,32}';
   }
+  if (
+    p.author.ownerPrincipalId !== undefined &&
+    (!isNonEmptyString(p.author.ownerPrincipalId) || p.author.ownerPrincipalId.length > 128)
+  ) {
+    return 'group.message.author.ownerPrincipalId must be a non-empty string of at most 128 chars';
+  }
+  if (
+    p.author.ownerName !== undefined &&
+    (!isNonEmptyString(p.author.ownerName) || p.author.ownerName.length > 128)
+  ) {
+    return 'group.message.author.ownerName must be a non-empty string of at most 128 chars';
+  }
   if (typeof p.text !== 'string' || p.text.length > GROUP_MESSAGE_TEXT_MAX) {
     return `group.message.text must be a string of at most ${GROUP_MESSAGE_TEXT_MAX} chars`;
+  }
+  if (
+    p.imageRefs !== undefined &&
+    (!Array.isArray(p.imageRefs) ||
+      p.imageRefs.length > 4 ||
+      p.imageRefs.some(
+        (ref) =>
+          !isPlainObject(ref) ||
+          typeof ref.fileId !== 'string' ||
+          ref.fileId.length < 1 ||
+          ref.fileId.length > 1024 ||
+          typeof ref.name !== 'string' ||
+          ref.name.length > 256 ||
+          typeof ref.mimeType !== 'string' ||
+          !/^image\/(jpeg|png|gif|webp)$/.test(ref.mimeType) ||
+          (ref.downloadToken !== undefined &&
+            (typeof ref.downloadToken !== 'string' || ref.downloadToken.length > 8192)),
+      ))
+  ) {
+    return 'group.message.imageRefs must contain at most 4 bounded image locators';
   }
   if (p.fileNames !== undefined) {
     if (
@@ -1537,6 +1793,11 @@ const PAYLOAD_VALIDATORS: Record<HookMessageType, (p: Record<string, unknown>) =
   'task.ack': validateAck,
   'turn.end': validateTurnEnd,
   'turn.delivery': validateTurnDelivery,
+  'x.media.init': validateXMediaInit,
+  'x.media.append': validateXMediaAppend,
+  'x.media.finalize': (p) => validateXMediaTarget(p, 'x.media.finalize'),
+  'x.media.abort': (p) => validateXMediaTarget(p, 'x.media.abort'),
+  'x.media.result': validateXMediaResult,
   'turn.progress': validateTurnProgress,
   'turn.reopen': validateTurnReopen,
   'msg.op': validateMessageOp,
@@ -1548,12 +1809,18 @@ const PAYLOAD_VALIDATORS: Record<HookMessageType, (p: Record<string, unknown>) =
   'provider.bind.start': validateProviderBindStart,
   'provider.bind.cancel': validateProviderBindCancel,
   'provider.bind.revoke': validateProviderBindRevoke,
+  'provider.bind.select': validateProviderBindSelect,
+  'provider.bind.selection': validateProviderBindSelection,
   'provider.bind.update': (p) => validateProviderBindStatus(p, 'provider.bind.update'),
   'provider.bind.state': (p) => validateProviderBindStatus(p, 'provider.bind.state'),
   'query.request': validateQueryRequest,
   'query.response': validateQueryResponse,
   'task.cancel': validateTaskCancel,
   'session.archive': validateSessionArchive,
+  'feishu.card.request': (p) => validateFeishuCardFrame('feishu.card.request', p),
+  'feishu.card.result': (p) => validateFeishuCardFrame('feishu.card.result', p),
+  'feishu.card.submit': (p) => validateFeishuCardFrame('feishu.card.submit', p),
+  'feishu.card.receipt': (p) => validateFeishuCardFrame('feishu.card.receipt', p),
   'interaction.request': validateInteractionRequest,
   'interaction.decision': validateInteractionDecision,
   'interaction.cancel': validateInteractionCancel,

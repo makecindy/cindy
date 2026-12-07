@@ -1,233 +1,12 @@
-import { pickModelMetadata } from '@cindy/model-providers';
-/**
- * codex-model-discovery —— 从 codex 的 `models_cache.json` 派生出规范化的 Codex 模型快照。
- * active-catalog 再把同一份快照投影到 Codex 与 Claude bridge,避免两边名称、排序各维护一套。
- *
- * 数据源:codex app-server / CLI 维护的 `<codexHome>/models_cache.json`(与 live 端点
- * `chatgpt.com/backend-api/codex/models` 同结构)。筛选同时依赖后端可见性字段与客户端维护的
- * 内部模型 ID 集合，避免上游把内部别名标成可见时泄漏到用户模型列表。
- *
- * 只读、纯派生。读取失败返回 null(保留上次快照 / 静态兜底),合法空 cache 返回 []。
- * mapper 与 fs 读分离:`mapCodexModelsToCatalog` 是纯函数(单测覆盖),`readCodexDiscoveredModels`
- * 只负责验证 Cindy OAuth 边界并读自管 cache。
- */
-
 import { app } from 'electron';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-
-import { defaultEffortForCapabilities, type CatalogModel } from '@cindy/model-providers';
-import type { CodexModelListItem } from '@cindy/maker-core';
-
+import type { CatalogModel } from '@cindy/model-providers';
+import { isBinaryVersionNotOlder, normalizeBinaryVersion } from '../agent-binaries/binary-version-probe.js';
 import { shouldSuppressLocalCodexAuth } from './codex-auth-invalidation.js';
 import { isNativeProviderAuthBound } from './nativeProviderAuthBinding.js';
-
-interface CodexModelRaw {
-  slug?: unknown;
-  display_name?: unknown;
-  description?: unknown;
-  context_window?: unknown;
-  max_context_window?: unknown;
-  input_modalities?: unknown;
-  visibility?: unknown;
-  supported_in_api?: unknown;
-  default_reasoning_level?: unknown;
-  supported_reasoning_levels?: unknown;
-  priority?: unknown;
-  /** [{id:'priority', name:'Fast', ...}] —— 含 priority 即支持 Fast(bridge 映射 service_tier)。 */
-  service_tiers?: unknown;
-  additional_speed_tiers?: unknown;
-}
-
-/**
- * Codex runtime 可透传的推理档位(issue #352 起含 max/ultra)。
- * 这是「客户端能透传哪些档」的白名单,不是「某模型支持哪些档」——后者由每个模型
- * 自报的 supported_reasoning_levels 决定,过滤后只保留该模型真正声明的子集。
- */
-const CODEX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
-
-/** Cindy 内部路由专用的 Codex 模型 ID，不应出现在任何用户可见模型目录。 */
-const INTERNAL_CODEX_MODEL_IDS: ReadonlySet<string> = new Set(['codex-auto-review']);
-
-function isInternalCodexModelId(id: string): boolean {
-  return INTERNAL_CODEX_MODEL_IDS.has(id);
-}
-
-function positiveTokens(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-}
-
-function str(v: unknown): string | null {
-  return typeof v === 'string' && v.length > 0 ? v : null;
-}
-
-/**
- * codex models_cache 原始 JSON → 规范化的 Codex CatalogModel[]。纯函数。
- *
- * 只收 visibility:'list' && supported_in_api:true 且不在内部 ID 集合的模型；缺 slug 则跳过。
- * sortOrder 直接取 codex 的 priority(官方 picker 顺序);active-catalog 以它作为账号顺序
- * 重排 root,不再映射到 Registry 的排序锚点。
- */
-export function mapCodexModelsToCatalog(raw: unknown): CatalogModel[] {
-  const models =
-    raw && typeof raw === 'object' && Array.isArray((raw as { models?: unknown }).models)
-      ? ((raw as { models: unknown[] }).models as CodexModelRaw[])
-      : [];
-  const out: CatalogModel[] = [];
-  for (const m of models) {
-    if (!m || typeof m !== 'object') continue;
-    if (m.visibility !== 'list' || m.supported_in_api !== true) continue;
-    const slug = str(m.slug);
-    if (!slug || isInternalCodexModelId(slug)) continue;
-    const efforts = Array.isArray(m.supported_reasoning_levels)
-      ? m.supported_reasoning_levels
-          .map((e) => (e && typeof e === 'object' ? str((e as { effort?: unknown }).effort) : null))
-          .filter((e): e is string => e != null && CODEX_EFFORTS.has(e))
-      : [];
-    const displayName = str(m.display_name) ?? slug;
-    // cache 明示了才算真实上限;缺字段时补的 272k 只够展示(见下方 app-server mapper 注释)。
-    const contextWindowVerified = positiveTokens(m.context_window);
-    const contextWindow = contextWindowVerified
-      ? (m.context_window as number)
-      : Math.min(272_000, positiveTokens(m.max_context_window) ? m.max_context_window : 272_000);
-    // Native maximum and working default are separate facts. Never manufacture a
-    // maximum from the working window when the upstream omitted it.
-    const contextWindowMax =
-      positiveTokens(m.max_context_window) &&
-      (!contextWindowVerified || m.max_context_window >= contextWindow)
-        ? m.max_context_window
-        : undefined;
-    const requestedDefault = str(m.default_reasoning_level);
-    const defaultEffort =
-      requestedDefault && efforts.includes(requestedDefault)
-        ? (requestedDefault as CatalogModel['defaultEffort'])
-        : defaultEffortForCapabilities(efforts as CatalogModel['efforts']);
-    const inputModalities =
-      Array.isArray(m.input_modalities) &&
-      m.input_modalities.every((value) => typeof value === 'string')
-        ? (m.input_modalities as string[])
-        : undefined;
-    const priority =
-      typeof m.priority === 'number' && Number.isFinite(m.priority) ? m.priority : 50;
-    const speedTiers = [
-      ...(Array.isArray(m.service_tiers) ? m.service_tiers.map(tier => tier?.id) : []),
-      ...(Array.isArray(m.additional_speed_tiers) ? m.additional_speed_tiers : []),
-    ];
-    const supportsFastMode = Array.isArray(m.service_tiers) || Array.isArray(m.additional_speed_tiers)
-      ? speedTiers.some(tier => tier === 'priority' || tier === 'fast') : undefined;
-
-    const model: CatalogModel = {
-      id: slug,
-      discoveredMetadata: pickModelMetadata({
-        name: str(m.display_name),
-        description: str(m.description),
-        contextWindow: m.context_window,
-        supportsImageInput:
-          inputModalities !== undefined ? inputModalities.includes('image') : undefined,
-        efforts: Array.isArray(m.supported_reasoning_levels) ? efforts : undefined,
-        defaultEffort: m.default_reasoning_level,
-        supportsFastMode,
-      }),
-      name: displayName,
-      group: 'gpt',
-      sortOrder: priority,
-      description: str(m.description) ?? undefined,
-      contextWindow,
-      ...(contextWindowMax !== undefined ? { contextWindowMax } : {}),
-      ...(inputModalities !== undefined
-        ? { supportsImageInput: inputModalities.includes('image') }
-        : {}),
-      ...(contextWindowVerified ? { contextWindowVerified: true } : {}),
-      efforts: efforts as CatalogModel['efforts'],
-      defaultEffort,
-      status: 'active',
-      // 新发现的模型默认可见；哪些不默认显示只由模型目录的 defaultEnabled 决定。
-      defaultEnabled: true,
-    };
-    if (efforts.includes('xhigh')) model.effortDisplayNames = { xhigh: 'Extra High' };
-    if (supportsFastMode !== undefined) model.supportsFastMode = supportsFastMode;
-    model.supportsUltrafastMode = speedTiers.includes('ultrafast');
-    out.push(model);
-  }
-  return out;
-}
-
-/**
- * app-server `model/list` 快照 → 规范化目录。
- *
- * live 协议不暴露 cache 的 context_window / priority，故上下文使用 Codex 当前统一窗口
- * 272k，排序严格保留 app-server 返回顺序。后续 `models_cache.json` 可读时仍可用上面的
- * mapper 提供更细元数据；首次 OAuth 的关键是绝不能因为 cache 尚未落盘而发布空目录。
- */
-export function mapCodexAppServerModelsToCatalog(
-  models: readonly CodexModelListItem[],
-): CatalogModel[] {
-  const out: CatalogModel[] = [];
-  const seen = new Set<string>();
-  for (const [index, raw] of models.entries()) {
-    if (!raw || raw.hidden === true) continue;
-    const modelId = str(raw.model);
-    const itemId = str(raw.id);
-    if (
-      (modelId && isInternalCodexModelId(modelId)) ||
-      (itemId && isInternalCodexModelId(itemId))
-    ) {
-      continue;
-    }
-    const slug = modelId ?? itemId;
-    if (!slug || seen.has(slug)) continue;
-    seen.add(slug);
-
-    const efforts = Array.isArray(raw.supportedReasoningEfforts)
-      ? raw.supportedReasoningEfforts
-          .map((item) => (item && typeof item === 'object' ? str(item.reasoningEffort) : null))
-          .filter((effort): effort is string => effort != null && CODEX_EFFORTS.has(effort))
-      : [];
-    const requestedDefault = str(raw.defaultReasoningEffort);
-    const defaultEffort =
-      requestedDefault && efforts.includes(requestedDefault)
-        ? (requestedDefault as CatalogModel['defaultEffort'])
-        : defaultEffortForCapabilities(efforts as CatalogModel['efforts']);
-    const tiers = [
-      ...(Array.isArray(raw.serviceTiers) ? raw.serviceTiers.map((tier) => tier?.id) : []),
-      ...(Array.isArray(raw.additionalSpeedTiers) ? raw.additionalSpeedTiers : []),
-    ];
-    const supportsFastMode = tiers.some((tier) => tier === 'priority' || tier === 'fast');
-    const model: CatalogModel = {
-      id: slug,
-      discoveredMetadata: pickModelMetadata({
-        name: str(raw.displayName),
-        description: str(raw.description),
-        efforts: Array.isArray(raw.supportedReasoningEfforts) ? efforts : undefined,
-        defaultEffort: requestedDefault,
-        supportsFastMode:
-          Array.isArray(raw.serviceTiers) || Array.isArray(raw.additionalSpeedTiers)
-            ? supportsFastMode
-            : undefined,
-      }),
-      name: str(raw.displayName) ?? slug,
-      group: 'gpt',
-      // app-server 已按官方 picker 顺序返回；按返回位置记账户顺序。
-      sortOrder: index,
-      ...(str(raw.description) ? { description: raw.description } : {}),
-      // 刻意**不**设 contextWindowVerified: live 协议不给 context_window, 这 272k 是
-      // 统一兜底而非该模型的真实上限。标了它就会被拿去收敛运行期上报的窗口, 把真实
-      // 更大的窗口(例如 400k 的 gpt-5.6)压成 272k, 上下文占比与 memory flush 全偏早。
-      contextWindow: 272_000,
-      efforts: efforts as CatalogModel['efforts'],
-      defaultEffort,
-      status: 'active',
-      defaultEnabled: true,
-      ...(Array.isArray(raw.serviceTiers) || Array.isArray(raw.additionalSpeedTiers)
-        ? { supportsFastMode }
-        : {}),
-      supportsUltrafastMode: tiers.includes('ultrafast'),
-    };
-    if (efforts.includes('xhigh')) model.effortDisplayNames = { xhigh: 'Extra High' };
-    out.push(model);
-  }
-  return out;
-}
+import { mapCodexModelsToCatalog } from './codexModelMapping.js';
+export { mapCodexModelsToCatalog, mapCodexAppServerModelsToCatalog } from './codexModelMapping.js';
 
 /** Cindy 自管的 Codex home；系统 ~/.codex 属于独立登录边界，不能混读其账号缓存。 */
 function desktopCodexHome(): string {
@@ -269,6 +48,48 @@ export async function readCodexDiscoveredModels(): Promise<CatalogModel[] | null
     return mapCodexModelsToCatalog(raw);
   } catch {
     return null;
+  }
+}
+
+/** 超过这个时长的 models_cache 不再代表账号当前可用的模型（上游会随时上新）。 */
+export const CODEX_MODELS_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 这份 models_cache 是否需要向上游重新读取。
+ *
+ * 上游持续上新型号，请求还带着 Codex 版本（client_version）：很久以前或由更旧的 Codex
+ * 写下的 cache 可能缺少之后才可用的型号（例如 10 月写下的 cache 没有 gpt-6.2）。账号清单
+ * 是 OpenAI 订阅三个 Harness 唯一的成员来源；cache 过期但里面还有模型时，启动补拉原先会
+ * 直接跳过，新型号要等用户跑一次 Codex 任务或手动刷新才回来。缺少版本或时间、版本早于
+ * 当前 Codex、超过一天都按过期处理。
+ */
+export function isCodexModelsCacheStale(
+  raw: unknown,
+  currentCodexVersion: string,
+  now: number = Date.now(),
+): boolean {
+  if (!raw || typeof raw !== 'object') return true;
+  const { client_version: clientVersion, fetched_at: fetchedAt } = raw as {
+    client_version?: unknown;
+    fetched_at?: unknown;
+  };
+  const cacheVersion =
+    typeof clientVersion === 'string' ? normalizeBinaryVersion(clientVersion) : null;
+  const current = normalizeBinaryVersion(currentCodexVersion);
+  if (!cacheVersion || (current && !isBinaryVersionNotOlder(cacheVersion, current))) return true;
+  const fetched = typeof fetchedAt === 'string' ? Date.parse(fetchedAt) : Number.NaN;
+  return !Number.isFinite(fetched) || now - fetched > CODEX_MODELS_CACHE_MAX_AGE_MS;
+}
+
+/** Cindy 自管 Codex home 的 models_cache 是否过期；读不到也按过期处理，交给补拉判定。 */
+export async function isDesktopCodexModelsCacheStale(currentCodexVersion: string): Promise<boolean> {
+  try {
+    const raw: unknown = JSON.parse(
+      await fsp.readFile(path.join(desktopCodexHome(), 'models_cache.json'), 'utf-8'),
+    );
+    return isCodexModelsCacheStale(raw, currentCodexVersion);
+  } catch {
+    return true;
   }
 }
 

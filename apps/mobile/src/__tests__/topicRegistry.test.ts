@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { botGroupViewTopic } from '@cindy/device-link';
 import {
   DeviceLinkTopicRegistry,
   markHeldRemoteTopicsSubscribed,
@@ -19,6 +20,17 @@ describe('DeviceLinkTopicRegistry', () => {
     expect(registry.snapshot()).toEqual([
       { deviceId: 'dev-1', openLink: true, topics: ['session:s1', 'sessions'] },
     ]);
+  });
+
+  it('replays a focused group view on reconnect and drops it independently of session topics', () => {
+    const registry = new DeviceLinkTopicRegistry();
+    const list = botGroupViewTopic();
+    const room = botGroupViewTopic('33333333-3333-4333-8333-333333333333');
+    registry.trackSubscribe('list', 'host', ['sessions', list]);
+    registry.trackSubscribe('room', 'host', [room, botGroupViewTopic('invalid-id')]);
+    expect(registry.snapshotDevice('host')?.topics).toEqual([list, room, 'sessions']);
+    expect(registry.untrackSubscribe('room', 'host', [room])).toEqual([room]);
+    expect(registry.snapshotDevice('host')?.topics).toEqual([list, 'sessions']);
   });
 
   it('builds one peer recovery plan without reading neighboring peers', () => {

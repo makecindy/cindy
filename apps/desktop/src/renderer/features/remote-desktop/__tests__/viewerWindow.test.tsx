@@ -20,6 +20,9 @@ const lifecycle = vi.hoisted(() => ({
   fitDisplay: vi.fn(async () => {}),
   restoreDisplay: vi.fn(async () => {}),
   resolution: vi.fn(async () => {}),
+  settings: vi.fn(),
+  connectionRoute: vi.fn(),
+  preference: vi.fn(),
   clipboard: vi.fn(async (_action: 'copy' | 'paste') => {}),
   update: null as ((state: ViewerSnapshot) => void) | null,
 }));
@@ -46,6 +49,9 @@ vi.mock('../viewerController', async (importOriginal) => ({
     fitDisplay = lifecycle.fitDisplay;
     restoreDisplay = lifecycle.restoreDisplay;
     resolution = lifecycle.resolution;
+    settings = lifecycle.settings;
+    connectionRoute = lifecycle.connectionRoute;
+    preference = lifecycle.preference;
     clipboard = lifecycle.clipboard;
     close = () => this._api.close(1);
   },
@@ -93,15 +99,19 @@ it.each(clipboardNotices)('shows %s briefly without retry', async (notice) => {
     transport: 'direct',
     latency: null,
     receiveRate: null,
+    videoQuality: null,
     settings: { fps: 30, quality: 'auto', audio: false },
     caps: null,
     preferences: {
       audio: true,
+      idleTimeoutMinutes: 5,
       privacyScreen: false,
       hostMute: false,
       clipboardSync: true,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice, clipboardProgress: null },
     credential: null,
     credentialBusy: false,
@@ -206,13 +216,17 @@ it('confirms toolbar and native exits, keeps cancellation connected, and discard
     ready: true,
     preferences: {
       audio: true,
+      idleTimeoutMinutes: 5,
       privacyScreen: false,
       hostMute: false,
       clipboardSync: false,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
+    videoQuality: null,
     closing: false,
     credential: null,
     credentialBusy: false,
@@ -288,13 +302,17 @@ it('hides view-only controls and enables desktop actions only after control is c
   const state: ViewerSnapshot = {
     preferences: {
       audio: true,
+      idleTimeoutMinutes: 5,
       privacyScreen: false,
       hostMute: false,
       clipboardSync: false,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
+    videoQuality: null,
     closing: false,
     credential: null,
     credentialBusy: false,
@@ -424,11 +442,18 @@ it('hides view-only controls and enables desktop actions only after control is c
   expect(lifecycle.disposed).not.toHaveBeenCalled();
 });
 
+// Unit (§3.2): an already-connected viewer with no override used to cover the
+// picture. Toggling must change only that layer; measured FPS is not configured
+// FPS, and a JPEG snapshot has no measured FPS or packet loss.
 it.each([
-  ['direct', '电脑直连'],
-  ['relay', '服务器视频中转'],
-  ['screenshots', '服务器截图中转'],
-] as const)('shows %s beside control status in the toolbar', async (transport, label) => {
+  ['direct', '电脑直连', false, true],
+  ['relay', '服务器视频中转', true, false],
+  ['screenshots', '服务器截图中转', true, false],
+] as const)('toggles the picture overlay for %s without changing the panel or session', async (transport, label, isFullscreen, controlling) => {
+  const storageKey = 'remoteDesktop.viewer.showConnectionInfo';
+  onTestFinished(() => localStorage.removeItem(storageKey));
+  if (transport === 'relay') localStorage.setItem(storageKey, 'invalid');
+  fullscreen.value = isFullscreen;
   await i18n.changeLanguage('zh-CN');
   Object.assign(window, {
     electronAPI: {
@@ -439,6 +464,7 @@ it.each([
         state: async () => ({ generation: 1 }),
         rendererReady: async () => {},
         presentationReady: async () => {},
+        inputFocus: async () => {},
       },
     },
   });
@@ -447,13 +473,17 @@ it.each([
     lifecycle.update?.({
       preferences: {
         audio: true,
+        idleTimeoutMinutes: 5,
         privacyScreen: false,
         hostMute: false,
         clipboardSync: false,
         lockOnExit: false,
+        connectionRoute: 'auto',
       },
+      turnAvailable: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
-      receiveRate: null,
+      receiveRate: 142_000,
+      videoQuality: transport === 'screenshots' ? null : { decodedFps: 1.4, packetLossPercent: 0.4 },
       closing: false,
       credential: null,
       credentialBusy: false,
@@ -461,20 +491,55 @@ it.each([
       fittedDisplay: null,
       target: null,
       ready: true,
-      controlling: true,
+      controlling,
       controlPending: false,
       status: 'live',
       error: null,
       caps: null,
       displayId: 'one',
       transport,
-      latency: null,
+      latency: 12,
       settings: { fps: 30, quality: 'auto', audio: false },
     }),
   );
   const toolbar = within(view.container.querySelector('header')!);
-  expect(toolbar.getByText('正在控制')).toBeDefined();
+  const overlay = () => view.container.querySelector<HTMLElement>('.remote-viewer-network-overlay');
+  const display = toolbar.getByRole('button', { name: '影音' });
+  const checkConnectionText = (surface: HTMLElement | null) => {
+    const text = surface?.textContent?.replace(/\s+/g, ' ');
+    expect(text).toContain(`${label} · 142 KB/s · 12 ms`);
+    if (transport === 'screenshots') expect(text).not.toMatch(/FPS|丢包/);
+    else expect(text).toContain('· 1.4 FPS · 丢包 0.4%');
+  };
+
+  if (controlling) expect(toolbar.getByText('正在控制')).toBeDefined();
   expect(toolbar.getByText(label)).toBeDefined();
+  expect(overlay()).toBeNull();
+  fireEvent.click(display);
+  const panel = screen.getByRole('dialog', { name: '影音' });
+  const toggle = within(panel).getByRole('switch', { name: '在画面上显示连接信息' });
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  checkConnectionText(panel);
+
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  expect(localStorage.getItem(storageKey)).toBe('true');
+  checkConnectionText(overlay());
+  fireEvent.keyDown(panel, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: '影音' })).toBeNull();
+  checkConnectionText(overlay());
+  expect(toolbar.getByText(label)).toBeDefined();
+
+  fireEvent.click(display);
+  const reopened = screen.getByRole('dialog', { name: '影音' });
+  fireEvent.click(within(reopened).getByRole('switch', { name: '在画面上显示连接信息' }));
+  expect(overlay()).toBeNull();
+  expect(localStorage.getItem(storageKey)).toBeNull();
+  checkConnectionText(reopened);
+  expect(lifecycle.created).toHaveBeenCalledTimes(1);
+  expect(lifecycle.disposed).not.toHaveBeenCalled();
+  expect(lifecycle.settings).not.toHaveBeenCalled();
+  expect(lifecycle.preference).not.toHaveBeenCalled();
 });
 
 it('announces an active privacy screen without a banner or toolbar setting markers', async () => {
@@ -496,13 +561,17 @@ it('announces an active privacy screen without a banner or toolbar setting marke
     lifecycle.update?.({
       preferences: {
         audio: true,
+        idleTimeoutMinutes: 5,
         privacyScreen: true,
         hostMute: false,
         clipboardSync: true,
         lockOnExit: false,
+        connectionRoute: 'auto',
       },
+      turnAvailable: null,
       safety: { privacyActive: true, notice: null, clipboardProgress: null },
       receiveRate: null,
+      videoQuality: null,
       closing: false,
       credential: null,
       credentialBusy: false,
@@ -597,6 +666,50 @@ it('reveals the fullscreen toolbar from the top edge and keeps it while macOS co
   move(200);
   expect(toolbar.hasAttribute('data-revealed')).toBe(false);
 });
+it('keeps the revealed fullscreen toolbar below the macOS menu bar and titlebar', async () => {
+  const geometry = { width: 1536, availTop: 30, screenY: 0, innerWidth: 1024 };
+  const screenSpy = vi
+    .spyOn(window, 'screen', 'get')
+    .mockImplementation(
+      () => ({ width: geometry.width, availTop: geometry.availTop }) as unknown as Screen,
+    );
+  const screenYSpy = vi.spyOn(window, 'screenY', 'get').mockImplementation(() => geometry.screenY);
+  const innerWidthSpy = vi
+    .spyOn(window, 'innerWidth', 'get')
+    .mockImplementation(() => geometry.innerWidth);
+  onTestFinished(() => {
+    screenSpy.mockRestore();
+    screenYSpy.mockRestore();
+    innerWidthSpy.mockRestore();
+  });
+  fullscreen.value = true;
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+        close: async () => {},
+      },
+    },
+  });
+  const { container } = render(<RemoteDesktopViewerWindow />);
+  await act(async () => {});
+  const toolbar = container.querySelector<HTMLElement>('.remote-viewer-toolbar')!;
+  const inset = () => toolbar.style.getPropertyValue('--remote-viewer-system-inset');
+  // (30pt menu bar + 32pt titlebar) at 150% zoom.
+  expect(inset()).toBe('42px');
+  // A notched display starts fullscreen content below its menu bar.
+  geometry.screenY = 38;
+  geometry.availTop = 38;
+  geometry.innerWidth = 1536;
+  fireEvent(window, new Event('resize'));
+  expect(inset()).toBe('32px');
+});
 it('releases shortcut capture when the picture input loses focus programmatically', async () => {
   const inputFocus = vi.fn(async () => {});
   Object.assign(window, {
@@ -675,13 +788,17 @@ it('splits display size into a ratio choice and recommended resolutions for this
     ready: true,
     preferences: {
       audio: false,
+      idleTimeoutMinutes: 5,
       privacyScreen: false,
       hostMute: false,
       clipboardSync: false,
       lockOnExit: false,
+      connectionRoute: 'auto',
     },
+    turnAvailable: null,
     safety: { privacyActive: false, notice: null, clipboardProgress: null },
     receiveRate: null,
+    videoQuality: null,
     closing: false,
     credential: null,
     credentialBusy: false,
@@ -772,13 +889,17 @@ it('explains why a manual clipboard transfer failed and clears it on the next at
     lifecycle.update?.({
       preferences: {
         audio: true,
+        idleTimeoutMinutes: 5,
         privacyScreen: false,
         hostMute: false,
         clipboardSync: false,
         lockOnExit: false,
+        connectionRoute: 'auto',
       },
+      turnAvailable: null,
       safety: { privacyActive: false, notice: null, clipboardProgress: null },
       receiveRate: null,
+      videoQuality: null,
       closing: false,
       credential: null,
       credentialBusy: false,
@@ -831,4 +952,71 @@ it('explains why a manual clipboard transfer failed and clears it on the next at
   lifecycle.clipboard.mockRejectedValueOnce(new Error('DESKTOP_STOPPED'));
   await act(async () => fireEvent.click(paste));
   expect(screen.queryByText(i18n.t('remoteDesktop.viewer.clipboardPasteFailed'))).toBeNull();
+});
+
+// Unit (§3.2): the Display & Sound panel exposes the connection route switch and surfaces
+// the no-relay fallback hint when the user chose relay without TURN available.
+it('switches connection route from Display & Sound and explains when relay has no TURN server', async () => {
+  await i18n.changeLanguage('zh-CN');
+  Object.assign(window, {
+    electronAPI: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  const base: ViewerSnapshot = {
+    preferences: {
+      audio: true,
+      idleTimeoutMinutes: 5,
+      privacyScreen: false,
+      hostMute: false,
+      clipboardSync: false,
+      lockOnExit: false,
+      connectionRoute: 'auto',
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+    target: { deviceId: 'host', name: 'Mac' },
+    ready: true,
+    controlling: false,
+    controlPending: false,
+    status: 'live',
+    error: null,
+    displayId: 'one',
+    transport: 'direct',
+    latency: null,
+    settings: { fps: 30, quality: 'auto', audio: false },
+    caps: null,
+  };
+  await act(async () => lifecycle.update?.(base));
+  fireEvent.click(screen.getByRole('button', { name: '影音' }));
+  const panel = within(screen.getByRole('dialog', { name: '影音' }));
+  expect(panel.getByText(i18n.t('remoteDesktop.viewer.connectionRouteHint'))).toBeDefined();
+  fireEvent.click(panel.getByRole('radio', { name: i18n.t('remoteDesktop.viewer.routeRelay') }));
+  expect(lifecycle.connectionRoute).toHaveBeenCalledExactlyOnceWith('relay');
+  await act(async () =>
+    lifecycle.update?.({
+      ...base,
+      preferences: { ...base.preferences, connectionRoute: 'relay' },
+      turnAvailable: false,
+    }),
+  );
+  expect(
+    panel.getByText(i18n.t('remoteDesktop.viewer.connectionRouteRelayUnavailable')),
+  ).toBeDefined();
 });

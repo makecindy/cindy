@@ -1,8 +1,18 @@
-import { CodexResetAutoUseControl } from './CodexResetAutoUseControl';
-import { TaskTagLabels, TaskTagsPanel } from './TaskTags';
-import { TaskTagsSheet, useTaskTagsSheet } from './TaskTagsSheet';
-import type { OpenAiAccountProvider } from './sessionControls';
-import { formatQuotaResetCountdown } from './sessionUsagePresentation';
+import { useRemoteProjectAliases } from './remoteProjectAliases';
+import { ProjectSettingsSheet } from "./ProjectSettingsSheet";
+import { resolveProjectNotificationsMuted } from "@cindy/maker-shared/project-alias-sync";
+import { sessionProjectDirectory } from "@cindy/maker-shared/worktree-paths";
+import {
+  sessionAllowsProjectMove,
+  useSessionProjectMoveSheet,
+} from "./SessionProjectMoveSheet";
+import { SessionPrLinks } from "./SessionPrLinks";
+import { SessionMenuPrLinks } from "./SessionMenuPrLinks";
+import { CodexResetAutoUseControl } from "./CodexResetAutoUseControl";
+import { TaskTagLabels, TaskTagsPanel } from "./TaskTags";
+import { TaskTagsSheet, useTaskTagsSheet } from "./TaskTagsSheet";
+import type { OpenAiAccountProvider } from "./sessionControls";
+import { formatQuotaResetCountdown } from "./sessionUsagePresentation";
 /**
  * SessionMenuSheet —— 会话右上角「…」菜单浮窗(取代旧三 tab 的会话设置面板)。
  *
@@ -23,8 +33,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   Archive,
   ArchiveRestore,
+  CirclePause,
   Copy,
+  Folder,
   Link2,
+  List,
   LogOut,
   Pencil,
   Pin,
@@ -34,6 +47,7 @@ import {
   MessageSquarePlus,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react-native';
 import {
   ActivityIndicator,
@@ -58,6 +72,7 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { computeContextSheetSnapHeights, type ContextSheetSnap } from '@/session/contextSheetModel';
 import { writeClipboardText } from '@/session/messageActions';
 import { normalizeExtraDirs } from '@/session/newSession';
+import { pluginEngineModelName, usePluginEngineFor } from '@/session/pluginEngines';
 import {
   nextCodexBucketStaleAtMs,
   resolveCodexBucketTable,
@@ -75,6 +90,7 @@ import {
 } from '@/session/useSessionMenuUsage';
 import { useSessionMenuContextUsage } from '@/session/useSessionMenuContextUsage';
 import { SessionUsageSummary } from '@/session/SessionUsageSummary';
+import { useSessionMixedBalance } from '@/session/useSessionMixedBalance';
 import {
   addSessionExtraDir,
   aiRenameFailureText,
@@ -91,6 +107,8 @@ import {
 } from '@/session/sessionMenu';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
+import { useQuestionFilterPreference, setQuestionFilterPreference } from "./questionFilterPreference";
+import { MyQuestionsList, MyQuestionsCount, type MyQuestionsMenu } from "./MyQuestionsList";
 import { SessionDetailsNative, SessionDetailsNativeActions } from './SessionDetailsNative';
 import type { RemoteSession } from '@/session/types';
 import { iconSize, iconStroke, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -110,6 +128,8 @@ export interface SessionExtraDirBrowserState {
 }
 
 export interface SessionMenuWorkerActions {
+  /** 非空闲 Worker 可置为空闲(停止当前轮次或清除完成/出错态，保留对话记录)。 */
+  onIdle?: (onConfirmed: () => void) => void;
   /**
    * 查不到自身记录时为 undefined。确认弹窗在详情面板仍展开时弹出(iOS 原生 sheet 正在收起时
    * 弹 Alert 会丢),确认后由 onConfirmed 收起面板。
@@ -117,14 +137,29 @@ export interface SessionMenuWorkerActions {
   onArchive?: (onConfirmed: () => void) => void;
 }
 
+/** One entry of the menu's 「打开」 section, in the order of the task page header. */
+export interface SessionMenuOpenEntry {
+  id: string;
+  label: string;
+  icon: MenuIcon;
+  disabled?: boolean;
+  onPress(): void;
+}
+
 export interface SessionMenuSheetProps {
+  /** 「打开」分区:远程桌面、电脑侧边栏里手机能打开的入口(如模拟器)与文件。 */
+  openEntries?: SessionMenuOpenEntry[];
   tagDeviceId?: string;
   providerName?: string;
   /** 当前模型在模型目录里的用户可读展示名(用量卡显示;缺席时卡片自行兜底)。 */
   modelLabel?: string | null;
   messageOnly?: boolean;
   onOpenSearch?: () => void;
+  myQuestions?: MyQuestionsMenu;
   onOpenSideChats?: () => void;
+  /** 关闭当前未提升的侧边追问（含本地未落库草稿）；确认弹窗在面板仍展开时弹出，确认后由 onConfirmed 收起面板。 */
+  onCloseSideChat?: (onConfirmed: () => void) => void;
+  sideChatClosing?: boolean;
   accountProvider?: OpenAiAccountProvider;
   usageReader: SessionMenuUsageReader & Pick<MobileMakerTransport, 'getContextUsage'>;
   /**
@@ -180,12 +215,16 @@ export interface SessionMenuSheetProps {
 }
 
 export function SessionMenuSheet({
+  openEntries,
   tagDeviceId,
   providerName,
   modelLabel,
   messageOnly = false,
   onOpenSearch,
+  myQuestions,
   onOpenSideChats,
+  onCloseSideChat,
+  sideChatClosing = false,
   usageReader,
   accountUsageReader = usageReader,
   accountProvider,
@@ -223,13 +262,28 @@ export function SessionMenuSheet({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
+  const projectMove = useSessionProjectMoveSheet();
+  const pendingProjectSettings = useRef(false);
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const pendingArchiveRef = useRef<(() => void) | null>(null);
   const handleClosed = useCallback(() => {
     const archive = pendingArchiveRef.current;
     pendingArchiveRef.current = null;
     onClosed?.();
+    projectMove.parentClosed();
+    if (pendingProjectSettings.current) {
+      pendingProjectSettings.current = false;
+      setProjectSettingsOpen(true);
+    }
     archive?.();
-  }, [onClosed]);
+  }, [onClosed, projectMove.parentClosed]);
+  const pluginEngine = usePluginEngineFor(
+    session.deviceLinkDeviceId,
+    session.agentKind === 'acp' ? session.providerId : null,
+    session.agentKind === 'acp' ? session.agentDeviceId : null,
+  );
+  const effectiveProviderName = providerName?.trim() || pluginEngine?.name;
+  const effectiveModelLabel = modelLabel ?? pluginEngineModelName(pluginEngine, session.model) ?? null;
   const menuUsage = useSessionMenuUsage(
     session,
     usageReader,
@@ -237,11 +291,19 @@ export function SessionMenuSheet({
     codexRateLimits,
     accountProvider,
     accountUsageReader,
+    effectiveModelLabel,
   );
+  // 任务选的是路由或有几个账号的供应商时，用量写它一共剩多少(与模型选择器同一份算法)。
+  const mixedBalance = useSessionMixedBalance(session, visible && !messageOnly, {
+    remoteProvider: (provider) => t('models.unified.remoteProvider', { provider, device: t('models.modelGroups.anotherDevice') }),
+    account: (index) => t('models.unified.accountFallback', { index }),
+  });
   const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
 
   // 'rename' 只是打开位置(落在一级菜单的重命名编辑态),视图本身仍是 menu / info 两级。
+  const [currentQuestionIds, setCurrentQuestionIds] = useState<{ all?: string; mine?: string }>({});
+  const preferMine = useQuestionFilterPreference();
   const [view, setView] = useState<SessionMenuView>(initialView === 'info' ? 'info' : 'menu');
   const [opening, setOpening] = useState({ visible, initialView });
   // Reset before effects: reopening the primary menu must not inspect the old info view.
@@ -390,7 +452,8 @@ export function SessionMenuSheet({
       onClose();
       return;
     }
-    backToMenu();
+    if (view === 'questions') setView('menu');
+    else backToMenu();
   }, [view, onClose, backToMenu]);
 
   const markCopied = useCallback((key: string) => {
@@ -412,7 +475,7 @@ export function SessionMenuSheet({
     return base;
   }, [copiedKey, t]);
 
-  const header = buildSessionMenuHeader(session);
+  const header = buildSessionMenuHeader(session, pluginEngine?.name);
   const actions = buildSessionMenuActions({
     archived: session.status === 'archived',
     pinned: !!session.pinnedAt,
@@ -589,15 +652,44 @@ export function SessionMenuSheet({
   const workspace = buildSessionInfoWorkspace(session);
   const sharedGuest = isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   // 协同 Worker 任务:只保留与 Worker 相关的入口(见 SessionMenuWorkerActions)。
-  const workerMode = !messageOnly && session.orcaRole === 'worker';
-  const showExtraDirs = !sharedGuest && !workerMode && sessionInfoShowsExtraDirs(session);
+  const workerMode = !messageOnly && session.orcaRole === "worker";
+  const projectDirectory =
+    session.workspaceKind === "project"
+      ? sessionProjectDirectory(session)
+      : null;
+  const projectInfo = useRemoteProjectAliases().get(tagDeviceId ?? "");
+  const projectHostKeyForMute = projectDirectory
+    ? session.remoteHostId
+      ? `remote:${encodeURIComponent(session.remoteHostId)}:${projectDirectory}`
+      : `local:${projectDirectory}`
+    : null;
+  const projectNotificationsMuted = resolveProjectNotificationsMuted(
+    projectInfo,
+    projectHostKeyForMute,
+  );
+  const projectSettingsAvailable =
+    (projectInfo?.settingsVersion ?? 0) >= 6 &&
+    !!projectDirectory &&
+    !!tagDeviceId &&
+    !sharedGuest &&
+    !workerMode &&
+    !messageOnly;
+  const showExtraDirs =
+    !sharedGuest && !workerMode && sessionInfoShowsExtraDirs(session);
 
   // 协同 Worker 的生命周期只能经所属 Lead 的协同面板(归档 Worker / 结束协同)走 Orca 服务;
   // 通用归档 / 删除会绕过团队状态与焦点收尾。桌面同样不给 Worker 这两个入口。
   const lifecycleHidden = sharedGuest || session.orcaRole === 'worker';
+  // 未提升的侧边追问提供专门的「关闭侧边追问」入口（与桌面关闭标签同协议）；
+  // 通用「归档」不会将其从主任务追问列表移除，仅对历史已归档追问保留「取消归档」。
+  const sideChatCloseMode = !messageOnly
+    && !lifecycleHidden
+    && session.source === 'side-chat'
+    && !session.sideChatPromoted
+    && !!onCloseSideChat;
   const mainActions = messageOnly ? [] : actions.filter((action) => sharedGuest ? action.id === 'copyLink' : action.id !== 'delete' && action.id !== 'archive');
   const listedActions = workerMode ? [] : mainActions;
-  const deleteAction = messageOnly ? undefined : lifecycleHidden ? undefined : actions.find((action) => action.id === 'delete');
+  const deleteAction = messageOnly ? undefined : lifecycleHidden || sideChatCloseMode ? undefined : actions.find((action) => action.id === 'delete');
 
   const confirmCodexReset = useCallback(() => {
     if (!resetSummary?.canReset || codexResetBusy) return;
@@ -617,6 +709,15 @@ export function SessionMenuSheet({
   }, [codexRateLimits, codexResetBusy, onResetCodexRateLimits, resetSummary, t]);
 
   const tagsSheet = useTaskTagsSheet(visible, handleClosed);
+  const ownQuestions = useMemo(() => myQuestions?.questions.filter(question => question.isOwn) ?? [], [myQuestions?.questions]);
+  const questionsVisible = ownQuestions.length > 0 && session.orcaRole !== 'worker';
+  const mixedQuestions = questionsVisible && ownQuestions.length !== myQuestions?.questions.length;
+  const filteredQuestions = mixedQuestions && preferMine;
+  const visibleQuestions = filteredQuestions ? ownQuestions : myQuestions?.questions ?? [];
+  const showingQuestions = view === 'questions' && !!myQuestions;
+  const questionTitle = t('session.questions.title');
+  const questionHeader = showingQuestions ? <MyQuestionsCount count={visibleQuestions.length} mixed={mixedQuestions} filtered={filteredQuestions} onChange={setQuestionFilterPreference} /> : undefined;
+  const questionList = showingQuestions ? (scrollProps: Parameters<typeof MyQuestionsList>[0]['scrollProps']) => <MyQuestionsList key={filteredQuestions ? "mine" : "all"} model={{ ...myQuestions!, questions: visibleQuestions }} currentId={filteredQuestions ? currentQuestionIds.mine : currentQuestionIds.all} scrollProps={scrollProps} /> : undefined;
   const menuContent = (
     <View style={styles.menuBody} testID="session.menuSheetBody">
       {renaming ? (
@@ -693,7 +794,63 @@ export function SessionMenuSheet({
             </View>
                 )}
 
-          {!messageOnly ? <SessionUsageSummary modelLabel={modelLabel} providerName={providerName} session={session} usage={menuUsage} contextUsage={contextUsage} onPress={openInfo} translucent={Platform.OS === 'ios'} /> : null}
+          {(questionsVisible || (onOpenSearch && !workerMode)) ? (
+            <View style={styles.topActions}>
+              {questionsVisible ? (
+                <Pressable accessibilityRole="button"
+                  accessibilityLabel={questionTitle + ' · ' + t('session.questions.count', { count: myQuestions!.questions.length })}
+                  onPress={() => { setCurrentQuestionIds({ all: myQuestions!.current(myQuestions!.questions), mine: myQuestions!.current(ownQuestions) }); setView('questions'); }}
+                  testID="session.myQuestions.entry" style={({ pressed }) => [styles.topAction, pressed && styles.topActionPressed]}>
+                  <List size={iconSize.xl} color={colors.textPrimary} />
+                  <Text style={styles.topActionText}>{questionTitle}</Text>
+                  <Text style={styles.topActionCount}>{t('session.questions.count', { count: myQuestions!.questions.length })}</Text>
+                </Pressable>
+              ) : null}
+              {onOpenSearch && !workerMode ? (
+                <Pressable accessibilityRole="button" testID="session.detailsSearch" onPress={onOpenSearch} style={({ pressed }) => [styles.topAction, pressed && styles.topActionPressed]}>
+                  <Search size={iconSize.xl} color={colors.textPrimary} />
+                  <Text style={styles.topActionText}>{t('session.presentation.overview.actions.search.label')}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+          {!messageOnly && !workerMode && !sharedGuest && (tagDeviceId ?? session.deviceLinkDeviceId) ? (
+            <SessionMenuPrLinks
+              deviceId={(tagDeviceId ?? session.deviceLinkDeviceId)!}
+              sessionId={session.id}
+              updatedAt={session.updatedAt}
+              visible={visible && view === 'menu'}
+            />
+          ) : null}
+
+          {!messageOnly ? <SessionUsageSummary modelLabel={effectiveModelLabel} providerName={effectiveProviderName} session={session} usage={menuUsage} mixed={mixedBalance} contextUsage={contextUsage} onPress={openInfo} translucent={Platform.OS === 'ios'} /> : null}
+
+          {openEntries?.length && !workerMode ? (
+            <View testID="session.openSection">
+              <Text style={styles.openHeading}>{t('session.menu.openSection')}</Text>
+              {Platform.OS === 'ios' ? (
+                <SessionDetailsNativeActions actions={openEntries.map((entry) => ({
+                  label: entry.label,
+                  disabled: entry.disabled,
+                  testID: `session.open.${entry.id}`,
+                  onPress: entry.onPress,
+                }))} />
+              ) : (
+                <View style={styles.actionGroup}>
+                  {openEntries.map((entry) => (
+                    <MenuActionRow
+                      key={entry.id}
+                      disabled={entry.disabled}
+                      icon={entry.icon}
+                      label={entry.label}
+                      onPress={entry.onPress}
+                      testID={`session.open.${entry.id}`}
+                    />
+                  ))}
+                </View>
+              )}
+            </View>
+          ) : null}
 
           {workerMode ? (
             <WorkerMenuActions onClose={onClose} worker={worker} />
@@ -728,6 +885,16 @@ export function SessionMenuSheet({
             ))}
           </View>}
 
+          {!messageOnly && sessionAllowsProjectMove(session) ? (
+            Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
+              label: t('session.menu.moveToProject'), disabled: busy,
+              onPress: () => projectMove.open(session, onClose, tagDeviceId), testID: 'session.moveToProject',
+            }]} /> : <View style={styles.actionGroup}>
+              <MenuActionRow icon={Folder} label={t('session.menu.moveToProject')} disabled={busy}
+                onPress={() => projectMove.open(session, onClose, tagDeviceId)} testID="session.moveToProject" />
+            </View>
+          ) : null}
+
           {workerMode ? null : !messageOnly && isSharedTaskPeer(session.deviceLinkDeviceId) && onLeaveSharing ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
               label: t('sharedTask.leave'), danger: true, disabled: leavingSharing,
@@ -747,15 +914,6 @@ export function SessionMenuSheet({
             </View>
           ) : null}
 
-          {onOpenSearch && !workerMode ? (
-            Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              label: t('session.presentation.overview.actions.search.label'),
-              onPress: onOpenSearch,
-              testID: 'session.detailsSearch',
-            }]} /> : <View style={styles.actionGroup}>
-              <MenuActionRow icon={Search} label={t('session.presentation.overview.actions.search.label')} onPress={onOpenSearch} testID="session.detailsSearch" />
-            </View>
-          ) : null}
 
           {!messageOnly && !workerMode && (
             <TaskTagsPanel
@@ -770,6 +928,7 @@ export function SessionMenuSheet({
             />
           )}
           {!messageOnly && session.orcaRole !== 'worker' &&
+            !(sideChatCloseMode && session.status !== 'archived') &&
             actions
               .filter((action) => action.id === 'archive')
               .map((action) =>
@@ -797,7 +956,28 @@ export function SessionMenuSheet({
                   </View>
                 ),
               )}
-          {deleteAction ? Platform.OS === 'ios' ? (
+          {sideChatCloseMode && onCloseSideChat ? Platform.OS === 'ios' ? (
+            <SessionDetailsNativeActions
+              actions={[{
+                label: t('session.sideChat.close'),
+                testID: 'session.sideChat.close',
+                disabled: busy || sideChatClosing,
+                danger: true,
+                onPress: () => onCloseSideChat(onClose),
+              }]}
+            />
+          ) : (
+            <View style={styles.actionGroup}>
+              <MenuActionRow
+                danger
+                disabled={busy || sideChatClosing}
+                icon={X}
+                label={t('session.sideChat.close')}
+                onPress={() => onCloseSideChat(onClose)}
+                testID="session.sideChat.close"
+              />
+            </View>
+          ) : deleteAction ? Platform.OS === 'ios' ? (
               <SessionDetailsNativeActions
                 actions={[{ label: deleteAction.label, testID: deleteAction.testID, disabled: deleteAction.disabled, danger: true, onPress: () => handleAction(deleteAction) }]} />
           ) : (
@@ -819,7 +999,8 @@ export function SessionMenuSheet({
 
   const infoContent = (
     <View style={styles.infoBody} testID="session.infoSheetBody">
-      <SessionUsageSummary modelLabel={modelLabel} providerName={providerName} session={session} usage={menuUsage} contextUsage={contextUsage} detail translucent={Platform.OS === 'ios'} />
+      {!sharedGuest && (tagDeviceId ?? session.deviceLinkDeviceId) && <SessionPrLinks key={`${session.id}:${tagDeviceId ?? session.deviceLinkDeviceId}`} sessionId={session.id} deviceId={(tagDeviceId ?? session.deviceLinkDeviceId)!} readOnly={session.source === 'review'} />}
+      <SessionUsageSummary modelLabel={effectiveModelLabel} providerName={effectiveProviderName} session={session} usage={menuUsage} mixed={mixedBalance} contextUsage={contextUsage} detail translucent={Platform.OS === 'ios'} />
       <View style={styles.infoSection}>
         <View style={styles.infoSectionHeader}>
           <Text style={styles.infoSectionTitle}>{t('session.menu.usageSection')}</Text>
@@ -903,7 +1084,24 @@ export function SessionMenuSheet({
         </View>
       ) : null}
 
-      {showExtraDirs ? (
+      {projectSettingsAvailable && (
+        <View style={styles.infoSection}>
+          <MenuPillButton
+            label={
+              projectNotificationsMuted
+                ? `${t("settings.projectInfo.title")} · ${t("settings.projectInfo.mutedBadge")}`
+                : t("settings.projectInfo.title")
+            }
+            onPress={() => {
+              pendingProjectSettings.current = true;
+              onClose();
+            }}
+            testID="session.projectSettings"
+          />
+        </View>
+      )}
+      {showExtraDirs &&
+      (!projectSettingsAvailable || currentExtraDirs.length > 0) ? (
         <View style={styles.infoSection} testID="session.extraDirsSection">
           <Text style={styles.infoSectionTitle}>{t('session.menu.extraDirsSection')}</Text>
           {currentExtraDirs.length === 0 ? (
@@ -928,16 +1126,25 @@ export function SessionMenuSheet({
           {extraDirsNotice ? (
             <Text style={styles.infoCaption} testID="session.extraDirsDraftStatus">{extraDirsNotice}</Text>
           ) : null}
-          <View style={styles.infoActionRow}>
-            <MenuPillButton
-              disabled={busy || !!extraDirBrowser?.loading}
-              label={extraDirBrowser?.open ? t('session.menu.collapseRemoteDir') : t('session.menu.browseRemoteDir')}
-              onPress={onToggleExtraDirBrowser}
-              testID="session.extraDirsBrowseToggle"
-            />
-          </View>
-          {extraDirBrowser?.open ? (
-            <View style={styles.browsePanel} testID="session.extraDirsBrowsePanel">
+          {!projectSettingsAvailable && (
+            <View style={styles.infoActionRow}>
+              <MenuPillButton
+                disabled={busy || !!extraDirBrowser?.loading}
+                label={
+                  extraDirBrowser?.open
+                    ? t("session.menu.collapseRemoteDir")
+                    : t("session.menu.browseRemoteDir")
+                }
+                onPress={onToggleExtraDirBrowser}
+                testID="session.extraDirsBrowseToggle"
+              />
+            </View>
+          )}
+          {extraDirBrowser?.open && !projectSettingsAvailable ? (
+            <View
+              style={styles.browsePanel}
+              testID="session.extraDirsBrowsePanel"
+            >
               <Text
                 numberOfLines={2}
                 selectable
@@ -1020,6 +1227,25 @@ export function SessionMenuSheet({
     />
   ) : undefined;
 
+  const projectEditor =
+    projectSettingsOpen &&
+    projectSettingsAvailable &&
+    projectDirectory &&
+    tagDeviceId ? (
+      <ProjectSettingsSheet
+        key={`${tagDeviceId}:${session.id}`}
+        deviceId={tagDeviceId}
+        projectKey={
+          session.remoteHostId
+            ? `remote:${encodeURIComponent(session.remoteHostId)}:${projectDirectory}`
+            : `local:${projectDirectory}`
+        }
+        title={projectDirectory.split(/[\\/]/).pop() ?? projectDirectory}
+        directory={projectDirectory}
+        visible
+        onClose={() => setProjectSettingsOpen(false)}
+      />
+    ) : null;
   const tagEditor = tagsSheet.mounted ? (
     <TaskTagsSheet
       session={session}
@@ -1036,17 +1262,21 @@ export function SessionMenuSheet({
       <>
         <SessionDetailsNative
         visible={tagsSheet.parentVisible}
-        title={showingInfo ? t('session.menu.sessionInfo') : header.title}
+        title={showingQuestions ? questionTitle : showingInfo ? t('session.menu.sessionInfo') : header.title}
           contentPaddingTop={showingInfo ? undefined : spacing.xs}
           backLabel={t('session.menu.backToMenu')}
-          onBack={showingInfo ? () => setView('menu') : undefined}
+          onBack={showingInfo || showingQuestions ? () => setView('menu') : undefined}
         onClose={onClose}
         onClosed={tagsSheet.parentClosed}
-        footer={renameFooter}
+        footer={showingQuestions ? undefined : renameFooter}
+        pinnedTop={questionHeader}
+        renderScrollContent={questionList}
       >
-        {showingInfo ? infoContent : menuContent}
+        {showingQuestions ? null : showingInfo ? infoContent : menuContent}
       </SessionDetailsNative>
         {tagEditor}
+        {projectMove.sheet}
+        {projectEditor}
       </>
     );
   }
@@ -1065,16 +1295,20 @@ export function SessionMenuSheet({
       <SheetSurface
         bottomInset={insets.bottom}
         // 确认对统一规则:重命名编辑态的确定/取消走 footer 插槽置底(满宽纵排,确定在上取消居底)。
-        footer={renameFooter}
+        footer={showingQuestions ? undefined : renameFooter}
+        pinnedTop={questionHeader}
+        renderScrollContent={questionList}
+        onBack={showingQuestions ? () => setView("menu") : undefined}
+        backAccessibilityLabel={t("session.menu.backToMenu")}
         heights={heights}
         onClose={onClose}
         onSnapChange={setPrimarySnap}
         snap={primarySnap}
         testID="session.menuSheet"
-        title={header.title}
+        title={showingQuestions ? questionTitle : header.title}
         variant="tasksheet"
       >
-        {menuContent}
+        {showingQuestions ? null : menuContent}
       </SheetSurface>
       {!messageOnly && view === 'info' ? (
         <Animated.View
@@ -1105,6 +1339,8 @@ export function SessionMenuSheet({
       ) : null}
     </SheetModal>
       {tagEditor}
+      {projectMove.sheet}
+      {projectEditor}
     </>
   );
 }
@@ -1123,7 +1359,7 @@ function menuActionIcon(action: SessionMenuAction, session: Pick<RemoteSession, 
 }
 
 /**
- * 协同 Worker 任务的详情操作:只有归档 Worker。返回 Lead 走左上角返回与输入框上方的协同条;
+ * 协同 Worker 任务的详情操作:置为空闲(非空闲时)与归档 Worker。返回 Lead 走左上角返回与输入框上方的协同条;
  * 「焦点」只影响电脑端协同面板展开哪个 Worker,手机上不提供。
  */
 function WorkerMenuActions({
@@ -1135,31 +1371,57 @@ function WorkerMenuActions({
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const onIdle = worker?.onIdle;
   const onArchive = worker?.onArchive;
-  if (!onArchive) return null;
+  if (!onIdle && !onArchive) return null;
+  const idle = onIdle ? () => onIdle(onClose) : undefined;
   // 确认弹窗在面板仍展开时弹出,确认后由 onClose 收起(见 SessionMenuWorkerActions.onArchive)。
-  const archive = () => onArchive(onClose);
+  const archive = onArchive ? () => onArchive(onClose) : undefined;
   if (Platform.OS === 'ios') {
+    // 遵循 ios-native-design.md §4：危险操作（归档 Worker）独立成组，与常规操作（置为空闲）分离。
     return (
-      <SessionDetailsNativeActions
-        actions={[{
-          label: t('session.collab.archiveConfirm'),
-          danger: true,
-          onPress: archive,
-          testID: 'session.workerArchive',
-        }]}
-      />
+      <>
+        {idle ? (
+          <SessionDetailsNativeActions
+            actions={[{
+              label: t('session.collab.idleAction'),
+              onPress: idle,
+              testID: 'session.workerIdle',
+            }]}
+          />
+        ) : null}
+        {archive ? (
+          <SessionDetailsNativeActions
+            actions={[{
+              label: t('session.collab.archiveConfirm'),
+              danger: true,
+              onPress: archive,
+              testID: 'session.workerArchive',
+            }]}
+          />
+        ) : null}
+      </>
     );
   }
   return (
     <View style={styles.actionGroup} testID="session.workerActions">
-      <MenuActionRow
-        danger
-        icon={Archive}
-        label={t('session.collab.archiveConfirm')}
-        onPress={archive}
-        testID="session.workerArchive"
-      />
+      {idle ? (
+        <MenuActionRow
+          icon={CirclePause}
+          label={t('session.collab.idleAction')}
+          onPress={idle}
+          testID="session.workerIdle"
+        />
+      ) : null}
+      {archive ? (
+        <MenuActionRow
+          danger
+          icon={Archive}
+          label={t('session.collab.archiveConfirm')}
+          onPress={archive}
+          testID="session.workerArchive"
+        />
+      ) : null}
     </View>
   );
 }
@@ -1262,6 +1524,15 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.overlay,
     flex: 1,
   },
+  topActions: { flexDirection: 'row', gap: spacing.sm },
+  topAction: { flex: 1, minHeight: 68, backgroundColor: colors.surfaceTranslucent,
+    borderRadius: radius.container, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
+    alignItems: 'flex-start', justifyContent: 'space-between', gap: spacing.xs, padding: spacing.md },
+  topActionPressed: { backgroundColor: colors.surfaceElevated },
+  topActionText: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall,
+    fontWeight: fontWeight.medium, color: colors.textPrimary, flexShrink: 1 },
+  topActionCount: { position: "absolute", right: spacing.md, top: spacing.md, fontSize: typeScale.caption, lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.regular, color: colors.textTertiary },
   menuBody: {
     gap: spacing.md,
     paddingBottom: spacing.lg,
@@ -1360,6 +1631,14 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
       right: 0,
       top: 0,
       width: 44,
+    },
+    openHeading: {
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      paddingHorizontal: spacing.lg,
+      paddingBottom: Platform.OS === 'ios' ? 0 : spacing.xs,
+      paddingTop: spacing.md,
     },
     renameErrorText: {
       color: colors.errorText,

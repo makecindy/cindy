@@ -1,3 +1,4 @@
+import { getNewMakerWorktreeBranchPreference } from '../maker-host/newMakerWorktreeBranchPreferenceCache';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
@@ -10,78 +11,18 @@ import {
   resolveWorkerInheritedDirectory,
   type WorkerProjectProbe,
 } from '../git-context/sessionDirResolver';
-import { gitExec } from '../worktree/gitExec';
-import * as WorktreeManager from '../worktree/WorktreeManager';
-import type { WorkerProjectContext, WorkerOwnedWorktree } from '../../shared/orca-worker-project';
+import {
+  type WorkerProjectContext,
+  type WorkerWorktreeSourceSelection,
+} from '../../shared/orca-worker-project';
+
+import {
+  probeWorkerProject, resolveWorkerWorktreeSourceSelection as resolveWorktreeSourceCore,
+} from './orcaWorkerWorktreeCore.js';
+export { probeWorkerProject, getWorkerOwnedWorktree, createWorkerWorktree } from './orcaWorkerWorktreeCore.js';
 
 const log = createLogger('orca-worker-project');
-const stripEol = (value: string) => value.replace(/[\r\n]+$/, '');
 const identity = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value);
-
-export async function probeWorkerProject(
-  directory: string,
-  details = true,
-): Promise<WorkerProjectProbe> {
-  const result: WorkerProjectProbe = {
-    directory,
-    baseRepo: null as string | null,
-    branch: null as string | null,
-    exists: false,
-    dirty: false,
-    isWorktree: false,
-    worktreeName: undefined as string | undefined,
-    commonDir: null as string | null,
-    checkoutRoot: null as string | null,
-    realDirectory: null as string | null,
-  };
-  try {
-    result.exists = (await fs.stat(directory)).isDirectory();
-    if (result.exists) result.realDirectory = await fs.realpath(directory);
-  } catch {
-    return result;
-  }
-  if (!result.exists) return result;
-  try {
-    const options = { timeoutMs: 5000 };
-    const { stdout } = await gitExec(
-      ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--git-dir'],
-      directory,
-      options,
-    );
-    const [root, common, gitDir] = stripEol(stdout).split(/\r?\n/);
-    result.checkoutRoot = await fs.realpath(root);
-    result.commonDir = await fs.realpath(common);
-    result.isWorktree = identity(await fs.realpath(gitDir)) !== identity(result.commonDir);
-    if (result.isWorktree) result.worktreeName = path.basename(root);
-    // worktree list's first entry is the main checkout (also handles separate git dirs).
-    const { stdout: list } = await gitExec(
-      ['worktree', 'list', '--porcelain', '-z'],
-      directory,
-      options,
-    );
-    const first = list.split('\0').find((line) => line.startsWith('worktree '));
-    result.baseRepo = first ? first.slice(9) : root;
-    if (!details) return result;
-    const { stdout: status } = await gitExec(
-      ['status', '--porcelain=v2', '--branch', '--untracked-files=normal'],
-      directory,
-      options,
-    );
-    const lines = stripEol(status).split(/\r?\n/);
-    const oid = lines.find((line) => line.startsWith('# branch.oid '))?.slice(13);
-    const head = lines.find((line) => line.startsWith('# branch.head '))?.slice(14);
-    if (oid === '(initial)') {
-      result.headState = 'unborn';
-    } else if (oid && head) {
-      result.headState = head === '(detached)' ? 'detached' : 'branch';
-      result.branch = result.headState === 'detached' ? oid : head;
-    }
-    result.dirty = lines.some((line) => line.length > 0 && !line.startsWith('# '));
-  } catch {
-    /* Non-Git directories remain valid projects. */
-  }
-  return result;
-}
 
 // Device-local history, partitioned by the database data owner. No defaults are persisted.
 const recents = createOverrideSettingsFile<{ byOwner: Record<string, string[]> }>({
@@ -165,7 +106,7 @@ type ProjectLead = Parameters<typeof resolveWorkerInheritedDirectory>[0] & {
 };
 interface WorkerProjectContextDependencies {
   inherit(lead: ProjectLead): Promise<WorkerProjectProbe>;
-  recentDirectories(): Promise<string[]>;
+  recentDirectories(globalLimit?: number): Promise<string[]>;
   isDirectory(directory: string): Promise<boolean>;
   realpath(directory: string): Promise<string>;
 }
@@ -176,12 +117,12 @@ const contextDependencies: WorkerProjectContextDependencies = {
       infer: resolveSessionGitDirLive,
       probe: probeWorkerProject,
     }),
-  recentDirectories: async () => {
+  recentDirectories: async (globalLimit) => {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) throw new Error('DbClient not ready');
     recents.invalidateIfChanged();
     const recent = await listRecentWorkdirs(snapshot.client);
-    return [...(recents.read().byOwner[snapshot.userId] ?? []), ...recent.map((row) => row.path)];
+    return [...(recents.read().byOwner[snapshot.userId] ?? []), ...(globalLimit === undefined ? recent : recent.slice(0, globalLimit)).map((row) => row.path)];
   },
   isDirectory: async (directory) => {
     try {
@@ -196,8 +137,9 @@ const contextDependencies: WorkerProjectContextDependencies = {
 export async function readWorkerProjectContext(
   lead: ProjectLead,
   deps: WorkerProjectContextDependencies = contextDependencies,
+  remote = false,
 ): Promise<WorkerProjectContext> {
-  const [inherited, recent] = await Promise.all([deps.inherit(lead), deps.recentDirectories()]);
+  const [inherited, recent] = await Promise.all([deps.inherit(lead), deps.recentDirectories(remote ? 50 : undefined)]);
   const current = inherited.baseRepo ?? lead.workingDir ?? '';
   const aliases = [
     current,
@@ -244,85 +186,20 @@ export async function readWorkerProjectContext(
   };
 }
 
-/** Resolve the optional tool revision before reserving a slot or creating a checkout. */
+export function resolveWorkerWorktreeSourceSelection(
+  directory: string,
+  sourceBranch?: string,
+  probe: (directory: string) => Promise<WorkerProjectProbe> = probeWorkerProject,
+  leadDirectory?: string | null,
+  readPreference = getNewMakerWorktreeBranchPreference,
+): Promise<WorkerWorktreeSourceSelection> {
+  return resolveWorktreeSourceCore(directory, sourceBranch, probe, leadDirectory, readPreference);
+}
+
 export async function resolveWorkerWorktreeSource(
   directory: string,
   sourceBranch?: string,
   probe: (directory: string) => Promise<WorkerProjectProbe> = probeWorkerProject,
 ): Promise<string> {
-  if (sourceBranch !== undefined && (typeof sourceBranch !== 'string' || !sourceBranch.trim()
-    || sourceBranch.length > 1024 || sourceBranch.startsWith('-')
-    || Array.from(sourceBranch).some((character) => character.charCodeAt(0) < 32))) {
-    throw new Error('Worktree source_branch must be a valid branch or commit');
-  }
-  const info = await probe(directory);
-  if (!info.exists) throw new Error('Worker worktree directory does not exist');
-  if (!info.baseRepo) throw new Error('Worker worktree requires a Git repository');
-  if (sourceBranch !== undefined) {
-    try {
-      await gitExec(
-        ['rev-parse', '--verify', '--quiet', '--end-of-options', `${sourceBranch}^{commit}`],
-        directory,
-        { timeoutMs: 5000 },
-      );
-    } catch {
-      throw new Error('Worktree source_branch must reference an existing commit');
-    }
-    return sourceBranch;
-  }
-  if (info.headState === 'unborn' || !info.branch) {
-    throw new Error('Worker worktree requires a repository with a commit');
-  }
-  return info.branch;
-}
-
-export function getWorkerOwnedWorktree(sessionId: string): WorkerOwnedWorktree | undefined {
-  const meta = WorktreeManager.getForSession(sessionId);
-  return meta ? {path: meta.path, branch: meta.branch} : undefined;
-}
-
-export async function createWorkerWorktree(
-  sessionId: string,
-  directory: string,
-  sourceBranch: string,
-): Promise<string> {
-  const info = await probeWorkerProject(directory);
-  if (!info.baseRepo) throw new Error('Worker worktree requires a Git repository');
-  const created = await WorktreeManager.createWorktree(
-    { sessionId, baseRepo: info.baseRepo, name: '', sourceBranch },
-    { trackBackgroundCheckout: true },
-  );
-  if (!created.ok) throw new Error(`Worker worktree creation failed: ${created.error.message}`);
-  // Probe paths are realpaths, so a symlink spelling cannot change the subproject offset.
-  const relative =
-    info.checkoutRoot && info.realDirectory
-      ? path.relative(info.checkoutRoot, info.realDirectory)
-      : '';
-  if (!relative) return created.meta.path;
-
-  // Stage checkout only includes root startup files. A subproject and its rules need
-  // the full checkout; root-directory Workers keep the normal asynchronous startup.
-  await WorktreeManager.awaitBackgroundCheckout(sessionId);
-  const subproject = path.join(created.meta.path, relative);
-  try {
-    const [realRoot, realSubproject] = await Promise.all([
-      fs.realpath(created.meta.path),
-      fs.realpath(subproject),
-    ]);
-    const withinRoot = path.relative(identity(realRoot), identity(realSubproject));
-    if (
-      withinRoot &&
-      withinRoot !== '..' &&
-      !withinRoot.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(withinRoot) &&
-      (await fs.stat(realSubproject)).isDirectory()
-    )
-      return subproject;
-  } catch {
-    // The selected source branch may not contain this subproject.
-  }
-  log.warn('Worker subproject is unavailable within the new worktree; using its root', {
-    sessionId,
-  });
-  return created.meta.path;
+  return (await resolveWorkerWorktreeSourceSelection(directory, sourceBranch, probe)).sourceBranch;
 }

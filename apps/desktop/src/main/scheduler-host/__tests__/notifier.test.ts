@@ -5,7 +5,8 @@ import type { FeishuIM } from '@cindy/im';
 
 import { showDesktopSessionEvent } from '../../notificationService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device-link';
-import { DesktopNotifier } from '../notifier';
+import { DesktopNotifier } from '../notifier.desktop';
+import { getResolvedMainLocale, t } from '../../i18n.desktop';
 
 vi.mock('../../notificationService', () => ({
   showDesktopSessionEvent: vi.fn(),
@@ -15,6 +16,22 @@ vi.mock('../../notificationService', () => ({
 vi.mock('../../device-link', () => ({
   getMobileNotifyGeneration: vi.fn(() => 7),
   sendMobileSessionNotify: vi.fn(() => true),
+}));
+
+const isSessionNotificationsMutedSync = vi.fn((_sessionId: string): boolean => false);
+vi.mock('../../localDb/sessionFlagRegistry', () => ({
+  isSessionNotificationsMutedSync: (sessionId: string) => isSessionNotificationsMutedSync(sessionId),
+}));
+
+const isSessionProjectMutedSync = vi.fn((_input: { workingDir?: string | null }): boolean => false);
+vi.mock('../../projectNotificationMuteStore', () => ({
+  isSessionProjectMutedSync: (input: { workingDir?: string | null }) => isSessionProjectMutedSync(input),
+}));
+
+const boundProject = { workingDir: '/worktree', projectDir: '/repo/bound' };
+const getSessionRowSnapshot = vi.fn(async (_sessionId: string) => boundProject);
+vi.mock('../../localDb/sessionDispatchSnapshot', () => ({
+  getSessionRowSnapshot: (sessionId: string) => getSessionRowSnapshot(sessionId),
 }));
 
 const schedule = {
@@ -39,7 +56,7 @@ function createNotifier(opts?: {
   sendFeishuSessionNotification?: (sessionId: string, text: string) => Promise<void>;
   sendMarkdownText?: ReturnType<typeof vi.fn>;
   shouldNotifyDesktop?: () => boolean;
-  isAgentIslandEnabled?: () => boolean;
+  isRunAlertShownElsewhere?: () => boolean;
   publishMarkdown?: ReturnType<typeof vi.fn>;
 }): {
   notifier: DesktopNotifier;
@@ -60,7 +77,7 @@ function createNotifier(opts?: {
     } as unknown as FeishuIM,
     logger: { warn },
     shouldNotifyDesktop: opts?.shouldNotifyDesktop ?? (() => true),
-    isAgentIslandEnabled: opts?.isAgentIslandEnabled ?? (() => false),
+    isRunAlertShownElsewhere: opts?.isRunAlertShownElsewhere ?? (() => false),
     wecomGroupPublisher: { publishMarkdown },
   });
   return { notifier, sendMarkdownText, warn, publishMarkdown };
@@ -69,6 +86,79 @@ function createNotifier(opts?: {
 describe('DesktopNotifier desktop status mapping', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    isSessionNotificationsMutedSync.mockReset().mockReturnValue(false);
+    isSessionProjectMutedSync.mockReset().mockReturnValue(false);
+  });
+
+  it.each([undefined, '/repo/old'])('绑定任务以当前项目判断免打扰，而非调度目录 %s', async (workingDir) => {
+    isSessionProjectMutedSync.mockImplementation(input => input === boundProject);
+    const { notifier, sendMarkdownText, publishMarkdown } = createNotifier();
+    const projectSchedule = {
+      ...schedule,
+      targetSessionId: 'session-1',
+      workingDir,
+      notify: { desktop: true, feishu: true, wecomGroup: true },
+    };
+
+    await notifier.notify(projectSchedule, run('success'));
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(getSessionRowSnapshot).toHaveBeenCalledWith('session-1');
+    expect(publishMarkdown).toHaveBeenCalledOnce();
+
+    vi.clearAllMocks();
+    await notifier.notify(projectSchedule, { ...run('success'), completionNotificationRequested: true });
+    expect(getSessionRowSnapshot).not.toHaveBeenCalled();
+    expect(showDesktopSessionEvent).toHaveBeenCalledOnce();
+    expect(sendMarkdownText).toHaveBeenCalledOnce();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'done' }));
+
+    vi.clearAllMocks();
+    await notifier.notify(projectSchedule, { ...run('failed'), errorMsg: '任务失败' });
+    expect(getSessionRowSnapshot).not.toHaveBeenCalled();
+    expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), {
+      sessionId: 'session-1',
+      title: '每日检查',
+      kind: 'error',
+    });
+    expect(sendMarkdownText).toHaveBeenCalledOnce();
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'error', detail: '任务失败' }),
+    );
+  });
+
+  it('无关联任务的运行按调度目录判断项目免打扰', async () => {
+    isSessionProjectMutedSync.mockReturnValue(true);
+    const { notifier, sendMarkdownText, publishMarkdown } = createNotifier();
+    const projectSchedule = {
+      ...schedule,
+      workingDir: '/repo/muted',
+      notify: { desktop: true, feishu: true, wecomGroup: true },
+    } as Schedule;
+
+    await notifier.notify(projectSchedule, { ...run('success'), sessionId: undefined });
+    expect(getSessionRowSnapshot).not.toHaveBeenCalled();
+    expect(isSessionProjectMutedSync).toHaveBeenCalledWith({ workingDir: '/repo/muted' });
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+    expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+    expect(publishMarkdown).toHaveBeenCalledTimes(1);
+  });
+
+  it('「消息免打扰」任务只断个人提醒，共享群通知照旧', async () => {
+    isSessionNotificationsMutedSync.mockReturnValue(true);
+    const { notifier, sendMarkdownText, publishMarkdown } = createNotifier();
+
+    await notifier.notify(
+      { ...schedule, notify: { desktop: true, feishu: true, wecomGroup: true } } as Schedule,
+      run('success'),
+    );
+
+    expect(isSessionNotificationsMutedSync).toHaveBeenCalledWith('session-1');
+    expect(showDesktopSessionEvent).not.toHaveBeenCalled();
+    expect(sendMarkdownText).not.toHaveBeenCalled();
+    expect(publishMarkdown).toHaveBeenCalled();
   });
 
   it('maps a successful run to done', async () => {
@@ -98,6 +188,9 @@ describe('DesktopNotifier desktop status mapping', () => {
     },
   );
 
+  // 测试价值：生产入口 ScheduleNotifier.notify 需把已配置的单次 run 通知送入手机出口；
+  // Bug #10944；此前只断言手机发送发生，未验证携带独立 run 身份及 attention 豁免；
+  // 最小失败输入为 run.id=run-1 且桌面全局 toast 关闭；tier=unit；单独运行 2.60s。
   it('does not show a scheduler toast when the shared desktop gate is closed', async () => {
     const { notifier } = createNotifier({ shouldNotifyDesktop: () => false });
 
@@ -111,6 +204,8 @@ describe('DesktopNotifier desktop status mapping', () => {
       kind: 'done',
       // notify() 入口(任何 await 之前)捕获的链路代次,原样透传
       generation: 7,
+      eventId: 'schedule-run:run-1',
+      attentionExempt: true,
     });
   });
 
@@ -123,7 +218,7 @@ describe('DesktopNotifier desktop status mapping', () => {
   });
 
   it('lets Agent Island replace a desktop notification for a session-bound run', async () => {
-    const { notifier } = createNotifier({ isAgentIslandEnabled: () => true });
+    const { notifier } = createNotifier({ isRunAlertShownElsewhere: () => true });
 
     await notifier.notify(schedule, run('failed'));
 
@@ -131,7 +226,7 @@ describe('DesktopNotifier desktop status mapping', () => {
   });
 
   it('keeps a desktop error notification when Agent Island cannot represent the failed run', async () => {
-    const { notifier } = createNotifier({ isAgentIslandEnabled: () => true });
+    const { notifier } = createNotifier({ isRunAlertShownElsewhere: () => true });
 
     await notifier.notify(schedule, { ...run('failed'), sessionId: undefined });
 
@@ -145,7 +240,7 @@ describe('DesktopNotifier desktop status mapping', () => {
   it.each(['success', 'aborted', 'interrupted'] as const)(
     'does not bypass Agent Island for a sessionless %s run',
     async (status) => {
-      const { notifier } = createNotifier({ isAgentIslandEnabled: () => true });
+      const { notifier } = createNotifier({ isRunAlertShownElsewhere: () => true });
 
       await notifier.notify(schedule, { ...run(status), sessionId: undefined });
 
@@ -300,12 +395,49 @@ it('still reports a failure if its dedup history cannot be read', async () => {
 });
 
 
-it('does not notify a replacement account after the failure history read crosses logout', async () => {
+it.each(['failed', 'success'] as const)('does not notify a replacement account after a %s run lookup crosses logout', async status => {
   vi.clearAllMocks();
   vi.mocked(getMobileNotifyGeneration).mockReturnValueOnce(7).mockReturnValueOnce(8);
   const { notifier, sendMarkdownText } = createNotifier({ hasUnrecoveredMatchingFailure: async () => false });
-  await notifier.notify({ ...schedule, silentWhenIdle: true, notify: { desktop: true, feishu: true } }, run('failed'));
+  await notifier.notify({ ...schedule, silentWhenIdle: true, notify: { desktop: true, feishu: true } }, run(status));
   expect(showDesktopSessionEvent).not.toHaveBeenCalled();
   expect(sendMarkdownText).not.toHaveBeenCalled();
   expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+});
+
+it('includes a localized subscription-limit failure reason in the desktop OS notification body', async () => {
+  vi.clearAllMocks();
+  const futureReset = Date.now() + 86_400_000;
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    { ...schedule, notify: { desktop: true, feishu: false } },
+    {
+      ...run('failed'),
+      errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=${futureReset}`,
+    },
+  );
+  expect(showDesktopSessionEvent).toHaveBeenCalledWith(
+    expect.any(Function),
+    expect.objectContaining({
+      title: schedule.name,
+      kind: 'error',
+      body: expect.any(String),
+    }),
+  );
+  const payload = vi.mocked(showDesktopSessionEvent).mock.calls[0]?.[1];
+  expect(payload?.body?.trim().length).toBeGreaterThan(0);
+  expect(payload?.body).not.toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
+});
+
+it('names a plugin-engine refusal instead of a model outage in the desktop OS notification body', async () => {
+  vi.clearAllMocks();
+  const { notifier } = createNotifier();
+  await notifier.notify(
+    { ...schedule, notify: { desktop: true, feishu: false } },
+    { ...run('failed'), errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+  );
+  const payload = vi.mocked(showDesktopSessionEvent).mock.calls[0]?.[1];
+  expect(payload?.body).toBe(
+    t('ccAgent.sidebar.inbox.health.automationPluginEngineDesc', getResolvedMainLocale()),
+  );
 });

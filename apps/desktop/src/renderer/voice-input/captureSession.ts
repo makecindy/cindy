@@ -9,7 +9,7 @@ import {
   type PcmChunk,
 } from './WebMicAudioEngine';
 import { createVoiceInputAudioProfile } from './audioProfile';
-import { hasPcmSound } from '@cindy/voice-input-core';
+import { RecordingSoundDetector } from '@cindy/voice-input-core';
 import type { VoiceInputStartupTimeline } from './startupTimeline';
 
 const log = createLogger('voice-input-capture');
@@ -54,8 +54,14 @@ type VoiceInputCaptureSessionOptions = {
   isCurrentEngine?: (engine: WebMicAudioEngine) => boolean;
   /** Fires once after the first PCM frame has been retained locally. */
   onCaptureReady?: () => void;
+  onSoundEvidenceAvailable?: (hasSound: () => boolean) => void;
   /** Fires once when captured PCM contains sound, even before cloud startup. */
   onSoundDetected?: () => void;
+  /** Fires for every captured 16 kHz PCM frame, including frames buffered before start IPC settles. */
+  onPcmCaptured?: (pcm16k: ArrayBuffer) => void;
+  /** True while speaker-to-mic bleed from the start cue may reach the mic. */
+  isInStartCueEchoWindow?: () => boolean;
+  onSamples?: (pcm: ArrayBuffer) => void;
   timeline?: VoiceInputStartupTimeline;
   appendAudioChunk: (chunk: PcmChunk) => void;
   onInterrupted: (message: string) => void;
@@ -65,6 +71,11 @@ type VoiceInputCaptureSessionOptions = {
   formatStartError: (error: unknown) => string;
   elapsedMs?: () => number;
 };
+
+function hasNonZeroSample(pcm: ArrayBuffer): boolean {
+  if (pcm.byteLength % 2 !== 0) return true;
+  return new Int16Array(pcm).some((sample) => sample !== 0);
+}
 
 function message(label: string, text: string): string {
   return label ? `${label} ${text}` : text;
@@ -76,8 +87,11 @@ export async function startVoiceInputCaptureSession(
   const pendingChunks: PcmChunk[] = [];
   let pendingOverflowWarnedAt = 0;
   let firstChunkLogged = false;
+  let nonSilentChunkLogged = false;
   let captureReady = false;
   let soundDetected = false;
+  const soundDetector = new RecordingSoundDetector();
+  options.onSoundEvidenceAvailable?.(() => soundDetector.hasSound);
   let engine: WebMicAudioEngine;
 
   const createEngine = (deviceId?: string): WebMicAudioEngine => {
@@ -92,13 +106,30 @@ export async function startVoiceInputCaptureSession(
     next.onPcm16k((chunk) => {
       if (options.isCurrentEngine && !options.isCurrentEngine(next)) return;
       if (chunk.pcm16k.byteLength === 0) return;
-      if (!soundDetected && hasPcmSound(chunk.pcm16k)) {
+      options.onPcmCaptured?.(chunk.pcm16k);
+      options.onSamples?.(chunk.pcm16k);
+      const inCueEchoWindow = options.isInStartCueEchoWindow?.() === true;
+      const outgoingChunk: PcmChunk = inCueEchoWindow
+        ? { ...chunk, trace: { ...chunk.trace, startCueEchoWindow: true } }
+        : chunk;
+      if (!soundDetected && soundDetector.append(chunk.pcm16k, {
+        durationMs: chunk.trace.durationMs,
+        sampleRate: chunk.trace.sampleRate,
+        startCueEchoWindow: inCueEchoWindow,
+      })) {
         soundDetected = true;
         options.onSoundDetected?.();
       }
       if (!firstChunkLogged) {
         firstChunkLogged = true;
         options.timeline?.mark('first_pcm');
+      }
+      // A microphone can hand back a stream well before its hardware delivers
+      // samples: until then every frame is exact digital silence. first_pcm
+      // alone therefore overstates how early speech is really being captured.
+      if (!nonSilentChunkLogged && options.timeline && hasNonZeroSample(chunk.pcm16k)) {
+        nonSilentChunkLogged = true;
+        options.timeline.mark('first_nonsilent_pcm');
       }
       if (!options.getRunId()) {
         if (pendingChunks.length >= MAX_PENDING_AUDIO_CHUNKS) {
@@ -116,10 +147,10 @@ export async function startVoiceInputCaptureSession(
           }
           pendingChunks.shift();
         }
-        pendingChunks.push(chunk);
+        pendingChunks.push(outgoingChunk);
         options.timeline?.mark('first_buffered_audio');
       } else {
-        options.appendAudioChunk(chunk);
+        options.appendAudioChunk(outgoingChunk);
       }
       // System mute and cloud setup must never discard the user's opening
       // words. Readiness means PCM is retained, not merely engine.start() done.

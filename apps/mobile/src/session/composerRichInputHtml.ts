@@ -39,7 +39,7 @@ export interface ComposerRichInputConfig {
 /**
  * The editor intentionally has no network dependencies. Native owns the
  * semantic document; this page owns IME/selection and reports normalized DOM
- * changes after composition commits.
+ * changes without replacing the active IME's DOM on native acknowledgements.
  */
 export function buildComposerRichInputHtml(config: ComposerRichInputConfig): string {
   const bootstrap = JSON.stringify(config).replace(/</g, '\\u003c');
@@ -124,6 +124,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   let documentId = 0;
   let composing = false;
   let lastSignature = '';
+  let lastSelection = null;
   let pasteRequestSequence = 0;
   const pasteMarkers = new Map();
   const CARET_ANCHOR = '\\u200B';
@@ -133,6 +134,10 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   const SUPPORTED_PASTED_IMAGE_MIME_TYPES = new Set(${JSON.stringify(SUPPORTED_PASTED_IMAGE_MIME_TYPES)});
 
   const post = (payload) => {
+    // Native clears its atom selection when accepting a document, even when
+    // its text is unchanged (Send snapshots). Allow the next selection through.
+    if (payload.type === 'change' || payload.type === 'snapshot' || payload.type === 'hidden-snapshot'
+      || payload.type === 'focus' || payload.type === 'blur') lastSelection = null;
     if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(payload));
   };
   const isCaretAnchor = (node) =>
@@ -186,11 +191,11 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
   };
   const render = (documentValue, focusAfter) => {
     // Programmatic DOM replace (inserting a directory chip, applying a draft)
-    // can drop compositionend. If composing stays true, later input is visible
-    // but never posted, so the send button stays disabled.
+    // can drop compositionend. Clear its selection guard for the new document.
     composing = false;
     applying = true;
     reportUserSelection = false;
+    lastSelection = null;
     // Android WebView 85 lacks the modern child-replacement API; use legacy DOM primitives.
     const fragment = document.createDocumentFragment();
     flattenDomNodes(documentValue.nodes).forEach((node) => fragment.appendChild(node));
@@ -199,6 +204,8 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     applying = false;
     lastSignature = JSON.stringify(readDocument());
     reportHeight();
+    // A replacement can keep the box size and scrollTop while the text edge changes.
+    reportScrollEdge();
     if (focusAfter) placeCaretAtEnd();
   };
   const pushText = (nodes, text, slashCommand) => {
@@ -292,9 +299,17 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     if (!selection || !selection.rangeCount) return;
     const range = selection.getRangeAt(0);
     if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
-    post({ type: 'selection', documentId,
-      before: prefixAt(range.startContainer, range.startOffset),
-      through: prefixAt(range.endContainer, range.endOffset) });
+    const before = prefixAt(range.startContainer, range.startOffset);
+    // Typing normally has a collapsed caret: both endpoints share one prefix.
+    const through = range.startContainer === range.endContainer && range.startOffset === range.endOffset
+      ? before : prefixAt(range.endContainer, range.endOffset);
+    // input and selectionchange can describe the same selection. Compare the
+    // measured values, not DOM positions: edits can keep a node/offset in place.
+    if (lastSelection && lastSelection.documentId === documentId
+      && lastSelection.before.textLength === before.textLength && lastSelection.before.atomCount === before.atomCount
+      && lastSelection.through.textLength === through.textLength && lastSelection.through.atomCount === through.atomCount) return;
+    lastSelection = { type: 'selection', documentId, before, through };
+    post(lastSelection);
   };
   document.addEventListener('selectionchange', reportSelection);
   ['touchstart', 'mousedown', 'keydown', 'input'].forEach((name) => {
@@ -308,8 +323,24 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     lastReportedHeight = height;
     post({ type: 'height', height });
   };
+  // 文字滚到哪一端：原生侧据此决定按在文字上上下拖动是滚动还是调高输入框。
+  let lastScrollEdge = '';
+  const reportScrollEdge = () => {
+    // Sub-line overflow (padding rounding) still reads as fitting text.
+    const range = root.scrollHeight - root.clientHeight;
+    const fits = range < ${COMPOSER_TEXT_LINE_HEIGHT} / 2;
+    const atTop = fits || root.scrollTop <= 2;
+    const atBottom = fits || root.scrollTop >= range - 2;
+    const key = String(atTop) + String(atBottom);
+    if (key === lastScrollEdge) return;
+    lastScrollEdge = key;
+    post({ type: 'scroll-edge', atTop, atBottom });
+  };
+  root.addEventListener('scroll', reportScrollEdge, { passive: true });
   const notify = () => {
-    if (applying || composing) return;
+    // Preedit is visible draft content too. Native acknowledges these documents
+    // without rendering them back into this DOM, preserving the IME and caret.
+    if (applying) return;
     const value = readDocument();
     const signature = JSON.stringify(value);
     if (signature !== lastSignature) {
@@ -317,6 +348,7 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
       post(Object.assign({ type: 'change', document: value }, documentId ? { documentId } : {}));
     }
     reportHeight();
+    reportScrollEdge();
     reportSelection();
   };
   const setCaretAfter = (node, selection) => {
@@ -498,6 +530,13 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     selection.addRange(range);
   };
 
+  // Android can hide the WebView before an injected Send read runs. Deliver a
+  // final DOM read at that transition, with the same pending-paste barrier.
+  if (config.platform === 'android') document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    const pendingPaste = Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker));
+    post({ type: 'hidden-snapshot', capturedAt: Date.now(), documentId, document: readDocument(), pendingPaste });
+  });
   root.addEventListener('input', notify);
   root.addEventListener('compositionstart', () => { composing = true; });
   root.addEventListener('compositionend', () => { composing = false; notify(); });
@@ -579,6 +618,12 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
 
   window.cindyComposer = {
     ping(id) { post({ type: 'pong', id }); },
+    snapshot(requestId) {
+      // A read barrier, not a blur/DOM replacement: Send must await this reply,
+      // even if the last input/change event is still crossing the native bridge.
+      const pendingPaste = Array.from(pasteMarkers.values()).some(({ marker }) => root.contains(marker));
+      post({ type: 'snapshot', requestId, documentId, document: readDocument(), pendingPaste });
+    },
     applyDocument(value, focusAfter, caret, nextDocumentId) {
       if (Number.isSafeInteger(nextDocumentId)) documentId = nextDocumentId;
       render(value, focusAfter === true && !caret);
@@ -609,9 +654,9 @@ export function buildComposerRichInputHtml(config: ComposerRichInputConfig): str
     insertNode(node) { insertAtSelection(node); },
     commitPaste(requestId, nodes) { commitPaste(requestId, nodes); },
     resolveSessionLink(href, label) { resolveSessionLink(href, label); },
-    setConfig(value) { applyConfig(value || {}); reportHeight(); },
+    setConfig(value) { applyConfig(value || {}); reportHeight(); reportScrollEdge(); },
   };
-  new ResizeObserver(reportHeight).observe(root);
+  new ResizeObserver(() => { reportHeight(); reportScrollEdge(); }).observe(root);
   render(config.document, false);
   post({ type: 'ready' });
 })();

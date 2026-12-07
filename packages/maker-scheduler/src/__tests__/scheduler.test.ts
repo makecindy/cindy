@@ -9,16 +9,24 @@ import {
 import type {
   Schedule,
   ScheduleRun,
+  SchedulerEvent,
   CreateScheduleInput,
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import type { FireContext, FireResult, ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
+import {
+  isTransientPrecheckHookFailure,
+  TRANSIENT_PRECHECK_ESCALATION_MS,
+  type TransientPrecheckOutageState,
+} from '../precheck-transient.js';
 
 class InMemoryStorage implements ScheduleStorage {
   schedules = new Map<string, Schedule>();
   runs = new Map<string, ScheduleRun>();
+  claimInterruptedRun?: ScheduleStorage['claimInterruptedRun'];
+  latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];
@@ -35,10 +43,15 @@ class InMemoryStorage implements ScheduleStorage {
     this.schedules.set(schedule.id, { ...schedule });
     return { ...schedule };
   }
-  async update(id: string, patch: Partial<Schedule>): Promise<Schedule | null> {
+  async update(id: string, patch: Partial<Schedule>, expected?: Schedule): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
     if (!ex) return null;
+    if (expected && (['lastFiredAt', 'nextFireAt', 'status', 'recurring', 'manual',
+      'cronExpr', 'timezone', 'intervalMs', 'expireAt'] as const).some((key) => ex[key] !== expected[key])) return null;
     const merged: Schedule = { ...ex, ...patch };
+    if (patch.lastFinishedAt !== undefined) {
+      merged.lastFinishedAt = Math.max(ex.lastFinishedAt ?? patch.lastFinishedAt, patch.lastFinishedAt);
+    }
     this.schedules.set(id, merged);
     return { ...merged };
   }
@@ -68,6 +81,44 @@ class InMemoryStorage implements ScheduleStorage {
     return [...this.runs.values()].some(
       (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
     );
+  }
+  async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
+    return [...this.runs.values()].some((r) => r.scheduleId === scheduleId && r.status === 'running' &&
+      (r.heartbeatAt ?? r.firedAt) >= staleBefore);
+  }
+  async hasUnfinishedRuns(scheduleId: string): Promise<boolean> {
+    return [...this.runs.values()].some((r) => r.scheduleId === scheduleId &&
+      (r.status === 'running' || r.status === 'interrupted'));
+  }
+  async getTransientPrecheckOutageState(
+    scheduleId: string,
+    excludeRunId: string,
+  ): Promise<TransientPrecheckOutageState> {
+    const runs = [...this.runs.values()].filter((r) => r.scheduleId === scheduleId);
+    let firstUnrecoveredFiredAt: number | null = null;
+    let lastEscalatedFiredAt: number | null = null;
+    for (const run of runs) {
+      if (run.id === excludeRunId) continue;
+      if (run.status !== 'failed' && run.status !== 'interrupted') continue;
+      if (!isTransientPrecheckHookFailure(run.preRunHookResult)) continue;
+      const recovered = runs.some(
+        (other) =>
+          (other.firedAt > run.firedAt || (other.firedAt === run.firedAt && other.id > run.id)) &&
+          (other.status === 'success' ||
+            (['skipped', 'success', 'failed'].includes(other.status) &&
+              other.preRunHookResult?.checkSucceeded === true)),
+      );
+      if (recovered) continue;
+      if (firstUnrecoveredFiredAt === null || run.firedAt < firstUnrecoveredFiredAt) {
+        firstUnrecoveredFiredAt = run.firedAt;
+      }
+      if (run.preRunHookResult?.transientQuiet !== true) {
+        if (lastEscalatedFiredAt === null || run.firedAt > lastEscalatedFiredAt) {
+          lastEscalatedFiredAt = run.firedAt;
+        }
+      }
+    }
+    return { firstUnrecoveredFiredAt, lastEscalatedFiredAt };
   }
   async deleteRun(id: string, options?: { excludeBotSchedules?: boolean }): Promise<ScheduleRun | null> {
     const ex = this.runs.get(id);
@@ -106,13 +157,527 @@ class InMemoryStorage implements ScheduleStorage {
   }
   // 与 DrizzleScheduleStorage.claimDueFire 相同的 CAS 语义:active 且 nextFireAt
   // 精确匹配才认领成功(置空 nextFireAt),否则返回 null 不动行。
-  async claimDueFire(id: string, expectedNextFireAt: number): Promise<Schedule | null> {
+  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
-    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt) return null;
+    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
+      || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
     ex.nextFireAt = undefined;
     return { ...ex };
   }
 }
+
+// Rule (2026-11-06): a host-triggered run must reach the runner with its trigger so the pre-run
+// check can skip its own pacing; manual runs stay unmarked. Minimal input: two runNow calls (unit).
+it('hands a runNow trigger to the runner and leaves manual runs unmarked', async () => {
+  const h = makeHarness();
+  await h.scheduler.start();
+  const schedule = await h.scheduler.create(baseInput);
+  const trigger = { kind: 'watch' as const, source: 'pr-status', detail: 'https://github.com/o/r/pull/1' };
+  await h.scheduler.runNow(schedule.id, { trigger });
+  await h.scheduler.runNow(schedule.id);
+  expect(h.fireCalls.map((call) => call.ctx.trigger)).toEqual([trigger, undefined]);
+  await h.scheduler.stop();
+});
+
+it('records the MR state that triggered the run alongside its eventual result', async () => {
+  const h = makeHarness();
+  await h.scheduler.start();
+  const url = 'https://git.example.test/team/repo/-/merge_requests/7';
+  const schedule = await h.scheduler.create({ ...baseInput, prTrigger: { url, change: 'any' } });
+  const mrObservation = { url, signature: 'open|abc||1' };
+  await h.scheduler.runNow(schedule.id, { trigger: { kind: 'watch', source: 'pr-status', detail: url }, mrObservation });
+  expect(await h.storage.listRuns(schedule.id)).toEqual([expect.objectContaining({ mrObservation, status: 'success' })]);
+  await h.scheduler.stop();
+});
+
+// #12168, unit: a manual GitLab MR has no event source once its task page is closed.
+// Exercise both writes, including a timing-only patch that omits the saved trigger.
+it('requires periodic checks when creating or updating a GitLab MR trigger', async () => {
+  const h = makeHarness();
+  const prTrigger = { url: 'https://git.example.test/team/repo/-/merge_requests/7', change: 'any' as const };
+  await expect(h.scheduler.create({ ...baseInput, prTrigger, manual: true })).rejects.toThrow(/recurring/i);
+  const schedule = await h.scheduler.create({ ...baseInput, prTrigger });
+  expect(schedule.nextFireAt).toBeDefined();
+  await expect(h.scheduler.update(schedule.id, { manual: true })).rejects.toThrow(/recurring/i);
+  await expect(h.scheduler.update(schedule.id, { recurring: false })).rejects.toThrow(/recurring/i);
+  expect(await h.storage.get(schedule.id)).toMatchObject({ nextFireAt: schedule.nextFireAt, recurring: true });
+});
+
+// Regression: quitting while a runner is active must preserve an interrupted run,
+// even when closing the provider produces a late rejection. Unit, in-memory I/O.
+it('preserves interrupted runs on app exit instead of recording a provider-close failure', async () => {
+  let reject!: (error: Error) => void;
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  const h = makeHarness({ runnerImpl: async (_schedule, ctx) => {
+    await ctx.onSessionBound?.('interrupted-session');
+    ctx.onTurnActive?.('interrupted-session');
+    entered();
+    return new Promise<FireResult>((_resolve, fail) => { reject = fail; });
+  } });
+  await h.scheduler.start();
+  const schedule = await h.scheduler.create(baseInput);
+  const pending = h.scheduler.runNow(schedule.id);
+  await ready;
+  const runId = h.fireCalls[0]!.ctx.runId;
+  await h.scheduler.stop({ interrupted: true });
+  expect(h.scheduler.isRunAbandoned(runId)).toBe(true);
+  expect(h.storage.runs.get(runId)).toMatchObject({ status: 'interrupted', sessionId: 'interrupted-session' });
+  reject(new Error('scheduler session ended without a terminal event (closed)'));
+  await pending;
+  expect(h.storage.runs.get(runId)?.status).toBe('interrupted');
+});
+
+// discussion_r4420812417 / unit: a DB snapshot that returns after stop must not
+// create another run, even when the same engine has already started again.
+it.each([false, true])('drops an old tick after stop (restarted=%s)', async (restarted) => {
+  const h = makeHarness();
+  await h.scheduler.start();
+  await h.scheduler.create({ ...baseInput, intervalMs: 90_000 });
+  let release!: () => void;
+  let entered!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  const list = h.storage.listActive.bind(h.storage);
+  vi.spyOn(h.storage, 'listActive').mockImplementationOnce(async () => {
+    const snapshot = await list();
+    entered();
+    await held;
+    return snapshot;
+  });
+  h.clock.advance(90_000);
+  const tick = h.scheduler.tick();
+  try {
+    await ready;
+    await h.scheduler.stop({ interrupted: true });
+    if (restarted) await h.scheduler.start();
+    release();
+    await tick;
+    expect(h.fireCalls).toHaveLength(0);
+    expect(h.storage.runs.size).toBe(0);
+    expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toHaveLength(0);
+  } finally {
+    release();
+    await tick;
+    await h.scheduler.stop();
+  }
+});
+
+// discussion_r4419551671: previous exit tests held the runner, not its terminal
+// storage write. Public stop must drain the latter without losing silence or
+// turning already-ended work into a resumable interruption. Unit, fake timers.
+it.each(['automatic', 'manual', 'recovery'].flatMap((source) =>
+  [false, true].map((failed) => ({ source, failed })),
+))('drains terminal persistence before app exit ($source, failed=$failed)', async ({ source, failed }) => {
+  vi.useFakeTimers();
+  let release!: () => void;
+  let entered!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const ready = new Promise<void>((resolve) => { entered = resolve; });
+  const h = makeHarness({ runnerImpl: async (_schedule, ctx) => {
+    await ctx.onSessionBound?.('ending-task');
+    ctx.onTurnActive?.('ending-task');
+    h.scheduler.silenceRun(ctx.runId);
+    if (failed) throw new Error('real execution failure');
+    return { sessionId: 'ending-task', resultText: 'finished work' };
+  } });
+  let running: Promise<unknown> | undefined;
+  let stopping: Promise<void> | undefined;
+  try {
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(baseInput);
+    const update = h.storage.updateRun.bind(h.storage);
+    vi.spyOn(h.storage, 'updateRun').mockImplementation(async (id, patch) => {
+      if (patch.status === 'success' || patch.status === 'failed') { entered(); await held; }
+      return update(id, patch);
+    });
+    if (source === 'recovery') {
+      await h.storage.insertRun({ id: 'old-run', scheduleId: schedule.id, sessionId: 'ending-task',
+        firedAt: h.clock.now() - 1000, status: 'interrupted' });
+      h.storage.claimInterruptedRun = async () => h.storage.updateRun('old-run', { status: 'running' });
+      running = (await h.scheduler.resumeInterruptedRun('ending-task'))!.completion;
+    } else {
+      h.clock.setTo(schedule.nextFireAt!);
+      running = source === 'automatic' ? h.scheduler.tick() : h.scheduler.runNow(schedule.id);
+    }
+    await ready;
+    const runId = h.fireCalls[0]!.ctx.runId;
+    let stopped = false;
+    stopping = h.scheduler.stop({ interrupted: true }).then(() => { stopped = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(false);
+    expect(h.storage.runs.get(runId)?.status).toBe('running');
+    release();
+    await running;
+    await vi.advanceTimersByTimeAsync(50);
+    await stopping;
+    expect(h.storage.runs.get(runId)).toMatchObject({
+      status: failed ? 'failed' : 'success',
+      ...(failed ? { errorMsg: 'real execution failure' } : { resultText: 'finished work', readAt: h.clock.now() }),
+    });
+    expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toHaveLength(0);
+  } finally {
+    release();
+    await running?.catch(() => {});
+    await vi.advanceTimersByTimeAsync(50);
+    await stopping?.catch(() => {});
+    await h.scheduler.stop();
+    vi.useRealTimers();
+  }
+});
+
+// Before dispatch no user turn exists to continue. Stop at each persistence
+// boundary must leave a cancelled row, never a fake resumable interruption.
+it.each(['manual-get', 'manual-insert', 'automatic-claim', 'automatic-insert'] as const)(
+  'cancels undispatched work when app exit wins the %s pre-registration window', async (boundary) => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(baseInput);
+    let release!: () => void;
+    let entered!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    const block = async () => { entered(); await held; };
+    if (boundary === 'manual-get') {
+      const get = h.storage.get.bind(h.storage);
+      vi.spyOn(h.storage, 'get').mockImplementationOnce(async (id) => { await block(); return get(id); });
+    } else if (boundary === 'automatic-claim') {
+      const claim = h.storage.claimDueFire.bind(h.storage);
+      vi.spyOn(h.storage, 'claimDueFire').mockImplementationOnce(async (id, at) => { await block(); return claim(id, at); });
+    } else {
+      const insert = h.storage.insertRun.bind(h.storage);
+      vi.spyOn(h.storage, 'insertRun').mockImplementationOnce(async (run) => { await block(); return insert(run); });
+    }
+    h.clock.setTo(schedule.nextFireAt!);
+    const automatic = boundary.startsWith('automatic');
+    const pending = automatic ? h.scheduler.tick() : h.scheduler.runNow(schedule.id);
+    const settled = pending.catch((error) => {
+      if (automatic) throw error;
+      expect(String(error)).toContain('scheduler stopped');
+    });
+    await ready;
+    await h.scheduler.stop({ interrupted: true });
+    expect(h.storage.runs.size).toBe(0);
+    release();
+    await settled;
+    expect([...h.storage.runs.values()]).toEqual([
+      expect.objectContaining({ status: 'aborted', readAt: h.clock.now() }),
+    ]);
+    expect(h.runner.fire).not.toHaveBeenCalled();
+  },
+);
+
+// Regression (2026-12-03, PR #15097 follow-up): a PR status event arrived 2s
+// after before-quit had stopped the scheduler. runNow still registered a run,
+// ran its pre-run hook, then hit "Maker is shutting down; refusing to create a
+// new session" and surfaced as a blocked-automation failure. The windows above
+// cover stop() racing a run that was already registered; this covers a trigger
+// that only arrives after stop(). Automatic triggers must defer with no run row
+// (their caller re-reconciles after restart); manual run-now must reject.
+// Minimal input: stop({ interrupted: true }) then runNow. Unit, in-memory I/O.
+it.each(['pr-status', 'webhook', 'manual'] as const)(
+  'refuses run-now that arrives after app exit stopped the scheduler (%s)', async (source) => {
+    const h = makeHarness();
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(baseInput);
+    await h.scheduler.stop({ interrupted: true });
+    expect(h.scheduler.isStopping()).toBe(true);
+    const pending = source === 'pr-status'
+      ? h.scheduler.runNow(schedule.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/acme/repo/pull/1' },
+      })
+      : source === 'webhook'
+        ? h.scheduler.runNow(schedule.id, {
+          deferToCaller: true,
+          webhook: { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 },
+        })
+        : h.scheduler.runNow(schedule.id);
+    if (source === 'manual') await expect(pending).rejects.toThrow('scheduler stopped');
+    else expect(await pending).toMatchObject({ deferred: true });
+    expect(h.storage.runs.size).toBe(0);
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toHaveLength(0);
+    await h.scheduler.start();
+    expect(h.scheduler.isStopping()).toBe(false);
+    await h.scheduler.stop();
+  },
+);
+
+// discussion_r4418886395: a busy target binds a session but has not accepted
+// this run's prompt. Existing active-run tests do not cover this queue boundary.
+// Real tick/runNow/resume + stop must cancel fresh queues and preserve reclaimed
+// original turns, without fabricating a new message or run. In-memory unit I/O.
+it.each(['automatic', 'manual', 'recovery'] as const)(
+  'distinguishes a fresh queued run from its accepted original on exit (%s)', async (source) => {
+    let entered!: () => void;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    const h = makeHarness({ runnerImpl: async (_schedule, ctx) => {
+      await ctx.onSessionBound?.('busy-task');
+      ctx.onQueueWaitStart?.();
+      entered();
+      return new Promise<FireResult>((_resolve, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(new Error('provider closed')), { once: true });
+      });
+    } });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(baseInput);
+    if (source === 'recovery') {
+      await h.storage.insertRun({ id: 'old-run', scheduleId: schedule.id, sessionId: 'busy-task',
+        firedAt: h.clock.now() - 5000, status: 'interrupted', errorMsg: 'app restarted' });
+      h.storage.claimInterruptedRun = async () => h.storage.updateRun('old-run', { status: 'running' });
+    }
+    h.clock.setTo(schedule.nextFireAt!);
+    const pending = source === 'recovery'
+      ? (await h.scheduler.resumeInterruptedRun('busy-task'))!.completion
+      : source === 'automatic' ? h.scheduler.tick() : h.scheduler.runNow(schedule.id);
+    await ready;
+    await h.scheduler.stop({ interrupted: true });
+    await pending;
+    expect([...h.storage.runs.values()]).toEqual([expect.objectContaining({
+      status: source === 'recovery' ? 'interrupted' : 'aborted', sessionId: 'busy-task',
+    })]);
+    expect(h.scheduler.resolveInflightRunForSession('busy-task')).toBeUndefined();
+  },
+);
+
+it('keeps the original fire context while claiming an interrupted run', async () => {
+  const storage = new InMemoryStorage();
+  let owner = 'a';
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const h = makeHarness({ storage, captureFireContext: () => {
+    const captured = owner;
+    return () => { if (owner !== captured) throw new Error('owner changed'); };
+  } });
+  const schedule = await h.scheduler.create(baseInput);
+  const oldRun: ScheduleRun = { id: 'old-run', scheduleId: schedule.id,
+    sessionId: 'original-task', firedAt: h.clock.now() - 5000, status: 'interrupted' };
+  await storage.insertRun(oldRun);
+  storage.claimInterruptedRun = vi.fn(async () => {
+    entered();
+    await gate;
+    return storage.updateRun(oldRun.id, { status: 'running' });
+  });
+  await h.scheduler.start();
+  const resume = h.scheduler.resumeInterruptedRun('original-task');
+  await started;
+  owner = 'b';
+  release();
+  const result = await resume;
+  await expect(result!.completion).rejects.toThrow('owner changed');
+  expect(h.fireCalls).toHaveLength(0);
+  expect(storage.runs.get(oldRun.id)?.status).toBe('interrupted');
+  await h.scheduler.stop();
+});
+
+// discussion_r4419242692: a claimed continuation must remain reclaimable if
+// loading fails, while a rejection after completion must not replay settled work.
+// Unit: public resume entry, one original row and a one-shot storage failure.
+it.each(['none', 'read-rejected', 'schedule-missing', 'pre-enqueue-rejected', 'finish-rejected'] as const)(
+  'restores the same run and silence lookup after restart (%s)', async (failure) => {
+  const storage = new InMemoryStorage();
+  const clock = new FakeClock();
+  let finish!: (result: FireResult) => void;
+  let rejectedBeforeAccept = false;
+  const h = makeHarness({ storage, clock, runnerImpl: async (_schedule, ctx) => {
+    if (failure === 'pre-enqueue-rejected' && !rejectedBeforeAccept) {
+      rejectedBeforeAccept = true;
+      throw new Error('continuation enqueue unavailable');
+    }
+    await ctx.onSessionBound?.(ctx.resumeSessionId!);
+    ctx.onTurnActive?.(ctx.resumeSessionId!);
+    return new Promise<FireResult>((resolve) => { finish = resolve; });
+  } });
+  const schedule = await h.scheduler.create(baseInput);
+  const oldRun: ScheduleRun = { id: 'old-run', scheduleId: schedule.id,
+    sessionId: 'original-task', firedAt: clock.now() - 5000,
+    status: 'interrupted', errorMsg: 'app restarted', costAttribution: 'exact' };
+  await storage.insertRun(oldRun);
+  storage.claimInterruptedRun = vi.fn(async () => {
+    if (storage.runs.get(oldRun.id)?.status !== 'interrupted') return null;
+    return storage.updateRun(oldRun.id, { status: 'running', errorMsg: undefined });
+  });
+  await h.scheduler.start();
+  await h.scheduler.tick();
+  expect(storage.claimInterruptedRun).not.toHaveBeenCalled();
+  expect(h.fireCalls).toHaveLength(0);
+  if (failure === 'read-rejected' || failure === 'schedule-missing' || failure === 'pre-enqueue-rejected') {
+    const get = vi.spyOn(storage, 'get');
+    if (failure === 'read-rejected') get.mockRejectedValueOnce(new Error('storage unavailable'));
+    else if (failure === 'schedule-missing') get.mockResolvedValueOnce(null);
+    const failed = await h.scheduler.resumeInterruptedRun('original-task');
+    await expect(failed!.completion).rejects.toThrow(
+      failure === 'read-rejected' ? 'storage unavailable'
+        : failure === 'schedule-missing' ? 'Schedule not found' : 'continuation enqueue unavailable',
+    );
+    expect(storage.runs.get(oldRun.id)).toMatchObject({ status: 'interrupted', sessionId: oldRun.sessionId, costAttribution: 'exact' });
+    expect(h.fireCalls).toHaveLength(failure === 'pre-enqueue-rejected' ? 1 : 0);
+    expect(h.scheduler.resolveInflightRunForSession('original-task')).toBeUndefined();
+  }
+  const resumed = await h.scheduler.resumeInterruptedRun('original-task');
+  expect(resumed).not.toBeNull();
+  await expect(h.scheduler.resumeInterruptedRun('original-task')).rejects.toThrow('already continuing');
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+  expect(h.fireCalls[0]!.ctx).toMatchObject({ runId: oldRun.id, firedAt: oldRun.firedAt, resumeSessionId: oldRun.sessionId });
+  expect(h.scheduler.resolveInflightRunForSession('original-task')).toBe(oldRun.id);
+  expect(h.scheduler.silenceRun(oldRun.id)).toBe(true);
+  if (failure === 'finish-rejected') {
+    vi.spyOn(storage, 'update').mockRejectedValueOnce(new Error('completion metadata unavailable'));
+  }
+  finish({ sessionId: 'original-task', resultText: 'continued and completed' });
+  if (failure === 'finish-rejected') {
+    await expect(resumed!.completion).rejects.toThrow('completion metadata unavailable');
+    expect(await h.scheduler.resumeInterruptedRun('original-task')).toBeNull();
+  } else await resumed!.completion;
+  await vi.waitFor(() => expect(storage.runs.get(oldRun.id)?.status).toBe('success'));
+  expect(storage.runs.size).toBe(1);
+  expect(storage.runs.get(oldRun.id)).toMatchObject({ firedAt: oldRun.firedAt,
+    errorMsg: undefined, resultText: 'continued and completed', readAt: clock.now() });
+  await h.scheduler.stop();
+});
+
+// discussion_r4420812422 / unit: live/stale claims must not be revived by
+// startup or the periodic sweep while the user has not chosen Continue.
+it.each(['running', 'interrupted'] as const)('keeps an unfinished Once idle through startup and sweeps (%s)', async (status) => {
+  const h = makeHarness();
+  const schedule = await h.scheduler.create({ ...baseInput, recurring: false, intervalMs: 90_000 });
+  await h.storage.claimDueFire(schedule.id, schedule.nextFireAt!);
+  await h.storage.insertRun({ id: 'original-once', scheduleId: schedule.id, sessionId: 'original-task',
+    firedAt: h.clock.now(), heartbeatAt: h.clock.now(), status });
+  await h.scheduler.start();
+  try {
+    for (let step = 0; step < 10; step++) {
+      h.clock.advance(30_000);
+      await h.scheduler.tick();
+    }
+    expect(h.fireCalls).toHaveLength(0);
+    expect(h.storage.runs.size).toBe(1);
+    expect(h.storage.runs.get('original-once')?.status).toBe('interrupted');
+    expect(await h.storage.get(schedule.id)).toMatchObject({ status: 'active', nextFireAt: undefined });
+  } finally { await h.scheduler.stop(); }
+});
+
+// Recovery completes the original trigger: automatic Once expires and automatic
+// intervals start at completion; runNow retains its independent schedule slot.
+it.each([
+  ['automatic', false], ['automatic', true],
+  ['manual', false], ['manual', true],
+] as const)('preserves %s completion scheduling after restart (recurring=%s)', async (source, recurring) => {
+  const storage = new InMemoryStorage();
+  const clock = new FakeClock();
+  let reject!: (error: Error) => void;
+  const original = makeHarness({ storage, clock, runnerImpl: async (_schedule, ctx) => {
+    await ctx.onSessionBound?.('original-task');
+    ctx.onTurnActive?.('original-task');
+    return new Promise<FireResult>((_resolve, fail) => { reject = fail; });
+  } });
+  await original.scheduler.start();
+  const schedule = await original.scheduler.create({ ...baseInput, recurring, intervalMs: 120_000 });
+  clock.setTo(schedule.nextFireAt!);
+  const pending = source === 'automatic'
+    ? original.scheduler.tick() : original.scheduler.runNow(schedule.id);
+  await vi.waitFor(() => expect(reject).toBeTypeOf('function'));
+  const interrupted = original.fireCalls[0]!.ctx;
+  await original.scheduler.stop({ interrupted: true });
+  reject(new Error('provider closed'));
+  await pending;
+  storage.claimInterruptedRun = vi.fn(async () =>
+    storage.updateRun(interrupted.runId, { status: 'running', errorMsg: undefined }));
+  const restarted = makeHarness({ storage, clock });
+  await restarted.scheduler.start();
+  const nextBefore = (await storage.get(schedule.id))!.nextFireAt;
+  if (!recurring) {
+    // discussion_r4420812422: before the user clicks Continue, startup/tick
+    // must not send the initial Once prompt again. Recovery retains the run.
+    clock.advance(600_000);
+    await restarted.scheduler.tick();
+    expect(restarted.fireCalls).toHaveLength(0);
+    expect(storage.runs.get(interrupted.runId)?.status).toBe('interrupted');
+  }
+  clock.advance(30_000);
+  const resumed = await restarted.scheduler.resumeInterruptedRun('original-task');
+  await resumed!.completion;
+  const completed = (await storage.get(schedule.id))!;
+  expect(completed.lastFiredAt).toBe(interrupted.firedAt);
+  expect(completed.lastFinishedAt).toBe(clock.now());
+  expect(completed.status).toBe(source === 'automatic' && !recurring ? 'expired' : 'active');
+  expect(completed.nextFireAt).toBe(source === 'automatic'
+    ? recurring ? clock.now() + 120_000 : undefined
+    : nextBefore);
+  if (!recurring) {
+    clock.advance(600_000);
+    await restarted.scheduler.tick();
+    expect(restarted.fireCalls).toHaveLength(1);
+  }
+  expect(storage.runs.size).toBe(1);
+  expect(storage.runs.get(interrupted.runId)?.status).toBe('success');
+  await restarted.scheduler.stop();
+});
+
+// Review discussion_r4418701657: unlike the isolated restart cases above,
+// a newer automatic fire finishes while recovery awaits its runner/host lock.
+// Public tick + resume entries must preserve that newer fire's schedule fields.
+it.each([false, true].flatMap((recurring) => [false, true].flatMap((failed) =>
+  ['before-read', 'after-read'].map((timing) => ({ recurring, failed, timing })),
+)))('keeps newer completion scheduling during recovery ($recurring, $failed, $timing)', async ({ recurring, failed, timing }) => {
+  let finishNewer!: () => void;
+  let finishRecovery!: () => void;
+  const h = makeHarness({ runnerImpl: async (_schedule, ctx) => {
+    await ctx.onSessionBound?.(ctx.resumeSessionId ?? 'newer-task');
+    ctx.onTurnActive?.(ctx.resumeSessionId ?? 'newer-task');
+    if (ctx.resumeSessionId) {
+      await new Promise<void>((resolve) => { finishRecovery = resolve; });
+      if (failed) throw new Error('continuation failed');
+    } else {
+      await new Promise<void>((resolve) => { finishNewer = resolve; });
+    }
+    return { sessionId: ctx.resumeSessionId ?? 'newer-task' };
+  } });
+  await h.scheduler.start();
+  const schedule = await h.scheduler.create({ ...baseInput, recurring, intervalMs: 120_000 });
+  const oldRun: ScheduleRun = { id: 'interrupted-run', scheduleId: schedule.id,
+    sessionId: 'original-task', firedAt: h.clock.now() - 5000,
+    status: 'interrupted', errorMsg: 'app restarted' };
+  await h.storage.insertRun(oldRun);
+  h.storage.claimInterruptedRun = async () => h.storage.updateRun(oldRun.id, { status: 'running' });
+  h.clock.setTo(schedule.nextFireAt!);
+  const newer = h.scheduler.tick();
+  await vi.waitFor(() => expect(finishNewer).toBeTypeOf('function'));
+  const recovered = await h.scheduler.resumeInterruptedRun('original-task');
+  await vi.waitFor(() => expect(finishRecovery).toBeTypeOf('function'));
+  let newerSchedule!: Schedule;
+  const read = h.storage.get.bind(h.storage);
+  const completeNewer = async () => {
+    // The old recovery captured finishedAt before its read yielded. A second
+    // process can finish later before the conditional write, not just fire later.
+    if (timing === 'after-read') h.clock.advance(10_000);
+    finishNewer();
+    await newer;
+    newerSchedule = (await read(schedule.id))!;
+  };
+  if (timing === 'before-read') await completeNewer();
+  else vi.spyOn(h.storage, 'get').mockImplementationOnce(async (id) => {
+    const stale = await read(id);
+    await completeNewer();
+    return stale;
+  });
+  h.clock.advance(30_000);
+  finishRecovery();
+  await recovered!.completion;
+  expect(newerSchedule.lastFiredAt).toBeGreaterThan(oldRun.firedAt);
+  expect(await h.storage.get(schedule.id)).toMatchObject({
+    lastFiredAt: newerSchedule.lastFiredAt,
+    nextFireAt: newerSchedule.nextFireAt,
+    status: newerSchedule.status,
+    lastFinishedAt: h.clock.now(),
+  });
+  expect(h.storage.runs.get(oldRun.id)?.status).toBe(failed ? 'failed' : 'success');
+  expect(h.storage.runs.size).toBe(2);
+  await h.scheduler.stop();
+});
 
 class FakeClock {
   current = Date.UTC(2026, 0, 1, 0, 0, 30); // start at 2026-01-01 00:00:30 UTC
@@ -127,7 +692,7 @@ class FakeClock {
   }
 }
 
-const baseInput: CreateScheduleInput = {
+const baseInput = {
   name: 'test',
   prompt: 'do thing',
   kind: 'cron',
@@ -137,7 +702,7 @@ const baseInput: CreateScheduleInput = {
   agentKind: 'claude-code',
   useWorktree: false,
   notify: { desktop: false, feishu: false },
-};
+} satisfies CreateScheduleInput;
 
 function makeIdGen(): () => string {
   let n = 0;
@@ -159,7 +724,9 @@ interface Harness {
 
 function makeHarness(opts?: {
   runnerImpl?: (s: Schedule, ctx: FireContext) => Promise<FireResult>;
+  captureFireContext?: () => () => void;
   isManagedWorkspaceDir?: (dir: string) => boolean;
+  validateModelSelection?: (schedule: Schedule, previous?: Schedule) => Promise<void>;
   validateTargetSession?: (
     targetSessionId: string,
     operation: 'create' | 'update' | 'fire',
@@ -175,7 +742,13 @@ function makeHarness(opts?: {
   runStallAbortGraceMs?: number;
   /** 默认 0(关闭挂起吸收):假时钟跳表与真实睡眠在壁钟上同形,见 SchedulerOptions.suspendGapMs。 */
   suspendGapMs?: number;
+  /** 预闸门 storage 等待上限;卡死用例注入小值,让超时在测试壁钟内发生。 */
+  preGateStorageTimeoutMs?: number;
   logger?: Logger;
+  canTick?: () => boolean;
+  canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
+  assertScheduleAvailable?: (schedule: Schedule) => void;
+  resolvePreRunPlugin?: (pluginId: string) => string;
 }): Harness {
   const storage = opts?.storage ?? new InMemoryStorage();
   const clock = opts?.clock ?? new FakeClock();
@@ -192,17 +765,24 @@ function makeHarness(opts?: {
   const scheduler = new Scheduler({
     storage,
     runner,
+    captureFireContext: opts?.captureFireContext,
     clock,
     generateId: opts?.generateId ?? makeIdGen(),
     tickIntervalMs: 60_000_000, // effectively disabled; tests call tick() manually
     isManagedWorkspaceDir: opts?.isManagedWorkspaceDir,
     validateTargetSession: opts?.validateTargetSession,
+    validateModelSelection: opts?.validateModelSelection,
     passive: opts?.passive,
     maxConcurrentRuns: opts?.maxConcurrentRuns,
     runStallMs: opts?.runStallMs,
     runStallAbortGraceMs: opts?.runStallAbortGraceMs,
     suspendGapMs: opts?.suspendGapMs ?? 0,
+    preGateStorageTimeoutMs: opts?.preGateStorageTimeoutMs,
     logger: opts?.logger,
+    canTick: opts?.canTick,
+    canManageAutomaticSchedule: opts?.canManageAutomaticSchedule,
+    assertScheduleAvailable: opts?.assertScheduleAvailable,
+    resolvePreRunPlugin: opts?.resolvePreRunPlugin,
     instanceId: 'test-scheduler',
     processId: 1234,
   });
@@ -215,6 +795,2975 @@ describe('Scheduler', () => {
     h = makeHarness();
   });
 
+  it('persists a moved automation paused without arming it, and reuses it after restart', async () => {
+    const input = { ...baseInput, targetSessionId: 'moved-task', intervalMs: 1_000 };
+    const move = { id: 'task-move-paused', paused: true };
+    await h.scheduler.start();
+    const insert = vi.spyOn(h.storage, 'insert');
+    let saved: Schedule;
+    try {
+      saved = await h.scheduler.restoreMovedSchedule(input, move);
+      expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        id: move.id, status: 'paused', nextFireAt: undefined,
+      }));
+      h.clock.advance(2_000);
+      await h.scheduler.tick();
+      expect(h.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await h.scheduler.stop();
+    }
+
+    const reopened = makeHarness({ storage: h.storage, clock: h.clock });
+    await reopened.scheduler.start();
+    try {
+      expect(await reopened.scheduler.restoreMovedSchedule(input, move)).toEqual(saved);
+      expect(insert).toHaveBeenCalledOnce();
+      h.clock.advance(2_000);
+      await reopened.scheduler.tick();
+      expect(reopened.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await reopened.scheduler.stop();
+    }
+  });
+
+  it('does not accept a moved schedule ID or status from ordinary create input', async () => {
+    const input = { ...baseInput, id: 'task-move-attempt', status: 'paused' };
+    const created = await h.scheduler.create(input);
+    expect(created).toMatchObject({ id: 'id-1', status: 'active' });
+    expect(await h.scheduler.get(input.id)).toBeNull();
+  });
+
+  // #11490: 预闸门 storage await 永不 settle 时,tick 必须放弃该阶段并继续
+  // due-fire —— 事故里 DB 同步/清扫/补排卡死让并发闸门数小时不放行,六个空槽
+  // 却无任何「调度器不能触发」的信号。race 1s 哨兵让旧代码干净地红在断言上,
+  // 而不是挂满测试超时。
+  it('keeps due-fire alive when the pre-gate DB sync never settles', async () => {
+    const warn = vi.fn();
+    const local = makeHarness({ logger: { warn }, preGateStorageTimeoutMs: 20 });
+    const schedule = await local.scheduler.create(baseInput);
+    vi.spyOn(local.storage, 'listActive').mockImplementation(
+      () => new Promise<Schedule[]>(() => {}),
+    );
+    local.clock.setTo(schedule.nextFireAt!);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 必须显著大于修复路径的 20ms storage 上限,让旧代码的无界 await 稳定判 hung 而非偶发竞态
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+    expect(local.fireCalls).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(
+      'scheduler: pre-gate storage await timed out — skipping phase so due-fire can proceed',
+      expect.objectContaining({ phase: 'listActive' }),
+    );
+  });
+
+  // expireSchedule 超时的语义与 DB 同步相反:过期任务本轮**绝不**派发(与真实
+  // 异常同向),只放弃等待、下轮重试持久化;tick 本身仍须完成。
+  it('skips dispatch of an expired schedule when its persist await never settles', async () => {
+    const warn = vi.fn();
+    const local = makeHarness({ logger: { warn }, preGateStorageTimeoutMs: 20 });
+    const expireAt = local.clock.now() + 60_000;
+    await local.scheduler.create({ ...baseInput, expireAt });
+    vi.spyOn(local.storage, 'update').mockImplementation(
+      () => new Promise<Schedule | null>(() => {}),
+    );
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 必须显著大于修复路径的 20ms storage 上限,让旧代码的无界 await 稳定判 hung 而非偶发竞态
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+    expect(local.fireCalls).toHaveLength(0);
+    expect(warn).toHaveBeenCalledWith(
+      'scheduler: pre-gate storage await timed out — skipping phase so due-fire can proceed',
+      expect.objectContaining({ phase: 'expireSchedule' }),
+    );
+  });
+
+  // Greptile P1 on #11577:逐条各给全量上限时,10 条过期任务的串行写入能推迟
+  // due-fire 数十秒。共享预算让整轮过期扫描封顶,预算耗尽后纯同步判定
+  // (hasExpired)照做 —— 过期任务不派发,健康到期任务照常触发。
+  it('bounds the whole expire scan so healthy due schedules still fire', async () => {
+    const warn = vi.fn();
+    const local = makeHarness({ logger: { warn }, preGateStorageTimeoutMs: 60 });
+    // expireAt 必须建在未来:create() 会按当时的 now 判定,已过期的输入直接建成
+    // 'expired' 且没有 nextFireAt,那种行永远进不了过期扫描。过期要靠跳表实现。
+    const expireAt = local.clock.now() + 60_000;
+    for (let i = 0; i < 3; i++) {
+      await local.scheduler.create({ ...baseInput, name: `expired-${i}`, expireAt });
+    }
+    await local.scheduler.create({ ...baseInput, name: 'healthy-due' });
+    const realUpdate = local.storage.update.bind(local.storage);
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired'
+        ? new Promise<Schedule | null>(() => {})
+        : realUpdate(id, patch, expected),
+    );
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 必须显著大于共享预算(60ms),让旧代码的无界 await 稳定判 hung
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.schedule.name).toBe('healthy-due');
+    expect(warn).toHaveBeenCalledWith(
+      'scheduler: pre-gate storage await timed out — skipping phase so due-fire can proceed',
+      expect.objectContaining({ phase: 'expireSchedule' }),
+    );
+  });
+
+  // Codex P2 on #11577:过期写入已提交但回包晚于上限时,迟到结果不能被吞 ——
+  // 唯一的 CAS 胜者必须补发 changed,否则界面把已过期任务一直显示成 active。
+  it('emits changed when the expiry write commits after the timeout', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30 });
+    // 同上:expireAt 建在未来,过期由跳表触发,否则 create() 直接建成 'expired'。
+    const expireAt = local.clock.now() + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseUpdate!: (value: Schedule | null) => void;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired'
+        ? new Promise<Schedule | null>((resolve) => { releaseUpdate = resolve; })
+        : realUpdate(id, patch, expected),
+    );
+    const changed: string[] = [];
+    local.scheduler.on('changed', (e: { scheduleId: string }) => changed.push(e.scheduleId));
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 修复路径 30ms 内完成,旧代码的无界 await 稳定判 hung
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+    expect(changed).not.toContain(schedule.id);
+    // 迟到提交:回包在超时之后才到,收口必须补发 changed 并把缓存对齐成 expired。
+    releaseUpdate(await realUpdate(schedule.id, { status: 'expired', nextFireAt: undefined }, schedule));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(changed).toContain(schedule.id);
+  });
+
+  // Codex P2 on #11577:存储挂死时过期写入永不 settle,而过期扫描每轮 tick 都跑一次。
+  // 不登记在途写入,每秒就为同一条任务多发一条 UPDATE,未完成的请求无界增长 ——
+  // 恰好在存储故障期间进一步压制其它任务。一条 schedule 同时只保留一次在途过期
+  // 写入,settle 前不再重发。
+  it('keeps one in-flight expiry write per schedule when storage never settles', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 20 });
+    const expireAt = local.clock.now() + 60_000;
+    await local.scheduler.create({ ...baseInput, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let expiryWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expiryWrites += 1;
+        return new Promise<Schedule | null>(() => {});
+      }
+      return realUpdate(id, patch, expected);
+    });
+    local.clock.setTo(expireAt + 1);
+    const runTick = async () => {
+      const settled = await Promise.race([
+        local.scheduler.tick().then(() => 'tick' as const),
+        // real-wait: 挂死哨兵 —— 必须显著大于修复路径的 20ms storage 上限,让旧代码的无界 await 稳定判 hung 而非偶发竞态
+        new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+      ]);
+      expect(settled).toBe('tick');
+    };
+    // 连跑两轮:修复前第二轮会再发一条 UPDATE,修复后在途写入期间不再重发。
+    await runTick();
+    await runTick();
+    expect(expiryWrites).toBe(1);
+    expect(local.fireCalls).toHaveLength(0);
+  });
+
+  // Codex P2 on #11577:过期写入已提交但回包晚于上限时,用户可能在回包前延长了截止
+  // 时间 —— update() 把重新 active 的新行放回缓存,而迟到的仍是早先那次 UPDATE
+  // 返回的 expired 快照。无条件应用它会把刚恢复的任务又从缓存里抹掉,下一次 30 秒
+  // DB sync 之前 tick() 看不到它,临近的 cron 触发被延后。
+  it('keeps a schedule that was extended while its expiry reply was still late', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30 });
+    const createdAt = local.clock.now();
+    const expireAt = createdAt + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 15_000, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired'
+        ? new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; })
+        : realUpdate(id, patch, expected),
+    );
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 修复路径 30ms 内完成,旧代码的无界 await 稳定判 hung
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+    expect(local.fireCalls).toHaveLength(0);
+
+    // 用户在迟到回包到达前延长了截止时间:任务重新 active,缓存换成新的一行。
+    const extended = await local.scheduler.update(schedule.id, { expireAt: expireAt + 3_600_000 });
+    expect(extended.status).toBe('active');
+
+    // 迟到的过期快照这时才回来 —— 它已经过期,不能盖掉刚恢复的那一版。
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: expireAt + 1 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // 任务仍在缓存里:下一轮 tick(还在 30 秒 DB sync 之前)照常派发。
+    local.clock.setTo(expireAt + 2_000);
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.schedule.id).toBe(schedule.id);
+  });
+
+  // Codex P1 on #11577:切账号 / 重启时宿主先 stop 调度器(apps/desktop 的
+  // resetScheduler),挂死的过期写入随后才回来。stop() 已经清掉 activeSchedules,
+  // 过期快照检查「查无新版」会判定它是最新版本,把上一段生命周期的结果写回缓存
+  // 并广播 changed —— 新用户会收到上一账号的时间线。
+  it('drops an expiry reply that arrives after stop', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30 });
+    const changed: string[] = [];
+    local.scheduler.on('changed', (e: { scheduleId: string }) => changed.push(e.scheduleId));
+    const expireAt = local.clock.now() + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired'
+        ? new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; })
+        : realUpdate(id, patch, expected),
+    );
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 修复路径 30ms 内完成,旧代码的无界 await 稳定判 hung
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+
+    // 宿主停机(切账号 / 重启):调度器换代。
+    await local.scheduler.stop();
+    changed.length = 0;
+
+    // 挂死的过期写入这时才回来 —— 属于上一段生命周期,不得再改状态或广播。
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: expireAt + 1 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(changed).toEqual([]);
+  });
+
+  // Codex P1 on #11577:用户延长截止时间后任务重新 active、到点进入派发队列,新行
+  // 已从 activeSchedules 摘走(只在 automaticDispatchSchedules 里)。这时迟到的过期
+  // 快照若只查 activeSchedules 就「查无此行」,会被当成最新版本并覆盖派发守卫,
+  // canDispatch 变 false,一次本该触发的运行被推迟。
+  it('keeps the in-flight dispatch snapshot when the expiry reply arrives late', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      // 派发停在途中:快照留在 automaticDispatchSchedules,便于观察守卫。
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    const createdAt = local.clock.now();
+    const expireAt = createdAt + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 15_000, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired'
+        ? new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; })
+        : realUpdate(id, patch, expected),
+    );
+    local.clock.setTo(expireAt + 1);
+    const settled = await Promise.race([
+      local.scheduler.tick().then(() => 'tick' as const),
+      // real-wait: 挂死哨兵 —— 修复路径 30ms 内完成,旧代码的无界 await 稳定判 hung
+      new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 1000)),
+    ]);
+    expect(settled).toBe('tick');
+
+    // 用户在迟到回包到达前延长截止时间,任务重新 active。
+    const extended = await local.scheduler.update(schedule.id, { expireAt: expireAt + 3_600_000 });
+    expect(extended.status).toBe('active');
+
+    // 到点 → 进入派发队列:新行从 activeSchedules 摘走,只留在派发快照里。
+    local.clock.setTo(expireAt + 2_000);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    // 迟到的过期快照这时才回来 —— 它比派发中的那一版旧,不能覆盖派发守卫。
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: expireAt + 1 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P1 on #11577:代次必须在**发起**过期写入时取,不能在超时之后才取。
+  // 等待期间宿主 stop()(切账号 / 重启)会把代次推进;若超时后才取,拿到的是新
+  // 用户的代次,上一段生命周期发起的写入回来时混过校验,把上一账号的过期结果
+  // 写回缓存并广播给新用户。
+  it('drops an expiry reply that arrives after a stop during the expiry wait', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 200 });
+    const changed: string[] = [];
+    local.scheduler.on('changed', (e: { scheduleId: string }) => changed.push(e.scheduleId));
+    const expireAt = local.clock.now() + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    let expireLaunched = false;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireLaunched = true;
+        return new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; });
+      }
+      return realUpdate(id, patch, expected);
+    });
+    local.clock.setTo(expireAt + 1);
+    // 过期写入挂起:这一轮 tick 卡在等回包上(共享预闸门预算 200ms)。
+    const tickPromise = local.scheduler.tick();
+    for (let i = 0; i < 100 && !expireLaunched; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(expireLaunched).toBe(true);
+
+    // 等待期间宿主换代(切账号 / 重启)。
+    await local.scheduler.stop();
+    changed.length = 0;
+    await tickPromise;
+
+    // 挂死的过期写入这时才回来 —— 属于上一段生命周期,不得改状态或广播。
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: expireAt + 1 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(changed).toEqual([]);
+  });
+
+  // Codex P2 on #11577:DB sync 刷新派发守卫快照时,迟到的读必须用**原来那次**的
+  // 结果。超时后另起一次读,那次读更慢(或失败)时,守卫快照会一直停在旧
+  // deadline —— 别的实例已经过期掉的任务仍会被排队中的 run 放行。
+  it('refreshes the dispatch guard from the original read when the sync read is late', async () => {
+    const local = makeHarness({
+      logger: { warn: vi.fn() },
+      preGateStorageTimeoutMs: 30,
+      // 派发停在途中:守卫快照留在 automaticDispatchSchedules,便于观察。
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const expireAt = createdAt + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 15_000, expireAt });
+
+    // 到点派发:快照进 automaticDispatchSchedules,守卫可观察。
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    // 别的实例把这条任务过期掉了(行离开 listActive):DB sync 必须回读它来刷新
+    // 守卫快照。
+    const expiredRow: Schedule = {
+      ...schedule,
+      status: 'expired',
+      nextFireAt: undefined,
+      expireAt: createdAt - 1,
+      updatedAt: createdAt + 1,
+    };
+    local.storage.schedules.set(schedule.id, expiredRow);
+
+    // 这一读很慢:超时之后才回来。
+    let releaseRead!: (value: Schedule | null) => void;
+    const lateRead = new Promise<Schedule | null>((resolve) => { releaseRead = resolve; });
+    let reads = 0;
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'get').mockImplementation(async (id: string) => {
+      if (id !== schedule.id) return realGet(id);
+      reads += 1;
+      // 旧代码的第二读:更慢(直接挂死)—— 守卫就永远停在旧 deadline。
+      if (reads > 1) return new Promise<Schedule | null>(() => {});
+      return lateRead;
+    });
+
+    // 触发周期 DB sync(30s 间隔)。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+
+    // 迟到的读回来:守卫必须用这一版快照(截止时间已过 → 不再放行)。
+    releaseRead(expiredRow);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+    // 只有原来那一读:不能再靠另起一次读来兜底。
+    expect(reads).toBe(1);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P1 on #11577:CAS 败者后的回读超时,迟到的结果不能丢。原实现把回读的
+  // promise 丢在超时里,迟到收口另起一次读 —— 那次更慢(或失败)时,这一行的
+  // 结果就丢了,缓存一直停在旧的(已过期)截止时间,临近的触发要等到下一次
+  // DB sync 才恢复;每轮 tick 还能再堆一次读。
+  it('reconciles the expiry cache from the original fallback read when it is late', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30 });
+    const createdAt = local.clock.now();
+    const expireAt = createdAt + 2_000;
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 1_000, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    const realGet = local.storage.get.bind(local.storage);
+    // CAS 败者:这一行已被别的实例改过,过期写入拿不到行。
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired' ? Promise.resolve(null) : realUpdate(id, patch, expected),
+    );
+    // 别的实例延长了截止时间并重新排期。
+    const extended: Schedule = {
+      ...schedule,
+      expireAt: createdAt + 3_600_000,
+      nextFireAt: createdAt + 1_500,
+      updatedAt: createdAt + 1_200,
+    };
+    let releaseRead!: (value: Schedule | null) => void;
+    let reads = 0;
+    let reconciled = false;
+    vi.spyOn(local.storage, 'get').mockImplementation(async (id: string) => {
+      if (id !== schedule.id) return realGet(id);
+      reads += 1;
+      // 第一次(CAS 败者后的回读)很慢,超时之后才回来。
+      if (reads === 1) return await new Promise<Schedule | null>((resolve) => { releaseRead = resolve; });
+      // 对齐之前再读 —— 旧代码的重试读就是这样挂死的(结果也就丢了)。
+      if (!reconciled) return new Promise<Schedule | null>(() => {});
+      return realGet(id);
+    });
+
+    // 第一轮:把这一行同步进内存(还没有过期)。
+    await local.scheduler.tick();
+    // 别的实例改了行:内存里那份还是旧的(截止时间已过)。
+    local.storage.schedules.set(schedule.id, extended);
+    local.clock.setTo(expireAt);
+    // 第二轮:过期扫描 → CAS 败者 → 回读超上限。
+    await local.scheduler.tick();
+
+    // 迟到的回读回来:缓存必须用这一行对齐(任务重新 active、已排期)。
+    releaseRead(extended);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    reconciled = true;
+    // 只有原来那一读:不能再靠另起一次读来兜底。
+    expect(reads).toBe(1);
+
+    // 第三轮:任务照常派发 —— 旧截止时间那一份已被换掉。
+    local.clock.setTo(expireAt + 1);
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(1);
+  });
+
+  // Codex P1 on #11577:补排重试卡死时,后续 tick 不能对同一条任务再起一份。
+  // pendingReplans 的条目要等这次补排 settle 才摘掉,而预闸门超时只放弃「等」——
+  // 活儿还在跑。存储故障期间每 tick 再起一份就是无界的存储调用堆积,反而饿死
+  // 本来要保住的 due-fire。
+  it('keeps a stalled replan single-flight across ticks', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        replanReads += 1;
+        // 第一次(强制收口那次的补排)失败 → 条目留在 pendingReplans 等重试;
+        // 之后的补排重试挂死 —— 存储卡死的形态。
+        if (replanReads === 1) throw new Error('storage unavailable');
+        return new Promise<Schedule | null>(() => {});
+      });
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+
+      // 跨过无进展阈值 → abort;跨过宽限 → 强制收口 → 补排(这一次失败,条目上膛)。
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 之后的每轮 tick 都会重试补排:挂死的那一次不能被重复发起。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #11577:补排重飞只按 scheduleId 压制。上一轮的补排永久挂死(存储
+  // 调用永不返回),任务仍可能被编辑重新触发、又跑挂新一轮 —— 新 run 的凭据顶替了
+  // 旧条目,但旧那一轮的在途登记还在,后续每个 tick 都在「上一轮还在途」处跳过,
+  // 新 run 的补排永远发不出去:它认领过的任务没有 nextFireAt,直到进程重启。
+  it('retries a newer run replan past a wedged older one', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      let replanReads = 0;
+      // 补排读的剧本:'fail' 这次没做成(凭据上膛)、'wedge' 永久挂死、'real' 照常。
+      let mode: 'fail' | 'wedge' | 'real' = 'real';
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        replanReads += 1;
+        if (mode === 'wedge') return new Promise<Schedule | null>(() => {});
+        if (mode === 'fail') return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+
+      // 第一轮 run:跑挂 → 强制收口那次的补排失败(凭据上膛)。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      mode = 'fail';
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 补排重试永久挂死:登记留着,任务没有排期。
+      mode = 'wedge';
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      // 用户编辑让任务重新触发(update 自己要走 storage.get,先让读恢复正常),
+      // 新一轮 run 又跑挂 → 它的补排失败,凭据顶替旧条目。
+      mode = 'real';
+      await h.scheduler.update(sch.id, { intervalMs: 1_800_000 });
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
+      h.clock.advance(1_800_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      mode = 'fail';
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      // 之后每个 tick 都必须重试**新那一轮**的补排:挂死的旧登记不能把它挡掉。
+      mode = 'real';
+      for (let i = 0; i < 3; i += 1) {
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #11577:凭据判旧只比「队列里那一凭据」不够 —— 摘掉凭据之后,旧一轮
+  // 迟到的失败会因为「队列里没有凭据」而把陈旧计划重新上膛。任务那时已被重新认领、
+  // 正在跑新一轮,这次重试会再排一次触发(共享 DB 下就是重叠执行)。
+  it('keeps a wedged replan from re-arming after a newer one concluded', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      let rejectWedged!: (reason: Error) => void;
+      // 补排读的剧本:'fail' 这次没做成(凭据上膛)、'wedge' 永久挂死、'real' 照常。
+      let mode: 'fail' | 'wedge' | 'real' = 'real';
+      // 补排写(认领之外的 nextFireAt 写入)逐个记下来:陈旧计划重新上膛后,重试它会
+      // 再写一次排期 —— 那就是共享 DB 下的重叠执行。
+      const replanWrites: (number | undefined)[] = [];
+      vi.spyOn(h.storage, 'update').mockImplementation((id, patch, expected) => {
+        if (patch.nextFireAt !== undefined) replanWrites.push(patch.nextFireAt);
+        return realUpdate(id, patch, expected);
+      });
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (mode === 'wedge') {
+          return new Promise<Schedule | null>((_resolve, reject) => { rejectWedged = reject; });
+        }
+        if (mode === 'fail') return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+
+      // 第一轮 run:跑挂 → 强制收口那次的补排失败(凭据上膛)→ 重试挂死。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      mode = 'fail';
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+      mode = 'wedge';
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      // 用户编辑让任务重新触发,新一轮 run 又跑挂 → 它的补排**成功**,凭据被摘掉。
+      mode = 'real';
+      await h.scheduler.update(sch.id, { intervalMs: 1_800_000 });
+      h.clock.advance(1_800_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
+
+      // 任务再次被认领(第三轮 run 在跑,nextFireAt 已清空)。
+      replanWrites.length = 0;
+      h.clock.advance(1_800_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      // 挂死的旧那一轮补排终于失败:不能把陈旧计划重新上膛。
+      rejectWedged(new Error('storage unavailable'));
+      await vi.advanceTimersByTimeAsync(100);
+      for (let i = 0; i < 3; i += 1) {
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      // 没有新的补排写,也没有在第三轮 run 在跑时又排一次触发。
+      expect(replanWrites).toEqual([]);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #11577:预算内回来的过期写入同样要过代次栅栏。等待期间宿主
+  // stop()(切账号 / 重启)把 lifecycleGeneration 推进了,这次 UPDATE 属于上一段生命
+  // 周期;不走超时分支就不会经过 armExpireLateApply 的栅栏,它的 CAS 结果会被写回
+  // 缓存并广播 changed —— 新用户于是看到上一个账号的时间线。
+  it('drops an in-budget expiry completion that lands after a stop', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 5_000 });
+    const changed: string[] = [];
+    local.scheduler.on('changed', (e: { scheduleId: string }) => changed.push(e.scheduleId));
+    const expireAt = local.clock.now() + 60_000;
+    const schedule = await local.scheduler.create({ ...baseInput, expireAt });
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    let expireLaunched = false;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireLaunched = true;
+        // 在预算内(5s)回来,但回来之前宿主先 stop()。
+        return new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; });
+      }
+      return realUpdate(id, patch, expected);
+    });
+    local.clock.setTo(expireAt + 1);
+    const tickPromise = local.scheduler.tick();
+    for (let i = 0; i < 100 && !expireLaunched; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(expireLaunched).toBe(true);
+
+    await local.scheduler.stop();
+    changed.length = 0;
+    // 这次 UPDATE 在预算内完成(不走超时分支),仍属于上一段生命周期。
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: expireAt + 1 });
+    await tickPromise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(changed).toEqual([]);
+  });
+
+  // Codex P1 on #11577:CAS 败者后的回读迟到回来时,要和迟到的 UPDATE 用同一把尺子。
+  // 回读发起时用户还没改期,回包里是更早的、截止时间更长的那一版;无条件应用它,
+  // 排队中的 run 就会拿着已作废的 expireAt 放行。
+  it('rejects a stale CAS-loser fallback read before replacing dispatch guards', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      // 派发停在途中:守卫快照留在 automaticDispatchSchedules,便于观察。
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 60_000,
+    });
+
+    // 到点派发:守卫快照 = 原始那一版(截止时间在 60s 后)。
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    // 另一实例把这一行的截止时间改短(已经过期),行重新排期后仍在 listActive 里:
+    // 下一次 DB sync 把它带回 activeSchedules,过期扫描才会走到 CAS 败者分支。
+    const shortened: Schedule = {
+      ...schedule,
+      expireAt: createdAt + 16_000,
+      updatedAt: createdAt + 5,
+    };
+    local.storage.schedules.set(schedule.id, shortened);
+    local.clock.advance(30_000);
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) =>
+      patch.status === 'expired' ? Promise.resolve(null) : realUpdate(id, patch, expected),
+    );
+    let releaseRead!: (value: Schedule | null) => void;
+    let reads = 0;
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'get').mockImplementation(async (id: string) => {
+      if (id !== schedule.id) return realGet(id);
+      reads += 1;
+      // CAS 败者后的回读:慢到超时之后才回来,带回的是**发起时那一版**(截止更长)。
+      if (reads === 1) return await new Promise<Schedule | null>((resolve) => { releaseRead = resolve; });
+      return realGet(id);
+    });
+
+    // DB sync 把改短后的行带回内存 → 过期扫描 → CAS 败者 → 回读超上限。
+    await local.scheduler.tick();
+
+    // 迟到的回读带回旧版行(截止时间 60s 后)。
+    releaseRead({ ...schedule, status: 'active', expireAt: createdAt + 60_000, updatedAt: createdAt });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reads).toBe(1);
+
+    // 守卫必须停在改短后的那一版:截止时间已过 → 不得放行。
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P2 on #11577:一条派发守卫的回读超时不能带崩整轮。两条守卫都离开了
+  // listActive 时,第一条的回读超时若直接上抛,后面那条连读都不会发 —— 它的守卫停在
+  // 旧 deadline,而 lastDbSyncAt 已经前移,要等下一次 30 秒同步才恢复;期间别的实例
+  // 改短了截止时间的排队 run 仍会被放行。
+  it('keeps later dispatch guards refreshing after an earlier read timeout', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      // 两条派发都停在途中:守卫快照留在 automaticDispatchSchedules。
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const first = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 60_000,
+    });
+    const second = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 60_000,
+    });
+
+    local.clock.setTo(first.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 200 && local.fireCalls.length < 2; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(2);
+    const guardOf = (id: string) => local.fireCalls.find((c) => c.schedule.id === id)!;
+    expect(guardOf(first.id).ctx.canDispatch?.()).toBe(true);
+    expect(guardOf(second.id).ctx.canDispatch?.()).toBe(true);
+
+    // 另一实例把两条都过期掉了(行离开 listActive),DB sync 必须回读它们。
+    const expiredRow = (sch: Schedule): Schedule => ({
+      ...sch, status: 'expired', nextFireAt: undefined, expireAt: createdAt - 1, updatedAt: createdAt + 1,
+    });
+    local.storage.schedules.set(first.id, expiredRow(first));
+    local.storage.schedules.set(second.id, expiredRow(second));
+
+    // 第一条的回读挂死(超时),第二条的回读慢但会回来。
+    const readIds: string[] = [];
+    let releaseSecond!: (value: Schedule | null) => void;
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== first.id && id !== second.id) return realGet(id);
+      readIds.push(id);
+      if (id === first.id) return new Promise<Schedule | null>(() => {});
+      return new Promise<Schedule | null>((resolve) => { releaseSecond = resolve; });
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+
+    // 第一条超时之后,第二条的读仍然必须发出去(它的迟到结果才有 handler 收口)。
+    expect(readIds).toEqual([first.id, second.id]);
+
+    // 第二条的迟到回读回来:守卫必须用这一版(截止时间已过 → 不再放行)。
+    releaseSecond(expiredRow(second));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(guardOf(second.id).ctx.canDispatch?.()).toBe(false);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P2 on #11577:批量 listActive 超时时,派发守卫的收口不能一起被跳过。
+  // 原实现在那个 await 处直接跳进 catch,dispatchSnapshots 循环整段不执行 ——
+  // 排队中的 run 一直拿着旧 deadline,而 lastDbSyncAt 已经前移,要等下一次 30 秒
+  // 同步才恢复;期间别的实例改短了截止时间的 run 仍会被放行。
+  it('reconciles queued dispatch guards when listActive times out', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      // 派发停在途中:守卫快照留在 automaticDispatchSchedules。
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 60_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    // 另一实例把这一行过期掉了(行离开 listActive)。
+    const expired: Schedule = {
+      ...schedule, status: 'expired', nextFireAt: undefined, expireAt: createdAt - 1, updatedAt: createdAt + 1,
+    };
+    local.storage.schedules.set(schedule.id, expired);
+
+    // 批量读挂死(超时);单条回读慢但会回来。
+    let releaseRead!: (value: Schedule | null) => void;
+    let reads = 0;
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() => new Promise<Schedule[]>(() => {}));
+    vi.spyOn(local.storage, 'get').mockImplementation(async (id: string) => {
+      if (id !== schedule.id) return realGet(id);
+      reads += 1;
+      return await new Promise<Schedule | null>((resolve) => { releaseRead = resolve; });
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+
+    // 批量读超时之后,守卫的回读仍然必须发出去(迟到结果才有 handler 收口)。
+    expect(reads).toBe(1);
+
+    // 迟到的回读回来:守卫必须用这一版(截止时间已过 → 不再放行)。
+    releaseRead(expired);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P2 on #11577:预算内回来的过期写入也要判旧。等待期间截止时间被延长,
+  // 缓存里已经是更新的一版,而这一份是早先那次写入返回的 expired 快照;无条件覆盖
+  // 会把刚恢复的任务又从缓存里抹掉,临近的触发要等到下一次 30 秒 DB sync 才恢复。
+  it('keeps the active row when an in-budget expiry reply is stale', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 5_000 });
+    const createdAt = local.clock.now();
+    const expireAt = createdAt + 20_000;
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 15_000, expireAt });
+
+    // 第一轮:把这一行同步进内存。
+    await local.scheduler.tick();
+
+    // 到点(已过截止时间):过期扫描发起 UPDATE,这一轮卡在等回包上。
+    local.clock.setTo(expireAt + 1);
+    const realUpdate = local.storage.update.bind(local.storage);
+    let releaseExpire!: (value: Schedule | null) => void;
+    let expireLaunched = false;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireLaunched = true;
+        return new Promise<Schedule | null>((resolve) => { releaseExpire = resolve; });
+      }
+      return realUpdate(id, patch, expected);
+    });
+    const tickPromise = local.scheduler.tick();
+    for (let i = 0; i < 100 && !expireLaunched; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(expireLaunched).toBe(true);
+
+    // 等待期间用户延长了截止时间:缓存里换成更新的一版(nextFireAt 不变)。
+    const extended = await local.scheduler.update(schedule.id, { expireAt: createdAt + 3_600_000 });
+    expect(extended.expireAt).toBe(createdAt + 3_600_000);
+
+    // 这次 UPDATE 在预算内回来,带回的是**发起时那一版**(已过期)。
+    releaseExpire({ ...schedule, status: 'expired', nextFireAt: undefined, updatedAt: createdAt });
+    await tickPromise;
+
+    // 第三轮(不触发 DB sync):任务必须照常派发 —— 改期后的那一版没被旧快照抹掉。
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(1);
+  });
+
+  // Codex P2 on #11577:僵尸清扫也要 single-flight。markRunningAsInterrupted 永不
+  // settle 时,预闸门超时只放弃「等」,活儿还在跑 —— 而清扫挂在每个 30 秒的 DB sync
+  // 块里,之后每一轮都会再起一份,存储故障期间挂起的 DB 工作无界增长,把认领和过期
+  // 写入的调用也挤掉。
+  it('keeps the stale-run sweep single-flight across ticks', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn(), info: vi.fn() },
+    });
+    await local.scheduler.start();
+    await local.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+
+    // 清扫的存储调用挂死。
+    let sweepCalls = 0;
+    vi.spyOn(local.storage, 'markRunningAsInterrupted').mockImplementation(
+      () => {
+        sweepCalls += 1;
+        return new Promise<string[]>(() => {});
+      },
+    );
+
+    // start() 把清扫挡到「启动 + 完整过期窗口」之后。先用一轮 30 秒的 tick 把
+    // lastTickAt 推上来(间隔不超过挂起吸收阈值,不会再被挡一次),窗口在下一轮到达。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(0); // 窗口未到,清扫本就还没开始
+
+    // 窗口已过:这一轮清扫发起后卡死,预闸门超时放弃等待,tick 继续走。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(1);
+
+    // 之后每一轮都到 DB sync 块:在途的那一份不能再起一份。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(1);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P1 on #11577:在途过期写入的压制必须带版本。第一次写入挂死,之后用户改期
+  // 成功(存储接受了那次编辑,行已经是新的一版):只按 scheduleId 压制的话,每个 tick
+  // 都在「还有在途写入」处退出,新截止时间的过期写入永远发不出去 —— 持久行和 UI
+  // 停在 active 且截止时间已过,直到进程重启。
+  it('expires again after an edit moves the deadline past a stalled write', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30 });
+    const createdAt = local.clock.now();
+    const firstDeadline = createdAt + 2_000;
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 3_600_000, expireAt: firstDeadline,
+    });
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    let expireWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireWrites += 1;
+        // 第一次过期写入永不 settle(存储挂死的形态)。
+        if (expireWrites === 1) return new Promise<Schedule | null>(() => {});
+      }
+      return realUpdate(id, patch, expected);
+    });
+
+    // 第一轮:到点 → 过期写入发起后卡死,预闸门超时放弃等待。
+    local.clock.setTo(firstDeadline);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(1);
+
+    // 存储其实是好的:用户把截止时间改到更晚,那次编辑成功落库。
+    const extended = createdAt + 120_000;
+    const edited = await local.scheduler.update(schedule.id, { expireAt: extended });
+    expect(edited.expireAt).toBe(extended);
+
+    // 新截止时间到达:必须再发一次过期写入 —— 挂死的那一次只属于旧版本。
+    local.clock.setTo(extended);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(2);
+
+    // 持久行收口到 expired(不再停在 active 且截止时间已过)。
+    expect((await local.storage.get(schedule.id))?.status).toBe('expired');
+
+    // 缓存也已对齐:下一轮不会再发起第三次写入。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(2);
+  });
+
+  // Codex P1 on #11577:批量 listActive 超时后,每条守卫的回读也要 single-flight。
+  // 读同样挂死时,之后每个 30 秒的 DB sync 块都会把同样的读再发一遍 —— 存储故障
+  // 期间未完成的 RPC 工作无界增长,把认领和过期写入也挤掉,due-fire 重新被压制。
+  it('keeps fallback guard reads single-flight across bulk timeouts', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      // 派发停在途中:守卫快照留在 automaticDispatchSchedules。
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 60_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+
+    // 批量读和单条回读都挂死(存储/worker 持续故障的形态)。
+    let reads = 0;
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() => new Promise<Schedule[]>(() => {}));
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== schedule.id) return Promise.resolve(null);
+      reads += 1;
+      return new Promise<Schedule | null>(() => {});
+    });
+
+    // 之后每一轮都到 DB sync 块:在途的那一次回读不能再发一遍。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(1);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P2 on #11577:守卫回读单飞登记后,底层读永不 settle 时条目要等生命周期
+  // 切换才消失。存储恢复(listActive 成功)后、行已离开批量结果的守卫仍复用那份
+  // 孤儿读,永远发不出新点读 —— 别的实例写下的过期行刷不进 canDispatch,排队中的
+  // run 在用户过期之后仍被放行。钉住两半契约:楔住期间不重发(单飞),listActive
+  // 成功之后退役换新读(恢复)。
+  it('retires a wedged guard read after listActive recovers', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      // 派发停在途中:守卫快照留在 automaticDispatchSchedules。
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 180_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+
+    // 楔住形态:批量读不回包,这一条的点读也永不 settle(在途读成了孤儿)。
+    // 别的实例随后把行过期掉:它离开 listActive,本地只能靠点读得知。
+    const expiredRow: Schedule = {
+      ...schedule,
+      status: 'expired',
+      nextFireAt: undefined,
+      expireAt: createdAt + 60_000,
+      updatedAt: createdAt + 90_000,
+    };
+    let recovered = false;
+    let reads = 0;
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() =>
+      recovered ? Promise.resolve([]) : new Promise<Schedule[]>(() => {}));
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== schedule.id) return Promise.resolve(null);
+      reads += 1;
+      return recovered
+        ? Promise.resolve(expiredRow)
+        : new Promise<Schedule | null>(() => {});
+    });
+
+    // 楚住期间:每轮同步都到点读分支,单飞必须压住不重发。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(1);
+
+    // 存储恢复:listActive 应答(行已过期不在结果里),点读也恢复正常。
+    recovered = true;
+    local.storage.schedules.set(schedule.id, expiredRow);
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    // 孤儿读必须退役:新点读带回过期行,守卫不再放行。
+    expect(reads).toBe(2);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+
+    await local.scheduler.stop();
+  });
+
+  // Greptile P1 on #12087:退役只换了登记,没作废旧读已挂上的迟到收口。恢复轮
+  // 发出新读 C 等待期间,旧读 B 先返回同版本的另一对象 —— 收口把守卫换成 B,
+  // 随后 C 的更新回包因身份闸(`=== previous`)失败被丢,守卫停在旧 deadline,
+  // 排队中的 run 在用户过期之后仍被放行,直到下一轮同步。
+  it('drops a retired guard read that settles while the replacement is in flight', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 180_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+
+    const expiredRow: Schedule = {
+      ...schedule,
+      status: 'expired',
+      nextFireAt: undefined,
+      expireAt: createdAt + 60_000,
+      updatedAt: createdAt + 90_000,
+    };
+    // 同版本的另一对象:updatedAt/expireAt 与本地守卫一致,只是对象不同。
+    const sameVersionTwin: Schedule = { ...schedule };
+
+    let resolveOrphan!: (value: Schedule | null) => void;
+    let resolveReplacement!: (value: Schedule | null) => void;
+    let recovered = false;
+    let reads = 0;
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() =>
+      recovered ? Promise.resolve([]) : new Promise<Schedule[]>(() => {}));
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== schedule.id) return Promise.resolve(null);
+      reads += 1;
+      if (reads === 1) {
+        return new Promise<Schedule | null>((resolve) => { resolveOrphan = resolve; });
+      }
+      return new Promise<Schedule | null>((resolve) => { resolveReplacement = resolve; });
+    });
+
+    // 楔住:孤儿读 B 发出并挂上收口。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(1);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    // 恢复:listActive 应答(行已过期不在结果里),换发新读 C —— C 还在途。
+    recovered = true;
+    local.storage.schedules.set(schedule.id, expiredRow);
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(reads).toBe(2);
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    // 旧读 B 在 C 等待期间返回同版本的另一对象:它的收口必须作废。
+    resolveOrphan(sameVersionTwin);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // 新读 C 带回过期行:身份闸必须仍然成立(守卫没被 B 换掉)。
+    resolveReplacement(expiredRow);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+    await local.scheduler.stop();
+  });
+
+  // Codex P2 on #12087:过期写入的压制登记只有 settle/stop 才清。写入永不 settle、
+  // 而 listActive 恢复后仍返回同版本的 active 行(写入没落地)时,恢复后的每个
+  // tick 都在「还有在途写入」处退出,过期写入永远发不出去 —— 持久行和 changed
+  // 事件保持 active 直到重启。
+  it('re-issues an expire write after listActive recovers with the row still active', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30, logger: { warn: vi.fn() } });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 3_600_000, expireAt: createdAt + 2_000,
+    });
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    let expireWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireWrites += 1;
+        // 第一次过期写入永不 settle(存储局部挂死的形态);listActive 仍正常应答。
+        if (expireWrites === 1) return new Promise<Schedule | null>(() => {});
+      }
+      return realUpdate(id, patch, expected);
+    });
+
+    // 第一轮:到点 → 过期写入发起后卡死;批量读仍返回同版本的 active 行。
+    local.clock.setTo(createdAt + 2_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(1);
+    expect((await local.storage.get(schedule.id))?.status).toBe('active');
+
+    // 恢复轮:listActive 应答且仍含同版本的 active 行 → 孤儿写入必须被淘汰,
+    // 同一轮里重新发出过期写入(这次成功)。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(2);
+    expect((await local.storage.get(schedule.id))?.status).toBe('expired');
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P2 on #12087:清扫的单飞登记没有代次。markRunningAsInterrupted 永不
+  // settle、listActive 随后从失败恢复时,在途的那份孤儿清扫把之后每个 30 秒同步
+  // 挡在门外,别的实例崩溃留下的 running 行与认领后 nextFireAt 为空的任务永远无人收。
+  it('re-starts the stale-run sweep after listActive recovers past a wedged sweep', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn(), info: vi.fn() },
+    });
+    await local.scheduler.start();
+    await local.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+
+    let sweepCalls = 0;
+    vi.spyOn(local.storage, 'markRunningAsInterrupted').mockImplementation(() => {
+      sweepCalls += 1;
+      return new Promise<string[]>(() => {});
+    });
+    let bulkFailed = false;
+    const realListActive = local.storage.listActive.bind(local.storage);
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() =>
+      bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+    // 与既有 single-flight 用例同序:先推进 lastTickAt,再让清扫在窗口内发出并卡死。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(0);
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(1);
+
+    // 批量读也挂死一代(代次冻结,在途清扫仍被压制)。
+    bulkFailed = true;
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(1);
+
+    // 批量读从失败恢复 → 代次前进,孤儿清扫退役,重新发起。
+    bulkFailed = false;
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(2);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P2 on #12087:补排的在途登记没有代次。同一凭据的补排永不 settle、
+  // listActive 随后从失败恢复时,后续每个 tick 都跳过同一凭据 —— 认领过的任务
+  // nextFireAt 已空,批量重载不会重算,周期任务停摆到进程重启。
+  it('retries the same replan credential after listActive recovers past a wedged attempt', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      let replanReads = 0;
+      // 'fail' 这次没做成(凭据上膛)、'wedge' 永久挂死、'retry' 恢复后照常。
+      let getMode: 'fail' | 'wedge' | 'retry' | 'real' = 'real';
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        // 只拦补排路径:强杀后 fireOne 仍挂着,遗留派发守卫在 listActive 超时时
+        // 会走 getGuardFallbackRead,那条读不该计入补排计数、也不该被楔住。
+        if (!(new Error().stack ?? '').includes('applyStalledClaimReplan')) return realGet(id);
+        if (getMode === 'real') return realGet(id);
+        replanReads += 1;
+        if (getMode === 'fail') {
+          getMode = 'wedge';
+          return Promise.reject(new Error('storage unavailable'));
+        }
+        if (getMode === 'wedge') return new Promise<Schedule | null>(() => {});
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      // 第一轮 run:跑挂 → 强制收口那次的补排失败(凭据上膛)。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      getMode = 'fail';
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 补排重试永久挂死:登记留下,同凭据不再重发(批量读也还健康,代次未动)。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      // 批量读失败一代(代次冻结,在途补排仍被压制)。DB sync 每 30s 才跑,
+      // 必须推进调度器时钟让这一轮真正读到 listActive。
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+
+      // 批量读从失败恢复 → 代次前进,同一凭据必须重试并补上排期。
+      bulkFailed = false;
+      getMode = 'retry';
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(3);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087:孤儿过期写入的淘汰不能变成「每次同步都换发一条写入」。
+  // 写通道局部挂死(单条 UPDATE 永不 settle)而批量读一直健康时,每个 30 秒同步
+  // 都会淘汰那份孤儿登记、随后再发一条 UPDATE;旧的请求既不取消也不收口,在途
+  // 写入按时间无界增长,再次压垮存储。在途过期写入必须有硬上限。
+  it('bounds the outstanding expire writes while the write channel stays wedged', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30, logger: { warn: vi.fn() } });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    await local.scheduler.create({
+      ...baseInput, intervalMs: 3_600_000, expireAt: createdAt + 2_000,
+    });
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    let expireWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireWrites += 1;
+        // 写通道楔住:过期写入永不 settle(存储写侧的局部故障形态)。
+        return new Promise<Schedule | null>(() => {});
+      }
+      return realUpdate(id, patch, expected);
+    });
+
+    local.clock.setTo(createdAt + 2_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(1);
+
+    // 写通道一直楔住:同步轮数增加,在途过期写入不得跟着增长。
+    for (let i = 0; i < 6; i += 1) {
+      local.clock.advance(30_000);
+      await local.scheduler.tick();
+    }
+    expect(expireWrites).toBeLessThanOrEqual(3);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P2 on #12087:若同一任务每次都在过期写入挂起时被延长到新版本,
+  // 版本门会放行下一条 UPDATE;容量上限必须在发请求前检查,不能只拒绝事后记账。
+  it('does not send newer expiry writes beyond the outstanding request cap', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 5, logger: { warn: vi.fn() } });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 3_600_000, expireAt: createdAt + 1_000,
+    });
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    let expireWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireWrites += 1;
+        return new Promise<Schedule | null>(() => {});
+      }
+      return realUpdate(id, patch, expected);
+    });
+
+    for (let revision = 0; revision < 4; revision += 1) {
+      if (revision > 0) {
+        const nextDeadline = local.clock.now() + 1_000;
+        await local.scheduler.update(schedule.id, { expireAt: nextDeadline });
+        local.clock.setTo(nextDeadline);
+      } else {
+        local.clock.setTo(schedule.expireAt!);
+      }
+      await local.scheduler.tick();
+    }
+
+    expect(expireWrites).toBe(3);
+    await local.scheduler.stop();
+  });
+
+  // Codex P1 on #12087:已退役补排的在途写入不能盖掉换发出来的那次补排的结果。
+  // 同一凭据的补排卡在 storage.update、listActive 随后从失败恢复时,代次前进会
+  // 换发第二次补排;第二次先把按恢复时刻算出的排期写进库,第一次那条旧 RPC 随后
+  // 恢复 —— 它按故障前时刻算出的值会把新排期盖回去,周期任务因此可能提前或重复
+  // 触发。持久化副作用必须带快照 CAS。
+  it('does not let a retired replan overwrite the schedule written by its replacement', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      let releaseWedgedWrite!: () => void;
+      let replanReads = 0;
+      let replanWrites = 0;
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 第一次补排的回读失败 → 凭据上膛;之后的回读照常。
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (inReplanPath()) {
+          replanWrites += 1;
+          if (replanWrites === 1) {
+            // 换发出来的那次补排卡在写上(旧 RPC 在途)。
+            await new Promise<void>((resolve) => { releaseWedgedWrite = resolve; });
+          }
+        }
+        return realUpdate(id, patch, expected);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      // 第一轮 run:跑挂 → 强制收口 → 那次补排的回读失败(凭据上膛)。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 重试一次补排:回读成功,写排期卡住(旧 RPC 在途)。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(replanWrites).toBe(1);
+
+      // 批量读失败一代(代次冻结,在途补排仍被压制)。
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(1);
+
+      // 批量读从失败恢复 → 代次前进,换发第二次补排:这一次的写必须落地。
+      bulkFailed = false;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(2);
+      const settledNextFireAt = h.storage.schedules.get(sch.id)?.nextFireAt;
+      expect(settledNextFireAt).toEqual(expect.any(Number));
+
+      // 旧的那条 RPC 恢复:它按故障前的时刻算出的排期不得盖掉新补排的结果。
+      releaseWedgedWrite();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBe(settledNextFireAt);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087:换发路径没有在途上限。批量读在故障期间反复「失败 → 恢复」,
+  // 代次每次恢复都前进,僵尸清扫的单飞登记被覆盖并再发一份 —— 旧的那份取消不了也
+  // 收不掉,每个恢复周期都多留一条在途 markRunningAsInterrupted,在途量无界增长,
+  // 再次压垮存储。换发路径必须有硬上限。
+  it('bounds the in-flight sweep requests while the sweep channel stays wedged', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30, logger: { warn: vi.fn() } });
+    await local.scheduler.start();
+    await local.scheduler.create({ ...baseInput, intervalMs: 3_600_000 });
+
+    let sweepCalls = 0;
+    vi.spyOn(local.storage, 'markRunningAsInterrupted').mockImplementation(() => {
+      sweepCalls += 1;
+      // 清扫通道楔住:每一份都永不 settle。
+      return new Promise<string[]>(() => {});
+    });
+    const realListActive = local.storage.listActive.bind(local.storage);
+    let bulkFailed = false;
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() =>
+      bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+    // 与既有 single-flight 用例同序:先推进 lastTickAt,清扫才在窗口内发出。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(0);
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(sweepCalls).toBe(1);
+
+    // 批量读反复「失败 → 恢复」:每次恢复代次前进,清扫被换发。
+    for (let i = 0; i < 6; i += 1) {
+      bulkFailed = true;
+      local.clock.advance(30_000);
+      await local.scheduler.tick();
+      bulkFailed = false;
+      local.clock.advance(30_000);
+      await local.scheduler.tick();
+    }
+    // 旧请求取消不了 —— 在途清扫请求必须有硬上限,不能按恢复周期无界增长。
+    expect(sweepCalls).toBeLessThanOrEqual(3);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P1 on #12087:退役的补排**先落笔**时,CAS 挡不住它 —— 它按故障前的时刻
+  // 算出排期,长故障之后那个时刻已经落在过去,任务会在恢复后立即补跑,而不是从
+  // 恢复时刻重新计时。换发出来的那次补排必须识别这种行并接管过来重排。
+  it('takes over the overdue schedule written by a retired replan that landed first', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let releaseOldWrite!: () => void;
+      let oldWriteLanded!: () => void;
+      const oldWriteLandedPromise = new Promise<void>((resolve) => { oldWriteLanded = resolve; });
+      let replanReads = 0;
+      let replanWrites = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 第一次补排的回读失败 → 凭据上膛;之后的回读照常。
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!inReplanPath()) return realUpdate(id, patch, expected);
+        replanWrites += 1;
+        if (replanWrites === 1) {
+          // 被退役的那次补排:它发端于故障前,带着按故障前时刻算出的排期,写卡住。
+          await new Promise<void>((resolve) => { releaseOldWrite = resolve; });
+          // 另一实例只改元数据并推进 updatedAt。真实存储的补排 CAS 不比较元数据,
+          // 所以旧补排仍会落笔,返回的行修订必须成为它的收据指纹。
+          const beforeMetadataEdit = await realGet(id);
+          expect(beforeMetadataEdit).not.toBeNull();
+          await realUpdate(id, {
+            name: 'Renamed by another instance',
+            updatedAt: h.clock.now(),
+          }, beforeMetadataEdit!);
+          const out = await realUpdate(id, patch, expected);
+          oldWriteLanded();
+          return out;
+        }
+        if (replanWrites === 2) {
+          // 换发出来的那次补排:旧的那条**先落笔**,于是自己的快照 CAS 落空。
+          releaseOldWrite();
+          await oldWriteLandedPromise;
+          return null;
+        }
+        // 接管写:真的落笔。
+        return realUpdate(id, patch, expected);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      // 第一轮 run:跑挂 → 强制收口 → 那次补排的回读失败(凭据上膛)。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 重试一次补排:回读成功,写排期卡住(旧的那条在途)。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(replanWrites).toBe(1);
+
+      // 故障持续很久:被退役的那次补排算出的时刻已经落在过去。
+      h.clock.advance(7_200_000);
+
+      // 批量读失败一代(代次冻结,在途补排仍被压制)。
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(1);
+
+      // 批量读从失败恢复 → 代次前进,换发第二次补排:旧的那条先落笔,新的一次
+      // 接管过来,行里留下的必须是按恢复时刻算出的排期。
+      bulkFailed = false;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(3);
+      const persisted = h.storage.schedules.get(sch.id)?.nextFireAt;
+      expect(persisted).toEqual(expect.any(Number));
+      // 不得是「按故障前时刻算出、已经落在过去」的那个排期。
+      expect(persisted!).toBeGreaterThan(h.clock.now());
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P2 on #12087:在途过期写入的计数按数字加减,会被上一段生命周期挂死的那条
+  // 写入的迟到 settle 减错 —— 减掉的是**新**一段刚发的写入的额度,硬上限形同虚设。
+  it('does not let a settled write from the previous lifecycle free the new expire write budget', async () => {
+    const local = makeHarness({ preGateStorageTimeoutMs: 30, logger: { warn: vi.fn() } });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    await local.scheduler.create({
+      ...baseInput, intervalMs: 3_600_000, expireAt: createdAt + 2_000,
+    });
+
+    const realUpdate = local.storage.update.bind(local.storage);
+    const releases: Array<() => void> = [];
+    let expireWrites = 0;
+    vi.spyOn(local.storage, 'update').mockImplementation((id, patch, expected) => {
+      if (patch.status === 'expired') {
+        expireWrites += 1;
+        return new Promise<Schedule | null>((resolve) => { releases.push(() => resolve(null)); });
+      }
+      return realUpdate(id, patch, expected);
+    });
+
+    local.clock.setTo(createdAt + 2_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(1);
+
+    // 停机再启动:新的一段生命周期重新发过期写入(上一段那条挂死的仍在途)。
+    await local.scheduler.stop();
+    await local.scheduler.start();
+    expect(expireWrites).toBe(2);
+
+    // 新的一段把额度用满:在途过期写入到上限后不再换发。
+    for (let i = 0; i < 3; i += 1) {
+      local.clock.advance(30_000);
+      await local.scheduler.tick();
+    }
+    const beforeSettle = expireWrites;
+    expect(beforeSettle).toBe(4);
+
+    // 上一段那条挂死的写入这时才 settle:它不得减掉新一段的额度。
+    releases[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(expireWrites).toBe(beforeSettle);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P2 on #12087:一次性任务的补排落笔过期时带了快照 CAS —— CAS 落空说明行
+  // 已经被用户改过,过期**没有**落笔,缓存里此刻是用户改好的新版,不能顺手删掉。
+  // 删掉的话 due 循环要等下一次 DB 同步才重新看到它,期间该触发的任务被延后。
+  it('keeps the user-edited row in the cache when the one-shot expiry loses the CAS', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, recurring: false });
+      const realGet = h.storage.get.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let staleRow: Schedule | null = null;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        // 补排的回读拿到的是**用户改之前**那一版 → 它的 CAS 必然落空。
+        if (inReplanPath() && staleRow) return { ...staleRow };
+        return realGet(id);
+      });
+
+      // 第一轮 run:认领之后、用户改之前那一版。
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+
+      // 用户在 run 卡死期间把这条改成周期任务(cadence 变了,行换了新的一版)。
+      await h.scheduler.update(sch.id, { recurring: true, intervalMs: 15_000 });
+
+      // 强制收口:补排拿着旧快照去过期,落空。
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      // 用户改好的那一版仍要在它的排期上触发(缓存里没被顺手删掉)。
+      const firesBefore = h.fireCalls.length;
+      h.clock.advance(15_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.fireCalls.length).toBe(firesBefore + 1);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087(第二轮复评):退役写入的指纹不能是「已经到期」。
+  // 并发闸门会刻意让合法到期的任务 nextFireAt 停在过去(等槽位才派发),用户在补排
+  // 挂起期间改出的排期也会在恢复前到期 —— 那些行都不是退役写入。拿时间当指纹,
+  // 补排重试会把这次该触发的排期 CAS 到未来并摘掉凭据,静默吞掉一次触发。
+  it('leaves a due schedule that the user edited during a pending replan to the due loop', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 第一次补排的回读失败 → 凭据上膛;之后的回读照常。
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+
+      // 第一轮 run:跑挂 → 强制收口 → 那次补排的回读失败(凭据上膛)。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 用户在补排挂着的时候改了这条任务:排期落在「刚刚」的将来。
+      await h.scheduler.update(sch.id, { intervalMs: 45_000 });
+      const editedNextFireAt = h.storage.schedules.get(sch.id)?.nextFireAt ?? 0;
+      expect(editedNextFireAt).toBeGreaterThan(h.clock.now());
+
+      // 走到用户改出来的排期上:这一轮该触发(补排重试不得把它接管成未来)。
+      h.clock.setTo(editedNextFireAt + 1);
+      const firesBefore = h.fireCalls.length;
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.fireCalls.length).toBe(firesBefore + 1);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087(第二轮复评):换发出来的那次补排与被换发取代的那次共享同一条
+  // 凭据、同一个 startedAt —— 只按登记时刻分不出先后。换发出来的那次先成功、任务
+  // 随后被新一轮认领之后,退役那次迟到的失败不能把凭据重新上膛:上膛了就会给已经
+  // 被新 run 认领的任务再排一次触发,跨实例产生重叠执行。
+  it('does not re-arm the replan credential when a superseded replan fails late', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let replanReads = 0;
+      let rejectWedgedRead!: (err: Error) => void;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 第一次补排的回读失败 → 凭据上膛。
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        // 第二次(被换发取代的那次)卡在读上,退役之后才 reject。
+        if (replanReads === 2) {
+          return new Promise<Schedule | null>((_resolve, reject) => { rejectWedgedRead = reject; });
+        }
+        return realGet(id);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      // 第一轮 run:跑挂 → 强制收口 → 那次补排的回读失败(凭据上膛)。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 重试一次补排:回读卡住(旧 RPC 在途)。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+
+      // 批量读失败一代 → 恢复,代次前进 → 换发出来的那次补排先成功。
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      bulkFailed = false;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(3);
+      const replannedNextFireAt = h.storage.schedules.get(sch.id)?.nextFireAt;
+      expect(replannedNextFireAt).toEqual(expect.any(Number));
+
+      // 任务在新的排期上被认领,进入新一轮 run(nextFireAt 被清空)。
+      h.clock.setTo(replannedNextFireAt! + 1);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      // 被换发取代的那次补排这时才 reject:它不得把凭据重新上膛。
+      rejectWedgedRead(new Error('storage unavailable'));
+      await vi.advanceTimersByTimeAsync(100);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+
+      // 不得给已经被新一轮认领的任务再排一次触发(跨实例重叠执行)。
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P2 on #12087(第二轮复评):硬上限到顶之后连恢复后的通道也发不出新请求 ——
+  // 那几条永不 settle 的孤儿把计数永久钉在上限,已被认领、nextFireAt 为空的周期
+  // 任务只能等进程重启。到顶之后必须留一条有界退避的探测通道:通道恢复后总能自己
+  // 走通,任务不至于停在没有 nextFireAt 的状态。
+  it('probes a capped replan path once its orphaned requests age out', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 第一次补排的回读失败 → 凭据上膛。
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        // 换发出来的补排都卡在读上(永不 settle 的孤儿)。
+        if (replanReads <= 4) return new Promise<Schedule | null>(() => {});
+        return realGet(id);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      // 第一轮 run:跑挂 → 强制收口 → 那次补排的回读失败(凭据上膛)。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 第一次重试:一条补排卡在读上(孤儿 #1)。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+
+      // 之后每次代次前进(批量读失败 → 恢复)都换发一条补排,三条都卡在读上。
+      for (let i = 0; i < 3; i += 1) {
+        bulkFailed = true;
+        h.clock.advance(30_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+        bulkFailed = false;
+        h.clock.advance(30_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      // 回读:第一次失败 + 三条换发 = 四次;第四次换发被硬上限挡住。
+      expect(replanReads).toBe(4);
+
+      // 孤儿超龄、退避窗口也过去了 → 探测通道放一条新的补排出去。通道已经恢复,
+      // 这次补排必须落笔(任务不能停在没有 nextFireAt 的状态)。
+      h.clock.advance(11 * 60_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(replanReads).toBe(5);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toEqual(expect.any(Number));
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087(第五轮复评):一次性任务的过期写入 CAS 落空后不能就此收尾。
+  // 用户把这条一次性任务改成了周期任务 —— 改「recurring」本身不触发重算(重算的触发
+  // 字段是 cron / 时区 / interval / manual / 截止时间),于是新版仍是 active 且
+  // nextFireAt 为空:按一次性语义收尾,这条任务就停摆到进程重启(周期 DB sync 只重灌
+  // 行、不补 nextFireAt)。修法:回读新版,按它自己的 recurring 语义补排。
+  it('replans a one-shot the user turned recurring while the expiry lost the CAS', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, recurring: false, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let staleRow: Schedule | null = null;
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 补排的第一次回读拿到的是**用户改之前**那一版 → 它的过期 CAS 必然落空。
+        if (replanReads === 1 && staleRow) return { ...staleRow };
+        return realGet(id);
+      });
+
+      // 第一轮 run:认领之后、用户改之前那一版。
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+
+      // 用户把一次性任务改成周期任务:只改 recurring —— 重算的触发字段没动,排期不会被
+      // 重算,于是新版是 active 且 nextFireAt 为空。
+      await h.scheduler.update(sch.id, { recurring: true });
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      // 强制收口:补排拿着旧快照去过期,落空 → 回读新版,按它的 recurring 语义补排。
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      const replanned = h.storage.schedules.get(sch.id)?.nextFireAt ?? 0;
+      expect(replanned).toBeGreaterThan(h.clock.now());
+
+      // 补出来的排期上要真的触发一次(不能停在没有 nextFireAt 的状态)。
+      const firesBefore = h.fireCalls.length;
+      h.clock.setTo(replanned + 1);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.fireCalls.length).toBe(firesBefore + 1);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087(第六轮复评):补排的 CAS 落空后,回读到的新版必须按**它自己
+  // 的语义**重新判定 —— 用户在补排挂起期间把周期任务改成一次性时,新版是 active
+  // 且 nextFireAt 为空(改「recurring」不触发重算),而这次触发已经被卡死的那一轮
+  // 消耗掉:应当走一次性语义的**过期**。不处理的话这条行既不会被触发(没有排期),
+  // 也不会自动过期(周期 DB sync 只重灌行、不补 nextFireAt),只能等进程重启才被当成
+  // 「还没跑过」重新排一次 —— 一次性任务因此多跑一轮。
+  it('expires a recurring schedule the user turned into a one-shot while the replan lost the CAS', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let staleRow: Schedule | null = null;
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 补排的第一次回读拿到的是**用户改之前**那一版 → 它的补排 CAS 必然落空。
+        if (replanReads === 1 && staleRow) return { ...staleRow };
+        return realGet(id);
+      });
+
+      // 第一轮 run:认领之后、用户改之前那一版。
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+
+      // 用户把周期任务改成一次性:只改 recurring —— 重算的触发字段没动,排期不会
+      // 被重算,于是新版是 active 且 nextFireAt 为空。
+      await h.scheduler.update(sch.id, { recurring: false });
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      // 强制收口:补排拿着旧快照去补排,落空 → 回读新版,按它的一次性语义过期。
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      const settled = h.storage.schedules.get(sch.id)!;
+      expect(settled.status).toBe('expired');
+      expect(settled.nextFireAt).toBeUndefined();
+      expect(settled.lastFiredAt).toEqual(expect.any(Number));
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087(第九轮复评):补排 CAS 落空后,回读到的新版**仍是周期任务**
+  // 但没有排期时,必须按它自己的 cadence 补排。并发的手动触发(runNow)在触发时
+  // 只落 lastFiredAt、**从不恢复** nextFireAt(手动触发不改自动排期)—— 行因此停在
+  // 「周期但没有排期」:既不会被触发(没有排期),周期 DB sync 也只重灌行、不补
+  // nextFireAt,任务停摆到进程重启,而凭据被当成已收口摘掉。
+  it('replans a recurring row left without a schedule by a concurrent run-now', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let staleRow: Schedule | null = null;
+      let replanReads = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 补排的第一次回读拿到的是**并发 runNow 落 lastFiredAt 之前**那一版 →
+        // 它的补排 CAS 必然落空。
+        if (replanReads === 1 && staleRow) return { ...staleRow };
+        return realGet(id);
+      });
+
+      // 第一轮 run:认领之后那一版(nextFireAt 被认领清空)。
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+      expect(staleRow.nextFireAt).toBeUndefined();
+
+      // 另一台电脑上的手动触发在触发时乐观落 lastFiredAt,不动 nextFireAt。
+      const claimed = (await realGet(sch.id))!;
+      await h.storage.update(sch.id, { lastFiredAt: h.clock.now() }, claimed);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      // 强制收口:补排拿着旧快照去补排,落空 → 回读新版(仍是周期、没有排期)→ 补排。
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      const replanned = h.storage.schedules.get(sch.id)?.nextFireAt ?? 0;
+      expect(replanned).toBeGreaterThan(h.clock.now());
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087(第十轮复评):「CAS 落空 → 回读 → 恢复写入」这条路上的写入也可能
+  // 再落空(又一个并发写在回读之后落了 lastFiredAt)。此时不能收尾 —— 收尾会摘掉重试
+  // 凭据,而 runNow 收口与周期 DB sync 都不补 nextFireAt,任务停摆到进程重启。这次没
+  // 做成:凭据继续上膛,由后续 tick 重试。
+  it('keeps the replan credential armed when a second run-now also loses the recovery CAS', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let staleRow: Schedule | null = null;
+      let replanReads = 0;
+      let replanWrites = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation(async (id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 补排的第一次回读拿到的是**第一个 runNow 落 lastFiredAt 之前**那一版 →
+        // 它的补排 CAS 必然落空。
+        if (replanReads === 1 && staleRow) return { ...staleRow };
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!inReplanPath()) return realUpdate(id, patch, expected);
+        replanWrites += 1;
+        if (replanWrites === 2) {
+          // 又一个并发 runNow 在回读之后、恢复写入之前落了 lastFiredAt → 这次也落空。
+          const row = await realGet(id);
+          if (row) await realUpdate(id, { lastFiredAt: h.clock.now() }, row);
+          return null;
+        }
+        return realUpdate(id, patch, expected);
+      });
+
+      // 第一轮 run:认领之后那一版,再模拟第一个并发 runNow 落 lastFiredAt。
+      h.clock.advance(60_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      staleRow = { ...(await h.storage.get(sch.id))! };
+      const claimed = (await realGet(sch.id))!;
+      await h.storage.update(sch.id, { lastFiredAt: h.clock.now() }, claimed);
+
+      // 强制收口:补排 CAS 落空 → 回读 → 恢复写入也落空。
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      // 两次写入都落空:行仍是没有排期的周期任务,凭据必须还在。
+      expect(replanWrites).toBe(2);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBeUndefined();
+
+      // 下一个 tick 的重试把排期补上(凭据没被摘掉)。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      const replanned = h.storage.schedules.get(sch.id)?.nextFireAt ?? 0;
+      expect(replanned).toBeGreaterThan(h.clock.now());
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087(第十轮复评):退役补排写下的旧排期落库之后,用户只改元数据
+  // (name / prompt)时,行级 updatedAt 被推进而 nextFireAt 原样保留。收据指纹若带上
+  // 行级修订,这份排期就再也认不出来 —— 恢复时按"别人写的排期"保留它,长故障之后
+  // 立即补跑 / 与新一轮重叠。元数据编辑不动作排期语义,收据必须继续有效。
+  // Codex P1 on #12087(第十一轮复评):退役收据对「用户暂停后又恢复」失效。
+  // 收据指纹刻意只带 CAS 身份(不带行级 updatedAt),而 pause → resume 之后行回到
+  // active、nextFireAt 可能与暂停前逐项相同(用户在同一个槽位之前暂停又恢复,resume
+  // 算出的还是那个槽位)—— 不动作废收据的话,恢复时刻的补排把**用户恢复出来的那一
+  // 版**认成退役写入,顶到下一个槽位,用户恢复的那次触发被静默跳过。
+  it('keeps the slot a user resumed before the stalled replan retried', async () => {
+    vi.useFakeTimers();
+    try {
+      let runStarts = 0;
+      const h = makeHarness({
+        runStallMs: 10_000,
+        runStallAbortGraceMs: 1_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => {
+          runStarts += 1;
+          return new Promise<FireResult>(() => {
+            ctx.signal.addEventListener('abort', () => {});
+          });
+        },
+      });
+      const sch = await h.scheduler.create({ ...baseInput });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let replanReads = 0;
+      let replanWrites = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 第一次补排的回读失败 → 凭据上膛;之后的回读照常。
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!inReplanPath()) return realUpdate(id, patch, expected);
+        replanWrites += 1;
+        // 第一次补排的写卡死(写通道楔住):收据已经签发(值 = 发起时刻算出的槽位),
+        // 但落笔一直不回来 → 凭据继续上膛,由后续 tick 重试。
+        if (replanWrites === 1) return new Promise<Schedule | null>(() => {});
+        return realUpdate(id, patch, expected);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      // 第一轮 run:到点触发 → 卡死 → 强制收口 → 那次补排的回读失败(凭据上膛)。
+      h.clock.advance(30_000); // 00:01:00 —— 第一个槽位
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(10_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(1_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 重试一次补排:回读成功,写排期卡死(收据已签发,值 = 00:02:00 那个槽位)。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(replanWrites).toBe(1);
+
+      // 用户在那个槽位之前把任务暂停又恢复:resume 算出的还是同一个槽位。
+      await h.scheduler.pause(sch.id);
+      await h.scheduler.resume(sch.id);
+      const userSlot = h.storage.schedules.get(sch.id)?.nextFireAt;
+      expect(userSlot).toBeGreaterThan(h.clock.now());
+
+      // 批量读失败一代(代次冻结):这一轮还在用户那个槽位之前,到期槽位不会先被派发。
+      h.clock.advance(30_000);
+      bulkFailed = true;
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(1); // 在途的那一次还挂着,这一轮换发不出去
+      bulkFailed = false;
+
+      // 故障持续到那个槽位之后 → 批量读恢复(代次前进)→ 换发第二次补排。
+      h.clock.advance(120_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+
+      // 恢复时刻的补排不得把用户恢复出来的那一版顶到下一个槽位 —— 那个槽位仍要触发。
+      expect(runStarts).toBe(2);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still takes over a retired replan write after a metadata-only edit', async () => {
+    vi.useFakeTimers();
+    try {
+      let runStarts = 0;
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => {
+          runStarts += 1;
+          return new Promise<FireResult>(() => {
+            ctx.signal.addEventListener('abort', () => {});
+          });
+        },
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let releaseOldWrite!: () => void;
+      let oldWriteLanded!: () => void;
+      const oldWriteLandedPromise = new Promise<void>((resolve) => { oldWriteLanded = resolve; });
+      let replanReads = 0;
+      let replanWrites = 0;
+      let staleValue = 0;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 第一次补排的回读失败 → 凭据上膛;之后的回读照常。
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (!inReplanPath()) return realUpdate(id, patch, expected);
+        replanWrites += 1;
+        if (replanWrites === 1) {
+          // 被退役的那次补排:写卡住,直到换发出来的那次把它放行。故障持续很久,
+          // 它算出的时刻落地时已经落在过去。落笔时按**当下**那一版 CAS —— 行在
+          // 等待期间被周期 DB sync 推进过,这份旧排期确实落进库里(要接管的正是它)。
+          await new Promise<void>((resolve) => { releaseOldWrite = resolve; });
+          const row = (await realGet(id))!;
+          const out = await realUpdate(id, patch, row);
+          staleValue = out?.nextFireAt ?? 0;
+          oldWriteLanded();
+          return out;
+        }
+        if (replanWrites === 2) {
+          // 换发出来的那次补排:旧的那条先落笔,于是自己的快照 CAS 落空。
+          releaseOldWrite();
+          await oldWriteLandedPromise;
+          // 用户在旧排期落库之后只改了元数据:updatedAt 推进,nextFireAt 原样保留。
+          const row = (await realGet(id))!;
+          await realUpdate(id, { name: 'renamed by the user', updatedAt: h.clock.now() }, row);
+          expect(h.storage.schedules.get(id)?.nextFireAt).toBe(staleValue);
+          return null;
+        }
+        // 接管写:真的落笔。
+        return realUpdate(id, patch, expected);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      // 第一轮 run:跑挂 → 强制收口 → 那次补排的回读失败(凭据上膛)。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 重试一次补排:回读成功,写排期卡住(旧的那条在途)。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(replanWrites).toBe(1);
+
+      // 故障持续很久:被退役的那次补排算出的时刻已经落在过去。
+      h.clock.advance(7_200_000);
+
+      // 批量读失败一代(代次冻结)后恢复 → 换发第二次补排:旧的那条先落笔,用户随后
+      // 只改元数据,新的那次 CAS 落空 → 回读仍要认出退役写入并按恢复时刻接管。
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(1);
+      bulkFailed = false;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+
+      const persisted = h.storage.schedules.get(sch.id)?.nextFireAt ?? 0;
+      // 恢复后不得**立即补跑**:退役写入的旧排期按故障前时刻算出,长故障之后已经落在
+      // 过去 —— 一旦被当成「别人写的排期」保留下来,恢复即刻就被认领触发(第二次 run)。
+      expect(runStarts).toBe(1);
+      expect(persisted).toEqual(expect.any(Number));
+      // 不得是「按故障前时刻算出、已经落在过去」的那个排期。
+      expect(persisted).toBeGreaterThan(h.clock.now());
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087(第五、六轮复评):退役写入的指纹不能只是 nextFireAt 或 CAS 字段。
+  // 用户把 cadence 改走再改回原值时,CAS 字段与 nextFireAt 都能回到收据中的值(ABA),
+  // 但 updatedAt 已推进;不能把用户那一版当成退役写入接管掉,静默跳过用户选中的排期。
+  // 本用例经公开 Scheduler.update 入口验证该用户可观察行为。
+  it('does not take over a schedule the user edited into the same next fire time', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 600_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realUpdate = h.storage.update.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let releaseOldWrite!: () => void;
+      let oldWriteLanded!: () => void;
+      let oldWriteLandedSignal!: () => void;
+      let userEditDone!: () => void;
+      const oldWriteLandedPromise = new Promise<void>((resolve) => { oldWriteLanded = resolve; });
+      const oldWriteLandedSignalPromise = new Promise<void>((resolve) => { oldWriteLandedSignal = resolve; });
+      const userEditDonePromise = new Promise<void>((resolve) => { userEditDone = resolve; });
+      let replanReads = 0;
+      let replanWrites = 0;
+      let retiredValue = 0;
+      let performingUserEdit = false;
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 第一次补排的回读失败 → 凭据上膛;之后的回读照常。
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        return realGet(id);
+      });
+      vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+        if (performingUserEdit) return realUpdate(id, patch, expected);
+        if (!inReplanPath()) return realUpdate(id, patch, expected);
+        replanWrites += 1;
+        if (replanWrites === 1) {
+          // 被退役的那次补排:它发端于故障前,带着按故障前时刻算出的排期,写卡住。
+          retiredValue = patch.nextFireAt ?? 0;
+          await new Promise<void>((resolve) => { releaseOldWrite = resolve; });
+          const out = await realUpdate(id, patch, expected);
+          oldWriteLanded();
+          return out;
+        }
+        if (replanWrites === 2) {
+          // 换发出来的那次补排:旧的那条**先落笔**,于是自己的快照 CAS 落空。
+          releaseOldWrite();
+          await oldWriteLandedPromise;
+          oldWriteLandedSignal();
+          // 等用户改完 cadence 再让这一次落空。
+          await userEditDonePromise;
+          return null;
+        }
+        // 接管写:不该发生 —— 用户那一版不是退役写入。
+        return realUpdate(id, patch, expected);
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      // 第一轮 run:跑挂 → 强制收口 → 那次补排的回读失败(凭据上膛)。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 重试一次补排:回读成功,写排期卡住(旧的那条在途)。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      expect(replanWrites).toBe(1);
+
+      // 批量读失败一代(代次冻结,在途补排仍被压制),再恢复 → 代次前进,换发第二次补排。
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanWrites).toBe(1);
+
+      bulkFailed = false;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      // 第二次补排的写正在等:旧的那条已经落笔(行里是它按故障前时刻算出的排期)。
+      await oldWriteLandedSignalPromise;
+
+      // 用户把 cadence 先改走、再改回原值。nextFireAt 与收据完全一致,其余 CAS 字段
+      // 也都回到旧值;只有 updateSchedule 写入的 updatedAt 前进了(ABA)。
+      const rowBeforeEdit = h.storage.schedules.get(sch.id)!;
+      retiredValue = rowBeforeEdit.nextFireAt!;
+      h.clock.setTo(retiredValue - 600_000);
+      expect(h.clock.now()).toBeGreaterThan(rowBeforeEdit.updatedAt);
+      performingUserEdit = true;
+      try {
+        await h.scheduler.update(sch.id, { intervalMs: 123_000 });
+        await h.scheduler.update(sch.id, { intervalMs: 600_000 });
+      } finally {
+        performingUserEdit = false;
+      }
+      const userEdited = h.storage.schedules.get(sch.id)!;
+      expect(userEdited.nextFireAt).toBe(retiredValue);
+      expect(userEdited.intervalMs).toBe(rowBeforeEdit.intervalMs);
+      expect(userEdited.updatedAt).toBeGreaterThan(rowBeforeEdit.updatedAt);
+      userEditDone();
+
+      await vi.advanceTimersByTimeAsync(200);
+
+      // 用户那一版不是退役写入:不得被接管成另一个排期,也不该发出接管写。
+      expect(replanWrites).toBe(2);
+      expect(h.storage.schedules.get(sch.id)?.nextFireAt).toBe(retiredValue);
+
+      // 用户选中的那个排期要真的触发一次。
+      const firesBefore = h.fireCalls.length;
+      h.clock.setTo(retiredValue + 1);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.fireCalls.length).toBe(firesBefore + 1);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P1 on #12087(第五轮复评):探测不能靠删掉记账 token 给真实在途的 DB 调用
+  // 腾位。被退役的请求取消不了 —— 底层 promise 仍在途,记账上摘掉只会让真实在途量
+  // 每轮退避到期就多挂一条永挂请求。修法:被退役的请求照样计入真实在途量(每条路径
+  // 有硬上限),并且只在通道确实回包时才发探测。
+  it('keeps the real in-flight requests of a wedged path bounded while probing for recovery', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        preGateStorageTimeoutMs: 30,
+        logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+        runnerImpl: (_s, ctx) => new Promise<FireResult>(() => {
+          ctx.signal.addEventListener('abort', () => {});
+        }),
+      });
+      const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+      const realGet = h.storage.get.bind(h.storage);
+      const realListActive = h.storage.listActive.bind(h.storage);
+      const inReplanPath = () => (new Error().stack ?? '').includes('applyStalledClaimReplan');
+      let replanReads = 0;
+      let wedgedReads = 0;
+      let inFlightReads = 0;
+      const wedgedReadResolvers: Array<(value: Schedule | null) => void> = [];
+      vi.spyOn(h.storage, 'get').mockImplementation((id: string) => {
+        if (id !== sch.id) return realGet(id);
+        if (!inReplanPath()) return realGet(id);
+        replanReads += 1;
+        // 第一次补排的回读失败 → 凭据上膛。
+        if (replanReads === 1) return Promise.reject(new Error('storage unavailable'));
+        // 这条路径之后的回读一律卡死,除非用例显式放回一条真实在途读。
+        wedgedReads += 1;
+        inFlightReads += 1;
+        return new Promise<Schedule | null>((resolve) => {
+          wedgedReadResolvers.push((value) => {
+            inFlightReads -= 1;
+            resolve(value);
+          });
+        });
+      });
+      let bulkFailed = false;
+      vi.spyOn(h.storage, 'listActive').mockImplementation(() =>
+        bulkFailed ? new Promise<Schedule[]>(() => {}) : realListActive());
+
+      // 第一轮 run:跑挂 → 强制收口 → 那次补排的回读失败(凭据上膛)。
+      h.clock.advance(3_600_000);
+      void h.scheduler.tick();
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      h.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      h.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+      expect(replanReads).toBe(1);
+
+      // 三条换发出来的补排把在途读顶到上限(之后每轮都被硬上限挡住)。
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(replanReads).toBe(2);
+      for (let i = 0; i < 3; i += 1) {
+        bulkFailed = true;
+        h.clock.advance(30_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+        bulkFailed = false;
+        h.clock.advance(30_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(wedgedReads).toBe(3);
+
+      // 两轮探测后真实在途为 5(3 个 live + 2 个退役孤儿)。让最早的孤儿迟到回包:
+      // 它会清掉退避状态,但另一个孤儿仍在途;预算不能随退避状态一起清零。
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      bulkFailed = false;
+      h.clock.advance(11 * 60_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(wedgedReads).toBe(4);
+
+      bulkFailed = true;
+      h.clock.advance(30_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      bulkFailed = false;
+      h.clock.advance(6 * 60_000);
+      void h.scheduler.tick();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(wedgedReads).toBe(5);
+      expect(inFlightReads).toBe(5);
+
+      // 放回第一条退役读,但保留另一条孤儿,同时确实触发探测退避复位。
+      wedgedReadResolvers[0]!(await realGet(sch.id));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(inFlightReads).toBe(4);
+
+      // settle 后代次前进会再触发探测。首轮可以把剩余孤儿数补到 2,之后必须停在
+      // 5 条真实在途;旧实现只在途状态而不按剩余孤儿记账,这里会走到第 6 条。
+      for (let i = 0; i < 2; i += 1) {
+        bulkFailed = true;
+        h.clock.advance(30_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+        bulkFailed = false;
+        h.clock.advance(6 * 60_000);
+        void h.scheduler.tick();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(inFlightReads).toBe(5);
+      expect(wedgedReads).toBe(6);
+
+      await h.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Codex P2 on #11577:守卫回读按任务单飞之后,在途的那一次读可能发端于本地快照
+  // 前进之前。用户改短截止时间,update() 换掉 automaticDispatchSchedules 里的那一版
+  // (updatedAt 前进),而单飞复用的旧读回来的是改期前那一行(更长的 expireAt);
+  // 旧回包通过身份 guard 会把派发快照退回长截止时间,canDispatch 因而在用户新截止
+  // 时间之后仍放行 —— 排队中的 run 超过用户设定的期限继续跑。
+  it('drops a dispatch guard read that predates the local snapshot', async () => {
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 30,
+      logger: { warn: vi.fn() },
+      // 派发停在途中:守卫快照留在 automaticDispatchSchedules。
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const schedule = await local.scheduler.create({
+      ...baseInput, intervalMs: 15_000, expireAt: createdAt + 90_000,
+    });
+
+    local.clock.setTo(schedule.nextFireAt!);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(1);
+
+    // 一次守卫回读进入在途(单飞登记):批量读挂死,这一条也迟迟不回来。
+    let releaseRead!: (value: Schedule | null) => void;
+    let hangGet = true;
+    const realGet = local.storage.get.bind(local.storage);
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() => new Promise<Schedule[]>(() => {}));
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== schedule.id || !hangGet) return realGet(id);
+      return new Promise<Schedule | null>((resolve) => { releaseRead = resolve; });
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    // 用户把截止时间改短(update 走真实存储读,先让 get 恢复正常):守卫换成新版,
+    // 而在途的那一次读仍挂着 —— 它发端于改期之前。
+    hangGet = false;
+    await local.scheduler.update(schedule.id, { expireAt: createdAt + 60_000 });
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(true);
+
+    // 走过新的截止时间:这一行到期离开 listActive,下一轮同步又走回读分支,
+    // 复用在途的那一次读。
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+
+    // 在途的那一次读终于回来,带的是改期前那一行(更长的 expireAt、更旧的版本)。
+    releaseRead({ ...schedule, status: 'active', expireAt: createdAt + 90_000 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // 旧回包不得把守卫退回长截止时间。
+    expect(local.fireCalls[0]!.ctx.canDispatch?.()).toBe(false);
+
+    await local.scheduler.stop();
+  });
+
+  // Codex P1 on #11577:共享预算耗尽后,守卫循环不能再逐条等。排队中的自动 attempt
+  // 不计入 maxConcurrentRuns,条数可以是几十条;每条再等一个 1ms 定时器、再发一次
+  // 读,这一轮 advertised 的硬上限就变成 timeout + O(排队 run 数),把预闸门本该让位
+  // 的 due-fire 又推迟下去。改成只挂迟到收口、不当场等 —— 第一条回读失败也不能把
+  // 后面几条的收口一起带崩。
+  it('reconciles every dispatch guard once the shared budget is spent', async () => {
+    // 预闸门预算按**墙钟**算(Scheduler.preGateRemaining 用 Date.now())。Windows 的
+    // Date.now() 粒度约 15.6ms:1ms 预算的「预算已耗尽」在那台机器上取决于时钟有没有
+    // 跨过毫秒边界 —— 跨过去走迟到收口分支(过),没跨过去走「当场等回读」分支,而回读
+    // 被 mock 成 reject,第一条守卫的失败会把整轮守卫循环带崩,第二条守卫根本没发读
+    // (挂)。这里自己接管墙钟:listActive 被调用的那一刻(本轮 deadline 已经算完)把
+    // 墙钟推到 deadline 之后,「预算已耗尽」在所有平台上都是同一条分支。
+    const realNow = Date.now.bind(Date);
+    let wallOffset = 0;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + wallOffset);
+    const local = makeHarness({
+      preGateStorageTimeoutMs: 1,
+      logger: { warn: vi.fn() },
+      // 派发停在途中:守卫快照留在 automaticDispatchSchedules。
+      runnerImpl: async () => new Promise<FireResult>(() => {}),
+    });
+    await local.scheduler.start();
+    const createdAt = local.clock.now();
+    const first = await local.scheduler.create({ ...baseInput, intervalMs: 15_000 });
+    const second = await local.scheduler.create({ ...baseInput, intervalMs: 15_000 });
+
+    local.clock.setTo(createdAt + 15_000);
+    void local.scheduler.tick().catch(() => undefined);
+    for (let i = 0; i < 100 && local.fireCalls.length < 2; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(local.fireCalls).toHaveLength(2);
+
+    // 批量读挂死:它自己就把 1ms 预算吃光,守卫回读拿到的剩余 ≤0。
+    // 回读直接失败(不是超时)—— 逐条等的话,第一次失败就会把整个循环带崩,
+    // 后面几条守卫连收口都挂不上。
+    const readIds: string[] = [];
+    vi.spyOn(local.storage, 'listActive').mockImplementation(() => {
+      // 墙钟推进到本轮 deadline(轮开始时的 Date.now() + 1ms)之后:预算已耗尽。
+      wallOffset = 1_000;
+      return new Promise<Schedule[]>(() => {});
+    });
+    vi.spyOn(local.storage, 'get').mockImplementation((id: string) => {
+      if (id !== first.id && id !== second.id) return Promise.resolve(null);
+      readIds.push(id);
+      return Promise.reject(new Error('storage unavailable'));
+    });
+
+    local.clock.advance(30_000);
+    await local.scheduler.tick();
+
+    // 预算耗尽后不再逐条等,但每条守卫都要挂上迟到收口。
+    expect(readIds).toEqual([first.id, second.id]);
+
+    nowSpy.mockRestore();
+    await local.scheduler.stop();
+  });
+
+  it('preserves the primary binding on edits and recognizes a Contacts draft returned by an older mobile client', async () => {
+    const prompt = '整理我的通讯录（cindy-contacts 插件）。maintenance begin run_id';
+    const s = await h.scheduler.create({ ...baseInput, prompt });
+    expect(s.primaryHostKey).toBe('public/cindy-contacts');
+    expect((await h.scheduler.update(s.id, { name: 'renamed' })).primaryHostKey).toBe(s.primaryHostKey);
+    await expect(h.scheduler.update(s.id, { primaryHostKey: undefined })).rejects.toThrow('binding');
+    expect((await h.scheduler.create({ ...baseInput, prompt: prompt + '\nnamespace 传「local」。' })).primaryHostKey).toBe('local/cindy-contacts');
+    expect((await h.scheduler.create({ ...baseInput, prompt: 'compile a list' })).primaryHostKey).toBeUndefined();
+  });
+
+  it('remembers the first local task of a primary persistent schedule for subsequent runs', async () => {
+    const saved = await h.scheduler.create({ ...baseInput, primaryHostKey: 'public/cindy-contacts', persistentSession: true });
+    await h.scheduler.updateFromCurrent(saved.id, async current =>
+      current.persistentSession && !current.targetSessionId ? { targetSessionId: 'first-task' } : {});
+    expect(await h.scheduler.get(saved.id)).toMatchObject({ primaryHostKey: saved.primaryHostKey, targetSessionId: 'first-task' });
+    await expect(h.scheduler.update(saved.id, { agentDeviceId: 'other' })).rejects.toThrow('host');
+    await expect(h.scheduler.create({ ...baseInput, primaryHostKey: saved.primaryHostKey, targetSessionId: 'unrelated-task' })).rejects.toThrow('host');
+  });
+
+  it('can rename a primary schedule with an explicit local model and a legacy remote default', async () => {
+    const saved = await h.scheduler.create({
+      ...baseInput, primaryHostKey: 'public/cindy-contacts', agentDeviceId: 'studio', modelAgentDeviceId: '',
+      modelAgentKind: 'codex', model: 'test-model', providerId: 'local-provider',
+    });
+    expect(await h.scheduler.update(saved.id, { name: 'renamed' })).toMatchObject({
+      name: 'renamed', agentDeviceId: 'studio', modelAgentDeviceId: '', primaryHostKey: 'public/cindy-contacts',
+    });
+    await expect(h.scheduler.update(saved.id, { modelAgentDeviceId: 'other' })).rejects.toThrow('host');
+  });
+
+  // #14702 / unit: create-only coverage misses a binding-only edit retaining the fresh
+  // task's explicit plugin route. Reload the stored rule before firing its next turn.
+  it('follows the bound task after a fresh ACP schedule changes only its binding', async () => {
+    const route = { agentKind: 'acp', modelAgentKind: 'acp', model: 'old-model',
+      providerId: 'acp-plugin:test:engine', effort: 'high', agentDeviceId: 'old-device',
+      modelAgentDeviceId: 'old-device' } as const;
+    const saved = await h.scheduler.create({ ...baseInput, ...route });
+    await h.scheduler.update(saved.id, { targetSessionId: 'buddy' });
+
+    const reloaded = makeHarness({ storage: h.storage });
+    const follows = { targetSessionId: 'buddy', modelAgentKind: undefined, model: undefined,
+      providerId: undefined, effort: undefined, fastMode: false, agentDeviceId: undefined,
+      modelAgentDeviceId: undefined };
+    expect(await reloaded.scheduler.get(saved.id)).toMatchObject(follows);
+    await reloaded.scheduler.runNow(saved.id);
+    expect(reloaded.fireCalls.map(call => call.schedule)).toMatchObject([follows]);
+
+    const explicit = await h.scheduler.create({ ...baseInput, ...route });
+    await expect(h.scheduler.update(explicit.id, { targetSessionId: 'buddy', ...route }))
+      .resolves.toMatchObject(route);
+  });
+
+  // Plugin engines (docs/plans/acp-plugin-bridge.md, 2026-11-19; bound switch & remote 2026-11-26):
+  // unit through Scheduler.create / update. A plugin engine runs as a fresh task (with optional
+  // worktree and/or another computer) or bound to an ordinary task; persistent/script shapes,
+  // invalid device ids, primaryHostKey+remote, and half switches on unbound tasks must be refused.
+  it('saves a plugin engine as a local or remote fresh/bound automation and rejects unsupported shapes', async () => {
+    const engine = { agentKind: 'acp', modelAgentKind: 'acp', providerId: 'acp-plugin:_ns__local__dsh-acp:dsh',
+      model: 'deepseek-v4' } as const;
+    const saved = await h.scheduler.create({ ...baseInput, ...engine });
+    expect(saved).toMatchObject(engine);
+    // 2026-11-25: like built-in engines, each run may check out its own worktree.
+    await expect(h.scheduler.create({ ...baseInput, ...engine, useWorktree: true, workspaceKind: 'project', workingDir: '/repo' }))
+      .resolves.toMatchObject({ ...engine, useWorktree: true });
+    // 2026-11-26: fresh and bound plugin-engine automations support remote computers too.
+    await expect(h.scheduler.create({ ...baseInput, ...engine, agentDeviceId: 'studio-mac', modelAgentDeviceId: 'studio-mac' }))
+      .resolves.toMatchObject({ ...engine, agentDeviceId: 'studio-mac', modelAgentDeviceId: 'studio-mac' });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, targetSessionId: 'task-1', modelAgentDeviceId: '' }))
+      .resolves.toMatchObject({ ...engine, targetSessionId: 'task-1', modelAgentDeviceId: '' });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, targetSessionId: 'task-1', modelAgentDeviceId: 'studio-mac' }))
+      .resolves.toMatchObject({ ...engine, targetSessionId: 'task-1', modelAgentDeviceId: 'studio-mac' });
+    await expect(h.scheduler.create({ ...baseInput, agentKind: 'acp', targetSessionId: 'task-acp', model: undefined, providerId: undefined }))
+      .resolves.toMatchObject({ agentKind: 'acp', targetSessionId: 'task-acp' });
+    await expect(h.scheduler.create({ ...baseInput, agentKind: 'acp', modelAgentKind: 'codex', model: 'gpt-5', providerId: 'openai', targetSessionId: 'task-acp' }))
+      .resolves.toMatchObject({ agentKind: 'acp', modelAgentKind: 'codex', model: 'gpt-5', targetSessionId: 'task-acp' });
+    // 2026-11-27: persistent plugin-engine automations are supported before and after binding.
+    await expect(h.scheduler.create({ ...baseInput, ...engine, persistentSession: true }))
+      .resolves.toMatchObject({ ...engine, persistentSession: true });
+    await expect(h.scheduler.create({ ...baseInput, ...engine, targetSessionId: 'task-1', persistentSession: true }))
+      .resolves.toMatchObject({ ...engine, targetSessionId: 'task-1', persistentSession: true });
+    for (const extra of [
+      { agentDeviceId: 'invalid/device id' },
+      { targetSessionId: 'task-1', modelAgentDeviceId: 'invalid/device id' },
+      { primaryHostKey: 'tidy-host', agentDeviceId: 'studio-mac' },
+      { providerId: 'anthropic' },
+      { modelAgentKind: 'claude-code' as const },
+      { executionMode: 'script' as const, scriptConfig: { command: 'echo hi', capabilities: [] } },
+    ]) {
+      await expect(h.scheduler.create({ ...baseInput, ...engine, ...extra })).rejects.toThrow();
+    }
+    // A half switch is refused (changing agentKind alone also drops the saved model).
+    await expect(h.scheduler.update(saved.id, { agentKind: 'claude-code' })).rejects.toThrow();
+    await expect(h.scheduler.update(saved.id, { agentKind: 'claude-code', model: 'deepseek-v4' })).rejects.toThrow(/plugin engine/);
+    // A complete switch back to a built-in Harness is an ordinary edit.
+    const builtin = await h.scheduler.update(saved.id, {
+      agentKind: 'claude-code', modelAgentKind: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic',
+    });
+    expect(builtin).toMatchObject({ agentKind: 'claude-code', modelAgentKind: 'claude-code' });
+  });
 
   it('persists an explicit Harness with its model and clears it when following the target', async () => {
     const saved = await h.scheduler.create({ ...baseInput, modelAgentKind: 'pi', model: 'grok-4.6' });
@@ -223,6 +3772,91 @@ describe('Scheduler', () => {
     const followed = await h.scheduler.update(saved.id, { modelAgentKind: undefined, model: undefined });
     expect(followed?.modelAgentKind).toBeUndefined();
     await expect(h.scheduler.create({ ...baseInput, modelAgentKind: 'pi', model: '' })).rejects.toThrow(/Harness/);
+  });
+
+  // Unit: old-client prompt edits preserve remote routing, but incomplete model
+  // edits cannot silently keep a different device's credentials.
+  it('preserves a saved shared route on partial edits and validates complete changes', async () => {
+    const saved = await h.scheduler.create({ ...baseInput, modelAgentKind: 'pi',
+      modelAgentDeviceId: 'shared:owner', providerId: 'shared-provider', model: 'remote-model' });
+    expect((await h.scheduler.update(saved.id, { prompt: 'new prompt' })).modelAgentDeviceId).toBe('shared:owner');
+    await expect(h.scheduler.update(saved.id, { model: 'other-model' })).rejects.toThrow('newer client');
+    // Main's older location field cannot silently edit a pinned override.
+    await expect(h.scheduler.update(saved.id, { agentDeviceId: 'studio' })).rejects.toThrow('newer client');
+    expect((await h.scheduler.get(saved.id))?.model).toBe('remote-model');
+    expect((await h.scheduler.update(saved.id, { modelAgentDeviceId: '', model: 'local-model' })).modelAgentDeviceId).toBe('');
+    await expect(h.scheduler.create({ ...baseInput, modelAgentDeviceId: 'shared:owner' })).rejects.toThrow('remote model selection');
+  });
+
+  // Unit, PR #6830 review: a legacy bound automation has no explicit Harness.
+  // A location-only local patch used to save successfully but still run remotely.
+  it('rejects an incomplete local selection on a bound automation without changing its saved route', async () => {
+    const legacy = { ...baseInput, agentKind: 'codex' as const, targetSessionId: 'remote-task', model: 'same-model', providerId: 'openai' };
+    const saved = await h.scheduler.create(legacy);
+    await expect(h.scheduler.update(saved.id, { modelAgentDeviceId: '' })).rejects.toThrow('bound task');
+    expect(await h.scheduler.get(saved.id)).toEqual(saved);
+    await expect(h.scheduler.create({ ...legacy, modelAgentDeviceId: '' })).rejects.toThrow('bound task');
+    expect(await h.scheduler.update(saved.id, { modelAgentDeviceId: '', modelAgentKind: 'codex' }))
+      .toMatchObject({ modelAgentDeviceId: '', modelAgentKind: 'codex', model: 'same-model' });
+    const followed = await h.scheduler.update(saved.id, {
+      modelAgentDeviceId: undefined, modelAgentKind: undefined, model: undefined, providerId: undefined,
+    });
+    expect(followed.modelAgentDeviceId).toBeUndefined();
+    expect(followed.modelAgentKind).toBeUndefined();
+  });
+
+  // Unit: persistent schedules become bound after their first run. Accepting an
+  // incomplete local selection must not make that required internal update fail.
+  it('requires an executable local selection before a persistent automation first binds', async () => {
+    const persistent = { ...baseInput, persistentSession: true, modelAgentDeviceId: '', model: 'local-model' };
+    await expect(h.scheduler.create(persistent)).rejects.toThrow('bound task');
+    const saved = await h.scheduler.create({ ...persistent, modelAgentKind: 'codex' });
+    expect(await h.scheduler.update(saved.id, { targetSessionId: 'first-run-task' }))
+      .toMatchObject({ targetSessionId: 'first-run-task', modelAgentDeviceId: '', modelAgentKind: 'codex' });
+  });
+
+  // Unit (model-selector-unified.md §3): update/runNow must preserve an active
+  // run and history while later runs use the saved route. The former one-way
+  // case missed same-model/provider remote -> local -> remote -> local changes,
+  // including clearing effort/Fast; no real timers or vendor calls are needed.
+  it('applies repeated location changes only to later runs', async () => {
+    let finish!: (value: FireResult) => void;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const calls: Schedule[] = [];
+    const local = makeHarness({ runnerImpl: async (schedule) => {
+      calls.push(schedule);
+      if (calls.length > 1) return { sessionId: `task-${calls.length}` };
+      entered();
+      return new Promise<FireResult>((resolve) => { finish = resolve; });
+    } });
+    const saved = await local.scheduler.create({ ...baseInput, model: 'original' });
+    const run = local.scheduler.runNow(saved.id);
+    await started;
+    const remote = { modelAgentKind: 'codex' as const, modelAgentDeviceId: 'shared:owner',
+      model: 'same-model', providerId: 'same-provider', effort: 'xhigh' as const, fastMode: 'ultrafast' as const };
+    const onHost = { ...remote, modelAgentDeviceId: '', effort: undefined, fastMode: false };
+    await local.scheduler.update(saved.id, remote);
+    expect(calls[0]).toMatchObject({ model: 'original' });
+    expect(calls[0].modelAgentDeviceId).toBeUndefined();
+    finish({ sessionId: 'original-task' });
+    await run;
+    await local.scheduler.runNow(saved.id);
+    expect(calls[1]).toMatchObject(remote);
+    const firstHistory = await local.scheduler.listRuns(saved.id, 10);
+    for (const route of [onHost, remote, onHost]) {
+      expect(await local.scheduler.update(saved.id, route)).toMatchObject(route);
+      await local.scheduler.runNow(saved.id);
+      expect(calls.at(-1)).toMatchObject(route);
+    }
+    expect(calls[0]).toMatchObject({ model: 'original' });
+    expect(calls[0].modelAgentDeviceId).toBeUndefined();
+    expect(calls[1]).toMatchObject(remote);
+    for (const previous of firstHistory) {
+      expect((await local.scheduler.listRuns(saved.id, 10)).find((r) => r.id === previous.id)).toEqual(previous);
+    }
+    expect((await local.scheduler.listRuns(saved.id, 10)).map((r) => r.sessionId).sort())
+      .toEqual(['original-task', 'task-2', 'task-3', 'task-4', 'task-5']);
   });
 
   it('create() computes nextFireAt and adds to active map', async () => {
@@ -306,6 +3940,71 @@ describe('Scheduler', () => {
     const blankDir = await h.scheduler.create({ ...baseInput, workingDir: '  ' });
     expect(blankDir.workspaceKind).toBe('dialogue');
   });
+
+  // Unit: model admission must fail before persistence, not at the first timer fire.
+  // Previous target validation covered Harness changes, not model/location tuples.
+  it('keeps storage unchanged when model admission rejects create or update', async () => {
+    const validateModelSelection = vi.fn(async (candidate: Schedule, previous?: Schedule) => {
+      if (candidate.model === 'unavailable') throw new Error('invalid model location');
+      if (previous) expect(previous.model).toBe('available');
+    });
+    const h = makeHarness({ validateModelSelection });
+    await expect(h.scheduler.create({ ...baseInput, model: 'unavailable' }))
+      .rejects.toThrow('invalid model location');
+    expect(h.storage.schedules.size).toBe(0);
+    const saved = await h.scheduler.create({ ...baseInput, model: 'available' });
+    await expect(h.scheduler.update(saved.id, { model: 'unavailable' }))
+      .rejects.toThrow('invalid model location');
+    expect(await h.storage.get(saved.id)).toEqual(saved);
+    await h.scheduler.update(saved.id, { name: 'renamed' });
+    expect(validateModelSelection).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: 'renamed', model: 'available' }), saved);
+    expect(h.fireCalls).toHaveLength(0);
+  });
+
+  it.each(['manual', 'automatic'] as const)(
+    'keeps the original fire context while target validation waits (%s)',
+    async (mode) => {
+      let owner = 'a';
+      let release!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const started = new Promise<void>(resolve => { entered = resolve; });
+      const local = makeHarness({
+        captureFireContext: () => {
+          const captured = owner;
+          return () => { if (owner !== captured) throw new Error('owner changed'); };
+        },
+        validateTargetSession: async (_id, op) => {
+          if (op === 'fire') { entered(); await gate; }
+        },
+      });
+      const schedule = await local.scheduler.create({ ...baseInput, targetSessionId: 'bound' });
+      if (mode === 'automatic') local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+      const fire = mode === 'manual' ? local.scheduler.runNow(schedule.id) : local.scheduler.tick();
+      await started;
+      owner = 'b';
+      release();
+      await fire;
+      expect(local.fireCalls).toHaveLength(0);
+      expect([...local.storage.runs.values()].at(-1)).toMatchObject({ status: 'failed', errorMsg: 'owner changed' });
+    },
+  );
+
+  it.each(['manual', 'automatic'] as const)(
+    'keeps script fires independent of the agent owner guard (%s)',
+    async (mode) => {
+      const local = makeHarness({ captureFireContext: () => () => { throw new Error('owner changed'); } });
+      const schedule = await local.scheduler.create({ ...baseInput, executionMode: 'script', workspaceKind: 'project', workingDir: '/repo', scriptConfig: { command: 'echo ok', capabilities: [] } });
+      if (mode === 'automatic') {
+        local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+        await local.scheduler.tick();
+      } else {
+        await local.scheduler.runNow(schedule.id);
+      }
+      expect(local.fireCalls).toHaveLength(1);
+    },
+  );
 
   it('passes the complete candidate Harness to host validation before saving and firing', async () => {
     let allowedAgent = 'codex';
@@ -523,6 +4222,43 @@ describe('Scheduler', () => {
       .rejects.toThrow('agentDeviceId requires an explicit model');
   });
 
+  // model-groups.md §6.3: a schedule with a mode re-picks every run; its concrete model is the fallback.
+  // Gap: clients that only know concrete models (older phones, tools) could change the model while the
+  // mode stayed, so the newly chosen model never ran. Minimal input: one schedule with a mode, then an echo,
+  // a model change, an explicit keep and an explicit clear. Tier: unit, real engine with in-memory storage.
+  it('update() 改了具体模型却没提模式时去掉模式，原样回传或显式给了按调用方', async () => {
+    const sch = await h.scheduler.create({
+      ...baseInput, modelAgentKind: 'codex', agentKind: 'codex', model: 'gpt-saved', providerId: 'openai', modelGroup: '  daily  ',
+    });
+    expect(sch.modelGroup).toBe('daily');
+    const echoed = await h.scheduler.update(sch.id, { name: 'renamed', model: 'gpt-saved', providerId: 'openai' });
+    expect(echoed.modelGroup).toBe('daily');
+    const kept = await h.scheduler.update(sch.id, { model: 'gpt-other', modelGroup: 'daily' });
+    expect(kept.modelGroup).toBe('daily');
+    const changed = await h.scheduler.update(sch.id, { model: 'gpt-third' });
+    expect(changed.modelGroup).toBeUndefined();
+    const again = await h.scheduler.update(sch.id, { modelGroup: 'review' });
+    expect(again.modelGroup).toBe('review');
+    const cleared = await h.scheduler.update(sch.id, { modelGroup: undefined });
+    expect(cleared.modelGroup).toBeUndefined();
+    await expect(h.scheduler.create({ ...baseInput, modelGroup: 'x'.repeat(65) })).rejects.toThrow('modelGroup');
+  });
+
+  // PR #11881 review r4653462650: a client that only moves the same model to another computer changed no
+  // model field, so the mode stayed and its pick overrode the chosen computer. Minimal input: a mode
+  // schedule whose run location alone is echoed, then changed. Tier: unit, real engine, in-memory storage.
+  it('update() 只换了运行位置却没提模式时也去掉模式，原样回传保留', async () => {
+    const sch = await h.scheduler.create({
+      ...baseInput, modelAgentKind: 'codex', agentKind: 'codex', model: 'gpt-saved', providerId: 'openai',
+      modelAgentDeviceId: '', modelGroup: 'daily',
+    });
+    const echoed = await h.scheduler.update(sch.id, { model: 'gpt-saved', providerId: 'openai', modelAgentDeviceId: '' });
+    expect(echoed.modelGroup).toBe('daily');
+    const moved = await h.scheduler.update(sch.id, { model: 'gpt-saved', providerId: 'openai', modelAgentDeviceId: 'desk-2' });
+    expect(moved.modelGroup).toBeUndefined();
+    expect(moved.modelAgentDeviceId).toBe('desk-2');
+  });
+
   it('update() 给了真实 workingDir 时翻成 project(与 create 推断对称)', async () => {
     // 对话任务后来被显式改了项目目录 → 不能仍留 dialogue,否则 fire 时
     // 新目录会被管理工作区分配覆盖,显式设置被静默丢弃
@@ -602,6 +4338,434 @@ describe('Scheduler', () => {
     ).rejects.toThrow('prompt is required for agent execution mode');
   });
 
+  // Review regression (unit): script sessions.dispatch only resolves local
+  // defaults. Reject remote routes before persistence instead of charging a
+  // same-id local provider; prior shape tests did not cover a remote selection.
+  it('rejects remote model routes in scripts and preserves the saved automation', async () => {
+    const remote = { modelAgentKind: 'codex' as const, modelAgentDeviceId: 'shared:owner',
+      model: 'same-model', providerId: 'openai' };
+    const script = { executionMode: 'script' as const, workspaceKind: 'project' as const,
+      workingDir: '/repo', scriptConfig: { command: 'node run.mjs', capabilities: ['sessions.dispatch' as const] } };
+    await expect(h.scheduler.create({ ...baseInput, ...remote, ...script })).rejects.toThrow('script execution does not support remote model sources');
+    const saved = await h.scheduler.create({ ...baseInput, ...remote, agentDeviceId: 'legacy-studio' });
+    await expect(h.scheduler.update(saved.id, script)).rejects.toThrow('script execution does not support remote model sources');
+    expect(await h.scheduler.get(saved.id)).toEqual(saved);
+    // The explicit local choice remains supported; no new gate on local scripts.
+    expect(await h.scheduler.update(saved.id, { ...script, modelAgentDeviceId: '' })).toMatchObject({
+      ...script, ...remote, modelAgentDeviceId: '',
+    });
+  });
+
+  // #8886 / unit: existing cadence tests never set expireAt. Exercise the real
+  // create/update/tick/start entries with a deadline between two minute slots.
+  it.each([undefined, 30_000])('stops automatic fires at expireAt (interval=%s)', async (intervalMs) => {
+    const expireAt = h.clock.now() + 60_000;
+    const sch = await h.scheduler.create({ ...baseInput, intervalMs, expireAt });
+    h.clock.setTo(sch.nextFireAt!);
+    await h.scheduler.tick();
+    expect(h.fireCalls).toHaveLength(1);
+    expect((await h.scheduler.get(sch.id))?.nextFireAt).toBeUndefined();
+    h.clock.setTo(expireAt);
+    await h.scheduler.tick();
+    expect(await h.scheduler.get(sch.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+    h.clock.advance(120_000);
+    await h.scheduler.tick();
+    expect(h.fireCalls).toHaveLength(1);
+  });
+
+  it('expires overdue rows on startup without dispatching them', async () => {
+    const sch = await h.scheduler.create(baseInput);
+    await h.storage.update(sch.id, { expireAt: h.clock.now() - 1 });
+    await h.scheduler.start();
+    try {
+      expect(await h.scheduler.get(sch.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      h.clock.advance(120_000);
+      await h.scheduler.tick();
+      expect(h.fireCalls).toHaveLength(0);
+    } finally { await h.scheduler.stop(); }
+  });
+
+  it('does not revive a deadline-expired row on rename or resume, but permits extending it', async () => {
+    const sch = await h.scheduler.create({ ...baseInput, expireAt: h.clock.now() - 1 });
+    expect(sch.status).toBe('expired');
+    expect((await h.scheduler.update(sch.id, { name: 'renamed' })).status).toBe('expired');
+    expect((await h.scheduler.resume(sch.id)).status).toBe('expired');
+    const renewed = await h.scheduler.update(sch.id, { expireAt: h.clock.now() + 120_000 });
+    expect(renewed.status).toBe('active');
+    expect(renewed.nextFireAt).toBeGreaterThan(h.clock.now());
+  });
+
+  // PR #9059 / unit: reactivation covered recurring schedules only. A deadline
+  // before the first Once fire must be reversible, while a consumed Once stays terminal.
+  it.each([
+    { consumed: false, clear: false }, { consumed: false, clear: true },
+    { consumed: true, clear: false }, { consumed: true, clear: true },
+  ])('reactivates only an unconsumed one-shot after a deadline edit (%j)', async ({ consumed, clear }) => {
+    const expireAt = h.clock.now() + (consumed ? 120_000 : 20_000);
+    const sch = await h.scheduler.create({ ...baseInput, recurring: false, expireAt });
+    h.clock.setTo(consumed ? sch.nextFireAt! : expireAt);
+    await h.scheduler.tick();
+    expect((await h.scheduler.get(sch.id))?.status).toBe('expired');
+    const updated = await h.scheduler.update(sch.id, { expireAt: clear ? null : h.clock.now() + 120_000 });
+    expect(updated.status).toBe(consumed ? 'expired' : 'active');
+    if (!consumed) expect(updated.nextFireAt).toBeGreaterThan(h.clock.now());
+    else expect(updated.nextFireAt).toBeUndefined();
+    h.clock.setTo(updated.nextFireAt ?? h.clock.now() + 60_000);
+    await h.scheduler.tick();
+    expect(h.fireCalls).toHaveLength(1);
+    expect((await h.scheduler.get(sch.id))?.status).toBe('expired');
+  });
+
+  it('checks wall time after a due fire waited past its deadline', async () => {
+    const sch = await h.scheduler.create({ ...baseInput, expireAt: h.clock.now() + 60_000 });
+    h.clock.advance(120_000);
+    await h.scheduler.tick();
+    expect(h.fireCalls).toHaveLength(0);
+    expect((await h.scheduler.get(sch.id))?.status).toBe('expired');
+  });
+
+  it('allows an already-started run to finish across the deadline without rescheduling', async () => {
+    let release!: () => void;
+    let entered!: () => void;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    const local = makeHarness({ runnerImpl: async (_schedule, ctx) => {
+      entered();
+      await new Promise<void>((resolve) => { release = resolve; });
+      expect(ctx.signal.aborted).toBe(false);
+      return { sessionId: 'finished' };
+    } });
+    const expireAt = local.clock.now() + 60_000;
+    const sch = await local.scheduler.create({ ...baseInput, expireAt });
+    local.clock.setTo(sch.nextFireAt!);
+    const fire = local.scheduler.tick();
+    await ready;
+    local.clock.setTo(expireAt);
+    await local.scheduler.tick();
+    release();
+    await fire;
+    expect(await local.scheduler.get(sch.id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+    expect((await local.scheduler.listRuns(sch.id))[0]?.status).toBe('success');
+  });
+
+  // #8886 / unit: a runner can wait for a busy task before dispatching. The
+  // cadence cases above do not exercise edits during that preparation window.
+  it.each(['elapsed', 'shortened', 'cleared'] as const)('checks the latest deadline before queued dispatch (%s)', async (change) => {
+    let release!: () => void;
+    let entered!: () => void;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    let dispatched = false;
+    const local = makeHarness({ runnerImpl: async (_schedule, ctx) => {
+      entered();
+      await new Promise<void>((resolve) => { release = resolve; });
+      dispatched = ctx.canDispatch?.() !== false;
+      return { sessionId: 'busy-task', deferred: !dispatched };
+    } });
+    const expireAt = local.clock.now() + 120_000;
+    const sch = await local.scheduler.create({ ...baseInput, expireAt });
+    local.clock.setTo(sch.nextFireAt!);
+    const fire = local.scheduler.tick();
+    await ready;
+    if (change === 'shortened') await local.scheduler.update(sch.id, { expireAt: local.clock.now() });
+    else {
+      if (change === 'cleared') await local.scheduler.update(sch.id, { expireAt: null });
+      local.clock.setTo(expireAt);
+    }
+    release();
+    await fire;
+    expect(dispatched).toBe(change === 'cleared');
+  });
+
+  // PR #9059 / unit: local edits covered the guard, but DB synchronization did
+  // not. Change the shared row while a real automatic attempt waits to dispatch.
+  it.each(['shortened', 'cleared'] as const)('syncs another instance deadline into a queued dispatch (%s)', async (change) => {
+    let release!: () => void;
+    let entered!: () => void;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    let dispatched = false;
+    const local = makeHarness({ runnerImpl: async (_schedule, ctx) => {
+      entered();
+      await new Promise<void>((resolve) => { release = resolve; });
+      dispatched = ctx.canDispatch?.() !== false;
+      return { sessionId: '', deferred: !dispatched };
+    } });
+    const expireAt = local.clock.now() + 120_000;
+    const sch = await local.scheduler.create({ ...baseInput, expireAt });
+    local.clock.setTo(sch.nextFireAt!);
+    const fire = local.scheduler.tick();
+    await ready;
+    await local.storage.update(sch.id, change === 'cleared'
+      ? { expireAt: undefined }
+      : { expireAt: local.clock.now(), status: 'expired' });
+    local.clock.setTo(change === 'cleared' ? expireAt : local.clock.now() + 30_000);
+    await local.scheduler.tick();
+    release();
+    await fire;
+    expect(dispatched).toBe(change === 'cleared');
+  });
+
+  it.each(['failed', 'succeeded'] as const)('preserves a due one-shot when its target move %s', async (outcome) => {
+    let moving = true;
+    const source = makeHarness({ runnerImpl: async () => moving
+      ? { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000, deferReason: TASK_MOVING_DEFER_REASON }
+      : { sessionId: 'source-task' } });
+    const target = makeHarness({ clock: source.clock });
+    const input = { ...baseInput, recurring: false, intervalMs: 1_000 };
+    try {
+      await source.scheduler.start();
+      const schedule = await source.scheduler.create({ ...input, targetSessionId: 'source-task' });
+      source.clock.setTo(schedule.nextFireAt!);
+      await source.scheduler.tick();
+      const pending = await source.scheduler.get(schedule.id);
+      expect(pending).toMatchObject({ status: 'active', nextFireAt: source.clock.now() + 2_000 });
+      expect(pending?.lastFiredAt).toBeUndefined();
+      expect(await source.scheduler.listRuns(schedule.id)).toEqual([]);
+
+      if (outcome === 'succeeded') {
+        await target.scheduler.start();
+        source.clock.setTo(pending!.nextFireAt! + 1_000);
+        const restored = await target.scheduler.restoreMovedSchedule(
+          { ...input, targetSessionId: 'target-task' },
+          { id: 'moved-once', paused: false, pendingFireAt: pending!.nextFireAt },
+        );
+        expect(restored.nextFireAt).toBe(pending!.nextFireAt);
+        await source.scheduler.delete(schedule.id);
+        await source.scheduler.tick();
+        await target.scheduler.tick();
+        expect(source.fireCalls).toHaveLength(1);
+        expect(target.fireCalls).toHaveLength(1);
+        expect((await target.scheduler.get(restored.id))?.status).toBe('expired');
+      } else {
+        moving = false;
+        source.clock.setTo(pending!.nextFireAt!);
+        await source.scheduler.tick();
+        expect(source.fireCalls).toHaveLength(2);
+        expect(await source.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+        expect((await source.scheduler.get(schedule.id))?.status).toBe('expired');
+      }
+    } finally {
+      await source.scheduler.stop();
+      await target.scheduler.stop();
+    }
+  });
+
+  it.each(['future', 'paused', 'manual', 'deadline'] as const)(
+    'restores one-shot fire times without changing scheduler eligibility (%s)', async (scenario) => {
+      const local = makeHarness();
+      const now = local.clock.now();
+      const pendingFireAt = now + 10_000;
+      const restored = await local.scheduler.restoreMovedSchedule({
+        ...baseInput, recurring: false, manual: scenario === 'manual', targetSessionId: 'target-task',
+        ...(scenario === 'deadline' ? { expireAt: now } : {}),
+      }, { id: 'moved-once', paused: scenario === 'paused', pendingFireAt });
+
+      expect(restored.nextFireAt).toBe(scenario === 'future' ? pendingFireAt : undefined);
+      expect(restored.status).toBe(scenario === 'paused' ? 'paused' : scenario === 'deadline' ? 'expired' : 'active');
+    },
+  );
+
+  it.each([true, false])('does not change a one-shot timer when Run now is blocked by a move (manual=%s)', async (manual) => {
+    const local = makeHarness({ runnerImpl: async () => ({
+      sessionId: 'moving-task', deferred: true, deferRetryMs: 90_000, deferReason: TASK_MOVING_DEFER_REASON,
+    }) });
+    const schedule = await local.scheduler.create({ ...baseInput, manual, recurring: false });
+
+    expect(await local.scheduler.runNow(schedule.id)).toMatchObject({ deferred: true });
+    expect(await local.scheduler.get(schedule.id)).toMatchObject({ status: 'active' });
+    expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBe(schedule.nextFireAt);
+    expect((await local.scheduler.get(schedule.id))?.lastFiredAt).toBeUndefined();
+    expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+  });
+
+  it('postpones an already armed manual retry while its task is moving', async () => {
+    let moving = false;
+    const local = makeHarness({ runnerImpl: async () => local.fireCalls.length === 3
+      ? { sessionId: 'source-task' }
+      : { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000,
+          ...(moving ? { deferReason: TASK_MOVING_DEFER_REASON } : {}) } });
+    try {
+      await local.scheduler.start();
+      const schedule = await local.scheduler.create({ ...baseInput, manual: true, recurring: false });
+      expect(schedule.nextFireAt).toBeUndefined();
+      await local.scheduler.runNow(schedule.id);
+      const firstRetry = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(firstRetry).toBe(local.clock.now() + 2_000);
+      moving = true;
+      local.clock.setTo(firstRetry!);
+      await local.scheduler.tick();
+      const postponed = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(postponed).toBeGreaterThan(local.clock.now());
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+      moving = false;
+      local.clock.setTo(postponed!);
+      await local.scheduler.tick();
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+      expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBeUndefined();
+    } finally {
+      await local.scheduler.stop();
+    }
+  });
+
+  it.each([false, true])('bounds a deferred retry by the deadline (manual=%s)', async (manual) => {
+    const local = makeHarness({ runnerImpl: async () => ({ sessionId: 'busy', deferred: true, deferRetryMs: 120_000 }) });
+    const expireAt = local.clock.now() + 60_000;
+    const sch = await local.scheduler.create({ ...baseInput, expireAt });
+    local.clock.setTo(sch.nextFireAt!);
+    if (manual) await local.scheduler.runNow(sch.id);
+    else await local.scheduler.tick();
+    expect((await local.scheduler.get(sch.id))?.nextFireAt).toBeUndefined();
+    local.clock.setTo(expireAt);
+    await local.scheduler.tick();
+    expect((await local.scheduler.get(sch.id))?.status).toBe('expired');
+    expect(local.fireCalls).toHaveLength(1);
+  });
+
+  it('uses the claimed deadline when another instance shortens it after the scan', async () => {
+    const sch = await h.scheduler.create({ ...baseInput, expireAt: h.clock.now() + 120_000 });
+    const claim = h.storage.claimDueFire.bind(h.storage);
+    vi.spyOn(h.storage, 'claimDueFire').mockImplementationOnce(async (id, next) => {
+      await h.storage.update(id, { expireAt: h.clock.now() });
+      return claim(id, next);
+    });
+    h.clock.setTo(sch.nextFireAt!);
+    await h.scheduler.tick();
+    expect(h.fireCalls).toHaveLength(0);
+    expect((await h.scheduler.get(sch.id))?.status).toBe('expired');
+  });
+
+  it('does not overwrite a deadline extension made during expiration', async () => {
+    const sch = await h.scheduler.create({ ...baseInput, expireAt: h.clock.now() + 60_000 });
+    const update = h.storage.update.bind(h.storage);
+    const extended = h.clock.now() + 180_000;
+    vi.spyOn(h.storage, 'update').mockImplementationOnce(async (id, patch, expected) => {
+      await update(id, { expireAt: extended });
+      return update(id, patch, expected);
+    });
+    h.clock.advance(60_000);
+    await h.scheduler.tick();
+    expect(await h.scheduler.get(sch.id)).toMatchObject({ status: 'active', expireAt: extended });
+    await h.scheduler.tick();
+    expect(h.fireCalls).toHaveLength(1);
+  });
+
+  it('clears a deadline over JSON while omission preserves it and manual force-fire stays available', async () => {
+    const sch = await h.scheduler.create({ ...baseInput, expireAt: h.clock.now() - 1 });
+    await h.scheduler.runNow(sch.id);
+    expect(h.fireCalls).toHaveLength(1);
+    expect((await h.scheduler.update(sch.id, { name: 'kept' })).expireAt).toBe(sch.expireAt);
+    const cleared = await h.scheduler.update(sch.id, JSON.parse('{"expireAt":null}'));
+    expect(cleared).toMatchObject({ status: 'active', expireAt: undefined });
+    expect(cleared.nextFireAt).toBeGreaterThan(h.clock.now());
+  });
+
+  // PR #9059 / unit: queued-run tests only edited after runner.fire. Hold the
+  // earlier run persistence boundary and observe the actual dispatch decision.
+  it.each(['shortened', 'cleared'] as const)('tracks deadline edits during insertRun (%s)', async (change) => {
+    let dispatched = false;
+    const local = makeHarness({ runnerImpl: async (_schedule, ctx) => {
+      dispatched = ctx.canDispatch?.() !== false;
+      return { sessionId: '', deferred: !dispatched };
+    } });
+    const expireAt = local.clock.now() + 120_000;
+    const sch = await local.scheduler.create({ ...baseInput, expireAt });
+    const insertRun = local.storage.insertRun.bind(local.storage);
+    vi.spyOn(local.storage, 'insertRun').mockImplementationOnce(async (run) => {
+      if (change === 'cleared') local.clock.setTo(expireAt);
+      await local.scheduler.update(sch.id, { expireAt: change === 'cleared' ? null : local.clock.now() });
+      return insertRun(run);
+    });
+    local.clock.setTo(sch.nextFireAt!);
+    await local.scheduler.tick();
+    expect(dispatched).toBe(change === 'cleared');
+  });
+
+  // A rename can read either the due time or the cleared in-flight claim.
+  // Finish a real automatic run before that read returns; neither snapshot may
+  // overwrite its new cadence. Existing rename tests had no concurrent fire.
+  it.each([false, true])('preserves completion scheduling during a rename (claimed=%s)', async (claimed) => {
+    let release!: () => void;
+    let entered!: () => void;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const local = makeHarness({ runnerImpl: async () => {
+      entered();
+      if (claimed) await held;
+      return { sessionId: 'completed' };
+    } });
+    const sch = await local.scheduler.create(baseInput);
+    local.clock.setTo(sch.nextFireAt!);
+    const fire = claimed ? local.scheduler.tick() : undefined;
+    if (claimed) await ready;
+    const get = local.storage.get.bind(local.storage);
+    let completed!: Schedule;
+    vi.spyOn(local.storage, 'get').mockImplementationOnce(async (id) => {
+      const snapshot = await get(id);
+      release();
+      await (fire ?? local.scheduler.tick());
+      completed = (await get(id))!;
+      return snapshot;
+    });
+    await local.scheduler.update(sch.id, { name: 'renamed' });
+    expect(await local.scheduler.get(sch.id)).toMatchObject({
+      name: 'renamed', nextFireAt: completed.nextFireAt, lastFiredAt: completed.lastFiredAt,
+    });
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(1);
+  });
+
+  // PR #9059 / unit: the prior retry tests never changed the deadline between
+  // the read and UPDATE. Simulate another process extending/clearing that row.
+  it.each([false, true])('recalculates a deferred retry after a deadline edit (manual=%s)', async (manual) => {
+    const local = makeHarness({ runnerImpl: async () => {
+      local.clock.setTo(expireAt);
+      return { sessionId: '', deferred: true };
+    } });
+    const expireAt = local.clock.now() + 120_000;
+    const sch = await local.scheduler.create({ ...baseInput, expireAt });
+    const renewed = manual ? undefined : expireAt + 180_000;
+    const update = local.storage.update.bind(local.storage);
+    let raced = false;
+    vi.spyOn(local.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (!raced && patch.status === 'expired') {
+        raced = true;
+        await update(id, { expireAt: renewed });
+      }
+      return update(id, patch, expected);
+    });
+    local.clock.setTo(sch.nextFireAt!);
+    if (manual) await local.scheduler.runNow(sch.id);
+    else await local.scheduler.tick();
+    expect(raced).toBe(true);
+    const after = await local.scheduler.get(sch.id);
+    expect(after).toMatchObject({
+      status: 'active', expireAt: renewed, nextFireAt: expireAt + 60_000,
+    });
+    expect(after?.lastFiredAt).toBeUndefined();
+  });
+
+  // PR #9059 / unit: completion CAS failure used to discard the Once-consumed
+  // state. Clear its deadline through update exactly before the terminal write.
+  it('consumes a one-shot even when its deadline changes during completion', async () => {
+    const sch = await h.scheduler.create({ ...baseInput, recurring: false, expireAt: h.clock.now() + 120_000 });
+    const update = h.storage.update.bind(h.storage);
+    let raced = false;
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (!raced && patch.lastFinishedAt !== undefined) {
+        raced = true;
+        await h.scheduler.update(id, { expireAt: null });
+      }
+      return update(id, patch, expected);
+    });
+    h.clock.setTo(sch.nextFireAt!);
+    await h.scheduler.tick();
+    expect(raced).toBe(true);
+    expect(await h.scheduler.get(sch.id)).toMatchObject({
+      status: 'expired', nextFireAt: undefined, lastFiredAt: sch.nextFireAt, expireAt: undefined,
+    });
+    h.clock.advance(180_000);
+    await h.scheduler.tick();
+    expect(h.fireCalls).toHaveLength(1);
+  });
+
   it('recurring fire updates lastFiredAt and recomputes nextFireAt', async () => {
     const sch = await h.scheduler.create({ ...baseInput });
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
@@ -654,6 +4818,228 @@ describe('Scheduler', () => {
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 6, 5));
     await h.scheduler.tick();
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
+  });
+
+  // Bug: resume armed the placeholder cron of a manual schedule, so a webhook-only task
+  // started firing on a timer after pause + resume. Public resume entry; unit.
+  it('resume keeps a manual schedule off the timer', async () => {
+    const sch = await h.scheduler.create({ ...baseInput, manual: true });
+    await h.scheduler.pause(sch.id);
+    await h.scheduler.resume(sch.id);
+    expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
+    h.clock.setTo(Date.UTC(2026, 0, 2));
+    await h.scheduler.tick();
+    expect(h.runner.fire).not.toHaveBeenCalled();
+  });
+
+  // Rule: docs/product-rules/schedule-webhook-trigger.md. The route must survive edits, or
+  // every forwarder configured with the old address silently stops delivering.
+  it('generates the webhook route itself and keeps it across edits', async () => {
+    const sch = await h.scheduler.create({ ...baseInput, webhookTrigger: { endpointId: 'caller-chosen', events: ['issues'] } });
+    const endpointId = sch.webhookTrigger!.endpointId;
+    expect(endpointId).not.toBe('caller-chosen');
+    const edited = await h.scheduler.update(sch.id, { webhookTrigger: { events: ['pull_request.closed'] } });
+    expect(edited.webhookTrigger).toEqual({ endpointId, events: ['pull_request.closed'] });
+    const cleared = await h.scheduler.update(sch.id, { webhookTrigger: null });
+    expect(cleared.webhookTrigger).toBeUndefined();
+    const reopened = await h.scheduler.update(sch.id, { webhookTrigger: {} });
+    expect(reopened.webhookTrigger?.endpointId).not.toBe(endpointId);
+  });
+
+  it('rejects a webhook on a timed one-shot, which the first event would use up', async () => {
+    await expect(h.scheduler.create({ ...baseInput, recurring: false, webhookTrigger: {} })).rejects.toThrow('recurring');
+    const manual = await h.scheduler.create({ ...baseInput, recurring: false, manual: true, webhookTrigger: {} });
+    expect(manual.webhookTrigger).toBeDefined();
+    const sch = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    await expect(h.scheduler.update(sch.id, { recurring: false })).rejects.toThrow('recurring');
+  });
+
+  // The managed source is configured through the same Scheduler entry as UI, MCP and remote edits.
+  it('preserves GitHub App subscriptions and invalidates queued scope when repositories change', async () => {
+    const sch = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'github-app', repositories: ['Example/Project', 'example/project'] }, events: ['issue_comment.created'] } });
+    expect(sch.webhookTrigger?.source).toEqual({ preset: 'github-app', repositories: ['example/project'] });
+    const retained = await h.scheduler.update(sch.id, { webhookTrigger: { events: ['issue_comment.created'] } });
+    expect(retained.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    const changed = await h.scheduler.update(sch.id, { webhookTrigger: {
+      source: { preset: 'github-app', repositories: ['other/project'] }, events: ['issue_comment.created'] } });
+    expect(changed.webhookTrigger?.endpointId).not.toBe(sch.webhookTrigger?.endpointId);
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { events: ['invoice.paid'] } })).rejects.toThrow('unsupported GitHub App');
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['https://github.com/owner/repo'] } } })).rejects.toThrow('repository');
+  });
+
+  // PR #9378: UI deselect/reselect changes array order, not the subscription.
+  // Real Scheduler updates, unit tier: preserve the route for equivalent sets.
+  it('keeps GitHub App queue identity for equivalent repository and event sets', async () => {
+    const source = { preset: 'github-app' as const, repositories: ['example/project', 'other/project'] };
+    const events = ['issues.opened', 'release.published'];
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: { source, events } });
+    for (const trigger of [
+      { source, events: [...events].reverse() },
+      { source: { ...source, repositories: [...source.repositories].reverse() }, events },
+      { source: { ...source, repositories: ['Other/Project', 'Example/Project', 'example/project'] }, events: [...events, events[0]!] },
+    ]) {
+      const updated = await h.scheduler.update(sch.id, { webhookTrigger: trigger });
+      expect(updated.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    }
+    const changed = await h.scheduler.update(sch.id, { webhookTrigger: { source, events: ['issues.opened'] } });
+    expect(changed.webhookTrigger?.endpointId).not.toBe(sch.webhookTrigger?.endpointId);
+  });
+
+  // Rule: docs/product-rules/plugin-event-triggers.md. The plugin source is saved through the same
+  // Scheduler entry as UI, MCP and remote edits; changing which plugins/events wake the task must
+  // retire the old queue identity, while reordering must not drop queued events.
+  it('stores plugin event sources, rotates queue identity only on real scope changes', async () => {
+    const source = { preset: 'plugin' as const, sources: [
+      { plugin: 'public/feishu', events: ['message.received', 'message.received'] },
+      { plugin: 'public/mail', filters: [{ field: 'label', operator: 'equals' as const, value: 'inbox' }] },
+    ] };
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: { source } });
+    expect(sch.webhookTrigger?.source).toEqual({ preset: 'plugin', sources: [
+      { plugin: 'public/feishu', events: ['message.received'] },
+      { plugin: 'public/mail', filters: [{ field: 'label', operator: 'equals', value: 'inbox' }] },
+    ] });
+    const reordered = await h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [...source.sources].reverse() } } });
+    expect(reordered.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    const changed = await h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [{ plugin: 'public/feishu' }] } } });
+    expect(changed.webhookTrigger?.endpointId).not.toBe(sch.webhookTrigger?.endpointId);
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { events: ['message.received'] } })).rejects.toThrow('per plugin source');
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [] } } })).rejects.toThrow('plugin sources');
+    await expect(h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'plugin', sources: [
+      { plugin: 'public/feishu', filters: [{ field: 'chatId', operator: 'regex' as never, value: '.*' }] }] } } })).rejects.toThrow('operator');
+  });
+
+  // Rule: docs/product-rules/plugin-event-triggers.md (2026-11-30). webhookTrigger.maxRuns must
+  // survive edits that omit it, clear explicitly on null, and reject non-positive/out-of-range limits.
+  it('validates, preserves on omit, and clears webhookTrigger.maxRuns', async () => {
+    const source = { preset: 'plugin' as const, sources: [{ plugin: 'xd/xd-feishu', events: ['message.received'] }] };
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: { source, maxRuns: 5 } });
+    expect(sch.webhookTrigger?.maxRuns).toBe(5);
+    const preserved = await h.scheduler.update(sch.id, { webhookTrigger: { source } });
+    expect(preserved.webhookTrigger?.maxRuns).toBe(5);
+    expect(preserved.webhookTrigger?.endpointId).toBe(sch.webhookTrigger?.endpointId);
+    const updated = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: 10 } });
+    expect(updated.webhookTrigger?.maxRuns).toBe(10);
+    const cleared = await h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: null } });
+    expect(cleared.webhookTrigger?.maxRuns).toBeUndefined();
+    for (const invalid of [0, -1, 1.5, 1001]) {
+      await expect(h.scheduler.update(sch.id, { webhookTrigger: { maxRuns: invalid } })).rejects.toThrow('maxRuns');
+    }
+  });
+
+  it('rejects malformed webhook event filters', async () => {
+    await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
+  });
+
+  // Rule: an edit that omits the sender, such as one from a client that predates senders,
+  // must not reset it; resetting would switch the server back to GitHub and reject every delivery.
+  it('keeps the webhook sender when an edit omits it, and rejects unknown senders', async () => {
+    const source = { preset: 'stripe' as const, signed: false };
+    const sch = await h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['invoice.paid'], source } });
+    const edited = await h.scheduler.update(sch.id, { webhookTrigger: { events: ['pullrequest:created'] } });
+    expect(edited.webhookTrigger).toMatchObject({ events: ['pullrequest:created'], source });
+    await expect(
+      h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'unknown' } as never } }),
+    ).rejects.toThrow('invalid webhook source');
+    await expect(
+      h.scheduler.update(sch.id, { webhookTrigger: { source: { preset: 'custom', format: { version: 1 } } as never } }),
+    ).rejects.toThrow('invalid webhook format');
+  });
+
+  // Rule: the event reaches this fire only; a deferred attempt leaves no run and no cron replay.
+  it('passes webhook events to the runner, marks the run, and leaves retries to the caller', async () => {
+    const sch = await h.scheduler.create({ ...baseInput, webhookTrigger: {} });
+    const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
+    const onRunCreated = vi.fn(async () => {
+      expect((await h.storage.listRuns(sch.id))[0]).toMatchObject({ status: 'running', triggerSource: 'webhook' });
+      expect(h.runner.fire).not.toHaveBeenCalled();
+    });
+    await h.scheduler.runNow(sch.id, { deferToCaller: true, webhook, onRunCreated });
+    expect(onRunCreated).toHaveBeenCalledOnce();
+    expect(h.runner.fire.mock.calls[0]![1].webhook).toEqual(webhook);
+    expect((await h.storage.listRuns(sch.id))[0]?.triggerSource).toBe('webhook');
+
+    const before = (await h.storage.get(sch.id))?.nextFireAt;
+    h.runner.fire.mockResolvedValueOnce({ sessionId: '', deferred: true, deferRetryMs: 1 });
+    const result = await h.scheduler.runNow(sch.id, { deferToCaller: true, webhook });
+    expect(result.deferred).toBe(true);
+    expect((await h.storage.get(sch.id))?.nextFireAt).toBe(before);
+    expect(await h.storage.listRuns(sch.id)).toHaveLength(1);
+  });
+
+  // PR #8470: a durable-queue handoff failure must prevent runner effects. Unit:
+  // insertRun failure never hands off; handoff failure removes the unused run.
+  it.each(['insert', 'handoff'] as const)('does not dispatch a webhook after %s fails', async (phase) => {
+    const sch = await h.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
+    const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
+    const onRunCreated = vi.fn(async () => { throw new Error('handoff failed'); });
+    if (phase === 'insert') vi.spyOn(h.storage, 'insertRun').mockRejectedValueOnce(new Error('insert failed'));
+    await expect(h.scheduler.runNow(sch.id, { webhook, onRunCreated })).rejects.toThrow(`${phase} failed`);
+    expect(onRunCreated).toHaveBeenCalledTimes(phase === 'insert' ? 0 : 1);
+    expect(h.runner.fire).not.toHaveBeenCalled();
+    expect(await h.storage.listRuns(sch.id)).toHaveLength(0);
+    await h.scheduler.runNow(sch.id, { webhook });
+    expect(h.runner.fire).toHaveBeenCalledOnce();
+  });
+
+  // PR #8470: automatic Webhook calls used manual admission. Unit: one occupied
+  // slot, then two simultaneous Webhook calls; only explicit manual calls bypass.
+  it('gates webhook runs with the shared slots before the first storage await', async () => {
+    const gated = makeHarness({ maxConcurrentRuns: 1 });
+    const a = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
+    const b = await gated.scheduler.create({ ...baseInput, manual: true, webhookTrigger: {} });
+    const webhook = { events: [{ deliveryId: 'd1', event: 'issues', receivedAt: 1 }], omitted: 0 };
+    let finish!: () => void;
+    gated.runner.fire.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ sessionId: '' }); }));
+    const running = gated.scheduler.runNow(a.id, { webhook, deferToCaller: true });
+    const blocked = await gated.scheduler.runNow(b.id, { webhook, deferToCaller: true });
+    expect(blocked.deferred).toBe(true);
+    expect(await gated.storage.listRuns(b.id)).toHaveLength(0);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    await gated.scheduler.runNow(b.id);
+    expect(gated.runner.fire).toHaveBeenCalledTimes(2);
+    finish();
+    await running;
+    await gated.scheduler.runNow(b.id, { webhook, deferToCaller: true });
+    expect(gated.runner.fire).toHaveBeenCalledTimes(3);
+    await gated.scheduler.stop();
+  });
+
+  it('rechecks an approved resume inside the serialized schedule mutation', async () => {
+    const sch = await h.scheduler.create({ ...baseInput });
+    await h.scheduler.pause(sch.id);
+    const approved = await h.storage.get(sch.id);
+    if (!approved) throw new Error('missing schedule');
+    let releaseUpdate!: () => void;
+    const updateReleased = new Promise<void>((resolve) => { releaseUpdate = resolve; });
+    let enterUpdate!: () => void;
+    const updateEntered = new Promise<void>((resolve) => { enterUpdate = resolve; });
+    const originalUpdate = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (patch.prompt === 'replacement') {
+        enterUpdate();
+        await updateReleased;
+      }
+      return originalUpdate(id, patch, expected);
+    });
+
+    const updatePromise = h.scheduler.update(sch.id, { prompt: 'replacement' });
+    await updateEntered;
+    const resumePromise = h.scheduler.resume(sch.id, approved);
+    releaseUpdate();
+    await updatePromise;
+    await expect(resumePromise).rejects.toThrow('Schedule changed; refresh before executing the approved action');
+    expect((await h.storage.get(sch.id))?.status).toBe('paused');
+  });
+
+  it('accepts an approval snapshot after the device-link JSON round trip', async () => {
+    const sch = await h.scheduler.create({ ...baseInput });
+    await h.scheduler.pause(sch.id);
+    const approved = await h.storage.get(sch.id);
+    if (!approved) throw new Error('missing schedule');
+    const roundTripped = JSON.parse(JSON.stringify(approved)) as Schedule;
+    const resumed = await h.scheduler.resume(sch.id, roundTripped);
+    expect(resumed.status).toBe('active');
   });
 
   it('runner exception marks run failed but schedule stays active', async () => {
@@ -785,6 +5171,197 @@ describe('Scheduler', () => {
     // (这里 baseInput 没跑过 → undefined),否则顺延却显示成"已触发",且 Once 任务
     // 重启会因 lastFiredAt 已设而吞掉重试。
     expect(after?.lastFiredAt).toBeUndefined();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：Scheduler.tick 连续顺延超过 3 次后按阶梯退避（封顶 15 分钟）拉长 nextFireAt，并在第 5 次起输出结构化 warn 日志与带 deferReason/consecutiveDeferrals 的 deferred 事件；正常执行或 pause/resume 后计数清零。
+  // - Bug／规则依据：修复绑定任务卡在 90 秒无限静默顺延黑洞、零日志且持续空转的线上问题。
+  // - 现有覆盖缺口：既有 deferred 用例仅验证单次顺延的 nextFireAt = fireTime + RETRY，未覆盖连续顺延退避、诊断告警与恢复重置。
+  // - 最小失败输入与 tier：unit，内存 fake clock + runner 连续返回 12 次 { deferred: true, deferRetryMs: 90_000, deferReason: 'already-queued' } 后恢复成功。
+  it('escalates retry delay and logs warning on sustained consecutive deferrals, then resets after running', async () => {
+    const RETRY = 90_000;
+    let shouldDefer = true;
+    const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+    const local = makeHarness({
+      logger,
+      runnerImpl: async (s) =>
+        shouldDefer
+          ? { sessionId: `sess-${s.id}`, deferred: true, deferRetryMs: RETRY, deferReason: 'already-queued' }
+          : { sessionId: `sess-${s.id}`, resultText: 'ok' },
+    });
+    const deferredEvents: Array<{ deferReason?: string; consecutiveDeferrals?: number }> = [];
+    local.scheduler.on('deferred', (e) => {
+      deferredEvents.push({ deferReason: e.deferReason, consecutiveDeferrals: e.consecutiveDeferrals });
+    });
+    const sch = await local.scheduler.create({ ...baseInput });
+    const observedDelays: number[] = [];
+    let now = Date.UTC(2026, 0, 1, 0, 1, 5);
+    for (let i = 0; i < 11; i += 1) {
+      local.clock.setTo(now);
+      await local.scheduler.tick();
+      const row = await local.storage.get(sch.id);
+      const delay = (row?.nextFireAt ?? 0) - now;
+      observedDelays.push(delay);
+      now = row!.nextFireAt!;
+    }
+    // 1-3: 90s; 4-6: 180s; 7-10: 360s; 11+: 900s (15 min cap)
+    expect(observedDelays).toEqual([
+      90_000, 90_000, 90_000,
+      180_000, 180_000, 180_000,
+      360_000, 360_000, 360_000, 360_000,
+      900_000,
+    ]);
+    expect(deferredEvents[0]).toEqual({ deferReason: 'already-queued', consecutiveDeferrals: 1 });
+    expect(deferredEvents[4]).toEqual({ deferReason: 'already-queued', consecutiveDeferrals: 5 });
+    expect(logger.warn).toHaveBeenCalledWith(
+      'schedule repeatedly deferred without running',
+      expect.objectContaining({
+        scheduleId: sch.id,
+        consecutiveDeferrals: 5,
+        deferReason: 'already-queued',
+        nextRetryMs: 180_000,
+      }),
+    );
+
+    // Once a real run settles, the deferral streak resets back to fast 90s retry.
+    shouldDefer = false;
+    local.clock.setTo(now);
+    await local.scheduler.tick();
+    const afterSuccess = await local.storage.get(sch.id);
+    shouldDefer = true;
+    const nextDue = afterSuccess!.nextFireAt!;
+    local.clock.setTo(nextDue);
+    await local.scheduler.tick();
+    const afterResetDefer = await local.storage.get(sch.id);
+    expect(afterResetDefer!.nextFireAt! - nextDue).toBe(RETRY);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：卡死守卫 forceReleaseStalledRun 收口（自动 fireOne 与手动 runNow 两条路径）会立即清零此前的连续顺延计数，避免恢复后的首轮顺延直接沿用旧退避；被弃用的旧运行随后迟到 settle 时不得抹掉新一轮已经积累的顺延计数与阶梯退避。
+  // - Bug／规则依据：PR #13327 review (Greptile P2) — 旧实现仅在 consumeAbandonedRun 迟到返回时 delete consecutiveDeferrals，导致守卫收口后下一轮沿用旧计数、旧运行迟到返回时反清掉新计数。
+  // - 现有覆盖缺口：既有连续顺延用例仅验证正常 settle 后的重置，未覆盖守卫强制收口与迟到 settle 交错的时序。
+  // - 最小失败输入与 tier：unit，fake timers + fake clock，先连续顺延 4 次进入 180s 退避，再分别让 fireOne 与 runNow 卡死触发守卫收口、随后新轮次连续顺延 2 次、再迟到 resolve 旧运行并继续顺延 2 次。
+  it('resets deferral streak at stall force-release and ignores late settles of abandoned fireOne and runNow runs', async () => {
+    vi.useFakeTimers();
+    try {
+      const RETRY = 90_000;
+      let mode: 'defer' | 'hang' = 'defer';
+      const lateResolvers: Array<(result: FireResult) => void> = [];
+      const logger: Logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() };
+      const local = makeHarness({
+        logger,
+        runStallMs: 60_000,
+        runStallAbortGraceMs: 30_000,
+        runnerImpl: async (s, ctx) => {
+          if (mode === 'defer') {
+            return { sessionId: `sess-${s.id}`, deferred: true, deferRetryMs: RETRY, deferReason: 'already-queued' };
+          }
+          return new Promise<FireResult>((resolve) => {
+            ctx.signal.addEventListener('abort', () => {});
+            lateResolvers.push(resolve);
+          });
+        },
+      });
+      const deferredCounts: number[] = [];
+      local.scheduler.on('deferred', (e) => {
+        if (e.consecutiveDeferrals !== undefined) deferredCounts.push(e.consecutiveDeferrals);
+      });
+      const sch = await local.scheduler.create({ ...baseInput });
+
+      const deferOnce = async (at: number): Promise<{ delay: number; nextAt: number; count: number }> => {
+        local.clock.setTo(at);
+        await local.scheduler.tick();
+        const row = await local.storage.get(sch.id);
+        return {
+          delay: (row?.nextFireAt ?? 0) - at,
+          nextAt: row!.nextFireAt!,
+          count: deferredCounts[deferredCounts.length - 1]!,
+        };
+      };
+
+      // Build an escalated deferral streak (count=4 -> 180s).
+      let now = Date.UTC(2026, 0, 1, 0, 1, 5);
+      for (let i = 0; i < 4; i += 1) {
+        const res = await deferOnce(now);
+        now = res.nextAt;
+      }
+      expect(deferredCounts.slice(-1)).toEqual([4]);
+
+      // 1. Automatic fireOne stalls and is force-released by the stall guard.
+      mode = 'hang';
+      local.clock.setTo(now);
+      const stalledAuto = local.scheduler.tick();
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      now += 60_001;
+      local.clock.setTo(now);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      now += 30_001;
+      local.clock.setTo(now);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      // First deferral after force-release must start fresh at count=1 (90s), not inherit count=5 (180s).
+      mode = 'defer';
+      now = (await local.storage.get(sch.id))!.nextFireAt!;
+      const autoPost1 = await deferOnce(now);
+      expect(autoPost1.count).toBe(1);
+      expect(autoPost1.delay).toBe(RETRY);
+      now = autoPost1.nextAt;
+      const autoPost2 = await deferOnce(now);
+      expect(autoPost2.count).toBe(2);
+      now = autoPost2.nextAt;
+
+      // Late settle of the abandoned automatic run must NOT wipe out the new deferral streak.
+      lateResolvers.shift()!({ sessionId: `sess-${sch.id}`, resultText: 'late-auto' });
+      await stalledAuto;
+
+      const autoPost3 = await deferOnce(now);
+      expect(autoPost3.count).toBe(3);
+      expect(autoPost3.delay).toBe(RETRY);
+      now = autoPost3.nextAt;
+      const autoPost4 = await deferOnce(now);
+      expect(autoPost4.count).toBe(4);
+      expect(autoPost4.delay).toBe(RETRY * 2);
+      now = autoPost4.nextAt;
+
+      // 2. Manual runNow stalls and is force-released by the stall guard.
+      mode = 'hang';
+      local.clock.setTo(now - 10_000);
+      const stalledManual = local.scheduler.runNow(sch.id);
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(1));
+      local.clock.advance(60_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      local.clock.advance(30_001);
+      await vi.advanceTimersByTimeAsync(RUN_HEARTBEAT_INTERVAL_MS);
+      await vi.waitFor(() => expect(local.scheduler.getRuntimeSnapshot().slotsInUse).toBe(0));
+
+      // First deferral after runNow force-release must also start fresh at count=1 (90s).
+      mode = 'defer';
+      now = Math.max(local.clock.now(), (await local.storage.get(sch.id))!.nextFireAt!);
+      const manualPost1 = await deferOnce(now);
+      expect(manualPost1.count).toBe(1);
+      expect(manualPost1.delay).toBe(RETRY);
+      now = manualPost1.nextAt;
+      const manualPost2 = await deferOnce(now);
+      expect(manualPost2.count).toBe(2);
+      now = manualPost2.nextAt;
+
+      // Late settle of the abandoned runNow must NOT wipe out the new deferral streak.
+      lateResolvers.shift()!({ sessionId: `sess-${sch.id}`, resultText: 'late-manual' });
+      await stalledManual;
+
+      const manualPost3 = await deferOnce(now);
+      expect(manualPost3.count).toBe(3);
+      expect(manualPost3.delay).toBe(RETRY);
+      now = manualPost3.nextAt;
+      const manualPost4 = await deferOnce(now);
+      expect(manualPost4.count).toBe(4);
+      expect(manualPost4.delay).toBe(RETRY * 2);
+
+      await local.scheduler.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('heartbeat schedule passes targetSessionId through to runner.fire', async () => {
@@ -945,6 +5522,57 @@ describe('Scheduler', () => {
     // Recomputed forward to next 09:00 UTC
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 9, 0, 0));
     await h.scheduler.stop();
+  });
+
+  // #13806: a second scheduler on the same profile must not replan an in-flight
+  // recurring claim merely because claimDueFire cleared nextFireAt.
+  it('leaves a fresh running recurring claim owned by the other engine', async () => {
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    const first = makeHarness({ storage, clock });
+    await first.scheduler.start();
+    const schedule = await first.scheduler.create(baseInput);
+    await storage.update(schedule.id, { nextFireAt: undefined });
+    await storage.insertRun({ id: 'other-live-run', scheduleId: schedule.id,
+      firedAt: clock.now(), heartbeatAt: clock.now(), status: 'running' });
+    const second = makeHarness({ storage, clock });
+    await second.scheduler.start();
+    expect((await storage.get(schedule.id))?.nextFireAt).toBeUndefined();
+    clock.setTo(schedule.nextFireAt!);
+    await second.scheduler.tick();
+    expect(second.fireCalls).toHaveLength(0);
+    await second.scheduler.stop();
+    await first.scheduler.stop();
+  });
+
+  it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {
+    let tickAllowed = false;
+    const local = makeHarness({ canTick: () => tickAllowed,
+      canManageAutomaticSchedule: schedule => schedule.name !== 'desktop-only',
+      assertScheduleAvailable: schedule => {
+        if (schedule.name === 'desktop-only') throw new Error('unsupported on Host');
+      } });
+    await local.scheduler.start();
+    const ordinary = await local.scheduler.create(baseInput);
+    // A desktop-created row is already on disk before this Host starts managing it.
+    const desktopOnly = await local.storage.insert({ ...ordinary, id: 'desktop-only-existing',
+      name: 'desktop-only', manual: true, nextFireAt: undefined });
+    await local.scheduler.pause(desktopOnly.id);
+    expect((await local.scheduler.resume(desktopOnly.id)).status).toBe('active');
+    local.clock.setTo(ordinary.nextFireAt!);
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(0);
+    tickAllowed = true;
+    const claim = local.storage.claimDueFire.bind(local.storage);
+    vi.spyOn(local.storage, 'claimDueFire').mockImplementation(async (id, next, expected) => {
+      // A concurrent edit keeps its slot but changes the definition version.
+      await local.storage.update(id, { updatedAt: (expected ?? 0) + 1 });
+      return claim(id, next, expected);
+    });
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(0);
+    expect((await local.storage.get(ordinary.id))?.nextFireAt).toBe(ordinary.nextFireAt);
+    await local.scheduler.stop();
   });
 
   it('start() isolates legacy invalid interval cron records instead of blocking valid schedules', async () => {
@@ -1435,6 +6063,25 @@ describe('Scheduler', () => {
     await restarted.scheduler.stop();
   });
 
+  // Rule (plugin pre-run check, 2026-10-31): a newly chosen plugin is resolved to its instance id
+  // and rejected when unusable, but keeping the same plugin never re-validates, so a later-disabled
+  // plugin does not lock the user out of editing; null clears it. No prior case covers preRunPlugin.
+  it('resolves a newly chosen pre-run plugin and only re-checks it when the plugin changes', async () => {
+    const resolve = vi.fn((id: string) => {
+      if (id === 'gone') throw new Error('not installed');
+      return `${id}@inst`;
+    });
+    const p = makeHarness({ resolvePreRunPlugin: resolve });
+    const sch = await p.scheduler.create({ ...baseInput, preRunPlugin: { pluginId: 'jev', onFailure: 'skip' } });
+    expect(sch.preRunPlugin).toEqual({ pluginId: 'jev@inst', onFailure: 'skip' });
+    const kept = await p.scheduler.update(sch.id, { preRunPlugin: { pluginId: 'jev@inst', onFailure: 'block' } });
+    expect(kept.preRunPlugin).toEqual({ pluginId: 'jev@inst', onFailure: 'block' });
+    expect(resolve).toHaveBeenCalledTimes(1);
+    await expect(p.scheduler.update(sch.id, { preRunPlugin: { pluginId: 'gone', onFailure: 'block' } })).rejects.toThrow(/not installed/);
+    expect((await p.scheduler.update(sch.id, { preRunPlugin: null })).preRunPlugin).toBeUndefined();
+    await expect(h.scheduler.create({ ...baseInput, preRunPlugin: { pluginId: 'jev', onFailure: 'skip' } })).rejects.toThrow(/not available/);
+  });
+
   it('updateFromCurrent 把读取、生成 patch 与写入放在同一任务锁内', async () => {
     const sch = await h.scheduler.create({
       ...baseInput,
@@ -1568,6 +6215,33 @@ describe('Scheduler', () => {
     expect(runs[0].readAt).toBe(runs[0].finishedAt);
   });
 
+  // Unit, PR #14017: the queue dropped one heartbeat without pausing the automation.
+  // The pause/delete cases above cannot detect loss of the next slot on an active row.
+  it.each([false, true])('keeps the next timed run after a queue drop (concurrent Run now=%s)', async (runNow) => {
+    const local = makeHarness({
+      runnerImpl: async (schedule, ctx) => {
+        if (!ctx.timed) return { sessionId: 'manual-task' };
+        if (runNow) {
+          local.clock.advance(1_000);
+          await local.scheduler.runNow(schedule.id);
+        }
+        throw new ScheduleQueueInterruptedError('queued heartbeat prompt was dropped (aborted)');
+      },
+    });
+    const schedule = await local.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    local.clock.setTo(schedule.nextFireAt!);
+    await local.scheduler.tick();
+
+    const run = (await local.scheduler.listRuns(schedule.id)).find((entry) => entry.firedAt === schedule.nextFireAt)!;
+    expect(run.status).toBe('aborted');
+    expect(run.readAt).toBe(run.finishedAt);
+    expect(await local.scheduler.get(schedule.id)).toMatchObject({
+      status: 'active',
+      lastFiredAt: local.clock.now(),
+      nextFireAt: local.clock.now() + 60_000,
+    });
+  });
+
   it('pause aborts in-flight run, keeps schedule with status=paused', async () => {
     const local = makeHarness({
       runnerImpl: (_s, ctx) =>
@@ -1654,6 +6328,7 @@ describe('Scheduler', () => {
     const local = makeHarness({
       runnerImpl: (_s, ctx) =>
         new Promise<{ sessionId: string }>((resolve) => {
+          ctx.onTurnActive?.('sess-caller');
           resolveRunner = resolve;
           ctx.signal.addEventListener('abort', () => signalAborted.push(true));
         }),
@@ -1666,7 +6341,10 @@ describe('Scheduler', () => {
     const callerRunId = local.fireCalls[0].ctx.runId;
 
     // 豁免 caller run:delete 立即返回(不 abort 它、不等它 settle)
-    await local.scheduler.delete(sch.id, { exemptRunId: callerRunId });
+    const receipt = { errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' as const, firedAt: 1, laterRunSucceeded: false };
+    local.storage.latestClosureFailure = async (scheduleId, sessionId) =>
+      scheduleId === sch.id && sessionId === 'sess-caller' ? receipt : undefined;
+    expect(await local.scheduler.delete(sch.id, { exemptRunId: callerRunId })).toEqual(receipt);
     expect(signalAborted).toHaveLength(0);
     expect(await local.storage.get(sch.id)).toBeNull();
     // caller run 仍在 in-flight(fireOne 还没走完 finally)
@@ -1711,6 +6389,56 @@ describe('Scheduler', () => {
 
     // 豁免 caller,兄弟 run 照常 abort;delete 等兄弟 settle 后返回
     await local.scheduler.delete(sch.id, { exemptRunId: callerRunId });
+    expect(abortedRunIds).toEqual([siblingRunId]);
+    expect(await local.storage.get(sch.id)).toBeNull();
+
+    resolvers.get(callerRunId)!({ sessionId: 'sess-caller' });
+    await Promise.allSettled([tickPromise, runNowPromise]);
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(0);
+    expect(local.storage.runs.get(siblingRunId)?.status).toBe('aborted');
+    expect(local.storage.runs.get(callerRunId)?.status).toBe('success');
+  });
+
+  // 回归(插件多会话并发豁免):exemptRunIds 同时带入多个候选 runId 时,命中本
+  // schedule 的 caller run 豁免且可取回 closureFailure 回执,无关 runId 不干扰,
+  // 兄弟 run 照常 abort。
+  it('delete/pause with exemptRunIds exempts matching caller run and still aborts unexempt sibling runs', async () => {
+    const abortedRunIds: string[] = [];
+    const resolvers = new Map<string, (v: { sessionId: string }) => void>();
+    const receipt = {
+      errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' as const,
+      firedAt: Date.UTC(2026, 0, 1, 0, 0, 0),
+      laterRunSucceeded: true,
+    };
+    const local = makeHarness({
+      runnerImpl: (_s, ctx) =>
+        new Promise<{ sessionId: string }>((resolve, reject) => {
+          resolvers.set(ctx.runId, resolve);
+          ctx.onTurnActive?.(ctx.runId === local.fireCalls[0]?.ctx.runId ? 'sess-caller' : 'sess-sibling');
+          ctx.signal.addEventListener('abort', () => {
+            abortedRunIds.push(ctx.runId);
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        }),
+    });
+    local.storage.latestClosureFailure = vi.fn(async () => receipt);
+    const sch = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    const tickPromise = local.scheduler.tick();
+    await new Promise((r) => setTimeout(r, 5));
+    const runNowPromise = local.scheduler.runNow(sch.id);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(2);
+    const callerRunId = local.fireCalls[0].ctx.runId;
+    const siblingRunId = local.fireCalls[1].ctx.runId;
+
+    const paused = await local.scheduler.pause(sch.id, { exemptRunIds: ['run-other-schedule', callerRunId] });
+    expect(paused.status).toBe('paused');
+    expect(abortedRunIds).toEqual([siblingRunId]);
+    expect(local.scheduler.getInflightCount(sch.id)).toBe(1);
+
+    expect(await local.scheduler.delete(sch.id, { exemptRunIds: ['run-other-schedule', callerRunId] })).toEqual(receipt);
+    expect(local.storage.latestClosureFailure).toHaveBeenCalledWith(sch.id, 'sess-caller');
     expect(abortedRunIds).toEqual([siblingRunId]);
     expect(await local.storage.get(sch.id)).toBeNull();
 
@@ -1927,7 +6655,8 @@ describe('Scheduler', () => {
     h.scheduler.on('session-bound', (e) => events.push(e));
     h.scheduler.on('silenced', (e) => events.push(e));
     h.scheduler.on('completed', (e) => events.push(e));
-    const { runId } = await h.scheduler.runNow(sch.id);
+    const { runId, silenced } = await h.scheduler.runNow(sch.id);
+    expect(silenced).toBe(true);
     const runs = await h.scheduler.listRuns(sch.id);
 
     expect(runs[0].id).toBe(runId);
@@ -1955,7 +6684,8 @@ describe('Scheduler', () => {
     const events: unknown[] = [];
     h.scheduler.on('notified', (e) => events.push(e));
     h.scheduler.on('completed', (e) => events.push(e));
-    const { runId } = await h.scheduler.runNow(sch.id);
+    const { runId, silenced } = await h.scheduler.runNow(sch.id);
+    expect(silenced).not.toBe(true);
     const runs = await h.scheduler.listRuns(sch.id);
 
     expect(runs[0].id).toBe(runId);
@@ -2268,9 +6998,11 @@ describe('Scheduler cross-instance dedupe', () => {
       manual: false,
       persistentSession: false,
       silentWhenIdle: false,
-      // CreateScheduleInput.preRunHook / scriptConfig 允许 null(JSON 边界),Schedule 只有两态
+      // CreateScheduleInput.preRunHook / scriptConfig / webhookTrigger 允许 null(JSON 边界),Schedule 只有两态
       preRunHook: undefined,
+      preRunPlugin: undefined,
       scriptConfig: undefined,
+      webhookTrigger: undefined,
       workspaceKind: 'dialogue',
       status: 'active',
       createdAt: now,
@@ -2287,6 +7019,10 @@ describe('Scheduler cross-instance dedupe', () => {
 
 // ── 被动模式(双开时 dev 端让出自动触发)──────────────────────────────────
 describe('Scheduler passive mode', () => {
+  it('reports passive mode so host triggers can stay out', () => {
+    expect(makeHarness({ passive: true }).scheduler.isPassive()).toBe(true);
+    expect(makeHarness().scheduler.isPassive()).toBe(false);
+  });
   it('start() 不清僵尸、不加载 actives、不装时钟;runNow 照常可用', async () => {
     const storage = new InMemoryStorage();
     const h = makeHarness({ storage, passive: true });
@@ -2436,16 +7172,288 @@ describe('Scheduler preRunHook results', () => {
     expect(after?.nextFireAt).toBe(before?.nextFireAt);
   });
 
-  it('one-shot skipped: 与 success 一致,消费掉本次触发并 expired', async () => {
+  // 测试价值
+  // - 生产入口与可观察结果：Scheduler.tick / runNow 在前置检查 skipped 时的事件广播、排期顺延与 PR 触发归因。
+  // - 规则依据：docs/dev-rules/server-channel-review.md 与 docs/dev-rules/engineering-conventions.md —— 周期性 skipped 不得重复广播 changed 触发整表/远端同步；自动事件触发（pr-status / webhook）完成后应重置 intervalMs 倒计时避免与 cron 紧邻双发。
+  // - 现有覆盖缺口：既有 skipped 用例未断言不发冗余 changed、未覆盖自动事件触发对 intervalMs / 到期 cron 的重排，也未覆盖旧式 hook URL 的 pr-check 归因。
+  // - 最小失败输入：一条带 intervalMs + 旧式 GitHub PR hook 的周期任务分别经 pr-status runNow 与到期 tick 执行跳过。
+  // - tier：unit（FakeClock + InMemoryStorage）。
+  it('suppresses redundant changed on recurring skipped runs, resets intervalMs after automatic watch runs, and tags legacy PR hooks as pr-check', async () => {
+    const url = 'https://github.com/makecindy/cindy-official-plugins/pull/324';
     const h = makeHarness({
-      runnerImpl: async () => ({ sessionId: '', skipped: true }),
+      runnerImpl: async (_s, ctx) => {
+        await ctx.onPreRunHookCompleted?.({
+          status: 'skipped',
+          decision: 'skip',
+          checkSucceeded: true,
+          exitCode: 2,
+          durationMs: 40,
+          stdout: 'CINDY_PRECHECK_OK\n',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+        });
+        return { sessionId: '', skipped: true, resultText: 'not-due' };
+      },
     });
-    const sch = await h.scheduler.create({ ...baseInput, recurring: false });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+      preRunHook: { command: `node "/skills/pr-heartbeat-gate.mjs" ${url}` },
+    });
+
+    const changedEvents: string[] = [];
+    const skippedEvents: Array<Record<string, unknown>> = [];
+    h.scheduler.on('changed', (e) => changedEvents.push(e.scheduleId));
+    h.scheduler.on('skipped', (e) => skippedEvents.push(e as unknown as Record<string, unknown>));
+
+    // Automatic PR-status watch run at +240s (60s before initial 300s interval):
+    // resets nextFireAt to finishedAt + 300_000 instead of leaving the imminent +300s tick,
+    // and emits skipped (with timing + preRunCheckSucceeded) without emitting changed.
+    const watchAt = h.clock.now() + 240_000;
+    h.clock.setTo(watchAt);
+    await h.scheduler.runNow(sch.id, {
+      deferToCaller: true,
+      trigger: { kind: 'watch', source: 'pr-status', detail: url },
+    });
+
+    expect(changedEvents).toEqual([]);
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      sessionId: '',
+      lastFiredAt: watchAt,
+      lastFinishedAt: watchAt,
+      nextFireAt: watchAt + 300_000,
+      preRunCheckSucceeded: true,
+    });
+
+    // At the original +300s mark, tick() must NOT duplicate-fire because pr-status already reset the 5m interval.
+    h.clock.setTo(watchAt + 60_000);
+    await h.scheduler.tick();
+    expect(await h.scheduler.listRuns(sch.id)).toHaveLength(1);
+
+    // At watchAt + 300s, the fallback timed check runs, records triggerSource='pr-check' even for legacy hook URLs,
+    // and still emits zero changed events while remaining active.
+    h.clock.setTo(watchAt + 300_000);
+    await h.scheduler.tick();
+    const runs = await h.scheduler.listRuns(sch.id);
+    expect(runs).toHaveLength(2);
+    expect(runs.map((r) => r.triggerSource)).toEqual(['pr-check', 'pr-status']);
+    expect(changedEvents).toEqual([]);
+
+    // One-shot skipped run transitions active -> expired, which DOES emit changed so UI sees status='expired'.
+    const once = await h.scheduler.create({ ...baseInput, recurring: false });
+    changedEvents.length = 0;
+    h.clock.setTo(once.nextFireAt!);
+    await h.scheduler.tick();
+    expect((await h.storage.get(once.id))?.status).toBe('expired');
+    expect(changedEvents).toEqual([once.id]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：Scheduler.runNow + tick 在普通 webhook+interval、多 PR 监听及不同 PR 事件下保持独立定时排期不被推后。
+  // - 规则依据：docs/product-rules/schedule-webhook-trigger.md —— 普通 webhook 触发与定时巡检相互独立，连续外部事件不得饿死独立 interval/cron。
+  // - 现有覆盖缺口：单 PR 合并测试未覆盖 webhook+interval 连续到达、带 webhookTrigger 的混合任务及多 PR 脚本不误合并。
+  // - 最小失败输入：intervalMs=300s 的 webhook 任务在到期前连续收到 3 次 webhook runNow。
+  // - tier：unit（FakeClock + InMemoryStorage）。
+  it('keeps independent intervalMs/cron schedules on time across continuous ordinary webhook or non-matching watch runs', async () => {
+    const h = makeHarness({
+      runnerImpl: async () => ({ sessionId: 'sess-webhook', resultText: 'handled' }),
+    });
+    const webhookSchedule = await h.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+      webhookTrigger: { endpointId: 'ep-independent', events: ['push'] },
+    });
+    const initialNextFireAt = (await h.storage.get(webhookSchedule.id))!.nextFireAt!;
+
+    // Continuous webhook arrivals at +60s, +120s, +240s must NEVER push back initialNextFireAt.
+    for (const offsetMs of [60_000, 120_000, 240_000]) {
+      h.clock.setTo(initialNextFireAt - 300_000 + offsetMs);
+      await h.scheduler.runNow(webhookSchedule.id, {
+        webhook: {
+          events: [{ deliveryId: `d-${offsetMs}`, event: 'push', receivedAt: h.clock.now() }],
+          omitted: 0,
+        },
+      });
+      expect((await h.storage.get(webhookSchedule.id))?.nextFireAt).toBe(initialNextFireAt);
+    }
+
+    // Independent timer still fires right on schedule at initialNextFireAt.
+    h.clock.setTo(initialNextFireAt);
+    await h.scheduler.tick();
+    expect(await h.scheduler.listRuns(webhookSchedule.id)).toHaveLength(4);
+
+    // Multi-PR hook or mismatched PR URL also keeps its independent timer untouched.
+    const urlA = 'https://github.com/example/project/pull/1';
+    const urlB = 'https://github.com/example/project/pull/2';
+    const multiPr = await h.scheduler.create({
+      ...baseInput,
+      intervalMs: 300_000,
+      preRunHook: { command: `node "/skills/multi-gate.mjs" ${urlA} ${urlB}` },
+    });
+    const multiInitialNext = (await h.storage.get(multiPr.id))!.nextFireAt!;
+    h.clock.setTo(multiInitialNext - 60_000);
+    await h.scheduler.runNow(multiPr.id, {
+      deferToCaller: true,
+      trigger: { kind: 'watch', source: 'pr-status', detail: urlA },
+    });
+    expect((await h.storage.get(multiPr.id))?.nextFireAt).toBe(multiInitialNext);
+  });
+
+  // Unit: once a skipped run is persisted, a schedule write failure still
+  // publishes exactly one terminal event, without claiming new timing.
+  it.each(['tick', 'runNow'] as const)('emits a bare skipped event if %s cannot persist the new schedule timing', async (source) => {
+    const h = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true }) });
+    const schedule = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    const update = h.storage.update.bind(h.storage);
+    vi.spyOn(h.storage, 'update').mockImplementation(async (id, patch, expected) => {
+      if (patch.lastFinishedAt !== undefined) throw new Error('schedule write failed');
+      return update(id, patch, expected);
+    });
+    const fired = vi.fn();
+    const skipped = vi.fn();
+    const changed = vi.fn();
+    h.scheduler.on('fired', fired).on('skipped', skipped).on('changed', changed);
+    h.clock.setTo(schedule.nextFireAt!);
+    const run = source === 'tick' ? h.scheduler.tick() : h.scheduler.runNow(schedule.id);
+    await expect(run).rejects.toThrow('schedule write failed');
+    expect(fired).toHaveBeenCalledTimes(1);
+    const [record] = await h.scheduler.listRuns(schedule.id);
+    expect(record?.status).toBe('skipped');
+    expect(skipped).toHaveBeenCalledExactlyOnceWith({
+      type: 'skipped', scheduleId: schedule.id, runId: record?.id, sessionId: '',
+    });
+    expect(changed).toHaveBeenLastCalledWith({ type: 'changed', scheduleId: schedule.id });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：Scheduler 在失败后及冷启动后首次健康 skipped 时立即广播 changed，稳态连续 skipped 不再广播 changed。
+  // - 规则依据：docs/dev-rules/protocol-compatibility.md 与 docs/dev-rules/server-channel-review.md —— 失败恢复/未读清除对新旧客户端都必须零延迟生效，稳态空跳不产生整表广播风暴。
+  // - 现有覆盖缺口：此前仅测试新建任务稳态 skipped，未验证失败恢复与进程重启后的首次健康检查必须发 changed。
+  // - 最小失败输入：先跑出一次 failed run（含同实例与新实例 start() 两种路径），随后连续两次健康 skipped。
+  // - tier：unit（FakeClock + InMemoryStorage）。
+  it('emits immediate changed when a healthy skipped run recovers a failure or cold-start unknown check state', async () => {
+    let shouldFail = true;
+    const h = makeHarness({
+      runnerImpl: async (_s, ctx) => {
+        if (shouldFail) {
+          throw new Error('pre-run check failed');
+        }
+        await ctx.onPreRunHookCompleted?.({
+          status: 'skipped',
+          decision: 'skip',
+          checkSucceeded: true,
+          exitCode: 2,
+          durationMs: 20,
+          stdout: 'CINDY_PRECHECK_OK\n',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+        });
+        return { sessionId: '', skipped: true, resultText: 'unchanged' };
+      },
+    });
+    const sch = await h.scheduler.create({ ...baseInput, intervalMs: 60_000 });
+    const changedEvents: string[] = [];
+    h.scheduler.on('changed', (e) => changedEvents.push(e.scheduleId));
+
+    // 1) In-process failure clears known-clean state.
+    h.clock.setTo(sch.nextFireAt!);
+    await h.scheduler.tick();
+    expect((await h.scheduler.listRuns(sch.id))[0]?.status).toBe('failed');
+    changedEvents.length = 0;
+
+    // First healthy skip after failure MUST emit changed immediately; second steady-state skip omits changed.
+    shouldFail = false;
+    h.clock.advance(60_000);
+    await h.scheduler.tick();
+    expect(changedEvents).toEqual([sch.id]);
+
+    changedEvents.length = 0;
+    h.clock.advance(60_000);
+    await h.scheduler.tick();
+    expect(changedEvents).toEqual([]);
+
+    // 2) Cold-start Scheduler instance does not assume prior DB state was clean:
+    // first healthy skip after start() emits changed once, then enters steady state.
+    await h.scheduler.stop();
+    const coldScheduler = new Scheduler({
+      storage: h.storage,
+      clock: h.clock,
+      tickIntervalMs: 3_600_000,
+      runner: {
+        fire: async (_s, ctx) => {
+          await ctx.onPreRunHookCompleted?.({
+            status: 'skipped',
+            decision: 'skip',
+            checkSucceeded: true,
+            exitCode: 2,
+            durationMs: 20,
+            stdout: 'CINDY_PRECHECK_OK\n',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            timedOut: false,
+            aborted: false,
+          });
+          return { sessionId: '', skipped: true, resultText: 'unchanged' };
+        },
+      },
+    });
+    const coldChanged: string[] = [];
+    coldScheduler.on('changed', (e) => coldChanged.push(e.scheduleId));
+    await coldScheduler.start();
+    try {
+      h.clock.advance(60_000);
+      await coldScheduler.tick();
+      expect(coldChanged).toEqual([sch.id]);
+
+      coldChanged.length = 0;
+      h.clock.advance(60_000);
+      await coldScheduler.tick();
+      expect(coldChanged).toEqual([]);
+    } finally {
+      await coldScheduler.stop();
+    }
+  });
+
+  // #8351, unit: real tick/persistence/runNow. Existing once-skip coverage did
+  // not assert the retained reason, zero cost, or recovery after expiry.
+  it('one-shot undispatched skip retains its reason and permits manual recovery after expiry', async () => {
+    const reason = '[QUEUE_WAIT_TIMEOUT] queued heartbeat was not dispatched within 30min';
+    let recovered = false;
+    const h = makeHarness({
+      runnerImpl: async () => recovered
+        ? { sessionId: 'bound-session', resultText: 'Recovered prompt' }
+        : { sessionId: 'bound-session', skipped: true, resultText: reason },
+    });
+    const sch = await h.scheduler.create({ ...baseInput, recurring: false, targetSessionId: 'bound-session' });
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
     await h.scheduler.tick();
     const after = await h.storage.get(sch.id);
     expect(after?.status).toBe('expired');
     expect(after?.nextFireAt).toBeUndefined();
+    expect(await h.scheduler.listRuns(sch.id)).toMatchObject([{
+      status: 'skipped', resultText: reason, sessionId: 'bound-session',
+      costAttribution: 'zero', readAt: h.clock.now(),
+    }]);
+    expect((await h.scheduler.listRuns(sch.id))[0]?.errorMsg).toBeUndefined();
+    // Expiry consumes the automatic fire, but the existing Run now remains usable.
+    recovered = true;
+    h.clock.advance(60_000);
+    await h.scheduler.runNow(sch.id);
+    const runs = await h.scheduler.listRuns(sch.id);
+    expect(runs).toHaveLength(2);
+    expect(runs.find(run => run.status === 'success')?.resultText).toBe('Recovered prompt');
+    expect((await h.storage.get(sch.id))?.nextFireAt).toBeUndefined();
   });
 
   it.each([
@@ -4601,6 +9609,8 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     // stop 清空 attempts 的同时必须一并清 silencedRuns:留着的话,同实例后续第一次
     // beginInflightAttempt 的不变量断言会把它当悬挂登记抛错(codex review P1)。
     expect(h.scheduler.isRunSilenced(running.id)).toBe(false);
+    // stop() 后同实例拒收新触发;重新 start() 后再验证 begin 的不变量断言不被误杀。
+    await h.scheduler.start();
     const second = h.scheduler.runNow(sch.id);
     second.catch(() => {});
     await vi.waitFor(() => expect(h.scheduler.getRuntimeSnapshot().inFlight).toBe(1));
@@ -4636,7 +9646,8 @@ describe('Scheduler: attempt 生命周期状态机(#1016)', () => {
     gated = false;
     releaseInsert!();
     expect(await firstOutcome).toMatch(/stopped while starting runNow/);
-    // 无悬挂登记:同实例再 runNow,begin 的不变量断言不抛,run 正常收尾。
+    // 无悬挂登记:同实例重新 start() 后再 runNow,begin 的不变量断言不抛,run 正常收尾。
+    await h.scheduler.start();
     const second = await h.scheduler.runNow(sch.id);
     expect(second.runId).toBeTruthy();
     await h.scheduler.stop();
@@ -4701,4 +9712,557 @@ it('keeps internal routine schedules out of public management while retaining ho
   await h.scheduler.runNow(publicSchedule.id);
   expect(h.runner.fire).toHaveBeenCalledTimes(2);
   await h.scheduler.stop();
+});
+
+describe('interval phase preservation and pr-status watch concurrency guard', () => {
+  // 测试价值：
+  // - 防退化点：重启/休眠恢复时把过期 interval 任务统一重排到 now+intervalMs，或积压排空后按 finishedAt+intervalMs
+  //   重排，会把原本错开的数十条 PR 心跳坍缩进同一秒形成惊群。
+  // - 触发条件：3 条创建时间错开的 5 分钟 interval 任务先后经历 (1) 离线 1 小时后 start() 恢复；
+  //   (2) 已被旧逻辑坍缩到同一过期时刻后集中排空（延迟 >= 30s 且快速跳过收口）。
+  // - 生产入口与可观察结果：Scheduler.start() 与 Scheduler.tick()，断言落库的 nextFireAt 各自保持原始错开相位，
+  //   而按时触发或长耗时 run 仍保持 finishedAt + intervalMs 语义。
+  // - 依赖策略：FakeClock + InMemoryScheduleStorage，无真实定时器等待（unit tier）。
+  // - 对应规则或根因：线上 68 条 PR 心跳 nextFireAt 坍缩到 60 秒窗口引发并发限流。
+  it('preserves staggered intervalMs phases across restart recovery and overdue backlog drain', async () => {
+    const intervalMs = 5 * 60_000;
+    const baseCreated = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const offsets = [10_000, 110_000, 210_000];
+    const local = makeHarness({ runnerImpl: async () => ({ sessionId: '', skipped: true }) });
+
+    for (let i = 0; i < offsets.length; i += 1) {
+      const createdAt = baseCreated + offsets[i]!;
+      local.storage.schedules.set(`pr-${i}`, {
+        id: `pr-${i}`,
+        name: `PR #${i}`,
+        prompt: 'p',
+        kind: 'cron',
+        cronExpr: '*/5 * * * *',
+        intervalMs,
+        timezone: 'UTC',
+        recurring: true,
+        manual: false,
+        agentKind: 'claude-code',
+        workspaceKind: 'project',
+        useWorktree: false,
+        notify: { desktop: false, feishu: false },
+        status: 'active',
+        createdAt,
+        updatedAt: createdAt,
+        lastFinishedAt: Date.UTC(2026, 0, 1, 1, 0, 0),
+        nextFireAt: Date.UTC(2026, 0, 1, 1, 5, 0),
+      });
+    }
+
+    // 1. Restart 1 hour later: overdue schedules must land on their distinct createdAt phases in (now, now + 5m].
+    const restartAt = Date.UTC(2026, 0, 1, 2, 0, 0);
+    local.clock.setTo(restartAt);
+    await local.scheduler.start();
+    const afterRestart = await Promise.all([0, 1, 2].map((i) => local.storage.get(`pr-${i}`)));
+    expect(afterRestart.map((s) => s?.nextFireAt)).toEqual([
+      restartAt + 10_000,
+      restartAt + 110_000,
+      restartAt + 210_000,
+    ]);
+    await local.scheduler.stop();
+
+    // 2. Simulate pre-existing clumped schedules draining late (+60s overdue): fast finishes re-stagger
+    // back to each schedule's createdAt phase at least intervalMs/2 ahead.
+    const clumpedDueAt = Date.UTC(2026, 0, 1, 3, 0, 0);
+    for (let i = 0; i < offsets.length; i += 1) {
+      await local.storage.update(`pr-${i}`, {
+        lastFinishedAt: clumpedDueAt - intervalMs,
+        nextFireAt: clumpedDueAt,
+      });
+    }
+    // Start 10s before clumpedDueAt so the future planned fire is preserved, then jump +60s past it
+    // (simulating wake/concurrency backlog) and drain via tick().
+    local.clock.setTo(clumpedDueAt - 10_000);
+    await local.scheduler.start();
+    const drainAt = clumpedDueAt + 60_000;
+    local.clock.setTo(drainAt);
+    await local.scheduler.tick();
+    const afterDrain = await Promise.all([0, 1, 2].map((i) => local.storage.get(`pr-${i}`)));
+    // Each nextFireAt must be in (drainAt + 2.5m, drainAt + 7.5m] and preserve createdAt % intervalMs.
+    for (let i = 0; i < offsets.length; i += 1) {
+      const next = afterDrain[i]!.nextFireAt!;
+      expect(next).toBeGreaterThan(drainAt + intervalMs / 2);
+      expect(next).toBeLessThanOrEqual(drainAt + intervalMs * 1.5);
+      expect((next - (baseCreated + offsets[i]!)) % intervalMs).toBe(0);
+    }
+    expect(new Set(afterDrain.map((s) => s!.nextFireAt! % intervalMs)).size).toBe(3);
+    await local.scheduler.stop();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：Scheduler.start() 恢复刚经历积压排空打散的 interval 任务时，持久化 nextFireAt 保持错开相位。
+  // - Bug／规则依据：PR #13403 Greptile P2（discussion_r4715536397）—— 积压排空后所有任务共享相近 lastFinishedAt，
+  //   在一个 interval 内重启时 computeNextFireAt() 按 lastFinishedAt + intervalMs 覆盖已保存的错开 nextFireAt，导致再次集中。
+  // - 现有覆盖缺口：上一条用例仅覆盖离线 1 小时后重启与积压排空本身，未覆盖「排空打散后立即重启」「部分任务错过相位但仍在 lastFinishedAt+N 内重启」及「超界异常 nextFireAt 兜底」。
+  // - 最小失败输入：3 条错开创建的 5 分钟 interval 任务在 clumpedDueAt+60s 集中排空，随后在 +10s 与 +270s 分别重启。
+  // - tier：unit（FakeClock + InMemoryStorage，零真实等待）。
+  it('retains staggered nextFireAt across immediate and partial-miss restarts after backlog drain', async () => {
+    const intervalMs = 5 * 60_000;
+    const baseCreated = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const offsets = [10_000, 110_000, 210_000];
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    const clumpedDueAt = Date.UTC(2026, 0, 1, 3, 0, 0);
+
+    for (let i = 0; i < offsets.length; i += 1) {
+      const createdAt = baseCreated + offsets[i]!;
+      storage.schedules.set(`pr-${i}`, {
+        id: `pr-${i}`,
+        name: `PR #${i}`,
+        prompt: 'p',
+        kind: 'cron',
+        cronExpr: '*/5 * * * *',
+        intervalMs,
+        timezone: 'UTC',
+        recurring: true,
+        manual: false,
+        agentKind: 'claude-code',
+        workspaceKind: 'project',
+        useWorktree: false,
+        notify: { desktop: false, feishu: false },
+        status: 'active',
+        createdAt,
+        updatedAt: createdAt,
+        lastFinishedAt: clumpedDueAt - intervalMs,
+        nextFireAt: clumpedDueAt,
+      });
+    }
+
+    // Drain overdue (+60s) so all 3 share lastFinishedAt === drainAt while persisting staggered nextFireAt:
+    // pr-0 = 03:05:10 (< lastFinishedAt + 5m), pr-1 = 03:06:50 (> +5m), pr-2 = 03:08:30 (=== +7.5m).
+    const first = makeHarness({
+      storage,
+      clock,
+      runnerImpl: async () => ({ sessionId: '', skipped: true }),
+    });
+    clock.setTo(clumpedDueAt - 10_000);
+    await first.scheduler.start();
+    const drainAt = clumpedDueAt + 60_000; // 03:01:00
+    clock.setTo(drainAt);
+    await first.scheduler.tick();
+    const drainedNext = (await Promise.all([0, 1, 2].map((i) => storage.get(`pr-${i}`)))).map(
+      (s) => s!.nextFireAt!,
+    );
+    expect(drainedNext).toEqual([
+      Date.UTC(2026, 0, 1, 3, 5, 10),
+      Date.UTC(2026, 0, 1, 3, 6, 50),
+      Date.UTC(2026, 0, 1, 3, 8, 30),
+    ]);
+    await first.scheduler.stop();
+
+    // 1. Restart 10s later (well within lastFinishedAt + intervalMs = 03:06:00):
+    //    must preserve all 3 staggered slots instead of collapsing to 03:06:00.
+    clock.setTo(drainAt + 10_000); // 03:01:10
+    const immediateRestart = makeHarness({ storage, clock });
+    await immediateRestart.scheduler.start();
+    const afterImmediate = (await Promise.all([0, 1, 2].map((i) => storage.get(`pr-${i}`)))).map(
+      (s) => s!.nextFireAt!,
+    );
+    expect(afterImmediate).toEqual(drainedNext);
+    await immediateRestart.scheduler.stop();
+
+    // 2. Restart at 03:05:30 (after pr-0's 03:05:10, still before lastFinishedAt + 5m = 03:06:00):
+    //    pr-0 missed its staggered slot and must advance on its :10 createdAt phase (03:10:10),
+    //    not snap to 03:06:00; pr-1 and pr-2 keep their future slots untouched.
+    clock.setTo(Date.UTC(2026, 0, 1, 3, 5, 30));
+    const partialMissRestart = makeHarness({ storage, clock });
+    await partialMissRestart.scheduler.start();
+    const afterPartialMiss = (await Promise.all([0, 1, 2].map((i) => storage.get(`pr-${i}`)))).map(
+      (s) => s!.nextFireAt!,
+    );
+    expect(afterPartialMiss).toEqual([
+      Date.UTC(2026, 0, 1, 3, 10, 10),
+      Date.UTC(2026, 0, 1, 3, 6, 50),
+      Date.UTC(2026, 0, 1, 3, 8, 30),
+    ]);
+    await partialMissRestart.scheduler.stop();
+
+    // 3. Corrupted far-future nextFireAt (> now + 1.5 * intervalMs) is NOT blindly preserved.
+    await storage.update('pr-0', { nextFireAt: Date.UTC(2026, 0, 2, 0, 0, 0) });
+    clock.setTo(Date.UTC(2026, 0, 1, 3, 12, 0));
+    const clampedRestart = makeHarness({ storage, clock });
+    await clampedRestart.scheduler.start();
+    expect((await storage.get('pr-0'))?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 3, 15, 10));
+    await clampedRestart.scheduler.stop();
+  });
+
+  // 测试价值：
+  // - 防退化点：runNow 仅对 webhook 做了同步并发闸门检查，pr-status 自动唤醒并发到达时会绕过 maxConcurrentRuns
+  //   一次放出几十个 pre-run hook。
+  // - 触发条件：maxConcurrentRuns=2 下，同时对 4 条任务发起 deferToCaller + trigger.source='pr-status' 的 runNow，
+  //   随后发起 1 条手动 runNow 验证用户显式触发仍不受阻塞。
+  // - 生产入口与可观察结果：Scheduler.runNow，断言仅放行 2 条 pr-status、其余 2 条同步返回 deferred=true，
+  //   槽位释放后可继续放行，且手动 runNow 仍立即执行。
+  // - 依赖策略：FakeClock + 可控门闩 runner，零真实等待（unit tier）。
+  // - 对应规则或根因：PrFollowWatch 积压回放绕过并发上限引发限流风暴。
+  it('enforces maxConcurrentRuns synchronously for automatic pr-status watch runNow without blocking manual runs', async () => {
+    const releases: Array<() => void> = [];
+    let active = 0;
+    let peak = 0;
+    const local = makeHarness({
+      maxConcurrentRuns: 2,
+      runnerImpl: async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise<void>((resolve) => {
+          releases.push(() => {
+            active -= 1;
+            resolve();
+          });
+        });
+        return { sessionId: 's' };
+      },
+    });
+    const schedules = await Promise.all(
+      [1, 2, 3, 4].map((n) =>
+        local.scheduler.create({
+          ...baseInput,
+          name: `PR #${n}`,
+          prTrigger: { url: `https://github.com/acme/repo/pull/${n}`, change: 'any' },
+        }),
+      ),
+    );
+    const prRun = (s: typeof schedules[number]) =>
+      local.scheduler.runNow(s.id, {
+        deferToCaller: true,
+        trigger: { kind: 'watch', source: 'pr-status', detail: s.prTrigger!.url },
+      });
+
+    const p1 = prRun(schedules[0]!);
+    const p2 = prRun(schedules[1]!);
+    const p3 = await prRun(schedules[2]!);
+    const p4 = await prRun(schedules[3]!);
+    // Same-schedule duplicate while in flight must also defer synchronously.
+    const dup = await prRun(schedules[0]!);
+
+    expect(p3.deferred).toBe(true);
+    expect(p4.deferred).toBe(true);
+    expect(dup.deferred).toBe(true);
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    expect(peak).toBe(2);
+
+    // Manual runNow (no webhook, no pr-status watch trigger) still bypasses the automatic cap.
+    const manual = local.scheduler.runNow(schedules[2]!.id);
+    await vi.waitFor(() => expect(releases).toHaveLength(3));
+    expect(peak).toBe(3);
+
+    while (releases.length > 0) releases.shift()!();
+    await Promise.all([p1, p2, manual]);
+
+    // After slots free up, previously deferred pr-status watch runs succeed.
+    const retry = prRun(schedules[3]!);
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    releases.shift()!();
+    const retryResult = await retry;
+    expect(retryResult.deferred).toBeUndefined();
+    expect(retryResult.runId).toBeTruthy();
+  });
+});
+
+describe('transient precheck failures stay quiet for 24h and escalate after', () => {
+  const baseHook = {
+    status: 'failed' as const,
+    decision: 'block' as const,
+    exitCode: 1,
+    durationMs: 12,
+    stdout: '',
+    stderr: '',
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    timedOut: false,
+    aborted: false,
+  };
+
+  it.each([
+    ['prCheck rate-limit', { ...baseHook, prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 2000 } }, true],
+    ['prCheck timeout', { ...baseHook, prCheckDiagnosis: { kind: 'timeout', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
+    ['prCheck dns', { ...baseHook, prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 2000 } }, true],
+    ['generic stderr rate limit', { ...baseHook, stderr: 'API rate limit exceeded' }, true],
+    ['generic stderr truncated JSON', { ...baseHook, stderr: 'main-scan failed (status 1): unexpected end of JSON input' }, true],
+    ['generic stderr EAI_AGAIN', { ...baseHook, stderr: 'getaddrinfo EAI_AGAIN api.github.com' }, true],
+    ['generic stderr HTTP 503', { ...baseHook, stderr: 'gh: HTTP 503 Service Unavailable' }, true],
+    ['bash syntax error with unexpected EOF', { ...baseHook, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
+    ['network EOF', { ...baseHook, stderr: 'gh: unexpected EOF' }, true],
+    ['generic stderr no route to host', { ...baseHook, stderr: 'Get "https://api.github.com/repos/a/b/pulls/1": dial tcp 4.237.22.34:443: connect: no route to host' }, true],
+    ['generic stderr network is unreachable', { ...baseHook, stderr: 'Post "https://api.github.com/graphql": dial tcp 4.237.22.34:443: connect: network is unreachable' }, true],
+    ['generic stderr network is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: network is down' }, true],
+    ['generic stderr host is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: host is down' }, true],
+    ['generic stderr connection refused', { ...baseHook, stderr: 'proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused' }, true],
+    ['generic stderr ERR_INTERNET_DISCONNECTED', { ...baseHook, stderr: 'net::ERR_INTERNET_DISCONNECTED' }, true],
+    ['prCheck auth', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'rate limit mention' }, false],
+    ['prCheck auth with route error stderr', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'dial tcp 4.237.22.34:443: connect: no route to host' }, false],
+    ['prCheck unknown', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 } }, false],
+    ['prCheck unknown with no route to host', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with wrapped broken pipe network summary', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: write tcp 192.168.1.2:55123->140.82.121.6:443: write: broken pipe; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with HTTP 502', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 502 Bad Gateway; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with persistent HTTP 404', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 404 Not Found' }, false],
+    ['prCheck unknown with shell syntax error', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
+    ['missingPlugin', { ...baseHook, stderr: 'API rate limit exceeded', missingPlugin: { ghostId: 'cindy-github' } }, false],
+    ['aborted hook', { ...baseHook, status: 'aborted' as const, aborted: true, stderr: 'rate limit' }, false],
+    ['ordinary precheck error', { ...baseHook, stderr: 'syntax error' }, false],
+    ['ordinary auth error', { ...baseHook, stderr: 'HTTP 401 Unauthorized' }, false],
+  ])('classifies %s as transient=%s', (_label, hook, expected) => {
+    expect(isTransientPrecheckHookFailure(hook)).toBe(expected);
+  });
+
+  it('keeps transient precheck failures born-read within 24h, escalates past 24h, and resets after recovery', async () => {
+    const rateLimitHook = {
+      ...baseHook,
+      stderr: 'GitHub API rate limit reached',
+      prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 100_000 },
+    };
+    const dnsHook = {
+      ...baseHook,
+      stderr: 'lookup api.github.com: no such host',
+      prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac', failures: 3, retryAt: 200_000 },
+    };
+    const authHook = {
+      ...baseHook,
+      stderr: 'gh auth login required',
+      prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 200_000 },
+    };
+    let nextStep:
+      | { kind: 'block'; hook: NonNullable<ScheduleRun['preRunHookResult']>; error: string }
+      | { kind: 'skip'; checkSucceeded?: true } = {
+        kind: 'block',
+        hook: rateLimitHook,
+        error: 'pre-run hook failed: rate limit',
+      };
+    const outcomes: Array<{ quietFailure?: boolean; activeInScheduler: boolean }> = [];
+    const failedEvents: Array<Extract<SchedulerEvent, { type: 'failed' }>> = [];
+
+    const h = makeHarness({
+      runnerImpl: async (_schedule, ctx) => {
+        if (nextStep.kind === 'skip') {
+          await ctx.onPreRunHookCompleted?.({
+            ...baseHook,
+            status: 'skipped',
+            decision: 'skip',
+            exitCode: 2,
+            ...(nextStep.checkSucceeded ? { checkSucceeded: true as const } : {}),
+          });
+          return { sessionId: '', skipped: true, resultText: 'skip' };
+        }
+        const outcome = await ctx.onPreRunHookCompleted?.(nextStep.hook);
+        outcomes.push({
+          quietFailure: outcome?.quietFailure,
+          activeInScheduler: h.scheduler.isRunQuietFailure(ctx.runId),
+        });
+        throw new Error(nextStep.error);
+      },
+    });
+    h.scheduler.on('failed', (ev) => failedEvents.push(ev));
+
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      targetSessionId: 'task-pr-1',
+      preRunHook: { command: 'node gate.mjs' },
+    });
+
+    // T = 0h: first rate-limit -> quiet (born-read, silenced event, transientQuiet persisted).
+    const t0 = Date.UTC(2026, 10, 27, 0, 0, 0);
+    h.clock.setTo(t0);
+    const r1 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.scheduler.isRunQuietFailure(r1.runId)).toBe(false);
+    expect(h.storage.runs.get(r1.runId)).toMatchObject({
+      status: 'failed',
+      readAt: t0,
+      preRunHookResult: { transientQuiet: true },
+    });
+    expect(failedEvents.at(-1)).toMatchObject({ runId: r1.runId, silenced: true });
+
+    // T = 6h: backoff skip without CINDY_PRECHECK_OK does NOT recover the outage.
+    h.clock.setTo(t0 + 6 * 3600_000);
+    nextStep = { kind: 'skip' };
+    await h.scheduler.runNow(sch.id);
+
+    // T = 12h: still within 24h -> DNS failure stays quiet.
+    h.clock.setTo(t0 + 12 * 3600_000);
+    nextStep = { kind: 'block', hook: dnsHook, error: 'pre-run hook failed: dns' };
+    const r2 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.storage.runs.get(r2.runId)).toMatchObject({
+      status: 'failed',
+      readAt: t0 + 12 * 3600_000,
+      preRunHookResult: { transientQuiet: true },
+    });
+    expect(failedEvents.at(-1)).toMatchObject({ runId: r2.runId, silenced: true });
+
+    // T = 24h + 1m: still unrecovered -> escalates to unread failure & non-silenced event.
+    h.clock.setTo(t0 + TRANSIENT_PRECHECK_ESCALATION_MS + 60_000);
+    nextStep = { kind: 'block', hook: rateLimitHook, error: 'pre-run hook failed: rate limit 24h' };
+    const r3 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
+    expect(h.storage.runs.get(r3.runId)?.readAt).toBeUndefined();
+    expect(h.storage.runs.get(r3.runId)?.preRunHookResult?.transientQuiet).toBeUndefined();
+    expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    // T = 24h + 30m: repeated transient failure right after escalation stays quiet (at most once per 24h).
+    h.clock.setTo(t0 + TRANSIENT_PRECHECK_ESCALATION_MS + 30 * 60_000);
+    const r4 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.storage.runs.get(r4.runId)?.readAt).toBe(t0 + TRANSIENT_PRECHECK_ESCALATION_MS + 30 * 60_000);
+
+    // T = 48h + 1m (24h after Day-1 escalation): escalates again as unread fallback reminder.
+    h.clock.setTo(t0 + 2 * TRANSIENT_PRECHECK_ESCALATION_MS + 60_000);
+    const r4b = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
+    expect(h.storage.runs.get(r4b.runId)?.readAt).toBeUndefined();
+    expect(h.storage.runs.get(r4b.runId)?.preRunHookResult?.transientQuiet).toBeUndefined();
+    expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    // T = 50h: healthy CINDY_PRECHECK_OK recovers the outage; T = 55h new rate-limit gets a fresh 24h window.
+    h.clock.setTo(t0 + 50 * 3600_000);
+    nextStep = { kind: 'skip', checkSucceeded: true };
+    await h.scheduler.runNow(sch.id);
+
+    h.clock.setTo(t0 + 55 * 3600_000);
+    nextStep = { kind: 'block', hook: rateLimitHook, error: 'pre-run hook failed: new outage' };
+    const r5 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: true, activeInScheduler: true });
+    expect(h.storage.runs.get(r5.runId)?.readAt).toBe(t0 + 55 * 3600_000);
+
+    // Non-transient auth failure escalates immediately even on first occurrence.
+    h.clock.setTo(t0 + 56 * 3600_000);
+    nextStep = { kind: 'block', hook: authHook, error: 'pre-run hook failed: auth' };
+    const r6 = await h.scheduler.runNow(sch.id);
+    expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
+    expect(h.storage.runs.get(r6.runId)?.readAt).toBeUndefined();
+    expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    await h.scheduler.stop();
+  });
+
+  // 依据：长时占用目标会话导致绑定自动化连续顺延时，运行期快照需暴露阻塞状态而非仅退避日志；
+  // 既有测试只断言 deferred 事件与退避间隔，未覆盖 runtimeSnapshot.deferredSchedules 与清理时机；
+  // 最小失败输入：连续顺延的绑定调度后暂停/成功执行，预期快照反映连续顺延并在恢复或暂停后清空。tier: unit。
+  it('surfaces consecutive deferrals in runtimeSnapshot and clears them on run or pause', async () => {
+    let shouldDefer = true;
+    const h = makeHarness({
+      runnerImpl: async () =>
+        shouldDefer
+          ? { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'session-running' }
+          : { sessionId: 'sess-busy' },
+    });
+    const runtimeSnapshots: ReturnType<typeof h.scheduler.getRuntimeSnapshot>[] = [];
+    h.scheduler.on('runtime-state', (ev) => {
+      runtimeSnapshots.push(ev.snapshot);
+    });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      name: 'Follow PR #122',
+      targetSessionId: 'sess-busy',
+    });
+
+    const t0 = Date.UTC(2026, 10, 28, 1, 0, 0);
+    h.clock.setTo(t0);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([
+      {
+        scheduleId: sch.id,
+        scheduleName: 'Follow PR #122',
+        targetSessionId: 'sess-busy',
+        count: 1,
+        firstAt: t0,
+        lastReason: 'session-running',
+      },
+    ]);
+    expect(runtimeSnapshots.at(-1)?.deferredSchedules).toHaveLength(1);
+
+    h.clock.setTo(t0 + 90_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([
+      {
+        scheduleId: sch.id,
+        scheduleName: 'Follow PR #122',
+        targetSessionId: 'sess-busy',
+        count: 2,
+        firstAt: t0,
+        lastReason: 'session-running',
+      },
+    ]);
+
+    // 暂停后立即从快照移除并广播 runtime-state，界面不残留过期顺延提示。
+    const beforePause = runtimeSnapshots.length;
+    await h.scheduler.pause(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
+    expect(runtimeSnapshots.length).toBeGreaterThan(beforePause);
+    expect(runtimeSnapshots.at(-1)?.deferredSchedules).toEqual([]);
+
+    // 恢复并再次顺延后，一次成功执行应清空顺延状态。
+    await h.scheduler.resume(sch.id);
+    h.clock.setTo(t0 + 180_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules?.[0]?.count).toBe(1);
+
+    shouldDefer = false;
+    h.clock.setTo(t0 + 240_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
+
+    await h.scheduler.stop();
+  });
+
+  it('normalizes, updates, and clears groupDelivery on create and update', async () => {
+    const h = makeHarness();
+    await h.scheduler.start();
+
+    const groupA = '20000000-0000-4000-8000-000000000001';
+    const groupB = '20000000-0000-4000-8000-000000000002';
+    const threadRoot = '30000000-0000-4000-8000-000000000009';
+
+    const created = await h.scheduler.create({
+      ...baseInput,
+      groupDelivery: {
+        groupId: `  ${groupA}  `,
+        threadRootId: ` ${threadRoot} `,
+        sender: 'bot',
+        botId: ' bot-alpha ',
+        groupName: ' Product Feedback ',
+      },
+    });
+    expect(created.groupDelivery).toEqual({
+      groupId: groupA,
+      threadRootId: threadRoot,
+      sender: 'bot',
+      botId: 'bot-alpha',
+      groupName: 'Product Feedback',
+    });
+
+    const updated = await h.scheduler.update(created.id, {
+      groupDelivery: {
+        groupId: groupB,
+        sender: 'assistant',
+      },
+    });
+    expect(updated.groupDelivery).toEqual({
+      groupId: groupB,
+      sender: 'assistant',
+    });
+
+    const cleared = await h.scheduler.update(created.id, { groupDelivery: null });
+    expect(cleared.groupDelivery).toBeUndefined();
+
+    await expect(
+      h.scheduler.create({
+        ...baseInput,
+        groupDelivery: { groupId: groupA, sender: 'bot' },
+      }),
+    ).rejects.toThrow(/botId/i);
+
+    await expect(
+      h.scheduler.create({
+        ...baseInput,
+        groupDelivery: { groupId: 'not-a-uuid', sender: 'assistant' },
+      }),
+    ).rejects.toThrow(/groupId/i);
+
+    await h.scheduler.stop();
+  });
 });

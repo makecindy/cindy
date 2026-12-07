@@ -1,5 +1,15 @@
 import {
+  REMOTE_DESKTOP_IDLE_MINUTES,
+  REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
+} from "@cindy/device-link";
+import {
+  NativePullDownMenu,
+  usesNativePullDownMenu,
+} from "@/platform/chrome/NativePullDownMenu";
+import {
   ActivityIndicator,
+  ActionSheetIOS,
+  Pressable,
   Platform,
   StyleSheet,
   View,
@@ -9,7 +19,10 @@ import { useTranslation } from "react-i18next";
 import { Text } from "@/components/AppText";
 import { MainWindowActionButton } from "@/components/MobilePrimitives";
 import { NativeSwitch } from "@/platform/chrome/NativeSwitch";
-import { supportsAutoUnlock } from "./autoUnlockSupport";
+import {
+  biometricVerificationLabelKey,
+  supportsAutoUnlock,
+} from "./autoUnlockSupport";
 import {
   iconSize,
   iconStroke,
@@ -30,6 +43,13 @@ export interface RemoteDesktopSecuritySettingsProps {
   notice?: string | null;
   onAutoUnlock(value: boolean): void;
   onBiometricVerification(value: boolean): void;
+  idleTimeoutMinutes?: number;
+  idleTimeoutAvailable?: boolean;
+  /** The host applies its own away time (docs/product-rules/privacy-screen.md); no idle setting here. */
+  hostIdle?: boolean;
+  /** How the host protects itself on exit; decides the wording. */
+  exitProtection?: "privacy-screen" | "lock";
+  onIdleTimeout?(minutes: number): void;
   lockOnExit?: boolean;
   lockOnExitAvailable?: boolean;
   onLockOnExit?(value: boolean): void;
@@ -54,7 +74,11 @@ export function RemoteDesktopSecuritySettings(
   const { t } = useTranslation();
   const { colors } = useTheme();
   // 说明档(13/18,二级字色);报错说明同字号改用 errorText。
-  const hint = { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption };
+  const hint = {
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  };
   const alertText = { ...hint, color: colors.errorText };
   const switchSlot = {
     width: 56,
@@ -75,9 +99,11 @@ export function RemoteDesktopSecuritySettings(
     flexDirection: "row" as const,
     alignItems: "center" as const,
   };
-  const biometricLabel = t(
-    `remoteDesktop.${Platform.OS === "ios" ? "faceIdVerification" : "biometricVerification"}`,
-  );
+  const biometricLabel = t(biometricVerificationLabelKey());
+  const idleLabel = (minutes: number) =>
+    minutes === 0
+      ? t("remoteDesktop.idleNever")
+      : t("remoteDesktop.idleMinutes", { count: minutes });
   return (
     <View style={{ gap: spacing.sm }}>
       {supportsAutoUnlock(props.hostPlatform) && (
@@ -204,16 +230,28 @@ export function RemoteDesktopSecuritySettings(
           />
         </View>
         <View style={{ flex: 1, gap: spacing.xs }}>
-          <Text style={{ color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body }}>
+          <Text
+            style={{
+              color: colors.textPrimary,
+              fontSize: typeScale.body,
+              lineHeight: lineHeight.body,
+            }}
+          >
             {t("remoteDesktop.lockOnExit")}
           </Text>
           <Text style={hint}>
             {t(
-              props.lockOnExitAvailable
-                ? "remoteDesktop.lockOnExitHint"
-                : "remoteDesktop.settingUnsupported",
+              !props.lockOnExitAvailable
+                ? "remoteDesktop.settingUnsupported"
+                : props.exitProtection === "privacy-screen"
+                  ? "remoteDesktop.lockOnExitHintPrivacy"
+                  : "remoteDesktop.lockOnExitHint",
             )}
           </Text>
+          {props.lockOnExitAvailable && props.exitProtection === "lock" && (
+            // The host offers a privacy screen but it is off: say where to turn it on.
+            <Text style={hint}>{t("remoteDesktop.lockedEnablePrivacyHint")}</Text>
+          )}
         </View>
         <View style={switchSlot}>
           <NativeSwitch
@@ -226,6 +264,76 @@ export function RemoteDesktopSecuritySettings(
           />
         </View>
       </View>
+      {/* Hosts with their own away time decide idle protection themselves. */}
+      {!props.hostIdle && (
+        <View style={{ padding: spacing.md, gap: spacing.sm }}>
+          <Text
+            style={{
+              color: colors.textPrimary,
+              fontSize: typeScale.body,
+              lineHeight: lineHeight.body,
+            }}
+          >
+            {t("remoteDesktop.idleLock")}
+          </Text>
+          <NativePullDownMenu
+            disabled={!props.idleTimeoutAvailable}
+            accessibilityLabel={t("remoteDesktop.idleLock")}
+            actions={REMOTE_DESKTOP_IDLE_MINUTES.map((minutes) => ({
+              id: String(minutes),
+              title: idleLabel(minutes),
+              state: minutes === props.idleTimeoutMinutes ? "on" : "off",
+            }))}
+            onAction={(value) => props.onIdleTimeout?.(Number(value))}
+          >
+            <Pressable
+              testID="remoteDesktop.idleLock"
+              disabled={!props.idleTimeoutAvailable}
+              accessibilityRole="button"
+              accessibilityLabel={t("remoteDesktop.idleLock")}
+              accessibilityValue={{
+                text: idleLabel(
+                  props.idleTimeoutMinutes ?? REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
+                ),
+              }}
+              onPress={() => {
+                if (Platform.OS === "ios" && !usesNativePullDownMenu())
+                  ActionSheetIOS.showActionSheetWithOptions(
+                    {
+                      options: [
+                        ...REMOTE_DESKTOP_IDLE_MINUTES.map(idleLabel),
+                        t("devices.common.cancel"),
+                      ],
+                      cancelButtonIndex: REMOTE_DESKTOP_IDLE_MINUTES.length,
+                    },
+                    (index) => {
+                      const minutes = REMOTE_DESKTOP_IDLE_MINUTES[index];
+                      if (minutes !== undefined) props.onIdleTimeout?.(minutes);
+                    },
+                  );
+              }}
+              style={{ minHeight: 44, justifyContent: "center" }}
+            >
+              <Text
+                style={{
+                  color: props.idleTimeoutAvailable
+                    ? colors.inputCaret
+                    : colors.textSecondary,
+                  fontSize: typeScale.body,
+                  lineHeight: lineHeight.body,
+                }}
+              >
+                {props.idleTimeoutAvailable
+                  ? idleLabel(
+                      props.idleTimeoutMinutes ??
+                        REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
+                    )
+                  : t("remoteDesktop.settingUnsupported")}
+              </Text>
+            </Pressable>
+          </NativePullDownMenu>
+        </View>
+      )}
       {supportsAutoUnlock(props.hostPlatform) &&
         (props.notice || (!props.available && !props.busy)) && (
           <Text style={alertText} accessibilityRole="alert">
@@ -269,7 +377,11 @@ export function RemoteDesktopSecuritySettings(
         >
           <View style={{ flex: 1, gap: spacing.xs }}>
             <Text
-              style={{ color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body }}
+              style={{
+                color: colors.textPrimary,
+                fontSize: typeScale.body,
+                lineHeight: lineHeight.body,
+              }}
             >
               {t(`remoteDesktop.${item.key}`)}
             </Text>

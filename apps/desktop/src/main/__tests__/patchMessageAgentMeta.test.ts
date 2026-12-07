@@ -19,6 +19,9 @@ vi.mock('electron', () => ({
     getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: mockSend } }],
   },
 }));
+vi.mock('../maker-ipc/broadcastTargets', () => ({
+  selectMakerBroadcastTargets: (windows: unknown[]) => windows,
+}));
 vi.mock('../../shared/brandRegion', () => ({
   CURRENT_CINDY_REGION: 'cn',
   CURRENT_APP_ID: 'com.xd.cindycn',
@@ -29,11 +32,8 @@ vi.mock('../logger.js', () => ({
 vi.mock('../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
-vi.mock('../maker-host/codex-local-sessions', () => ({
-  importExternalCodexMessagesForSession: vi.fn(),
-}));
-vi.mock('../maker-host/claude-local-sessions', () => ({
-  importExternalClaudeCodeMessagesForSession: vi.fn(),
+vi.mock('../session-import/legacy', () => ({
+  adoptLegacySessionBeforeOpen: vi.fn(async () => undefined),
 }));
 vi.mock('../embedders/chat-history-embedder', () => ({
   onMessageCreated: vi.fn(async () => undefined),

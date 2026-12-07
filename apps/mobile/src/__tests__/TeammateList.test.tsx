@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
-import { act, createElement as el } from 'react';
+import { act, createContext, createElement as el, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ awaiting: new Set<string>(), unread: new Set<string>(),
+const selection = createContext<'none' | 'custom'>('none');
+const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(),
   listeners: new Set<() => void>(), rowRenders: [] as string[] }));
 vi.mock('react-native', () => ({
   View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID, style: Object.assign({}, ...[style].flat().filter(Boolean)) }, children),
   Pressable: ({ children, testID, accessibilityLabel, disabled, onPress, style }: any) => {
     if (testID?.startsWith('teammates.item.')) h.rowRenders.push(testID);
     return el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, disabled, onClick: onPress,
-      style: Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat().filter(Boolean)) }, children);
+      'data-fill': Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity)).backgroundColor,
+      style: Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean)) }, children);
   },
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
 }));
@@ -35,13 +37,19 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const colors = { ...tokens.lightColors, statusDone: 'green', statusError: 'red', textTertiary: 'gray' };
-  return { ...tokens, useThemedStyles: (factory: (value: typeof colors) => unknown) => factory(colors), useTheme: () => ({ colors }) };
+  return { ...tokens, useThemedStyles: (factory: (value: typeof colors) => unknown) => factory(colors), useTheme: () => ({ colors: palettes[h.mode], mode: h.mode }) };
 });
+vi.mock('@/theme/wallpaper', async importOriginal => ({ ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useWallpaper: () => ({ selected: useContext(selection), appearance: { visibility: 100, blur: 0 } }) }));
 vi.mock('@/session/WorkingStatusText', () => ({ WorkingStatusText: ({ text }: any) => el('span', null, text) }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ isRemoteResourceUnread: (_owner: string, _device: string, id: string) => h.unread.has(id) }));
+vi.mock('@/device-link/remoteResourceCache', () => ({ isRemoteResourceUnread: (_owner: string, _device: string, id: string) => h.unread.has(id),
+  subscribeRemoteResourceCache: () => () => {},
+}));
 vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => '' }));
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => Date.now() }));
-import { useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
+import { palettes } from '@/theme/tokens';
+import { wallpaperReadingFill } from '@/theme/wallpaper';
+import { teammateRowState, useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
 import * as markdown from '../session/messageMarkdown';
 /** The task home section's rows: the same entries and row renderer, without the section chrome. */
 function Rows(props: Parameters<typeof useTeammateRowRenderer>[0]) {
@@ -56,8 +64,20 @@ let root: Root; let node: HTMLDivElement;
 beforeEach(() => { h.rowRenders = []; h.awaiting.clear(); h.unread.clear(); Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); node = document.createElement('div'); root = createRoot(node); });
 afterEach(async () => { await act(async () => root.unmount()); vi.restoreAllMocks(); });
 async function render(online = true) {
-  await act(async () => root.render(el(Rows, { items: [item], isOnline: () => online, onSelect: vi.fn() })));
+  await act(async () => root.render(el(selection.Provider, { value: h.selected }, el(Rows, { items: [item], isOnline: () => online, onSelect: vi.fn() }))));
 }
+it.each(['dark', 'light'] as const)('backs the real companion name and reply preview in %s mode', async mode => {
+  h.mode = mode;
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    const row = node.querySelector('button')!;
+    expect(row.textContent).toContain('Mimi');
+    expect(row.textContent).toContain('Last reply');
+    expect(row.getAttribute('data-fill')).toBe(selected === 'none' ? null :
+      wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
+  }
+});
 it('marks an offline teammate in words, without device identity', async () => {
   await render(false);
   expect(node.textContent).not.toMatch(/Computer identity/);
@@ -75,31 +95,26 @@ it('shows readable message previews rather than Markdown delimiters or link targ
   expect(node.textContent).not.toMatch(/\*\*|https:\/\/|`/);
 });
 
-it('shows shared public generation instead of raw preview without changing online dot', async () => {
+it('shows shared public generation and one working dot, then offline error', async () => {
   const busy = { ...item, item: { ...item.item, display: { ...item.item.display,
     preview: 'Raw tool commentary', generation: { phase: 'replying', startedAt: 1 } } } };
   await act(async () => root.render(el(Rows, { items: [busy], isOnline: () => true,
     onSelect: vi.fn() })));
   expect(node.textContent).toContain('devices.companions.working.replying');
   expect(node.textContent).not.toContain('Raw tool commentary');
-  expect(node.querySelector('[data-testid="teammate.connection"] [data-testid="status-dot"]')?.getAttribute('data-tone')).toBe('ready');
+  expect(node.querySelector('[data-testid="teammate.status.running"]')).not.toBeNull();
   await render(false);
-  expect(node.querySelector('[data-testid="teammate.connection"] [data-testid="status-dot"]')?.getAttribute('data-tone')).toBe('off');
+  expect(node.querySelector('[data-testid="teammate.status.error"]')).not.toBeNull();
   expect(node.textContent).not.toContain('devices.companions.working.replying');
 });
 
-it('keeps the connection green while the roster is unverified, and unknown neutral', async () => {
+it('does not invent an offline error while the roster is unverified', async () => {
   for (const connected of [true, null]) {
     await act(async () => root.render(el(Rows, { items: [item], isOnline: () => false,
       connectionState: () => connected, onSelect: vi.fn() })));
     expect(node.textContent).not.toContain('devices.resources.hostOffline');
-    const tone = node.querySelector('[data-testid="teammate.connection"] [data-testid="status-dot"]')?.getAttribute('data-tone');
-    expect(tone).not.toBe('off');
-    if (connected) expect(tone).toBe('ready');
-    else {
-      expect(tone).toBe('muted');
-      expect(node.textContent).toContain('devices.resources.connectionUnknown');
-    }
+    expect(node.querySelector('[data-testid="teammate.status.error"]')).toBeNull();
+    if (connected === null) expect(node.textContent).toContain('devices.resources.connectionUnknown');
   }
 });
 
@@ -246,11 +261,23 @@ it('updates waiting, unread and connection states without reparsing the reply', 
   expect(node.textContent).toContain('devices.companions.awaiting · Last reply');
   h.unread.add('bot');
   await act(async () => root.render(el(Rows, { ...props })));
-  expect(node.querySelector('[data-testid="companion.row.unread"]')).not.toBeNull();
+  expect(node.querySelector('[data-testid="teammate.status.awaiting"]')).not.toBeNull();
+  expect(node.querySelector('button')?.getAttribute('aria-label')).toContain('devices.companions.unread');
   h.unread.clear();
   await act(async () => root.render(el(Rows, { ...props, isOnline: () => false })));
   expect(node.querySelector('[data-testid="companion.row.unread"]')).toBeNull();
   expect(node.textContent).toContain('devices.resources.hostOffline · Last reply');
   expect(node.textContent).not.toContain('devices.companions.awaiting');
   expect(parse).not.toHaveBeenCalled();
+});
+
+// Inbox (2026-11-20 user decision): the row and the inbox share this state, but the inbox asks for
+// it quietly. Without that an offline computer's teammates would all be listed as needing the user.
+it('does not turn an unreachable computer into a request when asked quietly, yet keeps an unread reply', () => {
+  const state = (quiet: boolean) => teammateRowState(item as never, { online: false, connected: false, quiet,
+    activities: new Map(), userId: 'owner', language: 'en' }).status;
+  expect(state(false)).toBe('error');
+  expect(state(true)).toBe('idle');
+  h.unread.add('bot');
+  expect(state(true)).toBe('unread');
 });

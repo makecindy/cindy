@@ -1,3 +1,4 @@
+import type { ViewInstance } from 'react-native';
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronLeft } from 'lucide-react-native';
@@ -17,7 +18,7 @@ import {
 } from 'react-native';
 import { Text } from '@/components/AppText';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
-import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { mobileInteractionStyles } from './mobileInteractionStyles';
 import { fontWeight, iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
@@ -225,13 +226,12 @@ export function StatusDot({
   tone,
   pulsing = false,
 }: {
-  tone: 'ready' | 'busy' | 'muted' | 'off';
+  tone: 'ready' | 'busy' | 'muted' | 'off' | 'unavailable';
   pulsing?: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
   const pulse = useRef(new Animated.Value(1)).current;
-  const reduceMotion = useReduceMotionEnabled();
-  const animatePulse = pulsing && reduceMotion === false;
+  const animatePulse = useLoopingAnimation(pulsing);
 
   useEffect(() => {
     if (!animatePulse) {
@@ -270,6 +270,7 @@ export function StatusDot({
         tone === 'busy' && styles.statusDotBusy,
         tone === 'muted' && styles.statusDotMuted,
         tone === 'off' && styles.statusDotOff,
+        tone === 'unavailable' && styles.statusDotUnavailable,
         pulsing && styles.statusDotPulsing,
         pulsing && {
           opacity: pulse,
@@ -372,6 +373,7 @@ export function ScreenHeader({
   title,
   titleTestID,
   syncing,
+  style,
 }: {
   action?: MainWindowAction;
   backTestID?: string;
@@ -384,11 +386,12 @@ export function ScreenHeader({
   title: string;
   titleTestID?: string;
   syncing?: boolean;
+  style?: StyleProp<ViewStyle>;
 }) {
   const styles = useThemedStyles(makeStyles);
   const compact = density === 'compact';
   return (
-    <View style={[styles.screenHeader, compact && styles.screenHeaderCompact]}>
+    <View style={[styles.screenHeader, compact && styles.screenHeaderCompact, style]}>
       {onBack ? (
         <ScreenBackButton
           compact={compact}
@@ -636,7 +639,7 @@ export function MainWindowActionButton({
   numberOfLines?: number;
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
-  buttonRef?: Ref<View>;
+  buttonRef?: Ref<ViewInstance>;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -957,13 +960,16 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.statusReady,
   },
   statusDotBusy: {
-    backgroundColor: colors.textSecondary,
+    backgroundColor: colors.statusConnecting,
   },
   statusDotMuted: {
     backgroundColor: colors.borderStrong,
   },
+  statusDotUnavailable: {
+    backgroundColor: colors.statusUnavailable,
+  },
   statusDotOff: {
-    backgroundColor: colors.border,
+    backgroundColor: colors.statusOffline,
   },
   statusDotPulsing: {
     opacity: 0.72,
@@ -1026,6 +1032,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderRadius: radius.container,
     borderWidth: StyleSheet.hairlineWidth,
     gap: spacing.sm,
+    padding: spacing.lg,
   },
   mainEmptyStateCentered: {
     alignItems: 'center',

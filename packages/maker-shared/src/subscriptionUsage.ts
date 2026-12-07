@@ -12,6 +12,8 @@
 /** 单个用量窗口(5h / 周 / 分模型周)。utilization 一律 0-100 已用百分比。 */
 export interface ClaudeUsageWindow {
   utilization: number;
+  /** Percentage authority after merging partial updates; absent on older hosts. */
+  utilizationSource?: 'oauth-endpoint' | 'unified-headers';
   /** Unix epoch 秒;缺失 = 未知。 */
   resetsAt?: number | null;
   /** 服务端判定的告警级别(端点 limits[].severity,如 'normal';headers 源无此字段)。 */
@@ -47,12 +49,18 @@ export interface ClaudeSubscriptionUsageSnapshot {
   sevenDay?: ClaudeUsageWindow | null;
   /** 分模型周窗口(仅 oauth-endpoint 源有)。 */
   scoped?: ClaudeScopedUsageWindow[];
-  /** 订阅套餐(凭证 blob 的 subscriptionType: pro / max 等,记录时由 main 一并写入)。 */
+  /** Subscription family reported by the official CLI, not a credential read. */
   subscriptionType?: string | null;
+  /** Official CLI tier, when available. Older clients may omit it. */
+  planTier?: string | null;
+  /** Official CLI display name; presentation only. Null clears a previous name. */
+  planDisplayName?: string | null;
   /** headers 源的整体状态:allowed / allowed_warning / rejected。 */
   rateLimitStatus?: string | null;
   /** headers 源:当前代表性(最紧)窗口名,如 'five_hour' / 'seven_day'。 */
   representativeClaim?: string | null;
+  /** headers/SDK 源:套餐窗口已耗尽并切入 Extra Usage / overage 计费。 */
+  usingOverage?: boolean | null;
   extraUsage?: ClaudeExtraUsageSnapshot | null;
   source?: 'oauth-endpoint' | 'unified-headers' | string | null;
   /** 快照生成时间(ms epoch)。 */
@@ -187,3 +195,4 @@ export function isXaiWeeklyUsageCurrent(
   }
   return true;
 }
+export { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from './subscriptionPlanLabel.js';

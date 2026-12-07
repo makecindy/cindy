@@ -73,7 +73,7 @@ describe('mobile session composer desktop-first surface', () => {
     const finishVoiceSource = source.slice(finishVoiceStart, finishVoiceEnd);
     const sharedSource = readTextLf(resolve(process.cwd(), 'src/session/MobileComposerInputRow.tsx'), 'utf8');
     const attachmentTraySource = readTextLf(resolve(process.cwd(), 'src/session/ComposerAttachmentTray.tsx'), 'utf8');
-    const composerInputStart = source.indexOf('<MobileComposerInputRow');
+    const composerInputStart = source.indexOf('<ResizableComposerInputRow');
     const composerInputEnd = source.indexOf('/>', source.indexOf('value={draft}', composerInputStart)) + 2;
     const composerInputSource = source.slice(composerInputStart, composerInputEnd);
     const attachmentButtonStart = source.indexOf('const renderComposerAttachmentButton = () => (');
@@ -158,7 +158,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('leading: renderComposerCompactLeading()');
     expect(source).toContain('toolbar: renderComposerToolbar()');
     expect(source).toContain('trailing: renderComposerTrailingActions()');
-    expect(source).toContain('gesture={composerResize.gesture}');
+    expect(readTextLf(resolve(process.cwd(), 'src/session/ResizableComposerInputRow.tsx'), 'utf8')).toContain('gesture={resize.gesture}');
     expect(source).toContain('bodyScrollGesture={composerResize.scrollGesture}');
     expect(source).not.toContain('styles.composerCompactAttachmentSlot');
     expect(source).toContain('styles.composerCompactAttachmentHit');
@@ -179,7 +179,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(trailingActionsSource).toContain('<PaperPlaneIcon');
     expect(trailingActionsSource).toContain('color={composerSendDisabled ? colors.textSecondary : colors.ctaText}');
     // 收起胶囊点开到真正聚焦之间的过渡期(composerPillOpen.opening)同样算激活态,仍受 canUseComposer 门控。
-    expect(source).toContain('const composerCardActive = (canUseComposer && (composerFocused || composerPillOpen.opening))');
+    expect(source).toContain('const composerCardActive = (canUseComposer && (composerFocused || composerPillOpen.opening || composerDragOpen))');
     expect(source).toContain('|| permissionSheetOpen');
     // 2026-07-29 用户裁决:权限入口是 composer 左侧图标钮 + 独立浮窗
     // (两端都经 NativePermissionSheet:点选先关浮窗,关闭完成后再生效);
@@ -213,12 +213,8 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('被控电脑上的文件路径');
     expect(source).toContain('testID="session.composerActivityStatus"');
     expect(source).toContain("t('session.screen.thinking')");
-    // 活动状态行的三种说法都要在这里出现。过载退避与传输层重连共用同一个 attempt
-    // 字段, 但文案分开: 说「正在重新连接」会把用户引向排查自己的网络
-    // (review #844 codex P1)。字符串按 i18n key 断言, 不断言三元表达式的写法。
-    expect(source).toContain("'session.screen.networkReconnecting'");
-    expect(source).toContain("'session.screen.modelBusyRetrying'");
-    expect(source).toContain("'session.screen.rateLimitRetrying'");
+    // The companion and composer share the retry labels exercised in CompanionWorkingStatus.test.tsx.
+    expect(source).toContain('t(remoteRetryLabelKey(reconnectAttempt))');
     expect(source).toContain('{reconnectAttempt.attempt}/{reconnectAttempt.maxAttempts}');
     expect(source).toContain('useSessionRunStatus');
     expect(source).toContain('remoteSessionRunStatus.tokenUsage');
@@ -233,7 +229,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('outputTokens={remoteSessionRunStatus.outputTokens}');
     expect(source).toContain('generationDurationMs={remoteSessionRunStatus.generationDurationMs}');
     expect(source).toContain('ArrowDown');
-    expect(source).toContain('const showElapsedOnly = sideTaskRunning || Boolean(reconnectAttempt);');
+    expect(source).toContain('const showElapsedOnly = sideTaskRunning || Boolean(reconnectAttempt) || Boolean(preparationLabel);');
     expect(source).toContain('const canShowRateDetails = !showElapsedOnly');
     expect(source).toContain('enabled={canShowRateDetails}');
     expect(source).toContain('generationActive={remoteSessionRunStatus.generationActive}');
@@ -249,7 +245,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('function formatComposerActivityRateValue');
     // The primary pill is shared with the new-task slow-send notice so both read as one status line.
     const activityPillSource = readTextLf(resolve(process.cwd(), 'src/session/ComposerActivityPill.tsx'), 'utf8');
-    expect(source).toContain('<ComposerActivityPill label={activityText} live={Boolean(slowSendPhase) && !reconnectAttempt}>');
+    expect(source).toContain('<ComposerActivityPill label={activityText} live={Boolean(reconnectAttempt) || (Boolean(slowSendPhase) && !preparationLabel)}>');
     // A slow new-task send speaks through the same row, then continues in place as "思考中".
     expect(source).toContain('const composerActivitySignal = isSessionStreaming || messageHandoffActive || creationRunning;');
     expect(source).toContain('slowSendPhase={creationSlowPhase}');
@@ -329,11 +325,11 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('renderComposerTextInput(true)');
     expect(source).not.toContain('renderComposerTextInput(false)');
     expect(source).not.toContain('const renderComposerTextInput = () => (');
-    expect(composerInputSource).toContain('<MobileComposerInputRow');
+    expect(composerInputSource).toContain('<ResizableComposerInputRow');
     expect(composerInputSource).toContain('<ComposerRichInput');
     expect(composerInputSource).toContain('document={composerDocument}');
-    expect(composerInputSource).toContain('inputElement={(');
-    expect(source).toContain("import { DEVICE_LINK_API_BASE_URL, MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';");
+    expect(composerInputSource).toMatch(/inputElement=\{\s*\(?\s*<ComposerRichInput/);
+    expect(source).toContain("import { MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';");
     expect(source).toContain("const visualFocusComposer = MOBILE_VISUAL_MOCK_ENABLED && readRouteParam(params.visualFocusComposer) === '1';");
     expect(source).toContain("const visualOpenSearch = MOBILE_VISUAL_MOCK_ENABLED && readRouteParam(params.visualOpenSearch) === '1';");
     expect(source).toContain('const visualSearchQuery = MOBILE_VISUAL_MOCK_ENABLED ? readRouteParam(params.visualSearchQuery) : null;');
@@ -356,10 +352,10 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const COMPOSER_INPUT_MAX_CONTENT_HEIGHT = MOBILE_COMPOSER_INPUT_MAX_HEIGHT;');
     expect(sharedSource).toContain('export const MOBILE_COMPOSER_INPUT_MAX_VISIBLE_LINES = 12;');
     expect(sharedSource).toContain('export const MOBILE_COMPOSER_INPUT_MAX_HEIGHT = (MOBILE_COMPOSER_INPUT_LINE_HEIGHT * MOBILE_COMPOSER_INPUT_MAX_VISIBLE_LINES)');
-    expect(source).toContain('const COMPOSER_VERTICAL_PADDING_HEIGHT = 12;');
+    expect(source).toContain('const COMPOSER_VERTICAL_PADDING_HEIGHT = composerRowChrome.verticalPadding;');
     expect(source).toContain('const COMPOSER_STATUS_ROW_RESERVED_HEIGHT = 28;');
     expect(source).toContain('const COMPOSER_STACK_GAP_HEIGHT = 4;');
-    expect(source).toContain('const COMPOSER_INPUT_ROW_CHROME_HEIGHT = 22;');
+    expect(source).toContain('const COMPOSER_INPUT_ROW_CHROME_HEIGHT = composerRowChrome.collapsed;');
     expect(voiceMicCaretStyle).toContain('marginLeft: 2');
     expect(source).not.toContain('const COMPOSER_VOICE_CARET_RESERVED_WIDTH');
     expect(source).not.toContain('const COMPOSER_VOICE_OVERLAY_HORIZONTAL_PADDING');
@@ -373,7 +369,8 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const composerInputVisibleHeight = composerResize.visibleContentHeight;');
     expect(source).toContain('const composerInputScrollEnabled = composerResize.scrollEnabled;');
     expect(source).toContain('const composerShellHasScrollableContent = attachmentCount > 0');
-    expect(source).toContain('const composerScrollEnabled = (nativeShellLayout.composerScrollEnabled');
+    expect(source).toContain('const composerShellScrolls = (nativeShellLayout.composerScrollEnabled');
+    expect(source).toContain('const composerScrollEnabled = composerShellScrolls && !composerResize.dragging;');
     // Scroll ownership is native in installed apps; retain Expo Go's JS fallback.
     expect(source).toContain('&& composerShellHasScrollableContent;');
     expect(source).not.toContain('&& (!composerInputScrollEnabled || composerShellHasScrollableContent);');
@@ -391,7 +388,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source.match(/scrollEnabled={composerInputScrollEnabled}/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
     expect(composerInputSource).toContain('maxHeight={composerResize.inputMaxHeight}');
     expect(composerInputSource).toContain('inputFrameAnimatedStyle={composerResize.frameStyle}');
-    expect(composerInputSource).toContain('resizeHandle={composerCardActive ? renderComposerResizeHandle() : null}');
+    expect(composerInputSource).toContain('pullThrough={composerPullThrough}');
     expect(sharedSource).toContain('{ maxHeight },');
     expect(source).not.toContain('{ height: composerInputVisibleHeight');
     expect(composerInputSource).toContain('multilineShape={!composerCardActive && composerInputIsMultiline}');
@@ -429,7 +426,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const latestDocument = latestDraft.trim()');
     expect(source).toContain('reconcileComposerProjectedText(composerDocumentRef.current, latestDraft)');
     expect(source).toContain('if (options.sendAfterTranscribe && (composerDocumentHasContent(latestDocument) || attachments.length > 0))');
-    expect(source).toContain('const currentTurnStreaming = useMemo(');
+    expect(source).toContain('() => remoteSessionStore.isCurrentReplyStreaming(sessionId, sideChatBoundary)');
     expect(source).toContain('const canStopCurrentRun = (remoteSessionRunning || currentTurnStreaming)');
     expect(source).toContain('const canStopComposer = canStopQueue || canStopCurrentRun;');
     expect(source).toContain('canStop: canStopComposer,');
@@ -437,12 +434,12 @@ describe('mobile session composer desktop-first surface', () => {
       'const composerStopDisabled = composerLayout.stop.disabled || !canUseRemoteSessionControls;',
     );
     expect(source).not.toContain('canStop: canUseComposer && canStopQueue,');
-    expect(source).toContain('const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS);');
+    expect(source).toContain('const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS) && !dictationBlockedByVoiceCall;');
     expect(source).toContain('const composerVoicePlacement = voiceUiAvailable');
     expect(source).toContain('hasTrailingAction: composerSendSlotIsStop || composerShowSendButton');
     expect(source).toContain('const renderComposerVoiceButton = (buttonStyle?: StyleProp<ViewStyle>) => (');
-    // 录音状态由语音按钮形态表达（Mic / 红点计时胶囊 / spinner），状态行只承载错误。
-    expect(source).toContain('const voiceStatusVisible = voiceUiAvailable && Boolean(voiceError);');
+    // 录音状态由语音按钮表达；状态行只承载错误与声纹提示。
+    expect(source).toContain('const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);');
     expect(voiceButtonSource).toContain(') : voiceRecordingTimer.label !== null ? (');
     expect(voiceButtonSource).toContain('<VoiceRecordingPillContent');
     // 录音中语音按钮展开成红点+计时胶囊,右缘锚定、只向左生长;旧的红框 Square 形态不再使用。
@@ -453,10 +450,10 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('testID="session.voiceMicCaret"');
     expect(sharedSource).toContain('export function VoiceMicWaveCaret');
     expect(source).toContain('const composerInputRef = useRef<ComposerRichInputHandle | null>(null);');
-    expect(source).toContain('const voiceDraftScrollRef = useRef<ScrollView>(null);');
+    expect(source).toContain('const voiceDraftScrollRef = useRef<ScrollViewInstance>(null);');
     expect(composerInputSource).toContain('ref={composerInputRef}');
     expect(composerInputSource).not.toContain('inputRef={composerInputRef}');
-    expect(sharedSource).toContain('ref={inputRef as never}');
+    expect(sharedSource).toContain('ref={setTextInputRef as never}');
     expect(source).toContain('ref={voiceDraftScrollRef}');
     expect(source).toContain('contentContainerStyle={[');
     expect(source).toContain('styles.voiceDraftOverlayContent');
@@ -745,7 +742,7 @@ describe('mobile session composer desktop-first surface', () => {
     const voiceStart = source.indexOf('const startVoiceRecording = useCallback(async () => {');
     const voiceEnd = source.indexOf('const removeRemoteFileAttachment = useCallback', voiceStart);
     const voiceSource = source.slice(voiceStart, voiceEnd);
-    const composerInputStart = source.indexOf('<MobileComposerInputRow');
+    const composerInputStart = source.indexOf('<ResizableComposerInputRow');
     const composerInputEnd = source.indexOf('/>', source.indexOf('value={draft}', composerInputStart)) + 2;
     const composerInputSource = source.slice(composerInputStart, composerInputEnd);
 
@@ -828,6 +825,21 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).not.toContain('formatVoiceDuration');
     expect(source).not.toContain('voiceDurationMs');
     expect(source).not.toMatch(/(?:const|let)\s+durationMs\b/);
+  });
+
+  // 漂移撤销的接线契约:RN 0.86.3 的 Pressable 不解构 onResponderMove(落入
+  // restProps,render 时 {...eventHandlers} 在后覆盖),挂它收不到事件、12pt 漂移
+  // 兑底形同虚设(划过发送键 300ms 后误发)。movePress 必须走官方 onPressMove 通道;
+  // onResponderMove 保持原样透传(语音按钮在用)。行为层无法在本仓 node 单测覆盖
+  // (真 react-native 是 Flow 依赖链),以本接线断言锁定通道选择。
+  it('wires the composer press fallback drift guard through Pressable onPressMove', () => {
+    const source = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const button = source.slice(source.indexOf('const RouteActionButton = forwardRef'));
+    const body = button.slice(0, button.indexOf('function ComposerRuntimePill'));
+    expect(body).toContain('onPressMove={interactionDisabled ? undefined : handlePressMove}');
+    expect(body).toContain('pressFallback.movePress(event.nativeEvent.pageX, event.nativeEvent.pageY)');
+    expect(body).toContain('onResponderMove={interactionDisabled ? undefined : onResponderMove}');
+    expect(body).not.toContain('onResponderMove={interactionDisabled ? undefined : handleResponderMove}');
   });
 
   it('lets the whole top edge of the card resize without covering attachments or text', () => {

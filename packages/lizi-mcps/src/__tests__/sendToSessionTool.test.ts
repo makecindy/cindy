@@ -15,7 +15,9 @@ import {
   registerSendToSessionTool,
   type SendToRemoteSessionCallback,
   type SendToSessionCallback,
+  type SendToSessionDeps,
 } from '../xdt-helper/send_to_session.js';
+import { registerTurnNotificationTools } from '../xdt-helper/turn_notification.js';
 
 type SendResult = Awaited<ReturnType<SendToSessionCallback>>;
 
@@ -23,7 +25,7 @@ const UUID = '11111111-1111-4111-8111-111111111111';
 
 function setup(opts?: { sessionId?: string | undefined; result?: SendResult }) {
   const sessionId = 'sessionId' in (opts ?? {}) ? opts?.sessionId : 'disp-1';
-  const sendToSession = vi.fn(
+  const sendToSession = vi.fn<SendToSessionCallback>(
     async (): Promise<SendResult> =>
       opts?.result ?? {
         ok: true,
@@ -42,6 +44,7 @@ function setup(opts?: { sessionId?: string | undefined; result?: SendResult }) {
       workingDir: '/tmp/wd',
     }),
     sendToSession,
+    supportsExpiry: true,
   });
   return { registry, sendToSession };
 }
@@ -55,19 +58,138 @@ function parse(result: XdtHelperToolResult) {
 }
 
 describe('send_to_session tool', () => {
+  // #15217, unit: a sender deadline must reach the local host and never silently
+  // disappear on a route which cannot honor it. One local ID and one remote ID suffice.
+  it('passes an absolute deadline to a local receiver and rejects unsupported routes', async () => {
+    const { registry, sendToSession } = setup();
+    const args = { message: 'fresh', expires_at: '2026-12-01T10:00:00+08:00' };
+    await registry.call('send_to_session', { ...args, target_session_id: UUID });
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({ expiresAtMs: Date.parse(args.expires_at) }));
+    expect(parse(await registry.call('send_to_session', { ...args, target_session_id: 'remote::' + UUID })).ok).toBe(false);
+    expect(sendToSession).toHaveBeenCalledOnce();
+  });
+  // Unit, shared-task-mode.md: shared links previously fell through to local
+  // lookup; neither remote-ID nor create tests covered the guest route.
+  // Minimal failure: one copied shared link. Standalone: 1.7s on Windows.
+  it('routes copied links and scoped references only to shared delivery, including reconciliation', async () => {
+    const registry = new XdtHelperToolRegistry();
+    const sendToSession = vi.fn();
+    const sendToRemoteSession = vi.fn();
+    const context = { sessionId: 'mine', sessionInstanceId: 'instance', agentKind: 'codex', workingDir: '/fixture' };
+    const receipt = { ok: true as const, target_session_id: 'cindy://session/shared?device=scoped',
+      task_link: 'cindy://session/shared?device=scoped', delivery_id: 'delivery',
+      delivery_state: 'pending' as const, wake_kind: 'queued' as const };
+    const sendToSharedTask = vi.fn<NonNullable<SendToSessionDeps['sendToSharedTask']>>(async () => receipt);
+    registerSendToSessionTool(registry, { getSessionContext: () => context, sendToSession, sendToRemoteSession, sendToSharedTask });
+    for (const target of ['cindy://session/shared?device=scoped', JSON.stringify(['share', 'host', null, 'owner']).padEnd(129, '~') + '::shared']) {
+      expect(parse(await registry.call('send_to_session', { target_session_id: target, message: 'Only selected text', delivery_id: 'delivery', model: 'ignored' }))).toEqual(receipt);
+      expect(sendToSharedTask).toHaveBeenLastCalledWith({ target, message: 'Only selected text', deliveryId: 'delivery', context });
+    }
+    expect(sendToSession).not.toHaveBeenCalled();
+    expect(sendToRemoteSession).not.toHaveBeenCalled();
+    expect(parse(await registry.call('send_to_session', { message: 'x', delivery_id: 'delivery' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
+    expect(parse(await registry.call('send_to_session', { target_session_id: 'local-task', message: 'x', delivery_id: 'delivery' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
+    expect(parse(await registry.call('send_to_session', { target_session_id: receipt.task_link, device: 'owner', message: 'x' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
+    sendToSharedTask.mockResolvedValueOnce({ ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Reconcile first', task_link: receipt.task_link, delivery_id: 'delivery' });
+    expect(parse(await registry.call('send_to_session', { target_session_id: receipt.task_link, message: 'x' }))).toMatchObject({ errorCode: 'DELIVERY_UNKNOWN', data: { target_session_id: receipt.task_link, delivery_id: 'delivery' } });
+  });
+
+  it('refuses shared target syntax on older hosts without trying local or same-account delivery', async () => {
+    const { registry, sendToSession } = setup();
+    for (const target of ['cindy://session/shared?device=scoped', '["share","host",null,"owner"]::shared', 'https://relay.example.test/shared-task/join#invitation']) {
+      expect(parse(await registry.call('send_to_session', { target_session_id: target, message: 'hi' }))).toMatchObject({ errorCode: 'UNSUPPORTED_CAPABILITY' });
+    }
+    expect(sendToSession).not.toHaveBeenCalled();
+  });
+  // #12060, unit: exercise schema parsing and the actual handoff arguments.
+  // A provider-only create used to silently lose the requested connection.
+  it('forwards the provider only on explicit create and preserves legacy calls', async () => {
+    const { registry, sendToSession } = setup();
+    for (const args of [
+      { provider_id: 'second' },
+      {},
+      { target_session_id: UUID, provider_id: 'second' },
+    ]) {
+      expect(parse(await registry.call('send_to_session', { message: 'Work', ...args })).ok).toBe(true);
+    }
+    const calls = sendToSession.mock.calls;
+    expect(calls[0]).toEqual([expect.objectContaining({ providerId: 'second' })]);
+    for (const [request] of calls.slice(1) as unknown as [object][]) {
+      expect(request).not.toHaveProperty('providerId');
+    }
+  });
+
+  // Unit contract: task host and provider location are independent; conflicting aliases
+  // must fail before host dispatch, and uncertain creation returns an address to inspect.
+  it('routes creation locations independently and preserves a recovery address', async () => {
+    const { registry, sendToSession } = setup({ result: { ok: false, errorCode: 'DELIVERY_UNKNOWN',
+      message: 'Inspect before retrying', recoverySessionId: 'work-pc::new-task' } });
+    const result = parse(await registry.call('send_to_session', { message: 'Work', device: 'work-pc',
+      provider_device_id: 'model-pc', project_path: '/remote/project' }));
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({ device: 'work-pc',
+      agentDeviceId: 'model-pc', projectDir: '/remote/project' }));
+    expect(result).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN', data: { target_session_id: 'work-pc::new-task' } });
+    for (const args of [
+      { target_session_id: 'existing', device: 'work-pc' },
+      { provider_device_id: 'one', agent_device_id: 'two' },
+    ]) expect(parse(await registry.call('send_to_session', { message: 'Work', ...args })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(sendToSession).toHaveBeenCalledOnce();
+  });
+
+  // Unit: preserve omitted vs null membership through the real tool boundary;
+  // the host resolves inheritance independently of the execution checkout.
+  it.each([undefined, null])('passes project choice %j without replacing it with cwd', async project_path => {
+    const { registry, sendToSession } = setup();
+    const result = parse(await registry.call('send_to_session', { message: 'Start work',
+      working_dir: '/temporary/checkout', ...(project_path === undefined ? {} : { project_path }) }));
+    expect(result).toMatchObject({ ok: true });
+    const accepted = sendToSession.mock.calls[0] as unknown as [{ projectDir?: string | null; workingDir: string }];
+    expect(accepted[0].projectDir).toBe(project_path);
+    expect(accepted[0].workingDir).toBe('/temporary/checkout');
+  });
+
+  it('passes independent project and execution paths and reports their accepted values', async () => {
+    const { registry, sendToSession } = setup({ result: {
+      ok: true, targetSessionId: 'child', agentKind: 'codex', wakeKind: 'created',
+      targetTitle: 'Work', targetLastUserSendAt: null,
+      projectDir: '/projects/product', workingDir: '/temporary/checkout',
+    } });
+    const result = parse(await registry.call('send_to_session', {
+      message: 'Start work', project_path: '/projects/product', working_dir: '/temporary/checkout',
+    }));
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({
+      projectDir: '/projects/product', workingDir: '/temporary/checkout',
+    }));
+    expect(result).toMatchObject({ ok: true, project_path: '/projects/product', working_dir: '/temporary/checkout' });
+  });
+  // Unit: when the caller omits project_path the host decides membership, so the receipt
+  // must say where the task landed and how to choose otherwise. Before this note a
+  // projectless result was only a bare null and callers kept starting tasks outside projects.
+  it.each([
+    { name: 'placed by execution directory', args: {}, host: { projectDir: '/projects/product', projectFromWorkingDir: true as const }, note: 'contains working_dir' },
+    { name: 'left without a project', args: {}, host: { projectDir: null }, note: 'not in any project' },
+    { name: 'inherited from the source', args: {}, host: { projectDir: '/projects/product' }, note: null },
+    { name: 'explicitly projectless', args: { project_path: null }, host: { projectDir: null }, note: null },
+  ])('explains host-decided membership in the creation receipt: $name', async ({ args, host, note }) => {
+    const { registry } = setup({ result: {
+      ok: true, targetSessionId: 'child', agentKind: 'codex', wakeKind: 'created',
+      targetTitle: 'Work', targetLastUserSendAt: null, workingDir: '/projects/product/app', ...host,
+    } });
+    const result = parse(await registry.call('send_to_session', {
+      message: 'Start work', working_dir: '/projects/product/app', ...args,
+    }));
+    expect(result).toMatchObject({ ok: true, project_path: host.projectDir });
+    if (note === null) expect(result).not.toHaveProperty('project_note');
+    else expect(result.project_note).toContain(note);
+  });
+
   it('注册到 handoff 类目, 不混入 control(改名场景选错隔离的核心)', () => {
     const { registry } = setup();
     const handoff = registry.list('handoff').map((t) => t.name);
     const control = registry.list('control').map((t) => t.name);
     expect(handoff).toContain('send_to_session');
     expect(control).not.toContain('send_to_session');
-  });
-
-  it.each(['coordination', 'user-visible'])('passes message purpose with the bound caller identity: %s', async purpose => {
-    const { registry, sendToSession } = setup();
-    const result = await registry.call('send_to_session', { target_session_id: 'parent', message: 'Update', message_purpose: purpose });
-    expect(result.isError).toBeUndefined();
-    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({ targetSessionId: 'parent', messagePurpose: purpose, dispatcherSessionId: expect.any(String) }));
   });
 
   it('缺 message → INVALID_ARGS, host 不被调', async () => {
@@ -80,7 +202,7 @@ describe('send_to_session tool', () => {
 
   it('未知字段 → INVALID_ARGS (strictObject), host 不被调', async () => {
     const { registry, sendToSession } = setup();
-    const res = await registry.call('send_to_session', { message: 'hi', foo: 1 });
+    const res = await registry.call('send_to_session', { project_path: '/repo', message: 'hi', foo: 1 });
     expect(parse(res)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     expect(sendToSession).not.toHaveBeenCalled();
   });
@@ -116,12 +238,13 @@ describe('send_to_session tool', () => {
   it('create: 不传 target_session_id → host 收到 undefined + dispatcherSessionId, 返回透传', async () => {
     const { registry, sendToSession } = setup();
     const res = await registry.call('send_to_session', {
-      message: '首次处理',
+      project_path: '/repo', message: '首次处理',
       title: 'issue #1',
     });
     expect(sendToSession).toHaveBeenCalledWith({
       targetSessionId: undefined,
       message: '首次处理',
+      projectDir: '/repo',
       dispatcherSessionId: 'disp-1',
       title: 'issue #1',
       useWorktree: undefined,
@@ -141,7 +264,7 @@ describe('send_to_session tool', () => {
 
   it('create 返回的 note 明确写出「已新建任务 <id>」与「本轮已触发」, 不能被误读为已投给既有任务 (#4884)', async () => {
     const { registry } = setup();
-    const res = await registry.call('send_to_session', { message: '漏传了收件任务' });
+    const res = await registry.call('send_to_session', { project_path: '/repo', message: '漏传了收件任务' });
     const payload = parse(res) as { wake_kind: string; note: string };
     expect(payload.wake_kind).toBe('created');
     expect(payload.note).toContain('已新建任务 tgt-1');
@@ -150,8 +273,8 @@ describe('send_to_session tool', () => {
     expect(payload.note).toContain('list_sessions');
   });
 
-  it('jump 成功返回不带 note(resumed / already-active / queued 都是投给既有任务)', async () => {
-    for (const wakeKind of ['resumed', 'already-active', 'queued'] as const) {
+  it('已唤醒的既有任务不返回入队提示', async () => {
+    for (const wakeKind of ['resumed', 'already-active'] as const) {
       const { registry } = setup({
         result: {
           ok: true,
@@ -175,9 +298,9 @@ describe('send_to_session tool', () => {
     const tool = registry.list('handoff').find((t) => t.name === 'send_to_session');
     expect(tool).toBeDefined();
     const firstParagraph = tool!.description.split('\n')[0] ?? '';
-    expect(firstParagraph).toContain('target_session_id 必传');
+    expect(firstParagraph).toContain('target_session_id');
     expect(firstParagraph).toContain('list_sessions');
-    expect(firstParagraph).toContain('wake_kind=created');
+    expect(firstParagraph).toContain('project_path');
   });
 
   it('create + use_worktree=true → host 收到 useWorktree=true, worktree_path 回显', async () => {
@@ -193,7 +316,7 @@ describe('send_to_session tool', () => {
       },
     });
     const res = await registry.call('send_to_session', {
-      message: '跟进修复 PR #638',
+      project_path: '/repo', message: '跟进修复 PR #638',
       title: 'PR #638',
       use_worktree: true,
     });
@@ -205,6 +328,102 @@ describe('send_to_session tool', () => {
       wake_kind: 'created',
       worktree_path: '/repo/.cindy-worktrees/auto-abc123',
     });
+  });
+
+  // base_ref 与创建回执里的实际基线、供应电脑。依据:2026-11-28 多机协作复盘——工作分支
+  // 不是默认分支的项目,每个新任务都从默认分支起步再整树切一次分支;回执不写供应电脑,
+  // 另一台电脑上建出的任务用了别的电脑的账号很久才被发现。既有用例只有 use_worktree 透传。
+  // 最小输入:一次 create 调用 + host 的回执。
+  it('create + base_ref → host 收到去空白的基线，回执给出实际基线与没能刷新的提示', async () => {
+    const { registry, sendToSession } = setup({
+      result: {
+        ok: true, targetSessionId: 'tgt-2', agentKind: 'claude-code', wakeKind: 'created',
+        targetTitle: 'PR #638', targetLastUserSendAt: null,
+        worktreePath: '/repo/.cindy-worktrees/auto-abc123',
+        worktreeBaseRef: 'refs/remotes/origin/release/2.x', worktreeBaseStaleReason: 'fetch-failed',
+        providerDeviceId: null,
+      },
+    });
+    const payload = parse(await registry.call('send_to_session', {
+      message: '跟进修复 PR #638', use_worktree: true, base_ref: ' origin/release/2.x ',
+    }));
+    expect(sendToSession).toHaveBeenCalledWith(
+      expect.objectContaining({ useWorktree: true, baseRef: 'origin/release/2.x' }),
+    );
+    expect(payload).toMatchObject({
+      ok: true, worktree_base_ref: 'refs/remotes/origin/release/2.x', worktree_base_fetched: false,
+      provider_device_id: 'local',
+    });
+    expect(payload.worktree_warning).toContain('base_ref');
+    expect(payload.worktree_warning).toContain('fetch-failed');
+    expect(payload).not.toHaveProperty('provider_note');
+  });
+
+  // 依据:2026-12 inspiring-cohen 回收暂停——派任务把 worktree 建在 /tmp 草稿区的克隆里,系统清理
+  // 删光文件后回收卡住。worktree 后台准备(provisioning)时回执没有基线,临时目录提示仍须带上。
+  it('create + 仓库在系统临时目录(后台准备中)→ 回执标出临时目录并提示转告用户', async () => {
+    const { registry } = setup({
+      result: {
+        ok: true, targetSessionId: 'tgt-3', agentKind: 'codex', wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning', targetTitle: 'PR #10', targetLastUserSendAt: null,
+        worktreePath: null, worktreeTemporaryLocation: true,
+        worktreeMultiboxWarnings: ['Unity Client/Library/ left behind'],
+        providerDeviceId: null,
+      },
+    });
+    const payload = parse(await registry.call('send_to_session', { message: '跟进 PR #10', use_worktree: true }));
+    expect(payload).toMatchObject({
+      ok: true,
+      wake_kind: 'provisioning',
+      worktree_temporary_location: true,
+      worktree_multibox_warnings: ['Unity Client/Library/ left behind'],
+    });
+    expect(payload).not.toHaveProperty('worktree_base_fetched');
+    expect(payload.worktree_warning).toContain('system temporary folder');
+    expect(payload.worktree_warning).toContain('Multibox: Unity Client/Library/ left behind');
+  });
+
+  it.each([
+    ['省略 use_worktree', {}],
+    ['use_worktree=false', { use_worktree: false }],
+  ] as const)('create: base_ref 但 %s → INVALID_ARGS，host 不被调(不悄悄忽略基线)', async (_label, extra) => {
+    const { registry, sendToSession } = setup();
+    const res = await registry.call('send_to_session', { message: 'x', base_ref: 'release/2.x', ...extra });
+    expect(res.isError).toBe(true);
+    expect(parse(res)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(sendToSession).not.toHaveBeenCalled();
+  });
+
+  it('jump: base_ref 不传给 host(不为既有任务建 worktree)，投递照常', async () => {
+    const { registry, sendToSession } = setup({
+      result: { ok: true, targetSessionId: UUID, agentKind: 'claude-code', wakeKind: 'queued',
+        targetTitle: 't', targetLastUserSendAt: null },
+    });
+    const payload = parse(await registry.call('send_to_session', {
+      target_session_id: UUID, message: 'x', base_ref: 'release/2.x',
+    }));
+    expect(payload).toMatchObject({ ok: true, wake_kind: 'queued' });
+    expect(sendToSession.mock.calls[0]?.[0]).not.toHaveProperty('baseRef');
+    expect(payload).not.toHaveProperty('provider_device_id');
+  });
+
+  it.each([
+    ['本机供应商', { providerDeviceId: null }, 'local', null],
+    ['继承来源任务的另一台电脑', { providerDeviceId: 'mac-mini', providerDeviceInherited: true as const }, 'mac-mini', 'provider_device_id was omitted'],
+    ['点名的另一台电脑', { providerDeviceId: 'mac-mini' }, 'mac-mini', 'as requested by provider_device_id'],
+    ['旧版本目标电脑没回报', { targetDeviceId: 'mac-studio' }, undefined, 'older version'],
+    ['本机 SSH 任务不适用', {}, undefined, null],
+  ] as const)('create 回执写明模型由哪台电脑提供: %s', async (_label, hostFields, expectedId, note) => {
+    const { registry } = setup({
+      result: { ok: true, targetSessionId: 'tgt-3', agentKind: 'claude-code', wakeKind: 'created',
+        targetTitle: 't', targetLastUserSendAt: null, ...hostFields },
+    });
+    const payload = parse(await registry.call('send_to_session', { message: 'x' }));
+    expect(payload.provider_device_id).toBe(expectedId);
+    if (note === null) expect(payload).not.toHaveProperty('provider_note');
+    else expect(payload.provider_note).toContain(note);
+    // 另一台电脑的供应商:说明里要有那台电脑的 id，调用方才能对上 list_machines。
+    if (expectedId && expectedId !== 'local') expect(payload.provider_note).toContain(expectedId);
   });
 
   it('create: 显式执行配置完整透传并回显 host 的实际解析结果', async () => {
@@ -223,7 +442,7 @@ describe('send_to_session tool', () => {
       },
     });
     const res = await registry.call('send_to_session', {
-      message: '实现 PR',
+      project_path: '/repo', message: '实现 PR',
       agent_kind: 'codex',
       model: 'gpt-5.6-sol',
       effort: 'xhigh',
@@ -233,6 +452,7 @@ describe('send_to_session tool', () => {
     expect(sendToSession).toHaveBeenCalledWith({
       targetSessionId: undefined,
       message: '实现 PR',
+      projectDir: '/repo',
       dispatcherSessionId: 'disp-1',
       title: undefined,
       useWorktree: undefined,
@@ -255,7 +475,7 @@ describe('send_to_session tool', () => {
   it('create: Pi Agent 配置通过 schema 并完整透传', async () => {
     const { registry, sendToSession } = setup();
     const res = await registry.call('send_to_session', {
-      message: '交给 Pi 实现',
+      project_path: '/repo', message: '交给 Pi 实现',
       agent_kind: 'pi',
       model: 'pi-model',
       effort: 'max',
@@ -271,12 +491,56 @@ describe('send_to_session tool', () => {
     }));
   });
 
+  // 2026-11-27: standalone task creation must accept plugin engines (agent_kind="acp" + provider_id + model + effort)
+  // and echo the resolved acp route back to the caller.
+  it('create: 插件引擎配置(agent_kind=acp)通过 schema 完整透传并回显', async () => {
+    const { registry, sendToSession } = setup({
+      result: {
+        ok: true,
+        targetSessionId: 'tgt-acp',
+        agentKind: 'acp',
+        wakeKind: 'created',
+        targetTitle: 'Fix mobile QA ordering',
+        targetLastUserSendAt: null,
+        model: 'gemini-4-neon',
+        effort: 'xhigh',
+        fastMode: false,
+        providerId: 'acp-plugin:antigravity:antigravity',
+      },
+    });
+    const res = await registry.call('send_to_session', {
+      project_path: '/repo',
+      message: '修复手机端 Q/A 顺序',
+      agent_kind: 'acp',
+      provider_id: 'acp-plugin:antigravity:antigravity',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+    });
+
+    expect(res.isError).toBeUndefined();
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:antigravity',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+    }));
+    expect(parse(res)).toMatchObject({
+      ok: true,
+      target_session_id: 'tgt-acp',
+      agent_kind: 'acp',
+      provider_id: 'acp-plugin:antigravity:antigravity',
+      model: 'gemini-4-neon',
+      effort: 'xhigh',
+      fast_mode: false,
+    });
+  });
+
   it.each([
     { agent_kind: 'not-an-agent' },
     { effort: 'extreme' },
   ])('非法执行配置 %# → INVALID_ARGS, host 不被调', async (invalid) => {
     const { registry, sendToSession } = setup();
-    const res = await registry.call('send_to_session', { message: 'x', ...invalid });
+    const res = await registry.call('send_to_session', { project_path: '/repo', message: 'x', ...invalid });
     expect(parse(res)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     expect(sendToSession).not.toHaveBeenCalled();
   });
@@ -307,6 +571,49 @@ describe('send_to_session tool', () => {
     }));
   });
 
+  // #9195: agent_device_id 只决定新任务的位置；"local" 与 create_worker 一样转成 host 的 null。
+  it.each([
+    { agent_device_id: 'device-b', expected: 'device-b' },
+    { agent_device_id: 'local', expected: null },
+  ])('create: agent_device_id=$agent_device_id → host 收到 agentDeviceId=$expected', async ({ agent_device_id, expected }) => {
+    const { registry, sendToSession } = setup();
+    const result = parse(await registry.call('send_to_session', { message: '开工', agent_device_id }));
+    expect(result).toMatchObject({ ok: true, wake_kind: 'created' });
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({ agentDeviceId: expected }));
+  });
+
+  // #9195 SC5: jump 不能借这个参数改既有任务的位置；host 收不到它，投递照常成功。
+  it('jump: agent_device_id 不传给 host, 投递照常', async () => {
+    const { registry, sendToSession } = setup({
+      result: {
+        ok: true,
+        targetSessionId: UUID,
+        agentKind: 'claude-code',
+        wakeKind: 'already-active',
+        targetTitle: 'Existing',
+        targetLastUserSendAt: null,
+      },
+    });
+    const result = parse(await registry.call('send_to_session', {
+      target_session_id: UUID, message: '增量', agent_device_id: 'device-b',
+    }));
+    expect(result).toMatchObject({ ok: true, wake_kind: 'already-active' });
+    const [accepted] = sendToSession.mock.calls[0] as unknown as [Record<string, unknown>];
+    expect(accepted).not.toHaveProperty('agentDeviceId');
+  });
+
+  // #9195 SC6: 调用方只能从工具说明得知取值来源与失败码，据此换下一台电脑。
+  it('工具说明写明 agent_device_id 的取值来源与失败码', () => {
+    const { registry } = setup();
+    const tool = registry.get('send_to_session')!;
+    // inputShape 是 z.ZodRawShape（值是 core $ZodType，不声明 description），按 classic ZodType 读取说明文案。
+    const shape = tool.inputShape as unknown as Record<string, { description?: string } | undefined>;
+    expect(shape.agent_device_id?.description).toContain('locations[].provider_device_id');
+    expect(tool.description).toContain('【provider_device_id(旧名 agent_device_id，仅 create 模式)】');
+    expect(tool.description).toMatch(/PROVIDER_ROUTE_UNAVAILABLE: 仅 create/);
+    expect(tool.description).toMatch(/INVALID_ARGS: .*agent_device_id/);
+  });
+
   it('host 返 WORKTREE_UNAVAILABLE → 错误码透传, isError=true', async () => {
     const { registry } = setup({
       result: {
@@ -316,7 +623,7 @@ describe('send_to_session tool', () => {
       },
     });
     const res = await registry.call('send_to_session', {
-      message: 'x',
+      project_path: '/repo', message: 'x',
       use_worktree: true,
     });
     expect(res.isError).toBe(true);
@@ -369,6 +676,7 @@ describe('send_to_session tool', () => {
       ok: true,
       wake_kind: 'queued',
       queued_message_id: 'queued-by-session-1',
+      note: expect.stringContaining('list_session_queue'),
     });
   });
 
@@ -377,7 +685,7 @@ describe('send_to_session tool', () => {
       sessionId: undefined,
       result: { ok: false, errorCode: 'LEAD_NOT_SUPPORTED', message: 'no dispatcher ctx' },
     });
-    const res = await registry.call('send_to_session', { message: 'x' });
+    const res = await registry.call('send_to_session', { project_path: '/repo', message: 'x' });
     expect(sendToSession).toHaveBeenCalledWith(
       expect.objectContaining({ dispatcherSessionId: undefined }),
     );
@@ -403,7 +711,7 @@ describe('send_to_session tool', () => {
     const { registry } = setup({
       result: { ok: false, errorCode: 'HOST_NOT_READY', message: 'not ready' },
     });
-    const res = await registry.call('send_to_session', { message: 'x' });
+    const res = await registry.call('send_to_session', { project_path: '/repo', message: 'x' });
     expect(res.isError).toBe(true);
     expect(parse(res)).toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
   });
@@ -413,7 +721,7 @@ describe('send_to_session · working_dir (#811)', () => {
   it('create + working_dir → host 收到 workingDir 覆盖', async () => {
     const { registry, sendToSession } = setup();
     const res = await registry.call('send_to_session', {
-      message: '请接手项目 B 的任务',
+      project_path: '/repo', message: '请接手项目 B 的任务',
       title: '项目 B · 任务交接',
       working_dir: '/abs/path/project-b',
     });
@@ -429,7 +737,7 @@ describe('send_to_session · working_dir (#811)', () => {
   it('working_dir 与 use_worktree 可组合透传', async () => {
     const { registry, sendToSession } = setup();
     await registry.call('send_to_session', {
-      message: 'x',
+      project_path: '/repo', message: 'x',
       working_dir: '/abs/path/project-b',
       use_worktree: true,
     });
@@ -438,9 +746,9 @@ describe('send_to_session · working_dir (#811)', () => {
     );
   });
 
-  it('省略 working_dir → host 收到 undefined(继承 dispatcher 目录的既有行为不变)', async () => {
+  it('省略 working_dir → host 收到 undefined，由 host 使用所选项目目录', async () => {
     const { registry, sendToSession } = setup();
-    await registry.call('send_to_session', { message: 'x' });
+    await registry.call('send_to_session', { project_path: '/repo', message: 'x' });
     expect(sendToSession).toHaveBeenCalledWith(
       expect.objectContaining({ workingDir: undefined }),
     );
@@ -455,7 +763,7 @@ describe('send_to_session · working_dir (#811)', () => {
       },
     });
     const res = await registry.call('send_to_session', {
-      message: 'x',
+      project_path: '/repo', message: 'x',
       working_dir: '/nope',
     });
     expect(parse(res)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
@@ -463,9 +771,24 @@ describe('send_to_session · working_dir (#811)', () => {
 });
 
 
+it('follows a local task that moved to another computer and says where it continues', async () => {
+  const { registry } = setup({ result: {
+    ok: true, targetSessionId: 'studio::continued', targetDeviceId: 'studio', agentKind: 'codex', wakeKind: 'queued',
+    targetTitle: 'moved', targetLastUserSendAt: null, movedTo: { targetSessionId: 'studio::continued' },
+  } });
+  expect(parse(await registry.call('send_to_session', { target_session_id: UUID, message: 'hi' }))).toMatchObject({
+    ok: true, target_session_id: 'studio::continued', target_device_id: 'studio', moved_to: 'studio::continued',
+    // Queued on the other computer: check it there, not in this computer's queue.
+    note: expect.stringContaining('get_chat_history'),
+  });
+  const moving = setup({ result: { ok: false, errorCode: 'TASK_MOVING', message: 'TASK_MOVING: try again' } });
+  expect(parse(await moving.registry.call('send_to_session', { target_session_id: UUID, message: 'hi' })))
+    .toMatchObject({ ok: false, errorCode: 'TASK_MOVING' });
+});
+
 it('reports a failed responsibility write without hiding successful task creation', async () => {
   const { registry, sendToSession } = setup({ result: { ok: true, targetSessionId: 'new-task', agentKind: 'claude-code', wakeKind: 'created', responsibilityRecorded: false, targetTitle: null, targetLastUserSendAt: null } });
-  expect(parse(await registry.call('send_to_session', { message: 'Work' }))).toMatchObject({ ok: true, target_session_id: 'new-task', responsibility_recorded: false });
+  expect(parse(await registry.call('send_to_session', { project_path: '/repo', message: 'Work' }))).toMatchObject({ ok: true, target_session_id: 'new-task', responsibility_recorded: false });
   expect(sendToSession).toHaveBeenCalledOnce();
 });
 
@@ -503,6 +826,7 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     expect(sent).toEqual({
       ok: true, target_session_id: remoteId, target_device_id: 'mbp', agent_kind: 'codex',
       wake_kind: 'queued', target_title: 'remote task', target_last_user_send_at: null,
+      note: expect.stringContaining('get_chat_history'),
     });
   });
 
@@ -515,10 +839,33 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     }
   });
 
-  it('宿主不支持、内部协调用途、无来源任务时明确拒绝, 不发出', async () => {
+  it('目标任务已移到另一台电脑时, 回执给出新地址, 让 Agent 以后直接发过去', async () => {
+    const movedTo = { targetSessionId: 'studio::continued', deviceName: 'Studio' };
+    const s = remoteSetup({ result: {
+      ok: true, agentKind: 'codex', wakeKind: 'resumed', targetTitle: 'remote task', targetLastUserSendAt: null, movedTo,
+    } });
+    expect(parse(await s.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }))).toMatchObject({
+      ok: true, target_session_id: 'studio::continued', target_device_id: 'studio', moved_to: 'studio::continued',
+      moved_note: expect.stringMatching(/已移到「Studio」继续.*已转发.*以后请直接发给 studio::continued/),
+    });
+    const offline = remoteSetup({ result: { ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE', message: 'offline', movedTo } });
+    expect(parse(await offline.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }))).toMatchObject({
+      ok: false, errorCode: 'REMOTE_DEVICE_OFFLINE',
+      data: { moved_to: 'studio::continued', moved_note: expect.stringContaining('没有送达') },
+    });
+    // No receipt from the new computer: it may have arrived, so it never says "not delivered".
+    const unknown = remoteSetup({ result: { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'no receipt', movedTo } });
+    const unconfirmed = parse(await unknown.registry.call('send_to_session', { target_session_id: remoteId, message: 'hi' }));
+    expect(unconfirmed).toMatchObject({
+      ok: false, errorCode: 'DELIVERY_UNKNOWN',
+      data: { moved_to: 'studio::continued', moved_note: expect.stringContaining('可能已经送达') },
+    });
+    expect(JSON.stringify(unconfirmed)).not.toContain('没有送达');
+  });
+
+  it('宿主不支持、无来源任务时明确拒绝, 不发出', async () => {
     const cases = [
       [remoteSetup({ remote: false }), {}, 'REMOTE_UNSUPPORTED'],
-      [remoteSetup(), { message_purpose: 'coordination' }, 'INVALID_ARGS'],
       [remoteSetup({ sessionId: undefined }), {}, 'LEAD_NOT_SUPPORTED'],
     ] as const;
     for (const [s, extra, errorCode] of cases) {
@@ -542,9 +889,389 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     expect(parseQualifiedSessionId('mbp::a::b')).toEqual({ deviceId: 'mbp', sessionId: 'a::b' });
   });
 
-  it('工具说明写明跨电脑寻址与结果未知时的处理', () => {
-    const description = remoteSetup().registry.list('handoff')[0]!.description;
-    expect(description).toContain('deviceId::sessionId');
-    expect(description).toContain('DELIVERY_UNKNOWN');
+  it('工具说明写明跨电脑寻址与结果未知时的处理', async () => {
+    const s = remoteSetup();
+    const tool = s.registry.list('handoff')[0]!;
+    expect(tool.description).toContain('deviceId::sessionId');
+    expect(tool.description).toContain('DELIVERY_UNKNOWN');
+    // Unit contract: create mode stays user-visible and directs temporary internal
+    // reviews/sub-steps to native engine subagents instead of spawning standalone tasks.
+    expect(tool.description).toContain('subagent');
+    expect(tool.description).toContain('侧边栏可见');
+    const rejected = await s.registry.call('send_to_session', { message: 'hi', hidden: true });
+    expect(rejected.isError).toBe(true);
+    expect(parse(rejected)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(s.sendToSession).not.toHaveBeenCalled();
+  });
+});
+
+// P1-1 async worktree provisioning contract (unit): when a large/Multibox repo yields after the
+// 3s fast-path, send_to_session returns wake_kind='provisioning' and worktree_status='provisioning'
+// with a guidance note pointing to get_task_digest, instead of timing out as DELIVERY_UNKNOWN.
+describe('send_to_session · async worktree provisioning', () => {
+  it('returns wake_kind=provisioning and worktree_status=provisioning for local async worktree', async () => {
+    const { registry } = setup({
+      result: {
+        ok: true,
+        targetSessionId: 'prov-local-1',
+        agentKind: 'codex',
+        wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning',
+        worktreePath: null,
+        targetTitle: '大仓修复',
+        targetLastUserSendAt: null,
+        projectDir: '/repo',
+        workingDir: '/repo',
+        workspaceKind: 'project',
+      },
+    });
+    const res = parse(await registry.call('send_to_session', {
+      project_path: '/repo',
+      message: '修一下编译错误',
+      use_worktree: true,
+    }));
+    expect(res).toMatchObject({
+      ok: true,
+      target_session_id: 'prov-local-1',
+      wake_kind: 'provisioning',
+      worktree_status: 'provisioning',
+      worktree_path: null,
+    });
+    expect(String(res.note)).toContain('get_task_digest');
+    expect(String(res.note)).toContain('worktree');
+  });
+
+  it('surfaces wake_kind=provisioning and worktree_status=provisioning for remote async worktree create', async () => {
+    const { registry, sendToSession } = setup({
+      result: {
+        ok: true,
+        targetSessionId: 'mac-mini::prov-remote-1',
+        targetDeviceId: 'mac-mini',
+        agentKind: 'codex',
+        wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning',
+        worktreePath: null,
+        targetTitle: '远端大仓任务',
+        targetLastUserSendAt: null,
+        projectDir: '/remote/xdt',
+        workingDir: '/remote/xdt',
+      },
+    });
+    const res = parse(await registry.call('send_to_session', {
+      device: 'mac-mini',
+      project_path: '/remote/xdt',
+      message: '查下 Unity 资源问题',
+      use_worktree: true,
+    }));
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({
+      device: 'mac-mini',
+      projectDir: '/remote/xdt',
+      useWorktree: true,
+    }));
+    expect(res).toMatchObject({
+      ok: true,
+      target_session_id: 'mac-mini::prov-remote-1',
+      target_device_id: 'mac-mini',
+      wake_kind: 'provisioning',
+      worktree_status: 'provisioning',
+      worktree_path: null,
+    });
+    expect(String(res.note)).toContain('get_task_digest');
+  });
+});
+
+// Unit, agent-user-parity.md: send_to_session receipts must include a host-built
+// sessionUrl (matching history tools) for local/remote create & jump without
+// rewriting shared task links. Minimal failing input: create/jump with sessionUrl
+// injected previously returned only target_session_id and no sessionUrl.
+describe('send_to_session · sessionUrl receipt', () => {
+  const buildLink = (sessionKey: string) => {
+    const sep = sessionKey.indexOf('::');
+    const deviceId = sep < 0 ? 'local-pc' : sessionKey.slice(0, sep);
+    const sessionId = sep < 0 ? sessionKey : sessionKey.slice(sep + 2);
+    return `cindy://session/${encodeURIComponent(sessionId)}?device=${encodeURIComponent(deviceId === 'local' ? 'local-pc' : deviceId)}`;
+  };
+
+  function setupWithUrl(opts?: {
+    result?: SendResult;
+    remoteResult?: Awaited<ReturnType<SendToRemoteSessionCallback>>;
+    sharedReceipt?: {
+      ok: true;
+      target_session_id: string;
+      task_link: string;
+      delivery_id: string;
+      delivery_state: 'pending' | 'accepted';
+      wake_kind: 'queued' | 'accepted';
+    };
+  }) {
+    const sessionUrl = vi.fn(buildLink);
+    const sendToSession = vi.fn<SendToSessionCallback>(async () => opts?.result ?? {
+      ok: true,
+      targetSessionId: 'tgt-1',
+      agentKind: 'claude-code',
+      wakeKind: 'created',
+      targetTitle: 'New task',
+      targetLastUserSendAt: null,
+    });
+    const sendToRemoteSession = vi.fn<SendToRemoteSessionCallback>(async () => opts?.remoteResult ?? {
+      ok: true,
+      agentKind: 'codex',
+      wakeKind: 'resumed',
+      targetTitle: 'Remote task',
+      targetLastUserSendAt: null,
+    });
+    const sendToSharedTask = opts?.sharedReceipt
+      ? vi.fn<NonNullable<SendToSessionDeps['sendToSharedTask']>>(async () => opts.sharedReceipt!)
+      : undefined;
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp-1', agentKind: 'claude-code', workingDir: '/repo' }),
+      sendToSession,
+      sendToRemoteSession,
+      ...(sendToSharedTask ? { sendToSharedTask } : {}),
+      sessionUrl,
+    });
+    return { registry, sessionUrl, sendToSession, sendToRemoteSession, sendToSharedTask };
+  }
+
+  it.each([
+    {
+      name: 'local create',
+      args: { message: 'Start work', title: 'Task A' },
+      result: { ok: true as const, targetSessionId: 'tgt-1', agentKind: 'claude-code' as const, wakeKind: 'created' as const, targetTitle: 'Task A', targetLastUserSendAt: null },
+      expectedKey: 'tgt-1',
+      expectedUrl: 'cindy://session/tgt-1?device=local-pc',
+    },
+    {
+      name: 'local async worktree provisioning',
+      args: { message: 'Start work', use_worktree: true },
+      result: { ok: true as const, targetSessionId: 'prov-1', agentKind: 'codex' as const, wakeKind: 'provisioning' as const, worktreeStatus: 'provisioning' as const, worktreePath: null, targetTitle: 'Worktree task', targetLastUserSendAt: null },
+      expectedKey: 'prov-1',
+      expectedUrl: 'cindy://session/prov-1?device=local-pc',
+    },
+    {
+      name: 'local jump (bare id)',
+      args: { target_session_id: UUID, message: 'Follow up' },
+      result: { ok: true as const, targetSessionId: UUID, agentKind: 'codex' as const, wakeKind: 'resumed' as const, targetTitle: 'Existing', targetLastUserSendAt: null },
+      expectedKey: UUID,
+      expectedUrl: `cindy://session/${UUID}?device=local-pc`,
+    },
+    {
+      name: 'local jump (local:: prefix)',
+      args: { target_session_id: `local::${UUID}`, message: 'Follow up' },
+      result: { ok: true as const, targetSessionId: UUID, agentKind: 'codex' as const, wakeKind: 'already-active' as const, targetTitle: 'Existing', targetLastUserSendAt: null },
+      expectedKey: UUID,
+      expectedUrl: `cindy://session/${UUID}?device=local-pc`,
+    },
+    {
+      name: 'cross-computer create with qualified id',
+      args: { device: 'mac-mini', message: 'Run on mini' },
+      result: { ok: true as const, targetSessionId: 'mac-mini::new-1', targetDeviceId: 'mac-mini', agentKind: 'codex' as const, wakeKind: 'created' as const, targetTitle: 'Mini task', targetLastUserSendAt: null },
+      expectedKey: 'mac-mini::new-1',
+      expectedUrl: 'cindy://session/new-1?device=mac-mini',
+    },
+    {
+      name: 'cross-computer create with unqualified id and targetDeviceId',
+      args: { device: 'mac-mini', message: 'Run on mini' },
+      result: { ok: true as const, targetSessionId: 'new-2', targetDeviceId: 'mac-mini', agentKind: 'codex' as const, wakeKind: 'created' as const, targetTitle: 'Mini task 2', targetLastUserSendAt: null },
+      expectedKey: 'mac-mini::new-2',
+      expectedUrl: 'cindy://session/new-2?device=mac-mini',
+    },
+  ])('returns device-qualified sessionUrl for $name', async ({ args, result, expectedKey, expectedUrl }) => {
+    const { registry, sessionUrl } = setupWithUrl({ result });
+    const payload = parse(await registry.call('send_to_session', args));
+    expect(sessionUrl).toHaveBeenCalledExactlyOnceWith(expectedKey);
+    expect(payload).toMatchObject({ ok: true, sessionUrl: expectedUrl });
+  });
+
+  it('returns target-device sessionUrl for cross-computer jump', async () => {
+    const { registry, sessionUrl } = setupWithUrl();
+    const payload = parse(await registry.call('send_to_session', {
+      target_session_id: 'mbp::sess-9',
+      message: 'Continue on mbp',
+    }));
+    expect(sessionUrl).toHaveBeenCalledExactlyOnceWith('mbp::sess-9');
+    expect(payload).toMatchObject({
+      ok: true,
+      target_session_id: 'mbp::sess-9',
+      target_device_id: 'mbp',
+      sessionUrl: 'cindy://session/sess-9?device=mbp',
+    });
+  });
+
+  it('includes sessionUrl alongside recovery target_session_id on uncertain remote create', async () => {
+    const { registry, sessionUrl } = setupWithUrl({
+      result: {
+        ok: false,
+        errorCode: 'DELIVERY_UNKNOWN',
+        message: 'Inspect before retrying',
+        recoverySessionId: 'work-pc::new-task',
+      },
+    });
+    const payload = parse(await registry.call('send_to_session', {
+      device: 'work-pc',
+      message: 'Start',
+    }));
+    expect(sessionUrl).toHaveBeenCalledExactlyOnceWith('work-pc::new-task');
+    expect(payload).toMatchObject({
+      ok: false,
+      errorCode: 'DELIVERY_UNKNOWN',
+      data: {
+        target_session_id: 'work-pc::new-task',
+        sessionUrl: 'cindy://session/new-task?device=work-pc',
+      },
+    });
+  });
+
+  it('preserves shared task task_link without rewriting through sessionUrl', async () => {
+    const sharedReceipt = {
+      ok: true as const,
+      target_session_id: 'cindy://session/shared?device=scoped',
+      task_link: 'cindy://session/shared?device=scoped',
+      delivery_id: 'delivery-1',
+      delivery_state: 'pending' as const,
+      wake_kind: 'queued' as const,
+    };
+    const { registry, sessionUrl } = setupWithUrl({ sharedReceipt });
+    const payload = parse(await registry.call('send_to_session', {
+      target_session_id: sharedReceipt.task_link,
+      message: 'Shared message',
+    }));
+    expect(payload).toEqual(sharedReceipt);
+    expect(sessionUrl).not.toHaveBeenCalled();
+  });
+
+  it('documents [任务标题](sessionUrl) and shared task_link guidance in tool description', () => {
+    const { registry } = setupWithUrl({
+      sharedReceipt: {
+        ok: true,
+        target_session_id: 'cindy://session/shared?device=scoped',
+        task_link: 'cindy://session/shared?device=scoped',
+        delivery_id: 'delivery-1',
+        delivery_state: 'pending',
+        wake_kind: 'queued',
+      },
+    });
+    const description = registry.get('send_to_session')!.description;
+    expect(description).toContain('[任务标题](sessionUrl)');
+    expect(description).toContain('[任务标题](task_link)');
+  });
+
+  // 2026-12-01 回归：send_to_session 新建任务须支持 model_group 透传与互斥校验，并在回执中回显 model_group。
+  // 生产入口：registerSendToSessionTool；最小输入：带 model_group 新建 + 与 model/agent_kind 混传冲突；tier: unit。
+  it('forwards model_group on create, returns it in receipt, and rejects conflicting route overrides', async () => {
+    const sendToSession = vi.fn().mockResolvedValue({
+      ok: true as const,
+      targetSessionId: 'child-mg-1',
+      agentKind: 'codex' as const,
+      wakeKind: 'created' as const,
+      targetTitle: 'MG Task',
+      targetLastUserSendAt: null,
+      model: 'gpt-6',
+      providerId: 'openai',
+      modelGroup: 'frontline',
+    });
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', sessionId: 'parent-1' }),
+      sendToSession,
+    });
+
+    const created = parse(await registry.call('send_to_session', {
+      message: 'Run analysis',
+      model_group: 'frontline',
+      effort: 'high',
+    }));
+    expect(sendToSession).toHaveBeenCalledWith(expect.objectContaining({
+      dispatcherSessionId: 'parent-1',
+      message: 'Run analysis',
+      modelGroup: 'frontline',
+      effort: 'high',
+    }));
+    expect(created).toMatchObject({ ok: true, target_session_id: 'child-mg-1', model_group: 'frontline' });
+
+    for (const conflict of [
+      { message: 'Run', model_group: 'frontline', model: 'gpt-6' },
+      { message: 'Run', model_group: 'frontline', agent_kind: 'codex' },
+      { message: 'Run', model_group: 'frontline', provider_id: 'openai' },
+      { message: 'Run', model_group: 'frontline', provider_device_id: 'mac-2' },
+    ]) {
+      const rejected = parse(await registry.call('send_to_session', conflict));
+      expect(rejected).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    }
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+  });
+
+  // Unit: send_to_session forwards silent=true for local create/jump and remote jump,
+  // and fails closed with UNSUPPORTED_CAPABILITY for shared tasks.
+  it('forwards silent=true on local and remote deliveries and rejects silent=true on shared tasks', async () => {
+    const { registry, sendToSession, sendToRemoteSession, sendToSharedTask } = setupWithUrl({
+      sharedReceipt: {
+        ok: true,
+        target_session_id: 'cindy://session/shared?device=scoped',
+        task_link: 'cindy://session/shared?device=scoped',
+        delivery_id: 'delivery-1',
+        delivery_state: 'pending',
+        wake_kind: 'queued',
+      },
+    });
+
+    const created = parse(await registry.call('send_to_session', { message: 'Quiet task', silent: true }));
+    expect(sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Quiet task', silent: true }));
+    expect(created).toMatchObject({ ok: true, silent: true });
+
+    const jumped = parse(await registry.call('send_to_session', { target_session_id: UUID, message: 'Quiet jump', silent: true }));
+    expect(sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ targetSessionId: UUID, silent: true }));
+    expect(jumped).toMatchObject({ ok: true, silent: true });
+
+    const remote = parse(await registry.call('send_to_session', { target_session_id: `mac-2::${UUID}`, message: 'Quiet remote', silent: true }));
+    expect(sendToRemoteSession).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'mac-2', sessionId: UUID, silent: true }));
+    expect(remote).toMatchObject({ ok: true, silent: true });
+
+    const shared = parse(await registry.call('send_to_session', { target_session_id: 'cindy://session/shared?device=scoped', message: 'Quiet shared', silent: true }));
+    expect(shared).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(sendToSharedTask).not.toHaveBeenCalled();
+  });
+});
+
+// Unit: universal turn notification control tools (`silence_current_turn` / `notify_current_turn`)
+// are strictly caller-owned, reject plugin/contextless calls, and forward mode toggles to the host.
+describe('silence_current_turn & notify_current_turn', () => {
+  it('switches the active calling session turn between silent and notify and enforces caller ownership', async () => {
+    let ctx: { sessionId?: string; hostCaller?: { kind: 'plugin'; pluginId: string; dataOwnerId: string; ownerGeneration: number } } = { sessionId: 'sess-live' };
+    const setCurrentTurnNotification = vi.fn(({ sessionId, mode }: { sessionId: string; mode: 'silent' | 'notify' }) =>
+      sessionId === 'sess-live'
+        ? { ok: true as const, sessionId, mode }
+        : { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'No active turn' },
+    );
+    const registry = new XdtHelperToolRegistry();
+    registerTurnNotificationTools(registry, {
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '/repo', ...ctx }),
+      setCurrentTurnNotification,
+    });
+
+    expect(parse(await registry.call('silence_current_turn', {}))).toEqual({
+      ok: true,
+      session_id: 'sess-live',
+      mode: 'silent',
+      silenced: true,
+    });
+    expect(parse(await registry.call('notify_current_turn', {}))).toEqual({
+      ok: true,
+      session_id: 'sess-live',
+      mode: 'notify',
+      notified: true,
+    });
+    expect(setCurrentTurnNotification).toHaveBeenNthCalledWith(1, { sessionId: 'sess-live', mode: 'silent' });
+    expect(setCurrentTurnNotification).toHaveBeenNthCalledWith(2, { sessionId: 'sess-live', mode: 'notify' });
+
+    ctx = { sessionId: 'sess-idle' };
+    expect(parse(await registry.call('silence_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+
+    ctx = {};
+    expect(parse(await registry.call('silence_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
+
+    ctx = { hostCaller: { kind: 'plugin', pluginId: 'p1', dataOwnerId: 'owner', ownerGeneration: 1 } };
+    expect(parse(await registry.call('notify_current_turn', {}))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
   });
 });

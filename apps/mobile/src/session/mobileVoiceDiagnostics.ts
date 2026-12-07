@@ -40,6 +40,11 @@ function rejectionReason(reason: string): string {
 }
 
 const FAILURE_PATTERNS: Array<[RegExp, string]> = [
+  [/^Realtime microphone delivery fell behind\.$/, 'capture_overflow'],
+  [/^Realtime audio route configuration changed\.$/, 'engine_configuration_changed'],
+  [/^Realtime voice input microphone route became unavailable\.$/, 'input_route_lost'],
+  [/^Realtime voice input was interrupted by the system\.$/, 'system_interruption'],
+  [/^Failed to resume realtime voice input after interruption:/, 'system_resume_failed'],
   [/^empty_transcript$/, 'empty_transcript'],
   [/不可优化|次数已用完/, 'refine_quota_exhausted'],
   [/rate.?limit|too many|频繁|\b429\b/i, 'rate_limited'],
@@ -188,6 +193,15 @@ export function createMobileVoiceTimelineRecorder(context: {
           chars: chars(event.text),
           request: trace.refineRequests,
           duringRecording: !trace.events.has('stop_clicked'),
+        });
+        return;
+      case 'speculative_refine_skipped':
+        logMobileVoice('info', 'speculative refinement skipped', {
+          runId,
+          stage: event.stage,
+          reason: event.reason,
+          requestLimit: event.requestLimit,
+          requestsStarted: event.requestsStarted,
         });
         return;
       case 'refine_discarded':

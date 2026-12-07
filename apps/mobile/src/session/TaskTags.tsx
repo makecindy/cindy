@@ -1,3 +1,4 @@
+import type { ScrollViewInstance, TextInputInstance, ViewInstance } from 'react-native';
 import {
   useEffect,
   useLayoutEffect,
@@ -7,13 +8,7 @@ import {
   useCallback,
   type ReactNode,
 } from 'react';
-import {
-  Pressable,
-  useWindowDimensions,
-  ScrollView,
-  View,
-  type TextInput as NativeTextInput,
-} from 'react-native';
+import { Pressable, useWindowDimensions, ScrollView, View } from 'react-native';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import Animated, {
   runOnJS,
@@ -117,29 +112,28 @@ export function TaskTagDots({
       pointerEvents="none"
       style={{
         flexDirection: 'row',
-        paddingLeft: spacing.xs,
+        gap: 2.5,
         flexShrink: 0,
-        minHeight: 24,
+        minHeight: 20,
         alignItems: 'center',
       }}
     >
-      {tags.slice(0, maxVisible).map((tag) => (
-        <View
-          key={tag.id}
-          style={{
-            width: 10,
-            height: 10,
-            marginLeft: -4,
-            borderRadius: radius.pill,
-            borderWidth: 1,
-            borderColor:
-              tag.color === 'none' || tag.color === 'white'
-                ? colors.border
-                : (surfaceColor ?? colors.surface),
-            backgroundColor: colorFor(tag, colors),
-          }}
-        />
-      ))}
+      {tags.slice(0, maxVisible).map((tag) => {
+        const needsOutline = tag.color === 'none' || tag.color === 'white';
+        return (
+          <View
+            key={tag.id}
+            style={{
+              width: 3.5,
+              height: 12,
+              borderRadius: radius.pill,
+              borderWidth: needsOutline ? 1 : 0,
+              borderColor: needsOutline ? colors.border : (surfaceColor ?? colors.surface),
+              backgroundColor: colorFor(tag, colors),
+            }}
+          />
+        );
+      })}
     </View>
   );
   // List dots are display-only; touches and long presses belong to the task row.
@@ -392,9 +386,9 @@ export function TaskTagsPanel({
     528,
     Math.max(132, windowHeight - insets.top - insets.bottom - 240),
   );
-  const listRef = useRef<ScrollView>(null);
-  const nameInput = useRef<NativeTextInput>(null);
-  const viewportRef = useRef<View>(null);
+  const listRef = useRef<ScrollViewInstance>(null);
+  const nameInput = useRef<TextInputInstance>(null);
+  const viewportRef = useRef<ViewInstance>(null);
   const scrollOffset = useRef(0);
   const drag = useRef<{
     id: string;

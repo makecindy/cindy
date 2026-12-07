@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { CatalogDeviceScope, type CatalogDeviceControl } from '@/features/plugin/useCatalogDevice';
 import { useSkillhubTarget } from './SkillhubTargetContext';
 /**
@@ -130,7 +131,9 @@ export function SkillhubHomeContent({
   const target = useSkillhubTarget();
   const navigate = useNavigate();
   const [initialSearch] = useSearchParams();
-  const { skills, projects, bootstrapped, syncResults } = useSkillhub();
+  const { skills, sources, error, loading, projects, bootstrapped, syncResults } = useSkillhub();
+  const scanErrors = (sources ?? []).flatMap((source) => source.status.state === 'error'
+    ? [`${source.projectRoot || source.path}\n${source.status.message}`.trim()] : []);
   const { catalogTab, query, setCatalogTab, setQuery } = useSkillhubHomeNavigation(navigationLocation);
   const normalizedQuery = query.trim().toLocaleLowerCase();
 
@@ -320,7 +323,7 @@ export function SkillhubHomeContent({
           onClick={() => void handleImportSkill()}
           disabled={importBusy || !!target}
           aria-label={t('skillhub.home.importAria')}
-          className="plugin-management-action-trigger shrink-0 shadow-[var(--plugin-card-shadow)]"
+          className="plugin-management-action-trigger shrink-0"
         >
           <Upload size={14} strokeWidth={1.8} aria-hidden="true" />
           <span className="plugin-management-action-label">{t('skillhub.home.import')}</span>
@@ -348,6 +351,18 @@ export function SkillhubHomeContent({
                 {deviceControl && <CatalogTargetControls computer={deviceControl} />}
               </div>
               {notice}
+              {!target && catalogTab === 'local' && (error || scanErrors.length > 0) && (
+                <ErrorNotice
+                  role="alert"
+                  message={t(error ? 'skillhub.home.scanFailed' : 'skillhub.home.scanIncomplete')}
+                  details={error || scanErrors.join('\n\n')}
+                  actions={(
+                    <Button size="sm" variant="secondary" disabled={loading} onClick={() => void refreshSkillhub()}>
+                      {t('skillhub.unifiedDetail.retry')}
+                    </Button>
+                  )}
+                />
+              )}
             </header>
 
             <div className="flex min-w-0 flex-col gap-3" data-catalog-region="filters">
@@ -356,6 +371,8 @@ export function SkillhubHomeContent({
                   className="skill-catalog-source-tabs min-w-0"
                   role="radiogroup"
                   aria-label={t('skillhub.home.catalogFiltersAria')}
+                  // Underline-styled tabs keep an explicit size; density presets would detach the
+                  // underline from the divider (DESIGN.md §4 Tabs).
                   height={40}
                   optionHeight={40}
                   optionClassName="px-1 text-13"
@@ -405,20 +422,20 @@ export function SkillhubHomeContent({
                     {Array.from({ length: MARKET_PAGE_SIZE }).map((_, i) => (
                       <div
                         key={i}
-                        className="flex min-h-[100px] flex-col gap-2 rounded-[12px] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 shadow-[var(--plugin-card-shadow)]"
+                        className="flex min-h-[100px] flex-col gap-2 rounded-xl border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] p-3"
                       >
                         <div className="flex items-center gap-2">
                           <div className="size-9 shrink-0 animate-pulse rounded-xl bg-[var(--cmd-palette-item-hover)] opacity-60" />
-                          <div className="h-3.5 w-2/3 animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-60" />
+                          <div className="h-3.5 w-2/3 animate-pulse rounded-full bg-[var(--cmd-palette-item-hover)] opacity-60" />
                         </div>
-                        <div className="h-3 w-full animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
-                        <div className="h-3 w-4/5 animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
-                        <div className="mt-auto h-3 w-1/3 animate-pulse rounded bg-[var(--cmd-palette-item-hover)] opacity-40" />
+                        <div className="h-3 w-full animate-pulse rounded-full bg-[var(--cmd-palette-item-hover)] opacity-40" />
+                        <div className="h-3 w-4/5 animate-pulse rounded-full bg-[var(--cmd-palette-item-hover)] opacity-40" />
+                        <div className="mt-auto h-3 w-1/3 animate-pulse rounded-full bg-[var(--cmd-palette-item-hover)] opacity-40" />
                       </div>
                     ))}
                   </div>
                 ) : marketError && catalogItems.length === 0 ? null : catalogItems.length === 0 ? (
-                  <div className="rounded-[12px] border-[0.5px] border-[var(--border-default)] px-4 py-5 text-13 leading-5 text-[var(--text-secondary)]">
+                  <div className="rounded-xl border-[0.5px] border-[var(--border-default)] px-4 py-5 text-13 leading-5 text-[var(--text-secondary)]">
                     {t('skillhub.home.catalogEmpty')}
                   </div>
                 ) : (
@@ -455,7 +472,7 @@ export function SkillhubHomeContent({
             {catalogTab === 'local' && (!normalizedQuery || visibleLocalCount > 0) ? (
               <section className="plugin-motion-page-section min-w-0">
                 {visibleLocalCount === 0 ? (
-                  <div className="rounded-[12px] border-[0.5px] border-[var(--border-default)] px-4 py-5 text-13 leading-5 text-[var(--text-secondary)]">
+                  <div className="rounded-xl border-[0.5px] border-[var(--border-default)] px-4 py-5 text-13 leading-5 text-[var(--text-secondary)]">
                     {bootstrapped ? t('skillhub.home.localEmpty') : t('skillhub.welcome.scanning')}
                   </div>
                 ) : (
@@ -484,7 +501,7 @@ export function SkillhubHomeContent({
             ) : null}
 
             {normalizedQuery && (catalogTab === 'local' || !marketLoading) && !hasSearchResults ? (
-              <div className="plugin-motion-page-section rounded-[12px] border-[0.5px] border-[var(--border-default)] px-4 py-8 text-center text-13 leading-5 text-[var(--text-secondary)]">
+              <div className="plugin-motion-page-section rounded-xl border-[0.5px] border-[var(--border-default)] px-4 py-8 text-center text-13 leading-5 text-[var(--text-secondary)]">
                 {t('skillhub.home.noSearchResults')}
               </div>
             ) : null}
@@ -499,7 +516,7 @@ export function SkillhubHomeContent({
           subtitleKey="skillhub.home.importPickerSubtitle"
           successToastKey="skillhub.home.importSuccess"
           failedToastKey="skillhub.home.importFailed"
-          runAction={async ({ installPath, force }) => {
+          runAction={async ({ installPath, destinationGrantToken, force }) => {
             if (!importGrantToken) {
               return {
                 success: false,
@@ -510,6 +527,7 @@ export function SkillhubHomeContent({
             return window.electronAPI.skillhub.importLocal({
               grantToken: importGrantToken,
               installPath,
+              destinationGrantToken,
               force,
             });
           }}
@@ -588,8 +606,8 @@ function LocalGroup({
               type="button"
               onClick={() => onOpen(s)}
               className={cn(
-                'group flex w-full items-start gap-3 rounded-[12px] border-[0.5px] border-[var(--border-default)] px-3 py-2.5 text-left',
-                'bg-[var(--surface-elevated)] shadow-[var(--plugin-card-shadow)]',
+                'group flex w-full items-start gap-3 rounded-xl border-[0.5px] border-[var(--border-default)] px-3 py-2.5 text-left',
+                'bg-[var(--surface-elevated)]',
                 'transition-[background-color,border-color,transform] duration-150 ease-out',
                 'hover:-translate-y-0.5 hover:border-[var(--text-tertiary)]',
                 'active:translate-y-0 active:scale-[0.992]',
@@ -599,7 +617,7 @@ function LocalGroup({
               {s.kind === 'skill' ? (
                 <SkillIcon />
               ) : (
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-[22%] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-[var(--plugin-card-shadow)]">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-[22%] border-[0.5px] border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-primary)]">
                   <Icon size={17} strokeWidth={1.75} />
                 </span>
               )}

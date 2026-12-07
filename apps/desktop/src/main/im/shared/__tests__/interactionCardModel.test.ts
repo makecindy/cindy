@@ -8,7 +8,8 @@
  * 对齐(渲染差异 —— 按钮文案来源、标题格式、省略号样式 —— 允许不同)。
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setMainLocale } from '../../../i18n.desktop';
 
 import { SESSION_PERMISSION_DESTINATION, type InteractionRequest } from '@cindy/maker-core';
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../../shared/providerShareCredentialConsent';
@@ -138,6 +139,11 @@ const PERMISSION_RICH: PermissionRequest = {
   displayName: '运行命令',
   description: '在工作目录执行 shell 命令',
 };
+
+
+// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
 
 describe('composeInteractionModel — v1 规则', () => {
   it('ask: 只取第一问, 至多 MAX_OPTIONS 个选项, multiSelect 降级单选', () => {
@@ -425,6 +431,31 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     ]);
   });
 
+  // PR #12731 (2026-11-25): the plugin install card carries the Host's source identity for controllers to
+  // verify. IM and official-hook cards show the repository but not the opaque sourceId in their parameter
+  // preview; the decision path keeps the original request.
+  it('插件安装确认卡的参数预览不显示来源标识', () => {
+    const request: PermissionRequest = {
+      kind: 'permission',
+      requestId: 'req-plugin-install',
+      toolName: 'cindy.plugin.install',
+      input: { ghost_id: 'weather', version: '1.0.0', operation: 'update', origin: 'custom-market',
+        source: { kind: 'git', repository: 'github.com/acme/plugins', sourceId: 'AbCdEfGhIjKlMnOpQrStUv' },
+        originSourceChanged: true },
+      description: 'v1.0.0 · From custom market Acme · Repository github.com/acme/plugins',
+      metadata: { hostOwnedConfirmation: 'plugin_install' },
+    };
+    const im = cards.buildPermissionCard(request);
+    const hook = composeInteractionCard(request);
+    for (const body of [im.body, hook?.card.body]) {
+      expect(body).toContain('github.com/acme/plugins');
+      expect(body).not.toContain('AbCdEfGhIjKlMnOpQrStUv');
+      // The source-change flag is an ordinary parameter and stays visible.
+      expect(body).toContain('originSourceChanged');
+    }
+    expect(request.input.source).toHaveProperty('sourceId');
+  });
+
   it('AI ask 的富卡片写明审阅原因，且只能允许这一次', () => {
     const request = {
       ...PERMISSION_RICH,
@@ -438,6 +469,18 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(hook?.card.body).toContain('自动审批需要你决定：');
     expect(hook?.card.buttons.map((b) => b.id)).toEqual(['perm:allow', 'perm:deny']);
     expect(hook?.decisions.has('perm:always')).toBe(false);
+  });
+
+  // PR #11758 / unit: a local executor fallback has no session grant. The existing
+  // auto-review and MCP App cases do not cover an ordinary request marked once-only.
+  it('offers only one approval for a local executor fallback in IM and Hook', () => {
+    const request: PermissionRequest = { ...PERMISSION_RICH, metadata: { permissionScope: 'once' } };
+    expect(cards.buildPermissionCard(request).buttons.map((button) => button.id))
+      .toEqual(['permission:allow:once', 'permission:deny']);
+    const hook = composeInteractionCard(request);
+    expect(hook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:deny']);
+    expect(hook?.decisions.has('perm:always')).toBe(false);
+    expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
   });
 
   it('安全默认: IM cancelPending 与 hook defaultDecision 同形(只有 reason 由渠道给)', async () => {
@@ -554,4 +597,13 @@ describe('多题/多选打勾卡(仅提供 ui.cards.ask.multi 的渠道, 目前�
     expect(optionButtons[0].label).toBe('1·A');
     expect(spec.body).not.toContain(ui.cards.ask.noOptionsHint);
   });
+});
+
+// unit: same page request must offer the same scope in IM and Desktop.
+// Minimum input is one permission with Main-owned once/session metadata.
+it.each(['once', 'session'])('IM page permission scope %s preserves the existing answer contract', scope => {
+  const request: PermissionRequest = { ...PERMISSION_RICH, metadata: { mcpApp: { scope } },
+    suggestions: scope === 'session' ? [{ destination: 'session' }] : undefined };
+  const card = cards.buildPermissionCard(request);
+  expect(card.buttons?.some(button => button.id === 'permission:allow:always')).toBe(scope === 'session');
 });

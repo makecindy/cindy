@@ -1,4 +1,14 @@
-import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { cachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
+import {
+  coerceCachedSession,
+  MAX_CACHED_DEVICES,
+  MAX_CACHED_SESSIONS_PER_DEVICE,
+  MAX_CACHED_TEXT_CHARS,
+  MAX_SESSION_LIST_BYTES,
+  SESSION_LIST_SHRINK_STEPS,
+  sessionListActivityTime,
+  truncateCachedText,
+} from '../../shared/mirrorCacheSessionList.js';
 /**
  * mirrorCacheStore —— 控制端「远程会话镜像」的本地冷缓存(落盘)。
  * ---------------------------------------------------------------------------
@@ -53,6 +63,7 @@ import {
   CLEARED_ANY,
   type ClearCounter,
 } from './mirrorCacheBarrier';
+import { shortDeviceRef } from '@cindy/device-link';
 import { createLogger } from '../logger';
 
 const log = createLogger('device-link:mirror-cache');
@@ -64,14 +75,13 @@ export const MAX_MESSAGE_FILE_BYTES = 512 * 1024;
 /** messages/ 目录的文件数与总字节上限,超限按 mtime LRU 逐出最旧。 */
 export const MAX_MESSAGE_FILES = 200;
 export const MAX_MESSAGE_DIR_BYTES = 64 * 1024 * 1024;
-/** 会话列表快照的上限:首屏只需要一两屏内容。 */
-export const MAX_CACHED_DEVICES = 8;
-export const MAX_CACHED_SESSIONS_PER_DEVICE = 100;
-export const MAX_SESSION_LIST_BYTES = 512 * 1024;
-/** 体积超限时逐级缩小每设备会话数(仿手机端 SHRINK_STEPS);最小档仍超则放弃写入。 */
-const SESSION_LIST_SHRINK_STEPS = [MAX_CACHED_SESSIONS_PER_DEVICE, 40, 15] as const;
-/** 长文本字段(标题 / 预览 / 路径)统一截断:列表行只显示一行。 */
-export const MAX_CACHED_TEXT_CHARS = 240;
+export {
+  coerceCachedSession,
+  MAX_CACHED_DEVICES,
+  MAX_CACHED_SESSIONS_PER_DEVICE,
+  MAX_CACHED_TEXT_CHARS,
+  MAX_SESSION_LIST_BYTES,
+};
 
 const MESSAGES_DIR = 'messages';
 /**
@@ -87,6 +97,7 @@ const SESSION_LIST_FILE = 'session-list.json';
 export interface CachedDeviceSessions {
   deviceId: string;
   deviceName: string;
+  projectAliases?: import('@cindy/maker-shared/project-alias-sync').CachedProjectAliases;
   sessions: Record<string, unknown>[];
 }
 
@@ -225,59 +236,6 @@ function messageOrderKey(message: Record<string, unknown>): number {
   return 0;
 }
 
-/**
- * 会话列表瘦身:只留列表渲染(标题 / 预览 / 时间 / 图标)、分组(workingDir / workspaceKind)
- * 与跳转(id)需要的字段白名单,长文本截断。
- * 刻意丢弃 live-only 字段(deviceLinkConnectionStatus / attached / 运行态)与大字段
- * (_count / extraDirs / token 统计):前者会画出假在线,后者列表行不消费。
- */
-const SESSION_FIELD_WHITELIST = [
-  'id',
-  'userId',
-  'title',
-  'workingDir',
-  'workspaceKind',
-  'worktreePath',
-  'model',
-  'effort',
-  'permissionMode',
-  'fastMode',
-  'status',
-  'agentKind',
-  'source',
-  'orcaRole',
-  'parentSessionId',
-  'pinnedAt',
-  'preview',
-  'userSendAt',
-  'lastActivityAt',
-  'createdAt',
-  'updatedAt',
-] as const;
-
-const TRUNCATED_TEXT_FIELDS = new Set<string>([
-  'title',
-  'preview',
-  'workingDir',
-  'worktreePath',
-  'model',
-]);
-
-export function coerceCachedSession(input: unknown): Record<string, unknown> | null {
-  if (!isRecord(input)) return null;
-  if (typeof input.id !== 'string' || !input.id) return null;
-  const status = input.status;
-  if (status !== 'active' && status !== 'archived') return null;
-  const out: Record<string, unknown> = {};
-  for (const key of SESSION_FIELD_WHITELIST) {
-    const value = input[key];
-    if (value === undefined) continue;
-    out[key] =
-      typeof value === 'string' && TRUNCATED_TEXT_FIELDS.has(key) ? truncateText(value) : value;
-  }
-  return out;
-}
-
 export function normalizeDeviceSessions(
   input: readonly unknown[],
   perDeviceLimit = MAX_CACHED_SESSIONS_PER_DEVICE,
@@ -294,38 +252,18 @@ export function normalizeDeviceSessions(
       if (session) byId.set(session.id as string, session);
     }
     const sessions = [...byId.values()]
-      .sort((a, b) => lastActivityTime(b) - lastActivityTime(a))
+      .sort((a, b) => sessionListActivityTime(b) - sessionListActivityTime(a))
       .slice(0, perDeviceLimit);
     if (sessions.length === 0) continue;
     const deviceName =
       typeof item.deviceName === 'string' && item.deviceName.trim()
-        ? truncateText(item.deviceName.trim())
+        ? truncateCachedText(item.deviceName.trim())
         : deviceId;
-    devices.push({ deviceId, deviceName, sessions });
+    devices.push({ deviceId, deviceName, sessions, projectAliases: cachedProjectAliases(item.projectAliases) });
   }
   return devices
-    .sort((a, b) => lastActivityTime(b.sessions[0]) - lastActivityTime(a.sessions[0]))
+    .sort((a, b) => sessionListActivityTime(b.sessions[0]) - sessionListActivityTime(a.sessions[0]))
     .slice(0, MAX_CACHED_DEVICES);
-}
-
-function lastActivityTime(session: Record<string, unknown> | undefined): number {
-  if (!session) return 0;
-  return (
-    parseTime(getSessionListActivityAt({ lastActivityAt: session.lastActivityAt, userSendAt: session.userSendAt, updatedAt: session.updatedAt })) || parseTime(session.createdAt)
-  );
-}
-
-function parseTime(value: unknown): number {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return 0;
-}
-
-function truncateText(value: string): string {
-  return value.length > MAX_CACHED_TEXT_CHARS ? value.slice(0, MAX_CACHED_TEXT_CHARS) : value;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -814,7 +752,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
     // 收尾的二次扫描兜住"扫完才冒出来"的文件。
     return withCacheLock(rootAtStart, async (lockHeld) => {
       if (!lockHeld) {
-        log.warn(`mirror cache: clearing ${id.slice(0, 8)} without cross-process lock`);
+        log.warn(`mirror cache: clearing ${shortDeviceRef(id)} without cross-process lock`);
       }
       const epochAll = purgeAllEpoch;
       const dir = path.join(rootAtStart, MESSAGES_DIR);
@@ -839,7 +777,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       try {
         await markClearPending(rootAtStart, deviceClearKey(id));
       } catch (err) {
-        log.error(`mirror cache: failed to mark clear pending for ${id.slice(0, 8)}`, err);
+        log.error(`mirror cache: failed to mark clear pending for ${shortDeviceRef(id)}`, err);
         throw new MirrorCachePurgeError(
           rootAtStart,
           [rootAtStart],
@@ -852,7 +790,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
         await bumpClearCounters(rootAtStart, id);
       } catch (err) {
         barrierPersisted = false;
-        log.error(`mirror cache: failed to persist clear intent for ${id.slice(0, 8)}`, err);
+        log.error(`mirror cache: failed to persist clear intent for ${shortDeviceRef(id)}`, err);
         stuck.push(rootAtStart);
         stuckBarriers.push(deviceClearKey(id), CLEARED_ANY);
       }
@@ -932,7 +870,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       try {
         await bumpClearCounters(rootAtStart, id);
       } catch (err) {
-        log.error(`mirror cache: failed to persist clear barrier for ${id.slice(0, 8)}`, err);
+        log.error(`mirror cache: failed to persist clear barrier for ${shortDeviceRef(id)}`, err);
         if (barrierPersisted) {
           stuck.push(rootAtStart);
           stuckBarriers.push(deviceClearKey(id), CLEARED_ANY);
@@ -964,7 +902,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       }
       // 确认清完了才撤墓碑。撤不掉不致命(只是这台设备的缓存读继续被挡)。
       await clearPendingMark(rootAtStart, deviceClearKey(id)).catch((err: unknown) => {
-        log.warn(`mirror cache: failed to drop pending clear mark for ${id.slice(0, 8)}`, err);
+        log.warn(`mirror cache: failed to drop pending clear mark for ${shortDeviceRef(id)}`, err);
       });
     });
   }

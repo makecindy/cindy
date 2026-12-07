@@ -1,13 +1,15 @@
-import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
+import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import { groupAutomationListItems, isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
   activeContentFilterCount,
   DAY_MS,
   HOME_DIALOGUE_FILTER_KEY,
+  isTaskCreatedSession,
   LAST_ACTIVITY_DAYS,
+  matchesVendorFilter,
   projectFilterIncludes,
   type HomeContentFilters,
-  type HomeVendorFilter,
 } from './homeDisplaySettings';
 import { activityMsFromIso } from './homeListPriority';
 import type { MobileHomePresentation } from './mobileHome';
@@ -17,7 +19,28 @@ import {
   type RemoteSessionListItem,
 } from './sessionList';
 
-// 首页「筛选」(项目 / Harness / 最近活跃)作用到展示模型。与 homeDisplaySettings 分开:
+type HomeTaskFilterRow = Pick<RemoteSessionListItem, 'session' | 'lastActivityAt'>;
+
+/** One row predicate for regular Home rows, shared rows, and the Live Activity. */
+export function createHomeTaskContentPredicate(filters: HomeContentFilters, nowMs: number) {
+  const cutoff = filters.lastActivity === 'all'
+    ? null
+    : nowMs - LAST_ACTIVITY_DAYS[filters.lastActivity] * DAY_MS;
+  return ({ session, lastActivityAt }: HomeTaskFilterRow, teammateKey: () => string | undefined) => {
+    if (filters.hideAutomations && isAutomationHiddenSidebarSession(session)) return false;
+    if (filters.hideIm && isImSidebarSession(session)) return false;
+    if (filters.hideTaskCreated && isTaskCreatedSession(session)) return false;
+    if (filters.teammates === 'none') {
+      if (teammateKey()) return false;
+    } else if (filters.teammates && filters.teammates !== 'all'
+      && !filters.teammates.includes(teammateKey() ?? '')) return false;
+    if (!matchesPluginSessionSource(session, filters.plugins)) return false;
+    if (!matchesVendorFilter(session, filters.vendor)) return false;
+    return cutoff === null || activityMsFromIso(lastActivityAt) >= cutoff;
+  };
+}
+
+// 首页「筛选」(项目 / 伙伴 / Harness / 最近活跃)作用到展示模型。与 homeDisplaySettings 分开:
 // 自动化组部分命中时要重新折叠并本地化,依赖 i18n;设置本身的纯逻辑不应带上这条依赖。
 
 /**
@@ -29,15 +52,17 @@ export function createHomeContentFilter(
   filters: HomeContentFilters,
   nowMs: number,
 ): ((item: RemoteSessionListItem) => RemoteSessionListItem | null) | null {
-  if (filters.vendor === 'all' && filters.lastActivity === 'all') return null;
-  const cutoff = filters.lastActivity === 'all'
-    ? null
-    : nowMs - LAST_ACTIVITY_DAYS[filters.lastActivity] * DAY_MS;
-  const keep = (item: RemoteSessionListItem): boolean => {
-    if (filters.vendor !== 'all' && sessionVendor(item) !== filters.vendor) return false;
-    if (cutoff !== null && activityMsFromIso(item.lastActivityAt) < cutoff) return false;
-    return true;
-  };
+  if (
+    !filters.hideAutomations
+    && !filters.hideIm
+    && !filters.hideTaskCreated
+    && (filters.vendor === 'all' || filters.vendor.length === 0)
+    && filters.lastActivity === 'all'
+    && (!filters.teammates || filters.teammates === 'all')
+    && (!filters.plugins || filters.plugins === 'all')
+  ) return null;
+  const matches = createHomeTaskContentPredicate(filters, nowMs);
+  const keep = (item: RemoteSessionListItem) => matches(item, () => filters.teammateKey?.(item));
   let translate: ReturnType<typeof createSessionListTranslator> | null = null;
   return (item) => {
     const group = item.automationGroup;
@@ -75,7 +100,7 @@ function filterItems(
 /**
  * 按筛选收窄首页展示模型。与桌面侧栏一致(设计文档 §3.3,2026-08-12 用户重申):
  * **筛选一律不作用于置顶区**——置顶是「我要一直看见它」,被筛掉会让人以为置顶丢了。
- * 项目筛选作用于项目组与对话;Harness / 最近活跃作用于项目组与对话里的任务。
+ * 项目筛选作用于项目组与对话;伙伴 / Harness / 最近活跃作用于项目组与对话里的任务。
  * 筛完为空的项目组整组隐藏。共享任务分组见 filterSharedHomeRows。
  */
 export function applyHomeContentFilters(
@@ -116,14 +141,9 @@ export function filterSharedHomeRows<Row extends { item?: RemoteSessionListItem 
   const filter = createHomeContentFilter(filters, nowMs);
   if (!filter) return rows;
   return rows.flatMap((row) => {
-    if (!row.item) return [row];
+    if (!row.item) return Array.isArray(filters.teammates) ? [] : [row];
     const item = filter(row.item);
     if (!item) return [];
     return [item === row.item ? row : { ...row, item }];
   });
-}
-
-function sessionVendor(item: RemoteSessionListItem): HomeVendorFilter {
-  const kind = (item.session as { agentKind?: unknown }).agentKind;
-  return kind === 'codex' || kind === 'pi' ? kind : 'cc';
 }

@@ -1,17 +1,33 @@
-import { deviceDisplayName } from '@/device-link/deviceName';
-import { foldDesktopLayout, foldDesktopRegion } from "./foldDesktopLayout";
+import { RemoteKeyboardLayout, useRemoteKeyboardMotion } from "./RemoteKeyboardLayout";
+import { deviceDisplayName } from "@/device-link/deviceName";
+import {
+  foldDesktopHardware,
+  foldDesktopLayout,
+  foldDesktopRegion,
+} from "./foldDesktopLayout";
 import { useAdaptiveWindow } from "@/platform/AdaptiveWindowContext";
 import { controlRegion } from "@/platform/windowGeometry";
+import { FoldDesktopKeyboard } from "./FoldDesktopKeyboard";
+import { RemoteKeySurface, type SystemKeyAction } from "./RemoteKeySurface";
+import {
+  AllWindowsIcon,
+  OmarchyMenuIcon,
+  PostureClosedIcon,
+  PostureFlatIcon,
+  PostureOpenIcon,
+  ShowDesktopIcon,
+  WorkspaceLeftIcon,
+  WorkspaceRightIcon,
+} from "./RemoteDesktopIcons";
 import { FoldTouchpad } from "./FoldTouchpad";
 import {
   FoldDesktopBezel,
   FoldDesktopDeck,
-  FoldDesktopKeycap,
   FoldDesktopSkinSwitch,
   retroDesktopViewport,
   foldDesktopSkinColors,
-  type FoldDesktopSkin,
 } from "./FoldDesktopSkin";
+import { useFoldSkinPreference } from "./useFoldSkinPreference";
 import {
   useCallback,
   useMemo,
@@ -27,7 +43,6 @@ import {
   Dimensions,
   StatusBar,
   Keyboard,
-  KeyboardAvoidingView,
   type KeyboardEvent,
   Platform,
   Pressable,
@@ -37,7 +52,16 @@ import {
   useWindowDimensions,
 } from "react-native";
 import Animated from "react-native-reanimated";
-import { Monitor } from "lucide-react-native";
+import {
+  ChevronDown,
+  Keyboard as KeyboardIcon,
+  Languages,
+  LayoutGrid,
+  Monitor,
+  Smartphone,
+  Search,
+  type LucideIcon,
+} from "lucide-react-native";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
 import { motionDuration } from "@/theme/tokens";
 import {
@@ -55,9 +79,7 @@ import { transferClipboardContent } from "./clipboardTransfer";
 import * as Clipboard from "expo-clipboard";
 import { RemoteDesktopClipboardButton } from "./RemoteDesktopClipboardButton";
 import { RemoteDesktopMouseControls } from "./RemoteDesktopMouseControls";
-import { RemoteDesktopPanelButton } from "./RemoteDesktopPanelButton";
 import { useTranslation } from "react-i18next";
-import SegmentedControl from "@expo/ui/community/segmented-control";
 import {
   RemoteDesktopViewerSession,
   REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS,
@@ -74,30 +96,33 @@ import {
   isDesktopInput,
   type DesktopInput,
   type RemoteDesktopCapabilities,
+  type RemoteDesktopConnectionRoute,
   type RemoteDesktopLease,
   type RemoteDesktopRequest,
   type RemoteDesktopVideoSettings,
   type RemoteDesktopDisplayMode,
   isRemoteDesktopChannelRequest,
   parseRemoteDesktopChannelReply,
-  REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
+  remoteDesktopChannelTimeoutMs,
 } from "@cindy/device-link";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { BACKGROUND_TRANSITION_TIMEOUT_MS } from "@/device-link/backgroundConnection";
 import { useAuth } from "@/auth/AuthContext";
 import { DEVICE_LINK_API_BASE_URL } from "@/config/env";
 import {
-  REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
-  resolveDesktopIceServers,
+  remoteDesktopVideoIcePath,
+  resolveDesktopVideoIceConfig,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
+import { ErrorNotice } from "@/components/ErrorNotice";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { useScreenEdgePadding } from "@/components/screenEdgeInsets";
 import { goBackGuarded } from "@/utils/backGuard";
 import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
 import {
   RTC_DIAGNOSTIC_REVISION,
+  createRtcDiagnosticThrottle,
   rtcDiagnosticSummary,
 } from "./rtcDiagnostics";
 import {
@@ -124,15 +149,21 @@ import { useMouseButtonsPreference } from "./useMouseButtonsPreference";
 import { useInputModePreference } from "./useInputModePreference";
 import { useAutoUnlockSettings } from "./useAutoUnlockSettings";
 import { supportsAutoUnlock } from "./autoUnlockSupport";
-import { useLockOnExitPreference } from "./useLockOnExitPreference";
+import {
+  useLockOnExitPreference,
+  useIdleTimeoutPreference,
+} from "./useLockOnExitPreference";
 import { useRemoteDesktopSafety } from "./useRemoteDesktopSafety";
 import { useVideoSettingsPreference } from "./useVideoSettingsPreference";
+import { useConnectionRoutePreference } from "./useConnectionRoutePreference";
 import { usePictureInPicturePreference } from "./usePictureInPicturePreference";
+import { LiveScreenSettings } from "./LiveScreenSettings";
 import { PermissionGuide } from "./PermissionGuide";
 import { navigationChrome } from "@/theme/tokens";
 import { RemoteDesktopBackButton } from "./RemoteDesktopBackButton";
 import { RemoteDesktopWindows } from "./RemoteDesktopWindows";
 import { RemoteDesktopNetworkStatus } from "./RemoteDesktopNetworkStatus";
+import { readVideoReceiveQuality } from "@cindy/maker-shared/remote-desktop-quality";
 import type { DesktopNetworkStats } from "./networkStats";
 import {
   findRememberedMode,
@@ -147,6 +178,19 @@ import {
   RemoteDesktopPanel,
   RemoteDesktopToolbar,
 } from "./RemoteDesktopChrome";
+import type { RemoteDesktopDeviceButton } from "./RemoteDesktopChrome";
+import {
+  LIVE_SCREEN_ICONS,
+  LIVE_SCREEN_NOT_IN_MENU,
+  LIVE_SCREEN_POSTURES,
+  LIVE_SCREEN_TOOLBAR_BUTTONS,
+  parseLiveScreenParam,
+} from "./liveScreen";
+import {
+  LiveScreenControls,
+  type LiveScreenAction,
+  type LiveScreenPicture,
+} from "./LiveScreenControls";
 
 type Mode = "pointer" | "touch" | "pan";
 /** How a data-channel request ended; "relay" means it was never executed. */
@@ -154,34 +198,13 @@ type ChannelOutcome =
   | { kind: "result"; value: unknown }
   | { kind: "relay" }
   | { kind: "error"; code: string };
-const MODIFIERS = ["ControlLeft", "ShiftLeft", "AltLeft", "MetaLeft"];
-const KEY_PAGES = [
-  [
-    [
-      "Minus",
-      "Equal",
-      "BracketLeft",
-      "BracketRight",
-      "Backslash",
-      "Semicolon",
-      "Quote",
-      "Comma",
-      "Period",
-      "Slash",
-    ],
-    [..."1234567890"].map((key) => `Digit${key}`),
-    [..."QWERTYUIOP"].map((key) => `Key${key}`),
-    [..."ASDFGHJKL"].map((key) => `Key${key}`).concat("Backspace"),
-    [..."ZXCVBNM"].map((key) => `Key${key}`).concat("Space", "Enter"),
-  ],
-  [
-    ["Escape", "Tab", "Backquote", "Insert", "Home", "PageUp"],
-    ["F1", "F2", "F3", "Delete", "End", "PageDown"],
-    ["F4", "F5", "F6", "Backspace", "Space", "Enter"],
-    ["F7", "F8", "F9", null, "ArrowUp", null],
-    ["F10", "F11", "F12", "ArrowLeft", "ArrowDown", "ArrowRight"],
-  ],
-];
+const KEY_BAR_HEIGHT = 44;
+/** The desktop viewer's posture glyphs, by the plugin's button id. */
+const POSTURE_ICONS: Record<string, LucideIcon> = {
+  "posture-closed": PostureClosedIcon,
+  "posture-open": PostureOpenIcon,
+  "posture-flat": PostureFlatIcon,
+};
 const LABELS: Record<string, string> = {
   Minus: "− _",
   Equal: "= +",
@@ -213,13 +236,18 @@ export default function RemoteDesktopScreen() {
     deviceId: rawId,
     deviceName: rawName,
     handoff: rawHandoff,
+    liveScreen: rawScreen,
   } = useLocalSearchParams<{
     deviceId: string;
     deviceName?: string;
     handoff?: string;
+    liveScreen?: string;
   }>();
   const deviceId = typeof rawId === "string" ? rawId : "";
-  const deviceName = deviceDisplayName(deviceId, typeof rawName === "string" ? rawName : undefined);
+  const deviceName = deviceDisplayName(
+    deviceId,
+    typeof rawName === "string" ? rawName : undefined,
+  );
   const handoff =
     typeof rawHandoff === "string" && rawHandoff ? rawHandoff : undefined;
   const router = useRouter();
@@ -237,6 +265,7 @@ export default function RemoteDesktopScreen() {
         deviceId={deviceId}
         deviceName={deviceName}
         handoff={handoff}
+        screen={typeof rawScreen === "string" ? rawScreen : undefined}
         focused={focused}
         onBack={() => goBackGuarded(router)}
       />
@@ -248,6 +277,7 @@ export function RemoteDesktopSession({
   deviceId,
   deviceName,
   handoff,
+  screen: screenParam,
   focused,
   onBack,
   onRestore,
@@ -258,6 +288,8 @@ export function RemoteDesktopSession({
   deviceName: string;
   /** 代输入 live view: only the window this waiting request is about (the host picks it). */
   handoff?: string;
+  /** A plugin live screen (`plugin|id`) from the host's list, such as a simulator. */
+  screen?: string;
   focused: boolean;
   onBack(): void;
   onRestore?(): void;
@@ -265,6 +297,9 @@ export function RemoteDesktopSession({
   onEnded?(): void;
 }) {
   const auth = useAuth();
+  const screenTarget = parseLiveScreenParam(screenParam);
+  const screenPlugin = screenTarget?.plugin;
+  const screenId = screenTarget?.id;
   const navigation = useRef({ onBack, onRestore, onVisibility, onEnded });
   navigation.current = { onBack, onRestore, onVisibility, onEnded };
   const focusedRef = useRef(focused);
@@ -287,6 +322,10 @@ export function RemoteDesktopSession({
   const unlockAttempt = useRef<Promise<void>>(Promise.resolve());
   // A remembered fitted size waiting for this lease's viewport measurement.
   const rememberedFit = useRef<{ lease: string; edge: number } | null>(null);
+  // Long edge of the size the phone last asked for. Rotation, folding and
+  // appearance changes only re-derive the ratio, so a smaller or larger
+  // choice from the resolution settings survives them.
+  const fitEdge = useRef<number | null>(null);
   // The computer's own system mode for a lease, read before this phone changes
   // it. Choosing it again forgets the remembered resolution.
   const hostMode = useRef<{ lease: string; modeId?: string } | null>(null);
@@ -307,6 +346,10 @@ export function RemoteDesktopSession({
   );
   const [lockOnExit, setLockOnExit, lockOnExitLoaded] =
     useLockOnExitPreference(deviceId);
+  const [idleTimeoutMinutes, setIdleTimeoutMinutes, idleTimeoutLoaded] =
+    useIdleTimeoutPreference(deviceId);
+  const idleTimeoutPolicy = useRef(idleTimeoutMinutes);
+  idleTimeoutPolicy.current = idleTimeoutMinutes;
   const exitLock = useRef(false);
   const leaving = useRef(false);
   const [isLeaving, setIsLeaving] = useState(false);
@@ -399,6 +442,9 @@ export function RemoteDesktopSession({
     delay: 1000,
     displayId: undefined as string | undefined,
     resuming: false,
+    // The user returned after this viewer released its lease (foreground or
+    // screen focus). Cleared once a lease starts; network retries never set it.
+    returned: false,
   });
   const generation = useRef(0);
   const timing = useRef<ReturnType<typeof connectionDiagnostics> | null>(null);
@@ -407,6 +453,7 @@ export function RemoteDesktopSession({
   const ready = useRef(false);
   const streaming = useRef(false);
   const mediaAttempt = useRef<string | null>(null);
+  const rtcDiagnosticThrottle = useRef(createRtcDiagnosticThrottle());
   const receiveWindow = useRef({
     since: Date.now(),
     bytes: 0,
@@ -418,6 +465,12 @@ export function RemoteDesktopSession({
   const unlockFrame = useRef<((presented: boolean) => void) | null>(null);
   const inputBusy = useRef<{ lease: string } | null>(null);
   const [lease, setLease] = useState<RemoteDesktopLease | null>(null);
+  // What a device screen actually shows now, as its host last reported it.
+  const [deviceShape, setDeviceShape] = useState<{
+    lease: string;
+    width: number;
+    height: number;
+  } | null>(null);
   const [windowsOpen, setWindowsOpen] = useState(false);
   useEffect(() => {
     setWindowsOpen(false);
@@ -432,6 +485,9 @@ export function RemoteDesktopSession({
   const windowSizeRef = useRef(windowSize);
   windowSizeRef.current = windowSize;
   const viewportGeneration = useRef(0);
+  // Last attempted viewport, independent of the host's (possibly HiDPI) size.
+  // A failed adjustment waits for a new viewport instead of retrying in a loop.
+  const fittedViewport = useRef({ width: 0, height: 0 });
   const matchesViewer = (
     display: { width: number; height: number },
     width: number,
@@ -440,12 +496,6 @@ export function RemoteDesktopSession({
     width > 0 &&
     height > 0 &&
     Math.abs(display.width / display.height - width / height) < 0.003;
-  const viewerDisplayMatched = Boolean(
-    fittedDisplay &&
-    caps?.viewerDisplayRestore &&
-    lease &&
-    matchesViewer(fittedDisplay, viewerViewport.width, viewerViewport.height),
-  );
   exitLock.current =
     lockOnExitLoaded && lockOnExit && caps?.lockOnExit === true;
   const exitLockPolicy = useRef(false);
@@ -483,12 +533,19 @@ export function RemoteDesktopSession({
     return () => clearTimeout(timer);
   }, [frameReady, showConnectionStatus, deviceId]);
   const connectionLabel = t(
-    showExitLockStatus
+    showExitLockStatus && caps?.exitProtection !== "privacy-screen"
       ? "remoteDesktop.lockingOnExit"
+      : showExitLockStatus
+        ? "remoteDesktop.protectingOnExit"
       : recovery.current.at || status === "reconnecting"
-        ? "remoteDesktop.reconnecting"
-        : "remoteDesktop.connecting",
+        ? screenPlugin
+          ? "remoteDesktop.liveScreenReconnecting"
+          : "remoteDesktop.reconnecting"
+        : screenPlugin
+          ? "remoteDesktop.liveScreenConnecting"
+          : "remoteDesktop.connecting",
   );
+  const ConnectionIcon = screenPlugin ? Smartphone : Monitor;
   const [busy, setBusy] = useState(false);
   const [inputMode, setInputMode] = useInputModePreference();
   const inputModeRef = useRef(inputMode);
@@ -499,23 +556,39 @@ export function RemoteDesktopSession({
   const [controlPage, setControlPage] = useState<
     "controls" | "display" | "security"
   >("controls");
+  const unlockNotice =
+    lease &&
+    security.notice &&
+    !showConnectionStatus &&
+    !showExitLockStatus &&
+    !(operations && controlPage === "security")
+      ? security.notice
+      : null;
   const [toolbarSize, setToolbarSize] = useState({ width: 0, height: 0 });
   const [videoSettings, setVideoSettings, videoPreferencesLoaded] =
     useVideoSettingsPreference();
   const videoSettingsRef = useRef(videoSettings);
   videoSettingsRef.current = videoSettings;
+  const [connectionRoute, setConnectionRoute, connectionRouteLoaded] =
+    useConnectionRoutePreference(deviceId);
+  const connectionRouteRef = useRef(connectionRoute);
+  connectionRouteRef.current = connectionRoute;
+  const [turnAvailable, setTurnAvailable] = useState<boolean | null>(null);
   const audioUnavailable = useRef(false);
   const [settingNotice, setSettingNotice] = useState<string | null>(null);
   const [settingBusy, setSettingBusy] = useState(false);
   const settingInFlight = useRef(false);
   const pendingMediaOffers = useRef(new Map<RemoteDesktopLease, number>());
   const pendingVideoSettings = useRef<RemoteDesktopLease | null>(null);
+  const pendingRouteChange = useRef<RemoteDesktopLease | null>(null);
   const [settingsRevision, setSettingsRevision] = useState(0);
   const applyPendingVideoSettings = useRef<() => void>(() => {});
   const [canPip, setCanPip] = useState(false);
   const presentation = useRef(false);
   const actualPresentation = useRef(false);
-  const [pipEnabled, setPipEnabled] = usePictureInPicturePreference();
+  const [pipEnabled, setPipEnabled] = usePictureInPicturePreference(
+    screenPlugin ? "liveScreen" : "desktop",
+  );
   const pipEnabledRef = useRef(pipEnabled);
   pipEnabledRef.current = pipEnabled;
   const pipPrepared = useRef(false);
@@ -531,6 +604,9 @@ export function RemoteDesktopSession({
   const [keyboard, setKeyboard] = useState(false);
   const [fullKeys, setFullKeys] = useState(false);
   const [keyboardFocusRequest, setKeyboardFocusRequest] = useState(0);
+  const [fieldTap, setFieldTap] = useState<{ lease: string; sequence: number } | null>(null);
+  const fullKeysRef = useRef(fullKeys);
+  fullKeysRef.current = fullKeys;
   const [nativeKeyboard, setNativeKeyboard] = useState(false);
   const [nativeKeyboardHeight, setNativeKeyboardHeight] = useState(0);
   const [keyboardPanelHeight, setKeyboardPanelHeight] = useState(0);
@@ -559,53 +635,72 @@ export function RemoteDesktopSession({
   // flow layout; only iOS needs an offset above the native keyboard.
   const landscapeKeyboardOverlay =
     landscape && (Platform.OS === "ios" || fullKeys);
+  // Going to the phone's keyboard, iOS keeps the keys until it has risen over
+  // them, so neither the bar nor the desktop moves during the swap.
+  const [awaitingSystemKeyboard, setAwaitingSystemKeyboard] = useState(false);
+  const panelKeys = fullKeys || awaitingSystemKeyboard;
+  useEffect(() => {
+    if (!awaitingSystemKeyboard) return;
+    // A hardware keyboard means the phone's never rises.
+    const timer = setTimeout(() => setAwaitingSystemKeyboard(false), 800);
+    return () => clearTimeout(timer);
+  }, [awaitingSystemKeyboard]);
   const keyboardBottom =
-    Platform.OS === "ios" && keyboard && !fullKeys ? nativeKeyboardHeight : 0;
+    Platform.OS === "ios" && keyboard && !panelKeys ? nativeKeyboardHeight : 0;
+  // The keys take the phone keyboard's last height in this orientation, for the same reason.
+  const systemKeyboardHeight = useRef({ portrait: 0, landscape: 0 });
   const foldLayout = foldDesktopLayout(
     geometry,
     keyboardBottom,
     keyboardPanelHeight,
     keyboard,
   );
-  const [foldSkin, setFoldSkin] = useState<FoldDesktopSkin>("macii");
-  const foldSkinAvailable = Platform.OS === "ios" && Boolean(foldLayout);
+  const [foldSkin, setFoldSkin] = useFoldSkinPreference();
+  const foldSkinAvailable = Boolean(foldLayout);
   const retroDesktop =
     foldSkinAvailable &&
     foldSkin !== "modern" &&
+    foldSkin !== "keyboard" &&
     frameReady &&
     !keyboard &&
+    (!operations || Boolean(fittedDisplay));
+  const keyboardDeck =
+    foldSkinAvailable &&
+    foldSkin === "keyboard" &&
+    frameReady &&
+    focused &&
+    !keyboard &&
     !operations;
+  // The deck replaces the toolbar and, like hardware skins, covers the lower
+  // half up to the seam; only its interactive content stays in the safe region.
+  const physicalDeck = retroDesktop || keyboardDeck;
   const viewerColors = retroDesktop ? darkColors : colors;
   // Artwork covers both physical halves, including the division and system
   // reservations. Only interactive content is constrained to the safe regions.
-  const foldSeam = tableRegion
-    ? (tableRegion.first.y + tableRegion.first.height + tableRegion.second.y) /
-      2
-    : 0;
-  const hardwareMedia = { x: 0, y: 0, width: geometry.width, height: foldSeam };
-  const hardwareControls = {
-    x: 0,
-    y: foldSeam,
-    width: geometry.width,
-    height: geometry.height - foldSeam,
-  };
+  const { media: hardwareMedia, controls: hardwareControls } =
+    foldDesktopHardware(geometry);
   const retroViewport =
     retroDesktop && foldLayout
       ? retroDesktopViewport(
-          hardwareMedia,
+          foldSkin === "macbook"
+            ? {
+                ...hardwareMedia,
+                // Keep the display flush at the top; the physical fold band
+                // belongs to the silver case rather than the video surface.
+                height: foldLayout.media.y + foldLayout.media.height,
+              }
+            : hardwareMedia,
           foldSkin,
           foldLayout.media,
-          lease && lease.display.height > 0
+          // While fitting, the glass opening determines the host resolution.
+          // Feeding the old host ratio back here would lock in its portrait shape.
+          !fittedDisplay && lease && lease.display.height > 0
             ? lease.display.width / lease.display.height
             : undefined,
         )
       : null;
   const fullScreenFoldBackground = Boolean(foldLayout);
   const foldControls = foldLayout?.controls ?? controlRegion(geometry);
-  const heldKeys = useRef(new Map<string, string[]>());
-  const [keyPage, setKeyPage] = useState(0);
-  const [comboMode, setComboMode] = useState(true);
-  const [modifiers, setModifiers] = useState<string[]>([]);
   const send = useCallback((message: object) => {
     const command = message as Record<string, unknown>;
     // Every control handoff retires the parent batch together with the viewer
@@ -614,7 +709,8 @@ export function RemoteDesktopSession({
       inputBusy.current = null;
     const owner = active.current;
     const attempt = command.attemptId ?? mediaAttempt.current;
-    webview.current?.postMessage(JSON.stringify(message));
+    if (!NativeRemoteDesktopView || command.type !== "iceConfig")
+      webview.current?.postMessage(JSON.stringify(message));
     if (
       NativeRemoteDesktopView &&
       nativeMediaCommands.has(String(command.type))
@@ -692,6 +788,16 @@ export function RemoteDesktopSession({
     >(),
   );
   const channelRequestId = useRef(0);
+  const canRetainMedia = useCallback(
+    () => Boolean(
+      active.current &&
+      streaming.current &&
+      capsRef.current?.deviceId === deviceId &&
+      capsRef.current.value.channelRequests === true &&
+      capsRef.current.value.signalingContinuity === true
+    ),
+    [deviceId],
+  );
   // Requests ride the media peer. Once it is gone their outcome is unknown, so
   // settle them now instead of waiting out the timeout or replaying on the relay.
   const abandonChannelRequests = useCallback(() => {
@@ -702,10 +808,12 @@ export function RemoteDesktopSession({
     (message: RemoteDesktopRequest & { lease: string }, preSend?: () => void) =>
       new Promise<ChannelOutcome>((resolve) => {
         preSend?.();
+        const owner = active.current;
+        const attempt = mediaAttempt.current;
         const id = `${Date.now().toString(36)}-${++channelRequestId.current}`;
         const timer = setTimeout(
           () => settle({ kind: "error", code: "INVOKE_TIMEOUT" }),
-          REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
+          remoteDesktopChannelTimeoutMs(message),
         );
         const settle = (outcome: ChannelOutcome) => {
           if (channelRequests.current.get(id)?.settle !== settle) return;
@@ -715,6 +823,10 @@ export function RemoteDesktopSession({
         };
         channelRequests.current.set(id, { op: message.op, settle });
         const viaWebView = () => {
+          if (active.current !== owner || mediaAttempt.current !== attempt) {
+            settle({ kind: "error", code: "INVOKE_TIMEOUT" });
+            return;
+          }
           // The viewer answers with channelRequestState / channelReply.
           send({ type: "channelRequest", id, request: message });
         };
@@ -736,7 +848,14 @@ export function RemoteDesktopSession({
   const request = useCallback(
     async <T,>(message: RemoteDesktopRequest, preSend?: () => void) => {
       if (message.op === "start" || message.op === "heartbeat")
-        message = { ...message, lockOnExit: exitLockPolicy.current };
+        message = {
+          ...message,
+          lockOnExit: exitLockPolicy.current,
+          ...(capsRef.current?.deviceId === deviceId &&
+          capsRef.current.value.idleLock
+            ? { idleTimeoutMinutes: idleTimeoutPolicy.current }
+            : {}),
+        };
       const relay = () =>
         linkRef.current.invoke<T>(deviceId, REMOTE_DESKTOP_CHANNEL, [message], {
           preSend,
@@ -748,6 +867,7 @@ export function RemoteDesktopSession({
         !streaming.current ||
         hostCaps?.deviceId !== deviceId ||
         hostCaps.value.channelRequests !== true ||
+        (message.op === "heartbeat" && hostCaps.value.signalingContinuity !== true) ||
         !("lease" in message) ||
         message.lease !== lease.lease ||
         !isRemoteDesktopChannelRequest(message)
@@ -760,6 +880,32 @@ export function RemoteDesktopSession({
     },
     [deviceId, sendOverChannel],
   );
+  useEffect(() => {
+    if (!fieldTap) return;
+    const current = active.current;
+    if (!current || fieldTap.lease !== current.lease || !caps?.editableClick || !canInput ||
+        !focused || appState !== "active" || operations || keyboard || handoff || screenPlugin) {
+      setFieldTap(null);
+      return;
+    }
+    let valid = true;
+    // Let the click take focus and coalesce a double tap before consulting AX.
+    const timer = setTimeout(() => {
+      void request<{ editable: boolean }>({ op: "editableClick", ...fieldTap })
+        .then((result) => {
+          if (valid && result?.editable === true && active.current === current &&
+              current.controlling && !viewOnlyRef.current && focusedRef.current &&
+              AppState.currentState === "active") {
+            setFullKeys(false);
+            setKeyboard(true);
+          }
+        })
+        .catch(() => {}) // Optional hint. A failed read must never interrupt control.
+        .finally(() => { if (valid) setFieldTap(null); });
+    }, 90);
+    return () => { valid = false; clearTimeout(timer); };
+  }, [fieldTap, caps?.editableClick, canInput, focused, appState, operations, keyboard,
+      handoff, screenPlugin, request, lease?.lease]);
   const viewerSession = useMemo(
     () => ({ current: new RemoteDesktopViewerSession(request) }),
     [request],
@@ -775,12 +921,19 @@ export function RemoteDesktopSession({
         // Local preference remains saved; the regular heartbeat retries sync.
       });
   };
+  const updateIdleTimeout = (minutes: number) => {
+    setIdleTimeoutMinutes(minutes);
+    idleTimeoutPolicy.current = minutes;
+    const current = active.current;
+    if (current)
+      void request({ op: "heartbeat", lease: current.lease }).catch(() => {});
+  };
   const authRef = useRef(auth);
   authRef.current = auth;
-  const loadIceServers = (attemptId: string) =>
-    resolveDesktopIceServers(
+  const loadIceConfig = (attemptId: string) =>
+    resolveDesktopVideoIceConfig(
       () =>
-        authRef.current.apiFetch(REMOTE_DESKTOP_ICE_CONFIG_PATH, {
+        authRef.current.apiFetch(remoteDesktopVideoIcePath(deviceId), {
           baseUrl: DEVICE_LINK_API_BASE_URL,
           timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
           cache: "no-store",
@@ -796,8 +949,17 @@ export function RemoteDesktopSession({
   // next media attempt does not wait for the server after it. One-shot.
   const icePrefetch = useRef<{
     at: number;
-    servers: ReturnType<typeof resolveDesktopIceServers>;
+    owner: string;
+    peer: string;
+    config: ReturnType<typeof resolveDesktopVideoIceConfig>;
   } | null>(null);
+  const prefetchIce = (lease: string, source: "connect" | "display") => {
+    if (connectionRouteRef.current === "direct") return;
+    const previous = icePrefetch.current;
+    if (previous?.owner === lease && previous.peer === deviceId && Date.now() - previous.at < 30_000)
+      return;
+    icePrefetch.current = { at: Date.now(), owner: lease, peer: deviceId, config: loadIceConfig(source) };
+  };
   const viewerMedia = useMemo(
     () =>
       new RemoteDesktopViewerMedia({
@@ -806,17 +968,19 @@ export function RemoteDesktopSession({
         loadIce: (attemptId) => {
           const prefetched = icePrefetch.current;
           icePrefetch.current = null;
-          return prefetched && Date.now() - prefetched.at < 30_000
-            ? prefetched.servers
-            : loadIceServers(attemptId);
+          return prefetched && prefetched.owner === active.current?.lease &&
+            prefetched.peer === deviceId && Date.now() - prefetched.at < 30_000
+            ? prefetched.config
+            : loadIceConfig(attemptId);
         },
         current: () => {
           const lease = active.current,
-            caps = capsRef.current?.value;
+            caps = capsRef.current?.deviceId === deviceId ? capsRef.current.value : null;
           return lease && caps
             ? {
                 lease,
                 caps,
+                route: connectionRouteRef.current,
                 settings: {
                   ...videoSettingsRef.current,
                   audio: Boolean(
@@ -828,7 +992,14 @@ export function RemoteDesktopSession({
               }
             : null;
         },
+        onIceAvailability: (available) => {
+          if (alive.current) setTurnAvailable(available);
+        },
         onAttempt: (attempt) => {
+          if (mediaAttempt.current !== attempt) {
+            abandonChannelRequests();
+            setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
+          }
           mediaAttempt.current = attempt;
         },
         onOfferStart: (lease) =>
@@ -848,17 +1019,19 @@ export function RemoteDesktopSession({
           setSettingNotice(t("remoteDesktop.videoSettingsFailed"));
         },
       }),
-    [request, send, t],
+    [request, send, t, abandonChannelRequests, deviceId],
   );
   const safety = useRemoteDesktopSafety(
     deviceId,
     lease,
     !connectionPending && !error,
     focused,
-    caps,
+    // A device screen leaves the computer alone: no privacy mask, mute or clipboard sync.
+    screenPlugin ? null : caps,
     request,
     exitLock.current,
   );
+  const keyResync = useRef<(() => void) | null>(null);
   const transferClipboard = async (action: "copy" | "paste") => {
     const current = active.current;
     const epoch = generation.current;
@@ -874,8 +1047,8 @@ export function RemoteDesktopSession({
     };
     check();
     send({ type: "events", events: [{ kind: "release" }] });
-    heldKeys.current.clear();
-    setModifiers([]);
+    // The key surface still holds what the user's fingers hold; press it again.
+    keyResync.current?.();
     if (
       caps?.clipboardContent &&
       remotePresentation?.readClipboard &&
@@ -910,15 +1083,32 @@ export function RemoteDesktopSession({
     }
   };
   useEffect(() => {
+    let wasVisible = false;
     const updateFrame = (event: KeyboardEvent) => {
       const height = Math.max(
         0,
         Dimensions.get("window").height - event.endCoordinates.screenY,
       );
+      const visible = height > 0 || (Platform.OS === "android" && event.endCoordinates.height > 0);
+      if (visible) wasVisible = true;
       setNativeKeyboardHeight(height);
-      setNativeKeyboard(height > 0);
+      setNativeKeyboard(visible);
+      // Android resizes the window for the keyboard, leaving only this field reliable.
+      const measured = event.endCoordinates.height;
+      if (measured > 0) {
+        // The stable orientation, as `landscape` uses: adjustResize can make
+        // an Android portrait window wider than tall while the IME is open.
+        const { width: w, height: h } = Dimensions.get(
+          Platform.OS === "android" ? "screen" : "window",
+        );
+        systemKeyboardHeight.current[w > h ? "landscape" : "portrait"] =
+          measured;
+      }
     };
-    const show = Keyboard.addListener("keyboardDidShow", updateFrame);
+    const show = Keyboard.addListener("keyboardDidShow", (event) => {
+      updateFrame(event);
+      setAwaitingSystemKeyboard(false);
+    });
     const frame =
       Platform.OS === "ios"
         ? Keyboard.addListener("keyboardWillChangeFrame", updateFrame)
@@ -926,6 +1116,8 @@ export function RemoteDesktopSession({
     const hide = Keyboard.addListener("keyboardDidHide", () => {
       setNativeKeyboard(false);
       setNativeKeyboardHeight(0);
+      if (wasVisible && !fullKeysRef.current) setKeyboard(false);
+      wasVisible = false;
     });
     return () => {
       show.remove();
@@ -935,7 +1127,14 @@ export function RemoteDesktopSession({
   }, []);
 
   const stop = useCallback(
-    (preserveFrame = false, exiting = false) => {
+    (
+      preserveFrame = false,
+      exiting = false,
+      // The connection ends for good though the screen stays (background without
+      // picture-in-picture): protect like leaving, as 「退出后保护电脑」 says.
+      ended = false,
+      preserveLease = false,
+    ) => {
       timing.current?.("stopped");
       timing.current = null;
       generation.current++;
@@ -961,13 +1160,14 @@ export function RemoteDesktopSession({
       const previous = active.current;
       abandonChannelRequests();
       icePrefetch.current = null;
-      setExitLockPending(Boolean(previous && exiting && exitLock.current));
+      setExitLockPending(Boolean(previous && (exiting || ended) && exitLock.current));
       active.current = null;
       pendingVideoSettings.current = null;
+      pendingRouteChange.current = null;
+      setTurnAvailable(null);
       if (previous) pendingMediaOffers.current.delete(previous);
       mediaAttempt.current = null;
       viewerMedia.reset();
-      heldKeys.current.clear();
       streaming.current = false;
       receiveWindow.current = {
         since: Date.now(),
@@ -985,13 +1185,12 @@ export function RemoteDesktopSession({
         setSettingBusy(false);
         setNetwork(null);
         setStatus("disconnected");
-        setModifiers([]);
         setKeyboard(false);
         setBusy(false);
       }
-      const lockScreen = Boolean(previous && exiting && exitLock.current);
+      const lockScreen = Boolean((exiting || ended) && exitLock.current);
       return viewerSession
-        .current!.stop(lockScreen)
+        .current!.stop(lockScreen, preserveLease)
         .then(() => {})
         .catch(() => {
           if (lockScreen)
@@ -1024,7 +1223,15 @@ export function RemoteDesktopSession({
       const blocked = /DESKTOP_STOPPED/.test(code ?? message)
         ? "hostDisconnected"
         : remoteDesktopFailureKey(code ?? message);
-      stop(!blocked);
+      stop(
+        !blocked,
+        false,
+        false,
+        !blocked &&
+          capsRef.current?.value.idleLock === true &&
+          capsRef.current.value.automaticReconnect === true &&
+          idleTimeoutPolicy.current > 0,
+      );
       setError(blocked);
       if (
         blocked === "connectionBusy" &&
@@ -1076,10 +1283,8 @@ export function RemoteDesktopSession({
     const current = active.current;
     if (!current?.controlling) return;
     current.controlling = false;
-    heldKeys.current.clear();
     send({ type: "control", enabled: false });
     if (alive.current) {
-      setModifiers([]);
       setKeyboard(false);
       setLease({ ...current });
     }
@@ -1110,9 +1315,7 @@ export function RemoteDesktopSession({
     if (current.controlling !== controlling) {
       current.controlling = controlling;
       if (!controlling) {
-        heldKeys.current.clear();
         if (alive.current) {
-          setModifiers([]);
           setKeyboard(false);
         }
       }
@@ -1177,14 +1380,13 @@ export function RemoteDesktopSession({
     if (
       connecting.current ||
       controlInFlight.current ||
+      (!canControl && controlRestoration.current !== null) ||
       settingInFlight.current ||
       pendingHostControl.current === false
     ) {
       foregroundRestorePending.current = true;
       return;
     }
-    pipPrepared.current = false;
-    foregroundRestorePending.current = false;
     send({
       type: "pipPolicy",
       enabled: pipEnabledRef.current && frameReady,
@@ -1193,14 +1395,30 @@ export function RemoteDesktopSession({
     if (!canControl) {
       // View-only hosts still need to leave background video/lease policy.
       // A new PiP entry must await this reply before authorizing background again.
+      // Until the host confirms, the existing heartbeat still owns recovery.
+      // Keep this lease's intent, but never clear a newer PiP transition's flags.
+      foregroundRestorePending.current = true;
+      const transition = presentationGeneration.current;
       const restoration = request({
         op: "presentation",
         lease: current.lease,
         enabled: false,
       })
-        .then(() => {})
+        .then(() => {
+          if (
+            active.current !== current ||
+            presentationGeneration.current !== transition
+          )
+            return;
+          pipPrepared.current = false;
+          foregroundRestorePending.current = false;
+        })
         .catch((cause) => {
-          if (active.current === current) fail(cause);
+          if (
+            active.current === current &&
+            controlFailureAction(cause) !== "ignore"
+          )
+            fail(cause);
         });
       controlRestoration.current = restoration;
       void restoration.finally(() => {
@@ -1209,6 +1427,8 @@ export function RemoteDesktopSession({
       });
       return;
     }
+    pipPrepared.current = false;
+    foregroundRestorePending.current = false;
     // Capable hosts retain foreground control; view only guards input locally.
     // A temporary release/refusal must not replace that intent. App/route/PiP
     // events restore immediately; heartbeats retry when a transition was busy
@@ -1228,7 +1448,9 @@ export function RemoteDesktopSession({
         linkRef.current.status !== "online" ||
         !ready.current ||
         !videoPreferencesLoaded ||
+        !connectionRouteLoaded ||
         !lockOnExitLoaded ||
+        !idleTimeoutLoaded ||
         !deviceId ||
         AppState.currentState !== "active"
       )
@@ -1253,6 +1475,9 @@ export function RemoteDesktopSession({
             resume: resuming,
             takeover,
             ...(handoff ? { handoff } : {}),
+            ...(screenPlugin && screenId
+              ? { screen: { plugin: screenPlugin, id: screenId } }
+              : {}),
             // Hosts with `autoControl` grant control with the lease.
             control: true,
             onStart: () => {
@@ -1264,7 +1489,17 @@ export function RemoteDesktopSession({
               capsRef.current = { deviceId, value: result };
               setHostCaps({ deviceId, value: result });
               // A window view never unlocks the computer: it shows a window on an unlocked desktop.
-              if (!handoff && supportsAutoUnlock(result.platform)) {
+              // Automatic recovery must never unlock before the host can reject resume.
+              // A deliberate new connection may still use the saved password, and so
+              // may a return after release: macOS waits for the first frame, which
+              // follows the host accepting resume. Linux unlocks before start.
+              if (
+                (!resuming ||
+                  (recovery.current.returned && result.platform !== "linux")) &&
+                !handoff &&
+                !screenPlugin &&
+                supportsAutoUnlock(result.platform)
+              ) {
                 // Linux capture may be unavailable until its locker releases the session.
                 if (result.platform === "linux") {
                   return securityRef.current.maybeUnlock(async () => {
@@ -1297,11 +1532,9 @@ export function RemoteDesktopSession({
         recovery.current.displayId = display.id;
         mark("capture-started");
         // Overlaps control and the remembered display; video needs it next.
-        icePrefetch.current = {
-          at: Date.now(),
-          servers: loadIceServers("connect"),
-        };
+        prefetchIce(next.lease, "connect");
         active.current = next;
+        recovery.current.returned = false;
         receiveWindow.current = {
           since: Date.now(),
           bytes: 0,
@@ -1393,6 +1626,8 @@ export function RemoteDesktopSession({
       deviceId,
       fail,
       handoff,
+      screenPlugin,
+      screenId,
       landscape,
       request,
       resolveControlFailure,
@@ -1400,7 +1635,9 @@ export function RemoteDesktopSession({
       stop,
       t,
       videoPreferencesLoaded,
+      connectionRouteLoaded,
       lockOnExitLoaded,
+      idleTimeoutLoaded,
       viewerSession,
     ],
   );
@@ -1449,6 +1686,17 @@ export function RemoteDesktopSession({
     },
     [stop],
   );
+  const endBackground = (exiting = false) => {
+    if (idleTimeoutPolicy.current > 0 && capsRef.current?.value.idleLock) {
+      recovery.current.enabled = false;
+      void stopRef.current(false, exiting, true);
+      setError("backgroundDisconnected");
+    } else pause(exiting);
+  };
+  const pausePresentation = (exiting = false) => {
+    if (AppState.currentState === "background") endBackground(exiting);
+    else pause(exiting);
+  };
   const leave = async (returnToSource = navigation.current.onBack) => {
     if (leaving.current) return;
     leaving.current = true;
@@ -1539,8 +1787,6 @@ export function RemoteDesktopSession({
   useEffect(() => {
     if (!retroDesktop || !focused) return;
     return () => {
-      heldKeys.current.clear();
-      setModifiers([]);
       send({ type: "releaseInput" });
     };
   }, [retroDesktop, foldSkin, focused, send]);
@@ -1549,16 +1795,18 @@ export function RemoteDesktopSession({
     alive.current = true;
     const subscription = AppState.addEventListener("change", (state) => {
       setAppState(state);
+      send({ type: "statsVisibility", hidden: state !== "active" });
+      if (state !== "active")
+        setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
       if (state === "active") presentationReturnedToActive.current = true;
       // iOS enters inactive during an interrupted Home gesture or a system
       // overlay. Release held input, but keep this viewer's lease and stream.
       if (state === "inactive") {
         send({ type: "releaseInput" });
-        heldKeys.current.clear();
-        setModifiers([]);
         if (
           pipEnabledRef.current &&
           NativeRemoteDesktopView &&
+          !securityRef.current.isAuthenticating() &&
           !presentation.current &&
           !settingInFlight.current
         )
@@ -1569,7 +1817,8 @@ export function RemoteDesktopSession({
         !pipPrepared.current
       ) {
         securityRef.current.resetConnectionAttempt();
-        pause();
+        recovery.current.returned = true;
+        endBackground();
       } else if (state === "active" && active.current) {
         send({ type: "resume" });
         restoreInlinePresentationRef.current();
@@ -1608,16 +1857,20 @@ export function RemoteDesktopSession({
         heartbeatBusy === current.lease ||
         (NativeRemoteDesktopView &&
           pipPrepared.current &&
-          linkRef.current.status !== "online") ||
+          linkRef.current.status !== "online" &&
+          !canRetainMedia()) ||
         (presentation.current && AppState.currentState !== "active")
       )
         return;
       heartbeatBusy = current.lease;
-      void request<{ controlling: boolean }>({
+      void request<{ controlling: boolean; shape?: unknown }>({
         op: "heartbeat",
         lease: current.lease,
       })
         .then((result) => {
+          const shape = liveScreenShape(result.shape);
+          if (shape && active.current === current)
+            setDeviceShape({ lease: current.lease, ...shape });
           // The host owns the control bit. Follow it when it retracts control;
           // when a local transition timed out, retry a release or restore the
           // local bit so a held key cannot stay down behind a view-only phone.
@@ -1709,6 +1962,16 @@ export function RemoteDesktopSession({
           }
         })
         .catch((cause) => {
+          // A relay screenshot may time out after video has already recovered.
+          // Its missing reply does not revoke that healthy media connection.
+          // Explicit host/permission errors still use the normal failure path.
+          if (
+            streaming.current &&
+            cause &&
+            typeof cause === "object" &&
+            cause.code === "INVOKE_TIMEOUT"
+          )
+            return;
           if (active.current === current) fail(cause);
         })
         .finally(() => {
@@ -1722,8 +1985,8 @@ export function RemoteDesktopSession({
         setNetwork((previous) =>
           previous &&
           now - previous.at > 5000 &&
-          (previous.bytesPerSecond !== null || previous.latencyMs !== null)
-            ? { ...previous, bytesPerSecond: null, latencyMs: null }
+          (previous.bytesPerSecond !== null || previous.latencyMs !== null || previous.videoQuality !== null)
+            ? { ...previous, bytesPerSecond: null, latencyMs: null, videoQuality: null }
             : previous,
         );
         return;
@@ -1733,6 +1996,7 @@ export function RemoteDesktopSession({
       if (elapsed <= 0 || meter.frameAt === 0) return;
       setNetwork({
         transport: "screenshots",
+        videoQuality: null,
         bytesPerSecond: (meter.bytes * 1000) / elapsed,
         latencyMs: now - meter.frameAt <= 5000 ? meter.frameMs : null,
         at: now,
@@ -1748,7 +2012,7 @@ export function RemoteDesktopSession({
       clearInterval(metrics);
       stop();
     };
-  }, [request, fail, send, stop, pause, releaseControl]);
+  }, [request, fail, send, stop, pause, releaseControl, canRetainMedia]);
   useEffect(() => {
     // Route blur means leaving this desktop (including a native back swipe).
     mobileDebugLog("info", "lifecycle", "remote desktop focus effect", {
@@ -1771,6 +2035,10 @@ export function RemoteDesktopSession({
     } else if (!focused) {
       leaving.current = true;
       setIsLeaving(true);
+      if (active.current) {
+        securityRef.current.resetConnectionAttempt();
+        recovery.current.returned = true;
+      }
       pause(true);
       navigation.current.onEnded?.();
     } else if (focused) {
@@ -1787,7 +2055,14 @@ export function RemoteDesktopSession({
       restoreInlinePresentationRef.current();
       if (!active.current) void connectRef.current();
     }
-  }, [focused, pause, videoPreferencesLoaded, lockOnExitLoaded]);
+  }, [
+    focused,
+    pause,
+    videoPreferencesLoaded,
+    connectionRouteLoaded,
+    lockOnExitLoaded,
+    idleTimeoutLoaded,
+  ]);
   useEffect(() => {
     send({
       type: "theme",
@@ -1802,14 +2077,27 @@ export function RemoteDesktopSession({
     send({
       type: "mouseButtons",
       native: Platform.OS === "ios",
-      fitToInsets: fullScreenFoldBackground,
-      topInset: retroDesktop
+      // init clears the viewer's transient display-geometry flag. Keep the
+      // remembered fit active across reconnects and native viewer reloads too.
+      fitToInsets: fullScreenFoldBackground || Boolean(fittedDisplay),
+      // Portrait fitting uses the space between Back and the bottom toolbar,
+      // with breathing room on both edges; measurement and rendering share it.
+      // Duo cover and unfolded landscape draw behind system chrome; its
+      // reservations still position controls but do not reduce picture space.
+      topInset: retroDesktop || (systemSideRail && !screenPlugin)
         ? 0
         : fullScreenFoldBackground
           ? foldLayout!.media.y
           : tableRegion
             ? 0
-            : edgePadding.paddingTop,
+            : landscape
+              ? edgePadding.paddingTop
+              : Math.max(
+                  edgePadding.paddingTop,
+                  (sharedStatusRow
+                    ? sharedBackTop
+                    : edgePadding.paddingTop + spacing.xs) + backControlHeight,
+                ) + spacing.lg,
       bottomInset: retroDesktop
         ? 0
         : fullScreenFoldBackground
@@ -1821,20 +2109,29 @@ export function RemoteDesktopSession({
             ? 0
             : keyboard && landscapeKeyboardOverlay
               ? keyboardPanelHeight + keyboardBottom
-              : !keyboard && !landscape
-                ? toolbarSize.height
+              : !landscape && !screenPlugin
+                ? (keyboard
+                    ? 0
+                    : Math.max(
+                        toolbarSize.height,
+                        navigationChrome.target +
+                          Math.max(spacing.sm, insets.bottom),
+                      )) + spacing.lg
                 : 0,
       keyboardOpen: keyboard && landscapeKeyboardOverlay,
       portraitKeyboardTopInset:
         keyboard && !landscape && !tableRegion
           ? edgePadding.paddingTop + spacing.xs + backControlHeight + spacing.sm
           : 0,
-      // Side controls float over the desktop; fit against the full canvas width
-      // in either landscape direction, including while the keyboard is open.
       rightInset: 0,
       leftInset: 0,
       enabled:
-        showMouseButtons && focused && !operations && !keyboard && canInput,
+        showMouseButtons &&
+        !lease?.screen &&
+        focused &&
+        !operations &&
+        !keyboard &&
+        canInput,
       labels: {
         left: t("remoteDesktop.leftClick"),
         right: t("remoteDesktop.rightClick"),
@@ -1845,6 +2142,9 @@ export function RemoteDesktopSession({
     tableRegion?.first.height,
     tableRegion?.first.width,
     fullScreenFoldBackground,
+    fittedDisplay,
+    systemSideRail,
+    screenPlugin,
     foldLayout?.media.y,
     foldLayout?.media.height,
     geometry.height,
@@ -1852,6 +2152,9 @@ export function RemoteDesktopSession({
     viewerReadyRevision,
     showMouseButtons,
     edgePadding.paddingTop,
+    sharedStatusRow,
+    sharedBackTop,
+    insets.bottom,
     backControlHeight,
     toolbarSize,
     keyboardPanelHeight,
@@ -1868,11 +2171,12 @@ export function RemoteDesktopSession({
   ]);
   useEffect(() => {
     if (link.status !== "online") {
-      // Only a prepared background presentation can survive host signaling loss.
-      // The host stops foreground leases, so discard ours before reconnecting.
+      // A compatible host retains independently live media with the same
+      // bounded lease. Keep renewing it over that channel while relay recovers.
       if (
         presentation.current ||
-        (NativeRemoteDesktopView && pipPrepared.current)
+        (NativeRemoteDesktopView && pipPrepared.current) ||
+        canRetainMedia()
       )
         return;
       pause();
@@ -1880,7 +2184,7 @@ export function RemoteDesktopSession({
     }
     if (!active.current) void connectRef.current();
     else restoreInlinePresentationRef.current();
-  }, [link.status, pause]);
+  }, [link.status, pause, canRetainMedia]);
 
   const onMessage = (
     event:
@@ -1926,7 +2230,7 @@ export function RemoteDesktopSession({
       return;
     switch (message.type) {
       case "rtcDiagnostic": {
-        const summary = rtcDiagnosticSummary(message);
+        const summary = rtcDiagnosticThrottle.current(rtcDiagnosticSummary(message));
         if (summary)
           mobileDebugLog(
             "info",
@@ -2020,8 +2324,10 @@ export function RemoteDesktopSession({
         }
         break;
       case "reconnecting":
-        if (message.attemptId === mediaAttempt.current)
+        if (viewerMedia.matches(message.attemptId)) {
+          setNetwork(null);
           setStatus("reconnecting");
+        }
         break;
       case "pipCapability":
         setCanPip(message.supported === true);
@@ -2112,7 +2418,7 @@ export function RemoteDesktopSession({
         ) {
           // A window closed before its host handoff completed. Retire the lease
           // so a late ACK cannot leave the host in background-viewing mode.
-          pause(!focusedRef.current);
+          pausePresentation(!focusedRef.current);
           if (!focusedRef.current) navigation.current.onEnded?.();
           break;
         }
@@ -2138,7 +2444,8 @@ export function RemoteDesktopSession({
           !restoringPresentation.current
         ) {
           recovery.current.enabled = false;
-          void stop(false, true);
+          if (AppState.currentState === "background") endBackground(true);
+          else void stop(false, true);
           navigation.current.onEnded?.();
         } else if (!presentation.current) {
           restoreInlinePresentationRef.current();
@@ -2148,7 +2455,7 @@ export function RemoteDesktopSession({
             !NativeRemoteDesktopView &&
             AppState.currentState === "background"
           )
-            pause();
+            endBackground();
         }
         break;
       case "presentationRestore":
@@ -2219,22 +2526,17 @@ export function RemoteDesktopSession({
         setSettingNotice(t("remoteDesktop.pipUnavailable"));
         setControlPage("controls");
         setOperations(true);
-        if (AppState.currentState === "background") pause();
-        if (!focusedRef.current) {
-          void stop(false, true);
-          navigation.current.onEnded?.();
-        }
+        if (AppState.currentState === "background")
+          endBackground(!focusedRef.current);
+        else if (!focusedRef.current) void stop(false, true);
+        if (!focusedRef.current) navigation.current.onEnded?.();
         break;
       case "videoFrameReady":
         if (mediaAttempt.current === message.attemptId)
           timing.current?.("video-frame-ready");
         break;
       case "streaming":
-        if (
-          NativeRemoteDesktopView &&
-          message.attemptId !== mediaAttempt.current
-        )
-          return;
+        if (!viewerMedia.streaming(message.attemptId)) return;
         if (NativeRemoteDesktopView)
           webview.current?.postMessage(
             JSON.stringify({
@@ -2256,11 +2558,7 @@ export function RemoteDesktopSession({
         setFrameReady(true);
         break;
       case "fallback":
-        if (
-          NativeRemoteDesktopView &&
-          message.attemptId !== mediaAttempt.current
-        )
-          return;
+        if (!viewerMedia.fallback(message)) return;
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
           appState: AppState.currentState,
@@ -2299,11 +2597,14 @@ export function RemoteDesktopSession({
         };
         setNetwork(null);
         setStatus("compatibility");
+        if (linkRef.current.status !== "online" && !presentation.current) pause();
         break;
       case "network": {
+        const transport = message.transport;
         if (
-          !streaming.current ||
-          !["video", "direct", "relay"].includes(String(message.transport))
+          !streaming.current || status === "reconnecting" || AppState.currentState !== "active" ||
+          (message.attemptId !== undefined && !viewerMedia.matches(message.attemptId)) ||
+          (transport !== "video" && transport !== "direct" && transport !== "relay")
         )
           return;
         const metric = (value: unknown) =>
@@ -2311,11 +2612,17 @@ export function RemoteDesktopSession({
             ? value
             : null;
         setNetwork({
-          transport: message.transport as DesktopNetworkStats["transport"],
+          transport,
+          videoQuality: readVideoReceiveQuality(message),
           bytesPerSecond: metric(message.bytesPerSecond),
           latencyMs: metric(message.latencyMs),
           at: Date.now(),
         });
+        break;
+      }
+      case "fieldTap": {
+        if (caps?.editableClick && canInput && !keyboard && Number.isSafeInteger(message.sequence))
+          setFieldTap({ lease: current.lease, sequence: message.sequence as number });
         break;
       }
       case "inputOverflow": {
@@ -2381,6 +2688,10 @@ export function RemoteDesktopSession({
             events,
           });
         })()
+          .then(() => {
+            if (ownsBatch() && message.fieldTap === true && caps?.editableClick && !keyboard)
+              setFieldTap({ lease: current.lease, sequence: message.sequence as number });
+          })
           .catch((cause) => {
             if (!ownsBatch()) return;
             resolveControlFailure(cause, true);
@@ -2411,8 +2722,6 @@ export function RemoteDesktopSession({
     if (viewOnly) {
       // Local only: stop forwarding and release held keys and buttons on the
       // host, which keeps control and its input helper.
-      heldKeys.current.clear();
-      setModifiers([]);
       setKeyboard(false);
       send({ type: "control", enabled: false, release: true });
       return;
@@ -2457,11 +2766,12 @@ export function RemoteDesktopSession({
   const changeVideoSettings = async (
     patch: Partial<RemoteDesktopVideoSettings>,
     applyPending = false,
+    forceMediaRebuild = false,
   ) => {
     const settings = { ...videoSettingsRef.current, ...patch };
     const audioChanged = settings.audio !== videoSettingsRef.current.audio;
-    if (!active.current || !caps?.videoSettings) return;
-    if (!applyPending && !audioChanged) {
+    if (!active.current || (!forceMediaRebuild && !caps?.videoSettings)) return;
+    if (!applyPending && !audioChanged && !forceMediaRebuild) {
       // Selection is immediate; negotiation consumes only the newest choice.
       pendingVideoSettings.current = active.current;
       videoSettingsRef.current = settings;
@@ -2470,7 +2780,7 @@ export function RemoteDesktopSession({
     }
     if (
       !active.current ||
-      !caps?.videoSettings ||
+      (!forceMediaRebuild && !caps?.videoSettings) ||
       settingInFlight.current ||
       settingBusy
     )
@@ -2509,10 +2819,12 @@ export function RemoteDesktopSession({
       videoSettingsRef.current = latest;
       setVideoSettings(latest);
       pendingVideoSettings.current = null;
+      pendingRouteChange.current = null;
       streaming.current = false;
+      setNetwork(null);
       abandonChannelRequests();
       setCanPip(false);
-      send({ type: "videoSettings", audio: settings.audio });
+      send({ type: "videoSettings", audio: Boolean(caps?.systemAudio && settings.audio) });
     } catch {
       if (active.current === current) {
         setSettingNotice(t("remoteDesktop.settingFailed"));
@@ -2525,22 +2837,41 @@ export function RemoteDesktopSession({
       if (alive.current) setSettingsRevision((value) => value + 1);
     }
   };
+  const changeConnectionRoute = (next: RemoteDesktopConnectionRoute) => {
+    if (next === connectionRouteRef.current) return;
+    connectionRouteRef.current = next;
+    setConnectionRoute(next);
+    if (next === "direct") setTurnAvailable(null);
+    viewerMedia.resetPlan();
+    icePrefetch.current = null;
+    if (active.current) {
+      pendingRouteChange.current = active.current;
+      setSettingsRevision((value) => value + 1);
+    }
+  };
   applyPendingVideoSettings.current = () => {
-    void changeVideoSettings(videoSettingsRef.current, true);
+    const force = pendingRouteChange.current === active.current;
+    void changeVideoSettings(videoSettingsRef.current, true, force);
   };
   useEffect(() => {
+    const hasPending =
+      (pendingVideoSettings.current &&
+        pendingVideoSettings.current === active.current) ||
+      (pendingRouteChange.current &&
+        pendingRouteChange.current === active.current);
     if (
-      !pendingVideoSettings.current ||
-      pendingVideoSettings.current !== active.current ||
+      !hasPending ||
       settingBusy ||
       settingInFlight.current ||
       pendingMediaOffers.current.has(active.current!) ||
       (status !== "live" && status !== "compatibility")
     )
       return;
+    const force = pendingRouteChange.current === active.current;
     pendingVideoSettings.current = null;
-    applyPendingVideoSettings.current();
-  }, [videoSettings, settingBusy, settingsRevision, status, lease]);
+    pendingRouteChange.current = null;
+    void changeVideoSettings(videoSettingsRef.current, true, force);
+  }, [videoSettings, connectionRoute, settingBusy, settingsRevision, status, lease]);
   nativeMessage.current = onMessage;
   const startPresentation = async (enter = true) => {
     const current = active.current;
@@ -2550,6 +2881,7 @@ export function RemoteDesktopSession({
       !caps?.backgroundViewing ||
       (NativeRemoteDesktopView ? !frameReady : !canPip) ||
       !remotePresentation ||
+      securityRef.current.isAuthenticating() ||
       (controlInFlight.current && !restoration) ||
       settingInFlight.current
     ) {
@@ -2565,7 +2897,7 @@ export function RemoteDesktopSession({
       ) {
         leaving.current = true;
         setIsLeaving(true);
-        pause(true);
+        pausePresentation(true);
         navigation.current.onEnded?.();
       }
       return;
@@ -2573,8 +2905,15 @@ export function RemoteDesktopSession({
     settingInFlight.current = true;
     const startedAt = performance.now();
     const alreadyAuthorized = Boolean(
-      NativeRemoteDesktopView && pipPrepared.current && !restoration,
+      NativeRemoteDesktopView &&
+        pipPrepared.current &&
+        !restoration &&
+        !foregroundRestorePending.current,
     );
+    // The retained flag belongs to the PiP being restored. A new entry must
+    // obtain its own authorization after that request, within its own deadline.
+    if (restoration || foregroundRestorePending.current)
+      pipPrepared.current = false;
     const finishTransition = linkRef.current.beginBackgroundTransition?.();
     finishBackgroundTransition.current = finishTransition ?? null;
     presentationReturnedToActive.current = false;
@@ -2610,7 +2949,7 @@ export function RemoteDesktopSession({
       setSettingNotice(t("remoteDesktop.pipUnavailable"));
       setControlPage("controls");
       setOperations(true);
-      pause(!focusedRef.current);
+      pausePresentation(!focusedRef.current);
       if (!focusedRef.current) navigation.current.onEnded?.();
     }, BACKGROUND_TRANSITION_TIMEOUT_MS);
     try {
@@ -2642,8 +2981,6 @@ export function RemoteDesktopSession({
       current.controlling = false;
       // Background presentation temporarily releases input; it does not
       // change the user's fullscreen control preference.
-      heldKeys.current.clear();
-      setModifiers([]);
       setKeyboard(false);
       setLease({ ...current });
       pipPrepared.current = true;
@@ -2685,7 +3022,7 @@ export function RemoteDesktopSession({
       if (!NativeRemoteDesktopView && !videoSettingsRef.current.audio)
         void remotePresentation?.playback(false).catch(() => {});
       setSettingNotice(t("remoteDesktop.pipUnavailable"));
-      pause(!focusedRef.current);
+      pausePresentation(!focusedRef.current);
       if (!focusedRef.current) navigation.current.onEnded?.();
     } finally {
       finishTransition?.();
@@ -2792,6 +3129,7 @@ export function RemoteDesktopSession({
     modeId?: string,
     viewport?: { width: number; height: number },
     remembered = false,
+    restore = false,
   ) => {
     const current = active.current;
     if (
@@ -2806,7 +3144,9 @@ export function RemoteDesktopSession({
     }
     const size = exactResolution
       ? { width, height }
-      : viewerDisplaySize(width, height);
+      : ((fitEdge.current
+          ? viewerDisplaySize(width, height, fitEdge.current)
+          : null) ?? viewerDisplaySize(width, height));
     if (
       !current?.controlling ||
       !(modeId ? caps?.resolutionRestore : caps?.viewerDisplay) ||
@@ -2817,6 +3157,9 @@ export function RemoteDesktopSession({
     )
       return;
     settingInFlight.current = true;
+    fittedViewport.current =
+      viewport ??
+      (exactResolution ? viewerViewportRef.current : { width, height });
     setSettingBusy(true);
     setSettingNotice(null);
     const sourceDisplayId = recovery.current.displayId || current.display.id;
@@ -2825,19 +3168,9 @@ export function RemoteDesktopSession({
     // response without `videoKept` falls back to rebuilding it.
     const keepVideo = caps?.liveDisplaySwitch === true;
     try {
-      if (!keepVideo) viewerMedia.reset();
-      const restore = Boolean(
-        !exactResolution &&
-        fittedDisplay &&
-        caps?.viewerDisplayRestore &&
-        matchesViewer(fittedDisplay, width, height),
-      );
+      if (!keepVideo) viewerMedia.retireAttempt();
       const requestGeneration = viewportGeneration.current;
-      if (!keepVideo)
-        icePrefetch.current = {
-          at: Date.now(),
-          servers: loadIceServers("display"),
-        };
+      if (!keepVideo) prefetchIce(current.lease, "display");
       const { videoKept, ...next } = await viewerSession.current.fitDisplay(
         size.width,
         size.height,
@@ -2849,6 +3182,8 @@ export function RemoteDesktopSession({
       if (active.current !== current) return;
       // Reconnect the physical source display after the temporary mirror ends.
       recovery.current.displayId = sourceDisplayId;
+      fitEdge.current =
+        modeId || restore ? null : Math.max(size.width, size.height);
       // The next connection reapplies this choice; restoring or choosing the
       // computer's own mode again forgets it.
       const fittedTo =
@@ -2899,9 +3234,10 @@ export function RemoteDesktopSession({
         height: next.display.height,
         restore: restore || Boolean(modeId),
       };
+      setNetwork(null);
       if (videoKept) send({ type: "displayGeometry", ...geometry });
       else {
-        if (keepVideo) viewerMedia.reset();
+        if (keepVideo) viewerMedia.retireAttempt();
         streaming.current = false;
         abandonChannelRequests();
         setCanPip(false);
@@ -3017,6 +3353,8 @@ export function RemoteDesktopSession({
       if (!isCurrent()) return false;
       rememberedResolutionLease.current = current.lease;
       if (fit) {
+        fitEdge.current = Math.max(remembered.width, remembered.height);
+        fittedViewport.current = remembered.viewport;
         // Same bookkeeping as fitting by hand, so restore is offered.
         setFittedDisplay(
           viewerDisplaySize(
@@ -3099,6 +3437,75 @@ export function RemoteDesktopSession({
     caps?.viewerDisplay,
     fittedDisplay,
   ]);
+  // Rotation, split view, folding and retro skins all report the actual picture
+  // area through viewportChanged. If it changes during a request, the busy flag
+  // settling re-runs this effect with the latest size.
+  useEffect(() => {
+    if (
+      !fittedDisplay ||
+      !caps?.viewerDisplay ||
+      !focused ||
+      appState !== "active" ||
+      !controlReady ||
+      !frameReady ||
+      !lease?.controlling ||
+      settingBusy ||
+      settingInFlight.current ||
+      controlInFlight.current ||
+      // The keyboard only covers part of the picture area; the computer keeps
+      // its size, and closing it returns to the size that was fitted.
+      keyboard ||
+      !viewerDisplaySize(viewerViewport.width, viewerViewport.height) ||
+      (fittedViewport.current.width === viewerViewport.width &&
+        fittedViewport.current.height === viewerViewport.height)
+    )
+      return;
+    // Rotation delivers window bounds, safe areas and toolbar measurements in
+    // separate turns. Apply only the settled area; a new layout or leaving this
+    // screen cancels the pending request. In-flight changes are picked up when
+    // settingBusy clears, using the latest viewport rather than a queued size.
+    const timer = setTimeout(() => {
+      void fitViewerDisplay(viewerViewport.width, viewerViewport.height);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [
+    viewerViewport,
+    fittedDisplay,
+    caps?.viewerDisplay,
+    focused,
+    appState,
+    controlReady,
+    frameReady,
+    lease?.controlling,
+    settingBusy,
+    keyboard,
+  ]);
+
+  const toggleFitDisplay = () => {
+    if (!fittedDisplay) {
+      send({ type: "measureViewport" });
+    } else if (caps?.viewerDisplayRestore) {
+      void fitViewerDisplay(
+        fittedDisplay.width,
+        fittedDisplay.height,
+        false,
+        undefined,
+        undefined,
+        false,
+        true,
+      );
+    } else {
+      setFittedDisplay(null);
+      fitEdge.current = null;
+      const current = active.current;
+      if (current)
+        void rememberResolution(
+          deviceId,
+          recovery.current.displayId || current.display.id,
+          null,
+        );
+    }
+  };
   const shortcut = (keys: string[]) =>
     send({
       type: "events",
@@ -3167,99 +3574,484 @@ export function RemoteDesktopSession({
     if (code === "Backspace" && caps?.platform !== "darwin") return "Backspace";
     return LABELS[code] ?? code.replace(/^Key|^Digit/, "");
   };
-  const heldKey = (code: string, retro = false) => (
-    <Pressable
-      key={code}
-      testID={retro ? `remoteDesktop.retroKey.${code}` : undefined}
-      disabled={retro && !canInput}
-      accessibilityRole="button"
-      accessibilityLabel={keyLabel(code)}
-      style={({ pressed }) => [
-        styles.computerKey,
-        retro && styles.retroKey,
-        retro && code === "Space" && { flex: 4 },
-        pressed && styles.keyPressed,
-      ]}
-      onPressIn={() => {
-        if (!inputAllowed(Boolean(active.current?.controlling))) return;
-        const alreadyHeld = new Set([...heldKeys.current.values()].flat());
-        const keys = !retro && comboMode ? [...modifiers, code] : [code];
-        heldKeys.current.set(code, keys);
-        send({
-          type: "events",
-          events: keys
-            .filter((key) => !alreadyHeld.has(key))
-            .map((key) => ({
-              kind: "key",
-              code: key,
-              down: true,
-            })),
-        });
-      }}
-      onPressOut={() => {
-        const keys = heldKeys.current.get(code) ?? [];
-        heldKeys.current.delete(code);
-        const stillHeld = new Set([...heldKeys.current.values()].flat());
-        send({
-          type: "events",
-          events: keys
-            .filter((key) => !stillHeld.has(key))
-            .toReversed()
-            .map((key) => ({ kind: "key", code: key, down: false })),
-        });
-        if (!comboMode) setModifiers([]);
-      }}
-    >
-      {retro && <FoldDesktopKeycap skin={foldSkin} wide={code === "Space"} />}
-      <Text
-        numberOfLines={1}
-        adjustsFontSizeToFit
-        style={[
-          /^Key|^Digit|^Arrow/.test(code) || (retro && code === "Space")
-            ? styles.keyText
-            : styles.specialKeyText,
-          retro && {
-            color: foldDesktopSkinColors(foldSkin).textPrimary,
-            fontWeight: fontWeight.medium,
-            maxWidth: "100%",
-            flexShrink: 1,
-            textAlign: "center",
+  const openWindows = () => {
+    if (caps?.windowActions) {
+      setOperations(false);
+      Keyboard.dismiss();
+      setKeyboard(false);
+      setWindowsOpen(true);
+      return;
+    }
+    shortcut(
+      caps?.platform === "darwin"
+        ? ["ControlLeft", "ArrowUp"]
+        : ["MetaLeft", "Tab"],
+    );
+  };
+  const showDesktop = () =>
+    caps?.windowActions && lease && canInput
+      ? void request({
+          op: "windowAction",
+          action: "desktop",
+          lease: lease.lease,
+        }).catch(() =>
+          Alert.alert(
+            t("remoteDesktop.showDesktop"),
+            t("remoteDesktop.settingFailed"),
+          ),
+        )
+      : shortcut(caps?.platform === "darwin" ? ["F11"] : ["MetaLeft", "KeyD"]);
+  const toggleOperations = () => {
+    Keyboard.dismiss();
+    setKeyboard(false);
+    send({ type: "events", events: [{ kind: "release" }] });
+    setOperations(!operations);
+  };
+  const foldKeyInputAllowed = () =>
+    inputAllowed(Boolean(active.current?.controlling));
+  const openFoldInputMethod = () => {
+    setOperations(false);
+    setKeyboard(true);
+    selectKeyboardMode(false);
+  };
+  const foldUndo = () =>
+    shortcut([
+      caps?.platform === "darwin" ? "MetaLeft" : "ControlLeft",
+      "KeyZ",
+    ]);
+  const foldRedo = () =>
+    shortcut(
+      caps?.platform === "darwin"
+        ? ["MetaLeft", "ShiftLeft", "KeyZ"]
+        : ["ControlLeft", "KeyY"],
+    );
+  // Desktop-level shortcuts cannot reach anything in a single-window handoff.
+  const foldDesktopAction = {
+    id: "desktop",
+    label: t("remoteDesktop.showDesktop"),
+    Icon: ShowDesktopIcon,
+    press: showDesktop,
+  };
+  const foldSystemActions: SystemKeyAction[] = handoff
+    ? []
+    : caps?.workspaceNavigation
+      ? [
+          ...(caps.omarchyMenu
+            ? [
+                {
+                  id: "omarchyMenu",
+                  label: t("remoteDesktop.omarchyMenu"),
+                  Icon: OmarchyMenuIcon,
+                  press: () => workspaceAction("omarchyMenu"),
+                },
+              ]
+            : []),
+          {
+            id: "workspaceLeft",
+            label: t("remoteDesktop.workspaceLeft"),
+            Icon: WorkspaceLeftIcon,
+            press: () => workspaceAction("workspaceLeft"),
           },
-        ]}
-      >
-        {retro && code === "MetaLeft" && caps?.platform === "darwin"
-          ? "⌘"
-          : retro && code === "ControlLeft"
-            ? "Ctrl"
-            : retro && code === "Backspace"
-              ? "⌫"
-              : keyLabel(code)}
-      </Text>
-    </Pressable>
-  );
+          {
+            id: "workspaceRight",
+            label: t("remoteDesktop.workspaceRight"),
+            Icon: WorkspaceRightIcon,
+            press: () => workspaceAction("workspaceRight"),
+          },
+        ]
+      : [
+          {
+            id: "search",
+            label:
+              caps?.platform === "darwin"
+                ? "Spotlight"
+                : t("remoteDesktop.keySearch"),
+            Icon: Search,
+            press: () =>
+              shortcut(
+                caps?.platform === "darwin"
+                  ? ["MetaLeft", "Space"]
+                  : caps?.platform === "win32"
+                    ? ["MetaLeft", "KeyS"]
+                    : ["MetaLeft"],
+              ),
+          },
+          {
+            id: "overview",
+            label:
+              caps?.platform === "darwin"
+                ? "Mission Control"
+                : t("remoteDesktop.keyTaskView"),
+            Icon: LayoutGrid,
+            press: () =>
+              shortcut(
+                caps?.platform === "darwin"
+                  ? ["ControlLeft", "ArrowUp"]
+                  : ["MetaLeft", "Tab"],
+              ),
+          },
+          // Cindy's own window list when the host offers it; otherwise App Exposé.
+          ...(caps?.windowActions
+            ? [
+                {
+                  id: "windows",
+                  label: t("remoteDesktop.allWindows"),
+                  Icon: AllWindowsIcon,
+                  press: openWindows,
+                },
+              ]
+            : caps?.platform === "darwin"
+              ? [
+                  {
+                    id: "windows",
+                    label: t("remoteDesktop.keyAppWindows"),
+                    Icon: AllWindowsIcon,
+                    press: () => shortcut(["ControlLeft", "ArrowDown"]),
+                  },
+                ]
+              : []),
+          foldDesktopAction,
+        ];
+  const foldDeckInsets = {
+    top: Math.max(0, foldControls.y - hardwareControls.y),
+    bottom: Math.max(0, geometry.height - foldControls.y - foldControls.height),
+    left: foldControls.x,
+    right: Math.max(0, geometry.width - foldControls.x - foldControls.width),
+  };
+  // A device screen turns with the phone by default: hold the phone sideways
+  // and the device goes landscape; upright again, and it turns back. Turning
+  // it by hand (an iPad on an iPhone, a landscape game, upside down) stops
+  // following, and the device stays put whatever the phone does. `turn`
+  // counts quarter turns clockwise from portrait, as the plugin does.
+  const [turn, setTurn] = useState<number | null>(null);
+  const [picture, setPicture] = useState<LiveScreenPicture>("fit");
+  const [zoomEditing, setZoomEditing] = useState(false);
+  const deviceTurn = useRef<string | null>(null);
+  const hasButton = (id: string) =>
+    Boolean(lease?.screen?.buttons.some((b) => b.id === id));
+  const turnable =
+    hasButton("orientation-portrait") && hasButton("orientation-landscape");
+  const rotatable = hasButton("rotate-left") && hasButton("rotate-right");
+  const following = turn === null;
+  // Following matches the window's own shape. Not `landscape`, which also
+  // means a system side rail: iPhone Duo's cover screen has one upright.
+  const deviceLandscape = following
+    ? orientationSize.width > orientationSize.height
+    : turn % 2 === 1;
+  // Follow the device's shape as it turns: the host answers a screenShape
+  // request once the shape differs from the one we know (or after a few
+  // seconds), so one request is always waiting. Older hosts refuse it; then
+  // heartbeats, or the guess, carry the shape instead.
+  const leaseId = lease?.lease;
+  const watchesShape = Boolean(lease?.screen) && frameReady;
+  useEffect(() => {
+    const current = active.current;
+    if (!watchesShape || !current?.screen) return;
+    let stopped = false;
+    let known: { width: number; height: number } | null = null;
+    void (async () => {
+      while (!stopped && active.current === current) {
+        try {
+          const result = await request<{ shape?: unknown }>({
+            op: "screenShape",
+            lease: current.lease,
+            ...(known ? { known } : {}),
+          });
+          const shape = liveScreenShape(result.shape);
+          if (stopped || active.current !== current) return;
+          if (
+            shape &&
+            (shape.width !== known?.width || shape.height !== known?.height)
+          ) {
+            known = shape;
+            setDeviceShape({ lease: current.lease, ...shape });
+          } else {
+            // Nothing new (a host that answers at once): never spin.
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+          }
+        } catch (cause) {
+          const code = (cause as { code?: unknown })?.code;
+          if (code === "INVALID_REQUEST" || code === "DESKTOP_SCREEN_ONLY")
+            return;
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+      }
+    })();
+    return () => {
+      stopped = true;
+    };
+  }, [watchesShape, leaseId, request]);
+  useEffect(() => {
+    if (!lease || !frameReady || !canInput) return;
+    if (following) {
+      if (!turnable) return;
+      const pose = `${lease.lease}:${deviceLandscape}`;
+      if (deviceTurn.current !== pose) {
+        deviceTurn.current = pose;
+        send({
+          type: "events",
+          events: [
+            {
+              kind: "press",
+              button: deviceLandscape
+                ? "orientation-landscape"
+                : "orientation-portrait",
+            },
+          ],
+        });
+      }
+    }
+  }, [lease, turnable, following, frameReady, canInput, deviceLandscape, send]);
+  // Lay the picture out at the shape the device shows. The host reports it
+  // (a pose the device or app refuses, such as upside down, changes nothing;
+  // an app may also turn the device itself); older hosts do not, and then the
+  // pose asked for is the best guess.
+  const reported = deviceShape?.lease === lease?.lease ? deviceShape : null;
+  useEffect(() => {
+    if (!lease?.screen || !frameReady) return;
+    const { width, height } = lease.display;
+    let shape = reported;
+    if (!shape) {
+      if ((following && !turnable) || width > height === deviceLandscape)
+        return;
+      shape = { lease: lease.lease, width: height, height: width };
+    }
+    if (shape.width === width && shape.height === height) return;
+    const display = {
+      ...lease.display,
+      width: shape.width,
+      height: shape.height,
+    };
+    send({ type: "displayGeometry", ...display, restore: true });
+    setLease({ ...lease, display });
+  }, [lease, reported, following, turnable, frameReady, deviceLandscape, send]);
+  const rotateDevice = (direction: "left" | "right") => {
+    if (!canInput) return;
+    // Following, the device was last set upright or to landscape-left.
+    const from = turn ?? (deviceLandscape ? 1 : 0);
+    deviceTurn.current = null;
+    send({
+      type: "events",
+      events: [{ kind: "press", button: `rotate-${direction}` }],
+    });
+    setTurn((from + (direction === "right" ? 1 : 3)) % 4);
+  };
+  // Filling depends on both shapes: size it again whenever either one turns.
+  // A free zoom does not survive a new shape; the picture fits again.
+  const pictureShape = `${lease?.display.width}x${lease?.display.height}:${landscape}`;
+  useEffect(() => {
+    if (!frameReady || !lease?.screen) return;
+    if (picture === "fill") send({ type: "fill" });
+  }, [frameReady, lease?.screen, picture, pictureShape, send]);
+  const shapeRef = useRef(pictureShape);
+  useEffect(() => {
+    if (shapeRef.current === pictureShape) return;
+    shapeRef.current = pictureShape;
+    if (picture !== "zoom") return;
+    setPicture("fit");
+    setZoomEditing(false);
+  }, [picture, pictureShape]);
+  const changePicture = (next: LiveScreenPicture) => {
+    setPicture(next);
+    setZoomEditing(next === "zoom");
+    if (next === "fit") send({ type: "fit" });
+    if (next === "fill") send({ type: "fill" });
+  };
+  // Fingers on a live screen are device touches, except while zooming the
+  // picture: then they pan and pinch it, and nothing reaches the device.
+  // A reloaded viewer and a new lease start without either setting (touches
+  // would become desktop pointers the host refuses), so send them again.
+  const liveScreenTouches = lease?.screen ? lease.screen.maxTouches : null;
+  useEffect(() => {
+    if (!frameReady) return;
+    send(
+      liveScreenTouches === null || zoomEditing
+        ? { type: "deviceTouch", enabled: false }
+        : { type: "deviceTouch", enabled: true, maxTouches: liveScreenTouches },
+    );
+  }, [
+    frameReady,
+    liveScreenTouches,
+    zoomEditing,
+    leaseId,
+    viewerReadyRevision,
+    send,
+  ]);
+  const wasZooming = useRef(false);
+  useEffect(() => {
+    if (zoomEditing) send({ type: "mode", mode: "pan" });
+    // Done zooming: hand the fingers back. Otherwise the desktop mode effect
+    // and connect already own `mode`.
+    else if (wasZooming.current && frameReady) send({ type: "mode", mode });
+    wasZooming.current = zoomEditing;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoomEditing, leaseId, viewerReadyRevision]);
   const selectKeyboardMode = (computer: boolean) => {
     send({ type: "events", events: [{ kind: "release" }] });
-    heldKeys.current.clear();
+    setAwaitingSystemKeyboard(
+      !computer && fullKeys && keyboard && Platform.OS === "ios",
+    );
     setFullKeys(computer);
-    setModifiers([]);
     if (!computer) setKeyboardFocusRequest((value) => value + 1);
   };
-  const selectKeyPage = (page: number) => {
-    if (page !== 0 && page !== 1) return;
-    send({ type: "events", events: [{ kind: "release" }] });
-    heldKeys.current.clear();
-    setModifiers([]);
-    setKeyPage(page);
+  const keyboardCompact =
+    (foldLayout ? foldControls.width : windowSize.width) < 560;
+  const panelBottomPadding = foldLayout
+    ? 0
+    : panelKeys
+      ? Math.max(spacing.sm, insets.bottom)
+      : spacing.xs;
+  const rememberedKeyboard =
+    systemKeyboardHeight.current[landscape ? "landscape" : "portrait"];
+  const keysHeight = rememberedKeyboard
+    ? rememberedKeyboard - panelBottomPadding + spacing.xs
+    : landscape
+      ? 180
+      : keyboardCompact
+        ? 276
+        : 300;
+  const keyboardSurfaceHeight = Math.min(
+    KEY_BAR_HEIGHT +
+      Math.max(
+        landscape ? 160 : 220,
+        Math.min(landscape ? 240 : 320, keysHeight),
+      ),
+    foldLayout ? foldControls.height : windowSize.height * 0.7,
+  );
+  const keySurface = {
+    onKeyDown: (code: string) => {
+      const feedback = remotePresentation?.keyFeedbackForSkin
+        ? remotePresentation.keyFeedbackForSkin(
+            retroDesktop ? foldSkin : "modern",
+            code,
+          )
+        : remotePresentation?.keyFeedback?.();
+      void feedback?.catch(() => {});
+    },
+    platform: caps?.platform,
+    // Inactive already released host input; latched modifiers must not outlive it.
+    enabled: canInput && appState === "active",
+    allowInput: foldKeyInputAllowed,
+    resyncRef: keyResync,
+    send,
+    systemActions: foldSystemActions,
+    undo: foldUndo,
+    redo: foldRedo,
+    keyLabel,
   };
+  // A plugin live screen: its own buttons, in the plugin's order of importance.
+  const liveScreen = lease?.screen;
+  const deviceButtons: RemoteDesktopDeviceButton[] = (
+    liveScreen?.buttons ?? []
+  ).map((button) => ({
+    key: `device-${button.id}`,
+    icon: LIVE_SCREEN_ICONS[button.icon] ?? LIVE_SCREEN_ICONS.home,
+    label: button.label,
+    press: () =>
+      send({ type: "events", events: [{ kind: "press", button: button.id }] }),
+  }));
+  const toolbarDeviceButtons = deviceButtons.slice(
+    0,
+    LIVE_SCREEN_TOOLBAR_BUTTONS,
+  );
+  const windowView = Boolean(handoff || liveScreen);
+  const toggleKeyboard = () => {
+    setOperations(false);
+    if (keyboard) {
+      Keyboard.dismiss();
+      send({ type: "events", events: [{ kind: "release" }] });
+    }
+    setKeyboard(!keyboard);
+  };
+  // A device screen fills the phone: everything else is in one movable panel.
+  const shownButton = (id: string) => !LIVE_SCREEN_NOT_IN_MENU.has(id);
+  const liveScreenAction = (id: string): LiveScreenAction | undefined => {
+    const button = deviceButtons.find((b) => b.key === `device-${id}`);
+    return (
+      button && {
+        key: id,
+        icon: button.icon,
+        label: button.label,
+        onPress: button.press,
+      }
+    );
+  };
+  const volumeDown = liveScreenAction("volume-down");
+  const volumeUp = liveScreenAction("volume-up");
+  const liveScreenActions: LiveScreenAction[] = (liveScreen?.buttons ?? [])
+    .filter(
+      (b) =>
+        shownButton(b.id) &&
+        !b.id.startsWith("volume-") &&
+        !LIVE_SCREEN_POSTURES.includes(b.id),
+    )
+    .map((b) => liveScreenAction(b.id)!)
+    .filter(Boolean);
+  // A foldable's postures get a row of their own, in the plugin's order,
+  // with the desktop viewer's glyphs.
+  const postureActions = LIVE_SCREEN_POSTURES.flatMap((id) => {
+    const action = liveScreenAction(id);
+    return action ? [{ ...action, icon: POSTURE_ICONS[id] }] : [];
+  });
+  const rotation = (direction: "left" | "right") => {
+    const action = rotatable && liveScreenAction(`rotate-${direction}`);
+    return action
+      ? { ...action, onPress: () => rotateDevice(direction) }
+      : undefined;
+  };
+  const rotateLeft = rotation("left");
+  const rotateRight = rotation("right");
+  const controlDisabled =
+    !lease ||
+    busy ||
+    settingInFlight.current ||
+    Boolean(presentationTimer.current) ||
+    connecting.current ||
+    !caps?.canControl;
+  const pipAvailable = Boolean(
+    remotePresentation &&
+    caps?.backgroundViewing &&
+    (NativeRemoteDesktopView || canPip),
+  );
+  const dismissKeyboard = useCallback(() => {
+    setKeyboard(false);
+    setAwaitingSystemKeyboard(false);
+    send({ type: "events", events: [{ kind: "release" }] });
+  }, [send]);
+  const keyboardMotion = useRemoteKeyboardMotion({
+    active: keyboard && fullKeys,
+    overlay: landscapeKeyboardOverlay || !!foldLayout,
+    height: keyboardPanelHeight,
+    dismiss: dismissKeyboard,
+    systemDock: !keyboard || panelKeys || foldLayout ? "none"
+      : landscapeKeyboardOverlay ? "overlay" : "spacer",
+  });
+  const latency = network?.latencyMs;
+  const deckClipboard = (
+    <RemoteDesktopClipboardButton
+      enabled={!connectionPending && canInput}
+      supported={caps?.clipboardText === true}
+      transfer={transferClipboard}
+      tint={colors.textSecondary}
+    />
+  );
   return (
-    <KeyboardAvoidingView
-      testID="remoteDesktop.layout"
-      enabled={!landscapeKeyboardOverlay && !foldLayout}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    <RemoteKeyboardLayout
+      spacerStyle={keyboardMotion.spacerStyle}
+      phoneKeyboard={keyboard && nativeKeyboard && !panelKeys}
+      deckGesture={keyboardMotion.gesture}
+      onDismiss={dismissKeyboard}
       style={styles.root}
     >
       {Platform.OS === "android" && focused && <StatusBar hidden />}
       <View style={[styles.body, landscape && styles.landscape]}>
+        {retroDesktop && focused && foldLayout && foldSkin === "macbook" ? (
+          <FoldDesktopBezel
+            region={hardwareMedia}
+            skin={foldSkin}
+            viewport={retroViewport}
+          />
+        ) : null}
         <View
           style={[
             styles.canvas,
@@ -3289,7 +4081,7 @@ export function RemoteDesktopSession({
                 },
           ]}
         >
-          {retroDesktop && focused && foldLayout ? (
+          {retroDesktop && focused && foldLayout && foldSkin !== "macbook" ? (
             <FoldDesktopBezel
               region={hardwareMedia}
               skin={foldSkin}
@@ -3308,7 +4100,7 @@ export function RemoteDesktopSession({
                 top: retroViewport.y,
                 bottom:
                   geometry.height - retroViewport.y - retroViewport.height,
-                borderRadius: radius.control,
+                borderRadius: foldSkin === "macbook" ? 0 : radius.control,
                 overflow: "hidden",
               },
             ]}
@@ -3372,6 +4164,7 @@ export function RemoteDesktopSession({
             Platform.OS === "ios" &&
             !tableRegion &&
             showMouseButtons &&
+            !liveScreen &&
             focused &&
             !operations &&
             !keyboard &&
@@ -3396,7 +4189,8 @@ export function RemoteDesktopSession({
             )}
           {(showConnectionStatus ||
             showExitLockStatus ||
-            (!lease && error)) && (
+            (!lease && error) ||
+            unlockNotice) && (
             <View
               pointerEvents="box-none"
               style={[
@@ -3417,17 +4211,35 @@ export function RemoteDesktopSession({
             >
               {!frameReady && error !== "permissionHint" && (
                 <View style={styles.waitingComputer}>
-                  <Monitor
+                  <ConnectionIcon
                     size={iconSize.lg}
                     strokeWidth={iconStroke.regular}
                     color={colors.textTertiary}
                   />
                   <Text numberOfLines={2} style={styles.waitingComputerName}>
-                    {deviceName}
+                    {screenPlugin
+                      ? (lease?.screen?.name ??
+                        t("remoteDesktop.liveScreenTitle"))
+                      : deviceName}
                   </Text>
+                  {screenPlugin && (
+                    <Text numberOfLines={2} style={styles.waitingLabel}>
+                      {deviceName}
+                    </Text>
+                  )}
                 </View>
               )}
-              {showConnectionStatus || showExitLockStatus ? (
+              {unlockNotice ? (
+                <ErrorNotice
+                  message={unlockNotice}
+                  testID="remoteDesktop.autoUnlockNotice"
+                  accessibilityRole="alert"
+                  accessibilityLiveRegion="polite"
+                  onDismiss={security.clearNotice}
+                  dismissLabel={t("remoteDesktop.close")}
+                  dismissTestID="remoteDesktop.dismissUnlockNotice"
+                />
+              ) : showConnectionStatus || showExitLockStatus ? (
                 <View
                   style={[
                     styles.connectionBadge,
@@ -3478,7 +4290,9 @@ export function RemoteDesktopSession({
                   t(
                     error === "connectionBusy" && caps?.connectionTakeover
                       ? "remoteDesktop.takeoverConnection"
-                      : "remoteDesktop.connect",
+                      : error === "disabled"
+                        ? "remoteDesktop.reconnectAfterPermissions"
+                        : "remoteDesktop.connect",
                   ),
                   retry,
                 )}
@@ -3512,15 +4326,22 @@ export function RemoteDesktopSession({
                 {t("remoteDesktop.viewOnly")}
               </Text>
             )}
-          {lease && !showConnectionStatus && !operations && !landscape && (
-            <RemoteDesktopNetworkStatus
-              foreground={viewerColors.textPrimary}
-              send={send}
-              stats={network}
-              video={status === "live"}
-              top={edgePadding.paddingTop + spacing.sm}
-            />
-          )}
+          {lease &&
+            !screenPlugin &&
+            !showConnectionStatus &&
+            !operations &&
+            (!landscape || !!network?.videoQuality) && (
+              <RemoteDesktopNetworkStatus
+                foreground={viewerColors.textPrimary}
+                send={send}
+                stats={appState === "active" ? network : null}
+                video={status === "live"}
+                top={edgePadding.paddingTop + spacing.sm}
+                right={landscape ? spacing.sm + Math.max(insets.right,
+                  systemSideRail ? sideRailWidth : toolbarOnLeft ? 0 : toolbarSize.width,
+                ) : undefined}
+              />
+            )}
           {windowsOpen &&
             focused &&
             lease &&
@@ -3565,18 +4386,36 @@ export function RemoteDesktopSession({
                             windowSize.height -
                             insets.bottom -
                             navigationChrome.target *
-                              (handoff ? 2 : caps?.omarchyMenu ? 5 : 4)) /
+                              (liveScreen
+                                ? toolbarDeviceButtons.length +
+                                  (liveScreen.keyboard ? 2 : 1)
+                                : handoff
+                                  ? 2
+                                  : caps?.omarchyMenu
+                                    ? 5
+                                    : 4)) /
                           2,
                       }
                     : undefined
                 }
                 toolbarOnLeft={toolbarOnLeft}
-                toolbarActionCount={handoff ? 2 : caps?.omarchyMenu ? 5 : 4}
+                toolbarActionCount={
+                  liveScreen
+                    ? toolbarDeviceButtons.length +
+                      (liveScreen.keyboard ? 2 : 1)
+                    : handoff
+                      ? 2
+                      : caps?.omarchyMenu
+                        ? 5
+                        : 4
+                }
                 visible={operations && focused}
                 landscape={landscape}
                 topInset={edgePadding.paddingTop}
                 title={t(
-                  `remoteDesktop.${controlPage === "controls" ? "operations" : controlPage === "display" ? "displaySettings" : "security"}`,
+                  liveScreen
+                    ? "remoteDesktop.settings"
+                    : `remoteDesktop.${controlPage === "controls" ? "operations" : controlPage === "display" ? "displaySettings" : "security"}`,
                 )}
                 page={controlPage}
                 onBack={
@@ -3584,97 +4423,117 @@ export function RemoteDesktopSession({
                     ? undefined
                     : () => setControlPage("controls")
                 }
-                caption={`${lease?.window ? t("remoteDesktop.handoffWindow", { app: lease.window.app }) : deviceName} · ${showConnectionStatus ? connectionLabel : t(`remoteDesktop.${status}`)}`}
+                caption={`${lease?.window ? t("remoteDesktop.handoffWindow", { app: lease.window.app }) : liveScreen ? liveScreen.name : deviceName} · ${showConnectionStatus ? connectionLabel : t(`remoteDesktop.${status}`)}`}
                 onClose={() => setOperations(false)}
                 footer={
-                  <RemoteDesktopDisconnect onPress={() => void leave()} />
+                  // A device screen leaves with Back in its own panel.
+                  liveScreen ? undefined : (
+                    <RemoteDesktopDisconnect onPress={() => void leave()} />
+                  )
                 }
               >
-                <RemoteDesktopControls
-                  page={controlPage}
-                  onPage={setControlPage}
-                  security={{
-                    ...security,
-                    ...safety,
-                    hostPlatform: caps?.platform,
-                    lockOnExit,
-                    lockOnExitAvailable:
-                      lockOnExitLoaded && caps?.lockOnExit === true,
-                    onLockOnExit: updateLockOnExit,
-                  }}
-                  connected={Boolean(lease) && !connectionPending}
-                  controlling={Boolean(lease?.controlling)}
-                  viewOnly={viewOnlySelected}
-                  controlDisabled={
-                    !lease ||
-                    busy ||
-                    settingInFlight.current ||
-                    Boolean(presentationTimer.current) ||
-                    connecting.current ||
-                    !caps?.canControl
-                  }
-                  presentation={{
-                    enabled: pipEnabled,
-                    canRotate:
-                      typeof remotePresentation?.rotate === "function" &&
-                      !(
-                        geometry.reservedRegionsSupported &&
-                        Platform.OS === "ios" &&
-                        !Platform.isPad &&
-                        geometry.regularWidth &&
-                        geometry.regularHeight
-                      ),
-                    canPip: Boolean(
-                      remotePresentation &&
-                      caps?.backgroundViewing &&
-                      (NativeRemoteDesktopView || canPip),
-                    ),
-                    canAudio: Boolean(caps?.systemAudio),
-                    onRotate: () => {
-                      void remotePresentation
-                        ?.rotate?.(!landscape)
-                        .then(() => setOperations(false))
-                        .catch(() =>
-                          setSettingNotice(t("remoteDesktop.settingFailed")),
-                        );
-                    },
-                    onPip: togglePictureInPicture,
-                  }}
-                  video={{
-                    supported: Boolean(caps?.videoSettings),
-                    settings: videoSettings,
-                    busy: settingBusy,
-                    modesSupported: Boolean(caps?.displayModes),
-                    displayGeometry: lease
-                      ? `${lease.display.id}:${lease.display.width}:${lease.display.height}:${Boolean(fittedDisplay)}`
-                      : undefined,
-                    viewerDisplaySupported: caps?.viewerDisplay === true,
-                    viewerDisplayMatched,
-                    onFitDisplay: () => send({ type: "measureViewport" }),
-                    notice: audioUnavailable.current
-                      ? t("remoteDesktop.audioUnavailable")
-                      : settingNotice,
-                    onChange: (settings) => {
-                      void changeVideoSettings(settings);
-                    },
-                    readModes: readResolutionModes,
-                    onResolution: changeResolution,
-                  }}
-                  inputMode={inputMode}
-                  displays={handoff ? [] : (caps?.displays ?? [])}
-                  displayId={recovery.current.displayId ?? lease?.display.id}
-                  onViewOnly={() => void toggleControl()}
-                  onInputMode={(value) => {
-                    setInputMode(value);
-                    send({ type: "mode", mode: value });
-                  }}
-                  showMouseButtons={showMouseButtons}
-                  onShowMouseButtons={setShowMouseButtons}
-                  onDisplay={(id) => {
-                    setOperations(false);
-                    void connect(id);
-                  }}
-                />
+                {!liveScreen && foldSkinAvailable && controlPage === "controls" ? (
+                  <FoldDesktopSkinSwitch
+                    skin={foldSkin}
+                    onChange={setFoldSkin}
+                  />
+                ) : null}
+                {liveScreen ? (
+                  <LiveScreenSettings
+                    background={{
+                      enabled: pipEnabled,
+                      available: pipAvailable,
+                      onChange: togglePictureInPicture,
+                    }}
+                    video={{
+                      supported: Boolean(caps?.videoSettings),
+                      settings: videoSettings,
+                      busy: settingBusy,
+                      notice: settingNotice,
+                      onChange: (settings) => {
+                        void changeVideoSettings(settings);
+                      },
+                    }}
+                    connected={Boolean(lease) && !connectionPending}
+                    controlling={Boolean(lease?.controlling)}
+                  />
+                ) : (
+                  <RemoteDesktopControls
+                    page={controlPage}
+                    onPage={setControlPage}
+                    device={
+                      // The device's buttons are all in the floating menu.
+                      liveScreen ? { buttons: [] } : undefined
+                    }
+                    security={
+                      liveScreen
+                        ? undefined
+                        : {
+                            ...security,
+                            ...safety,
+                            notice: security.notice,
+                            hostPlatform: caps?.platform,
+                            lockOnExit,
+                            lockOnExitAvailable:
+                              lockOnExitLoaded && caps?.lockOnExit === true,
+                            onLockOnExit: updateLockOnExit,
+                            idleTimeoutMinutes,
+                            idleTimeoutAvailable:
+                              idleTimeoutLoaded && caps?.idleLock === true,
+                            onIdleTimeout: updateIdleTimeout,
+                            hostIdle: caps?.hostIdle === true,
+                            exitProtection: caps?.exitProtection,
+                          }
+                    }
+                    connected={Boolean(lease) && !connectionPending}
+                    controlling={Boolean(lease?.controlling)}
+                    viewOnly={viewOnlySelected}
+                    controlDisabled={controlDisabled}
+                    presentation={{
+                      enabled: pipEnabled,
+                      canPip: pipAvailable,
+                      canAudio: Boolean(caps?.systemAudio),
+                      onPip: togglePictureInPicture,
+                    }}
+                    video={{
+                      supported: Boolean(caps?.videoSettings),
+                      settings: videoSettings,
+                      busy: settingBusy,
+                      modesSupported: Boolean(caps?.displayModes),
+                      connectionRoute,
+                      turnAvailable,
+                      onConnectionRoute: changeConnectionRoute,
+                      displayGeometry: lease
+                        ? `${lease.display.id}:${lease.display.width}:${lease.display.height}:${Boolean(fittedDisplay)}`
+                        : undefined,
+                      viewerDisplaySupported: caps?.viewerDisplay === true,
+                      autoFitEnabled: Boolean(fittedDisplay),
+                      onFitDisplay: toggleFitDisplay,
+                      notice: audioUnavailable.current
+                        ? t("remoteDesktop.audioUnavailable")
+                        : settingNotice,
+                      onChange: (settings) => {
+                        void changeVideoSettings(settings);
+                      },
+                      readModes: readResolutionModes,
+                      onResolution: changeResolution,
+                    }}
+                    inputMode={inputMode}
+                    displays={windowView ? [] : (caps?.displays ?? [])}
+                    displayId={recovery.current.displayId ?? lease?.display.id}
+                    onViewOnly={() => void toggleControl()}
+                    onInputMode={(value) => {
+                      setInputMode(value);
+                      send({ type: "mode", mode: value });
+                    }}
+                    showMouseButtons={showMouseButtons}
+                    onShowMouseButtons={setShowMouseButtons}
+                    onDisplay={(id) => {
+                      setOperations(false);
+                      void connect(id);
+                    }}
+                  />
+                )}
               </RemoteDesktopPanel>
             </View>
           )}
@@ -3684,36 +4543,34 @@ export function RemoteDesktopSession({
             testID="remoteDesktop.foldControls"
             style={{
               position: "absolute",
-              left: retroDesktop ? hardwareControls.x : foldControls.x,
-              top: retroDesktop ? hardwareControls.y : foldControls.y,
-              width: retroDesktop ? hardwareControls.width : foldControls.width,
-              height: retroDesktop
+              left: physicalDeck ? hardwareControls.x : foldControls.x,
+              top: physicalDeck ? hardwareControls.y : foldControls.y,
+              width: physicalDeck ? hardwareControls.width : foldControls.width,
+              height: physicalDeck
                 ? hardwareControls.height
                 : foldControls.height,
-              paddingBottom: retroDesktop
+              paddingBottom: physicalDeck
                 ? 0
                 : toolbarSize.height + (showMouseButtons ? 80 : 0),
             }}
           >
-            {retroDesktop ? (
+            {keyboardDeck ? (
+              <FoldDesktopKeyboard
+                {...keySurface}
+                skin={foldSkin}
+                onSkinChange={setFoldSkin}
+                onInputMethod={openFoldInputMethod}
+                onOperations={toggleOperations}
+                clipboard={deckClipboard}
+                safeInsets={foldDeckInsets}
+                bottomReserve={showMouseButtons ? 80 : 0}
+              />
+            ) : retroDesktop ? (
               <FoldDesktopDeck
-                renderKey={(code) => heldKey(code, true)}
-                send={send}
-                enabled={canInput}
+                keys={keySurface}
                 skin={foldSkin}
                 onChange={setFoldSkin}
-                safeInsets={{
-                  top: Math.max(0, foldControls.y - hardwareControls.y),
-                  bottom: Math.max(
-                    0,
-                    geometry.height - foldControls.y - foldControls.height,
-                  ),
-                  left: foldControls.x,
-                  right: Math.max(
-                    0,
-                    geometry.width - foldControls.x - foldControls.width,
-                  ),
-                }}
+                safeInsets={foldDeckInsets}
                 bottomReserve={toolbarSize.height + (showMouseButtons ? 80 : 0)}
               />
             ) : (
@@ -3722,8 +4579,6 @@ export function RemoteDesktopSession({
                   <FoldDesktopSkinSwitch
                     skin={foldSkin}
                     onChange={(value) => {
-                      heldKeys.current.clear();
-                      setModifiers([]);
                       send({ type: "releaseInput" });
                       setFoldSkin(value);
                     }}
@@ -3735,7 +4590,7 @@ export function RemoteDesktopSession({
             {showMouseButtons && canInput ? (
               <RemoteDesktopMouseControls
                 send={send}
-                bottom={toolbarSize.height}
+                bottom={keyboardDeck ? 0 : toolbarSize.height}
                 right={0}
                 compact
                 labels={{
@@ -3747,7 +4602,7 @@ export function RemoteDesktopSession({
             ) : null}
           </View>
         ) : null}
-        {!keyboard && (
+        {!keyboard && !keyboardDeck && !screenPlugin && (
           <Animated.View
             key={landscape ? "landscape-toolbar" : "portrait-toolbar"}
             testID="remoteDesktop.toolbarPosition"
@@ -3822,7 +4677,15 @@ export function RemoteDesktopSession({
           >
             <RemoteDesktopToolbar
               landscape={landscape || systemSideRail}
-              windowOnly={Boolean(handoff)}
+              windowOnly={windowView}
+              device={
+                liveScreen
+                  ? {
+                      buttons: toolbarDeviceButtons,
+                      keyboard: liveScreen.keyboard,
+                    }
+                  : undefined
+              }
               onWorkspaceLeft={
                 caps?.workspaceNavigation
                   ? () => workspaceAction("workspaceLeft")
@@ -3841,116 +4704,79 @@ export function RemoteDesktopSession({
               canControl={canInput}
               keyboard={keyboard}
               operations={operations}
-              onWindows={() => {
-                if (caps?.windowActions) {
-                  setOperations(false);
-                  Keyboard.dismiss();
-                  setKeyboard(false);
-                  setWindowsOpen(true);
-                  return;
-                }
-                shortcut(
-                  caps?.platform === "darwin"
-                    ? ["ControlLeft", "ArrowUp"]
-                    : ["MetaLeft", "Tab"],
-                );
-              }}
-              onDesktop={() =>
-                caps?.windowActions && lease && canInput
-                  ? void request({
-                      op: "windowAction",
-                      action: "desktop",
-                      lease: lease.lease,
-                    }).catch(() =>
-                      Alert.alert(
-                        t("remoteDesktop.showDesktop"),
-                        t("remoteDesktop.settingFailed"),
-                      ),
-                    )
-                  : shortcut(
-                      caps?.platform === "darwin"
-                        ? ["F11"]
-                        : ["MetaLeft", "KeyD"],
-                    )
-              }
-              onKeyboard={() => {
-                setOperations(false);
-                if (keyboard) {
-                  Keyboard.dismiss();
-                  send({ type: "events", events: [{ kind: "release" }] });
-                }
-                setKeyboard(!keyboard);
-              }}
-              onOperations={() => {
-                Keyboard.dismiss();
-                setKeyboard(false);
-                send({ type: "events", events: [{ kind: "release" }] });
-                setOperations(!operations);
-              }}
+              onWindows={openWindows}
+              onDesktop={showDesktop}
+              onKeyboard={toggleKeyboard}
+              onOperations={toggleOperations}
             />
           </Animated.View>
         )}
       </View>
-      <View
-        testID="remoteDesktop.backPosition"
-        pointerEvents="auto"
-        onLayout={({ nativeEvent: { layout } }) =>
-          setBackControlHeight(layout.height)
-        }
-        style={[
-          styles.back,
-          {
-            top: landscape
-              ? insets.top + spacing.lg
-              : sharedStatusRow
-                ? sharedBackTop
-                : edgePadding.paddingTop + spacing.xs,
-            // iOS landscape: Island/notch sits mid-edge, so the top-left
-            // corner stays clear even when insets.left is large. Skip that
-            // inset unless the top edge is also unsafe — a physical cutout
-            // occupying the corner, not a centered island. Android left
-            // insets are an unsafe strip (cutout/curve), not an island.
-            left: landscape
-              ? (Platform.OS === "ios" &&
-                !geometry.reservedRegionsSupported &&
-                insets.top === 0
-                  ? 0
-                  : insets.left) +
-                spacing.lg +
-                (Platform.OS === "ios" ? spacing.xs : 0)
-              : portraitBackLeft,
-          },
-          systemSideRail && {
-            top: sideRailTop,
-            left:
-              windowSize.width - (sideRailWidth + navigationChrome.target) / 2,
-            width: navigationChrome.target,
-          },
-        ]}
-      >
-        <RemoteDesktopBackButton
-          label={t("remoteDesktop.back")}
-          onPress={back}
-        />
-      </View>
-      {keyboard && (
+      {(!screenPlugin ||
+        !frameReady ||
+        showConnectionStatus ||
+        Boolean(error)) && (
         <View
+          testID="remoteDesktop.backPosition"
+          pointerEvents="auto"
+          onLayout={({ nativeEvent: { layout } }) =>
+            setBackControlHeight(layout.height)
+          }
+          style={[
+            styles.back,
+            {
+              top: landscape
+                ? insets.top + spacing.lg
+                : sharedStatusRow
+                  ? sharedBackTop
+                  : edgePadding.paddingTop + spacing.xs,
+              // iOS landscape: Island/notch sits mid-edge, so the top-left
+              // corner stays clear even when insets.left is large. Skip that
+              // inset unless the top edge is also unsafe — a physical cutout
+              // occupying the corner, not a centered island. Android left
+              // insets are an unsafe strip (cutout/curve), not an island.
+              left: landscape
+                ? (Platform.OS === "ios" &&
+                  !geometry.reservedRegionsSupported &&
+                  insets.top === 0
+                    ? 0
+                    : insets.left) +
+                  spacing.lg +
+                  (Platform.OS === "ios" ? spacing.xs : 0)
+                : portraitBackLeft,
+            },
+            systemSideRail && {
+              top: sideRailTop,
+              left:
+                windowSize.width -
+                (sideRailWidth + navigationChrome.target) / 2,
+              width: navigationChrome.target,
+            },
+          ]}
+        >
+          <RemoteDesktopBackButton
+            label={t("remoteDesktop.back")}
+            onPress={back}
+          />
+        </View>
+      )}
+      {keyboard && (
+        <Animated.View
           testID="remoteDesktop.keyboardPanel"
           onLayout={({ nativeEvent: { layout } }) =>
             setKeyboardPanelHeight(layout.height)
           }
           style={[
             styles.keyboard,
+            keyboardMotion.panelStyle,
             landscapeKeyboardOverlay && [
               styles.keyboardOverlay,
-              { bottom: keyboardBottom },
+              { bottom: 0 },
             ],
             {
               paddingLeft: Math.max(spacing.xs, edgePadding.paddingLeft),
               paddingRight: Math.max(spacing.sm, edgePadding.paddingRight),
-              paddingBottom: fullKeys
-                ? Math.max(spacing.sm, insets.bottom)
-                : spacing.xs,
+              paddingBottom: panelBottomPadding,
             },
             foldLayout && {
               position: "absolute",
@@ -3964,235 +4790,151 @@ export function RemoteDesktopSession({
             },
           ]}
         >
-          <View style={styles.keyboardHeader}>
-            <RemoteDesktopClipboardButton
-              enabled={!connectionPending && canInput}
-              supported={caps?.clipboardText === true}
-              transfer={transferClipboard}
-            />
-            {Platform.OS === "ios" ? (
-              <View style={{ flex: 1 }}>
-                <SegmentedControl
-                  values={[
-                    t("remoteDesktop.inputMethod"),
-                    t("remoteDesktop.computerKeyboard"),
-                  ]}
-                  selectedIndex={fullKeys ? 1 : 0}
-                  appearance={colorScheme}
-                  style={{ height: 44 }}
-                  onChange={({ nativeEvent }) => {
-                    if ([0, 1].includes(nativeEvent.selectedSegmentIndex))
-                      selectKeyboardMode(
-                        nativeEvent.selectedSegmentIndex === 1,
-                      );
-                  }}
-                />
-              </View>
-            ) : (
-              <View style={styles.modeSegments}>
-                {[false, true].map((computer) => (
-                  <Pressable
-                    key={String(computer)}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: fullKeys === computer }}
-                    onPress={() => selectKeyboardMode(computer)}
-                    style={({ pressed }) => [
-                      styles.modeTab,
-                      fullKeys === computer && styles.modeTabSelected,
-                      pressed && mobileInteractionStyles.pressed,
-                    ]}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.modeText,
-                        fullKeys === computer && styles.modeTextSelected,
-                      ]}
-                    >
-                      {t(
-                        computer
-                          ? "remoteDesktop.computerKeyboard"
-                          : "remoteDesktop.inputMethod",
-                      )}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-            )}
-            <RemoteDesktopPanelButton
-              label={t("remoteDesktop.close")}
-              onPress={() => {
-                setKeyboard(false);
-                heldKeys.current.clear();
-                setModifiers([]);
-                send({ type: "events", events: [{ kind: "release" }] });
+          <View
+            testID="remoteDesktop.keyboardSurface"
+            style={{
+              height: panelKeys ? keyboardSurfaceHeight : KEY_BAR_HEIGHT,
+            }}
+          >
+            <RemoteKeySurface
+              key={panelKeys ? "keys" : "bar"}
+              {...keySurface}
+              compact={keyboardCompact}
+              mode={panelKeys ? "keyboard" : "bar"}
+              strip={{
+                height: KEY_BAR_HEIGHT,
+                left: KEY_BAR_HEIGHT,
+                right: KEY_BAR_HEIGHT * 2,
               }}
             />
-          </View>
-          {fullKeys && (
-            <View>
-              <View style={styles.modifierRow}>
+            {/* The same bar in both modes: only the keys between these change. */}
+            <View pointerEvents="box-none" style={styles.keyboardBar}>
+              <Pressable
+                testID="remoteDesktop.keyboardMode"
+                accessibilityRole="button"
+                accessibilityLabel={t(
+                  fullKeys
+                    ? "remoteDesktop.inputMethod"
+                    : "remoteDesktop.computerKeyboard",
+                )}
+                onPress={() => selectKeyboardMode(!fullKeys)}
+                style={({ pressed }) => [
+                  styles.keyboardBarButton,
+                  pressed && mobileInteractionStyles.pressed,
+                ]}
+              >
+                {fullKeys ? (
+                  <Languages
+                    size={iconSize.action}
+                    strokeWidth={iconStroke.regular}
+                    color={colors.textSecondary}
+                  />
+                ) : (
+                  <KeyboardIcon
+                    size={iconSize.action}
+                    strokeWidth={iconStroke.regular}
+                    color={colors.textSecondary}
+                  />
+                )}
+              </Pressable>
+              <View style={styles.keyboardBarEnd}>
+                {deckClipboard}
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityState={{ selected: comboMode }}
-                  accessibilityLabel={t("remoteDesktop.comboMode")}
-                  onPress={() => {
-                    send({ type: "events", events: [{ kind: "release" }] });
-                    heldKeys.current.clear();
-                    setComboMode(!comboMode);
-                    setModifiers([]);
-                  }}
+                  accessibilityLabel={t("remoteDesktop.close")}
+                  onPress={dismissKeyboard}
                   style={({ pressed }) => [
-                    styles.comboKey,
-                    comboMode && styles.modifierSelected,
-                    pressed && styles.keyPressed,
+                    styles.keyboardBarButton,
+                    pressed && mobileInteractionStyles.pressed,
                   ]}
                 >
-                  <Text
-                    numberOfLines={2}
-                    style={[
-                      styles.modifierText,
-                      comboMode && styles.modifierTextSelected,
-                    ]}
-                  >
-                    {t("remoteDesktop.comboMode")}
-                  </Text>
+                  <ChevronDown
+                    size={iconSize.action}
+                    strokeWidth={iconStroke.regular}
+                    color={colors.textSecondary}
+                  />
                 </Pressable>
-                {MODIFIERS.map((code) => (
-                  <Pressable
-                    key={code}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: modifiers.includes(code) }}
-                    onPressIn={() => {
-                      if (
-                        comboMode ||
-                        !inputAllowed(Boolean(active.current?.controlling)) ||
-                        heldKeys.current.has(code)
-                      )
-                        return;
-                      heldKeys.current.set(code, [code]);
-                      send({
-                        type: "events",
-                        events: [{ kind: "key", code, down: true }],
-                      });
-                    }}
-                    onPressOut={() => {
-                      if (!heldKeys.current.has(code)) return;
-                      heldKeys.current.delete(code);
-                      send({
-                        type: "events",
-                        events: [{ kind: "key", code, down: false }],
-                      });
-                    }}
-                    onPress={() => {
-                      if (
-                        !comboMode ||
-                        !inputAllowed(Boolean(active.current?.controlling))
-                      )
-                        return;
-                      setModifiers((previous) =>
-                        previous.includes(code)
-                          ? previous.filter((v) => v !== code)
-                          : [...previous, code],
-                      );
-                    }}
-                    style={({ pressed }) => [
-                      styles.modifierKey,
-                      modifiers.includes(code) && styles.modifierSelected,
-                      pressed && styles.keyPressed,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.modifierText,
-                        modifiers.includes(code) && styles.modifierTextSelected,
-                      ]}
-                    >
-                      {keyLabel(code)}
-                    </Text>
-                  </Pressable>
-                ))}
               </View>
-              <ScrollView
-                testID="remoteDesktop.keyPageViewport"
-                style={{ flexShrink: 1, maxHeight: landscape ? 156 : 300 }}
-                keyboardShouldPersistTaps="always"
-              >
-                <View style={styles.tools}>
-                  {KEY_PAGES[keyPage].map((row, index) => (
-                    <View
-                      key={index}
-                      style={keyPage === 1 ? styles.functionRow : styles.keyRow}
-                    >
-                      {keyPage === 1
-                        ? [row.slice(0, 3), row.slice(3)].map(
-                            (group, groupIndex) => (
-                              <View
-                                key={groupIndex}
-                                style={styles.functionGroup}
-                              >
-                                {group.map((code, slot) =>
-                                  code ? (
-                                    heldKey(code)
-                                  ) : (
-                                    <View
-                                      key={`gap-${slot}`}
-                                      style={styles.emptyKey}
-                                      pointerEvents="none"
-                                    />
-                                  ),
-                                )}
-                              </View>
-                            ),
-                          )
-                        : row.map((code) => (code ? heldKey(code) : null))}
-                    </View>
-                  ))}
-                </View>
-              </ScrollView>
-              {Platform.OS === "ios" ? (
-                <SegmentedControl
-                  values={["ABC", t("remoteDesktop.functionKeys")]}
-                  selectedIndex={keyPage}
-                  appearance={colorScheme}
-                  style={{ height: 44 }}
-                  onChange={({ nativeEvent }) => {
-                    selectKeyPage(nativeEvent.selectedSegmentIndex);
-                  }}
-                />
-              ) : (
-                <View style={styles.pageNavigation}>
-                  {[0, 1].map((page) => (
-                    <Pressable
-                      key={page}
-                      accessibilityRole="tab"
-                      accessibilityState={{ selected: keyPage === page }}
-                      onPress={() => selectKeyPage(page)}
-                      style={styles.pageTab}
-                    >
-                      <Text
-                        style={[
-                          styles.pageLabel,
-                          keyPage === page && styles.pageLabelSelected,
-                        ]}
-                      >
-                        {page === 0 ? "ABC" : t("remoteDesktop.functionKeys")}
-                      </Text>
-                      <View
-                        style={[
-                          styles.pageIndicator,
-                          keyPage === page && styles.pageIndicatorSelected,
-                        ]}
-                      />
-                    </Pressable>
-                  ))}
-                </View>
-              )}
             </View>
-          )}
-        </View>
+          </View>
+        </Animated.View>
       )}
-    </KeyboardAvoidingView>
+      {screenPlugin && (
+        <LiveScreenControls
+          platform={liveScreen?.platform}
+          name={liveScreen?.name ?? deviceName}
+          status={{
+            text: showConnectionStatus
+              ? connectionLabel
+              : status === "live" && typeof latency === "number"
+                ? `${t(`remoteDesktop.${status}`)} · ${Math.round(latency)} ms`
+                : t(`remoteDesktop.${status}`),
+            tone:
+              status === "live"
+                ? "live"
+                : status === "disconnected"
+                  ? "failed"
+                  : "connecting",
+          }}
+          actions={liveScreenActions}
+          volume={
+            volumeDown && volumeUp
+              ? { down: volumeDown, up: volumeUp }
+              : undefined
+          }
+          posture={postureActions.length ? postureActions : undefined}
+          orientation={
+            rotateLeft && rotateRight
+              ? {
+                  following,
+                  onFollow: turnable ? () => setTurn(null) : undefined,
+                  rotate: { left: rotateLeft, right: rotateRight },
+                }
+              : undefined
+          }
+          picture={{
+            value: picture,
+            editing: zoomEditing,
+            onChange: changePicture,
+            onDone: () => setZoomEditing(false),
+          }}
+          inputDisabled={!canInput}
+          onSettings={() => {
+            Keyboard.dismiss();
+            setKeyboard(false);
+            setZoomEditing(false);
+            send({ type: "events", events: [{ kind: "release" }] });
+            setControlPage("controls");
+            setOperations(true);
+          }}
+          onBack={() => void back()}
+          insets={{
+            top: insets.top,
+            bottom: insets.bottom + (keyboard ? keyboardPanelHeight : 0),
+            left: insets.left,
+            right: insets.right,
+          }}
+          hidden={operations}
+          labels={{
+            menu: t("remoteDesktop.deviceMenu"),
+            orientation: t("remoteDesktop.orientation"),
+            follow: t("remoteDesktop.orientationFollow"),
+            posture: t("remoteDesktop.posture"),
+            picture: t("remoteDesktop.picture"),
+            pictures: {
+              fit: t("remoteDesktop.pictureFit"),
+              fill: t("remoteDesktop.pictureFill"),
+              zoom: t("remoteDesktop.pictureZoom"),
+            },
+            zoomHint: t("remoteDesktop.zoomHint"),
+            zoomDone: t("remoteDesktop.zoomDone"),
+            volume: t("remoteDesktop.volume"),
+            settings: t("remoteDesktop.settings"),
+            back: t("remoteDesktop.back"),
+          }}
+        />
+      )}
+    </RemoteKeyboardLayout>
   );
 }
 
@@ -4200,8 +4942,8 @@ const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.surface },
     caption: {
-      color: colors.textTertiary,
-      fontSize: typeScale.caption,
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
       paddingHorizontal: spacing.sm,
       paddingVertical: spacing.xs,
@@ -4261,7 +5003,6 @@ const makeStyles = (colors: ThemeColors) =>
       lineHeight: lineHeight.body,
       fontWeight: fontWeight.medium,
     },
-    actionRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
     viewOnly: {
       position: "absolute",
       alignSelf: "center",
@@ -4282,11 +5023,6 @@ const makeStyles = (colors: ThemeColors) =>
     landscape: { flexDirection: "row" },
     canvas: { flex: 1, overflow: "hidden" },
     webview: { flex: 1, backgroundColor: colors.surface },
-    tools: { gap: spacing.xs, paddingVertical: spacing.xs },
-    keyRow: { flexDirection: "row", gap: spacing.xs },
-    functionRow: { flexDirection: "row", gap: spacing.md },
-    functionGroup: { flex: 1, flexDirection: "row", gap: spacing.xs },
-    emptyKey: { flex: 1, minHeight: 44 },
     button: {
       minHeight: 44,
       minWidth: 44,
@@ -4315,129 +5051,37 @@ const makeStyles = (colors: ThemeColors) =>
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: colors.border,
     },
-    keyboardHeader: {
+    keyboardBar: {
+      position: "absolute",
+      top: 0,
+      left: 0,
+      right: 0,
+      height: KEY_BAR_HEIGHT,
       flexDirection: "row",
-      alignItems: "center",
-      gap: spacing.sm,
-      paddingVertical: spacing.sm,
+      justifyContent: "space-between",
     },
-    modeSegments: {
-      flex: 1,
-      flexDirection: "row",
-      backgroundColor: colors.surfaceChip,
-      borderRadius: radius.pill,
-      padding: spacing.xs,
-    },
-    modeTab: {
-      flex: 1,
-      minHeight: 36,
+    keyboardBarEnd: { flexDirection: "row" },
+    keyboardBarButton: {
+      width: KEY_BAR_HEIGHT,
+      height: KEY_BAR_HEIGHT,
       alignItems: "center",
       justifyContent: "center",
-      borderRadius: radius.pill,
-    },
-    modeTabSelected: { backgroundColor: colors.surfaceElevated },
-    modeText: {
-      fontSize: typeScale.bodySmall,
-      lineHeight: lineHeight.bodySmall,
-      fontWeight: fontWeight.regular,
-      color: colors.textTertiary,
     },
     // 选中只换色,字重保持与未选一致。
-    modeTextSelected: {
-      color: colors.textPrimary,
-    },
-    closeKey: {
-      width: 44,
-      height: 44,
-      justifyContent: "center",
-      alignItems: "center",
-      borderRadius: radius.pill,
-    },
-    modifierRow: {
-      flexDirection: "row",
-      gap: spacing.xs,
-      paddingBottom: spacing.xs,
-    },
-    comboKey: {
-      flex: 1.25,
-      minHeight: 44,
-      paddingHorizontal: spacing.xs,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: colors.surfaceChip,
-      borderRadius: radius.control,
-    },
-    modifierKey: {
-      flex: 1,
-      minHeight: 40,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: colors.surfaceChip,
-      borderRadius: radius.control,
-    },
-    modifierSelected: { backgroundColor: colors.textPrimary },
-    modifierText: {
-      color: colors.textPrimary,
-      fontSize: typeScale.footnote,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.medium,
-    },
-    modifierTextSelected: { color: colors.ctaText },
-    keyPressed: { opacity: 0.55 },
-    keyText: {
-      color: colors.textPrimary,
-      fontSize: typeScale.body,
-      lineHeight: lineHeight.body,
-      fontWeight: fontWeight.medium,
-    },
-    specialKeyText: {
-      color: colors.textPrimary,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-    },
-    pageNavigation: {
-      flexDirection: "row",
-      justifyContent: "center",
-      gap: spacing.lg,
-      paddingTop: 0,
-    },
-    pageTab: {
-      minWidth: 64,
-      height: 44,
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 0,
-    },
-    pageLabel: {
-      color: colors.textTertiary,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
-    },
-    pageLabelSelected: { color: colors.textPrimary },
-    pageIndicator: {
-      width: 16,
-      height: 2,
-      borderRadius: radius.pill,
-      backgroundColor: "transparent",
-    },
-    pageIndicatorSelected: { backgroundColor: colors.textPrimary },
-    computerKey: {
-      flex: 1,
-      minHeight: 44,
-      paddingHorizontal: 2,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: colors.surfaceElevated,
-      borderRadius: radius.control,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.border,
-    },
-    retroKey: {
-      backgroundColor: "transparent",
-      borderBottomWidth: 0,
-      paddingHorizontal: spacing.sm,
-      paddingBottom: spacing.xs,
-      overflow: "hidden",
-    },
   });
+
+/** A device screen's reported upright size, or null when absent or malformed. */
+function liveScreenShape(
+  value: unknown,
+): { width: number; height: number } | null {
+  if (!value || typeof value !== "object") return null;
+  const { width, height } = value as { width?: unknown; height?: unknown };
+  return Number.isInteger(width) &&
+    Number.isInteger(height) &&
+    (width as number) > 0 &&
+    (height as number) > 0 &&
+    (width as number) <= 16384 &&
+    (height as number) <= 16384
+    ? { width: width as number, height: height as number }
+    : null;
+}

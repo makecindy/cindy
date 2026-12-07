@@ -55,6 +55,20 @@ describe('GhostSessionActivityTracker', () => {
     expect(tracker.isSessionBusy('s1')).toBe(false);
   });
 
+  it('keeps only the runtime owning an active card busy until the card ends or expires', () => {
+    const { tracker, fire, pendingTimerIds } = makeTracker();
+    tracker.begin('action', 'session', 'org--plugin');
+    tracker.noteCardUpdate('other', 'session', 'working', 'other-plugin');
+
+    expect(tracker.hasActivityForRuntime('org--plugin')).toBe(true);
+    expect(tracker.hasActivityForRuntime('plugin')).toBe(false);
+    tracker.noteCardUpdate('action', 'session', 'done', 'org--plugin');
+    expect(tracker.hasActivityForRuntime('org--plugin')).toBe(false);
+    expect(tracker.hasActivityForRuntime('other-plugin')).toBe(true);
+    fire(pendingTimerIds()[0]!);
+    expect(tracker.hasActivityForRuntime('other-plugin')).toBe(false);
+  });
+
   it('同会话多 key 引用计数:最后一个结束才熄', () => {
     const { tracker, broadcast } = makeTracker();
     tracker.begin('k1', 's1');
@@ -104,6 +118,33 @@ describe('GhostSessionActivityTracker', () => {
     // sessionId 查无时不点亮(不知道归谁)。
     tracker.noteCardUpdate('k10', null, 'working');
     expect(broadcast).toHaveBeenCalledTimes(1);
+  });
+
+  // PR 卡片这类状态卡点击后原地换根卡、不长衍生卡:根卡 done 必须熄掉这次点击的呼吸,
+  // 否则侧栏任务要白转到 TTL;已经在衍生卡上出结果的点击不受根卡更新影响。
+  it('根卡 done 结束原地回应的点击;已给衍生卡供片的点击仍等自己的 done', () => {
+    const { tracker, broadcast } = makeTracker();
+    tracker.begin('root::sp1', 's1');
+    tracker.noteCardUpdate('root', 's1', 'done');
+    expect(tracker.isSessionBusy('s1')).toBe(false);
+    expect(broadcast).toHaveBeenLastCalledWith('s1', false);
+
+    tracker.begin('root::sp2', 's1');
+    tracker.noteCardUpdate('root::sp2', 's1', 'working');
+    tracker.noteCardUpdate('root', 's1', 'done');
+    expect(tracker.isSessionBusy('s1')).toBe(true);
+    tracker.noteCardUpdate('root::sp2', 's1', 'done');
+    expect(tracker.isSessionBusy('s1')).toBe(false);
+  });
+
+  it('同一张根卡上并发的两次点击:一次根卡 done 只结束最早的那次', () => {
+    const { tracker } = makeTracker();
+    tracker.begin('root::sp1', 's1');
+    tracker.begin('root::sp2', 's1');
+    tracker.noteCardUpdate('root', 's1', 'done');
+    expect(tracker.isSessionBusy('s1')).toBe(true);
+    tracker.noteCardUpdate('root', 's1', 'done');
+    expect(tracker.isSessionBusy('s1')).toBe(false);
   });
 
   it('TTL 静默超时兜底熄呼吸', () => {

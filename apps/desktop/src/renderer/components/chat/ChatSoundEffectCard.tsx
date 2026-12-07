@@ -34,8 +34,8 @@ import { toast } from '@/lib/toast';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import type { ToolAudioTrack } from './AgentActionRow';
@@ -169,6 +169,7 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
       <Tip text={playing ? t('chat.media.audioPause') : t('chat.media.audioPlay')}>
         <button
           type="button"
+          data-chat-copy-exclude
           onClick={handleTogglePlay}
           aria-label={playing ? t('chat.media.audioPause') : t('chat.media.audioPlay')}
           className={CHAT_MEDIA_PLAY_BUTTON_CLASS}
@@ -176,7 +177,7 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
           {playing ? (
             <Pause size={14} fill="currentColor" />
           ) : (
-            <Play size={14} fill="currentColor" style={{ marginLeft: 1 }} />
+            <Play size={14} fill="currentColor" style={{ marginLeft: 'var(--space-px)' }} />
           )}
         </button>
       </Tip>
@@ -190,10 +191,11 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
       </div>
 
       {/* Current time */}
-      <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--msg-tool-card-chevron)]">
+      <span data-chat-copy-exclude className="shrink-0 text-11 font-medium tabular-nums text-[var(--msg-tool-card-chevron)]">
         {currentLabel}
       </span>
 
+      <div data-chat-copy-exclude className="contents">
           <MediaScrubber currentTime={currentTime} duration={duration}
             label={t('chat.media.audioProgress')}
             onSeek={(seconds) => {
@@ -202,9 +204,10 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
               audio.currentTime = seconds;
               setCurrentTime(audio.currentTime);
             }} />
+      </div>
 
       {/* Duration */}
-      <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--msg-tool-card-chevron)]">
+      <span data-chat-copy-exclude className="shrink-0 text-11 font-medium tabular-nums text-[var(--msg-tool-card-chevron)]">
         {durationLabel}
       </span>
 
@@ -216,20 +219,7 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
             if (!open) setMenuPos(null);
           }}
         >
-          <DropdownMenuTrigger asChild>
-            <span
-              aria-hidden
-              data-fixed-menu-anchor
-              style={{
-                position: 'fixed',
-                left: menuPos?.x ?? 0,
-                top: menuPos?.y ?? 0,
-                width: 0,
-                height: 0,
-                pointerEvents: 'none',
-              }}
-            />
-          </DropdownMenuTrigger>
+          <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
             <DropdownMenuItem onClick={handleRevealInFolder}>
               <FolderOpen className="mr-2 h-4 w-4" />

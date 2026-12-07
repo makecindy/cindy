@@ -19,30 +19,16 @@ import {
   CINDY_MAKE_MCP_SERVER_NAME,
   isCindyMakeVendorOptions,
 } from '../../shared/cindyMakeSession.js';
-
-import {
-  startCodexHttpBridge,
-  type CodexHttpBridge,
-  withMcpRouteIdentity,
-} from './codexHttpBridge.js';
-import { getRemoteMcpBridgeToken } from './remoteMcpBridgeToken.js';
-import { appServerIds } from '../mcp-apps/runtime.js';
+import type { CodexHttpBridge } from './codexHttpBridge.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
+import {
+  isOrcaWorkerVendorOptions,
+  isSlackSessionEnabled,
+  ORCA_WORKER_BRIDGE_MCP_SERVER_NAME,
+  SLACK_MCP_SERVER_NAME,
+} from './sessionMcpGating.js';
 
-const TOKEN_ENV = 'LIZI_MCP_TOKEN';
-const MCP_TIMEOUT_SEC = 10 * 60;
 
-/**
- * 把一个 header 名渲染成 codex `-c` override 里合法的 TOML dotted-key 段。
- *
- * 常见 HTTP header(`X-Api-Key`、`xd-themis-sk` 等)只含 [A-Za-z0-9_-],正好是
- * TOML 裸键允许字符,直接原样输出。含点号等特殊字符的少见 header 用 TOML 引号键
- * 包裹并转义 `\` 与 `"`,避免点号被误解析成嵌套表。
- */
-function tomlDottedKeySegment(key: string): string {
-  if (/^[A-Za-z0-9_-]+$/.test(key)) return key;
-  return `"${key.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
 
 export interface CodexExtraSpawnConfig {
   /** 拼到 codex spawn 的 extraArgs 里：-c 'mcp_servers.xxx.url=...' 等 */
@@ -59,13 +45,33 @@ export interface CodexExtraSpawnConfig {
    */
   buildSessionMcpConfig?: (
     sessionInstanceId: string,
-    session?: { vendorOptions?: Record<string, unknown> },
+    session?: { vendorOptions?: Record<string, unknown>; workingDir?: string },
   ) => Record<string, unknown>;
 }
 
 export interface GetCodexExtraSpawnConfigOptions {
   mcpProviders: McpProvider[];
   logger: Logger;
+}
+
+/** Shared MCP transport with launcher-owned runtime and credentials. */
+export function createCodexEnvironment(ports: { startCodexHttpBridge: ReturnType<typeof import('./codexHttpBridge.js').createCodexHttpBridgeRuntime>['startCodexHttpBridge']; withMcpRouteIdentity: ReturnType<typeof import('./codexHttpBridge.js').createCodexHttpBridgeRuntime>['withMcpRouteIdentity']; getRemoteMcpBridgeToken: () => string | null; appServerIds: () => string[]; }) {
+const { startCodexHttpBridge, withMcpRouteIdentity, getRemoteMcpBridgeToken, appServerIds } = ports;
+
+
+const TOKEN_ENV = 'LIZI_MCP_TOKEN';
+const MCP_TIMEOUT_SEC = 10 * 60;
+
+/**
+ * 把一个 header 名渲染成 codex `-c` override 里合法的 TOML dotted-key 段。
+ *
+ * 常见 HTTP header(`X-Api-Key`、`xd-themis-sk` 等)只含 [A-Za-z0-9_-],正好是
+ * TOML 裸键允许字符,直接原样输出。含点号等特殊字符的少见 header 用 TOML 引号键
+ * 包裹并转义 `\` 与 `"`,避免点号被误解析成嵌套表。
+ */
+function tomlDottedKeySegment(key: string): string {
+  if (/^[A-Za-z0-9_-]+$/.test(key)) return key;
+  return `"${key.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
 let cached: Promise<CodexExtraSpawnConfig> | null = null;
@@ -91,7 +97,7 @@ const callerProvenanceByThread = new Map<
  *
  * 跟 AppServerHost.startPromise 同款模式 (host.ts:170-209)。
  */
-export function getCodexExtraSpawnConfig(
+function getCodexExtraSpawnConfig(
   opts: GetCodexExtraSpawnConfigOptions,
 ): Promise<CodexExtraSpawnConfig> {
   if (cached) return cached;
@@ -114,7 +120,7 @@ export function getCodexExtraSpawnConfig(
  */
 let shutdownHook: (() => void) | null = null;
 
-export function setCodexEnvironmentShutdownHook(fn: (() => void) | null): void {
+function setCodexEnvironmentShutdownHook(fn: (() => void) | null): void {
   shutdownHook = fn;
 }
 
@@ -123,7 +129,7 @@ export function setCodexEnvironmentShutdownHook(fn: (() => void) | null): void {
  * null)。live send 的轻量 MCP 漂移判定 (hasPendingRemoteMcpDrift) 用它
  * 区分「bridge 不在 ⇒ 必 ensure」与「比对实例代际」。
  */
-export function getActiveCodexBridgeInstanceId(): string | null {
+function getActiveCodexBridgeInstanceId(): string | null {
   return activeBridge?.instanceId ?? null;
 }
 
@@ -134,14 +140,14 @@ export function getActiveCodexBridgeInstanceId(): string | null {
  * per-session flag 钳制必须以本快照为准, 不能只看 manager 现值, 否则
  * prompt 注入与工具面失配、drift 永不收敛 (review R2 P2)。
  */
-export function getActiveCodexBridgeServerNames(): string[] | null {
+function getActiveCodexBridgeServerNames(): string[] | null {
   // 与 activeBridge 同生共死 (doStart 同步赋值 / shutdown finally 同步清空)。
   // 返回防御性拷贝: 内部数组同时是 drift 判定 / stale-bridge 钳制的数据源,
   // 调用方误改不得污染快照。
   return activeBridgeServerNames ? [...activeBridgeServerNames] : null;
 }
 
-export async function shutdownCodexEnvironment(): Promise<void> {
+async function shutdownCodexEnvironment(): Promise<void> {
   const cur = cached;
   if (!cur) return;
   cached = null;
@@ -168,7 +174,7 @@ export async function shutdownCodexEnvironment(): Promise<void> {
   }
 }
 
-export function registerCodexMcpThreadContext(
+function registerCodexMcpThreadContext(
   threadId: string,
   ctx: LiziMcpSessionContext,
 ): void {
@@ -226,7 +232,16 @@ export function registerCodexMcpThreadContext(
   });
 }
 
-export function unregisterCodexMcpThreadContext(
+/** Capture only the current bridge generation; confirmation cannot target a replacement. */
+function prepareCodexMcpToolCancellation(identity: {
+  sessionId: string; sessionInstanceId: string; threadId: string;
+}): () => void {
+  const bridge = activeBridge;
+  const cancel = bridge?.prepareToolCancellation(identity);
+  return () => { if (activeBridge === bridge) cancel?.(); };
+}
+
+function unregisterCodexMcpThreadContext(
   threadId: string,
   expectedSessionInstanceId?: string,
 ): void {
@@ -242,6 +257,11 @@ export function unregisterCodexMcpThreadContext(
   disabledPluginPolicyByThread.delete(threadId);
   callerProvenanceByThread.delete(threadId);
   activeBridge?.unregisterThreadContext(threadId, expectedSessionInstanceId);
+}
+
+/** Thread replacement retains the instance; only its terminal lifecycle releases transports. */
+function closeCodexMcpSessionInstance(sessionInstanceId: string): void {
+  activeBridge?.closeSessionInstance(sessionInstanceId);
 }
 
 const TELEGRAM_BOT_MCP_SERVER_NAME = 'cindy_telegram_bot';
@@ -291,7 +311,7 @@ async function doStart(
   // Object.keys / Object.entries 里，于是在 Codex 侧静默消失，同一份配置却在 Claude 侧
   // 正常工作。registry 已从源头隔离这类 id，这里是对称的纵深防御（Claude 侧的
   // buildMcpServers 同样用 null-prototype）。
-  const serverFactories: Record<string, () => McpServer> = Object.create(null);
+  const serverFactories: Parameters<typeof startCodexHttpBridge>[0]['serverFactories'] = Object.create(null);
   const pluginIdByServerName: Record<string, string> = Object.create(null);
   const remoteHttpServers: Record<
     string,
@@ -326,9 +346,11 @@ async function doStart(
     const toClaudeSdkConfig = provider.toClaudeSdkConfig;
     if (!toClaudeSdkConfig) continue;
 
-    const createServer = (): McpServer => {
+    const createServer = (startup?: LiziMcpSessionContext): McpServer => {
       // Class providers read instance state, including when creating later client facades.
-      const cfg = toClaudeSdkConfig.call(provider, ctx) as
+      const cfg = toClaudeSdkConfig.call(provider, startup
+        ? { ...ctx, ...startup, agentKind: ctx.agentKind, getSessionContext: ctx.getSessionContext }
+        : ctx) as
         | { type?: string; name?: string; instance?: unknown }
         | null;
       if (cfg?.type !== 'sdk' || !cfg.instance) {
@@ -350,7 +372,8 @@ async function doStart(
       continue;
     }
 
-    serverFactories[provider.name] = () => {
+    serverFactories[provider.name] = (startup) => {
+      if (startup) return createServer(startup);
       if (firstInstance) {
         const instance = firstInstance;
         firstInstance = null;
@@ -413,7 +436,10 @@ async function doStart(
     extraArgs.push('-c', `mcp_servers.${name}.bearer_token_env_var="${TOKEN_ENV}"`);
     if (appServerIds().includes(name)) extraArgs.push('-c', `mcp_servers.${name}.enabled=false`);
     extraArgs.push('-c', `mcp_servers.${name}.startup_timeout_sec=${MCP_TIMEOUT_SEC}`);
-    extraArgs.push('-c', `mcp_servers.${name}.tool_timeout_sec=${MCP_TIMEOUT_SEC}`);
+    // Codex configures tool deadlines per server. The built-in helper's create_project
+    // can wait for a 60-minute clone and the remote host's project registration.
+    const toolTimeoutSec = name === 'cindy_helper' ? 62 * 60 : MCP_TIMEOUT_SEC;
+    extraArgs.push('-c', `mcp_servers.${name}.tool_timeout_sec=${toolTimeoutSec}`);
   }
 
   log.info('codex MCP bridge wired', {
@@ -435,7 +461,7 @@ async function doStart(
       ? {
           buildSessionMcpConfig: (
             sessionInstanceId: string,
-            session?: { vendorOptions?: Record<string, unknown> },
+            session?: { vendorOptions?: Record<string, unknown>; workingDir?: string },
           ) => ({
             ...Object.fromEntries(
               bridgeServerNames.map((name) => [
@@ -455,9 +481,24 @@ async function doStart(
             // Telegram Bot API 直通同理: 只有带 Telegram 渠道标记(专线 chat / 伙伴绑了 Telegram)
             // 的线程看得到, 普通桌面任务按线程关掉。工具本身没有租约也 fail closed, 这里是让
             // 工具清单别在无关任务里出现。
+            ...(bridgeServerNames.includes('cindy_imessage')
+              && !hasImChannelVendorOptions(session?.vendorOptions, 'imessage')
+              ? { 'mcp_servers.cindy_imessage.enabled': false } : {}),
             ...(bridgeServerNames.includes(TELEGRAM_BOT_MCP_SERVER_NAME)
               && !hasImChannelVendorOptions(session?.vendorOptions, 'telegram')
               ? { [`mcp_servers.${TELEGRAM_BOT_MCP_SERVER_NAME}.enabled`]: false }
+              : {}),
+            // orca_worker_bridge 仅供 Orca Worker / 远端 Worker 上报 Lead，普通线程和 Lead
+            // 线程按线程关掉，避免无关线程把 Worker 桥接工具 schema 内联进上下文。
+            ...(bridgeServerNames.includes(ORCA_WORKER_BRIDGE_MCP_SERVER_NAME)
+              && !isOrcaWorkerVendorOptions(session?.vendorOptions)
+              ? { [`mcp_servers.${ORCA_WORKER_BRIDGE_MCP_SERVER_NAME}.enabled`]: false }
+              : {}),
+            // cindy_slack 在共享 bridge 预先注册以便绑定后无需重启 app-server，但未绑定或
+            // 服务端不支持 Slack 工具时按线程隐藏，绑定后的新建/恢复线程立即恢复可见。
+            ...(bridgeServerNames.includes(SLACK_MCP_SERVER_NAME)
+              && !isSlackSessionEnabled(opts.mcpProviders, 'codex', session)
+              ? { [`mcp_servers.${SLACK_MCP_SERVER_NAME}.enabled`]: false }
               : {}),
           }),
         }
@@ -466,9 +507,11 @@ async function doStart(
 }
 
 /** Native startup discovery is earlier than the thread registration callback. */
-export function withCodexMcpDiscoveryContext<T>(
+function withCodexMcpDiscoveryContext<T>(
   ctx: LiziMcpSessionContext,
   run: () => Promise<T>,
 ): Promise<T> {
   return activeBridge ? activeBridge.withDiscoveryContext(ctx, run) : run();
+}
+return { getCodexExtraSpawnConfig, setCodexEnvironmentShutdownHook, getActiveCodexBridgeInstanceId, getActiveCodexBridgeServerNames, shutdownCodexEnvironment, registerCodexMcpThreadContext, prepareCodexMcpToolCancellation, unregisterCodexMcpThreadContext, closeCodexMcpSessionInstance, withCodexMcpDiscoveryContext };
 }

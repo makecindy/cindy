@@ -49,6 +49,7 @@ import {
   stopTunnelForHost,
   tunnelNeedsRebuild,
 } from './agent-proxy-tunnel.js';
+import { invalidateRemoteCodexMcpDaemonEnv } from './codex-remote-mcp.js';
 import { getSshHostAgentProxy, type SshHostAgentProxyPref } from './ssh-host-prefs-store.js';
 
 const log = createLogger('remote-ssh/agent-proxy');
@@ -233,6 +234,21 @@ export async function getRemoteAgentProxyEnv(
   return buildAgentProxyEnv(proxyUrl);
 }
 
+/** Resolve the active tunnel only when bootstrap actually needs to download.
+ * The shell exports travel in SSH stdin, never in the logged exec command.
+ */
+export function getInstallerProxySetup(host: RemoteHost): (() => Promise<string>) | undefined {
+  if (!getSshHostAgentProxy(host.id)?.enabled) return undefined;
+  return async () => {
+    const url = await ensureAgentProxyReady(host);
+    if (!url) return '';
+    const setup = buildAgentProxyMarkerContent(url);
+    // Wget owns ambient proxy policy (including wgetrc). Only enforce a
+    // SOCKS route here when the user selected that route in Cindy.
+    return /^socks5h?:/i.test(url) ? setup + 'CINDY_INSTALL_SOCKS=1\n' : setup;
+  };
+}
+
 /** one-shot quick test 路径 (envBlock 只收大写)。 */
 export async function getRemoteAgentProxyEnvUppercase(
   host: RemoteHost,
@@ -344,6 +360,11 @@ done
 echo "daemon still alive after TERM(5s)+KILL(2s)" >&2
 exit 3
 `;
+  // 接手重启的 transport 不带 LIZI_MCP_TOKEN: 杀前后都让 MCP 已生效记录
+  // 失效, 下次 session start / live send 带 token 重 bootstrap (#8781)。
+  // 杀后再失效一次: kill 脚本运行期间开始的 ensure 可能已落新指纹, 而
+  // 它刚 bootstrap 的 daemon 随即被同一次 kill 杀掉。
+  await invalidateRemoteCodexMcpDaemonEnv(host.id);
   try {
     const result = await host.exec(`bash -c ${shellQuote(killScript)}`, {
       // 脚本最坏路径: TERM 轮询 5s + KILL 轮询 2s + ssh/exec 开销 — 给 15s。
@@ -360,6 +381,8 @@ exit 3
     const detail = String((err as Error).message ?? err);
     log.warn('failed to kill remote codex daemon (exec error)', { hostId: host.id, error: detail });
     return { ok: false, reason: 'pkill_failed', detail };
+  } finally {
+    await invalidateRemoteCodexMcpDaemonEnv(host.id);
   }
 }
 

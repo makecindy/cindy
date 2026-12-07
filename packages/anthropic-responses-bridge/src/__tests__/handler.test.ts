@@ -4,7 +4,8 @@
  *   - 上游 SSE → Anthropic SSE 的端到端写回(经真实 ServerResponse)
  *   - count_tokens 本地估算、no-provider 400、buildHeaders 失败 502、未实现 wireProtocol fail-fast
  */
-import { createServer, request as httpRequest, type Server } from 'node:http';
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createResponsesHandler, type BridgeSessionPrefs, type ResponsesBridgeHandler } from '../handler.js';
@@ -53,7 +54,7 @@ function providerConfig(overrides?: Partial<BridgeProviderConfig>): BridgeProvid
 async function invoke(
   handler: ResponsesBridgeHandler,
   body: unknown,
-  opts?: { url?: string; prefs?: BridgeSessionPrefs },
+  opts?: { url?: string; prefs?: BridgeSessionPrefs; onData?: (text: string, res: IncomingMessage) => void },
 ): Promise<{ status: number; text: string; headers: Record<string, string | string[] | undefined> }> {
   const server: Server = createServer((req, res) => {
     void handler.handle({
@@ -71,7 +72,10 @@ async function invoke(
     return await new Promise<{ status: number; text: string; headers: Record<string, string | string[] | undefined> }>((resolve, reject) => {
       const req = httpRequest({ hostname: '127.0.0.1', port, method: 'POST', path: '/' }, (res) => {
         const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('data', (c: Buffer) => {
+          chunks.push(c);
+          opts?.onData?.(Buffer.concat(chunks).toString('utf8'), res);
+        });
         res.on('end', () => resolve({
           status: res.statusCode ?? 0,
           text: Buffer.concat(chunks).toString('utf8'),
@@ -92,6 +96,39 @@ afterEach(() => {
 });
 
 describe('createResponsesHandler', () => {
+  // #9469: translator-only tests cannot detect a later provider rewrite dropping
+  // tool images. Capture the serialized upstream request after all normalization.
+  it.each([
+    { prefix: 'xai/', model: 'grok-4.7', upstreamBase: 'https://api.x.ai/v1' },
+    { prefix: 'chatgpt/', model: 'gpt-5.5', upstreamBase: 'https://chatgpt.com/backend-api/codex' },
+  ])('delivers Claude Code tool images to $prefix Responses', async ({ prefix, model, upstreamBase }) => {
+    const seen: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      seen.push({ url: String(url), body: JSON.parse(String(init.body)) });
+      return new Response(sse(OK_SSE), { headers: { 'content-type': 'text/event-stream' } });
+    }));
+    const result = await invoke(createResponsesHandler({ providers: [providerConfig({ prefix, upstreamBase })] }), {
+      model: prefix + model, stream: true, messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'read_image', name: 'Read', input: { file_path: '/fixture.png' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'read_image', content: [
+          { type: 'text', text: 'image loaded' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } },
+        ] }] },
+      ],
+    });
+    expect(result.status).toBe(200);
+    expect(result.text).toContain('message_stop');
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe(upstreamBase + '/responses');
+    expect(seen[0].body.input).toEqual([
+      { type: 'function_call', call_id: 'read_image', name: 'Read', arguments: '{"file_path":"/fixture.png"}' },
+      { type: 'function_call_output', call_id: 'read_image', output: [
+        { type: 'input_text', text: 'image loaded' },
+        { type: 'input_image', image_url: 'data:image/png;base64,AA==' },
+      ] },
+    ]);
+  });
+
   it.each(['max', 'ultra'])('honors declared %s capability without changing legacy providers', async (effort) => {
     const seen: Array<{ reasoning: { effort: string } }> = [];
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
@@ -453,7 +490,7 @@ describe('createResponsesHandler', () => {
     expect(JSON.parse(result.text)).toMatchObject({ content: [{ type: 'text', text: 'json' }] });
   });
 
-  it('stream:false 上游 SSE 事件跨多行 data: → 按空行合并后解析,不误判成坏帧(review 反馈)', async () => {
+  it.each([true, false, undefined])('多行 data: 按事件合并（stream=%s）', async (stream) => {
     // SSE 规范允许同一事件由多条 data: 行组成(以 \n 拼接)。逐行独立 JSON.parse 会在
     // 第一段就抛错,把一个合法响应变成 502。
     const body = [
@@ -479,15 +516,147 @@ describe('createResponsesHandler', () => {
     })));
     const handler = createResponsesHandler({ providers: [providerConfig()] });
 
-    const result = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], stream: false });
+    const result = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], stream });
 
     expect(result.status).toBe(200);
+    if (stream) {
+      expect(result.headers['content-type']).toContain('text/event-stream');
+      expect(result.text).toContain('"text":"hi"');
+      expect(result.text.match(/event: message_stop/g)).toHaveLength(1);
+      expect(result.text).not.toContain('event: error');
+      return;
+    }
     expect(JSON.parse(result.text)).toMatchObject({
       type: 'message',
       role: 'assistant',
       content: [{ type: 'text', text: 'hi' }],
       stop_reason: 'end_turn',
     });
+  });
+
+  it('streams multiline events before EOF across byte, UTF-8 and CRLF boundaries', async () => {
+    const encoder = new TextEncoder();
+    const frame = (json: string) => `: keepalive\r\nevent: response\r\ndata: ${json.replace(',"', ',\r\ndata: "')}\r\n\r\n`;
+    let upstream!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { upstream = controller; } });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream, {
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+    // A byte per chunk splits JSON, CRLF and the multibyte text at every boundary.
+    for (const byte of encoder.encode(OK_SSE.slice(0, 3).map(event => frame(event.replace('hi', '你好🌿'))).join(''))) {
+      upstream.enqueue(Uint8Array.of(byte));
+    }
+    let sawDeltaBeforeEof = false;
+    const result = await invoke(createResponsesHandler({ providers: [providerConfig()] }), {
+      model: 'chatgpt/gpt-5.5', messages: [], stream: true,
+    }, { onData(text) {
+      if (sawDeltaBeforeEof || !text.includes('你好🌿')) return;
+      sawDeltaBeforeEof = true;
+      upstream.enqueue(encoder.encode(OK_SSE.slice(3).map(frame).join('') + 'data: [DONE]\r\n\r\n'));
+      upstream.close();
+    } });
+    expect(sawDeltaBeforeEof).toBe(true);
+    expect(result.text).toContain('"text":"你好🌿"');
+    expect(result.text.match(/event: message_stop/g)).toHaveLength(1);
+    expect(result.text).not.toContain('event: error');
+  });
+
+  it('aborts the upstream when the client disconnects during a multiline event', async () => {
+    const encoder = new TextEncoder();
+    let signal: AbortSignal | undefined;
+    const warn = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      signal = init.signal!;
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        controller.enqueue(encoder.encode(`data: ${OK_SSE[0]}\n\ndata: {"type":\n`));
+        signal!.addEventListener('abort', () => controller.error(new Error('cancelled upstream read')), { once: true });
+      } }), { headers: { 'content-type': 'text/event-stream' } });
+    }));
+    let received = '';
+    await expect(invoke(createResponsesHandler({ providers: [providerConfig()], logger: { warn } }), {
+      model: 'chatgpt/gpt-5.5', messages: [], stream: true,
+    }, { onData(text, res) {
+      received = text;
+      res.destroy(new Error('client cancelled'));
+    } })).rejects.toThrow('client cancelled');
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    expect(received).toContain('message_start');
+    expect(received).not.toContain('message_stop');
+    expect(received).not.toContain('event: error');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('cancels an oversized unfinished SSE event (multiline=%s)', async (multiline) => {
+    const encoder = new TextEncoder();
+    const cancel = vi.fn();
+    const chunk = encoder.encode((multiline ? 'data: ' : '') + 'x'.repeat(1024 * 1024) + (multiline ? '\n' : ''));
+    let pulls = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(pulls++ === 0 ? encoder.encode(`data: ${OK_SSE[0]}\n\n`) : chunk);
+      },
+      cancel,
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } })));
+    const result = await invoke(createResponsesHandler({ providers: [providerConfig()] }), {
+      model: 'chatgpt/gpt-5.5', messages: [], stream: true,
+    });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(pulls).toBeLessThanOrEqual(19);
+    expect(result.text).toContain('upstream SSE event exceeds');
+    expect(result.text).toContain('event: error');
+    expect(result.text).not.toContain('message_stop');
+  });
+
+  it('resets the event limit at each blank line, including within one large chunk', async () => {
+    // More than the per-event limit overall; each complete event is below it.
+    const padding = ': ' + 'x'.repeat(9 * 1024 * 1024) + '\n';
+    const body = OK_SSE.map(event => `${padding}data: ${event}\n\n`).join('');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(rawStream(body), {
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+    const result = await invoke(createResponsesHandler({ providers: [providerConfig()] }), {
+      model: 'chatgpt/gpt-5.5', messages: [], stream: true,
+    });
+    expect(result.text).toContain('"text":"hi"');
+    expect(result.text).toContain('message_stop');
+    expect(result.text).not.toContain('event: error');
+  });
+
+  it('does not dispatch an unterminated terminal event at EOF', async () => {
+    const body = OK_SSE.slice(0, 3).map(json => `data: ${json}\n\n`).join('')
+      + `data: ${OK_SSE[4]}\n`;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(rawStream(body), {
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+    const result = await invoke(createResponsesHandler({ providers: [providerConfig()] }), {
+      model: 'chatgpt/gpt-5.5', messages: [], stream: true,
+    });
+    expect(result.text).toContain('stream_truncated');
+    expect(result.text).not.toContain('message_stop');
+  });
+
+  it('translates multiline tool arguments without joining adjacent events', async () => {
+    const events = [
+      JSON.parse(OK_SSE[0]),
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', id: 'fc', call_id: 'call', name: 'Read' } },
+      { type: 'response.function_call_arguments.delta', output_index: 0, delta: '{"path":' },
+      { type: 'response.function_call_arguments.delta', output_index: 0, delta: '"a.txt"}' },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'function_call' } },
+      JSON.parse(OK_SSE[4]),
+    ];
+    const body = events.map(event => 'data: ' + JSON.stringify(event, null, 2).split('\n').join('\ndata: ') + '\n\n').join('');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(rawStream(body), {
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+    const result = await invoke(createResponsesHandler({ providers: [providerConfig()] }), {
+      model: 'chatgpt/gpt-5.5', messages: [], stream: true,
+    });
+    const output = result.text.split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)));
+    expect(output.find(event => event.type === 'content_block_start')?.content_block).toMatchObject({ type: 'tool_use', name: 'Read' });
+    expect(output.filter(event => event.delta?.type === 'input_json_delta').map(event => event.delta.partial_json).join('')).toBe('{"path":"a.txt"}');
+    expect(result.text.match(/event: message_stop/g)).toHaveLength(1);
+    expect(result.text).not.toContain('event: error');
   });
 
   it('stream:false 上游返回流内错误 / 无内容 → 502 带上游原因,不回空 message', async () => {
@@ -648,5 +817,95 @@ describe('createResponsesHandler', () => {
     expect(() => createResponsesHandler({
       providers: [providerConfig({ wireProtocol: 'openai-chat' as never })],
     })).toThrow(/wireProtocol/);
+  });
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：createResponsesHandler().handle（真实 ServerResponse 写回给 Claude Code 的
+ *   Anthropic SSE / 非流式 Message JSON）。
+ * - Bug依据：1ed8ec57fe9（同一事件的多条 data: 行未拼接，合法响应被当坏帧）、ff385ab4aa6（缺
+ *   Content-Type 的 SSE 在非流式 fallback 中不被识别）、461d7205129 / c7291e9c7ab（非流式 fallback
+ *   返回空 200）、89473f62587（上游流内错误被吞成空 200 SSE）。
+ * - 现有覆盖缺口：上方用例各用一种固定的分帧／切分；没有把「多行 data、CRLF、event/注释行、
+ *   任意字节切分（含 UTF-8 中间）、有无 Content-Type、流式／非流式、正常／失败／截断」组合起来。
+ * - 最小失败输入：回退 1ed8ec57fe9 → 单个跨两行 data: 的 output_text.delta 事件，文本丢失。
+ * - tier：unit（loopback listen(0) + stub fetch，与本文件其它用例相同）。实测耗时：property 部分约 1s。
+ */
+describe('properties from fix history', () => {
+  const ending = fc.constantFrom('completed' as const, 'failed' as const, 'truncated' as const);
+  it('any SSE framing and byte chunking yields exactly the upstream text, and failures never end as success', async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.array(fc.string({ unit: 'grapheme', maxLength: 6 }), { minLength: 1, maxLength: 4 }),
+      fc.record({
+        newline: fc.constantFrom('\n', '\r\n'),
+        multiline: fc.boolean(),
+        eventLines: fc.boolean(),
+        comments: fc.boolean(),
+        contentType: fc.boolean(),
+        stream: fc.boolean(),
+      }),
+      ending,
+      fc.array(fc.nat(), { maxLength: 8 }),
+      async (deltas, format, end, cuts) => {
+        const nl = format.newline;
+        const events: Array<Record<string, unknown>> = [
+          { type: 'response.created', response: { id: 'r', model: 'gpt-5.5' } },
+          { type: 'response.output_item.added', output_index: 0, item: { type: 'message' } },
+          ...deltas.map((delta) => ({ type: 'response.output_text.delta', output_index: 0, delta })),
+          { type: 'response.output_item.done', output_index: 0, item: { type: 'message' } },
+        ];
+        if (end === 'completed') events.push({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } });
+        if (end === 'failed') events.push({ type: 'response.failed', response: { status: 'failed', error: { code: 'server_error', message: 'boom' } } });
+        const body = events.map((event) => {
+          // Pretty-printing puts one JSON value over several data: lines (legal SSE).
+          const json = format.multiline ? JSON.stringify(event, null, 1) : JSON.stringify(event);
+          return (format.comments ? `: ping${nl}` : '')
+            + (format.eventLines ? `event: ${String(event.type)}${nl}` : '')
+            + json.split('\n').map((line) => `data: ${line}`).join(nl) + nl + nl;
+        }).join('') + (end === 'completed' ? `data: [DONE]${nl}${nl}` : '');
+        const bytes = new TextEncoder().encode(body);
+        const offsets = [...new Set(cuts.map((cut) => cut % (bytes.length + 1)))].sort((a, b) => a - b);
+        const pieces = [0, ...offsets].map((start, index, all) => bytes.subarray(start, all[index + 1] ?? bytes.length));
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const piece of pieces) controller.enqueue(piece);
+            controller.close();
+          },
+        }), { status: 200, headers: format.contentType ? { 'content-type': 'text/event-stream' } : {} })));
+        const handler = createResponsesHandler({ providers: [providerConfig()] });
+        const result = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], ...(format.stream ? { stream: true } : {}) });
+        const text = deltas.join('');
+
+        if (!format.stream) {
+          if (end !== 'completed') {
+            expect(result.status).not.toBe(200);
+            return;
+          }
+          expect(result.status).toBe(200);
+          const message = JSON.parse(result.text) as { content: Array<{ type: string; text?: string }> };
+          expect(message.content.filter((block) => block.type === 'text').map((block) => block.text).join('')).toBe(text);
+          return;
+        }
+        expect(result.status).toBe(200);
+        const downstream = result.text.split('\n\n').filter(Boolean).map((frame) => ({
+          event: /^event: (.*)$/m.exec(frame)?.[1],
+          data: JSON.parse(/^data: (.*)$/m.exec(frame)?.[1] ?? 'null') as Record<string, unknown> | null,
+        }));
+        const streamed = downstream
+          .filter((frame) => frame.event === 'content_block_delta')
+          .map((frame) => (frame.data?.delta as { text?: string } | undefined)?.text ?? '')
+          .join('');
+        expect(streamed).toBe(text);
+        const stops = downstream.filter((frame) => frame.event === 'message_stop').length;
+        const errors = downstream.filter((frame) => frame.event === 'error').length;
+        if (end === 'completed') {
+          expect([stops, errors]).toEqual([1, 0]);
+        } else {
+          expect(errors).toBe(1);
+          expect(stops).toBe(0);
+        }
+      },
+    ), { seed: 0x5e06, numRuns: 80 });
   });
 });

@@ -2,21 +2,19 @@ import { createRoot } from 'react-dom/client';
 
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
-import 'harmonyos-sans-sc-webfont-splitted';
+import './styles/cjk-webfont.css';
 
-// Registers the `<model-viewer>` custom element globally. Used by
-// ModelLightbox to preview mivo-generated 3D models. Side-effect-only
-// import — the package self-registers when loaded.
-import '@google/model-viewer';
-
-// 在任何 React 组件渲染前先 import 触发 i18next 同步 init —— 否则首屏 useTranslation
-// 拿到的会是 fallback 英文文案再瞬切到目标语言，造成可见闪烁。
+// i18next 在此之前已 init：分发入口 index.tsx 等当前语言包加载完才加载本模块，
+// 首屏 useTranslation 直接拿到目标语言，不会先显示英文再切换。
 import '@/i18n';
 import './themes/colors';
 
 import { TopLevelErrorBoundary } from './components/error/TopLevelErrorBoundary';
 import { initTapdb } from './analytics/tapdbClient';
+import { createAuthService } from './lib/authService';
+import { createLogger } from './lib/logger';
 import { installScrollbarAutoHide } from './lib/scrollbarAutoHide';
+import { installIpcErrorToastText } from './lib/ipcErrorToastText';
 import { bootstrapMemorySettingsFromMain } from './lib/memorySettingsStore';
 import {
   getVoiceInputSettings,
@@ -47,12 +45,13 @@ import { installSwallowActivationClick } from './lib/swallowActivationClick';
 import { installEarlyKeyDownCapture } from './lib/earlyKeyDownCapture';
 import { getSwallowActivationClickEnabled } from './hooks/useSwallowActivationClickSettings';
 import { bootstrapLocalThemesSync } from './themes/local-themes';
-import { themeService } from './themes/theme-service';
+import { installAppearancePresenter, presentTheme } from './appearance/AppearancePresenter';
 import './styles/globals.css';
 import './styles/sortable.css';
 
 const disposeEarlyKeyDownCapture = installEarlyKeyDownCapture();
 installScrollbarAutoHide();
+installIpcErrorToastText();
 const disposeForegroundRecoveryDiagnostics = installForegroundRecoveryDiagnostics();
 // 睡醒白屏取证:主线程阻塞漂移 + 可见无帧探针,只记日志(见模块头注释)。
 const disposeRenderLoopWatchdog = installRenderLoopWatchdog();
@@ -63,8 +62,10 @@ const disposeHiddenAnimationGate = installHiddenAnimationGate();
 // Codex maker 化后, codex 事件流走 makerChatStore 内部的 maker:event 监听器,
 // 不再需要专门的 codex progress dispatcher。
 
-migrateLegacyVoiceInputRendererStorage();
-void syncVoiceInputGlobalShortcut(getVoiceInputSettings().shortcut);
+if (!isSecondaryWindow()) {
+  migrateLegacyVoiceInputRendererStorage();
+  void syncVoiceInputGlobalShortcut(getVoiceInputSettings().shortcut);
+}
 void bootstrapSilentEncryptedRetryFromMain();
 // 对话语义索引开关 —— 先同步 signed-out 镜像；AuthContext 提交稳定 owner 后会切换
 // owner 分区并重拉 Main 真值，迟到的启动响应会被 revision fence 丢弃。
@@ -73,34 +74,29 @@ void bootstrapChatEmbeddingFromMain();
 void bootstrapLspModeFromMain();
 
 const view = new URLSearchParams(window.location.search).get('view');
-const isVoiceInputOverlay = view === 'voice-input-overlay';
-const isVoiceInputDictionaryToast = view === 'voice-input-dictionary-toast';
 const isComputerPermissionGuide = view === 'computer-permission-guide';
 const isComputerPermissionBackdrop = view === 'computer-permission-backdrop';
 const isComputerPermissionView = isComputerPermissionGuide || isComputerPermissionBackdrop;
-const isAppearanceUtilityView =
-  isVoiceInputOverlay || isVoiceInputDictionaryToast || isComputerPermissionView;
 document.documentElement.dataset.platform = window.electronAPI.platform;
 document.documentElement.dataset.windowBackdropMaterial =
   window.electronAPI.windowBackdropMaterial ?? 'none';
+if (window.electronAPI.gpuFallback) {
+  document.documentElement.dataset.gpuFallback = 'true';
+}
 const disposeWindowBackdropMaterialChanged =
   window.electronAPI.onWindowBackdropMaterialChanged?.((material) => {
     document.documentElement.dataset.windowBackdropMaterial = material;
   }) ?? (() => {});
 import.meta.hot?.dispose(disposeWindowBackdropMaterialChanged);
-if (isVoiceInputOverlay || isVoiceInputDictionaryToast) {
-  document.documentElement.dataset.voiceInputOverlay = 'true';
-}
 if (isComputerPermissionView) {
   document.documentElement.dataset.computerPermissionOverlay = 'true';
 }
 
 // Windows-only: emulate macOS `acceptFirstMouse: false` so a click that
 // activates the window from background doesn't fall through to any in-page
-// target. Skip on voice-input overlay windows — those are click-through
-// popups (focusable:false, acceptFirstMouse:true by design).
+// target. Skip on computer-permission overlay windows.
 const disposeSwallowActivationClick =
-  !isVoiceInputOverlay && !isVoiceInputDictionaryToast && !isComputerPermissionView
+  !isComputerPermissionView
     ? installSwallowActivationClick({
         window,
         platform: window.electronAPI?.platform ?? '',
@@ -120,9 +116,8 @@ const disposeSwallowActivationClick =
 // 录制期间临时把这段注释掉即可。
 if (import.meta.env.DEV) {
   const disposePerformanceTimelineCleanupInterval = installPerformanceTimelineCleanupInterval();
-  // 交互卡顿探针(诊断用):longtask + Event Timing,只在主视图装,浮窗窗口没有交互归因价值。
-  const disposeInteractionJankProbe =
-    !isVoiceInputOverlay && !isVoiceInputDictionaryToast ? installInteractionJankProbe() : (): void => {};
+  // 交互卡顿探针(诊断用):longtask + Event Timing。
+  const disposeInteractionJankProbe = installInteractionJankProbe();
   import.meta.hot?.dispose(() => {
     disposeForegroundRecoveryDiagnostics();
     disposeRenderLoopWatchdog();
@@ -135,12 +130,8 @@ if (import.meta.env.DEV) {
 }
 
 bootstrapLocalThemesSync();
-themeService.applyTheme(getInitialThemeVariant().theme);
+presentTheme(getInitialThemeVariant().theme, false);
 applyFontSettings(getInitialFontSettings());
-const disposeUtilityAppearanceSettingsSync = isAppearanceUtilityView
-  ? (window.electronAPI.appearanceSettings?.onChanged?.(applyFontSettings) ?? (() => {}))
-  : (): void => {};
-import.meta.hot?.dispose(disposeUtilityAppearanceSettingsSync);
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
@@ -149,6 +140,9 @@ if (!rootElement) {
 const root = createRoot(rootElement);
 
 void (async () => {
+  const disposeAppearancePresenter = installAppearancePresenter(applyFontSettings,
+    isComputerPermissionView);
+  import.meta.hot?.dispose(disposeAppearancePresenter);
   if (isComputerPermissionBackdrop) {
     const { ComputerPermissionBackdrop } = await import(
       './components/settings/ComputerPermissionGuideWindow'
@@ -175,32 +169,6 @@ void (async () => {
     return;
   }
 
-  if (isVoiceInputDictionaryToast) {
-    const { VoiceInputDictionaryToast } = await import('./voice-input/VoiceInputDictionaryToast');
-    root.render(
-      <ThemeProvider syncWindowVibrancy={false}>
-        <LocaleProvider>
-          <VoiceInputDictionaryToast />
-        </LocaleProvider>
-      </ThemeProvider>,
-    );
-    return;
-  }
-
-  if (isVoiceInputOverlay) {
-    const { VoiceInputOverlay } = await import('./voice-input/VoiceInputOverlay');
-    root.render(
-      <ThemeProvider syncWindowVibrancy={false}>
-        <LocaleProvider>
-          <ConfirmDialogProvider>
-            <VoiceInputOverlay />
-          </ConfirmDialogProvider>
-        </LocaleProvider>
-      </ThemeProvider>,
-    );
-    return;
-  }
-
   // Install the RSB control listener before any child Settings effect can ask
   // main for health. It is renderer-process scoped and must survive collapsed
   // or unmounted sidebar UI. Only the primary and dedicated sidebar windows
@@ -211,22 +179,36 @@ void (async () => {
     import.meta.hot?.dispose(disposeRsbBrowserBridge);
   }
 
-  // 主视图挂载前完成 memory 与 Git safety 真值同步及旧配置迁移，确保用户可交互的
-  // toggle、回退入口不会在镜像迁移完成前和启动快照并发。浮窗不消费这些设置，跳过
-  // 同步以免多个 renderer 争写共享 localStorage。
-  await bootstrapMemorySettingsFromMain();
-  await bootstrapGitSafetySettingsFromMain();
+  // 认证预热与 App 模块加载同步并发起，不再被 memory / Git safety IPC 串行阻塞。
+  // 辅助窗口已在上方全部 return，此处触发 import('./App') 仍满足安全延迟约束。
+  const auth = createAuthService();
+  void auth.initialize().catch((error: unknown) => {
+    createLogger('auth-service').error('auth prewarm failed', error);
+  });
+  window.addEventListener('pagehide', () => auth.dispose(), { once: true });
 
-  // TapDB 在线活跃上报 — 只在主视图启用,避免 voice-input 浮窗的弹出被算成 PV。
-  // 这里只挂"同意闸":SDK 是否初始化由 main 的 analytics-settings 决定,用户没
-  // 同意过《隐私政策》时一个字节都不会发出去(见 analytics/tapdbClient.ts)。
-  initTapdb();
+  const appModulePromise = import('./App');
+
+  if (isSecondaryWindow()) {
+    // 副窗口复用主窗口已落入共享 localStorage 的镜像，后台刷新真值而不卡首屏挂载；
+    // TapDB 在线活跃上报仅主窗启用，避免多开副窗虚增 PV。
+    void bootstrapMemorySettingsFromMain();
+    void bootstrapGitSafetySettingsFromMain();
+  } else {
+    // 主视图挂载前完成 memory 与 Git safety 真值同步及旧配置迁移，与 App 模块加载并行。
+    await Promise.all([
+      bootstrapMemorySettingsFromMain(),
+      bootstrapGitSafetySettingsFromMain(),
+    ]);
+    // TapDB 在线活跃上报 — 只在主视图启用,避免 voice-input 浮窗与多开副窗被算成 PV。
+    // 这里只挂"同意闸":SDK 是否初始化由 main 的 analytics-settings 决定,用户没
+    // 同意过《隐私政策》时一个字节都不会发出去(见 analytics/tapdbClient.ts)。
+    initTapdb(auth);
+  }
 
   // 顶层 boundary:App 内 RouterProvider 之上的 provider 链渲染崩溃时兜底
   // (路由子树的崩溃仍由 router.tsx 的 errorElement 就近接住)。
-  // App 必须延迟到辅助窗口分流之后再加载:完整 App 的 useApiKey 等模块会在
-  // ghost/secondary renderer 启动时触发 safe-storage-read,被 main 正确拒绝并制造噪声。
-  const { App } = await import('./App');
+  const { App } = await appModulePromise;
   root.render(
     <TopLevelErrorBoundary>
       <App />

@@ -8,12 +8,13 @@
  * opt-in。文件只存被改过的字段，未改过的字段随未来默认值变化流动。
  */
 
-import { app } from 'electron';
+import { getUserDataDir } from '../userDataPath.js';
 import path from 'node:path';
 
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
   createOverrideSettingsFile,
+  portableOverrideSettings,
   type OverrideSettingsState,
 } from './override-settings-file.js';
 
@@ -28,7 +29,7 @@ const DEFAULTS: SharedGlobalSkillsSettings = {
 };
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'shared-global-skills-settings.json');
+  return path.join(getUserDataDir(), 'shared-global-skills-settings.json');
 }
 
 function normalize(raw: unknown): SharedGlobalSkillsSettings {
@@ -61,3 +62,6 @@ export function readSharedGlobalSkillsSettingsState(): OverrideSettingsState<Sha
   store.invalidateIfChanged();
   return store.readState();
 }
+
+/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
+export const sharedGlobalSkillsPortableSettings = portableOverrideSettings(store);

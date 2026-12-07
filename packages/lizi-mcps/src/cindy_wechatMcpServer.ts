@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { jsonObjectArg } from './json-object-arg.js';
 
 import type { WechatBotMcpHostDeps } from './types.js';
 
@@ -12,6 +13,8 @@ const MAX_DISPLAY_NAME_CHARS = 180;
 type WechatMcpDeps = WechatBotMcpHostDeps & {
   getPeerId: () => Promise<string | null> | string | null;
   workingDir?: string;
+  /** Authoritative per-call directory for shared Pi/Codex bridges. */
+  getWorkingDir?: () => string | undefined;
 };
 
 /**
@@ -58,11 +61,15 @@ export function createWechatMcpServer(deps: WechatMcpDeps): McpServer {
     '调用个人微信工具。先使用 list_tools 获取工具名。',
     {
       name: z.string(),
-      args: z.record(z.string(), z.unknown()).default({}),
+      args: jsonObjectArg('工具参数(JSON 对象)。不确定 schema 时可先传 {} 触发错误反馈。'),
     },
     async ({ name, args }) => {
-      if (name === 'send_message_to_user') return sendMessageToUser(deps, args);
-      if (name === 'send_file_to_user') return sendFileToUser(deps, args);
+      // The generic envelope is the same shape every other lizi-mcps server
+      // declares: a bridge may hand over `args` as a JSON string, and jsonObjectArg
+      // parses it back once. Missing args stay an empty object (#15123).
+      const inner = args ?? {};
+      if (name === 'send_message_to_user') return sendMessageToUser(deps, inner);
+      if (name === 'send_file_to_user') return sendFileToUser(deps, inner);
       return result({ ok: false, errorCode: 'UNKNOWN_TOOL', error: name }, true);
     },
   );
@@ -109,7 +116,13 @@ async function sendFileToUser(deps: WechatMcpDeps, args: Record<string, unknown>
 
   let safePath: string;
   try {
-    safePath = await resolveFileWithinWorkingDir(parsed.data.absPath, deps.workingDir);
+    const workingDir = deps.getWorkingDir ? deps.getWorkingDir() : deps.workingDir;
+    // An authoritative resolver may reject a non-local context. Do this before
+    // even probing the path: the image exception must not read an SSH path locally.
+    if (deps.getWorkingDir && workingDir === undefined) {
+      throw new WechatFilePathError('WORKING_DIR_UNAVAILABLE');
+    }
+    safePath = await resolveFileWithinWorkingDir(parsed.data.absPath, workingDir);
   } catch (error) {
     const errorCode =
       error instanceof WechatFilePathError

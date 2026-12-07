@@ -1,6 +1,4 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { ScriptTarget, transpileModule } from 'typescript';
 
 import { TurnDispatchUnconfirmedError } from '@cindy/maker-core';
 import type { AgentEvent, SessionSendResult } from '@cindy/maker-core';
@@ -17,7 +15,10 @@ import {
 } from '../controller';
 import { buildContinuationDirective, buildFirstTurnDirective } from '../directive';
 import { MAX_CONSECUTIVE_OVERLOAD_TURNS } from '../usageLimit';
-import { publishUiSessionIntervention, resetUiContinuationListenersForTest } from '../../maker-ipc/uiContinuationSignal';
+import { onUiSessionIntervention, publishUiSessionIntervention, resetUiContinuationListenersForTest } from '../../maker-ipc/uiContinuationSignal';
+import { createMakerSteerTransaction, type MakerSteerTransactionDeps } from '../../maker-ipc/makerSteerTransaction';
+import { createWireNoteMemory } from '../../maker-ipc/wireNoteMemory';
+import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
 import { MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
 import type {
   AccountLimitInfo,
@@ -30,59 +31,40 @@ import type {
   SessionLike,
 } from '../types';
 
-// Execute the shared production steer closure with in-memory host dependencies.
-// This covers INPUT_STEER and the legacy STEER path without booting Electron.
-const registerSource = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
-const steerSource = registerSource.slice(
-  registerSource.indexOf('  const steerToAgentAccepted = async ('),
-  registerSource.indexOf('  const trustedDesktopSteerText ='),
-);
-const compiledSteer = transpileModule(`${steerSource}\nreturn steerToAgentAccepted;`, {
-  compilerOptions: { target: ScriptTarget.ES2022 },
-}).outputText;
-
-function productionSteer(session: FakeSession, deliver: () => Promise<void>, rejectBeforeDelivery = false) {
-  const query = { from: () => query, leftJoin: () => query, where: () => query, limit: async () => [] };
-  const deps = {
-    maker: {
-      getSession: () => ({
-        ...session,
-        capabilities: { sameTurnSteer: { supported: true } },
-        isTurnRunning: () => session.running,
-        getTurnGeneration: () => session.generation,
-        steer: deliver,
-      }),
-      getSessionMeta: async () => null,
-    },
-    getDbClient: () => ({ drizzle: { select: () => query } }),
-    sessions: {}, botSessionLinks: {}, botProfiles: {}, eq: () => undefined,
-    assertReviewExternalInputAllowed: async () => {},
-    botSessionInputBlockReason: () => null,
-    prepareUserMessageForAgent: async (_id: string, message: unknown) => message,
-    restoreAutoReviewSteerIntent: async () => undefined,
-    shouldPrependMobileClientPromptNote: () => false,
-    readWireSourceDevice: () => null,
-    isDeviceLinkInvoke: () => false,
-    assertRemoteInputClearNotInFlight: () => {},
-    readRemoteInputClearBoundaryPrecondition: () => ({ present: false }),
-    readExpectedInputGeneration: () => undefined,
-    assertCurrentInputGeneration: () => {
-      if (rejectBeforeDelivery) throw new Error('stale input generation');
-    },
-    MAIN_OWNED_SEND_CONTEXT: Symbol(), AUTO_REVIEW_SOURCE_CONTENT: Symbol(),
-    AUTO_REVIEW_DELEGATED_CONTINUATION: Symbol(), AUTO_REVIEW_USER_INTENT: Symbol(),
-    MCP_APP_MESSAGE_GUARD,
-    publishUiSessionIntervention,
-    noteInteractionRouteSteer: () => {},
-    summarizeIpcUserMessage: () => ({}),
-    log: { info: () => {}, warn: () => {}, debug: () => {} },
-    throwIpcError: (code: string, message: string) => { throw new Error(`${code}: ${message}`); },
+// Execute the same production factory used by Desktop with in-memory IO.
+function productionSteer(
+  session: FakeSession,
+  deliver: (payload?: unknown) => Promise<void>,
+  rejectBeforeDelivery = false,
+  overrides: Record<string, unknown> = {},
+) {
+  const live = {
+    ...session,
+    capabilities: { sameTurnSteer: { supported: true } },
+    isTurnRunning: () => session.running,
+    getTurnGeneration: () => session.generation,
+    steer: deliver,
   };
-  // Keep Session identity stable across the production preflight checks.
-  const live = deps.maker.getSession();
-  deps.maker.getSession = () => live;
-  return new Function(...Object.keys(deps), compiledSteer)(...Object.values(deps)) as
-    (sessionId: string, message: string) => Promise<void>;
+  const deps = {
+    maker: { getSession: () => live, getSessionMeta: async () => null },
+    assertInputAllowed: async () => {},
+    assertInputCurrent: () => { if (rejectBeforeDelivery) throw new Error('stale input generation'); },
+    prepareUserMessageForAgent: async (_id: string, message: unknown) => message,
+    readReplyQuoteNote: async () => null,
+    readAutoReviewHistory: async () => [],
+    readSessionSource: async () => null,
+    getHostSourceDevice: () => ({ deviceId: 'fixture', platform: 'desktop' }),
+    getResolvedMainLocale: () => null,
+    getMainClassicalStyle: () => DEFAULT_CLASSICAL_REPLY_STYLE,
+    wireNoteMemory: createWireNoteMemory(),
+    inputHandoffSteerNote: () => null,
+    inputHandoffNoteDelivered: () => {},
+    mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume() {} }),
+    publishUiSessionIntervention,
+    log: { info() {}, warn() {}, debug() {} },
+    ...overrides,
+  };
+  return createMakerSteerTransaction(deps as unknown as MakerSteerTransactionDeps);
 }
 
 // ── decideNextGoalState (pure) ───────────────────────────────────────────────
@@ -446,7 +428,7 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
     },
     ...depOverrides,
   };
-  const controller = new GoalController(deps);
+  const controller = new GoalController({ ...deps, onIntervention: onUiSessionIntervention });
   return {
     controller,
     storage,
@@ -479,6 +461,8 @@ function seededGoal(partial: Partial<GoalState> = {}): GoalState {
     tokensUsed: 0,
     noProgressStreak: 0,
     usageResetAt: null,
+    networkFirstFailedAt: null,
+    networkOnlineAttempts: 0,
     lastReason: null,
     agentKind: 'claude-code',
     startedAt: 100,
@@ -1495,7 +1479,7 @@ describe('GoalController', () => {
       persistGoalNotice: async () => {},
       persistUserMessage: async () => {},
     };
-    const controller = new GoalController(deps);
+    const controller = new GoalController({ ...deps, onIntervention: onUiSessionIntervention });
     await controller.setGoal({ sessionId: 's1', objective: '修一修' }); // 不带 agentKind
     expect((await storage.get('s1'))?.agentKind).toBe('codex');
   });
@@ -1635,6 +1619,21 @@ describe('GoalController', () => {
     expect(text).toContain('"goal_status":"blocked"');
     expect(text).toContain('goal_status'); // verdict contract still present
     expect(text).not.toContain('goal_assessment'); // no custom block anymore
+  });
+
+  // Unit, docs/plans/acp-plugin-bridge.md (user decision 2026-11-25): plugin engines have no
+  // AskUserQuestion, so their first Goal turn skips the clarification step and its refined_objective.
+  it('first plugin engine goal turn pursues the goal as written, without the clarification step', async () => {
+    const pluginSession = new FakeSession('s1', 'acp');
+    const local = makeController({ getSession: () => pluginSession, ensureSession: async () => pluginSession });
+    await local.controller.setGoal({ sessionId: 's1', objective: 'ship the release notes' });
+    await tick();
+    expect((await local.storage.get('s1'))?.agentKind).toBe('acp');
+    const first = pluginSession.sends[0]?.content ?? '';
+    expect(first).toContain('ship the release notes');
+    expect(first).toContain('goal_status');
+    expect(first).not.toContain('AskUserQuestion');
+    expect(first).not.toContain('refined_objective');
   });
 
   it('buildFirstTurnDirective omits the budget line when maxTurns is null', () => {
@@ -2195,6 +2194,46 @@ describe('GoalController', () => {
     await h.controller.dispose();
   });
 
+  it('never rewrites a steered native command with the input handoff note, and drops the note instead of keeping it', async () => {
+    const delivered = vi.fn();
+    const payloads: unknown[] = [];
+    h.session.running = true;
+    const steer = productionSteer(h.session, async (payload) => { payloads.push(payload); }, false, {
+      inputHandoffSteerNote: () => '[Card closed]',
+      inputHandoffNoteDelivered: delivered,
+    });
+    await steer('s1', '/compact');
+    expect(String(payloads[0])).not.toContain('[Card closed]');
+    expect(delivered).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['a shared-task guest', { sharedTaskAuthor: { accountId: 'guest' } }],
+    ['a plugin', { sourcePlugin: 'some-plugin' }],
+  ] as const)('does not close the owner\'s input handoff card for a steered message from %s', async (_who, sendOpts) => {
+    const noteFor = vi.fn(() => '[Card closed]');
+    const delivered = vi.fn();
+    h.session.running = true;
+    const steer = productionSteer(h.session, async () => {}, false, {
+      inputHandoffSteerNote: noteFor,
+      inputHandoffNoteDelivered: delivered,
+    });
+    await steer('s1', 'hello from someone else', sendOpts);
+    // Neither closes the card nor claims a note was handled for this message.
+    expect(noteFor).not.toHaveBeenCalled();
+    expect(delivered).not.toHaveBeenCalled();
+  });
+
+  it('closes the owner\'s card for the owner\'s own steered message', async () => {
+    const noteFor = vi.fn(() => '[Card closed]');
+    h.session.running = true;
+    const steer = productionSteer(h.session, async () => {}, false, {
+      inputHandoffSteerNote: noteFor,
+    });
+    await steer('s1', 'my own message');
+    expect(noteFor).toHaveBeenCalledOnce();
+  });
+
   it.each(['new turn', 'same-turn steer'] as const)(
     'does not exempt input that arrives during Goal persistence (%s)', async (delivery) => {
       h.session.generation = 7;
@@ -2412,6 +2451,30 @@ describe('GoalController', () => {
     h.session.emit({ type: 'done', data: { usage: { input_tokens: 700, output_tokens: 77 } }, turnOrigin: { kind: 'goal' } } as never);
     await tick();
     expect((await h.storage.get('s1'))?.tokensUsed).toBe(777);
+  });
+
+  // Unit, docs/plans/acp-plugin-bridge.md (Goals on plugin engines): a plugin engine sends no
+  // end-of-turn status, so its turns counted 0 tokens and a token budget never stopped the goal.
+  // Minimal input: one turn whose done carries the ACP prompt-result usage.
+  // #13373: verification may end with a terminal error after a billed prompt.
+  it.each(['done', 'error'] as const)('plugin engine goal turn counts its prompt-result usage on %s', async (type) => {
+    await startGoal(h);
+    await h.controller.updateGoal('s1', { budgetTokens: 1000 });
+    h.session.emit({ type: 'tool_use', data: { name: 'edit' } } as never);
+    h.session.emit({ type: 'text', data: { text: '```json\n{"goal_status":"continue","reason":"wip"}\n```', isFinal: true } } as never);
+    h.session.emit({
+      type,
+      data: {
+        type: 'acp/prompt_end',
+        ...(type === 'error' ? { message: 'Verification failed', isTerminal: true } : { status: 'completed', stopReason: 'end_turn' }),
+        usage: { inputTokens: 700, outputTokens: 200, cacheReadTokens: 100, cacheCreationTokens: 50 },
+      },
+      turnOrigin: { kind: 'goal' },
+    } as never);
+    await tick();
+    const st = await h.storage.get('s1');
+    expect(st?.tokensUsed).toBe(1050);
+    expect(st?.status).toBe(type === 'error' ? 'blocked' : 'budgetLimited');
   });
 
   it('on complete: persists a completion record, clears the row, emits null, no continuation', async () => {
@@ -5001,6 +5064,81 @@ describe('GoalController', () => {
 });
 
 // ── dispose / GoalControllerDisposedError ───────────────────────────────────
+
+describe('GoalController moved goals', () => {
+  it('keeps a moved goal with its progress, paused until the task continues, and never replaces one', async () => {
+    const local = makeController();
+    const moved = seededGoal({
+      objective: 'ship the release',
+      status: 'active',
+      turnsUsed: 4,
+      tokensUsed: 900,
+      maxTurns: 20,
+      usageResetAt: 5,
+    });
+    expect(await local.controller.importMovedGoal(moved)).toBe(true);
+    expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'ship the release',
+      status: 'paused',
+      turnsUsed: 4,
+      tokensUsed: 900,
+      maxTurns: 20,
+      usageResetAt: null,
+      startedAt: 100,
+    });
+    expect(local.updates.at(-1)?.goal).toMatchObject({ status: 'paused', turnsUsed: 4 });
+    // No objective message and no turn: the move's own continuation comes first.
+    expect(local.userMessages).toEqual([]);
+    expect(local.session.sends).toEqual([]);
+    expect(await local.controller.importMovedGoal({ ...moved, objective: 'other' })).toBe(false);
+    expect((await local.storage.get('s1'))?.objective).toBe('ship the release');
+  });
+
+  it('never writes a moved goal after disposal, and disposal drains an import already writing', async () => {
+    const moved = seededGoal({ objective: 'ship the release', status: 'active' });
+
+    // Account switch while the existing-goal lookup is pending: storage resolves the
+    // current DB per call, so the write must not happen at all.
+    const switched = makeController();
+    let releaseGet!: (state: GoalState | null) => void;
+    const blockedGet = new Promise<GoalState | null>((resolve) => {
+      releaseGet = resolve;
+    });
+    vi.spyOn(switched.storage, 'get').mockReturnValueOnce(blockedGet);
+    const upsertSpy = vi.spyOn(switched.storage, 'upsert');
+    const lateImport = switched.controller.importMovedGoal(moved);
+    const switchedDisposal = switched.controller.dispose();
+    releaseGet(null);
+    await expect(lateImport).rejects.toThrow('GoalController has been disposed');
+    await switchedDisposal;
+    expect(upsertSpy).not.toHaveBeenCalled();
+
+    // Writes already started belong to the outgoing owner: disposal waits for every one,
+    // including an overlapping import still writing after another has finished.
+    const writing = makeController();
+    const originalUpsert = writing.storage.upsert.bind(writing.storage);
+    const releases: Array<() => void> = [];
+    vi.spyOn(writing.storage, 'upsert').mockImplementation(async (state) => {
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return originalUpsert(state);
+    });
+    const first = writing.controller.importMovedGoal(moved);
+    const second = writing.controller.importMovedGoal({ ...moved, objective: 'ship the hotfix' });
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
+    releases[0]();
+    await expect(first).resolves.toBe(true);
+    let drained = false;
+    const writingDisposal = writing.controller.dispose().then(() => {
+      drained = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(drained).toBe(false);
+    releases[1]();
+    await writingDisposal;
+    await expect(second).resolves.toBe(true);
+    expect(await writing.storage.get('s1')).toMatchObject({ status: 'paused', objective: 'ship the hotfix' });
+  });
+});
 
 describe('GoalController disposal', () => {
   it('setGoal rejects after dispose', async () => {

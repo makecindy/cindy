@@ -4,6 +4,7 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import { visit } from 'unist-util-visit';
 import type { Definition } from 'mdast';
+import { recoverBareSpaceLocalImages } from '../../shared/bareSpaceLocalImages.js';
 
 const parser = unified().use(remarkParse).use(remarkGfm);
 
@@ -17,7 +18,11 @@ export interface TaskImageReference {
   end: number;
 }
 
-/** Parse Markdown, rather than treating examples in code or HTML as deliveries. */
+/**
+ * Parse Markdown, rather than treating examples in code or HTML as deliveries.
+ * Local destinations with bare spaces are not CommonMark images; they are
+ * recovered from the inline source, with offsets in the original text.
+ */
 export function taskImageReferences(text: string): TaskImageReference[] {
   if (!text.includes('![')) return [];
   const images: TaskImageReference[] = [];
@@ -42,7 +47,17 @@ export function taskImageReferences(text: string): TaskImageReference[] {
         end,
       });
   });
-  return images;
+  for (const image of recoverBareSpaceLocalImages(tree, text)) {
+    images.push({ ...image, raw: text.slice(image.start, image.end) });
+  }
+  return images.sort((a, b) => a.start - b.start);
+}
+
+/** CommonMark destination for a rewritten reference; bare spaces need `<...>`. */
+export function markdownImageDestination(url: string, alwaysBracket = false): string {
+  // CommonMark treats a backslash before punctuation as an escape (e.g. a Windows dot-directory).
+  const destination = url.replace(/[\\<>]/g, '\\$&').replaceAll('&', '&amp;');
+  return alwaysBracket || /[\s()]/.test(destination) ? `<${destination}>` : destination;
 }
 
 export function localTaskImagePath(url: string): string | null {
@@ -50,14 +65,21 @@ export function localTaskImagePath(url: string): string | null {
   // A model sometimes copies the xdt-file example and substitutes xdt-image.
   // Only this unambiguous, hostless shape is recoverable; the old protocol stays strict.
   if (value.startsWith('xdt-image:///') || value.startsWith('xdt-file:///')) {
+    value = value.slice(value.indexOf('://') + 3);
     try {
-      value = decodeURIComponent(value.slice(value.indexOf('://') + 3));
+      // A literal '%' must not prevent decoding other escaped path segments.
+      value = decodeURIComponent(value.replace(/%(?![\da-f]{2})/gi, '%25'));
     } catch {
-      return null;
+      // Preserve the original payload if an escape contains invalid UTF-8.
     }
     if (/^\/[A-Za-z]:[\\/]/.test(value)) value = value.slice(1);
   }
   return !value.includes('\0') && path.isAbsolute(value) ? value : null;
+}
+
+/** Network and device namespaces must never be touched by failure diagnostics. */
+export function isUnsafeLocalTaskImagePath(value: string): boolean {
+  return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(value);
 }
 
 export function hasLocalTaskImages(text: unknown): text is string {
@@ -82,7 +104,11 @@ export function rewriteTaskImageReferences(
     const alt = image.alt.replace(/[\\\[\]]/g, '\\$&');
     const title = image.title ? ` "${image.title.replace(/[\\"]/g, '\\$&')}"` : '';
     const replacement =
-      typeof mode === 'function' ? mode(image) : mode === 'alt' ? alt : `![${alt}](${url}${title})`;
+      typeof mode === 'function'
+        ? mode(image)
+        : mode === 'alt'
+          ? alt
+          : `![${alt}](${markdownImageDestination(url)}${title})`;
     edits.push({ start: image.start, end: image.end, text: replacement });
     if (image.identifier) replacedDefinitions.set(image.identifier, url);
   }
@@ -119,7 +145,7 @@ export function rewriteTaskImageReferences(
     if (start !== undefined && end !== undefined && first !== undefined && last !== undefined) {
       if (mode === 'url' && node.type === 'link') {
         const title = node.title ? ` "${node.title.replace(/[\\"]/g, '\\$&')}"` : '';
-        edits.push({ start: last, end, text: `](${url}${title})` });
+        edits.push({ start: last, end, text: `](${markdownImageDestination(url)}${title})` });
       } else {
         edits.push({ start, end: first, text: '' }, { start: last, end, text: '' });
       }
@@ -139,7 +165,7 @@ export function rewriteTaskImageReferences(
         start,
         end,
         text: sharedDefinitions.has(node.identifier)
-          ? `[${label}]: <${replacedDefinitions.get(node.identifier)}>${title}`
+          ? `[${label}]: ${markdownImageDestination(replacedDefinitions.get(node.identifier)!, true)}${title}`
           : '',
       });
     }

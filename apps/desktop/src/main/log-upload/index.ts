@@ -21,8 +21,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
+import { LEGAL_TERMS_VERSION } from '../../shared/legalTermsVersion';
 import {
   LOG_UPLOAD_SETTINGS_CHANGE_CHANNEL,
+  type LogUploadPreviewMeta,
+  type LogUploadPreviewPayload,
   type LogUploadReason,
   type LogUploadResult,
   type LogUploadSettingsPayload,
@@ -30,12 +33,13 @@ import {
 import * as authManager from '../authManager';
 import {
   isAnalyticsConsentRecordReadable,
+  readAnalyticsConsentFromDisk,
   readAnalyticsSettings,
   refreshAnalyticsSettingsFromDisk,
 } from '../analytics-settings-store';
 import { isFatalShutdownReason, onFatalShutdown, onQuit } from '../lifecycle';
 import { createLogger, getLogDir } from '../logger';
-import { outboundFetch } from '../maker-host/outbound-fetch';
+import { outboundFetch } from '../maker-host/outbound-fetch.desktop';
 import { getPreviousRunReports } from '../startup-diagnostics';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -45,7 +49,7 @@ import {
   selectBackfillGrouping,
   shouldBackfillForReportKind,
 } from './crashTriggers';
-import type { ConsentGateDeps } from './consentGate';
+import type { ConsentGateDeps, GateVerdict } from './consentGate';
 import { evaluateGate } from './consentGate';
 import { sendLogs } from './logSink';
 import { resolveLogUploadTarget } from './logUploadTarget';
@@ -58,20 +62,36 @@ import {
   setCrashAutoUploadEnabled,
 } from './logUploadSettingsStore';
 import { PendingMarkerStore, type MarkerFs } from './pendingMarkers';
-import type { LogUploadMeta, LogUploadTarget } from './types';
+import type { CollectResult, LogUploadMeta, LogUploadTarget } from './types';
 import { generateUploadCode } from './uploadCode';
 import { runUpload, type UploadOutcome } from './uploadRunner';
+import { activeOwnerScopeKey } from '../appSessionState';
+import type { TraceReport } from '../performance-trace/report';
+import { submitPerformanceReport } from '../performance-trace/upload';
 
 const log = createLogger('log-upload');
 
 /** 启动补传的延迟：让主窗口先出来、首帧的 IO 争用先过去。 */
 const STARTUP_BACKFILL_DELAY_MS = 15_000;
+/** 发送前预览快照在内存中的最长有效期（避免过久陈旧或占用内存）。 */
+const MANUAL_PREVIEW_TTL_MS = 10 * 60 * 1000;
+
+interface CachedManualPreview {
+  token: string;
+  createdAtMs: number;
+  meta: LogUploadPreviewMeta;
+  collected: CollectResult;
+}
 
 let ipcRegistered = false;
 let markerStore: PendingMarkerStore | null = null;
 /** 手动上传的并发闸：同一时刻只允许一次（采集会读几 MB，重入没有意义）。 */
 let manualUploadInFlight = false;
 let startupBackfillTimer: ReturnType<typeof setTimeout> | null = null;
+/** 单槽内存快照：用户点「确认上传」时发送的正是刚才审阅过的脱敏记录，到期、退出或完成后即清。 */
+let cachedManualPreview: CachedManualPreview | null = null;
+let manualPreviewExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+let manualPreviewGeneration = 0;
 
 // ── 依赖装配 ────────────────────────────────────────────────────────────────
 
@@ -145,6 +165,45 @@ const gateDeps: ConsentGateDeps = {
   },
 };
 
+function manualConsentPath(): string {
+  // Separate from crash overrides so another instance can change those without erasing the grant.
+  return path.join(app.getPath('userData'), 'manual-log-upload-consent.json');
+}
+
+function parseManualConsent(content: string): boolean {
+  const version: unknown = JSON.parse(content);
+  if (typeof version !== 'string' || !version) throw new Error('invalid manual log upload consent');
+  return version === LEGAL_TERMS_VERSION;
+}
+
+async function readManualConsent(): Promise<boolean | null> {
+  try {
+    return parseManualConsent(await fs.promises.readFile(manualConsentPath(), 'utf8'));
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? false : null;
+  }
+}
+
+async function evaluateManualConsent(): Promise<GateVerdict> {
+  if (!currentTarget()) return { kind: 'denied', reason: 'not-configured' };
+  const globalConsent = await readAnalyticsConsentFromDisk();
+  const consent = globalConsent === false ? await readManualConsent() : globalConsent;
+  if (consent === null) return { kind: 'unknown' };
+  return consent ? { kind: 'allowed' } : { kind: 'denied', reason: 'no-consent' };
+}
+
+async function persistManualConsent(version: string): Promise<void> {
+  const file = manualConsentPath();
+  const temp = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(temp, JSON.stringify(version), { flag: 'wx', mode: 0o600 });
+    await fs.promises.rename(temp, file);
+  } catch (err) {
+    await fs.promises.rm(temp, { force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
 function buildMeta(args: {
   uploadCode: string;
   reason: LogUploadReason;
@@ -168,16 +227,74 @@ function buildMeta(args: {
   };
 }
 
-function runnerDeps() {
+function buildPreviewMeta(): LogUploadPreviewMeta {
+  const full = buildMeta({ uploadCode: '', reason: 'manual' });
+  return {
+    userId: full.userId,
+    deviceId: full.deviceId,
+    appVersion: full.appVersion,
+    region: full.region,
+    platform: full.platform,
+    arch: full.arch,
+    osVersion: full.osVersion,
+    uiLanguage: full.uiLanguage,
+  };
+}
+
+function clearCachedManualPreview(): void {
+  cachedManualPreview = null;
+  if (manualPreviewExpiryTimer) {
+    clearTimeout(manualPreviewExpiryTimer);
+    manualPreviewExpiryTimer = null;
+  }
+}
+
+function setCachedManualPreview(snapshot: CachedManualPreview | null): void {
+  clearCachedManualPreview();
+  if (!snapshot) return;
+  cachedManualPreview = snapshot;
+  const timer = setTimeout(() => {
+    if (cachedManualPreview?.token === snapshot.token) {
+      cachedManualPreview = null;
+    }
+    if (manualPreviewExpiryTimer === timer) {
+      manualPreviewExpiryTimer = null;
+    }
+  }, MANUAL_PREVIEW_TTL_MS);
+  timer.unref?.();
+  manualPreviewExpiryTimer = timer;
+}
+
+function getValidManualPreview(token: string): CachedManualPreview | null {
+  if (!cachedManualPreview) return null;
+  if (Date.now() - cachedManualPreview.createdAtMs > MANUAL_PREVIEW_TTL_MS) {
+    clearCachedManualPreview();
+    return null;
+  }
+  if (cachedManualPreview.token !== token) return null;
+  const currentUserId = authManager.getAuthState().user?.id ?? '';
+  if (cachedManualPreview.meta.userId !== currentUserId) {
+    clearCachedManualPreview();
+    return null;
+  }
+  return cachedManualPreview;
+}
+
+function runnerDeps(evaluateManualConsent?: () => Promise<GateVerdict>) {
   return {
     gate: gateDeps,
+    evaluateManualConsent,
     resolveTarget: currentTarget,
     collect: (request: { reason: LogUploadReason; anchors: number[] }) =>
       collectLogsFromDisk(request),
-    send: (target: LogUploadTarget, meta: LogUploadMeta, records: Parameters<typeof sendLogs>[3]) =>
-      sendLogs({ fetchImpl: outboundFetch }, target, meta, records),
+    send: (
+      target: LogUploadTarget,
+      meta: LogUploadMeta,
+      records: Parameters<typeof sendLogs>[3],
+      options?: Parameters<typeof sendLogs>[4],
+    ) => sendLogs({ fetchImpl: outboundFetch }, target, meta, records, options),
     buildMeta,
-    generateUploadCode: () => generateUploadCode((size) => crypto.randomBytes(size)),
+    generateUploadCode: () => generateUploadCode((size) => crypto.randomBytes(size), CURRENT_CINDY_REGION),
     markers: ensureMarkerStore(),
     now: () => Date.now(),
     log: {
@@ -187,23 +304,48 @@ function runnerDeps() {
   };
 }
 
+/** Explicit full-file performance upload. Files are selected by the recording controller,
+ * redacted before compression, and sent separately from the ordinary log source allowlist. */
+export async function uploadPerformanceTraceReport(
+  report: TraceReport,
+  note: string,
+  artifacts: () => Promise<import('../performance-trace/artifacts').TraceArtifact[]>,
+): Promise<void> {
+  await submitPerformanceReport(
+    {
+      owner: activeOwnerScopeKey,
+      gate: () => evaluateGate(gateDeps, 'manual'),
+      target: currentTarget,
+      meta: (uploadCode) => buildMeta({ uploadCode, reason: 'manual' }),
+      fetch: outboundFetch,
+      artifacts,
+    },
+    report,
+    note,
+  );
+}
+
 // ── 设置 payload 与广播 ─────────────────────────────────────────────────────
 
-export function logUploadSettingsPayload(): LogUploadSettingsPayload {
+async function logUploadSettingsPayload(): Promise<LogUploadSettingsPayload> {
   const targetConfigured = currentTarget() !== null;
-  // 展示用的读取不强制现读盘:设置页由广播驱动,自己这一侧的写入会立刻广播。
   const privacyConsentAccepted = readAnalyticsSettings().privacyConsentAccepted;
+  const privacyConsent = targetConfigured && !privacyConsentAccepted
+    ? await readAnalyticsConsentFromDisk()
+    : null;
+  const manualConsent = privacyConsent === false ? await readManualConsent() : null;
   return {
     targetConfigured,
     privacyConsentAccepted,
     crashAutoUploadEnabled: isCrashAutoUploadEnabled(),
     crashAutoUploadCustomized: isCrashAutoUploadCustomized(),
-    manualUploadAvailable: targetConfigured && privacyConsentAccepted,
+    manualUploadAvailable: targetConfigured &&
+      (privacyConsentAccepted || privacyConsent === true || manualConsent === true),
+    manualUploadConsentRequired: manualConsent === false,
   };
 }
 
-function broadcastSettingsChange(): void {
-  const payload = logUploadSettingsPayload();
+function broadcastSettingsChange(payload: LogUploadSettingsPayload): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     try {
@@ -356,7 +498,7 @@ export function initLogUploadService(): void {
     return logUploadSettingsPayload();
   });
 
-  ipcMain.handle('log-upload:set-crash-auto', (event, rawEnabled: unknown) => {
+  ipcMain.handle('log-upload:set-crash-auto', async (event, rawEnabled: unknown) => {
     assertTrustedAppRendererEvent(event);
     // 非布尔一律当关闭处理(fail closed)。
     const enabled = rawEnabled === true;
@@ -373,11 +515,12 @@ export function initLogUploadService(): void {
         log.info(`crash auto-upload disabled — cleared ${removed} pending marker(s)`);
       }
     }
-    broadcastSettingsChange();
-    return logUploadSettingsPayload();
+    const payload = await logUploadSettingsPayload();
+    broadcastSettingsChange(payload);
+    return payload;
   });
 
-  ipcMain.handle('log-upload:reset-crash-auto', (event) => {
+  ipcMain.handle('log-upload:reset-crash-auto', async (event) => {
     assertTrustedAppRendererEvent(event);
     try {
       clearCrashAutoUploadOverride();
@@ -387,18 +530,147 @@ export function initLogUploadService(): void {
     }
     // 恢复默认 = 回到默认关闭,同样要清标记(此刻自动上传已不再被授权)。
     if (!isCrashAutoUploadEnabled()) ensureMarkerStore().clearAll();
-    broadcastSettingsChange();
-    return logUploadSettingsPayload();
+    const payload = await logUploadSettingsPayload();
+    broadcastSettingsChange(payload);
+    return payload;
   });
 
-  ipcMain.handle('log-upload:upload-now', async (event): Promise<LogUploadResult> => {
+  ipcMain.handle('log-upload:accept-manual-consent', async (event, policyVersion: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (policyVersion !== LEGAL_TERMS_VERSION) {
+      return throwIpcError('PRIVACY_CONSENT_REQUIRED', 'current privacy policy consent is required');
+    }
+    const verdict = await evaluateManualConsent();
+    if (verdict.kind === 'unknown') {
+      return throwIpcError('PRIVACY_CONSENT_REQUIRED', 'privacy consent could not be verified');
+    }
+    if (verdict.kind === 'denied') {
+      if (verdict.reason === 'not-configured') {
+        return throwIpcError('LOG_UPLOAD_UNAVAILABLE', 'log upload is unavailable');
+      }
+      try {
+        await persistManualConsent(policyVersion);
+      } catch (err) {
+        log.error('write manual log upload consent failed', err);
+        return throwIpcError('INTERNAL', 'failed to persist manual log upload consent');
+      }
+    }
+    const payload = await logUploadSettingsPayload();
+    broadcastSettingsChange(payload);
+    return payload;
+  });
+
+  ipcMain.handle('log-upload:preview-manual', async (event): Promise<LogUploadPreviewPayload> => {
+    assertTrustedAppRendererEvent(event);
+    const generation = ++manualPreviewGeneration;
+    const collected = await collectLogsFromDisk({ reason: 'manual', anchors: [] });
+    const meta = buildPreviewMeta();
+    const generatedAtMs = Date.now();
+    const isLatest = generation === manualPreviewGeneration;
+    const previewToken = isLatest && collected.records.length > 0 ? crypto.randomUUID() : '';
+    if (isLatest) {
+      setCachedManualPreview(
+        previewToken.length > 0
+          ? { token: previewToken, createdAtMs: generatedAtMs, meta, collected }
+          : null,
+      );
+    }
+    return {
+      previewToken,
+      generatedAtMs,
+      meta,
+      stats: {
+        kept: collected.stats.kept ?? collected.records.length,
+        droppedBySource: collected.stats.droppedBySource ?? 0,
+        droppedByCap: collected.stats.droppedByCap ?? 0,
+        lookbackDays: collected.stats.lookbackDays ?? 0,
+        filesRead: collected.stats.filesRead ?? 0,
+      },
+      records: collected.records.map((r) => ({
+        ts: r.ts,
+        level: r.level,
+        src: r.src,
+        scope: r.scope,
+        msg: r.msg,
+      })),
+    };
+  });
+
+  ipcMain.handle('log-upload:upload-now', async (event, rawOptions?: unknown): Promise<LogUploadResult> => {
     assertTrustedAppRendererEvent(event);
     if (manualUploadInFlight) {
       return throwIpcError('LOG_UPLOAD_BUSY', 'a log upload is already in progress');
     }
+    const previewToken =
+      rawOptions &&
+      typeof rawOptions === 'object' &&
+      'previewToken' in rawOptions &&
+      typeof (rawOptions as { previewToken?: unknown }).previewToken === 'string'
+        ? (rawOptions as { previewToken: string }).previewToken
+        : undefined;
+
     manualUploadInFlight = true;
     try {
-      const outcome = await runUpload(runnerDeps(), {
+      if (previewToken !== undefined) {
+        // 复用 runUpload 的授权闸与拒绝收尾（含明确撤权时清 pending markers、无目标/读取失败保留），
+        // 获准后再在采集阶段校验快照，避免撤权漏清标记或用「预览过期」掩盖授权错误。
+        let previewExpired = false;
+        let resolvedSnapshot: CachedManualPreview | null = null;
+        const deps = runnerDeps(evaluateManualConsent);
+        const outcome = await runUpload(
+          {
+            ...deps,
+            collect: async () => {
+              const snapshot = getValidManualPreview(previewToken);
+              if (!snapshot) {
+                previewExpired = true;
+                return {
+                  records: [],
+                  coveredAnchors: [],
+                  stats: {
+                    filesRead: 0,
+                    kept: 0,
+                    lookbackDays: 0,
+                    bytesRead: 0,
+                    linesScanned: 0,
+                    droppedBySource: 0,
+                    droppedByCap: 0,
+                    filesSkippedLegacyFormat: 0,
+                    mainFilesStoppedAtViolation: 0,
+                  },
+                };
+              }
+              resolvedSnapshot = snapshot;
+              return snapshot.collected;
+            },
+            buildMeta: (args) => ({
+              ...(resolvedSnapshot ? resolvedSnapshot.meta : buildPreviewMeta()),
+              uploadCode: args.uploadCode,
+              reason: args.reason,
+              crashToken: args.crashToken,
+              crashAtMs: args.crashAtMs,
+            }),
+          },
+          {
+            reason: 'manual',
+            anchors: [],
+            claimed: [],
+          },
+        );
+        if (previewExpired) {
+          return throwIpcError(
+            'LOG_UPLOAD_PREVIEW_EXPIRED',
+            'log upload preview has expired; refresh and review before uploading',
+          );
+        }
+        if (outcome.kind !== 'uploaded') return throwForOutcome(outcome);
+        if (cachedManualPreview?.token === previewToken) {
+          clearCachedManualPreview();
+        }
+        return { uploadCode: outcome.uploadCode, recordCount: outcome.recordCount };
+      }
+
+      const outcome = await runUpload(runnerDeps(evaluateManualConsent), {
         reason: 'manual',
         anchors: [],
         claimed: [],
@@ -412,6 +684,7 @@ export function initLogUploadService(): void {
 
   onQuit('log-upload', () => {
     ipcRegistered = false;
+    clearCachedManualPreview();
     if (startupBackfillTimer) {
       clearTimeout(startupBackfillTimer);
       startupBackfillTimer = null;
@@ -424,10 +697,15 @@ export const __testing = {
   backfillMarkersFromPostmortem,
   runStartupBackfill,
   isFatalShutdownReason,
+  hasCachedManualPreviewForTests(): boolean {
+    return cachedManualPreview !== null;
+  },
   resetForTests(): void {
     ipcRegistered = false;
     markerStore = null;
     manualUploadInFlight = false;
+    clearCachedManualPreview();
+    manualPreviewGeneration = 0;
     if (startupBackfillTimer) {
       clearTimeout(startupBackfillTimer);
       startupBackfillTimer = null;

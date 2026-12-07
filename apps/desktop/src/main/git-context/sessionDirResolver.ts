@@ -18,7 +18,8 @@ import type { WorkerProjectInfo } from '../../shared/orca-worker-project';
  *   - 是 git 目录 → 采用,source='telemetry'(可信);
  *   - 该目录已不存在(worktree 删了)→ **不往回翻**(避免翻出更早的主 checkout
  *     冒充),直接落到 fallback,让 PR 分支兜底。
- * 拿不到遥测候选时回退 app 托管 worktree(live 路径)→ session.working_dir(低信任)。
+ * 会话当前选择的 linked worktree / app 托管 worktree 优先于旧工具记录；普通项目
+ * 目录仍可从遥测推断 agent 后续进入的 worktree。
  *
  * 纯函数 extractDirCandidate 不碰 IO,便于单测;IO 编排走注入依赖 / live 包装。
  */
@@ -31,7 +32,8 @@ import { getDbClient } from '../localDb/client/current';
 import { messages, sessions } from '../localDb/schema';
 import { createLogger } from '../logger.js';
 import { detectCwd } from '../worktree/WorktreeManager.js';
-import { readGitHead, type GitHeadInfo } from './headReader.js';
+import type { DetectCwdResp } from '../worktree/types.js';
+import { mayBeInsideLinkedWorktree, readGitHead, type GitHeadInfo } from './headReader.js';
 
 const log = createLogger('git-context/session-dir');
 
@@ -81,6 +83,7 @@ export function extractLeadingCdDir(
   const dir = match?.[1] ?? match?.[2] ?? match?.[3];
   const remaining = match ? command.slice(match[0].length) : '';
   const hasLaterDirectorySwitch = /(?:^|[\s;&|()'"])(?:cd|pushd|popd)(?=[\s;&|()'"]|$)/.test(remaining);
+  // eslint-disable-next-line no-control-regex -- Reject control bytes in shell-derived directories.
   if (dir && !hasLaterDirectorySwitch && !/[\x00-\x1f$`\\*?{}]/.test(dir) && path.isAbsolute(dir)) {
     return posixDriveToWin32(dir, pathPlatform);
   }
@@ -148,13 +151,19 @@ export interface ResolveSessionGitDirDeps {
   recentToolUseContents: (sessionId: string) => Promise<string[]>;
   /** 读目录 HEAD(= readGitHead);非 git 目录 / 不存在返回 null。 */
   probeGitDir: (dir: string) => Promise<GitHeadInfo | null>;
+  /** Whether the session's selected directory belongs to a linked worktree. */
+  isLinkedWorktree?: (dir: string) => Promise<boolean>;
 }
 
 export interface FindLiveLinkedWorktreeDeps {
+  /** Account boundary: the canonical worktree root must still be readable by this owner. */
+  authorizeDir?: (dir: string) => Promise<boolean>;
   recentToolUseContents: (sessionId: string) => Promise<string[]>;
   /** 若 dir 在 linked worktree 内,返回该 worktree 的 repo root(`rev-parse --show-toplevel`)。 */
   resolveLinkedWorktreeRoot: (dir: string) => Promise<string | null>;
   probeGitDir: (dir: string) => Promise<GitHeadInfo | null>;
+  /** 取消后不再遍历后面的候选目录。 */
+  signal?: AbortSignal;
 }
 
 /** 按 recency 去重收集 tool-use 目录。纯函数,便于单测。 */
@@ -319,8 +328,12 @@ export async function findLiveLinkedWorktree(
 ): Promise<{ workdir: string; branch: string | null } | null> {
   const contents = await deps.recentToolUseContents(sessionId);
   for (const dir of collectUniqueTelemetryDirs(contents)) {
+    deps.signal?.throwIfAborted();
     const root = await deps.resolveLinkedWorktreeRoot(dir);
     if (!root) continue;
+    // The resolver may canonicalize a nested candidate to its repository root; that root is what
+    // the caller will receive, so it must pass the same boundary before anything is returned.
+    if (!(await authorized(deps.authorizeDir, root))) continue;
     const head = await deps.probeGitDir(root);
     return {
       workdir: root,
@@ -330,14 +343,14 @@ export async function findLiveLinkedWorktree(
   return null;
 }
 
-/**
- * 编排解析逻辑(纯依赖注入,可单测)。优先级:遥测 → app worktree → working_dir。
- */
+/** Resolve the current worktree binding before historical tool-use telemetry. */
 export async function resolveSessionGitDir(
   input: {
     sessionId: string;
     fallbackWorktreePath: string | null;
     fallbackWorkingDir: string | null;
+    /** Worker inheritance follows the Agent's latest tool directory. */
+    preferSelectedWorktree?: boolean;
   },
   deps: ResolveSessionGitDirDeps,
 ): Promise<SessionGitDirResult> {
@@ -351,6 +364,32 @@ export async function resolveSessionGitDir(
       break;
     }
   }
+  const preferSelectedWorktree = input.preferSelectedWorktree !== false;
+  // A persisted worktree path can outlive its checkout. readGitHead alone may
+  // resolve an ancestor repository, so verify the linked worktree first.
+  const liveWorktreePath = input.fallbackWorktreePath &&
+    (!deps.isLinkedWorktree || await deps.isLinkedWorktree(input.fallbackWorktreePath).catch(() => false))
+    ? input.fallbackWorktreePath : null;
+  // The selected linked worktree is authoritative when tool history has no
+  // directory or still points to another checkout. Matching telemetry already
+  // provides a trusted branch, so it does not need another worktree probe.
+  if (preferSelectedWorktree && input.fallbackWorkingDir &&
+      (!candidate || path.resolve(candidate) !== path.resolve(input.fallbackWorkingDir)) && deps.isLinkedWorktree &&
+      await deps.isLinkedWorktree(input.fallbackWorkingDir).catch(() => false)) {
+    const head = await deps.probeGitDir(input.fallbackWorkingDir);
+    if (head !== null) {
+      return { workdir: path.resolve(input.fallbackWorkingDir), head, source: 'worktree' };
+    }
+  }
+
+  // An app-managed worktree is likewise a live binding, not a telemetry fallback.
+  if (preferSelectedWorktree && liveWorktreePath) {
+    const head = await deps.probeGitDir(liveWorktreePath);
+    if (head !== null) {
+      return { workdir: path.resolve(liveWorktreePath), head, source: 'worktree' };
+    }
+  }
+
   if (candidate) {
     const head = await deps.probeGitDir(candidate);
     if (head !== null) {
@@ -359,15 +398,12 @@ export async function resolveSessionGitDir(
     // 最近的工作目录已不存在(worktree 删了)→ 不往回翻更早候选,落 fallback。
   }
 
-  // 2) app 托管 worktree 的 live 路径。
-  if (input.fallbackWorktreePath) {
-    const head = await deps.probeGitDir(input.fallbackWorktreePath);
-    if (head !== null) {
-      return { workdir: path.resolve(input.fallbackWorktreePath), head, source: 'worktree' };
-    }
+  if (!preferSelectedWorktree && liveWorktreePath) {
+    const head = await deps.probeGitDir(liveWorktreePath);
+    if (head !== null) return { workdir: path.resolve(liveWorktreePath), head, source: 'worktree' };
   }
 
-  // 3) 兜底 session.working_dir(低信任,徽标优先让位 PR 分支)。
+  // Ordinary project directory: tool-use can still identify a checkout entered via cd.
   if (input.fallbackWorkingDir) {
     const head = await deps.probeGitDir(input.fallbackWorkingDir);
     if (head !== null) {
@@ -425,10 +461,14 @@ export async function queryRecentToolUseContents(sessionId: string): Promise<str
   return rows.map((r) => r.content);
 }
 
-async function queryLinkedWorktreeTelemetryContents(sessionId: string): Promise<string[]> {
+async function queryLinkedWorktreeTelemetryContents(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
   const contents: string[] = [];
   let before: { createdAt: number; rowid: number } | undefined;
   while (contents.length < MAX_LINKED_WORKTREE_SCAN) {
+    signal?.throwIfAborted();
     const page = await queryRecentToolUseContentRows(sessionId, {
       limit: SCAN_LIMIT,
       before,
@@ -470,11 +510,46 @@ export async function getSessionGitTelemetryCandidateLive(
  * live 包装:用真实 DB + readGitHead 解析。DB 未就绪 / 查询失败时视为「无遥测」,
  * 静默落到 worktree / working_dir 兜底(永不抛错)。
  */
+/**
+ * How a Host read channel constrains the live wrappers: an unauthorized candidate is refused
+ * before any filesystem probe, and the detection itself never repairs global trust.
+ */
+export interface LiveGitProbeOptions {
+  /** Host read channels: refuse paths outside the owner's authorized roots before probing. */
+  authorizeDir?: (dir: string) => Promise<boolean>;
+  /** Host read channels: read-only directory detection sharing the request budget. */
+  detect?: (dir: string) => Promise<DetectCwdResp>;
+  /** Host read channels: a cancelled request stops probing further candidates. */
+  signal?: AbortSignal;
+  /** Host read channels: only deliver HEADs whose Git directory stays inside the account roots. */
+  authorizeGitDir?: (gitDir: string) => Promise<boolean>;
+}
+
+async function authorized(
+  authorizeDir: ((dir: string) => Promise<boolean>) | undefined,
+  dir: string,
+): Promise<boolean> {
+  if (!authorizeDir) return true;
+  try {
+    return await authorizeDir(dir);
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveSessionGitDirLive(input: {
   sessionId: string;
   fallbackWorktreePath: string | null;
   fallbackWorkingDir: string | null;
-}): Promise<SessionGitDirResult> {
+  preferSelectedWorktree?: boolean;
+}, options?: LiveGitProbeOptions): Promise<SessionGitDirResult> {
+  const detect = options?.detect ?? detectCwd;
+  const signal = options?.signal;
+  const probe = async (dir: string) => {
+    if (signal?.aborted) return null;
+    if (!(await authorized(options?.authorizeDir, dir))) return null;
+    return readGitHead(dir, { authorizeGitDir: options?.authorizeGitDir });
+  };
   return resolveSessionGitDir(input, {
     recentToolUseContents: async (sid) => {
       try {
@@ -487,35 +562,60 @@ export async function resolveSessionGitDirLive(input: {
         return [];
       }
     },
-    probeGitDir: (dir) => readGitHead(dir),
+    // Tool-use candidates are caller-influenced text; only probe what this owner may read.
+    probeGitDir: probe,
+    isLinkedWorktree: async (dir) => {
+      if (signal?.aborted) return false;
+      try {
+        if (!(await mayBeInsideLinkedWorktree(dir))) return false;
+        const result = await detect(dir);
+        return result.isGitRepo && result.isInsideWorktree;
+      } catch {
+        return false;
+      }
+    },
   });
 }
 
 /** 本机 Desktop 侧栏 worktree 徽标:遥测里仍活着的 linked worktree。永不抛错。 */
 export async function findLiveLinkedWorktreeLive(
   sessionId: string,
+  options?: LiveGitProbeOptions,
 ): Promise<{ workdir: string; branch: string | null } | null> {
+  const detect = options?.detect ?? detectCwd;
+  const signal = options?.signal;
   try {
     return await findLiveLinkedWorktree(sessionId, {
+      authorizeDir: options?.authorizeDir,
       recentToolUseContents: async (sid) => {
         try {
-          return await queryLinkedWorktreeTelemetryContents(sid);
-        } catch {
+          return await queryLinkedWorktreeTelemetryContents(sid, signal);
+        } catch (error) {
+          if (signal?.aborted) throw error;
           return [];
         }
       },
       resolveLinkedWorktreeRoot: async (dir) => {
+        if (signal?.aborted) return null;
         try {
-          const detected = await detectCwd(dir);
+          if (!(await authorized(options?.authorizeDir, dir))) return null;
+          if (!(await mayBeInsideLinkedWorktree(dir))) return null;
+          const detected = await detect(dir);
           if (!detected.isInsideWorktree) return null;
           return detected.repoRoot ?? path.resolve(dir);
         } catch {
           return null;
         }
       },
-      probeGitDir: (dir) => readGitHead(dir),
+      probeGitDir: async (dir) => {
+        if (signal?.aborted) return null;
+        if (!(await authorized(options?.authorizeDir, dir))) return null;
+        return readGitHead(dir, { authorizeGitDir: options?.authorizeGitDir });
+      },
+      signal,
     });
   } catch (err) {
+    if (signal?.aborted) throw err;
     log.warn('find live linked worktree failed', {
       sessionId,
       err: err instanceof Error ? err.message : String(err),
@@ -546,6 +646,7 @@ export async function resolveWorkerInheritedDirectory(
       sessionId: lead.id,
       fallbackWorkingDir: lead.workingDir,
       fallbackWorktreePath: lead.worktreePath ?? null,
+      preferSelectedWorktree: false,
     });
   } catch {
     return recorded;

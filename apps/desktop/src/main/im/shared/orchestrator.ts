@@ -10,28 +10,28 @@
  * (key 全局唯一, 见各自文件头)。
  */
 
+import { readImRuntimePorts } from './runtimePorts.js';
 import { createLogger } from '../../logger';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { getDbClient } from '../../localDb/client/current';
-import { sessions } from '../../localDb/schema';
+import { botSessionLinks, sessions } from '../../localDb/schema';
 import { onChannelTurn } from '../../maker-ipc/channelTurnSignal';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
 import { bindingStore } from '../binding';
-import {
-  acquirePendingAgentSwitchForDirectSend,
-  acquirePendingAgentSwitchForImSend,
-  prepareUnhealthySessionForSend,
-  registerSwitchedSessionVendorOptionsResolver,
-} from '../../maker-ipc/register';
 import { createImChannelDefaultRouteSync } from './channelDefaultRouteSync';
-import { createImCompanionRouteDeps } from './imBotBindingRuntime';
 import { createImSessionRepo, type ImSessionRepo } from './sessionRepo';
 import { createCardBuilders, type ImCardBuilders } from './cardBuilders';
 import { createTurnRunner, type ImTurnRunner } from './turnRunner';
 import { createSlashHandlers } from './slashCommands';
 import { createMessageHandler } from './messageHandler';
 import { createCardActionHandler } from './cardActionHandler';
-import type { ImChannelAdapter, ImChannelName } from './types';
+import type { ImChannelAdapter, ImChannelName, ImSessionNamespace } from './types';
+import { personalChannelProjectDefaults, personalChannelProjectDir } from './imProjectPorts';
+import { isPersonalChannel, type PersonalChannel } from './personalChannelStore';
+import { withImChatOverrides } from './chatOverrides';
+import { createPersonalGuestGate } from './guestGate';
+import { imText } from './imText';
+import { IM_CHAT_MEMBER_QUEUE_LIMIT, isImChatSettingsChannel } from '../../../shared/imChatSettings';
 
 const log = createLogger('im:orchestrator');
 
@@ -56,10 +56,10 @@ export interface CreateImOrchestratorOptions {
    */
   instanceKey?: string;
   /**
-   * 这条连接属于哪位伙伴: 主人私聊进伙伴主任务, 群 / 话题 / 外部私聊进伙伴的隐藏
+   * 这条连接属于哪位伙伴: 本人私聊进伙伴主任务, 群 / 话题 / 外部私聊进伙伴的隐藏
    * 专线(需 adapter.companionLane)。缺省 = 渠道自己的路由。
    */
-  companionBotId?: string | (() => string | null);
+  companionBotId?: string | ((chatId?: string) => string | null);
 }
 
 /**
@@ -71,7 +71,10 @@ const registry = new Map<string, ImOrchestrator>();
 // Background sends can be the first activity after restart: restore only output
 // routing from the saved channel identity, without creating/resuming a session.
 onChannelTurn(async (session, phase, source) => {
-  if (phase !== 'starting') return;
+  if (phase !== 'starting') {
+    for (const orchestrator of registry.values()) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
+    return;
+  }
   if (source === 'provider-wake' || source === 'provider-wake-local') {
     // No send precedes a harness wake-up: its first event fans out right after this synchronous
     // call. Only output already wired for a channel can be marked in time; a cold route restored
@@ -89,13 +92,20 @@ onChannelTurn(async (session, phase, source) => {
     .where(eq(sessions.id, session.id)).limit(1);
   if (!row || row.status === 'deleted' || row.status === 'archived' || !isImAccountGenerationCurrent(generation)) return;
   if (row.source === 'bot') {
-    // 伙伴任务没有渠道身份列: 只标记已接好输出的伙伴专线(连接交给伙伴后的群 /
-    // 话题), 是否回传由 turnRunner 按专线 / 主任务判定。冷路径(重启后先来的后台
-    // 结果)不恢复, 下一条渠道消息接线后照常。
-    for (const orchestrator of registry.values()) {
-      if (orchestrator.adapter.im.getStatus().kind === 'connected') {
-        orchestrator.turnRunner.noteChannelTurnSource(session, source);
-      }
+    // The canonical session can span many channels. Only a dedicated, active
+    // session link can restore a cold route before the first incoming message.
+    const hasColdRoutes = [...registry.values()].some(({ adapter }) =>
+      adapter.connectedChatForLane && adapter.im.getStatus().kind === 'connected');
+    const [link] = hasColdRoutes ? await getDbClient().drizzle
+      .select({ botId: botSessionLinks.botId, routeKey: botSessionLinks.routeKey })
+      .from(botSessionLinks).where(and(eq(botSessionLinks.sessionId, session.id),
+        eq(botSessionLinks.role, 'channel'), isNull(botSessionLinks.archivedAt))).limit(1) : [];
+    if (!isImAccountGenerationCurrent(generation)) return;
+    for (const { adapter, turnRunner } of registry.values()) {
+      if (adapter.im.getStatus().kind !== 'connected') continue;
+      const chat = link?.routeKey && adapter.connectedChatForLane?.(link.botId, link.routeKey);
+      if (chat) turnRunner.attachSessionOutput(session, chat, { attached: false, companionChannel: true }, source);
+      else turnRunner.noteChannelTurnSource(session, source);
     }
     return;
   }
@@ -115,6 +125,25 @@ onChannelTurn(async (session, phase, source) => {
 });
 
 /**
+ * 在渠道自己的路由键项目(个人飞书的按群项目)之上补平台默认项目: 路由键选了项目就用它;
+ * 没选(对话目录或不按路由键指定)时, 平台设了默认项目就放进那个项目, 否则保持渠道原样。
+ */
+function withPersonalChannelProject(channel: PersonalChannel, ns: ImSessionNamespace): ImSessionNamespace {
+  const ownDir = ns.laneWorkingDirFor?.bind(ns);
+  const ownDefaults = ns.laneProjectDefaultsFor?.bind(ns);
+  const wrapped = Object.create(ns) as ImSessionNamespace;
+  wrapped.laneWorkingDirFor = async (botContextId, userId) => {
+    const own = ownDir ? await ownDir(botContextId, userId) : undefined;
+    if (typeof own === 'string') return own;
+    const projectDir = await personalChannelProjectDir(channel);
+    return typeof projectDir === 'string' ? projectDir : own;
+  };
+  wrapped.laneProjectDefaultsFor = (botContextId, userId, workingDir) =>
+    ownDefaults?.(botContextId, userId, workingDir) ?? personalChannelProjectDefaults(channel, workingDir);
+  return wrapped;
+}
+
+/**
  * 创建并接线一个渠道编排器:所有渠道订阅 im.onMessage；只有 rich-card
  * 渠道订阅 onCardAction。每个渠道只允许调一次(重复调说明 wiring 层 bug,
  * 直接抛)。
@@ -123,6 +152,13 @@ export function createImOrchestrator(
   adapter: ImChannelAdapter,
   options: CreateImOrchestratorOptions = {},
 ): ImOrchestrator {
+  const runtime = readImRuntimePorts();
+  const {
+    acquirePendingAgentSwitchForDirectSend, acquirePendingAgentSwitchForImSend,
+    canSwitchTaskAccount, canUseBotRuntimeFallback, canUseModelGroupOverloadFallback,
+    prepareUnhealthySessionForSend, registerSwitchedSessionVendorOptionsResolver,
+    startSessionRuntimeFallbackTurn, tryChannelModelGroupOverloadFallback,
+  } = runtime.sessionControl;
   const instanceKey = options.instanceKey ?? adapter.channel;
   if (registry.has(instanceKey)) {
     throw new Error(`im orchestrator ${instanceKey} already created`);
@@ -150,41 +186,92 @@ export function createImOrchestrator(
     );
   }
 
-  const repo = createImSessionRepo(adapter.config, adapter.sessions, {
+  // 设置页那份个人机器人: 新任务放进平台的默认项目(设置 → IM 机器人 → 某平台 →「项目」),
+  // 模型与权限跟随这个项目在「项目与模型」里的那一行。伙伴自有连接(固定归属)不读。
+  const channelProject = typeof options.companionBotId !== 'string' && isPersonalChannel(adapter.channel)
+    ? adapter.channel : null;
+  // 同一份个人机器人的「群聊」总表(按群的项目、模型、权限、群成员也能提问)。交给伙伴回复期间不读。
+  const chatChannel = typeof options.companionBotId !== 'string' && isImChatSettingsChannel(adapter.channel)
+    ? adapter.channel : null;
+  const companionReplies = () => typeof options.companionBotId === 'function' && Boolean(options.companionBotId());
+  const chatSessions = chatChannel ? withImChatOverrides(chatChannel, adapter.sessions, companionReplies) : adapter.sessions;
+  const sessions = channelProject ? withPersonalChannelProject(channelProject, chatSessions) : chatSessions;
+  const repo = createImSessionRepo(adapter.config, sessions, {
     // 归属能否按路径推断, 取决于这个渠道有没有 `/project` —— 唯一真相在 adapter 上,
     // 不在 sessions 里再抄一份, 免得两处漂移。
     projectSwitching: adapter.projectSwitching === true,
   });
   const cards = createCardBuilders(adapter.ui, repo.getDefaultEffortFor);
+  const routeOverrideFor = sessions.routeOverrideFor?.bind(sessions);
+  const laneProjectDefaultsFor = sessions.laneProjectDefaultsFor?.bind(sessions);
   const defaultRouteSync = createImChannelDefaultRouteSync({
     source: adapter.sessions.source,
     config: adapter.config,
     isRouteUsable: (route) => turnRunner.hasAuthForRoute(route),
+    // 个人机器人的「群聊」总表: 群里仍跟随默认的任务跟随这个群固定的模型, 或群所在项目的设置。
+    ...(routeOverrideFor ? { routeOverrideFor } : {}),
+    ...(laneProjectDefaultsFor ? { laneProjectDefaultsFor } : {}),
+    // 落在平台默认项目里的任务跟随这个项目的设置。
+    ...(channelProject
+      ? { channelProjectDefaultsFor: (workingDir: string) => personalChannelProjectDefaults(channelProject, workingDir) }
+      : {}),
   });
   const turnRunner = createTurnRunner(adapter, repo, cards, {
     acquirePendingAgentSwitch: (sessionId, opts) =>
       opts?.channelOwned
-        ? acquirePendingAgentSwitchForImSend(sessionId, () => defaultRouteSync.syncUnderLock(sessionId))
-        : acquirePendingAgentSwitchForDirectSend(sessionId),
+        ? acquirePendingAgentSwitchForImSend(
+            sessionId,
+            () => defaultRouteSync.syncUnderLock(sessionId),
+            opts?.hasImages ? { hasImages: true } : undefined,
+          )
+        : acquirePendingAgentSwitchForDirectSend(
+            sessionId,
+            undefined,
+            undefined,
+            undefined,
+            opts?.hasImages || opts?.skipPrepareUnhealthySession
+              ? {
+                  ...(opts.hasImages ? { hasImages: true } : {}),
+                  ...(opts.skipPrepareUnhealthySession ? { skipPrepareUnhealthySession: true } : {}),
+                }
+              : undefined,
+          ),
     channelDefaultRoute: defaultRouteSync,
     // 发送前故障恢复与桌面直发同源；健康上下文交给 Session 原生压缩。
-    prepareUnhealthySession: (sessionId) => prepareUnhealthySessionForSend(sessionId),
+    canSwitchAccount: (sessionId) => canSwitchTaskAccount(sessionId),
+    prepareUnhealthySession: (sessionId, retry) => prepareUnhealthySessionForSend(sessionId, retry),
+    ...(canUseModelGroupOverloadFallback
+      ? { canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId) }
+      : {}),
+    ...(canUseBotRuntimeFallback
+      ? { canUseBotRuntimeFallback: (sessionId) => canUseBotRuntimeFallback(sessionId) }
+      : {}),
+    ...(tryChannelModelGroupOverloadFallback
+      ? { tryModelGroupOverloadFallback: (sessionId, opts) => tryChannelModelGroupOverloadFallback(sessionId, opts) }
+      : {}),
+    ...(startSessionRuntimeFallbackTurn
+      ? { startSessionRuntimeFallbackTurn: (sessionId) => startSessionRuntimeFallbackTurn(sessionId) }
+      : {}),
     // 伙伴自有连接: 消息落在伙伴的主任务 / 隐藏专线上。
     ...(options.companionBotId
-      ? { companion: createImCompanionRouteDeps(options.companionBotId) }
+      ? { companion: runtime.companionRoutes?.(options.companionBotId) }
       : {}),
+    ...(chatChannel ? { personalGuests: { queueLimit: IM_CHAT_MEMBER_QUEUE_LIMIT } } : {}),
   });
   // 切换引擎重建会话时补回本渠道的 vendorOptions(bot 专属工具依赖它)。
   const unregisterVendorOptionsResolver = registerSwitchedSessionVendorOptionsResolver(
     (sessionId) => turnRunner.vendorOptionsForSession(sessionId),
   );
   const slash = createSlashHandlers(adapter, repo, cards, turnRunner);
-  const attachMessageHandler = createMessageHandler(adapter, slash, turnRunner);
+  const attachMessageHandler = createMessageHandler(adapter, slash, turnRunner, chatChannel
+    ? { guestGate: createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused')) }
+    : {});
 
-  attachMessageHandler(adapter.im);
+  const offMessage = attachMessageHandler(adapter.im);
+  let offCard: (() => void) | undefined;
   if (adapter.output.kind === 'rich-card') {
     const attachCardActionHandler = createCardActionHandler(adapter, cards, turnRunner);
-    attachCardActionHandler(adapter.output.im);
+    offCard = attachCardActionHandler(adapter.output.im);
   }
 
   const orchestrator: ImOrchestrator = {
@@ -196,6 +283,8 @@ export function createImOrchestrator(
     detachFromSession: (sessionId) => turnRunner.detachFromSession(sessionId),
     disposeAllSessions: () => turnRunner.disposeAllSessions(),
     unregister: () => {
+      offMessage();
+      offCard?.();
       unregisterVendorOptionsResolver();
       if (registry.get(instanceKey) === orchestrator) registry.delete(instanceKey);
     },

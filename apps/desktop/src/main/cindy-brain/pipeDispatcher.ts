@@ -19,11 +19,13 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { getPluginToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
 
 import type {
   GhostPipeToolCall,
+  GhostPipeToolProgress,
   GhostToolCallResult,
-  GhostToolDecl,
+  GhostManifest,
   InstalledGhost,
 } from '../../shared/ghost.js';
 import { GHOST_PIPE_CALL_MAX_TOTAL_MS, isGhostPluginErrorCode } from '../../shared/ghost.js';
@@ -47,9 +49,11 @@ export interface PipeDispatcherDeps {
   /** 拉起沙箱(幂等;fused/stopping 拒绝)。 */
   spawn(ghost: InstalledGhost): Promise<{ ok: true } | { ok: false; reason: string }>;
   /** 把下行消息发到该意识的电子脑逻辑页;false = 逻辑页不在线。 */
-  sendToGhost(ghostId: string, payload: GhostPipeToolCall): boolean;
+  sendToGhost(ghostId: string, payload: GhostPipeToolCall): boolean | Promise<boolean>;
   ownerScope?: GhostOwnerScope;
   prepareUsage?(ghost: InstalledGhost, callId: string, toolName: string, sessionId?: string): GhostCallUsageObserver | null;
+  /** Optional host activity timestamp hook for idle-time update cooldowns. */
+  onActivity?(ghostId: string): void;
   /** 单次调用超时(默认 330s,见 DEFAULT_TIMEOUT_MS 注释)。 */
   timeoutMs?: number;
   setTimeoutFn?: typeof setTimeout;
@@ -68,7 +72,11 @@ interface PendingBindingClaim {
   consumed: boolean;
 }
 
+export type GhostToolProgress = Pick<GhostPipeToolProgress, 'progress' | 'total' | 'message'> & { progress: number };
+
 interface PendingCall {
+  onProgress?: (progress: GhostToolProgress) => void;
+  progressHighWater?: number;
   usage?: GhostCallUsageObserver | null;
   usageAccepted?: boolean;
   usageOutcome?: PluginUsageOutcome;
@@ -115,7 +123,8 @@ const HOLD_SETTLE_GRACE_MS = 60_000;
  * 甚至误判"插件没有写能力"(2026-07-30 实测:二级分派型插件 cindy-github 的
  * 操作名被两个模型先后当作顶层 tool 直调,均在此卡死)。
  * 分派型插件(暴露了 call_tool)把 agent 想调的名字直接回填进正确调用形态;
- * 普通插件列出实际可用的顶层工具名。
+ * 普通插件列出实际可用的顶层工具名。调用方须传完整 manifest，不能先过滤工具，
+ * 否则无法区分未声明和仅页面可见；已知 audience 时只推荐该调用方可用的入口。
  * 消费方:本派发器 + ghost_call 主路径预检(mcp-integrations/ghost.ts)+
  * setup 恢复校验(maker-ipc/register.ts validateTarget)——所有 TOOL_NOT_FOUND
  * 返回点必须共用本函数,新增返回点不得自写文案。导出供单测直测(规则 14)。
@@ -123,9 +132,22 @@ const HOLD_SETTLE_GRACE_MS = 60_000;
 export function toolNotFoundMessage(
   ghostId: string,
   tool: string,
-  declaredTools: GhostToolDecl[] | undefined,
+  manifest: Partial<Pick<GhostManifest, 'schemaVersion' | 'tools' | 'mcpApps' | 'network'>>,
+  audience?: 'model' | 'app',
 ): string {
-  const names = (declaredTools ?? []).map((t) => t.name);
+  const declaredTools = manifest.tools ?? [];
+  const names = declaredTools
+    .filter((t) => !audience || pluginToolVisible(manifest, t.name, audience))
+    .map((t) => t.name);
+  if (audience === 'model' && declaredTools.some((t) => t.name === tool) &&
+      !pluginToolVisible(manifest, tool, 'model') && pluginToolVisible(manifest, tool, 'app')) {
+    const ui = getPluginToolUi(manifest);
+    const openers = names.filter((name) => ui?.tools[name]?.resourceUri);
+    const next = openers.length
+      ? `请先通过 ghost_call 调用模型可见的开页面工具: ${openers.join(', ')}，再由页面调用 ${tool}。`
+      : `当前没有模型可见的开页面工具；请先查看模型可见的工具: ${names.length ? names.join(', ') : '(无)'}。`;
+    return `插件 ${ghostId} 已声明工具 ${tool}，但它只供插件页面调用，模型不能直接 ghost_call。${next}不要据此判定插件缺少该能力。`;
+  }
   if (names.includes('call_tool')) {
     return (
       `插件 ${ghostId} 没有名为 ${tool} 的顶层工具——它采用二级分派:具体操作经 call_tool 下发,` +
@@ -152,6 +174,49 @@ export class GhostPipeDispatcher {
       if (entry.ghostId === ghostId) return true;
     }
     return false;
+  }
+
+  /**
+   * Host-verified session ID for a specific live in-flight tool call into `ghostId`.
+   * Unlike `getPendingCallSessionId`, does not require Node `cancellationBound` so
+   * logic-page tools (e.g. `follow_card` / `pr_card`) can bind scheduler stop/pause
+   * self-exemption to their exact originating call.
+   */
+  pendingCallSessionIdFor(ghostId: string, callId: string): string | null {
+    const entry = this.pending.get(callId);
+    if (
+      !entry ||
+      entry.ghostId !== ghostId ||
+      !entry.sessionId ||
+      entry.lifetime.signal.aborted ||
+      entry.sourceSignal?.aborted ||
+      !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+    ) {
+      return null;
+    }
+    return entry.sessionId;
+  }
+
+  /**
+   * Host-verified session IDs currently awaiting an in-flight tool call into `ghostId`.
+   * Used only by scheduler stop/pause self-exemption so a plugin closing its own
+   * schedule inside a scheduled run does not abort the awaiting turn.
+   */
+  pendingCallSessionIdsFor(ghostId: string): string[] {
+    const sessionIds = new Set<string>();
+    for (const entry of this.pending.values()) {
+      if (
+        entry.ghostId !== ghostId ||
+        !entry.sessionId ||
+        entry.lifetime.signal.aborted ||
+        entry.sourceSignal?.aborted ||
+        !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+      ) {
+        continue;
+      }
+      sessionIds.add(entry.sessionId);
+    }
+    return [...sessionIds];
   }
 
   /**
@@ -199,8 +264,11 @@ export class GhostPipeDispatcher {
     signal?: AbortSignal;
     /** Trusted Host session attribution, never accepted from plugin input. */
     sessionId?: string;
+    /** Optional live authority captured by the host for a pinned startup tool. */
+    isCurrent?: () => boolean;
     /** Host debug actions are explicitly excluded. Never exposed in plugin payloads. */
     recordUsage?: false;
+    onProgress?: (progress: GhostToolProgress) => void;
     /** Native reader's explicit opening intent. Never sourced from tool args. */
     mailReaderOpened?: true;
   }): Promise<GhostToolCallResult> {
@@ -216,7 +284,7 @@ export class GhostPipeDispatcher {
     }
     const declared = ghost.manifest.tools?.some((t) => t.name === tool);
     if (!declared) {
-      return { ok: false, errorCode: 'TOOL_NOT_FOUND', message: toolNotFoundMessage(ghostId, tool, ghost.manifest.tools) };
+      return { ok: false, errorCode: 'TOOL_NOT_FOUND', message: toolNotFoundMessage(ghostId, tool, ghost.manifest) };
     }
     const storagePart = installedGhostStoragePart(ghost);
     if (this.deps.runtimeStateOf(storagePart) === 'fused') {
@@ -229,8 +297,12 @@ export class GhostPipeDispatcher {
       return this.ownerBoundaryResult();
     }
 
+    const callId = request.callId && request.callId.length > 0 ? request.callId : randomUUID();
     // ── 按需拉起 ────────────────────────────────────────────────────────
     if (this.deps.runtimeStateOf(storagePart) !== 'running') {
+      this.deps.log?.info('ghost tool waiting for sandbox readiness', {
+        ghostId: storagePart, tool, callId, state: this.deps.runtimeStateOf(storagePart),
+      });
       const spawned = await this.deps.spawn(ghost);
       if (!spawned.ok) {
         return { ok: false, errorCode: 'GHOST_CRASHED', message: `插件启动失败:${spawned.reason}` };
@@ -239,9 +311,14 @@ export class GhostPipeDispatcher {
     if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
       return this.ownerBoundaryResult();
     }
+    if (request.isCurrent && !request.isCurrent()) {
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'The plugin tool authorization changed before dispatch.' };
+    }
+    if (this.deps.runtimeStateOf(storagePart) !== 'running') {
+      return { ok: false, errorCode: 'GHOST_CRASHED', message: '插件就绪前已停止' };
+    }
 
     // ── 派发 + 配对等待 ────────────────────────────────────────────────
-    const callId = request.callId && request.callId.length > 0 ? request.callId : randomUUID();
     let toolArgs = args;
     if (ghost.manifest.mail === true && ghost.manifest.mailReader?.tool === tool) {
       toolArgs = { ...args };
@@ -271,26 +348,41 @@ export class GhostPipeDispatcher {
         holds: 0,
         lifetime: new AbortController(),
         sourceSignal: request.signal,
+        onProgress: request.onProgress,
       };
       if (request.recordUsage !== false) {
         this.observeUsage(() => { entry.usage = this.deps.prepareUsage?.(ghost, callId, tool, request.sessionId); });
       }
       this.pending.set(callId, entry);
+      this.deps.onActivity?.(storagePart);
       this.armTimer(callId, entry);
 
       if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
         this.settle(callId, this.ownerBoundaryResult());
         return;
       }
-      if (!this.deps.sendToGhost(storagePart, payload)) {
+      const delivered = (accepted: boolean) => {
+        if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
+          this.settle(callId, this.ownerBoundaryResult());
+          return;
+        }
+        if (!accepted) {
         // 逻辑页不在线(拉起后瞬时死亡等):立即收卷。
         this.settle(callId, { ok: false, errorCode: 'GHOST_CRASHED', message: '电子脑离线,派发失败' });
-      } else {
+        } else {
         entry.usageAccepted = true;
         this.observeUsage(() => entry.usage?.accepted(Date.now()));
         // A synchronous transport/test may already have returned the result.
         if (entry.usageOutcome) this.observeUsage(() => entry.usage?.settled(entry.usageOutcome!));
-      }
+        }
+      };
+      try {
+        const delivery = this.deps.sendToGhost(storagePart, payload);
+        // Desktop IPC is synchronous; the headless Chromium transport confirms
+        // delivery asynchronously. Both use the same once-only result record.
+        if (typeof delivery === 'boolean') delivered(delivery);
+        else void delivery.then(delivered, () => delivered(false));
+      } catch { delivered(false); }
     });
   }
 
@@ -300,10 +392,10 @@ export class GhostPipeDispatcher {
   }
 
   private cancelBoundCall(callId: string): void {
-    this.settle(callId, { ok: false, errorCode: 'INTERNAL', message: 'Plugin tool call cancelled' }, 'cancelled');
+    this.settle(callId, { ok: false, errorCode: 'CANCELLED', message: 'Plugin tool call cancelled' }, 'cancelled');
   }
 
-  /** Called only for an explicit cancelWithCall Node request. Legacy tools keep their lifetime. */
+  /** Explicit call-bound capabilities (Node cancelWithCall / pick). Legacy tools keep their lifetime. */
   getPendingCallSignal(ghostId: string, callId: string): AbortSignal | null {
     const entry = this.pending.get(callId);
     if (!entry || entry.ghostId !== ghostId || !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)) return null;
@@ -409,6 +501,7 @@ export class GhostPipeDispatcher {
     const setT = this.deps.setTimeoutFn ?? setTimeout;
     entry.timer = setT(() => {
       if (this.pending.delete(callId)) {
+        this.deps.onActivity?.(entry.ghostId);
         this.noteUsageOutcome(entry, 'timed-out');
         entry.detachAbort?.();
         entry.lifetime.abort();
@@ -485,7 +578,7 @@ export class GhostPipeDispatcher {
    * 重新续满一个基础档;天花板由 extendDeadline 统一钳制。
    */
   handleToolProgress(senderGhostId: string, payload: unknown): { accepted: boolean; reason?: string } {
-    const p = payload as { callId?: unknown };
+    const p = payload as { callId?: unknown; progress?: unknown; total?: unknown; message?: unknown };
     if (typeof p?.callId !== 'string') {
       return { accepted: false, reason: 'tool-progress 载荷形状不合法' };
     }
@@ -500,10 +593,38 @@ export class GhostPipeDispatcher {
       this.settle(p.callId, this.ownerBoundaryResult());
       return { accepted: false, reason: '账号边界已变化' };
     }
+    if (p.progress !== undefined) {
+      if (typeof p.progress !== 'number' || !Number.isFinite(p.progress) || p.progress < 0 ||
+          (p.total !== undefined && (typeof p.total !== 'number' || !Number.isFinite(p.total) || p.total < p.progress)) ||
+          (p.message !== undefined && (typeof p.message !== 'string' || p.message.length > 4096))) {
+        return { accepted: false, reason: 'tool-progress 进度值不合法' };
+      }
+      entry.progressHighWater = Math.max(entry.progressHighWater ?? 0, p.progress);
+      // The observer is Host-owned. It cannot change the legacy call's outcome.
+      try { entry.onProgress?.({ progress: p.progress, ...(typeof p.total === 'number' ? { total: p.total } : {}),
+        ...(typeof p.message === 'string' ? { message: p.message } : {}) }); } catch { /* detached View */ }
+    }
     if (entry.timeoutExtensionsAllowed) {
       this.extendDeadline(p.callId, entry, Date.now() + entry.baseTimeoutMs);
     }
     return { accepted: true };
+  }
+
+  /** Host transfers use cumulative work units across phases; byte counts stay in the phase message. */
+  createHostProgress(ghostId: string, callId: string | undefined) {
+    const entry = callId ? this.pending.get(callId) : undefined;
+    let previousBytes = 0;
+    return (bytes: number | undefined, total: number | undefined, message: string): void => {
+      if (!entry || !callId || this.pending.get(callId) !== entry || entry.ghostId !== ghostId) return;
+      const delta = bytes === undefined ? 1 : Math.max(0, bytes - previousBytes);
+      if (bytes !== undefined) previousBytes = bytes;
+      if (delta === 0) return;
+      const progress = (entry.progressHighWater ?? 0) + delta;
+      this.handleToolProgress(ghostId, { callId, progress,
+        ...(total !== undefined && bytes !== undefined ? { total: progress + Math.max(0, total - bytes) } : {}),
+        message: bytes === undefined ? message : `${message} (${bytes}${total === undefined ? '' : ` / ${total}`} bytes)`,
+      });
+    };
   }
 
   /**
@@ -549,7 +670,9 @@ export class GhostPipeDispatcher {
       ? { ok: true, result: p.result ?? null, ...(shown.images.length ? { images: shown.images } : {}) }
       : {
           ok: false,
-          errorCode: isGhostPluginErrorCode(p.errorCode) ? p.errorCode : 'INTERNAL',
+          // 已经交卷说明插件执行过；这是插件侧失败（参数/校验/业务拒绝），不是宿主故障。
+          // 没给可用码时不能落 INTERNAL，否则 agent 会把插件侧失败当成宿主/传输层故障。
+          errorCode: isGhostPluginErrorCode(p.errorCode) ? p.errorCode : 'PLUGIN_TOOL_ERROR',
           message: typeof p.message === 'string' ? p.message : '插件执行失败',
         };
     this.settle(p.callId, result);
@@ -578,6 +701,7 @@ export class GhostPipeDispatcher {
     const entry = this.pending.get(callId);
     if (!entry) return;
     this.pending.delete(callId);
+    this.deps.onActivity?.(entry.ghostId);
     this.noteUsageOutcome(entry, outcome);
     (this.deps.clearTimeoutFn ?? clearTimeout)(entry.timer);
     entry.detachAbort?.();

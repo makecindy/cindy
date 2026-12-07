@@ -1,5 +1,49 @@
 import { HISTORY_GAP_SPLIT_MS } from "./historyGap.js";
 
+interface LegacyContextCard {
+  clientId: string;
+  systemCardType?: string;
+  systemCardData?: Readonly<Record<string, unknown>>;
+}
+
+/** Fold a single loaded companion work group and keep its covered navigation IDs. */
+export function collapseLegacyIdleGapCards<T extends object>(
+  items: readonly T[],
+  readCard: (item: T) => LegacyContextCard | undefined,
+): (T & { collapsedClientIds?: readonly string[] })[] {
+  const visible: (T & { collapsedClientIds?: readonly string[] })[] = [];
+  let previous: LegacyContextCard | undefined;
+  let collapsedClientIds: string[] | undefined;
+  for (const item of items) {
+    const card = readCard(item);
+    const current = card?.systemCardType === 'context-rebuild' && card.systemCardData?.reason === 'idle-gap'
+      ? card : undefined;
+    if (previous && current
+      && previous.systemCardData?.handoff === current.systemCardData?.handoff
+      && previous.systemCardData?.handoffCoverage === current.systemCardData?.handoffCoverage) {
+      collapsedClientIds ??= [];
+      collapsedClientIds.push(previous.clientId);
+      visible[visible.length - 1] = { ...item, collapsedClientIds };
+    } else {
+      visible.push(item);
+      collapsedClientIds = undefined;
+    }
+    previous = current;
+  }
+  return visible;
+}
+
+/** How a process fold presents itself while it is closed. */
+export interface WorkProcessFoldState {
+  /**
+   * Trailing children that stay on screen while the rest is folded: the narration and steps
+   * the run is on now, or the ones it stopped on when the turn ended without an answer.
+   */
+  openTail: number;
+  /** The fold holds the active turn's current position; its header keeps counting. */
+  running: boolean;
+}
+
 /** Platform projections own item shapes, card visibility, timestamps and stable keys. */
 export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
   isUserBoundary(item: TItem): boolean;
@@ -31,6 +75,24 @@ export interface WorkRunGroupingAdapter<TItem, TChild extends TItem> {
   ): TItem;
   /** Only the mobile plan projection currently needs a streaming flag on standalone cards. */
   activeStandalone?(item: TItem, afterCompletedBoundary: boolean): TItem;
+  /**
+   * Folds the finished phases of a turn that has no final answer yet (still running, or
+   * stopped without one) into one summary row, the shape a completed turn's summary has.
+   * `children` are the activity groups this adapter created plus the narration between them.
+   * Without this hook such turns keep every phase on screen.
+   */
+  createProcessFold?(
+    children: TItem[],
+    next: TItem | undefined,
+    boundary: number | null,
+    state: WorkProcessFoldState,
+  ): TItem;
+  /**
+   * Folding an activity that started before the answer into the run above it can leave that
+   * run's row range ending after the answer row. Renderers regroup rows they already hold,
+   * but a pager that cuts by message id must keep ranges monotonic: set false there.
+   */
+  foldAnswerTail?: boolean;
 }
 
 /**
@@ -134,19 +196,20 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     }
   }
   const out: TItem[] = [];
+  const groups = new Set<TItem>();
   let run: TChild[] = [];
   let runLastIndex = -1;
   let previousBoundary = turnStart;
   const flushRun = (next?: TItem) => {
     if (run.length === 0) return;
-    out.push(
-      adapter.createGroup(
-        run,
-        next,
-        active && runLastIndex > lastCompletedBoundary,
-        previousBoundary,
-      ),
+    const group = adapter.createGroup(
+      run,
+      next,
+      active && runLastIndex > lastCompletedBoundary,
+      previousBoundary,
     );
+    groups.add(group);
+    out.push(group);
     run = [];
   };
   for (let index = 0; index < items.length; index++) {
@@ -165,6 +228,69 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     }
   }
   flushRun();
+  return adapter.createProcessFold
+    ? foldProcessPhases(out, groups, turnStart, active, adapter)
+    : out;
+}
+
+/**
+ * Folds the finished phases of an unanswered turn into a summary row as soon as they exist,
+ * instead of waiting for the final answer. Only activity groups and short narration fold:
+ * user and steer rows, cards, errors, media, running sub-agents and delivery prose stay out
+ * and split the turn into separate runs, the same boundaries a completed turn's summary uses.
+ * A run without an earlier finished phase stays as it is. With no answer, the narration and
+ * group the turn is on (or stopped on) stay visible below the fold header.
+ */
+function foldProcessPhases<TItem, TChild extends TItem>(
+  items: TItem[],
+  groups: ReadonlySet<TItem>,
+  turnStart: number | null,
+  active: boolean,
+  adapter: WorkRunGroupingAdapter<TItem, TChild>,
+): TItem[] {
+  const createFold = adapter.createProcessFold;
+  if (!createFold || groups.size === 0) return items;
+  // The answer is the run of replies the turn currently ends on; cards after it do not unseat it.
+  const answer = new Set<number>();
+  let end = items.length - 1;
+  while (end >= 0 && !groups.has(items[end]) && !adapter.isAnswer(items[end])) end--;
+  for (; end >= 0 && !groups.has(items[end]) && adapter.isAnswer(items[end]); end--) answer.add(end);
+  const folds = (index: number) =>
+    groups.has(items[index]) || (!answer.has(index) && adapter.isArchivable(items[index]));
+  let lastWork = -1;
+  for (let index = items.length - 1; index >= 0 && lastWork < 0; index--) {
+    if (folds(index)) lastWork = index;
+  }
+
+  const out: TItem[] = [];
+  let start = 0;
+  const flush = (stop: number) => {
+    const children = items.slice(start, stop);
+    if (children.length === 0) return;
+    let openTail = 0;
+    if (answer.size === 0 && stop - 1 === lastWork && groups.has(children[children.length - 1])) {
+      openTail = 1;
+      while (openTail < children.length && !groups.has(children[children.length - 1 - openTail])) {
+        openTail++;
+      }
+    }
+    if (children.length < 2 || openTail >= children.length || !children.some((child) => groups.has(child))) {
+      out.push(...children);
+      return;
+    }
+    const boundary = start === 0 ? turnStart : adapter.boundaryTimestamp(items[start - 1]);
+    out.push(createFold(children, items[stop], boundary, {
+      openTail,
+      running: active && stop - 1 === lastWork,
+    }));
+  };
+  for (let index = 0; index < items.length; index++) {
+    if (folds(index)) continue;
+    flush(index);
+    out.push(items[index]);
+    start = index + 1;
+  }
+  flush(items.length);
   return out;
 }
 
@@ -254,21 +380,111 @@ function groupAnsweredTurn<TItem, TChild extends TItem>(
   const out: TItem[] = [];
   let run: TChild[] = [];
   let previousBoundary = turnStart;
-  const flushRun = (next?: TItem) => {
-    if (run.length === 0) return;
-    out.push(adapter.createCompletedGroup(run, next, previousBoundary));
+  // A thinking block is persisted when it closes, so one that spans the answer text lands
+  // behind it. Those items still started before the answer, so they belong to the run above
+  // it: fold them back instead of opening a second, few-second "已工作" beneath the answer.
+  let beforeAnswer: {
+    index: number;
+    run: TChild[];
+    next: TItem;
+    boundary: number | null;
+    /** 连续多段最终回答时取最后一段:比它更早开始的尾随动作仍属于上方那一组。 */
+    answerMs: number | null;
+  } | null = null;
+  const foldTail = (tail: TChild[]): boolean => {
+    const target = beforeAnswer;
+    if (target === null || target.answerMs === null || adapter.foldAnswerTail === false) return false;
+    for (const child of tail) {
+      const startMs = adapter.startTimestamp(child);
+      if (startMs === null || startMs > target.answerMs) return false;
+    }
+    out[target.index] = adapter.createCompletedGroup(
+      [...target.run, ...tail],
+      target.next,
+      target.boundary,
+    );
+    beforeAnswer = null;
+    return true;
+  };
+  const flushRun = (next?: TItem): TChild[] => {
+    const flushed = run;
     run = [];
+    if (flushed.length === 0) return flushed;
+    if (!foldTail(flushed)) {
+      out.push(adapter.createCompletedGroup(flushed, next, previousBoundary));
+    }
+    return flushed;
   };
   for (let index = 0; index < items.length; index++) {
     const item = items[index];
     if (!answers.has(index) && adapter.isArchivable(item)) {
       run.push(item);
-    } else {
-      flushRun(item);
-      out.push(item);
-      previousBoundary = adapter.boundaryTimestamp(item);
+      continue;
     }
+    const groupIndex = out.length;
+    const flushed = flushRun(item);
+    const grouped = out.length > groupIndex;
+    out.push(item);
+    if (!answers.has(index)) {
+      beforeAnswer = null;
+    } else if (grouped) {
+      beforeAnswer = {
+        index: groupIndex,
+        run: flushed,
+        next: item,
+        boundary: previousBoundary,
+        answerMs: adapter.boundaryTimestamp(item),
+      };
+    } else if (beforeAnswer !== null) {
+      // 连续的多段最终回答之间没有动作:合入目标仍是它们上方那一组,边界取后一段。
+      beforeAnswer.answerMs = adapter.boundaryTimestamp(item);
+    }
+    previousBoundary = adapter.boundaryTimestamp(item);
   }
   flushRun();
   return out;
+}
+
+
+/** Teammate-only presentation: join progress and activity under one stable disclosure.
+ * Keep opaque history groups intact so their existing lazy loaders remain authoritative.
+ * Replies, interactive cards, real user rows and history gaps are never swallowed.
+ */
+export function groupTeammateProcess<T extends { key: string }>(
+  items: readonly T[],
+  adapter: {
+    isProgress(item: T): boolean;
+    isRecovery(item: T): boolean;
+    children(item: T): readonly T[] | undefined;
+    start(item: T): number | null;
+    end(item: T): number | null;
+    streaming(item: T): boolean;
+    create(children: T[], key: string, streaming: boolean, start: number | null, end: number | null): T;
+  },
+): T[] {
+  const result: T[] = [];
+  let pending: T[] = [];
+  let previousEnd: number | null = null;
+  let anchor: string | undefined;
+  // The history placeholder keeps its outer key when children arrive. Deriving the
+  // journal key from loaded descendants would close the very disclosure that loaded them.
+  const firstKey = (item: T): string => item.key.replace(/^work-(?:summary-)?/, '').replace(/^(?:msg|thinking|tools)-/, '');
+  const flush = () => {
+    if (!pending.length) return;
+    const starts = pending.map(adapter.start).filter((v): v is number => v !== null);
+    const ends = pending.map(adapter.end).filter((v): v is number => v !== null);
+    result.push(adapter.create(pending, `work-journal-${anchor ?? firstKey(pending[0]!)}`,
+      pending.some(adapter.streaming), starts.length ? Math.min(...starts) : null, ends.length ? Math.max(...ends) : null));
+    pending = [];
+  };
+  for (const item of items) {
+    const start = adapter.start(item);
+    if (previousEnd !== null && start !== null && start - previousEnd > HISTORY_GAP_SPLIT_MS) { flush(); anchor = undefined; }
+    if (adapter.children(item) || adapter.isProgress(item) || adapter.isRecovery(item)) pending.push(item);
+    else { flush(); result.push(item); anchor = item.key; }
+    const end = adapter.end(item);
+    if (end !== null) previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);
+  }
+  flush();
+  return result;
 }

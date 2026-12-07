@@ -6,7 +6,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   expandMakerEventBatchPayload,
   fsWatchTopic,
@@ -54,6 +56,8 @@ describe('topicForPush', () => {
     expect(topicForPush('local-db:project-aliases:changed', {})).toBe('sessions');
     expect(topicForPush('maker:provider:changed', { revision: 42 })).toBe('sessions');
     expect(topicForPush('maker:agents:changed', {})).toBe('sessions');
+    expect(topicForPush(PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
+    expect(topicForPush(CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL, {})).toBe('sessions');
     expect(topicForPush('local-db:project-aliases:changed', undefined)).toBe('sessions');
     expect(topicForPush('maker:schedule:event', { kind: 'x' })).toBe('sessions');
     expect(topicForPush('maker:project-automation:event', {})).toBe('sessions');
@@ -75,6 +79,7 @@ describe('topicForPush', () => {
       fiveHour: { utilization: 4, resetsAt: 1788345000 },
     })).toBe('sessions');
     expect(topicForPush('usage:claude-subscription-changed', null)).toBe('sessions');
+    expect(topicForPush('subscription-accounts:changed', { providerId: 'anthropic' })).toBe('sessions');
     // 其余账号级用量快照同口径。
     expect(topicForPush('usage:codex-account-changed', {
       primary: { usedPercent: 3 }, webSnapshot: null,

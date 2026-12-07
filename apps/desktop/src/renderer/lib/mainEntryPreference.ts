@@ -1,21 +1,21 @@
-import { readSidebarOwnerStorage, writeSidebarOwnerStorage } from './sidebarOwnerStorage';
-
-const KEY = 'cindy.mainEntry.v1';
+export const DEFAULT_MAIN_ENTRY_ROUTE = '/cc-agent/new' as const;
 
 /**
- * Device-local navigation memory; never retain a partner or task identifier.
- * Teammates share the task sidebar, so a remembered bots entry reopens a chat
- * (`/bots` resolves the last-viewed teammate, else Cindy) instead of an empty list pane.
+ * Cold starts always land on the new-conversation route instead of restoring
+ * `/bots` (which falls back to teammate creation when there are no local bots).
  */
-export function readMainEntryRoute(ownerId: string | null): '/bots' | '/cc-agent' {
-  return readSidebarOwnerStorage(KEY, ownerId) === 'bots' ? '/bots' : '/cc-agent';
+export function readMainEntryRoute(_ownerId: string | null): typeof DEFAULT_MAIN_ENTRY_ROUTE {
+  return DEFAULT_MAIN_ENTRY_ROUTE;
 }
 
-export function rememberMainEntry(ownerId: string | null, pathname: string): void {
-  const entry = pathname === '/bots' || pathname.startsWith('/bots/')
-    ? 'bots'
+export function mainEntryRouteForPath(pathname: string): '/bots' | '/cc-agent' | null {
+  return pathname === '/bots' || pathname.startsWith('/bots/')
+    ? '/bots'
     : pathname === '/cc-agent' || pathname.startsWith('/cc-agent/')
-      ? 'tasks'
+      ? '/cc-agent'
       : null;
-  if (entry) writeSidebarOwnerStorage(KEY, ownerId, entry);
+}
+
+export function rememberMainEntry(_ownerId: string | null, _pathname: string): void {
+  // Intentionally a no-op: cold starts always open the new-conversation screen.
 }

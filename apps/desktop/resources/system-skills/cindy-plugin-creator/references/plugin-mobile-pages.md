@@ -11,7 +11,7 @@
   请求必须包含业务 requestId；保存、创建任务等写操作沿用同一个 requestId 查询/去重，
   超时不等于未执行，Host 不替作者盲目重发。
 - 电脑逻辑页收到手机业务消息时，Host 附上不透明 `mobilePageId`（覆盖页面自报的值）。
-  异步链显式保留它；confirm、notify、tasks、pick、workspace、preview、schedule 请求均原样附带。
+  异步链显式保留它；confirm、notify、tasks、pick、pickModel、workspace、preview、schedule 请求均原样附带。
   卡片动作消息也包含该字段。不要存为全局“最近手机”，也不能在后台复用过期来源。
 - 示例：`const origin = msg.mobilePageId; const answer = await cindy.confirm({ body: "应用调整？", ...(origin ? { mobilePageId: origin } : {}) });`
   只有 `answer.ok && answer.confirmed` 才能继续；页面关闭、覆盖、超时或撤权均不能当成同意。
@@ -29,5 +29,5 @@
 - 页面需自行完成触屏布局、Light/Dark 与草稿保存，不依赖桌面 localStorage 同步、Node、
   悬停或 Electron 桥。当前页面供片要求自包含的脚本/样式资源；模块动态加载须实际验收，
   不能只添加 mobile 字段就宣称已经完成移动适配。
-- 打开普通任务使用 `cindy://sessions/<sessionId>` 链接，由手机 Host 确认并导航；
+- 移动端页面打开普通任务使用 `cindy://sessions/<sessionId>` 链接（由手机 Host 确认并导航；桌面聊天卡片与 MCP Apps 则使用单数 `cindy://session/<sessionId>`）；
   此链接不赋予插件读取或控制该任务的权限。新建/继续/查询任务遵循 tasks 原有归属、版本与回执契约。

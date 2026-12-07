@@ -14,13 +14,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { GroupMessagePayload } from '@cindy/slack-hook-protocol';
 
-const holder = vi.hoisted(() => ({ drizzle: null as unknown }));
-
-vi.mock('../../localDb/client/current.js', () => ({
-  getDbClient: () => ({ drizzle: holder.drizzle }),
-  tryGetDbClient: () => ({ drizzle: holder.drizzle }),
+const holder = vi.hoisted(() => ({
+  drizzle: null as unknown,
+  sqlite: null as InstanceType<typeof Database> | null,
+  resolveGroupHistoryImageFile: vi.fn(),
 }));
 
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => ({
+    drizzle: holder.drizzle,
+    query: async (sqlText: string, params: unknown[] = []) =>
+      holder.sqlite!.prepare(sqlText).all(...params),
+  }),
+  tryGetDbClient: () => ({
+    drizzle: holder.drizzle,
+    query: async (sqlText: string, params: unknown[] = []) =>
+      holder.sqlite!.prepare(sqlText).all(...params),
+  }),
+}));
+
+import { SHARED_BOT_GROUP_IDENTITY_NOTE } from '@cindy/im';
+import { resolveOfficialOwnerDisplayName } from '../providerRouting.js';
 import {
   buildGroupContextPrefix,
   groupLaneOf,
@@ -32,6 +46,7 @@ import {
   sweepGroupWindowExpired,
   GROUP_WINDOW_RETENTION,
 } from '../groupWindow.js';
+import { collectOfficialGroupHistoryImages } from '../groupHistoryImages.js';
 
 const PRINCIPAL_ID = '9';
 
@@ -41,7 +56,7 @@ function recordGroupMessage(payload: GroupMessagePayload): Promise<boolean> {
 
 function migrationSql(): string {
   const dir = path.resolve(__dirname, '../../../../drizzle');
-  return ['0083_', '0086_', '0087_', '0088_']
+  return ['0083_', '0086_', '0087_', '0088_', '0136_']
     .map((prefix) => {
       const file = fs.readdirSync(dir).find((name) => name.startsWith(prefix));
       if (!file) throw new Error(`${prefix} migration not found`);
@@ -70,7 +85,9 @@ let sqlite: InstanceType<typeof Database>;
 beforeEach(async () => {
   sqlite = new Database(':memory:');
   sqlite.exec(migrationSql());
+  holder.sqlite = sqlite;
   holder.drizzle = drizzle(sqlite);
+  holder.resolveGroupHistoryImageFile.mockReset();
   await resetGroupContextCursors();
 });
 
@@ -171,8 +188,8 @@ describe('recordGroupMessage', () => {
     expect(rows.n).toBe(1);
   });
 
-  it('正文全文入库, 但拼 prompt 仍按 500 字符截断', async () => {
-    const text = 'x'.repeat(700);
+  it('正文全文入库, 但拼 prompt 仍按 4000 字符截断', async () => {
+    const text = 'x'.repeat(4700);
     await recordGroupMessage(frame({ messageId: 'long', text }));
     const row = sqlite
       .prepare('SELECT text FROM hook_group_messages WHERE message_id = ?')
@@ -188,8 +205,9 @@ describe('recordGroupMessage', () => {
         prompt: 'q',
       })
     ).prefix;
-    expect(prefix).toContain('x'.repeat(500));
-    expect(prefix).not.toContain('x'.repeat(501));
+    expect(prefix).toContain('x'.repeat(3900));
+    expect(prefix).toContain('[…已截断]');
+    expect(prefix).not.toContain('x'.repeat(4001));
   });
 
   it('重置只删除官方 provider 的持久游标', async () => {
@@ -348,7 +366,7 @@ describe('recordGroupMessage', () => {
     const baseDrizzle = holder.drizzle as object;
     let selectCalls = 0;
     holder.drizzle = new Proxy(baseDrizzle, {
-      get(target, property, receiver) {
+      get(target, property) {
         if (property === 'select') {
           const select = Reflect.get(target, property, target) as (...args: unknown[]) => unknown;
           return (...args: unknown[]) => {
@@ -624,6 +642,22 @@ describe('mergeTelegramGroupActivationViews', () => {
 describe('buildGroupContextPrefix', () => {
   const externalKey = 'telegram:group:1:-900:42:9:g1';
 
+  it('points to the native image message when a later group turn has no attachment', async () => {
+    await recordGroupMessage(frame({
+      messageId: '101', text: '', fileNames: ['telegram-photo.jpg'],
+      imageRefs: [{ fileId: 'private-file-id', name: 'telegram-photo.jpg', mimeType: 'image/jpeg' }],
+    }));
+    const turn = { requestId: 'image', externalKey, workspace: 'chat', sessionId: null,
+      prompt: '前面的图片', source: { im: 'telegram' as const, triggerMessageId: '102' } };
+    const assembly = await buildGroupContextPrefix(turn);
+    expect(assembly.prefix).toContain('[图片消息 #101]');
+    expect(assembly.prefix.split('</group_chat_context>')[1]).toContain('get_images');
+    expect(assembly.prefix).not.toContain('private-file-id');
+    await assembly.commit();
+    await recordGroupMessage(frame({ messageId: '103', text: '下一条' }));
+    expect((await buildGroupContextPrefix(turn)).prefix).not.toContain('get_images');
+  });
+
   it('counts picked messages, not multiline bodies or truncation markers', async () => {
     for (let i = 0; i < 20; i += 1) {
       await recordGroupMessage(
@@ -638,10 +672,44 @@ describe('buildGroupContextPrefix', () => {
       prompt: 'q',
       source: { im: 'telegram', triggerMessageId: '19' },
     });
-    // 500 body characters + the author prefix: seven messages fit 4000.
-    expect(assembly.messageCount).toBe(7);
-    expect(assembly.prefix).toContain('[... 更早的消息已省略 ...]');
+    // All nineteen previous messages fit; multiline bodies do not inflate the count.
+    expect(assembly.messageCount).toBe(19);
+    expect(assembly.prefix).not.toContain('[... 更早的消息已省略 ...]');
     expect(assembly.prefix).toContain('first\n[another author]');
+  });
+
+  // Regression: newer fallback topics used to consume the shared budget before
+  // General, then commit permanently advanced past the omitted General message.
+  it.each([
+    { name: '消息数量', count: 50, body: '话题消息', expectedCount: 49 },
+    { name: '字符', count: 5, body: '话题消息'.repeat(1000), expectedCount: 5 },
+  ])('$name预算先保主群流，再填兜底，并保留引用预留与提交回滚', async ({ count, body, expectedCount }) => {
+    await recordGroupMessage(frame({ messageId: 'general', text: 'General 待补充的消息' }));
+    await recordGroupMessage(frame({ messageId: 'quoted', text: '已在引用区提供' }));
+    for (let i = 0; i < count; i += 1) {
+      await recordGroupMessage(frame({ messageId: `topic-${i}`, threadId: '77', text: body }));
+    }
+    await recordGroupMessage(frame({ messageId: 'trigger', text: '当前请求' }));
+    const payload = {
+      requestId: 'primary-priority', externalKey, workspace: 'chat', sessionId: null, prompt: 'q',
+      source: { im: 'telegram' as const, triggerMessageId: 'trigger',
+        threadContext: [{ messageId: 'quoted', author: '引用人', text: '已在引用区提供' }] },
+    };
+    const assembly = await buildGroupContextPrefix(payload);
+    expect(assembly.messageCount).toBe(expectedCount);
+    expect(assembly.messageIds?.[0]).toBe('general');
+    expect(assembly.messageIds?.at(-1)).toBe(`topic-${count - 1}`);
+    expect(assembly.prefix).toContain('General 待补充的消息');
+    expect(assembly.prefix).not.toContain('已在引用区提供');
+    expect(assembly.prefix).not.toContain('当前请求');
+    expect(assembly.messageIds).not.toContain('topic-0');
+    const receipt = await assembly.commit();
+    expect((await buildGroupContextPrefix(payload)).messageCount).toBe(0);
+    await receipt?.rollback();
+    expect((await buildGroupContextPrefix(payload)).messageIds).toEqual(assembly.messageIds);
+    await (await buildGroupContextPrefix(payload)).commit();
+    await resetGroupContextCursors({ clearPersisted: false });
+    expect((await buildGroupContextPrefix(payload)).messageCount).toBe(0);
   });
 
   it('非群 lane 或空窗口返回空装配', async () => {
@@ -814,31 +882,6 @@ describe('buildGroupContextPrefix', () => {
     expect(prefix).toContain('reply 链里的话');
   });
 
-  it('其它 topic 的突发流量不得把主群流发言挤出预算', async () => {
-    // forum 群的 General 也走 group lane, 于是兜底集会带进该群其它 topic 的发言。
-    // 按全局 id 排序时它们(更新)会先吃满 4000 字符预算, 把主群流那条挤掉并让游标越过去
-    // —— 主群流预算优先, 兜底集只能用剩下的。
-    // 正文取到接近单条上限(500): 短句会在预算溢出后仍塞进缝隙, 用例就失去判别力。
-    await recordGroupMessage(
-      frame({ messageId: '40', text: `主群流的关键一句${'z'.repeat(500)}` }),
-    );
-    for (let i = 0; i < 20; i += 1) {
-      await recordGroupMessage(
-        frame({ messageId: `5${i}`, threadId: '77', text: `topic 长文${'x'.repeat(500)}` }),
-      );
-    }
-    const prefix = (
-      await buildGroupContextPrefix({
-        requestId: 'r-forum-burst',
-        externalKey: 'telegram:group:1:-900:9:g1',
-        workspace: 'chat',
-        sessionId: null,
-        prompt: 'q',
-      })
-    ).prefix;
-    expect(prefix).toContain('主群流的关键一句');
-  });
-
   it('换绑 Telegram 主账号后不读取前一账号的群历史', async () => {
     await recordScopedGroupMessage(
       frame({ messageId: '30', text: '前一账号的私密上下文' }),
@@ -855,5 +898,259 @@ describe('buildGroupContextPrefix', () => {
     });
     expect(assembly.prefix).toContain('当前账号的上下文');
     expect(assembly.prefix).not.toContain('前一账号的私密上下文');
+  });
+
+  it('在途入窗写入未落盘前触发组装时等待同群写完成，避免漏读刚收到的转发图', async () => {
+    const realDrizzle = holder.drizzle as { insert: (...args: unknown[]) => unknown };
+    let releaseInsert!: () => void;
+    const insertGate = new Promise<void>((resolve) => {
+      releaseInsert = resolve;
+    });
+    let delayedOnce = false;
+    holder.drizzle = new Proxy(realDrizzle as Record<string, unknown>, {
+      get(target, prop, receiver) {
+        if (prop !== 'insert') return Reflect.get(target, prop, receiver);
+        return (...insertArgs: unknown[]) => {
+          const builder = (target.insert as (...args: unknown[]) => Record<string, unknown>)(
+            ...insertArgs,
+          );
+          if (delayedOnce) return builder;
+          delayedOnce = true;
+          const origValues = builder.values as (...args: unknown[]) => Record<string, unknown>;
+          builder.values = (...vArgs: unknown[]) => {
+            const afterValues = origValues.apply(builder, vArgs);
+            const origConflict = afterValues.onConflictDoNothing as () => Record<string, unknown>;
+            afterValues.onConflictDoNothing = () => {
+              const afterConflict = origConflict.apply(afterValues);
+              const origRun = afterConflict.run as () => unknown;
+              afterConflict.run = () => insertGate.then(() => origRun.apply(afterConflict));
+              return afterConflict;
+            };
+            return afterValues;
+          };
+          return builder;
+        };
+      },
+    });
+
+    const writePromise = recordGroupMessage(
+      frame({ messageId: '88', text: '刚转发的图片消息', author: { name: 'Tom' } }),
+    );
+    const readPromise = buildGroupContextPrefix({
+      requestId: 'r-sync',
+      externalKey: 'telegram:group:1:-900:42:9:g1',
+      workspace: 'chat',
+      sessionId: null,
+      prompt: '看看',
+    });
+    releaseInsert();
+    const [, assembly] = await Promise.all([writePromise, readPromise]);
+    expect(assembly.prefix).toContain('刚转发的图片消息');
+  });
+
+  it('collectOfficialGroupHistoryImages 优先取同发言人 2 分钟内最多 2 张图，跳过超龄图并尊重账号代次', async () => {
+    const now = Date.now();
+    await recordGroupMessage(
+      frame({
+        messageId: '101',
+        author: { name: 'Tom' },
+        text: '很久以前的图',
+        sentAt: now - 5 * 60_000,
+        imageRefs: [{ fileId: 'old', name: 'old.jpg', mimeType: 'image/jpeg', downloadToken: 'tok-old' }],
+      }),
+    );
+    await recordGroupMessage(
+      frame({
+        messageId: '102',
+        author: { name: 'Alice' },
+        text: '别人刚发的图',
+        sentAt: now - 30_000,
+        imageRefs: [{ fileId: 'alice', name: 'alice.jpg', mimeType: 'image/jpeg', downloadToken: 'tok-alice' }],
+      }),
+    );
+    await recordGroupMessage(
+      frame({
+        messageId: '103',
+        author: { name: 'Tom' },
+        text: '我的图1',
+        sentAt: now - 20_000,
+        imageRefs: [{ fileId: 'tom1', name: 'tom1.jpg', mimeType: 'image/jpeg', downloadToken: 'tok-tom1' }],
+      }),
+    );
+    await recordGroupMessage(
+      frame({
+        messageId: '104',
+        author: { name: 'Tom' },
+        text: '我的图2',
+        sentAt: now - 10_000,
+        imageRefs: [{ fileId: 'tom2', name: 'tom2.jpg', mimeType: 'image/jpeg', downloadToken: 'tok-tom2' }],
+      }),
+    );
+    await recordGroupMessage(
+      frame({
+        messageId: '105',
+        author: { name: 'Tom' },
+        text: '@bot 看看这两张',
+        sentAt: now,
+      }),
+    );
+
+    const payload = {
+      requestId: 'r-hist-img',
+      externalKey: 'telegram:group:1:-900:42:9:g1',
+      workspace: 'chat',
+      sessionId: null,
+      prompt: '看看这两张',
+      source: { im: 'telegram' as const, triggerMessageId: '105' },
+    };
+    const assembly = await buildGroupContextPrefix(payload);
+    expect(assembly.triggerAuthor).toBe('Tom');
+    expect(assembly.imageMessages?.map((m) => m.messageId)).toEqual(['101', '102', '103', '104']);
+
+    holder.resolveGroupHistoryImageFile.mockImplementation(
+      async ({ ref }: { ref: { fileId: string; mimeType: string } }) => ({
+        absPath: `/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/${ref.fileId}.jpg`,
+        mimeType: ref.mimeType,
+      }),
+    );
+    const imageServices = { resolveGroupHistoryImageFile: holder.resolveGroupHistoryImageFile, warn() {} };
+    const collected = await collectOfficialGroupHistoryImages(imageServices, payload, assembly, () => true);
+    expect(collected.images).toEqual([
+      {
+        absPath: '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/tom1.jpg',
+        originalName: 'tom1.jpg',
+        mimeType: 'image/jpeg',
+        author: 'Tom',
+      },
+      {
+        absPath: '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/tom2.jpg',
+        originalName: 'tom2.jpg',
+        mimeType: 'image/jpeg',
+        author: 'Tom',
+      },
+    ]);
+
+    // Stale account generation stops immediately.
+    const expired = await collectOfficialGroupHistoryImages(imageServices, payload, assembly, () => false);
+    expect(expired.images).toEqual([]);
+  });
+});
+
+describe('共享 Bot 群上下文身份标注与降噪', () => {
+  it('区分自己的 Cindy 与其他成员的 Cindy，剥离 bot 末尾署名噪音并附共享 Bot 提示语', async () => {
+    const now = Date.now();
+    // 1) 新服务端仅用 author.name 标明用户 + 正文末尾带系统署名
+    await recordGroupMessage(
+      frame({
+        messageId: 'bot-dash',
+        author: { name: 'Cindy(bot · Dash)', isBot: true },
+        text: '我帮你把 PR 建好了。\n\n*— Dash 的 Cindy*',
+        sentAt: now - 40_000,
+      }),
+    );
+    await recordGroupMessage(
+      frame({
+        messageId: 'bot-fico',
+        author: { name: 'Cindy(bot · Fico)', isBot: true },
+        text: '这是 Fico 那边的查询结果。\n\n— Fico 的 Cindy',
+        sentAt: now - 30_000,
+      }),
+    );
+    // 2) 结构化 ownerPrincipalId 在同群重名时仍精确区分「你的」vs「其他成员」
+    await recordGroupMessage(
+      frame({
+        messageId: 'bot-same-name-other',
+        author: {
+          name: 'Cindy(bot · Dash)',
+          isBot: true,
+          ownerPrincipalId: '888',
+          ownerName: 'Dash',
+        },
+        text: '另一位同名 Dash 的回复\n\n— Dash 的 Cindy',
+        sentAt: now - 25_000,
+      }),
+    );
+    // 3) 老服务端仅发裸 Cindy(bot) + 正文末尾带署名（兜底识别）
+    await recordGroupMessage(
+      frame({
+        messageId: 'bot-legacy-signed',
+        author: { name: 'Cindy(bot)', isBot: true },
+        text: '老服务端回流\n\n— Alice 的 Cindy',
+        sentAt: now - 20_000,
+      }),
+    );
+    // 4) 人类消息末尾带相似署名文字不被当作 bot 剥离或标注
+    await recordGroupMessage(
+      frame({
+        messageId: 'human-quote',
+        author: { name: 'Fico', isBot: false },
+        text: '刚才看到\n\n— Dash 的 Cindy',
+        sentAt: now - 10_000,
+      }),
+    );
+
+    const assembly = await buildGroupContextPrefix(
+      {
+        requestId: 'shared-bot-ctx',
+        externalKey: `telegram:group:1:-900:${PRINCIPAL_ID}:g1`,
+        workspace: 'chat',
+        sessionId: null,
+        prompt: '总结一下刚才谁说了什么',
+      },
+      true,
+      { ownerName: '@Dash' },
+    );
+
+    const [contextBody, footer] = assembly.prefix.split('</group_chat_context>');
+    expect(contextBody).toContain('[Cindy(bot · Dash · 你的)]');
+    expect(contextBody).toContain('我帮你把 PR 建好了。');
+    expect(contextBody).not.toContain('*— Dash 的 Cindy*');
+
+    expect(contextBody).toContain('[Cindy(bot · Fico)]');
+    expect(contextBody).toContain('这是 Fico 那边的查询结果。');
+    expect(contextBody).not.toContain('— Fico 的 Cindy');
+
+    expect(contextBody).toContain('[Cindy(bot · Dash · 其他成员)]');
+    expect(contextBody).toContain('另一位同名 Dash 的回复');
+
+    expect(contextBody).toContain('[Cindy(bot · Alice)]');
+    expect(contextBody).toContain('老服务端回流');
+
+    // 人类消息保留原文
+    expect(contextBody).toContain('[Fico]');
+    expect(contextBody).toContain('刚才看到\n\n— Dash 的 Cindy');
+
+    expect(footer).toContain(SHARED_BOT_GROUP_IDENTITY_NOTE);
+  });
+
+  it('resolveOfficialOwnerDisplayName 仅在已确认且主体匹配该 lane 时返回所属用户名', () => {
+    const snapshot = {
+      telegram: {
+        binding: { state: 'confirmed', principalId: '9', principalName: '@Dash' },
+      },
+      feishu: {
+        bindings: [
+          { state: 'confirmed', scopeId: 'cli_a', principalId: 'ou_1', principalName: 'Alice' },
+          { state: 'confirmed', scopeId: 'cli_b', principalId: 'ou_2', principalName: 'Bob' },
+        ],
+      },
+    };
+    expect(resolveOfficialOwnerDisplayName(snapshot, 'telegram:group:1:-900:9:g1')).toBe('@Dash');
+    // principalId 不匹配时 fail-closed
+    expect(resolveOfficialOwnerDisplayName(snapshot, 'telegram:group:1:-900:999:g1')).toBeNull();
+    // 未确认绑定 fail-closed
+    expect(
+      resolveOfficialOwnerDisplayName(
+        { telegram: { binding: { state: 'pending', principalId: '9', principalName: 'Dash' } } },
+        'telegram:group:1:-900:9:g1',
+      ),
+    ).toBeNull();
+    // 飞书多绑定精确按 appId + openId 匹配
+    expect(
+      resolveOfficialOwnerDisplayName(snapshot, 'feishu:topic:cli_b:oc_1:om_1:ou_2:g1'),
+    ).toBe('Bob');
+    expect(
+      resolveOfficialOwnerDisplayName(snapshot, 'feishu:topic:cli_a:oc_1:om_1:ou_2:g1'),
+    ).toBeNull();
   });
 });

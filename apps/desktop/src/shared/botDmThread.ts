@@ -1,7 +1,7 @@
 /**
  * 私聊话题（docs/product-rules/cindy-bots-runtime.md「私聊话题」）。
  *
- * 主人在与伙伴的私聊里对某条消息开话题：宿主为「这条消息 × 这位伙伴」另开一条隐藏 Session，
+ * 用户在与伙伴的私聊里对某条消息开话题：宿主为「这条消息 × 这位伙伴」另开一条隐藏 Session，
  * `bot_session_links.role = 'thread'`，`route_key = 'dm-thread:<根消息所在 Session>:<根消息 clientId>'`。
  * 话题 Session 与主任务同一 Profile、Home、模型链与权限档，只有上下文是自己的。
  */
@@ -35,17 +35,4 @@ export function parseBotDmThreadRouteKey(
   return { rootSessionId, rootClientId };
 }
 
-/** One private-chat topic as the chat timeline shows it under its root message. */
-export interface BotDmThreadSummary {
-  /** The topic's hidden Session. */
-  sessionId: string;
-  rootSessionId: string;
-  rootClientId: string;
-  /** Visible user and companion messages in the topic. */
-  replyCount: number;
-  /** Latest visible message in the topic (ms), or null while it has none. */
-  lastReplyAt: number | null;
-  /** Latest companion reply in the topic (ms); the timeline compares it with the read position. */
-  lastAssistantAt: number | null;
-  createdAt: number;
-}
+export type { BotDmThreadSummary } from '@cindy/maker-shared';

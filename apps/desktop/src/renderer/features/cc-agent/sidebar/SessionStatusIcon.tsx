@@ -17,6 +17,8 @@
  *
  */
 
+import type { ReactNode } from 'react';
+import { isSharedTaskPeer, providerSharePickerState } from '@cindy/device-link';
 import { Archive, Pencil, RadioTower, UsersRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -35,12 +37,90 @@ import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyC
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
   VendorIcon,
-  agentKindToVendor,
-  type VendorIconKind,
+  engineIconKindOf,
+  type EngineIconKind,
 } from '@/components/sidebar/VendorIcon';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { usePluginEngineIdentity } from '@/hooks/usePluginEngines';
+import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
+import { pluginEngineKeyFromProviderId } from '../../../../shared/pluginEngines';
+import {
+  isProviderShareAgentDeviceId,
+  providerShareIdOfAgentDeviceId,
+} from '../../../../shared/providerShare';
+import { PluginSessionIcon } from './PluginSessionIcon';
+import { SidebarRightStatusIndicator } from './SidebarRightStatusIndicator';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
+
+/**
+ * 插件引擎任务(agent_kind = 'acp')的身份图标：提供该引擎的插件自己的图标(没有则画通用插件引擎
+ * 图标)，悬停说明是哪个引擎。单独成组件，只有这类任务的行才订阅引擎列表(共享单例，push 驱动)。
+ */
+function PluginEngineVendorIcon({
+  providerId,
+  deviceId,
+  readRemote,
+  ...iconProps
+}: {
+  providerId: string | null | undefined;
+  /** 引擎所在的电脑(被控电脑，或 Agent 所在的自己另一台电脑)；缺省 = 本机。 */
+  deviceId?: string;
+  /** False while the remote host is disconnected/connecting: keep cached icon without firing a read. */
+  readRemote?: boolean;
+  /** 引擎在任务所在电脑之外的另一台电脑上：与远程 Agent 同一个信号波纹。 */
+  remote?: boolean;
+  size: number;
+  running: boolean;
+  colorClassName?: string;
+}) {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  // Remote task whose plugin engine runs on THIS computer: read the local list instead of calling ourselves over Device Link.
+  const effectiveDeviceId = deviceId && deviceId === selfDeviceId ? undefined : deviceId;
+  const { name, iconDataUrl } = usePluginEngineIdentity(providerId, effectiveDeviceId, { readRemote });
+  return <VendorIcon {...iconProps} vendor="acp" title={name} {...(iconDataUrl ? { iconDataUrl } : {})} />;
+}
+
+/**
+ * 别人分享的插件引擎任务(agent_kind = 'acp' 且 agentDeviceId = 'share:<id>')的身份图标：
+ * 单独成组件，只有这类行才订阅已收到分享名单，按分享在线/启用状态共用一次共享插件目录读取；
+ * 远控场景下若本机权威名单里没有该分享(如仅被控电脑开启了跨区分享)，改经被控电脑的
+ * maker:model-catalog:read 读取。
+ */
+function SharedPluginEngineVendorIcon({
+  providerId,
+  shareDeviceId,
+  taskDeviceId,
+  taskDeviceConnected,
+  ...iconProps
+}: {
+  providerId: string | null | undefined;
+  shareDeviceId: string;
+  /** 任务所在的被控电脑；缺省 = 本机任务。 */
+  taskDeviceId?: string;
+  taskDeviceConnected: boolean;
+  remote?: boolean;
+  size: number;
+  running: boolean;
+  colorClassName?: string;
+}) {
+  const { received, loaded } = useProviderShareReceived();
+  const shareId = providerShareIdOfAgentDeviceId(shareDeviceId);
+  const share = shareId ? received.find((entry) => entry.shareId === shareId) : undefined;
+  const directReadable = Boolean(
+    share
+    && providerSharePickerState(share) === 'available'
+    && share.hostCapable
+    && pluginEngineKeyFromProviderId(share.providerId) !== null,
+  );
+  const routed = Boolean(taskDeviceId && loaded && !share);
+  const effectiveDeviceId = routed ? modelCatalogKey(shareDeviceId, taskDeviceId) : shareDeviceId;
+  const readRemote = routed ? taskDeviceConnected : directReadable;
+  const { name, iconDataUrl } = usePluginEngineIdentity(providerId, effectiveDeviceId, { readRemote });
+  return <VendorIcon {...iconProps} vendor="acp" title={name} {...(iconDataUrl ? { iconDataUrl } : {})} />;
+}
 
 /**
  * Agent 在另一台电脑运行的 Agent 图标:带信号波纹，悬停说明在哪台电脑、是否离线。
@@ -59,7 +139,7 @@ function AgentDeviceVendorIcon({
    */
   controlledTask: boolean;
   showSignal: boolean;
-  vendor: VendorIconKind;
+  vendor: EngineIconKind;
   size: number;
   running: boolean;
   colorClassName?: string;
@@ -89,6 +169,15 @@ function AgentDeviceVendorIcon({
 }
 
 export interface SessionStatusIconProps {
+  /** Inbox / project-icon rows use project or dialogue identity while retaining running/draft/attention indicators. */
+  identityIcon?: ReactNode;
+  /** Controls how the left identity icon expresses running state (`ring` for project icons, `breathe` for dialogue icons). */
+  identityIconKind?: 'project' | 'dialogue';
+  hideHarness?: boolean;
+  /** 收件箱已处理区不在左槽强制占 Archive 图标，与 sidebarRowIdentity 保持一致。 */
+  hideArchivedIcon?: boolean;
+  /** Whether this row already displays activity beside its title or preview. */
+  hasSeparateStatusIndicator?: boolean;
   session: Session;
   isRunning: boolean;
   /** /ctr 接管中:图标切 RadioTower。 */
@@ -116,6 +205,11 @@ export interface SessionStatusIconProps {
 }
 
 export function SessionStatusIcon({
+  identityIcon,
+  identityIconKind,
+  hideHarness = false,
+  hideArchivedIcon = false,
+  hasSeparateStatusIndicator = false,
   session,
   isRunning: isAgentRunning,
   isAttached,
@@ -134,11 +228,21 @@ export function SessionStatusIcon({
   // including pinned rail icons that have no row projection.
   const cindyMakeActivity = useCindyMakeActivity(session);
   const isRunning = isAgentRunning || isGhostBusy || cindyMakeActivity != null;
-  const vendor = agentKindToVendor(session.agentKind);
+  // 插件引擎任务画通用引擎图标，不回落成 Claude(docs/plans/acp-plugin-bridge.md)。
+  const vendor = engineIconKindOf(session.agentKind);
   // Agent 在另一台电脑:任务在本机,或在远程控制的被控电脑上(值由被控电脑投影,null = Agent 就在
   // 被控电脑)。两种都用同一个波纹标识(2026-10-09 用户裁决)。SSH 任务整件在远端，没有这一说。
   const agentDeviceId =
     session.agentDeviceId && !session.remoteHostId ? session.agentDeviceId : null;
+  const taskDeviceId = session.deviceLinkDeviceId ?? undefined;
+  const isSharedTask = isSharedTaskPeer(taskDeviceId);
+  const taskDeviceConnected =
+    session.deviceLinkConnectionStatus !== 'disconnected'
+    && session.deviceLinkConnectionStatus !== 'connecting';
+  const sharedPluginDeviceId =
+    !isSharedTask && agentDeviceId && isProviderShareAgentDeviceId(agentDeviceId)
+      ? agentDeviceId
+      : null;
   const isOrcaLead = isOrcaLeadSession(session);
   const isArchived = session.status === 'archived';
   // 角标 tone:error(含定时任务失败的 urgency context)红 > awaiting 蓝 > 完成未读绿。
@@ -166,9 +270,36 @@ export function SessionStatusIcon({
     ? t('ccAgent.sidebar.hasDraft')
     : t('ccAgent.sidebar.hasPausedQueue');
 
+  const showArchivedIcon = isArchived && !hideArchivedIcon;
+  // 协同任务（Orca Lead）图标等同于 Harness 图标：关闭 Harness 图标时一并隐藏。
+  const hideVendor = hideHarness && session.source !== 'plugin-page' && !identityIcon && !showArchivedIcon && !isAttached;
+  const showRunningIndicator = hideVendor && !hasSeparateStatusIndicator && isRunning;
+  const showProjectRunningRing = Boolean(identityIcon) && identityIconKind === 'project' && isRunning;
+  const projectRingIsPrimaryStatus = showProjectRunningRing && !hasSeparateStatusIndicator;
+  if (hideVendor && !showRunningIndicator && !showDraftIndicator && !(showAttentionDot && hasAttentionDot)) return null;
+
   return (
-    <span className="relative shrink-0 inline-flex items-center justify-center size-3" aria-hidden>
-      {isArchived ? (
+    <span className={cn("relative shrink-0 inline-flex items-center justify-center", identityIcon ? (size ? undefined : "size-4") : "size-3")} aria-hidden={showRunningIndicator || projectRingIsPrimaryStatus ? undefined : true}>
+      {identityIcon ? (
+        identityIconKind === 'dialogue' ? (
+          <span
+            className={cn(
+              'inline-flex shrink-0',
+              isRunning
+                ? 'text-[var(--status-bar-accent)] session-status-breathing'
+                : isActive
+                  ? 'text-sidebar-item-active-foreground/70'
+                  : 'text-[var(--cmd-palette-item-meta)]',
+            )}
+          >
+            {identityIcon}
+          </span>
+        ) : (
+          identityIcon
+        )
+      ) : (session.source === 'plugin-page' ? (
+        <PluginSessionIcon source={session.pluginSession} deviceId={taskDeviceId} size={size ?? 12} />
+      ) : showArchivedIcon ? (
         <Archive
           size={size ?? 12}
           strokeWidth={1.75}
@@ -179,21 +310,23 @@ export function SessionStatusIcon({
           }
         />
       ) : isOrcaLead ? (
-        // 常驻呼吸动画挂 HTML wrapper,SVG 保持静态(AGENTS 规则 7 SVG 动画红线,PR#226 review)
-        <span
-          className={cn(
-            'inline-flex shrink-0',
-            // 用户拍板 2026-07-20:running 橙优先于选中态反相前景
-            isRunning
-              ? 'text-[var(--status-bar-accent)]'
-              : isActive
-                ? 'text-[var(--sidebar-item-active-foreground)]'
-                : 'text-[var(--cmd-palette-item-meta)]',
-            isRunning && 'session-status-breathing',
-          )}
-        >
-          <UsersRound size={size ?? 13} strokeWidth={1.75} className="shrink-0" />
-        </span>
+        hideVendor ? null : (
+          // 常驻呼吸动画挂 HTML wrapper,SVG 保持静态(AGENTS 规则 7 SVG 动画红线,PR#226 review)
+          <span
+            className={cn(
+              'inline-flex shrink-0',
+              // 用户拍板 2026-07-20:running 橙优先于选中态反相前景
+              isRunning
+                ? 'text-[var(--status-bar-accent)]'
+                : isActive
+                  ? 'text-[var(--sidebar-item-active-foreground)]'
+                  : 'text-[var(--cmd-palette-item-meta)]',
+              isRunning && 'session-status-breathing',
+            )}
+          >
+            <UsersRound size={size ?? 13} strokeWidth={1.75} className="shrink-0" />
+          </span>
+        )
       ) : isAttached ? (
         // 常驻呼吸动画挂 HTML wrapper,SVG 保持静态(AGENTS 规则 7 SVG 动画红线,PR#226 review)
         <span
@@ -210,6 +343,31 @@ export function SessionStatusIcon({
         >
           <RadioTower size={size ?? 12} strokeWidth={1.75} className="shrink-0" />
         </span>
+      ) : hideVendor ? null : vendor === 'acp' ? (
+        sharedPluginDeviceId ? (
+          <SharedPluginEngineVendorIcon
+            providerId={session.providerId}
+            shareDeviceId={sharedPluginDeviceId}
+            taskDeviceId={taskDeviceId}
+            taskDeviceConnected={taskDeviceConnected}
+            remote={!(showAttentionDot && hasAttentionDot)}
+            size={size ?? 12}
+            running={isRunning}
+            colorClassName={isActive ? 'text-[var(--sidebar-item-active-foreground)]' : undefined}
+          />
+        ) : (
+          <PluginEngineVendorIcon
+            providerId={session.providerId}
+            // 共享任务保持 fail-closed，不读本机或第三方插件目录；
+            // 引擎在自己的另一台电脑上(Agent 在那台，任务在这台)时，名称与图标读那台的列表。
+            deviceId={isSharedTask ? taskDeviceId : (agentDeviceId ?? taskDeviceId)}
+            readRemote={isSharedTask ? false : (agentDeviceId ? true : taskDeviceConnected)}
+            remote={!!agentDeviceId && !(showAttentionDot && hasAttentionDot)}
+            size={size ?? 12}
+            running={isRunning}
+            colorClassName={isActive ? 'text-[var(--sidebar-item-active-foreground)]' : undefined}
+          />
+        )
       ) : agentDeviceId ? (
         <AgentDeviceVendorIcon
           deviceId={agentDeviceId}
@@ -227,6 +385,21 @@ export function SessionStatusIcon({
           running={isRunning}
           colorClassName={isActive ? 'text-[var(--sidebar-item-active-foreground)]' : undefined}
         />
+      ))}
+      {showProjectRunningRing && (
+        <span
+          data-project-icon-running="true"
+          data-size={size !== undefined && size <= 13 ? 'sm' : undefined}
+          data-sidebar-right-status={projectRingIsPrimaryStatus ? 'running' : undefined}
+          role={projectRingIsPrimaryStatus ? 'img' : undefined}
+          aria-label={projectRingIsPrimaryStatus ? t('ccAgent.sidebar.status.running', 'Running') : undefined}
+          title={projectRingIsPrimaryStatus ? t('ccAgent.sidebar.status.running', 'Running') : undefined}
+          aria-hidden={projectRingIsPrimaryStatus ? undefined : true}
+          className="project-icon-running-ring"
+        />
+      )}
+      {showRunningIndicator && (
+        <SidebarRightStatusIndicator kind="running" isActive={isActive} className="size-3" />
       )}
       {showAttentionDot && hasAttentionDot && (
         <AttentionDot size={6} tone={attentionTone} className="absolute -top-0.5 -right-0.5" />

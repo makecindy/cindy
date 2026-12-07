@@ -1,3 +1,5 @@
+import { receivedHistoryScope, receivedWindowImages } from '../shared/receivedImageHistory';
+import { createWecomGuestTurnPermissionPolicy } from './permissionPolicy';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
@@ -45,21 +47,21 @@ function replyContextParts(event: IMMessageEvent): {
   replyContext?: IMMessageEvent['replyContext'];
 } {
   if (!event.replyContext) return { replyBlock: '' };
-  return { replyBlock: buildImReplyContextBlock(event.replyContext), replyContext: event.replyContext };
+  return { replyBlock: buildImReplyContextBlock(event.replyContext, event.text), replyContext: event.replyContext };
 }
 
 export interface WecomAdapterOptions {
-  /** 伙伴自有连接: 主人私聊进伙伴主任务, 群按 lane 一条专线。 */
-  companionBotId?: string;
+  /** 伙伴自有连接: 本人私聊进伙伴主任务, 群按 lane 一条专线。 */
+  /** 交给哪位伙伴: 固定 id(伙伴自有连接), 或每次现读(设置页那份个人机器人的「谁来回复」)。 */
+  companionBotId?: string | (() => string | null);
 }
 
 export function buildWecomAdapter(
   wecomIm: WecomIM,
-  interactions: WecomTextInteractions,
+  _interactions: WecomTextInteractions | null,
   config: ImOrchestratorConfig,
-  options: WecomAdapterOptions = {},
+  _options: WecomAdapterOptions = {},
 ): ImChannelAdapter {
-  void options;
   // 群 lane → 入站 contextId(窗口 provider 用); 出站终稿按同一身份入窗, 没见过入站的
   // lane(后台轮次转播)回落到已连接的 bot id。
   const laneBotIds = new Map<string, string>();
@@ -73,9 +75,8 @@ export function buildWecomAdapter(
     channel: 'wecom',
     im: wecomIm,
     output: {
-      kind: 'chunked-text',
+      kind: 'rich-card',
       im: wecomIm,
-      beginReply: (userId) => wecomIm.beginReply(userId),
       commitFinal: async (output) => {
         await wecomIm.commitFinal(output);
         // 群消息本地窗口(与 Telegram 同一张表): 机器人自己发出的终稿也入窗, 下次群里
@@ -114,13 +115,19 @@ export function buildWecomAdapter(
       }),
     },
     processingEmoji: '',
-    silentQueue: true,
+    // /project: 把当前会话切到侧栏的某个项目里干活(与个人飞书、Telegram 同款)。
+    projectSwitching: true,
+    groupHistoryAccessFor: (event) => {
+      const chatId = groupChatIdOf(event.senderId);
+      if (!chatId) return undefined;
+      return receivedHistoryScope('wecom', event.contextId, chatId, '');
+    },
     buildVendorOptions: (userId) => ({
       source: 'wecom',
       wecomConversationId: userId,
     }),
-    // 伙伴自有连接: 企业微信传输层只放行 TOFU 主人(单聊首个发言人)的消息, 所以
-    // 私聊一律是主人 → 伙伴主任务; 群(主人在群里 @)按 chat 一条专线。非主人私聊
+    // 伙伴自有连接: 企业微信传输层只放行 TOFU 用户(单聊首个发言人)的消息, 所以
+    // 私聊一律是用户 → 伙伴主任务; 群(用户在群里 @)按 chat 一条专线。非本人私聊
     // 在传输层就被挡住, 这里仍按用户 id 判一次, 不靠「传输层一定挡住」。
     companionLane: (userId) => {
       let lane: ReturnType<typeof decodeWecomLane> | null = null;
@@ -133,8 +140,13 @@ export function buildWecomAdapter(
       const owner = wecomIm.getOwnerUserId();
       return owner && userId === owner ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
     },
-    handleTextInteraction: (userId, request, options) => interactions.handle(userId, request, options),
-    // 群(主人在群里 @ 机器人): 先把这条入窗, 再拼「自上次以来群里的消息」前缀, 游标在
+    // 群成员触发的轮次(个人机器人「群成员也能提问」、伙伴连接都不会把成员标成用户): 破坏性动作要用户
+    // 确认, 完全访问的会话临时降到 Auto。用户自己的群轮次与私聊照旧按会话权限档。
+    turnPermissionPolicyFor: (event) =>
+      event.speaker && event.speaker.isOwner !== true
+        ? createWecomGuestTurnPermissionPolicy(event.messageId)
+        : undefined,
+    // 群(用户在群里 @ 机器人): 先把这条入窗, 再拼「自上次以来群里的消息」前缀, 游标在
     // 消息被受理后 commit(与 Telegram 同一套语义)。私聊只保留引用回复块, 与共享层的兜底一致。
     prepareAgentTurnText: async (event) => {
       const { replyBlock, replyContext } = replyContextParts(event);
@@ -174,6 +186,9 @@ export function buildWecomAdapter(
           chatId,
           threadId: '',
           triggerMessageId: event.messageId,
+          replyMessageId: replyContext?.messageId,
+          reservedChars: replyBlock.length,
+          reservedMessages: replyContext ? 1 : 0,
         });
       })().catch((err: unknown) => {
         log.warn(`wecom group window context failed (degraded): ${String(err)}`);
@@ -188,7 +203,11 @@ export function buildWecomAdapter(
           ...(replyContext ? { replyContext } : {}),
         };
       }
+      const images = await receivedWindowImages({ provider: WECOM_PERSONAL_GROUP_WINDOW.providerOf(event.contextId),
+        chatId: chatId, threadId: '' }, assembly.attachmentMessageIds ?? [], event.attachments)
+        .catch(() => { log.warn('wecom history images unavailable'); return []; });
       return {
+        ...(images.length ? { contextAttachments: images } : {}),
         agentText: `${assembly.prefix}${replyBlock}${event.text}`,
         contextSnapshot: captureImContext({
           groupPrefix: assembly.prefix,

@@ -1,15 +1,23 @@
 import {
   BufferedAsrProvider,
   DictationRefiner,
-  hasPcmSound,
+  RecordingSoundDetector,
+  FailedVoiceAudioAccumulator,
+  buildAsrRecognitionHints,
+  hasAsrRecognitionHints,
+  shouldRetainFailedVoiceAudio,
+  sliceRetainedAudioForReplay,
   VoiceInputController,
   VoiceTimelineLogger,
   type AsrProvider,
+  type AsrRecognitionHints,
   type AudioGate,
   type AudioTrace,
   type DictationRefinementContext,
   type EditableRange,
+  type RefineRequestBudget,
   type RefinementResult,
+  type RetainedFailedVoiceAudio,
   type VoiceInputErrorCode,
   type VoiceInputDraftSource,
   type VoiceInputState,
@@ -19,7 +27,10 @@ import { i18n } from '@/i18n';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { redactMobileVoiceCredentialText } from '@/session/mobileVoiceCredentialRedaction';
 import { createMobileAsrProvider } from '@/session/mobileRealtimeAsrProvider';
-import { CINDY_MANAGED_REFINER_PROVIDER } from '@/session/mobileCindyVoiceSession';
+import {
+  CINDY_MANAGED_REFINER_PROVIDER,
+  type MobileCindyVoiceAsrConnection,
+} from '@/session/mobileCindyVoiceSession';
 import {
   appendVoiceTranscriptDraftWithRange,
   insertVoiceTranscriptDraftWithRange,
@@ -33,8 +44,9 @@ import {
   mobileVoiceTranscriptKeptError,
   type MobileVoiceDraftInsertion,
 } from '@/session/mobileVoiceInput';
-import { startMobileRealtimeAudio } from '@/session/mobileRealtimeAudio';
+import { startMobileRealtimeAudio, type MobileRealtimeAudioChunk } from '@/session/mobileRealtimeAudio';
 import { MobileVoiceAudioLevels } from '@/session/mobileVoiceAudioLevels';
+import { MobilePendingAudioGate } from '@/session/mobilePendingAudioGate';
 import { readCachedMobileVoiceDictionary } from '@/session/mobileVoiceDictionaryCache';
 import {
   classifyMobileVoiceFailure,
@@ -45,9 +57,9 @@ import {
 
 type StartRealtimeAudio = (options: {
   sampleRate: number;
-  onChunk: (chunk: { pcm16: ArrayBuffer; trace: AudioTrace }) => void;
+  onChunk: (chunk: MobileRealtimeAudioChunk) => boolean | void;
   onError?: (error: Error) => void;
-}) => Promise<() => Promise<void>>;
+}) => Promise<(stoppedAt?: number) => Promise<void>>;
 
 type MobileDictationRefiner = {
   refine(input: {
@@ -78,14 +90,18 @@ type MobileVoiceControllerOptions = {
   localVoiceInputHistory?: MobileVoiceInputHistorySource;
   asr?: AsrProvider;
   refiner?: MobileDictationRefiner | null;
-  connectionProvider?: (provider: string) => Promise<{
-    websocketUrl: string;
-    authorizationToken: string;
-  }>;
+  connectionProvider?: (provider: string) => Promise<MobileCindyVoiceAsrConnection>;
   refinerTargetProvider?: (provider: string, options?: { refreshAccessToken?: boolean }) => Promise<{
     url: string;
     authorization: string;
   }>;
+  /**
+   * Refinement requests the managed voice session accepts. Speculative
+   * refinement stops early enough to leave one for the final text.
+   */
+  refineRequestBudget?: () => RefineRequestBudget | undefined;
+  /** Maximum ASR session ceiling in ms for proactive seamless session rotation. */
+  maxSessionMs?: () => number | undefined;
   /** 托管润色 prompt cache 预热(voice-server refine-warmup);ASR 就绪后 fire-and-forget。 */
   warmRefiner?: (input: {
     system: string;
@@ -97,6 +113,11 @@ type MobileVoiceControllerOptions = {
   onDraftChanged: (draft: string, selection?: MobileVoiceSelection, replacement?: MobileVoiceDraftInsertion) => void;
   onStateChanged?: (state: VoiceInputState) => void;
   onError?: (message: string) => void;
+  /**
+   * Called when a run with audible speech fails to produce a transcript due to
+   * network/ASR errors (never on silent takes, user cancel, or mic errors).
+   */
+  onRetainedFailedAudio?: (audio: RetainedFailedVoiceAudio) => void;
   onReadyForStartCue?: () => void;
   onReadyForEndCue?: () => void;
   recordHistory?: (text: string) => string | null | void | Promise<string | null | void>;
@@ -113,7 +134,9 @@ type MobileVoiceControllerOptions = {
    * Optional filter between the microphone and the ASR ("recognize my voice").
    * Undefined keeps the unfiltered behavior.
    */
-  audioGate?: AudioGate;
+  audioGate?: AudioGate | Promise<AudioGate | undefined>;
+  /** Gesture time, before permission / storage work, for end-to-end diagnostics. */
+  requestedAt?: number;
 };
 
 type MobileVoiceInputHistorySource = readonly string[] | (() => readonly string[] | undefined);
@@ -138,8 +161,13 @@ export function createMobileVoiceControllerSession(
   // abandoned mid-handshake tears the just-opened socket down instead of
   // leaking it. Without it, the default fallback provider silently drops every
   // chunk appended before its inner provider is chosen.
+  const recognitionHints = buildMobileAsrRecognitionHints(
+    options.credential.hostDeviceId,
+    options.localVoiceInputHistory,
+  );
   const asr = new BufferedAsrProvider(options.asr ?? createMobileAsrProvider(options.credential, {
     connectionProvider: options.connectionProvider,
+    recognitionHints,
   }));
   const refiner = options.refiner === undefined
     ? createMobileRefiner(options.credential, {
@@ -180,7 +208,10 @@ export function createMobileVoiceControllerSession(
   let lastPublishedDraft = baseDraft;
   let pendingDraftToPublish: string | null = null;
   let draftPublishThrottleTimer: ReturnType<typeof setTimeout> | null = null;
-  let stopAudio: (() => Promise<void>) | null = null;
+  let stopAudio: ((stoppedAt?: number) => Promise<void>) | null = null;
+  let audioOpening: Promise<void> | null = null;
+  let audioStopping: Promise<void> | null = null;
+  let captureStopRequestedAt: number | undefined;
   let state: VoiceInputState = 'idle';
   let controllerError: Error | null = null;
   // Run lifecycle as an explicit phase machine instead of a set of overlapping
@@ -193,9 +224,9 @@ export function createMobileVoiceControllerSession(
   //   any → running                      (a fresh start() begins a new run)
   // Every teardown-ish question is answered from the phase, so the answers can
   // never disagree with each other the way independent flags could:
-  //   - captureTornDown(): should onChunk drop mic audio? (post-stop straggler
-  //     chunks must never be buffered/flushed — a stop() that waits for a slow
-  //     handshake would otherwise transcribe speech after the user stopped)
+  //   - captureTornDown(): drop ordinary post-stop events. Only an explicit
+  //     native drain receipt, clipped to the user's stop time, may still enter
+  //     the buffer while stopping; a slow ASR handshake cannot extend capture.
   //   - phase === 'failed': did the run die (mic or connect failure)?
   //   - phase === 'cancelled': was the run abandoned on purpose (not an error)?
   let runPhase: 'idle' | 'running' | 'stopping' | 'cancelled' | 'failed' = 'idle';
@@ -213,10 +244,31 @@ export function createMobileVoiceControllerSession(
   let listeningPendingCaptureLive = false;
   // Whether captured PCM ever contained sound this run. A silent recording with
   // no transcript ends at stop without waiting for the cloud handshake, final
-  // recognition or refinement. Deliberately conservative: any plausible sound
-  // (including background noise) keeps the normal path.
+  // recognition or refinement. Uses RecordingSoundDetector to adapt to steady
+  // ambient noise floors while remaining conservative for quiet speech.
   let soundDetected = false;
+  const soundDetector = new RecordingSoundDetector();
   let audioLevels = new MobileVoiceAudioLevels();
+  const failedAudioAccumulator = new FailedVoiceAudioAccumulator({
+    sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
+  });
+  let failedAudioRetainedEmitted = false;
+  const emitRetainedFailedAudioIfEligible = (flags?: { captureFailed?: boolean; cancelled?: boolean }): void => {
+    if (failedAudioRetainedEmitted) return;
+    const eligible = shouldRetainFailedVoiceAudio({
+      hasSound: (soundDetected || soundDetector.hasSound) && failedAudioAccumulator.hasSound,
+      transcriptLanded: Boolean(voiceInsertion),
+      cancelled: Boolean(flags?.cancelled || currentRunPhase() === 'cancelled'),
+      captureFailed: Boolean(flags?.captureFailed || audioFailureError),
+    });
+    const snapshot = eligible
+      ? failedAudioAccumulator.snapshot(controller.id || `mobile-voice-${Date.now()}`)
+      : null;
+    failedAudioAccumulator.clear();
+    if (!snapshot) return;
+    failedAudioRetainedEmitted = true;
+    options.onRetainedFailedAudio?.(snapshot);
+  };
   let runStartedAt = Date.now();
   const runTag = (): string => shortRunId(controller.id);
   const recordTimeline = createMobileVoiceTimelineRecorder({ provider: options.credential.asr.provider });
@@ -236,6 +288,13 @@ export function createMobileVoiceControllerSession(
   let historyEntryPromise: Promise<string | null | void> | null = null;
   let pendingHistoryUpdateText: string | null = null;
   let submittedTextForLearning: string | null = null;
+  let pendingPreRefinedSubmission: {
+    draft: string;
+    rawTranscriptText: string;
+    refinedText: string;
+    start: number;
+    end: number;
+  } | null = null;
   const doneWaiters: Array<() => void> = [];
 
   const readCurrentDraft = (): string => {
@@ -316,10 +375,17 @@ export function createMobileVoiceControllerSession(
   // was deferred at start until the mic is actually capturing, so the UI's
   // "listening" cue matches real audio flow rather than the ~150-200ms-earlier
   // moment the audio session began warming up.
-  const markCaptureLive = (): void => {
+  const markCaptureLive = (trace: AudioTrace, timestampSource?: 'hardware' | 'delivery'): void => {
     if (captureLive) return;
     captureLive = true;
-    logMobileVoice('debug', 'capture live', { runId: runTag(), elapsedMs: Date.now() - runStartedAt });
+    logMobileVoice('debug', 'capture live', {
+      runId: runTag(), elapsedMs: Date.now() - runStartedAt,
+      timestampSource: timestampSource ?? 'delivery',
+      ...(timestampSource === 'hardware' ? {
+        firstSampleAfterRequestMs: trace.capturedAt - runStartedAt,
+        deliveryDelayMs: Date.now() - trace.capturedAt,
+      } : {}),
+    });
     if (listeningPendingCaptureLive && state === 'listening') {
       listeningPendingCaptureLive = false;
       options.onStateChanged?.('listening');
@@ -389,17 +455,37 @@ export function createMobileVoiceControllerSession(
     return buildEditableRange(result.insertion, segmentIds, false);
   };
 
+  const selectedAudioGate = options.audioGate instanceof Promise
+    ? new MobilePendingAudioGate(options.audioGate, (error) => {
+      void handleAudioFailure(error instanceof Error ? error : new Error(String(error)));
+    })
+    : options.audioGate;
+  // Retain exactly the samples forwarded to ASR. The speaker gate may replace
+  // another person's speech with silence, which must never reappear on retry.
+  const recordingGate: AudioGate | undefined = selectedAudioGate && {
+    begin(emit) {
+      selectedAudioGate.begin((chunk, trace) => {
+        failedAudioAccumulator.append(chunk);
+        emit(chunk, trace);
+      });
+    },
+    push: (chunk, trace) => selectedAudioGate.push(chunk, trace),
+    finish: () => selectedAudioGate.finish(),
+    abort: () => selectedAudioGate.abort(),
+  };
   const controller = new VoiceInputController({
     asr,
     refiner,
     // Refine during a speech pause and show the result right away. The shared
     // controller only acts on it when a refiner exists (refinement enabled).
     pauseRefinementEnabled: true,
+    refineRequestBudget: options.refineRequestBudget,
+    sessionRotation: options.maxSessionMs ? { getMaxSessionMs: options.maxSessionMs } : undefined,
     retryEmptyTranscript: true,
     // A reconnect allocates another managed session and can hit the account
     // limit; report that instead of the generic "stopped receiving" failure.
     recoveryErrorMessage: mobileVoiceRateLimitMessage,
-    audioGate: options.audioGate,
+    audioGate: recordingGate,
     logger: new VoiceTimelineLogger((event) => {
       recordTimeline(event);
       options.onTimelineEvent?.(event);
@@ -421,6 +507,11 @@ export function createMobileVoiceControllerSession(
           return;
         }
         options.onStateChanged?.(nextState);
+        if (nextState === 'done' && pendingPreRefinedSubmission) {
+          const pending = pendingPreRefinedSubmission;
+          pendingPreRefinedSubmission = null;
+          options.onRefinementApplied?.(pending);
+        }
         if (nextState === 'done' || nextState === 'error') {
           doneWaiters.splice(0).forEach((resolve) => resolve());
         }
@@ -431,9 +522,23 @@ export function createMobileVoiceControllerSession(
       onSubmitted(text, segment) {
         const range = publishText(text, [segment.id], 'immediate');
         if (range) {
+          failedAudioAccumulator.clear();
           // A pause-time refinement may already be the submitted text; learning
           // still compares against the raw transcript it was based on.
           submittedTextForLearning = segment.basedOnText ?? text;
+          pendingPreRefinedSubmission = (
+            voiceInsertion
+            && segment.basedOnText
+            && segment.basedOnText.trim() !== text.trim()
+          )
+            ? {
+              draft: latestDraft,
+              rawTranscriptText: segment.basedOnText,
+              refinedText: text,
+              start: voiceInsertion.start,
+              end: voiceInsertion.end,
+            }
+            : null;
           recordSubmittedHistory(text);
         }
         return range;
@@ -443,6 +548,7 @@ export function createMobileVoiceControllerSession(
       // keep the current text until the validated result arrives via
       // applyRefinement instead of showing a half-finished hybrid.
       applyRefinement(range, refinedText) {
+        pendingPreRefinedSubmission = null;
         const applied = publishText(refinedText, range.segmentIds, 'immediate') !== undefined;
         if (applied) {
           updateSubmittedHistory(refinedText);
@@ -475,6 +581,7 @@ export function createMobileVoiceControllerSession(
           ? mobileVoiceTranscriptKeptError(cause)
           : cause;
         controllerError = new Error(localizedMessage);
+        emitRetainedFailedAudioIfEligible();
         options.onError?.(localizedMessage);
       },
     },
@@ -483,11 +590,17 @@ export function createMobileVoiceControllerSession(
   return {
     async start() {
       submittedTextForLearning = null;
+      pendingPreRefinedSubmission = null;
       captureLive = false;
       listeningPendingCaptureLive = false;
       soundDetected = false;
+      soundDetector.reset();
       audioLevels = new MobileVoiceAudioLevels();
-      runStartedAt = Date.now();
+      failedAudioAccumulator.clear();
+      failedAudioRetainedEmitted = false;
+      audioStopping = null;
+      captureStopRequestedAt = undefined;
+      runStartedAt = options.requestedAt ?? Date.now();
       // A fresh start() begins a new run from ANY previous phase — in particular
       // 'failed': a mic interruption must not poison the next recording on the
       // same session, so the failure record is cleared here too.
@@ -516,22 +629,24 @@ export function createMobileVoiceControllerSession(
         refinement: Boolean(refiner),
       });
       try {
-        stopAudio = await startAudio({
+        audioOpening = startAudio({
           sampleRate: options.credential.asr.pcmSampleRate ?? 16_000,
           onChunk: (chunk) => {
             // Drop audio emitted after the run began tearing down capture, so an
             // early stop that waits for the in-flight handshake can't buffer and
             // later flush post-stop speech/noise.
-            if (captureTornDown()) return;
+            if (captureTornDown() && !(runPhase === 'stopping' && chunk.drained)) return false;
             audioLevels.append(chunk.pcm16, chunk.trace.sampleRate ?? options.credential.asr.pcmSampleRate ?? 16_000);
-            if (!soundDetected && hasPcmSound(chunk.pcm16)) soundDetected = true;
-            markCaptureLive();
+            if (!recordingGate) failedAudioAccumulator.append(chunk.pcm16);
+            if (!soundDetected && soundDetector.append(chunk.pcm16)) soundDetected = true;
+            if (runPhase === 'running') markCaptureLive(chunk.trace, chunk.timestampSource);
             controller.appendAudio(chunk.pcm16, chunk.trace);
           },
           onError: (error) => {
             void handleAudioFailure(error);
           },
-        });
+        }).then((stop) => { stopAudio = stop; });
+        await audioOpening;
       } catch (error) {
         runPhase = 'failed';
         // Surface the mic failure immediately — do NOT wait for the in-flight
@@ -549,9 +664,7 @@ export function createMobileVoiceControllerSession(
         // opening: its teardown saw stopAudio === null and could not close the
         // capture, so close the just-opened handle here — otherwise the mic and
         // its event subscriptions stay live even though the run is abandoned.
-        const stop = stopAudio;
-        stopAudio = null;
-        await stop().catch(() => undefined);
+        await stopNativeCapture();
       }
       // Wait for the ASR connection to settle before declaring the start
       // successful, so a failed handshake still surfaces as a startup error (and
@@ -571,6 +684,7 @@ export function createMobileVoiceControllerSession(
           stopAudio = null;
           await stop().catch(() => undefined);
         }
+        emitRetainedFailedAudioIfEligible();
         await controller.cancel().catch(() => undefined);
         logMobileVoiceFailure('start failed', 'asr', asrStartError);
         throw redactMobileVoiceError(asrStartError, options.credential);
@@ -601,6 +715,7 @@ export function createMobileVoiceControllerSession(
       // the connect settles, so short utterances are not lost.
       if (runPhase === 'running') runPhase = 'stopping';
       const stopRequestedAt = Date.now();
+      captureStopRequestedAt = stopRequestedAt;
       logMobileVoice('debug', 'stop requested', {
         runId: runTag(),
         elapsedMs: stopRequestedAt - runStartedAt,
@@ -609,12 +724,11 @@ export function createMobileVoiceControllerSession(
         ...audioLevels.summary(),
         hasTranscript: Boolean(voiceInsertion),
       });
-      if (stopAudio) {
-        const stop = stopAudio;
-        stopAudio = null;
-        await stop().catch(() => undefined);
-      }
-      if (currentRunPhase() === 'stopping' && !soundDetected && !voiceInsertion) {
+      // An immediate release can beat the native start receipt. Wait only for
+      // capture (never ASR), then drain before deciding this was a silent run.
+      if (!stopAudio && !audioStopping) await audioOpening?.catch(() => undefined);
+      await stopNativeCapture();
+      if (currentRunPhase() === 'stopping' && !soundDetected && !soundDetector.hasSound && !voiceInsertion) {
         logMobileVoice('info', 'silent recording ended without ASR finalization', {
           runId: runTag(),
           elapsedMs: Date.now() - runStartedAt,
@@ -625,6 +739,7 @@ export function createMobileVoiceControllerSession(
         // Audio already sent is not recalled. 'cancelled' also lets a start()
         // still awaiting the handshake return quietly.
         runPhase = 'cancelled';
+        failedAudioAccumulator.clear();
         cancelPendingDraftPublish();
         await controller.cancel().catch(() => undefined);
         notifyReadyForEndCue();
@@ -643,6 +758,7 @@ export function createMobileVoiceControllerSession(
         // instead of returning a "successful" empty draft the caller shows as
         // done, and don't submit against an already-cancelled controller.
         runPhase = 'failed';
+        emitRetainedFailedAudioIfEligible({ captureFailed: Boolean(audioFailureError) });
         await controller.cancel().catch(() => undefined);
         throw redactMobileVoiceError(
           asrStartError ?? audioFailureError ?? new Error('Realtime voice capture was interrupted during startup.'),
@@ -653,6 +769,7 @@ export function createMobileVoiceControllerSession(
       await controller.stop();
       if (state === 'error' || controllerError) {
         runPhase = 'failed';
+        emitRetainedFailedAudioIfEligible();
         throw controllerError ?? new Error(i18n.t('composer.voice.incomplete'));
       }
       if (state === 'submitting' || state === 'refining') await waitForDone(doneWaiters);
@@ -668,12 +785,18 @@ export function createMobileVoiceControllerSession(
       // opening later) is handled by BufferedAsrProvider when controller.cancel()
       // reaches its stop().
       runPhase = 'cancelled';
-      if (stopAudio) {
-        const stop = stopAudio;
-        stopAudio = null;
-        await stop();
+      failedAudioAccumulator.clear();
+      try {
+        if (stopAudio) {
+          const stop = stopAudio;
+          stopAudio = null;
+          await stop();
+        }
+      } finally {
+        // Native drain can reject (overflow / missing history). Cancellation
+        // still owns filter disposal and closing the ASR connection.
+        await controller.cancel();
       }
-      await controller.cancel();
     },
     currentDraft() {
       return readCurrentDraft();
@@ -686,6 +809,7 @@ export function createMobileVoiceControllerSession(
     if (runPhase !== 'running' && runPhase !== 'stopping') return;
     runPhase = 'failed';
     audioFailureError = error;
+    failedAudioAccumulator.clear();
     logMobileVoiceFailure('capture failed', 'microphone', error);
     cancelPendingDraftPublish();
     state = 'error';
@@ -698,6 +822,17 @@ export function createMobileVoiceControllerSession(
     } finally {
       await controller.cancel().catch(() => undefined);
     }
+  }
+
+  async function stopNativeCapture(): Promise<void> {
+    if (audioStopping) return audioStopping;
+    const stop = stopAudio;
+    if (!stop) return;
+    stopAudio = null;
+    audioStopping = stop(captureStopRequestedAt).catch(async (error: unknown) => {
+      await handleAudioFailure(error instanceof Error ? error : new Error(String(error)));
+    });
+    return audioStopping;
   }
 
   function recordSubmittedHistory(text: string): void {
@@ -843,4 +978,85 @@ function waitForDone(waiters: Array<() => void>): Promise<void> {
   return new Promise((resolve) => {
     waiters.push(resolve);
   });
+}
+
+function buildMobileAsrRecognitionHints(
+  hostDeviceId: string,
+  localVoiceInputHistory?: MobileVoiceInputHistorySource,
+): AsrRecognitionHints | undefined {
+  const history = typeof localVoiceInputHistory === 'function'
+    ? localVoiceInputHistory()
+    : localVoiceInputHistory;
+  const hints = buildAsrRecognitionHints({
+    dictionaryEntries: readCachedMobileVoiceDictionary(hostDeviceId),
+    recentHistory: history,
+    recentHistoryOrder: 'newest-first',
+  });
+  return hasAsrRecognitionHints(hints) ? hints : undefined;
+}
+
+export type MobileVoiceReplayOptions = Omit<
+  MobileVoiceControllerOptions,
+  'startAudio' | 'audioGate' | 'onRetainedFailedAudio' | 'onReadyForStartCue' | 'onReadyForEndCue'
+> & {
+  audio: RetainedFailedVoiceAudio;
+  signal?: AbortSignal;
+};
+
+/**
+ * Replays locally retained PCM16 audio through ASR + refinement without opening
+ * the microphone. Resolves with the updated draft on success, or rejects with a
+ * redacted localized error if recognition fails again (leaving the caller free
+ * to keep the audio for another retry until TTL or a new take).
+ */
+export async function replayMobileVoiceAudio(
+  options: MobileVoiceReplayOptions,
+): Promise<string> {
+  if (options.signal?.aborted) throw new Error('Voice replay cancelled');
+  const chunks = sliceRetainedAudioForReplay(options.audio);
+  const startAudio: StartRealtimeAudio = async ({ onChunk }) => {
+    const baseAt = Date.now();
+    for (const item of chunks) {
+      onChunk({
+        pcm16: item.pcm,
+        trace: {
+          capturedAt: baseAt,
+          convertedAt: baseAt,
+          chunkIndex: item.chunkIndex,
+          sampleRate: options.audio.sampleRate,
+          durationMs: item.durationMs,
+        },
+      });
+    }
+    return async () => undefined;
+  };
+  const session = createMobileVoiceControllerSession({
+    ...options,
+    startAudio,
+    onStateChanged: (next) => {
+      // Never flash 'listening' while replaying a cached recording.
+      options.onStateChanged?.(next === 'listening' ? 'submitting' : next);
+    },
+  });
+  let rejectAborted!: (error: Error) => void;
+  const aborted = new Promise<never>((_, reject) => { rejectAborted = reject; });
+  const cancelReplay = () => {
+    void session.cancel().catch(() => undefined);
+    rejectAborted(new Error('Voice replay cancelled'));
+  };
+  options.signal?.addEventListener('abort', cancelReplay, { once: true });
+  options.onStateChanged?.('submitting');
+  try {
+    if (options.signal?.aborted) throw new Error('Voice replay cancelled');
+    await Promise.race([session.start(), aborted]);
+    if (options.signal?.aborted) throw new Error('Voice replay cancelled');
+    const draft = await Promise.race([session.stop(), aborted]);
+    if (options.signal?.aborted) throw new Error('Voice replay cancelled');
+    return draft;
+  } catch (error) {
+    await session.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    options.signal?.removeEventListener('abort', cancelReplay);
+  }
 }

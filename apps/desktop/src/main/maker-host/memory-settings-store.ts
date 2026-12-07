@@ -1,3 +1,4 @@
+import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
 /**
  * memory-settings-store —— memory 开关的 main 端持久化 source of truth。
  *
@@ -19,17 +20,30 @@
  * read 失败 (corrupt JSON / 文件不存在) → 走默认值, 同时清掉坏文件避免反复报错。
  */
 
-import { app } from 'electron';
 import path from 'node:path';
 
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
   createOverrideSettingsFile,
+  portableOverrideSettings,
   type OverrideSettingsState,
 } from './override-settings-file.js';
-import { getActiveAppSession, ownerScopedUserDataPath } from '../appSessionState.js';
+import { hasCommittedOwner, ownerScopedPath } from '../ownerContext.js';
+import { userDataPath } from '../userDataPath.js';
+
+import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './settings-inspection.js';
+import { inspectSettingsJson } from './inspect-settings-json.js';
 
 const log = desktopMakerLogger.child('memory-settings-store');
+
+/** 调用方传入已捕获的 owner 目录；此入口不得加载或修复会话意图。 */
+export function inspectMemorySettings(ownerRoot: string) {
+  return inspectSettingsFile({ filePath: () => settingsFilePath(ownerRoot), defaults: DEFAULTS, normalize,
+    validate: (raw) => validateOptionalSettingsFields(raw, {
+      maker: isSettingBoolean, claudeCode: isSettingBoolean, codex: isSettingBoolean, pi: isSettingBoolean,
+    }),
+  });
+}
 
 export interface MemorySettings {
   maker: boolean;
@@ -45,8 +59,29 @@ const DEFAULTS: MemorySettings = {
   pi: true,
 };
 
+export const MEMORY_SETTINGS_KEYS = ['maker', 'claudeCode', 'codex', 'pi'] as const;
+export const LEGACY_MAKER_MIGRATION_KEY = 'legacyMakerMigrationOwner';
+type MemorySettingsFile = MemorySettings & { [LEGACY_MAKER_MIGRATION_KEY]?: string };
+
+export function inspectMemorySettingsForHost(ownerRoot: string) {
+  return inspectSettingsJson(settingsFilePath(ownerRoot), (raw) => {
+    validateAdditionalSettingsOverrides('memory', raw);
+    return memorySettingsPublicState({
+      value: normalize(raw),
+      defaults: { ...DEFAULTS },
+      customizedKeys: Object.keys(raw),
+      isCustomized: false,
+    });
+  }, 64 * 1024);
+}
+
+export function memorySettingsPublicState(state: OverrideSettingsState<MemorySettings>): OverrideSettingsState<MemorySettings> {
+  const customizedKeys = state.customizedKeys.filter(key => Object.hasOwn(DEFAULTS, key));
+  return { value: state.value, defaults: state.defaults, customizedKeys, isCustomized: customizedKeys.length > 0 };
+}
+
 function settingsFilePath(rootPath?: string): string {
-  return path.join(rootPath ?? app.getPath('userData'), 'memory-settings.json');
+  return rootPath ? path.join(rootPath, 'memory-settings.json') : userDataPath('memory-settings.json');
 }
 
 function normalize(raw: unknown): MemorySettings {
@@ -60,14 +95,15 @@ function normalize(raw: unknown): MemorySettings {
   };
 }
 
-const stores = new Map<string, ReturnType<typeof createOverrideSettingsFile<MemorySettings>>>();
+const stores = new Map<string, ReturnType<typeof createOverrideSettingsFile<MemorySettingsFile>>>();
 
 function currentStore(rootPath?: string) {
-  const ownerRoot = rootPath ?? (getActiveAppSession().dataOwnerId ? ownerScopedUserDataPath() : null);
+  const ownerRoot = rootPath ?? (hasCommittedOwner() ? ownerScopedPath() : null);
   const key = ownerRoot ?? '<global>';
   let current = stores.get(key);
   if (!current) {
-    current = createOverrideSettingsFile<MemorySettings>({
+    current = createOverrideSettingsFile<MemorySettingsFile>({
+      validateOverrides: raw => validateAdditionalSettingsOverrides('memory', raw),
       filePath: () => settingsFilePath(ownerRoot ?? undefined),
       defaults: DEFAULTS,
       normalize,
@@ -88,7 +124,7 @@ export function readMemorySettings(options?: { rootPath?: string }): MemorySetti
 }
 
 export function readMemorySettingsState(): OverrideSettingsState<MemorySettings> {
-  return currentStore().readState();
+  return memorySettingsPublicState(currentStore().readState());
 }
 
 /**
@@ -103,7 +139,7 @@ export function writeMemorySetting<K extends keyof MemorySettings>(
     preserveDefaults: options?.preserveDefault === true,
   });
   log.info('memory setting written', { key, value });
-  return currentStore().readState();
+  return readMemorySettingsState();
 }
 
 /**
@@ -134,3 +170,8 @@ export function preserveLegacyMakerMemoryDisabled(
 export function resetMemorySettings(): MemorySettings {
   return currentStore().reset();
 }
+
+/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
+export const memoryPortableSettings = portableOverrideSettings(() => currentStore());
+/** Internal Host settings adapter; no new IPC or persistence location. */
+export function getMemorySettingsStore(ownerRoot?: string) { return currentStore(ownerRoot); }

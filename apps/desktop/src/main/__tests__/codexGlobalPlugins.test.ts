@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import yaml from 'js-yaml';
 import type { CapabilityRoutingPolicy } from '@cindy/maker-core';
@@ -958,25 +958,29 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     expect(plugins['superpowers@superpowers-dev']).toEqual({ enabled: false });
   });
 
-  it('preserves existing isolated config content when appending', async () => {
+  // #11025 unit: sync must parse BOM-prefixed source/destination while retaining
+  // the exact destination bytes for compare-before-rename (old fixtures had no BOM).
+  it.each(['', '\uFEFF'])('preserves existing isolated config content when appending (prefix=%j)', async prefix => {
     const { homeDir, codexHome, paths } = await setup();
     await writePluginCache(paths.sourceCacheDir, 'superpowers-dev', 'superpowers');
     await fs.writeFile(
       paths.sourceConfigFile,
-      '[plugins."superpowers@superpowers-dev"]\nenabled = true\n',
+      `${prefix}[plugins."superpowers@superpowers-dev"]\nenabled = true\n`,
       'utf8',
     );
     await fs.mkdir(codexHome, { recursive: true });
-    const existing = '[projects.\'D:\\workspace\\demo\']\ntrust_level = "trusted"\n';
+    const existing = `${prefix}[projects.'D:\\workspace\\demo']\ntrust_level = "trusted"\n`;
     await fs.writeFile(paths.configFile, existing, 'utf8');
 
-    await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
+    const result = await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
+    expect(result.warnings).toEqual([]);
+    expect(result.addedPluginEntries).toEqual(['superpowers@superpowers-dev']);
 
     const destText = await fs.readFile(paths.configFile, 'utf8');
     expect(destText.startsWith(existing)).toBe(true);
-    const parsed = parseToml(destText) as Record<string, unknown>;
+    const parsed = parseToml(destText.replace(/^\uFEFF/, '')) as Record<string, unknown>;
     expect(parsed['projects']).toBeDefined();
-    expect(pluginsTableOf(destText)['superpowers@superpowers-dev']).toEqual({ enabled: true });
+    expect((parsed['plugins'] as Record<string, unknown>)['superpowers@superpowers-dev']).toEqual({ enabled: true });
   });
 
   it('keeps a real (codex-managed) marketplace dir intact as an expected conflict', async () => {
@@ -1078,10 +1082,10 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     await expect(fs.lstat(paths.configFile)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('still links caches but skips entry sync when the user config is unparsable', async () => {
+  it.each(['[plugins."broken\n= oops', '\uFEFF[plugins."broken\n= oops', '\uFEFF\uFEFF[plugins]'])('still links caches but skips entry sync for malformed source TOML: %j', async broken => {
     const { homeDir, codexHome, paths } = await setup();
     await writePluginCache(paths.sourceCacheDir, 'superpowers-dev', 'superpowers');
-    await fs.writeFile(paths.sourceConfigFile, '[plugins."broken\n= oops', 'utf8');
+    await fs.writeFile(paths.sourceConfigFile, broken, 'utf8');
 
     const result = await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
 
@@ -1148,7 +1152,7 @@ describe('prepareCodexGlobalPluginsBridge', () => {
     },
   );
 
-  it('never appends when the isolated config itself is unparsable', async () => {
+  it.each(['[plugins."half\n', '\uFEFF[plugins."half\n', '\uFEFF\uFEFF[plugins]'])('never appends when the isolated config itself is unparsable: %j', async broken => {
     const { homeDir, codexHome, paths } = await setup();
     await writePluginCache(paths.sourceCacheDir, 'superpowers-dev', 'superpowers');
     await fs.writeFile(
@@ -1157,7 +1161,6 @@ describe('prepareCodexGlobalPluginsBridge', () => {
       'utf8',
     );
     await fs.mkdir(codexHome, { recursive: true });
-    const broken = '[plugins."half\n';
     await fs.writeFile(paths.configFile, broken, 'utf8');
 
     const result = await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
@@ -1167,5 +1170,46 @@ describe('prepareCodexGlobalPluginsBridge', () => {
       true,
     );
     await expect(fs.readFile(paths.configFile, 'utf8')).resolves.toBe(broken);
+  });
+
+  it('bounds source marketplace scanning concurrency to 4 while preserving order', async () => {
+    const { homeDir, codexHome, paths } = await setup();
+    const names = Array.from({ length: 8 }, (_, index) => `market-${index + 1}`);
+    for (const name of names) {
+      await writePluginCache(paths.sourceCacheDir, name, `plugin-${name}`);
+    }
+    await fs.writeFile(path.join(paths.sourceCacheDir, 'README.txt'), 'ignore-file', 'utf8');
+
+    const expectedOrder = (await fs.readdir(paths.sourceCacheDir)).filter(
+      (entry) => !entry.startsWith('.') && entry !== 'README.txt',
+    );
+    const originalStat = fs.stat.bind(fs);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const statSpy = vi.spyOn(fs, 'stat').mockImplementation(async (...args) => {
+      const target = String(args[0]);
+      const isSourceCandidate = path.dirname(target) === paths.sourceCacheDir;
+      if (isSourceCandidate) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+      }
+      try {
+        await Promise.resolve();
+        return await originalStat(...args);
+      } finally {
+        if (isSourceCandidate) inFlight -= 1;
+      }
+    });
+
+    try {
+      const result = await prepareCodexGlobalPluginsBridge(codexHome, { homeDir });
+      expect(result.changed).toBe(true);
+      expect(result.marketplaces.map((m) => m.name)).toEqual(expectedOrder);
+      expect(result.marketplaces.every((m) => m.status === 'linked')).toBe(true);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+    } finally {
+      statSpy.mockRestore();
+    }
   });
 });

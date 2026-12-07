@@ -8,7 +8,7 @@ export function DeviceInformationFields({ fields }: { fields: string[][] }) {
   const { colors } = useTheme();
   return (
     <>
-      {fields.map(([key, value]) => (
+      {fields.map(([key, value, label]) => (
         <ListItem
           key={key}
           testID={`deviceInformation.field.${key}`}
@@ -18,7 +18,7 @@ export function DeviceInformationFields({ fields }: { fields: string[][] }) {
             </Text>
           }
         >
-          {t(`devices.management.fields.${key}`)}
+          {label ?? t(`devices.management.fields.${key}`)}
         </ListItem>
       ))}
     </>

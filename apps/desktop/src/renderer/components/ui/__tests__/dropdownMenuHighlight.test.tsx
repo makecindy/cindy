@@ -7,6 +7,7 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -209,6 +210,15 @@ describe('shared dropdown menu glide highlight', () => {
     const name = String(rowIndex('Name'));
     const finder = String(rowIndex('Show in Finder'));
     expect(seen).toEqual([name, name, name, name, finder, finder]);
+    // #15543: two actions can share a vertical span in the project filter.
+    vi.spyOn(screen.getByRole('menuitem', { name: 'Name' }), 'getBoundingClientRect')
+      .mockReturnValue(DOMRect.fromRect({ x: 0, y: 36, width: 160, height: 32 }));
+    vi.spyOn(screen.getByRole('menuitem', { name: 'Show in Finder' }), 'getBoundingClientRect')
+      .mockReturnValue(DOMRect.fromRect({ x: 160, y: 36, width: 40, height: 32 }));
+    fireEvent.pointerMove(panel, { clientX: 180, clientY: 50 });
+    expect(layer.dataset.row).toBe(finder);
+    fireEvent.pointerMove(panel, { clientX: 80, clientY: 50 });
+    expect(layer.dataset.row).toBe(name);
     expect(layers()).toEqual([layer]);
   });
 
@@ -574,6 +584,127 @@ describe('shared dropdown menu glide highlight', () => {
     panel.remove();
   });
 
+  // Unit regression: switching a long model list to a short supplier list left an invisible
+  // transformed highlight below its contents, retaining scroll overflow and a blank viewport.
+  it('removes the detached row highlight geometry when the model list changes', async () => {
+    const panel = document.createElement('div');
+    const layer = document.createElement('span');
+    const row = document.createElement('div');
+    row.setAttribute('data-menu-row', '');
+    panel.append(layer, row);
+    document.body.append(panel);
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 400));
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 1600, 200, 50));
+    const detach = attachMenuHighlight(panel, layer, { current: () => row.isConnected ? row : null });
+    try {
+      expect(layer.style.transform).toContain('1600px');
+      await act(async () => { row.remove(); });
+      expect(layer.style.opacity).toBe('0');
+      expect(layer.style.transform).toBe('');
+      expect(layer.style.height).toBe('0px');
+    } finally { detach(); panel.remove(); }
+  });
+
+  // #9687: the model picker inserts a cross-engine warning above the same open row.
+  // Unit tier: existing placement tests only covered the initial box, not a later layout.
+  it('repositions the same active row when content is inserted and removed above it', async () => {
+    const panel = document.createElement('div');
+    panel.setAttribute('data-menu-panel', '');
+    const layer = document.createElement('span');
+    const row = document.createElement('div');
+    row.setAttribute('data-menu-row', '');
+    row.setAttribute('data-state', 'open');
+    panel.append(layer, row);
+    document.body.append(panel);
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 200, 160));
+    const rowBox = vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(108, 80, 184, 32));
+    const detach = attachMenuHighlight(panel, layer, { current: () => row });
+    try {
+      expect(layer.style.transform).toBe('translate(8px, 30px)');
+      const warning = document.createElement('div');
+      warning.textContent = 'Switching engines rebuilds context';
+      await act(async () => {
+        rowBox.mockReturnValue(new DOMRect(108, 104, 184, 32));
+        panel.insertBefore(warning, row);
+      });
+      expect(panel.querySelector('[data-menu-active]')).toBe(row);
+      expect(layer.style.transform).toBe('translate(8px, 54px)');
+      await act(async () => {
+        rowBox.mockReturnValue(new DOMRect(108, 80, 184, 32));
+        warning.remove();
+      });
+      expect(layer.style.transform).toBe('translate(8px, 30px)');
+    } finally {
+      detach();
+      panel.remove();
+    }
+  });
+
+  it('coalesces layout resizes without pointer input and releases pending work on detach', () => {
+    const targets = new Set<Element>();
+    let notifyResize: ResizeObserverCallback = () => {};
+    const disconnect = vi.fn(() => targets.clear());
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { notifyResize = callback; }
+      observe(target: Element) { targets.add(target); }
+      unobserve(target: Element) { targets.delete(target); }
+      disconnect = disconnect;
+    });
+    let nextFrame = 0;
+    const frames = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      frames.set(++nextFrame, cb);
+      return nextFrame;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+    const flush = () => {
+      const pending = [...frames.values()];
+      frames.clear();
+      pending.forEach((cb) => cb(0));
+    };
+    const panel = document.createElement('div');
+    panel.setAttribute('data-menu-panel', '');
+    const layer = document.createElement('span');
+    const preceding = document.createElement('div');
+    const row = document.createElement('div');
+    preceding.setAttribute('data-menu-row', '');
+    row.setAttribute('data-menu-row', '');
+    panel.append(layer, preceding, row);
+    document.body.append(panel);
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 200, 160));
+    const rowBox = vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(108, 90, 184, 32));
+    const detach = attachMenuHighlight(panel, layer, { current: () => row });
+    try {
+      flush();
+      expect(layer.style.transform).toBe('translate(8px, 40px)');
+      // A previous row grows; later the active row itself grows. Neither replaces DOM.
+      expect(targets.has(preceding)).toBe(true);
+      expect(targets.has(row)).toBe(true);
+      expect(targets.has(layer)).toBe(false);
+      const selectionTransition = layer.style.transition;
+      notifyResize([], {} as ResizeObserver);
+      flush();
+      expect(layer.style.transition).toBe(selectionTransition);
+      rowBox.mockReturnValue(new DOMRect(108, 114, 176, 48));
+      for (let i = 0; i < 3; i++) notifyResize([], {} as ResizeObserver);
+      expect(frames.size).toBe(1);
+      expect(layer.style.transform).toBe('translate(8px, 40px)');
+      flush();
+      expect(panel.querySelector('[data-menu-active]')).toBe(row);
+      expect(layer.style.transform).toBe('translate(8px, 64px)');
+      expect(layer.style.width).toBe('176px');
+      expect(layer.style.height).toBe('48px');
+      notifyResize([], {} as ResizeObserver);
+    } finally {
+      detach();
+      panel.remove();
+    }
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(targets.size).toBe(0);
+    expect(frames.size).toBe(0);
+    expect(row.hasAttribute('data-menu-active')).toBe(false);
+  });
+
   it('coalesces pointer moves into one update per frame and caches row geometry lookups', () => {
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
@@ -629,5 +760,186 @@ describe('shared dropdown menu glide highlight', () => {
     expect(layer.dataset.row).toBe(String(rowIndex('Show in Finder')));
     // Clipping ancestors are cached: later frames read no computed styles.
     expect(ancestorReads()).toBe(firstFrame);
+  });
+
+  // 回归测试：DropdownMenu 默认非模态（避免 RemoveScroll + body pointer-events:none 触发双重全文档重排），
+  // 同时通过 capture 拦截阻止外部点击穿透误触底层按钮，并保留右键重定位与显式 modal={false}/{true} 语义。
+  it('closes on outside click without triggering underlying buttons, while keeping body unlocked and honoring explicit modal props', () => {
+    const onOutsideClick = vi.fn();
+    const onOutsidePointerDown = vi.fn();
+    const onOutsideContextMenu = vi.fn();
+    const onItemSelect = vi.fn();
+
+    const { unmount } = render(
+      <div>
+        <button
+          type="button"
+          onPointerDown={onOutsidePointerDown}
+          onClick={onOutsideClick}
+          onContextMenu={onOutsideContextMenu}
+        >
+          Outside Action
+        </button>
+        <DropdownMenu defaultOpen>
+          <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem onSelect={onItemSelect}>First</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>,
+    );
+    expect(screen.getByRole('menu')).toBeTruthy();
+    expect(document.body.style.pointerEvents).toBe('');
+    expect(document.body.getAttribute('data-scroll-locked')).toBeNull();
+
+    // 真实点击序列（pointerdown -> mousedown -> mouseup -> click）落在外部按钮：
+    // 菜单关闭，但底层按钮的 onPointerDown / onClick 均不被触发。
+    const outsideBtn = screen.getByRole('button', { name: 'Outside Action' });
+    fireEvent.pointerDown(outsideBtn, { button: 0 });
+    fireEvent.mouseDown(outsideBtn, { button: 0 });
+    fireEvent.mouseUp(outsideBtn, { button: 0 });
+    fireEvent.click(outsideBtn, { button: 0 });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(onOutsidePointerDown).not.toHaveBeenCalled();
+    expect(onOutsideClick).not.toHaveBeenCalled();
+
+    // 关闭后的下一次点击正常到达外部按钮（吞噬窗口已自动解除）。
+    fireEvent.pointerDown(outsideBtn, { button: 0 });
+    fireEvent.click(outsideBtn, { button: 0 });
+    expect(onOutsidePointerDown).toHaveBeenCalledTimes(1);
+    expect(onOutsideClick).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // 右键外部目标允许关闭旧菜单并把 contextmenu 送达新目标（支持右键重定位）。
+    onOutsideContextMenu.mockClear();
+    const rightClickView = render(
+      <div>
+        <button type="button" onContextMenu={onOutsideContextMenu}>
+          Another Row
+        </button>
+        <DropdownMenu defaultOpen>
+          <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem>Item</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>,
+    );
+    const anotherRow = screen.getByRole('button', { name: 'Another Row' });
+    fireEvent.pointerDown(anotherRow, { button: 2 });
+    fireEvent.contextMenu(anotherRow);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(onOutsideContextMenu).toHaveBeenCalledTimes(1);
+    rightClickView.unmount();
+
+    // 显式 modal={false}（如悬停菜单）不拦截外部点击；显式 modal={true} 保持 Radix 原生模态。
+    onOutsideClick.mockClear();
+    const explicitNonModal = render(
+      <div>
+        <button type="button" onClick={onOutsideClick}>
+          Outside NonModal
+        </button>
+        <DropdownMenu defaultOpen modal={false}>
+          <DropdownMenuTrigger>Open non-modal</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem>Item</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Outside NonModal' }));
+    expect(onOutsideClick).toHaveBeenCalledTimes(1);
+    explicitNonModal.unmount();
+
+    render(
+      <DropdownMenu defaultOpen modal>
+        <DropdownMenuTrigger>Open modal</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem>Modal item</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+    expect(screen.getByRole('menu')).toBeTruthy();
+    expect(document.body.style.pointerEvents).toBe('none');
+  });
+
+  // 回归测试：默认菜单打开时在外部按钮上长按超过 500ms 再松手，仍必须吞掉本次 mouseup/click，
+  // 且不因孤立 pointerdown 泄漏吞掉后续无关点击。
+  it('blocks outside click-through even after a long press (>500ms) and releases cleanly afterward', () => {
+    vi.useFakeTimers();
+    try {
+      const onOutsideClick = vi.fn();
+      const onOutsideMouseUp = vi.fn();
+      const view = render(
+        <div>
+          <button type="button" onMouseUp={onOutsideMouseUp} onClick={onOutsideClick}>
+            Long Press Target
+          </button>
+          <DropdownMenu defaultOpen>
+            <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>First</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>,
+      );
+      const target = screen.getByRole('button', { name: 'Long Press Target' });
+      fireEvent.pointerDown(target, { button: 0 });
+      fireEvent.mouseDown(target, { button: 0 });
+      expect(screen.queryByRole('menu')).toBeNull();
+
+      // 长按 1.5s 后松手：仍属于同一次关闭手势，不得触发底层按钮。
+      vi.advanceTimersByTime(1500);
+      fireEvent.pointerUp(target, { button: 0 });
+      fireEvent.mouseUp(target, { button: 0 });
+      fireEvent.click(target, { button: 0 });
+      expect(onOutsideMouseUp).not.toHaveBeenCalled();
+      expect(onOutsideClick).not.toHaveBeenCalled();
+
+      // 手势结束后下一次点击正常生效。
+      fireEvent.pointerDown(target, { button: 0 });
+      fireEvent.click(target, { button: 0 });
+      expect(onOutsideClick).toHaveBeenCalledTimes(1);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('portals DropdownMenuFixedAnchor to document.body (or portalContainer) with viewport coordinates', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    try {
+      const { container, rerender } = render(
+        <DropdownMenu open>
+          <DropdownMenuFixedAnchor x={320} y={180} />
+          <DropdownMenuContent>
+            <DropdownMenuItem>Copy</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>,
+      );
+      const anchor = document.body.querySelector<HTMLElement>('[data-fixed-menu-anchor]');
+      expect(anchor).not.toBeNull();
+      expect(container.contains(anchor)).toBe(false);
+      expect(anchor!.parentElement).toBe(document.body);
+      expect(anchor!.style.position).toBe('fixed');
+      expect(anchor!.style.left).toBe('320px');
+      expect(anchor!.style.top).toBe('180px');
+
+      rerender(
+        <DropdownMenu open>
+          <DropdownMenuFixedAnchor x={40} y={55} portalContainer={host} />
+          <DropdownMenuContent portalContainer={host}>
+            <DropdownMenuItem>Copy</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>,
+      );
+      const customAnchor = host.querySelector<HTMLElement>('[data-fixed-menu-anchor]');
+      expect(customAnchor).not.toBeNull();
+      expect(customAnchor!.style.left).toBe('40px');
+      expect(customAnchor!.style.top).toBe('55px');
+    } finally {
+      host.remove();
+    }
   });
 });

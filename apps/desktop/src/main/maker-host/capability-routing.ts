@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type {
   CapabilityRouteOverride,
   CapabilityRoutingPolicy,
@@ -18,6 +21,35 @@ const CODEX_COMPUTER_USE_REPLACEMENT_ROUTE = {
   },
   reason: 'Cindy owns desktop-control enablement, permissions, and execution.',
 } as const satisfies CapabilityRouteOverride;
+
+/**
+ * The user's own registrations of the same desktop driver that `cindy_computer`
+ * wraps. Claude Code reads them from `~/.claude.json`; left visible they win the
+ * model's choice (long server instructions) and skip every Cindy guard: target
+ * window, secure fields, remote-input and user-activity yield, result
+ * verification (2026-10-31 audit: 26 of 45 desktop sessions went this way).
+ * Applied unconditionally: Cindy's Computer Use setting is the one switch for
+ * whether an Agent may drive this desktop, and a raw driver server would bypass
+ * it exactly when it is off (2026-10-31 sandbox run: Computer Use off, the
+ * user's cua-driver connected with all 60 tools).
+ */
+const CLAUDE_USER_DESKTOP_DRIVER_SERVER_IDS = ['cua-driver', 'cua'] as const;
+
+const CLAUDE_USER_DESKTOP_DRIVER_ROUTES = CLAUDE_USER_DESKTOP_DRIVER_SERVER_IDS.map((id) => ({
+  capabilityId: 'computer-use',
+  source: {
+    kind: 'user-mcp',
+    harness: 'claude-code',
+    surface: 'mcp',
+    id,
+  },
+  invocation: 'disabled',
+  replacement: {
+    kind: 'cindy-host',
+    id: 'cindy_computer',
+  },
+  reason: 'cindy_computer drives the same desktop driver with Cindy\'s session, guards and verification.',
+} as const satisfies CapabilityRouteOverride));
 
 const HARNESS_OUTPUT_UNAVAILABLE_REASON =
   'Its result is shown only in the vendor app, not in Cindy; Cindy delivers files, images, and pages itself.';
@@ -204,6 +236,7 @@ export const DESKTOP_CAPABILITY_ROUTING_POLICY = {
       reason: 'The bundled Skill requires node_repl, which is unavailable in Cindy.',
     },
     ...HARNESS_OUTPUT_SURFACE_OVERRIDES,
+    ...CLAUDE_USER_DESKTOP_DRIVER_ROUTES,
   ],
 } as const satisfies CapabilityRoutingPolicy;
 
@@ -290,7 +323,10 @@ function withoutUnprovisionedNodeReplRoute(
 
 /** Freeze workspace-scoped capability arbitration for one new runtime. */
 export function buildDesktopCapabilityRoutingPolicy(opts: {
-  /** Whether the current Codex bridge exposes Cindy's Computer Use host. */
+  /**
+   * Whether Cindy's Computer Use host is applied to this runtime: the Codex
+   * bridge exposes it, or (Claude) the Computer Use plugin is enabled.
+   */
   cindyComputerAvailable?: boolean;
   /** Workspace-scoped Cindy Browser ownership snapshot. */
   cindyBrowserEnabled?: boolean;
@@ -339,4 +375,74 @@ export function buildDesktopCapabilityRoutingPolicy(opts: {
       ...chromeOverrides,
     ],
   };
+}
+
+export const DESKTOP_DRIVER_SKILL_NAME = 'cua-driver';
+
+export interface HostSuppressedSkillOptions {
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+async function hasSkillEntryFile(dir: string): Promise<boolean> {
+  for (const name of ['SKILL.md', 'skill.md']) {
+    const entry = await fs.stat(path.join(dir, name)).catch(() => null);
+    if (entry?.isFile()) return true;
+  }
+  return false;
+}
+
+/**
+ * Local desktop-driver Skill paths that overlap `cindy_computer`.
+ *
+ * Upstream `cua-driver connect` / `cua-driver skills install` unpacks its
+ * Skill pack under `~/.cua-driver/skills/cua-driver` and links it into shared
+ * agent discovery roots (`~/.agents/skills`, `~/.claude/skills`, etc.). Its
+ * SKILL.md directs models to the raw `cua-driver` CLI (default) or raw MCP,
+ * bypassing `cindy_computer`'s session, secure-field refusal, and
+ * `USER_INPUT_ACTIVE` foreground yield — especially on harnesses without a
+ * host Bash guard (ACP plugin engines, Pi full access).
+ *
+ * Used by Claude, Codex, and Cindy's ACP Skill briefing and command list.
+ * Pi retains native Skill activation. Return lexical and physical identities
+ * without writing files or persisting these exclusions in SkillHub.
+ */
+export async function resolveHostSuppressedSkillPaths(
+  opts: HostSuppressedSkillOptions = {},
+): Promise<string[]> {
+  const homeDir = opts.homeDir ?? os.homedir();
+  const env = opts.env ?? process.env;
+  const customCuaHome = env.CUA_DRIVER_RS_HOME?.trim();
+  const customClaudeDir = env.CLAUDE_CONFIG_DIR?.trim();
+  const customCodexHome = env.CODEX_HOME?.trim();
+  const cuaHomes = [
+    ...(customCuaHome && path.isAbsolute(customCuaHome) ? [customCuaHome] : []),
+    path.join(homeDir, '.cua-driver'),
+    path.join(homeDir, '.cua-driver-rs'),
+  ];
+  const candidateRoots = [
+    ...cuaHomes.map((root) => path.join(root, 'skills')),
+    path.join(homeDir, '.agents', 'skills'),
+    path.join(homeDir, '.claude', 'skills'),
+    ...(customClaudeDir && path.isAbsolute(customClaudeDir) ? [path.join(customClaudeDir, 'skills')] : []),
+    path.join(homeDir, '.codex', 'skills'),
+    ...(customCodexHome && path.isAbsolute(customCodexHome) ? [path.join(customCodexHome, 'skills')] : []),
+    path.join(homeDir, '.pi', 'agent', 'skills'), // Also scanned for ACP briefings.
+  ];
+  const discovered = await Promise.all([...new Set(candidateRoots)].map(async (root) => {
+    const candidate = path.join(root, DESKTOP_DRIVER_SKILL_NAME);
+    if (!await hasSkillEntryFile(candidate)) return [];
+    return [candidate, await fs.realpath(candidate).catch(() => candidate)];
+  }));
+  return [...new Set(discovered.flat())];
+}
+
+/** Merge user-disabled Skill paths with host-suppressed desktop-driver Skill paths. */
+export async function withHostSuppressedSkillPaths(
+  disabledPaths: readonly string[],
+  opts: HostSuppressedSkillOptions = {},
+): Promise<readonly string[]> {
+  const suppressed = await resolveHostSuppressedSkillPaths(opts);
+  if (suppressed.length === 0) return disabledPaths;
+  return [...new Set([...disabledPaths, ...suppressed])];
 }

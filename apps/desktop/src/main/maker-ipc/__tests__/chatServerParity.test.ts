@@ -3,17 +3,34 @@ const fixture = vi.hoisted(() => ({ upload: vi.fn(async () => []), download: vi.
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: fixture.upload, download: fixture.download }) }));
-vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => null, save: vi.fn() }) }));
+vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => ({ projectDir: '/group/project', plans: {} }), save: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 // These transport/lifecycle fixtures isolate native disk IO; actual snapshot and
 // journal persistence is exercised through chatPersistence.test.ts and chatServer.test.ts.
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
-vi.mock('node:fs', () => ({ existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}'
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
-  select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }] }) }) }),
+vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => null, getDbClient: () => ({ drizzle: {
+  select: () => ({ from: () => ({
+    all: () => fixture.profiles,
+    where: () => Object.assign(Promise.resolve(fixture.profiles), {
+      all: () => fixture.profiles,
+      limit: async () => [{ id: 'existing-local-group' }],
+    }),
+  }) }),
   insert: () => ({ values: () => ({ onConflictDoNothing: async () => undefined }) }),
 } }) }));
 vi.mock('node:http', async () => {
@@ -45,6 +62,8 @@ vi.mock('ws', async () => {
   } };
 });
 import { withChatServer } from '../chatServer.js';
+import { createHostGroupEntry } from '../../../../../host/src/agent/group-entry.js';
+import { BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 
@@ -78,7 +97,7 @@ describe('server group feature parity', () => {
     fixture.config = '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}';
     vi.stubEnv('XDT_ISOLATED', '1');
     fixture.handle.mockImplementation(response);
-    deps = { ensureLane: vi.fn(async () => ({ ok: true, sessionId: 'lane' })), abortLane: vi.fn(async () => {}),
+    deps = { validateProjectDir: async (dir: string) => ({ ok: true as const, dir }), ensureLane: vi.fn(async () => ({ ok: true, sessionId: 'lane' })), abortLane: vi.fn(async () => {}),
       dispatch: vi.fn(async (input: Parameters<BotGroupChatServiceDeps['dispatch']>[0]) => { await input.onAccepted?.(); return { ok: true }; }),
       onChanged: vi.fn(),
     } as unknown as BotGroupChatServiceDeps;
@@ -99,6 +118,90 @@ describe('server group feature parity', () => {
     ]);
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); fixture.config = ''; vi.clearAllMocks(); });
+  // G1 review, integration: both production adapters read the same wire snapshot and roster.
+  // The old Host lost the notice code, thread share and media; it also let a paused home buddy join.
+  it('keeps Host and Desktop group reads and create validation in sync', async () => {
+    const rootId = '40000000-0000-4000-8000-000000000002';
+    const replyId = '40000000-0000-4000-8000-000000000003';
+    const mediaId = '40000000-0000-4000-8000-000000000004';
+    const awayId = '40000000-0000-4000-8000-000000000006';
+    const author = { kind: 'human', name: 'Me' };
+    const base = { author, authorId: selfId, createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null };
+    const reply = { ...base, id: replyId, seq: '2', threadRootId: rootId, revision: 2,
+      content: [{ type: 'text', text: 'The actual reply' }, { type: 'media', mediaId, caption: 'notes.txt' }] };
+    const rows = [
+      { ...base, id: rootId, seq: '1', origin: 'system',
+        content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1,
+          data: { type: 'member.joined', actorId: selfId, displayName: author.name }, fallback: 'Someone joined' }] },
+      { ...base, id: '40000000-0000-4000-8000-000000000005', seq: '3',
+        content: [buildBotGroupThreadShareCard({ messageId: replyId, threadRootId: rootId,
+          authorName: 'Stale author', text: 'Stale fallback' })] },
+    ];
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: '', status: 'paused' }];
+    fixture.download.mockImplementationOnce(async () => ({ id: mediaId, name: 'notes.txt', category: 'file', mimeType: '', size: 0,
+      url: null, path: '/test/notes.txt' }));
+    const requests = (route: string, method = 'GET') => {
+      if (route === '/me') return { body: { actor: { id: selfId }, deviceId: 'test-computer' } };
+      if (route === '/actors') return { body: [
+        { id: botId, kind: 'bot', externalId: 'local-bot', name: 'Bot', homeDeviceId: 'test-computer' },
+        { id: awayId, kind: 'bot', externalId: 'away-bot', name: 'Away', homeDeviceId: 'other-computer' },
+      ] };
+      if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members: [], messages: [...rows, reply], cursor: '3' } };
+      if (route.includes('/messages?')) return { body: rows };
+      return response(route);
+    };
+    fixture.handle.mockImplementation(requests);
+    const hostWrite = vi.fn();
+    const host = createHostGroupEntry({
+      captureAccess: () => () => {}, profileHoldGeneration: () => 0, profileHeld: () => false,
+      async request<T>(route: string, _signal: AbortSignal, method?: string, body?: unknown) {
+        if (method === 'POST') hostWrite(route, body);
+        return requests(route, method).body as T;
+      },
+    });
+    try {
+      const context = { controllerDeviceId: 'phone' };
+      const client = { protocolVersion: 1 as const, primitives: [BOT_GROUP_READ_ONLY_PRIMITIVE] };
+      const ref = { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: 'bot-group', id: roomId };
+      // Desktop's own media port hydrates in the background, then returns the existing local file.
+      const desktopFirst = await service.getGroup(roomId);
+      expect(desktopFirst.ok).toBe(true);
+      const desktop = await service.getGroup(roomId);
+      const remote = await host.get!(context, { client, ref });
+      expect(desktop.ok).toBe(true);
+      if (!desktop.ok) throw new Error(JSON.stringify(desktop));
+      const data = remote.blocks?.find(block => block.id === 'chat')?.data as { messages: typeof desktop.group.messages };
+      expect(data.messages[0]?.noticeCode).toBe('member-joined');
+      const shared = desktop.group.messages[1]?.threadShare;
+      expect(shared).toMatchObject({ status: 'available', content: 'The actual reply', edited: true });
+      const { version: _version, attachments: sources, ...fields } = shared!;
+      expect(sources).toEqual([{ id: mediaId, name: 'notes.txt', category: 'file', mimeType: '', size: 0, url: null, path: '/test/notes.txt' }]);
+      expect(data.messages[1]?.threadShare).toEqual({ ...fields, attachments: sources.map(item => ({ ...item, path: null })) });
+
+      for (const [input, errorCode] of [
+        [{ name: 'A'.repeat(41), botIds: [] }, 'INVALID_PARAMS'],
+        [{ name: 'Group', botIds: Array(7).fill('local-bot') }, 'INVALID_PARAMS'],
+        [{ name: 'Group', botIds: ['local-bot'] }, 'MEMBER_UNAVAILABLE'],
+      ] as const) {
+        expect(await service.createGroup(input)).toMatchObject({ ok: false, errorCode });
+        await expect(host.invoke!(context, { client, collectionId: ref.collectionId, actionId: 'create', input }))
+          .rejects.toThrow(errorCode);
+      }
+      expect(hostWrite).not.toHaveBeenCalled();
+      expect(fixture.handle.mock.calls.some(([route, method]) => route === '/conversations' && method === 'POST')).toBe(false);
+
+      const input = { name: ' Group ', botIds: ['away-bot'] };
+      expect(await service.createGroup(input)).toEqual({ ok: true, groupId: roomId });
+      const created = await host.invoke!(context, { client, collectionId: ref.collectionId, actionId: 'create', input });
+      expect(created.effects).toContainEqual({ kind: 'navigate', target: { kind: 'resource', ref } });
+      const [route, method, desktopCreate] = fixture.handle.mock.calls.find(([route, method]) => route === '/conversations' && method === 'POST')!;
+      expect(method).toBe('POST');
+      expect(desktopCreate).toMatchObject({ name: 'Group', participants: [awayId], kind: 'group' });
+      expect(hostWrite).toHaveBeenCalledOnce();
+      expect(hostWrite).toHaveBeenCalledWith(route, { ...desktopCreate, operationId: expect.any(String) });
+    } finally { host.dispose(); }
+  });
   const secondBotId = '20000000-0000-4000-8000-000000000002';
   const planId = '70000000-0000-4000-8000-000000000001';
   const members = [botId, secondBotId].map(id => ({ id, kind: 'bot', name: id === botId ? 'Bot' : 'Peer',
@@ -120,6 +223,17 @@ describe('server group feature parity', () => {
       return response(route);
     });
   }
+  function configureBroadcasts(allowMentionAllBots: boolean) {
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, data) => {
+      const result = base(route, method, data);
+      if (route === '/me') return { ...result, body: { ...result.body,
+        capabilities: { ...result.body.capabilities, groupMentionAudiences: 1 } } };
+      if (route.endsWith('/snapshot')) return { ...result, body: { ...result.body,
+        room: { ...result.body.room, allow_mention_all_bots: allowMentionAllBots } } };
+      return result;
+    });
+  }
   async function flush() { await vi.advanceTimersByTimeAsync(0); }
   // Mention-only must suppress the auxiliary planning request as well as model replies.
   it.each([undefined, 'proposed', 'waiting'] as const)('keeps unaddressed mention-only messages idle with plan=%s', async status => {
@@ -135,12 +249,13 @@ describe('server group feature parity', () => {
     const posted = fixture.handle.mock.calls.find(([route, method]) => route.endsWith('/messages') && method === 'POST')![2];
     expect(posted).toMatchObject({ deferExecution: false, mentions: [] });
   });
-  it.each([{ division: true }, { mentions: { all: true, botIds: [] } }])('keeps directed planning available in mention-only rooms: %j', async input => {
+  it.each([{ division: true }, { mentions: { all: false, allBots: true, botIds: [] } }])('keeps directed planning available in mention-only rooms: %j', async input => {
     arrange();
     const base = fixture.handle.getMockImplementation()!;
     fixture.handle.mockImplementation((route, method, data) => route.endsWith('/snapshot')
       ? { body: { room: { ...room(roomId), response_mode: 'mentioned' }, members, messages: [], cursor: '1' } }
       : base(route, method, data));
+    if ('mentions' in input) configureBroadcasts(true);
     expect((await send(input)).ok).toBe(true); await flush();
     expect(deps.decidePlan).toHaveBeenCalledTimes(1);
     expect(planPosts()).toHaveLength(1);
@@ -162,17 +277,23 @@ describe('server group feature parity', () => {
     expect(fixture.handle.mock.calls.find(([route, method]) => route === `/conversations/${roomId}/plans/${planId}` && method === 'POST')?.[2])
       .toMatchObject({ action: expectedAction, expectedRevision: 1 });
   });
+  // User decision / CI 41107776765: the old @all fixture conflated humans and bots.
+  // Unit tier at sendMessage: preserve ordinary/bot planning, but never plan a human broadcast.
   it.each([
-    ['ordinary request', {}, undefined],
-    ['@all', { mentions: { all: true, botIds: [] } }, undefined],
-  ])('asks the organizer for %s without changing server mentions', async (_name, input, roster) => {
-    arrange(undefined, roster);
+    ['ordinary request', {}, true],
+    ['@all teammates', { mentions: { all: false, allBots: true, botIds: [] } }, true],
+    ['@all humans', { mentions: { all: true, botIds: [] } }, false],
+  ] as const)('routes planning for %s without changing its audience', async (name, input, shouldPlan) => {
+    arrange();
+    if (name !== 'ordinary request') configureBroadcasts(name === '@all teammates');
     expect((await send(input)).ok).toBe(true); await flush();
-    expect(deps.decidePlan).toHaveBeenCalledWith(expect.objectContaining({ mode: 'auto' }), expect.any(AbortSignal));
-    expect(planPosts()).toHaveLength(1);
+    expect(deps.decidePlan).toHaveBeenCalledTimes(shouldPlan ? 1 : 0);
+    if (shouldPlan) expect(deps.decidePlan).toHaveBeenCalledWith(expect.objectContaining({ mode: 'auto' }), expect.any(AbortSignal));
+    expect(planPosts()).toHaveLength(shouldPlan ? 1 : 0);
     const posted = fixture.handle.mock.calls.find(([route, method]) => route.endsWith('/messages') && method === 'POST')![2];
-    expect(posted.deferExecution).toBe(true);
-    expect(posted.mentions).toEqual(_name === '@all' ? [botId, secondBotId] : []);
+    expect(posted.deferExecution).toBe(shouldPlan);
+    expect(posted.mentions).toEqual(name === '@all teammates' ? [botId, secondBotId] : []);
+    expect(posted.mentionAudience).toBe(name === 'ordinary request' ? undefined : name === '@all teammates' ? 'bots' : 'humans');
   });
   it('gives an explicit 安排分工 the 引用回复 it quotes, in the decision and the stored request', async () => {
     const quotedId = '80000000-0000-4000-8000-000000000001';
@@ -266,9 +387,10 @@ describe('server group feature parity', () => {
     const view = await service.getGroup(roomId);
     expect(view).toMatchObject({ ok: true, group: { planningBotId: null } });
   });
-  it('keeps @all on an existing proposal as discussion, not a revision', async () => {
+  it.each(['humans', 'bots'] as const)('keeps a %s broadcast on an existing proposal as discussion, not a revision', async audience => {
     arrange(proposed);
-    await send({ mentions: { all: true, botIds: [] } }); await flush();
+    configureBroadcasts(audience === 'bots');
+    await send({ mentions: audience === 'bots' ? { all: false, allBots: true, botIds: [] } : { all: true, botIds: [] } }); await flush();
     expect(deps.decidePlan).not.toHaveBeenCalled();
     expect(planPosts()).toHaveLength(0);
   });
@@ -310,7 +432,10 @@ describe('server group feature parity', () => {
     const base = fixture.handle.getMockImplementation()!;
     fixture.handle.mockImplementation((route, method, data) => {
       if (route.endsWith('/executions')) return { body: [{ ...execution, status: state }] };
-      if (route.endsWith('/control')) { state = 'stopping'; return { body: {} }; }
+      if (method === 'POST' && route === `/conversations/${roomId}/executions/${execution.id}/control?runEpoch=${execution.epoch}` && data.action === 'stop') {
+        state = 'stopping';
+        return { body: {} };
+      }
       if (route.endsWith(`/executions/${execution.id}`)) {
         if (data.action === 'heartbeat' && state === 'stopping') return { status: 409, body: { error: { code: 'STOP_REQUESTED' } } };
         if (data.action === 'cancel') {
@@ -343,10 +468,12 @@ describe('server group feature parity', () => {
     arrange();
     const base = fixture.handle.getMockImplementation()!;
     fixture.handle.mockImplementation((route, ...args) => route === '/me' ? { body: { actor: { id: selfId }, capabilities: { groupDiscussionParity: 1 } } } : base(route, ...args));
+    configureBroadcasts(true);
     let finish!: (value: unknown) => void;
     deps.decidePlan = vi.fn(() => new Promise(resolve => { finish = resolve; })) as typeof deps.decidePlan;
-    await send({ mentions: { all: true, botIds: [] } }); await flush();
-    expect(fixture.handle.mock.calls.find(([route, method]) => route.endsWith('/messages') && method === 'POST')?.[2].mentionsAll).toBe(true);
+    await send({ mentions: { all: false, allBots: true, botIds: [] } }); await flush();
+    expect(fixture.handle.mock.calls.find(([route, method]) => route.endsWith('/messages') && method === 'POST')?.[2])
+      .toMatchObject({ mentionsAll: true, mentionAudience: 'bots', mentions: [botId, secondBotId] });
     await service.stopRound(roomId);
     expect(fixture.handle.mock.calls.some(([route]) => route.endsWith('/cancel-planning'))).toBe(true);
     finish({ needsPlan: true, steps }); await flush();expect(planPosts()).toHaveLength(0);

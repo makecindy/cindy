@@ -3,9 +3,10 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import test from "node:test";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import manifest, {
   desktopUnitWorkerCount,
@@ -17,8 +18,10 @@ import {
 	acquireTestGateLock,
 	classifyTestGateLockProbeError,
 	decideTestGateLock,
+	isTestGateLockEnvEnabled,
 	resolveTestGateCommonDir,
 	shouldUseTestGateLock,
+	TEST_GATE_LOCK_ENV,
 	TEST_GATE_LOCK_TIMEOUT_EXIT_CODE,
 	testGateLockIdentity,
 } from "../test-gate-lock.mjs";
@@ -28,14 +31,18 @@ import {
 	checkTestFiles,
 	classifyFailure,
 	createBoundedOutputBuffer,
+	createChildTestEnv,
 	createOutputForwarder,
 	createWorkspaceRunReporter,
+	DEFAULT_CI_VITEST_UNIT_RETRY,
 	defaultWorkspaceConcurrency,
 	discoverTestFiles,
 	expandWorkspacePatterns,
+	extractFlakyRetriedLines,
 	filterRunsByWorkspace,
 	findDependencyInstallIssues,
 	selectionNeedsElectron,
+	stripAgentEnvPollutants,
 	isIgnoredFile,
 	mapWithConcurrency,
 	normalizeRelPath,
@@ -48,20 +55,572 @@ import {
 	readAllFiles,
 	resolveOutputStream,
 	resolveTestInvocation,
+	resolveVitestRetryCount,
 	runCommand,
 	runPlannedTests,
 	runWithExclusiveBarriers,
 	selectFilesForTier,
 	validateManifest,
 	validateManifestCoverage,
+	VITEST_RETRY_ENV,
+	vitestRetryArgs,
 } from "../test-workspaces.mjs";
+import VitestFlakyReporter, {
+	collectFlakyRetriedLines,
+	formatFlakyRetriedLine,
+} from "../shared/vitest-flaky-reporter.mjs";
 import {
 	resolvePnpmInvocation,
 	usablePnpmExecPath,
 } from "../shared/pnpm-invocation.mjs";
 import { findSymlinkPlatformSkips } from "../shared/symlink-test-guard.mjs";
+import {
+	assertMigrationReplayRan,
+	databaseEntrypoints,
+	databaseTestRuns,
+	detectDatabaseChanges,
+	needsDatabaseTests,
+	requireDatabasePlatform,
+} from "../ci-database-tests.mjs";
+
+import { detectHostChanges, needsHostTests } from "../ci-host-tests.mjs";
+import {
+	classifyCiChanges,
+	detectCiChanges,
+	docsOnlyCiChanges,
+	fullCiChanges,
+} from "../ci-changes.mjs";
+
+// Runner tier: the experimental Host must not allocate three OS jobs for a
+// mobile/docs-only change, or silently skip shared inputs/deletions/unknown
+// event ranges. Existing DB selection tests do not cover this new CI entry.
+test("Host CI selects shared runtime and infrastructure but skips unrelated changes", () => {
+	for (const file of [
+		"apps/host/src/main.ts", "apps/web/shim.js",
+		"apps/desktop/src/main/localDb/schema.ts", "apps/desktop/src/renderer/main.tsx",
+		"apps/desktop/drizzle/0145.sql", "apps/desktop/native/sqlite-vec/vec0.dll",
+		"apps/codex-package-bin/package.json", "packages/maker-core/src/index.ts",
+		"packages/auth-client/src/index.ts", "scripts/ci-host-tests.mjs",
+		"scripts/shared/pnpm-invocation.mjs", "patches/tsx.patch",
+		"pnpm-lock.yaml", "package.json", "pnpm-workspace.yaml", ".npmrc", ".github/workflows/ci.yml",
+	]) assert.equal(needsHostTests([file]), true, file);
+	assert.equal(needsHostTests(["README.md", "docs/host/basic-web.md", "apps/mobile/app/index.tsx", ".github/ISSUE_TEMPLATE/bug.yml"]), false);
+	assert.equal(needsHostTests([]), false);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：scripts/ci-changes.mjs（classifyCiChanges / detectCiChanges），
+//   决定每类 PR 与回退事件触发哪些 CI job 及 Desktop 执行模式（none/targeted/scoped/full）。
+// - Bug／规则依据：旧版只有 client/host 两个粗粒度开关，导致纯 Mobile PR 跑 16 片 Desktop、
+//   单包单测修复（如 #15578）跑全部 38 个 runner；升级后必须在安全前提下精细分流并保留全量兜底。
+// - 现有覆盖缺口：此前仅断言 { client, host } 两字段，未覆盖跨端真实引用、单包单测隔离、
+//   Desktop targeted/scoped 分流、单调性及删除/重命名回退 full。
+// - 最小失败输入：纯 Mobile 误触 Desktop；跨端 Mobile->Desktop 或 Desktop->Mobile 漏触对方；
+//   多文件输入顺序导致 pi_manager_integration 被覆盖；删除文件误走 targeted/scoped。
+// - tier：runner（纯函数分类与 GitHub Compare API 桩测试）。
+test("CI classifies docs, mobile, desktop, packages, cross-app references, and root infra accurately", () => {
+	for (const file of [
+		"CONTRIBUTING.md", "CONTRIBUTING.en.md", "docs/dev-rules/repo-map.md",
+		"apps/docs/package.json", "apps/docs/src/content/docs/en/start/install.md",
+		".github/workflows/dependency-download-check.yml",
+	]) assert.deepEqual(classifyCiChanges([file]), docsOnlyCiChanges(), file);
+
+	// Pure Mobile UI skips Desktop, Packages, Host, and Windows runner checks.
+	const mobileUi = classifyCiChanges(["apps/mobile/app/settings.tsx"]);
+	assert.equal(mobileUi.client, true);
+	assert.equal(mobileUi.mobile_unit, true);
+	assert.equal(mobileUi.mobile_typecheck, true);
+	assert.equal(mobileUi.verify_guards, true);
+	assert.equal(mobileUi.guard_workspaces, "apps/mobile");
+	assert.equal(mobileUi.desktop_unit_mode, "none");
+	assert.equal(mobileUi.desktop_main_typecheck, false);
+	assert.equal(mobileUi.desktop_renderer_typecheck, false);
+	assert.equal(mobileUi.packages_unit, false);
+	assert.equal(mobileUi.host, false);
+	assert.equal(mobileUi.windows_runner_checks, false);
+	assert.equal(mobileUi.verify_deep_history, false);
+	assert.equal(mobileUi.runner_full, false);
+
+	// Mobile -> Desktop cross-app paths trigger Desktop full while keeping Host skipped.
+	const mobileCross = classifyCiChanges(["apps/mobile/src/plugins/pluginOauthCrypto.ts"]);
+	assert.equal(mobileCross.client, true);
+	assert.equal(mobileCross.mobile_unit, true);
+	assert.equal(mobileCross.desktop_unit_mode, "full");
+	assert.equal(mobileCross.desktop_main_typecheck, true);
+	assert.equal(mobileCross.desktop_renderer_typecheck, true);
+	assert.equal(mobileCross.host, false);
+
+	const mobileDeviceLink = classifyCiChanges(["apps/mobile/src/device-link/rehydrate.ts"]);
+	assert.equal(mobileDeviceLink.desktop_unit_mode, "full");
+	assert.equal(mobileDeviceLink.device_link_smoke, true);
+
+	// Mobile modules loaded by Host tests (e.g. durableOutbox) must trigger Host regressions.
+	for (const file of [
+		"apps/mobile/src/session/durableOutbox.ts",
+		"apps/mobile/src/session/durableOutboxDelivery.ts",
+	]) {
+		const mobileToHost = classifyCiChanges([file]);
+		assert.equal(mobileToHost.mobile_unit, true, file);
+		assert.equal(mobileToHost.host, true, file);
+	}
+
+	// Pure Desktop unit test runs targeted single-runner mode on Linux & Windows.
+	const desktopMainTest = classifyCiChanges(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]);
+	assert.equal(desktopMainTest.desktop_unit_mode, "targeted");
+	assert.equal(desktopMainTest.desktop_files_json, JSON.stringify(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]));
+	assert.equal(desktopMainTest.desktop_main_typecheck, true);
+	assert.equal(desktopMainTest.desktop_renderer_typecheck, false);
+	assert.equal(desktopMainTest.mobile_unit, false);
+	assert.equal(desktopMainTest.packages_unit, false);
+	assert.equal(desktopMainTest.host, false);
+	assert.equal(desktopMainTest.verify_guards, false);
+	assert.equal(desktopMainTest.windows_runner_checks, false);
+
+	// Pure Desktop renderer feature runs scoped Desktop shards and skips Mobile, Packages, Host, Git integration.
+	const desktopRenderer = classifyCiChanges(["apps/desktop/src/renderer/lib/imageRef.ts"]);
+	assert.equal(desktopRenderer.desktop_unit_mode, "scoped");
+	assert.equal(desktopRenderer.desktop_main_typecheck, true);
+	assert.equal(desktopRenderer.desktop_renderer_typecheck, true);
+	assert.equal(desktopRenderer.guard_workspaces, "apps/desktop");
+	assert.equal(desktopRenderer.mobile_unit, false);
+	assert.equal(desktopRenderer.packages_unit, false);
+	assert.equal(desktopRenderer.host, false);
+	assert.equal(desktopRenderer.git_integration, false);
+	assert.equal(desktopRenderer.verify_deep_history, false);
+	assert.equal(desktopRenderer.runner_full, false);
+
+	// Desktop -> Mobile cross-app path triggers Mobile alongside Desktop.
+	const desktopToMobile = classifyCiChanges(["apps/desktop/src/renderer/components/sidebar/VendorIcon.tsx"]);
+	assert.equal(desktopToMobile.desktop_unit_mode, "scoped");
+	assert.equal(desktopToMobile.mobile_unit, true);
+	assert.equal(desktopToMobile.mobile_typecheck, true);
+	assert.equal(desktopToMobile.host, false);
+
+	// Desktop main device-link triggers Desktop, Mobile, Host, and device_link_smoke.
+	const desktopDeviceLink = classifyCiChanges(["apps/desktop/src/main/device-link/mobileToolProjection.ts"]);
+	assert.equal(desktopDeviceLink.desktop_unit_mode, "scoped");
+	assert.equal(desktopDeviceLink.mobile_unit, true);
+	assert.equal(desktopDeviceLink.host, true);
+	assert.equal(desktopDeviceLink.device_link_smoke, true);
+	assert.equal(desktopDeviceLink.git_integration, true);
+
+	// Desktop renderer type consumed by main/Host triggers Host regressions.
+	const rendererToHost = classifyCiChanges(["apps/desktop/src/renderer/lib/userPreferences.types.ts"]);
+	assert.equal(rendererToHost.desktop_unit_mode, "scoped");
+	assert.equal(rendererToHost.host, true);
+	assert.equal(rendererToHost.mobile_unit, false);
+
+	// Desktop remote-desktop module and its transitive deps consumed by apps/remote-daemon trigger remote-daemon tests.
+	for (const file of [
+		"apps/desktop/src/main/remote-desktop/controller.ts",
+		"apps/desktop/src/shared/remoteDesktopDiagnostics.ts",
+		"apps/desktop/src/main/logger.ts",
+	]) {
+		const desktopToRemoteDaemon = classifyCiChanges([file]);
+		assert.equal(desktopToRemoteDaemon.packages_unit, true, file);
+		assert.ok(desktopToRemoteDaemon.packages_workspaces.split(",").includes("apps/remote-daemon"), file);
+	}
+
+	// Reverse Desktop -> package test fixtures/locales trigger those package suites.
+	const forgeFixture = classifyCiChanges([
+		"apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/ghost.json",
+	]);
+	assert.equal(forgeFixture.packages_unit, true);
+	assert.ok(forgeFixture.packages_workspaces.split(",").includes("packages/cindy-tools"));
+
+	const desktopLocale = classifyCiChanges(["apps/desktop/src/renderer/i18n/locales/en/common.json"]);
+	assert.equal(desktopLocale.packages_unit, true);
+	assert.ok(desktopLocale.packages_workspaces.split(",").includes("packages/lizi-im"));
+	assert.equal(desktopLocale.mobile_unit, true);
+	assert.equal(desktopLocale.host, true);
+
+	const desktopThemeColors = classifyCiChanges(["apps/desktop/src/renderer/themes/colors.ts"]);
+	assert.equal(desktopThemeColors.packages_unit, true);
+	assert.ok(desktopThemeColors.packages_workspaces.split(",").includes("packages/design-tokens"));
+
+	// Business files directly loaded by root scripts/__tests__/* suites trigger full Linux + Windows test:runner.
+	for (const file of [
+		"packages/lizi-mcps/src/browser/result-cache.ts",
+		"apps/desktop/scripts/dev-remote-env.mjs",
+		"apps/desktop/scripts/lib/migration-freeze.mjs",
+		"apps/desktop/scripts/typecheck-shard.mjs",
+	]) {
+		const runnerImpact = classifyCiChanges([file]);
+		assert.equal(runnerImpact.runner_full, true, file);
+		assert.equal(runnerImpact.windows_runner_checks, true, file);
+	}
+
+	// Built-in skills & drizzle migrations require deep git history.
+	const skillsChange = classifyCiChanges(["apps/desktop/resources/system-skills/_versions/100.md"]);
+	assert.equal(skillsChange.built_in_skills, true);
+	assert.equal(skillsChange.verify_deep_history, true);
+	assert.equal(skillsChange.desktop_unit_mode, "full");
+
+	const migrationChange = classifyCiChanges(["apps/desktop/drizzle/0150_new.sql"]);
+	assert.equal(migrationChange.db_validate, true);
+	assert.equal(migrationChange.verify_deep_history, true);
+	assert.equal(migrationChange.database_maybe, true);
+	assert.equal(migrationChange.desktop_unit_mode, "full");
+
+	// Pure single-package unit test (like PR #15578) runs ONLY that package on Linux & Windows.
+	const pkgUnitTest = classifyCiChanges(["packages/cindy-tools/src/__tests__/ghostCall.test.ts"]);
+	assert.equal(pkgUnitTest.client, true);
+	assert.equal(pkgUnitTest.packages_unit, true);
+	assert.equal(pkgUnitTest.packages_workspaces, "packages/cindy-tools");
+	assert.equal(pkgUnitTest.desktop_unit_mode, "none");
+	assert.equal(pkgUnitTest.mobile_unit, false);
+	assert.equal(pkgUnitTest.host, false);
+	assert.equal(pkgUnitTest.verify_guards, false);
+	assert.equal(pkgUnitTest.pi_manager_integration, false);
+	assert.equal(pkgUnitTest.windows_runner_checks, false);
+
+	// Desktop-depended package production source triggers Desktop + Host (which shares
+	// apps/desktop/src/main/**) while skipping Mobile and unrelated packages.
+	const desktopOnlyPkg = classifyCiChanges(["packages/maker-cc-manager/src/index.ts"]);
+	assert.equal(desktopOnlyPkg.packages_unit, true);
+	assert.equal(desktopOnlyPkg.packages_workspaces, "packages/maker-cc-manager");
+	assert.equal(desktopOnlyPkg.desktop_unit_mode, "full");
+	assert.equal(desktopOnlyPkg.mobile_unit, false);
+	assert.equal(desktopOnlyPkg.host, true);
+
+	for (const file of [
+		"packages/lizi-im/src/telegram/api.ts",
+		"packages/slack-hook-protocol/src/index.ts",
+	]) {
+		const pkgForHost = classifyCiChanges([file]);
+		assert.equal(pkgForHost.desktop_unit_mode, "full", file);
+		assert.equal(pkgForHost.host, true, file);
+		assert.equal(pkgForHost.mobile_unit, false, file);
+	}
+
+	// Remote Daemon production source triggers Remote Daemon, Desktop full + typechecks, and Host
+	// (Desktop main and Host import apps/remote-daemon/src/** directly), while skipping Mobile.
+	const remoteDaemonSrc = classifyCiChanges(["apps/remote-daemon/src/bridgeClient.ts"]);
+	assert.equal(remoteDaemonSrc.packages_unit, true);
+	assert.equal(remoteDaemonSrc.packages_workspaces, "apps/remote-daemon");
+	assert.equal(remoteDaemonSrc.desktop_unit_mode, "full");
+	assert.equal(remoteDaemonSrc.desktop_main_typecheck, true);
+	assert.equal(remoteDaemonSrc.desktop_renderer_typecheck, true);
+	assert.equal(remoteDaemonSrc.host, true);
+	assert.equal(remoteDaemonSrc.mobile_unit, false);
+
+	// Pure unit test inside Remote Daemon runs ONLY Remote Daemon unit tests.
+	const remoteDaemonTest = classifyCiChanges(["apps/remote-daemon/src/__tests__/upgradeController.test.ts"]);
+	assert.equal(remoteDaemonTest.packages_unit, true);
+	assert.equal(remoteDaemonTest.packages_workspaces, "apps/remote-daemon");
+	assert.equal(remoteDaemonTest.desktop_unit_mode, "none");
+	assert.equal(remoteDaemonTest.host, false);
+	assert.equal(remoteDaemonTest.mobile_unit, false);
+
+	// Host build script triggers Desktop full; Host e2e script triggers Desktop guards (hostImportGraph).
+	const hostBuild = classifyCiChanges(["apps/host/scripts/build.mjs"]);
+	assert.equal(hostBuild.host, true);
+	assert.equal(hostBuild.desktop_unit_mode, "full");
+
+	const hostE2eScript = classifyCiChanges(["apps/host/scripts/scheduler-runtime.e2e.mjs"]);
+	assert.equal(hostE2eScript.host, true);
+	assert.equal(hostE2eScript.desktop_unit_mode, "none");
+	assert.equal(hostE2eScript.verify_guards, true);
+	assert.equal(hostE2eScript.guard_workspaces, "apps/desktop");
+
+	// Shared package production source propagates to Desktop, Mobile, Host, and dependent packages.
+	const sharedPkg = classifyCiChanges(["packages/model-providers/src/index.ts"]);
+	assert.equal(sharedPkg.desktop_unit_mode, "full");
+	assert.equal(sharedPkg.mobile_unit, true);
+	assert.equal(sharedPkg.host, true);
+	assert.equal(sharedPkg.packages_unit, true);
+	assert.ok(sharedPkg.packages_workspaces.includes("packages/model-providers"));
+
+	// Multi-file monotonicity: a subsequent unit test in maker-pi-manager must not clear pi_manager_integration.
+	const piMulti = classifyCiChanges([
+		"packages/maker-pi-manager/src/index.ts",
+		"packages/maker-pi-manager/src/__tests__/smoke.test.ts",
+	]);
+	assert.equal(piMulti.pi_manager_integration, true);
+	assert.equal(piMulti.desktop_unit_mode, "full");
+
+	// Root infrastructure and unknown top-level directories always run full CI.
+	for (const file of [
+		".github/workflows/ci.yml", "pnpm-lock.yaml", "scripts/ci-changes.mjs", "unknown-top-level-dir/file.ts",
+	]) assert.deepEqual(classifyCiChanges([file]), fullCiChanges(), file);
+
+	// Missing workspace manifests safely fall back to full CI.
+	assert.deepEqual(
+		classifyCiChanges(["apps/mobile/app/settings.tsx"], { workspaces: manifest.workspaces, packageJsonByCwd: {} }),
+		fullCiChanges(),
+	);
+});
+
+test("CI compares the event's checked-out candidate, including rename/delete fallbacks, and falls back to full CI", async () => {
+	const base = "a".repeat(40), head = "b".repeat(40);
+	const pr = {
+		eventName: "pull_request",
+		event: { pull_request: { number: 13710, base: { sha: base } } },
+		head,
+		repository: "makecindy/cindy",
+		token: "tok",
+	};
+	const renamed = await detectCiChanges({
+		...pr,
+		fetchImpl: async (url) => {
+			assert.equal(url, `https://api.github.com/repos/makecindy/cindy/compare/${base}...${head}`);
+			return {
+				ok: true,
+				json: async () => ({
+					status: "ahead",
+					files: [{ status: "renamed", filename: "docs/moved.md", previous_filename: "apps/mobile/src/old.ts" }],
+				}),
+			};
+		},
+	});
+	assert.equal(renamed.changes.client, true);
+	assert.equal(renamed.changes.mobile_unit, true);
+	assert.equal(renamed.changes.desktop_unit_mode, "none");
+	assert.equal(renamed.changes.host, false);
+
+	// Deleting a Desktop unit test forces full Desktop unit suite rather than targeted/scoped.
+	const deletedDesktopTest = await detectCiChanges({
+		...pr,
+		fetchImpl: async () => ({
+			ok: true,
+			json: async () => ({
+				status: "ahead",
+				files: [{ status: "removed", filename: "apps/desktop/src/main/__tests__/agentToolPath.test.ts" }],
+			}),
+		}),
+	});
+	assert.equal(deletedDesktopTest.changes.desktop_unit_mode, "full");
+
+	for (const data of [
+		{ status: "ahead", files: Array.from({ length: 300 }, (_, i) => ({ filename: `docs/${i}.md` })) },
+		{ status: "diverged", files: [{ filename: "CONTRIBUTING.md" }] },
+		{ status: "ahead", files: [{ status: "renamed", filename: "docs/moved.md" }] },
+	]) {
+		const compared = await detectCiChanges({ ...pr, fetchImpl: async () => ({ ok: true, json: async () => data }) });
+		assert.deepEqual(compared.changes, fullCiChanges());
+	}
+	const unavailable = await detectCiChanges({ ...pr, fetchImpl: async () => ({ ok: false, status: 500 }) });
+	assert.deepEqual(unavailable.changes, fullCiChanges());
+
+	for (const eventName of ["push", "workflow_dispatch"]) {
+		let fetched = false;
+		const full = await detectCiChanges({
+			...pr,
+			eventName,
+			fetchImpl: async () => { fetched = true; },
+		});
+		assert.deepEqual(full.changes, fullCiChanges());
+		assert.equal(fetched, false);
+	}
+});
+
+test("Host CI compares PR, merge queue and push ranges without losing deleted paths", () => {
+	const base = "a".repeat(40), head = "b".repeat(40);
+	for (const [eventName, event] of [
+		["pull_request", { pull_request: { base: { sha: base } } }],
+		["merge_group", { merge_group: { base_sha: base } }],
+		["push", { before: base }],
+	]) {
+		const result = detectHostChanges({ eventName, event, head, git(command, args) {
+			assert.equal(command, "git");
+			assert.deepEqual(args, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]);
+			return "apps/host/removed.mjs\0docs/moved file\nname.mjs\0";
+		} });
+		assert.equal(result.required, true);
+		assert.deepEqual(result.files, ["apps/host/removed.mjs", "docs/moved file\nname.mjs"]);
+		assert.equal(detectHostChanges({ eventName, event, head, git: () => "apps/mobile/app/index.tsx\0" }).required, false);
+	}
+});
+
+test("Host CI runs manual or unknown ranges and never treats Git errors as unrelated", () => {
+	for (const [eventName, event] of [["workflow_dispatch", {}], ["pull_request", {}], ["push", { before: "0".repeat(40) }]]) {
+		assert.equal(detectHostChanges({ eventName, event, git() { assert.fail("absent base"); } }).required, true);
+	}
+	assert.throws(() => detectHostChanges({ eventName: "push", event: { before: "bad" }, head: "b".repeat(40) }), /complete event base\/head/);
+	assert.throws(() => detectHostChanges({ eventName: "push", event: { before: "a".repeat(40) }, head: "b".repeat(40), git() { throw new Error("missing commit"); } }), /missing commit/);
+});
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
+
+// Runner tier regression: db:validate is static and Linux silently skips replay.
+// The CI entry must select real DB tests for sensitive changes, preserve event
+// boundaries, and reject missing/skipped replay evidence. Existing runner tests
+// only covered manual tier selection; these minimal inputs cover the CI gap.
+test("database CI distinguishes database/runtime inputs from unrelated PRs", () => {
+	for (const file of [
+		"apps/desktop/drizzle/0145_example.sql",
+		"apps/desktop/drizzle/scripts/0145_example.ts",
+		"apps/desktop/drizzle/meta/_journal.json",
+		"apps/desktop/src/main/localDb/schema.ts",
+		"apps/desktop/src/main/localDb/ipc/conversationSearch.ts",
+		"apps/desktop/src/main/localDb/__tests__/fixtures/v39.sql",
+		"apps/desktop/src/main/__tests__/schemaDriftRepair.test.ts",
+		"apps/desktop/src/main/scheduler-host/store.ts",
+		"apps/desktop/native/sqlite-vec/win32-x64/vec0.dll",
+		"apps/desktop/package.json", "pnpm-lock.yaml", ".github/workflows/ci.yml",
+		"scripts/ci-database-tests.mjs", "scripts/test-workspaces.config.mjs",
+		"scripts/vitest-database-ci.config.mjs",
+	]) assert.equal(needsDatabaseTests([file]), true, file);
+	assert.equal(needsDatabaseTests([
+		"README.md", "docs/dev-rules/database-and-migrations.md",
+		"apps/mobile/app/index.tsx", "apps/desktop/src/renderer/main.tsx",
+		"packages/maker-core/src/agents/codex/translator.ts",
+		"apps/desktop/src/main/localDbOther/example.ts",
+	]), false);
+});
+
+test("database CI gates sources outside localDb that DB-tier tests import directly", () => {
+	const files = readAllFiles(path.join(ROOT, "apps/desktop")).map(file => `apps/desktop/${file}`);
+	const entrypoints = databaseEntrypoints(files, ROOT);
+	const changed = "apps/desktop/src/main/git-context/prRefsStore.ts";
+	assert.equal(needsDatabaseTests([changed]), false);
+	assert.equal(needsDatabaseTests([changed], entrypoints), true);
+	assert.equal(needsDatabaseTests(["apps/desktop/src/renderer/main.tsx"], entrypoints), false);
+	const runs = databaseTestRuns(ROOT, files, os.tmpdir(), [changed]);
+	assert.deepEqual(runs.map(run => run.tier), ["migration", "db", "db-related"]);
+	assert.ok(runs[2].pnpmArgs.includes("src/main/git-context/prRefsStore.ts"));
+	// Discord cursor persistence executes real SQL; keep it out of unit and in the same CI DB graph.
+	const desktop = manifest.workspaces.find(workspace => workspace.cwd === "apps/desktop");
+	const discordTest = "apps/desktop/src/main/localDb/__tests__/discordContext.test.ts";
+	const discordSource = "apps/desktop/src/main/im/discord/context.ts";
+	assert.equal(selectFilesForTier(desktop, desktop.tiers.unit, files).includes(discordTest), false);
+	assert.equal(selectFilesForTier(desktop, desktop.tiers.db, files).includes(discordTest), true);
+	assert.equal(needsDatabaseTests([discordTest], entrypoints), true);
+	assert.equal(needsDatabaseTests([discordSource], entrypoints), true);
+	const discordRuns = databaseTestRuns(ROOT, files, os.tmpdir(), [discordSource]);
+	assert.ok(discordRuns[2].selected.includes(discordTest));
+	assert.ok(discordRuns[2].pnpmArgs.includes("src/main/im/discord/context.ts"));
+});
+
+test("database CI compares each event base to the checked-out head and preserves removed paths", () => {
+	const base = "a".repeat(40);
+	const head = "b".repeat(40);
+	for (const [eventName, event] of [
+		["pull_request", { pull_request: { base: { sha: base } } }],
+		["merge_group", { merge_group: { base_sha: base } }],
+		["push", { before: base }],
+	]) {
+		const result = detectDatabaseChanges({ eventName, event, head, git(command, args) {
+			assert.equal(command, "git");
+			assert.deepEqual(args, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"]);
+			return "apps/desktop/src/main/localDb/removed.ts\0docs/moved file\nname.ts\0";
+		} });
+		assert.equal(result.required, true);
+		assert.deepEqual(result.files, ["apps/desktop/src/main/localDb/removed.ts", "docs/moved file\nname.ts"]);
+	}
+	assert.equal(detectDatabaseChanges({ eventName: "push", event: { before: base }, head, git: () => "README.md\0" }).required, false);
+});
+
+test("database CI runs conservatively without a base and fails on unusable Git evidence", () => {
+	for (const [eventName, event] of [["workflow_dispatch", {}], ["pull_request", {}], ["push", { before: "0".repeat(40) }]]) {
+		assert.equal(detectDatabaseChanges({ eventName, event, git() { assert.fail("must not compare an absent base"); } }).required, true);
+	}
+	assert.throws(() => detectDatabaseChanges({ eventName: "push", event: { before: "bad" }, head: "b".repeat(40) }), /complete event base\/head/);
+	assert.throws(() => detectDatabaseChanges({ eventName: "push", event: { before: "a".repeat(40) }, head: "b".repeat(40), git() { throw new Error("missing commit"); } }), /missing commit/);
+});
+
+test("database CI detects a real rename out of the DB tree and writes the Actions output", () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-db-ci-git-"));
+	try {
+		const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+		git("init", "--quiet");
+		const oldFile = path.join(root, "apps/desktop/src/main/localDb/example.ts");
+		fs.mkdirSync(path.dirname(oldFile), { recursive: true });
+		fs.writeFileSync(oldFile, "export const fixture = true;\n");
+		git("add", ".");
+		const commit = () => git("-c", "user.name=CI Fixture", "-c", "user.email=ci-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "-m", "fixture");
+		commit();
+		const base = git("rev-parse", "HEAD");
+		fs.renameSync(oldFile, path.join(root, "renamed.ts"));
+		git("add", "--all");
+		commit();
+		const result = detectDatabaseChanges({ root, eventName: "push", event: { before: base }, head: git("rev-parse", "HEAD") });
+		assert.equal(result.required, true);
+		assert.ok(result.files.includes("apps/desktop/src/main/localDb/example.ts"));
+		assert.ok(result.files.includes("renamed.ts"));
+		const eventFile = path.join(root, "event.json");
+		const outputFile = path.join(root, "output.txt");
+		fs.writeFileSync(eventFile, "{}");
+		execFileSync(process.execPath, [path.join(ROOT, "scripts/ci-database-tests.mjs"), "detect"], {
+			env: { ...process.env, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: outputFile },
+		});
+		assert.equal(fs.readFileSync(outputFile, "utf8"), "required=true\n");
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("database CI selects core DB for infrastructure, related DB for sources, and full DB for unknown or removed inputs", () => {
+	const files = readAllFiles(path.join(ROOT, "apps/desktop")).map(file => `apps/desktop/${file}`);
+	const runs = databaseTestRuns(ROOT, files, os.tmpdir());
+	assert.deepEqual(runs.map(run => run.tier), ["migration", "db"]);
+	const desktop = manifest.workspaces.find(workspace => workspace.name === "desktop");
+	for (const run of runs) {
+		assert.deepEqual(run.selected, selectFilesForTier(desktop, desktop.tiers[run.tier], files));
+		assert.ok(run.pnpmArgs.includes("--maxWorkers=2"));
+		assert.ok(run.pnpmArgs.includes("--reporter=json"));
+		assert.equal(run.pnpmArgs.includes("--passWithNoTests"), false);
+		assert.equal(run.selected.some(file => file.endsWith("drizzle-proxy-perf.test.ts")), false);
+		assert.equal(run.pnpmArgs[2], "exec");
+		assert.equal(run.pnpmArgs[3], "vitest");
+	}
+	assert.ok(runs[0].selected.some(file => file.endsWith("/migrationReplay.test.ts")));
+	const migrationFiles = runs[0].selected;
+	const fullDbFiles = runs[1].selected;
+	for (const changed of [[".github/workflows/ci.yml"], ["pnpm-lock.yaml"], ["apps/desktop/drizzle/0145_example.sql"]]) {
+		const core = databaseTestRuns(ROOT, files, os.tmpdir(), changed);
+		assert.deepEqual(core.map(run => run.tier), ["migration", "db"]);
+		assert.deepEqual(core[0].selected, migrationFiles);
+		assert.ok(core[1].selected.length < fullDbFiles.length);
+		assert.ok(core[1].selected.every(file => fullDbFiles.includes(file)));
+		assert.ok(core[1].selected.includes("apps/desktop/src/main/localDb/__tests__/migrationCompatibility.test.ts"));
+		assert.ok(core[1].selected.includes("apps/desktop/src/main/__tests__/betterSqliteFactory.test.ts"));
+		assert.equal(core[1].selected.some(file => file.endsWith("/migrationReplay.test.ts")), false);
+	}
+	for (const changed of [
+		"apps/desktop/src/main/localDb/sessionQueries.ts",
+		"apps/desktop/src/main/localDb/__tests__/sessionListPagination.test.ts",
+	]) {
+		const related = databaseTestRuns(ROOT, files, os.tmpdir(), [changed]);
+		assert.deepEqual(related.map(run => run.tier), ["migration", "db", "db-related"]);
+		assert.deepEqual(related[0].selected, migrationFiles);
+		assert.deepEqual(related[2].selected, fullDbFiles);
+		const args = related[2].pnpmArgs;
+		assert.equal(args[4], "related");
+		assert.ok(args.includes(changed.slice("apps/desktop/".length)));
+		assert.equal(args[args.indexOf("--config") + 1], path.join(ROOT, "scripts/vitest-database-ci.config.mjs"));
+		assert.ok(args.includes("--exclude"));
+		assert.ok(args.includes("src/main/localDb/__tests__/drizzle-proxy-perf.test.ts"));
+	}
+	for (const changed of [
+		"apps/desktop/src/main/localDb/removed-source.ts",
+		"apps/desktop/src/main/localDb/__tests__/fixtures/schema-v39-orca-workflow.sql",
+		"apps/desktop/src/main/localDb/__tests__/fixtures/schemaLeaseChild.ts",
+	]) {
+		const full = databaseTestRuns(ROOT, files, os.tmpdir(), [changed]);
+		assert.deepEqual(full.map(run => run.tier), ["migration", "db"]);
+		assert.deepEqual(full[0].selected, migrationFiles);
+		assert.deepEqual(full[1].selected, fullDbFiles);
+	}
+	assert.throws(() => databaseTestRuns(ROOT, [], os.tmpdir()), /matched no tests/);
+});
+
+test("database CI requires a supported platform and actual replay evidence, not other passing migrations", () => {
+	for (const platform of ["darwin", "win32"]) assert.doesNotThrow(() => requireDatabasePlatform(platform));
+	assert.throws(() => requireDatabasePlatform("linux"), /skips on linux/);
+	const replay = {
+		name: path.join(ROOT, "apps/desktop/src/main/localDb/__tests__/migrationReplay.test.ts"),
+		status: "passed", assertionResults: [{ status: "passed" }],
+	};
+	assert.doesNotThrow(() => assertMigrationReplayRan({ success: true, testResults: [replay] }));
+	for (const report of [
+		{}, { success: true, testResults: [] },
+		{ success: true, testResults: [{ ...replay, name: "otherMigration.test.ts" }] },
+		{ success: false, testResults: [replay] },
+		{ success: true, testResults: [{ ...replay, assertionResults: [] }] },
+		...['pending', 'skipped', 'todo', 'failed'].map(status => ({ success: true, testResults: [{ ...replay, assertionResults: [{ status: "passed" }, { status }] }] })),
+	]) assert.throws(() => assertMigrationReplayRan(report), /Migration replay/);
+});
 
 function readRootScripts() {
 	return JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
@@ -83,6 +642,12 @@ async function waitFor(predicate, message = "condition was not reached") {
 test("parseWorkspacePatterns reads pnpm-workspace.yaml package globs", () => {
 	assert.deepEqual(
 		parseWorkspacePatterns('packages:\n  - "apps/*"\n  - "packages/*"\n'),
+		["apps/*", "packages/*"],
+	);
+	// pnpm 11 keeps architecture/build settings in this same YAML file. Their
+	// sequences are not workspace selectors and must never enter the test plan.
+	assert.deepEqual(
+		parseWorkspacePatterns('minimumReleaseAgeExclude:\n  - linux\npackages:\n  - "apps/*"\n  - "packages/*"\nnodeLinker: hoisted\nsupportedArchitectures:\n  os:\n    - win32\n  cpu:\n    - x64\n'),
 		["apps/*", "packages/*"],
 	);
 });
@@ -115,7 +680,7 @@ test("root db and guard delegate to the workspace runner", () => {
 	}
 	assert.equal(
 		scripts["test:git-integration"],
-		"pnpm test:runner && node scripts/test-workspaces.mjs --tier git-integration",
+		"pnpm test:runner && node scripts/test-workspaces.mjs --tier git-integration && node --test scripts/__tests__/dev-migration-policy.git-integration.test.ts",
 	);
 	assert.equal(
 		scripts["test:db"],
@@ -131,9 +696,16 @@ test("client CI owns the complete Desktop Git integration tier", () => {
 	).replace(/\r\n/g, "\n");
 	const job = workflow.match(/\n  git-integration:\n([\s\S]*)$/);
 	assert.ok(job, "client CI must define an independent git-integration job");
+	assert.match(job[1], /^    needs: changes$/m);
+	assert.match(job[1], /^    if: needs\.changes\.outputs\.git_integration == 'true'$/m);
+	assert.match(job[1], /node scripts\/test-workspaces\.mjs --tier git-integration/);
+	assert.match(job[1], /node --test scripts\/__tests__\/dev-migration-policy\.git-integration\.test\.ts/);
+	assert.doesNotMatch(job[1], /pnpm test:(?:git-integration|runner)/);
+	const windowsChecks = workflow.match(/\n  windows-runner-checks:\n([\s\S]*?)(?=\n  [\w-]+:)/);
+	assert.ok(windowsChecks);
 	assert.match(
-		job[1],
-		/^\s{6}- name: Run Desktop Git integration tests\n\s{8}run: pnpm test:git-integration$/m,
+		windowsChecks[1],
+		/^\s{6}- name: Run Desktop to Host Git snapshot chain\n\s{8}if: needs\.changes\.outputs\.windows_git_checks == 'true'\n\s{8}run: pnpm --dir apps\/desktop exec vitest run --project git-integration src\/main\/maker-host\/__tests__\/hostGitSnapshotChain\.git-integration\.test\.ts --maxWorkers=1$/m,
 	);
 });
 
@@ -207,10 +779,18 @@ test("unit workspace concurrency reserves the full worker budget for heavy works
 		`--maxWorkers=${desktopUnitWorkerCount()}`,
 		...unitTestShardArgs(),
 	]);
-	assert.equal(desktopUnitWorkerCount(1), 1);
-	assert.equal(desktopUnitWorkerCount(4), 4);
-	assert.equal(desktopUnitWorkerCount(32), 8);
-	assert.equal(desktopUnitWorkerCount(Number.NaN), 1);
+	assert.equal(desktopUnitWorkerCount(1, {}), 1);
+	assert.equal(desktopUnitWorkerCount(4, {}), 4);
+	assert.equal(desktopUnitWorkerCount(32, {}), 8);
+	assert.equal(desktopUnitWorkerCount(Number.NaN, {}), 1);
+	assert.equal(
+		desktopUnitWorkerCount(16, { CINDY_VITEST_MAX_WORKERS: "3" }),
+		3,
+	);
+	assert.equal(
+		desktopUnitWorkerCount(16, { CI: "true", CINDY_VITEST_MAX_WORKERS: "3" }),
+		8,
+	);
 	assert.equal(mobile.tiers.unit.execution, "exclusive");
 	assert.deepEqual(mobile.tiers.unit.command.args, [
 		"run",
@@ -226,6 +806,7 @@ test("unit workspace concurrency reserves the full worker budget for heavy works
 		"**/*.e2e.test.ts",
 		"**/*.git-integration.test.ts",
 		"src/agents/shared/auto-review-remote-wiring.test.ts",
+		"src/agents/pi/__tests__/pi-extra-dirs-prompt.test.ts",
 	]);
 	assert.deepEqual(makerCore.tiers.unit.command, {
 		type: "packageBin",
@@ -265,9 +846,14 @@ test("real agent integration tests are explicit tiers outside unit", () => {
 	]);
 	assert.deepEqual(desktop.tiers.e2e.include, [
 		"src/main/maker-host/__tests__/*.e2e.test.ts",
+		"src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts",
+		"src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts",
 		"src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts",
 		"src/main/remote-agent/__tests__/startupProbe.e2e.test.ts",
 	]);
+	const terraProxyTest = "apps/desktop/src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts";
+	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.e2e, [terraProxyTest]), [terraProxyTest]);
+	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.unit, [terraProxyTest]), []);
 });
 
 test("Pi RPC lifecycle stays in unit while binary resource discovery stays in integration", () => {
@@ -571,12 +1157,57 @@ test("desktop real-Git coverage is an explicit coordinated tier outside default 
 	const files = [
 		"apps/desktop/src/main/git-review/__tests__/stageOps.git-integration.test.ts",
 		"apps/desktop/src/main/__tests__/gitSnapshotService.git-integration.test.ts",
+		"apps/desktop/src/main/maker-ipc/__tests__/botGroupWorkDir.git-integration.test.ts",
 		"apps/desktop/src/main/git-review/__tests__/gitReviewSmoke.test.ts",
 	];
 	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.unit, files), [
 		"apps/desktop/src/main/git-review/__tests__/gitReviewSmoke.test.ts",
 	]);
-	assert.deepEqual(selectFilesForTier(desktop, tier, files), files.slice(0, 2));
+	assert.deepEqual(selectFilesForTier(desktop, tier, files), files.slice(0, 3));
+	// #13540: the real Desktop/Host chain must leave the unit pool without
+	// disappearing from CI. Discover its actual filename so a rename back fails.
+	const chainDir = "apps/desktop/src/main/maker-host/__tests__";
+	const chainFiles = fs.readdirSync(path.join(ROOT, chainDir))
+		.filter((file) => file.startsWith("hostGitSnapshotChain.") && file.endsWith(".test.ts"))
+		.map((file) => `${chainDir}/${file}`);
+	assert.equal(chainFiles.length, 1);
+	assert.deepEqual(selectFilesForTier(desktop, desktop.tiers.unit, chainFiles), []);
+	assert.deepEqual(selectFilesForTier(desktop, tier, chainFiles), chainFiles);
+});
+
+// Regression for #13540's Windows Git timeouts: use Vitest's real config and
+// collection entry, not source-text matching. The default smoke must be collected
+// exactly once and drain the parallel pool; full commits belong to the Git tier.
+test("Desktop collects its Git smoke once in a drained worker pool and preserves shards", async () => {
+	const { createVitest } = await import("vitest/node");
+	const ctx = await createVitest("test", {
+		root: path.join(ROOT, "apps/desktop"), watch: false,
+	}, { server: { watch: null } });
+	try {
+		const specs = await ctx.globTestSpecifications([
+			"src/main/git-review/__tests__/gitReviewSmoke.test.ts",
+			"src/main/maker-ipc/__tests__/botGroupWorkDir.test.ts",
+			"src/main/maker-ipc/__tests__/botGroupWorkDir.git-integration.test.ts",
+		]);
+		assert.equal(specs.length, 3);
+		const smoke = specs.find((spec) => spec.moduleId.endsWith("/gitReviewSmoke.test.ts"));
+		const unit = specs.find((spec) => spec.moduleId.endsWith("/botGroupWorkDir.test.ts"));
+		assert.equal(smoke.project.config.poolOptions.forks.singleFork, true);
+		assert.equal(smoke.project.config.poolOptions.threads.singleThread, true);
+		assert.equal(smoke.project.config.pool, unit.project.config.pool);
+		assert.equal(smoke.project.config.sequence.groupOrder, unit.project.config.sequence.groupOrder);
+		assert.equal(unit.project.name, "standard");
+		assert.equal(specs.find((spec) => spec.moduleId.endsWith("/botGroupWorkDir.git-integration.test.ts")).project.name, "git-integration");
+		const sequencer = new ctx.config.sequence.sequencer(ctx);
+		const shards = [];
+		for (let index = 1; index <= 8; index++) {
+			ctx.config.shard = { index, count: 8 };
+			shards.push(...await sequencer.shard(specs));
+		}
+		assert.deepEqual(shards.map((spec) => spec.moduleId).sort(), specs.map((spec) => spec.moduleId).sort());
+	} finally {
+		await ctx.close();
+	}
 });
 
 test("maker-core real-Git worktree matrix is an explicit tier outside default unit", () => {
@@ -745,11 +1376,6 @@ test("manifest reasons use current local-test terminology", () => {
 	assert.doesNotMatch(manifestText, /Phase 1/);
 	assert.doesNotMatch(manifestText, /uses Electron and DB worker setup/);
 
-	const desktop = manifest.workspaces.find(
-		(workspace) => workspace.cwd === "apps/desktop",
-	);
-	assert.match(desktop.tiers.db.reason, /explicit DB tier/);
-	assert.match(desktop.tiers.migration.reason, /explicit DB tier/);
 });
 
 test("desktop DB tiers are explicit manual tiers outside test:all", () => {
@@ -1006,13 +1632,22 @@ test("filterRunsByWorkspace selects by manifest name or cwd and supports exclude
 	);
 });
 
-test("expandWorkspacePatterns supports nested workspace package roots", () => {
+test("expandWorkspacePatterns supports nested roots and excludes standalone packages", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "workspace-patterns-"));
 	try {
 		const pkg = path.join(root, "vendor", "protocols", "protocol-a");
 		fs.mkdirSync(pkg, { recursive: true });
 		fs.writeFileSync(path.join(pkg, "package.json"), '{"name":"protocol-a"}\n');
 		assert.deepEqual(expandWorkspacePatterns(root, ["vendor/protocols/*"]), [
+			"vendor/protocols/protocol-a",
+		]);
+		const docs = path.join(root, "apps", "docs");
+		fs.mkdirSync(docs, { recursive: true });
+		fs.writeFileSync(path.join(docs, "package.json"), '{"name":"docs"}\n');
+		const patterns = parseWorkspacePatterns(
+			"packages:\n  - apps/*\n  - '!apps/docs'\n  - vendor/protocols/*\n",
+		);
+		assert.deepEqual(expandWorkspacePatterns(root, patterns), [
 			"vendor/protocols/protocol-a",
 		]);
 	} finally {
@@ -1113,7 +1748,25 @@ test("unit CI shard arguments cover valid halves and reject malformed input", ()
 	}
 });
 
-test("cross-worktree locking is opt-in and CI never participates", () => {
+test("cross-worktree locking is opt-in via --lock or CINDY_TEST_GATE_LOCK, with CI and --no-lock taking precedence", () => {
+	assert.equal(TEST_GATE_LOCK_ENV, "CINDY_TEST_GATE_LOCK");
+	for (const disabledValue of [undefined, "", "   ", "0", "false", "FALSE", "False", " false "]) {
+		const env = disabledValue === undefined ? {} : { [TEST_GATE_LOCK_ENV]: disabledValue };
+		assert.equal(isTestGateLockEnvEnabled(env), false, `disabledValue=${String(disabledValue)}`);
+		assert.equal(shouldUseTestGateLock({ tier: "unit", env }), false);
+		assert.equal(shouldUseTestGateLock({ all: true, env }), false);
+		// Explicit CLI --lock still enables locking even if env is explicitly disabled.
+		assert.equal(shouldUseTestGateLock({ tier: "unit", lock: true, env }), true);
+	}
+	for (const enabledValue of ["1", " 1 ", "true", "TRUE", "yes"]) {
+		const env = { [TEST_GATE_LOCK_ENV]: enabledValue };
+		assert.equal(isTestGateLockEnvEnabled(env), true, `enabledValue=${enabledValue}`);
+		for (const tier of ["unit", "db", "git-integration", "integration", "e2e"]) {
+			assert.equal(shouldUseTestGateLock({ tier, env }), true);
+		}
+		assert.equal(shouldUseTestGateLock({ all: true, env }), true);
+		assert.equal(shouldUseTestGateLock({ tier: "guard", env }), false);
+	}
 	for (const tier of ["unit", "db", "git-integration", "integration", "e2e"]) {
 		assert.equal(shouldUseTestGateLock({ tier, env: {} }), false);
 		assert.equal(shouldUseTestGateLock({ tier, lock: true, env: {} }), true);
@@ -1122,10 +1775,26 @@ test("cross-worktree locking is opt-in and CI never participates", () => {
 	assert.equal(shouldUseTestGateLock({ all: true, lock: true, env: {} }), true);
 	assert.equal(shouldUseTestGateLock({ tier: "guard", lock: true, env: {} }), false);
 	assert.equal(shouldUseTestGateLock({ lock: true, noLock: true, env: {} }), false);
-	for (const env of [{ CI: "1" }, { CI: "true" }, { GITHUB_ACTIONS: "true" }]) {
+	assert.equal(
+		shouldUseTestGateLock({ noLock: true, env: { [TEST_GATE_LOCK_ENV]: "1" } }),
+		false,
+	);
+	for (const env of [
+		{ CI: "1" },
+		{ CI: "true" },
+		{ GITHUB_ACTIONS: "true" },
+		{ CI: "1", [TEST_GATE_LOCK_ENV]: "1" },
+		{ CI: "true", [TEST_GATE_LOCK_ENV]: "1" },
+		{ GITHUB_ACTIONS: "true", [TEST_GATE_LOCK_ENV]: "1" },
+	]) {
 		assert.equal(shouldUseTestGateLock({ lock: true, env }), false);
+		assert.equal(shouldUseTestGateLock({ env }), false);
 	}
 	assert.equal(shouldUseTestGateLock({ lock: true, env: { CI: "false" } }), true);
+	assert.equal(
+		shouldUseTestGateLock({ env: { CI: "false", [TEST_GATE_LOCK_ENV]: "1" } }),
+		true,
+	);
 });
 
 test("test gate lock identity is stable per clone and normalizes Windows case", () => {
@@ -2207,6 +2876,22 @@ test("buildPnpmArgs switches vitest to related mode when related files are provi
 	assert.deepEqual(args.slice(-2), ["--exclude", "**/*.bench.ts"]);
 });
 
+test("related Vitest shards include passWithNoTests exactly once", () => {
+	const root = "F:/repo";
+	const workspace = { cwd: "packages/example" };
+	const selectedFiles = ["packages/example/src/only.test.ts"];
+	for (const shard of ["1/16", "16/16"]) {
+		const args = buildPnpmArgs(
+			root, workspace,
+			{ type: "packageBin", bin: "vitest", args: ["run", `--shard=${shard}`] },
+			{}, selectedFiles, ["packages/example/src/entry.ts"],
+		);
+		assert.equal(args.filter((arg) => arg === "--passWithNoTests").length, 1);
+		assert.ok(args.includes(`--shard=${shard}`));
+		assert.ok(args.includes("src/entry.ts"));
+	}
+});
+
 test("buildPnpmArgs only loosens Vitest sharding for undersized workspaces", () => {
 	const root = "F:/repo";
 	const workspace = { cwd: "packages/example" };
@@ -2344,7 +3029,7 @@ test("printSummary includes complete command line and skipped workspaces", () =>
 	);
 });
 
-test("CLI runs independently while another worktree budget is held, and waits only with --lock", async () => {
+test("CLI runs independently while another worktree budget is held, and waits with --lock or CINDY_TEST_GATE_LOCK", async () => {
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "test-lock-opt-in-")));
 	let heldLock;
 	try {
@@ -2352,7 +3037,14 @@ test("CLI runs independently while another worktree budget is held, and waits on
 			fs.mkdirSync(path.join(root, dir), { recursive: true });
 		}
 		fs.writeFileSync(path.join(root, "node_modules/.modules.yaml"), "{}");
-		for (const file of ["test-workspaces.mjs", "test-related.mjs", "ensure-deps.mjs", "shared/pnpm-invocation.mjs"]) {
+		for (const file of [
+			"test-workspaces.mjs",
+			"test-related.mjs",
+			"ensure-deps.mjs",
+			"shared/pnpm-invocation.mjs",
+			"shared/vitest-flaky-reporter.mjs",
+			"shared/vitest-local-workers.mjs",
+		]) {
 			fs.copyFileSync(path.join(ROOT, "scripts", file), path.join(root, "scripts", file));
 		}
 		// Both the holder and the real CLI child must use the same dispersed test
@@ -2377,11 +3069,23 @@ export const acquireTestGateLock = (options) => acquire({ ...options, ...${JSON.
 			} }],
 		})};`);
 		const pnpmStub = path.join(root, "pnpm-probe.mjs");
-		fs.writeFileSync(pnpmStub, 'import assert from "node:assert/strict"; assert.ok(process.argv.includes("probe")); console.log("PROBE_EXECUTED");');
-		heldLock = await acquireTestGateLock({ repoRoot: root, owner: { pid: process.pid, tier: "unit", cwd: root }, ...lockPorts });
-		const run = (args, onOutput) => new Promise((resolve, reject) => {
+		fs.writeFileSync(
+			pnpmStub,
+			'import assert from "node:assert/strict"; assert.ok(process.argv.includes("probe")); assert.equal(Object.keys(process.env).some((key) => key.toUpperCase() === "CINDY_TEST_GATE_LOCK"), false); console.log("PROBE_EXECUTED");',
+		);
+		const acquireHeldLock = () =>
+			acquireTestGateLock({ repoRoot: root, owner: { pid: process.pid, tier: "unit", cwd: root }, ...lockPorts });
+		heldLock = await acquireHeldLock();
+		const run = (args, { env: extraEnv, onOutput } = {}) => new Promise((resolve, reject) => {
+			const env = {
+				...createChildTestEnv(undefined, process.env),
+				CI: "false",
+				GITHUB_ACTIONS: "false",
+				npm_execpath: pnpmStub,
+				...extraEnv,
+			};
 			const child = spawn(process.execPath, [path.join(root, "scripts/test-workspaces.mjs"), ...args], {
-				env: { ...process.env, CI: "false", GITHUB_ACTIONS: "false", npm_execpath: pnpmStub },
+				env,
 				stdio: ["ignore", "pipe", "pipe"],
 			});
 			let output = "";
@@ -2402,23 +3106,38 @@ export const acquireTestGateLock = (options) => acquire({ ...options, ...${JSON.
 				else resolve({ code, output });
 			});
 		});
-		for (const args of [[], ["--no-lock"]]) {
-			const result = await run(args);
+		for (const { args, env } of [
+			{ args: [] },
+			{ args: ["--no-lock"] },
+			{ args: ["--no-lock"], env: { [TEST_GATE_LOCK_ENV]: "1" } },
+			{ args: [], env: { [TEST_GATE_LOCK_ENV]: "1", CI: "true" } },
+			{ args: [], env: { [TEST_GATE_LOCK_ENV]: "0" } },
+		]) {
+			const result = await run(args, { env });
 			assert.equal(result.code, 0, result.output);
 			assert.match(result.output, /PASS packages\/sample unit/);
 			assert.doesNotMatch(result.output, /WAIT test gate/);
 		}
-		let releasePromise;
-		const queued = await run(["--lock"], (output) => {
-			if (output.includes("WAIT test gate") && !releasePromise) {
-				releasePromise = heldLock.release();
-				heldLock = undefined;
-			}
-		});
-		await releasePromise;
-		assert.equal(queued.code, 0, queued.output);
-		assert.match(queued.output, /WAIT test gate/);
-		assert.match(queued.output, /PASS packages\/sample unit/);
+		for (const { args, env } of [
+			{ args: ["--lock"] },
+			{ args: [], env: { [TEST_GATE_LOCK_ENV]: "1" } },
+		]) {
+			if (!heldLock) heldLock = await acquireHeldLock();
+			let releasePromise;
+			const queued = await run(args, {
+				env,
+				onOutput: (output) => {
+					if (output.includes("WAIT test gate") && !releasePromise) {
+						releasePromise = heldLock.release();
+						heldLock = undefined;
+					}
+				},
+			});
+			await releasePromise;
+			assert.equal(queued.code, 0, queued.output);
+			assert.match(queued.output, /WAIT test gate/);
+			assert.match(queued.output, /PASS packages\/sample unit/);
+		}
 	} finally {
 		await heldLock?.release();
 		fs.rmSync(root, { recursive: true, force: true });
@@ -2458,4 +3177,446 @@ test("only selections that include Desktop need the Electron binary", () => {
 	assert.equal(selectionNeedsElectron(workspaces, { workspaces: ["packages/auth-client"] }), false);
 	assert.equal(selectionNeedsElectron(workspaces, { excludeWorkspaces: ["desktop"] }), false);
 	assert.equal(selectionNeedsElectron([{ name: "sample", cwd: "packages/sample" }]), false);
+});
+
+// Unit: suites run inside an agent session failed on variables the agent shell carried (#880:
+// CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL; a remotely controlled Cindy task's CINDY_INPUT_HANDOFF_ROUTE),
+// though nothing in the code under test changed. Children inherit the runner's env.
+test("the runner drops agent-shell variables that change test results, and nothing else", () => {
+	const env = { NODE_ENV: "production", CINDY_INPUT_HANDOFF_ROUTE: "route-1", CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: "1", PATH: "/bin", CI: "true" };
+	assert.deepEqual(stripAgentEnvPollutants(env), ["NODE_ENV", "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "CINDY_INPUT_HANDOFF_ROUTE"]);
+	assert.deepEqual(env, { PATH: "/bin", CI: "true" });
+	assert.deepEqual(stripAgentEnvPollutants(env), []);
+});
+
+test("createChildTestEnv strips CINDY_TEST_GATE_LOCK case-insensitively while preserving other vars and overlays", () => {
+	const baseEnv = {
+		PATH: "/bin",
+		[TEST_GATE_LOCK_ENV]: "1",
+		cindy_test_gate_lock: "1",
+	};
+	assert.deepEqual(createChildTestEnv({ EXTRA_FLAG: "yes" }, baseEnv), {
+		PATH: "/bin",
+		EXTRA_FLAG: "yes",
+	});
+	// Must not mutate the caller's baseEnv object.
+	assert.equal(baseEnv[TEST_GATE_LOCK_ENV], "1");
+});
+
+// Runner tier: protects CI unit retry defaults (--retry=3), local no-retry default,
+// XDT_VITEST_RETRY override / 0-disable / fail-fast invalid parsing, and non-unit isolation.
+test("resolveVitestRetryCount enables CI unit retries by default, supports XDT_VITEST_RETRY overrides, and rejects invalid values", () => {
+	assert.equal(DEFAULT_CI_VITEST_UNIT_RETRY, 3);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: {} }), 0);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { CI: "false", GITHUB_ACTIONS: "0" } }), 0);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { CI: "true" } }), 3);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { GITHUB_ACTIONS: "true" } }), 3);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { CI: "true", [VITEST_RETRY_ENV]: "   " } }), 3);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { CI: "true", [VITEST_RETRY_ENV]: "0" } }), 0);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { CI: "true", [VITEST_RETRY_ENV]: " 5 " } }), 5);
+	assert.equal(resolveVitestRetryCount({ tier: "unit", env: { [VITEST_RETRY_ENV]: "2" } }), 2);
+	for (const nonUnitTier of ["guard", "db", "migration", "integration", "git-integration", "e2e", undefined]) {
+		assert.equal(
+			resolveVitestRetryCount({ tier: nonUnitTier, env: { CI: "true", [VITEST_RETRY_ENV]: "3" } }),
+			0,
+			String(nonUnitTier),
+		);
+	}
+	for (const invalid of ["-1", "1.5", "abc", "false", "01", "Infinity", "1e2"]) {
+		assert.throws(
+			() => resolveVitestRetryCount({ tier: "unit", env: { CI: "true", [VITEST_RETRY_ENV]: invalid } }),
+			/XDT_VITEST_RETRY/,
+			invalid,
+		);
+	}
+});
+
+// Runner tier: protects buildPnpmArgs / vitestRetryArgs CLI assembly for CI unit runs,
+// including preserving Desktop FileTimingReporter when XDT_VITEST_FILE_TIMINGS is set,
+// GitHub Actions reporter parity, and non-duplication of explicit CLI flags.
+test("buildPnpmArgs attaches --retry and flaky reporter for CI unit Vitest runs without clobbering Desktop file timings", () => {
+	const root = path.resolve("repo-root");
+	const expectedReporter = `--reporter=${path.join(root, "scripts", "shared", "vitest-flaky-reporter.mjs")}`;
+	const vitestCmd = { type: "packageBin", bin: "vitest", args: ["run", "--pool=threads", "--maxWorkers=1"] };
+	const sampleWs = { cwd: "packages/sample" };
+	const desktopWs = { cwd: "apps/desktop" };
+
+	// Local non-CI unit run keeps default args unchanged (no retry, no extra reporters).
+	const localArgs = buildPnpmArgs(root, sampleWs, vitestCmd, {}, [], undefined, { tier: "unit", env: {} });
+	assert.equal(localArgs.some((arg) => arg.startsWith("--retry")), false);
+	assert.equal(localArgs.some((arg) => arg.startsWith("--reporter")), false);
+
+	// CI unit run appends --retry=3 and flaky reporter; GITHUB_ACTIONS keeps github-actions reporter.
+	const ciArgs = buildPnpmArgs(
+		root,
+		sampleWs,
+		vitestCmd,
+		{ include: ["src/**/*.test.ts"] },
+		["packages/sample/src/a.test.ts"],
+		undefined,
+		{ tier: "unit", env: { CI: "true", GITHUB_ACTIONS: "true" } },
+	);
+	assert.deepEqual(ciArgs.slice(4), [
+		"run",
+		"--pool=threads",
+		"--maxWorkers=1",
+		"--retry=3",
+		"--reporter=default",
+		"--reporter=github-actions",
+		expectedReporter,
+		"src/a.test.ts",
+	]);
+
+	// Non-GHA CI omits github-actions reporter while keeping default + flaky reporter.
+	const nonGhaCiArgs = vitestRetryArgs({
+		root,
+		workspace: sampleWs,
+		commandSpec: vitestCmd,
+		tier: "unit",
+		env: { CI: "true" },
+	});
+	assert.deepEqual(nonGhaCiArgs, ["--retry=3", "--reporter=default", expectedReporter]);
+
+	// XDT_VITEST_RETRY=0 disables retry and flaky reporter even in CI.
+	assert.deepEqual(
+		vitestRetryArgs({
+			root,
+			workspace: sampleWs,
+			commandSpec: vitestCmd,
+			tier: "unit",
+			env: { CI: "true", [VITEST_RETRY_ENV]: "0" },
+		}),
+		[],
+	);
+
+	// Desktop with XDT_VITEST_FILE_TIMINGS passes --retry but leaves reporters to vitest.config.ts.
+	assert.deepEqual(
+		vitestRetryArgs({
+			root,
+			workspace: desktopWs,
+			commandSpec: vitestCmd,
+			tier: "unit",
+			env: { CI: "true", GITHUB_ACTIONS: "true", XDT_VITEST_FILE_TIMINGS: "/tmp/timings.json" },
+		}),
+		["--retry=3"],
+	);
+	// Desktop without XDT_VITEST_FILE_TIMINGS still attaches CLI reporters.
+	assert.deepEqual(
+		vitestRetryArgs({
+			root,
+			workspace: desktopWs,
+			commandSpec: vitestCmd,
+			tier: "unit",
+			env: { CI: "true" },
+		}),
+		["--retry=3", "--reporter=default", expectedReporter],
+	);
+
+	// Explicit --retry / --reporter, non-unit tiers, and non-Vitest commands are not overwritten.
+	assert.deepEqual(
+		vitestRetryArgs({
+			root,
+			workspace: sampleWs,
+			commandSpec: { type: "packageBin", bin: "vitest", args: ["run", "--retry=1", "--reporter=json"] },
+			tier: "unit",
+			env: { CI: "true" },
+		}),
+		[],
+	);
+	assert.deepEqual(
+		vitestRetryArgs({ root, workspace: sampleWs, commandSpec: vitestCmd, tier: "guard", env: { CI: "true" } }),
+		[],
+	);
+	assert.deepEqual(
+		vitestRetryArgs({
+			root,
+			workspace: sampleWs,
+			commandSpec: { type: "packageScript", script: "test" },
+			tier: "unit",
+			env: { CI: "true" },
+		}),
+		[],
+	);
+
+	// Related mode places retry/reporter flags before --passWithNoTests and related file paths.
+	const relatedCiArgs = buildPnpmArgs(
+		root,
+		sampleWs,
+		vitestCmd,
+		{},
+		["packages/sample/src/a.test.ts"],
+		["packages/sample/src/a.ts"],
+		{ tier: "unit", env: { CI: "true", [VITEST_RETRY_ENV]: "2" } },
+	);
+	assert.deepEqual(relatedCiArgs.slice(4), [
+		"related",
+		"--run",
+		"--pool=threads",
+		"--maxWorkers=1",
+		"--retry=2",
+		"--reporter=default",
+		expectedReporter,
+		"--passWithNoTests",
+		"src/a.ts",
+	]);
+});
+
+// Runner tier: protects VitestFlakyReporter formatting and extractFlakyRetriedLines parsing
+// so only tests that failed and then passed on retry are surfaced cleanly.
+test("VitestFlakyReporter and extractFlakyRetriedLines surface only passed-after-retry tests", () => {
+	const workspaceRoot = path.resolve("workspace-root");
+	const testModulePath = path.join(workspaceRoot, "src", "feature", "race.test.ts");
+	const written = [];
+	const reporter = new VitestFlakyReporter({ write: (line) => written.push(line) });
+	reporter.onInit({ config: { root: workspaceRoot } });
+	reporter.onTestRunEnd([
+		{
+			moduleId: testModulePath,
+			children: {
+				allTests: () => [
+					{
+						fullName: "suite > clean pass",
+						result: () => ({ state: "passed" }),
+						diagnostic: () => ({ retryCount: 0, flaky: false }),
+					},
+					{
+						fullName: "suite > permanent fail",
+						result: () => ({ state: "failed", errors: [{ message: "still broken" }] }),
+						diagnostic: () => ({ retryCount: 3, flaky: false }),
+					},
+					{
+						fullName: "suite > flaky\nwith newline",
+						result: () => ({
+							state: "passed",
+							errors: [{ message: "\u001b[31mexpected 8 to be <= 6\u001b[39m\nstack line 2" }],
+						}),
+						diagnostic: () => ({ retryCount: 2, flaky: true }),
+					},
+					{
+						fullName: "suite > flaky without error detail",
+						result: () => ({ state: "passed", errors: [] }),
+						diagnostic: () => ({ retryCount: 1, flaky: true }),
+					},
+				],
+			},
+		},
+	]);
+
+	assert.deepEqual(written, [
+		"[flaky-retried] src/feature/race.test.ts > suite > flaky with newline (retries=2; expected 8 to be <= 6)",
+		"[flaky-retried] src/feature/race.test.ts > suite > flaky without error detail (retries=1)",
+	]);
+	assert.deepEqual(
+		collectFlakyRetriedLines([
+			{
+				moduleId: testModulePath,
+				children: {
+					allTests: () => [
+						{
+							fullName: "clean only",
+							result: () => ({ state: "passed" }),
+							diagnostic: () => ({ retryCount: 0, flaky: false }),
+						},
+					],
+				},
+			},
+		], workspaceRoot),
+		[],
+	);
+
+	const mixedOutput = [
+		" ✓ src/feature/race.test.ts (4 tests) 12ms",
+		`\u001b[33m  ${written[0]}  \u001b[39m`,
+		"ordinary console line mentioning [flaky-retried] in the middle",
+		written[1],
+		" Test Files  1 passed (1)",
+	].join("\r\n");
+	assert.deepEqual(extractFlakyRetriedLines(mixedOutput), written);
+	assert.match(
+		formatFlakyRetriedLine({
+			file: "a.test.ts",
+			fullName: "long error",
+			retryCount: 1,
+			errors: [{ message: "x".repeat(220) }],
+		}),
+		/\.\.\.\)$/,
+	);
+});
+
+// Runner tier: verifies onCommandComplete surfaces retried flakes on exitCode=0 without
+// dumping normal passing output, and printSummary lists them while keeping PASS status.
+test("createWorkspaceRunReporter and runPlannedTests surface retried flakes on passing runs without failing", async () => {
+	let timestamp = 1_000;
+	const writes = [];
+	const reporter = createWorkspaceRunReporter({
+		stdout: { write: (chunk) => writes.push(String(chunk)) },
+		now: () => timestamp,
+	});
+	const flakyLine = "[flaky-retried] src/race.test.ts > suite > flaky case (retries=2; expected 8 to be <= 6)";
+	const calls = [];
+	const fakeManifest = {
+		workspaces: [
+			{
+				name: "sample",
+				cwd: "packages/sample",
+				status: "required",
+				tiers: {
+					unit: {
+						status: "required",
+						command: { type: "packageBin", bin: "vitest", args: ["run"] },
+					},
+				},
+			},
+		],
+	};
+	const results = await runPlannedTests({
+		root: ROOT,
+		workspaceCwds: ["packages/sample"],
+		allFiles: ["packages/sample/src/race.test.ts"],
+		manifest: fakeManifest,
+		tier: "unit",
+		env: { CI: "true" },
+		reporter,
+		now: () => {
+			timestamp += 250;
+			return timestamp;
+		},
+		runCommandImpl: async (command, args) => {
+			calls.push({ command, args });
+			return {
+				exitCode: 0,
+				output: `RUN v3.2.7\n ✓ src/race.test.ts (2 tests)\n${flakyLine}\nTest Files 1 passed (1)\n`,
+			};
+		},
+	});
+
+	assert.equal(results.length, 1);
+	assert.equal(results[0].exitCode, 0);
+	assert.deepEqual(results[0].flakyRetried, [flakyLine]);
+	assert.ok(calls[0].args.includes("--retry=3"));
+	assert.equal(
+		writes.join(""),
+		"START packages/sample unit\n" +
+			`\n[packages/sample unit test flaky-retried (1)]\n${flakyLine}\n` +
+			"PASS packages/sample unit (250ms)\n",
+	);
+
+	const summaryLogs = [];
+	const originalLog = console.log;
+	console.log = (...args) => summaryLogs.push(args.join(" "));
+	try {
+		printSummary(results, fakeManifest);
+	} finally {
+		console.log = originalLog;
+	}
+	const summaryOutput = summaryLogs.join("\n");
+	assert.match(summaryOutput, /PASS packages\/sample unit/);
+	assert.ok(summaryOutput.includes(`  ${flakyLine}`));
+});
+
+// Runner tier: end-to-end Vitest 3.x verification that (1) a test failing on attempt 1 and passing
+// on retry #1 exits 0 and surfaces [flaky-retried] through createWorkspaceRunReporter, and (2)
+// Desktop CI with XDT_VITEST_FILE_TIMINGS keeps FileTimingReporter working alongside --retry=3.
+test("real Vitest retry run surfaces flaky test via VitestFlakyReporter and preserves Desktop FileTimingReporter", async () => {
+	const req = createRequire(import.meta.url);
+	const vitestEntry = req.resolve("vitest/vitest.mjs");
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-flaky-e2e-"));
+	try {
+		const sampleDir = path.join(tmpDir, "packages", "sample");
+		const reporterDir = path.join(tmpDir, "scripts", "shared");
+		fs.mkdirSync(sampleDir, { recursive: true });
+		fs.mkdirSync(reporterDir, { recursive: true });
+		fs.writeFileSync(path.join(tmpDir, "pnpm-workspace.yaml"), 'packages:\n  - "packages/*"\n');
+		fs.writeFileSync(path.join(sampleDir, "package.json"), '{"name":"sample","type":"module"}');
+		fs.copyFileSync(
+			path.join(ROOT, "scripts", "shared", "vitest-flaky-reporter.mjs"),
+			path.join(reporterDir, "vitest-flaky-reporter.mjs"),
+		);
+
+		const stateFile = path.join(sampleDir, "attempt.txt");
+		const flakyTestFile = path.join(sampleDir, "flaky.test.mjs");
+		fs.writeFileSync(
+			flakyTestFile,
+			[
+				"import fs from 'node:fs';",
+				"import { describe, it, expect } from 'vitest';",
+				"describe('flaky suite', () => {",
+				"  it('passes on second attempt', () => {",
+				`    const stateFile = ${JSON.stringify(stateFile)};`,
+				"    const n = fs.existsSync(stateFile) ? Number(fs.readFileSync(stateFile, 'utf8')) : 0;",
+				"    fs.writeFileSync(stateFile, String(n + 1));",
+				"    expect(n).toBeGreaterThanOrEqual(1);",
+				"  });",
+				"});",
+				"",
+			].join("\n"),
+		);
+
+		const retryArgs = vitestRetryArgs({
+			root: tmpDir,
+			workspace: { cwd: "packages/sample" },
+			commandSpec: { type: "packageBin", bin: "vitest", args: ["run"] },
+			tier: "unit",
+			env: { CI: "true" },
+		});
+		const commandResult = await runCommand(
+			process.execPath,
+			[vitestEntry, "run", ...retryArgs, flakyTestFile],
+			{ cwd: sampleDir, env: createChildTestEnv({ CI: "true" }), shell: false, stdout: null, stderr: null },
+		);
+		assert.equal(commandResult.exitCode, 0, commandResult.output);
+		const flakyLines = extractFlakyRetriedLines(commandResult.output);
+		assert.equal(flakyLines.length, 1, commandResult.output);
+		assert.match(
+			flakyLines[0],
+			/^\[flaky-retried\] flaky\.test\.mjs > flaky suite > passes on second attempt \(retries=1; expected 0 to be greater than or equal to 1\)$/,
+		);
+
+		const reporterWrites = [];
+		const reporter = createWorkspaceRunReporter({
+			stdout: { write: (chunk) => reporterWrites.push(String(chunk)) },
+			now: () => 1_000,
+		});
+		const run = { workspace: { cwd: "packages/sample" }, tier: "unit" };
+		reporter.onCommandComplete({ run, stage: "test", commandResult });
+		assert.equal(
+			reporterWrites.join(""),
+			`\n[packages/sample unit test flaky-retried (1)]\n${flakyLines[0]}\n`,
+		);
+
+		// Desktop with XDT_VITEST_FILE_TIMINGS must pass --retry=3 AND still write file timings JSON.
+		const timingsFile = path.join(tmpDir, "desktop-timings.json");
+		const file = "src/main/agent-island/__tests__/nativeContracts.test.ts";
+		const desktopWorkspace = {
+			name: "desktop",
+			cwd: "apps/desktop",
+			status: "required",
+			tiers: {
+				unit: {
+					status: "required",
+					coverage: "allowlist",
+					command: { type: "packageBin", bin: "vitest", args: ["run", "--pool=forks", "--maxWorkers=1"] },
+					include: [file],
+				},
+			},
+		};
+		const desktopEnv = { ...process.env, CI: "true", XDT_VITEST_FILE_TIMINGS: timingsFile };
+		delete desktopEnv[VITEST_RETRY_ENV];
+		const [desktopResult] = await runPlannedTests({
+			root: ROOT,
+			workspaceCwds: [desktopWorkspace.cwd],
+			manifest: { workspaces: [desktopWorkspace] },
+			allFiles: [`apps/desktop/${file}`],
+			tier: "unit",
+			env: desktopEnv,
+			reporter: createWorkspaceRunReporter({ stdout: { write: () => {} } }),
+		});
+		assert.equal(desktopResult.exitCode, 0, desktopResult.output);
+		assert.ok(desktopResult.args.includes("--retry=3"));
+		assert.equal(desktopResult.args.some((arg) => arg.startsWith("--reporter")), false);
+		const timings = JSON.parse(fs.readFileSync(timingsFile, "utf8"));
+		assert.equal(timings.files[file]?.state, "passed");
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+	}
 });

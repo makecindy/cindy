@@ -17,6 +17,7 @@
  */
 
 import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
 
 /**
  * 订阅 / 路由的 topic。
@@ -27,7 +28,20 @@ import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
  *    fs watch、最后一个订阅者退订/断链即停,没有常驻监听成本;不触发被控横幅
  *    (纯只读观察,活跃控制语义仍由 `session:<id>` 承担)。
  */
-export type Topic = 'sessions' | `session:${string}` | `fs-watch:${string}`;
+export type Topic = 'sessions' | `session:${string}` | `fs-watch:${string}` | BotGroupViewTopic;
+
+type BotGroupViewTopic = 'bot-groups:view' | `bot-groups:view:${string}`;
+const BOT_GROUP_VIEW_TOPIC = 'bot-groups:view';
+
+/** A read-only viewing hold. Group changes still travel over the existing sessions topic. */
+export function botGroupViewTopic(groupId?: string): BotGroupViewTopic {
+  return groupId ? `${BOT_GROUP_VIEW_TOPIC}:${groupId}` : BOT_GROUP_VIEW_TOPIC;
+}
+
+export function isBotGroupViewTopic(value: string): value is BotGroupViewTopic {
+  return value === BOT_GROUP_VIEW_TOPIC
+    || /^bot-groups:view:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
 
 /** 被控端文件树变更事件的 push channel(与 desktop FILE_BROWSER_PUSH.EVENT 同名约定)。 */
 export const FILE_BROWSER_EVENT_CHANNEL = 'maker:file-browser:event';
@@ -51,9 +65,42 @@ export function parseFsWatchTopic(topic: string): string | null {
   return workdir.length > 0 ? workdir : null;
 }
 
+// Optional whole-host summary for an iPhone's foreground Live Activity.
+export const TASK_ACTIVITY_SNAPSHOT = 'agent-island:task-activity';
+export const TASK_ACTIVITY_CAPABILITY = 'task-activity-snapshot-v1';
+// revision is local to one host connection lifetime and never used as an account version.
+export type ForegroundHostTaskActivity = HostTaskActivity & { revision: number };
+export interface HostTaskActivity {
+  schemaVersion: 1;
+  waitingCount: number;
+  unreadCount: number;
+  runningCount: number;
+  selected: {
+    sessionId: string;
+    title: string;
+    status: 'attention' | 'completed' | 'error' | 'running';
+    /** Optional companion identity when the selected task speaks for one and is not running.
+     * Only on the device-link snapshot; never part of the official task-activity upload. */
+    companion?: HostTaskActivityCompanion;
+  } | null;
+}
+/** Mirrors the desktop Live Activity companion: hue family, glyph fallback and an optional
+ * base64 JPEG thumbnail of at most {@link HOST_TASK_ACTIVITY_COMPANION_JPEG_MAX} characters. */
+export interface HostTaskActivityCompanion {
+  hue: string;
+  glyph: string;
+  glyphIsInitial: boolean;
+  imageJpeg?: string;
+}
+/** ActivityKit caps a content update at 4 KB; the thumbnail must leave room for the rest. */
+export const HOST_TASK_ACTIVITY_COMPANION_JPEG_MAX = 2048;
+
 export type SessionActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface SessionActivityPayload {
+  turnInboxPolicy?: 'silent' | 'notify';
+  /** Optional display-text marker; absent/unknown uses legacy Markdown recovery. */
+  summaryFormat?: 'plain-text';
   /** Optional owner-issued completion identity. Old hosts omit it; never infer one. */
   completionToken?: string;
   /** Completion notification policy only; activity/attention remains unchanged.
@@ -152,6 +199,7 @@ export function expandMakerEventBatchPayload(payload: unknown): unknown[] {
  * 保证任何控制端都能收到并把已缓存会话的 historyLoaded 置 false。
  */
 const SESSION_LIST_CHANNELS: ReadonlySet<string> = new Set([
+  TASK_ACTIVITY_SNAPSHOT,
   'local-db:sessions:created',
   'local-db:task-tags:changed',
   'local-db:sessions:patched',
@@ -165,6 +213,15 @@ const SESSION_LIST_CHANNELS: ReadonlySet<string> = new Set([
   'usage:session-tokens-changed',
 ]);
 
+/** Empty directory invalidation when this device's remote-visible plugin engine list changes. */
+export const PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:plugin-engines:changed';
+/**
+ * Non-forwardable empty invalidation emitted by a task host when a sibling source's plugin
+ * engines change, preventing invalidation cycles across 3+ connected desktops while keeping
+ * built-in provider/capability caches warm.
+ */
+export const CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:controlled-plugin-engines:changed';
+
 /**
  * 账号 / 全局级 channel:不绑定单个会话,但列表订阅者需要(影响列表展示 / 控制端
  * 全局消费)。低频,并入 `sessions` topic 随列表订阅一起走,避免再开一档 topic。
@@ -174,6 +231,11 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   'maker:provider:changed',
   // runtime Agent roster is a device-level snapshot; controllers refresh after this push.
   'maker:agents:changed',
+  'maker:model-catalog:changed',
+  PROVIDER_GROUP_CHANGED_CHANNEL,
+  // plugin engine catalogue invalidation (empty `{}` payload; full local views stay off the wire).
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   // 模块中立的资源集合失效通知；控制端已有 sessions 常驻订阅可直接接收，
   // 不为每个新模块扩张一档 topic。
   REMOTE_RESOURCE_CHANGED_CHANNEL,
@@ -198,6 +260,7 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   // Claude 订阅账号余量快照(账号级,无 sessionId):控制端打开远程订阅会话时 chip
   // 据此实时刷新;并入 sessions topic 随设备列表订阅到达,低频(签名去抖 + 节流)。
   'usage:claude-subscription-changed',
+  'subscription-accounts:changed',
   // Codex 账号订阅用量 / Claude 网关配额 / xAI 订阅与限流头:同上定位,账号级
   // 无 sessionId,并入 sessions topic。频率上限见 allowlist.ts 对应条目注释。
   // (maker:claude-session-route-changed 不在此表 —— payload 带 sessionId,走

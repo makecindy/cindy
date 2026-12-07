@@ -1,8 +1,20 @@
+import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
+import { localizeOutputLimit } from './outputLimitI18n';
+import { type OutputLimitDetails } from '@cindy/maker-shared';
+import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
+import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
+import { pluginEngineKeyFromProviderId, pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
+import type { NoticeExplainContent } from '@/components/ui/notice-explain-popover';
+import { buildChatErrorExplain, resolveExternalErrorProviderName } from '@/lib/chatErrorExplain';
+import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
+import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { isCodexGatewayWireModel, isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { useProviders } from '@/hooks/useProviders';
@@ -21,16 +33,29 @@ import { useProviders } from '@/hooks/useProviders';
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import {
   canOfferCodexHistoryRecovery,
+  isAcpAccountVerificationRequiredError,
+  isAcpSignInRequiredStartupError,
+  isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
+  isProviderSafetyRefusalError,
+  isTlsCertificateError,
   isResponsesLiteParallelToolCallsError,
+  isRemoteCompactEncryptedContentError,
   parseAgentErrorCode,
+  parseGeminiInputRateLimit,
+  PROVIDER_SAFETY_REFUSAL_REASON,
+  localizeSubscriptionAccountError,
+  localizeUnavailableModelGroup,
   requiresAgentErrorConfigurationChange,
+  isRemoteAgentResumeRejectedError,
 } from '@cindy/maker-shared/error-redaction';
 import { chatRemoteErrorGuidanceKey } from '@/lib/autoReviewUnavailableGuidance';
-import { AlertCircle, Check, Split, Play, RotateCcw, RefreshCw, Timer, Wallet } from 'lucide-react';
+import { AlertCircle, ArrowRightLeft, Check, Split, Play, RotateCcw, RefreshCw, Timer, Wallet } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
@@ -53,9 +78,11 @@ import {
   isStreamInterruptedErrorMessage,
 } from '@/utils/streamInterruptError';
 import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
+import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
-import { ERROR_REASON_I18N_KEYS } from './errorReasonI18n';
+import { errorReasonI18nKey as resolveErrorReasonI18nKey, localizeReconnectStall } from './errorReasonI18n';
+import { isCodexSharedAuthLinkUnavailableError } from '../../../shared/codexAuthReason';
 import { getToolLoopI18nKey } from './toolLoopI18n';
 import {
   CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON,
@@ -66,14 +93,21 @@ import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 
 interface ErrorBannerProps {
+  onReselectFailedModel?: () => void;
+  onChooseComputer?: () => void;
   error: string;
   /** terminal error 的稳定 reason key。'silent-stop-exhausted'(silent-stop 自动
    *  续跑额度耗尽)时隐藏 Retry、改显「继续」按钮(onSilentStopContinue)。 */
   errorReason?: string | null;
+  reconnectHandoff?: ReconnectHandoff;
   /** Structured details for a tool-loop terminal error (optional for legacy rows). */
   toolLoop?: ToolLoopErrorDetails | null;
+  outputLimit?: OutputLimitDetails | null;
   retryText?: string | null;
-  onRetry: (text: string) => void;
+  onRetry: (text: string, confirmedRecoveryClientId?: string | null) => void;
+  /** Captures the live recovery item clientId synchronously at click time, before any switch await. */
+  getRecoveryClientId?: () => string | null;
+  queuedSendRecovery?: boolean;
   /** 已停止且有任务上下文，但无原始恢复记录：发送现有隐藏续跑指令。 */
   onContinueAfterError?: () => Promise<void>;
   onCancel?: () => void;
@@ -83,16 +117,23 @@ interface ErrorBannerProps {
   onSilentStopContinue?: () => void;
   /** 账号限额等待中：额度重置后到这个时刻(unix ms)若无人处理，被控端自动继续任务。 */
   usageLimitWait?: { resumeAt: number } | null;
+  /** 断网/远端设备不可达持久化等待：连通恢复后若无人处理，自动继续任务。 */
+  networkRecoveryWait?: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /** 取消自动继续(错误与重试保留)。 */
   onCancelUsageLimitWait?: () => void;
+  /**
+   * 撞配额时模型组提议换到同一条路线里的下一个来源(model-groups.md §6.1)。onSwitch 走选择器同一条换模型
+   * 路径，返回是否真的换成了；换成了再走本横幅原有的重试 / 继续。没有重试入口时不显示。
+   */
+  modelGroupSwitch?: { label: string; onSwitch: () => Promise<boolean> } | null;
   /** 已识别的账号用量限制及恢复时间；用于替换上游 429 JSON 为可读提示。 */
   usageLimitRecovery?: UsageLimitRecoveryHint | null;
   /** 当前 session 的 agent kind。codex 的 401 / Missing bearer 必须 hide Retry,
    *  否则 retry 撞同一个 in-memory auth retry-loop 产生重复失败 turn。 */
-  agentKind?: 'cc' | 'codex' | 'pi';
+  agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   agentDeviceId?: string | null;
   /** 当前 session 的远端 host id;非空 + agentKind='codex' 时显「同步登录态」按钮。
-   *  本地 codex 401 仍 hide Retry, 但只能提示用户去自己 fix login (没有 sync 入口)。 */
+   *  本机认证失败通过对应连接的设置恢复，不提供远端同步入口。 */
   remoteHostId?: string;
   /** device-link 被控端设备 id。非空表示 turn 不在本机执行，本机认证恢复入口必须禁用。 */
   deviceLinkDeviceId?: string | null;
@@ -134,19 +175,53 @@ interface ErrorBannerProps {
   className?: string;
 }
 
+function OpenAiConnectionSettingsAction({ providerId }: { providerId: string }) {
+  const navigate = useNavigate();
+  const { t } = useTranslation();
+  return (
+    <Button size="sm" compact type="button" data-split-pane-route-action=""
+      onClick={() => navigate(`/settings?tab=providers&connect=${encodeURIComponent(providerId)}`)}>
+      {t('logic.confirm.goToSettings')}
+    </Button>
+  );
+}
+
+/**
+ * 插件引擎的账号需要登录时，带用户去这个引擎在「模型供应商」里的账号区（插件声明了登录方式时在那里登录；
+ * 账号区有账号要登录时会自动展开）。只跳转，不在这里发起登录。
+ */
+function PluginEngineSignInAction({ engineKey }: { engineKey: string }) {
+  const navigate = useNavigate();
+  const { t } = useTranslation();
+  return (
+    <Button size="sm" compact type="button" data-split-pane-route-action="" data-testid="plugin-engine-sign-in-action"
+      onClick={() => navigate(pluginEngineSettingsPath(engineKey))}>
+      {t('chat.errorBanner.pluginEngineSignIn')}
+    </Button>
+  );
+}
+
 export function ErrorBanner({
+  onReselectFailedModel,
+  onChooseComputer,
   error,
   errorReason,
+  reconnectHandoff,
   toolLoop,
+  outputLimit,
   retryText,
   onRetry,
+  getRecoveryClientId,
+  queuedSendRecovery,
   onContinueAfterError,
   onCancel,
   dismissOnEscape = false,
   onSilentStopContinue,
   usageLimitWait,
+  networkRecoveryWait,
   onCancelUsageLimitWait,
   usageLimitRecovery,
+  modelGroupSwitch,
   agentKind,
   remoteHostId,
   agentDeviceId,
@@ -211,10 +286,11 @@ export function ErrorBanner({
   // SSH 与 device-link 是两种互斥的远端来源，但都不能读取或修复控制端本机认证。
   // 保留具体 id 而不是只传 boolean，SSH Codex 仍可使用既有的定向凭证同步入口。
   const isAnyRemoteSession = Boolean(remoteHostId) || Boolean(deviceLinkDeviceId);
+  const isLocalAuthSession = !isAnyRemoteSession && !agentDeviceId;
   // 本会话 codex app-server 的 spawn 鉴权注入(oauth-bearer = 走订阅 / env-key = 走网关 / provider-oauth = proxy 注入供应商 OAuth)。
   // 默认 'env-key'(保守):真值未回来前不会误命中 OAuth 引导分支而短暂 hide Retry。
   const { authInjection: codexAuthInjection } = useCodexRuntimeRoute({
-    enabled: agentKind === 'codex' && !isAnyRemoteSession,
+    enabled: agentKind === 'codex' && isLocalAuthSession,
   });
   const [syncing, setSyncing] = useState(false);
   // 已同步标志:点击同步成功后置 true, 让 displayError 切换成"已同步,请重试"提示,
@@ -227,6 +303,9 @@ export function ErrorBanner({
     setSyncedSinceError(false);
   }, [error, isAnyRemoteSession, remoteHostId]);
 
+  const isProviderSafetyRefusal =
+    errorReason === PROVIDER_SAFETY_REFUSAL_REASON ||
+    isProviderSafetyRefusalError(error, errorReason);
   // 凭证切换忙:本会话要求的模型来源与共享 codex 进程当前钥匙形态不同,重启进程前
   // 必须等其它本地 Codex 任务全部结束。main 侧用 CREDENTIAL_SWITCH_BUSY: 前缀编码
   // (makerSendTransaction),这里换成可操作文案;Retry 保留 —— 其它任务结束后重试即成功。
@@ -248,9 +327,18 @@ export function ErrorBanner({
   const isCodexAppServerForceRetired =
     errorReason === 'app-server-force-retired' ||
     (agentKind === 'codex' && /app-server force-retired:/i.test(error));
+  // #10301: 系统里的 Codex 已经登录,Cindy 自己的 codex-home 却建不出指向那份凭证的链接
+  // (Windows 普通权限下没有 SeCreateSymbolicLink) —— 凭证是「连不上」而不是「没登录」。
+  // 主侧把这个结论留成稳定 reason(auth-adapters / host runtime),这里负责把它翻成用户
+  // 能执行的动作;落到兜底文案时用户只看到「回复未完成」,而重登解决不了链接权限。
+  const isCodexSharedAuthLinkUnavailable =
+    !isProviderSafetyRefusal &&
+    agentKind === 'codex' &&
+    isCodexSharedAuthLinkUnavailableError(error);
   // 仅本地 Codex 会话:远端会话 rollout 在远端机器, 本地 fork 剥离做不到, 不给入口。
   const showInvalidEncryptedContentRecovery =
     agentKind === 'codex' &&
+    !isRemoteCompactEncryptedContentError(error, errorReason) &&
     !isAnyRemoteSession &&
     !silentEncryptedRetryEnabled &&
     isInvalidEncryptedContentError(error);
@@ -264,32 +352,36 @@ export function ErrorBanner({
   // Codex 401 auth-missing detection 分三层:
   //  - isCodexAuthMissing: codex session + 401/Missing bearer pattern。
   //  - isCodexRemoteAuthMissing: 远端 codex + 上面命中 → 显「同步登录态」按钮。
-  //  - isCodexLocalOAuthAuthMissing: 本地 codex + oauth-bearer spawn(走订阅) + 401 → hide
-  //    Retry + 引导 user codex login。**env-key spawn(走网关)不命中**: LiteLLM 网关 token
-  //    失效由 makerChatStore 重新拉取 model-access 凭据后自动重试; 强行 hide Retry +
-  //    显 "codex login" 反而误导。
+  //  - isCodexLocalOAuthAuthMissing: 本机 OpenAI 来源的 401 → 隐藏 Retry，打开该连接设置。
+  //    显式来源优先于 runtime fallback；没有来源记录时只对 oauth-bearer 引导登录，
+  //    避免把 env-key 网关错误误判为订阅问题。
   // 父组件 (CCAgentSessionView) 必须只对 codex session 传 agentKind='codex' +
   // remoteHostId; Claude session 的 401 走默认 retry 流程不应被吞。
   // xAI / 自定义来源的真实凭证由 provider-oauth proxy 注入；显式 providerId 是权威来源，
   // 不能因为错误文案碰巧含 token_revoked 就引导用户去修 ChatGPT 登录态。历史无来源
   // 会话仍允许从非 provider-oauth runtime + 非 XD/xAI 前缀推断 OpenAI，守住旧数据兼容。
   const normalizedProviderId = providerId?.trim() || null;
+  // Recovery belongs to the source that failed, even after the user switches models.
+  const authProviderId = errorSourceProviderId?.trim() || normalizedProviderId;
   // Cindy AI 网关的余额耗尽:钱花完那一刻是用户最需要计费页的时刻,给一条能就地
   // 跳过去的出口。判定绑定**错误来源** provider(errorSourceProviderId,错误发生
   // 时刻的快照),不用会话当前的 providerId —— 报错后切换 provider / 恢复历史错误
-  // 时两者会分叉,用当前值会误判来源。来源不明确(null)或非 xd 的错误一个字都不改
-  // (保持原始上游文案与既有交互):没有可跳的余额页时,给按钮点不出结果比不给更糟。
+  // 时两者会分叉,用当前值会误判来源。来源不明确(null)或非 xd 时不提供 Cindy
+  // 充值入口；余额摘要仍可使用供应商通用提示。
+  const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
+  const isQuotaExhausted =
+    !isProviderSafetyRefusal && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
-    isQuotaExhaustedErrorMessage(error);
+    isQuotaExhausted;
   const { providers: errorProviders, refetch: refreshErrorProviders } = useProviders();
-  const selectedOpenAiAccount = errorProviders.find((provider) => provider.id === normalizedProviderId);
+  const selectedOpenAiAccount = errorProviders.find((provider) => provider.id === authProviderId);
   const independentOpenAiAccount = selectedOpenAiAccount?.auth.native === 'codex';
   const [accountReconnecting, setAccountReconnecting] = useState(false);
-  const hasExplicitOpenAiProvider = normalizedProviderId === 'openai' || isOpenAiSubscriptionProvider(selectedOpenAiAccount);
+  const hasExplicitOpenAiProvider = authProviderId === 'openai' || isOpenAiSubscriptionProvider(selectedOpenAiAccount);
   const hasImplicitOpenAiProvider =
-    normalizedProviderId === null &&
+    authProviderId === null &&
     codexAuthInjection !== 'provider-oauth' &&
     !isCodexGatewayWireModel(modelId) &&
     !modelId?.startsWith('xai/');
@@ -298,23 +390,35 @@ export function ErrorBanner({
   // Pattern: 跟 translator.ts:180 一致, 收紧到 \b401\b | Missing bearer 避开
   // "Unauthorized file system access" 等非 HTTP-auth 误伤。
   const isCodexAuthMissing =
-    agentKind === 'codex' && isCodexOpenAiSource && /\b401\b|Missing bearer/i.test(error);
+    !isProviderSafetyRefusal &&
+    agentKind === 'codex' &&
+    isCodexOpenAiSource &&
+    /\b401\b|Missing bearer/i.test(error);
   const isCodexRemoteAuthMissing = isCodexAuthMissing && !!remoteHostId;
   const isCodexLocalOAuthAuthMissing =
-    isCodexAuthMissing && !isAnyRemoteSession && codexAuthInjection === 'oauth-bearer';
+    isCodexAuthMissing && isLocalAuthSession &&
+    (hasExplicitOpenAiProvider || codexAuthInjection === 'oauth-bearer');
   // 明确的 OpenAI token/session invalidation 不可直接 Retry。Codex 路径不再要求当前
   // runtime route 仍是 oauth-bearer：invalidate 会先收割旧 host 并把 route 广播成
   // env-key，再把错误渲染到会话；继续依赖 route 会把真实失效原因漏成原始英文报错。
   // Claude 的 chatgpt/* 模型复用同一份连接，bridge 鉴权不可用时也走同一恢复入口。
   const isClaudeChatgptBridgeModel =
     (agentKind === 'cc' || agentKind === 'pi') &&
-    (hasExplicitOpenAiProvider || normalizedProviderId === null) &&
+    (hasExplicitOpenAiProvider || authProviderId === null) &&
     !!modelId &&
     modelId.startsWith('chatgpt/');
   const isOpenAiConnectionExpired =
-    !isAnyRemoteSession &&
+    !isProviderSafetyRefusal &&
+    isLocalAuthSession &&
     ((isCodexOpenAiSource && isCodexSessionExpiredError(error)) ||
       (isClaudeChatgptBridgeModel && isCodexSessionExpiredError(error)));
+  const isDefaultCodexDisconnected =
+    isLocalAuthSession && isCodexOpenAiSource && !isProviderSafetyRefusal &&
+    (authProviderId === null || authProviderId === 'openai') &&
+    /\bcodex not authenticated: user_disconnected\b/.test(error);
+  const canReloginLocalCodex =
+    isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
+  const isOpenAiAuthFailure = isOpenAiConnectionExpired || isCodexLocalOAuthAuthMissing;
   // 以共享的 Codex OAuth 状态机为唯一真相源：设置页、横幅或其它入口完成重连时，
   // AUTH_STATE_CHANGED 都会让现存横幅同步恢复 Retry；后续失效 / 登出广播也会撤销恢复态。
   // 非连接错误期间暂停订阅时 hook 会同时清掉旧快照；下次失效先保持“需重连”，直到
@@ -324,13 +428,24 @@ export function ErrorBanner({
     reconnectCredentialScope,
     recoveryCheck: openAiRecoveryCheck,
     refresh: refreshOpenAiAuth,
+    triggerLogin: triggerCodexLogin,
   } = useCodexAuth({
-    enabled: isOpenAiConnectionExpired && !independentOpenAiAccount,
-    recoveryHint: isOpenAiConnectionExpired ? { reason: error } : undefined,
+    // #10301:共享凭证连不上时也要开着这个 observer —— 下面的「重新登录」入口要经它发起
+    // 独立登录,observer 关着时 triggerLogin 会直接返回 cancelled。原有的
+    // isOpenAiAuthFailure 路径一个都没多开,只是把这个 reason 也纳进来。
+    enabled: (isOpenAiAuthFailure || canReloginLocalCodex) && !independentOpenAiAccount,
+    recoveryHint: isOpenAiAuthFailure ? { reason: error } : undefined,
   });
   const openAiConnectionRecoveredSinceError =
-    isOpenAiConnectionExpired && (independentOpenAiAccount ? selectedOpenAiAccount?.connected === true : isChatGptConnectionConnected(openAiAuthState, false));
+    isOpenAiAuthFailure && (independentOpenAiAccount
+      // A generic 401 need not invalidate the account's local connected snapshot.
+      // Only the existing explicit-invalidation flow can use that marker clearing.
+      ? isOpenAiConnectionExpired && selectedOpenAiAccount?.connected === true
+      : isChatGptConnectionConnected(openAiAuthState, false));
   const openAiReconnectRequired = isOpenAiConnectionExpired && !openAiConnectionRecoveredSinceError;
+  // #10301:横幅里的独立登录进行中。与 openAiRecoveryBusy 分开记:那条路上还有
+  // 账号池重连与「检测中」的状态机,混在一起会让这个按钮在别人的忙闲上被禁用。
+  const [sharedLinkLoginBusy, setSharedLinkLoginBusy] = useState(false);
   const openAiAuthLoading = openAiAuthState.kind === 'loading';
   const openAiLoginPending = openAiAuthState.kind === 'login-pending';
   const openAiRecoveryBusy =
@@ -341,42 +456,77 @@ export function ErrorBanner({
       : (reconnectCredentialScope ?? 'unknown');
   // 网络类错误(502/连接失败/fetch failed 等):友好文案 + 原始错误折叠可查。
   // Codex `Reconnecting... N/M` 额外解析次数，让 recoverable 状态持续更新而非裸英文。
-  const reconnectAttempt = parseReconnectAttemptMessage(error);
-  const isNetworkishError = reconnectAttempt !== null || isNetworkishErrorMessage(error);
+  const reconnectAttempt = isProviderSafetyRefusal ? null : parseReconnectAttemptMessage(error);
+  const certificateFailure = isTlsCertificateError(error, errorReason);
+  const isNetworkishError =
+    !isProviderSafetyRefusal && (reconnectAttempt !== null || isNetworkishErrorMessage(error));
   // 服务过载(模型容量不足 / 上游 529):与网络类分开判定——把容量问题说成"网络
-  // 异常"会让用户白折腾自己的网络。带 `(auto-retry N/M)` 后缀 = 仍在自动重试。
+  // 异常"会让用户白折腾自己的网络。是否在重试看事件状态，可选后缀只补充次数。
   //
   // 判定优先吃 errorReason 的稳定 key(maker-core 的 UPSTREAM_OVERLOAD_REASON):
   // Codex 的容量文案是它二进制里硬编码的提示语, 改一次措辞就会让这里退回英文原文,
   // 而这条判定驱动的正是本地化文案、重试进度与 hideRetry。文案匹配保留作兜底
   // (老 daemon / Anthropic 侧 / 历史持久化错误行 —— 后者只有文案可用)。
-  const isOverloadError = isOverloadErrorMessage(error, undefined, errorReason);
-  const isStreamInterrupted = isStreamInterruptedErrorMessage(error, errorReason);
-  const overloadRetryProgress = parseOverloadRetryProgress(error);
-  const errorReasonI18nKey = errorReason ? ERROR_REASON_I18N_KEYS[errorReason] : undefined;
+  const isOverloadError =
+    !isProviderSafetyRefusal && isOverloadErrorMessage(error, undefined, errorReason);
+  const isStreamInterrupted =
+    !isProviderSafetyRefusal && isStreamInterruptedErrorMessage(error, errorReason);
+  // 上游 5xx 但没带错误正文:兜底文案只会说「回复未完成」,看不出是上游拒了。
+  const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(error) : null;
+  const errorReasonI18nKey = resolveErrorReasonI18nKey(errorReason, error);
+  // #12970 review: a history read the provider refused means the message was
+  // never accepted. That fact outranks every status word in the message —
+  // `(status 502)` and friends would otherwise land in the network/overload
+  // branches and tell the user the service was unreachable, hiding that nothing
+  // was ever sent. Both bounded diagnostics share the same priority.
+  const piRetryHistoryKey =
+    errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
+    || errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryTooLarge'
+    || errorReasonI18nKey === 'chat.errorBanner.acpImagePromptTooLarge'
+      ? errorReasonI18nKey
+      : undefined;
   const toolLoopI18nKey =
     errorReason === 'tool_use_loop_detected' ? getToolLoopI18nKey(toolLoop) : undefined;
   const localizedReasonError =
-    toolLoopI18nKey && toolLoop
-      ? t(toolLoopI18nKey, { count: toolLoop.count })
-      : errorReasonI18nKey
-        ? t(errorReasonI18nKey)
-        : undefined;
+    errorReason === 'output-limit'
+      ? localizeOutputLimit(t, outputLimit)
+      : toolLoopI18nKey && toolLoop
+        ? t(toolLoopI18nKey, { count: toolLoop.count })
+        : errorReasonI18nKey
+          ? t(errorReasonI18nKey)
+          : undefined;
+  const ipcRefusal = extractIpcError(new Error(error));
+  const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
+  const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
+    && ipcRefusal.message.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim() === '请先选择已开启的伙伴模型';
+  const reselectModel = windowRefused || companionModelRequired ? onReselectFailedModel : undefined;
+  const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
+  const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
-  const remoteErrorKey = remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource);
-  const remoteGuidance = remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined;
-  const terminalRateLimitRetryProgress = parseTerminalRateLimitRetryProgress(error, errorReason);
+  const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
+    ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource);
+  const remoteGuidance = localizeUnavailableModelGroup(error, t)
+    ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
+  const terminalRateLimitRetryProgress = isRecoverable ? parseTerminalRateLimitRetryProgress(error, errorReason) : null;
   const isCodexUsageLimitError =
     agentKind === 'codex' && usageLimitRecovery?.isAccountUsageLimit === true
     // Group selection may fail before the new route is saved. A reset card for the
     // previous local account cannot restore the account chosen by that group.
     && remoteErrorCode !== 'REMOTE_AGENT_GROUP_USAGE_LIMIT';
+  // Reset credits belong to the failing source (`authProviderId`) and only exist on built-in
+  // or legacy native Codex accounts — never on created subscription pool providers or `sroute:*`.
+  const codexResetProviderId = authProviderId ?? 'openai';
+  const canReadCodexResetCredits =
+    !isSourceRouteProviderId(authProviderId) &&
+    (authProviderId === null ||
+      authProviderId === 'openai' ||
+      (selectedOpenAiAccount?.auth?.native === 'codex' && !selectedOpenAiAccount.subscriptionPool));
   const { snapshot: resetSnapshot, refresh: refreshResets } = useCodexRateLimits(
-    isCodexUsageLimitError && isCodexOpenAiSource && !isAnyRemoteSession && !agentDeviceId,
-    normalizedProviderId ?? 'openai',
+    isCodexUsageLimitError && isCodexOpenAiSource && canReadCodexResetCredits && !isAnyRemoteSession && !agentDeviceId,
+    codexResetProviderId,
   );
-  const manualReset = useCodexRateLimitReset(resetSnapshot, refreshResets, normalizedProviderId ?? 'openai');
+  const manualReset = useCodexRateLimitReset(resetSnapshot, refreshResets, codexResetProviderId);
   const usageLimitResetDate =
     usageLimitRecovery?.resetAtMs && Number.isFinite(usageLimitRecovery.resetAtMs)
       ? new Date(usageLimitRecovery.resetAtMs)
@@ -400,7 +550,11 @@ export function ErrorBanner({
       sameDay ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' },
     ).format(resumeDate);
   })();
+  const isAccountUsageLimit =
+    !isProviderSafetyRefusal &&
+    (errorReason === 'acp-usage-limit' || isAccountUsageLimitReachedText(error));
   // 原始恢复记录优先；自动任务收口后可手动续跑。按钮与指引共用同一判定。
+  const isReconnectStalled = errorReason === 'codex_reconnect_stalled';
   const isSilentStopExhausted = errorReason === 'silent-stop-exhausted';
   const isClaudeGatewayOpusPlanMismatch = errorReason === CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON;
   const isClaudeSubscriptionOpusPlanMismatch =
@@ -412,7 +566,9 @@ export function ErrorBanner({
   });
   // 订阅套餐错误保留 Retry：用户重新连接 Anthropic 后可从当前错误卡片重试；
   // Gateway 错误则隐藏 Retry，改走切换到 Claude.ai 的明确恢复动作。
-  const hideRetry =
+  const hideRetry = !!reselectModel || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
+    isProviderSafetyRefusal ||
+    isRemoteResumeRejected ||
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
@@ -421,18 +577,29 @@ export function ErrorBanner({
     isOversizedHistoryError ||
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
     openAiReconnectRequired ||
-    isCodexLocalOAuthAuthMissing;
+    // Independent generic failures have no verified recovery signal. Keep a manual
+    // retry alongside settings, without claiming that cached credentials recovered.
+    (isCodexLocalOAuthAuthMissing && !independentOpenAiAccount && !openAiConnectionRecoveredSinceError);
   const safeRetryText = !hideRetry && retryText ? retryText : null;
+  const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;
+  let showQueuedSendRecovery = canRetryQueueHead && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE'
+    && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
   const retryAction = safeRetryText
     ? () => onRetry(safeRetryText)
-    : !hideRetry && !isRecoverable && !requiresAgentErrorConfigurationChange(error)
+    : !hideRetry && !isRecoverable && errorReasonI18nKey !== 'chat.errorBanner.contextOverflow' && !requiresAgentErrorConfigurationChange(error)
       ? onContinueAfterError : undefined;
   const retryInFlight = useRef(false);
   const [retrying, setRetrying] = useState(false);
-  const handleRetry = async () => {
+  const handleRetry = async (capturedRecoveryClientId?: string | null) => {
     if (!retryAction || retryInFlight.current) return;
     if (safeRetryText) {
-      onRetry(safeRetryText);
+      if (capturedRecoveryClientId !== undefined) {
+        onRetry(safeRetryText, capturedRecoveryClientId);
+      } else if (getRecoveryClientId) {
+        onRetry(safeRetryText, getRecoveryClientId());
+      } else {
+        onRetry(safeRetryText);
+      }
       return;
     }
     retryInFlight.current = true;
@@ -446,6 +613,22 @@ export function ErrorBanner({
       setRetrying(false);
     }
   };
+  const [switchingModelGroupSource, setSwitchingModelGroupSource] = useState(false);
+  const handleModelGroupSwitch = async () => {
+    if (!modelGroupSwitch || switchingModelGroupSource || retryInFlight.current) return;
+    const capturedRecoveryClientId = getRecoveryClientId ? getRecoveryClientId() : undefined;
+    setSwitchingModelGroupSource(true);
+    let switched = false;
+    try {
+      switched = await modelGroupSwitch.onSwitch();
+    } catch {
+      // 换模型的路径自己会提示失败原因。
+    } finally {
+      setSwitchingModelGroupSource(false);
+    }
+    // 取消了确认或没换成：什么都不动，错误、等待与重试照旧。
+    if (switched) await handleRetry(capturedRecoveryClientId);
+  };
   const [switchingClaudeSubscription, setSwitchingClaudeSubscription] = useState(false);
   useEffect(() => {
     setSwitchingClaudeSubscription(false);
@@ -453,9 +636,65 @@ export function ErrorBanner({
 
   // hasSpecialGuidance: 是否命中下面任一「有专属可操作指引」的特殊分支。用一个在
   // else 兜底里翻转的标志, 而不是另写一遍条件取反，保证原始错误只在通用回退时展开。
+  const sharedRecoveryReason =
+    isCodexUsageLimitError || isProviderSafetyRefusal
+      ? undefined
+      : sharedTaskRecoveryFor(error, agentDeviceId);
+  const subscriptionGuidance = localizeSubscriptionAccountError(error, t, i18n.resolvedLanguage ?? i18n.language);
+  // 插件引擎（如 Antigravity）的账号需要登录：给一个去账号区登录的入口。只给本机任务——账号登在执行任务的
+  // 那台电脑上，远程或分享任务在这里打开的是控制端自己的设置，修不了出错的那个账号。需要「验证」的 Google 账号
+  // 是另一回事（文案已说明在浏览器里验证），不在这里冒充登录。
+  const pluginEngineSignInKey =
+    isLocalAuthSession && !sharedRecoveryReason
+    && ((errorReason === 'acp-auth-required' && !isAcpAccountVerificationRequiredError(error, errorReason))
+      || parseAgentErrorCode(error)?.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
+      || isAcpSignInRequiredStartupError(error))
+      ? pluginEngineKeyFromProviderId(authProviderId)
+      : null;
+  const externalProviderName = resolveExternalErrorProviderName({
+    providerId: authProviderId,
+    providers: errorProviders,
+  });
+  const quotaSourceProviderId = errorSourceProviderId?.trim() || null;
+  const quotaProviderName = resolveExternalErrorProviderName({
+    providerId: quotaSourceProviderId,
+    providers: errorProviders,
+  });
   let displayError: string;
+  let showingRetry = false;
+  let explain: NoticeExplainContent | undefined;
   let hasSpecialGuidance = true;
-  if (isResponsesLiteParallelToolCallsError(error)) {
+  // #9855: an unknown legacy error code intentionally survives the generic
+  // decoder. Surface the host's localized metadata-based recovery hint while
+  // keeping the original RPC timeout in expandable details. Never infer this
+  // cause from an ordinary timeout or a filename mentioned in arbitrary prose.
+  const piCloudContextRecovery = agentKind === 'pi'
+    ? /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?\[PI_STARTUP_CLOUD_CONTEXT_FILE\] ([^\r\n]+)\npi rpc timeout after \d+ms: [^\r\n]+$/.exec(error)?.[1]
+    : undefined;
+  if (companionModelRequired) {
+    displayError = t('chat.errorBanner.companionModelRequired');
+  } else if (windowRefused) {
+    displayError = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    hasSpecialGuidance = false;
+  } else if (piCloudContextRecovery) {
+    displayError = piCloudContextRecovery;
+  } else if (isProviderSafetyRefusal) {
+    displayError = externalProviderName
+      ? t('chat.errorBanner.providerSafetyRefusalWithProvider', { provider: externalProviderName })
+      : t('chat.errorBanner.providerSafetyRefusal');
+    explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });
+    hasSpecialGuidance = false;
+  } else if (piRetryHistoryKey) {
+    // 「本次消息未发送」优先于网络/过载/上游状态等宽泛分支:历史读取被拒时上游
+    // 返回什么状态都与「这条消息根本没发出去」无关,用户先要知道的是这件事。
+    displayError = t(piRetryHistoryKey);
+    hasSpecialGuidance = false;
+  } else if (geminiLimit !== null) {
+    displayError = t(errorReason === 'gemini-input-retry-exhausted' ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
+  } else if (subscriptionGuidance) {
+    displayError = subscriptionGuidance;
+    hasSpecialGuidance = false;
+  } else if (isResponsesLiteParallelToolCallsError(error)) {
     displayError = t('chat.errorBanner.requestFormatError');
   } else if (remoteGuidance && !localizedReasonError) {
     // The bracketed code is more specific than status words in its upstream
@@ -474,8 +713,19 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexAppServerRetired');
   } else if (isCodexThreadStale) {
     displayError = t('chat.errorBanner.codexThreadStale');
+  } else if (isDefaultCodexDisconnected) {
+    displayError = t('chat.errorBanner.codexTaskLoginDisconnected');
+  } else if (isCodexSharedAuthLinkUnavailable) {
+    // 保留 Retry:权限补齐(管理员一次 / 开发者模式)后,下一次 reconcile 就能建出链接,
+    // 重试是这条文案承诺的动作里唯一能立刻生效的那个。
+    // 同时给「重新登录」这个入口(#10301 行动项 2):主侧的独立登录流程早就走得通
+    // —— 断的只是入口,失败表面上没有任何东西把用户带到那里,用户只能自己在设置里翻。
+    displayError = t('chat.errorBanner.codexSharedAuthLinkUnavailable');
   } else if (showInvalidEncryptedContentRecovery) {
-    displayError = t('chat.errorBanner.invalidEncryptedContent');
+    displayError = externalProviderName
+      ? t('chat.errorBanner.invalidEncryptedContentWithProvider', { provider: externalProviderName })
+      : t('chat.errorBanner.invalidEncryptedContent');
+    explain = buildChatErrorExplain('encryptedContent', t, { providerName: externalProviderName });
   } else if (isOversizedHistoryError) {
     displayError = t(
       isSshRemoteSession
@@ -491,7 +741,11 @@ export function ErrorBanner({
       ? t('chatgptAuthRecovery.recovered')
       : t(codexRecoveryDescriptionKey(openAiCredentialScope));
   } else if (isCodexLocalOAuthAuthMissing) {
-    displayError = t('chat.errorBanner.codexAuthMissingLocal');
+    displayError = openAiConnectionRecoveredSinceError
+      ? t('chatgptAuthRecovery.recovered')
+      : t('chat.errorBanner.codexAuthMissingLocal', {
+          provider: providerDisplayNameById(authProviderId ?? 'openai', errorProviders, t),
+        });
   } else if (isClaudeGatewayOpusPlanMismatch) {
     displayError = t('chat.errorBanner.claudeGatewayOpusPlanMismatch');
   } else if (isClaudeSubscriptionOpusPlanMismatch) {
@@ -519,7 +773,44 @@ export function ErrorBanner({
           : 'chat.errorBanner.codexUsageLimit',
       );
     }
+    explain = buildChatErrorExplain('usageLimit', t, {
+      providerName: externalProviderName ?? 'OpenAI',
+    });
+  } else if (usageLimitResumeAt) {
+    // 被控端已确认是账号用量上限并排好了自动继续：直接说发生了什么，
+    // 「将于 X 自动继续」在操作区，原始报错留在可展开的详情里。
+    displayError = externalProviderName
+      ? t('chat.errorBanner.usageLimitReachedWithProvider', { provider: externalProviderName })
+      : t('chat.errorBanner.usageLimitReached');
+    explain = buildChatErrorExplain('usageLimit', t, { providerName: externalProviderName });
+  } else if (isAccountUsageLimit) {
+    // 没有排自动继续（已取消、共享中、拿不到可靠时刻等）但插件或原文明说到了周期用量上限。
+    // 放在通用余额不足（isQuotaExhausted）之前，避免把带“usage limit / quota reached”的
+    // 周期限额错归成需要充值的通用配额不足（网关余额耗尽已在更前面的 isGatewayQuotaExhausted 处理）。
+    displayError = usageLimitResetAt
+      ? externalProviderName
+        ? t('chat.errorBanner.usageLimitReachedWithResetWithProvider', {
+            provider: externalProviderName,
+            resetAt: usageLimitResetAt,
+          })
+        : t('chat.errorBanner.usageLimitReachedWithReset', { resetAt: usageLimitResetAt })
+      : externalProviderName
+        ? t('chat.errorBanner.usageLimitReachedNoResetWithProvider', {
+            provider: externalProviderName,
+          })
+        : t('chat.errorBanner.usageLimitReachedNoReset');
+    explain = buildChatErrorExplain('usageLimit', t, { providerName: externalProviderName });
+  } else if (isQuotaExhausted) {
+    displayError = quotaProviderName
+      ? t('chat.errorBanner.providerQuotaExhaustedWithProvider', { provider: quotaProviderName })
+      : t('providerError.QUOTA_EXCEEDED');
+    if (quotaSourceProviderId !== 'xd') {
+      explain = buildChatErrorExplain('providerQuotaExceeded', t, {
+        providerName: quotaProviderName,
+      });
+    }
   } else if (terminalRateLimitRetryProgress) {
+    showingRetry = true;
     // daemon 已耗尽内部 retry budget 的终态 429，由 maker-core 做受限外层重投。
     // 它不是模型容量过载，也不是用户网络异常；独立文案避免误导用户切模型或查网络。
     displayError = t('chat.errorBanner.rateLimitRetrying', {
@@ -535,29 +826,46 @@ export function ErrorBanner({
   } else if (agentKind === 'pi' && /bundled node not installed/.test(error)) {
     // 引导:需先装 claude-code 或 codex 连带 node。
     displayError = t('chat.errorBanner.piBundledNodeMissing');
+  } else if (isReconnectStalled) {
+    displayError = localizeReconnectStall(t, reconnectHandoff);
+  } else if (isOverloadError && isRecoverable) {
+    // Native retries can omit their counter. A suffix alone cannot make a terminal error live.
+    showingRetry = true;
+    const progress = parseOverloadRetryProgress(error);
+    if (externalProviderName) {
+      displayError = t(
+        progress ? 'chat.errorBanner.overloadRetryingWithProvider' : 'chat.errorBanner.overloadRetryingNoCountWithProvider',
+        { ...progress, provider: externalProviderName },
+      );
+    } else {
+      displayError = progress ? t('chat.errorBanner.overloadRetrying', progress) : t('chat.errorBanner.overloadRetryingNoCount');
+    }
   } else if (isOverloadError) {
-    // 服务过载:上游模型没有可用容量。原始英文("Selected model is at capacity")
-    // 对用户没有行动价值,换成友好文案 + 明确的下一步;原始错误折叠可查。
-    // 放在网络类之前:两者都可能重试自愈,但只有这里该建议"换模型"。
-    // 终态文案刻意**不**声称"多次重试仍未成功": 走到终态的原因不止"预算耗尽",
-    // 还包括"本 turn 已有产出所以不重投"以及接管条件不满足(如 daemon 自己已经
-    // retry 很久后升级成终态)。那些情况下一次自动重试都没发生过, 说"重试多次"
-    // 是假信息(review #844 codex P1)。真的重试过时用户也已经在退避窗口里逐帧看过
-    // 「正在自动重试（N/M）」, 信息不丢。两个分支只按"有没有重试按钮"给不同下一步。
-    displayError = overloadRetryProgress
-      ? t('chat.errorBanner.overloadRetrying', {
-          attempt: overloadRetryProgress.attempt,
-          maxAttempts: overloadRetryProgress.maxAttempts,
-        })
+    displayError = externalProviderName
+      ? t(
+          retryAction ? 'chat.errorBanner.overloadBusyWithProvider' : 'chat.errorBanner.overloadBusyNoRetryWithProvider',
+          { provider: externalProviderName },
+        )
       : t(retryAction ? 'chat.errorBanner.overloadBusy' : 'chat.errorBanner.overloadBusyNoRetry');
+    explain = buildChatErrorExplain('overload', t, { providerName: externalProviderName });
   } else if (isStreamInterrupted) {
     // LiteLLM / Responses 流中途空壳 500。协议客户端会写成 OpenAI API error,
     // 对非 OpenAI 模型是误导。只改展示,不自动续跑。
-    displayError = t(
-      retryAction
-        ? 'chat.errorBanner.streamInterrupted'
-        : 'chat.errorBanner.streamInterruptedNoRetry',
-    );
+    displayError = externalProviderName
+      ? t(
+          retryAction
+            ? 'chat.errorBanner.streamInterruptedWithProvider'
+            : 'chat.errorBanner.streamInterruptedNoRetryWithProvider',
+          { provider: externalProviderName },
+        )
+      : t(
+          retryAction
+            ? 'chat.errorBanner.streamInterrupted'
+            : 'chat.errorBanner.streamInterruptedNoRetry',
+        );
+    explain = buildChatErrorExplain('streamInterrupted', t, { providerName: externalProviderName });
+  } else if (certificateFailure) {
+    displayError = t('providerError.CERT_ERROR');
   } else if (isNetworkishError) {
     // 网络类错误:原始英文报错(502/ECONNREFUSED/fetch failed 等)对用户没有
     // 行动价值,换成友好文案;原始错误折叠可查(下方「查看原始错误」)。
@@ -575,25 +883,86 @@ export function ErrorBanner({
             ? 'chat.errorBanner.networkUnreachable'
             : 'chat.errorBanner.networkUnreachableNoRetry',
         );
+  } else if (upstreamStatusError) {
+    // 上游 5xx(无正文):标题直接点名状态,原始报错折叠可查。
+    // 放在网络分支之后 —— 502/503/504 仍走「服务暂时不可达」那套更贴近恢复动作的文案。
+    displayError = externalProviderName
+      ? t('chat.errorBanner.upstreamStatusErrorWithProvider', {
+          provider: externalProviderName,
+          status: upstreamStatusError.status,
+        })
+      : t('chat.errorBanner.upstreamStatusError', { status: upstreamStatusError.status });
+    explain = buildChatErrorExplain('upstreamStatus', t, {
+      providerName: externalProviderName,
+      status: upstreamStatusError.status,
+    });
+    hasSpecialGuidance = false;
   } else {
     // Keep the raw message available to every specialized gate above. Only
     // the final fallback uses the stable reason map, so auth/network/overload
     // recovery behavior keeps its existing priority while generic maker-core
     // English fallbacks are localized in both the live and tail banner.
-    displayError = localizedReasonError ?? t('chat.errorBanner.replyFailed');
+    if (errorReasonI18nKey === 'chat.errorBanner.modelAccessDenied') {
+      displayError = externalProviderName
+        ? t('chat.errorBanner.modelAccessDeniedWithProvider', { provider: externalProviderName })
+        : t('chat.errorBanner.modelAccessDenied');
+      explain = buildChatErrorExplain('modelAccessDenied', t, {
+        providerName: externalProviderName,
+      });
+    } else if (errorReasonI18nKey === 'chat.errorBanner.remoteCompactEncryptedContent') {
+      displayError = t('chat.errorBanner.remoteCompactEncryptedContent');
+      explain = buildChatErrorExplain('encryptedContent', t, {
+        providerName: externalProviderName,
+      });
+    } else {
+      if (canRetryQueueHead && agentKind === 'codex' && isLocalAuthSession
+        && !localizedReasonError && preconditionMessage === undefined) {
+        displayError = t('newChat.pendingQueue.queued');
+        showQueuedSendRecovery = true;
+      } else {
+        displayError = localizedReasonError ?? t(preconditionMessage === undefined
+          ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
+      }
+    }
     hasSpecialGuidance = false;
   }
   const showUnwrappedRaw = !hasSpecialGuidance || isResponsesLiteParallelToolCallsError(error);
+  // Keep the share's route-choice action without replacing the more specific
+  // communication guidance (especially the timeout's unknown-result warning).
+  const keepRemoteGuidance = !!remoteGuidance && [
+    'REMOTE_AGENT_RESUME_UNAVAILABLE', 'REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY',
+    'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED',
+  ].includes(remoteErrorCode ?? '');
+  if (sharedRecoveryReason && !keepRemoteGuidance) {
+    displayError = t(`sharedTaskRecovery.reason.${sharedRecoveryReason}`);
+    explain = undefined;
+  }
   const canShowErrorDetails =
+    isReconnectStalled ||
+    piCloudContextRecovery ||
+    certificateFailure ||
     isNetworkishError ||
     isOverloadError ||
     isStreamInterrupted ||
     showUnwrappedRaw ||
     isCodexUsageLimitError ||
+    Boolean(usageLimitResumeAt) ||
+    isAccountUsageLimit ||
     terminalRateLimitRetryProgress ||
     isClaudeGatewayOpusPlanMismatch ||
     isClaudeSubscriptionOpusPlanMismatch ||
-    isGatewayProxyTokenInvalid;
+    isGatewayProxyTokenInvalid ||
+    isPiImageInputUnsupportedError(error) ||
+    isCodexAppServerForceRetired ||
+    isCodexThreadStale ||
+    isDefaultCodexDisconnected ||
+    isCodexSharedAuthLinkUnavailable ||
+    showInvalidEncryptedContentRecovery ||
+    isOversizedHistoryError ||
+    isCodexRemoteAuthMissing ||
+    isOpenAiConnectionExpired ||
+    isCodexLocalOAuthAuthMissing ||
+    isQuotaExhausted;
 
   const handleSwitchToClaudeSubscription = async (): Promise<void> => {
     if (!onSwitchToClaudeSubscription || switchingClaudeSubscription) return;
@@ -609,12 +978,34 @@ export function ErrorBanner({
     }
   };
 
+  // #10301 行动项 2:共享凭证连不上时的第二条恢复路线。这里直接发起**独立登录**
+  // (mode:'local')—— 与设置页「连接」同一个进程级单例 adapter、同一份本地登录逻辑,
+  // 凭证由 Codex 写进 Cindy 自己的 codex-home,正是这个任务读的目录。
+  // 之所以不改成跳转到供应商卡片(code review P1):配了 OpenAI 账号池时,那张卡是
+  // NativeSubscriptionHeader,它的登录走 mode:'browser' 写 ~/.codex,池里已有账号时甚至
+  // 只显示「断开」—— 用户照做了,旧任务读的目录里依然什么都没有。深链保留给没有本 reason 的
+  // 通用场景(见 isCodexLocalOAuthAuthMissing 分支)。
+  const handleCodexSharedAuthLinkLogin = async (): Promise<void> => {
+    if (sharedLinkLoginBusy) return;
+    setSharedLinkLoginBusy(true);
+    try {
+      const mode = isDefaultCodexDisconnected && !openAiAuthState.oauthWritesBlocked ? 'browser' : 'local';
+      const outcome = await triggerCodexLogin(mode);
+      if (outcome === 'authenticated') await refreshOpenAiAuth();
+      else if (outcome !== 'cancelled') toast.error(t('chatgptAuthRecovery.verificationFailed'));
+    } catch {
+      toast.error(t('chatgptAuthRecovery.verificationFailed'));
+    } finally {
+      setSharedLinkLoginBusy(false);
+    }
+  };
+
   const handleOpenAiRecovery = async (): Promise<void> => {
     if (openAiRecoveryBusy) return;
-    if (independentOpenAiAccount && normalizedProviderId) {
+    if (independentOpenAiAccount && authProviderId) {
       setAccountReconnecting(true);
       try {
-        const result = await window.electronAPI.maker.providerOAuthLogin(normalizedProviderId);
+        const result = await window.electronAPI.maker.providerOAuthLogin(authProviderId);
         if (result.ok) refreshErrorProviders();
         else if (result.reason !== 'login_cancelled') {
           toast.error(t('settings.providers.wizard.authorizeFailed', { name: 'OpenAI' }));
@@ -701,15 +1092,21 @@ export function ErrorBanner({
       ref={bannerRef}
       className={cn('mx-auto', className)}
       style={style}
-      message={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedTitle') : displayError}
+      message={
+        showingRetry ? <span role="status">{displayError}</span>
+          : isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedTitle') : displayError
+      }
       description={
         isAttachmentAccessDenied
           ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
-          : (showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted
-            ? t('chat.errorBanner.readableHistoryRecoveryDescription')
-            : undefined
+          : showQueuedSendRecovery
+            ? t('chat.errorBanner.queuedSendRecovery')
+            : (showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted
+              ? t('chat.errorBanner.readableHistoryRecoveryDescription')
+              : renderProviderErrorExplanation(error, displayError, t)
       }
-      details={canShowErrorDetails ? error : undefined}
+      explain={!isAttachmentAccessDenied ? explain : undefined}
+      details={canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
       onDiagnose={
         onDiagnose
           ? () => onDiagnose({ message: displayError, details: error, reason: errorReason })
@@ -717,7 +1114,9 @@ export function ErrorBanner({
       }
       onDismiss={onCancel}
       icon={
-        openAiConnectionRecoveredSinceError ? (
+        showingRetry ? (
+          <Spinner size={16} className="text-[var(--text-secondary)]" />
+        ) : openAiConnectionRecoveredSinceError ? (
           <Check size={16} className="text-[var(--text-secondary)]" />
         ) : (
           <AlertCircle
@@ -730,8 +1129,20 @@ export function ErrorBanner({
           />
         )
       }
-      actions={
+      actions={showingRetry ? undefined : (
         <>
+          {isLocalAuthSession && remoteErrorCode === 'AUTO_REVIEW_NO_AVAILABLE_MODEL' && <AutoReviewRecoveryActions />}
+          {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} />}
+          {reselectModel && (
+            <Button size="sm" compact type="button" onClick={reselectModel}>
+              {t('chat.forkRecovery.selectModel')}
+            </Button>
+          )}
+          {sharedRecoveryReason && onChooseComputer && !isRecoverable && (
+            <Button size="sm" compact type="button" onClick={onChooseComputer}>
+              {t('sharedTaskRecovery.choose')}
+            </Button>
+          )}
           {openAiReconnectRequired && (
             // 共享凭证直接唤起 ChatGPT App；返回 Cindy 后由 useCodexAuth 自动复检。
             <Button
@@ -754,6 +1165,25 @@ export function ErrorBanner({
                   openAiRecoveryBusy ? 'checking' : openAiRecoveryCheck,
                 ),
               )}
+            </Button>
+          )}
+          {isCodexLocalOAuthAuthMissing && !isOpenAiConnectionExpired && !openAiConnectionRecoveredSinceError && (
+            <OpenAiConnectionSettingsAction providerId={authProviderId ?? 'openai'} />
+          )}
+          {/* #10301 行动项 2:共享凭证连不上时,第二条恢复路线是让 Cindy 自己登一次。
+              只给本机任务(isLocalAuthSession):远端会话的凭证在另一台电脑上,控制端的
+              「重新登录」写的是控制端自己的 codex-home,修不了被控电脑上那个失败的任务
+              (code review P1)—— 那条路上用户该去做的是在出错的那台电脑上重试或重连。 */}
+          {canReloginLocalCodex && (
+            <Button
+              size="sm"
+              compact
+              type="button"
+              onClick={() => void handleCodexSharedAuthLinkLogin()}
+              disabled={sharedLinkLoginBusy}
+            >
+              <Spinner icon={RefreshCw} size={12} spinning={sharedLinkLoginBusy} />
+              {t('chatgptAuthRecovery.relogin')}
             </Button>
           )}
           {isClaudeGatewayOpusPlanMismatch && onSwitchToClaudeSubscription && (
@@ -814,10 +1244,23 @@ export function ErrorBanner({
             // 额度重置后自动继续:只是告知,不是按钮;用户仍可重试、换模型或发新消息接手。
             <span
               className="shrink-0 flex select-none items-center gap-1 text-xs text-[var(--text-secondary)]"
-              title={t('chat.errorBanner.usageLimitAutoContinueTitle')}
+              title={geminiLimit === null ? t('chat.errorBanner.usageLimitAutoContinueTitle') : undefined}
             >
               <Timer size={12} />
-              {t('chat.errorBanner.usageLimitAutoContinueAt', { time: usageLimitResumeAt })}
+              {geminiLimit !== null && usageLimitWait
+                ? <GeminiRetryCountdown resumeAt={usageLimitWait.resumeAt} />
+                : t('chat.errorBanner.usageLimitAutoContinueAt', { time: usageLimitResumeAt })}
+            </span>
+          )}
+          {!usageLimitResumeAt && networkRecoveryWait && (
+            <span
+              className="shrink-0 flex select-none items-center gap-1 text-xs text-[var(--text-secondary)]"
+              title={t('chat.errorBanner.networkRecoveryAutoContinueTitle')}
+            >
+              <Timer size={12} />
+              {networkRecoveryWait.reason === 'remote-device'
+                ? t('chat.errorBanner.networkRecoveryRemoteDeviceAutoContinue')
+                : t('chat.errorBanner.networkRecoveryAutoContinue')}
             </span>
           )}
           {(manualReset.canReset || manualReset.canRetry) && (
@@ -834,7 +1277,7 @@ export function ErrorBanner({
                   })}
             </Button>
           )}
-          {usageLimitResumeAt && onCancelUsageLimitWait && (
+          {(usageLimitResumeAt || networkRecoveryWait) && onCancelUsageLimitWait && (
             <Button
               size="sm"
               compact
@@ -845,6 +1288,21 @@ export function ErrorBanner({
               {t('chat.errorBanner.usageLimitAutoContinueCancel')}
             </Button>
           )}
+          {modelGroupSwitch && retryAction && (
+            <Button
+              size="sm"
+              compact
+              type="button"
+              className="min-w-0 max-w-full shrink"
+              disabled={forkStripEncryptedRunning || retrying}
+              loading={switchingModelGroupSource}
+              onClick={() => void handleModelGroupSwitch()}
+              title={modelGroupSwitch.label}
+            >
+              <ArrowRightLeft size={12} className="shrink-0" />
+              <span className="min-w-0 truncate">{modelGroupSwitch.label}</span>
+            </Button>
+          )}
           {retryAction && (
             <Button
               size="sm"
@@ -852,10 +1310,10 @@ export function ErrorBanner({
               disabled={forkStripEncryptedRunning}
               loading={retrying}
               onClick={() => void handleRetry()}
-              title={t('chat.errorBanner.retryTitle')}
+              title={t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}
             >
-              <RotateCcw size={12} />
-              {t('chat.errorBanner.retry')}
+              {isReconnectStalled ? <Play size={12} /> : <RotateCcw size={12} />}
+              {t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retry')}
             </Button>
           )}
           {(showHistoryRecovery || showInvalidEncryptedContentRecovery) && onForkStripEncrypted && (
@@ -877,7 +1335,17 @@ export function ErrorBanner({
             </Button>
           )}
         </>
-      }
+      )}
     />
   );
+}
+
+function GeminiRetryCountdown({ resumeAt }: { resumeAt: number }) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [resumeAt]);
+  return <>{t('chat.geminiRateLimit.retryIn', { seconds: Math.max(0, Math.ceil((resumeAt - now) / 1000)) })}</>;
 }

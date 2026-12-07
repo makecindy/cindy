@@ -18,6 +18,8 @@
 
 import type { UnifiedCommand, AgentKind } from '@cindy/maker-core';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
+import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { PiPackageCommandRuntimeStatus } from '@/../shared/piPackages';
 import { isCindyBuiltInSkillMetadata } from '@/../shared/cindyBuiltInSkills';
 import type { BuiltInSkillDraftIntent } from './composerDraftStore';
@@ -25,8 +27,12 @@ import type { BuiltInSkillDraftIntent } from './composerDraftStore';
 export { leadingSlashInvocation };
 
 import { createLogger } from '@/lib/logger';
+import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 
 const log = createLogger('SlashCommands');
+// Diagnostics only: retain at most 256 name/kind conflicts per renderer lifetime.
+// Once full, suppress new conflicts too rather than evicting and repeating old warnings.
+const warnedCommandConflicts = new Set<string>();
 const shadowedUnavailableSkillsByCommands = new WeakMap<UnifiedCommand[], Set<string>>();
 
 export type { UnifiedCommand } from '@cindy/maker-core';
@@ -48,7 +54,11 @@ export function commandsForHelpCard(commands: readonly UnifiedCommand[]): HelpCa
   }));
 }
 
-export const PI_RUNTIME_SKILL_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000, 4_000] as const;
+export const PI_RUNTIME_SKILL_RETRY_DELAYS_MS = [
+  // Pi capture can take four 5s requests plus 4s, 10s and 20s backoff.
+  // Keep early cold starts responsive, then sample sparsely through the full chain.
+  100, 250, 500, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000, 10_000, 10_000,
+] as const;
 
 export function isSlashCommandUnavailable(command: UnifiedCommand): boolean {
   return command.kind === 'agent-skill'
@@ -268,6 +278,7 @@ export function mergeCommands(
   desktop: UnifiedCommand[],
   agentBuiltin: UnifiedCommand[],
   agentSkill: UnifiedCommand[],
+  hostClientMode = false,
 ): UnifiedCommand[] {
   const seen = new Set<string>();
   const result: UnifiedCommand[] = [];
@@ -285,15 +296,23 @@ export function mergeCommands(
   ];
   for (const tier of tiers) {
     for (const cmd of tier) {
-      if (seen.has(cmd.name)) {
+      // A palette selection distinguishes a window command from a same-name Agent command.
+      const key = hostClientMode && isWindowSlashCommand(cmd.name)
+        ? `${cmd.kind === 'desktop' ? 'desktop' : 'agent'}:${cmd.name.toLowerCase()}`
+        : cmd.name;
+      if (seen.has(key)) {
         if (isSlashCommandUnavailable(cmd)) {
           shadowedUnavailableSkills.add(cmd.name.toLowerCase());
         } else {
-          log.warn(`Slash command "/${cmd.name}" already provided by higher-priority tier; skipping ${cmd.kind}.`);
+          const conflict = JSON.stringify([cmd.name, cmd.kind]);
+          if (!warnedCommandConflicts.has(conflict) && warnedCommandConflicts.size < 256) {
+            warnedCommandConflicts.add(conflict);
+            log.warn(`Slash command "/${cmd.name}" already provided by higher-priority tier; skipping ${cmd.kind}.`);
+          }
         }
         continue;
       }
-      seen.add(cmd.name);
+      seen.add(key);
       result.push(cmd);
     }
   }
@@ -301,6 +320,21 @@ export function mergeCommands(
     shadowedUnavailableSkillsByCommands.set(result, shadowedUnavailableSkills);
   }
   return result;
+}
+
+export function findSelectedWindowCollision(
+  name: string,
+  selection: UnifiedCommand | undefined,
+  commands: readonly UnifiedCommand[],
+): UnifiedCommand | undefined {
+  if (!selection || selection.kind === 'desktop' || selection.name.toLowerCase() !== name) return;
+  return commands.find((command) =>
+    command.kind === selection.kind && command.name === selection.name &&
+    !isSlashCommandUnavailable(command) &&
+    (command.kind !== 'agent-skill' || (selection.kind === 'agent-skill' &&
+      command.source === selection.source && command.path === selection.path &&
+      command.runtimeCommandName === selection.runtimeCommandName)),
+  );
 }
 
 function hasShadowedUnavailableSkill(
@@ -315,6 +349,71 @@ export function hasUnavailableProjectSkillPreview(commands: UnifiedCommand[]): b
     || (shadowedUnavailableSkillsByCommands.get(commands)?.size ?? 0) > 0;
 }
 
+export interface PluginSkillSetupPaletteEntry {
+  skillName: string;
+  description: string;
+  /** Short row tag, e.g. "needs install". */
+  meta?: string;
+  /**
+   * The plugin is installed but unusable in this project, so the Skill linked from its global install
+   * would only fail here: this row takes that command's place. (A same-named Skill of the user's own is
+   * hidden from the list too, but typing its name still runs it.)
+   */
+  replacesInstalled?: boolean;
+}
+
+const pluginSkillSetupCommands = new WeakMap<UnifiedCommand, string>();
+
+/**
+ * Palette-only rows for plugin Skills whose plugin is not usable yet. They go
+ * after every real command and, unless the entry says its installed Skill is
+ * unusable here (`replacesInstalled`), only when no command of that name exists,
+ * so a real Skill wins. Keep them out of the decoration roster and dispatch:
+ * they are a setup entry, not a sendable command.
+ */
+export function addPluginSkillSetupCommands(
+  commands: UnifiedCommand[],
+  entries: readonly PluginSkillSetupPaletteEntry[],
+): UnifiedCommand[] {
+  const replaced = new Set(entries.filter((entry) => entry.replacesInstalled).map((entry) => entry.skillName.toLowerCase()));
+  if (replaced.size > 0) commands = commands.filter((command) => !replaced.has(command.name.toLowerCase()));
+  const names = new Set(commands.map((command) => command.name.toLowerCase()));
+  const extra = entries
+    .filter((entry) => !names.has(entry.skillName.toLowerCase()))
+    .map((entry) => {
+      const command: UnifiedCommand = {
+        kind: 'desktop',
+        name: entry.skillName,
+        description: entry.description,
+        ...(entry.meta ? { meta: entry.meta } : {}),
+      };
+      pluginSkillSetupCommands.set(command, entry.skillName);
+      return command;
+    });
+  return extra.length > 0 ? [...commands, ...extra] : commands;
+}
+
+/** The Skill a palette row would set up, or undefined for ordinary commands. */
+export function pluginSkillSetupName(command: UnifiedCommand): string | undefined {
+  return pluginSkillSetupCommands.get(command);
+}
+
+export interface SlashCommandBuddy {
+  id: string;
+  name: string;
+}
+
+/** The host uses the sanitized folder name for the native buddy Skill namespace. */
+export function buddySkillLabel(command: UnifiedCommand, buddy?: SlashCommandBuddy): string | undefined {
+  if (!buddy || command.kind !== 'agent-skill' || command.source !== 'skill') return undefined;
+  const folder = teammateFolderName(buddy.id);
+  const prefix = `cindy-bot-${folder}:`;
+  if (!folder || !command.name.startsWith(prefix) || command.name.length === prefix.length) return undefined;
+  const skillName = command.name.slice(prefix.length);
+  const buddyName = buddy.name.trim();
+  return buddyName ? `${buddyName}:${skillName}` : skillName;
+}
+
 /**
  * 包含过滤(case-insensitive); 精确匹配优先,其次是前缀匹配,最后是普通包含匹配。
  *
@@ -325,6 +424,7 @@ export function filterSlashCommands(
   commands: UnifiedCommand[],
   query: string,
   limit = 25,
+  buddy?: SlashCommandBuddy,
 ): UnifiedCommand[] {
   const q = query.trim().toLowerCase();
   const rankOf = (text: string): number => {
@@ -336,7 +436,12 @@ export function filterSlashCommands(
       // 插件指令同名时 name 带隐藏的 `/slug`,菜单只显示 label:按两者中更好的一个排序,
       // 输入显示名算精确匹配,输入完整限定指令也照常命中。
       const ranks = [rankOf(command.name)];
+      if (command.kind === 'agent-skill' && command.runtimeCommandName) {
+        ranks.push(rankOf(command.runtimeCommandName));
+      }
       if (command.kind === 'desktop' && command.label) ranks.push(rankOf(command.label));
+      const buddyLabel = buddySkillLabel(command, buddy);
+      if (buddyLabel) ranks.push(rankOf(buddyLabel));
       const matched = ranks.filter((r) => r >= 0);
       const rank = q ? (matched.length > 0 ? Math.min(...matched) : -1) : 0;
       const officialPriority = isCindyOfficialSlashCommand(command) ? 0 : 1;
@@ -352,6 +457,44 @@ export function filterSlashCommands(
   return filtered.length > limit ? filtered.slice(0, limit) : filtered;
 }
 
+type SkillListResult = { success: boolean; skills?: unknown[] };
+interface PendingSkillList {
+  result: Promise<SkillListResult>;
+  queued: boolean;
+}
+const pendingSkillLists = new WeakMap<object, Map<string, PendingSkillList>>();
+
+/** Share only outstanding reads; edits and activation changes remain live. */
+function loadPendingSkills(
+  key: string,
+  forceReload: boolean,
+  load: () => Promise<SkillListResult>,
+): Promise<SkillListResult> {
+  const owner = window.electronAPI;
+  let pending = pendingSkillLists.get(owner);
+  if (!pending) {
+    pending = new Map();
+    pendingSkillLists.set(owner, pending);
+  }
+  const existing = pending.get(key);
+  if (existing && (!forceReload || existing.queued)) return existing.result;
+  const generation = getDataOwnerGeneration();
+  const start = () => {
+    flight.queued = false;
+    return isDataOwnerGenerationCurrent(generation) ? load() : Promise.resolve({ success: false });
+  };
+  // Changes during a read need one fresh scan. Further notifications can join
+  // that scan until it starts, including when the preceding read fails.
+  const flight: PendingSkillList = {
+    queued: !!existing,
+    result: (existing ? existing.result.then(start) : load()).catch(() => ({ success: false })).finally(() => {
+      if (pending.get(key) === flight) pending.delete(key);
+    }),
+  };
+  pending.set(key, flight);
+  return flight.result;
+}
+
 /**
  * 拉三路 IPC, 合并成 UnifiedCommand[]。
  *
@@ -363,15 +506,30 @@ export async function loadAllCommands(
   agentKind: AgentKind,
   workingDir: string | null | undefined,
   opts?: {
+    /** False while an existing task is still resolving its engine and scope. */
+    contextReady?: boolean;
     forceReload?: boolean;
     skipAgentSkills?: boolean;
+    /**
+     * Leave out the built-in Harness's own commands. Plugin engines (docs/plans/acp-plugin-bridge.md)
+     * read `/…` themselves, so offering Claude Code / Codex / Pi commands there would be wrong.
+     */
+    skipAgentCommands?: boolean;
+    /**
+     * List the Skills the plugin engine on the listing computer expands (`maker:list-agent-skills` as
+     * `acp`, maker-core `acp/skill-invocation.ts`), listed and sent by their human name. Computers
+     * without that support return no Skills, as their engines would not expand them.
+     */
+    pluginEngineSkills?: boolean;
     sessionId?: string;
     allowManagedPiPackagePreview?: boolean;
     onPiRuntimeStatus?: (status: PiPackageCommandRuntimeStatus) => void;
   },
   deviceId?: string,
 ): Promise<UnifiedCommand[]> {
-  const api = window.electronAPI.maker;
+  if (opts?.contextReady === false) return [];
+  const skillAgentKind: AgentKind | 'acp' = opts?.pluginEngineSkills ? 'acp' : agentKind;
+  const { maker: api, hostClientMode } = window.electronAPI;
   // 用 unknown[] 收口三源的不同原生形状(隧道返 unknown、本地返各自命令/技能类型),
   // 末尾统一 `as UnifiedCommand[]`(与改造前同款收口)。
   type CmdRes = {
@@ -379,7 +537,6 @@ export async function loadAllCommands(
     commands?: unknown[];
     runtimeStatus?: PiPackageCommandRuntimeStatus;
   };
-  type SkillRes = { success: boolean; skills?: unknown[] };
 
   // device-link「以被控端为准」:agent-builtin / agent-skill 是被控端**该会话**的能力,远程时经隧道
   // 从被控端读(channel 已 allowlist,workingDir 是被控端路径,扫描在被控端跑正确)。
@@ -387,7 +544,7 @@ export async function loadAllCommands(
   const desktopP: Promise<CmdRes> = api.listDesktopCommands(
     deviceId ? { deviceId } : undefined,
   ).catch(() => ({ success: false }));
-  const builtinP: Promise<CmdRes> = (
+  const builtinP: Promise<CmdRes> = opts?.skipAgentCommands ? Promise.resolve({ success: true, commands: [] }) : (
     deviceId
       ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-commands', [
           agentKind,
@@ -415,15 +572,17 @@ export async function loadAllCommands(
     ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
     ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
   };
-  const skillP: Promise<SkillRes> = shouldLoadSkills
-    ? (
-        deviceId
+  const skillP: Promise<SkillListResult> = shouldLoadSkills
+    ? loadPendingSkills(
+        JSON.stringify([getDataOwnerGeneration(), skillAgentKind, deviceId || null, workingDir || null, opts?.sessionId ?? null]),
+        opts?.forceReload === true,
+        () => deviceId
           ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-skills', [
-              agentKind,
+              skillAgentKind,
               skillParams,
-            ]) as Promise<SkillRes>)
-          : api.listAgentSkills(agentKind, skillParams)
-      ).catch(() => ({ success: false }))
+            ]) as Promise<SkillListResult>)
+          : api.listAgentSkills(skillAgentKind, skillParams),
+      )
     : Promise.resolve({ success: true, skills: [] });
 
   const [desktopRes, builtinRes, skillRes] = await Promise.all([desktopP, builtinP, skillP]);
@@ -432,7 +591,11 @@ export async function loadAllCommands(
   }
 
   const rawDesktop = (desktopRes.success && desktopRes.commands ? desktopRes.commands : []) as UnifiedCommand[];
-  const agentSkill = (skillRes.success && skillRes.skills ? skillRes.skills : []) as UnifiedCommand[];
+  const skills = (skillRes.success && skillRes.skills ? skillRes.skills : []) as UnifiedCommand[];
+  const agentSkill = hostClientMode && !deviceId
+    ? skills.filter((command) =>
+        command.name.toLowerCase() !== 'learn' || !isCindyOfficialSlashCommand(command))
+    : skills;
   // Learn 已迁成可开关的官方 Skill。本地/Device Link 能读 Skill 清单时只展示
   // 实际可用的 agent-skill；SSH 显式跳过扫描、扫描失败或尚未发现 Skill 时，
   // 保留仍可路由 Learn host 的 Desktop 兼容入口。
@@ -443,7 +606,7 @@ export async function loadAllCommands(
     ? rawDesktop.filter((command) => command.name !== 'learn')
     : rawDesktop;
   const agentBuiltin = (builtinRes.success && builtinRes.commands ? builtinRes.commands : []) as UnifiedCommand[];
-  return mergeCommands(desktop, agentBuiltin, agentSkill);
+  return mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
 }
 
 /**
@@ -479,6 +642,32 @@ export async function reconcilePiRuntimeCommandForDispatch(params: {
   }
 }
 
+export async function reconcilePiRuntimeCommandForSessionDispatch(
+  params: Parameters<typeof reconcilePiRuntimeCommandForDispatchWithRetry>[0] & { prepareMissing?: boolean; onCatalogUnavailable?: () => never },
+): Promise<{ command: UnifiedCommand | undefined; commands: UnifiedCommand[] }> {
+  // Refresh the preview first: a cold cache may not yet contain the project
+  // skill. Unknown text and ordinary Desktop commands must not start Pi just
+  // because the caller can now prepare a runtime.
+  const initial = await reconcilePiRuntimeCommandForDispatch(params);
+  if (params.agentKind !== 'pi' || !params.sessionId) return initial;
+  if (params.runtimeCatalogSettled?.()) {
+    if (initial.command && isSlashCommandUnavailable(initial.command)) params.onCatalogUnavailable?.();
+    return initial;
+  }
+  const needsRuntime = initial.command !== undefined && (
+    isSlashCommandUnavailable(initial.command)
+    || (initial.command.kind === 'desktop' && hasShadowedUnavailableSkill(initial.commands, params.commandName))
+  );
+  if (!needsRuntime && !(params.prepareMissing && !initial.command)) return initial;
+  const result = await reconcilePiRuntimeCommandForDispatchWithRetry({ ...params, commands: initial.commands });
+  if ((result.command && isSlashCommandUnavailable(result.command))
+    || (!params.runtimeCatalogSettled?.() && (!result.command
+      || (result.command.kind === 'desktop' && hasShadowedUnavailableSkill(result.commands, params.commandName))))) {
+    params.onCatalogUnavailable?.();
+  }
+  return result;
+}
+
 export async function reconcilePiRuntimeCommandForDispatchWithRetry(params: {
   agentKind: AgentKind;
   sessionId?: string;
@@ -488,6 +677,7 @@ export async function reconcilePiRuntimeCommandForDispatchWithRetry(params: {
   prepareRuntime?: () => Promise<void>;
   retryDelaysMs?: readonly number[];
   sleep?: (delayMs: number) => Promise<void>;
+  runtimeCatalogSettled?: () => boolean;
 }): Promise<{ command: UnifiedCommand | undefined; commands: UnifiedCommand[] }> {
   if (params.agentKind !== 'pi' || !params.sessionId) {
     return reconcilePiRuntimeCommandForDispatch(params);
@@ -521,7 +711,7 @@ export async function reconcilePiRuntimeCommandForDispatchWithRetry(params: {
           result.command.kind === 'desktop'
           && hasShadowedUnavailableSkill(result.commands, params.commandName)
         );
-    if (!shouldRetry) return result;
+    if (!shouldRetry || params.runtimeCatalogSettled?.()) return result;
     await sleep(delayMs);
     result = await reconcilePiRuntimeCommandForDispatch({
       ...params,

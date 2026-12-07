@@ -9,13 +9,27 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const htmlToImageMocks = vi.hoisted(() => ({
+  getFontEmbedCSS: vi.fn(async () => '@font-face { font-family: "Test"; }'),
+  toBlob: vi.fn(async () => new Blob(['png'], { type: 'image/png' })),
+}));
+
+vi.mock('html-to-image', () => ({
+  getFontEmbedCSS: htmlToImageMocks.getFontEmbedCSS,
+  toBlob: htmlToImageMocks.toBlob,
+}));
+
 import {
   EXPORT_MAX_EDGE_PX,
   EXPORT_MAX_OUTPUT_PIXELS,
   EXPORT_PNG_SCALE,
+  FONT_EMBED_CSS_IDLE_TTL_MS,
+  clearCachedFontEmbedCssForTest,
   computeExportScale,
   copyPngBlobToClipboard,
+  domToPngBlob,
   parseSvgIntrinsicSize,
+  resolveExportBackground,
   svgToPngBlob,
 } from '@/lib/rasterizeToImage';
 
@@ -170,5 +184,83 @@ describe('parseSvgIntrinsicSize', () => {
     expect(parseSvgIntrinsicSize('<div></div>')).toBeNull();
     expect(parseSvgIntrinsicSize('<svg></svg>')).toBeNull();
     expect(parseSvgIntrinsicSize('<svg viewBox="0 0 0 0"></svg>')).toBeNull();
+  });
+});
+
+describe('resolveExportBackground', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.documentElement.style.removeProperty('--surface');
+    document.body.innerHTML = '';
+  });
+
+  it('壁纸模式下的半透明面先叠在页底上合成,导出不带 alpha', () => {
+    document.documentElement.style.setProperty('--surface', '#F2F2ED');
+    const el = document.createElement('div');
+    el.style.backgroundColor = 'rgba(253, 253, 248, 0.72)';
+    document.body.appendChild(el);
+    const fills: string[] = [];
+    const ctx = {
+      set fillStyle(value: string) { fills.push(value); },
+      fillRect: vi.fn(),
+      getImageData: () => ({ data: [250, 250, 245, 255] }),
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as never);
+
+    expect(resolveExportBackground(el)).toBe('rgb(250, 250, 245)');
+    expect(fills).toEqual(['#F2F2ED', 'rgba(253, 253, 248, 0.72)']);
+  });
+
+  it('不透明底色原样返回,不经过画布', () => {
+    const el = document.createElement('div');
+    el.style.backgroundColor = 'rgb(253, 253, 248)';
+    document.body.appendChild(el);
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext');
+
+    expect(resolveExportBackground(el)).toBe('rgb(253, 253, 248)');
+    expect(getContext).not.toHaveBeenCalled();
+  });
+});
+
+describe('domToPngBlob font embed CSS idle eviction', () => {
+  const originalFontsDescriptor = Object.getOwnPropertyDescriptor(document, 'fonts');
+
+  afterEach(() => {
+    clearCachedFontEmbedCssForTest();
+    htmlToImageMocks.getFontEmbedCSS.mockClear();
+    htmlToImageMocks.toBlob.mockClear();
+    if (originalFontsDescriptor) {
+      Object.defineProperty(document, 'fonts', originalFontsDescriptor);
+    } else {
+      delete (document as { fonts?: unknown }).fonts;
+    }
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('reuses font embed CSS across consecutive exports and evicts it after the idle TTL', async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { ready: Promise.resolve() },
+    });
+    const node = document.createElement('div');
+    Object.defineProperty(node, 'scrollWidth', { configurable: true, value: 320 });
+    Object.defineProperty(node, 'scrollHeight', { configurable: true, value: 120 });
+
+    await domToPngBlob(node, { background: '#ffffff' });
+    await vi.advanceTimersByTimeAsync(FONT_EMBED_CSS_IDLE_TTL_MS - 1_000);
+    await domToPngBlob(node, { background: '#ffffff' });
+    expect(htmlToImageMocks.getFontEmbedCSS).toHaveBeenCalledTimes(1);
+
+    // The second export resets the idle TTL, so another export before the refreshed deadline still hits cache.
+    await vi.advanceTimersByTimeAsync(FONT_EMBED_CSS_IDLE_TTL_MS - 1_000);
+    await domToPngBlob(node, { background: '#ffffff' });
+    expect(htmlToImageMocks.getFontEmbedCSS).toHaveBeenCalledTimes(1);
+
+    // Once idle past the TTL, the cached CSS string is dropped so memory can be reclaimed.
+    await vi.advanceTimersByTimeAsync(FONT_EMBED_CSS_IDLE_TTL_MS + 1);
+    await domToPngBlob(node, { background: '#ffffff' });
+    expect(htmlToImageMocks.getFontEmbedCSS).toHaveBeenCalledTimes(2);
   });
 });

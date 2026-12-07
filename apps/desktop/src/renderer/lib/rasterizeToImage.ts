@@ -80,6 +80,20 @@ export function parseSvgIntrinsicSize(svgText: string): { width: number; height:
   return null;
 }
 
+/** 半透明背景(壁纸模式下的页面内面)叠在主题页底上合成为不透明色。 */
+function flattenOverSurface(bg: string): string {
+  if (bg.startsWith('rgb(')) return bg;
+  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const surface = window.getComputedStyle(document.documentElement).getPropertyValue('--surface').trim();
+  if (!ctx || !surface) return bg;
+  ctx.fillStyle = surface;
+  ctx.fillRect(0, 0, 1, 1);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
 /**
  * 导出实底色:从触发元素向上找第一个非透明 computed backgroundColor
  * (即块自己所在的主题底色,天然走 token 不硬编码);全透明时回退
@@ -91,7 +105,7 @@ export function resolveExportBackground(from?: Element | null): string {
   while (el) {
     const bg = window.getComputedStyle(el).backgroundColor;
     if (bg && bg !== 'transparent' && !/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0\s*\)$/.test(bg)) {
-      return bg;
+      return flattenOverSurface(bg);
     }
     el = el.parentElement;
   }
@@ -154,21 +168,55 @@ export async function svgToPngBlob(
 /**
  * @font-face 内联 CSS 的模块级缓存。html-to-image 的字体收集要遍历全部
  * document 样式表并把命中的字体文件转 base64——是一次性开销,绝不能每次
- * 复制都重做。字体集在会话期不变(KaTeX/应用字体都是构建期打包),缓存
- * 一次全局复用;失败时置空缓存下次重试,并降级为不内联(系统字体兜底)。
+ * 复制都重做。但 CJK + Inter + KaTeX 的完整 base64 内联可达 ~30 MB,若永不
+ * 回收会在单次导出后永久钉死 30+ MB ExternalStringData。改为 2 分钟闲置
+ * TTL:连续导出命中同一份缓存、闲置后自动释放;失败时置空下次重试。
  */
+export const FONT_EMBED_CSS_IDLE_TTL_MS = 2 * 60_000;
+
 let fontEmbedCssPromise: Promise<string> | null = null;
+let fontEmbedCssEvictTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearFontEmbedCssEvictTimer(): void {
+  if (fontEmbedCssEvictTimer !== null) {
+    clearTimeout(fontEmbedCssEvictTimer);
+    fontEmbedCssEvictTimer = null;
+  }
+}
+
+function scheduleFontEmbedCssEviction(expectedPromise: Promise<string>): void {
+  clearFontEmbedCssEvictTimer();
+  fontEmbedCssEvictTimer = setTimeout(() => {
+    fontEmbedCssEvictTimer = null;
+    if (fontEmbedCssPromise === expectedPromise) {
+      fontEmbedCssPromise = null;
+    }
+  }, FONT_EMBED_CSS_IDLE_TTL_MS);
+  if (typeof fontEmbedCssEvictTimer === 'object' && 'unref' in fontEmbedCssEvictTimer) {
+    fontEmbedCssEvictTimer.unref?.();
+  }
+}
+
+export function clearCachedFontEmbedCssForTest(): void {
+  clearFontEmbedCssEvictTimer();
+  fontEmbedCssPromise = null;
+}
 
 function getCachedFontEmbedCss(node: HTMLElement): Promise<string> {
   if (!fontEmbedCssPromise) {
-    fontEmbedCssPromise = getFontEmbedCSS(node).catch((err) => {
+    const pending = getFontEmbedCSS(node).catch((err) => {
       log.warn('font embed css collection failed, falling back to system fonts', {
         error: err instanceof Error ? err.message : String(err),
       });
-      fontEmbedCssPromise = null;
+      if (fontEmbedCssPromise === pending) {
+        clearFontEmbedCssEvictTimer();
+        fontEmbedCssPromise = null;
+      }
       return '';
     });
+    fontEmbedCssPromise = pending;
   }
+  scheduleFontEmbedCssEviction(fontEmbedCssPromise);
   return fontEmbedCssPromise;
 }
 

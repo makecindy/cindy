@@ -1,23 +1,29 @@
-import { useContext, useEffect } from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
+import { useContext } from 'react';
+import { Navigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
-import { readMainEntryRoute, rememberMainEntry } from '@/lib/mainEntryPreference';
+import { DEFAULT_MAIN_ENTRY_ROUTE, readMainEntryRoute } from '@/lib/mainEntryPreference';
 
-/** Only the unqualified home route restores; explicit routes always win. */
+/** Restore the current account's in-app destination; cold starts open a new conversation. */
 export function MainEntryRedirect() {
   const { dataOwnerId } = useAuth();
-  return <Navigate to={readMainEntryRoute(dataOwnerId)} replace />;
+  const history = useContext(MainViewHistoryContext);
+  // Settings returns through `/`. Resolving only the saved area would discard
+  // the remote teammate and send computers with no local teammates to creation.
+  const destination = history?.current.paths[history.current.lastMatchedKey];
+  if (destination) {
+    return <Navigate to={destination} replace />;
+  }
+  const fallback = readMainEntryRoute(dataOwnerId);
+  return (
+    <Navigate
+      to={fallback}
+      state={fallback === DEFAULT_MAIN_ENTRY_ROUTE ? { workspacePrompt: 'generic' } : undefined}
+      replace
+    />
+  );
 }
 
 export function useRememberMainEntry(): void {
-  const { dataOwnerId } = useAuth();
-  const location = useLocation();
-  const history = useContext(MainViewHistoryContext);
-  useEffect(() => {
-    // The singleton router can retain the previous account's route while the
-    // new protected tree mounts. It must not seed this account's preference.
-    if (history?.current.ignoredLocationKey === location.key) return;
-    rememberMainEntry(dataOwnerId, location.pathname);
-  }, [dataOwnerId, history, location.key, location.pathname]);
+  // Cold starts always open the new-conversation screen; keep hook as a no-op.
 }

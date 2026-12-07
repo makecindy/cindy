@@ -282,6 +282,7 @@ describe('coerceCachedSession', () => {
       attached: true,
       _count: { messages: 99 },
       extraDirs: ['/a', '/b'],
+      companion: { id: 'owner', role: 'channel', channel: 'feishu', secret: 'omit' },
     });
     expect(coerced).not.toBeNull();
     expect(coerced).not.toHaveProperty('deviceLinkConnectionStatus');
@@ -290,6 +291,7 @@ describe('coerceCachedSession', () => {
     expect(coerced).not.toHaveProperty('_count');
     expect(coerced).not.toHaveProperty('extraDirs');
     expect(coerced?.title).toBe('T');
+    expect(coerced?.companion).toEqual({ id: 'owner', role: 'channel', channel: 'feishu' });
   });
 
   it('长文本截断到上限', () => {
@@ -301,6 +303,22 @@ describe('coerceCachedSession', () => {
     });
     expect((coerced?.title as string).length).toBe(MAX_CACHED_TEXT_CHARS);
     expect((coerced?.preview as string).length).toBe(MAX_CACHED_TEXT_CHARS);
+  });
+
+  it('保留插件引擎任务的 providerId 与 agentDeviceId，冷启动侧栏不丢引擎身份', () => {
+    const coerced = coerceCachedSession({
+      id: 's-acp',
+      status: 'active',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:dsh-plugin:dsh',
+      agentDeviceId: 'device-b',
+    });
+    expect(coerced).toMatchObject({
+      id: 's-acp',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:dsh-plugin:dsh',
+      agentDeviceId: 'device-b',
+    });
   });
 
   it('缺 id / 非 active|archived 状态 → 丢弃(不该出现在列表里)', () => {
@@ -741,6 +759,56 @@ describe('deviceId / sessionId 归一化', () => {
 });
 
 describe('session list', () => {
+  // Unit: cold disk hydration retains plugin IM channel so Hide -> IM stays accurate offline.
+  it('retains plugin IM sources across a cold cache read', async () => {
+    const sessions = [
+      { id: 'plugin-im', status: 'active', source: 'plugin', imChannel: 'wechat' },
+      { id: 'legacy', status: 'active', source: 'desktop' },
+    ];
+    await cache().writeSessionList([{
+      deviceId: 'mac', deviceName: 'Mac',
+      sessions: [...sessions, {
+        id: 'invalid', status: 'active', source: 'desktop',
+        imChannel: 'x'.repeat(MAX_CACHED_TEXT_CHARS + 1),
+      }],
+    }]);
+    const [device] = await rawCache().readSessionList();
+    expect(device.sessions).toEqual([
+      ...sessions,
+      { id: 'invalid', status: 'active', source: 'desktop' },
+    ]);
+  });
+
+  // Unit regression: legacy rows have only workingDir to match a cached project alias.
+  it('preserves a long legacy alias key across disk writes', async () => {
+    const workingDir = '/repo/' + 'long-directory/'.repeat(20) + 'app';
+    const alias = { projectKey: `local:${workingDir}`, alias: 'My project' };
+    await cache().writeSessionList([{ deviceId: 'mac', deviceName: 'Mac',
+      projectAliases: { platform: 'darwin', aliases: [alias] },
+      sessions: [{ id: 's1', status: 'active', workingDir }],
+    }]);
+    const [device] = await cache().readSessionList();
+    expect(device.sessions[0].workingDir).toBe(workingDir);
+    expect(device.projectAliases?.aliases).toEqual([alias]);
+  });
+
+  // #7972: cold-start/offline list projection must retain project identity, not cwd.
+  // Unit round trip with a new cache instance; remote POSIX paths, including old payloads.
+  it.each([{ projectDir: `/projects/${'long-project/'.repeat(24)}` }, { projectDir: null }, {}])(
+    'preserves optional project membership on disk: %j',
+    async (membership) => {
+      await cache().writeSessionList([{
+        deviceId: 'dev-1', deviceName: 'Mac', sessions: [{
+          id: 's1', status: 'active', workingDir: '/tmp/checkout', ...membership,
+        }],
+      }]);
+      const [cached] = await cache().readSessionList();
+      expect(cached.sessions[0]).toEqual({
+        id: 's1', status: 'active', workingDir: '/tmp/checkout', ...membership,
+      });
+    },
+  );
+
   it('写入后读回,live 态字段不落盘', async () => {
     const c = cache();
     await c.writeSessionList([
@@ -752,6 +820,9 @@ describe('session list', () => {
             id: 's1',
             status: 'active',
             title: 'T',
+            snoozedUntil: '2026-11-12T09:00:00.000Z',
+            snoozedAt: '2026-11-12T08:00:00.000Z',
+            archivedAt: '2026-11-12T10:00:00.000Z',
             createdAt: '2026-01-01T00:00:00.000Z',
             lastActivityAt: '2026-01-02T00:00:00.000Z',
             deviceLinkConnectionStatus: 'connected',
@@ -762,6 +833,11 @@ describe('session list', () => {
     const devices = await c.readSessionList();
     expect(devices).toHaveLength(1);
     expect(devices[0].sessions[0].lastActivityAt).toBe('2026-01-02T00:00:00.000Z');
+    expect(devices[0].sessions[0]).toMatchObject({
+      snoozedUntil: '2026-11-12T09:00:00.000Z',
+      snoozedAt: '2026-11-12T08:00:00.000Z',
+      archivedAt: '2026-11-12T10:00:00.000Z',
+    });
     expect(devices[0].sessions[0]).not.toHaveProperty('deviceLinkConnectionStatus');
   });
 

@@ -1,5 +1,13 @@
+import type { CreationPreview } from '@/features/device-link/remoteProjectsStore';
+import { isOrdinaryTaskListSession } from '../../shared/sessionSource';
+import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import { emitTaskTagCatalog } from '@/features/task-tags/taskTagEvents';
 import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
+import { reconcileSessionListIdentity } from './reconcileSessionIdentity';
+import {
+  clearSilentTurnArchivePending,
+  markSilentTurnArchivePending,
+} from './silencedSessionDoneStore';
 /**
  * sessionsStore — CC Agent Session 列表的模块级单例 store
  * ---------------------------------------------------------------------------
@@ -29,18 +37,18 @@ import { normalizeTaskTags, reconcileTaskTags } from '@cindy/maker-shared';
  *                                   archived 桶按业务永远不应包含新建项，跳过。
  *                                   保留旧 createSession 的"省一次 IPC"优化。
  *   - forceRefresh(filter)         单桶强制重拉，drop 桶 + 走 ensure。
- *   - forceRefreshAll()            重拉所有"已加载过"的桶，未加载桶不动。
- *                                   sessionsBus.onRefresh / sessionsPush.onCreated
- *                                   走这条。
+ *   - forceRefreshAll()            重拉已缓存或正在加载的桶，未访问桶不动。
+ *                                   标签目录变化走这条，且带 isCurrent：重拉期间保留旧列表。
+ *   - refreshAllAfterChange()      变化通知后的重读：空闲桶立即读，在途桶只记一笔补读。
  *
  * 自订阅（模块加载时一次性挂上，hook 不再重复订阅）：
  *   - sessionsBus.onPatch                → patchLocal
- *   - sessionsBus.onRefresh              → forceRefreshAll
+ *   - sessionsBus.onRefresh              → refreshAllAfterChange（在途合并，见该方法）
  *   - electronAPI.sessionsPush.onPatched → patchLocal
- *   - electronAPI.sessionsPush.onCreated → forceRefreshAll
+ *   - electronAPI.sessionsPush.onCreated → refreshAllAfterChange
  *     （payload 只带 sessionId 不带完整 row，无法 prepend，需要重拉）
  *   - electronAPI.onUsageSessionSpendChanged → patchLocal(totalCostUsd)
- *   - maker.schedule.onEvent session-bound → forceRefreshAll
+ *   - maker.schedule.onEvent session-bound → refreshAllAfterChange
  *     （scheduler runner 在 main 进程创建 session，不一定走 localDb sessionsPush）
  */
 
@@ -48,6 +56,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import { createLogger } from '@/lib/logger';
+import { toast } from '@/lib/toast';
 import {
   DEFAULT_DRAFT_SESSION_TITLE,
   isDefaultDraftSessionTitle,
@@ -59,7 +68,11 @@ import {
   onPatch,
   onRefresh,
 } from '@/lib/sessionsBus';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerIdCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
 
 // V1.7：取消 16 条上限，全量拉取由 Sidebar 中部滚动条承载。
 // 后端硬上限 1000，覆盖几乎所有真实用户的 Session 总数。
@@ -87,7 +100,14 @@ class SessionBucketCache extends Map<ListStatusFilter, Session[]> {
 }
 
 const cache = new SessionBucketCache();
-const inflight = new Map<ListStatusFilter, Promise<Session[]>>();
+interface FilterRequest {
+  /** 发起时刻（Date.now）；变化通知据此判断在途请求能否合并。 */
+  startedAt: number;
+  promise: Promise<void>;
+  resolve: (replacement?: PromiseLike<void>) => void;
+  reject: (reason: unknown) => void;
+}
+const inflight = new Map<ListStatusFilter, FilterRequest>();
 /**
  * 已收到「转入后台」推送(hiddenAt 非空)的任务。推送可能早于任务进缓存(首次列表请求
  * 在途),所以不论当时是否移除了行都登记;列表响应与本地插入写缓存前据此过滤,直到
@@ -104,6 +124,7 @@ function withoutHiddenSessions(list: Session[]): Session[] {
 interface SessionSpendOverride {
   revision: number;
   totalCostUsd?: number;
+  totalCostUsdIsApproximate?: boolean;
   /** CN 构建推送只带结构化金额,与 totalCostUsd 一样需要防旧列表覆盖。 */
   totalMoney?: NonNullable<Session['totalMoney']>;
 }
@@ -133,11 +154,30 @@ function notify(change: StoreChange = 'updated'): void {
   subs.forEach((fn) => fn(change));
 }
 
+/** 归一化 Session.updatedAt：只接受 ISO 字符串或有限 ms 时间戳，非法值忽略以免覆盖已有字符串。 */
+function normalizeUpdatedAtValue(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return new Date(value).toISOString();
+  return undefined;
+}
+
+function sanitizeSessionPatch(patch: Partial<Session>): Partial<Session> {
+  if (!Object.prototype.hasOwnProperty.call(patch, 'updatedAt')) return patch;
+  const raw = (patch as Record<string, unknown>).updatedAt;
+  if (typeof raw === 'string') return patch;
+  const normalized = normalizeUpdatedAtValue(raw);
+  const next = { ...patch };
+  if (normalized !== undefined) next.updatedAt = normalized;
+  else delete next.updatedAt;
+  return next;
+}
+
 /**
  * 浅合并 patch 到 session，处理 _count 嵌套对象的合并语义
  * （patch._count = { messages: 1 } 不应清掉同级 _count.tokens 等）。
  */
-function mergeSession(prev: Session, patch: Partial<Session>): Session {
+function mergeSession(prev: Session, rawPatch: Partial<Session>): Session {
+  const patch = sanitizeSessionPatch(rawPatch);
   const next: Session = { ...prev, ...patch };
   if (patch._count) {
     next._count = { ...prev._count, ...patch._count };
@@ -147,8 +187,9 @@ function mergeSession(prev: Session, patch: Partial<Session>): Session {
 
 function mergeSessionPatch(
   prev: Partial<Session>,
-  patch: Partial<Session>,
+  rawPatch: Partial<Session>,
 ): Partial<Session> {
+  const patch = sanitizeSessionPatch(rawPatch);
   const next = { ...prev, ...patch };
   if (patch._count) {
     next._count = { ...prev._count, ...patch._count };
@@ -221,6 +262,18 @@ interface SessionTitleOverride {
 const sessionTitleOverrides = new Map<string, SessionTitleOverride>();
 let sessionTitleRevision = 0;
 
+/**
+ * 置顶与卡片摘要各自记录版本和值，避免一个字段的事件延长另一个字段的保护期。
+ * 只有在列表请求起飞后到达的字段才会被重放；新请求仍以数据库返回值为准。
+ */
+interface SessionPinSummaryOverride {
+  pinnedAt?: { revision: number; value: Session['pinnedAt'] };
+  summary?: { revision: number; value: string | null };
+}
+
+const sessionPinSummaryOverrides = new Map<string, SessionPinSummaryOverride>();
+let sessionPinSummaryRevision = 0;
+
 interface SessionStatusOverride {
   /** status 事件版本；rollback 用它区分同向状态是否有更晚的权威写入。 */
   revision: number;
@@ -238,6 +291,39 @@ interface SessionStatusOverride {
 const sessionStatusOverrides = new Map<string, SessionStatusOverride>();
 let sessionStatusRevision = 0;
 let sessionStatusRowRevision = 0;
+
+/**
+ * status override 的完整行可能带着较早的 pin / summary 值；这些字段有自己的版本，
+ * 新列表请求应让数据库值胜出，不能因其它字段推进 rowRevision 又重放旧 metadata。
+ */
+function filterStatusOverridePatch(
+  sessionId: string,
+  patch: Partial<Session>,
+  afterPinSummaryRevision: number,
+): Partial<Session> {
+  const pinSummaryOverride = sessionPinSummaryOverrides.get(sessionId);
+  if (!pinSummaryOverride) return patch;
+  const next = { ...patch };
+  const pending = pendingStatusTransitions.get(sessionId);
+  // 归档写库在途时，连带的乐观 unpin 必须继续生效；仅保留该事务实际修改的字段。
+  const hasPendingPin = pending && !pending.hasSucceeded && 'pinnedAt' in pending.rollbackPatch;
+  if (
+    next.pinnedAt !== undefined &&
+    pinSummaryOverride.pinnedAt &&
+    pinSummaryOverride.pinnedAt.revision <= afterPinSummaryRevision &&
+    !hasPendingPin
+  ) {
+    delete next.pinnedAt;
+  }
+  if (
+    next.summary !== undefined &&
+    pinSummaryOverride.summary &&
+    pinSummaryOverride.summary.revision <= afterPinSummaryRevision
+  ) {
+    delete next.summary;
+  }
+  return next;
+}
 
 export interface SessionStatusTransitionToken {
   sessionId: string;
@@ -281,8 +367,23 @@ function clearPendingStatusTransition(
   waiters?.forEach((resolve) => resolve());
 }
 
-/** 同桶补查已有请求在途时只记一个 dirty 位，请求结束后最多追加一轮 fresh。 */
-const trailingFilterRefreshes = new Set<ListStatusFilter>();
+/**
+ * 变化通知合并在途请求的上限：在途请求发出不到这么久时只记一笔补读；更老的请求视为可能卡住，
+ * 由新请求取代，避免一个挂起的读取让列表永远不再刷新。持续通知下每个桶每 2 秒最多新起一轮。
+ */
+const NOTIFICATION_REFRESH_COALESCE_MAX_AGE_MS = 2_000;
+
+/**
+ * 同桶补查已有请求在途时只记一个 dirty 位，请求结束后最多追加一轮 fresh。值是补读提交前的
+ * 归属校验（变化通知带账号代次）；undefined 表示无条件提交。
+ */
+const trailingFilterRefreshes = new Map<ListStatusFilter, (() => boolean) | undefined>();
+
+function markTrailingFilterRefresh(filter: ListStatusFilter, isCurrent?: () => boolean): void {
+  // 已登记的无条件补读不被带校验的覆盖；同为带校验时用最新一次的代次。
+  const keepUnconditional = trailingFilterRefreshes.has(filter) && !trailingFilterRefreshes.get(filter);
+  trailingFilterRefreshes.set(filter, keepUnconditional ? undefined : isCurrent);
+}
 
 function belongsInFilter(status: Session['status'], filter: ListStatusFilter): boolean {
   if (status === 'deleted') return false;
@@ -389,6 +490,7 @@ function applySessionStatusOverrides(
   filter: ListStatusFilter,
   afterRevision: number,
   afterRowRevision: number,
+  afterPinSummaryRevision: number,
 ): Session[] {
   if (sessionStatusOverrides.size === 0) return list;
   let next = list;
@@ -419,7 +521,12 @@ function applySessionStatusOverrides(
     }
     if (idx !== -1) {
       const before = next;
-      next = upsertSessionByUpdatedAt(before, mergeSession(before[idx], override.patch));
+      const replayPatch = filterStatusOverridePatch(
+        sessionId,
+        override.patch,
+        afterPinSummaryRevision,
+      );
+      next = upsertSessionByUpdatedAt(before, mergeSession(before[idx], replayPatch));
       recordPendingStatusEviction(sessionId, filter, before, next);
       changed = true;
       continue;
@@ -448,6 +555,35 @@ function applySessionTitleOverrides(list: Session[], afterRevision: number): Ses
   return changed ? next : list;
 }
 
+/** 仅重放请求启动后到达的置顶 / 摘要事件，两个字段的版本彼此独立。 */
+function applySessionPinSummaryOverrides(list: Session[], afterRevision: number): Session[] {
+  if (sessionPinSummaryOverrides.size === 0) return list;
+  let changed = false;
+  const next = list.map((session) => {
+    const override = sessionPinSummaryOverrides.get(session.id);
+    if (!override) return session;
+    const patch: Partial<Session> = {};
+    if (
+      override.pinnedAt &&
+      override.pinnedAt.revision > afterRevision &&
+      override.pinnedAt.value !== session.pinnedAt
+    ) {
+      patch.pinnedAt = override.pinnedAt.value;
+    }
+    if (
+      override.summary &&
+      override.summary.revision > afterRevision &&
+      override.summary.value !== session.summary
+    ) {
+      patch.summary = override.summary.value;
+    }
+    if (Object.keys(patch).length === 0) return session;
+    changed = true;
+    return mergeSession(session, patch);
+  });
+  return changed ? next : list;
+}
+
 /** 仅重放请求启动后到达的费用事件，避免旧事件覆盖未来数据库刷新。 */
 function applySessionSpendOverrides(list: Session[], afterRevision: number): Session[] {
   let changed = false;
@@ -460,6 +596,9 @@ function applySessionSpendOverrides(list: Session[], afterRevision: number): Ses
       override.totalCostUsd !== session.totalCostUsd
     ) {
       patch.totalCostUsd = override.totalCostUsd;
+    }
+    if (override.totalCostUsdIsApproximate !== undefined && override.totalCostUsdIsApproximate !== session.totalCostUsdIsApproximate) {
+      patch.totalCostUsdIsApproximate = override.totalCostUsdIsApproximate;
     }
     if (override.totalMoney && !sameMoney(override.totalMoney, session.totalMoney)) {
       patch.totalMoney = override.totalMoney;
@@ -507,6 +646,7 @@ async function fetchFilter(
 ): Promise<Session[]> {
   // chat-data-localization round-5：IPC 'all'/undefined 与 HTTP 旧默认行为
   // 不一致，必须把 filter 原样透传，由 IPC handler 决定过滤语义。
+  const pinSummaryRevisionAtStart = sessionPinSummaryRevision;
   const spendRevisionAtStart = sessionSpendRevision;
   const titleRevisionAtStart = sessionTitleRevision;
   const statusRevisionAtStart = sessionStatusRevision;
@@ -518,15 +658,19 @@ async function fetchFilter(
     opts?.fresh ? { fresh: true } : undefined,
   );
   // 顺序:status override 可能携带写库返回的完整旧行,必须先应用；再重放请求期间到达的
-  // 费用与权威标题,最后叠乐观标题预览。否则完整状态行会把这三类更新盖回旧值。
+  // 置顶/摘要、费用与权威标题,最后叠乐观标题预览。否则完整状态行会把这些更新盖回旧值。
   const result = applyAutoTitlePreviews(
     applySessionTitleOverrides(
       applySessionSpendOverrides(
-        applySessionStatusOverrides(
-          sessions,
-          filter,
-          statusRevisionAtStart,
-          statusRowRevisionAtStart,
+        applySessionPinSummaryOverrides(
+          applySessionStatusOverrides(
+            sessions,
+            filter,
+            statusRevisionAtStart,
+            statusRowRevisionAtStart,
+            pinSummaryRevisionAtStart,
+          ),
+          pinSummaryRevisionAtStart,
         ),
         spendRevisionAtStart,
       ),
@@ -548,8 +692,8 @@ async function fetchFilter(
   return result;
 }
 
-function runFilterBackfill(filter: ListStatusFilter): void {
-  void sessionsStore.ensureByFilter(filter, { fresh: true }).catch(() => {
+function runFilterBackfill(filter: ListStatusFilter, isCurrent?: () => boolean): void {
+  void sessionsStore.ensureByFilter(filter, { fresh: true, isCurrent }).catch(() => {
     /* 静默：后续状态广播、主动操作或 refresh 会再次兜底。 */
   });
 }
@@ -558,17 +702,34 @@ function runFilterBackfill(filter: ListStatusFilter): void {
  * 缺少完整 row 时只补查需要包含它的桶。同桶若已有请求在途，不取消、不并发重启，
  * 只保留一个尾部 fresh；这样连续归档不会把每个状态事件放大成一轮列表查询。
  */
-function requestFilterBackfill(filter: ListStatusFilter): void {
+function requestFilterBackfill(filter: ListStatusFilter, isCurrent?: () => boolean): void {
   if (inflight.has(filter)) {
-    trailingFilterRefreshes.add(filter);
+    markTrailingFilterRefresh(filter, isCurrent);
     return;
   }
-  runFilterBackfill(filter);
+  runFilterBackfill(filter, isCurrent);
 }
 
 function runTrailingFilterBackfill(filter: ListStatusFilter): void {
-  if (!trailingFilterRefreshes.delete(filter)) return;
-  runFilterBackfill(filter);
+  if (!trailingFilterRefreshes.has(filter)) return;
+  const isCurrent = trailingFilterRefreshes.get(filter);
+  trailingFilterRefreshes.delete(filter);
+  runFilterBackfill(filter, isCurrent);
+}
+
+function recordSessionPinSummaryOverrides(
+  sessionId: string,
+  patch: Pick<Partial<Session>, 'pinnedAt' | 'summary'>,
+): void {
+  const pinnedAt = patch.pinnedAt;
+  const summary = patch.summary;
+  if (pinnedAt === undefined && summary === undefined) return;
+  const revision = ++sessionPinSummaryRevision;
+  const previous = sessionPinSummaryOverrides.get(sessionId);
+  const next: SessionPinSummaryOverride = { ...previous };
+  if (pinnedAt !== undefined) next.pinnedAt = { revision, value: pinnedAt };
+  if (summary !== undefined) next.summary = { revision, value: summary };
+  sessionPinSummaryOverrides.set(sessionId, next);
 }
 
 function recordStatusOverride(
@@ -624,6 +785,11 @@ function applyAuthoritativeStatusSession(
     autoTitlePreviews.delete(session.id);
     sessionTitleOverrides.delete(session.id);
     sessionSpendOverrides.delete(session.id);
+    sessionPinSummaryOverrides.delete(session.id);
+  } else {
+    // 完整状态成功/回滚行是新的权威 metadata 基线，必须推进对应版本，
+    // 否则更早的列表请求可能在状态收敛后再次带回旧置顶或摘要。
+    recordSessionPinSummaryOverrides(session.id, session);
   }
   let touched = false;
   const toBackfill = new Set<ListStatusFilter>();
@@ -654,7 +820,25 @@ function applyAuthoritativeStatusSession(
   for (const filter of toBackfill) requestFilterBackfill(filter);
 }
 
+// A local plugin checkout has no committed task row until its directory is ready.
+// Only project it into UI list reads. Refreshes and DB mutations still use the real rows.
+const creationPreviews = new Map<string, CreationPreview>();
+let previewLists = new WeakMap<Session[], Session[]>();
+
 export const sessionsStore = {
+  setCreationPreview(preview: CreationPreview): void {
+    if (creationPreviews.get(preview.row.id)?.row !== preview.row) previewLists = new WeakMap();
+    creationPreviews.set(preview.row.id, preview);
+    notify();
+  },
+  getCreationPreview(id?: string): CreationPreview | undefined {
+    return id ? creationPreviews.get(id) : undefined;
+  },
+  clearCreationPreview(id: string): void {
+    if (!creationPreviews.delete(id)) return;
+    previewLists = new WeakMap();
+    notify();
+  },
   /** Original list mutations, including rows outside a consumer's loaded window. */
   subscribePatches(fn: SessionPatchListener): () => void {
     patchSubs.add(fn);
@@ -667,9 +851,22 @@ export const sessionsStore = {
     };
   },
 
+  /** 原始桶是否达到查询上限（不含乐观创建预览）；满桶可能还有更早的任务。 */
+  isAtLimit(filter: ListStatusFilter): boolean {
+    return (cache.get(filter)?.length ?? 0) >= DEFAULT_LIMIT;
+  },
+
   /** 当前桶快照；null 表示该桶尚未加载过（hook 据此判定 isLoading 初值）。 */
   getByFilter(filter: ListStatusFilter): Session[] | null {
-    return cache.get(filter) ?? null;
+    const rows = cache.get(filter);
+    if (!rows || filter === 'archived' || !creationPreviews.size) return rows ?? null;
+    const previous = previewLists.get(rows);
+    if (previous) return previous;
+    const pending = [...creationPreviews.values()].reverse()
+      .filter(preview => !rows.some(row => row.id === preview.row.id));
+    const visible = pending.length ? [...pending.map(preview => preview.row), ...rows] : rows;
+    previewLists.set(rows, visible);
+    return visible;
   },
 
   /**
@@ -707,57 +904,113 @@ export const sessionsStore = {
 
   /**
    * 确保指定桶已加载（命中即 noop，dedupe 并发请求）。
-   * 失败时 throw 原始错误，由调用方决定如何展示。
+   * 强制刷新会让已有等待者跟随替换请求；失败由调用方决定如何展示。
    */
-  async ensureByFilter(filter: ListStatusFilter, opts?: { fresh?: boolean }): Promise<void> {
+  async ensureByFilter(filter: ListStatusFilter, opts?: { fresh?: boolean; isCurrent?: () => boolean }): Promise<void> {
     if (!opts?.fresh && cache.has(filter)) return;
-    let promise = inflight.get(filter);
-    if (!promise) {
-      const request = fetchFilter(filter, opts)
+    let pending = inflight.get(filter);
+    if (!pending) {
+      let resolve!: FilterRequest['resolve'];
+      let reject!: FilterRequest['reject'];
+      const promise = new Promise<void>((onResolve, onReject) => {
+        resolve = onResolve;
+        reject = onReject;
+      });
+      const request = { startedAt: Date.now(), promise, resolve, reject };
+      pending = request;
+      inflight.set(filter, request);
+      void fetchFilter(filter, opts)
         .then((fetched) => {
           // 转入后台推送可能早于这次列表响应到达:提交前按已知后台任务过滤。
           const data = withoutHiddenSessions(fetched);
           // reset / forceRefresh 会把旧 request 从 inflight 移除。只有仍被
           // 当前桶认领的 request 才能提交，避免旧账号请求回填新账号缓存。
           if (inflight.get(filter) === request) {
-            cache.set(filter, data);
+            const current = !opts?.isCurrent || opts.isCurrent();
+            let changed = false;
+            if (current) {
+              const reconciled = reconcileSessionListIdentity(cache.get(filter), data);
+              changed = reconciled.changed;
+              if (changed) cache.set(filter, reconciled.sessions);
+            }
             inflight.delete(filter);
-            notify();
+            if (current && changed) notify();
             runTrailingFilterBackfill(filter);
           }
-          return data;
+          request.resolve();
         })
         .catch((e) => {
           if (inflight.get(filter) === request) {
             inflight.delete(filter);
             runTrailingFilterBackfill(filter);
           }
-          throw e;
+          // 替换时 resolve 已接到新请求，之后旧请求的 reject 不会再改变结果。
+          request.reject(e);
         });
-      promise = request;
-      inflight.set(filter, promise);
     }
-    await promise;
+    await pending.promise;
   },
 
   /** 强制重拉单桶（先 drop 再 ensure）。返回新数据。 */
-  async forceRefresh(filter: ListStatusFilter): Promise<Session[]> {
-    cache.delete(filter);
+  async forceRefresh(filter: ListStatusFilter, isCurrent?: () => boolean): Promise<Session[]> {
+    // Host recovery keeps the last visible list while revalidating it.
+    if (!isCurrent) cache.delete(filter);
+    const previous = inflight.get(filter);
     inflight.delete(filter);
     trailingFilterRefreshes.delete(filter);
-    await this.ensureByFilter(filter, { fresh: true });
+    const replacement = this.ensureByFilter(filter, { fresh: true, isCurrent });
+    // 立即转交等待关系，不依赖旧 IPC 返回；连续刷新会自然跟随到最新请求。
+    previous?.resolve(replacement);
+    await replacement;
     return cache.get(filter) ?? [];
   },
 
   /**
-   * 重拉所有"已加载过"的桶，未加载的桶不动。
+   * 重拉已缓存或正在加载的桶，未访问的桶不动。
    * sessionsBus.onRefresh / sessionsPush.onCreated 走这条 ——
-   * 无完整 row 的列表成员变化（main 端新建等）需要让所有活跃订阅者同步刷新。
+   * 无完整 row 的列表成员变化（main 端新建等）需要让相关活跃订阅者同步刷新。
    */
-  async forceRefreshAll(): Promise<void> {
-    const filters = Array.from(cache.keys());
+  async forceRefreshAll(
+    isCurrent?: () => boolean,
+    options?: { exclude?: readonly ListStatusFilter[] },
+  ): Promise<void> {
+    // forceRefresh 会暂时移除缓存；这段窗口收到的新建通知仍需触发 fresh 读取。
+    const exclude = options?.exclude?.length ? new Set(options.exclude) : null;
+    const filters = Array.from(new Set([...cache.keys(), ...inflight.keys()])).filter(
+      (f) => !exclude?.has(f),
+    );
     if (filters.length === 0) return;
-    await Promise.all(filters.map((f) => this.forceRefresh(f)));
+    await Promise.all(filters.map((f) => this.forceRefresh(f, isCurrent)));
+  },
+
+  /**
+   * 列表成员变化通知后的重读（engineering-conventions §8.6）：桶空闲时立即重读；已有请求
+   * 发出不到 2 秒时只记一笔待刷新，在途请求结束后再补读一次，保证最后一次变化一定被读到。
+   *
+   * 不走 forceRefreshAll：那条路径每次都丢弃在途请求另起一轮，而被丢弃的请求在 main 端
+   * 照样跑完整列表查询。后台任务密集时（定时任务、Orca Worker 不断新建任务）每条通知都给
+   * 每个已加载的桶（all / archived 各上千行）叠一轮查询；一台高负载机器上 6 小时触发近两千次列表读取，
+   * 慢的拖到数秒。合并后一串通知最多变成「当前一轮 + 一轮补读」。
+   */
+  refreshAllAfterChange(
+    isCurrent?: () => boolean,
+    options?: { exclude?: readonly ListStatusFilter[] },
+  ): void {
+    const now = Date.now();
+    const exclude = options?.exclude?.length ? new Set(options.exclude) : null;
+    for (const filter of new Set([...cache.keys(), ...inflight.keys()])) {
+      if (exclude?.has(filter)) continue;
+      const pending = inflight.get(filter);
+      if (pending && now - pending.startedAt < NOTIFICATION_REFRESH_COALESCE_MAX_AGE_MS) {
+        markTrailingFilterRefresh(filter, isCurrent);
+        continue;
+      }
+      // 空闲桶，或在途请求已超过合并上限（可能卡在断连的 Host 上）：按原路径取代它，
+      // 等待者转到新请求，失败照常交给等待者。
+      void this.forceRefresh(filter, isCurrent).catch(() => {
+        // 事件通知没有接收返回值的调用方；等待者会收到当前请求的错误。
+      });
+    }
   },
 
   /**
@@ -789,6 +1042,7 @@ export const sessionsStore = {
         source?.status ??
         (patch.status === 'archived' ? 'active' : patch.status === 'active' ? 'archived' : 'active'),
       ...(patch.pinnedAt !== undefined ? { pinnedAt: source?.pinnedAt } : {}),
+      ...(patch.archivedAt !== undefined ? { archivedAt: source?.archivedAt ?? null } : {}),
     };
     pendingStatusTransitions.set(id, {
       tokens: new Set([token]),
@@ -970,8 +1224,9 @@ export const sessionsStore = {
    *     updatedAt 时，再定向补查目标桶以校正排序和 1000 条边界。
    * deleted 从所有桶移除即可；旧在途请求由 status override 过滤，不再取消并重启。
    */
-  patchLocal(id: string, patch: Partial<Session>): void {
-    if (!id || !patch) return;
+  patchLocal(id: string, rawPatch: Partial<Session>): void {
+    if (!id || !rawPatch) return;
+    const patch = sanitizeSessionPatch(rawPatch);
     // 插件把任务转入后台(hiddenAt 非空):主进程列表已排除它,这里与删除一样从所有桶
     // 就地移除;再整体重拉一次,补齐满桶空位并压过转入后台前发出的旧列表请求。
     // 不论当时是否在缓存里都登记,挡住随后到达的旧列表响应。恢复显示的 hiddenAt:null
@@ -1001,6 +1256,9 @@ export const sessionsStore = {
       recordStatusOverride(id, patch, migratedSession);
     } else {
       mergeAuthoritativePatchIntoStatusOverride(id, patch);
+    }
+    if (patch.pinnedAt !== undefined || patch.summary !== undefined) {
+      recordSessionPinSummaryOverrides(id, patch);
     }
     // 权威标题落地(main 写完占位 / 智能标题后经 sessions:patched 回流,或用户手动改名)
     // → 无条件回收预览条目。留着它会在下一次全量刷新时把真实标题又顶掉。
@@ -1033,12 +1291,14 @@ export const sessionsStore = {
       autoTitlePreviews.delete(id);
       sessionTitleOverrides.delete(id);
       sessionSpendOverrides.delete(id);
+      sessionPinSummaryOverrides.delete(id);
     }
     if (patch.totalCostUsd !== undefined || patch.totalMoney !== undefined) {
       sessionSpendRevision += 1;
       const prev = sessionSpendOverrides.get(id);
       sessionSpendOverrides.set(id, {
         revision: sessionSpendRevision,
+        totalCostUsdIsApproximate: patch.totalCostUsdIsApproximate ?? prev?.totalCostUsdIsApproximate,
         totalCostUsd: patch.totalCostUsd ?? prev?.totalCostUsd,
         totalMoney: patch.totalMoney ?? prev?.totalMoney,
       });
@@ -1126,12 +1386,9 @@ export const sessionsStore = {
    */
   prependCreated(session: Session): void {
     if (!session?.id) return;
-    // Bot canonical sessions have their own sidebar/history projection. They must
-    // never leak into the regular desktop Session cache through the optimistic
-    // prepend path (the IPC list already excludes source='bot').
-    if (session.source === 'bot') return;
-    // /review 审查任务同样不进普通任务列表,只从来源任务的审查卡片打开。
-    if (session.source === 'review') return;
+    // Canonical/private companion chats keep their own entry; linked routine and
+    // channel tasks share the ordinary list, matching the host projection.
+    if (!isOrdinaryTaskListSession(session)) return;
     // 已转入后台的任务不经本地插入回到列表。
     if (hiddenSessionIds.has(session.id)) return;
     // 插入前叠乐观预览:createSession 往往先于 sessions:created 刷新返回,但预览
@@ -1155,6 +1412,7 @@ export const sessionsStore = {
     autoTitlePreviews.delete(id);
     sessionTitleOverrides.delete(id);
     sessionSpendOverrides.delete(id);
+    sessionPinSummaryOverrides.delete(id);
     sessionStatusOverrides.delete(id);
     let touched = false;
     for (const [filter, list] of cache) {
@@ -1168,11 +1426,14 @@ export const sessionsStore = {
 
   /** 仅供测试 / 登出清理。 */
   reset(): void {
+    creationPreviews.clear();
+    previewLists = new WeakMap();
     cache.clear();
     inflight.clear();
     sessionSpendOverrides.clear();
     autoTitlePreviews.clear();
     sessionTitleOverrides.clear();
+    sessionPinSummaryOverrides.clear();
     sessionStatusOverrides.clear();
     hiddenSessionIds.clear();
     statusTransitionGeneration += 1;
@@ -1191,11 +1452,27 @@ export const sessionsStore = {
 /* 模块加载时一次性挂上，避免每个 hook 实例重复订阅。
  * 守卫 window/electronAPI 的存在性，规避 SSR / 测试 / preload 未就绪场景。 */
 
+function refreshAfterNotification(options?: { exclude?: readonly ListStatusFilter[] }): void {
+  // 通知只说明列表有变化，不让当前列表失效：重拉期间保留已显示的行，读回后整体替换。
+  // 先清桶会让 findById 在重拉的这段时间里查不到任何任务，正在显示的任务（例如协同侧栏
+  // 里刚收到消息的 Worker）会被整块卸载再重新挂载。账号切换由 reset 清空，这里只防迟到的
+  // 读结果写进另一个账号的缓存；同账号的代次变化不丢弃这次刷新。
+  // 连续通知在途合并（见 refreshAllAfterChange）；读取失败静默，等下一次通知或用户操作。
+  const owner = getDataOwnerGeneration();
+  sessionsStore.refreshAllAfterChange(() => isDataOwnerIdCurrent(owner), options);
+}
+
+/** 目录变更（标签）必须压过变更前发出的旧列表读：旧响应会把刚对齐的标签冲回去。 */
+function supersedeAfterDirectoryChange(): void {
+  const owner = getDataOwnerGeneration();
+  void sessionsStore.forceRefreshAll(() => isDataOwnerIdCurrent(owner)).catch(() => {
+    // 加载等待者会收到当前请求的错误；事件通知本身没有接收返回值的调用方。
+  });
+}
+
 if (typeof window !== 'undefined') {
   onPatch((sessionId, patch) => sessionsStore.patchLocal(sessionId, patch));
-  onRefresh(() => {
-    void sessionsStore.forceRefreshAll();
-  });
+  onRefresh(() => refreshAfterNotification());
 
   // 自动起名的即时标题预览 —— 条件更新,判定放在这里是因为**本模块持有列表缓存**:
   //
@@ -1243,11 +1520,12 @@ if (typeof window !== 'undefined') {
   });
 
   window.electronAPI?.onUsageSessionSpendChanged?.(
-    ({ sessionId, totalMoney, totalCostUsd }, ownerStamp) => {
+    ({ sessionId, totalMoney, totalCostUsd, totalCostUsdIsApproximate }, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
       sessionsStore.patchLocal(sessionId, {
         ...(totalMoney ? { totalMoney } : {}),
         ...(typeof totalCostUsd === 'number' ? { totalCostUsd } : {}),
+        ...(totalCostUsdIsApproximate !== undefined && { totalCostUsdIsApproximate }),
       });
     },
   );
@@ -1263,7 +1541,7 @@ if (typeof window !== 'undefined') {
       );
     notify();
     // Supersede list reads which started before this directory mutation.
-    void sessionsStore.forceRefreshAll();
+    supersedeAfterDirectoryChange();
     },
   );
 
@@ -1271,13 +1549,27 @@ if (typeof window !== 'undefined') {
   if (sessionsPush) {
     sessionsPush.onPatched(({ sessionId, patch }, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
+      const multiboxWarnings = (patch as Partial<Session> & { worktreeMultiboxWarnings?: string[] })
+        .worktreeMultiboxWarnings;
+      if (multiboxWarnings?.length) toast.warning(multiboxWarnings.join('\n'));
+      if (patch.status === 'archived' || patch.status === 'deleted') {
+        clearSilentTurnArchivePending(sessionId);
+      }
+      applySessionRebalancePreferencePatch(sessionId, patch);
       sessionsStore.patchLocal(sessionId, patch);
+      // A follow-up may have been absent from every loaded task list until its first worker committed.
+      if (patch.sideChatPromoted) refreshAfterNotification();
     });
-    sessionsPush.onCreated((_payload, ownerStamp) => {
+    sessionsPush.onCreated((payload, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
-      // payload 只有 sessionId 不带完整 Session row，prependCreated 用不上 ——
-      // 直接重拉所有已加载桶让新 session 出现在 sidebar。
-      void sessionsStore.forceRefreshAll();
+      if (payload?.silentPendingArchive === true && typeof payload.sessionId === 'string') {
+        markSilentTurnArchivePending(payload.sessionId, 30_000);
+      }
+      // 仅真正新建活跃任务跳过 archived 桶；恢复显示已归档后台任务、导入/迁移含归档任务
+      // 等通过 includeArchived（或完整 row 的 archived 状态）同步刷新 archived 桶。
+      const includeArchived =
+        payload?.includeArchived === true || payload?.session?.status === 'archived';
+      refreshAfterNotification(includeArchived ? undefined : { exclude: ['archived'] });
     });
   }
 
@@ -1291,7 +1583,8 @@ if (typeof window !== 'undefined') {
         'type' in event &&
         event.type === 'session-bound'
       ) {
-        void sessionsStore.forceRefreshAll();
+        // 定时任务绑定的是活跃任务；若原本已归档，主进程恢复状态时已通过 sessionsPush.onPatched 迁移。
+        refreshAfterNotification({ exclude: ['archived'] });
       }
     });
   }

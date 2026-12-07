@@ -2,12 +2,12 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
 import { and, eq, inArray } from 'drizzle-orm';
-import sharp from 'sharp';
 import type { AgentIslandCompanionSnapshot } from '../../shared/agentIsland.js';
+import { getSharp } from '../utils/lazySharp.js';
 import { parseBotGroupIdFromRouteKey } from '../../shared/botGroupChat.js';
 import { botAvatarInitial, normalizeBotAvatarHue } from '../../shared/botAvatarHue.js';
 import { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl, isSingleBotAvatarGrapheme } from '../../shared/botAvatarValue.js';
-import { resolveSafe } from '../cindy-media/blobStore.js';
+import { resolveSafe } from '../cindy-media/blobStore.desktop.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { botGroups, botProfiles, botSessionLinks } from '../localDb/schema.js';
 import { encodeNotificationAvatar } from '../notificationAvatar.js';
@@ -123,7 +123,7 @@ export function companionAvatarThumbnail(avatar: string, deviceId?: string | nul
 async function encodeAvatarThumbnail(avatar: string, deviceId: string | null): Promise<string | undefined> {
   const bytes = await readAvatarBytes(avatar, deviceId);
   if (!bytes) return undefined;
-  const encoded = await encodeNotificationAvatar(bytes, sharp);
+  const encoded = await encodeNotificationAvatar(bytes, getSharp());
   return encoded?.kind === 'jpeg' ? encoded.value : undefined;
 }
 

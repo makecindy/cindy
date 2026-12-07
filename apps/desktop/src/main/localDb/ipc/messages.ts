@@ -1,3 +1,14 @@
+import { projectHandoffPreview, type HandoffCoverage } from '../../maker-ipc/agentHandoff.js';
+import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
+import { rebroadcastAgentSwitchBoundaryWith } from '../agentSwitchRows.js';
+import { parseAgentMetaRecord, patchMessageAgentMetaWithResultRow, findVisibleToolUseMessageByAliasesRow,
+  writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry } from '../messageMutations.js';
+import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
+export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
+import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
+import { invalidateSessionGetFlight } from './sessionGetSingleFlight.js';
+import { writeMessageRow } from '../messageWrite.js';
+import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 /**
  * chat-data-localization F5：Messages IPC handlers（C7）。
  *
@@ -11,11 +22,8 @@ import {
   and,
   asc,
   eq,
-  inArray,
   lt,
-  lte,
   gt,
-  gte,
   desc,
   isNull,
   or,
@@ -23,75 +31,82 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
-import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from './historyViewOutline';
 import { historyViewLeaves, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
-import { projectMcpAppContent } from '@cindy/maker-shared/mcp-apps';
+import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 
-import { getDbClient, getCurrentDbClientSnapshot } from '../client/current';
+import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import type { ContextRebuildArgs } from '../client/tx/types';
 import { latestVisiblePreviewRow } from '../latestMessageText';
-import { messages, sessions } from '../schema';
+import { isEmptyAssistantContent } from '../sessionListProjection.sql';
+import { dailySessionUsage, messages, sessions } from '../schema';
+import { messageRowid, supersedeRetriedUserTurnWithPorts } from '../retriedUserTurnSupersede.js';
 import {
   messageToCamel,
   messageCreateToRow,
-  safeStringify,
   extractMessagePreview,
 } from '../mapper';
 import { throwIpcError, requireString } from '../../utils/ipcValidate';
 import * as broadcastTap from '../../device-link/broadcast-tap';
 import { createLogger } from '../../logger';
 import { collectCindyMediaHashes, commitMessageMediaRefs } from '../../cindy-media/chatAttachments';
-import { recoverGeneratedImagesForHistory } from '../../cindy-media/generatedImageRecovery';
 import { restoreTaskImageRows } from '../../cindy-media/taskImageDelivery';
 import {
   removeRefs as removeMediaRefs,
   removeSessionAttachmentRefIfUnreferencedByLiveMessage,
 } from '../../cindy-media/ledger';
-import { importExternalCodexMessagesForSession } from '../../maker-host/codex-local-sessions';
-import { importExternalClaudeCodeMessagesForSession } from '../../maker-host/claude-local-sessions';
+import { adoptLegacySessionBeforeOpen } from '../../session-import/legacy';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context';
 import { onMessageCreated as onChatMessageCreatedForEmbedding } from '../../embedders/chat-history-embedder';
-import { recomputePrRefsForSession, recordPrRefsForMessage } from '../../git-context/prRefsStore';
+import { recomputePrRefsForSession } from '../../git-context/prRefsStore';
+import { reconcileCorrectedMessagePrRefs, reconcileUpdatedMessagePrRefs, trackMessagePrRefs } from '../messagePrRefs';
 import {
   isSyntheticTriggerText,
   mergeDismissedIntoErrorContent,
 } from '../../../shared/interruptedTurn.js';
-import { resolveStaleCodexSubscriptionValueEstimate } from '../../../shared/codexSubscriptionValue.js';
-import { normalizeTurnUsageDetails } from '../../../shared/turnUsageDetails.js';
+import { turnEstimateAmounts } from '../../../shared/turnEstimateAmounts.js';
+import { readSessionCostDetails } from '../../usage/sessionCostDetails.js';
 import {
   addCompatibleRegionalMoney,
-  asValueEstimateMoney,
-  legacyUsdMoney,
-  normalizeRegionalMoney,
-  usdMoney,
+  sumMoneyByCurrency,
   type RegionalMoney,
 } from '../../../shared/regionalMoney.js';
-import { capReferenceMessageRows } from './history.js';
+import { capReferenceMessageRows, clampAroundRadius, requireReferenceContentCharLimit } from './history.js';
 import type { Message, MessageRole, AgentMeta } from '../../../renderer/lib/ccAgent.types';
 import { scheduleBotRemoteResourceChangedForSession } from '../../maker-ipc/botRemoteResourceInvalidation';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
-import { createHistoryViewReader, MAX_HISTORY_SCAN_ROWS, type HistoryPageShape } from './historyViewReader';
+import { selectMakerBroadcastTargets } from '../../maker-ipc/broadcastTargets';
+import {
+  discardLocalDeltaBroadcastForMessages,
+  flushLocalDeltaBroadcastForSession,
+} from '../../maker-ipc/localDeltaBroadcast';
+import { MAX_HISTORY_SCAN_ROWS, type HistoryPageShape } from './historyViewReader';
+import {
+  createLocalHistoryViewReader,
+  createReadMessagesList,
+  getMessageSelectFields,
+  hydrateLegacyUserTurnCosts,
+  isAutoResumeUserMessage,
+  messageToCamelWithRowid,
+} from './localHistoryViewReader';
 import { setHistoryWorkPageReader } from '../../device-link/historyViewPush';
+import { encodeHistoryViewDelta } from '../../device-link/historyViewDelta';
+import { isScopedPeer, parseHistoryViewDeltaOptions } from '@cindy/device-link';
+import { hasTaskChangeListener, publishTaskChange } from '../taskEvents.js';
+import { createMessageClearRecovery } from '../messageClearRecovery.js';
+import { markLatestAgentHandoffConsumedWithPorts } from '../agentHandoffPendingQueries.js';
+
+export { listMessagesForAgentHandoff, readAutoReviewHistoryPage } from '../agentHandoffHistory.js';
+export { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../contextRebuildQueries.js';
+export { findForkParentSessionId, findPendingAgentHandoff, findPendingForkOrigin } from '../agentHandoffPendingQueries.js';
 
 const log = createLogger('localDb/messages');
 
-const DEFAULT_LIMIT = 50;
-const MAX_LIMIT = 100;
 const MESSAGE_DELETION_USER_BOUNDARY_PAGE_SIZE = 32;
-const messageRowid = sql<number>`rowid`;
-/**
- * Skip silent-stop autoResume user rows without letting one bad historical
- * agent_meta blob fail the whole page query. SQLite may evaluate
- * json_extract even when a sibling OR json_valid(...) = 0 is already true.
- */
-function notAutoResumeAgentMetaSql() {
-  return sql`(${messages.agentMeta} IS NULL OR CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.autoResume') END IS NOT 1)`;
-}
 
 // Normal publication stays non-blocking. Authoritative corrections/retractions
 // settle the exact row's create/update hooks before reconciling derived state.
-const pendingPrRefWrites = new WeakMap<DbClient, Map<string, Promise<void>>>();
+// (The PR reference half lives in ../messagePrRefs.ts, shared with the Node Host.)
 const pendingMediaWrites = new WeakMap<DbClient, Map<string, Set<Promise<void>>>>();
 
 function trackMessageMediaWrite(dbClient: DbClient, rowId: string, write: Promise<void>): Promise<void> {
@@ -116,7 +131,6 @@ function trackMessageMediaWrite(dbClient: DbClient, rowId: string, write: Promis
 }
 
 type MessageRow = typeof messages.$inferSelect;
-type MessageRowWithRowid = MessageRow & { rowid: number };
 type DataOwnerBroadcastScope = ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>;
 
 function captureOwnerBroadcastScope(): DataOwnerBroadcastScope | null {
@@ -163,26 +177,31 @@ function broadcastOwnedPayload(
   channel: string,
   payload: unknown,
   ownerScope?: DataOwnerBroadcastScope | null,
+  localWindowsOnly = false,
 ): void {
   const ownerStamp = ownerStampForBroadcast(ownerScope);
   if (ownerStamp === null) return;
-  if (ownerScope !== undefined && ownerScope !== null) {
-    broadcastTap.tapWindowBroadcast(channel, payload, ownerStamp);
-  } else if (ownerStamp === undefined) {
-    broadcastTap.tapWindowBroadcast(channel, payload);
-  } else {
-    broadcastTap.tapWindowBroadcast(channel, payload, ownerStamp);
+  const includeOwnerStamp = ownerScope != null || ownerStamp !== undefined;
+  if (!localWindowsOnly) {
+    if (includeOwnerStamp) {
+      broadcastTap.tapWindowBroadcast(channel, payload, ownerStamp);
+    } else {
+      broadcastTap.tapWindowBroadcast(channel, payload);
+    }
   }
-  const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    typeof (payload as { sessionId?: unknown }).sessionId === 'string'
+  ) {
+    flushLocalDeltaBroadcastForSession((payload as { sessionId: string }).sessionId);
+  }
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
-      if (hasCapturedScope) {
+      if (includeOwnerStamp) {
         win.webContents.send(channel, payload, ownerStamp);
-      } else if (ownerStamp === undefined) {
-        win.webContents.send(channel, payload);
       } else {
-        win.webContents.send(channel, payload, ownerStamp);
+        win.webContents.send(channel, payload);
       }
     } catch {
       /* swallow per-window broadcast failures */
@@ -200,6 +219,7 @@ function isVisibleSessionListPreviewRow(row: MessageRow): boolean {
 /**
  * 可见 user/assistant 落库后立刻刷新侧栏 preview,不等 turn-done / 全量 reseed。
  * 只广播当前仍是该会话最近可见消息的那一行:改写旧回复不得盖住已经更新的预览。
+ * 空正文的 assistant 行不参与预览:改写或写入这种行时广播列表实际会显示的那一条。
  */
 async function maybeBroadcastSessionListPreview(
   sessionId: string,
@@ -219,9 +239,12 @@ async function maybeBroadcastSessionListPreview(
     });
     return;
   }
-  if (isCurrent?.() === false || latest?.clientId !== row.clientId) return;
+  const emptyRow = row.role === 'assistant' && isEmptyAssistantContent(row.content);
+  if (isCurrent?.() === false || (!emptyRow && latest?.clientId !== row.clientId)) return;
   if (!isOwnerBroadcastScopeCurrent(ownerScope)) return;
-  const preview = extractMessagePreview(row.content, row.role);
+  const preview = emptyRow
+    ? extractMessagePreview(latest?.content, latest?.role)
+    : extractMessagePreview(row.content, row.role);
   // 不在这里落库。insert/update 事务已经把 list_preview 置空；事后 persist 无法
   // 校验同一 clientId 的内容版本，交错改写会把旧正文写回非 NULL 缓存。
   // 侧栏即时刷新靠广播；下次 list/回填从 messages 现算。
@@ -246,19 +269,12 @@ function isAutoResumeUserRow(agentMetaJson: string | null): boolean {
 export interface EstimatedSessionValueEntry {
   clientId: string;
   money: RegionalMoney;
+  additionalEstimates?: RegionalMoney[];
   costUsd?: number;
 }
 
-/**
- * The already-recorded cost segments for the visible user round immediately
- * before an assistant message. `turnCostUsd` remains deliberately segment
- * scoped; callers use this value only to produce a user-facing round total.
- */
-export interface PriorUserRoundCost {
-  money: RegionalMoney | null;
-  costUsd: number;
-  hasEstimatedValue: boolean;
-}
+export type { PriorUserRoundCost } from './localHistoryViewReader';
+export { readPriorUserRoundCost } from './localHistoryViewReader';
 
 const VALID_ROLES: ReadonlySet<MessageRole> = new Set([
   'user',
@@ -270,106 +286,12 @@ const VALID_ROLES: ReadonlySet<MessageRole> = new Set([
   'thinking',
 ] as const);
 
-export async function readMessagesList(sessionId: unknown, opts: unknown, skipImport = false, outline = false) {
-    const sid = requireString(sessionId, 'sessionId');
-    const limit = outline ? 1000 : clampLimit((opts as { limit?: number } | undefined)?.limit);
-    const before = (opts as { before?: string } | undefined)?.before;
-    const beforeTs = (opts as { beforeTs?: number } | undefined)?.beforeTs;
-    const after = (opts as { after?: string } | undefined)?.after;
-    const imageDbClient = getDbClient();
-    const db = imageDbClient.drizzle;
-    if (!before && beforeTs == null && !after && !outline) {
-      void recoverGeneratedImagesForHistory(sid).catch(() => undefined);
-    }
-
-    // 外部历史导入(Codex rollout / Claude transcript):device-link 隧道调用
-    // 只在首页请求跑(分页跳过,#318 性能语义;首页判定 = 无任何分页游标),
-    // 覆盖「被控端从未本机打开该会话」的导入缺口。
-    if (!skipImport) await runMessagesListImportSideEffects(
-      sid,
-      {},
-      {
-        deviceLinkFirstPage: !before && beforeTs == null && !after,
-      },
-    );
-
-    let beforeCursor: { createdAt: number; rowid: number } | null = null;
-    let afterCursor: { createdAt: number; rowid: number } | null = null;
-    let beforeMs: number | null = null;
-    if (typeof before === 'string' && before) {
-      const beforeRow = await db
-        .select({ createdAt: messages.createdAt, rowid: messageRowid })
-        .from(messages)
-        .where(eq(messages.id, before))
-        .limit(1);
-      if (beforeRow.length > 0) {
-        beforeCursor = beforeRow[0];
-      }
-    } else if (typeof beforeTs === 'number' && Number.isFinite(beforeTs)) {
-      beforeMs = beforeTs;
-    }
-    if (!beforeCursor && beforeMs === null && typeof after === 'string' && after) {
-      const afterRow = await db
-        .select({ createdAt: messages.createdAt, rowid: messageRowid })
-        .from(messages)
-        .where(and(eq(messages.id, after), eq(messages.sessionId, sid)))
-        .limit(1);
-      if (afterRow.length > 0) afterCursor = afterRow[0];
-    }
-
-    // /clear：过滤 createdAt > session.clearedAt，本地 DB 旧消息也遵守 clearedAt 边界
-    const sessionRow = await db
-      .select({ clearedAt: sessions.clearedAt })
-      .from(sessions)
-      .where(eq(sessions.id, sid))
-      .limit(1);
-    const clearedAtMs = sessionRow[0]?.clearedAt ?? null;
-
-    // rewind-session：list 永远过滤 rewind_at IS NULL —— 被 rewind 软删的消息在 UI 上不可见
-    const conds: (SQL<unknown> | undefined)[] = [
-      eq(messages.sessionId, sid),
-      isNull(messages.rewindAt),
-    ];
-    if (beforeCursor) {
-      conds.push(
-        or(
-          lt(messages.createdAt, beforeCursor.createdAt),
-          and(eq(messages.createdAt, beforeCursor.createdAt), lt(messageRowid, beforeCursor.rowid)),
-        ),
-      );
-    } else if (beforeMs !== null) {
-      conds.push(lt(messages.createdAt, beforeMs));
-    } else if (afterCursor) {
-      conds.push(
-        or(
-          gt(messages.createdAt, afterCursor.createdAt),
-          and(eq(messages.createdAt, afterCursor.createdAt), gt(messageRowid, afterCursor.rowid)),
-        ),
-      );
-    }
-    if (clearedAtMs !== null) conds.push(gt(messages.createdAt, clearedAtMs));
-    const whereExpr = and(...conds);
-
-    const rows = await db
-      .select({
-        ...getMessageSelectFields(),
-        ...(outline ? { content: historyOutlineContent(), historyContentStamp: historyOutlineContentStamp() } : {}),
-        rowid: messageRowid,
-      })
-      .from(messages)
-      .where(whereExpr)
-      .orderBy(
-        afterCursor ? asc(messages.createdAt) : desc(messages.createdAt),
-        afterCursor ? asc(messageRowid) : desc(messageRowid),
-      )
-      .limit(limit);
-    const orderedRows = afterCursor ? rows.slice().reverse() : rows;
-    const restored = await restoreTaskImageRows(imageDbClient, orderedRows);
-    const listed = await hydrateLegacyUserTurnCosts(restored.map(messageToCamelWithRowid));
-    if (!outline) return listed;
-    const stamps = new Map(orderedRows.map((row) => [row.id, (row as { historyContentStamp?: string }).historyContentStamp]));
-    return listed.map((row) => withHistoryArtifacts({ ...row, historyContentStamp: stamps.get(row.id) ?? undefined }));
-}
+// The reader's list (localHistoryViewReader.ts), with the desktop's import and task image steps.
+// Arrow ports read the live import binding at call time, as the direct calls did.
+export const readMessagesList = createReadMessagesList({
+  importBeforeList: (sessionId, opts) => runMessagesListImportSideEffects(sessionId, {}, opts),
+  restoreTaskImages: (client, rows) => restoreTaskImageRows(client, rows),
+});
 
 export function registerMessageIpc(
   readRunning: (sessionId: string) => boolean = () => false,
@@ -378,77 +300,12 @@ export function registerMessageIpc(
   ipcMain.handle('local-db:messages:list', (_e, sessionId: unknown, opts: unknown) =>
     readMessagesList(sessionId, opts));
 
-  const historyView = createHistoryViewReader({
-    list: readMessagesList,
-    revision: async () => {
-      const current = getCurrentDbClientSnapshot();
-      if (!current) throw new Error('DbClient not ready');
-      // Own writes increment total_changes; writes through other connections
-      // increment data_version. Both run on the existing database worker.
-      const [version] = await current.client.query<{ changes: number; version: number }>(
-        'SELECT total_changes() AS changes, data_version AS version FROM pragma_data_version');
-      return `${current.clientEpoch}:${version.version}:${version.changes}`;
-    },
-    outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true),
-    hydrate: async (sid, ids) => {
-      const imageDbClient = getDbClient();
-      const db = imageDbClient.drizzle;
-      const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions)
-        .where(eq(sessions.id, sid)).limit(1);
-      if (!session) throwIpcError('NOT_FOUND', 'History is unavailable');
-      const result: Message[] = [];
-      for (let offset = 0; offset < ids.length; offset += 100) {
-        const batch = ids.slice(offset, offset + 100);
-        const rows = await db.select({ ...getMessageSelectFields(), rowid: messageRowid }).from(messages)
-          .where(and(eq(messages.sessionId, sid), inArray(messages.id, batch), isNull(messages.rewindAt),
-            session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
-        if (rows.length !== batch.length) throwIpcError('NOT_FOUND', 'History range changed');
-        result.push(...(await restoreTaskImageRows(imageDbClient, rows)).map(messageToCamelWithRowid));
-      }
-      return hydrateLegacyUserTurnCosts(result);
-    },
-    validate: async (sid, ids) => {
-      const db = getDbClient().drizzle;
-      const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions)
-        .where(eq(sessions.id, sid)).limit(1);
-      if (!session) throwIpcError('NOT_FOUND', 'History is unavailable');
-      const valid = new Set(readLive(sid).filter((row) => session.clearedAt === null || Date.parse(row.createdAt) > session.clearedAt)
-        .map((row) => row.id));
-      const pending = ids.filter((id) => !valid.has(id));
-      for (let offset = 0; offset < pending.length; offset += 100) {
-        const batch = pending.slice(offset, offset + 100);
-        const storedIds = batch.filter((id) => !id.startsWith('history-live:'));
-        const clientIds = batch.filter((id) => id.startsWith('history-live:')).map((id) => id.slice('history-live:'.length));
-        const rows = await db.select({ id: messages.id, clientId: messages.clientId }).from(messages)
-          .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt),
-            or(inArray(messages.id, storedIds), inArray(messages.clientId, clientIds)),
-            session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
-        for (const row of rows) { valid.add(row.id); valid.add(`history-live:${row.clientId}`); }
-      }
-      if (ids.some((id) => !valid.has(id))) throwIpcError('NOT_FOUND', 'History range changed');
-    },
+  const historyView = createLocalHistoryViewReader({
     running: readRunning,
     live: readLive,
-    anchor: async (sessionId, id, outline) => {
-      const imageDbClient = getDbClient();
-      const db = imageDbClient.drizzle;
-      const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions)
-        .where(eq(sessions.id, sessionId)).limit(1);
-      if (!session) throwIpcError('NOT_FOUND', 'History is unavailable');
-      if (id.startsWith('history-live:')) {
-        const live = readLive(sessionId).find((row) => row.id === id);
-        if (live && (session.clearedAt === null || Date.parse(live.createdAt) > session.clearedAt)) return live;
-      }
-      const [row] = await db.select({ ...getMessageSelectFields(), ...(outline ? { content: historyOutlineContent() } : {}), rowid: messageRowid }).from(messages)
-        .where(and(eq(messages.sessionId, sessionId),
-          id.startsWith('history-live:') ? eq(messages.clientId, id.slice('history-live:'.length)) : eq(messages.id, id),
-          isNull(messages.rewindAt),
-          session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined)).limit(1);
-      if (!row) throwIpcError('NOT_FOUND', 'History range changed');
-      const [restored] = await restoreTaskImageRows(imageDbClient, [row]);
-      const message = messageToCamelWithRowid(restored);
-      return outline ? withHistoryArtifacts(message) : message;
-    },
+    isDeviceLinkCaller: () => isDeviceLinkInvoke(),
+    importBeforeList: (sessionId, opts) => runMessagesListImportSideEffects(sessionId, {}, opts),
+    restoreTaskImages: (client, rows) => restoreTaskImageRows(client, rows),
   });
   ipcMain.handle('local-db:messages:view', async (event, sessionId: unknown, opts: unknown) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
@@ -458,10 +315,14 @@ export function registerMessageIpc(
     // Work lines and their patches serve same-account remote controllers only; a shared
     // guest keeps the existing projection and authorization path unchanged.
     const workLines = (opts as { workLines?: unknown } | null)?.workLines === true && !!context?.historyView && !context.sharedTask;
+    // Same-account remote readers may name the page they already hold (history-view-delta-v1).
+    const historyDelta = context && !context.sharedTask && !isScopedPeer(context.controllerDeviceId)
+      ? parseHistoryViewDeltaOptions(opts) : null;
+    const lazyDetails = (opts as { lazyDetails?: unknown } | null)?.lazyDetails === true;
     let shape: HistoryPageShape | undefined;
     const page = await historyView.page(sid, before == null ? undefined : requireString(before, 'before'),
-      (opts as { lazyDetails?: unknown } | null)?.lazyDetails === true,
-      workLines ? { workLines, onShape: (value) => { shape = value; } } : {}).catch((error) => {
+      lazyDetails,
+      workLines || historyDelta ? { workLines, onShape: (value) => { shape = value; } } : {}).catch((error) => {
       if (isHistoryViewUnavailable(error)) context?.historyView?.disable();
       throw error;
     });
@@ -470,7 +331,8 @@ export function registerMessageIpc(
         .filter((item) => item.type === 'work' && item.summary.isStreaming).map((item) => item.key);
       context?.historyView?.update(liveKeys, { workLines, shape });
     }
-    return page;
+    return historyDelta && context
+      ? encodeHistoryViewDelta(context.controllerDeviceId, sid, `${lazyDetails}:${workLines}`, historyDelta, page, shape) : page;
   });
   setHistoryWorkPageReader((sid, onShape) => historyView.page(sid, undefined, true, { workLines: true, onShape }));
   ipcMain.handle('local-db:messages:view-intent', (event, sessionId: unknown, refs: unknown) => {
@@ -666,12 +528,29 @@ export function registerMessageIpc(
     },
   );
 
-  ipcMain.handle('local-db:messages:estimatedSessionValue', async (_e, sessionId: unknown) => {
+  ipcMain.handle('local-db:messages:estimatedSessionValue', async (_e, sessionId: unknown, options?: { includeBreakdown?: boolean; clientId?: unknown }) => {
     const sid = requireString(sessionId, 'sessionId');
+    // Message panels request only their own round; avoid the task-wide estimate scan as well.
+    if (options?.includeBreakdown === true && options.clientId !== undefined) {
+      return {
+        costBreakdown: await readSessionCostDetails(getDbClient(), sid, requireString(options.clientId, 'clientId')),
+        totalValueMoney: null,
+        entries: [],
+      };
+    }
     const db = getDbClient().drizzle;
 
     const [sessionRow] = await db
-      .select({ clearedAt: sessions.clearedAt })
+      .select({
+        clearedAt: sessions.clearedAt,
+        ...(options?.includeBreakdown === true && {
+          recordedTaskTokens: sql<number>`(
+            SELECT COALESCE(SUM(${dailySessionUsage.tokens}), 0)
+            FROM ${dailySessionUsage}
+            WHERE ${dailySessionUsage.sessionId} = ${sid}
+          )`,
+        }),
+      })
       .from(sessions)
       .where(eq(sessions.id, sid))
       .limit(1);
@@ -693,10 +572,16 @@ export function registerMessageIpc(
         ),
       );
     const entries = extractEstimatedSessionValueEntries(rows);
-    const totalValueMoney = addCompatibleRegionalMoney(entries.map((entry) => entry.money));
+    const totalValueAmounts = sumMoneyByCurrency(entries.flatMap(entry => [entry.money, ...(entry.additionalEstimates ?? [])]));
+    const totalValueMoney = addCompatibleRegionalMoney(totalValueAmounts);
     const hasCompleteUsdProjection = entries.every((entry) => typeof entry.costUsd === 'number');
     return {
+      ...(options?.includeBreakdown === true ? {
+        costBreakdown: await readSessionCostDetails(getDbClient(), sid),
+        recordedTaskTokens: sessionRow?.recordedTaskTokens,
+      } : {}),
       totalValueMoney,
+      ...(totalValueAmounts.length > 1 && { totalValueAmounts }),
       ...(hasCompleteUsdProjection
         ? {
             totalValueUsd: entries.reduce((sum, item) => sum + (item.costUsd ?? 0), 0),
@@ -803,7 +688,7 @@ export function registerMessageIpc(
       const cid = requireString(clientId, 'clientId');
       // 动态 import:messagePersistBroadcaster 已静态依赖本模块 createMessage,
       // 静态反向 import 会成环。落库前点关闭/重试时先等同一 persistId 写完。
-      const { whenTurnErrorPersisted } = await import('../../messagePersistBroadcaster.js');
+      const { whenTurnErrorPersisted } = await import('../../messagePersistBroadcaster.desktop.js');
       await whenTurnErrorPersisted(sid, cid);
       const msg = await dismissErrorMessage(sid, cid);
       if (!msg) throwIpcError('NOT_FOUND', 'Error message 不存在');
@@ -813,11 +698,11 @@ export function registerMessageIpc(
 }
 
 /**
- * messages:list 的「按需导入外部 CLI 会话历史」副作用。
+ * messages:list 的副作用：旧版导入的任务（codex- / claude- 前缀）第一次打开时接入新导入器。
  *
- * 普通 Cindy 任务不需要外部 CLI 历史导入；只有带有明确来源前缀的任务才运行对应 importer。
- * 这样可以避免每次切换普通任务都先为两个 importer 各做一次 sessions 查询。device-link 远程读
- * 仍遵循首页/分页语义，但首页也只对 Codex/Claude 来源任务运行对应 importer。
+ * 新导入器在导入时就把完整历史写进 Cindy，打开任务不再读取来源文件（只导入、不同步）。
+ * 这里只处理升级前导入、还没接入的旧任务：同步接入正在打开的这一条（与旧版「打开时导入」
+ * 同等的等待），其余旧任务在后台一次性接入。普通任务直接返回，不做任何查询。
  *
  * 抽成可注入函数仅为单测(规则 14):默认依赖即生产实现,Electron `ipcMain.handle` 只做 adapter。
  */
@@ -825,37 +710,21 @@ export async function runMessagesListImportSideEffects(
   sessionId: string,
   deps: {
     isDeviceLink?: () => boolean;
-    importCodex?: (id: string) => Promise<void>;
-    importClaude?: (id: string) => Promise<void>;
+    adoptLegacy?: (id: string) => Promise<void>;
   } = {},
   opts: { deviceLinkFirstPage?: boolean } = {},
 ): Promise<void> {
   const isDeviceLink = deps.isDeviceLink ?? isDeviceLinkInvoke;
-  // device-link **分页**请求跳过导入(#318 性能语义:每页重跑 importer 会把
-  // 导入延迟串接到查询前,拖慢手机端);**首页**请求照跑(review P2):被控端
-  // 可能从未本机打开该会话,rollout/transcript 从未导入 —— 崩溃前 CLI 已写的
-  // 产出不进 DB,中断行滞留尾部,控制端会看到可「继续」的假中断。首页一次
-  // 导入与本机路径的既有成本同水平。
+  // device-link 分页请求跳过（#318 性能语义）；首页照常接入。
   if (isDeviceLink() && !opts.deviceLinkFirstPage) return;
-  const importCodex = deps.importCodex ?? importExternalCodexMessagesForSession;
-  const importClaude = deps.importClaude ?? importExternalClaudeCodeMessagesForSession;
-  if (sessionId.startsWith('codex-')) {
-    await importCodex(sessionId).catch((err) => {
-      log.warn('external Codex message import failed', {
-        sessionId,
-        err: err instanceof Error ? err.message : String(err),
-      });
+  if (!sessionId.startsWith('codex-') && !sessionId.startsWith('claude-')) return;
+  const adopt = deps.adoptLegacy ?? adoptLegacySessionBeforeOpen;
+  await adopt(sessionId).catch((err) => {
+    log.warn('legacy imported session adoption failed', {
+      sessionId,
+      err: err instanceof Error ? err.message : String(err),
     });
-    return;
-  }
-  if (sessionId.startsWith('claude-')) {
-    await importClaude(sessionId).catch((err) => {
-      log.warn('external Claude Code message import failed', {
-        sessionId,
-        err: err instanceof Error ? err.message : String(err),
-      });
-    });
-  }
+  });
 }
 
 /**
@@ -875,23 +744,68 @@ export async function runMessagesListImportSideEffects(
  * { message: 原文 } 保留原始信息。行不存在或 role 不是 'error' 返回 null(调用方转
  * NOT_FOUND);幂等:重复 dismiss 只是重写同值。
  */
+const sessionBroadcastListeners = new Map<string, Set<() => void>>();
+
+/**
+ * Lightweight main-process wakeup hook for observers waiting on assistant/error
+ * message persistence in a specific session (e.g., CompanionCallDialogue).
+ */
+export function subscribeSessionMessageBroadcast(
+  sessionId: string,
+  listener: () => void,
+): () => void {
+  let set = sessionBroadcastListeners.get(sessionId);
+  if (!set) {
+    set = new Set();
+    sessionBroadcastListeners.set(sessionId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = sessionBroadcastListeners.get(sessionId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) sessionBroadcastListeners.delete(sessionId);
+  };
+}
+
 /**
  * 消息行广播:本机全部窗口 + device-link tap 通道(控制端镜像)。renderer 的
  * handleMessageCreatedRaw 对已存在 clientId 走 merge/替换语义,因此**更新**行
- * (如 dismiss)复用同一事件即可让 peer 视图刷新,无需新增 onUpdated 通道。
+ * (如 dismiss)复用同一事件即可让 peer 视图刷新。localWindowsOnly 将刷新限制在本机窗口。
  */
 export function broadcastMessageRow(
   sessionId: string,
   msg: Message,
   ownerScope?: DataOwnerBroadcastScope | null,
+  options?: { localWindowsOnly: boolean },
 ): void {
   // Main-created rows may bypass the DB mapper. Never broadcast View-only data
   // to top-level renderers or same-account control devices.
-  const content = projectMcpAppContent(msg.content, msg.agentMeta?.mcpApp === true);
+  const historyContent = projectMcpAppHistory(msg.content, msg.agentMeta?.mcpApp === true);
+  const content = msg.role === 'agent_switch' ? projectHandoffPreview(historyContent) : historyContent;
   const message = content === msg.content ? msg : { ...msg, content };
-  broadcastOwnedPayload('local-db:messages:created', { sessionId, message }, ownerScope);
-  if (msg.role === 'user' || msg.role === 'assistant') {
+  const localWindowsOnly = options?.localWindowsOnly ?? false;
+  broadcastOwnedPayload('local-db:messages:created', { sessionId, message }, ownerScope, localWindowsOnly);
+  if (!localWindowsOnly && (msg.role === 'user' || msg.role === 'assistant')) {
+    if (hasTaskChangeListener('message')) publishTaskChange({ kind: 'message', sessionId, message }, ownerStampForBroadcast(ownerScope));
     scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey);
+  }
+  if (
+    msg.role === 'user' ||
+    msg.role === 'assistant' ||
+    msg.role === 'error' ||
+    msg.role === 'tool_use'
+  ) {
+    const listeners = sessionBroadcastListeners.get(sessionId);
+    if (listeners) {
+      for (const listener of [...listeners]) {
+        try {
+          listener();
+        } catch {
+          /* Best-effort wakeup; observers keep their own fallback poll. */
+        }
+      }
+    }
   }
 }
 
@@ -1095,6 +1009,7 @@ export async function commitMessageDeletion(
   clientIds: string[],
   handoff: string,
   subagentTurnWindow?: SubagentTurnDeletionWindow,
+  handoffCoverage?: HandoffCoverage,
 ): Promise<{
   sessionId: string;
   deletedClientIds: string[];
@@ -1102,20 +1017,27 @@ export async function commitMessageDeletion(
   updatedAt: number;
   preview: string | null;
 }> {
+  const dbClient = getDbClient();
   const now = Date.now();
-  const db = getDbClient().drizzle;
-  const result = await getDbClient().tx('message.delete', {
-    sessionId,
-    clientIds,
-    ...(subagentTurnWindow ? { subagentTurnWindow } : {}),
-    contextMarker: {
-      id: createId(),
-      clientId: `context-rebuild:${createId()}`,
-      content: JSON.stringify({ handoff, consumed: false, reason: 'message-deletion' }),
-      createdAt: now,
-    },
-    updatedAt: now,
-  });
+  const result = await (async () => {
+    invalidateSessionGetFlight(sessionId);
+    try {
+      return await dbClient.tx('message.delete', {
+        sessionId,
+        clientIds,
+        ...(subagentTurnWindow ? { subagentTurnWindow } : {}),
+        contextMarker: {
+          id: createId(),
+          clientId: `context-rebuild:${createId()}`,
+          content: JSON.stringify({ handoff, handoffCoverage, consumed: false, reason: 'message-deletion' }),
+          createdAt: now,
+        },
+        updatedAt: now,
+      });
+    } finally {
+      invalidateSessionGetFlight(sessionId);
+    }
+  })();
 
   // 当前生产聊天附件主要是 session-attachment 粗粒度引用，不能因删除一轮
   // 误删同 session 其它气泡仍在用的 blob。这里只释放明确以消息 id/clientId
@@ -1135,6 +1057,7 @@ export async function commitMessageDeletion(
       error: cleanup.reason instanceof Error ? cleanup.reason.message : String(cleanup.reason),
     });
   }
+
   void recomputePrRefsForSession(sessionId).catch(() => undefined);
 
   // sessions:patched 的消费者只做 shallow merge，不会主动重拉。删除后同步带出 canonical
@@ -1159,7 +1082,7 @@ export async function commitMessageDeletion(
   // 口径要动得连 maker-shared/sessionList 的 messageCountLabel 一起改。
   let preview: string | null = null;
   try {
-    const latest = await latestVisiblePreviewRow(sessionId);
+    const latest = await latestVisiblePreviewRow(sessionId, dbClient);
     preview = extractMessagePreview(latest?.content, latest?.role);
     // Keep the transaction's invalidation. Only SQL backfill may populate the
     // raw Markdown cache; persisting this display text would parse code literals
@@ -1182,7 +1105,7 @@ export async function commitMessageDeletion(
   };
 }
 
-export async function commitContextRebuild(
+export function commitContextRebuild(
   sessionId: string,
   handoff: string,
   meta: {
@@ -1193,78 +1116,20 @@ export async function commitContextRebuild(
       | 'native-session-recovery'
       | 'idle-gap';
     sourceUserClientId: string | null;
-    sourceAgentKind?: 'cc' | 'codex' | 'pi';
+    handoffCoverage?: HandoffCoverage;
+    sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
     sourceModel?: string | null;
     sourceProviderId?: string | null;
     expectedClearedAt?: number | null;
+    expectedSdkSessionId?: string;
     replacementRoute?: ContextRebuildArgs['replacementRoute'];
   },
 ): Promise<{ updatedAt: number }> {
-  const now = Date.now();
-  await getDbClient().tx('context.rebuild', {
-    sessionId,
-    markerId: createId(),
-    markerClientId: `context-rebuild:${createId()}`,
-    markerContent: JSON.stringify({
-      handoff,
-      consumed: false,
-      reason: meta.reason,
-      sourceUserClientId: meta.sourceUserClientId,
-      ...(meta.replacementRoute
-        ? { sourceSdkSessionId: meta.replacementRoute.expectedSdkSessionId }
-        : {}),
-      ...(meta.sourceAgentKind ? { sourceAgentKind: meta.sourceAgentKind } : {}),
-      ...(meta.sourceModel !== undefined ? { sourceModel: meta.sourceModel } : {}),
-      ...(meta.sourceProviderId !== undefined ? { sourceProviderId: meta.sourceProviderId } : {}),
-    }),
-    markerCreatedAt: now,
-    updatedAt: now,
-    expectedClearedAt: meta.expectedClearedAt ?? null,
-    ...(meta.replacementRoute ? { replacementRoute: meta.replacementRoute } : {}),
-  });
-  return { updatedAt: now };
-}
-
-export async function findLatestContextRebuildMeta(sessionId: string): Promise<{
-  reason?: string;
-  sourceUserClientId?: string | null;
-  sourceAgentKind?: 'cc' | 'codex' | 'pi';
-  sourceModel?: string | null;
-  sourceProviderId?: string | null;
-} | null> {
-  const db = getDbClient().drizzle;
-  const [row] = await db
-    .select({ content: messages.content })
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'context_rebuild')))
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(1);
-  if (!row) return null;
-  try {
-    const parsed = JSON.parse(row.content) as {
-      reason?: unknown;
-      sourceUserClientId?: unknown;
-      sourceAgentKind?: unknown;
-      sourceModel?: unknown;
-      sourceProviderId?: unknown;
-    };
-    return {
-      reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
-      sourceUserClientId:
-        typeof parsed.sourceUserClientId === 'string' ? parsed.sourceUserClientId : null,
-      ...(parsed.sourceAgentKind === 'cc' ||
-      parsed.sourceAgentKind === 'codex' ||
-      parsed.sourceAgentKind === 'pi'
-        ? { sourceAgentKind: parsed.sourceAgentKind }
-        : {}),
-      ...(typeof parsed.sourceModel === 'string' ? { sourceModel: parsed.sourceModel } : {}),
-      ...(typeof parsed.sourceProviderId === 'string'
-        ? { sourceProviderId: parsed.sourceProviderId }
-        : {}),
-    };
-  } catch {
-    return null;
-  }
+  return commitContextRebuildWithPorts({
+    now: () => Date.now(),
+    createId: () => createId(),
+    tx: (...args) => getDbClient().tx(...args),
+  }, sessionId, handoff, meta);
 }
 
 export function broadcastMessageDeleted(
@@ -1274,6 +1139,7 @@ export function broadcastMessageDeleted(
   scheduleBotRemoteResourceChangedForSession(payload.sessionId, ownerScope?.ownerScopeKey);
   const ownerStamp = ownerStampForBroadcast(ownerScope);
   if (ownerStamp === null) return;
+  scheduleNativeHistoryBackupCleanup(payload.sessionId);
   if (ownerScope !== undefined && ownerScope !== null) {
     broadcastTap.tapWindowBroadcast('local-db:messages:deleted', payload, ownerStamp);
   } else if (ownerStamp === undefined) {
@@ -1282,8 +1148,11 @@ export function broadcastMessageDeleted(
     broadcastTap.tapWindowBroadcast('local-db:messages:deleted', payload, ownerStamp);
   }
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+  discardLocalDeltaBroadcastForMessages(
+    payload.sessionId,
+    payload.clientIds ?? [payload.clientId],
+  );
+  for (const win of selectMakerBroadcastTargets(BrowserWindow.getAllWindows())) {
     try {
       if (hasCapturedScope) win.webContents.send('local-db:messages:deleted', payload, ownerStamp);
       else if (ownerStamp === undefined) win.webContents.send('local-db:messages:deleted', payload);
@@ -1294,79 +1163,27 @@ export function broadcastMessageDeleted(
   }
 }
 
-/**
- * Hide a user row that was persisted after the session crossed `/clear`.
- *
- * This is deliberately narrower than `commitMessageDeletion`: a clear-race
- * cleanup must not create a context-rebuild marker, reset the native session,
- * or touch any other turn.  The row stays as a rewind tombstone so the same
- * clientId remains idempotent across a weak-link retry.
- */
-export async function rewindPersistedUserMessageAfterClear(
-  sessionId: string,
-  clientId: string,
-): Promise<void> {
+/** Shared clear-race tombstone; Desktop retains its existing broadcast scope. */
+export const rewindPersistedUserMessageAfterClear = createMessageClearRecovery({
+  captureOwnerBroadcastScope: () => captureOwnerBroadcastScope(),
+  isOwnerBroadcastScopeCurrent: scope => isOwnerBroadcastScopeCurrent(scope),
+  getDbClient: () => getDbClient(),
+  removeMediaRefs: params => removeMediaRefs(params),
+  collectCindyMediaHashes: content => collectCindyMediaHashes(content),
+  removeSessionAttachmentRefIfUnreferencedByLiveMessage: params => removeSessionAttachmentRefIfUnreferencedByLiveMessage(params),
+  broadcastMessageDeleted: (payload, scope) => broadcastMessageDeleted(payload, scope),
+  recomputePrRefsForSession: id => recomputePrRefsForSession(id),
+  log,
+});
+
+export async function purgeRewoundSchedulerPrompts(
+  limit = 100,
+  cursor = 0,
+): Promise<{ deleted: number; sessionIds: string[]; cursor: number | null }> {
   const ownerScope = captureOwnerBroadcastScope();
-  if (!isOwnerBroadcastScopeCurrent(ownerScope)) return;
-  const dbClient = getDbClient();
-  const db = dbClient.drizzle;
-  const [row] = await db
-    .select({ id: messages.id, clientId: messages.clientId, content: messages.content })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.clientId, clientId),
-        eq(messages.role, 'user'),
-        isNull(messages.rewindAt),
-      ),
-    )
-    .limit(1);
-  if (!isOwnerBroadcastScopeCurrent(ownerScope)) return;
-  if (!row) return;
-
-  const rewoundAt = Date.now();
-  const updated = await dbClient.tx('message.rewindUserAfterClear', {
-    sessionId,
-    clientId,
-    rewoundAt,
-  });
-  if (!isOwnerBroadcastScopeCurrent(ownerScope)) return;
-  if (updated.changes === 0) return;
-
-  const mediaCleanup = await Promise.allSettled(
-    [...new Set([row.id, row.clientId])].map((refId) =>
-      removeMediaRefs({ refKind: 'message', refId }),
-    ),
-  );
-  for (const [index, cleanup] of mediaCleanup.entries()) {
-    if (cleanup.status === 'fulfilled') continue;
-    log.warn('clear-race user media ref cleanup failed', {
-      sessionId,
-      clientId,
-      refId: [row.id, row.clientId][index],
-      error: cleanup.reason instanceof Error ? cleanup.reason.message : String(cleanup.reason),
-    });
-  }
-  const mediaHashes = collectCindyMediaHashes(row.content);
-  const mediaHashCleanup = await Promise.allSettled(
-    mediaHashes.map((hash) =>
-      removeSessionAttachmentRefIfUnreferencedByLiveMessage({ sessionId, hash }),
-    ),
-  );
-  for (const [index, cleanup] of mediaHashCleanup.entries()) {
-    if (cleanup.status === 'fulfilled') continue;
-    log.warn('clear-race session media ref reconcile failed', {
-      sessionId,
-      clientId,
-      hash: mediaHashes[index],
-      error: cleanup.reason instanceof Error ? cleanup.reason.message : String(cleanup.reason),
-    });
-  }
-  broadcastMessageDeleted({ sessionId, clientId, clientIds: [clientId] }, ownerScope);
-  void recomputePrRefsForSession(sessionId).catch(() => undefined);
+  if (!isOwnerBroadcastScopeCurrent(ownerScope)) return { deleted: 0, sessionIds: [], cursor: null };
+  return getDbClient().tx('message.purgeRewoundSchedulerPrompts', { limit, cursor });
 }
-
 export async function dismissErrorMessage(
   sessionId: string,
   clientId: string,
@@ -1424,68 +1241,14 @@ export async function supersedeRetriedUserTurn(
   sessionId: string,
   args: { supersededUserClientId: string; retryUserClientId: string },
 ): Promise<string[]> {
-  const ownerScope = captureOwnerBroadcastScope();
-  const db = getDbClient().drizzle;
-  const [oldRow] = await db
-    .select({
-      clientId: messages.clientId,
-      createdAt: messages.createdAt,
-      rowid: messageRowid,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.clientId, args.supersededUserClientId),
-        eq(messages.role, 'user'),
-        isNull(messages.rewindAt),
-      ),
-    )
-    .limit(1);
-  const [retryRow] = await db
-    .select({ createdAt: messages.createdAt, rowid: messageRowid })
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, args.retryUserClientId)))
-    .limit(1);
-  if (!oldRow || !retryRow) return [];
-  // 窗口两端都用 (created_at, rowid) 双键:error 行的 createdAt 取"本轮最后行 + 1",
-  // 但历史数据与时钟边缘仍可能与相邻 user 行同毫秒。口径与 rewind / fork 的边界
-  // 比较一致(messageRowid + gt/lt 组合),orderBy 让返回顺序确定,不依赖执行计划。
-  const errorRows = await db
-    .select({ clientId: messages.clientId })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'error'),
-        isNull(messages.rewindAt),
-        or(
-          gt(messages.createdAt, oldRow.createdAt),
-          and(eq(messages.createdAt, oldRow.createdAt), gt(messageRowid, oldRow.rowid)),
-        ),
-        or(
-          lt(messages.createdAt, retryRow.createdAt),
-          and(eq(messages.createdAt, retryRow.createdAt), lt(messageRowid, retryRow.rowid)),
-        ),
-      ),
-    )
-    .orderBy(asc(messages.createdAt), asc(messageRowid));
-  const clientIds = [oldRow.clientId, ...errorRows.map((r) => r.clientId)];
-  if (!isOwnerBroadcastScopeCurrent(ownerScope)) return [];
-  await db
-    .update(messages)
-    .set({ rewindAt: Date.now() })
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        inArray(messages.clientId, clientIds),
-        isNull(messages.rewindAt),
-      ),
-    );
-  if (isOwnerBroadcastScopeCurrent(ownerScope)) {
-    broadcastMessageDeleted({ sessionId, clientId: oldRow.clientId, clientIds }, ownerScope);
+  invalidateSessionGetFlight(sessionId);
+  try {
+    return await supersedeRetriedUserTurnWithPorts(sessionId, args, {
+      captureOwnerBroadcastScope, isOwnerBroadcastScopeCurrent, broadcastMessageDeleted,
+    });
+  } finally {
+    invalidateSessionGetFlight(sessionId);
   }
-  return clientIds;
 }
 
 /** Settle media publication off the global message queue, using its captured DB. */
@@ -1525,15 +1288,7 @@ async function reconcileAssistantDerivedState(
       error: error instanceof Error ? error.message : String(error),
     });
   });
-  await pendingPrRefWrites.get(dbClient)?.get(row.id);
-  try {
-    if (isCurrent()) await recomputePrRefsForSession(row.sessionId, { dbClient, isCurrent });
-  } catch (error) {
-    log.warn('assistant correction PR reference reconciliation failed', {
-      sessionId: row.sessionId, clientId: row.clientId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
+  await reconcileCorrectedMessagePrRefs(row, dbClient, isCurrent);
   if (!refreshPreview || !isCurrent()) return;
   try {
     const latest = await latestVisiblePreviewRow(row.sessionId);
@@ -1562,18 +1317,15 @@ export async function discardPersistedAssistantMessage(
   const ownerScope = captureOwnerBroadcastScope();
   const dbClient = getDbClient();
   if (!isCurrent() || !isOwnerBroadcastScopeCurrent(ownerScope)) return false;
-  const [row] = await dbClient.drizzle.select().from(messages).where(and(
-    eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
-    eq(messages.role, 'assistant'), isNull(messages.rewindAt),
-  )).limit(1);
-  if (!row || !isCurrent() || !isOwnerBroadcastScopeCurrent(ownerScope)) return false;
-  const result = await dbClient.tx('message.insert', {
-    id: row.id, clientId: row.clientId, sessionId: row.sessionId,
-    role: row.role, content: row.content, toolUseId: row.toolUseId,
-    agentMeta: row.agentMeta, agentKind: row.agentKind, createdAt: row.createdAt,
-    guarded: false, publication: 'rollback',
-  });
-  if (result.changes === 0) return false;
+  invalidateSessionGetFlight(sessionId);
+  let row: Awaited<ReturnType<typeof rollbackAssistantMessageRow>>;
+  try {
+    row = await rollbackAssistantMessageRow(dbClient, sessionId, clientId,
+      () => isCurrent() && isOwnerBroadcastScopeCurrent(ownerScope));
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+  if (!row) return false;
   await reconcileAssistantDerivedState(row, dbClient,
     () => isCurrent() && isOwnerBroadcastScopeCurrent(ownerScope), ownerScope, true);
   return true;
@@ -1583,7 +1335,7 @@ export async function updateMessageContent(
   sessionId: string,
   clientId: string,
   content: unknown,
-  autoReviewAnswer?: { text: string; acceptedAt: number },
+  autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
   finalSnapshot?: { isCurrent: () => boolean },
 ): Promise<Message | null> {
   const ownerScope = captureOwnerBroadcastScope();
@@ -1595,42 +1347,22 @@ export async function updateMessageContent(
       eq(messages.clientId, clientId), eq(messages.role, 'assistant'), isNull(messages.rewindAt))).limit(1)
     : [];
   if (finalSnapshot && (!original || !isCurrent())) return null;
-  const serialized = safeStringify(content);
-  if (autoReviewAnswer !== undefined) {
-    // Host-only interaction result: keep content and its authorization evidence atomic.
-    await db.update(messages).set({
-      content: serialized,
-      agentMeta: sql`json_set(CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END,
-        '$.autoReviewUserText', json(${JSON.stringify(autoReviewAnswer)}))`,
-    }).where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
-      inArray(messages.role, ['ask_user', 'plan_review'])));
-  } else await dbClient.tx('message.updateContent', {
-    sessionId,
-    clientId,
-    content: serialized,
-  });
-  // 窄回读:刻意不选 content——tool_result 全文可达 MB 级,整行回读会把大字段
-  // 经 DB worker 的 postMessage 结构化克隆再送回主进程一次。content 就是本次
-  // 写入值,用 serialized 回填;行不存在(clientId 未落库)仍以回读判 null。
-  const [narrow] = await db
-    .select({
-      id: messages.id,
-      clientId: messages.clientId,
-      sessionId: messages.sessionId,
-      role: messages.role,
-      toolUseId: messages.toolUseId,
-      agentMeta: messages.agentMeta,
-      agentKind: messages.agentKind,
-      createdAt: messages.createdAt,
-      rewindAt: messages.rewindAt,
-    })
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
-    .limit(1);
-  const row: MessageRow | undefined = narrow
-    ? (await restoreTaskImageRows(dbClient, [{ ...narrow, content: serialized }]))[0]
-    : undefined;
+  invalidateSessionGetFlight(sessionId);
+  let updated: Awaited<ReturnType<typeof writeMessageContentRow>>;
+  try {
+    updated = await writeMessageContentRow(dbClient, sessionId, clientId, content, autoReviewAnswer);
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+  const row: MessageRow | undefined = updated
+    ? (await restoreTaskImageRows(dbClient, [updated]))[0] : undefined;
   if (row && (!finalSnapshot || isCurrent())) {
+    // A completed Claude run no longer polls locally. Wake its open detail once
+    // the child's existing message has actually been updated on disk.
+    if (row.rewindAt === null && (row.agentKind === 'cc' || row.agentKind === null)
+      && typeof parseAgentMetaRecord(row.agentMeta)?.parentUuid === 'string') {
+      broadcastSubagentRunsInvalidated(sessionId, ownerScope);
+    }
     // 挂账钩子同样覆盖"先摘要 create、后全文 update"的 tool_result 顺序
     // (review P2:vendor 事件顺序一变,首现于 update 的 blob URL 若不在这里
     // 挂账就永久零引用);幂等,create 时已挂的 hasRef 跳过。
@@ -1650,57 +1382,10 @@ export async function updateMessageContent(
   // The correction already committed: settle its original publication even if
   // clear/owner changed or another deletion removed the row during readback.
   if (original) await reconcileAssistantDerivedState(original, dbClient, isCurrent, ownerScope, false);
-  return row ? messageToCamel(row) : null;
-}
-
-function clampLimit(raw: unknown): number {
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return DEFAULT_LIMIT;
-  return Math.min(Math.max(Math.floor(n), 1), MAX_LIMIT);
-}
-
-function clampAroundRadius(raw: unknown): number {
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(n) || n < 0) return 60;
-  return Math.min(Math.max(Math.floor(n), 0), 200);
-}
-
-function requireReferenceContentCharLimit(raw: unknown): number | null {
-  if (raw === undefined || raw === null) return null;
-  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 8_000) {
-    throwIpcError(
-      'INVALID_PARAMS',
-      'contentCharLimit must be an integer between 1 and 8000 or null',
-    );
+  else if (row && (row.role === 'user' || row.role === 'assistant')) {
+    await reconcileUpdatedMessagePrRefs(dbClient, sessionId, row.id, isCurrent);
   }
-  return raw;
-}
-
-/**
- * Same-ms message ordering must follow SQLite insertion order, not the random
- * cuid message id. `rowid` is stable for this local table and avoids a schema
- * migration solely for pagination tie-breaking.
- */
-function getMessageSelectFields() {
-  return {
-    id: messages.id,
-    clientId: messages.clientId,
-    sessionId: messages.sessionId,
-    role: messages.role,
-    content: messages.content,
-    toolUseId: messages.toolUseId,
-    agentMeta: messages.agentMeta,
-    agentKind: messages.agentKind,
-    createdAt: messages.createdAt,
-    rewindAt: messages.rewindAt,
-  };
-}
-
-function messageToCamelWithRowid(row: MessageRowWithRowid): Message {
-  return {
-    ...messageToCamel(row),
-    rowid: row.rowid,
-  };
+  return row ? messageToCamel(row) : null;
 }
 
 /**
@@ -1728,7 +1413,8 @@ export async function createMessage(
      * agentMeta 需要它;main 侧 SDK 事件落库路径必传,renderer pending echo 等
      * 无 SDK 元信息的行留空(null 回落 session.agentKind)。
      */
-    agentKind?: 'cc' | 'codex' | 'pi' | null;
+    /** 'acp' = plugin engine task; its rows carry no vendor meta. */
+    agentKind?: 'cc' | 'codex' | 'pi' | 'acp' | null;
     createdAt?: number;
   },
   opts?: {
@@ -1762,181 +1448,30 @@ export async function createMessage(
     broadcastOwnerScope?: DataOwnerBroadcastScope | null;
   },
 ): Promise<Message> {
+  const ownerScope = opts?.broadcastOwnerScope ?? captureOwnerBroadcastScope();
   const dbClient = getDbClient();
-  const db = dbClient.drizzle;
-  const guarded =
-    opts !== undefined && Object.prototype.hasOwnProperty.call(opts, 'expectedClearBoundaryMs');
-  const expected = guarded ? opts?.expectedClearBoundaryMs : undefined;
-  if (
-    guarded &&
-    expected !== null &&
-    (typeof expected !== 'number' || !Number.isFinite(expected) || expected < 0)
-  ) {
-    throw new Error('expectedClearBoundaryMs must be null or a non-negative finite number');
-  }
-
-  // The unguarded API keeps its historical fast idempotency read. Guarded
-  // optimistic sends must skip it: a pre-clear row can otherwise be returned
-  // before the compare-and-set boundary is checked.
-  if (!guarded) {
-    const existing = await db
-      .select()
-      .from(messages)
-      .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, body.clientId)))
-      .limit(1);
-    if (existing.length > 0) return messageToCamel(existing[0]);
-  }
-
-  if (guarded && opts?.beforePublish) throw new Error('Publication guard cannot be combined with optimistic input');
-  const id = createId();
-  const now = Date.now();
-  const visibleCreatedAt =
-    guarded && expected !== null && expected !== undefined
-      ? Math.max(body.createdAt ?? now, expected + 1)
-      : (body.createdAt ?? now);
-  const insertRow = messageCreateToRow(id, sessionId, body, visibleCreatedAt);
-  const insertArgs = {
-    id: insertRow.id,
-    clientId: insertRow.clientId,
-    sessionId,
-    role: insertRow.role,
-    content: insertRow.content,
-    toolUseId: insertRow.toolUseId ?? null,
-    agentMeta: insertRow.agentMeta ?? null,
-    agentKind: insertRow.agentKind ?? null,
-    createdAt: insertRow.createdAt,
-    guarded,
-    expectedClearBoundaryMs: guarded ? (expected ?? null) : undefined,
-    ...(opts?.requireNoUserMessage ? { requireNoUserMessage: true } : {}),
-  };
+  invalidateSessionGetFlight(sessionId);
+  let writeResult: Awaited<ReturnType<typeof writeMessageRow>>;
   try {
-    const inserted = await dbClient.tx('message.insert', { ...insertArgs,
-      ...(opts?.beforePublish ? { publication: 'stage' as const } : {}),
-    });
-    if (opts?.beforePublish) {
-      await opts.beforePublish();
-      try {
-        const published = await dbClient.tx('message.insert', { ...insertArgs, publication: 'publish' });
-        if (published.changes !== 1) throw new Error('Message publication lost its pending row');
-      } catch (error) {
-        // The worker can commit before its receipt is lost. Recover only this
-        // exact publication, then run the same delivery/indexing hooks below.
-        const [committed] = await db.select().from(messages)
-          .where(and(eq(messages.id, id), eq(messages.sessionId, sessionId), eq(messages.clientId, body.clientId)))
-          .limit(1);
-        if (!committed || committed.role !== insertArgs.role || committed.content !== insertArgs.content
-          || committed.toolUseId !== insertArgs.toolUseId || committed.agentMeta !== insertArgs.agentMeta
-          || committed.agentKind !== insertArgs.agentKind || committed.createdAt !== insertArgs.createdAt
-          || committed.rewindAt !== null) throw error;
-      }
-      // Keep this outside the lost-receipt recovery: a failed authorization
-      // check must never be mistaken for a successful committed publication.
-      try {
-        await opts.beforePublish();
-      } catch (error) {
-        await dbClient.tx('message.insert', { ...insertArgs, publication: 'rollback' });
-        throw error;
-      }
-    }
-    if (guarded && inserted.changes === 0) {
-      const [existingAfterGuard] = await db
-        .select()
-        .from(messages)
-        .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, body.clientId)))
-        .limit(1);
-      const [sessionAfterGuard] = await db
-        .select({ clearedAt: sessions.clearedAt })
-        .from(sessions)
-        .where(eq(sessions.id, sessionId))
-        .limit(1);
-      const actual = sessionAfterGuard?.clearedAt ?? null;
-      if (
-        existingAfterGuard &&
-        actual === expected &&
-        existingAfterGuard.rewindAt === null &&
-        (expected === null || existingAfterGuard.createdAt > expected)
-      ) {
-        return messageToCamel(existingAfterGuard);
-      }
-      if (actual !== expected) {
-        throw Object.assign(
-          new Error(
-            `REMOTE_OPTIMISTIC_INPUT_CLEARED: expectedClearBoundaryMs=${expected ?? 'null'}; currentClearBoundaryMs=${actual ?? 'null'}`,
-          ),
-          { code: 'REMOTE_OPTIMISTIC_INPUT_CLEARED' },
-        );
-      }
-      throw new Error('Message insert skipped without a clear-boundary change');
-    }
-  } catch (err) {
-    if (opts?.beforePublish) {
-      await dbClient.tx('message.insert', { ...insertArgs, publication: 'discard' });
-      throw err;
-    }
-    const after = await db
-      .select()
-      .from(messages)
-      .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, body.clientId)))
-      .limit(1);
-    if (guarded) {
-      const [sessionAfterError] = await db
-        .select({ clearedAt: sessions.clearedAt })
-        .from(sessions)
-        .where(eq(sessions.id, sessionId))
-        .limit(1);
-      const actual = sessionAfterError?.clearedAt ?? null;
-      const existingAfterError = after[0];
-      if (
-        existingAfterError &&
-        actual === expected &&
-        existingAfterError.rewindAt === null &&
-        (expected === null || existingAfterError.createdAt > expected)
-      ) {
-        return messageToCamel(existingAfterError);
-      }
-      if (actual !== expected) {
-        throw Object.assign(
-          new Error(
-            `REMOTE_OPTIMISTIC_INPUT_CLEARED: expectedClearBoundaryMs=${expected ?? 'null'}; currentClearBoundaryMs=${actual ?? 'null'}`,
-          ),
-          { code: 'REMOTE_OPTIMISTIC_INPUT_CLEARED' },
-        );
-      }
-    } else if (after.length > 0) {
-      return messageToCamel(after[0]);
-    }
-    throw err;
+    writeResult = await writeMessageRow(dbClient, sessionId, body, opts);
+  } finally {
+    invalidateSessionGetFlight(sessionId);
   }
-  // 插入成功后不再整行回读:大 content(tool_result 全文)会经 DB worker 的
-  // postMessage 再送回主进程一次。insertRow 就是刚写入的行(新行 rewind_at 恒
-  // NULL);必须过 messageToCamel 走与回读完全相同的解析路径(JSON.parse 失败
-  // 回退裸串、assistant 引文剥离),否则返回值/广播行的类型语义会漂移。幂等命中
-  // 与 UNIQUE / guarded 回退路径仍保留各自的回读(上方),不受影响。
-  const row: MessageRow = {
-    id: insertRow.id,
-    clientId: insertRow.clientId,
-    sessionId: insertRow.sessionId,
-    role: insertRow.role,
-    content: insertRow.content,
-    toolUseId: insertRow.toolUseId ?? null,
-    agentMeta: insertRow.agentMeta ?? null,
-    agentKind: insertRow.agentKind ?? null,
-    createdAt: insertRow.createdAt,
-    rewindAt: null,
-  };
+  const { row, created } = writeResult;
+  if (!created) return messageToCamel(row);
   const [restoredRow] = await restoreTaskImageRows(dbClient, [row]);
   const msg = messageToCamel(restoredRow);
   // 媒体总仓挂账钩子(规则 25):消息落库是"blob 归属本会话"的
   // 确定时点,覆盖所有落库来源(renderer IPC / hook / im / agent echo / 合成
   // tool_result)。生成产物(art/mivo/codex)入仓时零引用,在这里补挂
   // session-attachment 引用;用户附件已在发送链路 commit 过,hasRef 幂等跳过。
-  // 传 insertRow.content(已序列化字符串)避免二次 stringify(review P2)。
+  // 传 row.content(已序列化字符串)避免二次 stringify(review P2)。
   const commitMediaRefs = async (): Promise<void> => {
     try {
       await commitMessageMediaRefs({
         sessionId,
         role: body.role,
-        content: insertRow.content,
+        content: row.content,
       });
     } catch (err) {
       log.warn('message media ref commit failed', {
@@ -1963,9 +1498,9 @@ export async function createMessage(
   // 的 makerChatStore push 到 in-memory state, 让消息流实时刷新。
   // Renderer 自己调 createMessage IPC 时也会触发这个 broadcast, 但因为它已经
   // 主动 push 过, 监听端按 (sessionId, clientId) dedupe 就不会重复显示。
-  if (opts?.shouldBroadcast?.() !== false) {
-    broadcastMessageRow(sessionId, msg, opts?.broadcastOwnerScope);
-    await maybeBroadcastSessionListPreview(sessionId, restoredRow, opts?.broadcastOwnerScope);
+  if (opts?.shouldBroadcast?.() !== false && isOwnerBroadcastScopeCurrent(ownerScope)) {
+    broadcastMessageRow(sessionId, msg, ownerScope);
+    await maybeBroadcastSessionListPreview(sessionId, restoredRow, ownerScope, opts?.shouldBroadcast);
   }
   // chat-history-embedder hook (Phase 1.2) —— fire-and-forget, 不 await。
   // 内部已有 enabled / cutoff / role / size 守卫; 关闭状态下零成本直接 return。
@@ -1976,18 +1511,7 @@ export async function createMessage(
   });
   // session-git-pr-context hook —— fire-and-forget。内部限定 user/assistant 角色,
   // 每条消息跑一次锚定正则线性扫描(开销可忽略);失败仅 log warn。
-  const prRefsWrite = recordPrRefsForMessage(msg).catch(() => {
-    // recordPrRefsForMessage 内部已 try/catch,此处兜底防御 refactor 漏网异常。
-  });
-  let pendingPrRefs = pendingPrRefWrites.get(dbClient);
-  if (!pendingPrRefs) {
-    pendingPrRefs = new Map();
-    pendingPrRefWrites.set(dbClient, pendingPrRefs);
-  }
-  pendingPrRefs.set(msg.id, prRefsWrite);
-  void prRefsWrite.then(() => {
-    if (pendingPrRefs.get(msg.id) === prRefsWrite) pendingPrRefs.delete(msg.id);
-  });
+  trackMessagePrRefs(dbClient, msg);
   return msg;
 }
 
@@ -2024,45 +1548,14 @@ export function extractEstimatedSessionValueEntries(
     } catch {
       continue;
     }
-    if (meta?.turnCostIsEstimate !== true) continue;
-    const structured = normalizeRegionalMoney(meta.turnCost);
-    if (structured && structured.amount > 0) {
-      const recomputed =
-        structured.currency === 'USD'
-          ? resolveStaleCodexSubscriptionValueEstimate(
-              structured.amount,
-              normalizeTurnUsageDetails(meta.turnUsageDetails),
-              meta.model,
-            )
-          : null;
-      const money = asValueEstimateMoney({
-        ...structured,
-        amount: recomputed ?? structured.amount,
-      });
-      entries.push({
-        clientId: row.clientId,
-        money,
-        ...(money.currency === 'USD' ? { costUsd: money.amount } : {}),
-      });
-      continue;
-    }
-    if (
-      typeof meta.turnCostUsd !== 'number' ||
-      !Number.isFinite(meta.turnCostUsd) ||
-      meta.turnCostUsd <= 0
-    ) {
-      continue;
-    }
-    const recomputed = resolveStaleCodexSubscriptionValueEstimate(
-      meta.turnCostUsd,
-      normalizeTurnUsageDetails(meta.turnUsageDetails),
-      meta.model,
-    );
-    const costUsd = recomputed ?? meta.turnCostUsd;
+    if (!meta) continue;
+    const [money, ...additionalEstimates] = turnEstimateAmounts(meta);
+    if (!money) continue;
     entries.push({
       clientId: row.clientId,
-      money: usdMoney(costUsd, 'value-estimate', 'legacy-usd'),
-      costUsd,
+      money,
+      ...(additionalEstimates.length ? { additionalEstimates } : {}),
+      ...(money.currency === 'USD' && !additionalEstimates.length ? { costUsd: money.amount } : {}),
     });
   }
   return entries;
@@ -2075,84 +1568,25 @@ export function extractEstimatedSessionValueEntries(
  *
  * 用于 turnCostBroadcaster:turn 结束后把 per-turn 费用挂到该轮最后一条 assistant。
  */
-export interface MessageAgentMetaPatchResult {
-  previous: Record<string, unknown>;
-  next: Record<string, unknown>;
-}
 
 /** Stable native identity of a visible user input; do not match retries by text. */
 export async function readPiUserEntry(sessionId: string, clientId: string): Promise<string | undefined> {
-  const [row] = await getDbClient().drizzle
-    .select({ agentMeta: messages.agentMeta })
-    .from(messages)
-    .innerJoin(sessions, eq(messages.sessionId, sessions.id))
-    .where(and(
-      eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
-      eq(messages.role, 'user'), isNull(messages.rewindAt),
-      or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
-    ))
-    .limit(1);
-  const id = row && parseAgentMetaRecord(row.agentMeta)?.piEntryId;
-  return typeof id === 'string' && id.length > 0 && id.length <= 128 ? id : undefined;
+  return readVisiblePiUserEntry(getDbClient(), sessionId, clientId);
 }
 
 /** 与 patchMessageAgentMeta 相同，但返回补丁前后的元数据供幂等账本计算。 */
-export async function patchMessageAgentMetaWithResult(
-  sessionId: string,
-  clientId: string,
-  patch: Record<string, unknown>,
-): Promise<MessageAgentMetaPatchResult | null> {
-  const db = getDbClient().drizzle;
-  const rows = await db
-    .select({ agentMeta: messages.agentMeta })
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
-    .limit(1);
-  if (rows.length === 0) return null;
-  // 损坏的 JSON 以 {} 为底重建(补丁字段仍写入,旧字段无法挽救)。
-  const previous = parseAgentMetaRecord(rows[0].agentMeta) ?? {};
-  const next = { ...previous, ...patch };
-  await updateAgentMeta(sessionId, clientId, JSON.stringify(next));
-  return { previous, next };
+export async function patchMessageAgentMetaWithResult(sessionId: string, clientId: string, patch: Record<string, unknown>): Promise<MessageAgentMetaPatchResult | null> {
+  return patchMessageAgentMetaWithResultRow(getDbClient(), sessionId, clientId, patch);
 }
 
-export interface VisibleToolUseMessageLink {
-  clientId: string;
-  toolUseId: string;
-}
 
 /**
  * Recover a durable tool-use row after process-local event linkage was lost.
  * The session clear boundary is part of visibility: a restart must not make a
  * pre-clear row eligible for a late background terminal update again.
  */
-export async function findVisibleToolUseMessageByAliases(
-  sessionId: string,
-  aliases: readonly string[],
-): Promise<VisibleToolUseMessageLink | null> {
-  const normalizedAliases = [...new Set(aliases.filter((alias) => alias.length > 0))];
-  if (!sessionId || normalizedAliases.length === 0) return null;
-  const [row] = await getDbClient()
-    .drizzle.select({
-      clientId: messages.clientId,
-      toolUseId: messages.toolUseId,
-    })
-    .from(messages)
-    .innerJoin(sessions, eq(messages.sessionId, sessions.id))
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'tool_use'),
-        inArray(messages.toolUseId, normalizedAliases),
-        isNull(messages.rewindAt),
-        or(isNull(sessions.clearedAt), gt(messages.createdAt, sessions.clearedAt)),
-      ),
-    )
-    .orderBy(desc(messages.createdAt))
-    .limit(1);
-  return row?.clientId && row.toolUseId
-    ? { clientId: row.clientId, toolUseId: row.toolUseId }
-    : null;
+export async function findVisibleToolUseMessageByAliases(sessionId: string, aliases: readonly string[]): Promise<VisibleToolUseMessageLink | null> {
+  return findVisibleToolUseMessageByAliasesRow(getDbClient(), sessionId, aliases);
 }
 
 export async function patchMessageAgentMeta(
@@ -2190,310 +1624,6 @@ export async function broadcastMessageAgentMetaUpdate(
   return true;
 }
 
-/**
- * Sums prior assistant cost segments back to the latest real user message.
- *
- * An agent can emit several SDK `done` segments while completing one visible
- * user request (for example, background audit progress followed by a final
- * summary). Those segments must stay separate for billing and analytics, but
- * the final message needs their user-round total. This reads only the current
- * round, honours /clear + rewind visibility, and deliberately skips synthetic
- * `autoResume` user rows so an automatic "continue" cannot split a round.
- */
-export async function readPriorUserRoundCost(
-  sessionId: string,
-  assistantClientId: string,
-  client: DbClient = getDbClient(),
-): Promise<PriorUserRoundCost> {
-  const db = client.drizzle;
-  const [target] = await db
-    .select({ createdAt: messages.createdAt, rowid: messageRowid })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.clientId, assistantClientId),
-        eq(messages.role, 'assistant'),
-        isNull(messages.rewindAt),
-      ),
-    )
-    .limit(1);
-  if (!target) return { money: null, costUsd: 0, hasEstimatedValue: false };
-
-  const [session] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const visibleAfterClear =
-    session?.clearedAt == null ? [] : [gt(messages.createdAt, session.clearedAt)];
-  const beforeTarget = or(
-    lt(messages.createdAt, target.createdAt),
-    and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
-  );
-
-  const userRows = await db
-    .select({ createdAt: messages.createdAt, rowid: messageRowid, agentMeta: messages.agentMeta })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'user'),
-        isNull(messages.rewindAt),
-        beforeTarget,
-        ...visibleAfterClear,
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid));
-  const boundary = userRows.find((row) => !isAutoResumeUserMessage(row.agentMeta));
-  if (!boundary) return { money: null, costUsd: 0, hasEstimatedValue: false };
-
-  const afterBoundary = or(
-    gt(messages.createdAt, boundary.createdAt),
-    and(eq(messages.createdAt, boundary.createdAt), gt(messageRowid, boundary.rowid)),
-  );
-  const assistantRows = await db
-    .select({ agentMeta: messages.agentMeta })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'assistant'),
-        isNull(messages.rewindAt),
-        afterBoundary,
-        beforeTarget,
-        ...visibleAfterClear,
-      ),
-    );
-
-  const values: RegionalMoney[] = [];
-  const mediaCosts = parseAgentMetaRecord(boundary.agentMeta)?.mediaCosts;
-  if (Array.isArray(mediaCosts)) {
-    for (const value of mediaCosts) {
-      const cost = normalizeRegionalMoney(value);
-      if (cost?.kind === 'actual-cost' && cost.amount > 0) values.push(cost);
-    }
-  }
-  const estimatedCurrencies = new Set<RegionalMoney['currency']>();
-  for (const row of assistantRows) {
-    const meta = parseAgentMetaRecord(row.agentMeta);
-    const structured = normalizeRegionalMoney(meta?.turnCost);
-    const legacy =
-      typeof meta?.turnCostUsd === 'number' &&
-      Number.isFinite(meta.turnCostUsd) &&
-      meta.turnCostUsd > 0
-        ? legacyUsdMoney(meta.turnCostUsd)
-        : undefined;
-    const rawSegment = structured ?? legacy;
-    const isEstimate = rawSegment?.kind === 'value-estimate' || meta?.turnCostIsEstimate === true;
-    const segment = rawSegment && isEstimate ? asValueEstimateMoney(rawSegment) : rawSegment;
-    if (!segment || segment.amount <= 0) continue;
-    values.push(segment);
-    if (isEstimate) estimatedCurrencies.add(segment.currency);
-  }
-  const money = addCompatibleRegionalMoney(values);
-  const hasEstimatedValue = money !== null && estimatedCurrencies.has(money.currency);
-  return {
-    money,
-    costUsd: money?.currency === 'USD' ? money.amount : 0,
-    hasEstimatedValue,
-  };
-}
-
-/**
- * Compatibility projection for messages created before userTurnCostUsd existed.
- *
- * This is deliberately read-only: a history page can immediately display the
- * correct user-round total without rewriting legacy data or changing the raw
- * segment values used by every billing aggregate. New messages already carry
- * the persisted field and skip this path.
- *
- * Scan only from the oldest row on this page back to the previous real user
- * boundary. A full-session walk here used to re-read tens of thousands of
- * agent_meta blobs on every history page.
- */
-async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Message[]> {
-  const legacyClientIds = new Set(
-    history.flatMap((message) => {
-      const agentMeta = message.agentMeta;
-      return message.role === 'assistant' &&
-        agentMeta &&
-        typeof agentMeta === 'object' &&
-        !Array.isArray(agentMeta) &&
-        typeof agentMeta.turnCostUsd === 'number' &&
-        Number.isFinite(agentMeta.turnCostUsd) &&
-        agentMeta.turnCostUsd > 0 &&
-        !(typeof agentMeta.userTurnCostUsd === 'number' && agentMeta.userTurnCostUsd > 0)
-        ? [message.clientId]
-        : [];
-    }),
-  );
-  if (legacyClientIds.size === 0) return history;
-
-  const sessionId = history[0]?.sessionId;
-  if (!sessionId) return history;
-  const oldestOnPage = oldestHistoryMessage(history);
-  const oldestCreatedAtMs = Date.parse(oldestOnPage.createdAt);
-  if (!Number.isFinite(oldestCreatedAtMs)) return history;
-  const db = getDbClient().drizzle;
-  const [session] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const visibleAfterClear =
-    session?.clearedAt == null ? [] : [gt(messages.createdAt, session.clearedAt)];
-  const olderThanOldestOnPage =
-    oldestOnPage.rowid != null
-      ? or(
-          lt(messages.createdAt, oldestCreatedAtMs),
-          and(eq(messages.createdAt, oldestCreatedAtMs), lt(messageRowid, oldestOnPage.rowid)),
-        )
-      : lt(messages.createdAt, oldestCreatedAtMs);
-  const priorUser = await db
-    .select({
-      createdAt: messages.createdAt,
-      rowid: messageRowid,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'user'),
-        isNull(messages.rewindAt),
-        ...visibleAfterClear,
-        olderThanOldestOnPage,
-        notAutoResumeAgentMetaSql(),
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(1);
-  const newestOnPage = newestHistoryMessage(history);
-  const newestCreatedAtMs = Date.parse(newestOnPage.createdAt);
-  const fromPriorUser = priorUser[0]
-    ? or(
-        gt(messages.createdAt, priorUser[0].createdAt),
-        and(eq(messages.createdAt, priorUser[0].createdAt), gte(messageRowid, priorUser[0].rowid)),
-      )
-    : undefined;
-  const throughNewestOnPage = Number.isFinite(newestCreatedAtMs)
-    ? newestOnPage.rowid != null
-      ? or(
-          lt(messages.createdAt, newestCreatedAtMs),
-          and(eq(messages.createdAt, newestCreatedAtMs), lte(messageRowid, newestOnPage.rowid)),
-        )
-      : lte(messages.createdAt, newestCreatedAtMs)
-    : undefined;
-  const rows = await db
-    .select({
-      clientId: messages.clientId,
-      role: messages.role,
-      agentMeta: messages.agentMeta,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        isNull(messages.rewindAt),
-        ...visibleAfterClear,
-        ...(fromPriorUser ? [fromPriorUser] : []),
-        ...(throughNewestOnPage ? [throughNewestOnPage] : []),
-      ),
-    )
-    .orderBy(asc(messages.createdAt), asc(messageRowid));
-
-  const totalsByClientId = new Map<string, PriorUserRoundCost>();
-  let hasRealUserBoundary = false;
-  let costUsd = 0;
-  let hasEstimatedValue = false;
-  for (const row of rows) {
-    if (row.role === 'user' && !isAutoResumeUserMessage(row.agentMeta)) {
-      hasRealUserBoundary = true;
-      costUsd = 0;
-      hasEstimatedValue = false;
-      continue;
-    }
-    if (row.role !== 'assistant') continue;
-    const meta = parseAgentMetaRecord(row.agentMeta);
-    const segmentCost = meta?.turnCostUsd;
-    if (
-      !hasRealUserBoundary ||
-      typeof segmentCost !== 'number' ||
-      !Number.isFinite(segmentCost) ||
-      segmentCost <= 0
-    ) {
-      continue;
-    }
-    costUsd += segmentCost;
-    hasEstimatedValue ||= meta?.turnCostIsEstimate === true;
-    if (legacyClientIds.has(row.clientId)) {
-      totalsByClientId.set(row.clientId, {
-        money: legacyUsdMoney(costUsd),
-        costUsd,
-        hasEstimatedValue,
-      });
-    }
-  }
-
-  let hydrated: Message[] | null = null;
-  for (let index = 0; index < history.length; index++) {
-    const message = history[index];
-    const agentMeta = message.agentMeta;
-    if (
-      message.role !== 'assistant' ||
-      !agentMeta ||
-      typeof agentMeta !== 'object' ||
-      Array.isArray(agentMeta) ||
-      typeof agentMeta.turnCostUsd !== 'number' ||
-      !Number.isFinite(agentMeta.turnCostUsd) ||
-      agentMeta.turnCostUsd <= 0 ||
-      (typeof agentMeta.userTurnCostUsd === 'number' && agentMeta.userTurnCostUsd > 0)
-    ) {
-      continue;
-    }
-    const total = totalsByClientId.get(message.clientId);
-    if (!total) continue;
-    hydrated ??= history.slice();
-    hydrated[index] = {
-      ...message,
-      agentMeta: {
-        ...agentMeta,
-        ...(total.money ? { userTurnCost: total.money } : {}),
-        userTurnCostUsd: total.costUsd,
-        userTurnCostIsEstimate: total.hasEstimatedValue,
-      },
-    };
-  }
-  return hydrated ?? history;
-}
-
-function isAutoResumeUserMessage(agentMeta: string | null): boolean {
-  return parseAgentMetaRecord(agentMeta)?.autoResume === true;
-}
-
-function oldestHistoryMessage(history: Message[]): Message {
-  return history.reduce((oldest, message) =>
-    compareHistoryTimeline(message, oldest) < 0 ? message : oldest,
-  );
-}
-
-function newestHistoryMessage(history: Message[]): Message {
-  return history.reduce((newest, message) =>
-    compareHistoryTimeline(message, newest) > 0 ? message : newest,
-  );
-}
-
-function compareHistoryTimeline(a: Message, b: Message): number {
-  const timeDiff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
-  if (Number.isFinite(timeDiff) && timeDiff !== 0) return timeDiff;
-  const aRowid = typeof a.rowid === 'number' ? a.rowid : Number.NaN;
-  const bRowid = typeof b.rowid === 'number' ? b.rowid : Number.NaN;
-  if (Number.isFinite(aRowid) && Number.isFinite(bRowid) && aRowid !== bRowid) {
-    return aRowid - bRowid;
-  }
-  return 0;
-}
-
 /** DB content 可为 JSON string、含 text 的对象，或迁移前遗留的裸文本。 */
 function readMessageText(content: string): string {
   try {
@@ -2517,470 +1647,9 @@ function isHiddenContinuationUserMessage(agentMeta: string | null, content: stri
   return isAutoResumeUserMessage(agentMeta) || isSyntheticTriggerText(readMessageText(content));
 }
 
-function parseAgentMetaRecord(agentMeta: string | null): Record<string, unknown> | null {
-  if (!agentMeta) return null;
-  try {
-    const parsed = JSON.parse(agentMeta);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
 
-/**
- * 查是否有尚未随首条 user 消息发送的内部 handoff。
- * 判定规则(确定性,重启后可从 DB 重建 pending 状态):
- *   - agent_switch:未 rewind 的边界行；
- *   - context_rebuild:消息删除事务写入、刻意用 rewind_at 隐藏的内部行。
- * 两类取晚于 /clear 的最新一条，以 content.consumed 为真源。只有缺 consumed
- * 字段的 v1 agent_switch 老行才回落“边界后是否已有 user 行”的启发式。
- * 同毫秒并列用 rowid 决序(与 messages list 的 tie-break 口径一致)。
- */
-export async function findPendingAgentHandoff(sessionId: string): Promise<string | null> {
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const clearedAt = sessRow?.clearedAt ?? null;
-  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
-  const [boundary] = await db
-    .select({
-      rowid: messageRowid,
-      role: messages.role,
-      content: messages.content,
-      createdAt: messages.createdAt,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        or(
-          and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
-          eq(messages.role, 'context_rebuild'),
-        ),
-        afterClear,
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(1);
-  if (!boundary) return null;
-  let parsed: { handoff?: unknown; consumed?: unknown };
-  try {
-    parsed = JSON.parse(boundary.content) as typeof parsed;
-  } catch {
-    return null;
-  }
-  const handoff =
-    typeof parsed.handoff === 'string' && parsed.handoff.length > 0 ? parsed.handoff : null;
-  if (!handoff || parsed.consumed === true) return null;
-  // v2 边界以持久消费位为真源:失败首发可能已先落 user 行；只要 vendor 尚未
-  // accepted,重启后仍必须恢复交接。缺字段的 v1 老行才走 user-row 启发式。
-  if (parsed.consumed === false) return handoff;
-  if (boundary.role === 'context_rebuild') return handoff;
-  const [userAfter] = await db
-    .select({ id: messages.id })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'user'),
-        isNull(messages.rewindAt),
-        or(
-          gt(messages.createdAt, boundary.createdAt),
-          and(eq(messages.createdAt, boundary.createdAt), gt(messageRowid, boundary.rowid)),
-        ),
-      ),
-    )
-    .limit(1);
-  if (userAfter) return null;
-  return handoff;
-}
-
-/**
- * 查 fork 出的子会话是否还欠一条「来源标记」——返回父会话 id,不欠则 null。
- *
- * 判定"子会话是否已经自己跑过一轮",两个信号取**或**——单用任一个都有整条引擎
- * 线失效。按代码里的判定顺序:
- *  1. 存在未 rewind 的 assistant 行(`createdAt >= session.createdAt`):引擎无关的
- *     主信号,带 rewind_at 过滤,所以回滚掉首个 post-fork turn 后会自动失效;
- *  2. `total_token_usage > 0` **且**存在未 rewind 的 user 行:Codex 补充——Claude
- *     完成路径不累加该列(recordSessionTurnTokens 的唯一调用点在 register.ts 的
- *     `event.source === 'codex'` done 分支),而 token 计数不随 rewind 回退,所以必须
- *     搭配一条仍存活的 user 行才作数。
- *
- * 精度边界(都落在信号一的时间戳比较上,方向不同):
- *  - **漏注入一次**:外部导入的会话里 createdAt 是**合成**的,importer 故意写
- *    `createdAt + sequence`(claude-local-sessions.ts)与 `timestamp + lineNo`
- *    (codex-local-sessions.ts)来强制行序,长 transcript 的末尾行能超出真实墙钟
- *    好几秒;fork 这类会话时,复制来的 assistant 可能被算成子会话自己的回应。
- *    同毫秒边界(复制行与 fork 操作同一毫秒)同理。
- *  - **多注入一次**:一轮跑完但 usage 上报失败、或 turn 中途重启。
- *
- * 为什么不看 user 行:goal 路径的 setGoal 先 persistUserMessage 再 fireTurn→peek
- * (goal-host/controller.ts),dispatch 前就落了 user 行,会把 fork 后首个动作是
- * /goal 的会话误判成已发送。assistant 只在模型确实回应后才出现,没这个问题。
- *
- * 为什么不加持久消费位:写 messages 隐藏边界行会让该会话之后再也不能被 fork
- * (resolveForkNativeSource 见到 context_rebuild 即判 UNSUPPORTED_HISTORY);
- * 加 schema 列则是为一个元信息付一次 migration。两者的代价都高于上述边角。
- */
-export async function findPendingForkOrigin(sessionId: string): Promise<string | null> {
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({
-      parentSessionId: sessions.parentSessionId,
-      createdAt: sessions.createdAt,
-      clearedAt: sessions.clearedAt,
-      totalTokenUsage: sessions.totalTokenUsage,
-    })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (!sessRow?.parentSessionId) return null;
-  // fork 之后 /clear 过:渲染历史与原生上下文都被显式重置成新对话,再把来源标记
-  // 灌进去等于往用户主动清空的上下文里塞旧元信息。
-  if (sessRow.clearedAt !== null && sessRow.clearedAt >= sessRow.createdAt) return null;
-  // 信号一(引擎无关):子会话自己产生过 assistant 行。带 rewindAt 过滤,所以回滚掉
-  // 首个 post-fork turn 之后该信号会自动失效——标记重新 arm,正是期望行为。
-  const [assistantAfterFork] = await db
-    .select({ id: messages.id })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'assistant'),
-        isNull(messages.rewindAt),
-        gte(messages.createdAt, sessRow.createdAt),
-      ),
-    )
-    .limit(1);
-  if (assistantAfterFork) return null;
-  // 信号二(Codex 补充):Claude 完成路径不累加 total_token_usage(唯一调用点在
-  // register.ts 的 codex done 分支),所以只有 Codex 会走到这里。**必须搭配一条仍
-  // 存活的 user 行**才作数:token 计数不随 rewind 回退,单看它会让"回滚掉首个
-  // post-fork turn 再重发"的 Codex 会话永远拿不回来源标记。
-  if ((sessRow.totalTokenUsage ?? 0) > 0) {
-    const [userAfterFork] = await db
-      .select({ id: messages.id })
-      .from(messages)
-      .where(
-        and(
-          eq(messages.sessionId, sessionId),
-          eq(messages.role, 'user'),
-          isNull(messages.rewindAt),
-          gte(messages.createdAt, sessRow.createdAt),
-        ),
-      )
-      .limit(1);
-    if (userAfterFork) return null;
-  }
-  return sessRow.parentSessionId;
-}
-
-/**
- * 只看 fork 血缘,不看首发消费态——给"重建原生上下文"用。
- *
- * 与 findPendingForkOrigin 的区别在语义:后者管的是"首发那一次性的来源标记",
- * 跑过一轮就该消费掉;而 fork 这个**事实**是会话的永久属性。引擎切换与消息删除
- * 会从持久消息重新拼出一份交接、创建新的原生上下文,那份交接是纯粹按 messages
- * 重建的,不含任何 fork 信息——若这里也跟着"已消费"一起沉默,新原生上下文就再也
- * 不知道自己是分叉出来的。
- *
- * /clear 之后同样抑制:那时历史已被用户显式重置,血缘不该再进新上下文。
- */
-export async function findForkParentSessionId(sessionId: string): Promise<string | null> {
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({
-      parentSessionId: sessions.parentSessionId,
-      createdAt: sessions.createdAt,
-      clearedAt: sessions.clearedAt,
-    })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (!sessRow?.parentSessionId) return null;
-  if (sessRow.clearedAt !== null && sessRow.clearedAt >= sessRow.createdAt) return null;
-  return sessRow.parentSessionId;
-}
-
-/**
- * session-agent-switch:读取交接素材——本会话未被 rewind、晚于 /clear 边界的
- * 最近 limit 行(时间正序返回),只取交接需要的最小投影；null 读取边界内完整历史。
- *
- * `after`(Phase 2 增量交接):只取严格晚于该水位线(createdAt + rowid 决序,
- * 与 findPendingAgentHandoff 同 tie-break 口径)的行——即目标引擎停泊
- * 边界行之后、它"离开期间"的进展。
- */
-export async function listMessagesForAgentHandoff(
-  sessionId: string,
-  limit: number | null = 400,
-  after?: { createdAt: number; rowid: number },
-  role?: 'user' | 'authorization',
-): Promise<
-  Array<{
-    clientId: string;
-    role: string;
-    content: unknown;
-    createdAt: number;
-    agentMeta: Record<string, unknown> | null;
-    toolUseId: string | null;
-  }>
-> {
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt, source: sessions.source, createdAt: sessions.createdAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const clearedAt = sessRow?.clearedAt ?? null;
-  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
-  const afterWatermark =
-    after === undefined
-      ? undefined
-      : or(
-          gt(messages.createdAt, after.createdAt),
-          and(eq(messages.createdAt, after.createdAt), gt(messageRowid, after.rowid)),
-        );
-  // Bound authorization history by answer acceptance, not the earlier question time.
-  const authorityTime = sql<number>`CASE WHEN ${messages.role} IN ('ask_user', 'plan_review')
-    AND json_valid(${messages.agentMeta}) THEN CASE
-      WHEN json_type(${messages.agentMeta}, '$.autoReviewUserText.acceptedAt') IN ('integer', 'real')
-      AND json_type(${messages.agentMeta}, '$.autoReviewUserText.text') = 'text'
-      THEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.acceptedAt')
-      ELSE ${messages.createdAt} END ELSE ${messages.createdAt} END`;
-  // Scheduled executions are not owner messages. Exclude them before LIMIT so
-  // a long-running heartbeat cannot push its authorizing request out of history.
-  // Empty human receipts can reset resource authorization; only protected typed continuations are skipped.
-  // Keep malformed/unknown rows: restoration must still invalidate ambiguous consent.
-  const notScheduledExecution = sql`CASE WHEN ${messages.role} = 'user'
-    AND json_valid(${messages.agentMeta}) THEN CASE
-      WHEN json_extract(${messages.agentMeta}, '$.autoReviewUserText.kind') IN ('scheduled-continuation', 'delegated-continuation')
-      THEN 0 ELSE 1 END ELSE 1 END`;
-  const query = db
-    .select({
-      rowid: messageRowid,
-      clientId: messages.clientId,
-      role: messages.role,
-      content: messages.content,
-      createdAt: messages.createdAt,
-      agentMeta: messages.agentMeta,
-      toolUseId: messages.toolUseId,
-    })
-    .from(messages)
-    .where(
-      and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), afterClear, afterWatermark,
-        // A copied parent instruction is context, never authorization for a side task.
-        role === 'authorization' && sessRow?.source === 'side-chat' ? gte(messages.createdAt, sessRow.createdAt) : undefined,
-        role === 'authorization' ? and(inArray(messages.role, ['user', 'ask_user', 'plan_review']), notScheduledExecution)
-          : role ? eq(messages.role, role) : undefined),
-    )
-    .orderBy(desc(role === 'authorization' ? authorityTime : messages.createdAt), desc(messageRowid));
-  // Authority replay must start at the clear/rewind boundary: the shared intent
-  // budget is stateful, so an arbitrary row suffix has a different projection.
-  const rows = await (limit === null ? query : query.limit(limit));
-  rows.reverse();
-  return rows
-    .map((r) => {
-      let content: unknown = r.content;
-      try {
-        content = JSON.parse(r.content);
-      } catch {
-        // 与 messageToCamel 同口径:非法 JSON 保留原字符串
-      }
-      let agentMeta: Record<string, unknown> | null = null;
-      if (r.agentMeta) {
-        try {
-          const parsed: unknown = JSON.parse(r.agentMeta);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            agentMeta = parsed as Record<string, unknown>;
-          }
-        } catch {
-          // 非法 JSON 视为无 meta
-        }
-      }
-      if (agentMeta?.voiceCall) return null;
-      if (agentMeta && typeof agentMeta.contextRebuild === 'object' && agentMeta.contextRebuild) {
-        return null;
-      }
-      return {
-        clientId: r.clientId,
-        role: r.role,
-        content,
-        createdAt: r.createdAt,
-        agentMeta,
-        toolUseId: r.toolUseId ?? null,
-      };
-    })
-    .filter((row): row is NonNullable<typeof row> => row !== null);
-}
-
-/** 换窗身份用：不受 handoff 400 行窗口限制，找最近一条非 rewind 的 user。 */
-export async function findLatestUserMessageForRebuild(sessionId: string): Promise<{
-  clientId: string;
-  role: string;
-  content: unknown;
-  createdAt: number;
-  agentMeta: Record<string, unknown> | null;
-  toolUseId: string | null;
-} | null> {
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const clearedAt = sessRow?.clearedAt ?? null;
-  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
-  const rows = await db
-    .select({
-      clientId: messages.clientId,
-      role: messages.role,
-      content: messages.content,
-      createdAt: messages.createdAt,
-      agentMeta: messages.agentMeta,
-      toolUseId: messages.toolUseId,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'user'),
-        isNull(messages.rewindAt),
-        afterClear,
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(30);
-  for (const r of rows) {
-    let content: unknown = r.content;
-    try {
-      content = JSON.parse(r.content);
-    } catch {
-      // 与 messageToCamel 同口径
-    }
-    let agentMeta: Record<string, unknown> | null = null;
-    if (r.agentMeta) {
-      try {
-        const parsed: unknown = JSON.parse(r.agentMeta);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          agentMeta = parsed as Record<string, unknown>;
-        }
-      } catch {
-        // 非法 JSON 视为无 meta
-      }
-    }
-    const text =
-      typeof content === 'string'
-        ? content
-        : content && typeof content === 'object' && !Array.isArray(content)
-          ? typeof (content as { text?: unknown }).text === 'string'
-            ? (content as { text: string }).text
-            : ''
-          : '';
-    if (isSyntheticTriggerText(text)) continue;
-    return {
-      clientId: r.clientId,
-      role: r.role,
-      content,
-      createdAt: r.createdAt,
-      agentMeta,
-      toolUseId: r.toolUseId ?? null,
-    };
-  }
-  return null;
-}
-
-/** Phase 2:目标引擎的停泊原生会话(由最近一次"它离场"的边界行派生)。 */
-export interface ParkedEngineSession {
-  /** 该引擎离场时的原生 session id(resume 用)。 */
-  sdkSessionId: string;
-  /** 水位线 = 离场边界行的位置;增量交接只取其后的消息。 */
-  watermarkCreatedAt: number;
-  watermarkRowid: number;
-}
-
-/**
- * session-agent-switch Phase 2:查目标引擎是否有可续接的停泊原生会话。
- *
- * 停泊绑定不新增 schema,从边界行确定性派生:最新一条未被 rewind、晚于 /clear
- * 的 agent_switch 行中,content.fromAgentKind === targetDbKind 的那条——其
- * fromSdkSessionId 即该引擎离场时的原生会话快照,行位置即水位线。
- *
- * 只认"该引擎最近一次离场"那一行:fromSdkSessionId 为空(该引擎上次在场期间
- * 从未真正 spawn)→ 按无绑定处理,不回退更早的行——更早快照对应的原生会话
- * 已被后来的全新会话取代,续接它会让引擎拿到与消息流矛盾的记忆。
- * 消息删除写入的 context_rebuild 行会使它之前的全部停泊绑定失效；否则
- * 用户稍后切回旧引擎时仍会 resume 含被删消息的 transcript，绕过本次上下文重建。
- * content 是 JSON,无法在 SQL 里按字段过滤,取有界条数(边界行数量 = 切换次数,
- * 天然很小)在 JS 里扫。
- */
-export async function findParkedEngineSession(
-  sessionId: string,
-  targetDbKind: 'cc' | 'codex' | 'pi',
-): Promise<ParkedEngineSession | null> {
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const clearedAt = sessRow?.clearedAt ?? null;
-  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
-  const [contextRebuild] = await db
-    .select({ rowid: messageRowid, createdAt: messages.createdAt })
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'context_rebuild'), afterClear))
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(1);
-  const rows = await db
-    .select({
-      rowid: messageRowid,
-      content: messages.content,
-      createdAt: messages.createdAt,
-    })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.role, 'agent_switch'),
-        isNull(messages.rewindAt),
-        afterClear,
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(50);
-  for (const row of rows) {
-    let parsed: { fromAgentKind?: unknown; fromSdkSessionId?: unknown };
-    try {
-      parsed = JSON.parse(row.content) as typeof parsed;
-    } catch {
-      continue;
-    }
-    if (parsed.fromAgentKind !== targetDbKind) continue;
-    if (
-      contextRebuild &&
-      (contextRebuild.createdAt > row.createdAt ||
-        (contextRebuild.createdAt === row.createdAt && contextRebuild.rowid > row.rowid))
-    ) {
-      return null;
-    }
-    // 命中"该引擎最近一次离场":快照为空即无绑定,不再往更早找。
-    if (typeof parsed.fromSdkSessionId !== 'string' || parsed.fromSdkSessionId.length === 0) {
-      return null;
-    }
-    return {
-      sdkSessionId: parsed.fromSdkSessionId,
-      watermarkCreatedAt: row.createdAt,
-      watermarkRowid: row.rowid,
-    };
-  }
-  return null;
-}
+export type { ParkedEngineSession } from '../agentSwitchRows.js';
+export { findParkedEngineSession } from '../agentSwitchRows.js';
 
 /**
  * session-agent-switch Phase 2:改写边界行 content 并广播(resume bootstrap 失败
@@ -3002,56 +1671,11 @@ export async function updateAgentSwitchBoundaryContent(
 }
 
 /** vendor accepted 后持久化最新 handoff 消费位；内存 registry 不等待这笔辅助写。 */
-export async function markLatestAgentHandoffConsumed(sessionId: string): Promise<void> {
-  const ownerScope = captureOwnerBroadcastScope();
-  const db = getDbClient().drizzle;
-  const [sessRow] = await db
-    .select({ clearedAt: sessions.clearedAt })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  const clearedAt = sessRow?.clearedAt ?? null;
-  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
-  const [boundary] = await db
-    .select({ clientId: messages.clientId, role: messages.role, content: messages.content })
-    .from(messages)
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        or(
-          and(eq(messages.role, 'agent_switch'), isNull(messages.rewindAt)),
-          eq(messages.role, 'context_rebuild'),
-        ),
-        afterClear,
-      ),
-    )
-    .orderBy(desc(messages.createdAt), desc(messageRowid))
-    .limit(1);
-  if (!boundary) return;
-  let parsed: Record<string, unknown>;
-  try {
-    const value = JSON.parse(boundary.content) as unknown;
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-    parsed = value as Record<string, unknown>;
-  } catch {
-    return;
-  }
-  if (parsed.consumed === true) return;
-  const nextContent = { ...parsed, consumed: true };
-  if (boundary.role === 'agent_switch') {
-    await updateAgentSwitchBoundaryContent(sessionId, boundary.clientId, nextContent, ownerScope);
-    return;
-  }
-  await getDbClient()
-    .drizzle.update(messages)
-    .set({ content: safeStringify(nextContent) })
-    .where(
-      and(
-        eq(messages.sessionId, sessionId),
-        eq(messages.clientId, boundary.clientId),
-        eq(messages.role, 'context_rebuild'),
-      ),
-    );
+export function markLatestAgentHandoffConsumed(sessionId: string): Promise<void> {
+  return markLatestAgentHandoffConsumedWithPorts({
+    captureOwnerBroadcastScope,
+    updateAgentSwitchBoundaryContent,
+  }, sessionId);
 }
 
 /** 原子事务提交后只读并广播边界新行，不做第二次写入。 */
@@ -3060,13 +1684,5 @@ export async function rebroadcastAgentSwitchBoundary(
   boundaryClientId: string,
   ownerScope: DataOwnerBroadcastScope | null = captureOwnerBroadcastScope(),
 ): Promise<void> {
-  const db = getDbClient().drizzle;
-  const [row] = await db
-    .select()
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, boundaryClientId)))
-    .limit(1);
-  if (row && isOwnerBroadcastScopeCurrent(ownerScope)) {
-    broadcastMessageRow(sessionId, messageToCamel(row), ownerScope);
-  }
+  return rebroadcastAgentSwitchBoundaryWith({ isOwnerBroadcastScopeCurrent, broadcastMessageRow }, sessionId, boundaryClientId, ownerScope);
 }

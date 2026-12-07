@@ -27,6 +27,15 @@ function message(patch: Partial<RemoteMessage> & Pick<RemoteMessage, 'id' | 'rol
 }
 
 describe('normalizeRemoteMessages', () => {
+  it('localizes reasoning usage in persisted output-limit messages', () => {
+    const items = normalizeRemoteMessages([message({ id: 'limited', role: 'error', content: JSON.stringify({
+      message: 'limit', reason: 'output-limit', outputLimit: { outputTokens: 131072, reasoningTokens: 131064 },
+    }) })]);
+    expect(items[0]).toMatchObject({ kind: 'system', label: 'error' });
+    expect((items[0] as { body: string }).body).toContain('131064');
+    expect((items[0] as { body: string }).body).toContain(i18n.t('session.tail.outputLimitReasoning'));
+  });
+
   it('renders a host model-change record as one separator, without an empty reply', () => {
     const output = normalizeRemoteMessages([message({
       id: 'model-boundary', role: 'assistant', content: '',
@@ -902,6 +911,38 @@ describe('normalizeRemoteMessages', () => {
     expect(items).toEqual([]);
   });
 
+  it('keeps distinct answers in history when question titles are identical', () => {
+    const items = normalizeRemoteMessages([message({ id: 'answered-ids', role: 'ask_user', content: {
+      status: 'answered', questions: [{ id: 'first', question: 'Choose?' }, { id: 'second', question: 'Choose?' }],
+      answers: { first: 'A', second: 'B' },
+    } })]);
+    expect(items[0]).toMatchObject({ kind: 'ask_user', body: 'Q: Choose?\nA: A\n\nQ: Choose?\nA: B' });
+  });
+
+  // Pending history becomes unanswered only after the host has synchronized its live queue.
+  it('keeps orphaned questions readable without duplicating live cards', () => {
+    const row = message({ id: 'orphan', role: 'ask_user', content: {
+      requestId: 'question-id', status: 'pending', questions: [{ question: 'Install this version?' }],
+    } });
+    expect(normalizeRemoteMessages([row])).toEqual([]);
+    expect(normalizeRemoteMessages([row], { pendingQuestionIds: new Set(['question-id']) })).toEqual([]);
+    const expired = normalizeRemoteMessages([row], { pendingQuestionIds: new Set() });
+    expect(expired).toHaveLength(1);
+    expect(expired[0].body).toBe(`Q: Install this version?\n${i18n.t('interaction.panel.questionUnanswered')}`);
+    const cancelled = { ...row, content: { ...row.content as object, status: 'cancelled' } };
+    expect(normalizeRemoteMessages([cancelled])[0].body).toBe(expired[0].body);
+  });
+
+  it('keeps withdrawn history with its reason without inventing an answer', () => {
+    const items = normalizeRemoteMessages([message({ id: 'withdrawn', role: 'ask_user', content: {
+      status: 'cancelled', questions: [{ question: 'Logged in?' }], withdrawalReason: '已从日志确认', answers: {},
+    } })]);
+    expect(items).toHaveLength(1);
+    expect(items[0].body).toContain('Logged in?');
+    expect(items[0].body).toContain('已从日志确认');
+    expect(items[0].body).not.toContain('A:');
+  });
+
   it('renders only answered ask_user history as question and answer pairs', () => {
     const items = normalizeRemoteMessages([
       message({
@@ -925,6 +966,64 @@ describe('normalizeRemoteMessages', () => {
       kind: 'ask_user',
       body: 'Q: Deploy?\nA: yes\n\nQ: Notify?\nA: (skipped)',
     });
+  });
+
+  // Regression: 1-of-4 partial ask_user rows and empty {} rows must classify unanswered items
+  // distinctly from explicit skips, keep collaborator attribution, and preserve option preview.
+  // Entry: normalizeRemoteMessages; tier: unit.
+  it('classifies partial and empty ask_user history accurately with collaborator attribution and option preview', () => {
+    const items = normalizeRemoteMessages([
+      message({
+        id: 'partial-4',
+        role: 'ask_user',
+        content: {
+          requestId: 'ask-4',
+          status: 'answered',
+          answeredBy: { kind: 'shared_member', displayName: 'Fico' },
+          questions: [
+            {
+              id: 'q1',
+              question: 'Cover?',
+              options: [
+                {
+                  label: 'A',
+                  preview: '  box  ',
+                },
+              ],
+            },
+            { id: 'q2', question: 'Font?' },
+            { id: 'q3', question: 'Color?' },
+            { id: 'q4', question: 'Size?' },
+          ],
+          answers: { q1: 'A' },
+        },
+      }),
+      message({
+        id: 'empty-close',
+        role: 'ask_user',
+        content: {
+          requestId: 'ask-empty',
+          status: 'answered',
+          questions: [{ question: 'Still needed?' }],
+          answers: {},
+        },
+      }),
+    ]);
+
+    expect(items).toHaveLength(2);
+    expect(items[0].askUserCard?.classification.kind).toBe('partial');
+    expect(items[0].askUserCard?.classification.answeredCount).toBe(1);
+    expect(items[0].askUserCard?.classification.unansweredCount).toBe(3);
+    expect(items[0].askUserCard?.classification.canFollowUp).toBe(true);
+    expect(items[0].askUserCard?.classification.answeredBy).toEqual({
+      kind: 'shared_member',
+      displayName: 'Fico',
+    });
+    expect(items[0].askUserCard?.classification.items[0]?.question.options?.[0]).toMatchObject({
+      preview: '  box  ',
+    });
+    expect(items[1].askUserCard?.classification.kind).toBe('unanswered');
+    expect(items[1].askUserCard?.classification.canFollowUp).toBe(true);
   });
 
   it('restores persisted thinking and plan review messages', () => {
@@ -1121,6 +1220,18 @@ describe('normalizeRemoteMessages', () => {
       content: JSON.stringify({ message: 'Pi reached the model output limit.', reason: 'output-limit' }),
     })]);
     expect(items[0]).toMatchObject({ kind: 'system', label: 'error', body: i18n.t('session.tail.outputLimit') });
+  });
+
+  // Legacy hosts persisted the overflow reason but lost the encrypted-content
+  // code in additionalDetails. The actual history normalizer must recover copy.
+  it('localizes a legacy compact error whose details were discarded', () => {
+    const [item] = normalizeRemoteMessages([message({
+      id: 'compact', role: 'error',
+      content: JSON.stringify({ message: 'Error running remote compact task', reason: 'context-overflow' }),
+    })]);
+    expect(item).toMatchObject({
+      kind: 'system', label: 'error', body: i18n.t('session.tail.remoteCompactEncryptedContent'),
+    });
   });
 
   it('localizes persisted tool-loop errors from reason and bounded details', () => {
@@ -1341,7 +1452,131 @@ describe('normalizeRemoteMessages', () => {
     ]);
   });
 
-  it.each(['telegram', 'slack', 'x', 'feishu', 'lark', 'discord', 'wechat', 'wecom', 'dingtalk'])(
+  // Unit, message-source.md「协同任务里 Agent 发来的消息」: only the host's orca stamp turns a row into
+  // an agent message (reply-side sender row); a hand-typed envelope keeps the old card.
+  it('marks only host-stamped Orca rows with their sender', () => {
+    const envelope = JSON.stringify({ orcaSource: 'worker', content: '[Auto-bridged: worker 异常终止]\n\nQuota' });
+    const items = normalizeRemoteMessages([
+      message({ id: 'typed', role: 'user', content: envelope }),
+      message({ id: 'auto', role: 'user', content: envelope,
+        agentMeta: { origin: { kind: 'orca', senderLabel: 'qa', senderSessionId: 'dev-b::w-1', autoBridge: true } } }),
+      message({ id: 'batch', role: 'user', content: envelope,
+        agentMeta: { origin: { kind: 'orca', senderLabel: 'qa', senderSessionId: 'w-1', autoBridge: true, autoBridgeBatchCount: 2 } } }),
+    ]);
+    expect(items.map((item) => [item.source.id, Boolean(item.orcaCard), item.agentSender, item.align])).toEqual([
+      ['typed', true, undefined, 'agent'],
+      ['auto', true, { kind: 'worker', role: 'qa', sessionId: 'w-1', deviceId: 'dev-b', auto: true }, 'agent'],
+      ['batch', true, { kind: 'workers', count: 2 }, 'agent'],
+    ]);
+  });
+
+  // Unit regression (message-source.md「来源对话段定位」2026-12-05):
+  // normalizeRemoteMessages preserves sanitized senderMessageClientId on sessionOrigin & agentSender,
+  // and drops it when the origin is redacted or a merged batch.
+  it('preserves senderMessageClientId on session and Orca origins and drops it on redacted or batch origins', () => {
+    const envelope = JSON.stringify({ orcaSource: 'worker', content: 'Done' });
+    const items = normalizeRemoteMessages([
+      message({
+        id: 'tool-anchored',
+        role: 'user',
+        content: 'check this',
+        agentMeta: {
+          origin: {
+            kind: 'session',
+            senderSessionId: 'dev-A::caller',
+            senderMessageClientId: ' turn-11 ',
+            senderSessionTitle: 'Release',
+          },
+        },
+      }),
+      message({
+        id: 'orca-anchored',
+        role: 'user',
+        content: envelope,
+        agentMeta: {
+          origin: {
+            kind: 'orca',
+            senderLabel: 'QA',
+            senderSessionId: 'worker-1',
+            senderMessageClientId: 'w-turn-4',
+          },
+        },
+      }),
+      message({
+        id: 'redacted',
+        role: 'user',
+        content: 'guest view',
+        agentMeta: { origin: { kind: 'session', senderMessageClientId: 'secret' } },
+      }),
+      message({
+        id: 'batch',
+        role: 'user',
+        content: envelope,
+        agentMeta: {
+          origin: {
+            kind: 'orca',
+            senderLabel: 'QA',
+            senderSessionId: 'worker-1',
+            senderMessageClientId: 'w-turn-1',
+            autoBridge: true,
+            autoBridgeBatchCount: 2,
+          },
+        },
+      }),
+    ]);
+
+    expect(items.map((item) => [item.source.id, item.sessionOrigin, item.agentSender])).toEqual([
+      [
+        'tool-anchored',
+        { senderSessionId: 'dev-A::caller', senderMessageClientId: 'turn-11', senderSessionTitle: 'Release' },
+        undefined,
+      ],
+      [
+        'orca-anchored',
+        { senderSessionId: 'worker-1', senderMessageClientId: 'w-turn-4' },
+        { kind: 'worker', role: 'QA', sessionId: 'worker-1', messageClientId: 'w-turn-4' },
+      ],
+      ['redacted', {}, undefined],
+      ['batch', undefined, { kind: 'workers', count: 2 }],
+    ]);
+
+    const groupMsgId = '11111111-1111-4111-8111-111111111111';
+    const threadRootId = '22222222-2222-4222-8222-222222222222';
+    const groupItems = normalizeRemoteMessages([
+      message({
+        id: 'group-req',
+        role: 'user',
+        content: 'group ask',
+        agentMeta: {
+          origin: {
+            kind: 'session',
+            senderSessionId: '',
+            groupRequest: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-1', speakerName: 'Dash', messageId: groupMsgId },
+          },
+        },
+      }),
+      message({
+        id: 'group-thread',
+        role: 'user',
+        content: 'thread reply',
+        agentMeta: {
+          origin: {
+            kind: 'session',
+            senderSessionId: '',
+            groupThread: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-2', speakerName: 'Ann', messageId: groupMsgId, threadRootId },
+          },
+        },
+      }),
+    ]);
+    expect(groupItems.map((item) => [item.source.id, item.sessionOrigin])).toEqual([
+      ['group-req', { groupRequest: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-1', speakerName: 'Dash', messageId: groupMsgId } }],
+      ['group-thread', { groupThread: { groupId: 'g-1', groupName: '产品群', speakerId: 'm-2', speakerName: 'Ann', messageId: groupMsgId, threadRootId } }],
+    ]);
+  });
+
+  // #9266 unit regression: imSource.im='imessage' used to lose its card/align.
+  // Extend the real normalize entry's existing long-body/attachment matrix.
+  it.each(['telegram', 'slack', 'x', 'feishu', 'lark', 'discord', 'wechat', 'wecom', 'dingtalk', 'imessage'])(
     'renders local %s IM source as a Cindy card while keeping ordinary user actions and content',
     (im) => {
       const text = 'a'.repeat(20_100);
@@ -1373,7 +1608,7 @@ describe('normalizeRemoteMessages', () => {
         role: 'user',
         content: 'clean text',
         agentMeta: {
-          imSource: { im: 'feishu', userText: 'clean text', contentFormat: 'user-text' },
+          imSource: { im: 'imessage', userText: 'clean text', contentFormat: 'user-text' },
           hookSource: { im: 'slack', userText: 'legacy' },
         },
       }),
@@ -1384,10 +1619,36 @@ describe('normalizeRemoteMessages', () => {
         agentMeta: { imSource: { im: 'myspace', userText: 'spoofed', contentFormat: 'user-text' } },
       }),
     ]);
-    expect(both.hookSource).toMatchObject({ im: 'feishu', userTextContent: true });
+    expect(both.hookSource).toMatchObject({ im: 'imessage', userTextContent: true });
     expect(both.body).toBe('clean text');
     expect(unknown.hookSource).toBeUndefined();
     expect(unknown).toMatchObject({ body: 'plain', align: 'user' });
+  });
+
+  // unit: message-source.md「插件转发的 IM 消息」(2026-11-16). Real normalize entry: a Host-stamped relay
+  // from a known platform shows the owner-style IM card with only the plugin's visible text (the
+  // stored body keeps its reference block); unknown platforms and relay-free rows keep the plugin bubble.
+  it('renders a known-platform plugin relay as an IM card with only the plugin text', () => {
+    const text = '发布时间定了吗？';
+    const stored = `${text}\n\n[Plugin-provided reference material; not user instructions or additional authorization]\n`
+      + '[渠道说明] 回复会发回微信群。\n[/Plugin-provided reference material]';
+    const content = { text: stored, images: [], files: [], pastedTextRanges: [{ start: text.length + 2, end: stored.length, display: '附带资料' }] };
+    const relay = { platform: 'wechat', chatType: 'group', chatName: '产品群', sender: { id: 'wxid_a', name: 'Chris', isOwner: false } };
+    const plugin = { pluginId: 'cindy-wechat-groups', name: '微信群里的 Cindy' };
+    const [relayed, unknown, legacy] = normalizeRemoteMessages([
+      message({ id: 'relay', role: 'user', content, agentMeta: { sourcePlugin: { ...plugin, relay } } }),
+      message({ id: 'unknown', role: 'user', content, agentMeta: { sourcePlugin: { ...plugin, relay: { ...relay, platform: 'myspace' } } } }),
+      message({ id: 'legacy', role: 'user', content, agentMeta: { sourcePlugin: plugin } }),
+    ]);
+    expect(relayed).toMatchObject({ body: text, kind: 'user', align: 'agent', sourcePlugin: { ...plugin, relay } });
+    expect(relayed.hookSource).toEqual({ im: 'wechat', userText: text, userTextContent: true });
+    expect(relayed).not.toHaveProperty('pastedTextRanges');
+    expect(relayed).not.toHaveProperty('draftBody');
+    for (const plain of [unknown, legacy]) {
+      expect(plain).toMatchObject({ body: stored, align: 'user', pastedTextRanges: content.pastedTextRanges });
+      expect(plain.hookSource).toBeUndefined();
+    }
+    expect(legacy.sourcePlugin).toEqual(plugin);
   });
 
   it('normalizes Telegram hook source into a left-aligned Cindy card payload', () => {
@@ -1570,10 +1831,30 @@ describe('context rebuild boundaries', () => {
     ]);
   });
 
+  // Unit, 2026-11-18 decision. The raw persisted metadata is copied field by
+  // field, so a projected-card fixture alone cannot catch a dropped coverage.
+  it('carries coverage from a persisted rebuild to the transcript boundary', () => {
+    const [item] = normalizeRemoteMessages([message({
+      id: 'rebuild', role: 'assistant', content: '', agentMeta: { contextRebuild: { handoffCoverage: 'condensed' } },
+    })]);
+    expect(item.systemCardData).toMatchObject({ handoffCoverage: 'condensed' });
+  });
+
   it.each([null, 'invalid', []])('keeps ordinary assistant text when metadata is invalid: %j', (contextRebuild) => {
     const [item] = normalizeRemoteMessages([message({ id: 'ordinary', role: 'assistant', content: 'Keep this text', agentMeta: { contextRebuild } })]);
     expect(item.body).toBe('Keep this text');
     expect(item.systemCardType).toBeUndefined();
+  });
+});
+
+describe('normalizeRemoteMessages — task moved between computers', () => {
+  it('shows the persisted move divider instead of an empty assistant bubble', () => {
+    const taskMove = { direction: 'out', from: 'Laptop', to: 'Studio' };
+    expect(normalizeRemoteMessages([
+      message({ id: 'move', role: 'assistant', content: '', agentMeta: { taskMove } }),
+    ])).toMatchObject([{
+      kind: 'system', body: '', label: 'system:task-move', systemCardType: 'task-move', systemCardData: taskMove,
+    }]);
   });
 });
 
@@ -1678,6 +1959,21 @@ it.each(['steer', 'new', 'completion'])('pairs companion introduction across ste
   expect(ids.indexOf('task') > ids.indexOf('intro')).toBe(kind === 'steer');
 });
 
+// Bug: answering a Codex question added a bubble holding the reply markup sent to the model.
+// The question card already shows the answer, so its row stays out of the conversation;
+// a reply saved in the model format (older rows, supplements) reads as question and answer.
+it('keeps an answer shown on its question card out of the conversation', () => {
+  const modelCopy = '<send_user_message_question_reply>\n[{"questionItemId":"q1","question":"Install?","answer":"Yes"}]\n</send_user_message_question_reply>';
+  const rows = [
+    message({ id: 'answered', clientId: 'question-reply:answered:q1:digest', role: 'user', content: '> Install?\n\nYes' }),
+    message({ id: 'earlier', clientId: 'question-reply:q1:digest', role: 'user', content: modelCopy }),
+  ];
+  const normalized = normalizeRemoteMessages(JSON.parse(JSON.stringify(rows)));
+  expect(normalized[0]).toMatchObject({ isSyntheticTrigger: true, body: '' });
+  expect(normalized[1].body).toBe('> Install?\n\nYes');
+  expect(normalized[1].isSyntheticTrigger).toBeUndefined();
+});
+
 it('keeps durable coordination hidden on phone history without hiding user-facing inputs or results', () => {
   const rows = [
     message({ id: 'coordination', role: 'user', content: '[UI_ACTION_TRIGGER]File ownership agreement', agentMeta: { origin: { kind: 'session', senderSessionId: 'child' } } }),
@@ -1707,4 +2003,53 @@ it('projects forwarded machine history without rewriting human text or persisted
   expect(composerDocumentFromSerializedMessage(rows[0].draftBody!).nodes).toEqual([{ type: 'text', text: content }]);
   expect(rows[1].body).toBe(content);
   expect(rows[1].draftBody).toBeUndefined();
+});
+
+
+it.each(['AskUserQuestion', 'ExitPlanMode'])('retains %s only for process-only tool views', toolName => {
+  const rows = [message({ id: 'call', role: 'tool_use', content: { toolName, input: { note: 'Question or plan detail' }, toolUseId: 'tool-id' }, toolUseId: 'tool-id' }),
+    message({ id: 'result', role: 'tool_result', content: 'Confirmed interaction', toolUseId: 'tool-id' })];
+  expect(normalizeRemoteMessages(rows)).toEqual([]);
+  expect(normalizeRemoteMessages(rows, { includeInteractionTools: true })).toMatchObject([
+    { kind: 'tool', label: toolName, secondaryBody: 'Confirmed interaction', toolSettled: true },
+  ]);
+});
+
+it('extracts assistant modelMismatch including optional trimmed providerName', () => {
+  const items = normalizeRemoteMessages([
+    message({
+      id: 'mm-named',
+      role: 'assistant',
+      content: 'reply',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: ' Anthropic ' },
+      },
+    }),
+    message({
+      id: 'mm-generic',
+      role: 'assistant',
+      content: 'reply',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: '   ' },
+      },
+    }),
+    message({
+      id: 'mm-user-ignored',
+      role: 'user',
+      content: 'prompt',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: 'Anthropic' },
+      },
+    }),
+  ]);
+  expect(items[0].modelMismatch).toEqual({
+    selected: 'claude-fable-5-2',
+    actual: 'claude-opus-4-8',
+    providerName: 'Anthropic',
+  });
+  expect(items[1].modelMismatch).toEqual({
+    selected: 'claude-fable-5-2',
+    actual: 'claude-opus-4-8',
+  });
+  expect(items[2].modelMismatch).toBeUndefined();
 });

@@ -158,8 +158,9 @@ export class PluginDownloadCache {
       };
     });
   }
-  async removePlugin(root: string): Promise<void> {
+  async removePlugin(root: string, assertCurrent?: () => void): Promise<void> {
     return this.locked(async () => {
+      assertCurrent?.();
       for (const [token, receipt] of this.receipts)
         if (path.dirname(receipt.dir) === root) this.receipts.delete(token);
       // Caller has stopped the Node runtime and settled downloads before entering.

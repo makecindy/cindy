@@ -109,6 +109,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 import { CompanionMessageCard } from '@/session/CompanionMessageCard';
 import { SessionQuickSendProvider, useSessionQuickSend } from '@/session/SessionQuickSendContext';
+import { SessionPluginCallProvider, useSessionPluginCall } from '@/session/SessionPluginCallContext';
 import { _clearRemotePathVerdictCache } from '@/session/remotePathVerdict';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -238,11 +239,15 @@ it.each(['running', 'waiting'])('shows task errors ahead of a stale %s delegatio
   expect(openEntry()?.disabled).toBe(false);
 });
 
-it('opens the task from the whole card and keeps stop as a small action while it runs', async () => {
+// Nothing updates V1 task rows any more: an unfinished stored row is not shown as live,
+// and the card offers no stop action.
+it('opens the task from the whole card and shows a stored running row as unknown without a stop action', async () => {
   await render();
   expect(openEntry()?.disabled).toBe(false);
   expect(node.textContent).not.toContain('devices.companions.openTask');
-  expect(node.textContent).toContain('devices.companions.stopTask');
+  expect(node.textContent).toContain('devices.companions.status.unknown');
+  expect(node.textContent).not.toContain('devices.companions.status.running');
+  expect(node.textContent).not.toContain('devices.companions.stopTask');
 });
 
 // Review regression: a one-shot off-list title masked later renames indefinitely.
@@ -359,7 +364,8 @@ it.each(['activity', 'interaction'])('filters another host\'s off-list %s even a
   await render();
   expect(node.textContent).toContain('devices.companions.status.unknown');
   await act(async () => push('home'));
-  expect(node.textContent).toContain(`devices.companions.status.${kind === 'activity' ? 'running' : 'waiting'}`);
+  // A running step reaches subscribers within the store's 200ms coalescing window.
+  await vi.waitFor(() => expect(node.textContent).toContain(`devices.companions.status.${kind === 'activity' ? 'running' : 'waiting'}`));
 });
 
 it('does not borrow another computer\'s task identity or activity for the same id', async () => {
@@ -473,21 +479,15 @@ it('isolates a broken private-chat card so the session can keep rendering', asyn
   expect(node.textContent).toBe('devices.companions.actionFailed');
 });
 
-it('reads, opens and stops the task on its source computer, then disables stop offline', async () => {
+it('reads and opens the task on its source computer', async () => {
   await render();
   expect(h.invoke).toHaveBeenCalledWith('home', 'maker:bot-delegations:list', ['parent']);
-  const button = (label: string) =>
-    [...node.querySelectorAll('button')].find((b) => b.textContent === label)!;
   await act(async () => openEntry()!.click());
   expect(h.push).toHaveBeenCalledWith({
     pathname: '/sessions/[sessionId]',
     params: { deviceId: 'home', sessionId: 'child' },
   });
-  await act(async () => button('devices.companions.stopTask').click());
-  expect(h.invoke).toHaveBeenCalledWith('home', 'maker:bot-delegation:cancel', ['parent', 'job']);
-  h.status = 'reconnecting';
-  await render();
-  expect(button('devices.companions.stopTask').disabled).toBe(true);
+  expect(h.invoke).not.toHaveBeenCalledWith('home', 'maker:bot-delegation:cancel', expect.anything());
 });
 it('ignores another peer push and refreshes the actual task to completed', async () => {
   await render();
@@ -543,21 +543,24 @@ it('does not render an old account response after account and connection change'
 });
 
 it('keeps the last successful task across a failed refresh and reconnection, but never another account', async () => {
+  h.invoke.mockResolvedValue({ ok: true, delegations: [
+    { id: 'job', status: 'completed', title: 'Report', childSessionId: 'child' },
+  ] });
   await render();
   h.status = 'offline';
   h.epoch += 1;
   await render();
-  expect(node.textContent).toContain('devices.companions.status.running');
+  expect(node.textContent).toContain('devices.companions.status.completed');
   expect(node.textContent).toContain('devices.companions.stale');
   h.invoke.mockRejectedValue(new Error('offline'));
   h.status = 'online';
   await render();
-  expect(node.textContent).toContain('devices.companions.status.running');
+  expect(node.textContent).toContain('devices.companions.status.completed');
   expect(node.textContent).toContain('devices.companions.stale');
   h.accountGeneration += 1;
   h.status = 'offline';
   await render();
-  expect(node.textContent).not.toContain('devices.companions.status.running');
+  expect(node.textContent).not.toContain('devices.companions.status.completed');
 });
 it('opens the child session associated PR and consumes its status without needing a report link', async () => {
   const ref = {
@@ -857,11 +860,13 @@ it('renders the frozen result with the conversation Markdown, resolving links in
   const { CompanionTaskResultCard } = await import('@/session/CompanionTaskResultCard');
   const { ChatFilePathContext } = await import('@/session/chatFilePathContext');
   const seen: any[] = [];
+  const seenCallers: unknown[] = [];
   function MarkdownProbe({ text }: { text: string }) {
     const { useContext } = require('react') as typeof import('react');
     const ctx = useContext(ChatFilePathContext);
     seen.push(ctx);
     const sender = useSessionQuickSend();
+    seenCallers.push(useSessionPluginCall());
     return createElement('article', { 'data-testid': 'result-markdown' }, text,
       createElement('button', { 'data-testid': 'preview-send', disabled: !sender, onClick: () => sender?.('child reply') }));
   }
@@ -873,12 +878,15 @@ it('renders the frozen result with the conversation Markdown, resolving links in
   const parent = { deviceId: 'home', sessionId: 'chat', workdir: '/chat', statPath: vi.fn(), onOpenPath: vi.fn(), onLongPressPath };
   // PR #6871 regression: a writable parent must not lend sending to child previews.
   // Tier 1; the existing production result-card test covered file context only.
+  // Answer-component plugin buttons likewise must not run with the parent task's identity.
   const send = vi.fn().mockResolvedValue(true);
-  await act(async () => root.render(createElement(SessionQuickSendProvider, { value: send },
+  const callPlugin = vi.fn().mockResolvedValue({ ok: true });
+  await act(async () => root.render(createElement(SessionPluginCallProvider, { value: callPlugin },
+    createElement(SessionQuickSendProvider, { value: send },
     createElement(ChatFilePathContext.Provider, { value: parent },
       createElement(CompanionTaskResultCard, {
         meta, deviceId: 'home', renderMarkdown: (text: string) => createElement(MarkdownProbe, { text }),
-      })))));
+      }))))));
   // Collapsed: status + view result only; the body is not rendered until opened.
   expect(node.querySelector('[data-testid="result-markdown"]')).toBeNull();
   await act(async () => node.querySelector('button')!.click());
@@ -888,6 +896,7 @@ it('renders the frozen result with the conversation Markdown, resolving links in
   expect(previewSend.disabled).toBe(true);
   await act(async () => previewSend.click());
   expect(send).not.toHaveBeenCalled();
+  expect(seenCallers.at(-1)).toBeNull();
   // No second, duplicated link list below the Markdown (Desktop MarkdownRenderer parity).
   expect([...node.querySelectorAll('button')].some(button => ['chart', 'Report'].includes(button.textContent ?? ''))).toBe(false);
   const ctx = seen.at(-1);
@@ -976,15 +985,14 @@ it.each(['sent', 'received'] as const)('keeps a compact %s private-message entry
   } });
 });
 
-it('shows the starting state until the first read settles, then the background-task title fallback', async () => {
+it('never claims a stored task is starting, before or after the first read, and falls back to the background-task title', async () => {
   let finish!: (value: unknown) => void;
   h.invoke.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   const untitled = { ...message, companion: { kind: 'task', meta: { ...message.companion!.meta, objective: '  ' } } } as NormalizedRemoteMessage;
   await act(async () => root.render(createElement(CompanionMessageCard, { deviceId: 'home', message: untitled })));
-  expect(node.textContent).toContain('devices.companions.status.queued');
-  expect(node.textContent).not.toContain('devices.companions.status.unknown');
+  expect(node.textContent).toContain('devices.companions.status.unknown');
+  expect(node.textContent).not.toContain('devices.companions.status.queued');
   expect(node.textContent).toContain('devices.companions.backgroundTask');
-  // A settled read without this task is unverifiable, not still starting.
   await act(async () => finish({ ok: true, delegations: [] }));
   expect(node.textContent).toContain('devices.companions.status.unknown');
 });
@@ -1039,4 +1047,82 @@ it('keeps legacy results available when their task cannot be read', async () => 
   expect(node.textContent).not.toContain('Other instructions');
   await act(async () => node.querySelector('button')!.click());
   expect(node.textContent).toContain('Saved result');
+});
+
+// Unit: a GitLab association must use MR routing/labels/navigation on mobile;
+// previous fixtures only represented github.com PRs and could silently misroute it.
+it('shows and opens a GitLab MR using the provider-aware status channel', async () => {
+  const ref = {
+    id: 'mr',
+    sessionId: 'child',
+    provider: 'gitlab',
+    host: 'git.example.com',
+    owner: 'group/sub',
+    repo: 'project',
+    prNumber: 7,
+    firstSeenAt: 1,
+    lastSeenAt: 1,
+  };
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'git-context:pr-refs:list') return [ref];
+    if (channel === 'git-context:mr-status') return [{ ...ref, ok: true, status: 'merged' }];
+    return {
+      ok: true,
+      delegations: [{ id: 'job', status: 'completed', title: 'Report', childSessionId: 'child' }],
+    };
+  });
+  await render();
+  expect(node.textContent).toContain('!7');
+  expect(h.invoke).toHaveBeenCalledWith('home', 'git-context:mr-status', [
+    {
+      sessionId: 'child',
+      queries: [
+        {
+          provider: 'gitlab',
+          host: 'git.example.com',
+          owner: 'group/sub',
+          repo: 'project',
+          prNumber: 7,
+        },
+      ],
+    },
+  ]);
+  expect(h.invoke.mock.calls.some((call) => call[1] === 'git-context:pr-status')).toBe(false);
+  const button = [...node.querySelectorAll('button')].find(
+    (b) => b.textContent === 'devices.companions.viewMr',
+  )!;
+  await act(async () => button.click());
+  expect(h.openURL).toHaveBeenCalledWith(
+    'https://git.example.com/group/sub/project/-/merge_requests/7',
+  );
+});
+
+// Unit regression: the single-MR fixture did not cover an all-GitLab multi-link button.
+it.each([
+  ['gitlab', 'devices.companions.viewMr'],
+  ['github', 'devices.companions.viewPrMr'],
+])('labels a GitLab link plus a %s link by the whole list', async (secondProvider, label) => {
+  const refs = ['gitlab', secondProvider].map((provider, index) => ({
+    id: `ref-${index}`,
+    sessionId: 'child',
+    provider,
+    host: provider === 'gitlab' ? 'git.example.com' : 'github.com',
+    owner: 'group',
+    repo: 'project',
+    prNumber: index + 7,
+    firstSeenAt: 1,
+    lastSeenAt: 1,
+  }));
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'git-context:pr-refs:list') return refs;
+    if (channel === 'git-context:mr-status' || channel === 'git-context:pr-status') return [];
+    return {
+      ok: true,
+      delegations: [{ id: 'job', status: 'completed', title: 'Report', childSessionId: 'child' }],
+    };
+  });
+  await render();
+  expect([...node.querySelectorAll('button')].some((button) => button.textContent === label)).toBe(
+    true,
+  );
 });

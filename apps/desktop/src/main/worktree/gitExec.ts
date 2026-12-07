@@ -20,10 +20,19 @@ import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory
 import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { createLogger } from '../logger';
+import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
+import { isLowPriorityGitScope } from './gitPriority';
 import {
   beginExecFileDiagnostic,
   execFileWithDiagnostics,
+  type DiagnosticFailureLevel,
 } from '../utils/execFileDiagnostics';
+import {
+  getGitAvailableEpoch,
+  recordGitProcessObserved,
+} from './gitAvailabilityState';
+
+export { getGitAvailableEpoch };
 
 const log = createLogger('gitExec');
 
@@ -74,6 +83,10 @@ export class GitExecError extends Error {
 }
 
 export interface GitExecOpts {
+  /** Keep automatic Git maintenance from running as part of managed checkout. */
+  disableAutoMaintenance?: boolean;
+  /** False for read-only probes: propagate ownership errors without changing global trust. Default true. */
+  repairSafeDirectory?: boolean;
   /** 额外的环境变量, 会与 process.env 合并(后者优先级低)。常见: { LC_ALL: 'C' } */
   extraEnv?: Record<string, string>;
   /**
@@ -97,8 +110,29 @@ export interface GitExecOpts {
   /** Optional absolute performance.now() deadline shared by ownership repair and retries. */
   deadlineAtMs?: number;
   signal?: AbortSignal;
+  /** Synchronous admission check before starting each Git subprocess. */
+  assertBeforeSpawn?: () => void;
   /** Called immediately after the git child is spawned. */
   onSpawn?: (pid: number) => void;
+  /** Optional streaming callback invoked for each CR/LF-delimited stderr line (best-effort; errors ignored). */
+  onStderrLine?: (line: string) => void;
+  /** Output ceiling per stream; see ./gitOutputLimits. Default 16 MiB. */
+  maxBuffer?: number;
+  /**
+   * Run the spawned Git process (and its inherited children, e.g. git-multibox)
+   * at below-normal OS priority. When omitted, inherits the active
+   * `runWithLowPriorityGit` async scope.
+   */
+  lowPriority?: boolean;
+  /** Optional stdin payload written and closed immediately after spawn. */
+  input?: string | Buffer;
+  /**
+   * Diagnostic log level for spawn ENOENT failures (exitCode === null, not
+   * timedOut/aborted). Defaults to `'warn'` so write and operational Git calls
+   * keep warning loudly; read-only probes (`detectCwd`) may lower expected
+   * missing-git ENOENT noise to `'info'` or `'silent'`.
+   */
+  spawnEnoentDiagnosticLevel?: DiagnosticFailureLevel;
 }
 
 /** Check the caller's monotonic budget before starting another repair step. */
@@ -250,7 +284,7 @@ function execDetachedGit(
     stream?.on('data', (chunk: Buffer) => {
       if (done) return;
       size += chunk.length;
-      if (size > (options.maxBuffer ?? 16 * 1024 * 1024)) {
+      if (size > (options.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER)) {
         finish(Object.assign(new Error('Git output exceeded maxBuffer'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }));
         return;
       }
@@ -277,6 +311,7 @@ function execFileOnce(
 ): Promise<GitExecResult> {
   const pending = new Promise<GitExecResult>((resolve, reject) => {
     opts?.signal?.throwIfAborted();
+    opts?.assertBeforeSpawn?.();
     const remaining = remainingDeadlineMs(opts?.deadlineAtMs, args);
     const timeoutMs = remaining === undefined ? opts?.timeoutMs
       : Math.min(remaining, opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : remaining);
@@ -313,23 +348,36 @@ function execFileOnce(
     // POSIX uses spawn through execDetachedGit; execFile does not forward detached.
     const spawnOptions: ExecFileOptions & { detached: boolean } = {
       cwd,
-      // 防止超大输出炸内存。listBranches/listFiles 这类正常情况远低于此。
-      maxBuffer: 16 * 1024 * 1024,
+      maxBuffer: opts?.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER,
       env: opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined,
       // POSIX 让 git 自成进程组长:超时收口可对**整组**发信号,连
       // git-remote-http/credential helper 后代一起;Windows 的 detached 语义是
       // 脱离控制台,树杀走 taskkill /T,不需要也不该开。
       detached: process.platform !== 'win32',
-      // Windows 下 git 走 cmd shell, 不需要 shell:true(也安全, 用 args 数组传参不走 shell 解析)
+      windowsHide: true,
     };
     const rejectWithGitError = (error: GitExecError) =>
       settle(() => {
-        if (error.exitCode === null) diagnostic.fail(error.cause ?? error);
-        else diagnostic.succeed();
+        if (error.exitCode === null) {
+          const isSpawnEnoent =
+            !error.timedOut &&
+            !error.aborted &&
+            error.cause?.code === 'ENOENT';
+          diagnostic.fail(
+            error.cause ?? error,
+            isSpawnEnoent && opts?.spawnEnoentDiagnosticLevel
+              ? { failureLevel: opts.spawnEnoentDiagnosticLevel }
+              : undefined,
+          );
+        } else {
+          recordGitProcessObserved();
+          diagnostic.succeed();
+        }
         reject(error);
       });
     const resolveWithResult = (result: GitExecResult) =>
       settle(() => {
+        recordGitProcessObserved();
         diagnostic.succeed();
         resolve(result);
       });
@@ -397,7 +445,20 @@ function execFileOnce(
           resolveWithResult({ stdout: stdoutStr, stderr: stderrStr });
         },
       );
-      if (child.pid !== undefined) opts?.onSpawn?.(child.pid);
+      if (child.pid !== undefined) {
+        if (opts?.lowPriority ?? isLowPriorityGitScope()) {
+          try {
+            os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+          } catch {
+            // Best-effort: process may have exited already (ESRCH) or OS policy may deny reprioritizing.
+          }
+        }
+        opts?.onSpawn?.(child.pid);
+      }
+      if (opts?.input !== undefined) {
+        child.stdin?.once('error', () => undefined);
+        child.stdin?.end(opts.input);
+      }
     } catch (error) {
       const cause = error instanceof Error ? error : new Error(String(error));
       rejectWithGitError(
@@ -474,6 +535,39 @@ function execFileOnce(
       child.stderr?.on('data', onProgress);
       child.once('close', () => child.stderr?.removeListener('data', onProgress));
       renew();
+    }
+
+    if (opts?.onStderrLine && child.stderr) {
+      const emitLine = opts.onStderrLine;
+      let pendingStderr = '';
+      const onStderrData = (chunk: Buffer | string) => {
+        if (settled || timedOut) return;
+        const lines = (pendingStderr + chunk.toString()).split(/[\r\n]/);
+        pendingStderr = (lines.pop() ?? '').slice(-1024);
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            emitLine(trimmed);
+          } catch {
+            // Isolate caller progress listener errors from Git execution.
+          }
+        }
+      };
+      const onStderrClose = () => {
+        child.stderr?.removeListener('data', onStderrData);
+        const tail = pendingStderr.trim();
+        pendingStderr = '';
+        if (tail && !settled && !timedOut) {
+          try {
+            emitLine(tail);
+          } catch {
+            // Isolate caller progress listener errors from Git execution.
+          }
+        }
+      };
+      child.stderr.on('data', onStderrData);
+      child.prependOnceListener('close', onStderrClose);
     }
 
     function startTreeCleanup(
@@ -772,7 +866,10 @@ export async function gitExec(
       deadlineAtMs: Math.min(opts?.deadlineAtMs ?? Infinity, operation.deadlineAtMs),
     };
   }
-  const execute = () => execFileOnce(args, cwd, opts);
+  const command = opts?.disableAutoMaintenance
+    ? ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args]
+    : args;
+  const execute = () => execFileOnce(command, cwd, opts);
   try {
     return await execute();
   } catch (err) {
@@ -781,7 +878,7 @@ export async function gitExec(
     // spawn ENOENT(git 未安装) 也走 GitExecError, 这里不该重试
     if (err.cause?.code === 'ENOENT') throw err;
 
-    if (/dubious ownership/i.test(err.stderr)) {
+    if (opts?.repairSafeDirectory !== false && /dubious ownership/i.test(err.stderr)) {
       const dubiousPath = extractDubiousPath(err.stderr) ?? cwd;
       if (dubiousPath) {
         try {

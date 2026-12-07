@@ -1,3 +1,4 @@
+import type { ScrollViewInstance, TextInputInstance } from 'react-native';
 import { modelNeedsReselection } from './modelReselection';
 /**
  * Shared model and permission selection for new and existing tasks.
@@ -5,21 +6,15 @@ import { modelNeedsReselection } from './modelReselection';
  * replace its content. Android retains the existing layered SheetSurface flow.
  * Selected-model options apply live; other models retain their remembered options.
  */
+import {
+  NATIVE_SHEET_DISMISS_FALLBACK_MS,
+} from './nativeModalPresentation';
 import { UnifiedModelPickerSheet, type UnifiedMobilePickerOptions } from './UnifiedModelPickerSheet';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Search, X } from 'lucide-react-native';
-import {
-  Animated,
-  Easing,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View,
-  useWindowDimensions,
-} from 'react-native';
-import type { TextInput as RNTextInput } from 'react-native';
+import { Animated, Easing, Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
+
 import { Text, TextInput } from '@/components/AppText';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -69,7 +64,9 @@ const SECONDARY_SLIDE_OUT_EASING = Easing.bezier(...motionEasing.in);
 const EMPTY_FLAT_OPTIONS: readonly MobileModelOption[] = [];
 
 export interface ModelPickerSheetProps {
-  unified?: UnifiedMobilePickerOptions;
+  /** Host-owned context, such as the plugin requesting this selection. */
+  title?: string;
+  unified: UnifiedMobilePickerOptions;
   visible: boolean;
   onClose(): void;
   onClosed?(): void;
@@ -94,6 +91,8 @@ export interface ModelPickerSheetProps {
   activeModelId: string;
   /** 已建会话的选择器传 true:当前来源按实际路由口径解析(见 buildMobileModelSections)。 */
   existingSessionRoute?: boolean;
+  /** Existing task binding on the directory host; omitted for configuration/new tasks. */
+  subscriptionTaskId?: string;
   /** 显式选中的来源 id(null = 跟随被控端默认路由;内部据此算高亮来源)。 */
   selectedProviderId: string | null;
   selectedEffort: string;
@@ -126,12 +125,37 @@ export interface ModelPickerSheetProps {
   testID?: string;
 }
 
+const CLOSED_UNMOUNT_FALLBACK_MS = NATIVE_SHEET_DISMISS_FALLBACK_MS + 100;
+
 export function ModelPickerSheet(props: ModelPickerSheetProps) {
   if (props.unified && !props.providersUnsupported) return <UnifiedModelPickerSheet {...props} unified={props.unified} />;
   return <LegacyModelPickerSheet {...props} />;
 }
-function LegacyModelPickerSheet({
+
+function LegacyModelPickerSheet(props: ModelPickerSheetProps) {
+  const [mounted, setMounted] = useState(props.visible);
+  if (props.visible && !mounted) setMounted(true);
+  const visibleRef = useRef(props.visible);
+  visibleRef.current = props.visible;
+  const onClosedRef = useRef(props.onClosed);
+  onClosedRef.current = props.onClosed;
+  useEffect(() => {
+    if (props.visible || !mounted) return;
+    const timer = setTimeout(() => {
+      if (!visibleRef.current) setMounted(false);
+    }, CLOSED_UNMOUNT_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [props.visible, mounted]);
+  const handleClosed = useCallback(() => {
+    if (!visibleRef.current) setMounted(false);
+    onClosedRef.current?.();
+  }, []);
+  if (!props.visible && !mounted) return null;
+  return <LegacyModelPickerSheetBody {...props} onClosed={handleClosed} />;
+}
+function LegacyModelPickerSheetBody({
   visible,
+  title,
   onClose,
   onClosed,
   providers,
@@ -176,8 +200,8 @@ function LegacyModelPickerSheet({
   const [primarySnap, setPrimarySnap] = useState<ContextSheetSnap>('half');
   const [secondarySnap, setSecondarySnap] = useState<ContextSheetSnap>('half');
   const [query, setQuery] = useState('');
-  const scrollRef = useRef<ScrollView | null>(null);
-  const searchInputRef = useRef<RNTextInput>(null);
+  const scrollRef = useRef<ScrollViewInstance | null>(null);
+  const searchInputRef = useRef<TextInputInstance>(null);
   const didAutoScrollRef = useRef(false);
   // 二级 Surface 滑入/滑出动画(0 = 就位;windowHeight = 屏下)。动画期间锁交互防连点。
   const secondaryTranslate = useRef(new Animated.Value(windowHeight)).current;
@@ -514,7 +538,7 @@ function LegacyModelPickerSheet({
   if (Platform.OS === 'ios') {
     return (
       <ComposerSheet nativeContent visible={visible} onClose={onClose} onClosed={onClosed} backLabel={t('models.picker.backToModels')}
-        title={view.kind === 'models' ? t('models.picker.title') : secondaryTitle}
+        title={view.kind === 'models' ? title ?? t('models.picker.title') : secondaryTitle}
         onBack={view.kind === 'models' ? undefined : backToModels} testID={testID}>
         {view.kind === 'models' ? <>
           <ModelPickerNativeHeader query={query} onChangeQuery={setQuery}
@@ -538,24 +562,30 @@ function LegacyModelPickerSheet({
       onRequestClose={handleRequestClose}
       visible={visible}
     >
-      <SheetSurface
-        bottomInset={insets.bottom}
-        heights={heights}
-        onClose={onClose}
-        onSnapChange={handlePrimarySnapChange}
-        pinnedTop={primaryPinnedTop}
-        scrollRef={scrollRef}
-        snap={primarySnap}
-        testID={testID}
-        title={t('models.picker.title')}
+      <View
+        accessibilityElementsHidden={view.kind !== 'models'}
+        importantForAccessibility={view.kind !== 'models' ? 'no-hide-descendants' : 'auto'}
+        pointerEvents={view.kind !== 'models' ? 'none' : 'auto'}
       >
-        {permissionRow}
-        {noResults ? (
-          <Text style={styles.noResults} testID={`${testID}.noResults`}>{t('models.picker.noResults')}</Text>
-        ) : (
-          modelList
-        )}
-      </SheetSurface>
+        <SheetSurface
+          bottomInset={insets.bottom}
+          heights={heights}
+          onClose={onClose}
+          onSnapChange={handlePrimarySnapChange}
+          pinnedTop={primaryPinnedTop}
+          scrollRef={scrollRef}
+          snap={primarySnap}
+          testID={testID}
+          title={title ?? t('models.picker.title')}
+        >
+          {permissionRow}
+          {noResults ? (
+            <Text style={styles.noResults} testID={`${testID}.noResults`}>{t('models.picker.noResults')}</Text>
+          ) : (
+            modelList
+          )}
+        </SheetSurface>
+      </View>
       {view.kind !== 'models' ? (
         <Animated.View
           style={[styles.secondaryLayer, { transform: [{ translateY: secondaryTranslate }] }]}

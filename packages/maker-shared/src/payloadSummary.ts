@@ -1,5 +1,12 @@
-import { piEditReplacements } from './toolUseDescriptor.js';
+import { base64DecodedByteLength, isLooseBase64Chars, parseBase64DataUrl } from './dataUrl.js';
+import {
+  describeToolUse,
+  formatCollabTargetsSummary,
+  piEditReplacements,
+  truncateToolText,
+} from './toolUseDescriptor.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
+import { projectToolResultPresentation } from './toolResultCompaction.js';
 
 export type PayloadKind = 'text' | 'diff' | 'media' | 'mermaid' | 'file';
 
@@ -211,6 +218,15 @@ export function buildDiffPayload<Diff extends PayloadToolDiffLike>(
 }
 
 export function formatPayloadToolUseSummary(toolName: string, input: unknown): string {
+  if (toolName.startsWith('collab:')) {
+    const descriptor = describeToolUse(toolName, input);
+    if (descriptor.kind === 'collab') {
+      if (descriptor.prompt) return truncateToolText(descriptor.prompt, 120);
+      const targets = formatCollabTargetsSummary(descriptor.targets, descriptor.targetCount, 4);
+      if (targets) return targets;
+      return '';
+    }
+  }
   const inp = readPayloadRecord(input);
   if (!inp) return `${toolName}()`;
   const keyParamMap: Record<string, string[]> = {
@@ -438,9 +454,7 @@ export function extractPayloadToolResultMedia(toolResult: string): ExtractedPayl
 /** Only unwrap the documented ghost_call envelope, never arbitrary nested tool data. */
 export function parseToolResultPayload(text: string): Record<string, unknown> | null {
   const outer = parsePayloadJsonObject(text);
-  if (!outer) return null;
-  const inner = outer.ok === true ? readPayloadRecord(outer.result) : null;
-  return inner ? { ...inner, ...outer, ...(inner._xdt_render_image === false ? { _xdt_render_image: false } : {}) } : outer;
+  return outer ? projectToolResultPresentation(outer) : null;
 }
 
 export function managedToolMediaKind(url: unknown): 'image' | 'video' | 'audio' | null {
@@ -458,10 +472,23 @@ export function managedToolMediaKind(url: unknown): 'image' | 'video' | 'audio' 
 
 /** Portable read-only card references; the Host resolves their content in the owning task. */
 export function extractPayloadToolCardIds(text: string): string[] {
+  if (
+    !text ||
+    (!text.includes('xdt_card_id') && !text.includes('xdt_anchor_card_id') && !text.includes('\\u'))
+  ) {
+    return [];
+  }
   const parsed = parseToolResultPayload(text);
   if (!parsed) return [];
   return [...new Set([parsed.xdt_card_id, parsed.xdt_anchor_card_id]
     .filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128))];
+}
+
+/** 声明排到本轮末尾的卡片 id(host 在 tool_result 里注入 xdt_card_turn_end: true)。 */
+export function extractPayloadTurnEndCardIds(text: string): string[] {
+  const parsed = parseToolResultPayload(text);
+  return parsed?.xdt_card_turn_end === true && typeof parsed.xdt_card_id === 'string'
+    && parsed.xdt_card_id.length > 0 && parsed.xdt_card_id.length <= 128 ? [parsed.xdt_card_id] : [];
 }
 
 export interface PayloadToolFile { url: string; title: string }
@@ -601,6 +628,16 @@ function* quotedSourceRanges(text: string): Generator<{ start: number; end: numb
 
 /** Existing 3D attachments and managed file references retain a usable file entry on Mobile. */
 export function extractPayloadToolResultFiles(text: string): PayloadToolFile[] {
+  if (
+    !text ||
+    (!text.includes('xdt-file:') &&
+      !text.includes('cindy-media:') &&
+      !text.includes('_xdt_model_files') &&
+      !text.includes('xdt_media_produced') &&
+      !text.includes('\\u'))
+  ) {
+    return [];
+  }
   const parsed = parseToolResultPayload(text);
   if (parsed?._xdt_render_image === false) return [];
   const files: PayloadToolFile[] = [];
@@ -994,24 +1031,32 @@ function formatMediaPayloadDisplayText(
 }
 
 function describeDataImageUrl(url: string): { mimeLabel: string; sizeLabel: string } | null {
-  const match = /^data:image\/([^;,]+)(?:;[^,]*)?,([a-zA-Z0-9+/=\s]+)$/.exec(url);
-  if (!match) return null;
-  const subtype = match[1]?.trim().toUpperCase() || 'IMAGE';
-  const encoded = (match[2] ?? '').replace(/\s/g, '');
-  const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
-  const bytes = Math.max(0, Math.floor((encoded.length * 3) / 4) - padding);
+  const parsed = parseBase64DataUrl(url, /^data:image\/([^;,]+)(?:;[^,]*)?$/, {
+    allowLineTerminators: true,
+  });
+  if (!parsed || !isLooseBase64Chars(parsed.payload, { allowWhitespace: true })) return null;
+  const subtype = parsed.header[1]?.trim().toUpperCase() || 'IMAGE';
+  const bytes = base64DecodedByteLength(parsed.payload);
   return {
     mimeLabel: subtype,
     sizeLabel: formatPayloadByteSize(bytes),
   };
 }
 
+const PAYLOAD_BYTE_UNITS = ['KB', 'MB'] as const;
+
 function formatPayloadByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  const kib = bytes / 1024;
-  if (kib < 1024) return `${kib.toFixed(kib >= 10 ? 0 : 1)} KB`;
-  const mib = kib / 1024;
-  return `${mib.toFixed(mib >= 10 ? 0 : 1)} MB`;
+  // 与 filePreview 的字节口吻同一个规则:档位按取整后的展示值选,约 1 MiB 的图片
+  // 不该显示成 "1024 KB" —— 那一档的合法最大值是 1023。
+  let value = Math.round(bytes) / 1024;
+  for (let unit = 0; ; unit += 1) {
+    const text = value < 10 ? value.toFixed(1) : `${Math.round(value)}`;
+    if (Number(text) < 1024 || unit === PAYLOAD_BYTE_UNITS.length - 1) {
+      return `${text} ${PAYLOAD_BYTE_UNITS[unit]}`;
+    }
+    value /= 1024;
+  }
 }
 
 export function isPayloadDesktopLocalMediaUrl(url: unknown): url is string {
@@ -1210,7 +1255,16 @@ function parsePayloadToolMediaActions(raw: unknown): ExtractedPayloadToolMediaAc
   return buttons.length > 0 ? { provider: 'mivo', jobId, buttons } : undefined;
 }
 
+/** First character that is not JSON insignificant whitespace (RFC 8259: space, tab, LF, CR). */
+const FIRST_NON_JSON_WHITESPACE = /[^ \t\n\r]/;
+
 function parsePayloadJsonObject(value: string): Record<string, unknown> | null {
+  // Only a JSON object yields a record, and it starts with `{` after optional
+  // whitespace. Most tool output is plain text (shell, file reads); letting
+  // JSON.parse throw on each one costs ~10µs, paid per tool result whenever a
+  // transcript is projected (ask-user context, mobile normalization).
+  const first = FIRST_NON_JSON_WHITESPACE.exec(value);
+  if (!first || value[first.index] !== '{') return null;
   try {
     return readPayloadRecord(JSON.parse(value));
   } catch {
@@ -1242,5 +1296,8 @@ function createPayloadToolDiff(
 
 function countPayloadChangedLines(value: string): number {
   if (!value) return 0;
-  return value.split('\n').filter((line) => line.length > 0).length || 1;
+  // 中间空行也是改动行；只去掉结尾换行切出的哨兵空段。
+  const lines = value.split('\n');
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+  return lines.length;
 }

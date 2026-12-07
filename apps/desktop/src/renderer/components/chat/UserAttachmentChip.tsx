@@ -6,8 +6,8 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
@@ -56,20 +56,7 @@ export function UserAttachmentChip({
         if (!open) setSaveMenuPos(null);
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <span
-          aria-hidden
-          data-fixed-menu-anchor
-          style={{
-            position: 'fixed',
-            left: saveMenuPos?.x ?? 0,
-            top: saveMenuPos?.y ?? 0,
-            width: 0,
-            height: 0,
-            pointerEvents: 'none',
-          }}
-        />
-      </DropdownMenuTrigger>
+      <DropdownMenuFixedAnchor x={saveMenuPos?.x ?? 0} y={saveMenuPos?.y ?? 0} />
       <DropdownMenuContent
         align="start"
         sideOffset={2}
@@ -98,6 +85,7 @@ export function UserAttachmentChip({
     <>
       <button
         type="button"
+        title={file.name}
         aria-label={
           downloadOnly ? t('chat.userMessage.saveAttachmentAs', { name: file.name }) : undefined
         }
@@ -133,14 +121,14 @@ export function UserAttachmentChip({
         className={cn(
           'inline-flex items-center gap-1.5',
           'h-7 px-2.5 py-1.5',
-          'rounded-[9999px]',
+          'rounded-full',
           'bg-[var(--msg-user-bg)]',
           'border border-[var(--msg-user-border)]',
           'text-13 font-medium',
           'text-[var(--msg-user-text)]',
           'hover:bg-[var(--cmd-palette-item-hover)]',
           'transition-colors cursor-pointer',
-          'max-w-[280px]',
+          'min-w-0 max-w-[min(280px,100%)]',
         )}
       >
         {downloadOnly ? (

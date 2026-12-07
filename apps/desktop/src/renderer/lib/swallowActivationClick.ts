@@ -20,9 +20,10 @@
  *     mouse events into the state machine and calls preventDefault /
  *     stopImmediatePropagation when it says to swallow. Returns a dispose.
  *
- * On non-Windows platforms `installSwallowActivationClick()` is a no-op —
- * macOS already delivers the correct behavior via `acceptFirstMouse:false`,
- * and Linux WMs don't need it.
+ * On macOS `installSwallowActivationClick()` is a no-op because Cocoa handles
+ * this natively via `acceptFirstMouse: false`. Windows and Linux desktop WMs
+ * deliver activating clicks straight through to client windows, so both use
+ * this renderer DOM guard.
  */
 
 // Only the mouse gesture that *activates* a background window should be
@@ -155,7 +156,7 @@ export interface SwallowInstallTarget {
    * 运行时开关。默认恒开(维持 PR #446 原行为)。如果传入函数则每次事件回调都
    * 会调用它——用户在设置里 toggle 关闭后,下一次点击立刻生效,无需重启;而在
    * 手势中途 toggle 也不会让 preventDefault 半吞半放(状态机不再收到事件,
-   * 无残留武装状态)。仅在 platform === 'win32' 时生效。
+   * 无残留武装状态)。仅在 platform === 'win32' || platform === 'linux' 时生效。
    */
   isEnabled?: () => boolean;
 }
@@ -197,12 +198,13 @@ function resolveDefaultTarget(): SwallowInstallTarget {
  *     middle-click actions still work when the click also activates the window.
  *
  * Returns a dispose that removes every listener registered by this call.
- * When platform !== 'win32', returns a no-op dispose without touching the DOM.
+ * When platform is neither 'win32' nor 'linux', returns a no-op dispose without
+ * touching the DOM.
  */
 export function installSwallowActivationClick(
   target: SwallowInstallTarget = resolveDefaultTarget(),
 ): () => void {
-  if (target.platform !== 'win32') {
+  if (target.platform !== 'win32' && target.platform !== 'linux') {
     return (): void => {};
   }
 

@@ -112,6 +112,11 @@ export interface PresenceWipeTimerDeps {
   /** Deferred consumers must claim immediately before wiping, keeping recovery protection alive. */
   deferWipe?(deviceId: string, claim: () => boolean): void;
   isConfirmationInFlight?(deviceId: string): boolean;
+  /**
+   * The device is offline only because this phone's connection to it dropped and is being redialed (agentNetPeerReconnect.ts).
+   * Unlike a confirmation in flight, this defers cleanup only within PRESENCE_WIPE_MAX_LIFETIME_MS of the first offline report.
+   */
+  isReconnectPending?(deviceId: string): boolean;
 }
 
 export const PRESENCE_WIPE_MAX_LIFETIME_MS = 30_000;
@@ -190,12 +195,14 @@ function schedulePresenceWipeAt(
   deps: PresenceWipeTimerDeps,
 ): void {
   const delayMs = Math.max(0, deadlineAt - deps.now());
+  const deferred = () => deps.isConfirmationInFlight?.(deviceId) === true
+    || (deps.now() < firstScheduledAt + PRESENCE_WIPE_MAX_LIFETIME_MS && deps.isReconnectPending?.(deviceId) === true);
   const entry: PresenceWipeTimerEntry = {
     deadlineAt,
     firstScheduledAt,
     timer: deps.setTimer(() => {
       if (timers.get(deviceId) !== entry) return;
-      if (deps.isConfirmationInFlight?.(deviceId)) {
+      if (deferred()) {
         schedulePresenceWipeAt(
           timers,
           availabilityByDevice,
@@ -208,7 +215,7 @@ function schedulePresenceWipeAt(
       }
       const claim = (): boolean => {
         if (timers.get(deviceId) !== entry) return false;
-        if (deps.isConfirmationInFlight?.(deviceId)) {
+        if (deferred()) {
           schedulePresenceWipeAt(
             timers, availabilityByDevice, deviceId, firstScheduledAt,
             deps.now() + PRESENCE_WIPE_CONFIRMATION_POLL_MS, deps,
@@ -314,16 +321,19 @@ export function reconcileAvailabilityAfterInboundFrame(
 export function resetPresenceAvailabilityForConnection(
   availabilityByDevice: Map<string, boolean>,
   pendingRecoveryDeviceIds: Set<string>,
+  belongsToConnection: (deviceId: string) => boolean = () => true,
 ): string[] {
   // presence-changed 是只发给「当时在线控制端」的增量广播,新连接没有全量重放。
-  // 每个连接代际都必须丢弃旧 verdict,否则后台期间漏掉的恢复事件会让 stale false
-  // 永久挡住该设备的 rehydrate。上一代明确 unavailable 的设备另存为 pending
+  // 每个连接代际都必须丢弃旧的离线/存在性 verdict,否则后台期间漏掉的恢复事件会让 stale false
+  // 永久挡住该设备的 rehydrate;显式 disabled 由调用方跨代保留。上一代明确 unavailable 的设备另存为 pending
   // recovery:当前连接按 unknown 乐观尝试,而它稍后首个 available 快照仍能形成恢复边。
   const unavailableDeviceIds = [...availabilityByDevice.entries()]
-    .filter(([, available]) => !available)
+    .filter(([deviceId, available]) => belongsToConnection(deviceId) && !available)
     .map(([deviceId]) => deviceId);
   for (const deviceId of unavailableDeviceIds) pendingRecoveryDeviceIds.add(deviceId);
-  availabilityByDevice.clear();
+  for (const deviceId of availabilityByDevice.keys()) {
+    if (belongsToConnection(deviceId)) availabilityByDevice.delete(deviceId);
+  }
   return unavailableDeviceIds;
 }
 
@@ -341,4 +351,25 @@ export function updatePresenceAvailability(
     available,
     recovered: available && (wasAvailable === false || recoveredAcrossConnection),
   };
+}
+
+/**
+ * 在线 presence 没有连接代次；busy/名称变化既可能是普通更新，也可能是替换连接的 hello。
+ * 为避免快速换连后继续使用旧 worktree 分支，每条目标设备的在线 WS 快照都重探。
+ * 仍忽略其他设备的快照及初始 REST 名册确认。
+ */
+export function shouldAdvanceDeviceAvailabilityEpoch(input: {
+  previousAvailable: boolean | undefined;
+  nextAvailable: boolean;
+  recovered?: boolean;
+  source: 'ws' | 'roster' | 'synthetic';
+}): boolean {
+  if (input.recovered) return true;
+  if (input.previousAvailable !== input.nextAvailable) {
+    if (input.previousAvailable === undefined && input.nextAvailable && input.source === 'roster') {
+      return false;
+    }
+    return true;
+  }
+  return input.nextAvailable && input.source === 'ws';
 }

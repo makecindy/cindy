@@ -32,7 +32,13 @@ export function shouldSuppressEmptyMessageState(input: MessageEmptyStateInput): 
 }
 
 /** 当前访问的历史结果：切换任务/设备时重置，通知或新活动作废旧结果，重连保留。 */
-export type MessageHistoryRead = { key: string; synced: boolean };
+export type MessageHistoryRead = {
+  key: string;
+  synced: boolean;
+  source?: 'outline' | 'raw';
+  /** Detail authority at the start of the read, for reading-position validation only. */
+  detailGeneration?: number;
+};
 
 export interface SessionMessageEmptyStateInput {
   loading: boolean;
@@ -47,9 +53,9 @@ export interface SessionMessageEmptyStateInput {
   historyNotCachedMessage: string;
 }
 
-/** 连接中且可用性未知时继续等待，不据此要求用户重新连接电脑。 */
+/** 只有链路在线且权威 presence 确认电脑不可达时才提示「电脑未连接」；本机未连上时保持乐观。 */
 export function shouldShowCachedHistoryNotice(status: DeviceLinkStatus, targetAvailable: boolean | null): boolean {
-  return status !== 'connecting' && (status !== 'online' || targetAvailable === false);
+  return status === 'online' && targetAvailable === false;
 }
 
 /** 结合历史读取结果与连接状态，统一决定同步占位和未缓存文案。 */

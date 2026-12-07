@@ -1,3 +1,4 @@
+import { runSessionCreationAttempt, captureSessionCreationCancellation } from '../../localDb/sessionRuntimeCleanup';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MAKER_INVOKE } from '../channels';
@@ -33,6 +34,92 @@ function createDeps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('maker session CREATE_SESSION IPC handler', () => {
+  // 测试价值
+  // - 生产入口与可观察结果：经 MAKER_INVOKE.CREATE_SESSION 验证带 deferRuntimeStart: true 的普通本机
+  //   dialogue 只走 prepareSession 持久化并返回 session、不阻塞等待 bootstrapSession；其余调用方与已有
+  //   id 仍走原生 bootstrapSession，持久化失败绝不广播 created。
+  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/agent-prewarm-and-remote-send-path.md（手机普通对话先建记录、首条输入再启动 Agent）。
+  // - 现有覆盖缺口：原有用例只覆盖 bootstrapSession 主路径，未覆盖 deferRuntimeStart 准入条件、回退与失败语义。
+  // - 最小失败输入：1) pending bootstrapSession + deferRuntimeStart 普通 dialogue；2) 6 类非普通 dialogue 变体；3) prepareSession 返回 null / reject。
+  // - tier：unit（内存 IpcHarness，毫秒级）。
+  it('durably opens a deferred dialogue without starting the Agent', async () => {
+    const harness = new IpcHarness();
+    const prepared = {
+      sessionId: 'session-1',
+      agentKind: 'codex',
+      workDir: '/dialogues/session-1',
+      session: { id: 'session-1', workingDir: '/dialogues/session-1', source: null },
+    };
+    const prepareSession = vi.fn().mockResolvedValue(prepared);
+    const deps = createDeps({ prepareSession, bootstrapSession: vi.fn(() => new Promise(() => {})) });
+    registerMakerSessionCreateHandler(harness, deps);
+    const pending = harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      id: 'session-1',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogues/session-1',
+      model: 'gpt-5.4',
+      deferRuntimeStart: true,
+    });
+    await vi.waitFor(() => expect(prepareSession).toHaveBeenCalledOnce());
+    await expect(pending).resolves.toEqual(prepared);
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.logCreateSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      workDir: '/dialogues/session-1',
+      deferredRuntimeStart: true,
+    }));
+    expect(deps.markKnownNonOrcaIfApplicable).toHaveBeenCalledWith('session-1', expect.objectContaining({ id: 'session-1' }));
+    expect(deps.broadcastSessionCreated).toHaveBeenCalledWith('session-1');
+  });
+
+  it.each([
+    {},
+    { deferRuntimeStart: true, workspaceKind: 'project' },
+    { deferRuntimeStart: true, remoteHostId: 'ssh-host' },
+    { deferRuntimeStart: true, agentDeviceId: 'other-pc' },
+    { deferRuntimeStart: true, orcaRole: 'lead' },
+    { deferRuntimeStart: true, resumeSessionId: 'native-thread' },
+    { deferRuntimeStart: true, agentKind: 'acp', providerId: 'acp-plugin:test:harness' },
+  ])('keeps native creation for callers outside ordinary deferred dialogues: %j', async (patch) => {
+    const harness = new IpcHarness();
+    const prepareSession = vi.fn();
+    const deps = createDeps({ prepareSession });
+    registerMakerSessionCreateHandler(harness, deps);
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+      id: 'session-1',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogue',
+      model: 'gpt-5.4',
+      ...patch,
+    });
+    expect(prepareSession).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  });
+
+  it('falls back for existing tasks and never acknowledges failed deferred persistence', async () => {
+    const harness = new IpcHarness();
+    const prepareSession = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('disk full'));
+    const deps = createDeps({ prepareSession });
+    registerMakerSessionCreateHandler(harness, deps);
+    const args = {
+      id: 'session-1',
+      agentKind: 'codex',
+      workspaceKind: 'dialogue',
+      workingDir: '/dialogue',
+      model: 'gpt-5.4',
+      deferRuntimeStart: true,
+    };
+    await harness.invoke(MAKER_INVOKE.CREATE_SESSION, args);
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    deps.broadcastSessionCreated.mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.CREATE_SESSION, args)).rejects.toThrow('disk full');
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('passes initial plan mode %s to the creation transaction', async (planMode) => {
     const harness = new IpcHarness();
     const deps = createDeps();
@@ -305,4 +392,50 @@ describe('maker session CREATE_SESSION IPC handler', () => {
       'lock:preset-session-1:end',
     ]);
   });
+});
+
+// Unit, F6: a validated terminal request may resume after the old creation finished.
+// Capture its attempt before validation awaits; never cancel a replacement with the same UUID.
+it('a late terminal cancellation snapshot cannot cancel a replacement or sibling creation', async () => {
+  const owner = {};
+  let finishOld!: () => void, finishNew!: () => void, finishSibling!: () => void;
+  const old = runSessionCreationAttempt('same', () => owner, () => new Promise<void>(done => { finishOld = done; }));
+  const cancelOld = captureSessionCreationCancellation(owner, 'same');
+  finishOld(); await old;
+  let newState = 'pending', siblingState = 'pending';
+  const replacement = runSessionCreationAttempt('same', () => owner, () => new Promise<void>(done => { finishNew = done; }))
+    .then(() => { newState = 'resolved'; }, () => { newState = 'rejected'; });
+  const sibling = runSessionCreationAttempt('sibling', () => owner, () => new Promise<void>(done => { finishSibling = done; }))
+    .then(() => { siblingState = 'resolved'; }, () => { siblingState = 'rejected'; });
+  cancelOld(); await Promise.resolve(); await Promise.resolve();
+  expect(newState).toBe('pending'); expect(siblingState).toBe('pending');
+  finishNew(); finishSibling(); await Promise.all([replacement, sibling]);
+  expect(newState).toBe('resolved'); expect(siblingState).toBe('resolved');
+});
+
+// Unit, F6: once bootstrap returns, cancellation still owns that exact handle
+// until IPC publication. Delayed role persistence must not send/broadcast it.
+it('closes the returned instance once when terminal cancellation interrupts publication', async () => {
+  const harness = new IpcHarness(), owner = {};
+  let finishRole!: () => void;
+  const role = new Promise<void>(done => { finishRole = done; });
+  const close = vi.fn(async () => {});
+  const deps = createDeps({ creationOwner: () => owner,
+    closeCancelledSession: close,
+    markOrcaRoleIfNeeded: vi.fn(() => role),
+  });
+  registerMakerSessionCreateHandler(harness, deps);
+  let failure: unknown;
+  const pending = harness.invoke(MAKER_INVOKE.CREATE_SESSION, {
+    id: 'session-1', agentKind: 'codex', model: 'm', workingDir: '/fixture', orcaRole: 'lead',
+  }).catch(error => { failure = error; });
+  await vi.waitFor(() => expect(deps.markOrcaRoleIfNeeded).toHaveBeenCalledOnce(), { interval: 1 });
+  captureSessionCreationCancellation(owner, 'session-1')();
+  await pending;
+  expect(String(failure)).toContain('REMOTE_AGENT_EXPIRED');
+  expect(close).toHaveBeenCalledExactlyOnceWith((await deps.bootstrapSession.mock.results[0]!.value).session);
+  finishRole(); await Promise.resolve(); await Promise.resolve();
+  expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+  expect(deps.sendWorkerReadyMessage).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
 });

@@ -26,20 +26,31 @@ function readStart(page: string) {
 
 describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page => {
   const start = readStart(page);
-  function setup() {
+  function setup(pendingStart = false, callActive = false) {
     let finishGate!: (gate: object | undefined) => void;
     const pendingGate = new Promise<object | undefined>(resolve => { finishGate = resolve; });
     const createGate = vi.fn(() => pendingGate);
-    const controller = { start: vi.fn(async () => {}), cancel: vi.fn(async () => {}) };
+    let finishStart!: () => void;
+    const startReady = pendingStart
+      ? new Promise<void>(resolve => { finishStart = resolve; })
+      : Promise.resolve();
+    const controller = { start: vi.fn(() => startReady), cancel: vi.fn(async () => {}) };
     const createController = vi.fn((_options: Record<string, unknown>) => controller);
     const prewarmed = { credential: { settings: {} }, voiceContext: {}, asr: { stop: vi.fn(async () => {}) } };
     const startupSeq = { current: 0 };
     const setVoiceError = vi.fn();
     const bindings: Record<string, unknown> = {
       voiceState: 'idle', voiceIsProcessing: false,
+      mobileVoiceCallStore: {
+        getState: () => ({ callActive }),
+        isActiveOrVisible: (state: { callActive: boolean }) => state.callActive,
+      },
+      stopReplyForRecording: { current: null },
       voicePermissionRequestInFlightRef: { current: false },
       voicePermissionRequestSeqRef: { current: 0 }, voicePermissionRequestAbortRef: { current: null },
       voiceStartupInFlightRef: { current: false }, voiceStartupSeqRef: startupSeq,
+      voiceRetryRunSeqRef: { current: 0 },
+      failedVoiceRetry: { clear: vi.fn(), retain: vi.fn() },
       voiceStopInFlightRef: { current: false }, voiceRecordingActiveRef: { current: false },
       voiceStopAfterStartRef: { current: false }, voiceLongPressActiveRef: { current: false },
       voiceControllerSessionRef: { current: null }, finishVoiceRecordingRef: { current: null },
@@ -47,6 +58,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       voicePendingSelectionEchoesRef: { current: [] },
       deviceId: 'fixture-host', selectedDeviceId: 'fixture-host',
       setVoiceError, setVoiceState: vi.fn(), setVoiceReleaseToSendActive: vi.fn(),
+      clearVoiceSpeakerFiltered: vi.fn(), showVoiceSpeakerFiltered: vi.fn(),
       isMobileRealtimeAudioAvailable: () => true,
       AppState: { currentState: 'active' },
       getRecordingPermissionsAsync: vi.fn(), requestRecordingPermissionsAsync: vi.fn(),
@@ -62,39 +74,52 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       formatRemoteError: String,
       prewarmAgentOnTyping: () => {},
     };
-    return { run: start(bindings), createGate, createController, controller, startupSeq, finishGate, prewarmed, setVoiceError };
+    return { run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate, finishStart, prewarmed, setVoiceError };
   }
 
-  it('waits for hydration before constructing and starting the first controller', async () => {
+  // PR #7126: opening capture now overlaps hydration; the real controller tests
+  // enforce filtering before ASR. These unit cases execute both page callbacks
+  // to protect the promise handoff and cancellation of an in-flight startup.
+  it('starts the first controller with pending hydration instead of waiting for it', async () => {
     const test = setup();
     const pending = test.run();
     await vi.waitFor(() => expect(test.createGate).toHaveBeenCalledOnce());
-    expect(test.createController).not.toHaveBeenCalled();
+    expect(test.createController).toHaveBeenCalledWith(expect.objectContaining({ audioGate: test.pendingGate }));
+    expect(test.controller.start).toHaveBeenCalledOnce();
     const gate = { fixture: 'saved speaker gate' };
     test.finishGate(gate);
     await pending;
-    expect(test.createController).toHaveBeenCalledWith(expect.objectContaining({ audioGate: gate }));
-    expect(test.controller.start).toHaveBeenCalledOnce();
+    await expect(test.pendingGate).resolves.toBe(gate);
     expect(test.setVoiceError).toHaveBeenCalledExactlyOnceWith(null);
   });
 
-  it('releases the claimed ASR without opening the mic if cancelled during hydration', async () => {
-    const test = setup();
+  it('cancels the opened controller when the page abandons startup during hydration', async () => {
+    const test = setup(true);
     const pending = test.run();
-    await vi.waitFor(() => expect(test.createGate).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(test.controller.start).toHaveBeenCalledOnce());
     test.startupSeq.current += 1; // Page teardown/background cancels this startup.
     test.finishGate({});
+    test.finishStart();
     await pending;
-    expect(test.createController).not.toHaveBeenCalled();
-    expect(test.prewarmed.asr.stop).toHaveBeenCalledOnce();
+    expect(test.controller.cancel).toHaveBeenCalledOnce();
     expect(test.setVoiceError).toHaveBeenCalledExactlyOnceWith(null);
   });
+
+  if (page === '[sessionId].tsx') {
+    it('leaves microphone capture with the active voice call', async () => {
+      const test = setup(false, true);
+      await test.run();
+      expect(test.createGate).not.toHaveBeenCalled();
+      expect(test.createController).not.toHaveBeenCalled();
+    });
+  }
 
   it('still records when the gate is disabled or unavailable', async () => {
     const test = setup();
     test.finishGate(undefined);
     await test.run();
-    expect(test.createController).toHaveBeenCalledWith(expect.objectContaining({ audioGate: undefined }));
+    expect(test.createController).toHaveBeenCalledWith(expect.objectContaining({ audioGate: test.pendingGate }));
+    await expect(test.pendingGate).resolves.toBeUndefined();
     expect(test.controller.start).toHaveBeenCalledOnce();
     expect(test.setVoiceError).toHaveBeenCalledExactlyOnceWith(null);
   });

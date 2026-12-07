@@ -1,7 +1,7 @@
 /**
  * Shared sticky top bar for both Plugin detail surfaces (installed + market).
  *
- * Inputs: back label/handler, scroll state and optional page actions.
+ * Inputs: back label/handler, scroll state, optional page actions and owning page's horizontal frame.
  * Outputs: the back button, page actions and, on macOS, the window-drag region.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -13,12 +13,16 @@ import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/win
 import { useMacFullscreen } from '@/hooks/useMacFullscreen';
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
 import { cn } from '@/lib/utils';
+import { PluginDetailArticle, type usePluginDetailLayout } from './PluginDetailRecord';
+import { PLUGIN_MANAGEMENT_FRAME_CLASS } from './PluginManagementLayout';
 
 interface PluginDetailTopBarProps {
   label: string;
   onBack: () => void;
   /** 滚动帧是否已离开顶部；顶栏据此从透明切到实底 + hairline。 */
   scrolled: boolean;
+  /** 自定义页面宽度；插件管理列表和详情默认共用同一内容框。 */
+  frameClassName?: string;
   actions?: ReactNode;
 }
 
@@ -36,6 +40,28 @@ export function usePluginDetailScrolled(): {
     setScrolled(event.currentTarget.scrollTop > 0);
   }, []);
   return { scrolled, onScroll };
+}
+
+/** The installed detail frame also hosts the read-only projection from older computers. */
+export function PluginInstalledDetailFrame({ label, onBack, layout, actions, children }: {
+  label: string;
+  onBack: () => void;
+  layout: ReturnType<typeof usePluginDetailLayout>;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  const { scrolled, onScroll } = usePluginDetailScrolled();
+  return (
+    <main
+      className="app-wallpaper-surface plugin-motion-root h-full min-h-0 w-full overflow-y-auto bg-[var(--surface)] [scrollbar-gutter:stable_both-edges]"
+      onScroll={onScroll}
+    >
+      <PluginDetailTopBar label={label} onBack={onBack} scrolled={scrolled} actions={actions} />
+      <PluginDetailArticle layout={layout} className={cn(PLUGIN_MANAGEMENT_FRAME_CLASS, 'plugin-detail-frame pb-16 pt-5')}>
+        {children}
+      </PluginDetailArticle>
+    </main>
+  );
 }
 
 /**
@@ -66,7 +92,13 @@ export function usePluginDetailScrolled(): {
  * cindy-dark.ts:131,两端同值),两条线同时出现即为一片 --surface 上相隔 64px 的
  * 两条同色平行线;那两端由 ContentHeader 的下边框充当顶部分隔,本行只留实底。
  */
-export function PluginDetailTopBar({ label, onBack, scrolled, actions }: PluginDetailTopBarProps) {
+export function PluginDetailTopBar({
+  label,
+  onBack,
+  scrolled,
+  frameClassName,
+  actions,
+}: PluginDetailTopBarProps) {
   const { isMac } = useMacFullscreen();
 
   // Both installed and market detail surfaces share this escape hatch. Let
@@ -101,9 +133,9 @@ export function PluginDetailTopBar({ label, onBack, scrolled, actions }: PluginD
     <div
       data-testid="plugin-detail-top-bar"
       className={cn(
-        'sticky top-0 z-20 w-full',
+        'plugin-detail-top-bar sticky top-0 z-page-float w-full',
         'transition-[background-color] duration-[var(--motion-fast,150ms)] motion-reduce:transition-none',
-        scrolled ? 'bg-[var(--surface)]' : 'bg-transparent',
+        scrolled ? 'plugin-detail-scroll-mask bg-[var(--surface)]' : 'bg-transparent',
         isMac && [
           'after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-[var(--border-default)]',
           'after:transition-opacity after:duration-[var(--motion-fast,150ms)] motion-reduce:after:transition-none',
@@ -112,11 +144,16 @@ export function PluginDetailTopBar({ label, onBack, scrolled, actions }: PluginD
       )}
       style={isMac ? WINDOW_DRAG_STYLE : undefined}
     >
-      <div className="mx-auto flex h-16 w-full max-w-[824px] items-center justify-between gap-3 px-8 max-[760px]:px-6">
+      <div
+        className={cn(
+          'flex h-[calc(var(--space-16)+var(--space-1))] items-center justify-between gap-3',
+          frameClassName ?? PLUGIN_MANAGEMENT_FRAME_CLASS,
+        )}
+      >
         <button
           type="button"
           onClick={onBack}
-          className="-ml-3 inline-flex h-9 w-fit select-none items-center gap-2 rounded-full px-3 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast,150ms)] hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          className="-ml-3 inline-flex h-9 w-fit select-none items-center gap-2 whitespace-nowrap rounded-full px-3 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast,150ms)] hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [&_svg]:shrink-0"
           style={WINDOW_NO_DRAG_STYLE}
         >
           <ArrowLeft size={16} aria-hidden="true" />

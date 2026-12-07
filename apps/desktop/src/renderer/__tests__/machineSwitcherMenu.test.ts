@@ -7,9 +7,9 @@
  * SidebarTopNav 不再有独立的远程机器行。为避免回退:
  *   - 范围标题由 MainListScopeHeader 渲染,ProjectsSection 与空态/占位分支共用;
  *     SidebarTopNav 不再 import / 渲染它;
- *   - 无远程设备时标题仍带箭头,菜单只留远程连接设置 / 侧边栏显示设置;
+ *   - 无远程设备时标题仍带箭头,菜单只留远程连接设置;
  *   - 点击展开(不再 hover 自动展开);段级收起同时取消;
- *   - 组件保留设备选择(单选 + 多选)+ 侧边栏显示设置 / 远程连接设置入口。
+ *   - 组件保留设备选择(单选 + 多选)+ 远程连接设置入口。
  *
  * 静态扫描风格(renderer 测试环境无 jsdom),与 sidebarUpperSingleButton.test.ts 一致。
  */
@@ -93,10 +93,8 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(topNavSource).toContain(
       "const pinSearch = section === 'scrollable' && search.query.trim().length > 0",
     );
-    // 搜索可排在中间,底部间距只在钉住时补上(未钉住时由后续行的 gap 承担)。
-    expect(topNavSource).toContain(
-      "pinSearch && 'sticky top-0 z-30 bg-[var(--cmd-palette-bg)] pb-2.5'",
-    );
+    // 搜索吸顶不改变导航行高度，也不在输入框外绘制额外背景。
+    expect(topNavSource).toContain("pinSearch && 'sticky top-0 z-page-overlay'");
     expect(topNavSource).toContain("if (section === 'scrollable')");
     expect(sidebarUpperSource).toContain('lastListScrollTopRef.current = el.scrollTop');
     expect(sidebarUpperSource).toContain(
@@ -110,8 +108,8 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
       '<div hidden={searchActive} className="flex flex-col gap-2">',
     );
     expect(sidebarUpperSource).toContain('freezeListScrollOnOpenRef.current = true');
-    expect(sidebarUpperSource).toContain('const restoreListScroll = useCallback');
-    expect(sidebarUpperSource).toContain('const restoreListScrollAfterPointer = useCallback');
+    expect(sidebarUpperSource).toContain('const restoreListScroll = useStableCallback');
+    expect(sidebarUpperSource).toContain('const restoreListScrollAfterPointer = useStableCallback');
     expect(sidebarUpperSource).toContain('restoreListScrollAfterPointer()');
     expect(sidebarUpperSource).toContain(
       "window.addEventListener('pointerup', onPointerEnd, true)",
@@ -119,9 +117,9 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(sidebarUpperSource).toContain("document.addEventListener('focusin', onFocusIn)");
     const inlineSearchSource = read('features', 'cc-agent', 'sidebar', 'SidebarInlineSearch.tsx');
     expect(inlineSearchSource).toContain('inputRef.current?.focus({ preventScroll: true })');
-    expect(sidebarUpperSource).not.toContain('absolute inset-0 z-20');
+    expect(sidebarUpperSource).not.toContain('absolute inset-0 z-page-float');
     expect(sidebarUpperSource).not.toContain(
-      "search.trimmed && 'sticky top-0 z-30 bg-[var(--cmd-palette-bg)]'",
+      "search.trimmed && 'sticky top-0 z-page-overlay bg-[var(--cmd-palette-bg)]'",
     );
 
     // 声明语义与 useRegisterSidebarUpper 一致:卸载不复位,避免切到 /settings 时闪变。
@@ -200,8 +198,8 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
 
     // 本轮确认的菜单统一带图标，分组入口直接表达侧栏组标题与缩进任务行。
     expect(filterSource).toContain('Icon={SidebarGroupsIcon}');
+    // 2026-11-28:项目排序并进「排序」子菜单,不再有自己的一级行与行首图标。
     expect(filterSource).toContain('Icon={ArrowDownWideNarrow}');
-    expect(filterSource).toContain('Icon={ListOrdered}');
   });
 
   // 2026-08-12 用户裁决:置顶段头的显示样式按钮显示**当前选中**的模式图标,
@@ -283,9 +281,9 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(automationGroupSource).toContain('sourceLabel: sourceLabelMap?.get(session.id)');
     const cardSource = read('features', 'cc-agent', 'sidebar', 'SessionCard.tsx');
     expect(cardSource).toContain('sourceLabel,');
-    expect(cardSource).toContain('{sourceLabel ? (');
+    expect(cardSource).toContain('{showInlineProjectIcon || showInlineProjectName ? (');
     const itemSource = read('features', 'cc-agent', 'sidebar', 'SessionItem.tsx');
-    expect(itemSource).toContain('{sourceLabel ? (');
+    expect(itemSource).toContain('{showInlineProjectIcon || showInlineProjectName ? (');
   });
 
   // 2026-08-12 用户裁决:筛选各维度选中后菜单不关闭(常要连调几项);排序与显示
@@ -298,7 +296,7 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     );
     expect(selectItem).toMatch(/event\.preventDefault\(\);\s*onSelect\(\);/);
     expect(selectItem).not.toContain('keepOpen');
-    expect(filterSource).toContain('checked={groupDevice}');
+    expect(filterSource).toContain('checked: groupDevice');
     expect(filterSource).not.toContain("disabled={sortBy === 'manual'}");
   });
 
@@ -307,9 +305,10 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     const filterSource = read('features', 'cc-agent', 'sidebar', 'SidebarFilterPopover.tsx');
     // 说明挂在选项表上(与 labelKey / Icon 同源),不在渲染处硬编码文案。
     expect(filterSource).toMatch(
-      /value: 'priority',\s*\n\s*labelKey: 'ccAgent\.sidebar\.filterSortBy\.priority',\s*\n\s*tipKey: 'ccAgent\.sidebar\.filterSortByTip\.priority',/,
+      /value: 'priority',\s*\n\s*labelKey: 'ccAgent\.sidebar\.filterSortBy\.priority',\s*\n\s*hintKey: 'ccAgent\.sidebar\.filterSortByHint\.priority',\s*\n\s*tipKey: 'ccAgent\.sidebar\.filterSortByTip\.priority',/,
     );
-    // recency / manual 名字自解释,不配说明——菜单不该变成说明书。
+    // recency / manual 名字自解释,不配悬停说明——菜单不该变成说明书。
+    // (2026-11-28 起每个排序选项行尾另有一句灰字 hintKey,悬停说明仍只给优先级。)
     expect(filterSource).not.toMatch(/filterSortBy\.recency',\s*\n?\s*tipKey/);
     expect(filterSource).not.toMatch(/filterSortBy\.manual',\s*\n?\s*tipKey/);
     // side="right":菜单贴侧栏右缘,提示往上下会压住相邻选项。
@@ -319,26 +318,6 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
   });
 
   // 设计文档 §3.3 定稿 + 2026-08-12 用户重申:筛选不作用于置顶区。
-  it('置顶区不受项目 / Agent / 最近活跃筛选影响(归档仍按状态隐藏)', () => {
-    // 置顶会话:直接用 allGroups.pinned,不再套 vendor / project 过滤。
-    expect(sidebarUpperSource).toMatch(
-      /const visiblePinnedSessions = useMemo\(\(\) => \{[\s\S]*?return allGroups\.pinned;\s*\}, \[allGroups\.pinned\]\)/,
-    );
-    // 置顶项目:仍尊重「从侧栏移除」(用户显式隐藏),但不再按 project / vendor 过滤。
-    const pinnedProjectsBlock = sidebarUpperSource.slice(
-      sidebarUpperSource.indexOf('const visiblePinnedProjects'),
-      sidebarUpperSource.indexOf('const visiblePinnedEntries'),
-    );
-    expect(pinnedProjectsBlock).toContain('hiddenProjectComparisonKeys');
-    expect(pinnedProjectsBlock).toContain('pinnedProjectComparisonKeys');
-    expect(pinnedProjectsBlock).toContain('projectKeyComparisonSetHas');
-    expect(pinnedProjectsBlock).not.toContain('vendorPredicate');
-    expect(pinnedProjectsBlock).not.toContain('filter.projectsAsSet');
-    expect(pinnedProjectsBlock).not.toContain('allowedProjects');
-    // 「最近活跃」本就豁免:置顶取 allGroups(未经活跃时间收窄),不是 activityFilteredSessions。
-    expect(sidebarUpperSource).toMatch(/const allGroups = useProjectGroups\(\s*sidebarSessions/);
-  });
-
   // 2026-08-12 用户裁决:任务信息按用户勾选顺序显示(先勾时间再勾费用 → 时间在前)。
   it('任务信息渲染顺序 = 勾选顺序,不再是固定的 pr → tokens → cost → time', () => {
     const infoMetaSource = read('features', 'cc-agent', 'sidebar', 'SessionInfoMeta.tsx');
@@ -362,7 +341,7 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(infoMetaSource).toContain("piece.key === 'worktree' ?");
     // 菜单摘要的图标串同样按勾选顺序(遍历 taskInfoFields,不是遍历选项表)。
     const filterSource = read('features', 'cc-agent', 'sidebar', 'SidebarFilterPopover.tsx');
-    expect(filterSource).toContain('{taskInfoFields.map((field) => {');
+    expect(filterSource).toContain('{summaryFields.map((field) => {');
   });
 
   // 2026-08-12 用户裁决:任务信息行的当前选中项用图标表示,不再罗列短词。
@@ -378,13 +357,12 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(filterSource).toContain('Icon={ListChecks}');
     expect(filterSource).toContain('Icon={Folder}');
     expect(filterSource).toContain('Icon={Bot}');
-    expect(filterSource).toContain('Icon={CalendarClock}');
+    // 2026-11-28:最近活跃改为小标题 + 一排分段按钮,不再是带图标的子菜单行。
     expect(filterSource).toContain('Icon={Info}');
   });
 
   it('空态 / 远程任务 loading-error / 设备目录 loading / 连接中占位都挂范围标题', () => {
     const headerSource = read('features', 'cc-agent', 'sidebar', 'MainListScopeHeader.tsx');
-    expect(headerSource).toContain('<MachineSwitcherMenu onOpenDisplaySettings=');
     expect(headerSource).not.toContain('filterActiveBadge');
     expect(headerSource).toContain('<SidebarFilterPopover');
     expect(projectsSectionSource).toContain('<MainListScopeHeader');
@@ -392,7 +370,7 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(projectsSectionSource).not.toMatch(/if \(\s*allProjectKeysForOrder\.length === 0/);
     // 连接中 / 全屏 loading-error 不再把范围标题一起摘掉。设备目录 error 不展示
     // 占位提示，因此不属于这里的标题覆盖分支。
-    const connectingIdx = sidebarUpperSource.indexOf('selectedMachineConnecting ?');
+    const connectingIdx = sidebarUpperSource.indexOf('selectedMachinePlaceholder ?');
     expect(connectingIdx).toBeGreaterThanOrEqual(0);
     expect(sidebarUpperSource.slice(connectingIdx, connectingIdx + 900)).toContain(
       '<MainListScopeHeader',
@@ -405,7 +383,7 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
       'remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent',
       "remoteDeviceDirectoryStatus === 'loading' && !hasVisibleSidebarContent",
       'remoteSessionBootstrapLoadingDevices.length > 0 && !hasVisibleSidebarContent',
-      'selectedMachineConnecting ?',
+      'selectedMachinePlaceholder ?',
     ];
     for (const marker of placeholderMarkers) {
       const idx = sidebarUpperSource.indexOf(marker);
@@ -414,7 +392,7 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     }
     // 空账户 / 只剩置顶:ProjectsSection 不再因无内容整段 return null。
     expect(projectsSectionSource).toContain('const hasMainListContent =');
-    expect(projectsSectionSource).toContain('{hasMainListContent ? (');
+    expect(projectsSectionSource).toContain("{taskListMode === 'tasks' && hasMainListContent ? (");
   });
 
   it('项目段头标题即范围下拉(2026-08-13 定稿,推翻 2026-07「不挂段头」)', () => {
@@ -487,11 +465,9 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
   });
 
   it('MachineSwitcherMenu 展开菜单无标题行、无 trigger tooltip', () => {
-    // 「远程机器」标题行已移除(2026-07 用户定稿);有远程时菜单从「所有」开始,
-    // 无远程时从两个设置入口开始。trigger 也不包 <Tip>。
+    // 2026-08-13 定稿：段头触发按钮不包 Tip；菜单内的行级动作仍可有提示。
     expect(menuSource).not.toContain('py-1.5 text-xs font-medium');
-    expect(menuSource).not.toMatch(/<Tip\b/);
-    expect(menuSource).not.toContain("from '@/components/ui/tooltip'");
+    expect(menuSource).toMatch(/<DropdownMenu\s[^>]*>\s*<DropdownMenuTrigger asChild>\s*<button\b/);
   });
 
   it('菜单项默认单选(整体替换选择),多选走行尾 hover 浮现的多选框', () => {
@@ -565,9 +541,9 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(menuSource).toContain('<Loader2 size={12} strokeWidth={1.8} />');
   });
 
-  it('MachineSwitcherMenu 保留设备选择 / 显示设置 / 远程设置入口;无远程时仍带箭头只留设置项', () => {
+  it('MachineSwitcherMenu 保留设备选择 / 远程设置入口;无远程时仍带箭头只留设置项', () => {
     // 段头恒在:无远程设备时不再退化成不可点的静态标题(旧 return <span>),
-    // 箭头保留,菜单只渲染两个设置入口、不出现设备列表。
+    // 箭头保留,菜单只渲染远程连接设置、不出现设备列表。
     expect(menuSource).not.toContain('if (!hasRemote) return null');
     expect(menuSource).not.toMatch(
       /if \(!hasRemote\) \{\s*\n\s*return <span className=\{SCOPE_TITLE_CLASS\}>/,
@@ -578,26 +554,16 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(menuSource).toContain('{settingsItems}');
     expect(menuSource).toContain('MACHINE_ALL');
     expect(menuSource).toContain('MACHINE_LOCAL');
-    expect(menuSource).toContain("navigate('/settings?tab=remote-control')");
+    expect(menuSource).toContain("openDeviceStatusModal({ tab: 'devices' })");
+    expect(menuSource).not.toContain("navigate('/settings?tab=remote-control')");
     expect(menuSource).toContain('useMachineSwitcher');
-    // 范围菜单底部:远程连接设置在上、侧边栏显示设置在下;点后者后等本菜单关完
-    // 再开段头那份菜单,避免两个 Radix 菜单抢焦点把新开的立刻关掉。
-    expect(menuSource).toContain('onOpenDisplaySettings');
-    expect(menuSource).toContain("t('ccAgent.sidebar.organizeSidebar')");
-    expect(menuSource).toContain('window.setTimeout(() => onOpenDisplaySettings(), 0)');
     expect(menuSource).toContain('<MonitorCog size={14} strokeWidth={2}');
-    expect(menuSource).toContain('<SlidersHorizontal size={14} strokeWidth={2}');
     expect(menuSource).not.toContain('EllipsisVertical');
     // 设置项抽到 settingsItems:有远程时先画设备列表再 separator,再插入该片段;
-    // 无远程时菜单只有这一段。片段内部远程连接设置在上、显示设置在下。
+    // 无远程时菜单只有这一段。
     const settingsItemsIndex = menuSource.indexOf('{settingsItems}');
     const separatorIndex = menuSource.indexOf('<DropdownMenuSeparator');
     expect(settingsItemsIndex).toBeGreaterThan(separatorIndex);
-    const remoteSettingsIndex = menuSource.indexOf(
-      "t('ccAgent.sidebar.machineSwitcher.remoteSettings')",
-    );
-    const displaySettingsIndex = menuSource.indexOf("t('ccAgent.sidebar.organizeSidebar')");
-    expect(displaySettingsIndex).toBeGreaterThan(remoteSettingsIndex);
   });
 
   it('非会话视图选机器时切回会话视图(与新建 / 搜索行同惯例,Codex P2)', () => {

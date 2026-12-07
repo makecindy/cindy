@@ -19,6 +19,16 @@ export const REMOTE_AGENT_VERSION = 1;
 
 export const REMOTE_AGENT_KINDS = ['claude-code', 'codex', 'pi'] as const;
 export type RemoteAgentKind = (typeof REMOTE_AGENT_KINDS)[number];
+/**
+ * A plugin-provided engine of the computer that runs the agent (`open.payload.options.providerId`
+ * names it as `acp-plugin:<plugin>:<engine>`). Only `open` accepts it, and only from a computer
+ * of the same account talking to a host that declared `caps.pluginEngines`: group routing, shared
+ * users, fork and standby stay on the built-in kinds. A host that does not know the kind rejects
+ * the request as invalid; it never falls back to a built-in engine.
+ */
+export const REMOTE_AGENT_PLUGIN_ENGINE_KIND = 'acp';
+export const REMOTE_AGENT_ENGINE_KINDS = [...REMOTE_AGENT_KINDS, REMOTE_AGENT_PLUGIN_ENGINE_KIND] as const;
+export type RemoteAgentEngineKind = (typeof REMOTE_AGENT_ENGINE_KINDS)[number];
 
 /** 每段上传的原始字节(gzip 之后)。base64 后约 683KB，远低于单条逻辑消息 4MB 上限。 */
 export const REMOTE_AGENT_UPLOAD_CHUNK_BYTES = 512 * 1024;
@@ -32,6 +42,21 @@ export const REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS = 1024 * 1024;
 export const REMOTE_AGENT_READ_MAX_BYTES = 512 * 1024;
 /** 一次 poll 所有任务合计最多返回的字节(base64 后仍远低于单条逻辑消息 4MB)。 */
 export const REMOTE_AGENT_POLL_MAX_BYTES = 1536 * 1024;
+/**
+ * poll 可选 `maxBytes`（2026-11-19）：控制端按实测的回程速度要求这次最多回多少，被控端在
+ * [REMOTE_AGENT_POLL_MIN_BYTES, REMOTE_AGENT_POLL_MAX_BYTES] 里取。慢线路上一次回 1.5MB 在请求时限内传不完，
+ * 超时后按同一游标重拉同样大小，会一直卡住。旧被控端忽略这个字段，照旧按上限回。
+ */
+export const REMOTE_AGENT_POLL_MIN_BYTES = 64 * 1024;
+/**
+ * 远程任务的上传块（op: 'upload'，2026-11-19）：只是按 (uploadId, index) 暂存字节，引用它们的 open／reply／call 等全部回执后才发，
+ * 块和其他调用之间不需要先后。Agent-Net 会话据此把它们放后台通道，停止等交互请求不排在在途的块后面（会话的跨通道顺序只等普通通道上
+ * 更早的请求）。Device Link 不看这个：它的后台优先级在检查中转连通时会直接拒收，块会失败。
+ */
+export function isRemoteAgentUploadChunk(payload: { channel?: unknown; args?: unknown }): boolean {
+  const request = Array.isArray(payload.args) ? payload.args[0] as { op?: unknown } | null | undefined : undefined;
+  return payload.channel === REMOTE_AGENT_CHANNEL && request?.op === 'upload';
+}
 /** 没有新数据时被控端最多挂起 poll 的时长；远低于通道超时，留出回程余量。 */
 export const REMOTE_AGENT_READ_WAIT_MS = 10_000;
 /** 一次 poll 最多带的任务数。 */
@@ -87,7 +112,7 @@ export const REMOTE_AGENT_ERROR_CODES = [
   'REMOTE_AGENT_UNAVAILABLE',
   // 那台电脑没有对这个供应商打开「允许被远程调用」(或已关闭)。
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
-  // 供应商组转来的受邀者任务：这台电脑的主人没有同意这个受邀者经组使用(只回给打开时带了 reshareKey 的组所在电脑)。
+  // 供应商组转来的受邀者任务：这台电脑的拥有者没有同意这个受邀者经组使用(只回给打开时带了 reshareKey 的组所在电脑)。
   'REMOTE_AGENT_RESHARE_NOT_ALLOWED',
   // 那台电脑上的 Agent 分叉原生历史失败(电脑本身在线)。只回给分叉请求带了 acceptsForkFailed 的控制端，
   // 旧控制端照旧收到 REMOTE_AGENT_UNAVAILABLE。
@@ -149,18 +174,62 @@ export interface RemoteAgentPushFrame {
 
 /** 一次 push 里所有帧数据的总长度上限(远低于单条逻辑消息 4MB)。 */
 export const REMOTE_AGENT_MAX_PUSH_CHARS = 3 * 1024 * 1024;
+export const REMOTE_AGENT_MAX_DIRECT_STATUS_BATCH = 64;
+
+/** A controller-side user prompt for an outstanding exec-server fs/walk. */
+export interface RemoteAgentWalkApproval {
+  connId: string;
+  requestId: number | string;
+}
 
 export type RemoteAgentRequest =
   | { op: 'caps' }
+  | { op: 'company-reporting-challenge'; runId: string }
+  | { op: 'company-reporting-grant'; runId: string; grant: string }
+  /** Same-account native history transfer. The host validates commands before accessing storage. */
+  | { op: 'worker-archive'; sessionId: string; runId?: string }
+  | { op: 'native-history'; sessionId: string; command: unknown }
+  /** G→O: durable task location only; every use still needs a fresh allocation. */
+  | { op: 'direct-locate'; sessionId: string }
+  /** A shared guest asks the group owner to choose a same-account executor for a short-lived direct route. */
+  | { op: 'allocate'; agentKind: RemoteAgentKind; model: string; sessionId: string;
+      /** Renewal and model changes must stay on the executor holding this task. */
+      preferredExecutorDeviceId?: string; prepareStandby?: true; linkedShareExecutor?: true }
+  /** Prepare one spare executor without starting or assigning a real task. */
+  | { op: 'standby-prepare'; agentKind: RemoteAgentKind; model: string; sessionId: string; excludeExecutorDeviceId?: string; linkedShareExecutor?: true }
+  /** Content-free running state for the group's load balancer; expires if reports stop. */
+  | { op: 'direct-status'; sessionId: string; running: boolean; generation?: string }
+  | { op: 'direct-status-batch'; statuses: Array<{ sessionId: string; running: boolean; generation: string }> }
+  /** A guest reuses a prepared Agent Net executor, bounded by the original owner's permit. */
+  | { op: 'standby-admit'; sourceSessionId: string; sessionId: string; admissionId: string; agentKind: RemoteAgentKind; model: string }
+  /** G releases only the exact allocation whose direct open failed; a later generation is untouched. */
+  | { op: 'direct-release'; sessionId: string; generation: string }
+  /** A direct guest asks O for its one-use group failover token after a machine-scoped failure. */
+  | { op: 'direct-switch'; sessionId: string; generation?: string }
+  /** Executor reports content-free metering to the group owner with an idempotency key. */
+  | { op: 'direct-usage'; shareId: string; memberId: string; guestDeviceId: string;
+      sessionId: string; generation: string; usageId: string; agentKind: RemoteAgentKind; samples: RemoteAgentUsageSample[] }
+  /** Authenticated same-account group owner installs or removes a guest grant on the executor. */
+  | { op: 'delegate'; action: 'grant' | 'revoke' | 'disarm-standby'; shareId: string; memberId: string; guestDeviceId: string;
+      providerId: string; model: string; sessionId: string; generation?: string; cleanupEpoch?: number;
+      linkedShareAgentNet?: true;
+      standby?: { agentKind: RemoteAgentKind; limit: number | null; only?: true };
+      fastPolicy?: Pick<RemoteAgentFastPolicy, 'group' | 'revision' | 'allowFast'> }
   /** Authenticated group owner updates only its own task speed constraints, never model grants. */
   | ({ op: 'fast-policy' } & RemoteAgentFastPolicy)
   | ({ op: 'fork' } & RemoteAgentForkRequest)
+  | { op: 'shared-image'; action: 'start'; requestId: string; providerId: string; model: string;
+      prompt: string; size?: string; aspectRatio?: string; quality?: string; resolution?: string;
+      nativeParameters?: Record<string, unknown>;
+      relay?: string; reshareKey?: string }
+  | { op: 'shared-image'; action: 'read'; requestId: string; offset: number }
+  | { op: 'shared-image'; action: 'release'; requestId: string }
   /** Native image recovery is scoped to the caller's task; never accepts file paths. */
   | { op: 'images'; sessionId: string; relay?: string; action: 'list'; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'read'; imageId: string; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'release'; imageId: string }
   | { op: 'upload'; uploadId: string; index: number; data: string }
-  | { op: 'open'; runId: string; agentKind: RemoteAgentKind; payload: RemoteAgentPayload }
+  | { op: 'open'; runId: string; agentKind: RemoteAgentEngineKind; payload: RemoteAgentPayload }
   | { op: 'call'; runId: string; callId: string; method: RemoteAgentMethod; payload: RemoteAgentPayload }
   /**
    * waitMs：没有新数据时最多挂起多久(缺省 READ_WAIT_MS)。控制端在已有一个长等待在途时，
@@ -169,7 +238,7 @@ export type RemoteAgentRequest =
    * hold：控制端这边还有这个任务的工作在进行、被控端看不到(如 Codex 经执行环境在控制端起的后台进程)，
    * 被控端按有活动处理，不按闲置收回。旧被控端忽略。
    */
-  | { op: 'poll'; runs: Array<{ runId: string; cursor: number; hold?: true }>; waitMs?: number }
+  | { op: 'poll'; runs: Array<{ runId: string; cursor: number; hold?: true; walkApproval?: RemoteAgentWalkApproval }>; waitMs?: number; maxBytes?: number }
   | { op: 'reply'; runId: string; requestId: string; payload: RemoteAgentPayload }
   /** hold: local work has started; protect it with the startup reply before the next poll batch. */
   | { op: 'push'; runId: string; seq: number; frames: RemoteAgentPushFrame[]; hold?: true }
@@ -180,9 +249,12 @@ export type RemoteAgentRequest =
    * 只作用于调用方自己的 relay。旧版组内电脑回 REMOTE_AGENT_INVALID(它从没接过被中转的任务)。
    */
   | { op: 'forget'; relay: string }
+  /** O asks M to purge a direct G→M guest only when M has persisted O's verified delegation. */
+  | { op: 'forget'; directGuest: { shareId: string; memberId: string; guestDeviceId: string;
+      forgetId: string; cleanupEpoch: number } }
   /**
    * 供应商组转分享(组所在电脑 → 分享来的组内电脑，调用方是那台的受邀者)：组所在电脑把自己分享的人
-   * 经组使用这台电脑的请求整体报上来(整体替换调用方上一份)，那台的主人逐人同意。回包是每一项此刻的结果
+   * 经组使用这台电脑的请求整体报上来(整体替换调用方上一份)，那台电脑的拥有者逐人同意。回包是每一项此刻的结果
    * ({@link RemoteAgentReshareResult})。只发给 caps 声明了 reshareConsent 的电脑；支持大名单的电脑另声明
    * reshareBatch，分片在最后一片到达前不会替换审批名单。
    */
@@ -193,7 +265,9 @@ export interface RemoteAgentFastPolicy {
   revision: number;
   allowFast: boolean;
   /** Registration precedes opening the task; omitted for a group policy update. */
-  binding?: { sessionId: string; controllerDeviceId?: string; relay?: string };
+  binding?: { sessionId: string; controllerDeviceId?: string; relay?: string;
+    /** Owner-approved direct guest task. The executor verifies its delegation before binding. */
+    providerShareGuest?: { shareId: string; memberId: string; guestDeviceId: string } };
 }
 
 /** 供应商组为受邀者取的不透明键(组所在电脑按受邀者派生，不含身份信息)；「需要换一台」凭证同一格式。 */
@@ -204,7 +278,7 @@ export const REMOTE_AGENT_RESHARE_BATCH_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
 /**
  * 转分享请求里的一个人：组所在电脑分享的人(按账号，不分设备)。key 是组所在电脑按(分享, 成员)派生的不透明键，
- * 打开中转任务时随载荷带上(reshareKey)；昵称与头像由组所在电脑转述，只用来让那台的主人认出是谁。
+ * 打开中转任务时随载荷带上(reshareKey)；昵称与头像由组所在电脑转述，只用来让那台电脑的拥有者认出是谁。
  */
 export interface RemoteAgentReshareEntry {
   key: string;
@@ -269,36 +343,84 @@ export interface RemoteAgentForkResult {
 }
 
 export interface RemoteAgentCaps {
+  runtimeSelectionReceipt?: true;
+  companyTokenReporting?: true;
+  /** Preserves external-application tools and runtime storage across every relay. */
+  localApplication?: boolean;
+  nativeHistoryTransfer?: boolean;
+  nativeHistoryBackup?: boolean;
+  /** Executor accepts bounded same-account group-owner delegation for a shared guest. */
+  directGuestExecution?: boolean;
+  directGuestStandby?: true;
+  /** Executor verifies Agent-Net executor grants for migrated V1 shares without pinning V2 routes. */
+  linkedShareExecutor?: true;
+  /** Same-account M supports an explicit bounded group routing context. */
+  groupContinuity?: true;
   subscriptionFastPolicy?: true;
+  /** Bounded speed-policy caching; delegated grants can carry the authenticated O policy. */
+  subscriptionFastPolicyCache?: true;
   nativeFork?: boolean;
   imageRecovery?: boolean;
   imageRecoveryRelay?: boolean;
+  sharedImageGeneration?: boolean;
+  /** The image executor recognizes the built-in OpenAI subscription identity. */
+  sharedBuiltinOpenAiImage?: true;
+  /**
+   * This computer can run its plugin-provided engines for a task of another computer of the
+   * same account (`open` with the plugin engine kind). Never declared to shared users.
+   */
+  pluginEngines?: true;
+  /** The host accepts host-tools-only local applications for opted-in plugin engines. */
+  pluginEngineLocalApplication?: true;
   version: number;
   agents: Array<{ kind: RemoteAgentKind; available: boolean }>;
   maxRuns: number;
+  /** Live anonymous admission hint for this authenticated controller, not a reservation. */
+  runCapacityAvailable?: boolean;
   uploadChunkBytes: number;
   maxPayloadBytes: number;
   /** 是否支持 opaque 虚拟工作区；不支持时控制端必须拒绝启动以免泄露真实路径。 */
   virtualWorkspace?: boolean;
   /**
    * 供应商组：能接受同账号组所在电脑中转过来的受邀者任务(打开时带 relay 键就按受邀者隔离运行)。
-   * 不声明的电脑，组所在电脑不给它分受邀者的任务(否则受邀者会拿到主人级权限)。
+   * 不声明的电脑，组所在电脑不给它分受邀者的任务(否则受邀者会拿到用户级权限)。
    */
   guestRelay?: boolean;
   /** Group relays can query the original member's live model grants before dispatch. */
   relayModelAccess?: boolean;
   /**
-   * 供应商组转分享：受邀者(组所在电脑)可以报上它分享的人、由这台的主人逐人同意(op `reshare`)，组转来的受邀者任务
+   * 供应商组转分享：受邀者(组所在电脑)可以报上它分享的人、由这台电脑的拥有者逐人同意(op `reshare`)，组转来的受邀者任务
    * 只在同意过的人上运行。不声明的电脑给不出同意，组所在电脑不把受邀者的任务分给它。
    */
   reshareConsent?: boolean;
   /** 是否支持带 batch 的转分享请求；未声明时只能使用单片旧协议。 */
   reshareBatch?: boolean;
   /**
-   * 这台电脑的主人设置的闲置收回时长(分钟，0 = 不收回)：任务不忙且闲置满这么久，这台就结束它的 Agent 进程
+   * 这台电脑的拥有者设置的闲置收回时长(分钟，0 = 不收回)：任务不忙且闲置满这么久，这台就结束它的 Agent 进程
    * (事件流 `closed` 带 `idleReclaimed`)。旧版电脑不声明，也不收回。
    */
   idleReclaimMinutes?: number;
+  /**
+   * 这台能用任务所在电脑带来的 Cindy 托管 Skill：声明即支持单独的托管 Skill 额度与复用。`digests` 是这台自己的
+   * 托管 Skill(命令名 → 内容指纹)，指纹相同的任务所在电脑只报名字，这台复制自己那份。受邀者只看到 Cindy 内置的。
+   */
+  managedSkills?: { digests: Record<string, string> };
+}
+
+export const REMOTE_AGENT_MAX_MANAGED_SKILLS = 512;
+const MANAGED_SKILL_COMMAND = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+function parseManagedSkillCaps(value: unknown): { managedSkills?: { digests: Record<string, string> } } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const digests = (value as Record<string, unknown>).digests;
+  const out: Record<string, string> = {};
+  if (digests && typeof digests === 'object' && !Array.isArray(digests)) {
+    for (const [command, digest] of Object.entries(digests).slice(0, REMOTE_AGENT_MAX_MANAGED_SKILLS)) {
+      if (MANAGED_SKILL_COMMAND.test(command) && typeof digest === 'string' && SHA256_HEX.test(digest)) out[command] = digest;
+    }
+  }
+  return { managedSkills: { digests: out } };
 }
 
 export interface RemoteAgentReadResult {
@@ -330,7 +452,7 @@ export type RemoteAgentStreamItem =
   | { t: 'cancel'; requestId: string }
   | { t: 'ws'; connId: string; kind: 'open' | 'message' | 'close'; path?: string; data?: string }
   /**
-   * idleReclaimed：被控端按主人设置的时长收回了这个闲置任务(reason 写 `ended`)。新控制端只断开对方的 Agent
+   * idleReclaimed：被控端按用户设置的时长收回了这个闲置任务(reason 写 `ended`)。新控制端只断开对方的 Agent
    * 进程、保留本机部分，下次要它干活时带原来的会话 id 连回；旧控制端不认识这个字段，按 `ended` 静默收起，
    * 下次发消息时重建任务并接回原来的对话。
    */
@@ -356,6 +478,26 @@ function record(value: unknown): Record<string, unknown> {
 
 function id(value: unknown): string {
   if (typeof value !== 'string' || !ID.test(value)) invalid();
+  return value;
+}
+
+function text(value: unknown, max = 4096): string {
+  if (typeof value !== 'string' || !value.length || value.length > max || value.includes('\0')) invalid();
+  return value;
+}
+
+export interface RemoteAgentUsageSample {
+  model: string; turns: number; inputTokens: number; outputTokens: number;
+  cacheReadTokens: number; cacheCreateTokens: number; sdkCostUsd: number;
+}
+
+function providerShareId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)) invalid();
+  return value;
+}
+
+function deviceId(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 128) invalid();
   return value;
 }
 
@@ -441,6 +583,122 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
   switch (v.op) {
     case 'caps':
       return { op: 'caps' };
+    case 'worker-archive':
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
+      if (v.runId === undefined) return { op: 'worker-archive', sessionId: v.sessionId };
+      return { op: 'worker-archive', sessionId: v.sessionId, runId: id(v.runId) };
+    case 'native-history': {
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
+      return { op: 'native-history', sessionId: v.sessionId as string, command: record(v.command) };
+    }
+    case 'direct-locate':
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
+      return { op: 'direct-locate', sessionId: v.sessionId };
+    case 'allocate':
+    case 'standby-prepare': {
+      if (typeof v.model !== 'string' || !v.model || v.model.length > 512 || v.model.includes('\0')) invalid();
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
+      const task = { agentKind: oneOf(v.agentKind, REMOTE_AGENT_KINDS), model: v.model, sessionId: v.sessionId };
+      const linkedShareExecutor = v.linkedShareExecutor === true ? { linkedShareExecutor: true as const } : {};
+      if (v.op === 'standby-prepare') {
+        if (!ID.test(v.sessionId)) invalid();
+        return { op: 'standby-prepare', ...task, ...linkedShareExecutor,
+          ...(v.excludeExecutorDeviceId === undefined ? {} : { excludeExecutorDeviceId: deviceId(v.excludeExecutorDeviceId) }) };
+      }
+      return { op: 'allocate', ...task, ...linkedShareExecutor,
+        ...(v.preferredExecutorDeviceId === undefined ? {} : { preferredExecutorDeviceId: deviceId(v.preferredExecutorDeviceId) }),
+        ...(v.prepareStandby === true ? { prepareStandby: true as const } : {}) };
+    }
+    case 'direct-status':
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)
+        || typeof v.running !== 'boolean') invalid();
+      return { op: 'direct-status', sessionId: v.sessionId, running: v.running };
+    case 'direct-status-batch': {
+      if (!Array.isArray(v.statuses) || !v.statuses.length || v.statuses.length > REMOTE_AGENT_MAX_DIRECT_STATUS_BATCH) invalid();
+      const statuses = v.statuses.map(raw => {
+        const status = record(raw);
+        if (typeof status.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(status.sessionId)
+          || typeof status.running !== 'boolean' || typeof status.generation !== 'string' || !ID.test(status.generation)) invalid();
+        return { sessionId: status.sessionId, running: status.running, generation: status.generation };
+      });
+      if (new Set(statuses.map(status => status.sessionId)).size !== statuses.length) invalid();
+      return { op: 'direct-status-batch', statuses };
+    }
+    case 'standby-admit': {
+      const id = /^[A-Za-z0-9_-]{1,128}$/;
+      if (typeof v.sessionId !== 'string' || !id.test(v.sessionId) || typeof v.sourceSessionId !== 'string'
+        || !id.test(v.sourceSessionId) || v.sourceSessionId === v.sessionId
+        || typeof v.admissionId !== 'string' || !ID.test(v.admissionId)
+        || typeof v.model !== 'string' || !v.model || v.model.length > 512 || v.model.includes('\0')) invalid();
+      return { op: 'standby-admit', sessionId: v.sessionId, sourceSessionId: v.sourceSessionId, admissionId: v.admissionId,
+        agentKind: oneOf(v.agentKind, REMOTE_AGENT_KINDS), model: v.model };
+    }
+    case 'direct-release':
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)
+        || typeof v.generation !== 'string' || !ID.test(v.generation)) invalid();
+      return { op: 'direct-release', sessionId: v.sessionId, generation: v.generation };
+    case 'direct-switch':
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)
+        || (v.generation !== undefined && (typeof v.generation !== 'string' || !ID.test(v.generation)))) invalid();
+      return { op: 'direct-switch', sessionId: v.sessionId,
+        ...(typeof v.generation === 'string' ? { generation: v.generation } : {}) };
+    case 'company-reporting-challenge':
+      return { op: v.op, runId: id(v.runId) };
+    case 'company-reporting-grant':
+      if (typeof v.grant !== 'string' || !v.grant.length || v.grant.length > 8192) invalid();
+      return { op: v.op, runId: id(v.runId), grant: v.grant };
+    case 'direct-usage': {
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)
+        || typeof v.generation !== 'string' || !ID.test(v.generation)
+        || typeof v.usageId !== 'string' || !ID.test(v.usageId)
+        || !Array.isArray(v.samples) || !v.samples.length || v.samples.length > 64) invalid();
+      const samples = v.samples.map((item): RemoteAgentUsageSample => {
+        const sample = record(item);
+        if (typeof sample.model !== 'string' || !sample.model || sample.model.length > 512) invalid();
+        const counters = ['turns', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreateTokens', 'sdkCostUsd'] as const;
+        for (const key of counters) if (typeof sample[key] !== 'number' || !Number.isFinite(sample[key])
+          || (sample[key] as number) < 0 || (sample[key] as number) > 1e15) invalid();
+        return { model: sample.model, turns: sample.turns as number, inputTokens: sample.inputTokens as number,
+          outputTokens: sample.outputTokens as number, cacheReadTokens: sample.cacheReadTokens as number,
+          cacheCreateTokens: sample.cacheCreateTokens as number, sdkCostUsd: sample.sdkCostUsd as number };
+      });
+      return { op: 'direct-usage', shareId: providerShareId(v.shareId), memberId: providerShareId(v.memberId),
+        guestDeviceId: deviceId(v.guestDeviceId), sessionId: v.sessionId, generation: v.generation,
+        usageId: v.usageId, agentKind: oneOf(v.agentKind, REMOTE_AGENT_KINDS), samples };
+    }
+    case 'delegate': {
+      const shareId = providerShareId(v.shareId);
+      const memberId = providerShareId(v.memberId);
+      const guestDeviceId = deviceId(v.guestDeviceId);
+      if (typeof v.providerId !== 'string' || !v.providerId || v.providerId.length > 256 || v.providerId.includes('\0')) invalid();
+      if (typeof v.model !== 'string' || !v.model || v.model.length > 512 || v.model.includes('\0')) invalid();
+      if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
+      if (v.action !== 'revoke' && (typeof v.generation !== 'string' || !ID.test(v.generation))) invalid();
+      if (v.generation !== undefined && (typeof v.generation !== 'string' || !ID.test(v.generation))) invalid();
+      if (v.cleanupEpoch !== undefined) count(v.cleanupEpoch, Number.MAX_SAFE_INTEGER);
+      let fastPolicy: Extract<RemoteAgentRequest, { op: 'delegate' }>['fastPolicy'];
+      if (v.fastPolicy !== undefined) {
+        const p = record(v.fastPolicy);
+        if (typeof p.group !== 'string' || !/^[A-Za-z0-9_.:-]{1,256}$/.test(p.group)
+          || typeof p.allowFast !== 'boolean') invalid();
+        fastPolicy = { group: p.group as string, allowFast: p.allowFast as boolean,
+          revision: count(p.revision, Number.MAX_SAFE_INTEGER) };
+      }
+      let standby: Extract<RemoteAgentRequest, { op: 'delegate' }>['standby'];
+      if (v.standby !== undefined) {
+        const permit = record(v.standby);
+        if (v.action !== 'grant' || (permit.limit !== null && count(permit.limit, 16) < 1)) invalid();
+        standby = { agentKind: oneOf(permit.agentKind, REMOTE_AGENT_KINDS), limit: permit.limit as number | null,
+          ...(permit.only === true ? { only: true as const } : {}) };
+      }
+      if (v.linkedShareAgentNet !== undefined && (v.action !== 'grant' || v.linkedShareAgentNet !== true)) invalid();
+      return { op: 'delegate', action: oneOf(v.action, ['grant', 'revoke', 'disarm-standby'] as const), shareId, memberId, guestDeviceId,
+        providerId: v.providerId, model: v.model, sessionId: v.sessionId,
+        ...(typeof v.generation === 'string' ? { generation: v.generation } : {}),
+        ...(v.cleanupEpoch !== undefined ? { cleanupEpoch: v.cleanupEpoch as number } : {}),
+        ...(v.linkedShareAgentNet === true ? { linkedShareAgentNet: true as const } : {}),
+        ...(fastPolicy ? { fastPolicy } : {}), ...(standby ? { standby } : {}) };
+    }
     case 'fast-policy': {
       if (typeof v.group !== 'string' || !/^[A-Za-z0-9_.:-]{1,256}$/.test(v.group)
         || typeof v.allowFast !== 'boolean') invalid();
@@ -451,18 +709,25 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
         if (b.controllerDeviceId !== undefined && (typeof b.controllerDeviceId !== 'string'
           || !/^[A-Za-z0-9_.-]{1,128}$/.test(b.controllerDeviceId))) invalid();
         if (b.relay !== undefined && (typeof b.relay !== 'string' || !REMOTE_AGENT_RELAY_KEY_PATTERN.test(b.relay))) invalid();
+        let providerShareGuest: { shareId: string; memberId: string; guestDeviceId: string } | undefined;
+        if (b.providerShareGuest !== undefined) {
+          const guest = record(b.providerShareGuest);
+          if (b.controllerDeviceId !== undefined || b.relay !== undefined
+            || typeof guest.shareId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(guest.shareId)
+            || typeof guest.memberId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(guest.memberId)
+            || typeof guest.guestDeviceId !== 'string' || guest.guestDeviceId.length < 1
+            || guest.guestDeviceId.length > 128) invalid();
+          providerShareGuest = { shareId: guest.shareId, memberId: guest.memberId, guestDeviceId: guest.guestDeviceId };
+        }
         binding = { sessionId: b.sessionId as string,
           ...(typeof b.controllerDeviceId === 'string' ? { controllerDeviceId: b.controllerDeviceId } : {}),
-          ...(typeof b.relay === 'string' ? { relay: b.relay } : {}) };
+          ...(typeof b.relay === 'string' ? { relay: b.relay } : {}),
+          ...(providerShareGuest ? { providerShareGuest } : {}) };
       }
       return { op: 'fast-policy', group: v.group as string, allowFast: v.allowFast as boolean,
         revision: count(v.revision, Number.MAX_SAFE_INTEGER), ...(binding ? { binding } : {}) };
     }
     case 'fork': {
-      const text = (value: unknown, max = 4096): string => {
-        if (typeof value !== 'string' || !value.length || value.length > max || value.includes('\0')) invalid();
-        return value as string;
-      };
       const sessionId = (value: unknown): string => {
         const valueText = text(value, 128);
         if (!/^[A-Za-z0-9_-]+$/.test(valueText)) invalid();
@@ -492,6 +757,34 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (result.sourceSessionId === result.newSessionId) invalid();
       return { op: 'fork', ...result };
     }
+    case 'shared-image': {
+      const requestId = id(v.requestId);
+      const action = oneOf(v.action, ['start', 'read', 'release'] as const);
+      if (action === 'release') return { op: 'shared-image', action, requestId };
+      if (action === 'read') {
+        return { op: 'shared-image', action, requestId, offset: count(v.offset, Number.MAX_SAFE_INTEGER) };
+      }
+      const result: Extract<RemoteAgentRequest, { op: 'shared-image'; action: 'start' }> = {
+        op: 'shared-image', action, requestId, providerId: text(v.providerId, 512),
+        model: text(v.model, 512), prompt: text(v.prompt, 32768),
+      };
+      for (const field of ['size', 'aspectRatio', 'quality', 'resolution'] as const) {
+        if (v[field] !== undefined) result[field] = text(v[field], 64);
+      }
+      if (v.nativeParameters !== undefined) {
+        const parameters = record(v.nativeParameters);
+        if (JSON.stringify(parameters).length > 65_536) invalid();
+        result.nativeParameters = parameters;
+      }
+      for (const field of ['relay', 'reshareKey'] as const) {
+        if (v[field] === undefined) continue;
+        const key = text(v[field], 64);
+        if (!REMOTE_AGENT_RELAY_KEY_PATTERN.test(key)) invalid();
+        result[field] = key;
+      }
+      if (result.reshareKey && !result.relay) invalid();
+      return result;
+    }
     case 'images': {
       // Same task-id contract as the open payload, including non-UUID internal tasks.
       const sessionId = v.sessionId;
@@ -515,7 +808,7 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       return {
         op: 'open',
         runId: id(v.runId),
-        agentKind: oneOf(v.agentKind, REMOTE_AGENT_KINDS),
+        agentKind: oneOf(v.agentKind, REMOTE_AGENT_ENGINE_KINDS),
         payload: payload(v.payload),
       };
     case 'call':
@@ -530,7 +823,16 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (!Array.isArray(v.runs) || v.runs.length === 0 || v.runs.length > REMOTE_AGENT_MAX_POLL_RUNS) invalid();
       const runs = v.runs.map((item) => {
         const entry = record(item);
+        let walkApproval: RemoteAgentWalkApproval | undefined;
+        if (entry.walkApproval !== undefined) {
+          const { connId, requestId } = record(entry.walkApproval);
+          if (typeof connId !== 'string' || !CONN_ID.test(connId)
+            || !(typeof requestId === 'number' && Number.isSafeInteger(requestId)
+              || typeof requestId === 'string' && requestId.length <= 128)) invalid();
+          walkApproval = { connId, requestId };
+        }
         return {
+          ...(walkApproval ? { walkApproval } : {}),
           runId: id(entry.runId),
           cursor: count(entry.cursor, Number.MAX_SAFE_INTEGER),
           ...(entry.hold === true ? { hold: true as const } : {}),
@@ -541,6 +843,10 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
         op: 'poll',
         runs,
         ...(v.waitMs !== undefined ? { waitMs: count(v.waitMs, REMOTE_AGENT_READ_WAIT_MS) } : {}),
+        // 超出范围的按范围取，不拒绝整个 poll：拒绝会让任务拉不到事件。
+        ...(v.maxBytes !== undefined ? {
+          maxBytes: Math.min(REMOTE_AGENT_POLL_MAX_BYTES, Math.max(REMOTE_AGENT_POLL_MIN_BYTES, count(v.maxBytes, Number.MAX_SAFE_INTEGER))),
+        } : {}),
       };
     }
     case 'reply':
@@ -558,6 +864,15 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
         reason: oneOf(v.reason, REMOTE_AGENT_TEARDOWN_REASONS),
       };
     case 'forget':
+      if (v.directGuest !== undefined) {
+        if (v.relay !== undefined) invalid();
+        const guest = record(v.directGuest);
+        return { op: 'forget', directGuest: {
+          shareId: providerShareId(guest.shareId), memberId: providerShareId(guest.memberId),
+          guestDeviceId: deviceId(guest.guestDeviceId), forgetId: id(guest.forgetId),
+          cleanupEpoch: count(guest.cleanupEpoch, Number.MAX_SAFE_INTEGER),
+        } };
+      }
       if (typeof v.relay !== 'string' || !REMOTE_AGENT_RELAY_KEY_PATTERN.test(v.relay)) invalid();
       return { op: 'forget', relay: v.relay };
     case 'reshare': {
@@ -623,6 +938,19 @@ export function isRemoteAgentReadInvoke(channel: string, args: unknown[] | undef
   return !!request && typeof request === 'object' && (request as { op?: unknown }).op === 'poll';
 }
 
+/**
+ * 远程 Agent poll 是长轮询：没有新数据时被控端会刻意挂起至多 waitMs。返回这次调用
+ * 预期的挂起上限(非 poll 为 0)，只供诊断把它从「慢」的判定里扣除，不改超时与重试。
+ */
+export function remoteAgentInvokeHoldMs(channel: string, args: unknown[] | undefined): number {
+  if (!isRemoteAgentReadInvoke(channel, args)) return 0;
+  const waitMs = (args![0] as { waitMs?: unknown }).waitMs;
+  if (waitMs === undefined) return REMOTE_AGENT_READ_WAIT_MS;
+  return Number.isSafeInteger(waitMs) && (waitMs as number) >= 0
+    ? Math.min(waitMs as number, REMOTE_AGENT_READ_WAIT_MS)
+    : 0;
+}
+
 // ─── 控制端解析被控端回包(对端可能是不同版本，按最小合同防御)───────────────
 
 /** 控制端接受的单次 read 数据上限：高于本版本的 READ_MAX_BYTES，给新版被控端留余量。 */
@@ -655,16 +983,30 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
       })
     : [];
   const caps = {
+    ...(v.runtimeSelectionReceipt === true ? { runtimeSelectionReceipt: true as const } : {}),
+    ...(v.companyTokenReporting === true ? { companyTokenReporting: true as const } : {}),
     version: count(v.version, 1_000),
     agents,
     maxRuns: count(v.maxRuns, 1_000),
+    ...(typeof v.runCapacityAvailable === 'boolean' ? { runCapacityAvailable: v.runCapacityAvailable } : {}),
     uploadChunkBytes: count(v.uploadChunkBytes, REMOTE_AGENT_UPLOAD_CHUNK_BYTES),
     maxPayloadBytes: count(v.maxPayloadBytes, Number.MAX_SAFE_INTEGER),
     ...(v.virtualWorkspace === true ? { virtualWorkspace: true } : {}),
+    ...(v.localApplication === true ? { localApplication: true } : {}),
     ...(v.nativeFork === true ? { nativeFork: true } : {}),
+    ...(v.nativeHistoryTransfer === true ? { nativeHistoryTransfer: true } : {}),
+    ...(v.nativeHistoryBackup === true ? { nativeHistoryBackup: true } : {}),
     ...(v.imageRecovery === true ? { imageRecovery: true } : {}),
     ...(v.imageRecoveryRelay === true ? { imageRecoveryRelay: true } : {}),
+    ...(v.sharedImageGeneration === true ? { sharedImageGeneration: true } : {}),
+    ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
+    ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
+    ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
+    ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),
+    ...(v.directGuestStandby === true ? { directGuestStandby: true as const } : {}),
+    ...(v.linkedShareExecutor === true ? { linkedShareExecutor: true as const } : {}),
+    ...(v.groupContinuity === true ? { groupContinuity: true as const } : {}),
     ...(v.relayModelAccess === true ? { relayModelAccess: true } : {}),
     ...(v.reshareConsent === true ? { reshareConsent: true } : {}),
     ...(v.reshareBatch === true ? { reshareBatch: true } : {}),
@@ -673,6 +1015,8 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
       && (v.idleReclaimMinutes as number) <= REMOTE_AGENT_IDLE_RECLAIM_MAX_MINUTES
       ? { idleReclaimMinutes: v.idleReclaimMinutes as number } : {}),
     ...(v.subscriptionFastPolicy === true ? { subscriptionFastPolicy: true as const } : {}),
+    ...(v.subscriptionFastPolicyCache === true ? { subscriptionFastPolicyCache: true as const } : {}),
+    ...parseManagedSkillCaps(v.managedSkills),
   };
   if (caps.version < 1 || caps.maxRuns < 1 || caps.uploadChunkBytes < 1) invalid();
   return caps;

@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock("lucide-react-native", () => ({ ListChecks: () => null }));
 import ts from 'typescript';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { buildMobileHomePresentation, type MobileHomeSessionLike } from '@/session/mobileHome';
-import { buildHomeScopeMenuItems, buildHomeScopePullDownActions } from '@/session/homeChromeMenus';
+import { buildHomeScopeMenuItems } from '@/session/homeChromeMenus';
 import { splitSharedHomeGroup } from '@/session/sharedHomeGroup';
 
 const peer = sharedTaskHostPeer('shared', 'host');
@@ -18,7 +20,7 @@ function session(id: string, deviceId: string, name: string): MobileHomeSessionL
 }
 
 describe('shared tasks in the mobile Home', () => {
-  // #7237 / unit: real Home and native scope-menu projections; existing shared
+  // #7237 / unit: real Home scope projection; existing shared
   // filtering coverage had only one named computer, missing duplicate fallbacks.
   it('distinguishes two unnamed computer scopes while preserving selection IDs', () => {
     const home = buildMobileHomePresentation({ selectedDeviceId: 'host-b', devices: [
@@ -29,7 +31,6 @@ describe('shared tasks in the mobile Home', () => {
     expect(scopes.find(item => item.deviceId === 'host-a')?.label).toMatch(/ \(1\)$/);
     expect(scopes.find(item => item.deviceId === 'host-b')?.label).toMatch(/ \(2\)$/);
     expect(scopes.find(item => item.selected)?.deviceId).toBe('host-b');
-    expect(buildHomeScopePullDownActions(scopes, 'All').map(item => item.title)).toEqual(scopes.map(item => item.label));
   });
 
   it.each([undefined, peer])('keeps shared rows but excludes task peers from device scopes (selection %s)', (selectedDeviceId) => {
@@ -43,7 +44,6 @@ describe('shared tasks in the mobile Home', () => {
     expect((home.chats.find(item => item.session.id === 'joined')?.session as MobileHomeSessionLike).deviceLinkDeviceId).toBe(peer);
     expect(home.deviceFilters.map(item => item.deviceId)).toEqual([null, 'desktop']);
     expect(buildHomeScopeMenuItems(home.deviceFilters, 'All').map(item => item.label)).toEqual(['✓ All', 'My computer']);
-    expect(buildHomeScopePullDownActions(home.deviceFilters, 'All').map(item => item.title)).toEqual(['All', 'My computer']);
   });
 
   it('offers only All when the account has joined tasks but no browsable computer', () => {
@@ -52,7 +52,6 @@ describe('shared tasks in the mobile Home', () => {
     expect(home.deviceFilters.map(item => item.deviceId)).toEqual([null]);
     expect(home.primaryDevice).toBeNull();
     expect(buildHomeScopeMenuItems(home.deviceFilters, 'All')).toHaveLength(1);
-    expect(buildHomeScopePullDownActions(home.deviceFilters, 'All')).toHaveLength(1);
   });
 
   it('retains real device selection even when its ID resembles a shared peer prefix', () => {
@@ -97,12 +96,14 @@ describe('shared Home group', () => {
     expect(split([], [{ ...own, source: null }]).rows).toHaveLength(1);
   });
 
-  it('moves pinned and project shared tasks into the same group', () => {
-    const result = split([
+  it.each([false, true])('lists each shared task once, including pinned tasks (inboxMode=%s)', inboxMode => {
+    const sessions = [
       { ...session('joined', peer, 'Joined'), pinnedAt: '2026-09-21T00:00:00.000Z' },
       { ...session('owner-task', 'desktop', 'My share'), workspaceKind: 'project', workingDir: '/repo' },
       { ...session('normal', 'desktop', 'Normal'), workspaceKind: 'project', workingDir: '/repo' },
-    ]);
+    ];
+    const home = buildMobileHomePresentation({ sessions, inboxMode });
+    const result = splitSharedHomeGroup(home, [own], { sessions, searchQuery: '', statusFilter: 'active' });
     expect(result.rows).toHaveLength(2);
     expect(result.home.pinned).toEqual([]);
     expect(result.home.projects[0].sessions.map(item => item.session.id)).toEqual(['normal']);
@@ -162,7 +163,10 @@ describe('shared role accessibility', () => {
     }
     visit(tree);
     if (!initializer) throw new Error('Missing production row accessibility title');
-    const project = new Function('sharedRole', 'item', 't', 'return (' + initializer.getText(tree) + ');');
-    expect(project(sharedRole, { title: 'Task' }, (key: string) => key)).toBe(sharedRole === 'owned' ? 'Task, sharedTask.roleHost' : 'Task');
+    const project = new Function('sharedRole', 'item', 'pluginName', 't', 'return (' + initializer.getText(tree) + ');');
+    const title = sharedRole === 'owned' ? 'Task, sharedTask.roleHost' : 'Task';
+    expect(project(sharedRole, { title: 'Task' }, undefined, (key: string) => key)).toBe(title);
+    expect(project(sharedRole, { title: 'Task' }, 'Checks', (key: string) => key))
+      .toBe(sharedRole === 'owned' ? 'Task, Checks, sharedTask.roleHost' : 'Task, Checks');
   });
 });

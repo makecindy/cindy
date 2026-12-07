@@ -88,6 +88,14 @@ function routableModels(provider: ProviderView, kind: AgentKind): CatalogModel[]
   );
 }
 
+/** Do not expose route URLs, auth or the whole provider config through model discovery. */
+function modelDetails(model: CatalogModel): NonNullable<OrcaWorkerProviderSnapshot['modelDetailsByModel']>[string] {
+  const { description, contextWindow, efforts, defaultEffort, effortsUnknown, supportsFastMode,
+    supportsUltrafastMode, supportsToolCalls, cost, currency, costDiscount, displayPricing } = model;
+  return { description, contextWindow, efforts, defaultEffort, effortsUnknown, supportsFastMode,
+    supportsUltrafastMode, supportsToolCalls, cost, currency, costDiscount, displayPricing };
+}
+
 /** 那台电脑上某种 Agent 可选的模型(各来源去重，按来源顺序)。 */
 function deviceRoutableModels(views: ProviderView[], agent: AgentKind): CatalogModel[] {
   const seen = new Set<string>();
@@ -100,7 +108,7 @@ function deviceRoutableModels(views: ProviderView[], agent: AgentKind): CatalogM
 export function deviceAvailableModels(views: ProviderView[], agent: AgentKind): Array<{
   id: string;
   label: string;
-  providers: Array<{ id: string; name: string }>;
+  providers: Array<{ id: string; name: string; access?: OrcaWorkerProviderSnapshot['access']; modelDetails?: ReturnType<typeof modelDetails> }>;
   defaultProviderId: string | null;
 }> {
   const providers = connectedProvidersForAgent(views, agent);
@@ -109,9 +117,23 @@ export function deviceAvailableModels(views: ProviderView[], agent: AgentKind): 
     label: model.name || model.id,
     providers: providers
       .filter((provider) => routableModels(provider, agent).some((entry) => entry.id === model.id))
-      .map((provider) => ({ id: provider.id, name: provider.name })),
+      .map((provider) => ({ id: provider.id, name: provider.name,
+        access: provider.access,
+        modelDetails: modelDetails(routableModels(provider, agent).find((entry) => entry.id === model.id)!),
+      })),
     defaultProviderId: effectiveSourceIdForModel(views, null, model.id, agent),
   }));
+}
+
+export function deviceAvailableModelCatalog(
+  views: ProviderView[],
+  available: readonly AgentKind[],
+  agent?: AgentKind,
+) {
+  return Object.fromEntries((agent ? [agent] : available).map(kind => [
+    kind === 'claude-code' ? 'claude_code' : kind,
+    available.includes(kind) ? deviceAvailableModels(views, kind) : [],
+  ]));
 }
 
 /**
@@ -127,13 +149,16 @@ export function localAvailableModels(
 ): Array<{
   id: string;
   label: string;
-  providers: Array<{ id: string; name: string }>;
+  providers: Array<{ id: string; name: string; access?: OrcaWorkerProviderSnapshot['access']; modelDetails?: ReturnType<typeof modelDetails> }>;
   defaultProviderId: string | null;
 }> {
   return availableModels.flatMap((m) => {
     const modelProviders = providers
       .filter((provider) => provider.models.includes(m.id))
-      .map((provider) => ({ id: provider.id, name: provider.name }));
+      .map((provider) => ({ id: provider.id, name: provider.name,
+        ...(provider.access ? { access: provider.access } : {}),
+        ...(provider.modelDetailsByModel?.[m.id] ? { modelDetails: provider.modelDetailsByModel[m.id] } : {}),
+      }));
     return modelProviders.length === 0 ? [] : [{
       id: m.id,
       label: m.displayName,
@@ -164,7 +189,34 @@ export async function readOrcaWorkerProviderRoutingContext(deps: {
     },
   });
   const catalog = postClaimCatalog ?? deps.getCatalog();
-  const modelRegistry = catalog.modelRegistry;
+  return buildLocalProviderRoutingContext(views, catalog.modelRegistry);
+}
+
+/**
+ * Fast snapshot-only provider routing reader for hot session-opening admission.
+ * Never spawns CLI auth probes (`claude auth status`) or awaits network/pool
+ * refreshes; callers fall back to `readOrcaWorkerProviderRoutingContext` when
+ * the snapshot cannot admit the requested selection (e.g. cold first claim).
+ */
+export async function readOrcaWorkerProviderRoutingContextSnapshot(deps: {
+  providerService: ProviderService;
+  getCatalog: () => Catalog;
+}): Promise<OrcaWorkerProviderRoutingContext> {
+  let snapshotCatalog: Catalog | undefined;
+  const views = await deps.providerService.listProviders({
+    allowSideEffects: false,
+    snapshotOnly: true,
+    getCatalog: () => {
+      snapshotCatalog = deps.getCatalog();
+      return snapshotCatalog;
+    },
+  });
+  const catalog = snapshotCatalog ?? deps.getCatalog();
+  return buildLocalProviderRoutingContext(views, catalog.modelRegistry);
+}
+
+/** Both launchers project admission from their current provider views identically. */
+export function buildLocalProviderRoutingContext(views: ProviderView[], modelRegistry?: Catalog['modelRegistry']): OrcaWorkerProviderRoutingContext {
 
   // Keep the route policy aligned with modelList.ts: disabled/non-chat capability entries do not
   // enter a new worker route, while the model registry identity remains provider-specific.
@@ -191,6 +243,8 @@ export async function readOrcaWorkerProviderRoutingContext(deps: {
         name: provider.name,
         models: models.map((model) => model.id),
         registryIdentityByModel,
+        access: provider.access,
+        modelDetailsByModel: Object.fromEntries(models.map((model) => [model.id, modelDetails(model)])),
         fastModels: models.filter((model) => model.supportsFastMode).map((model) => model.id),
         ultrafastModels: models.filter((model) => agent === 'codex' && model.supportsUltrafastMode).map((model) => model.id),
         effortMetaByModel: Object.fromEntries(

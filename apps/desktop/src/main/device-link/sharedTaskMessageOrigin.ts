@@ -1,10 +1,10 @@
 import { readMessageSourceGroup } from '@cindy/maker-shared/message-source';
 import { queueItemVisibleText } from '@cindy/maker-shared/queue';
-import { projectMcpAppContent } from '@cindy/maker-shared/mcp-apps';
+import { projectMcpAppHistory } from '../mcp-apps/history.js';
 
 const HOOK_SCHEDULE_ID_PREFIX = 'hook:';
 
-const GUEST_HIDDEN_META_KEYS = ['autoReviewUserText', 'botTaskCoordinationInput', 'agentFacingWireContent', 'sourceDevice', 'sourcePlugin', 'sourceGroup'] as const;
+const GUEST_HIDDEN_META_KEYS = ['autoReviewUserText', 'botTaskCoordinationInput', 'agentFacingWireContent', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute'] as const;
 
 function redactOriginForSharedGuest(origin: Record<string, unknown>): Record<string, unknown> | null {
   if (origin.kind === 'session') return { kind: 'session' };
@@ -18,9 +18,10 @@ function redactOriginForSharedGuest(origin: Record<string, unknown>): Record<str
     }
     return Object.keys(origin).some((key) => key !== 'kind') ? { kind: 'scheduler' } : null;
   }
-  if (origin.kind === 'orca' && 'senderSessionId' in origin) {
+  if (origin.kind === 'orca' && ('senderSessionId' in origin || 'senderMessageClientId' in origin)) {
     const orcaRest = { ...origin };
     delete orcaRest.senderSessionId;
+    delete orcaRest.senderMessageClientId;
     return orcaRest;
   }
   return null;
@@ -58,9 +59,20 @@ export function redactMessageRowForSharedGuest<T>(message: T): T {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return message;
   const record = message as Record<string, unknown>;
   let agentMeta = redactMessageOriginForSharedGuest(record.agentMeta);
-  const content = projectMcpAppContent(record.content,
+  let content = projectMcpAppHistory(record.content,
     !!record.agentMeta && typeof record.agentMeta === 'object' &&
     (record.agentMeta as Record<string, unknown>).mcpApp === true);
+  if (record.role === 'agent_switch') {
+    const serialized = typeof content === 'string';
+    let parsed: unknown = content;
+    if (serialized) {
+      try { parsed = JSON.parse(content as string); } catch { parsed = null; }
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'attribution' in parsed) {
+      const { attribution: _privateAttribution, ...visible } = parsed as Record<string, unknown>;
+      content = serialized ? JSON.stringify(visible) : visible;
+    }
+  }
   // Preserve independent reply visibility without disclosing source identity
   // or sealing unrelated prose in the canonical model turn.
   if (record.role === 'assistant' && readMessageSourceGroup(record.agentMeta)) {
@@ -70,12 +82,27 @@ export function redactMessageRowForSharedGuest<T>(message: T): T {
     ? message : ({ ...record, agentMeta, content } as T);
 }
 
+/** Orca 队列条目的访客可见正文：优先 origin.displayText（已去 worker_id），回退解析 {orcaSource,content} 信封。 */
+function orcaGuestVisibleText(entry: Record<string, unknown>, origin: Record<string, unknown>): string {
+  if (typeof origin.displayText === 'string') return origin.displayText;
+  const persisted = typeof entry.persistedContent === 'string' ? entry.persistedContent : '';
+  if (persisted) {
+    try {
+      const content = (JSON.parse(persisted) as { content?: unknown })?.content;
+      if (typeof content === 'string') return content;
+    } catch { /* persisted 本身就是可见正文 */ }
+    return persisted;
+  }
+  return typeof entry.text === 'string' ? entry.text : '';
+}
+
 /**
  * 排队条目的访客视图。任务来源条目里，发给 Agent 的 `text` 与 `origin.displayText`
  * 可能带来源身份，访客只能拿到落库可见正文（`persistedContent`，带附件时是
  * `{text, images, files}` 信封里的 text）；来源降级为不带 id / 标题 / 伙伴的任务来源。
  * 自动化来源只保留 kind（Hook 渠道只保留 `hook:` 前缀），`text` 换成可见正文；Orca 来源
- * 去掉发送方任务 id；房主的设备 / 插件来源不下发。
+ * 去掉发送方任务 id，`text` 也换成可见正文（批次 agent text 含 worker_id，不下发）；
+ * 房主的设备 / 插件来源不下发。
  * 无需改动时返回原引用。
  */
 export function redactQueueItemForSharedGuest<T>(item: T): T {
@@ -110,6 +137,13 @@ export function redactQueueItemForSharedGuest<T>(item: T): T {
       return { ...entry, text: visible, ...(redactedOrigin ? { origin: redactedOrigin } : {}) } as T;
     }
   }
+  if (typed.kind === 'orca') {
+    // Orca 的 text 是发给 Agent 的原文（批次保留 worker_id 供 Lead 路由）；访客只拿可见正文。
+    const visible = orcaGuestVisibleText(entry, typed);
+    if (visible !== entry.text || redactedOrigin) {
+      return { ...entry, text: visible, ...(redactedOrigin ? { origin: redactedOrigin } : {}) } as T;
+    }
+  }
   if (redactedOrigin) return { ...entry, origin: redactedOrigin } as T;
   return (entry === original ? item : entry) as T;
 }
@@ -122,8 +156,9 @@ export function redactQueueItemForSharedGuest<T>(item: T): T {
 export function redactInputProjectionForSharedGuest<T>(projection: T): T {
   if (!projection || typeof projection !== 'object' || Array.isArray(projection)) return projection;
   const record = projection as Record<string, unknown>;
-  let changed = false;
+  let changed = 'unsentInputs' in record;
   const next: Record<string, unknown> = { ...record };
+  delete next.unsentInputs;
   if (Array.isArray(record.pendingQueue)) {
     const pendingQueue = record.pendingQueue.map((item: unknown) =>
       redactQueueItemForSharedGuest(item),
@@ -145,9 +180,42 @@ export function redactInputProjectionForSharedGuest<T>(projection: T): T {
   return changed ? (next as T) : projection;
 }
 
+/** Strip private session-level provenance (originating task / remote Orca Lead / smart routing / route history) for shared-task guests. */
+export function redactSessionRowForSharedGuest<T>(session: T): T {
+  if (!session || typeof session !== 'object' || Array.isArray(session)) return session;
+  const record = session as Record<string, unknown>;
+  const hasOrigin = record.createdBySession != null;
+  const hasOrcaLead = record.orcaRemoteLead != null;
+  const hasModelGroupBinding = 'modelGroupBinding' in record;
+  const hasLastRouteChange = 'runtimeLastRouteChange' in record;
+  if (!hasOrigin && !hasOrcaLead && !hasModelGroupBinding && !hasLastRouteChange) return session;
+  const next: Record<string, unknown> = { ...record };
+  if (hasOrigin) next.createdBySession = null;
+  if (hasOrcaLead) next.orcaRemoteLead = null;
+  if (hasModelGroupBinding) delete next.modelGroupBinding;
+  if (hasLastRouteChange) delete next.runtimeLastRouteChange;
+  return next as T;
+}
+
 /** 推往共享任务访客的单帧 payload：按 channel 套用对应的来源脱敏。 */
 export function redactSharedGuestPush(channel: string, payload: unknown): unknown {
   if (channel === 'maker:input:projection') return redactInputProjectionForSharedGuest(payload);
+  if (channel === 'local-db:sessions:created' && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if ('session' in record) {
+      const redacted = redactSessionRowForSharedGuest(record.session);
+      return redacted === record.session ? payload : { ...record, session: redacted };
+    }
+    return redactSessionRowForSharedGuest(payload);
+  }
+  if (channel === 'local-db:sessions:patched' && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if ('patch' in record) {
+      const redacted = redactSessionRowForSharedGuest(record.patch);
+      return redacted === record.patch ? payload : { ...record, patch: redacted };
+    }
+    return payload;
+  }
   if (
     channel !== 'local-db:messages:created' ||
     !payload ||

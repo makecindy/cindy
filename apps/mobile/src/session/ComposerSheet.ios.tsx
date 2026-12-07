@@ -1,5 +1,5 @@
 import { iconSize } from '@/theme';
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Host } from "@expo/ui";
 import {
   BottomSheet,
@@ -15,6 +15,7 @@ import {
   Text,
   VStack,
   ZStack,
+  Overlay,
 } from "@expo/ui/swift-ui";
 import {
   accessibilityLabel,
@@ -32,6 +33,7 @@ import {
   font,
   foregroundStyle,
   frame,
+  id,
   padding,
   presentationDetents,
   interactiveDismissDisabled,
@@ -45,21 +47,27 @@ import { ScrollView as RNScrollView, View, useWindowDimensions } from "react-nat
 import { useTheme } from "@/theme";
 import type { ComposerSheetProps } from "./ComposerSheet";
 import { CompanionNativeContent } from "./CompanionNativeContent.ios";
+import {
+  NATIVE_SHEET_DISMISS_FALLBACK_MS,
+  useNativeSheetPresentation,
+} from "./nativeModalPresentation";
 
 /** One native presentation; secondary pages replace content without a second backdrop. */
 export function ComposerSheet({
   visible,
   onClose,
-  onClosed,
+  onClosed: onClosedProp,
   title,
   onBack,
   backDisabled = false,
   backLabel,
+  headerTrailing,
   children,
   aboveContent,
   aboveContentTitle,
   footer,
   testID,
+  initialSnap,
   nativeContent,
   contentScrolls,
   nativeList,
@@ -67,17 +75,49 @@ export function ComposerSheet({
   nativeHeader,
   nativeRoot,
   preventDismiss = false,
+  largeOnly: largeOnlyRequested = false,
+  nativeContentModifiers,
+  nativeContentOverlay,
 }: ComposerSheetProps) {
   const { mode, colors } = useTheme();
   const { t } = useTranslation();
   const { width, height } = useWindowDimensions();
   const [sheetWidth, setSheetWidth] = useState(0);
+  // Keep SwiftUI content mounted only while presented or playing the UIKit dismiss transition.
+  // Once dismissed (onDismiss or fallback timeout), unmount the Form/RNHostView tree so hidden
+  // sheets cost nothing while the parent streams tokens or handles typing.
+  const [contentMounted, setContentMounted] = useState(visible);
+  if (visible && !contentMounted) setContentMounted(true);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  useEffect(() => {
+    if (visible || !contentMounted) return;
+    const timer = setTimeout(() => {
+      if (!visibleRef.current) setContentMounted(false);
+    }, NATIVE_SHEET_DISMISS_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [visible, contentMounted]);
+  const presentation = useNativeSheetPresentation({
+    kind: 'composer-sheet',
+    name: testID,
+    visible,
+    awaitDismiss: true,
+  });
+  const onClosed = useCallback(() => {
+    presentation.markDismissed();
+    if (!visibleRef.current) setContentMounted(false);
+    onClosedProp?.();
+  }, [onClosedProp, presentation]);
   // UIKit disables the medium detent in compact-height landscape. Never bind
   // selection to an unavailable detent, including after rotating an open sheet.
   const landscape = width > height;
+  // The hosted RN tree keeps its first detent's layout, so a pinned footer is pushed below a
+  // medium sheet or under the home indicator after resizing. Such sheets always open large.
+  const largeOnly = landscape || largeOnlyRequested || (!!contentScrolls && !!footer);
   const editModeModifiers = nativeEditMode === undefined
     ? []
     : [environment('editMode', nativeEditMode ? 'active' : 'inactive')];
+  const renderContent = visible || contentMounted;
   return (
     <Host
       colorScheme={mode}
@@ -88,13 +128,17 @@ export function ComposerSheet({
       <BottomSheet
         isPresented={visible}
         onIsPresentedChange={(open) => {
-          if (!open && visible) onClose();
+          if (!open && visible) {
+            presentation.markCloseRequested();
+            onClose();
+          }
         }}
         onDismiss={onClosed}
       >
+        {renderContent ? (
         <Group
           modifiers={[
-            presentationDetents(landscape ? ["large"] : ["medium", "large"], { selection: landscape ? "large" : "medium" }),
+            presentationDetents(largeOnly ? ["large"] : ["medium", "large"], { selection: largeOnly || initialSnap === "full" ? "large" : "medium" }),
             presentationDragIndicator("visible"),
             interactiveDismissDisabled(preventDismiss),
           ]}
@@ -121,7 +165,7 @@ export function ComposerSheet({
               <Spacer />
               <Text modifiers={[font({ textStyle: "headline" })]}>{title}</Text>
               <Spacer />
-              {onBack ? <Spacer modifiers={[frame({ width: 44 })]} /> : null}
+              {headerTrailing ?? (onBack ? <Spacer modifiers={[frame({ width: 44 })]} /> : null)}
             </HStack> : null}
             {!nativeRoot && nativeHeader}
             {aboveContent && aboveContentTitle ? (
@@ -161,7 +205,15 @@ export function ComposerSheet({
                   {nativeRoot.header}
                   <Form
                     testID={testID ? `${testID}.list` : undefined}
-                    modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden")]}
+                    initialScrollTargetId={nativeRoot.initialScrollTargetId}
+                    modifiers={[
+                      ...editModeModifiers,
+                      containerRelativeFrame({ axes: 'horizontal' }),
+                      scrollContentBackground("hidden"),
+                      scrollDismissesKeyboard("interactively"),
+                      ...((nativeRoot.scrollModifiers ?? []) as never[]),
+                      ...(nativeRoot.scrollResetKey ? [id(nativeRoot.scrollResetKey)] : []),
+                    ]}
                   >
                     {nativeRoot.content}
                   </Form>
@@ -176,7 +228,7 @@ export function ComposerSheet({
                     {nativeHeader}
                     <Form
                       testID={testID}
-                      modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden")]}
+                      modifiers={[...editModeModifiers, containerRelativeFrame({ axes: 'horizontal' }), scrollContentBackground("hidden"), scrollDismissesKeyboard("interactively")]}
                     >
                       {children}
                     </Form>
@@ -193,16 +245,26 @@ export function ComposerSheet({
               ]}>
                 {children}
               </List>
-            ) : nativeContent ? (
-              <Form testID={testID} modifiers={[
-                ...editModeModifiers,
-                containerRelativeFrame({ axes: 'horizontal' }),
-                scrollContentBackground("hidden"),
-                ...(aboveContent ? [padding({ top: -12 })] : []),
-              ]}>
-                {children}
-              </Form>
-            ) : contentScrolls ? (
+            ) : nativeContent ? (() => {
+              const form = (
+                <Form testID={testID} modifiers={[
+                  ...editModeModifiers,
+                  containerRelativeFrame({ axes: 'horizontal' }),
+                  scrollContentBackground("hidden"),
+                  scrollDismissesKeyboard("interactively"),
+                  ...(aboveContent ? [padding({ top: -12 })] : []),
+                  ...((nativeContentModifiers ?? []) as never[]),
+                ]}>
+                  {children}
+                </Form>
+              );
+              return nativeContentOverlay ? (
+                <Overlay alignment="bottom">
+                  {form}
+                  <Overlay.Content>{nativeContentOverlay}</Overlay.Content>
+                </Overlay>
+              ) : form;
+            })() : contentScrolls ? (
               <RNHostView>
                 <View style={{ flex: 1 }} testID={testID}>
                   <RNScrollView
@@ -246,6 +308,7 @@ export function ComposerSheet({
             ) : null}
           </VStack>
         </Group>
+        ) : null}
       </BottomSheet>
     </Host>
   );

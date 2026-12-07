@@ -40,25 +40,79 @@ describe('normalizeConfig(单插件配置清洗)', () => {
         model: '',
         effort: 'unknown',
         fastMode: 'yes',
-        permissionMode: 'bypassPermissions',
+        permissionMode: 'unknown',
         workingDir: 42,
       }),
     ).toEqual({});
   });
 
-  it('保留普通任务的 ask 和旧 plan 配置，拒绝完全访问', () => {
+  it('保留用户选择的完全访问与旧权限配置，不自动改变权限', () => {
     expect(__testing.normalizeConfig({ permissionMode: 'plan' })).toEqual({
       permissionMode: 'plan',
     });
     expect(__testing.normalizeConfig({ permissionMode: 'auto' })).toEqual({
       permissionMode: 'auto',
     });
-    expect(__testing.normalizeConfig({ permissionMode: 'bypassPermissions' })).toEqual({});
+    expect(__testing.normalizeConfig({ permissionMode: 'bypassPermissions' })).toEqual({ permissionMode: 'bypassPermissions' });
     expect(__testing.normalizeConfig({ permissionMode: 'ask' })).toEqual({ permissionMode: 'ask' });
   });
 
-  it('Pi 是合法的代办 agent', () => {
+  it('Pi 与插件引擎 acp 是合法的代办 agent，且 acp 只接受 acp-plugin: 来源与 fastMode=false', () => {
     expect(__testing.normalizeConfig({ agentKind: 'pi' })).toEqual({ agentKind: 'pi' });
+    expect(__testing.normalizeConfig({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      fastMode: false,
+    })).toEqual({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      fastMode: false,
+    });
+    expect(__testing.normalizeConfig({
+      agentKind: 'acp',
+      providerId: 'openai',
+      model: 'gemini-4-neon',
+      fastMode: true,
+    })).toEqual({
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+    });
+  });
+
+  // 规则(2026-11-29):智能路由此刻预览到插件引擎(acp)时，落盘配置仍保留 modelGroup，
+  // 下次打开设置与新建插件任务仍按路由本身生效。tier: unit。
+  it('插件引擎(acp)兜底与智能路由 modelGroup 一同保留', () => {
+    expect(__testing.normalizeConfig({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      fastMode: false,
+      modelGroup: 'dashen',
+    })).toEqual({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      fastMode: false,
+      modelGroup: 'dashen',
+    });
+  });
+
+  // 规则(2026-11-16):运行位置只随完整模型组合保存;单独的位置或 'local' 不能让
+  // 之后的解析把本机同名供应商当成远程来源。tier: unit。
+  it('运行位置只随完整模型组合保留', () => {
+    const choice = { agentKind: 'codex', providerId: 'anthropic', model: 'm' } as const;
+    expect(__testing.normalizeConfig({ ...choice, agentDeviceId: 'share:abc' }))
+      .toEqual({ ...choice, agentDeviceId: 'share:abc' });
+    expect(__testing.normalizeConfig({ ...choice, agentDeviceId: null }))
+      .toEqual({ ...choice, agentDeviceId: null });
+    expect(__testing.normalizeConfig({ model: 'm', agentDeviceId: 'device-1' })).toEqual({ model: 'm' });
+    expect(__testing.normalizeConfig({ ...choice, agentDeviceId: 'local' })).toEqual(choice);
   });
 
   it('非对象入参 → 空配置', () => {
@@ -117,13 +171,13 @@ describe('validating user task preferences before saving', () => {
     setPluginTaskConfigValidator(validate);
     await expect(validatePluginTaskConfig({ agentKind: 'codex', model: 'selected', providerId: 'removed' }))
       .rejects.toThrow('修复连接');
-    await expect(validatePluginTaskConfig({ permissionMode: 'bypassPermissions' })).rejects.toThrow('permissionMode');
+    await expect(validatePluginTaskConfig({ permissionMode: 'unknown' })).rejects.toThrow('permissionMode');
     expect(validate).toHaveBeenCalledOnce();
   });
   it('lets the user clear a broken model without losing independent permissions or directory', async () => {
     const validate = vi.fn(async () => { throw new Error('model unavailable'); });
     setPluginTaskConfigValidator(validate);
-    await expect(validatePluginTaskConfig({ permissionMode: 'auto', workingDir: '/user-selected' })).resolves.toBeUndefined();
+    await expect(validatePluginTaskConfig({ permissionMode: 'bypassPermissions', workingDir: '/user-selected' })).resolves.toBeUndefined();
     await expect(validatePluginTaskConfig(null)).resolves.toBeUndefined();
     expect(validate).not.toHaveBeenCalled();
   });

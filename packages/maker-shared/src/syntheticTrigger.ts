@@ -12,6 +12,19 @@ import { requiresAgentErrorConfigurationChange } from './errorRedaction.js';
 export const UI_ACTION_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
 
 /**
+ * 远程执行器（`cindy_exec`）后台命令自然退出时自动唤醒的隐藏队列项 clientId 前缀。
+ * 它只负责把后台命令退出事件交回模型继续处理，不是用户发出的消息；排队期间不在桌面
+ * 或手机的消息流与队列 UI 里显示为「系统指令」气泡，避免用户误解。
+ */
+export const REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX = 'remote-exec-bg:';
+export const INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX = 'input-handoff-result:';
+export const BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX = 'bot-authorization-resume:';
+
+export function isRemoteExecBackgroundWakeupClientId(clientId: unknown): boolean {
+  return typeof clientId === 'string' && clientId.startsWith(REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX);
+}
+
+/**
  * 旧版桌面启动扫尾给中断会话补写的 role='error' 行的 content.reason 值(现行桌面
  * 已不再产生,仅历史行遗留;详见桌面 interruptedTurn.ts 文件头)。两端 error-tail
  * 判定共用:命中它 → 中断语义(「继续任务」),否则普通失败语义(「重试」)。
@@ -34,6 +47,21 @@ export function canContinueFailedTurn(input: {
 /** 已解析出的 user 文本是否是合成 UI 指令(所有面向用户的文本消费的统一判定)。 */
 export function isSyntheticTriggerText(text: string): boolean {
   return text.startsWith(UI_ACTION_TRIGGER_PREFIX);
+}
+
+/** Raw history may hold plain text or the outer persisted attachment envelope. */
+export function isSyntheticTriggerContent(content: unknown): boolean {
+  return isSyntheticTriggerText(readUserText(content));
+}
+
+function readUserText(content: unknown): string {
+  if (typeof content === 'string' && content.trimStart().startsWith('{')) {
+    try { content = JSON.parse(content) as unknown; }
+    catch { return ''; }
+  }
+  const text = typeof content === 'string' ? content
+    : (content as { text?: unknown } | null)?.text;
+  return typeof text === 'string' ? text : '';
 }
 
 /**
@@ -93,20 +121,13 @@ export function isContinuationMessage(message: {
     || message.systemCardType === 'auto-resume') return true;
   // Mobile persists user text as a JSON envelope; live/desktop rows may already
   // contain the decoded object or plain text. Only unwrap the outer envelope.
-  let content = message.content;
-  if (typeof content === 'string' && content.trimStart().startsWith('{')) {
-    try { content = JSON.parse(content) as unknown; }
-    catch { return false; }
-  }
-  const text = typeof content === 'string' ? content
-    : (content as { text?: unknown } | null)?.text;
-  return typeof text === 'string' && syntheticTriggerKind(text) === 'continue';
+  return syntheticTriggerKind(readUserText(message.content)) === 'continue';
 }
 
 /**
  * 代输入结束时给 Agent 的隐藏续接(桌面 input-handoff/service.ts 产出)。它只有
- * 事实没有主人输入的值;两端从同一行派生任务记录里那条可见留痕
- * 「主人在 iPhone 完成了 3 步输入 · <域名> · 时间」。
+ * 事实没有用户输入的值;两端从同一行派生任务记录里那条可见留痕
+ * 「用户在 iPhone 完成了 3 步输入 · <域名> · 时间」。
  */
 export const INPUT_HANDOFF_ENDED_PREFIX = '[Input handoff ended]';
 

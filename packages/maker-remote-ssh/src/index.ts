@@ -6,9 +6,18 @@
  * claude/codex over an exec channel + session ingest.
  */
 
-export { RemoteHost, isAuthFailure, authFailureHint, DEFAULT_REMOTE_FORWARD_PORT_BASE } from './RemoteHost.js';
+export {
+  RemoteHost,
+  isAuthFailure,
+  authFailureHint,
+  authFailureDetail,
+  formatAuthFailureHint,
+  DEFAULT_REMOTE_FORWARD_PORT_BASE,
+} from './RemoteHost.js';
 export type {
+  ConnectOpts,
   RemoteHostDeps,
+  HostKeyErrorDetails,
   StatusListener,
   ExecOpts,
   ExecResult,
@@ -89,16 +98,20 @@ export {
   REMOTE_AGENT_PROXY_ENV_PATH,
 } from './constants.js';
 
-export { ConnectionPool } from './ConnectionPool.js';
+export { ConnectionPool, connectionFieldsChanged } from './ConnectionPool.js';
 export type { ConnectionPoolDeps } from './ConnectionPool.js';
 
 export {
   FileHostKeyStore,
+  HostKeyConflictError,
   hostKeyFingerprint,
   hostKeyId,
   decideHostKey,
 } from './hostKeys.js';
 export type { HostKeyStore, HostKeyDecision } from './hostKeys.js';
+
+export { generateOpenSshEd25519KeyPair } from './keyPair.js';
+export type { OpenSshKeyPair } from './keyPair.js';
 
 export {
   addManagedHost,
@@ -109,6 +122,7 @@ export {
   readSshConfig,
   readSshConfigDetailed,
   removeManagedHost,
+  renameManagedHost,
   updateManagedHostFields,
   upsertHost,
   updateHostFields,
@@ -145,9 +159,12 @@ export {
   resolveIdentityFingerprints,
   SSH_AGENT_UNAVAILABLE_CODE,
 } from './sshAuthentication.js';
+export type { AgentUnavailableReason } from './sshAuthentication.js';
 
 export type {
   AddHostInput,
+  AuthFailureDetail,
+  AuthFailureKind,
   AuthMethod,
   HostConfig,
   HostSnapshot,
@@ -156,4 +173,4 @@ export type {
   SshAuthenticationMetadata,
 } from './types.js';
 
-export { redactSshSensitiveText } from './sshRedaction.js';
+export { redactAuthFailureDetail, redactSshSensitiveText } from './sshRedaction.js';

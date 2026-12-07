@@ -1,3 +1,7 @@
+import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
+import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
+import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
+import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -29,20 +33,46 @@ const AVATAR_SIZE = 28;
 /** The shared query has no settled flag; stop the pull spinner if a read never reports back. */
 const PULL_REFRESH_FALLBACK_MS = 8000;
 
+function isCachedDirectMessageThread(value: unknown): value is BotDirectMessageThreadResult {
+  if (!value || typeof value !== 'object') return false;
+  const result = value as { ok?: unknown; thread?: Record<string, unknown> };
+  if (result.ok !== true || !result.thread || typeof result.thread !== 'object') return false;
+  return typeof result.thread.id === 'string'
+    && typeof result.thread.botAId === 'string'
+    && typeof result.thread.botBId === 'string'
+    && Array.isArray(result.thread.messages);
+}
+
 /** Desktop BotDirectMessageView: a read-only two-sided thread, the viewing teammate on the right. */
 export default function CompanionDirectMessages() {
   const params = useLocalSearchParams<{ deviceId: string; botId: string; threadId: string }>();
   const deviceId = typeof params.deviceId === 'string' ? params.deviceId : '';
   const botId = typeof params.botId === 'string' ? params.botId : '';
   const threadId = typeof params.threadId === 'string' ? params.threadId : '';
+  const cloudHome = useCloudCompanionHome(Boolean(botId));
+  const isCloudBuddy = Boolean(
+    cloudHome.supported && cloudHome.actors.some((actor) => actor.kind === 'bot' && actor.externalId === botId),
+  );
+  useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, isCloudBuddy));
   const { t, i18n } = useTranslation();
   const router = useRouter();
   const { colors } = useTheme();
+  const wallpaper = useWallpaper();
   const styles = useThemedStyles(makeStyles);
   const { user } = useAuth();
   const userId = user?.id ?? '';
   const { subscribe, unsubscribe } = useDeviceLink();
-  const { value, error, online, refresh } = useRemoteCompanionQuery<BotDirectMessageThreadResult>(deviceId, 'maker:bot-direct-message-thread:get', [threadId, botId]);
+  const { value, error, online, hostOffline, refresh } = useRemoteCompanionQuery<BotDirectMessageThreadResult>(
+    deviceId,
+    'maker:bot-direct-message-thread:get',
+    [threadId, botId],
+    {
+      persist: threadId && botId ? {
+        key: `direct-thread:${threadId}:${botId}`,
+        validate: isCachedDirectMessageThread,
+      } : undefined,
+    },
+  );
   // Pull to refresh re-reads the thread. The spinner ends when the read reports a new value or
   // failure (or after a fallback), and offline pulls do not spin because no read can start.
   const [pulling, setPulling] = useState(false);
@@ -70,11 +100,12 @@ export default function CompanionDirectMessages() {
   const peer = thread ? participant(peerId, thread.botAId === peerId ? thread.botAName : thread.botBName) : null;
   const messages = Array.isArray(thread?.messages) ? thread.messages : [];
   return <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.screen}>
-    <SimpleStackHeader scrollEdge title={viewer && peer ? `${viewer.name} ⇄ ${peer.name}` : t('devices.companions.messages')}
+      <WallpaperBackdrop />
+    <SimpleStackHeader wallpaper={wallpaper} scrollEdge title={viewer && peer ? `${viewer.name} ⇄ ${peer.name}` : t('devices.companions.messages')}
       onBack={() => goBackGuarded(router)} />
     <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="companion.directThread"
       refreshControl={<RefreshControl refreshing={pulling} onRefresh={pullRefresh} tintColor={colors.textSecondary} />}>
-      {!online ? <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text> : null}
+      {hostOffline ? <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text> : null}
       {messages.map((message) => {
         const ownSide = message.senderBotId === botId;
         const sender = participant(message.senderBotId, message.senderBotName);
@@ -94,7 +125,7 @@ export default function CompanionDirectMessages() {
         <Text style={styles.limitText}>{t('devices.companions.directLimitReached')}</Text>
         <View style={styles.limitLine} />
       </View> : null}
-      {!thread && online && !failed ? <ActivityIndicator color={colors.textTertiary} /> : null}
+      {!thread && !hostOffline && !failed ? <ActivityIndicator color={colors.textTertiary} /> : null}
       {!thread && failed ? <Text style={[styles.note, styles.empty]}>{t(value?.ok === false ? 'devices.companions.directUnavailable' : 'devices.companions.actionFailed')}</Text> : null}
       {failed ? <MainWindowActionButton action={{ label: t('devices.resources.retry'), onPress: refresh }} /> : null}
     </ScrollView>

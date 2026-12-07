@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createHomeHydrateRerunTracker,
   diffHomeDeviceSyncScope,
   HOME_DEVICE_SYNC_CONCURRENCY,
+  HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS,
   HomeDeviceSyncLimiter,
+  readHomeSessionList,
   resolveHomeDeviceSyncIds,
   runHomeDeviceSyncBatch,
 } from '@/session/homeDeviceSync';
@@ -92,5 +95,91 @@ describe('home device sync scope', () => {
       for (let index = 0; index < 5; index += 1) await Promise.resolve();
     }
     await Promise.all([...initial, visible]);
+  });
+});
+
+// PR #10685, unit: production list-read composition must keep old active tasks
+// when 200 newer archived tasks fill the all-status ceiling. Existing scope/limiter
+// tests never exercised result membership. No network, store or timers are used.
+describe('home session list allowance', () => {
+  const old = { id: 'old-active', updatedAt: '2026-01-01T00:00:00Z' };
+  const history = Array.from({ length: 200 }, (_, i) => ({ id: `archive-${i}`, updatedAt: '2026-11-18T00:00:00Z' }));
+  it('retains active tasks when archive history fills the all-status ceiling', async () => {
+    const calls: string[] = [];
+    const result = await readHomeSessionList('all', async status => {
+      calls.push(status);
+      return status === 'active' ? [old] : history;
+    });
+    expect(result).toHaveLength(201);
+    expect(result.find(row => row.id === old.id)).toEqual(old);
+    expect(result[0].id).toBe('archive-0');
+    expect(calls).toEqual(['active', 'archived']);
+  });
+  it('keeps the later snapshot for an ID that changed status between reads', async () => {
+    const newer = { ...old, updatedAt: '2026-11-18T01:00:00Z' };
+    expect(await readHomeSessionList('all', async status => status === 'active' ? [old] : [newer])).toEqual([newer]);
+  });
+  it.each(['active', 'archived'] as const)('keeps the single %s query and its original results', async status => {
+    const calls: string[] = [];
+    expect(await readHomeSessionList(status, async filter => { calls.push(filter); return [old]; })).toEqual([old]);
+    expect(calls).toEqual([status]);
+  });
+  it('rejects a partial snapshot when the archive read fails', async () => {
+    await expect(readHomeSessionList('all', async status => {
+      if (status === 'archived') throw new Error('offline');
+      return [old];
+    })).rejects.toThrow('offline');
+  });
+});
+
+// Unit regression: continuous sessions:patched / usage pushes during hydration previously
+// triggered immediate 0ms infinite needsRerun loops. Verify backoff, cap, reset, and cancel.
+describe('home hydrate mutation rerun tracker', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('backs off across configured delays and caps consecutive mutation reruns', () => {
+    vi.useFakeTimers();
+    const tracker = createHomeHydrateRerunTracker();
+    const run = vi.fn();
+
+    for (let i = 0; i < HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS.length; i += 1) {
+      expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+      const delay = HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS[i];
+      vi.advanceTimersByTime(delay - 1);
+      expect(run).toHaveBeenCalledTimes(i);
+      vi.advanceTimersByTime(1);
+      expect(run).toHaveBeenCalledTimes(i + 1);
+    }
+
+    // Exceeding the budget stops scheduling instead of spinning forever.
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(false);
+    vi.runAllTimers();
+    expect(run).toHaveBeenCalledTimes(HOME_HYDRATE_MUTATION_RERUN_DELAYS_MS.length);
+  });
+
+  it('resets the cap after settle or external start and cancels pending timers cleanly', () => {
+    vi.useFakeTimers();
+    const tracker = createHomeHydrateRerunTracker([100, 200]);
+    const run = vi.fn();
+
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    tracker.onExternalStart('mac');
+    vi.advanceTimersByTime(500);
+    expect(run).not.toHaveBeenCalled();
+
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    vi.advanceTimersByTime(100);
+    expect(run).toHaveBeenCalledTimes(1);
+    tracker.onSettled('mac');
+
+    // Back to full 2-attempt budget after clean settle.
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    vi.advanceTimersByTime(100);
+    expect(tracker.scheduleMutationRerun('mac', run)).toBe(true);
+    tracker.cancel('mac');
+    vi.advanceTimersByTime(500);
+    expect(run).toHaveBeenCalledTimes(2);
   });
 });

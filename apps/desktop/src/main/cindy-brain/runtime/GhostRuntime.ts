@@ -48,6 +48,7 @@ interface GhostRuntimeOptions {
   now?: () => number;
   /** 宿主要求这个实例暂不启动时返回原因(如换库后缓存没清掉、需要重启应用)。 */
   startBlockedReason?: (id: string) => string | null;
+  isInstallCurrent?: (ghost: InstalledGhost) => boolean;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
@@ -84,6 +85,7 @@ export class GhostRuntime {
     GhostRuntimeOptions;
 
   private readonly entries = new Map<string, RuntimeEntry>();
+  private readonly readinessObservers = new Map<string, Set<() => void>>();
 
   constructor(options: GhostRuntimeOptions) {
     this.options = { crashWindowMs: 60_000, crashLimit: 3, ...options };
@@ -91,6 +93,11 @@ export class GhostRuntime {
 
   stateOf(id: string): GhostRuntimeState {
     return this.entries.get(id)?.state ?? 'off';
+  }
+
+  isRunningInstall(ghost: InstalledGhost): boolean {
+    const entry = this.entries.get(installedGhostStoragePart(ghost));
+    return entry?.state === 'running' && entry.identity === sandboxIdentity(ghost);
   }
 
   listStates(): Record<string, GhostRuntimeState> {
@@ -104,6 +111,7 @@ export class GhostRuntime {
    * 即用户重新唤醒);stopping 拒绝(等熄灯完成)。
    */
   async spawn(ghost: InstalledGhost): Promise<{ ok: true; state: GhostRuntimeState } | { ok: false; reason: string }> {
+    if (this.options.isInstallCurrent?.(ghost) === false) return { ok: false, reason: 'Plugin installation changed' };
     const id = installedGhostStoragePart(ghost);
     const entry = this.getEntry(id);
     const identity = sandboxIdentity(ghost);
@@ -136,6 +144,10 @@ export class GhostRuntime {
       entry.loading = handle.load();
       await entry.loading;
     } catch (err) {
+      if (entry.handle === handle && this.options.isInstallCurrent?.(ghost) === false) {
+        this.stop(id);
+        return { ok: false, reason: 'Plugin installation changed' };
+      }
       // 入口都加载不出来按一次崩溃记账(坏 entry 反复 spawn 同样会熔断)。
       this.options.log?.warn('ghost sandbox load failed', { id, error: err instanceof Error ? err.message : String(err) });
       handle.destroy();
@@ -147,10 +159,62 @@ export class GhostRuntime {
       }
       return { ok: false, reason: '入口加载失败' };
     }
-    // load 期间可能已被 stop/crash 改道;只有仍处 starting 才转 running。
-    // (经 stateOf 重读:setState 走方法赋值,TS 的字面量收窄跟不上。)
-    if (entry.handle === handle && this.stateOf(id) === 'starting') this.setState(id, entry, 'running');
+    // load 期间可能已被 stop/crash 改道或被后续 spawn 替换;只结算本次拉起的句柄,
+    // 不借用后来同键的新运行态。
+    if (entry.handle !== handle) {
+      return { ok: false, reason: '沙箱启动已取消或被替代' };
+    }
+    if (this.options.isInstallCurrent?.(ghost) === false) {
+      this.stop(id);
+      return { ok: false, reason: 'Plugin installation changed' };
+    }
+    if (this.stateOf(id) === 'starting') this.setState(id, entry, 'running');
     return { ok: true, state: this.stateOf(id) };
+  }
+
+  /** Tool calls must not treat an already-starting sandbox as ready to receive IPC.
+   * Bind the wait to this handle, so stop/update cannot deliver an old call to its replacement.
+   * The startup deadline is separate from the tool execution deadline.
+   */
+  async spawnForTool(ghost: InstalledGhost): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const starting = this.spawn(ghost);
+    const id = installedGhostStoragePart(ghost);
+    const entry = this.entries.get(id);
+    const handle = entry?.handle;
+    if (!entry || !handle) {
+      const result = await starting;
+      return result.ok ? { ok: false, reason: '插件未就绪' } : result;
+    }
+    const result = await new Promise<{ ok: true } | { ok: false; reason: string }>((resolve) => {
+      const observers = this.readinessObservers.get(id) ?? new Set<() => void>();
+      this.readinessObservers.set(id, observers);
+      let settled = false;
+      const finish = (result: { ok: true } | { ok: false; reason: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        observers.delete(check);
+        if (observers.size === 0) this.readinessObservers.delete(id);
+        resolve(result);
+      };
+      const check = () => {
+        if (entry.handle !== handle || entry.identity !== sandboxIdentity(ghost) ||
+            (entry.state !== 'starting' && entry.state !== 'running')) {
+          finish({ ok: false, reason: '插件启动已停止或实例已更换' });
+        } else if (entry.state === 'running') finish({ ok: true });
+      };
+      const timer = setTimeout(() => finish({ ok: false, reason: '插件启动等待超时' }), 30_000);
+      observers.add(check);
+      // Consume startup failures even after timeout; never stop another caller's startup.
+      void starting.then(result => result.ok ? check() : finish(result),
+        () => finish({ ok: false, reason: '插件启动失败' }));
+      check();
+    });
+    // A state-change observer may synchronously stop/replace the just-ready handle.
+    if (result.ok && (entry.handle !== handle || entry.state !== 'running')) {
+      return { ok: false, reason: '插件就绪后实例已更换或停止' };
+    }
+    return result;
   }
 
   /** Await this sandbox's actual entry load, including an already-starting instance. */
@@ -238,6 +302,7 @@ export class GhostRuntime {
   private setState(id: string, entry: RuntimeEntry, state: GhostRuntimeState): void {
     if (entry.state === state) return;
     entry.state = state;
+    for (const observer of [...(this.readinessObservers.get(id) ?? [])]) observer();
     this.options.onStateChanged?.(id, state);
   }
 }

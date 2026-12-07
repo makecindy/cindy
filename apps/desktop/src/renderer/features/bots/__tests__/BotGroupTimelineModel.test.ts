@@ -172,13 +172,31 @@ describe('Telegram-style layout', () => {
     expect(rows.map((row) => layout.get(row.id)!.continued)).toEqual([false, true, false, false, false, false, false]);
   });
 
-  it('starts every local day with a date divider and never merges across it', () => {
+  it('folds dates inline on sparse 1–2 message days, promotes 3+ message days to a centered divider, and never merges across midnight', () => {
     const late = new Date(2026, 9, 14, 23, 58).getTime();
-    const rows = [msg({ id: 'a', createdAt: late }), msg({ id: 'b', createdAt: late + 4 * 60_000 })];
-    const layout = layoutBotGroupTimeline(rows);
-    expect(layout.get('a')!.dateDivider).toBe(late);
-    expect(layout.get('b')!.dateDivider).toBe(late + 4 * 60_000);
-    expect(layout.get('b')!.continued).toBe(false);
+    const nextDay = late + 4 * 60_000;
+    const sparse = [msg({ id: 'a', createdAt: late }), msg({ id: 'b', createdAt: nextDay })];
+    const sparseLayout = layoutBotGroupTimeline(sparse);
+    expect(sparseLayout.get('a')).toEqual({ continued: false, dateDivider: null, inlineDate: true });
+    expect(sparseLayout.get('b')).toEqual({ continued: false, dateDivider: null, inlineDate: true });
+
+    const active = [
+      msg({ id: 'd1-1', createdAt: late }),
+      msg({ id: 'd2-notice', kind: 'notice', authorKind: 'system', createdAt: nextDay - 60_000 }),
+      msg({ id: 'd2-1', createdAt: nextDay }),
+      msg({ id: 'd2-2', createdAt: nextDay + 10 * 60_000 }),
+      msg({ id: 'd2-3', createdAt: nextDay + 20 * 60_000 }),
+    ];
+    const activeLayout = layoutBotGroupTimeline(active);
+    expect(activeLayout.get('d1-1')).toEqual({ continued: false, dateDivider: null, inlineDate: true });
+    expect(activeLayout.get('d2-notice')).toEqual({ continued: false, dateDivider: null, inlineDate: false });
+    expect(activeLayout.get('d2-1')).toEqual({ continued: false, dateDivider: nextDay, inlineDate: false });
+    expect(activeLayout.get('d2-2')).toEqual({ continued: false, dateDivider: null, inlineDate: false });
+
+    // When NEW unread boundary lands on an active day's first message, fold the date inline to avoid stacking dividers.
+    const unreadLayout = layoutBotGroupTimeline(active, { unreadBoundaryId: 'd2-1' });
+    expect(unreadLayout.get('d2-1')).toEqual({ continued: false, dateDivider: null, inlineDate: true });
+
     expect([...collectBotTimelineDateDividers([{ clientId: 'x', createdAt: DAY }, { clientId: 'y', createdAt: DAY + 1 }]).keys()]).toEqual(['x']);
   });
 
@@ -195,12 +213,23 @@ describe('names in multi-owner groups', () => {
   const plain = { ...theirs, name: 'Dash', ownerName: 'Chris', isOwned: false };
   const mine = { ...theirs, name: 'LiZi', ownerName: 'Me', isOwned: true };
 
-  it('shows another owner’s teammate as 伙伴名 (主人昵称), once', () => {
+  it('shows another owner’s teammate as 伙伴名 (所属用户昵称), once', () => {
     expect(botGroupMemberDisplayName(theirs)).toBe('Cindy (Chris)');
     expect(botGroupMemberDisplayName(plain)).toBe('Dash (Chris)');
     expect(botGroupMemberDisplayName(mine)).toBe('LiZi');
     expect(botGroupMemberDisplayName(human)).toBe('Chris');
     expect(botGroupMemberBaseName(theirs)).toBe('Cindy');
+  });
+
+  // 依据: bot-group-chat.md §5 企业身份与外部群标识; 覆盖跨组织企业名中点拼接与群昵称覆盖 (unit tier).
+  it('appends · OrgName for external enterprise humans without a group nickname, and respects nickname overrides', () => {
+    const externalOrg = { ...human, name: '林知行', orgName: '星辰科技', showOrgName: true, external: true };
+    const nicknamed = { ...externalOrg, name: '阿行', nickname: '阿行', showOrgName: undefined };
+    const sameOrg = { ...human, name: '林知行', orgName: '星辰科技', department: '客户端组' };
+    expect(botGroupMemberDisplayName(externalOrg)).toBe('林知行 · 星辰科技');
+    expect(botGroupMemberDisplayName({ ...externalOrg, name: '林知行 · 星辰科技' })).toBe('林知行 · 星辰科技');
+    expect(botGroupMemberDisplayName(nicknamed)).toBe('阿行');
+    expect(botGroupMemberDisplayName(sameOrg)).toBe('林知行');
   });
 
   it('lists the teammates a human brought in', () => {

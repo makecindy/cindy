@@ -217,6 +217,19 @@ export interface ModelNativeApiRule {
   nativeApi: ModelNativeApi;
 }
 
+/**
+ * V6 (capability `registryRecommendedAgents=1`): the engine Cindy recommends for one
+ * source and model, from official and community guidance. Exactly one of `modelId`
+ * (exact route ID) or `modelIdPrefix` is set; exact rules win over the longest prefix.
+ * A recommendation never grants membership or enables an engine the route lacks.
+ */
+export interface ModelRecommendedAgentRule {
+  providerId: string;
+  modelId?: string;
+  modelIdPrefix?: string;
+  agent: ModelAgent;
+}
+
 interface ModelRegistryBase {
   updatedAt: string;
 }
@@ -235,6 +248,8 @@ export interface ModelRegistry extends ModelRegistryBase {
   models: ModelRegistryEntry[];
   /** V3: route-scoped rules for new members of established model families. */
   nativeApiRules?: ModelNativeApiRule[];
+  /** V6, capability-gated: recommended engine per source and model. */
+  recommendedAgents?: ModelRecommendedAgentRule[];
 }
 
 export interface ModelRegistryV1 extends ModelRegistryBase {
@@ -342,6 +357,12 @@ export type ModelAccessAccountTier = "free" | "paid" | "not_applicable";
 
 export interface ModelCatalogEntryV5 extends ModelCatalogEntry {
   availability: ModelAccessAvailability;
+  silentSwitch?: boolean;
+}
+
+export interface RealtimeVoiceDefaults {
+  standard?: string;
+  pro?: string;
 }
 
 export interface ListModelsResponse {
@@ -353,6 +374,8 @@ export interface ListModelsResponse {
     | typeof MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION;
   models: ModelCatalogEntry[];
   accountTier?: ModelAccessAccountTier;
+  realtimeVoiceDefaults?: RealtimeVoiceDefaults;
+  exchangeRate?: ModelAccessExchangeRate;
 }
 
 export interface ListModelsResponseV1 {
@@ -374,10 +397,24 @@ export interface ListModelsResponseV4 extends ListModelsResponse {
   models: Array<ModelCatalogEntry & { name: string }>;
 }
 
+/**
+ * USD→CNY reference rate negotiated by `X-Cindy-Model-Capabilities: exchange_rate`.
+ * Display conversion only; it never changes billing or stored amounts.
+ */
+export interface ModelAccessExchangeRate {
+  base: "USD";
+  quote: "CNY";
+  /** Units of `quote` per one `base`, parsed from the server's decimal string. */
+  rate: number;
+  /** Provider publication time (RFC3339 UTC). */
+  publishedAt: string;
+}
+
 export interface ListModelsResponseV5 extends ListModelsResponse {
   schemaVersion: typeof MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION;
   accountTier: ModelAccessAccountTier;
   models: Array<ModelCatalogEntryV5 & { name: string }>;
+  realtimeVoiceDefaults?: RealtimeVoiceDefaults;
 }
 
 /** Result returned by local Model Access boundary parsers. */

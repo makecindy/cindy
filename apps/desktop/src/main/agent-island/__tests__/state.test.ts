@@ -16,10 +16,13 @@ import {
   AGENT_ISLAND_COMPLETION_DWELL_MS,
   AGENT_ISLAND_COMPLETION_REVEAL_DWELL_MS,
   AGENT_ISLAND_MESSAGE_PREVIEW_MIN_DWELL_MS,
+  AGENT_ISLAND_COMPLETED_RETENTION_MS,
   AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS,
   buildAgentIslandDisplayState,
   buildAgentIslandTaskOverview,
+  buildLocalAgentIslandTaskOverview,
   buildAllSessionActivitySnapshots,
+  readSessionActivityFlags,
   closeAgentIslandSessionPreservingUnread,
   completedReplySummary,
   createAgentIslandState,
@@ -36,9 +39,152 @@ import {
   setAgentIslandHovered,
   setAgentIslandLayoutDragActive,
   setAgentIslandPointerZones,
+  setAgentIslandSessionBackgroundWork,
+  setAgentIslandSessionDisplaySuppressed,
+  setAgentIslandSessionSidebarHidden,
   setAgentIslandVisibleSession,
+  syncAgentIslandDeviceSessions,
   type AgentIslandCompanionChatProjection,
 } from '../state.js';
+
+// Unit: the user requested compact reminders with unchanged manual list access.
+// Existing tests only cover automatic cards. One terminal event / interaction is
+// enough to expose an unintended expansion, missing unread entry, or endless pulse.
+describe('subtle island reminders', () => {
+  it.each(['completed', 'error', 'needs-interaction'] as const)('keeps %s compact, then opens the full list on click', (phase) => {
+    const state = createAgentIslandState();
+    state.subtleReminders = true;
+    applyAgentIslandEvent(state, { sessionId: 'running' }, statusEvent(true, 'Working'), 900);
+    const meta = { sessionId: 'new' };
+    if (phase === 'needs-interaction') {
+      applyAgentIslandInteractionRequest(state, meta, permissionRequest('p'), 1_000);
+    } else {
+      applyAgentIslandEvent(state, meta, phase === 'completed' ? doneEvent() : terminalErrorEvent('Failed'), 1_000);
+    }
+    const compact = buildAgentIslandDisplayState(state, 1_100);
+    expect(compact).toMatchObject({ mode: 'compact', displaySurface: 'collapsed', compactReminder: { phase, until: 4_000 } });
+    expect(compact.pillSnapshot.attentionCount).toBe(1);
+
+    requestAgentIslandManualExpand(state, 7);
+    const expanded = buildAgentIslandDisplayState(state, 1_200);
+    expect(expanded).toMatchObject({ mode: 'expanded', displaySurface: 'sessionList', expandedDisplayId: 7 });
+    expect(expanded.sessions.map(session => session.sessionId).sort()).toEqual(['new', 'running']);
+    expect(expanded.compactReminder).toBeUndefined();
+    requestAgentIslandManualCollapse(state, 2_500);
+
+    const settled = buildAgentIslandDisplayState(state, 4_100);
+    expect(settled.mode).toBe('compact');
+    expect(settled.compactReminder).toBeUndefined();
+    expect(settled.pillSnapshot.attentionCount).toBe(1);
+
+  });
+
+  it('continues showing new completion hints while another task awaits input', () => {
+    const state = createAgentIslandState();
+    state.subtleReminders = true;
+    applyAgentIslandInteractionRequest(state, { sessionId: 'waiting' }, permissionRequest('p'), 1_000);
+    applyAgentIslandEvent(state, { sessionId: 'one' }, doneEvent(), 5_000);
+    applyAgentIslandEvent(state, { sessionId: 'two' }, doneEvent(), 5_100);
+    expect(buildAgentIslandDisplayState(state, 5_200).compactReminder?.phase).toBe('completed');
+    const next = buildAgentIslandDisplayState(state, 8_100);
+    expect(next).toMatchObject({ mode: 'compact', compactReminder: { phase: 'completed', until: 11_100 } });
+    expect(next.pillSnapshot.attentionCount).toBe(3);
+  });
+
+  // Review #8848: the old waiting-first list order consumed a newer completion's
+  // reminder interval. The previous case starts only after the waiting hint expires.
+  // Unit regression through real events/display output, including equal-clock events.
+  it.each([
+    { phase: 'completed', delay: 100 },
+    { phase: 'completed', delay: 0 },
+    { phase: 'error', delay: 100 },
+    { phase: 'error', delay: 0 },
+  ] as const)('shows the overlapping $phase reminder immediately (delay=$delay)', ({ phase, delay }) => {
+    const state = createAgentIslandState();
+    state.subtleReminders = true;
+    applyAgentIslandInteractionRequest(state, { sessionId: 'waiting' }, permissionRequest('p'), 1_000);
+    expect(buildAgentIslandDisplayState(state, 1_000).compactReminder?.phase).toBe('needs-interaction');
+
+    const eventAt = 1_000 + delay;
+    const until = eventAt + 3_000;
+    applyAgentIslandEvent(state, { sessionId: 'new' }, phase === 'completed' ? doneEvent() : terminalErrorEvent('Failed'), eventAt);
+    for (const now of [eventAt, 3_999, until - 1]) {
+      expect(buildAgentIslandDisplayState(state, now)).toMatchObject({
+        mode: 'compact', displaySurface: 'collapsed', compactReminder: { phase, until },
+      });
+    }
+    const settled = buildAgentIslandDisplayState(state, until);
+    expect(settled.compactReminder).toBeUndefined();
+    expect(settled.pillSnapshot.attentionCount).toBe(2);
+  });
+
+  it('lets a newer interaction hint replace an older completion hint', () => {
+    const state = createAgentIslandState();
+    state.subtleReminders = true;
+    applyAgentIslandEvent(state, { sessionId: 'done' }, doneEvent(), 1_000);
+    expect(buildAgentIslandDisplayState(state, 1_000).compactReminder?.phase).toBe('completed');
+    applyAgentIslandInteractionRequest(state, { sessionId: 'waiting' }, permissionRequest('p'), 1_100);
+    expect(buildAgentIslandDisplayState(state, 1_100).compactReminder).toEqual({ phase: 'needs-interaction', until: 4_100 });
+    expect(buildAgentIslandDisplayState(state, 4_099).compactReminder?.phase).toBe('needs-interaction');
+    expect(buildAgentIslandDisplayState(state, 4_100).compactReminder).toBeUndefined();
+  });
+
+  it('does not let an older card duration win after enabling subtle reminders', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandInteractionRequest(state, { sessionId: 'waiting' }, permissionRequest('p'), 1_000);
+    state.subtleReminders = true;
+    applyAgentIslandEvent(state, { sessionId: 'done' }, doneEvent(), 1_100);
+    expect(buildAgentIslandDisplayState(state, 1_100).compactReminder).toEqual({ phase: 'completed', until: 4_100 });
+    expect(buildAgentIslandDisplayState(state, 4_099).compactReminder?.phase).toBe('completed');
+  });
+
+  it('gives a newly promoted hint its compact interval after the mode changes', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandEvent(state, { sessionId: 'first' }, doneEvent(), 1_000);
+    applyAgentIslandEvent(state, { sessionId: 'queued' }, doneEvent(), 1_050);
+    applyAgentIslandInteractionRequest(state, { sessionId: 'waiting' }, permissionRequest('p'), 1_100);
+    state.subtleReminders = true;
+    expect(buildAgentIslandDisplayState(state, 1_100).compactReminder?.phase).toBe('needs-interaction');
+    expect(buildAgentIslandDisplayState(state, 4_100).compactReminder).toEqual({ phase: 'completed', until: 7_100 });
+    expect(buildAgentIslandDisplayState(state, 7_099).compactReminder?.phase).toBe('completed');
+    expect(buildAgentIslandDisplayState(state, 7_100).compactReminder).toBeUndefined();
+  });
+
+  // Review #8848: card-hover suppression must not block the collapsed island's
+  // deliberate hover. Existing subtle-reminder cases only exercise clicking.
+  it.each([
+    { phase: 'needs-interaction', hoverAt: 4_100 },
+    { phase: 'completed', hoverAt: 1_100 },
+  ] as const)('opens the list on hover for $phase in subtle mode', ({ phase, hoverAt }) => {
+    const state = createAgentIslandState();
+    state.subtleReminders = true;
+    if (phase === 'needs-interaction') {
+      applyAgentIslandInteractionRequest(state, { sessionId: 'task' }, permissionRequest('p'), 1_000);
+    } else {
+      applyAgentIslandEvent(state, { sessionId: 'task' }, doneEvent(), 1_000);
+    }
+
+    setAgentIslandHovered(state, true, hoverAt);
+    expect(buildAgentIslandDisplayState(state, hoverAt + 400).mode).toBe('compact');
+    const expanded = buildAgentIslandDisplayState(state, hoverAt + 510);
+    expect(expanded).toMatchObject({ mode: 'expanded', displaySurface: 'sessionList' });
+    expect(expanded.sessions.map(session => session.sessionId)).toEqual(['task']);
+    expect(expanded.compactReminder).toBeUndefined();
+  });
+
+  it.each(['visible', 'muted'] as const)('does not pulse for a %s task', (suppression) => {
+    const state = createAgentIslandState();
+    state.subtleReminders = true;
+    if (suppression === 'visible') {
+      setAgentIslandAppFocused(state, true, 900);
+      setAgentIslandVisibleSession(state, 'task', 900);
+    } else {
+      setAgentIslandSessionDisplaySuppressed(state, 'task', true);
+    }
+    applyAgentIslandEvent(state, { sessionId: 'task' }, doneEvent(), 1_000);
+    expect(buildAgentIslandDisplayState(state, 1_100).compactReminder).toBeUndefined();
+  });
+});
 
 // Unit regression: the menu re-sorted the island overview on every output event.
 // Existing island ordering tests did not exercise the menu adapter. Two running
@@ -273,6 +419,110 @@ function askUserQuestionRequest(requestId: string): InteractionRequest {
 }
 
 describe('Agent Island display state', () => {
+  it('「消息免打扰」只把任务从岛面拿掉，侧栏活动快照照旧保留', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'muted-task', title: 'Muted', agentKind: 'codex' };
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Working'), 1_000);
+    applyAgentIslandEvent(state, meta, toolUseEvent('tool-1'), 1_100);
+    expect(buildAgentIslandDisplayState(state, 1_200).sessions.map((s) => s.sessionId)).toEqual([
+      'muted-task',
+    ]);
+
+    expect(setAgentIslandSessionDisplaySuppressed(state, 'muted-task', true)).toBe(true);
+    // 岛面（含菜单栏/提示音）不再有它。
+    expect(buildAgentIslandDisplayState(state, 1_300).sessions).toEqual([]);
+    // 但状态机照常记账：侧栏卡片的实时活动与等待交互态从这份快照来。
+    expect(state.sessions.has('muted-task')).toBe(true);
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'muted-task', phase: 'running' }),
+    ]);
+
+    // 取消静音后回到岛面，状态没有丢。
+    expect(setAgentIslandSessionDisplaySuppressed(state, 'muted-task', false)).toBe(true);
+    expect(buildAgentIslandDisplayState(state, 1_400).sessions.map((s) => s.sessionId)).toEqual([
+      'muted-task',
+    ]);
+  });
+
+  it('a muted task stays off the island even after its entry is recreated', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'muted-task', title: 'Muted', agentKind: 'codex' };
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Working'), 1_000);
+    setAgentIslandSessionDisplaySuppressed(state, 'muted-task', true);
+    // 岛面 TTL / 进程收尾把条目删掉后，新事件重建条目也不得把静音任务放回来。
+    state.sessions.delete('muted-task');
+
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Working again'), 2_000);
+
+    expect(buildAgentIslandDisplayState(state, 2_100).sessions).toEqual([]);
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'muted-task', phase: 'running' }),
+    ]);
+  });
+
+  it('静音任务的完成卡不回到岛面，也不占 active transient / 揭示队列', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'muted-done', title: 'Muted', agentKind: 'codex' };
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Working'), 1_000);
+    setAgentIslandSessionDisplaySuppressed(state, 'muted-done', true);
+
+    applyAgentIslandEvent(state, meta, doneEvent(), 2_000);
+
+    const display = buildAgentIslandDisplayState(state, 2_100);
+    expect(display.sessions).toEqual([]);
+    expect(display.currentSessionId).toBeNull();
+    expect(state.activeTransientSessionId).toBeNull();
+    expect(state.transientRevealQueue).toEqual([]);
+    // 侧栏活动照旧看得到它已经完成。
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'muted-done', phase: 'completed' }),
+    ]);
+  });
+
+  it('完成卡已经在岛上时再静音，下一次展示面就不再包含它', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'muted-live', title: 'Muted', agentKind: 'codex' };
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Working'), 1_000);
+    applyAgentIslandEvent(state, meta, doneEvent(), 1_100);
+    expect(buildAgentIslandDisplayState(state, 1_200).sessions.map((s) => s.sessionId)).toEqual([
+      'muted-live',
+    ]);
+
+    setAgentIslandSessionDisplaySuppressed(state, 'muted-live', true);
+
+    expect(buildAgentIslandDisplayState(state, 1_300).sessions).toEqual([]);
+    expect(buildAgentIslandDisplayState(state, 1_300).currentSessionId).toBeNull();
+  });
+
+  it('静音任务的待交互态不参与阻塞态仲裁，不再挡住其它任务的完成卡', () => {
+    const state = createAgentIslandState();
+
+    applyAgentIslandEvent(state, { sessionId: 'done', title: 'Done' }, doneEvent(), 1_000);
+    applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, permissionRequest('r1'), 1_100);
+    // 静音任务自己不上岛面，也不能继续按阻塞态按住队列里的完成卡。
+    setAgentIslandSessionDisplaySuppressed(state, 'ask', true);
+
+    const display = buildAgentIslandDisplayState(state, 1_200);
+
+    expect(display.sessions.map((session) => session.sessionId)).toEqual(['done']);
+    expect(display.displayPolicy).toBe('transient');
+    expect(display.displaySurface).toBe('completionCard');
+    expect(display.currentSessionId).toBe('done');
+    expect(display.pillSnapshot.deferredRevealCount).toBe(0);
+  });
+
+  it('静音任务的待交互态不再禁用灵动岛的悬停展开', () => {
+    const state = createAgentIslandState();
+
+    applyAgentIslandEvent(state, { sessionId: 'running', title: 'Running' }, statusEvent(true, 'Running'), 1_000);
+    applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, permissionRequest('r1'), 1_100);
+    setAgentIslandSessionDisplaySuppressed(state, 'ask', true);
+
+    setAgentIslandHovered(state, true, 1_200);
+
+    expect(buildAgentIslandDisplayState(state, 1_750).mode).toBe('expanded');
+  });
+
   it('does not complete the island on claimed SDK boundary events', () => {
     const state = createAgentIslandState();
     const meta = { sessionId: 'continuing', title: 'Continuing', agentKind: 'codex' };
@@ -508,7 +758,7 @@ describe('Agent Island display state', () => {
     expect(display.sessions[0]).toMatchObject({
       sessionId: 's1',
       projectName: 'xdt-maker',
-      detail: 'imagegen',
+      detail: '正在调用工具…',
       activityLines: [
         { id: '1', kind: 'user', text: '正在执行绘画命令 请生成一张图' },
         { id: '2', kind: 'assistant', text: '我会开始生成图片。' },
@@ -583,7 +833,8 @@ describe('Agent Island display state', () => {
       type: 'error',
       source: 'codex',
       data: {
-        message: 'Reconnecting... 2/5',
+        message: 'Reconnecting... 2/5 (401 Missing bearer)',
+        errorStatus: 401,
         isTerminal: false,
         willRetry: true,
       },
@@ -596,15 +847,21 @@ describe('Agent Island display state', () => {
     applyAgentIslandEvent(state, { sessionId: 's1' }, {
       type: 'error',
       source: 'codex',
+      data: { message: '401 Missing bearer', errorStatus: 401, willRetry: true, retryAttempt: 3, maxRetries: 5 },
+    }, start + 260);
+    expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
+
+    applyAgentIslandEvent(state, { sessionId: 's1' }, {
+      type: 'error',
+      source: 'codex',
       data: {
         message: 'Waiting before another automatic retry',
         isTerminal: false,
         willRetry: true,
       },
     }, start + 275);
-    expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
     expect(buildAgentIslandDisplayState(state, start + 275).sessions[0]?.compactDetail)
-      .not.toContain('2/5');
+      .toBe('Retrying automatically');
 
     applyAgentIslandEvent(state, { sessionId: 's1' }, textDeltaEvent('继续处理'), start + 300);
     expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
@@ -629,6 +886,43 @@ describe('Agent Island display state', () => {
       'user:run tests',
       'assistant:我会先继续处理并完成。',
     ]);
+  });
+
+  // Unit, #15777: Island progress uses retry fields even without a legacy suffix.
+  // A background retry or status update cannot replace a foreground retry.
+  it('shows structured retry progress only for the foreground turn', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 's1', title: 'Task', agentKind: 'claude-code' };
+    const retry = {
+      type: 'error' as const,
+      data: { message: 'Upstream temporarily unavailable', willRetry: true, retryAttempt: 2, maxRetries: 3 },
+    };
+    expect(applyAgentIslandEvent(state, meta, { ...retry, turnScope: 'background' }, 1_000)).toBe(false);
+    expect(state.sessions.size).toBe(0);
+    applyAgentIslandUserPrompt(state, meta, 'Run tests', 1_010);
+    applyAgentIslandEvent(state, meta, retry, 1_020);
+    expect(buildAgentIslandDisplayState(state, 1_020).sessions[0]?.compactDetail)
+      .toBe('Retrying automatically · 2/3');
+    applyAgentIslandEvent(state, meta, { ...retry, turnScope: 'background' }, 1_021);
+    applyAgentIslandEvent(state, meta, { type: 'status', turnScope: 'background', data: { isRunning: true } }, 1_021);
+    applyAgentIslandEvent(state, meta, { type: 'status', data: { isRunning: true } }, 1_022);
+    expect(buildAgentIslandDisplayState(state, 1_022).sessions[0]?.detail)
+      .toBe('Retrying automatically · 2/3');
+    applyAgentIslandEvent(state, meta, {
+      ...retry, data: { ...retry.data, reason: 'upstream-overload', errorStatus: 529 },
+    }, 1_023);
+    expect(buildAgentIslandDisplayState(state, 1_023).sessions[0]?.detail)
+      .toBe('Model busy — retrying (2/3)…');
+    applyAgentIslandEvent(state, meta, {
+      ...retry, data: { ...retry.data, reason: 'terminal-rate-limit-retry', errorStatus: 429 },
+    }, 1_024);
+    expect(buildAgentIslandDisplayState(state, 1_024).sessions[0]?.detail)
+      .toBe('Rate limited — retrying (2/3)…');
+    applyAgentIslandEvent(state, meta, { type: 'thinking', data: { text: 'Resumed reasoning' } }, 1_025);
+    expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
+    applyAgentIslandEvent(state, meta, { type: 'error', data: { message: 'Failed', isTerminal: true } }, 1_026);
+    expect(applyAgentIslandEvent(state, meta, retry, 1_027)).toBe(false);
+    expect(state.sessions.get('s1')).toMatchObject({ phase: 'error', reconnectStatus: null });
   });
 
   it('keeps whitespace-only assistant deltas pending for the next visible delta', () => {
@@ -713,6 +1007,24 @@ describe('Agent Island display state', () => {
       detail: '运行测试',
       phase: 'running',
     });
+  });
+
+  // #7474, unit: the public event -> display/activity snapshot path must not
+  // fall back to an internal tool name when a real event has no input payload.
+  it('publishes readable tool activity even when input is absent', () => {
+    const state = createAgentIslandState();
+    setAgentIslandToolWording(state, {
+      ...DEFAULT_TOOL_ROW_WORDING,
+      toolCallLabel: () => 'Calling a tool…',
+    });
+    applyAgentIslandEvent(state, { sessionId: 's1', title: 'Task', agentKind: 'codex' }, {
+      type: 'tool_use',
+      source: 'codex',
+      data: { toolUseId: 'tool-1', toolName: 'mcp:server:read_by_url' },
+    }, 1_000);
+
+    expect(buildAgentIslandDisplayState(state, 1_050).sessions[0]?.detail).toBe('Calling a tool…');
+    expect(buildAllSessionActivitySnapshots(state)[0]?.detail).toBe('Calling a tool…');
   });
 
   it('keeps the raw shell command when no intent rule classifies it', () => {
@@ -992,6 +1304,77 @@ describe('Agent Island display state', () => {
       .toMatchObject({ compactDetail: '网络检查完成', phase: 'completed' });
   });
 
+  // Local screenshot regression, including the native messagePreview/activityLines
+  // fields: compactDetail alone does not cover the expanded native row.
+  it('projects Markdown once for both native preview fields and completed cards', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'markdown' };
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Generating...'), 1_000);
+    const text = '分两部分：**更新已完成**；`foo_bar **literal**`';
+    const expected = '分两部分：更新已完成；foo_bar **literal**';
+    applyAgentIslandEvent(state, meta, finalTextEvent(text), 1_100);
+    const running = buildAgentIslandDisplayState(state, 1_200).sessions[0];
+    expect(running?.messagePreview?.text).toBe(expected);
+    expect(running?.activityLines.at(-1)?.text).toBe(expected);
+    expect(running?.compactDetail).toBe(expected);
+    applyAgentIslandEvent(state, meta, doneEvent(), 1_300);
+    const completed = buildAgentIslandDisplayState(state, 4_000).sessions[0];
+    expect(completed?.activityLines.at(-1)?.text).toBe(expected);
+    expect(completed?.compactDetail).toBe(expected);
+    const userState = createAgentIslandState();
+    applyAgentIslandUserPrompt(userState, { sessionId: 'user-code' }, '`foo_bar **literal**`', 5_000);
+    const user = buildAgentIslandDisplayState(userState, 5_000).sessions[0];
+    expect(user?.messagePreview?.text).toBe('foo_bar **literal**');
+    expect(user?.compactDetail).toBe('foo_bar **literal**');
+  });
+
+  // #7566 review, unit: a long destination must not consume the visible budget;
+  // cover both terminal entrances without relying on an independent final text.
+  it.each(['done', 'status'] as const)('completes a delta-only long-link reply through %s', terminal => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'delta-link' };
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Generating...'), 1_000);
+    for (const delta of ['[文档](', 'https://example.com/' + 'x'.repeat(500), ') 测试已通过']) {
+      applyAgentIslandEvent(state, meta, textDeltaEvent(delta), 1_100);
+    }
+    expect(buildAgentIslandDisplayState(state, 1_200).sessions[0]?.messagePreview?.text)
+      .toBe('文档 测试已通过');
+    applyAgentIslandEvent(state, meta, terminal === 'done' ? doneEvent() : statusEvent(false, 'Done'), 1_300);
+    const completed = buildAgentIslandDisplayState(state, 1_400).sessions[0];
+    expect(completed).toMatchObject({ phase: 'completed', compactDetail: '文档 测试已通过' });
+    expect(completed?.activityLines.at(-1)?.text).toBe('文档 测试已通过');
+  });
+
+  // #7566 review, unit: whitespace-only deltas commit rich lines without a
+  // final-text repair. Exercise create, patch, closing fence and both terminals.
+  it.each([
+    { newline: '\n', terminal: 'done' },
+    { newline: '\r\n', terminal: 'status' },
+  ])('commits rich lines across standalone newlines (%j)', ({ newline, terminal }) => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'rich-lines' };
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Generating...'), 1_000);
+    const create = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'a', kind: 'text', props: { text: '初步结果' } });
+    const patch = JSON.stringify({ seq: 2, op: 'patch', id: 'a', props: { text: '检查完成' } });
+    const send = (delta: string) => applyAgentIslandEvent(state, meta, textDeltaEvent(delta), 1_100);
+    send('```cindy-ui' + newline + create.slice(0, 40));
+    send(create.slice(40));
+    send(newline);
+    expect(buildAgentIslandDisplayState(state, 1_200).sessions[0]?.activityLines.at(-1)?.text).toBe('初步结果');
+    send(patch.slice(0, 20));
+    send(patch.slice(20));
+    // Complete JSON may project immediately; a separate newline must preserve it.
+    expect(buildAgentIslandDisplayState(state, 1_200).sessions[0]?.activityLines.at(-1)?.text).toBe('检查完成');
+    send(newline);
+    expect(buildAgentIslandDisplayState(state, 1_200).sessions[0]?.messagePreview?.text).toBe('检查完成');
+    send('```');
+    send(newline + '后续说明');
+    applyAgentIslandEvent(state, meta, terminal === 'done' ? doneEvent() : statusEvent(false, 'Done'), 1_300);
+    const completed = buildAgentIslandDisplayState(state, 1_400).sessions[0];
+    expect(completed).toMatchObject({ phase: 'completed', compactDetail: '检查完成 后续说明' });
+    expect(completed?.activityLines.at(-1)?.text).toBe('检查完成 后续说明');
+  });
+
   // Review regression: a removed/emptied rich node must retract this message's
   // streamed line from both the activity log and active/queued preview (unit tier).
   it.each([
@@ -1115,6 +1498,20 @@ describe('Agent Island display state', () => {
     expect(reply && completedReplySummary(reply)).toBe('登录问题已修复。');
     expect(silent?.activityLines.at(-1)?.text).toBe('完成');
     expect(silent && completedReplySummary(silent)).toBe('');
+  });
+
+  // Unit regression #7972: first events and later metadata must display the
+  // selected project even when execution occurs in an unrelated checkout.
+  it('uses explicit project membership for initial and updated island metadata', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandUserPrompt(state, {
+      sessionId: 'project-task', workingDir: '/tmp/checkout', projectDir: '/products/Chosen', workspaceKind: 'project',
+    }, 'Work', 1000);
+    expect(buildAgentIslandDisplayState(state, 1001).sessions[0]?.projectName).toBe('Chosen');
+    applyAgentIslandMetadata(state, {
+      sessionId: 'project-task', workingDir: '/tmp/checkout', projectDir: '/products/Moved', workspaceKind: 'project',
+    }, 1002);
+    expect(buildAgentIslandDisplayState(state, 1003).sessions[0]?.projectName).toBe('Moved');
   });
 
   it('does not display managed dialogue workspace folders as projects', () => {
@@ -1489,17 +1886,23 @@ describe('Agent Island display state', () => {
     });
   });
 
-  it('keeps ask_user waiting after a successful done instead of completing', () => {
+  // Waits that outlive the turn: a Codex question can be detached by task_complete,
+  // and an input handoff never blocks the turn (the agent ends it right after asking).
+  // Clearing them on done drops the session's waiting state (task dot, teammate status, phone).
+  it.each([
+    ['ask_user_question', askUserQuestionRequest('r1')],
+    ['input_handoff', { kind: 'input_handoff', requestId: 'r1', detail: 'Sign in' }],
+  ] as const)('keeps %s waiting after a successful done instead of completing', (kind, request) => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'ask', title: 'Ask' }, statusEvent(true, 'Running'), 1_000);
-    applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, askUserQuestionRequest('r1'), 1_100);
+    applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, request, 1_100);
     applyAgentIslandEvent(state, { sessionId: 'ask', title: 'Ask' }, doneEvent(), 1_200);
 
     const display = buildAgentIslandDisplayState(state, 1_300);
     expect(display.sessions[0]).toMatchObject({
       sessionId: 'ask',
       phase: 'needs-interaction',
-      interactionKind: 'ask_user_question',
+      interactionKind: kind,
     });
     expect(display.pillSnapshot.pendingInteractionCount).toBe(1);
   });
@@ -1705,6 +2108,29 @@ describe('Agent Island display state', () => {
     expect(restoredOlder.displayPolicy).toBe('blocking');
     expect(restoredOlder.displaySurface).toBe('interactionCard');
     expect(restoredOlder.currentSessionId).toBe('older');
+  });
+
+  it('keeps a muted pending task out of the blocking-card arbitration so outside clicks still dismiss the visible card', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandInteractionRequest(state, { sessionId: 'visible', title: 'Visible' }, permissionRequest('r1'), 1_000);
+    applyAgentIslandInteractionRequest(state, { sessionId: 'muted', title: 'Muted' }, permissionRequest('r2'), 1_100);
+    setAgentIslandSessionDisplaySuppressed(state, 'muted', true);
+
+    const display = buildAgentIslandDisplayState(state, 1_200);
+    expect(display.mode).toBe('expanded');
+    expect(display.displaySurface).toBe('interactionCard');
+    expect(display.currentSessionId).toBe('visible');
+
+    // 静音任务更新、排序靠前，但不上岛面：点岛外必须落实到那张真的可见的确认卡上。
+    expect(dismissAgentIslandActiveReveal(state, 2_300)).toBe(true);
+    expect(buildAgentIslandDisplayState(state, 2_350).mode).toBe('compact');
+    expect(dismissAgentIslandActiveReveal(state, 2_360)).toBe(false);
+
+    // 静音任务自己的确认卡不受影响，取消静音后照旧上岛。
+    expect(setAgentIslandSessionDisplaySuppressed(state, 'muted', false)).toBe(true);
+    const unmuted = buildAgentIslandDisplayState(state, 2_400);
+    expect(unmuted.mode).toBe('expanded');
+    expect(unmuted.currentSessionId).toBe('muted');
   });
 
   it('keeps completion reminders on their card when the pointer hovers the expanded panel', () => {
@@ -2580,6 +3006,17 @@ describe('Agent Island error read semantics (已读以 App 内真实展示为准
     expect(state.sessions.get('err')?.unread).toBe(false);
   });
 
+  it('reads requested sidebar flags and retained unread terminals without inspecting chat previews', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandEvent(state, { sessionId: 'earlier' }, terminalErrorEvent('failure'), 2_000);
+    buildAgentIslandDisplayState(state, 2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 1);
+    applyAgentIslandUserPrompt(state, { sessionId: 'live' }, 'prompt', 3_000);
+    Object.defineProperty(state.sessions.get('live')!, 'messagePreview', { get() { throw new Error('preview read'); } });
+    expect(readSessionActivityFlags(state, ['live', 'earlier', 'absent'])).toEqual(new Map([
+      ['live', { phase: 'running', attention: false }], ['earlier', { phase: 'error', attention: true }],
+    ]));
+  });
+
   it('keeps a ledger-only unread error through a fresh running turn and App badge mirror', () => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'err', title: 'Err' }, terminalErrorEvent('boom'), 2_000);
@@ -2746,14 +3183,14 @@ describe('Agent Island error read semantics (已读以 App 内真实展示为准
   });
 });
 
-describe('Agent Island 未读驻留 TTL(避免几小时前完成的任务无限期霸占展开列表)', () => {
+describe('Agent Island 终态驻留 TTL(完成最多保留一天,报错沿用短 TTL)', () => {
   it('preserves silent completion policy in the unread ledger after expiry and clears it on the next turn', () => {
     const state = createAgentIslandState();
     const meta = { sessionId: 'silent', title: 'Schedule' };
     applyAgentIslandEvent(state, meta, doneEvent(), 2_000);
     applyAgentIslandUserPrompt(state, meta, 'Scheduled check', 3_000);
     applyAgentIslandEvent(state, meta, doneEvent(), 4_000, { suppressCompletionAttention: true, preserveCompletionAttention: true });
-    const afterExpiryAt = 4_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 1_000;
+    const afterExpiryAt = 4_000 + AGENT_ISLAND_COMPLETED_RETENTION_MS + 1_000;
     buildAgentIslandDisplayState(state, afterExpiryAt);
     expect(state.sessions.has('silent')).toBe(false);
     expect(buildAllSessionActivitySnapshots(state)).toEqual([
@@ -2766,24 +3203,36 @@ describe('Agent Island 未读驻留 TTL(避免几小时前完成的任务无限�
     expect(buildAllSessionActivitySnapshots(state)[0].completionNotification).toBeUndefined();
   });
 
-  it('unread completed 条目在 TTL 内仍然可见', () => {
+  it('unread completed 条目在一天内仍然可见', () => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'done', title: 'Schedule' }, doneEvent(), 2_000);
 
-    // TTL 边界前 1 秒:仍然算未读驻留期,条目在列表里。
-    const beforeExpiry = buildAgentIslandDisplayState(state, 2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS - 1_000);
+    // 保留期边界前 1 秒:仍然算未读驻留期,条目在列表里。
+    const beforeExpiry = buildAgentIslandDisplayState(state, 2_000 + AGENT_ISLAND_COMPLETED_RETENTION_MS - 1_000);
     expect(beforeExpiry.totalCount).toBe(1);
     expect(beforeExpiry.sessions[0]).toMatchObject({ sessionId: 'done', phase: 'completed' });
-    // dwell / reveal 走完后,下一次 publish 必须排到岛面 TTL,否则 4h 到点不会自己隐藏。
+    // dwell / reveal 走完后,下一次 publish 必须排到完成保留期,否则一天到点不会自己隐藏。
     const afterDwell = 2_000 + AGENT_ISLAND_COMPLETION_REVEAL_DWELL_MS + 1;
-    expect(getNextAgentIslandTimerAt(state, afterDwell)).toBe(2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS);
+    expect(getNextAgentIslandTimerAt(state, afterDwell)).toBe(2_000 + AGENT_ISLAND_COMPLETED_RETENTION_MS);
   });
 
-  it('unread completed 超过 TTL 后离开岛面,独立账本仍在,远程快照继续带 attention', () => {
+  it('已读完成条目也会排到一天后的截止刷新,不会靠后续事件才消失', () => {
+    const state = createAgentIslandState();
+    setAgentIslandVisibleSession(state, 'done', 1_900);
+    setAgentIslandAppFocused(state, true, 1_950);
+    applyAgentIslandEvent(state, { sessionId: 'done', title: 'Schedule' }, doneEvent(), 2_000);
+
+    // 用户正看着该会话:完成不挂未读,只走短暂 dwell。dwell 结束后仍必须有一个
+    // 一天后的定时器,否则停在岛内的已读卡片可能一直留着。
+    const afterDwell = 2_000 + AGENT_ISLAND_COMPLETION_DWELL_MS + 1;
+    expect(getNextAgentIslandTimerAt(state, afterDwell)).toBe(2_000 + AGENT_ISLAND_COMPLETED_RETENTION_MS);
+  });
+
+  it('unread completed 超过一天后离开岛面,独立账本仍在,远程快照继续带 attention', () => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'done', title: 'Schedule' }, doneEvent(), 2_000);
 
-    const afterExpiryAt = 2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 1_000;
+    const afterExpiryAt = 2_000 + AGENT_ISLAND_COMPLETED_RETENTION_MS + 1_000;
     const afterExpiry = buildAgentIslandDisplayState(state, afterExpiryAt);
     expect(afterExpiry.totalCount).toBe(0);
     expect(state.sessions.has('done')).toBe(false);
@@ -2792,6 +3241,21 @@ describe('Agent Island 未读驻留 TTL(避免几小时前完成的任务无限�
     ]);
     expect(acknowledgeAgentIslandSessionRead(state, 'done', afterExpiryAt, { source: 'passive' })).toBe('cleared');
     expect(buildAllSessionActivitySnapshots(state)).toEqual([]);
+  });
+
+  it('完成后的迟到活动事件不会把保留期往后顺延', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandEvent(state, { sessionId: 'done', title: 'Schedule' }, doneEvent(), 2_000);
+    applyAgentIslandEvent(
+      state,
+      { sessionId: 'done', title: 'Schedule' },
+      { type: 'text', source: 'codex', data: { text: 'late tail' } } as AgentEvent,
+      2_000 + 60 * 60 * 1_000,
+    );
+
+    const afterExpiryAt = 2_000 + AGENT_ISLAND_COMPLETED_RETENTION_MS + 1_000;
+    expect(buildAgentIslandDisplayState(state, afterExpiryAt).totalCount).toBe(0);
+    expect(state.sessions.has('done')).toBe(false);
   });
 
   it('unread error 超过 TTL 后也离开岛面,账本仍在且 passive 仍免疫', () => {
@@ -2811,8 +3275,8 @@ describe('Agent Island 未读驻留 TTL(避免几小时前完成的任务无限�
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'done', title: 'Schedule' }, doneEvent(), 2_000);
 
-    // 模拟 TTL 后用户悬停打开灵动岛展开列表
-    const afterExpiry = 2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 5_000;
+    // 模拟完成保留期后用户悬停打开灵动岛展开列表
+    const afterExpiry = 2_000 + AGENT_ISLAND_COMPLETED_RETENTION_MS + 5_000;
     setAgentIslandHovered(state, true, afterExpiry);
 
     // preserveExpiredTransient=true 时也不应把 TTL 过期的 unread 条目捞回岛面
@@ -2842,7 +3306,7 @@ describe('Agent Island 未读驻留 TTL(避免几小时前完成的任务无限�
   it('TTL prune 后再 process-close 不得清掉独立未读账本', () => {
     const state = createAgentIslandState();
     applyAgentIslandEvent(state, { sessionId: 'done', title: 'Schedule' }, doneEvent(), 2_000);
-    const afterExpiryAt = 2_000 + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 1_000;
+    const afterExpiryAt = 2_000 + AGENT_ISLAND_COMPLETED_RETENTION_MS + 1_000;
     buildAgentIslandDisplayState(state, afterExpiryAt);
     expect(state.sessions.has('done')).toBe(false);
 
@@ -3034,4 +3498,244 @@ it.each([['read', 'test'], ['test', 'read']])('keeps the remaining parallel tool
   expect(phase()).toBe(last === 'test' ? 'testing' : 'reading-file');
   applyAgentIslandEvent(state, meta, { type: 'tool_result', data: { toolUseId: last } }, 104);
   expect(phase()).toBe(last === 'test' ? 'reviewing-checks' : 'reviewing-files');
+});
+
+// Unit (2026-11-20): a plugin engine (Antigravity) answered and kept working; each of its tool
+// calls outside a turn lit the task as running and nothing ever turned it off. Minimal input:
+// a completed turn, then one tool call outside any turn. Production entries: applyAgentIslandEvent
+// and setAgentIslandSessionBackgroundWork; observable result: the relayed activity snapshot that
+// the sidebar, other devices and the phone render.
+describe('plugin engine work after its turn', () => {
+  const meta = { sessionId: 'agy', title: 'Delete provider', agentKind: 'acp' };
+  const background = (event: AgentEvent): AgentEvent => ({ ...event, turnScope: 'background' });
+  const snapshot = (state: ReturnType<typeof createAgentIslandState>) =>
+    buildAllSessionActivitySnapshots(state).find((entry) => entry.sessionId === 'agy');
+
+  it('shows running only while the background-work signal holds it, then settles without a new reminder', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Working'), 1_000);
+    applyAgentIslandEvent(state, meta, doneEvent(), 2_000);
+    expect(snapshot(state)).toMatchObject({ phase: 'completed', attention: true });
+
+    applyAgentIslandEvent(state, meta, background(toolUseEvent('push')), 2_100);
+    expect(snapshot(state)?.phase).toBe('completed');
+
+    expect(setAgentIslandSessionBackgroundWork(state, meta, true, 2_200)).toBe(true);
+    applyAgentIslandEvent(state, meta, background(toolUseEvent('push')), 2_300);
+    expect(snapshot(state)).toMatchObject({ phase: 'running', detail: expect.stringMatching(/\S/) });
+
+    expect(setAgentIslandSessionBackgroundWork(state, meta, false, 60_000)).toBe(true);
+    expect(snapshot(state)).toMatchObject({ phase: 'completed', attention: true, completionNotification: 'silent' });
+  });
+
+  it('hands the run to a turn that starts while the engine is still working', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Working'), 1_000);
+    applyAgentIslandEvent(state, meta, doneEvent(), 2_000);
+    setAgentIslandSessionBackgroundWork(state, meta, true, 2_100);
+    expect(setAgentIslandSessionBackgroundWork(state, meta, false, 5_000, { turnStarting: true })).toBe(true);
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Working'), 5_000);
+    expect(snapshot(state)).toMatchObject({ phase: 'running', startedAt: 5_000 });
+    // The turn's own end is an ordinary completion; a late background "off" changes nothing.
+    applyAgentIslandEvent(state, meta, doneEvent(), 6_000);
+    expect(setAgentIslandSessionBackgroundWork(state, meta, false, 6_100)).toBe(false);
+    expect(snapshot(state)?.phase).toBe('completed');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：applyAgentIslandUserPrompt 的状态写入；合成触发指令不得写入活动行或卡片预览。
+  // - Bug 依据：群聊伙伴唤起等 [UI_ACTION_TRIGGER] 指令进入灵动岛后直接展示原始英文提示。
+  // - 缺口：既有测试只传普通用户输入，未覆盖合成触发前缀的兜底拦截。
+  // - 最小失败输入：以 [UI_ACTION_TRIGGER] 开头的 prompt；tier=unit。
+  it('ignores synthetic trigger prompts instead of showing hidden instructions in previews', () => {
+    const state = createAgentIslandState();
+    const changed = applyAgentIslandUserPrompt(
+      state,
+      { sessionId: 'group-lane', agentKind: 'claude-code' },
+      '[UI_ACTION_TRIGGER]You are participating as yourself in a Cindy group chat.',
+      1_000,
+    );
+    expect(changed).toBe(false);
+    expect(state.sessions.size).toBe(0);
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：setAgentIslandSessionSidebarHidden / syncAgentIslandDeviceSessions →
+//   buildAgentIslandDisplayState / buildAgentIslandTaskOverview / buildLocalAgentIslandTaskOverview /
+//   buildAllSessionActivitySnapshots，断言侧栏隐藏任务在灵动岛各阶段（运行中、提问、完成、报错、审批等）的展示面与非回退边界。
+// - 需求依据：灵动岛遵循左侧任务栏显示规则，被隐藏任务仅允许「运行中」与「提问（ask_user_question）」上岛，
+//   「等待查看（completed）」与「等待处理（error / 非提问交互）」不上岛，且不影响底层活动快照与手机计数。
+// - 现有覆盖缺口：state.test.ts 此前只有无条件免打扰（displaySuppressed），未覆盖按阶段区分的侧栏隐藏规则。
+// - 最小失败输入：1 条本机或远程隐藏任务先后进入 running / ask_user_question / permission / plan_review / completed / error；tier=unit。
+describe('sidebar-hidden tasks on Agent Island', () => {
+  const questionRequest = (requestId: string): InteractionRequest => ({
+    kind: 'ask_user_question',
+    requestId,
+    questions: [{ question: 'Pick an option?', header: 'Choice', options: [], multiSelect: false }],
+  });
+
+  const planReviewRequest = (requestId: string): InteractionRequest => ({
+    kind: 'plan_review',
+    requestId,
+    plan: '1. Ship feature',
+  });
+
+  it('shows running and ask_user_question for sidebar-hidden local tasks, but hides completed, error, and non-question interactions', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'auto-1', title: 'Daily Digest', agentKind: 'claude-code' };
+    expect(setAgentIslandSessionSidebarHidden(state, 'auto-1', true)).toBe(true);
+
+    // 1. Running: allowed on island, menu bar overview, and mobile local overview.
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Working'), 1_000);
+    expect(buildAgentIslandDisplayState(state, 1_100).sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(buildAgentIslandTaskOverview(state, 1_100).map((s) => s.sessionId)).toEqual(['auto-1']);
+
+    // 2. Ask-user question: exception allowed on island as a blocking interaction card.
+    applyAgentIslandInteractionRequest(state, meta, questionRequest('q-1'), 1_200);
+    const questionDisplay = buildAgentIslandDisplayState(state, 1_300);
+    expect(questionDisplay.sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(questionDisplay.displayPolicy).toBe('blocking');
+    expect(questionDisplay.pillSnapshot.pendingInteractionCount).toBe(1);
+    applyAgentIslandInteractionDismissed(state, 'auto-1', 'q-1', 1_400);
+
+    // 3. Permission / plan_review / plugin_setup / input_handoff: suppressed from island & menu bar.
+    for (const [idx, req] of ([
+      permissionRequest('p-1'),
+      planReviewRequest('pl-1'),
+      { kind: 'plugin_setup', requestId: 'ps-1', detail: 'Setup plugin' } as const,
+      { kind: 'input_handoff', requestId: 'ih-1', detail: 'Need login' } as const,
+    ]).entries()) {
+      const t = 2_000 + idx * 200;
+      applyAgentIslandInteractionRequest(state, meta, req, t);
+      expect(buildAgentIslandDisplayState(state, t + 50).sessions).toEqual([]);
+      expect(buildAgentIslandTaskOverview(state, t + 50)).toEqual([]);
+      // Underlying activity & mobile local overview stay intact.
+      expect(buildAllSessionActivitySnapshots(state)).toEqual([
+        expect.objectContaining({ sessionId: 'auto-1', phase: 'needs-interaction', interactionKind: req.kind }),
+      ]);
+      expect(buildLocalAgentIslandTaskOverview(state, t + 50).map((s) => s.sessionId)).toEqual(['auto-1']);
+      applyAgentIslandInteractionDismissed(state, 'auto-1', req.requestId, t + 100);
+    }
+
+    // 4. Completed (waiting to view): hidden from island & menu bar, preserved for sidebar/mobile.
+    applyAgentIslandEvent(state, meta, doneEvent(), 3_000);
+    expect(buildAgentIslandDisplayState(state, 3_100).sessions).toEqual([]);
+    expect(buildAgentIslandDisplayState(state, 3_100).pillSnapshot.attentionCount).toBe(0);
+    expect(buildAgentIslandTaskOverview(state, 3_100)).toEqual([]);
+    expect(buildLocalAgentIslandTaskOverview(state, 3_100).map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'auto-1', phase: 'completed', attention: true }),
+    ]);
+
+    // 5. Error (waiting to handle): hidden from island & menu bar, preserved for sidebar/mobile.
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Retrying'), 4_000);
+    applyAgentIslandEvent(state, meta, terminalErrorEvent('Boom'), 4_100);
+    expect(buildAgentIslandDisplayState(state, 4_200).sessions).toEqual([]);
+    expect(buildAgentIslandTaskOverview(state, 4_200)).toEqual([]);
+    expect(buildLocalAgentIslandTaskOverview(state, 4_200).map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'auto-1', phase: 'error', attention: true }),
+    ]);
+
+    // 6. Un-hiding restores the unread error task immediately without losing unread state.
+    expect(setAgentIslandSessionSidebarHidden(state, 'auto-1', false)).toBe(true);
+    expect(buildAgentIslandDisplayState(state, 4_300).sessions).toEqual([
+      expect.objectContaining({ sessionId: 'auto-1', phase: 'error', attention: true }),
+    ]);
+  });
+
+  it('keeps a hidden non-question interaction from blocking another visible completion or hover expand', () => {
+    const state = createAgentIslandState();
+    setAgentIslandSessionSidebarHidden(state, 'hidden-perm', true);
+    applyAgentIslandEvent(state, { sessionId: 'visible-done', title: 'Visible' }, doneEvent(), 1_000);
+    applyAgentIslandInteractionRequest(
+      state,
+      { sessionId: 'hidden-perm', title: 'Hidden' },
+      permissionRequest('p-hidden'),
+      1_100,
+    );
+
+    const display = buildAgentIslandDisplayState(state, 1_200);
+    expect(display.sessions.map((s) => s.sessionId)).toEqual(['visible-done']);
+    expect(display.displayPolicy).toBe('transient');
+    expect(display.currentSessionId).toBe('visible-done');
+
+    // After transient dwell expires, hover expansion is not blocked by the hidden permission request.
+    setAgentIslandHovered(state, true, 12_000);
+    expect(buildAgentIslandDisplayState(state, 12_600).mode).toBe('expanded');
+  });
+
+  it('never suppresses companion chats or group chats even if their id is marked sidebar-hidden', () => {
+    const state = createAgentIslandState();
+    const companion = { name: 'Lizi', hue: 'teal' as const, glyph: 'L', glyphIsInitial: true };
+    const companionProjection: AgentIslandCompanionChatProjection = {
+      sessionId: 'bot-main',
+      deviceId: null,
+      companion,
+      visible: true,
+      unread: true,
+      lastMessageAt: 1_000,
+      preview: 'Hi there',
+      token: 'tok-1',
+    };
+    setAgentIslandSessionSidebarHidden(state, 'bot-main', true);
+    syncAgentIslandGroupChat(
+      state,
+      'g-1',
+      { groupId: 'g-1', name: 'Team', messageId: 'm-1', preview: 'Hello', mentioned: false, lastMessageAt: 1_100, members: [] },
+      [companion],
+      'Mentioned you',
+      1_100,
+    );
+    setAgentIslandSessionSidebarHidden(state, 'chat-group:g-1', true);
+
+    const display = buildAgentIslandDisplayState(state, 1_200, [companionProjection]);
+    expect(display.sessions.map((s) => s.sessionId).sort()).toEqual(['bot-main', 'chat-group:g-1']);
+  });
+
+  it('applies the same running/question allowance and un-hide silent baseline to remote sidebar-hidden tasks', () => {
+    const state = createAgentIslandState();
+    const base = {
+      sessionId: 'remote-auto',
+      deviceId: 'dev-1',
+      deviceName: 'Mac Mini',
+      title: 'Nightly',
+      workingDir: '/repo',
+      workspaceKind: 'project',
+      agentKind: 'cc',
+      detail: '',
+      sidebarHidden: true,
+    } as const;
+
+    syncAgentIslandDeviceSessions(state, [{ ...base, phase: 'running', detail: 'Running' }], 1_000);
+    expect(buildAgentIslandDisplayState(state, 1_100).sessions.map((s) => s.sessionId)).toEqual(['remote-auto']);
+
+    syncAgentIslandDeviceSessions(
+      state,
+      [{ ...base, phase: 'needs-interaction', interactionKind: 'permission', detail: 'Allow bash' }],
+      1_200,
+    );
+    expect(buildAgentIslandDisplayState(state, 1_300).sessions).toEqual([]);
+
+    syncAgentIslandDeviceSessions(
+      state,
+      [{ ...base, phase: 'needs-interaction', interactionKind: 'ask_user_question', detail: 'Which branch?' }],
+      1_400,
+    );
+    expect(buildAgentIslandDisplayState(state, 1_500).sessions.map((s) => s.sessionId)).toEqual(['remote-auto']);
+
+    syncAgentIslandDeviceSessions(state, [{ ...base, phase: 'completed', detail: 'Done' }], 1_600);
+    expect(buildAgentIslandDisplayState(state, 1_700).sessions).toEqual([]);
+
+    // Un-hiding the completed remote session restores display and records it in baselineSessionIds.
+    const unhide = syncAgentIslandDeviceSessions(
+      state,
+      [{ ...base, sidebarHidden: undefined, phase: 'completed', detail: 'Done' }],
+      1_800,
+    );
+    expect(unhide.changed).toBe(true);
+    expect(unhide.baselineSessionIds).toContain('remote-auto');
+    expect(buildAgentIslandDisplayState(state, 1_900).sessions.map((s) => s.sessionId)).toEqual(['remote-auto']);
+  });
 });

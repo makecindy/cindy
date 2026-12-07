@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 
 // Execute the production component's layout/passive callbacks in their real
 // order. Only native list/animation APIs are injected; no positioning logic is
@@ -27,22 +28,26 @@ const ref = <T>(current: T) => ({ current });
 function fixture(focused: string | null = null, saved?: object) {
   const state = { revealed: false, away: false };
   const bindings: Record<string, any> = {
-    initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
+    historyPositioning: true, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
     initialRevealAnimationRef: ref(null), initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: (value: boolean) => { state.revealed = value; },
     setIsAwayFromBottom: (value: boolean) => { state.away = value; },
     Animated: { timing: () => ({ start: vi.fn(), stop: vi.fn() }) },
     Easing: { step1: 'step1' }, MOBILE_INITIAL_REVEAL_MAX_MS: 300,
-    focusedItemKeyRef: ref(focused), reopeningPosition: saved, reopeningAnchorRef: ref(null),
+    focusedItemKeyRef: ref(focused), reopeningAnchorRef: ref(null),
+    readingPosition: { read: () => saved, isHydrating: () => false }, entryBookmarkRef: ref(undefined),
     listData: [{ key: 'older' }, { key: 'latest' }], nearBottomRef: ref(true),
     markProgrammaticScroll: vi.fn(), dragStartOffsetYRef: ref(null),
     listRef: ref({ scrollToIndex: vi.fn(() => Promise.resolve()) }),
     scrollToEndProgrammatically: vi.fn(), reconcileReopeningAnchor: vi.fn(),
+    shouldRestoreMobileReadingPosition, canUseReadingTail: () => true, readingTailRef: ref({ clientId: 'latest' }),
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     lastAppliedFocusKeyRef: ref(null), userScrollForOlderRef: ref(false), lastAutoLoadEarlierKeyRef: ref(null),
     focusRunKey: focused ? `request:${focused}` : null, focusedItemKey: focused,
   };
+  bindings.listDataRef = ref(bindings.listData);
   bindings.revealPositionedHistory = callback('if (!initialAnchorDoneRef.current || !animation)', bindings);
+  bindings.seekReadingBookmark = callback('if (!saved?.anchor || !shouldRestoreMobileReadingPosition', bindings);
   bindings.scrollToIndexProgrammatically = callback('return listRef.current?.scrollToIndex', bindings);
   const layout = () => callback('if (initialAnchorDoneRef.current) return', bindings)();
   const focus = () => callback('if (!focusedItemKey || !focusRunKey)', { ...bindings, listRevealed: state.revealed })();
@@ -50,6 +55,27 @@ function fixture(focused: string | null = null, saved?: object) {
 }
 
 describe('message entry lifecycle', () => {
+  it('does not consume initial bookmark positioning while the history is hidden', () => {
+    const h = fixture(null, { atEnd: false, anchor: { key: 'older', viewportOffset: 24 } });
+    h.bindings.historyPositioning = false;
+    h.layout();
+    expect(h.bindings.listRef.current.scrollToIndex).not.toHaveBeenCalled();
+    expect(h.bindings.initialAnchorDoneRef.current).toBe(false);
+    h.bindings.historyPositioning = true;
+    h.layout(); h.layout();
+    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 0, viewPosition: 0, viewOffset: 24, animated: false });
+  });
+
+  it('defers an explicit message seek while the task is hidden and applies it once on return', async () => {
+    const h = fixture('older');
+    h.bindings.historyPositioning = false;
+    h.focus();
+    expect(h.bindings.listRef.current.scrollToIndex).not.toHaveBeenCalled();
+    h.bindings.historyPositioning = true;
+    h.focus(); await Promise.resolve(); h.focus();
+    expect(h.bindings.listRef.current.scrollToIndex).toHaveBeenCalledTimes(1);
+  });
+
   // Regression: retained history can stay blank on reentry after native reveal
   // cancellation. Existing tests never settled the native fallback as cancelled.
   // Execute the production layout callback with that minimum native result;
@@ -141,10 +167,13 @@ it('reconciles late attachment, composer and keyboard measurements through the p
     });
     const bindings = {
       scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
+      isDraggingRef: ref(false),
       historyPrependTransactionRef: ref(null),
       // Companion receipt behavior is covered by the mounted MessageRenderer tests.
       acknowledgeCompanionReadRef: ref(vi.fn()),
+      messageListVisibility: { viewportChanged() {} },
       reconcileReopeningAnchor: vi.fn(), markMobileMvcpSettle: vi.fn(),
+      refreshReadingPositionAfterResize: vi.fn(),
       getTailFollower: () => follower, runStickToLatestVerify: () => follower.reconcile(),
     };
     const resize = callback('contentHeight: height', bindings);

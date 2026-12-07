@@ -1,3 +1,4 @@
+import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
 /**
  * agent-resource-settings-store —— agent 命令行资源占用治理的 main 端持久化设置。
  *
@@ -13,16 +14,29 @@
  * 后续 Settings UI 接入(IPC 写路径)复用同一 store。
  */
 
-import { app } from 'electron';
-import path from 'node:path';
+import { userDataPath } from '../userDataPath.js';
 
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
   createOverrideSettingsFile,
+  portableOverrideSettings,
   type OverrideSettingsState,
 } from './override-settings-file.js';
 
+import { inspectSettingsFile, isSettingBoolean, isSettingNumber, validateOptionalSettingsFields } from './settings-inspection.js';
+
 const log = desktopMakerLogger.child('agent-resource-settings-store');
+
+/** 只读偏好，不探测进程或修改优先级、线程限制。 */
+export function inspectAgentResourceSettings() {
+  return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
+    validate: (raw) => validateOptionalSettingsFields(raw, {
+      maxConcurrentCommands: isSettingNumber,
+      processPriority: (value) => value === 'normal' || value === 'low' || value === 'lowest',
+      capToolchainThreads: isSettingBoolean,
+    }),
+  });
+}
 
 /**
  * agent 进程的 OS 调度优先级档位:
@@ -43,7 +57,7 @@ export interface AgentResourceSettings {
    * 超出的命令在启动前排队等待。0 = 不限(默认,历史行为)。
    */
   maxConcurrentCommands: number;
-  /** agent 进程(claude / codex / pi 及其子进程)的调度优先级档位。 */
+  /** agent 进程(claude / codex / pi / acp 插件引擎及其子进程)的调度优先级档位。 */
   processPriority: AgentProcessPriority;
   /**
    * 是否向 agent 进程注入工具链限核 env(VITEST_MAX_FORKS / MAKEFLAGS 等),
@@ -59,11 +73,16 @@ const DEFAULTS: AgentResourceSettings = {
   capToolchainThreads: false,
 };
 
+/** 默认值副本；只读调用方（如 Host 的 hold 期读取）据此拼装与 readState 相同的形状。 */
+export function agentResourceSettingsDefaults(): AgentResourceSettings {
+  return { ...DEFAULTS };
+}
+
 /** 上限的上限:超过这个值的并发治理已无意义,防手滑写进天文数字。IPC 写路径复用同一常量。 */
 export const MAX_CONCURRENT_COMMANDS_CAP = 64;
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'agent-resource-settings.json');
+  return userDataPath('agent-resource-settings.json');
 }
 
 function normalize(raw: unknown): AgentResourceSettings {
@@ -87,6 +106,8 @@ function clampInt(v: number, min: number, max: number): number {
 }
 
 const store = createOverrideSettingsFile<AgentResourceSettings>({
+  // Cloud settings reads only; ordinary writes are unchanged.
+  validateOverrides: raw => validateAdditionalSettingsOverrides('agentResource', raw),
   filePath: settingsFilePath,
   defaults: DEFAULTS,
   normalize,
@@ -108,12 +129,13 @@ export function readAgentResourceSettingsState(): OverrideSettingsState<AgentRes
 export function writeAgentResourceSetting<K extends keyof AgentResourceSettings>(
   key: K,
   value: AgentResourceSettings[K],
+  options?: { repairMalformedFile?: boolean },
 ): void {
   // 写前同样按 mtime 失效缓存:隐藏配置约定允许直接改文件即生效,不失效的话
   // writePatch 会基于旧缓存的 overrides 计算,把进程外修改的其它 key 静默
   // 覆盖回去(bot review P1)。
   store.invalidateIfChanged();
-  store.writePatch({ [key]: value } as Partial<AgentResourceSettings>);
+  store.writePatch({ [key]: value } as Partial<AgentResourceSettings>, options);
   log.info('agent resource setting written', { key, value });
 }
 
@@ -122,3 +144,8 @@ export function resetAgentResourceSettings(): AgentResourceSettings {
 }
 
 export const __testing = { normalize };
+
+/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
+export const agentResourcePortableSettings = portableOverrideSettings(store);
+/** Internal Host settings adapter; no new IPC or persistence location. */
+export function getAgentResourceSettingsStore() { return store; }

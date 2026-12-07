@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
+import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import type { WorkerInfo } from '../hooks/useWorkers';
-import { RolePillDropdown } from '../RolePillDropdown';
+import { RolePillDropdown, WorkerListToolbar } from '../RolePillDropdown';
 
 const confirm = vi.hoisted(() => vi.fn(async (_opts: { description: string }) => false));
 
@@ -87,8 +88,12 @@ describe('RolePillDropdown worker on another computer', () => {
         },
       }),
     );
-    expect(screen.getAllByText('orca.rolePill.unknownDevice').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('orca.rolePill.deviceUnreachable').length).toBeGreaterThan(0);
+    const unavailable = screen.getByText('orca.rolePill.deviceUnreachable');
+    expect(unavailable.parentElement?.textContent).toBe(
+      'orca.rolePill.unknownDevice\u00a0· orca.rolePill.deviceUnreachable',
+    );
+    expect(screen.queryByText('claude-opus-5-5')).toBeNull();
+    expect(screen.queryByText(/effortLevels\.high/)).toBeNull();
   });
 
   it('explains that archiving keeps the task on the execution device', async () => {
@@ -164,4 +169,64 @@ describe('Worker project badge device boundary', () => {
       }
     },
   );
+
+  // PR #11591 review：插件引擎 Worker 跑在 Lead 所在电脑。生产入口 WorkerListToolbar(经 OrcaWorkerPanel)；
+  // 缺口：控制端以前会取本机图标，详情也未显示引擎名。最小输入是同一引擎在本机与 Lead
+  // 目录中的图标和名称不同。unit/jsdom，用真实工具栏验证图标和详情。
+  it('uses the engine icon and name from the Lead computer under Device Link', async () => {
+    const REMOTE_ICON = 'data:image/png;base64,UkVNT1RF';
+    const engines = (name: string, iconDataUrl: string) => [{
+      key: 'dsh-acp:dsh', providerId: 'acp-plugin:dsh-acp:dsh', ghostId: 'dsh-acp', harnessId: 'dsh', name,
+      availability: { state: 'available' }, models: [], iconDataUrl,
+    }];
+    const invoke = vi.fn(async () => engines('Remote DSH', REMOTE_ICON));
+    const listPluginEngines = vi.fn(async () => engines('Local DSH', 'data:image/png;base64,TE9DQUw='));
+    const host = window as unknown as { electronAPI?: unknown };
+    host.electronAPI = {
+      deviceLink: { invoke },
+      maker: { listPluginEngines, onPluginEnginesChanged: () => () => {} },
+    };
+    onTestFinished(() => {
+      delete host.electronAPI;
+      resetPluginEnginesStoreForTests();
+    });
+    const toolbar = (current: WorkerInfo) => (
+      <WorkerListToolbar
+        worker={current}
+        workers={[current]}
+        selectedWorkerId={current.workerId}
+        activeWorkerCount={1}
+        softLimit={4}
+        hardLimit={8}
+        onSwitchFocus={vi.fn()}
+        onOpenCreate={vi.fn()}
+        onArchiveWorker={vi.fn()}
+        pluginEngineDeviceId="controlled-pc"
+      />
+    );
+    const current = worker({ agent: 'acp', providerId: 'acp-plugin:dsh-acp:dsh' });
+    const { rerender } = render(toolbar(current));
+    await waitFor(() => {
+      const icons = [...document.querySelectorAll('img[alt=""]')];
+      expect(icons.length).toBeGreaterThan(0);
+      expect(icons.map((icon) => icon.getAttribute('src'))).toEqual(icons.map(() => REMOTE_ICON));
+    });
+    const trigger = screen.getByRole('button', { name: 'transcriber' });
+    vi.useFakeTimers();
+    try {
+      const hover = Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' });
+      fireEvent(trigger, hover);
+      act(() => vi.advanceTimersByTime(250));
+    } finally {
+      vi.useRealTimers();
+    }
+    const details = within(screen.getByRole('dialog', { name: 'transcriber' }));
+    expect(details.getByText('Remote DSH')).toBeTruthy();
+    rerender(toolbar({ ...current, providerId: 'acp-plugin:uninstalled:engine' }));
+    expect(details.getByText('orca.rolePill.status.running').parentElement?.textContent).toBe(
+      'orca.rolePill.status.running',
+    );
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('controlled-pc', 'maker:list-plugin-engines', []);
+    expect(listPluginEngines).not.toHaveBeenCalled();
+  });
 });

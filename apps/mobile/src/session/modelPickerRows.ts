@@ -21,6 +21,12 @@ import type { MobileModelMemoryAccessors } from './draftModelMemory';
 import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelPricingMap } from '@/device-link/mobileMakerTransport';
 
+export function composerModelLabel(modelId: string, catalogName?: string | null, runtimeName?: string | null): string {
+  const id = modelId.trim();
+  const named = [catalogName, runtimeName].map((name) => name?.trim()).find((name) => name && name !== id);
+  return named ?? (id.slice(id.lastIndexOf('/') + 1) || id);
+}
+
 /**
  * budget 档置灰时的行内提示(对位桌面 budgetNeedsApiKey,按远程语境改「被控电脑」)。
  * 函数而非常量:在使用点求值 i18n.t,避免模块顶层冻结语言。
@@ -61,6 +67,8 @@ const PROVIDER_TITLE: Record<string, string> = {
 };
 
 export function providerDisplayTitle(p: Pick<ProviderView, 'id' | 'name'>): string {
+  // Names belong to the source computer, not the phone's signed-in account.
+  if (p.id === 'xd') return p.name?.startsWith('Cindy AI · ') ? p.name : PROVIDER_TITLE.xd;
   return PROVIDER_TITLE[p.id] ?? p.name;
 }
 
@@ -74,12 +82,18 @@ function normalizedCostDiscount(value: unknown): number | undefined {
     : undefined;
 }
 
+const COMPACT_NUMBER_2 = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 2,
+  useGrouping: false,
+});
+const COMPACT_NUMBER_4 = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 4,
+  useGrouping: false,
+});
+
 /** 对齐桌面 formatModelPriceAmount:小于 1 分保留最多 4 位,否则最多 2 位,不补零。 */
 function compactNumber(value: number): string {
-  return new Intl.NumberFormat('en-US', {
-    maximumFractionDigits: value > 0 && value < 0.01 ? 4 : 2,
-    useGrouping: false,
-  }).format(value);
+  return (value > 0 && value < 0.01 ? COMPACT_NUMBER_4 : COMPACT_NUMBER_2).format(value);
 }
 
 function formatUsd(value: number): string {
@@ -87,10 +101,7 @@ function formatUsd(value: number): string {
 }
 
 function compactPercent(discount: number): string {
-  return new Intl.NumberFormat('en-US', {
-    maximumFractionDigits: 2,
-    useGrouping: false,
-  }).format(discount * 100);
+  return COMPACT_NUMBER_2.format(discount * 100);
 }
 
 // 各价格维度的缩放比例小于这个阈值时视为浮点噪声,按标准价展示。对齐桌面 modelPriceFormat。

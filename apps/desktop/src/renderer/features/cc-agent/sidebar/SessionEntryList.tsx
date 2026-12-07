@@ -21,6 +21,7 @@ import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopov
 import type { SessionMoveTarget } from './sessionMoveTarget';
 import { useCollapsibleShowAll } from './hooks/useCollapsibleShowAll';
 import { SessionCard } from './SessionCard';
+import { sessionRowKey } from './sessionRowKey';
 
 /** 条目是否为当前激活会话(group 命中其下任一会话)。 */
 function entryIsActive(entry: SidebarSessionEntry, activeSessionId?: string): boolean {
@@ -39,26 +40,32 @@ function entryHasAttention(
 
 export interface SessionEntryListProps {
   sessions: readonly Session[];
+  inboxMode?: boolean;
+  inboxRemoteRank?: number;
+  hideInboxActions?: boolean;
   activeSessionId?: string;
+  /** Omitted: same as highlight. null: no chat route is active (for example files). */
+  navigationActiveSessionId?: string | null;
   runningSessionIds: ReadonlySet<string>;
   attachedSessionIds: ReadonlySet<string>;
   notifications: ReadonlySet<string>;
   scheduleSessionIndex: ReadonlyMap<string, AutomationScheduleSessionInfo>;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick: SessionClickHandler;
-  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'unarchive') => void;
+  onAction: (id: string, action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive') => void | 'marked-read' | 'handled' | Promise<void | 'marked-read' | 'handled'>;
   onRename: (id: string, title: string) => void;
   onTogglePin: (id: string, currentlyPinned: boolean) => void;
   onMoveSession?: (id: string, target: SessionMoveTarget) => void;
   projectOptions?: readonly FolderPickerOption[];
   onScheduleAction: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
-  indented?: boolean;
   matchMap?: ReadonlyMap<string, readonly number[]>;
   /**
    * 会话行 hover 时右侧展示的"项目来源"标签映射(sessionId → displayName/"对话")。
    * 仅时间排序视图会注入;项目分组下不传(项目名已由 ProjectNode 表头承载)。
    */
   sourceLabelMap?: ReadonlyMap<string, string>;
+  /** 按设备分组时，组头已标明所属设备，子行不重复画远程设备图标。 */
+  hideRemoteIcon?: boolean;
   /** 启用「最多显示 N 条 + 显示全部」折叠(保留需关注 / 当前会话)。不传则全量渲染。 */
   collapsible?: boolean;
   /** collapsible 时的显示上限(由调用方按场景给:对话段 / 项目内会话各自不同)。 */
@@ -96,7 +103,11 @@ export interface SessionEntryRowsProps extends Omit<
 
 export function SessionEntryRows({
   entries,
+  inboxMode = false,
+  inboxRemoteRank,
+  hideInboxActions = false,
   activeSessionId,
+  navigationActiveSessionId = activeSessionId,
   runningSessionIds,
   attachedSessionIds,
   notifications,
@@ -108,9 +119,9 @@ export function SessionEntryRows({
   onMoveSession,
   projectOptions,
   onScheduleAction,
-  indented = false,
   matchMap,
   sourceLabelMap,
+  hideRemoteIcon = false,
   sessionVariant = 'text',
   showFirstDivider = true,
   automationGroupCollapsed,
@@ -128,7 +139,11 @@ export function SessionEntryRows({
               (selectedSessionIds?.has(nextEntry.session.id) ?? false));
           const commonProps = {
             session: entry.session,
+            inboxMode,
+            inboxRemoteRank,
+            hideInboxActions,
             isActive: entry.session.id === activeSessionId,
+            isNavigationActive: entry.session.id === navigationActiveSessionId,
             isRunning: runningSessionIds.has(entry.session.id),
             isAttached: attachedSessionIds.has(entry.session.id),
             hasAttentionNotification: notifications.has(entry.session.id),
@@ -139,13 +154,13 @@ export function SessionEntryRows({
             onTogglePin,
             onMoveSession,
             projectOptions,
-            indented,
             matchIndices: matchMap?.get(entry.session.id),
+            hideRemoteIcon,
           };
 
           return sessionVariant === 'list' ? (
             <SessionCard
-              key={entry.session.id}
+              key={sessionRowKey(entry.session)}
               {...commonProps}
               variant="list"
               isFirst={showFirstDivider && index === 0}
@@ -154,7 +169,7 @@ export function SessionEntryRows({
             />
           ) : (
             <SessionItem
-              key={entry.session.id}
+              key={sessionRowKey(entry.session)}
               {...commonProps}
               sourceLabel={sourceLabelMap?.get(entry.session.id)}
             />
@@ -165,7 +180,10 @@ export function SessionEntryRows({
           <AutomationSessionGroupItem
             key={entry.group.id}
             group={entry.group}
+            inboxMode={inboxMode}
+            hideInboxActions={hideInboxActions}
             activeSessionId={activeSessionId}
+            navigationActiveSessionId={navigationActiveSessionId}
             runningSessionIds={runningSessionIds}
             attachedSessionIds={attachedSessionIds}
             notifications={notifications}
@@ -184,9 +202,9 @@ export function SessionEntryRows({
                 ? (collapsed) => onAutomationGroupCollapsedChange(entry.group.id, collapsed)
                 : undefined
             }
-            indented={indented}
             matchMap={matchMap}
             sourceLabelMap={sourceLabelMap}
+            hideRemoteIcon={hideRemoteIcon}
             sessionVariant={sessionVariant}
           />
         );

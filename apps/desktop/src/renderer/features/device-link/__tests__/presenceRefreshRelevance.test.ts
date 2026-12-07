@@ -42,6 +42,12 @@ function presence(over: Partial<DeviceLinkPresenceSnapshot> = {}): DeviceLinkPre
 }
 
 describe('shouldRefreshForPresence · 必须重拉', () => {
+  // App routing: late metadata must remove Friend from computer targets. Unit:
+  // prior platform/busy cases did not distinguish otherwise identical App rows.
+  it('refreshes changed App identity while treating missing app as legacy Cindy', () => {
+    expect(shouldRefreshForPresence([view()], presence({ app: 'cindy-friend' }), 'ready')).toBe(true);
+    expect(shouldRefreshForPresence([view()], presence({ app: 'cindy' }), 'ready')).toBe(false);
+  });
   it('尚无首份目录(devices === null)', () => {
     expect(shouldRefreshForPresence(null, presence(), 'ready')).toBe(true);
   });
@@ -62,6 +68,39 @@ describe('shouldRefreshForPresence · 必须重拉', () => {
         'ready',
       ),
     ).toBe(true);
+  });
+
+  // 测试价值：经真实 shouldRefreshForPresence 入口验证对端切换可选 remoteDesktopEnabled 时触发目录刷新，
+  // 且未携带该字段（旧服/旧端）或值未变时不触发多余刷新。tier: unit。
+  it('对端可选 remoteDesktopEnabled 翻转时重拉，缺省或未变时跳过', () => {
+    expect(
+      shouldRefreshForPresence(
+        [view({ remoteDesktopEnabled: false })],
+        presence({ remoteDesktopEnabled: true }),
+        'ready',
+      ),
+    ).toBe(true);
+    expect(
+      shouldRefreshForPresence(
+        [view()],
+        presence({ remoteDesktopEnabled: false }),
+        'ready',
+      ),
+    ).toBe(true);
+    expect(
+      shouldRefreshForPresence(
+        [view({ remoteDesktopEnabled: false })],
+        presence({ remoteDesktopEnabled: false }),
+        'ready',
+      ),
+    ).toBe(false);
+    expect(
+      shouldRefreshForPresence(
+        [view({ remoteDesktopEnabled: false })],
+        presence(),
+        'ready',
+      ),
+    ).toBe(false);
   });
 
   it('对端 platform 由 null 变成具体值 —— 决定移动端过滤,漏了会让手机留在切换栏', () => {
@@ -95,15 +134,13 @@ describe('shouldRefreshForPresence · 必须跳过', () => {
     ).toBe(false);
   });
 
-  it('对端只有 busy / lastSeenAt / appVersion / deviceInfo 变化(心跳噪音)', () => {
+  it('对端在线时只有 busy 和 lastSeenAt 变化，不为心跳重读目录', () => {
     expect(
       shouldRefreshForPresence(
         [view()],
         presence({
           busy: true,
           lastSeenAt: 999_999,
-          appVersion: '0.1.28',
-          deviceInfo: { note: 'whatever' } as never,
         }),
         'ready',
       ),

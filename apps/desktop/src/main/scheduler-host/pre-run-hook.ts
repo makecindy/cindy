@@ -10,6 +10,8 @@
  *     fail-closed 阻止本轮并记录失败，避免前置检查异常时绕过闸门。
  *   - POSIX 下执行前先 `sh -n` 预检命令语法:sh 的语法错误退出码恰好也是 2,
  *     不预检会把"引号没配平"之类的命令错误当成正常跳过，任务悄悄停摆。
+ *     `cindy-node-script` 形式不经 shell,跳过预检;其余命令的有结论结果进
+ *     有界 LRU 缓存(DB 里同一任务的 command 是静态的,不每轮重起 sh)。
  *   - 超时**仅在显式配置 timeoutMs 时生效**,未配置 = 不限时(产品决策:
  *     不设默认超时;代价是 hook 卡死会阻塞该轮 fire,由配置方自担)。
  *
@@ -20,9 +22,25 @@
  */
 
 import { execFile, spawn } from 'node:child_process';
-import type { PreRunHookRunResult } from '@cindy/maker-scheduler';
+import { constants } from 'node:fs';
+import { access, stat } from 'node:fs/promises';
+import type { PreRunHookRunResult, ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
+import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
+import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
+import { deviceName } from '../device-link/deviceName.js';
 import os from 'node:os';
+import path from 'node:path';
+
+/** Platform port: Desktop uses utilityProcess; Node Host uses its own Node executable. */
+let spawnNodeScript = (script: string, cwd: string, env?: NodeJS.ProcessEnv): ReturnType<typeof spawn> => {
+  if (process.versions.electron) throw new Error('Node script hook runtime is not configured');
+  return spawn(process.execPath, [script], { cwd, stdio: ['pipe', 'pipe', 'pipe'],
+    env, windowsHide: true, detached: process.platform !== 'win32' });
+};
+export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript): void {
+  spawnNodeScript = spawner;
+}
 
 /** stdout / stderr 各自的截断上限(字节级近似,按 UTF-16 length 截)。 */
 const OUTPUT_CAP = 8 * 1024;
@@ -42,6 +60,13 @@ export interface PreRunHookStdinPayload {
    * skip 都会把它推新,脚本会永久自锁;这类条件应自己落盘记录上次放行时间。
    */
   lastFinishedAt?: number;
+  /** Webhook 触发时的事件元数据（外部不可信数据）。 */
+  webhook?: { events: ScheduleWebhookEvent[]; omitted: number };
+  /**
+   * Present when host code started this run early instead of the cron or a user, for example
+   * `{ kind: 'watch', source: 'pr-status', detail: <PR URL> }` when a watched PR's status changed.
+   */
+  trigger?: { kind: 'watch'; source: string; detail?: string; reason?: 'reconcile' };
 }
 
 export interface PreRunHookInput {
@@ -56,31 +81,45 @@ export interface PreRunHookInput {
    * 不能让 hook(未配置 timeoutMs 时不限时)拖住它或在任务已删后继续烧 CPU。
    */
   signal?: AbortSignal;
+  /** Node Host supplies a scrubbed environment. Desktop retains its existing environment. */
+  env?: NodeJS.ProcessEnv;
   stdinPayload: PreRunHookStdinPayload;
 }
 
 /**
- * `xdt-node` 命令前缀:用 Cindy 自带的 Electron 运行时以 Node 模式执行脚本
- * (ELECTRON_RUN_AS_NODE)。给"机器上没有系统 node"的用户兜底——AI 生成器探测
- * 不到系统 node 时改发 `xdt-node <script>`,执行时在这里解析成当前 app 的
- * process.execPath,**不把 exe 绝对路径写进 DB**(app 升级/换装路径变了命令
- * 依然有效)。纯 node 测试环境下 process.execPath 就是 node 本身,同样成立。
+ * Legacy commands retain shell argument and quoting semantics. Electron's
+ * executable cannot serve as Node in a packaged build with RunAsNode disabled.
  */
 const XDT_NODE_PREFIX = /^xdt-node\s+/;
 
+export function usesLegacyNode(command: string): boolean {
+  return XDT_NODE_PREFIX.test(command.trim());
+}
+
 /** 解析 xdt-node 前缀(纯函数,可测)。普通命令原样返回。 */
-export function resolveHookCommand(command: string): {
-  command: string;
-  extraEnv: Record<string, string>;
-} {
-  if (XDT_NODE_PREFIX.test(command.trim())) {
+function resolveHookCommand(command: string): string {
+  if (usesLegacyNode(command)) {
     const rest = command.trim().replace(XDT_NODE_PREFIX, '');
-    return {
-      command: `"${process.execPath}" ${rest}`,
-      extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
-    };
+    const runner = process.platform === 'win32' ? '"%CINDY_HOOK_NODE%"' : '"$CINDY_HOOK_NODE"';
+    return `${runner} ${rest}`;
   }
-  return { command, extraEnv: {} };
+  return command;
+}
+
+/** Resolve legacy commands against the host PATH, never the schedule's cwd. */
+export async function legacyNodeExecutable(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (!process.versions.electron) return process.execPath;
+  for (const entry of (env.PATH ?? env.Path ?? '').split(path.delimiter)) {
+    const directory = entry.replace(/^"|"$/g, '');
+    if (!path.isAbsolute(directory)) continue;
+    const file = path.join(directory, process.platform === 'win32' ? 'node.exe' : 'node');
+    try {
+      if (!(await stat(file)).isFile()) continue;
+      if (process.platform !== 'win32') await access(file, constants.X_OK);
+      return file;
+    } catch { /* Continue to the next PATH entry. */ }
+  }
+  return undefined;
 }
 
 export type PreRunHookResult = PreRunHookRunResult;
@@ -92,9 +131,48 @@ export function buildSkipResultText(hook: PreRunHookResult): string {
   return out ? `${head} — ${firstLine(out)}` : head;
 }
 
+function parsePrCheckOutput(stdout: string) {
+  const prefix = 'CINDY_PR_CHECK_DIAGNOSIS ';
+  const marker = stdout.split(/\r?\n/).find(line => line.startsWith(prefix));
+  if (!marker) return;
+  try {
+    const device = process.versions.electron ? deviceName() : process.env.CINDY_HOST_DEVICE_NAME?.trim() || deviceName();
+    return readPrCheckDiagnosis({ ...JSON.parse(marker.slice(prefix.length)), device });
+  } catch {
+    return undefined;
+  }
+}
+
 function firstLine(text: string): string {
   const line = text.split(/\r?\n/, 1)[0] ?? '';
   return line.length > 200 ? `${line.slice(0, 200)}…` : line;
+}
+
+// Node prints an uncaught exception as "<file>:<line>", the source line and a caret
+// before the error itself, so the first line of a crashed check (for example a
+// deleted script: "node:internal/modules/cjs/loader:1520") names Node internals.
+const NODE_CRASH_LOCATION = /^(?:node:|file:|\/|[A-Za-z]:[\\/]).*:\d+$/;
+const NODE_ERROR_LINE = /^(?:Uncaught )?(?:[A-Z][\w$]*)?(?:Error|Exception)(?: \[[\w-]+\])?: \S/;
+
+/** 前置检查失败时 stderr 里最能说明原因的一行。 */
+function stderrFailureReason(stderr: string, truncated: boolean): string {
+  const text = stderr.trim();
+  if (!truncated && text.startsWith('{')) {
+    try {
+      const payload = JSON.parse(text) as { error?: { message?: unknown } };
+      const message = payload.error?.message;
+      if (typeof message === 'string') {
+        const summary = message.replace(/\s+/g, ' ').trim();
+        if (summary) return firstLine(summary);
+      }
+    } catch {
+      // Fall back to the original stderr summary if the output is malformed.
+    }
+  }
+  const rawHead = text.split(/\r?\n/, 1)[0] ?? '';
+  if (!NODE_CRASH_LOCATION.test(rawHead)) return firstLine(text);
+  const errorLine = text.split(/\r?\n/).find(line => NODE_ERROR_LINE.test(line));
+  return firstLine(errorLine ?? rawHead);
 }
 
 /** POSIX 下 spawn(shell:true) 实际使用的解释器;语法预检必须用同一个。 */
@@ -102,15 +180,47 @@ const POSIX_SHELL = '/bin/sh';
 const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
 
 /**
+ * cindy-node-script 形式:字面脚本路径,由独立 Node 运行时直接执行,
+ * 全程不经过任何 shell —— `sh -n` 对它没有意义(预检的只是这段字面前缀本身,
+ * 永远合法),跳过即可少起一个进程。
+ */
+const NODE_SCRIPT_COMMAND = /^cindy-node-script\s+"([^"\r\n]+)"\s*$/;
+
+/**
+ * `sh -n` 预检结果的有界 LRU 缓存(值 null = 已确认无语法错误)。同一任务的
+ * command 在 DB 里是静态的,每轮 fire 都重新起一个 sh 重复验证同一字符串是
+ * 纯空转;缓存只存**有结论**的结果——预检没跑成(超时 / 取消 / spawn 失败 /
+ * 参数非法)不算「无语法错误」,不落缓存,下一轮照常重试。
+ */
+const SYNTAX_CACHE_MAX = 128;
+const shellSyntaxCache = new Map<string, string | null>();
+
+function rememberSyntaxVerdict(command: string, error: string | null): void {
+  // Map 的键序即插入序:get 后重插刷新为最近使用;超限淘汰最旧一条。
+  shellSyntaxCache.delete(command);
+  shellSyntaxCache.set(command, error);
+  if (shellSyntaxCache.size > SYNTAX_CACHE_MAX) {
+    const oldest = shellSyntaxCache.keys().next().value;
+    if (oldest !== undefined) shellSyntaxCache.delete(oldest);
+  }
+}
+
+/**
  * POSIX shell 语法预检(`sh -n -c`,只解析不执行)。返回 shell 的报错文本;语法
  * 正确、Windows(cmd.exe 没有对应能力)或预检本身没能完成(参数非法 / spawn
  * 失败 / 超时 / 取消)时返回 undefined,交给真实执行按原协议处理。
+ * 有结论的结果(有 / 无语法错误)进 LRU 缓存,同命令的下一次预检不再起 sh。
  */
 export function findShellSyntaxError(
   command: string,
   options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<string | undefined> {
   if (process.platform === 'win32' || options.signal?.aborted) return Promise.resolve(undefined);
+  const cached = shellSyntaxCache.get(command);
+  if (cached !== undefined) {
+    rememberSyntaxVerdict(command, cached);
+    return Promise.resolve(cached ?? undefined);
+  }
   return new Promise((resolve) => {
     try {
       execFile(
@@ -121,17 +231,25 @@ export function findShellSyntaxError(
           signal: options.signal,
         },
         (err, _stdout, stderr) => {
-          // 只有 shell 正常退出且非 0 才是语法错误;err.code 为字符串(ENOENT /
-          // ABORT_ERR 等)或超时被杀时不下结论。
-          if (!err || typeof err.code !== 'number') {
+          if (!err) {
+            // shell 正常退出 0:确无语法错误,可缓存。
+            rememberSyntaxVerdict(command, null);
             resolve(undefined);
             return;
           }
-          resolve(String(stderr).trim() || `${POSIX_SHELL} -n exited with code ${err.code}`);
+          // err.code 非数字(ENOENT / ABORT_ERR / 超时被杀)是「没查成」,
+          // 不是「没错误」:不下结论、不缓存,交给真实执行按原协议处理。
+          if (typeof err.code !== 'number') {
+            resolve(undefined);
+            return;
+          }
+          const error = String(stderr).trim() || `${POSIX_SHELL} -n exited with code ${err.code}`;
+          rememberSyntaxVerdict(command, error);
+          resolve(error);
         },
       );
     } catch {
-      // 参数非法(如命令含 NUL)时 Node 同步抛错:不下结论,交给真实执行折叠成失败结果。
+      // 参数非法(如命令含 NUL)时 Node 同步抛错:不下结论、不缓存。
       resolve(undefined);
     }
   });
@@ -139,7 +257,9 @@ export function findShellSyntaxError(
 
 /** 保存任务前校验前置检查命令;语法错误抛 invalid,让写错的命令当场被拒。 */
 export async function assertPreRunHookCommandSyntax(command: string): Promise<void> {
-  const syntaxError = await findShellSyntaxError(resolveHookCommand(command).command);
+  // 字面脚本路径不经 shell,没有「shell 语法」可错;不白白起一个 sh。
+  if (NODE_SCRIPT_COMMAND.test(command.trim())) return;
+  const syntaxError = await findShellSyntaxError(resolveHookCommand(command));
   if (syntaxError) {
     throw new Error(
       `invalid pre-run hook configuration: shell syntax error in command: ${firstLine(syntaxError)}`,
@@ -178,11 +298,18 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   if (input.signal?.aborted) return abortedResult();
 
   const resolved = resolveHookCommand(input.command);
-  // 预检与真实执行共用同一个取消信号和超时预算。
-  const syntaxError = await findShellSyntaxError(resolved.command, {
-    signal: input.signal,
-    timeoutMs,
-  });
+  const env = input.env ?? process.env;
+  const legacy = usesLegacyNode(input.command);
+  // A literal script path, never a shell expression or Node CLI option. This is separate
+  // from legacy xdt-node, whose Electron Node-mode behavior is unsuitable for shipped fuses.
+  const nodeScript = NODE_SCRIPT_COMMAND.exec(input.command.trim());
+  // 预检与真实执行共用同一个取消信号和超时预算;字面脚本路径不经 shell,直接跳过。
+  const syntaxError = nodeScript
+    ? undefined
+    : await findShellSyntaxError(resolved, {
+        signal: input.signal,
+        timeoutMs,
+      });
   if (input.signal?.aborted) return abortedResult();
   const remainingTimeoutMs =
     timeoutMs === undefined ? undefined : timeoutMs - (Date.now() - startedAt);
@@ -242,11 +369,13 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
             ? 'failed'
             : exitCode === 0
               ? 'passed'
-              : exitCode === 2
+              : exitCode === PRE_RUN_HOOK_SKIP_EXIT_CODE
                 ? 'skipped'
                 : 'failed';
+      const diagnosis = status === 'failed' && !stdoutTruncated ? parsePrCheckOutput(stdout) : undefined;
       resolve({
         status,
+        ...(diagnosis && { prCheckDiagnosis: diagnosis }),
         ...((status === 'passed' || status === 'skipped') && !stdoutTruncated
           && stdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK') ? { checkSucceeded: true as const } : {}),
         decision: status === 'passed' ? 'run' : status === 'skipped' ? 'skip' : 'block',
@@ -284,7 +413,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         ? undefined
         : setTimeout(() => {
             timedOut = true;
-            killProcessTree(child?.pid, child, armForceSettle);
+            if (child) killProcessTree(child.pid, child, armForceSettle);
+            else settle({ exitCode: null });
           }, remainingTimeoutMs);
     timer?.unref?.();
 
@@ -292,57 +422,79 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     // 只等几秒,长 hook 不能拖住它,更不能在任务已删后继续跑完再进会话创建。
     const onAbort = (): void => {
       aborted = true;
-      killProcessTree(child?.pid, child, armForceSettle);
+      if (child) killProcessTree(child.pid, child, armForceSettle);
+      else settle({ exitCode: null });
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
 
-    try {
-      child = spawn(resolved.command, {
-        shell: true,
-        cwd: input.cwd?.trim() ? input.cwd : os.homedir(),
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env, ...resolved.extraEnv },
-        // POSIX:自成进程组,超时/abort 时 kill(-pid) 才能连 shell 的子进程一起杀
-        // (见 proc-util killProcessTree);Windows 忽略此参数,树杀走 taskkill /T。
-        detached: process.platform !== 'win32',
+    const start = (executable?: string): void => {
+      if (settled || aborted || timedOut) return;
+      try {
+        if (legacy && !executable) throw new Error('xdt-node requires a Node executable on PATH');
+        child = nodeScript ? spawnNodeScript(path.resolve(input.cwd || os.homedir(), nodeScript[1]), input.cwd || os.homedir(), input.env) : spawn(resolved, {
+          shell: true,
+          cwd: input.cwd?.trim() ? input.cwd : os.homedir(),
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: executable ? { ...env, CINDY_HOOK_NODE: executable } : env,
+          // POSIX:自成进程组,超时/abort 时 kill(-pid) 才能连 shell 的子进程一起杀
+          // (见 proc-util killProcessTree);Windows 忽略此参数,树杀走 taskkill /T。
+          detached: process.platform !== 'win32',
+        });
+      } catch (err) {
+        settle({ exitCode: null, spawnError: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8');
+        if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
+        stdout = capAppendBase(stdout, text, OUTPUT_CAP);
       });
-    } catch (err) {
-      settle({ exitCode: null, spawnError: err instanceof Error ? err.message : String(err) });
-      return;
-    }
+      child.stderr?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf8');
+        if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
+        stderr = capAppendBase(stderr, text, OUTPUT_CAP);
+      });
+      child.on('error', (err) => {
+        settle({ exitCode: null, spawnError: err.message });
+      });
+      if (nodeScript && process.versions.electron && timer) {
+        // Desktop bounds its own pipe drain after exit. The execution deadline
+        // applies only while the utility process is still running.
+        child.once('exit', () => clearTimeout(timer));
+      }
+      child.on('close', (code) => {
+        settle({ exitCode: code });
+      });
 
-    child.stdout?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
-      if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
-      stdout = capAppendBase(stdout, text, OUTPUT_CAP);
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8');
-      if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
-      stderr = capAppendBase(stderr, text, OUTPUT_CAP);
-    });
-    child.on('error', (err) => {
-      settle({ exitCode: null, spawnError: err.message });
-    });
-    child.on('close', (code) => {
-      settle({ exitCode: code });
-    });
-
-    // stdin JSON 上下文:脚本不读也无妨。写失败(脚本秒退不接 stdin)静默忽略。
-    try {
-      child.stdin?.on('error', () => undefined);
-      child.stdin?.write(JSON.stringify(input.stdinPayload));
-      child.stdin?.end();
-    } catch {
-      /* ignore stdin write failures */
-    }
+      // stdin JSON 上下文:脚本不读也无妨。写失败(脚本秒退不接 stdin)静默忽略。
+      try {
+        child.stdin?.on('error', () => undefined);
+        child.stdin?.write(JSON.stringify(input.stdinPayload));
+        child.stdin?.end();
+      } catch {
+        /* ignore stdin write failures */
+      }
+    };
+    if (legacy) void legacyNodeExecutable(env).then(start, error => settle({ exitCode: null, spawnError: String(error) }));
+    else start();
   });
 }
 
 /** 给 run 错误、通知和日志共用的前置检查失败摘要。 */
 export function formatPreRunHookFailure(result: PreRunHookResult): string {
+  const plugin = result.missingPlugin;
+  if (plugin) {
+    const label = plugin.name ? `"${plugin.name}" (${plugin.ghostId})` : `"${plugin.ghostId}"`;
+    return `pre-run hook failed: plugin ${label} is ${
+      plugin.installed ? 'not enabled' : 'not installed'
+    }, so its check script is missing. ${plugin.installed ? 'Enable' : 'Install'} the plugin to resume this task.`;
+  }
   if (result.status === 'timed_out') return result.error ?? 'pre-run hook timed out';
   if (result.error) return `pre-run hook failed: ${result.error}`;
-  return `pre-run hook failed with exit code ${result.exitCode ?? 'unknown'}`;
+  // Use the script's own stderr to give the user a reason alongside the exit code.
+  // Bounded like script-mode failures, which already carry their stderr tail.
+  const reason = stderrFailureReason(result.stderr, result.stderrTruncated);
+  return `pre-run hook failed with exit code ${result.exitCode ?? 'unknown'}${reason ? `: ${reason}` : ''}`;
 }

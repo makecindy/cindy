@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { getVoiceInputSettings } from './useVoiceInputSettings';
+import type { ComposerFollowUpBehavior } from './useComposerFollowUpPreference';
 import { findComposerVoiceInputConflict } from '@/voice-input/composerVoiceInputConflict';
-import { hasComposerModifier } from '@/voice-input/composerShortcut';
+import { getComposerModifierShortcutLabel, hasComposerModifier } from '@/voice-input/composerShortcut';
 
-export { hasComposerModifier } from '@/voice-input/composerShortcut';
+export { getComposerModifierShortcutLabel, hasComposerModifier } from '@/voice-input/composerShortcut';
 
-export type ComposerSendShortcutPreference = 'enter' | 'modifier-enter';
+export type ComposerSendShortcutPreference = 'enter' | 'smart' | 'modifier-enter';
 
 export type ComposerEnterIntent = 'queue' | 'steer' | 'native' | 'ignore' | null;
 
@@ -22,19 +23,22 @@ export type ComposerSendShortcutUpdateResult =
 export const COMPOSER_SEND_SHORTCUT_STORAGE_KEY = 'chat.sendShortcutPreference';
 export const DEFAULT_COMPOSER_SEND_SHORTCUT: ComposerSendShortcutPreference = 'enter';
 
-export function getComposerModifierShortcutLabel(platform: string | undefined): string {
-  return platform === 'darwin' ? '⌘+Enter' : 'Ctrl+Enter';
-}
-
 export function getComposerSendShortcutLabel(
   preference: ComposerSendShortcutPreference,
   platform: string | undefined,
+  options?: { multiline?: boolean },
 ): string {
-  return preference === 'modifier-enter' ? getComposerModifierShortcutLabel(platform) : 'Enter';
+  if (preference === 'modifier-enter') return getComposerModifierShortcutLabel(platform);
+  if (preference === 'smart') {
+    if (options?.multiline === true) return getComposerModifierShortcutLabel(platform);
+    if (options?.multiline === false) return 'Enter';
+    return `Enter / ${getComposerModifierShortcutLabel(platform)}`;
+  }
+  return 'Enter';
 }
 
 function parsePreference(raw: string | null): ComposerSendShortcutPreference | null {
-  return raw === 'modifier-enter' ? raw : null;
+  return raw === 'modifier-enter' || raw === 'smart' ? raw : null;
 }
 
 /**
@@ -43,27 +47,66 @@ function parsePreference(raw: string | null): ComposerSendShortcutPreference | n
  * The resolver deliberately does not perform any side effect. Callers can
  * therefore share the same preference semantics while keeping their own
  * event-target and delivery plumbing.
+ *
+ * The send shortcut only decides which key sends. While a turn runs or the
+ * message queue is paused behind pending items, the sending key delivers
+ * `followUpBehavior` (queue or steer); when idle with no paused queue it is an
+ * ordinary send. Composers that do not expose the preference omit it and keep
+ * the legacy mapping: Enter queues, modifier+Enter in Enter mode steers.
+ *
+ * In `smart` mode, single-line content sends on Enter (and modifier+Enter),
+ * while multiline/structured content keeps plain Enter for line breaks and
+ * requires modifier+Enter to send.
+ *
+ * `alternateOnModifier` is for composers that offer both modes for one message
+ * (the send button's delivery tip): with Enter as the send key, modifier+Enter
+ * sends this message the other way. When modifier+Enter is itself a send key
+ * (`modifier-enter` or `smart`) there is no second key, so the option has no effect.
  */
 export function resolveComposerEnterIntent(
   event: ComposerEnterEvent,
   preference: ComposerSendShortcutPreference,
-  options: { turnRunning: boolean; platform: string | undefined },
+  options: {
+    turnRunning: boolean;
+    queuePaused?: boolean;
+    platform: string | undefined;
+    followUpBehavior?: ComposerFollowUpBehavior;
+    alternateOnModifier?: boolean;
+    multiline?: boolean;
+  },
 ): ComposerEnterIntent {
   if (event.key !== 'Enter' || event.shiftKey || event.altKey) return null;
   if (event.isComposing) return 'native';
 
   const hasModifier = hasComposerModifier(event, options.platform);
   if (event.repeat) {
-    const isSendShortcut = preference === 'enter' || hasModifier;
+    const isSendShortcut =
+      preference === 'enter' || hasModifier || (preference === 'smart' && !options.multiline);
     return isSendShortcut ? 'ignore' : 'native';
   }
 
+  const { followUpBehavior } = options;
+  // Idle sends without a paused queue are ordinary sends; queue/steer only
+  // differ while a turn runs or the queue is paused behind pending messages.
+  const deliver = (mode: ComposerFollowUpBehavior) =>
+    options.turnRunning || options.queuePaused ? mode : 'queue';
+
   if (preference === 'modifier-enter') {
-    return hasModifier ? 'queue' : 'native';
+    return hasModifier ? deliver(followUpBehavior ?? 'queue') : 'native';
   }
 
-  if (!hasModifier) return 'queue';
-  return options.turnRunning ? 'steer' : 'queue';
+  if (preference === 'smart') {
+    if (options.multiline) {
+      return hasModifier ? deliver(followUpBehavior ?? 'queue') : 'native';
+    }
+    return deliver(followUpBehavior ?? 'queue');
+  }
+
+  if (followUpBehavior === undefined) return deliver(hasModifier ? 'steer' : 'queue');
+  if (hasModifier && options.alternateOnModifier) {
+    return deliver(followUpBehavior === 'steer' ? 'queue' : 'steer');
+  }
+  return deliver(followUpBehavior);
 }
 
 /** Module-level memory is the synchronous source of truth for event handlers. */

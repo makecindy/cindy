@@ -11,12 +11,30 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { McpProvider } from '@cindy/maker-core';
 import type { CustomMcpConfig } from '../../../shared/customMcp.js';
+import { detectMcpDuplicates, resolveMcpDuplicateChoices } from '../../maker-host/mcp-duplicate-detection.js';
+import type { McpDuplicateChoice } from '../../../shared/customMcp.js';
 
-const storeMock = vi.hoisted(() => ({ listCustomMcpServers: vi.fn() }));
+const storeMock = vi.hoisted(() => ({ listCustomMcpServers: vi.fn(), owner: {} as object | null }));
+vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => storeMock.owner }));
+vi.mock('../../maker-host/plugins/index.js', () => ({
+  createPluginRegistry: () => ({ isEnabled: () => true, getDisabledRuntimePluginIds: () => [] }),
+}));
 
-vi.mock('../../maker-host/custom-mcp-store.js', async () => {
-  const actual = await vi.importActual<typeof import('../../maker-host/custom-mcp-store.js')>(
-    '../../maker-host/custom-mcp-store.js',
+// This suite uses isolated SQLite fixtures; OS encryption is covered by the store suite.
+vi.mock('electron', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('electron')>();
+  return { ...actual, safeStorage: {
+    ...actual.safeStorage,
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptString: (value: string) => Buffer.from(value, 'utf8'),
+    decryptString: (value: Buffer) => value.toString('utf8'),
+  } };
+});
+
+vi.mock('../../maker-host/custom-mcp-store.desktop.js', async () => {
+  const actual = await vi.importActual<typeof import('../../maker-host/custom-mcp-store.desktop.js')>(
+    '../../maker-host/custom-mcp-store.desktop.js',
   );
   return {
     ...actual,
@@ -31,10 +49,17 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
 
 import {
   getBuiltinMcpServerNames,
+  listRegistrableCustomMcpServers,
   refreshCustomMcpProviders,
   registerCustomMcpArrays,
   resetCustomMcpRegistry,
-} from '../custom-mcp-registry.js';
+  ensureCustomMcpProvidersReady,
+} from '../custom-mcp-registry.desktop.js';
+import { createPiEnvironment } from '../piEnvironment.js';
+import { startCodexHttpBridge, withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
+import { createMakerLogger } from '../../maker-host/logger-adapter.js';
+import { createCustomMcpRegistry } from '../custom-mcp-registry.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 function config(id: string): CustomMcpConfig {
   return {
@@ -52,10 +77,175 @@ function builtin(name: string): McpProvider {
 
 beforeEach(() => {
   resetCustomMcpRegistry();
+  storeMock.owner = {};
   storeMock.listCustomMcpServers.mockReset();
 });
 
 describe('refreshCustomMcpProviders', () => {
+  // #14886, unit: production registry -> Pi/ACP startup bridge server list.
+  // Existing collision tests did not start a bridge during the first DB read.
+  // Minimal failure: one saved HTTP MCP, one explicitly gated initial read.
+  it('waits for the initial custom MCP read before freezing the first ACP bridge', async () => {
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: () => {}, resetAppServers: () => {}, clearAppServerConfigs: () => {},
+    });
+    const providers: McpProvider[] = [];
+    registry.registerCustomMcpArrays(providers);
+    let release!: (rows: CustomMcpConfig[]) => void;
+    storeMock.listCustomMcpServers.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const refresh = registry.refreshCustomMcpProviders();
+    const env = createPiEnvironment({ startCodexHttpBridge, withMcpRouteIdentity,
+      ensureMcpProvidersReady: registry.ensureCustomMcpProvidersReady });
+    let settled = false;
+    const startup = env.getPiExtraSpawnConfig(providers, createMakerLogger('test'), {
+      sessionId: 'initial-custom-mcp', workingDir: '/fixture', vendorOptions: {},
+    }).then(value => { settled = true; return value; });
+    try {
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      release([config('saved_http')]);
+      await refresh;
+      const first = await startup;
+      const next = await env.getPiExtraSpawnConfig(providers, createMakerLogger('test'));
+      try {
+        expect(first?.mcpBridge?.servers.map(server => server.name)).toEqual(['saved_http']);
+        expect(next?.mcpBridge?.servers.map(server => server.name)).toEqual(['saved_http']);
+        expect(storeMock.listCustomMcpServers).toHaveBeenCalledTimes(1);
+      } finally {
+        first?.disposeSessionCtx?.();
+        next?.disposeSessionCtx?.();
+      }
+    } finally {
+      release([]);
+      await startup.catch(() => {});
+      await env.shutdownPiEnvironment();
+    }
+  });
+
+  it('rejects an unread registry and retries on the next explicit startup', async () => {
+    registerCustomMcpArrays([]);
+    storeMock.listCustomMcpServers.mockRejectedValueOnce(new Error('read failed'));
+    await expect(ensureCustomMcpProvidersReady()).rejects.toThrow('could not be loaded');
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('retry_saved')]);
+    await expect(ensureCustomMcpProvidersReady()).resolves.toBeUndefined();
+    expect(storeMock.listCustomMcpServers).toHaveBeenCalledTimes(2);
+  });
+
+  it('joins the latest refresh without letting a superseded read overwrite it', async () => {
+    const providers: McpProvider[] = [];
+    registerCustomMcpArrays(providers);
+    let release!: (rows: CustomMcpConfig[]) => void;
+    storeMock.listCustomMcpServers.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const startup = ensureCustomMcpProvidersReady();
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('new_saved')]);
+    await refreshCustomMcpProviders();
+    release([config('old_saved')]);
+    await startup;
+    expect(providers.map(provider => provider.name)).toEqual(['new_saved']);
+  });
+
+  it('does not mark a missing database ready and accepts a successfully empty registry', async () => {
+    storeMock.owner = null;
+    await expect(ensureCustomMcpProvidersReady()).rejects.toThrow('database is not ready');
+    expect(storeMock.listCustomMcpServers).not.toHaveBeenCalled();
+    storeMock.owner = {};
+    storeMock.listCustomMcpServers.mockResolvedValue([]);
+    await Promise.all([ensureCustomMcpProvidersReady(), ensureCustomMcpProvidersReady()]);
+    await ensureCustomMcpProvidersReady();
+    expect(storeMock.listCustomMcpServers).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['owner', 'registry'] as const)('rejects a startup whose %s changes during the initial read', async boundary => {
+    const providers: McpProvider[] = [];
+    registerCustomMcpArrays(providers);
+    let release!: (rows: CustomMcpConfig[]) => void;
+    storeMock.listCustomMcpServers.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const pending = ensureCustomMcpProvidersReady();
+    const rejected = expect(pending).rejects.toThrow('owner changed');
+    if (boundary === 'owner') storeMock.owner = {};
+    else resetCustomMcpRegistry();
+    release([config('stale')]);
+    await rejected;
+    expect(providers).toEqual([]);
+    registerCustomMcpArrays(providers);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('current')]);
+    await ensureCustomMcpProvidersReady();
+    expect(providers.map(provider => provider.name)).toEqual(['current']);
+  });
+  // 2026-11-10, unit: Maker's initial refresh ran before DB takeover. A missing
+  // DB must defer, then the existing onReady refresh must publish saved MCPs.
+  it('defers before DB readiness and publishes saved providers when onReady refreshes', async () => {
+    const arr: McpProvider[] = [builtin('built_in')];
+    registerCustomMcpArrays(arr);
+    storeMock.owner = null;
+    storeMock.listCustomMcpServers.mockResolvedValue([config('saved')]);
+    await refreshCustomMcpProviders();
+    expect(storeMock.listCustomMcpServers).not.toHaveBeenCalled();
+    expect(arr.map(p => p.name)).toEqual(['built_in']);
+    storeMock.owner = {};
+    await refreshCustomMcpProviders();
+    await refreshCustomMcpProviders();
+    expect(arr.map(p => p.name)).toEqual(['built_in', 'saved']);
+  });
+
+  it('discards a slow DB read from a replaced owner instead of publishing it into the new registry', async () => {
+    const arr: McpProvider[] = [builtin('built_in')];
+    registerCustomMcpArrays(arr);
+    let release!: (rows: CustomMcpConfig[]) => void;
+    storeMock.listCustomMcpServers.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const refresh = refreshCustomMcpProviders();
+    storeMock.owner = {};
+    release([config('old_owner')]);
+    await refresh;
+    expect(arr.map(p => p.name)).toEqual(['built_in']);
+  });
+
+  // PR #9055: duplicate diagnostics must use registration's real admission rules.
+  // Unit: one native endpoint and legacy invalid rows; prior registry tests did not
+  // exercise source choices, so they missed disabling the only usable connection.
+  it('only offers registrable persisted connections as duplicate sources', async () => {
+    const arr: McpProvider[] = [builtin('cindy_browser')];
+    registerCustomMcpArrays(arr);
+    const saved = [config('safe_one'), config('__proto__'), config('codex_apps'),
+      config('cindy_browser'), { ...config('bad_header'), headers: { 'X-Test': 'line\nbreak' } }];
+    storeMock.listCustomMcpServers.mockResolvedValue(saved);
+    await refreshCustomMcpProviders();
+    const report = await detectMcpDuplicates({
+      home: '/fixture', listCustom: listRegistrableCustomMcpServers, builtinNames: getBuiltinMcpServerNames,
+      readJson: async () => ({ mcpServers: { native_tools: { type: 'http', url: saved[0]!.url } } }),
+      workspaceSettingsFiles: async () => [], readToken: () => null, readChoices: () => ({}),
+    }, { env: {} });
+    expect(report.connections.map(pair => pair.cindyId)).toEqual(['safe_one']);
+    expect(arr.map(provider => provider.name)).toEqual(['cindy_browser', 'safe_one']);
+    expect(saved).toHaveLength(5);
+  });
+
+  it.each(['cindy', 'claude'] as const)('does not apply the saved %s choice after a custom ID becomes reserved', async choice => {
+    const arr: McpProvider[] = [];
+    registerCustomMcpArrays(arr);
+    storeMock.listCustomMcpServers.mockResolvedValue([config('mytools')]);
+    await refreshCustomMcpProviders();
+    const choices: Record<string, McpDuplicateChoice> = {};
+    const deps = {
+      home: '/fixture', listCustom: listRegistrableCustomMcpServers, builtinNames: getBuiltinMcpServerNames,
+      readJson: async () => ({ mcpServers: { native_tools: { type: 'http', url: config('mytools').url } } }),
+      workspaceSettingsFiles: async () => [], readToken: () => null, readChoices: () => choices,
+    };
+    const original = await detectMcpDuplicates(deps, { env: {} });
+    choices[original.connections[0]!.id] = choice;
+    const selected = resolveMcpDuplicateChoices(await detectMcpDuplicates(deps, { env: {} }));
+    expect(selected).toEqual(choice === 'cindy'
+      ? { skipHostServers: [], denyNativeServers: ['native_tools'] }
+      : { skipHostServers: ['mytools'], denyNativeServers: [] });
+    registerCustomMcpArrays([builtin('mytools')]);
+    await refreshCustomMcpProviders();
+    const changed = await detectMcpDuplicates(deps, { env: {} });
+    expect(changed.connections).toEqual([]);
+    expect(resolveMcpDuplicateChoices(changed)).toEqual({ skipHostServers: [], denyNativeServers: [] });
+  });
   it('appends custom providers that do not collide', async () => {
     const arr: McpProvider[] = [builtin('cindy_browser')];
     registerCustomMcpArrays(arr);

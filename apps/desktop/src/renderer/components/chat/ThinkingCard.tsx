@@ -35,7 +35,7 @@ import {
   ACTIVITY_ROW_HOVER_SURFACE_CLASS,
   ACTIVITY_ROW_COLOR_TRANSITION_CLASS,
 } from './activityRowChrome';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { Sparkles, ChevronRight, Lock } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -86,7 +86,7 @@ function BodyRail({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function ThinkingCard({
+export const ThinkingCard = memo(function ThinkingCard({
   renderItemKey,
   content,
   isStreaming,
@@ -181,13 +181,13 @@ export function ThinkingCard({
             <span className="text-14 text-[var(--msg-tool-card-chevron)] translate-y-[1px]">
               Thinking
             </span>
-            <div className="flex items-center gap-[3px] translate-y-[2px]">
+            <div className="flex items-center gap-0.5 translate-y-[2px]">
               <span className="thinking-dot thinking-dot-1" />
               <span className="thinking-dot thinking-dot-2" />
               <span className="thinking-dot thinking-dot-3" />
             </div>
             <div className="flex-1" />
-            <span className="font-mono text-12 text-[var(--msg-tool-card-chevron)]">
+            <span className="text-12 tabular-nums text-[var(--msg-tool-card-chevron)]">
               {formatDuration(elapsedMs, t)}
             </span>
             <ChevronRight
@@ -276,4 +276,4 @@ export function ThinkingCard({
       </div>
     </div>
   );
-}
+});

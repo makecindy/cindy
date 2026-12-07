@@ -114,11 +114,10 @@ describe('ChatInput voice input Enter-to-send contract', () => {
     expect(chatInputSource).toContain(
       "`${t('newChat.chatInput.voiceInput.finishAndSend')} · ${composerSendShortcutLabel}`",
     );
+    // Idle send tooltip behavior is covered through ChatInput in chatInputModelLoading.test.tsx.
     expect(chatInputSource).toContain(
-      "`${t('newChat.sendButton.send')} · ${composerSendShortcutLabel}`",
+      "`${t(`newChat.sendButton.${runningDeliveryMode}`)} · ${composerSendShortcutLabel}`",
     );
-    expect(chatInputSource).toContain("t('newChat.sendButton.queueTooltipSendMode', {");
-    expect(chatInputSource).toContain('shortcut: composerSendShortcutLabel');
     expect(chatInputSource).not.toContain(
       "`${t('newChat.chatInput.voiceInput.finishAndSend')} · Enter`",
     );

@@ -40,6 +40,7 @@ export interface ChannelGroupWindowEntry {
   author: { name: string; isBot?: boolean };
   text: string;
   fileNames?: string[];
+  imageRefs?: import('@cindy/im').TelegramHistoryImageRef[];
   sentAt: number;
 }
 
@@ -55,6 +56,11 @@ export interface ChannelGroupContextArgs {
   cursorScope?: string;
   /** 触发消息的渠道原生 message id —— 从上下文中精确剔除「当前消息」。 */
   triggerMessageId: string;
+  replyMessageId?: string;
+  reservedChars?: number;
+  reservedMessages?: number;
+  /** Host runtimes do not expose the desktop-only group history MCP. */
+  historyMediaToolsAvailable?: boolean;
 }
 
 export interface ChannelGroupWindow {
@@ -110,6 +116,7 @@ export function createChannelGroupWindow(options: {
           author: entry.author,
           text: entry.text,
           fileNames: entry.fileNames,
+          imageRefs: entry.imageRefs,
           sentAt: entry.sentAt,
         },
         retention,
@@ -124,6 +131,10 @@ export function createChannelGroupWindow(options: {
         cursors: contextCursors,
         cursorKey,
         triggerMessageId: args.triggerMessageId,
+        replyMessageId: args.replyMessageId,
+        reservedChars: args.reservedChars,
+        reservedMessages: args.reservedMessages,
+        historyMediaToolsAvailable: args.historyMediaToolsAvailable,
         neutralize: neutralizeFenceTags,
         log,
       });
@@ -157,7 +168,7 @@ export function createChannelGroupWindow(options: {
 /**
  * 企业微信 / 钉钉的个人 bot(设置页那份与伙伴自有连接)共用这两个实例。
  *
- * 两个平台的机器人在群里只收到 @ 它的消息(企业微信传输层还只放行主人), 所以窗口里是
+ * 两个平台的机器人在群里只收到 @ 它的消息(企业微信传输层还只放行用户), 所以窗口里是
  * 群里每次 @ 机器人的消息加机器人自己的回复 —— 跨 `/new` 保留, 也给钉钉群里被 `!stop`
  * 丢掉的排队消息留个底。存储边界与 Telegram 相同: 没有日常清理, 只有按 provider 的
  * 容量安全阀。
@@ -174,6 +185,11 @@ export const DINGTALK_PERSONAL_GROUP_WINDOW = createChannelGroupWindow({
   log: createLogger('dingtalk-group-window'),
 });
 
+export const IMESSAGE_GROUP_WINDOW = createChannelGroupWindow({
+  providerPrefix: 'imessage-local', retention: { ...DEFAULT_GROUP_WINDOW_RETENTION },
+  log: createLogger('imessage-group-window'),
+});
+
 /** 登出 / 换账号 / 删除账号数据时与 Telegram 同口径清理企业微信与钉钉的游标。 */
 export async function resetChannelGroupContextCursors(options?: {
   clearPersisted?: boolean;
@@ -181,6 +197,7 @@ export async function resetChannelGroupContextCursors(options?: {
   await Promise.all([
     WECOM_PERSONAL_GROUP_WINDOW.resetCursors(options),
     DINGTALK_PERSONAL_GROUP_WINDOW.resetCursors(options),
+    IMESSAGE_GROUP_WINDOW.resetCursors(options),
   ]);
 }
 

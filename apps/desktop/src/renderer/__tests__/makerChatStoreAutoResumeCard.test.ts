@@ -14,6 +14,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
@@ -56,19 +57,25 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
+import { hasUnpausedQueuedInput, resolveComposerRuntimeStatus } from '@/features/cc-agent/lib/queuedInputStatus';
+import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from '@/features/cc-agent/sidebar/sidebarRightStatus';
 import { EMPTY_SESSION_STATE, handleStreamEvent, makerChatStore } from '@/lib/makerChatStore';
 import { findActiveReconnect } from '@/lib/autoResumePresentation';
 import * as messageService from '@/lib/messageService';
 import type { Message } from '@/lib/ccAgent.types';
 import type { ChatMessage } from '@/lib/makerChatStore';
+import { getSessionAttentionKind } from '@/lib/sessionAttentionStore';
+import { startHostEventBridge } from '../../main/host-delegation';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../shared/interruptedTurn.js';
 
 const inputStop = vi.fn(async () => projection({ queuePaused: false }));
 const inputGetProjection = vi.fn<() => Promise<unknown>>(async () =>
   Promise.reject(new Error('n/a in test')),
 );
+const markAttention = vi.fn(async () => {});
 
 let inputProjectionCb: ((projection: unknown) => void) | null = null;
+let messageCreatedCb: ((payload: unknown) => void) | null = null;
 let makerEventCb: ((payload: unknown) => void) | null = null;
 let makerStatusCb: ((payload: unknown) => void) | null = null;
 
@@ -101,8 +108,12 @@ function makeElectronApiStub() {
         stop: inputStop,
       },
     },
-    localDb: { messages: { onCreated: fanOut() } },
+    localDb: { messages: { onCreated: (cb: (payload: unknown) => void) => {
+      messageCreatedCb = cb;
+      return () => { messageCreatedCb = null; };
+    } } },
     deviceLink: { onRemotePush: fanOut() },
+    notificationMarkSessionAttention: markAttention,
     onUsageMessageTurnCost: fanOut(),
   };
 }
@@ -227,6 +238,81 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     expect(row?.content).toBe('');
   });
 
+  // Bug: answering a Codex question added a bubble holding the reply markup sent to the model.
+  // The question card already shows the answer, so its row stays out of the conversation;
+  // a reply saved in the model format (older rows, supplements) reads as question and answer.
+  it('keeps an answer shown on its question card out of the conversation', async () => {
+    const modelCopy = '<send_user_message_question_reply>\n[{"questionItemId":"q1","question":"Install?","answer":"Yes"}]\n</send_user_message_question_reply>';
+    vi.mocked(messageService.list).mockResolvedValueOnce([
+      serverMessage({ clientId: 'question-reply:answered:q1:digest', role: 'user', content: '> Install?\n\nYes' }),
+      serverMessage({ clientId: 'question-reply:q1:digest', role: 'user', content: modelCopy }),
+    ]);
+    makerChatStore.ensureInitialMessages(SID);
+    await flush();
+    await flush();
+
+    const row = (clientId: string) => makerChatStore.getSnapshot(SID).messages.find((m) => m.clientId === clientId);
+    expect(row('question-reply:answered:q1:digest')).toMatchObject({ content: '', isSyntheticTrigger: true });
+    expect(row('question-reply:q1:digest')?.content).toBe('> Install?\n\nYes');
+    expect(row('question-reply:q1:digest')?.isSyntheticTrigger).toBeUndefined();
+  });
+
+  // L343 / unit. Reopened history reads the notice. Both an attached window
+  // and local IPC can refresh the same older row without adding a message.
+  it.each(['reopened', 'attached window', 'local window'] as const)('projects the context-full notice in %s history', async (entry) => {
+    const original = serverMessage({ sessionId: SID, clientId: 'old', role: 'user', content: '继续',
+      createdAt: '2026-06-12T00:00:00.000Z' });
+    const saved = { ...original, agentMeta: { inputNotice: 'oversized-input-skipped' } as const };
+    const next = serverMessage({ sessionId: SID, clientId: 'next', role: 'user', content: 'second',
+      createdAt: '2026-06-12T00:00:01.000Z' });
+    vi.mocked(messageService.list).mockResolvedValueOnce([
+      entry === 'reopened' ? saved : original,
+      next,
+    ]);
+    makerChatStore.ensureInitialMessages(SID);
+    await flush();
+    await flush();
+    if (entry !== 'reopened') {
+      expect(makerChatStore.getSnapshot(SID).messages.find(message => message.clientId === 'old')?.inputNotice).toBeUndefined();
+      expect(messageCreatedCb).not.toBeNull();
+      const attention = getSessionAttentionKind(SID);
+      if (entry === 'local window') {
+        for (const message of [saved, saved, original]) messageCreatedCb?.({ sessionId: SID, message });
+      } else {
+        // Exercise the real attached-window SSE bridge, with the fetch body and IPC as fixture IO.
+        const events = [saved, saved, original].map((message, index) => ({
+          seq: index + 1, type: 'message_created', sessionId: SID, messageId: original.id, message,
+        }));
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
+          events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''),
+          { headers: { 'content-type': 'text/event-stream' } },
+        ));
+        const relayToWindow = vi.fn((payload: unknown) => messageCreatedCb?.(payload));
+        const ordinaryEvents = vi.fn();
+        const stop = startHostEventBridge({
+          baseUrl: 'http://127.0.0.1:1', token: 'fixture', broadcast: ordinaryEvents,
+          onMessageCreated: relayToWindow,
+        });
+        try {
+          await vi.waitFor(() => expect(relayToWindow).toHaveBeenCalledTimes(3));
+          expect(ordinaryEvents).not.toHaveBeenCalled();
+        } finally {
+          stop();
+          fetch.mockRestore();
+        }
+      }
+      expect(getSessionAttentionKind(SID)).toBe(attention);
+      expect(markAttention).not.toHaveBeenCalled();
+    }
+    const users = makerChatStore.getSnapshot(SID).messages.filter(message => message.role === 'user');
+    expect(users.map(({ clientId, createdAt }) => [clientId, createdAt]))
+      .toEqual([[original.clientId, original.createdAt], [next.clientId, next.createdAt]]);
+    expect(users.filter(message => message.inputNotice !== undefined)).toEqual([
+      expect.objectContaining({ clientId: 'old', content: '继续', inputNotice: 'oversized-input-skipped' }),
+    ]);
+    expect(users.find(message => message.clientId === 'next')?.inputNotice).toBeUndefined();
+  });
+
   // Unit / PR #6611: the first queued input resumes without a hidden clone.
   // Previously only autoResume=true rows carried an activity, losing this record on reload.
   it('keeps a quota-resumed first input visible with its activity metadata', async () => {
@@ -315,6 +401,66 @@ describe('applyInputProjection 自愈进行中提示', () => {
     });
   });
 
+  // Unit, model-groups §4.6: use the production subscriptions for an engine's retry,
+  // host takeover and late delivery. Cover unknown diagnostics and counters independently.
+  it.each([
+    ['pi', 'LiteLLM Response API in-stream error', { retryAttempt: 2, maxRetries: 4 }, { attempt: 2, maxAttempts: 4 }],
+    ['claude-code', 'Rate limited by the gateway', { errorStatus: 429, retryAttempt: 1, maxRetries: 3 }, { attempt: 1, maxAttempts: 3 }],
+    ['codex', 'Temporary upstream error', {}, {}],
+    ['acp', 'Provider is backing off', { retryAttempt: 4, maxRetries: 2 }, {}],
+  ] as const)('shows a single retry then hands ownership to the host (%s)', (source, message, meta, counts) => {
+    const emitRetry = () => makerEventCb!({ sessionId: SID, event: {
+      type: 'error', source, data: { message, ...meta, isTerminal: false, willRetry: true },
+    } });
+    emitRetry();
+    emitRetry();
+    const native = makerChatStore.getSnapshot(SID);
+    expect(native.recoverableError).toBeNull();
+    expect(native.messages.filter(row => row.systemCardType === 'auto-resume-pending').map(row => row.systemCardData))
+      .toEqual([{ recoveryAction: 'retry', ...counts }]);
+    inputProjectionCb!(projection({ autoResumePending: { ...PENDING_INFO, error: message, recoveryAction: 'switch-source' } }));
+    emitRetry();
+    expect(makerChatStore.getSnapshot(SID).messages.filter(row => row.systemCardType === 'auto-resume-pending').map(row => row.systemCardData?.recoveryAction))
+      .toEqual(['switch-source']);
+    inputProjectionCb!(projection({ error: message, errorRetryText: 'original input' }));
+    emitRetry();
+    const failed = makerChatStore.getSnapshot(SID);
+    expect(failed).toMatchObject({ error: message, recoverableError: null, errorRetryText: 'original input' });
+    expect(failed.messages.some(row => row.systemCardType === 'auto-resume-pending')).toBe(false);
+  });
+
+  // Unit: model-groups §4.6. A native retry, the routed takeover and a delayed
+  // terminal broadcast refer to one failure. Only exhausted routing is actionable.
+  it('hands a capacity error from the engine to the route and back to the user on exhaustion', () => {
+    const message = 'Selected model is at capacity. Please try a different model.';
+    const emitError = (terminal: boolean) => makerEventCb!({
+      sessionId: SID,
+      event: {
+        source: 'pi', type: 'error',
+        data: { message, reason: 'upstream-overload', errorStatus: 529, isTerminal: terminal, willRetry: !terminal, retryAttempt: 1, maxRetries: 3 },
+      },
+    });
+    emitError(false);
+    expect(makerChatStore.getSnapshot(SID).recoverableError).toContain('(auto-retry 1/3)');
+    inputProjectionCb!(projection({ autoResumePending: { ...PENDING_INFO, error: message } }));
+    expect(makerChatStore.getSnapshot(SID).recoverableError).toBeNull();
+    for (const action of ['retry-source', 'switch-source']) {
+      inputProjectionCb!(projection({ autoResumePending: { ...PENDING_INFO, error: message, recoveryAction: action } }));
+      emitError(false);
+      emitError(true);
+      const state = makerChatStore.getSnapshot(SID);
+      expect(state).toMatchObject({ error: null, recoverableError: null });
+      const progress = state.messages.filter(row => row.systemCardType === 'auto-resume-pending');
+      expect(progress).toHaveLength(1);
+      expect(progress[0]?.systemCardData?.recoveryAction).toBe(action);
+    }
+    inputProjectionCb!(projection({ error: message, errorRetryText: 'original input' }));
+    emitError(false);
+    const failed = makerChatStore.getSnapshot(SID);
+    expect(failed).toMatchObject({ error: message, recoverableError: null, errorRetryText: 'original input' });
+    expect(failed.messages.some(row => row.systemCardType === 'auto-resume-pending')).toBe(false);
+  });
+
   it('供应商组换电脑期间任务仍算运行中，没换成时以错误结束(侧栏红点与失败通知照常)', () => {
     inputProjectionCb!(projection({
       autoResumePending: {
@@ -358,6 +504,59 @@ describe('applyInputProjection 自愈进行中提示', () => {
     // Pausing the remaining queue does not cancel an already-drained retry.
     inputProjectionCb!(projection({ queuePaused: true, autoResumePending: PENDING_INFO }));
     expect(makerChatStore.getRunningSnapshot().get(SID)?.isRunning).toBe(true);
+  });
+
+  // #11299, unit: feed real store projections to the two Desktop status
+  // presenters. The former store-only assertion missed visibility and priority.
+  it('keeps the sidebar and composer consistent with the projected queue', () => {
+    const pendingQueue = [{ clientId: 'queued-1' }];
+    const present = (attentionKind?: 'error' | 'done' | 'awaiting') => {
+      const state = makerChatStore.getSnapshot(SID);
+      const isRunning = state.agentStatus.isRunning;
+      return {
+        sidebar: resolveSessionRowRightStatus(projectSidebarSessionActivity({
+          sessionId: SID,
+          isRunning,
+          attentionKind,
+          hasAttentionNotification: Boolean(attentionKind),
+          isUrgentFromContext: false,
+        }), makerChatStore.hasQueuedInput(SID)),
+        composer: resolveComposerRuntimeStatus({
+          pendingPlanReview: Boolean(state.pendingPlanReview),
+          isRunning,
+          reconnecting: false,
+          waitingRemoteStart: false,
+          backgroundTasksActive: false,
+          hasRunningWorkflow: false,
+          hasQueuedInput: hasUnpausedQueuedInput({
+            queuedCount: state.pendingQueue.length,
+            queuePaused: state.queuePaused,
+            queueInteractionLocks: state.queueInteractionLocks,
+          }),
+        }),
+      };
+    };
+    const idle = { sidebar: 'time', composer: { visible: false, queuedWaiting: false } };
+    inputProjectionCb!(projection());
+    expect(present()).toEqual(idle);
+
+    inputProjectionCb!(projection({ pendingQueue }));
+    expect(present()).toEqual({
+      sidebar: 'queued', composer: { visible: true, queuedWaiting: true },
+    });
+    expect(present('error').sidebar).toBe('error');
+    expect(present('done').sidebar).toBe('done');
+    expect(present('awaiting').sidebar).toBe('awaiting');
+
+    inputProjectionCb!(projection({ pendingQueue, queuePaused: true }));
+    expect(present()).toEqual(idle);
+    inputProjectionCb!(projection({ pendingQueue, queueInteractionLocks: ['execution-pause'] }));
+    expect(present()).toEqual(idle);
+    inputProjectionCb!(projection({ pendingQueue }));
+    makerEventCb!({ sessionId: SID, event: { type: 'status', data: { isRunning: true } } });
+    expect(present()).toEqual({
+      sidebar: 'running', composer: { visible: true, queuedWaiting: false },
+    });
   });
 
   it('进度更新时同一张卡的 systemCardData 必须跟着变(1/5 → 2/5)', () => {
@@ -602,6 +801,40 @@ describe('Codex 原生重连进行态与终态接管交棒', () => {
       messages: [pendingCard],
     };
   };
+
+  // Unit: Stop owns the turn even if an engine reports a retry after the abort.
+  it('keeps an explicitly stopped turn idle after a late engine retry', () => {
+    const stopped = { ...EMPTY_SESSION_STATE, turnStoppedByUser: true };
+    const next = handleStreamEvent(stopped, reconnectEvent('Temporary upstream failure', false));
+    expect(next.agentStatus.isRunning).toBe(false);
+    expect(next.messages).toHaveLength(0);
+  });
+
+  // Unit, #15777: a retry from a child task must neither reopen a failed root
+  // turn nor replace a retry that the foreground turn already owns.
+  it('leaves root retry state intact when a background retry arrives', () => {
+    const event = reconnectEvent('Temporary upstream failure', false);
+    const background = { ...event, turnScope: 'background' as const };
+    const pending = handleStreamEvent(EMPTY_SESSION_STATE, event);
+    const failed = { ...EMPTY_SESSION_STATE, error: 'Root failure' };
+    for (const state of [EMPTY_SESSION_STATE, failed, pending]) {
+      expect(handleStreamEvent(state, background)).toBe(state);
+    }
+  });
+
+  it.each([
+    ['Too many requests', 1, 3],
+    ['Too many requests (rate-limit-retry 2/3)', undefined, undefined],
+  ])('keeps the dedicated rate-limit banner for %s', (message, retryAttempt, maxRetries) => {
+    const event = reconnectEvent(message, false);
+    const next = handleStreamEvent(EMPTY_SESSION_STATE, {
+      ...event,
+      data: { ...event.data, reason: 'terminal-rate-limit-retry', errorStatus: 429, retryAttempt, maxRetries },
+    });
+    expect(parseTerminalRateLimitRetryProgress(next.recoverableError ?? '', next.errorReason))
+      .toEqual({ attempt: retryAttempt ?? 2, maxAttempts: 3 });
+    expect(next.messages.some(row => row.systemCardType === 'auto-resume-pending')).toBe(false);
+  });
 
   it('Reconnecting N/M 原地更新到灰色活动行,正常事件到达后撤掉', () => {
     const first = handleStreamEvent(

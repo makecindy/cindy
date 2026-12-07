@@ -8,6 +8,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 import { LlamaCppCandidates } from '../LlamaCppCandidates';
+import { initialDownloadProgress } from '../../../../shared/downloadProgress';
 afterEach(cleanup);
 const catalog = [
   {
@@ -36,7 +37,8 @@ it('downloads the catalog file directly without a repository lookup or automatic
     file: 'part-00001-of-00002.gguf',
   });
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'unknown' } });
-  expect(screen.queryByRole('button')).toBeNull();
+  // 有输入时搜索框自带的清空按钮会出现；这里只断言没有下载按钮。
+  expect(screen.queryByRole('button', { name: 'settings.providers.local.downloadAdd' })).toBeNull();
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '别名' } });
   expect(screen.getByRole('button', { name: 'settings.providers.local.downloadAdd' })).toBeTruthy();
 });
@@ -104,7 +106,7 @@ it('keeps an active candidate in only one section and restores pause controls', 
       {...props}
       download={{
         input: catalog[0]!.variants[0]!,
-        progress: { label: 'downloading', completed: 50, total: 100 },
+        progress: { ...initialDownloadProgress('downloading', 100), loaded: 50, percent: 50 },
       }}
     />,
   );
@@ -117,7 +119,7 @@ it('keeps an active candidate in only one section and restores pause controls', 
       {...props}
       download={{
         input: catalog[0]!.variants[0]!,
-        progress: { label: 'paused', paused: true, completed: 50, total: 100 },
+        progress: { ...initialDownloadProgress('paused', 100), loaded: 50, percent: 50 },
       }}
     />,
   );

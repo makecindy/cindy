@@ -6,6 +6,7 @@ const USER_DATA_PATHS = [
   ['ghost-fs', ''],
   ['libraries', ''],
   ['library-staging', ''],
+  ['ghost-handoff', ''],
   ['plugin-downloads', ''],
 ] as const;
 
@@ -16,12 +17,12 @@ const USER_DATA_REFERENCES = [
   'libraryMeta',
   'workdirPreferences',
   'cindyPreferences',
+  'companionPayloadPreferences',
   'errandPreferences',
   'pickedDirectories',
   'media',
   'cards',
   'unread',
-  'routines',
   'recommendations',
   'recentUsage',
 ] as const;

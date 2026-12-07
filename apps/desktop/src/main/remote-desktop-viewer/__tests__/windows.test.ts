@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { powerMonitor } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
 const fixture = vi.hoisted(() => ({
   windows: [] as any[],
@@ -6,22 +7,29 @@ const fixture = vi.hoisted(() => ({
   calls: [] as any[],
   owner: 'a:1',
   debug: vi.fn(),
+  loadIce: vi.fn(async (_peerDeviceId?: string) => ({ kind: 'stun' as const })),
+  canUseDeviceLink: true,
+  persistedMode: 'cloud',
+  /** The viewer's 「断开后保护这台电脑」 choice. */
+  lockOnExit: false,
 }));
 vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: () => null },
+  powerMonitor: new EventEmitter(),
   screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
   clipboard: { readText: () => '', writeText: vi.fn() },
-  ipcMain: { handle: (name: string, fn: Function) => fixture.handlers.set(name, fn) },
+  ipcMain: { on: vi.fn(), handle: (name: string, fn: Function) => fixture.handlers.set(name, fn) },
 }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: fixture.debug }),
 }));
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => fixture.owner,
+  getPersistedAppSessionMode: () => fixture.persistedMode,
   isAppSessionBoundaryPending: () => false,
 }));
 vi.mock('../../appCapabilities', () => ({
-  getAppCapabilities: () => ({ canUseDeviceLink: true }),
+  getAppCapabilities: () => ({ canUseDeviceLink: fixture.canUseDeviceLink }),
 }));
 vi.mock('../preferences', () => ({
   readViewerPreferences: () => ({
@@ -29,7 +37,7 @@ vi.mock('../preferences', () => ({
     privacyScreen: false,
     hostMute: false,
     clipboardSync: false,
-    lockOnExit: false,
+    lockOnExit: fixture.lockOnExit,
   }),
   writeViewerPreferences: async (_target: string, patch: object) => ({
     audio: true,
@@ -40,7 +48,7 @@ vi.mock('../preferences', () => ({
     ...patch,
   }),
 }));
-vi.mock('../../i18n', () => ({ t: (s: string) => s }));
+vi.mock('../../i18n.desktop', () => ({ t: (s: string) => s }));
 vi.mock('../../device-link/index', () => ({
   getSelfDeviceId: () => 'local',
   getDeviceLinkStatus: () => 'online',
@@ -51,7 +59,9 @@ vi.mock('../../device-link/index', () => ({
     return { ok: true, result: { lease: 'lease-' + args[0] } };
   }),
 }));
-vi.mock('../../remote-desktop/iceConfig', () => ({ loadDesktopIceServers: async () => [] }));
+vi.mock('../../remote-desktop/iceConfig', () => ({
+  loadDesktopVideoIceConfig: (peerDeviceId?: string) => fixture.loadIce(peerDeviceId),
+}));
 vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: () => {},
   isTrustedTopLevelCindyRendererEvent: (event: any) => event.senderFrame === event.sender.mainFrame,
@@ -90,6 +100,7 @@ vi.mock('../../resource-usage-window/window', () => ({
       getMinimumSize: () => [720, 420],
       setBounds: vi.fn(),
       restore: vi.fn(),
+      moveTop: vi.fn(),
       focus: vi.fn(),
       isFocused: () => visible,
       show: () => {
@@ -111,15 +122,22 @@ vi.mock('../../resource-usage-window/window', () => ({
 }));
 import { RemoteDesktopViewerWindows } from '../windows';
 import { REMOTE_VIEWER } from '../../../shared/remoteDesktopViewer';
+import { PluginLiveScreenViews } from '../pluginViews';
+import { LIVE_SCREEN_RELAY } from '../../../shared/liveScreenView';
 import { remoteInvoke } from '../../device-link/index';
 let manager: RemoteDesktopViewerWindows;
 afterEach(() => {
   manager?.reset();
+  powerMonitor.removeAllListeners();
   fixture.windows = [];
   fixture.calls = [];
   fixture.handlers.clear();
   fixture.owner = 'a:1';
+  fixture.canUseDeviceLink = true;
+  fixture.lockOnExit = false;
+  fixture.persistedMode = 'cloud';
   fixture.debug.mockClear();
+  fixture.loadIce.mockClear();
   vi.restoreAllMocks();
 });
 const event = (win: any) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
@@ -349,6 +367,25 @@ it('prewarms without network or focus, reuses the target window and cleans only 
   expect(fixture.calls.filter((c) => c[2][0].op === 'stop').map((c) => c[0])).toEqual(['a']);
   expect(a.isDestroyed()).toBe(false);
 });
+// A spare shell costs a hidden renderer for the whole run, so profiles that can
+// never use remote desktop skip it; a saved cloud session still prewarms while
+// auth verifies the account at startup, before canUseDeviceLink turns true.
+it.each([
+  [false, 'local', 0],
+  [false, 'signed-out', 0],
+  [false, 'cloud', 1],
+  [true, 'cloud', 1],
+] as const)(
+  'prewarm with canUseDeviceLink=%s and saved mode %s creates %i spare window',
+  (canUseDeviceLink, persistedMode, created) => {
+    fixture.canUseDeviceLink = canUseDeviceLink;
+    fixture.persistedMode = persistedMode;
+    manager = new RemoteDesktopViewerWindows(() => true);
+    manager.register();
+    manager.prewarm();
+    expect(fixture.windows).toHaveLength(created);
+  },
+);
 it('rejects subframes and stale window/account generations even with a valid channel', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);
@@ -451,4 +488,353 @@ it('keeps the session through native hide/minimize, forwards visibility, and end
   await Promise.resolve();
   expect(call(REMOTE_VIEWER.STATE, win).active).toBe(false);
   expect(fixture.calls.filter((c) => c[2][0].op === 'stop')).toHaveLength(1);
+});
+
+// Unit: physical controller lock/sleep must retire viewer authority before async stop.
+// User decision 2026-12-05: this computer locking or sleeping is not someone at the
+// controlled one leaving its privacy screen. The stop asks for protection only when the
+// viewer chose it (the host then covers, never forcibly locks); turned off, the other
+// computer is left as chosen.
+it.each([
+  ['lock-screen', true],
+  ['suspend', true],
+  ['lock-screen', false],
+  ['suspend', false],
+] as const)('ends the remote desktop on local %s without automatic resume (protection %s)', async (signal, lockOnExit) => {
+  fixture.lockOnExit = lockOnExit;
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'Computer' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({ ok: true, result: { lockOnExit: true, idleLock: true } });
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'start', displayId: 'screen' });
+  powerMonitor.emit(signal);
+  expect(call(REMOTE_VIEWER.STATE, win).active).toBe(false);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(fixture.calls.map((args) => args[2][0])).toContainEqual(
+    lockOnExit ? { op: 'stop', lease: 'lease-a', lockScreen: true } : { op: 'stop', lease: 'lease-a' },
+  );
+  powerMonitor.emit('unlock-screen');
+  expect(call(REMOTE_VIEWER.STATE, win).active).toBe(false);
+});
+
+// Unit integration: power/account boundaries must cancel opens before an embedded
+// connection exists. Real PluginLiveScreenViews, deferred remote list, no timer sleeps.
+it.each(['lock-screen', 'suspend', 'reset'])(
+  'revokes pending plugin opens on %s before a late list arrives',
+  async (signal) => {
+    const views = new PluginLiveScreenViews({ available: () => true, identity: () => 'sim' });
+    manager = new RemoteDesktopViewerWindows(() => true);
+    manager.register(views);
+    let finish!: (value: unknown) => void;
+    let began!: () => void;
+    const started = new Promise<void>((resolve) => {
+      began = resolve;
+    });
+    views.connect({
+      selfDeviceId: () => 'local',
+      invoke: async (_device, request) => {
+        if (request.op === 'capabilities') return { version: 1, enabled: true, liveScreens: true };
+        began();
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    const send = vi.fn();
+    const host = Object.assign(new EventEmitter(), { isDestroyed: () => false, send });
+    views.setHost(host as never);
+    const opening = views.handle('sim', { op: 'open', deviceId: 'remote', id: 'phone' });
+    await started;
+    if (signal === 'reset') manager.reset();
+    else powerMonitor.emit(signal);
+    finish({
+      screens: [
+        {
+          plugin: 'sim',
+        pluginIdentity: 'sim',
+          pluginName: 'Simulator',
+          id: 'phone',
+          name: 'Phone',
+          platform: 'ios',
+          state: 'running',
+          taskIds: [],
+        },
+      ],
+    });
+    expect(await opening).toMatchObject({ ok: false });
+    expect(send.mock.calls.some(([channel]) => channel === LIVE_SCREEN_RELAY.START)).toBe(false);
+    views.endAll();
+  },
+);
+
+// Regression #9950/r4550280442: HOST IPC previously let any trusted secondary
+// replace the relay. Existing boundary tests called setHost directly and missed
+// window registration. Unit integration: real service + two app-window senders;
+// main keeps both pending and live opens when a secondary registers/closes.
+it.each(['pending', 'live'] as const)(
+  'keeps the designated relay host when a secondary registers during %s open',
+  async (phase) => {
+    const main = Object.assign(new EventEmitter(), { isDestroyed: () => false, send: vi.fn() });
+    const secondary = Object.assign(new EventEmitter(), { isDestroyed: () => false, send: vi.fn() });
+    const views = new PluginLiveScreenViews({ available: () => true, identity: () => 'sim' });
+    manager = new RemoteDesktopViewerWindows(() => true, (sender) => sender === (main as never));
+    manager.register(views);
+    const register = (sender: unknown) => fixture.handlers.get(LIVE_SCREEN_RELAY.HOST)!({ sender });
+    const open = () => views.handle('sim', { op: 'open', deviceId: 'remote', id: 'phone' });
+    let finish!: (value: unknown) => void;
+    let began!: () => void;
+    const started = new Promise<void>((resolve) => { began = resolve; });
+    views.connect({
+      selfDeviceId: () => 'local',
+      invoke: async (_device, request) => {
+        if (request.op === 'capabilities') return { version: 1, enabled: true, liveScreens: true };
+        began();
+        return new Promise((resolve) => { finish = resolve; });
+      },
+    });
+    try {
+      register(secondary);
+      register(main);
+      const opening = open();
+      await started;
+      if (phase === 'pending') register(secondary);
+      finish({ screens: [{ plugin: 'sim', pluginIdentity: 'sim', pluginName: 'Simulator',
+        id: 'phone', name: 'Phone', platform: 'ios', state: 'running', taskIds: [] }] });
+      const opened = await opening;
+      expect(opened).toMatchObject({ ok: true });
+      if (phase === 'live') register(secondary);
+      secondary.emit('destroyed');
+      expect(await open()).toEqual(opened);
+      expect(main.send.mock.calls.filter(([channel]) => channel === LIVE_SCREEN_RELAY.START)).toHaveLength(1);
+      expect(secondary.send).not.toHaveBeenCalled();
+      main.emit('did-start-navigation', {}, 'about:blank', false, true);
+      expect(await open()).toEqual({ ok: false, errorCode: 'HOST_NOT_READY' });
+      register(main);
+      expect(await open()).toMatchObject({ ok: true });
+    } finally { views.endAll(); }
+  },
+);
+
+it('disposes closed bound viewer windows after the idle window while preserving the prewarmed spare', async () => {
+  vi.useFakeTimers();
+  try {
+    const sender: any = { id: 100 };
+    manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, 10_000);
+    manager.register();
+    manager.open(sender, { deviceId: 'a', name: 'A' });
+    const a = fixture.windows[0];
+    const spare = fixture.windows[1];
+    call(REMOTE_VIEWER.READY, a);
+    call(REMOTE_VIEWER.PRESENTED, a);
+    const { generation } = call(REMOTE_VIEWER.STATE, a);
+
+    // Closing starts the idle disposal timer, but reopening before it expires cancels disposal and reuses `a`.
+    call(REMOTE_VIEWER.CLOSE, a, generation);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(a.isDestroyed()).toBe(false);
+    manager.open(sender, { deviceId: 'a', name: 'A' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.isDestroyed()).toBe(false);
+    expect(a.isVisible()).toBe(true);
+
+    // Closing again and letting the full idle window elapse disposes the inactive bound window `a`,
+    // leaving the single unbound prewarmed spare shell intact.
+    const nextGen = call(REMOTE_VIEWER.STATE, a).generation;
+    call(REMOTE_VIEWER.CLOSE, a, nextGen);
+    expect(a.isDestroyed()).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.isDestroyed()).toBe(true);
+    expect(spare.isDestroyed()).toBe(false);
+
+    // Reopening `a` later binds the warm spare shell and prewarms one fresh spare.
+    manager.open(sender, { deviceId: 'a', name: 'A' });
+    expect(fixture.windows).toHaveLength(3);
+
+    // reset() must not re-arm idle disposal timers via controller.dispose().
+    manager.reset();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps one viewer window per computer across reopen, handoff clicks, rename and minimized state', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.prewarm();
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  expect(win.setTitle).toHaveBeenLastCalledWith('remoteDesktop.title');
+
+  manager.open(sender, { deviceId: 'a', name: 'Studio' });
+  const size = fixture.windows.length;
+  expect(win.setTitle).toHaveBeenLastCalledWith('Studio · remoteDesktop.title');
+  const initial = call(REMOTE_VIEWER.STATE, win);
+  await call(REMOTE_VIEWER.REQUEST, win, initial.generation, { op: 'start', displayId: 'screen' });
+
+  win.isMinimized = () => true;
+  win.restore.mockClear();
+  win.moveTop.mockClear();
+  win.focus.mockClear();
+  // Clicking remote desktop again (even from a 代输入 handoff or with whitespace/new name)
+  // jumps straight to the existing whole-desktop window without dropping its session.
+  manager.open(sender, { deviceId: ' a ', name: 'Studio Pro', handoff: 'req-1' });
+  expect(fixture.windows).toHaveLength(size);
+  expect(win.restore).toHaveBeenCalledOnce();
+  expect(win.moveTop).toHaveBeenCalledOnce();
+  expect(win.focus).toHaveBeenCalledOnce();
+  expect(win.setTitle).toHaveBeenLastCalledWith('Studio Pro · remoteDesktop.title');
+  expect(call(REMOTE_VIEWER.STATE, win)).toMatchObject({
+    active: true,
+    generation: initial.generation,
+    target: { deviceId: 'a', name: 'Studio Pro' },
+  });
+  expect(fixture.calls.filter((c) => c[2][0].op === 'stop')).toHaveLength(0);
+});
+
+it('reuses the same window when switching a handoff view to another handoff or whole desktop and serializes stop before start', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'Studio', handoff: 'req-1' });
+  const win = fixture.windows[0];
+  const size = fixture.windows.length;
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const first = call(REMOTE_VIEWER.STATE, win);
+  await call(REMOTE_VIEWER.REQUEST, win, first.generation, {
+    op: 'start',
+    displayId: 'screen',
+    handoff: 'req-1',
+  });
+  // Clicking the same handoff again keeps the active session and focuses the same window.
+  win.focus.mockClear();
+  manager.open(sender, { deviceId: 'a', name: 'Studio', handoff: 'req-1' });
+  expect(fixture.windows).toHaveLength(size);
+  expect(win.focus).toHaveBeenCalledOnce();
+  expect(call(REMOTE_VIEWER.STATE, win).generation).toBe(first.generation);
+
+  // Clicking a different handoff on the same computer switches inside that same window.
+  manager.open(sender, { deviceId: 'a', name: 'Studio', handoff: 'req-2' });
+  expect(fixture.windows).toHaveLength(size);
+  const switched = call(REMOTE_VIEWER.STATE, win);
+  expect(switched).toMatchObject({
+    active: true,
+    generation: first.generation + 1,
+    target: { deviceId: 'a', name: 'Studio', handoff: 'req-2' },
+  });
+  await call(REMOTE_VIEWER.REQUEST, win, switched.generation, {
+    op: 'start',
+    displayId: 'screen',
+    handoff: 'req-2',
+  });
+  call(REMOTE_VIEWER.INPUT_FOCUS, win, switched.generation, true);
+
+  let releaseStop!: () => void;
+  const stopStarted = new Promise<void>((resolve) => {
+    vi.mocked(remoteInvoke).mockImplementationOnce(async (...args: any[]) => {
+      args[3]?.preSend?.();
+      fixture.calls.push(args);
+      resolve();
+      await new Promise<void>((done) => {
+        releaseStop = done;
+      });
+      return { ok: true, result: {} };
+    });
+  });
+
+  // Clicking whole-desktop on the same computer reuses the single window instead of opening a second one.
+  manager.open(sender, { deviceId: 'a', name: 'Studio' });
+  expect(fixture.windows).toHaveLength(size);
+  expect(win.webContents.setIgnoreMenuShortcuts).toHaveBeenLastCalledWith(false);
+  const second = call(REMOTE_VIEWER.STATE, win);
+  expect(second).toMatchObject({
+    active: true,
+    generation: switched.generation + 1,
+    target: { deviceId: 'a', name: 'Studio' },
+  });
+  expect(second.target.handoff).toBeUndefined();
+
+  await stopStarted;
+  const nextStart = call(REMOTE_VIEWER.REQUEST, win, second.generation, {
+    op: 'start',
+    displayId: 'screen',
+  });
+  await Promise.resolve();
+  // The next start for the same computer waits until the prior handoff stop settles.
+  expect(fixture.calls.filter((c) => c[2][0].op === 'start')).toHaveLength(2);
+  releaseStop();
+  await expect(nextStart).resolves.toEqual({ lease: 'lease-a' });
+  expect(fixture.calls.filter((c) => c[2][0].op === 'start')).toHaveLength(3);
+});
+
+// Unit (§3.2): REMOTE_VIEWER.ICE with direct=true registers beginMedia and authorizes offers
+// without fetching TURN config from the server, while rejecting non-boolean direct flags.
+it('registers direct media attempts via REMOTE_VIEWER.ICE without loading TURN config', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'Studio' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'start', displayId: 'screen' });
+
+  await expect(call(REMOTE_VIEWER.ICE, win, generation, '1', 'yes')).rejects.toThrow(
+    'Invalid direct flag',
+  );
+  await expect(call(REMOTE_VIEWER.ICE, win, generation, '1')).resolves.toEqual({ kind: 'stun' });
+  expect(fixture.loadIce).toHaveBeenCalledTimes(1);
+
+  fixture.loadIce.mockClear();
+  await expect(call(REMOTE_VIEWER.ICE, win, generation, '2', true)).resolves.toEqual({
+    kind: 'stun',
+  });
+  expect(fixture.loadIce).not.toHaveBeenCalled();
+
+  await expect(
+    call(
+      REMOTE_VIEWER.REQUEST,
+      win,
+      generation,
+      { op: 'offer', lease: 'lease-a', sdp: 'old' },
+      '1',
+    ),
+  ).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+  await expect(
+    call(
+      REMOTE_VIEWER.REQUEST,
+      win,
+      generation,
+      { op: 'offer', lease: 'lease-a', sdp: 'direct-offer', iceRoute: 'direct' },
+      '2',
+    ),
+  ).resolves.toBeDefined();
+});
+
+it('keeps powerMonitor listeners deduplicated across register() calls, preserved across reset(), and detached on dispose()', () => {
+  manager = new RemoteDesktopViewerWindows(() => true);
+  manager.register();
+  manager.register();
+  expect(powerMonitor.listenerCount('lock-screen')).toBe(1);
+  expect(powerMonitor.listenerCount('suspend')).toBe(1);
+
+  manager.reset();
+  expect(powerMonitor.listenerCount('lock-screen')).toBe(1);
+  expect(powerMonitor.listenerCount('suspend')).toBe(1);
+
+  manager.dispose();
+  manager.dispose();
+  expect(powerMonitor.listenerCount('lock-screen')).toBe(0);
+  expect(powerMonitor.listenerCount('suspend')).toBe(0);
 });

@@ -3,7 +3,16 @@ import { cleanup, fireEvent, render, screen, act } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
+import { MemoryRouter } from 'react-router-dom';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
+import es from '@/i18n/locales/es/common.json';
+import fr from '@/i18n/locales/fr/common.json';
+import de from '@/i18n/locales/de/common.json';
+import ptPT from '@/i18n/locales/pt-PT/common.json';
+import ptBR from '@/i18n/locales/pt-BR/common.json';
+import id from '@/i18n/locales/id/common.json';
+import lzh from '@/i18n/locales/zh-Hant-x-lzh/common.json';
+import lzhHans from '@/i18n/locales/zh-Hans-x-lzh/common.json';
 import en from '@/i18n/locales/en/common.json';
 import zhCN from '@/i18n/locales/zh-CN/common.json';
 import zhTW from '@/i18n/locales/zh-TW/common.json';
@@ -17,19 +26,365 @@ vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [], r
 vi.mock('@/hooks/useCodexAuth', () => ({ useCodexAuth: () => ({ state: { kind: 'disconnected' } }), isChatGptConnectionConnected: () => false }));
 import { ErrorBanner } from '../ErrorBanner';
 import { ErrorMessageCard } from '../ErrorMessageCard';
+import { UserMessage } from '../UserMessage';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
-import { remoteErrorMessageForBanner } from '@/lib/makerChatStore';
+import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
+import { Tooltip } from '@/components/ui/tooltip';
+import { remoteErrorMessageForBanner, handleStreamEvent, EMPTY_SESSION_STATE } from '@/lib/makerChatStore';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { getDraft as getNewMakerDraft, patchDraft } from '@/state/newMakerDraft';
 
-const locales = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko };
+const locales = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, es, fr, de, 'pt-PT': ptPT, 'pt-BR': ptBR, id, 'zh-Hant-x-lzh': lzh, 'zh-Hans-x-lzh': lzhHans };
 const raw = JSON.stringify({ error: {
   message: 'X-OpenAI-Internal-Codex-Responses-Lite requires `parallel_tool_calls` to be false.',
   type: 'invalid_request_error', code: 'unsupported_value', param: 'parallel_tool_calls',
 } });
 afterEach(cleanup);
+
+// #14904 / unit: the same provider rejection can follow a short message in a full task.
+// Reopening an old error without a reason must preserve the guidance and avoid blind continuation.
+it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a request overflow to a new task (%s)', async reason => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'API Error: 400 maximum context length exceeded (493214 input + 65536 output > 524288)';
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} errorReason={reason} agentKind="cc"
+      onRetry={vi.fn()} onContinueAfterError={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorTailErrorBanner errorText={message} errorReason={reason} onContinue={vi.fn()} onDismiss={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={message} reason={reason} />
+  </I18nextProvider>);
+  expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
+});
+
+// #15408, unit: a failed selection still owns the queue head. Re-picking must
+// open this task's selector without sending. Once replaced, the same input can retry.
+it('offers model selection until the refused window is reselected', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] The target context window cannot be verified; choose the model again';
+  const retry = vi.fn();
+  const choose = vi.fn();
+  const banner = (onReselectFailedModel?: () => void) => <I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error} agentKind="pi" retryText="original" onRetry={retry} onReselectFailedModel={onReselectFailedModel} />
+  </I18nextProvider>;
+  const { rerender } = render(banner(choose));
+  expect(screen.getByText(zhCN.ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
+  expect(choose).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  rerender(banner());
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('original');
+});
+
+// #12924, unit: the live and historical notices name an upstream 5xx status —
+// the exact empty HTTP 550 and any other message naming "550 status code" get
+// the same upstream-status notice (#12970) — while the dispatch refusal keeps
+// its own "not sent" text.
+const upstream550 = zhCN.chat.errorBanner.upstreamStatusError.replace('{{status}}', '550');
+it.each([
+  ['550 status code (no body)', upstream550],
+  ['ordinary failure mentioning 550 status code (no body)', upstream550],
+  ['provider-rejected-before-dispatch: Provider rejected the Session send before dispatch: SEND/task/send',
+    zhCN.chat.errorBanner.messageNotSent],
+])('names the upstream 5xx status and keeps the dispatch refusal (%s)', async (message, expected) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={message} agentKind="pi" onRetry={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={message} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+});
+
+// #12240, unit: the live banner must explain both options for a retained
+// queue head. The same network error without that recovery cannot promise
+// that the original input is still waiting to be sent.
+const cleanupFailure = 'Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL';
+const remoteFailure = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms';
+// #14861: local cleanup can fail on either side of acceptance. Only the
+// retained manual queue head gives the banner evidence to offer the original.
+it.each([
+  [remoteFailure, 'other-computer', true],
+  [remoteFailure, 'other-computer', false],
+  [cleanupFailure, undefined, true],
+  [cleanupFailure, undefined, false],
+] as const)('describes the original input only for a queue-head retry (%s, %s, %s)', async (error, agentDeviceId, queuedSendRecovery) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={error}
+      agentKind="codex" agentDeviceId={agentDeviceId} queuedSendRecovery={queuedSendRecovery}
+      retryText="original input" onRetry={retry} />
+  </I18nextProvider>);
+  const hint = screen.queryByText('Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.');
+  expect(Boolean(hint)).toBe(queuedSendRecovery);
+  if (error === cleanupFailure) {
+    expect(screen.getByText(queuedSendRecovery ? en.newChat.pendingQueue.queued : en.chat.errorBanner.replyFailed)).toBeTruthy();
+  }
+  fireEvent.click(screen.getByRole('button', { name: en.chat.errorBanner.retry }));
+  expect(retry).toHaveBeenCalledExactlyOnceWith('original input');
+});
+
+// L343 / unit: a short input skipped after a context overflow uses the same
+// notice as any skipped input. Exercise the real bubble with its locale bundle.
+it('shows the context-full notice on a skipped short input', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const { container } = render(<I18nextProvider i18n={i18n}><MemoryRouter><Tooltip.Provider>
+    <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="" content="继续"
+      inputNotice="oversized-input-skipped" />
+  </Tooltip.Provider></MemoryRouter></I18nextProvider>);
+  expect(screen.getByText('继续')).toBeTruthy();
+  const notice = container.querySelectorAll('[data-input-notice]');
+  expect(notice).toHaveLength(1);
+  expect(notice[0].textContent).toBe('上下文已满，这条消息未能处理。后面的消息会继续按顺序处理。');
+});
+
+// PR #13360 follow-up / unit: normal messages (including historical rows carrying a
+// non-mismatch dispatchRoute) must not show a route header above the bubble; only a
+// mismatched fallback shows ErrorNotice, using a readable plugin engine name without
+// leaking raw `acp-plugin:...` internal ids.
+it('hides non-mismatch dispatchRoute on UserMessage and shows readable plugin names only on fallback mismatch', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const normal = render(<I18nextProvider i18n={i18n}><MemoryRouter><Tooltip.Provider>
+    <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="" content="普通消息"
+      dispatchRoute={{ agentKind: 'acp', model: 'gemini-4-neon', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', agentDeviceId: null }} />
+  </Tooltip.Provider></MemoryRouter></I18nextProvider>);
+  expect(normal.container.textContent).toBe('普通消息');
+  expect(normal.container.textContent).not.toContain('插件引擎');
+  expect(normal.container.textContent).not.toContain('acp-plugin:');
+  normal.unmount();
+
+  const fallback = render(<I18nextProvider i18n={i18n}><MemoryRouter><Tooltip.Provider>
+    <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="" content="回退消息"
+      dispatchRoute={{
+        agentKind: 'acp', model: 'gemini-4-neon', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        agentDeviceId: null, engineName: 'Antigravity',
+        selected: { agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai', agentDeviceId: null },
+        switchError: '[DEVICE_LINK_TIMEOUT] Target preparation timed out',
+      }} />
+  </Tooltip.Provider></MemoryRouter></I18nextProvider>);
+  expect(fallback.container.textContent).toContain('本次使用 Antigravity · gemini-4-neon，Codex · openai · gpt-6-astra 尚未就绪');
+  expect(fallback.container.textContent).not.toContain('acp-plugin:');
+});
+
+it.each(['live', 'history'] as const)('reports a clean Codex transport exit as an interruption in %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const message = 'app-server force-retired: transport error: codex app-server transport closed: child exited (exit code=0)';
+  const reason = 'app-server-force-retired';
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={message} errorReason={reason} agentKind="codex" retryText="continue" onRetry={retry} />
+    : <ErrorMessageCard message={message} reason={reason} />}</I18nextProvider>);
+  expect(screen.getByText('The connection to Codex was lost. The current request was interrupted. You can continue in this session.')).toBeTruthy();
+  if (surface === 'live') {
+    fireEvent.click(screen.getByRole('button', { name: en.chat.errorBanner.retry }));
+    expect(retry).toHaveBeenCalledOnce();
+  }
+});
+
+// #10161 / unit: a stalled local dispatch record used to look like a model
+// reply failure. Both error surfaces use real localized copy after the host
+// identifies that boundary. An unclassified timeout still has generic copy.
+it.each(['live', 'history', 'unclassified'] as const)('attributes a send preparation deadline in %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const raw = 'Snapshot operation deadline exceeded';
+  const message = surface === 'unclassified'
+    ? raw
+    : `[SNAPSHOT_DISPATCH_INTENT_TIMEOUT] ${raw} before confirming the send record. The message was not sent.`;
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} />
+    : <ErrorBanner error={message} agentKind="codex" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
+  expect(screen.getByText(surface === 'unclassified'
+    ? zhCN.chat.errorBanner.replyFailed
+    : '未发送消息，Cindy 未能及时确认安全记录')).toBeTruthy();
+  if (surface === 'live') {
+    fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.retry }));
+    expect(retry).toHaveBeenCalledWith('原消息');
+  }
+});
+
+// #12924, unit: an upstream 5xx without a body must name the status in both
+// error surfaces. The generic "reply failed" copy hides that the upstream
+// refused the request.
+it.each(['live', 'history'] as const)('names the upstream status in %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = '550 status code (no body)';
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} />
+    : <ErrorBanner error={message} agentKind="pi" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
+  expect(screen.getByText('模型供应商服务返回异常（HTTP 550），本次回复未完成。')).toBeTruthy();
+});
+
+// #12924, unit: a Pi history read the upstream refused never reached the
+// provider. Both surfaces must say "not sent" and name that reason instead of
+// the generic "reply failed".
+it.each(['live', 'history'] as const)('explains a refused Pi history read in %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'provider-rejected-before-dispatch: [PI_RETRY_HISTORY_UNAVAILABLE] Your message was not sent. Pi could not read the history needed to send it (status 550). You can retry, or continue in a new task.';
+  const retry = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} />
+    : <ErrorBanner error={message} agentKind="pi" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.piRetryHistoryUnavailable)).toBeTruthy();
+});
+
+// 2026-12-06 incident, unit: a shared host refusal used to show only the
+// generic "not sent" line. Both surfaces must name the bounded cause.
+it.each([
+  ['live', '[SHARED_TURN_BUSY] Your message was not sent. The computer running the Agent is still handling the previous message. Try again in a moment.', 'sharedTurnBusy'],
+  ['history', '[SHARED_TURN_STOPPED] Your message was not sent. The computer running the Agent stopped this turn before it started.', 'sharedTurnStopped'],
+] as const)('explains a shared host refusal in %s', async (surface, outcomeMessage, key) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = `provider-rejected-before-dispatch: ${outcomeMessage}`;
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} />
+    : <ErrorBanner error={message} agentKind="codex" retryText="原消息" onRetry={vi.fn()} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
+});
+
+// #12970, unit: the refused-history-read cause must outrank every broad status
+// matcher. 502/503/504 read as network-unreachable and 529 as overloaded, so a
+// banner that let them win would hide that the message was never sent at all.
+// Minimal failure input: the same synthesized message with a non-550 status.
+it.each(['live', 'history'] as const)('keeps a refused Pi history read ahead of broad matchers in %s', async surface => {
+  // 500/413 never reached the competing copy, but pin them so a future branch
+  // added ahead of this one cannot quietly swallow the "not sent" fact either.
+  for (const status of ['502', '503', '504', '529', '500', '413']) {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+    const message = `provider-rejected-before-dispatch: [PI_RETRY_HISTORY_UNAVAILABLE] Your message was not sent. Pi could not read the history needed to send it (status ${status}). You can retry, or continue in a new task.`;
+    const retry = vi.fn();
+    const { unmount } = render(<I18nextProvider i18n={i18n}>{surface === 'history'
+      ? <ErrorMessageCard message={message} />
+      : <ErrorBanner error={message} agentKind="pi" retryText="原消息" onRetry={retry} />}</I18nextProvider>);
+    expect(screen.getByText(zhCN.chat.errorBanner.piRetryHistoryUnavailable, { ignore: 'style,script' })).toBeTruthy();
+    expect(screen.queryByText(zhCN.chat.errorBanner.networkUnreachable)).toBeNull();
+    expect(screen.queryByText(zhCN.chat.errorBanner.overloadBusy)).toBeNull();
+    expect(screen.queryByText(/服务返回异常/)).toBeNull();
+    unmount();
+  }
+});
+
+// #10854, unit: production live reducer + banner/tail/history must retain the
+// actual cause for diagnosis while legacy reason-only errors use neutral copy.
+it.each(['live', 'tail', 'history'] as const)('keeps silent-stop %s copy neutral and preserves cause details', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const message = '检测到空响应，自动续跑已暂停。自动续跑请求未派发。\nsilentStopFailureCause=dispatch-not-accepted';
+  const state = handleStreamEvent({ ...EMPTY_SESSION_STATE, isStreaming: true }, {
+    sessionId: 'silent-copy', type: 'error',
+    data: { message, isTerminal: true, reason: 'silent-stop-exhausted', silentStopFailureCause: 'dispatch-not-accepted' },
+  } as Parameters<typeof handleStreamEvent>[1]);
+  expect(state.error).toBe(message);
+  const diagnose = vi.fn();
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={state.error!} errorReason={state.errorReason} onRetry={vi.fn()} onSilentStopContinue={vi.fn()} onDiagnose={diagnose} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} errorReason="silent-stop-exhausted" onContinue={vi.fn()} onDismiss={vi.fn()} onDiagnose={diagnose} />
+      : <ErrorMessageCard message={message} reason="silent-stop-exhausted" onDiagnose={diagnose} />}</I18nextProvider>);
+  expect(screen.getByText('An empty response was detected. Automatic continuation is paused.')).toBeTruthy();
+  expect(screen.queryByText(/dispatch-not-accepted/)).toBeNull();
+  fireEvent.click(screen.getByText(en.chat.errorBanner.networkShowRaw));
+  expect(screen.getByText(/silentStopFailureCause=dispatch-not-accepted/)).toBeTruthy();
+  fireEvent.click(screen.getByText(en.chat.errorBanner.diagnose));
+  expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ details: message, reason: 'silent-stop-exhausted' }));
+});
+
+it('keeps the shared Codex account reset guidance instead of replacing it with generic budget text', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  render(<I18nextProvider i18n={i18n}><ErrorBanner error='429 usage_limit: usage limit reached'
+    agentKind="codex" agentDeviceId="share:one" onRetry={vi.fn()} onChooseComputer={vi.fn()}
+    usageLimitRecovery={{ isAccountUsageLimit: true, resetAtMs: Date.now() + 60_000 }} /></I18nextProvider>);
+  expect(screen.queryByText(en.sharedTaskRecovery.reason.budget)).toBeNull();
+  expect(screen.queryByRole('button', { name: en.sharedTaskRecovery.choose })).toBeNull();
+});
+
+it.each([['DEVICE_OFFLINE', 'offline'], ['TIMEOUT', 'timeout']] as const)(
+  'distinguishes terminal runtime %s from an unknown allocation failure', async (code, reason) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+    render(<I18nextProvider i18n={i18n}><ErrorBanner error={`[${code}] runtime probe failed`}
+      agentDeviceId="share:one" onRetry={vi.fn()} onChooseComputer={vi.fn()} /></I18nextProvider>);
+    expect(screen.getByText(en.sharedTaskRecovery.reason[reason])).toBeTruthy();
+  },
+);
+
+it('offers a route choice for confirmed shared-provider quota exhaustion without misclassifying local billing', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const choose = vi.fn();
+  const error = 'insufficient_quota: You exceeded your current quota, please check your plan and billing details';
+  const h = render(<I18nextProvider i18n={i18n}><ErrorBanner error={error} onRetry={vi.fn()}
+    agentDeviceId="share:one" onChooseComputer={choose} /></I18nextProvider>);
+  expect(screen.getByText(en.sharedTaskRecovery.reason.budget)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: en.sharedTaskRecovery.choose }));
+  expect(choose).toHaveBeenCalledOnce();
+  h.rerender(<I18nextProvider i18n={i18n}><ErrorBanner error={error} onRetry={vi.fn()}
+    onChooseComputer={choose} /></I18nextProvider>);
+  expect(screen.queryByRole('button', { name: en.sharedTaskRecovery.choose })).toBeNull();
+});
+
+// Unit: both live and persisted terminal errors expose the same reason and
+// route-choice action. An allocation failure must not become "computer offline".
+it.each(['live', 'tail', 'history'] as const)('offers a computer choice for a specific %s shared-task failure', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const choose = vi.fn();
+  const message = '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_executor] Shared task recovery failed';
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={message} errorReason="turn-failed" onRetry={vi.fn()} onChooseComputer={choose} />
+    : surface === 'tail' ? <ErrorTailErrorBanner errorText={message} errorReason="turn-failed" onContinue={vi.fn()} onDismiss={vi.fn()} onChooseComputer={choose} />
+    : <ErrorMessageCard message={message} reason="turn-failed" />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.sharedTaskRecovery.reason.timeout)).toBeTruthy();
+  if (surface !== 'history') {
+    fireEvent.click(screen.getByRole('button', { name: zhCN.sharedTaskRecovery.choose }));
+    expect(choose).toHaveBeenCalledOnce();
+  }
+});
+
+it.each(['thread not found', 'app-server force-retired: auth changed'])(
+  'retains the specific execution failure in details: %s',
+  async (error) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+    const onDiagnose = vi.fn();
+    const onRetry = vi.fn();
+    render(<I18nextProvider i18n={i18n}>
+      <ErrorBanner agentKind="codex" error={error} onRetry={onRetry} onDiagnose={onDiagnose} />
+    </I18nextProvider>);
+    fireEvent.click(screen.getByText(en.chat.errorBanner.networkShowRaw));
+    expect(screen.getByText(error)).toBeTruthy();
+    fireEvent.click(screen.getByText(en.chat.errorBanner.diagnose));
+    expect(onDiagnose).toHaveBeenCalledWith(expect.objectContaining({ details: error }));
+    expect(onRetry).not.toHaveBeenCalled();
+  },
+);
 
 // 诊断入口只在展开详情后出现；预填给新任务的提示带出错任务链接，且与详情同样脱敏。
 it('offers diagnosis after expanding details with a redacted prompt for the failed session', async () => {
@@ -75,6 +430,16 @@ it('appends the diagnosis prompt to an unsent new-task draft instead of replacin
 });
 
 describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
+  it('builds a localized diagnosis without a task link for early execution failures', async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } }, interpolation: { escapeValue: false } });
+    const prompt = buildErrorDiagnosisPrompt(i18n.t, null, {
+      message: 'Execution failed', details: 'runId: early-run; api_key=private-value',
+    });
+    expect(prompt).toContain('runId: early-run');
+    expect(prompt).not.toMatch(/private-value|cindy:\/\/|\{\{|diagnosePromptWithoutSession/);
+  });
+
   it('keeps the localized blocked-input fallback visible instead of a reply-failure summary', async () => {
     const i18n = createInstance();
     await i18n.init({ lng: locale, fallbackLng: 'en', resources: Object.fromEntries(Object.entries(locales).map(([lng, common]) => [lng, { translation: common }])) });
@@ -84,7 +449,19 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.queryByText(locales[locale].chat.errorBanner.networkShowRaw)).toBeNull();
   });
 
-  it.each(['REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'DEVICE_LINK_BUSY', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'HARNESS_SWITCH_NOT_READY'])('preserves curated %s guidance and follows language changes', async code => {
+  // #14225, unit: a route with all sources off was shown as a provider/model failure.
+  it.each(['Daily', ''])('explains why the selected route cannot send (name=%j)', async (name) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } } });
+    const message = '[MODEL_SELECTION_UNAVAILABLE] Route unavailable: ' + JSON.stringify({ name, reasons: name ? ['off'] : [] });
+    render(<I18nextProvider i18n={i18n}><ErrorMessageCard message={message} /></I18nextProvider>);
+    const summary = name ? i18n.t('modelGroups.picker.switchUnavailable', { name }) + ' ' + i18n.t('modelGroups.why.off')
+      : i18n.t('modelGroups.picker.selectedRouteUnavailable');
+    expect(screen.getByText(summary)).toBeTruthy();
+    expect(screen.queryByText(i18n.t('chat.remoteError.MODEL_SELECTION_UNAVAILABLE'))).toBeNull();
+  });
+
+  it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'DEVICE_LINK_BUSY', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY'])('preserves curated %s guidance and follows language changes', async code => {
     const i18n = createInstance();
     await i18n.init({ lng: locale, fallbackLng: 'en', resources: Object.fromEntries(Object.entries(locales).map(([lng, common]) => [lng, { translation: common }])) });
     const message = `Error invoking remote method device-link:invoke: Error: [${code}] upstream fallback api_key=private-test-value`;
@@ -122,22 +499,37 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.queryByText(error)).toBeNull();
   });
 
-  it.each(['live', 'tail'] as const)('keeps known remote recovery guidance in the %s banner across language changes', async surface => {
+  // #10796, unit: a transport timeout used to lose its cause in both banners.
+  it.each([
+    ['live', 'REMOTE_LOCAL_ONLY_PROVIDER'], ['tail', 'REMOTE_LOCAL_ONLY_PROVIDER'],
+    ['live', 'REMOTE_AGENT_TIMEOUT'], ['tail', 'REMOTE_AGENT_TIMEOUT'],
+  ] as const)('keeps %s %s guidance across language changes', async (surface, code) => {
     const i18n = createInstance();
     await i18n.init({ lng: locale, fallbackLng: 'en', resources: Object.fromEntries(Object.entries(locales).map(([lng, common]) => [lng, { translation: common }])) });
-    const code = 'REMOTE_LOCAL_ONLY_PROVIDER';
-    const rawRemoteError = `[${code}] upstream HTTP 502 api_key=private-test-value`;
+    const rawRemoteError = `[${code}] ${code === 'REMOTE_AGENT_TIMEOUT' ? '[INVOKE_TIMEOUT] no invoke-result within 30000ms after first socket write' : 'upstream HTTP 502'}; api_key=private-test-value`;
+    const retry = vi.fn();
+    const choose = vi.fn();
+    const agentDeviceId = code === 'REMOTE_AGENT_TIMEOUT' ? 'share:timeout-target' : undefined;
     const bannerError = remoteErrorMessageForBanner(rawRemoteError);
     expect(bannerError).toContain(`[${code}]`);
     render(<I18nextProvider i18n={i18n}>{surface === 'live'
-      ? <ErrorBanner error={bannerError} onRetry={vi.fn()} />
-      : <ErrorTailErrorBanner errorText={bannerError} onContinue={vi.fn()} onDismiss={vi.fn()} />}</I18nextProvider>);
+      ? <ErrorBanner error={bannerError} agentDeviceId={agentDeviceId} retryText="original message" onRetry={retry} onChooseComputer={choose} />
+      : <ErrorTailErrorBanner errorText={bannerError} agentDeviceId={agentDeviceId} onContinue={retry} onDismiss={vi.fn()} onChooseComputer={choose} />}</I18nextProvider>);
     expect(screen.getByText(locales[locale].chat.remoteError[code])).toBeTruthy();
     expect(screen.queryByText(locales[locale].chat.errorBanner.replyFailed)).toBeNull();
     expect(screen.queryByText(rawRemoteError)).toBeNull();
     fireEvent.click(screen.getByText(locales[locale].chat.errorBanner.networkShowRaw));
-    expect(screen.getByText(/upstream HTTP 502/).textContent).toContain('[REDACTED]');
+    expect(screen.getByText(code === 'REMOTE_AGENT_TIMEOUT' ? /no invoke-result within 30000ms/ : /upstream HTTP 502/).textContent).toContain('[REDACTED]');
     expect(screen.queryByText(/private-test-value/)).toBeNull();
+    expect(retry).not.toHaveBeenCalled();
+    if (code === 'REMOTE_AGENT_TIMEOUT') {
+      expect(screen.queryByText(locales[locale].sharedTaskRecovery.reason.timeout)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: locales[locale].sharedTaskRecovery.choose }));
+      expect(choose).toHaveBeenCalledOnce();
+      expect(retry).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTitle(locales[locale].chat.errorBanner.retryTitle));
+      expect(retry).toHaveBeenCalledOnce();
+    }
     const next = locale === 'en' ? 'ja' : 'en';
     await act(async () => { await i18n.changeLanguage(next); });
     expect(screen.getByText(locales[next].chat.remoteError[code])).toBeTruthy();
@@ -217,4 +609,185 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.queryByText(generic)).toBeNull();
     expect(screen.queryByText(/Switch this task/)).toBeNull();
   });
+});
+
+// #8706 unit: render each real error surface with the new code; the old UI offered Full access.
+it.each(['live', 'tail', 'history'] as const)('localizes quota exhaustion on %s without permission escalation', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = '[AUTO_REVIEW_UNAVAILABLE_QUOTA] PRIVATE_UPSTREAM_BODY';
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={message} onRetry={vi.fn()} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} onContinue={vi.fn()} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA)).toBeTruthy();
+  expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY|完全访问/)).toBeNull();
+});
+
+// 测试价值：依据供应商安全拦截应准确解释、保留其决定且不提供重试/换号绕过的要求；此前 live/tail/history 三处错误面会把安全拦截落回
+// 通用「回复未完成」或被载荷里的状态码误导成鉴权/网络恢复，并暴露原样重发按钮；生产入口 ErrorBanner / ErrorTailErrorBanner / ErrorMessageCard；
+// 最小失败输入为带 sequence_number:401 与 safety_violation 的上游拦截负载；tier: unit。
+it.each(['live', 'tail', 'history'] as const)(
+  'explains provider safety refusal on %s without offering Retry or auth/computer bypass',
+  async (surface) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+    const rawSafetyError = JSON.stringify({
+      type: 'error',
+      sequence_number: 401,
+      error: {
+        type: 'invalid_request_error',
+        code: 'safety_violation',
+        message: 'Output blocked by upstream safety policy; api_key=sk-secret-value-12345',
+      },
+    });
+    const retry = vi.fn();
+    const chooseComputer = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        {surface === 'live' ? (
+          <ErrorBanner
+            error={rawSafetyError}
+            errorReason="provider-safety-refusal"
+            agentKind="codex"
+            agentDeviceId="share:peer"
+            retryText="blocked-prompt"
+            onRetry={retry}
+            onChooseComputer={chooseComputer}
+            modelGroupSwitch={{ label: '换到其他模型继续', onSwitch: async () => true }}
+          />
+        ) : surface === 'tail' ? (
+          <ErrorTailErrorBanner
+            errorText={rawSafetyError}
+            errorReason="provider-safety-refusal"
+            agentKind="codex"
+            agentDeviceId="share:peer"
+            onContinue={retry}
+            onDismiss={vi.fn()}
+            onChooseComputer={chooseComputer}
+          />
+        ) : (
+          <ErrorMessageCard message={rawSafetyError} reason="provider-safety-refusal" />
+        )}
+      </I18nextProvider>,
+    );
+    expect(screen.getByText(zhCN.chat.errorBanner.providerSafetyRefusal)).toBeTruthy();
+    expect(screen.getByText(/Output blocked by upstream safety policy/)).toBeTruthy();
+    expect(screen.queryByText(/sk-secret-value-12345/)).toBeNull();
+    expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+    expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    expect(screen.queryByText(zhCN.sharedTaskRecovery.choose)).toBeNull();
+    fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+    expect(screen.getByText(/safety_violation/)).toBeTruthy();
+  },
+);
+
+it.each(['live', 'tail', 'history'] as const)(
+  'explains the Claude cybersecurity refusal log example on %s (including legacy rows without safety reason) and keeps #12371 plugin wording collapsed',
+  async (surface) => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+    const cyberRefusal = 'This request was flagged for possible cybersecurity risk.';
+    const retry = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        {surface === 'live' ? (
+          <ErrorBanner
+            error={cyberRefusal}
+            errorReason="provider-safety-refusal"
+            agentKind="cc"
+            retryText="blocked-prompt"
+            onRetry={retry}
+            modelGroupSwitch={{ label: '换到其他模型继续', onSwitch: async () => true }}
+          />
+        ) : surface === 'tail' ? (
+          <ErrorTailErrorBanner
+            errorText={cyberRefusal}
+            errorReason="turn-failed"
+            agentKind="cc"
+            onContinue={retry}
+            onDismiss={vi.fn()}
+          />
+        ) : (
+          <ErrorMessageCard message={cyberRefusal} reason="turn-failed" />
+        )}
+      </I18nextProvider>,
+    );
+    expect(screen.getByText(zhCN.chat.errorBanner.providerSafetyRefusal)).toBeTruthy();
+    expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+    expect(screen.queryByText('换到其他模型继续')).toBeNull();
+    expect(screen.queryByText(cyberRefusal)).toBeNull();
+    fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+    expect(screen.getByText(cyberRefusal)).toBeTruthy();
+
+    cleanup();
+    const codexOutputBlock = JSON.stringify({
+      error: {
+        type: 'invalid_request_error',
+        code: 'safety_violation',
+        message: 'Synthetic plugin blocked the output stream. api_key=sk-secret-value-99999',
+      },
+      sequence_number: 502,
+    });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorBanner error={codexOutputBlock} errorReason="turn-failed" agentKind="codex" onRetry={retry} />
+      </I18nextProvider>,
+    );
+    expect(screen.getByText(zhCN.chat.errorBanner.providerSafetyRefusal)).toBeTruthy();
+    expect(screen.queryByText(/plugin blocked the output stream/)).toBeNull();
+    fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+    expect(screen.getByText(/plugin blocked the output stream/)).toBeTruthy();
+    expect(screen.queryByText(/sk-secret-value-99999/)).toBeNull();
+
+    cleanup();
+    const localPluginError = `Local plugin hook failed: "${cyberRefusal}"`;
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorBanner error={localPluginError} retryText="retry-ok" onRetry={retry} />
+      </I18nextProvider>,
+    );
+    expect(screen.getByText(zhCN.chat.errorBanner.replyFailed)).toBeTruthy();
+    expect(screen.getByTitle(zhCN.chat.errorBanner.retryTitle)).toBeTruthy();
+  },
+);
+
+// #13201 / #13601, unit: 两个终态原因码都只说明「这一轮没拿到完成确认」。
+// 生产入口：ErrorBanner（实时横幅）与 ErrorMessageCard（历史错误行）共用
+// errorReasonI18n 的 reason→文案映射；用户可观察结果 = 两处显示同一条中性文案，
+// 原始报错仍留在可展开的详情里。
+// 现有覆盖缺口：errorMessageRestore 只断言映射表本身，没有任何用例渲染这两个
+// 原因码，所以「crash 被说成模型没返回详情」「关闭原因直接露出英文原文」都没被挡住。
+// 最小失败输入：errorReason='session_closed_mid_turn'（改动前无映射 → 界面显示
+// maker-core 英文原文）、errorReason='session_event_loop_crashed'（改动前显示
+// 「模型未返回错误详情」并劝重试）。
+// tier：unit（jsdom 组件渲染，走真实 locale bundle）。
+it.each([
+  ['session_event_loop_crashed', 'Session event loop stopped unexpectedly without a terminal event', zhCN.logic.errors.sessionInterrupted],
+  ['session_closed_mid_turn', 'Session closed before the current turn delivered a terminal event', zhCN.logic.errors.sessionClosedMidTurn],
+])('names the unfinished turn instead of blaming the model (%s)', async (reason, rawMessage, expected) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const { rerender } = render(<I18nextProvider i18n={i18n}>
+    <ErrorBanner error={rawMessage} errorReason={reason} onRetry={vi.fn()} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(screen.queryByText(rawMessage)).toBeNull();
+  rerender(<I18nextProvider i18n={i18n}>
+    <ErrorMessageCard message={rawMessage} reason={reason} />
+  </I18nextProvider>);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(screen.queryByText(rawMessage)).toBeNull();
+});
+
+// #14915 unit: a native Pi certificate failure must remain identifiable after dismissal.
+it.each(['live', 'history'] as const)('shows certificate guidance in %s', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const message = 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)';
+  render(<I18nextProvider i18n={i18n}>{surface === 'history'
+    ? <ErrorMessageCard message={message} reason="pi-gateway-drop" />
+    : <ErrorBanner error={message} agentKind="pi" onRetry={vi.fn()} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.providerError.CERT_ERROR)).toBeTruthy();
 });

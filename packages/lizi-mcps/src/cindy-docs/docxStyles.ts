@@ -19,7 +19,7 @@ import {
   TextRun,
   VerticalAlign,
   WidthType,
-  type IParagraphStyleOptions,
+  type IBaseParagraphStyleOptions,
   type ISectionOptions,
   type IStylesOptions,
   type ITableBordersOptions,
@@ -54,21 +54,20 @@ function thinBorder(theme: DocsTheme): ITableBordersOptions {
   };
 }
 
+/**
+ * docx 总会写出自带的 Heading1–6(styleId、basedOn/next=Normal、quickFormat 由它负责)。
+ * 标题样式必须经 `default.headingN` 覆盖这份;再用 paragraphStyles 声明同名 id 会让
+ * styles.xml 出现两份 Heading1–6,styleId 不唯一,OOXML 校验报错,按 styleId 建索引的
+ * 读取器会直接失败。
+ */
 function headingStyle(
-  id: string,
-  name: string,
   size: number,
   color: string,
   before: number,
   after: number,
   outlineLevel: number,
-): IParagraphStyleOptions {
+): IBaseParagraphStyleOptions {
   return {
-    id,
-    name,
-    basedOn: 'Normal',
-    next: 'Normal',
-    quickFormat: true,
     paragraph: { spacing: { before, after }, outlineLevel },
     run: { size, bold: true, color, font: 'Calibri' },
   };
@@ -85,15 +84,13 @@ export function docxDocumentStyles(theme: DocsTheme): IStylesOptions {
         run: { size: 56, bold: true, color: theme.title, font: 'Calibri' },
         paragraph: { spacing: { after: 240 } },
       },
+      heading1: headingStyle(32, theme.title, 360, 160, 0),
+      heading2: headingStyle(26, theme.accent, 280, 120, 1),
+      heading3: headingStyle(24, theme.title, 240, 100, 2),
+      heading4: headingStyle(22, theme.body, 200, 80, 3),
+      heading5: headingStyle(22, theme.muted, 180, 80, 4),
+      heading6: headingStyle(20, theme.muted, 160, 80, 5),
     },
-    paragraphStyles: [
-      headingStyle('Heading1', 'Heading 1', 32, theme.title, 360, 160, 0),
-      headingStyle('Heading2', 'Heading 2', 26, theme.accent, 280, 120, 1),
-      headingStyle('Heading3', 'Heading 3', 24, theme.title, 240, 100, 2),
-      headingStyle('Heading4', 'Heading 4', 22, theme.body, 200, 80, 3),
-      headingStyle('Heading5', 'Heading 5', 22, theme.muted, 180, 80, 4),
-      headingStyle('Heading6', 'Heading 6', 20, theme.muted, 160, 80, 5),
-    ],
   };
 }
 
@@ -234,7 +231,7 @@ export function styledDocxHeaderCell(
   alignment?: (typeof AlignmentType)[keyof typeof AlignmentType],
 ): TableCell {
   return new TableCell({
-    shading: { fill: theme.accent },
+    shading: { type: ShadingType.CLEAR, fill: theme.accent },
     verticalAlign: VerticalAlign.CENTER,
     margins: { top: 60, bottom: 60, left: 80, right: 80 },
     children: [
@@ -253,7 +250,7 @@ export function styledDocxBodyCell(
   alignment?: (typeof AlignmentType)[keyof typeof AlignmentType],
 ): TableCell {
   return new TableCell({
-    shading: { fill: zebra ? theme.zebra : theme.background },
+    shading: { type: ShadingType.CLEAR, fill: zebra ? theme.zebra : theme.background },
     verticalAlign: VerticalAlign.CENTER,
     margins: { top: 50, bottom: 50, left: 80, right: 80 },
     children: [

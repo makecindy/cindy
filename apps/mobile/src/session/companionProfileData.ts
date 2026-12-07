@@ -13,8 +13,12 @@ export interface ProfilePanel {
   action?: RemoteActionDescriptor;
   values: ProfileValues;
   followsDefault?: boolean;
+  /** This form accepts an explicit primary selection even when its values are unchanged. */
+  acceptsModelSelection?: boolean;
   /** Optional creation capability; older hosts omit it. */
   creationModelChain?: string;
+  /** The host computer's model groups (models / create panels); older hosts omit them. */
+  modelGroups?: CompanionModelGroup[];
   title?: RemoteText;
   entries?: Array<{ id: string; title: RemoteText; resourceId: string; subtitle?: RemoteText; timestamp?: number }>;
   portraits?: Array<{ value: string; uri: string }>;
@@ -27,6 +31,106 @@ export interface ProfilePanel {
   placeholder?: RemoteText;
 }
 export interface CompanionProfileData { resource: RemoteResource; panels: ProfilePanel[] }
+export interface CompanionModelGroupCandidateEffort {
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
+  providerId: string;
+  model: string;
+  agentDeviceId?: string;
+  effort: string;
+  mergedId?: string;
+  mergedModel?: string;
+}
+
+/** One model group on the host: picked by the host, which fills the saved model on save (model-groups.md §6.2). */
+export interface CompanionModelGroup {
+  id: string; name: string; note?: string; sources: number; effort?: string;
+  /** True when enabled sources have differing custom efforts (or an older host omitted route.effort with non-uniform sources). */
+  mixedEffort?: boolean;
+  /** Host route-level default effort, shown in a new task before a source is picked. */
+  routeEffort?: string;
+  /** Enabled candidate-level effort overrides for matching a settled running session's per-source default. */
+  candidateEfforts?: CompanionModelGroupCandidateEffort[];
+  /** The host's pick strategy; absent when this app does not know it (the host still picks, only the label is left out). */
+  strategy?: CompanionModelGroupStrategy;
+  /** The group's first enabled source: the saved model of a new entry until the host fills its current pick on save. */
+  fallback?: { harness: 'claude' | 'codex' | 'pi'; model: string; providerId: string; agentDeviceId?: string };
+}
+const GROUP_STRATEGIES = ['expiring', 'order', 'rotate', 'cheapest', 'drain', 'headroom', 'weighted'] as const;
+export type CompanionModelGroupStrategy = (typeof GROUP_STRATEGIES)[number];
+function sanitizeGroupNote(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, 300)
+    .trim();
+  return cleaned || undefined;
+}
+
+export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+function sanitizeGroupEffort(value: unknown): string | undefined {
+  if (!string(value, 32)) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (MODEL_GROUP_EFFORTS.some(effort => effort === trimmed)) return trimmed;
+  if (trimmed === 'minimal') return 'low';
+  if (trimmed === 'ultra') return 'max';
+  return undefined;
+}
+/** Bounded like the host's own config (32 groups); only what the picker displays is kept. */
+export function parseCompanionModelGroups(value: unknown): CompanionModelGroup[] | undefined {
+  const routes = record(value)?.routes;
+  if (!Array.isArray(routes)) return undefined;
+  return routes.slice(0, 32).flatMap(raw => {
+    const route = record(raw);
+    const id = route?.id; const name = route?.name;
+    // Newer hosts send the real strategy in `pick` and an older stand-in in `strategy` for phones that predate it.
+    const strategy = GROUP_STRATEGIES.find(item => item === route?.pick) ?? GROUP_STRATEGIES.find(item => item === route?.strategy);
+    if (!string(id, 64) || !id || !string(name, 40) || !name.trim()) return [];
+    const note = sanitizeGroupNote(route?.note);
+    const candidates = Array.isArray(route?.candidates) ? route.candidates.slice(0, 16) : [];
+    const enabled = candidates.flatMap(item => (record(item) && record(item)!.off !== true ? [record(item)!] : []));
+    const first = enabled.find(item => item.agentKind === 'cc' || item.agentKind === 'codex' || item.agentKind === 'pi');
+    const harness: 'claude' | 'codex' | 'pi' | null = first?.agentKind === 'cc' ? 'claude' : first?.agentKind === 'codex' ? 'codex' : first?.agentKind === 'pi' ? 'pi' : null;
+    const fallback = first && harness && string(first.model, 256) && first.model && string(first.providerId, 256) && first.providerId
+      ? { harness, model: first.model, providerId: first.providerId,
+          ...(string(first.agentDeviceId, 256) && first.agentDeviceId ? { agentDeviceId: first.agentDeviceId } : {}) }
+      : undefined;
+    const routeEffort = sanitizeGroupEffort(route?.effort);
+    const candidateEfforts: CompanionModelGroupCandidateEffort[] = [];
+    const effectiveEfforts: Array<string | undefined> = [];
+    for (const item of enabled) {
+      const candEffort = sanitizeGroupEffort(item.effort);
+      effectiveEfforts.push(candEffort ?? routeEffort);
+      const kind = item.agentKind === 'cc' || item.agentKind === 'codex' || item.agentKind === 'pi' || item.agentKind === 'acp'
+        ? item.agentKind : null;
+      if (candEffort && kind && string(item.providerId, 256) && item.providerId && string(item.model, 256) && item.model) {
+        const merged = record(item.merged);
+        const mergedId = merged && string(merged.id, 64) && merged.id ? merged.id : undefined;
+        const mergedModel = merged && string(merged.model, 256) && merged.model ? merged.model : undefined;
+        candidateEfforts.push({
+          agentKind: kind,
+          providerId: item.providerId,
+          model: item.model,
+          ...(string(item.agentDeviceId, 256) && item.agentDeviceId ? { agentDeviceId: item.agentDeviceId } : {}),
+          effort: candEffort,
+          ...(mergedId && mergedModel ? { mergedId, mergedModel } : {}),
+        });
+      }
+    }
+    const uniformEffort = enabled.length === 0
+      ? routeEffort
+      : (effectiveEfforts[0] && effectiveEfforts.every(item => item === effectiveEfforts[0]) ? effectiveEfforts[0] : undefined);
+    const mixedEffort = !uniformEffort && (enabled.length > 0 || !routeEffort);
+    return [{ id, name: name.trim(), ...(note ? { note } : {}), ...(strategy ? { strategy } : {}), sources: enabled.length,
+      ...(uniformEffort ? { effort: uniformEffort } : {}),
+      ...(mixedEffort ? { mixedEffort: true } : {}),
+      ...(routeEffort ? { routeEffort } : {}),
+      ...(candidateEfforts.length > 0 ? { candidateEfforts } : {}),
+      ...(fallback ? { fallback } : {}) }];
+  });
+}
 const record = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const string = (value: unknown, max = 20_000): value is string => typeof value === 'string' && value.length <= max;
 function text(value: unknown): value is RemoteText {
@@ -104,7 +208,10 @@ export function parseCompanionProfileData(raw: unknown, ref: RemoteResourceRef):
         dismissAction: actions.get(String(record(payload?.operationActions)?.dismiss ?? '')),
       } : {}),
       id: block.id, text: block.fallbackMarkdown, action: formAction, values, entries, portraits,
+      ...(block.id === 'models' && formAction && payload?.acceptsModelSelection === true ? { acceptsModelSelection: true } : {}),
       ...(block.id === 'create' && string(payload?.creationModelChain, 4000) ? { creationModelChain: payload.creationModelChain as string } : {}),
+      ...((block.id === 'models' || block.id === 'create') && parseCompanionModelGroups(payload?.modelGroups)?.length
+        ? { modelGroups: parseCompanionModelGroups(payload?.modelGroups) } : {}),
       ...(string(block.primitive, 64) ? { primitive: block.primitive } : {}),
       ...(Number.isSafeInteger(payload?.count) && Number(payload?.count) >= 0 ? { count: Number(payload?.count) } : {}),
       ...(block.primitive === 'search' && string(payload?.query, 1_000) ? { query: payload?.query as string } : {}),
@@ -160,6 +267,23 @@ export function companionGlanceOutputs(value: BotDelegationListResult | null | u
     }
   }
   return files.sort((a, b) => b.at - a.at).slice(0, GLANCE_OUTPUT_LIMIT);
+}
+
+export interface CompanionEditorSection { key: string; title?: RemoteText; panels: ProfilePanel[] }
+/**
+ * Sections of a host editor list, shared by the iOS and Android pages: a titled read-only block
+ * (a list or a text) opens its own titled section; other blocks share the untitled section before
+ * them, so hosts that send no titles keep their single group.
+ */
+export function companionEditorSections(panels: readonly ProfilePanel[]): CompanionEditorSection[] {
+  const sections: CompanionEditorSection[] = [];
+  for (const panel of panels) {
+    const last = sections.at(-1);
+    if (panel.title && !panel.action) sections.push({ key: panel.id, title: panel.title, panels: [panel] });
+    else if (last && !last.title) last.panels.push(panel);
+    else sections.push({ key: panel.id, panels: [panel] });
+  }
+  return sections;
 }
 
 export function profileFormDirty(panel: ProfilePanel | undefined, values: ProfileValues): boolean {

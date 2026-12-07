@@ -27,6 +27,146 @@ const fixture = () => {
 const current = () => {};
 
 describe('durable subscription Fast constraints', () => {
+  // Review F1: a live executor's own decision is not a remote cache entry.
+  it('keeps the local executor policy live while the remote group refreshes during a long task', async () => {
+    const time = { wall: Date.now(), mono: 0 };
+    const store = createGroupFastPolicyStore({ ...fixture(), clock: { wall: () => time.wall, mono: () => time.mono } });
+    const binding = { sessionId: 'task' };
+    await store.receive('M', { group: 'local', revision: 1, allowFast: true, binding }, 'M', current, 'task', false, true);
+    expect(store.allows('task')).toBe(true);
+    expect(store.allows('task', true)).toBe(false);
+    store.requireOrigin('task', 'O');
+    await store.receive('G', { group: 'self-asserted', revision: 1, allowFast: true, binding }, 'M', current, 'task');
+    expect(store.allows('task', true)).toBe(false);
+    await store.receive('O', { group: 'remote', revision: 1, allowFast: true, binding }, 'M', current, 'task');
+    expect(store.allows('task', true)).toBe(true);
+    time.wall += 29 * 60_000; time.mono += 29 * 60_000;
+    await store.receive('G', { group: 'self-asserted', revision: 1, allowFast: true }, 'M', current);
+    await store.receive('O', { group: 'remote', revision: 1, allowFast: true }, 'M', current);
+    time.wall += 2 * 60_000; time.mono += 2 * 60_000;
+    expect(store.allows('task', true)).toBe(true);
+    await store.receive('M', { group: 'local', revision: 2, allowFast: false }, 'M', current, undefined, false, true);
+    expect(store.allows('task', true)).toBe(false);
+  });
+
+  it('keeps a failed task ordinary until its own source is durably rebound, not merely reread', async () => {
+    const store = createGroupFastPolicyStore(fixture());
+    const command = { group: 'group', revision: 1, allowFast: true, binding: { sessionId: 'task' } };
+    await store.receive('O', command, 'M', current, 'task');
+    store.suppress('task', 'O', 'group');
+    expect(store.allows('task', true)).toBe(false);
+    await store.receive('O', command, 'M', current, 'task', true);
+    expect(store.allows('task', true)).toBe(false);
+    await store.receive('O', command, 'M', current, 'task');
+    expect(store.allows('task', true)).toBe(true);
+  });
+  // 2026-11-05 product decision, unit: real durable store; a cached binding
+  // must not renew speed permission, and expiration must keep ordinary use viable.
+  it('trusts received speed policy for thirty minutes without renewing it on cached task binding', async () => {
+    const time = { wall: Date.now(), mono: 0 };
+    const clock = { wall: () => time.wall, mono: () => time.mono };
+    {
+      const config = { ...fixture(), clock }, store = createGroupFastPolicyStore(config);
+      expect(store.allows('plain')).toBe(true);
+      expect(store.allows('unconfirmed-group-task', true)).toBe(false);
+      const command = { group: 'group', revision: 1, allowFast: true,
+        binding: { sessionId: 'first' } };
+      await store.receive('owner', command, 'executor', current, 'first');
+      expect(store.allows('first', true)).toBe(true);
+      time.wall += 29 * 60_000; time.mono += 29 * 60_000;
+      const cached = store.received('owner', 'group')!;
+      await store.receive('owner', { group: 'group', ...cached, binding: { sessionId: 'second' } },
+        'executor', current, 'second', true);
+      expect(store.allows('second', true)).toBe(true);
+      const reloaded = createGroupFastPolicyStore(config);
+      expect(reloaded.allows('second', true)).toBe(true);
+      time.wall += 60_000; time.mono += 60_000;
+      expect(store.received('owner', 'group')).toBeNull();
+      expect(store.allows('first', true)).toBe(false);
+      expect(store.allows('second', true)).toBe(false);
+      expect(reloaded.allows('second', true)).toBe(false);
+      await store.receive('owner', command, 'executor', current, 'first');
+      expect(store.allows('first', true)).toBe(true);
+      await store.receive('owner', { ...command, revision: 2, allowFast: false }, 'executor', current, 'first');
+      expect(store.allows('first', true)).toBe(false);
+    }
+  });
+
+  it('expires cached speed policy on monotonic time even when the wall clock moves backwards', async () => {
+    const time = { wall: Date.now(), mono: 0 };
+    {
+      const store = createGroupFastPolicyStore({ ...fixture(),
+        clock: { wall: () => time.wall, mono: () => time.mono } });
+      await store.receive('owner', { group: 'group', revision: 1, allowFast: true,
+        binding: { sessionId: 'task' } }, 'executor', current, 'task');
+      expect(store.allows('task', true)).toBe(true);
+      time.wall += 10 * 60_000; time.mono += 10 * 60_000;
+      time.wall -= 5 * 60_000;
+      time.wall += 20 * 60_000; time.mono += 20 * 60_000;
+      expect(store.allows('task', true)).toBe(false);
+      time.wall -= 60 * 60_000;
+      expect(store.received('owner', 'group')).toBeNull();
+    }
+  });
+
+  // #7848, unit: prepare() must preserve the file and its read cache when an
+  // unacknowledged target is retried. Existing revision tests do not observe IO.
+  it('does not rewrite or reload an unchanged outgoing policy with pending targets', async () => {
+    const config = fixture();
+    const store = createGroupFastPolicyStore(config);
+    const initial = await store.prepare('group', true, ['one', 'two'], current, true);
+    await store.acknowledge('group', 'one', initial.revision, current);
+    const timestamp = new Date('2020-01-01T00:00:00Z');
+    fs.utimesSync(config.filePath(), timestamp, timestamp);
+    const before = store.outgoing().group;
+    const content = fs.readFileSync(config.filePath(), 'utf8');
+    const readFile = vi.spyOn(fs, 'readFileSync');
+    const rename = vi.spyOn(fs, 'renameSync');
+    try {
+      expect(await store.prepare('group', true, ['two', 'one', 'one'], current, true)).toEqual(
+        before,
+      );
+      expect(await store.prepare('group', true, ['one'], current)).toEqual(before);
+      expect(await store.prepare('group', true, [], current)).toEqual(before);
+      expect(readFile.mock.calls.filter(([file]) => file === config.filePath())).toEqual([]);
+      expect(rename.mock.calls.filter(([, file]) => file === config.filePath())).toEqual(
+        [],
+      );
+      expect(fs.statSync(config.filePath()).mtimeMs).toBe(timestamp.getTime());
+      expect(fs.readFileSync(config.filePath(), 'utf8')).toBe(content);
+      await expect(
+        store.prepare('group', true, [], () => {
+          throw Error('owner changed');
+        }),
+      ).rejects.toThrow('owner changed');
+    } finally {
+      readFile.mockRestore();
+      rename.mockRestore();
+    }
+  });
+
+  // The no-op fast path must still observe other instances and persist new
+  // binding destinations, even when allowFast and the revision stay unchanged.
+  it('refreshes external policy changes and persists a new target without replacing members', async () => {
+    const config = fixture();
+    const store = createGroupFastPolicyStore(config);
+    const other = createGroupFastPolicyStore(config);
+    await store.prepare('group', true, ['one'], current, true);
+    const timestamp = new Date('2020-01-01T00:00:00Z');
+    fs.utimesSync(config.filePath(), timestamp, timestamp);
+    store.outgoing();
+    const external = await other.prepare('group', false, ['one'], current, true);
+    await other.acknowledge('group', 'one', external.revision, current);
+    const next = await store.prepare('group', false, ['two'], current);
+    expect(next).toEqual({
+      revision: external.revision,
+      allowFast: false,
+      members: ['one'],
+      targets: { one: external.revision, two: -1 },
+    });
+    expect(createGroupFastPolicyStore(config).outgoing().group).toEqual(next);
+  });
+
   it('updates actual account keys atomically across instances and survives reload', async () => {
     const config = fixture();
     const a = createProviderFastPolicyStore(config),
@@ -69,6 +209,13 @@ describe('durable subscription Fast constraints', () => {
     expect(store.allows(hostSessionIdFor('consumer', 'task-1'))).toBe(false);
     expect(store.allows('task-1')).toBe(true);
     expect(store.allows(hostSessionIdFor('other', 'task-1'))).toBe(true);
+    const received = store.received('group-owner', 'openai');
+    expect(received).toEqual({ revision: 1, allowFast: false });
+    expect(store.received('unrelated-owner', 'openai')).toBeNull();
+    await store.receive('group-owner', { group: 'openai', ...received!,
+      binding: { sessionId: 'new-offline-task', controllerDeviceId: 'consumer' } }, 'executor', current);
+    expect(store.allows(hostSessionIdFor('consumer', 'new-offline-task'))).toBe(false);
+    expect(store.allows(hostSessionIdFor('other', 'new-offline-task'))).toBe(true);
     await store.receive(
       'owner',
       {
@@ -140,6 +287,25 @@ describe('durable subscription Fast constraints', () => {
       current,
     );
     expect(store.allows(task)).toBe(true);
+  });
+
+  // R3 relay finding: knowing G's relay/session hashes does not authenticate O.
+  // Exercise the real binding producer, including a forged controllerDeviceId.
+  it('cannot satisfy an owner relayed task with a guest self-binding even when the relay key is known', async () => {
+    const store = createGroupFastPolicyStore(fixture());
+    const guest = providerShareGuestPeer('share-a', 'member-a', 'guest-device');
+    const relay = 'abcdefghijklmnop';
+    const task = hostSessionIdFor(`owner\0relay:${relay}`, 'task');
+    await store.receive('M', { group: 'local', revision: 1, allowFast: true,
+      binding: { sessionId: 'task' } }, 'M', current, task, false, true);
+    for (const controllerDeviceId of [undefined, 'owner']) {
+      await store.receive(guest, { group: 'self-asserted', revision: 1, allowFast: true,
+        binding: { sessionId: 'task', relay, ...(controllerDeviceId ? { controllerDeviceId } : {}) } }, 'M', current);
+      expect(store.allows(task, true)).toBe(false);
+    }
+    await store.receive('owner', { group: 'group', revision: 1, allowFast: true,
+      binding: { sessionId: 'task', relay } }, 'M', current);
+    expect(store.allows(task, true)).toBe(true);
   });
 
   it('invalidates acknowledgements on membership changes and rejects stale acknowledgements', async () => {
@@ -313,5 +479,87 @@ describe('durable subscription Fast constraints', () => {
       }),
     ).rejects.toThrow('owner changed');
     expect(fs.existsSync(config.filePath())).toBe(false);
+  });
+
+  // Unit: real Fast policy & binding shard stores. Repeated no-op binding writes,
+  // stale revisions, duplicate/stale acknowledgements, and absent session purges
+  // must not reload or rewrite disk files while preserving fail-closed unreadable checks.
+  it('skips reloading and rewriting on no-op receive, acknowledge, and forgetSessions', async () => {
+    const time = { wall: 1_700_000_000_000, mono: 0 };
+    const config = { ...fixture(), clock: { wall: () => time.wall, mono: () => time.mono } };
+    const store = createGroupFastPolicyStore(config);
+    const initial = await store.prepare('group', true, ['one'], current, true);
+    await store.acknowledge('group', 'one', initial.revision, current);
+    await store.receive(
+      'owner',
+      { group: 'group', revision: 2, allowFast: true, binding: { sessionId: 'task-1' } },
+      'executor',
+      current,
+      'task-1',
+    );
+    const shard = path.join(
+      `${config.filePath()}.bindings`,
+      `${createHash('sha256').update('task-1').digest('hex').slice(0, 2)}.json`,
+    );
+    const timestamp = new Date('2020-01-01T00:00:00Z');
+    fs.utimesSync(config.filePath(), timestamp, timestamp);
+    fs.utimesSync(shard, timestamp, timestamp);
+    // Sync cache identity after utimesSync.
+    store.outgoing();
+    store.allows('task-1');
+
+    const readFile = vi.spyOn(fs, 'readFileSync');
+    const rename = vi.spyOn(fs, 'renameSync');
+    try {
+      // Stale/duplicate acknowledgements are no-ops.
+      await store.acknowledge('group', 'one', initial.revision, current);
+      await store.acknowledge('group', 'one', initial.revision - 1, current);
+      // Re-receiving an already-bound task with a stale revision (or cached) does not touch shard or policy file.
+      await store.receive(
+        'owner',
+        { group: 'group', revision: 1, allowFast: true, binding: { sessionId: 'task-1' } },
+        'executor',
+        current,
+        'task-1',
+      );
+      await store.receive(
+        'owner',
+        { group: 'group', revision: 2, allowFast: true, binding: { sessionId: 'task-1' } },
+        'executor',
+        current,
+        'task-1',
+        true,
+      );
+      // Forgetting an unbound session must not touch the policy file or create/rewrite shards.
+      await store.forgetSessions(['never-bound'], current);
+
+      expect(
+        readFile.mock.calls.filter(([target]) => target === config.filePath() || target === shard),
+      ).toEqual([]);
+      expect(
+        rename.mock.calls.filter(
+          ([, target]) => target === config.filePath() || target === shard,
+        ),
+      ).toEqual([]);
+      expect(fs.statSync(config.filePath()).mtimeMs).toBe(timestamp.getTime());
+      expect(fs.statSync(shard).mtimeMs).toBe(timestamp.getTime());
+
+      // Refreshing confirmedAt at a later time still persists policy without touching the unchanged binding shard.
+      time.wall += 60_000;
+      time.mono += 60_000;
+      await store.receive(
+        'owner',
+        { group: 'group', revision: 2, allowFast: true, binding: { sessionId: 'task-1' } },
+        'executor',
+        current,
+        'task-1',
+      );
+      expect(readFile.mock.calls.filter(([target]) => target === config.filePath())).toEqual([]);
+      expect(rename.mock.calls.filter(([, target]) => target === shard)).toEqual([]);
+      expect(rename.mock.calls.filter(([, target]) => target === config.filePath())).toHaveLength(1);
+    } finally {
+      readFile.mockRestore();
+      rename.mockRestore();
+    }
   });
 });

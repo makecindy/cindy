@@ -9,15 +9,24 @@
  *      在遮罩下查不出来。向导曾漏掉这个切换,只有编辑弹窗有(见 SettingsTextInput)。
  */
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildUserProvider, BUNDLED_CATALOG, parseModelsListResponse, modelProtocolComparison, type ProviderView } from '@cindy/model-providers';
+import { modelsAfterProviderEndpointEdit } from '../lib/customProviderEndpointEdit';
+import { isAgentSelectableModel, mergeDiscoveredRuntimeModels, buildUserProvider, BUNDLED_CATALOG, loadCatalogWithSource, parseCatalog, parseModelRegistry, parseModelsListResponse, modelProtocolComparison, unifiedModelEntries, type AgentKind, type CustomProviderConfig, type ProviderView } from '@cindy/model-providers';
+
 
 const testI18n = vi.hoisted(() => ({ language: 'zh-CN' }));
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: testI18n }),
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string, options?: { name?: string }) => key === 'settings.ghosts.detail.settingsTitle' ? options?.name ?? key : key, i18n: testI18n }),
+}));
+
+// The lazily mounted legacy plugin settings panel reads the current data owner.
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/contexts/AuthContext')>()),
+  useAuth: () => ({ mode: 'local', dataOwnerId: null }),
 }));
 
 vi.mock('@/hooks/useCodexAuth', () => ({
@@ -55,12 +64,20 @@ vi.mock('@/components/icons/ProviderLogoMark', () => ({
   ProviderLogoMark: () => null,
 }));
 
+import retainedDeepSeek from './fixtures/deepseek-retained-catalog.json';
+import { toast } from '@/lib/toast';
+import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
+import { __resetPluginInstallProgressForTest } from '@/features/plugin/lib/pluginInstallProgress';
+import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import { AddProviderWizard, OFFICIAL_API_PRESETS } from '@/components/settings/AddProviderWizard';
+import { openFirstRunGuide, closeFirstRunGuide, parkFirstRunGuideForConnection, updateFirstRunGuideConnections, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
 import { AddSpeechModelsDialog } from '@/components/settings/AddSpeechModelsDialog';
 import { UnifiedModelList } from '@/components/settings/UnifiedModelList';
 import { speechModels } from '../../main/voice-conversation/models';
+import { realtimeModels } from '../../main/voice-conversation/realtimeModels';
 import { __resetForTest as resetVisibility, setModelVisibilityOwner } from '@/state/modelVisibilityPrefs';
 import { createCustomProvider, updateCustomProvider, deleteCustomProvider, readCustomProviderKey } from '@/lib/customProviders';
+import { fetchProviderModels as fetchModelsThroughMain } from '../../main/maker-host/provider-model-fetch';
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn() }),
@@ -240,6 +257,15 @@ const claudeOnlyPreset = {
   },
 };
 
+// Identified handoffs and the "use API key" path show the preset form before the preset
+// catalog loads; Next stays disabled until then, and React drops a click on a disabled
+// button. Wait for the enabled button, as a user would, instead of racing the catalog.
+async function clickNext() {
+  const next = await screen.findByRole('button', { name: 'settings.providers.wizard.next' });
+  await waitFor(() => expect(next.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(next);
+}
+
 function renderWizard(presetId: string) {
   return render(
     React.createElement(AddProviderWizard, {
@@ -305,7 +331,15 @@ it.each(['openrouter', 'minimax-cn', 'minimax-global', 'moonshot-kimi-code', 'gi
 beforeEach(() => {
   testI18n.language = 'zh-CN';
   (window as unknown as { electronAPI: unknown }).electronAPI = {
+    subscriptionAccounts: { command: vi.fn(async () => ({
+      providerId: 'anthropic', configured: false, strategy: 'expiring', accounts: [{
+        id: 'default', status: 'signed-out', directory: '/default',
+        running: 0, paused: false, limit: 4, weight: 1,
+      }],
+    })), onChanged: vi.fn(() => () => undefined) },
     maker: {
+      // Providers another subscription account may join (2026-11-13); tests that need some override it.
+      listProviders: vi.fn(async () => ({ providers: [] })),
       llamaCppEnsure: vi.fn(async () => undefined),
       llamaCppStatus: vi.fn(async () => ({ installed: false, supported: true, running: false, models: [] })),
       llamaCppInstall: vi.fn(async () => undefined),
@@ -339,11 +373,524 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  closeFirstRunGuide();
   cleanup();
   vi.clearAllMocks();
 });
 
+it('uses two real HTTP reads for the Token Rhythm wizard three-engine discovery', async () => {
+  const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'tokenrhythm')!;
+  window.electronAPI.maker.listProviderPresets = vi.fn(async () => ({ presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry }));
+  const transport = vi.fn<typeof fetch>(async () => new Response('{"data":[{"id":"future-account-model"}]}'));
+  window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+  renderWizard('tokenrhythm');
+  fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fake-tokenrhythm-key' } });
+  fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+  await screen.findByText('future-account-model');
+  expect(window.electronAPI.maker.fetchProviderModels).toHaveBeenCalledTimes(3);
+  expect(transport).toHaveBeenCalledTimes(2);
+  for (const [url, init] of transport.mock.calls) {
+    expect(String(url)).toBe('https://tokenrhythm.studio/v1/models');
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fake-tokenrhythm-key');
+  }
+  fireEvent.click(screen.getByText('future-account-model'));
+  fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+  await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+  const [saved, keys] = vi.mocked(createCustomProvider).mock.calls[0];
+  for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+    expect(saved.runtimes[agent]!.models.map(model => model.id)).toEqual(['future-account-model']);
+    expect(keys![agent]).toBe('fake-tokenrhythm-key');
+  }
+});
+
+// #8485 unit: the editable vLLM preset can discover Magpie, too. Existing form
+// tests skipped Wizard's per-engine picks and its two final config projections.
+// Minimal failure: a successful source response (or removal) was lost at save.
+describe('Magpie sources through preset discovery', () => {
+  const baseUrl = 'http://127.0.0.1:3425/v1';
+  const source = (agent: AgentKind) => ({ kind: 'magpie' as const, providerId: `supplier-${agent}`, snapshotId: `receipt-${agent}` });
+
+  // New preset entry: existing vLLM coverage cannot catch missing Magpie selection,
+  // its API-key form or the differing Messages/Responses/Chat runtime addresses.
+  it('saves the shipped Magpie preset with edited addresses and distinct complete route IDs', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'magpie')!;
+    vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+    const ids = ['channel-a/foo', 'channel-b/foo'];
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockImplementation(async ({ agent }) => ({
+      ok: true, models: ids.map(id => ({ id, name: 'Foo', discoveredSource: source(agent),
+        discoverySnapshotId: `receipt-${agent}`, opaqueModelId: true })),
+    }));
+    renderWizard('magpie');
+    fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fake-magpie-key' } });
+    const endpoints = document.querySelectorAll('input[type="url"]');
+    expect(endpoints).toHaveLength(3);
+    ['http://127.0.0.1:4425', 'http://127.0.0.1:4425/v1', 'http://127.0.0.1:4425/v1'].forEach((value, index) =>
+      fireEvent.change(endpoints[index], { target: { value } }));
+    fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+    const rows = await screen.findAllByText('Foo');
+    expect(rows).toHaveLength(2);
+    rows.forEach(row => fireEvent.click(row));
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const [saved, keys] = vi.mocked(createCustomProvider).mock.calls[0];
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      expect(saved.runtimes[agent]).toMatchObject({ catalogPresetId: 'magpie',
+        baseUrl: 'http://127.0.0.1:4425' + (agent === 'claude-code' ? '' : '/v1'),
+        wireProtocol: preset.runtimes[agent]!.wireProtocol });
+      expect(saved.runtimes[agent]!.models.map(model => model.id)).toEqual(ids);
+      expect(keys![agent]).toBe('fake-magpie-key');
+    }
+    const entries = unifiedModelEntries({ providers: [{ ...buildUserProvider(saved), connected: true }] });
+    expect(entries.map(entry => entry.modelId)).toEqual(ids);
+    for (const entry of entries) for (const agent of entry.candidates) {
+      expect(entry.capabilities[agent]!.wireModelId).toBe(entry.modelId);
+    }
+  });
+
+  it('retains full IDs and engine-owned receipts through the editable vLLM entry', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'vllm')!;
+    vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+    const ids = ['chatgpt/foo', 'foo', 'xai/foo'];
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockImplementation(async ({ agent }) => ({ ok: true, models:
+      ids.map(id => ({ id, name: id, discoveredSource: source(agent), discoverySnapshotId: `receipt-${agent}`, opaqueModelId: true })) }));
+    renderWizard('vllm');
+    const endpoint = (await screen.findAllByDisplayValue('http://127.0.0.1:8000/v1'))[0];
+    fireEvent.change(endpoint, { target: { value: baseUrl } });
+    fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+    for (const id of ids) fireEvent.click(await screen.findByText(id));
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+    for (const agent of ['codex', 'pi'] as const) {
+      expect(saved.runtimes[agent]!.baseUrl).toBe(baseUrl);
+      expect(saved.runtimes[agent]!.models).toEqual(ids.map(id => expect.objectContaining({ id,
+        discoveredSource: source(agent), discoverySnapshotId: `receipt-${agent}`, opaqueModelId: true })));
+    }
+    const provider = { ...buildUserProvider(saved), connected: true };
+    const entries = unifiedModelEntries({ providers: [provider] });
+    expect(entries.map(entry => entry.modelId)).toEqual(ids);
+    for (const entry of entries) for (const agent of entry.candidates) {
+      expect(entry.capabilities[agent]!.wireModelId).toBe(entry.modelId);
+      expect(entry.capabilities[agent]!.discoveredSource).toEqual(source(agent));
+    }
+  });
+
+  it.each(['finish', 'return'] as const)('lets refreshed sources and pricing replace old draft fields on %s, including successful removal', async action => {
+    const agents = ['codex', 'pi'] as const;
+    const oldSource = { kind: 'magpie' as const, providerId: 'Old source', snapshotId: 'old-receipt' };
+    const config: CustomProviderConfig = { id: 'draft', name: 'Gateway', auth: { method: 'none' }, runtimes: Object.fromEntries(
+      agents.map(agent => [agent, { baseUrl, wireProtocol: 'openai-chat', models: [
+        { id: 'foo', name: 'Foo', opaqueModelId: true, discoveredSource: oldSource,
+          discoverySnapshotId: 'old-receipt', discoveredCost: { input: 2, output: 8 } },
+      ] }]),
+    ) };
+    const preset = { id: 'vllm', name: 'vLLM', authMethod: 'none' as const, runtimes: Object.fromEntries(
+      agents.map(agent => [agent, { baseUrl, wireProtocol: 'openai-chat' as const, baseUrlEditable: true, models: [] }]),
+    ) };
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockImplementation(async ({ agent }) => ({ ok: true, models: [
+      { id: 'foo', name: 'Foo', discoverySnapshotId: `receipt-${agent}`,
+        ...(agent === 'pi' ? { discoveredSource: source(agent), discoveredCost: { input: 3, output: 15 } } : {}) },
+    ] }));
+    const onReturnCustom = vi.fn();
+    render(<AddProviderWizard providers={[]} detected={{ agent: 'pi', apiKey: '', keys: {}, config, preset }}
+      onReturnCustom={onReturnCustom} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
+    await clickNext();
+    const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
+    await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
+    if (action === 'finish') {
+      fireEvent.click(finish);
+      await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    } else {
+      fireEvent.click(screen.getByText('settings.providers.wizard.back'));
+      fireEvent.click(screen.getByText('settings.providers.wizard.back'));
+      expect(onReturnCustom).toHaveBeenCalledOnce();
+    }
+    const saved = action === 'finish' ? vi.mocked(createCustomProvider).mock.calls[0][0] : onReturnCustom.mock.calls[0][0].config as CustomProviderConfig;
+    for (const agent of agents) {
+      const model = saved.runtimes[agent]!.models[0];
+      expect(model.id).toBe('foo');
+      expect(model.opaqueModelId).toBe(true);
+      expect(model.discoverySnapshotId).toBe(`receipt-${agent}`);
+      expect(model.discoveredSource).toEqual(agent === 'pi' ? source(agent) : undefined);
+      expect(model.discoveredCost).toEqual(agent === 'pi' ? { input: 3, output: 15 } : undefined);
+    }
+  });
+});
+
+// Unit reproduction of #8204: use the unchanged bundled DeepSeek preset and
+// original reported model. Keep the current bundled preset as a control; the
+// historical compact preset is a separate fixture, not a claim about live data.
+it.each([
+  ['bundled', 'offline'], ['bundled', 'shared-discovery'],
+  ['historical-compact', 'offline'], ['historical-compact', 'shared-discovery'],
+  ['split-compact-fixture', 'shared-discovery'],
+] as const)(
+  'reproduction: retains declared CC membership for DeepSeek Vision Exp (%s, %s)',
+  async (catalogKind, discovery) => {
+    const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'deepseek')!);
+    const registry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+    const id = 'deepseek-v4-flash-vision-exp';
+    if (catalogKind !== 'bundled') {
+      for (const runtime of Object.values(preset.runtimes)) {
+        runtime!.models = runtime!.models.filter(m => ['deepseek-flash', 'deepseek-v4-pro'].includes(m.id));
+      }
+    }
+    if (catalogKind === 'split-compact-fixture') {
+      // Separate constructed boundary: different per-engine inventories sharing
+      // one modelsUrl activate preservePresetOwnership. This is not live data.
+      preset.runtimes['claude-code']!.models = preset.runtimes['claude-code']!.models.slice(0, 1);
+    }
+    expect(preset.runtimes['claude-code']!.models.some(m => m.id === id)).toBe(catalogKind === 'bundled');
+    // Control: the production runtime resolver already accepts this exact model
+    // through the product's active declaration when CC membership is present.
+    const projected = buildUserProvider({ id: 'reproduction', name: 'Reproduction', runtimes: {
+      'claude-code': { catalogPresetId: preset.id, baseUrl: preset.runtimes['claude-code']!.baseUrl,
+        models: [{ id, name: id }] },
+    } }, { presets: [preset], modelRegistry: registry });
+    expect(projected.models['claude-code']![0]).toMatchObject({
+      id, api: 'anthropic-messages', route: { baseUrl: 'https://api.deepseek.com/anthropic' },
+    });
+    const response = { presets: [preset], modelRegistry: registry };
+    vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue(response);
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue(discovery === 'offline'
+      ? { ok: false }
+      : { ok: true, models: [{ id, name: 'DeepSeek V4 Flash Vision Exp' }] });
+    renderWizard(preset.id);
+    await screen.findByDisplayValue('DeepSeek');
+    fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-reproduction-fake' } });
+    fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+    const name = await screen.findByText('DeepSeek V4 Flash Vision Exp');
+    await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
+    const row = name.closest('label')!;
+    expect.soft(within(row).queryByText('settings.providers.models.capabilityNote')).toBeNull();
+    fireEvent.click(row);
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const saved = JSON.parse(JSON.stringify(vi.mocked(createCustomProvider).mock.calls[0][0]));
+    expect(saved.runtimes['claude-code']?.models.map((m: { id: string }) => m.id)).toContain(id);
+    const reloaded = buildUserProvider(saved, { presets: [preset], modelRegistry: registry });
+    expect(reloaded.models['claude-code']?.find(m => m.id === id)).toMatchObject({
+      api: 'anthropic-messages', route: { baseUrl: 'https://api.deepseek.com/anthropic' },
+    });
+  },
+);
+
+// Unit: a shared /models response cannot borrow a compatible interface to
+// override the Registry's CC/Codex membership. Verify the actual saved config.
+it('keeps Registry engine exclusions through shared discovery and saving', async () => {
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'deepseek')!);
+  const registry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+  const id = 'deepseek-v4-flash-vision-exp';
+  for (const runtime of Object.values(preset.runtimes)) runtime!.models = runtime!.models.filter(m => m.id !== id);
+  registry.models.push({ id: 'test/codex-only', name: 'Codex only', routes: [{
+    providerId: preset.id, modelId: id, agents: ['codex'],
+  }] });
+  registry.models.push({ id: 'test/media', name: 'Media only', mode: 'image_generation', routes: [{
+    providerId: preset.id, modelId: 'media-only', agents: [],
+  }] });
+  expect(parseModelRegistry(registry).ok).toBe(true);
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset], modelRegistry: registry });
+  vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: true, models: [
+    { id, name: 'Codex only' }, { id: 'media-only', name: 'Media only' },
+  ] });
+  renderWizard(preset.id);
+  await screen.findByDisplayValue('DeepSeek');
+  fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'registry-membership-test-value' } });
+  fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+  const row = (await screen.findByText('Codex only')).closest('label')!;
+  await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
+  fireEvent.click(row);
+  fireEvent.click((await screen.findByText('Media only')).closest('label')!);
+  fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+  await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+  const saved = JSON.parse(JSON.stringify(vi.mocked(createCustomProvider).mock.calls[0][0]));
+  const idsFor = (agent: string) => saved.runtimes[agent]?.models.map((m: { id: string }) => m.id) ?? [];
+  expect(idsFor('claude-code')).not.toContain(id);
+  expect(idsFor('codex')).toContain(id);
+  expect(idsFor('claude-code')).not.toContain('media-only');
+  expect(idsFor('codex')).not.toContain('media-only');
+  expect(idsFor('pi')).toEqual(expect.arrayContaining([id, 'media-only']));
+});
+
+// Unit: replay the public declaration retained by the actual instance, including
+// its Pi Messages base (the earlier compact fixture used a different Pi base).
+it('retained remote catalog keeps Vision Exp CC membership after merging', async () => {
+  const snapshot = JSON.stringify({ version: '2', providers: BUNDLED_CATALOG.providers,
+    presets: [retainedDeepSeek.preset], modelRegistry: retainedDeepSeek.registry });
+  parseCatalog(snapshot);
+  const loaded = await loadCatalogWithSource({ url: 'https://retained-catalog.example/catalog' }, {
+    fetchText: async () => snapshot,
+  });
+  expect(loaded.source).toBe('remote');
+  expect(loaded.catalog.modelRegistry?.updatedAt).toBe(BUNDLED_CATALOG.modelRegistry?.updatedAt);
+  const preset = loaded.catalog.presets!.find(p => p.id === 'deepseek')!;
+  const id = 'deepseek-v4-flash-vision-exp';
+  expect(BUNDLED_CATALOG.presets!.find(p => p.id === 'deepseek')!.runtimes['claude-code']!.models.some(m => m.id === id)).toBe(true);
+  expect(preset.runtimes['claude-code']!.models.map(m => m.id)).toEqual(['deepseek-flash', 'deepseek-v4-pro']);
+  expect(preset.runtimes.pi!.baseUrl).toBe('https://api.deepseek.com/anthropic');
+  const response = { presets: [preset], modelRegistry: loaded.catalog.modelRegistry };
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue(response);
+  vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: false });
+  renderWizard('deepseek');
+  await screen.findByDisplayValue('DeepSeek');
+  fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-reproduction-fake' } });
+  fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+  const row = (await screen.findByText('DeepSeek V4 Flash Vision Exp')).closest('label')!;
+  // The unchanged hint must disappear because the actual membership is fixed.
+  expect(within(row).queryByText('settings.providers.models.capabilityNote')).toBeNull();
+  fireEvent.click(row);
+  fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+  await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+  const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+  expect(saved.runtimes.codex!.models.some(m => m.id === id)).toBe(true);
+  expect(saved.runtimes.pi?.models.some(m => m.id === id) ?? false).toBe(true);
+  expect(saved.runtimes['claude-code']!.models.some(m => m.id === id)).toBe(true);
+});
+
+// Unit: legacy shared discovery must still offer and save genuinely new IDs.
+// The original regression fixtures only discover a model known to the V6 registry.
+it.each(['missing', 'v5'] as const)('keeps new shared-discovery models with %s Registry', async kind => {
+  const preset = parseCatalog({ version: '2', providers: BUNDLED_CATALOG.providers,
+    presets: [retainedDeepSeek.preset] }).presets![0];
+  const modelRegistry = kind === 'missing' ? undefined : { schemaVersion: 5 as const,
+    updatedAt: '2026-10-30T08:00:00.000Z', models: [] };
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset], modelRegistry });
+  vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: true,
+    models: [{ id: 'deepseek-new-upstream', name: 'New upstream model' }] });
+  renderWizard('deepseek');
+  await screen.findByDisplayValue('DeepSeek');
+  fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-test-legacy' } });
+  fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+  fireEvent.click(await screen.findByText('New upstream model'));
+  fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+  await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+  const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+  for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+    expect(saved.runtimes[agent]?.models.map(model => model.id)).toContain('deepseek-new-upstream');
+  }
+});
+
+// PR #8427 review regressions: use real catalog entries and the production save
+// projection. Previous shared-discovery tests only used fully migrated DeepSeek.
+it('keeps LongCat discovery in its uncovered legacy Messages runtime', async () => {
+  const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'longcat')!;
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({
+    presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: true,
+    models: [{ id: 'longcat-new-upstream', name: 'New LongCat model' }] });
+  renderWizard(preset.id);
+  await screen.findByDisplayValue('LongCat');
+  fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-test-longcat' } });
+  fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+  fireEvent.click(await screen.findByText('New LongCat model'));
+  fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+  await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+  const config = vi.mocked(createCustomProvider).mock.calls[0][0];
+  const provider = buildUserProvider(config, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  const discovered = provider.models['claude-code']?.find(m => m.id === 'longcat-new-upstream');
+  expect(discovered).toBeDefined();
+  expect(discovered).not.toHaveProperty('interfaceId');
+  expect(discovered).not.toHaveProperty('route');
+  expect(provider.routing['claude-code']?.upstream).toBe('https://api.longcat.chat/anthropic');
+});
+
+it('keeps a supplemental interface pin when returning an identified draft to the custom form', async () => {
+  const baseUrl = 'https://handoff.example/v1';
+  const preset = { id: 'pin-handoff', name: 'Pin handoff', runtimes: {
+    'claude-code': { baseUrl, models: [{ id: 'seed', name: 'Seed' }] },
+  } };
+  const registry = { schemaVersion: 6 as const, updatedAt: '2026-11-02T00:00:00Z',
+    interfaceProfiles: [
+      { id: 'handoff-messages', providerId: preset.id, api: 'anthropic-messages' as const,
+        baseUrl, inputBaseUrls: [baseUrl], defaultFor: ['claude-code' as const] },
+      { id: 'handoff-chat', providerId: preset.id, api: 'openai-completions' as const,
+        baseUrl, inputBaseUrls: [baseUrl] },
+    ], models: [{ id: 'test/supplemental', name: 'Supplemental', routes: [{
+      providerId: preset.id, modelId: 'supplemental', agents: ['claude-code' as const],
+      interfaces: [{ profileId: 'handoff-chat' }],
+    }] }] };
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset], modelRegistry: registry });
+  const onReturnCustom = vi.fn();
+  render(<AddProviderWizard providers={[]} detected={{ preset, agent: 'claude-code', apiKey: 'fake-key',
+    config: { id: 'draft', name: 'Pin handoff', runtimes: { 'claude-code': { baseUrl, models: preset.runtimes['claude-code'].models } } },
+    catalog: { ok: true, models: [{ id: 'supplemental', name: 'Supplemental' }] },
+  }} onReturnCustom={onReturnCustom} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
+  await clickNext();
+  fireEvent.click(await screen.findByText('Supplemental'));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+  const returned = JSON.parse(JSON.stringify(onReturnCustom.mock.calls[0][0].config));
+  expect(returned.runtimes['claude-code']).toMatchObject({ catalogPresetId: preset.id,
+    models: expect.arrayContaining([expect.objectContaining({ id: 'supplemental', interfaceId: 'handoff-chat' })]) });
+  expect(buildUserProvider(returned, { presets: [preset], modelRegistry: registry }).models['claude-code']!
+    .find(m => m.id === 'supplemental')).toMatchObject({ api: 'openai-completions', route: { wireProtocol: 'openai-chat' } });
+});
+
+it.each([
+  ['finish', 'api'], ['return', 'api'], ['finish', 'piApi'], ['return', 'piApi'],
+] as const)('preserves explicit %s handoff protocol selected with %s', async (path, field) => {
+  const preset = parseCatalog({ version: '2', providers: BUNDLED_CATALOG.providers,
+    presets: [retainedDeepSeek.preset] }).presets![0];
+  const id = 'deepseek-v4-flash-vision-exp';
+  const onReturnCustom = vi.fn();
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({
+    presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  const original = { id: 'explicit', name: 'Explicit API', runtimes: { pi: {
+    baseUrl: preset.runtimes.pi!.baseUrl, catalogPresetId: preset.id,
+    models: [{ id, name: 'Explicit vision', [field]: 'anthropic-messages' as const }],
+  } } };
+  render(<AddProviderWizard providers={[]} detected={{ preset, agent: 'pi', apiKey: 'fake-key',
+    config: original, catalog: { ok: true, models: [{ id, name: 'Explicit vision' }] },
+  }} onReturnCustom={onReturnCustom} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
+  await clickNext();
+  const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
+  await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
+  let config;
+  if (path === 'finish') {
+    fireEvent.click(finish);
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    config = vi.mocked(createCustomProvider).mock.calls[0][0];
+  } else {
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    config = onReturnCustom.mock.calls[0][0].config;
+  }
+  const registry = { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry };
+  const expected = buildUserProvider(original, registry).models.pi!.find(m => m.id === id)!;
+  const actual = buildUserProvider(config, registry).models.pi!.find(m => m.id === id)!;
+  expect(expected.api).toBe('anthropic-messages');
+  expect(actual).toMatchObject({ api: expected.api, route: expected.route });
+});
+
+it.each(['delayed', 'failed'] as const)('waits for a %s catalog before building an identified draft model list', async catalogState => {
+  const preset = parseCatalog({ version: '2', providers: BUNDLED_CATALOG.providers,
+    presets: [retainedDeepSeek.preset] }).presets![0];
+  let completeCatalog!: (value: { presets: typeof preset[]; modelRegistry: typeof BUNDLED_CATALOG.modelRegistry }) => void;
+  if (catalogState === 'delayed') {
+    vi.mocked(window.electronAPI.maker.listProviderPresets).mockReturnValue(new Promise(resolve => { completeCatalog = resolve; }));
+  } else vi.mocked(window.electronAPI.maker.listProviderPresets).mockRejectedValue(new Error('Catalog unavailable'));
+  vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: false });
+  render(<AddProviderWizard providers={[]} detected={{ preset, agent: 'claude-code', apiKey: 'fake-key',
+    config: { id: 'delayed', name: 'Delayed catalog', runtimes: {
+      'claude-code': { baseUrl: preset.runtimes['claude-code']!.baseUrl, models: [] },
+    } },
+  }} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
+  const next = screen.getByRole('button', { name: 'settings.providers.wizard.next' });
+  expect(next.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(next);
+  expect(window.electronAPI.maker.fetchProviderModels).not.toHaveBeenCalled();
+  if (catalogState === 'delayed') completeCatalog({ presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  await waitFor(() => expect(next.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(next);
+  const row = (await screen.findByText('DeepSeek V4 Flash Vision Exp')).closest('label')!;
+  expect(within(row).queryByText('settings.providers.models.capabilityNote')).toBeNull();
+  fireEvent.click(row);
+  fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+  await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+  const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+  for (const agent of ['claude-code', 'pi'] as const) {
+    expect(saved.runtimes[agent]?.models.map(m => m.id)).toContain('deepseek-v4-flash-vision-exp');
+  }
+
+});
+
 describe('AddProviderWizard — preset 直达', () => {
+  // Unit: select the reviewed release after catalog recovery, both for a new install and an older install without ACP.
+  it.each(['not-installed', 'update-available'] as const)('opens the reviewed official engine release for %s', async installState => {
+    __resetInstalledGhostsStoreForTest();
+    const action = installState === 'not-installed' ? 'settings.providers.wizard.installAndConfigure' : 'settings.ghosts.market.update';
+    const query = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ items: [], officialIds: ['tool'], totalOfficial: 2, nextCursor: 'next' }).mockResolvedValueOnce({
+      items: [{ name: 'DeepSeek Harness', description: '', ghostId: 'dsh-acp', pluginId: 'official-engine' }], officialIds: ['official-engine'], totalOfficial: null, nextCursor: 'community-only',
+    });
+    Object.assign(window.electronAPI, { pluginMarket: { officialModelPlugins: query, cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined) } });
+    const detail = vi.fn().mockResolvedValue({ pluginId: 'official-engine', ghostId: 'dsh-acp', name: 'DeepSeek Harness', description: '', sourceType: 'server',
+      scope: 'public', publisherKind: 'official', releaseId: 'r1', installState, manifest: { harnesses: [{ protocol: 'acp' }] } });
+    const install = vi.fn().mockRejectedValue({ code: 'MUTATION_CANCELLED' });
+    Object.assign(window.electronAPI.pluginMarket, { detail, install });
+    const ghosts = installState === 'update-available' ? [{ manifest: { id: 'dsh-acp', version: '0.1.0' },
+      dir: '/plugins/dsh-acp', enabled: true, approval: { state: 'approved', revision: 'previous' } }] : [];
+    Object.assign(window.electronAPI, { ghosts: { listSync: () => ({ ghosts }), onChanged: () => () => {} } });
+    render(<AddProviderWizard providers={[]} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} showOfficialModelPlugins />);
+    await screen.findByText('settings.ghosts.market.unavailable');
+    expect(screen.getByText('DeepSeek')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.retryPlugin' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.contribution.loadMore' }));
+    await screen.findByRole('button', { name: /DeepSeek Harness/ });
+    expect(screen.queryByText('settings.ghosts.market.unavailable')).toBeNull();
+    const search = screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' });
+    fireEvent.change(search, { target: { value: 'litellm' } });
+    expect(screen.queryByText('DeepSeek Harness')).toBeNull();
+    fireEvent.change(search, { target: { value: 'harness' } });
+    expect(screen.queryByText('Image tool')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /DeepSeek Harness/ }));
+    await screen.findByRole('button', { name: action });
+    expect(detail).toHaveBeenCalledWith('official-engine');
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    await waitFor(() => expect(install).toHaveBeenCalledWith('official-engine', {
+      ...(installState === 'update-available' ? { expectedInstalledApproval: 'approved:previous' } : {}),
+      expectedReleaseId: 'r1', expectedManifest: { harnesses: [{ protocol: 'acp' }] }, allowSourceReplacement: false,
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    expect(screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' })).toHaveProperty('value', 'harness');
+    expect(query.mock.calls).toEqual([[null], [null], ['next']]);
+  });
+
+  // A successful detail read can replace cached text while the selected step stays mounted.
+  it.each(['Updated description', null])('shows reviewed plugin metadata with description %s', async description => {
+    const cached = { name: 'Listed engine', description: 'Listed description', ghostId: 'engine', pluginId: 'official-engine' };
+    const officialModelPlugins = vi.fn().mockResolvedValue({
+      items: [cached], officialIds: [cached.pluginId], totalOfficial: 1, nextCursor: null,
+    });
+    const detail = vi.fn().mockResolvedValue({ ...cached, name: 'Renamed engine', description,
+      scope: 'public', sourceType: 'server', publisherKind: 'official', installState: 'not-installed',
+      manifest: { harnesses: [{ protocol: 'acp' }] } });
+    Object.assign(window.electronAPI, { pluginMarket: { officialModelPlugins, detail,
+      cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined) } });
+    render(<AddProviderWizard providers={[]} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} showOfficialModelPlugins />);
+    fireEvent.click(await screen.findByRole('button', { name: /Listed engine/ }));
+    await screen.findByRole('button', { name: 'settings.providers.wizard.installAndConfigure' });
+    expect(screen.getByRole('heading', { name: 'Renamed engine' })).toBeTruthy();
+    if (description) expect(screen.getByText(description)).toBeTruthy();
+    expect(screen.queryByText('Listed description')).toBeNull();
+    expect(detail).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens custom configuration from the header and leaves only cancel below the list', async () => {
+    const onOpenCustomForm = vi.fn();
+    const onClose = vi.fn();
+    render(<AddProviderWizard providers={[]} onOpenCustomForm={onOpenCustomForm} onClose={onClose} onDone={vi.fn()} />);
+    await screen.findByText('DeepSeek');
+
+    const custom = screen.getByRole('button', { name: 'settings.providers.wizard.customAction' });
+    const title = screen.getByRole('heading', { name: 'settings.providers.wizard.title' });
+    expect(title.parentElement?.contains(custom)).toBe(true);
+    expect(screen.queryByText('settings.providers.wizard.customTitle')).toBeNull();
+    expect(screen.queryByText('settings.providers.wizard.customMeta')).toBeNull();
+    expect(screen.queryByText('settings.providers.wizard.pickHint')).toBeNull();
+    expect(screen.getByRole('button', { name: 'settings.providers.wizard.cancel' })).toBeTruthy();
+
+    fireEvent.click(custom);
+    await waitFor(() => expect(onOpenCustomForm).toHaveBeenCalledOnce());
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('keeps search, supplier selection, back navigation and cancellation working', async () => {
+    const onClose = vi.fn();
+    render(<AddProviderWizard providers={[]} onOpenCustomForm={vi.fn()} onClose={onClose} onDone={vi.fn()} />);
+    await screen.findByText('DeepSeek');
+    const search = screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' });
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    fireEvent.change(search, { target: { value: 'DeepSeek' } });
+    expect(screen.queryByText('LiteLLM')).toBeNull();
+    fireEvent.click(screen.getByText('DeepSeek').closest('button')!);
+    await screen.findByDisplayValue('DeepSeek');
+    expect(screen.queryByRole('button', { name: 'settings.providers.wizard.customAction' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /settings.providers.wizard.back/ }));
+    await screen.findByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.cancel' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
   it('adds llama.cpp immediately without checking, installing or starting the runtime', async () => {
     let finish!: () => void;
     vi.mocked(window.electronAPI.maker.llamaCppEnsure).mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
@@ -506,7 +1053,7 @@ describe('AddProviderWizard — preset 直达', () => {
     );
     // 填 key 后进入第三步(拉取被 mock 为失败)。
     fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-test' } });
-    fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+    await clickNext();
     await waitFor(() =>
       expect(screen.getByText('settings.providers.wizard.fetchFailed')).not.toBeNull(),
     );
@@ -536,7 +1083,7 @@ describe('AddProviderWizard — preset 直达', () => {
       expect(screen.getByText('settings.providers.wizard.nameLabel')).not.toBeNull(),
     );
     fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-test' } });
-    fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+    await clickNext();
     await waitFor(() => expect(screen.getByText('Claude Opus 5')).not.toBeNull());
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
 
@@ -642,7 +1189,7 @@ describe('AddProviderWizard — preset 直达', () => {
     fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'sk-test' } });
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
     const piModel = await screen.findByText('Pi Model');
-    fireEvent.click(piModel.closest('button') as HTMLButtonElement);
+    fireEvent.click(piModel.closest('label') as HTMLLabelElement);
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
 
     await waitFor(() => expect(createCustomProvider).toHaveBeenCalledTimes(1));
@@ -1170,6 +1717,41 @@ it.each(['audioModels', 'embeddingModels'] as const)('opens key setup for a disc
 });
 
 
+// #8065 r4435924110: unit/jsdom, real wizard with a deferred secret-store IPC.
+// Existing builtin coverage only saved immediately; the OAuth guard test uses
+// a different handler. Save + Escape must retain this dialog while pending;
+// success completes once, failure restores editing and cancellation.
+it.each(['success', 'failure'] as const)('guards builtin key saving until %s', async outcome => {
+  const provider = { ...anthropicProvider, id: 'gemini', name: 'Gemini', auth: { method: 'apiKey' } } as ProviderView;
+  let succeed!: () => void;
+  let fail!: (error: Error) => void;
+  const store = vi.fn(() => new Promise<void>((resolve, reject) => { succeed = resolve; fail = reject; }));
+  window.electronAPI.builtinApiKeyStore = store;
+  const onClose = vi.fn();
+  const onDone = vi.fn();
+  render(<AddProviderWizard providers={[provider]} entry={{ kind: 'builtin', providerId: 'gemini' }} onOpenCustomForm={vi.fn()} onClose={onClose} onDone={onDone} />);
+  await screen.findByText('settings.providers.wizard.builtinApiKey.subtitle');
+  const input = screen.getByRole('dialog').querySelector('input[type="password"]')!;
+  fireEvent.change(input, { target: { value: 'fixture-key' } });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.cancel' }));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByRole('dialog').contains(input)).toBe(true);
+  expect(store).toHaveBeenCalledExactlyOnceWith('gemini', 'fixture-key');
+  if (outcome === 'success') {
+    await act(async () => { succeed(); });
+    await waitFor(() => expect(onDone).toHaveBeenCalledExactlyOnceWith('gemini'));
+    expect(onClose).not.toHaveBeenCalled();
+  } else {
+    await act(async () => { fail(new Error('Fixture save failure')); });
+    expect(onDone).not.toHaveBeenCalled();
+    expect((input as HTMLInputElement).value).toBe('fixture-key');
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.cancel' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  }
+});
+
 it('preserves each runtime preset media type when discovery is unavailable', async () => {
   const image = { id: 'shared-media', name: 'Media', mode: 'image_generation' as const,
     modalities: { input: ['text'], output: ['image'] }, officialDocs: 'https://example.test/image' };
@@ -1191,6 +1773,79 @@ it('preserves each runtime preset media type when discovery is unavailable', asy
   const config = vi.mocked(createCustomProvider).mock.calls[0][0];
   expect(config.runtimes['claude-code']?.models[0]).toMatchObject(image);
   expect(config.runtimes.codex?.models[0]).toMatchObject(video);
+});
+
+describe('OpenHubs complete account inventory', () => {
+  const ids = ['deepseek-v4-flash', 'kimi-k3.1-pro', 'glm-5.3'];
+  it.each(['empty', 'partial', 'full', 'failed', 'filtered', 'other-origin'] as const)
+  ('reconciles %s discovery using the account inventory rather than a model whitelist', async kind => {
+    const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openhubs')!);
+    if (kind === 'filtered') for (const runtime of Object.values(preset.runtimes)) runtime!.modelsUrl += '?type=chat';
+    if (kind === 'other-origin') {
+      for (const runtime of Object.values(preset.runtimes)) {
+        runtime!.baseUrl = 'https://relay.example/v1';
+        runtime!.modelsUrl = 'https://relay.example/v1/models';
+      }
+    }
+    window.electronAPI.maker.listProviderPresets = vi.fn(async () => ({ presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry }));
+    const discovered = kind === 'full'
+      ? Array.from({ length: 104 }, (_, i) => ({ id: `account-model-${i}`, name: `Account Model ${i}` }))
+      : kind === 'partial' ? [{ id: ids[0], name: 'DeepSeek V4 Flash' }, { id: 'new-model', name: 'New Account Model' }] : [];
+    window.electronAPI.maker.fetchProviderModels = vi.fn(async () => kind === 'failed'
+      ? { ok: false, code: 'UPSTREAM_UNREACHABLE' as const }
+      : { ok: true, models: discovered });
+    renderWizard('openhubs');
+    await screen.findByDisplayValue('OpenHubs');
+    fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'fake-key' } });
+    fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+    const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
+    await waitFor(() => expect(window.electronAPI.maker.fetchProviderModels).toHaveBeenCalledTimes(3));
+    const expected = ['empty', 'partial', 'full'].includes(kind) ? discovered.map(model => model.id) : ids;
+    await waitFor(() => {
+      for (const model of preset.runtimes.pi!.models) {
+        expect(!!screen.queryByText(model.name!)).toBe(expected.includes(model.id));
+      }
+      for (const model of discovered) expect(screen.queryByText(model.name)).toBeTruthy();
+      expect(finish.hasAttribute('disabled')).toBe(kind === 'empty' || kind === 'full');
+    });
+    if (kind === 'partial' || kind === 'full') fireEvent.click(screen.getByText(discovered.at(-1)!.name));
+    const request = vi.mocked(window.electronAPI.maker.fetchProviderModels).mock.calls[0][0];
+    expect(request.allowEmpty === true).toBe(!['filtered', 'other-origin'].includes(kind));
+    if (expected.length) {
+      fireEvent.click(finish);
+      await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+      const config = vi.mocked(createCustomProvider).mock.calls[0][0];
+      expect(Object.keys(config.runtimes)).toEqual(['claude-code', 'codex', 'pi']);
+      for (const runtime of Object.values(config.runtimes)) expect(runtime!.models.map(model => model.id)).toEqual(expected);
+      expect(config.runtimes.pi!.models.map(model => model.id)).toEqual(expected);
+      expect(config.runtimes.pi).toMatchObject({ catalogPresetId: 'openhubs', wireProtocol: 'openai-chat' });
+      if (kind === 'partial' || kind === 'full') {
+        const provider = buildUserProvider(config, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+        for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+          expect(provider.models[agent]!.find(model => model.id === discovered.at(-1)!.id))
+            .toMatchObject({ api: agent === 'claude-code' ? 'anthropic-messages' : agent === 'codex' ? 'openai-responses' : 'openai-completions', defaultEnabled: true });
+        }
+      }
+    }
+  });
+  it('preserves a hand-entered OpenHubs model when the complete inventory is empty', async () => {
+    const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openhubs')!);
+    const model = { id: 'private-alias', name: 'My OpenHubs model', contextWindow: 4096 };
+    const runtime = { ...preset.runtimes.pi!, models: [model] };
+    window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: [] }));
+    render(<AddProviderWizard providers={[]} detected={{
+      agent: 'pi', apiKey: 'fake-key', keys: { pi: 'fake-key' }, preset,
+      config: { id: 'draft', name: 'OpenHubs', runtimes: { pi: runtime } }, catalog: { ok: true, models: [] },
+    }} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
+    await clickNext();
+    const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
+    await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
+    expect(screen.getByText(model.name)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText('DeepSeek V4 Flash')).toBeNull());
+    fireEvent.click(finish);
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    expect(vi.mocked(createCustomProvider).mock.calls[0][0].runtimes.pi!.models).toEqual([expect.objectContaining(model)]);
+  });
 });
 
 it('imports the same discovered OpenRouter identity, capabilities and prices into all three engines', async () => {
@@ -1229,19 +1884,53 @@ it('imports the same discovered OpenRouter identity, capabilities and prices int
     const model = provider.models[agent]![0];
     expect(model).toMatchObject({ contextWindow: 1048576, nativeApi: 'openai-completions',
       cost: { input: 0.75864, output: 1.51728 } });
-    expect(modelProtocolComparison(provider, { [agent]: model }).forAgent(agent)?.mode)
-      .toBe(agent === 'pi' ? 'matching' : 'compatibility');
-    expect(model.defaultEnabled).toBe(agent === 'pi');
+    // OpenRouter serves Messages, Responses and Chat for every model: no local conversion.
+    expect(modelProtocolComparison(provider, { [agent]: model }).forAgent(agent)?.mode).toBe('matching');
+    expect(model.defaultEnabled).toBe(true);
+  }
+});
+
+// #15641: exercise the actual wizard save and runtime projection for one Pi-only
+// preset entry with the same model offered by live discovery to all three engines (unit).
+it.each(['offline', 'discovered', 'explicit'] as const)('preserves GLM-5.4 output and engine defaults when %s', async mode => {
+  const id = 'z-ai/glm-5.4';
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
+  for (const runtime of Object.values(preset.runtimes)) {
+    runtime!.models = runtime!.models.filter(model => model.id === id);
+  }
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue(mode === 'offline'
+    ? { ok: false }
+    : { ok: true, models: [{ id, name: 'GLM-5.4' }] });
+  renderWizard('openrouter');
+  fireEvent.click(await screen.findByText('settings.providers.wizard.useApiKey'));
+  fireEvent.change(screen.getByPlaceholderText('sk-…'), { target: { value: 'fixture-openrouter-key' } });
+  await act(async () => { fireEvent.click(screen.getByText('settings.providers.wizard.next')); });
+  if (mode === 'explicit') {
+    fireEvent.click(screen.getByText('GLM-5.4'));
+    fireEvent.click(screen.getByText('GLM-5.4'));
+  }
+  await act(async () => { fireEvent.click(screen.getByText('settings.providers.wizard.finish')); });
+  expect(createCustomProvider).toHaveBeenCalledOnce();
+  const config = vi.mocked(createCustomProvider).mock.calls[0][0];
+  const provider = buildUserProvider(config, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  expect(provider.models.pi?.find(model => model.id === id)).toMatchObject({
+    defaultEnabled: true, maxOutput: 131_072,
+  });
+  for (const agent of ['claude-code', 'codex'] as const) {
+    const model = provider.models[agent]?.find(candidate => candidate.id === id);
+    if (mode === 'offline') expect(model).toBeUndefined();
+    else expect(model?.defaultEnabled).toBe(mode === 'explicit');
   }
 });
 
 describe.each([true, false])('native defaults with discovery available=%s', discoveryAvailable => {
   it.each([
-    ['openai/gpt-6-astra', 'openai-responses', [false, true, true]],
-    ['anthropic/claude-fable-5', 'anthropic-messages', [true, false, true]],
-    ['deepseek/deepseek-v4-pro', 'openai-completions', [false, false, true]],
-    ['google/gemini-3.8-flash', 'google-generative-ai', [false, false, true]],
-  ] as const)('enables only matching engines when selecting %s', async (id, nativeApi, enabled) => {
+    ['openai/gpt-6-astra', 'openai-responses'],
+    ['anthropic/claude-fable-5', 'anthropic-messages'],
+    ['deepseek/deepseek-v4-pro', 'openai-completions'],
+    ['google/gemini-3.8-flash', 'google-generative-ai'],
+  ] as const)('enables every engine OpenRouter serves when selecting %s', async (id, nativeApi) => {
     const agents = ['claude-code', 'codex', 'pi'] as const;
     const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
     for (const agent of agents) {
@@ -1263,13 +1952,12 @@ describe.each([true, false])('native defaults with discovery available=%s', disc
     await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
     const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
     const provider = buildUserProvider(saved, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
-    agents.forEach((agent, index) => {
-      // Model selection must not be persisted as a per-engine compatibility override.
+    agents.forEach(agent => {
+      // Model selection must not be persisted as a per-engine visibility override.
       expect(saved.runtimes[agent]!.models.find(m => m.id === id)).not.toHaveProperty('defaultEnabled');
       const model = provider.models[agent]!.find(m => m.id === id)!;
-      expect(model).toMatchObject({ nativeApi, defaultEnabled: enabled[index] });
-      expect(modelProtocolComparison(provider, { [agent]: model }).forAgent(agent)?.mode)
-        .toBe(enabled[index] ? 'matching' : 'compatibility');
+      expect(model).toMatchObject({ nativeApi, defaultEnabled: true });
+      expect(modelProtocolComparison(provider, { [agent]: model }).forAgent(agent)?.mode).toBe('matching');
     });
   });
 });
@@ -1319,23 +2007,79 @@ it.each(['finish', 'back', 'close'] as const)('logs in without a key and handles
     onProviderOAuthProgress: vi.fn(() => () => undefined),
     listProviders: vi.fn(async () => ({ providers: [{ ...buildUserProvider(created), connected: true }] })),
   });
+  // #9997: auth success precedes model selection; only the real dialog completion returns.
+  openFirstRunGuide({ manual: false, migration: false, legacyMigrated: false });
+  parkFirstRunGuideForConnection([]);
   const view = renderWizard('openrouter');
   fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.authorize' }));
   await screen.findByText('Test model');
   expect(screen.getByText('settings.providers.wizard.recommended')).toBeTruthy();
+  act(() => updateFirstRunGuideConnections([created.id]));
+  expect(getFirstRunGuideState().parked).toBe(true);
   expect(created.auth).toMatchObject({ method: 'oauth', oauth: { tokenUrl: 'https://openrouter.ai/api/v1/auth/keys' } });
   if (action !== 'finish') {
     if (action === 'back') fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
     else view.unmount();
     await waitFor(() => expect(deleteCustomProvider).toHaveBeenCalledWith(created.id));
     expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect(getFirstRunGuideState().parked).toBe(true);
+    closeFirstRunGuide();
     return;
   }
   fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
   await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledWith(expect.objectContaining({ id: created.id, auth: created.auth }), {}));
+  await waitFor(() => expect(getFirstRunGuideState().parked).toBe(false));
+  closeFirstRunGuide();
   const deletedBefore = vi.mocked(deleteCustomProvider).mock.calls.length;
   view.unmount();
   expect(vi.mocked(deleteCustomProvider).mock.calls.length).toBe(deletedBefore);
+});
+
+// Unit regression: login discovery reports the same model to all three engines,
+// but the saved defaults should only enable Pi unless the user reselects it.
+it.each([false, true])('keeps OpenRouter OAuth engine defaults distinct from discovery (reselected: %s)', async reselected => {
+  const id = 'z-ai/glm-5.4';
+  const agents = ['claude-code', 'codex', 'pi'] as const;
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openrouter')!);
+  for (const agent of agents) {
+    preset.runtimes[agent]!.models = preset.runtimes[agent]!.models.filter(model => model.id === id);
+  }
+  const maker = window.electronAPI.maker;
+  vi.mocked(maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  let created!: Parameters<typeof createCustomProvider>[0];
+  vi.mocked(createCustomProvider).mockImplementation(async config => { created = config; return { ok: true }; });
+  Object.assign(maker, {
+    providerOAuthLogin: vi.fn(async () => ({ ok: true })),
+    listProviders: vi.fn(async () => {
+      for (const agent of agents) {
+        if (agent !== 'pi') created.runtimes[agent]!.models = [{ id, name: 'GLM-5.4' }];
+      }
+      const provider = buildUserProvider(created, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      return { providers: [{ ...provider, connected: true }] };
+    }),
+  });
+
+  renderWizard('openrouter');
+  const authorize = await screen.findByRole('button', { name: 'settings.providers.button.authorize' });
+  await act(async () => { fireEvent.click(authorize); });
+  const row = await screen.findByText('GLM-5.4');
+  if (reselected) {
+    fireEvent.click(row);
+    fireEvent.click(row);
+  }
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
+  });
+
+  expect(updateCustomProvider).toHaveBeenCalledOnce();
+  const saved = vi.mocked(updateCustomProvider).mock.calls[0][0];
+  const provider = buildUserProvider(saved, { presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  expect(provider.models.pi?.find(model => model.id === id)).toMatchObject({
+    defaultEnabled: true, maxOutput: 131_072,
+  });
+  for (const agent of ['claude-code', 'codex'] as const) {
+    expect(provider.models[agent]?.find(model => model.id === id)?.defaultEnabled).toBe(reselected);
+  }
 });
 
 it('does not discard the OAuth connection if the wizard closes while finish is saving', async () => {
@@ -1421,7 +2165,7 @@ it('preserves OAuth-discovered prices for every engine when finishing model sele
   for (const agent of ['claude-code', 'codex', 'pi'] as const) {
     expect(saved.runtimes[agent]!.models[0].discoveredCost).toEqual(prices[agent]);
     expect(projected.models[agent]![0].cost).toEqual(prices[agent]);
-    expect(projected.models[agent]![0].defaultEnabled).toBe(agent === 'pi');
+    expect(projected.models[agent]![0].defaultEnabled).toBe(true);
   }
 });
 
@@ -1496,7 +2240,9 @@ it('sets up Sub2API from one site address and retains discovered capabilities in
   for (const agent of ['claude-code', 'codex', 'pi'] as const) {
     const rt = config.runtimes[agent]!;
     expect(rt.baseUrl).toBe('https://relay.example/team/v1');
-    expect(rt.modelsUrl).toBe('https://relay.example/team/v1/models?client_version=0.147.0');
+    expect(rt.modelsUrl).toBeUndefined();
+    expect(window.electronAPI.maker.fetchProviderModels).toHaveBeenCalledWith(
+      expect.objectContaining({ agent, catalogPresetId: 'sub2api', baseUrl: rt.baseUrl }));
     expect(rt.catalogPresetId).toBe('sub2api');
     expect(rt.models[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'],
       contextWindow: 272000, contextWindowMax: 1050000, supportsFastMode: true, supportsImageInput: true });
@@ -1522,7 +2268,7 @@ describe('identified provider handoff', () => {
     const baseUrl = edited ? 'https://new-relay.example/team/v1' : detected.config.runtimes.pi.baseUrl;
     if (edited) vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue(detected.catalog);
     if (edited) fireEvent.change(await screen.findByDisplayValue(detected.config.runtimes.pi.baseUrl), { target: { value: baseUrl } });
-    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.next' }));
+    await clickNext();
     const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
     await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
     if (!edited) expect(window.electronAPI.maker.fetchProviderModels).not.toHaveBeenCalled();
@@ -1540,7 +2286,7 @@ describe('identified provider handoff', () => {
       ...detected.config.runtimes.pi, models: [{ ...model, defaultEnabled: false }, { id: 'keep', name: 'Keep' }],
     } } } };
     render(<AddProviderWizard providers={[]} detected={handoff} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.next' }));
+    await clickNext();
     const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
     await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
     if (!checked) fireEvent.click(screen.getByText('Upstream name'));
@@ -1556,7 +2302,7 @@ describe('identified provider handoff', () => {
     } } } };
     const onReturnCustom = vi.fn();
     render(<AddProviderWizard providers={[]} detected={handoff} onReturnCustom={onReturnCustom} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.next' }));
+    await clickNext();
     const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
     await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
     if (!checked) fireEvent.click(screen.getByText('Upstream name'));
@@ -1578,7 +2324,7 @@ describe('identified provider handoff', () => {
       config: { ...detected.config, runtimes: { codex: { ...runtime, models: [{ id: 'private-alias', name: 'Model' }] } } },
     };
     render(<AddProviderWizard providers={[]} detected={handoff} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.next' }));
+    await clickNext();
     const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
     await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
     fireEvent.click(finish);
@@ -1593,7 +2339,7 @@ describe('identified provider handoff', () => {
       catalog: { ok: true, models: [{ id: 'public-only', name: 'Public' }] },
     };
     render(<AddProviderWizard providers={[]} detected={handoff} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.next' }));
+    await clickNext();
     const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
     await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
     expect(screen.getByText('My model')).toBeTruthy();
@@ -1611,7 +2357,7 @@ describe('identified provider handoff', () => {
     };
     vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({ ok: true, models: [{ id: 'directory-only', name: 'Directory' }] });
     render(<AddProviderWizard providers={[]} detected={handoff} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.next' }));
+    await clickNext();
     const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
     await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
     fireEvent.click(finish);
@@ -1632,7 +2378,7 @@ describe('identified provider handoff', () => {
       { id: 'codex-exclusive', name: 'Only Codex', discoveredMetadata: { contextWindow: 50000 } },
     ] });
     render(<AddProviderWizard providers={[]} detected={handoff} onReturnCustom={onReturnCustom} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.next' }));
+    await clickNext();
     fireEvent.click(await screen.findByText('Only Codex'));
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
@@ -1705,7 +2451,7 @@ describe('speech models in the existing provider wizard', () => {
     const speech = await screen.findByRole('checkbox', { name: /qwen3-tts-flash/ });
     const firstChat = screen.getByText('Chat 0');
     expect(speech.compareDocumentPosition(firstChat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(speech.getAttribute('aria-checked')).toBe('true');
+    expect((speech as HTMLInputElement).checked).toBe(true);
     expect(screen.queryByRole('checkbox', { name: /cosyvoice/ })).toBeNull();
   });
   it('reuses server API presets instead of duplicating the same speech service entry', async () => {
@@ -1721,7 +2467,7 @@ describe('speech models in the existing provider wizard', () => {
     fireEvent.click(serverPreset);
     fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fake-test-key' } });
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
-    expect((await screen.findByRole('checkbox', { name: /qwen3-tts-flash/ })).getAttribute('aria-checked')).toBe('true');
+    expect(((await screen.findByRole('checkbox', { name: /qwen3-tts-flash/ })) as HTMLInputElement).checked).toBe(true);
   });
   async function enter(presetId: string, speechOnly = false) {
     render(<AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId, speechOnly }} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
@@ -1729,11 +2475,50 @@ describe('speech models in the existing provider wizard', () => {
     fireEvent.click(screen.getByText('settings.providers.wizard.next'));
     await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
   }
+  // Renderer unit, #15359: selecting a bare transcription ID must save a media row for both engines.
+  it('groups and saves OpenAI file transcription separately from dedicated realtime and search', async () => {
+    const ids = ['gpt-transcribe', 'gpt-live-transcribe', 'gpt-realtime-translate', 'gpt-5-search-api'];
+    const data = [...ids.map(id => ({ id })), { id: 'declared-model', mode: 'audio_speech', nativeApi: 'openai-audio-speech' }];
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true, models: parseModelsListResponse({ data }, 'https://API.OpenAI.com:443/v1/models')!,
+    });
+    await enter('openai-api');
+    const group = await screen.findByText('newChat.modelSelector.category.stt');
+    const choices = within(group.nextElementSibling as HTMLElement);
+    fireEvent.click(choices.getByRole('checkbox', { name: 'gpt-transcribe' }));
+    expect(choices.getAllByRole('checkbox')).toHaveLength(1);
+    expect(screen.getByText('settings.providers.models.advanced.searchModelUnavailable')).toBeTruthy();
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+    const config: CustomProviderConfig = JSON.parse(JSON.stringify(saved));
+    const pi = config.runtimes.pi!;
+    const relay = 'https://relay.example/v1';
+    pi.models = modelsAfterProviderEndpointEdit(pi.models, pi.baseUrl, relay);
+    pi.baseUrl = relay;
+    pi.models = mergeDiscoveredRuntimeModels(pi.models, parseModelsListResponse({
+      data: data.map(({ id }) => ({ id })),
+    }, relay + '/models')!);
+    const view = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    for (const agent of ['codex', 'pi'] as const) {
+      const entry = config.runtimes[agent]!.models.find(m => m.id === 'gpt-transcribe')!;
+      expect(entry.discoveredMetadata?.mode).toBeUndefined();
+      expect(entry.discoveredMetadata?.nativeApi).toBeUndefined();
+      expect(entry.defaultEnabled).not.toBe(false);
+      const rows = view.models[agent]!;
+      expect(rows.find(m => m.id === 'declared-model')).toMatchObject({ mode: 'audio_speech', nativeApi: 'openai-audio-speech' });
+      for (const id of ids) {
+        const row = rows.find(m => m.id === id)!;
+        expect(isAgentSelectableModel(row, { userProvider: true })).toBe(agent === 'pi');
+        if (agent === 'pi') expect(row.nativeApi).not.toBe('openai-audio-transcriptions');
+      }
+    }
+  });
   it('defaults to one recommended speech model, allows speech-only and does not save unchecked references', async () => {
     await enter('openai-api', true);
     const recommended = await screen.findByRole('checkbox', { name: /gpt-4o-mini-tts/i });
-    expect(recommended.getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }).getAttribute('aria-checked')).toBe('false');
+    expect((recommended as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: /tts-1(?!-hd)/i }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
     await waitFor(() => expect(createCustomProvider).toHaveBeenCalled());
     const config = vi.mocked(createCustomProvider).mock.calls[0][0];
@@ -1748,7 +2533,8 @@ describe('speech models in the existing provider wizard', () => {
       { model_id: 'new-voice-model', name: 'New speech model', can_do_text_to_speech: true },
     ])! });
     await enter('elevenlabs-api');
-    expect(screen.queryByRole('checkbox', { name: /eleven_flash_v2_5/ })).toBeNull();
+    // 通用模型行也是勾选框，这里只看语音区：未展开「更多」时不列出该语音模型。
+    expect(within(screen.getByRole('region', { name: 'settings.providers.speechSetup.title' })).queryByRole('checkbox', { name: /eleven_flash_v2_5/ })).toBeNull();
     fireEvent.click(screen.getByText('settings.providers.speechSetup.more'));
     const discovered = screen.getByRole('checkbox', { name: /New speech model/ });
     fireEvent.click(discovered);
@@ -1823,6 +2609,86 @@ describe('speech models in the existing provider wizard', () => {
 
 // PR #6768 / #6660 integration regression (Renderer unit): the real wizard and
 // additions dialog must save defaults supported at the configured endpoint.
+it.each(['gpt-realtime-2.1-mini', 'gpt-realtime-2.1'])(
+  'offers and saves only the realtime ID returned by OpenAI (%s)',
+  async (id) => {
+    // The preset and the supplemental endpoint catalog both have offline candidates.
+    const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'openai-api')!);
+    preset.runtimes.codex!.models.push({ id: 'gpt-realtime-mini', name: 'Offline Realtime Mini' });
+    vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({
+      presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry,
+    });
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true, models: [{ id, name: id }, { id: 'gpt-4o-mini-tts', name: 'TTS' }],
+    });
+    renderWizard(preset.id);
+    fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fixture-api-key' } });
+    await clickNext();
+    const section = await screen.findByRole('region', { name: 'bots.voiceMode.realtime.title' });
+    const choice = await within(section).findByRole('checkbox', { name: new RegExp(id) });
+    expect(within(section).getAllByRole('checkbox')).toHaveLength(1);
+    fireEvent.click(choice);
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const [config, keys] = vi.mocked(createCustomProvider).mock.calls[0];
+    for (const runtime of Object.values(config.runtimes)) {
+      expect(runtime!.models.filter(m => m.id.startsWith('gpt-realtime')).map(m => m.id)).toEqual([id]);
+    }
+    const view = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    expect(view.audioModels?.filter(m => m.mode === 'realtime').map(m => m.id)).toEqual([id]);
+    const options = realtimeModels({
+      catalog: { ...BUNDLED_CATALOG, providers: [view] },
+      gatewayAllowed: false, gatewayConnection: () => { throw new Error('unexpected gateway'); },
+      readKey: (_, agent) => keys[agent] ?? null, disabled: () => false,
+    });
+    expect(options).toMatchObject([{ id, protocol: 'openai-realtime', pickerVisible: true }]);
+  },
+);
+
+it.each([true, false])('discovers mainland GLM realtime in the normal preset wizard (confirmed: %s)', async confirmed => {
+  const id = 'glm-realtime-flash';
+  const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'zhipu-glm-cn')!);
+  for (const [agent, runtime] of Object.entries(preset.runtimes)) {
+    runtime.baseUrl = agent === 'codex' ? 'https://open.bigmodel.cn/api/coding/paas/v4' : 'https://open.bigmodel.cn/api/anthropic';
+  }
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset], modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  const fetch = vi.mocked(window.electronAPI.maker.fetchProviderModels).mockImplementation(async input => ({
+    ok: true, models: [{ id: 'glm-5', name: 'GLM-5' }, ...(confirmed && input.catalogPresetId === preset.id ? [{
+      id, name: id, discoverySnapshotId: 'proof-' + input.agent,
+      discoveredMetadata: { mode: 'realtime' as const, modalities: { input: ['audio' as const], output: ['audio' as const] } },
+    }] : [])],
+  }));
+  renderWizard(preset.id);
+  fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fixture-key' } });
+  await clickNext();
+  await screen.findByText('settings.providers.wizard.finish');
+  const queries = fetch.mock.calls.map(([input]) => input).filter(input => input.catalogPresetId === preset.id);
+  expect(queries.map(input => input.agent).sort()).toEqual(Object.keys(preset.runtimes).sort());
+  expect(new Set(queries.map(input => input.refreshBatch)).size).toBe(1);
+  expect(queries[0].refreshBatch).toBeTruthy();
+  if (!confirmed) {
+    expect(screen.queryByRole('region', { name: 'bots.voiceMode.realtime.title' })).toBeNull();
+    return;
+  }
+  const section = await screen.findByRole('region', { name: 'bots.voiceMode.realtime.title' });
+  expect(within(section).getByText('settings.providers.speechSetup.realtimeConfirmed')).toBeTruthy();
+  expect(within(section).queryByText('settings.providers.speechSetup.discoveryHint')).toBeNull();
+  expect(within(section).queryByText('bots.voiceMode.realtime.add')).toBeNull();
+  fireEvent.click(within(section).getByRole('checkbox', { name: new RegExp(id) }));
+  fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+  await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+  const [config, keys] = vi.mocked(createCustomProvider).mock.calls[0];
+  for (const [agent, runtime] of Object.entries(config.runtimes)) {
+    expect(runtime.models.find(model => model.id === id)).toMatchObject({ discoverySnapshotId: 'proof-' + agent, discoveredMetadata: { mode: 'realtime' } });
+  }
+  const routes = realtimeModels({ catalog: { ...BUNDLED_CATALOG, providers: [buildUserProvider(config)] },
+    gatewayAllowed: false, gatewayConnection: () => { throw Error(); },
+    readKey: (_, agent) => keys[agent] ?? null, disabled: () => false,
+  });
+  expect(routes.map(route => route.agent).sort()).toEqual(Object.keys(config.runtimes).sort());
+  for (const route of routes) expect(route).toMatchObject({ id, protocol: 'glm-realtime', pickerVisible: true });
+});
+
 // Previous tests asserted one brand-wide CosyVoice default; a public DashScope
 // URL is the smallest failing input. No live credentials or synthesis required.
 describe('Alibaba speech recommendations follow the actual endpoint', () => {
@@ -1846,7 +2712,7 @@ describe('Alibaba speech recommendations follow the actual endpoint', () => {
   }
   function expectRecommendation(id: string | null) {
     const section = screen.getByRole('region', { name: 'settings.providers.speechSetup.title' });
-    const checked = within(section).queryAllByRole('checkbox').filter(row => row.getAttribute('aria-checked') === 'true');
+    const checked = within(section).queryAllByRole('checkbox').filter(box => (box as HTMLInputElement).checked).map(box => box.closest('label')!);
     expect(checked).toHaveLength(id ? 1 : 0);
     if (id) {
       expect(checked[0].textContent).toContain(id);
@@ -1917,9 +2783,9 @@ describe('Alibaba speech recommendations follow the actual endpoint', () => {
     vi.mocked(updateCustomProvider).mockResolvedValue({ ok: true });
     render(<AddSpeechModelsDialog provider={provider} onClose={vi.fn()} onSaved={vi.fn()} />);
     const saved = await screen.findByRole('checkbox', { name: /My saved voice/ });
-    expect((saved as HTMLButtonElement).disabled).toBe(true);
-    expect(within(saved).getByText('settings.providers.speechSetup.saved')).toBeTruthy();
-    expect(screen.getByRole('checkbox', { name: /qwen3-tts-flash/ }).getAttribute('aria-checked')).toBe('true');
+    expect((saved as HTMLInputElement).disabled).toBe(true);
+    expect(within(saved.closest('label')!).getByText('settings.providers.speechSetup.saved')).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: /qwen3-tts-flash/ }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
     await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
     expect(vi.mocked(updateCustomProvider).mock.calls[0][0].runtimes.codex?.models).toEqual([
@@ -1943,8 +2809,8 @@ describe('existing connection speech additions', () => {
     const saved = vi.fn();
     render(<AddSpeechModelsDialog provider={provider} onClose={vi.fn()} onSaved={saved} />);
     const recommended = await screen.findByRole('checkbox', { name: /speech-2.8-turbo/ });
-    expect(recommended.getAttribute('aria-checked')).toBe('true');
-    expect((screen.getByRole('checkbox', { name: /speech-2.8-hd/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((recommended as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: /speech-2.8-hd/ }) as HTMLInputElement).disabled).toBe(true);
     expect(readCustomProviderKey).toHaveBeenCalledWith('my-minimax', 'codex');
     expect(window.electronAPI.maker.fetchProviderModels).toHaveBeenCalledWith(expect.objectContaining({ savedProviderId: 'my-minimax', apiKey: 'fake-stored-key' }));
     fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
@@ -2008,5 +2874,669 @@ describe('general manual fallback beside speech suggestions', () => {
     await screen.findByText('settings.providers.speechSetup.manual');
     await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
     expect(screen.queryByPlaceholderText('settings.providers.wizard.manualModelPlaceholder')).toBeNull();
+  });
+});
+
+
+it('focuses a search target and reports a missing or empty-directory target to its caller', async () => {
+  const onUnavailable = vi.fn();
+  const { unmount } = render(<AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId: 'deepseek' }} onEntryUnavailable={onUnavailable} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} />);
+  await waitFor(() => expect((document.activeElement as HTMLInputElement)?.value).toBe('DeepSeek'));
+  expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+  unmount();
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [] });
+  render(<AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId: 'gone' }} onEntryUnavailable={onUnavailable} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} />);
+  await waitFor(() => expect(onUnavailable).toHaveBeenCalledTimes(1));
+});
+
+// #8065 r4430831420: unit/jsdom, real connector entry and mocked IPC.
+// Existing coverage checked only callback count, not its failure reason or toast.
+// A non-ready result or rejected ensure must keep its specific error, not claim
+// that the still-valid provider disappeared from the catalog.
+it.each([
+  ['port-conflict', 'settings.providers.local.conflict'],
+  ['stopped', 'settings.providers.local.status.stopped'],
+  ['ollama-error', 'settings.providers.local.connectFailed'],
+  ['llamacpp-error', 'settings.providers.llamacpp.failed'],
+] as const)('returns a connection-failed reason for %s', async (failure, message) => {
+  const onUnavailable = vi.fn();
+  const onDone = vi.fn();
+  const connector = vi.fn(async () => {
+    if (failure.endsWith('-error')) throw new Error('connector failed');
+    return { runtime: 'ollama' as const, kind: failure, appInstalled: false };
+  });
+  Object.assign(window.electronAPI.maker, failure === 'llamacpp-error'
+    ? { llamaCppEnsure: connector } : { localModelStatus: connector });
+  render(<AddProviderWizard providers={[]} entry={{ kind: failure === 'llamacpp-error' ? 'llamacpp' : 'ollama' }}
+    onEntryUnavailable={onUnavailable} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={onDone} />);
+  await waitFor(() => expect(onUnavailable).toHaveBeenCalledWith('connection-failed'));
+  expect(onUnavailable).toHaveBeenCalledOnce();
+  expect(connector).toHaveBeenCalledOnce();
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith(message);
+  expect(onDone).not.toHaveBeenCalled();
+});
+
+
+it('keeps the Ollama search handoff open while connecting so Escape cannot restore a soon-to-be-discarded draft', async () => {
+  let ready!: (value: { kind: 'ready' }) => void;
+  const localModelStatus = vi.fn(() => new Promise(resolve => { ready = resolve; }));
+  const localModelEnsure = vi.fn(async () => ({ ok: true }));
+  Object.assign(window.electronAPI.maker, { localModelStatus, localModelEnsure });
+  const onClose = vi.fn();
+  const onDone = vi.fn();
+  render(<AddProviderWizard providers={[]} entry={{ kind: 'ollama' }} onOpenCustomForm={vi.fn()} onClose={onClose} onDone={onDone} />);
+  await waitFor(() => expect(localModelStatus).toHaveBeenCalledOnce());
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(onClose).not.toHaveBeenCalled();
+  ready({ kind: 'ready' });
+  await waitFor(() => expect(onDone).toHaveBeenCalledWith('cindy-local-ollama'));
+  expect(localModelEnsure).toHaveBeenCalledOnce();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it('blocks supplier switches and custom-form navigation until the Ollama search connection settles', async () => {
+  let ready!: (value: { kind: 'ready' }) => void;
+  const status = vi.fn(() => new Promise(resolve => { ready = resolve; }));
+  Object.assign(window.electronAPI.maker, { localModelStatus: status, localModelEnsure: vi.fn(async () => ({ ok: true })) });
+  const onOpenCustomForm = vi.fn();
+  const onDone = vi.fn();
+  render(<AddProviderWizard providers={[anthropicProvider]} entry={{ kind: 'ollama' }} onOpenCustomForm={onOpenCustomForm} onClose={vi.fn()} onDone={onDone} />);
+  await screen.findByRole('button', { name: /DeepSeek/ });
+  fireEvent.click(screen.getByRole('button', { name: /DeepSeek/ }));
+  expect(screen.queryByPlaceholderText('sk-…')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Anthropic/ }));
+  expect(screen.getByRole('button', { name: /settings.providers.wizard.customAction/ })).toBeTruthy();
+  expect(screen.queryByText('settings.providers.localAccount.useClaude')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /settings.providers.wizard.customAction/ }));
+  expect(onOpenCustomForm).not.toHaveBeenCalled();
+  ready({ kind: 'ready' });
+  await waitFor(() => expect(onDone).toHaveBeenCalledWith('cindy-local-ollama'));
+});
+
+// #8065 r4430752290: existing entry tests resolve the directory before switching.
+// Renderer unit, deferred IPC: each public choice must keep its own setup/input
+// when the original search entry's directory subsequently resolves or rejects.
+it.each(['oauth', 'oauth-api', 'builtin-key', 'ollama', 'failed-directory'] as const)(
+  'keeps the newer %s choice after the search directory settles', async choice => {
+    let resolve!: (value: { presets: typeof deepseekPreset[] }) => void;
+    let reject!: (error: Error) => void;
+    window.electronAPI.maker.listProviderPresets = vi.fn(() => new Promise<{ presets: typeof deepseekPreset[] }>((ok, fail) => { resolve = ok; reject = fail; }));
+    window.electronAPI.maker.localModelStatus = vi.fn(async () => ({ runtime: 'ollama' as const, kind: 'absent' as const, appInstalled: false, canInstallRuntime: false }));
+    if (choice === 'ollama') Object.assign(window.electronAPI.maker, {
+      onLocalModelInstallProgress: vi.fn(() => () => undefined),
+      onLocalModelStatus: vi.fn(() => () => undefined),
+    });
+    const mediaProvider = { ...anthropicProvider, id: 'gemini', name: 'Media Only', agents: [], models: {},
+      auth: { method: 'apiKey' }, embeddingModels: [{ id: 'embedding', name: 'Embedding' }] } as ProviderView;
+    const onUnavailable = vi.fn();
+    render(<AddProviderWizard providers={[anthropicProvider, mediaProvider]} entry={{ kind: 'preset', presetId: 'deepseek' }}
+      onEntryUnavailable={onUnavailable} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} />);
+    await screen.findByRole('button', { name: /Anthropic/ });
+    if (choice === 'ollama') {
+      fireEvent.change(screen.getByPlaceholderText('settings.providers.wizard.searchPlaceholder'), { target: { value: 'ollama' } });
+      fireEvent.click(await screen.findByRole('button', { name: /settings.providers.local.title/ }));
+      await screen.findByText('settings.providers.local.onboardingTitle');
+    } else if (choice === 'builtin-key') {
+      fireEvent.click(screen.getByRole('button', { name: /Media Only/ }));
+      fireEvent.change(screen.getByRole('dialog').querySelector('input[type="password"]')!, { target: { value: 'unsaved-key' } });
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: /Anthropic/ }));
+      if (choice === 'oauth-api') {
+        fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.useApiKey' }));
+        fireEvent.change(screen.getByDisplayValue('Anthropic API'), { target: { value: 'My latest provider' } });
+      }
+    }
+    await act(async () => {
+      if (choice === 'failed-directory') reject(new Error('directory unavailable'));
+      else resolve({ presets: [deepseekPreset] });
+    });
+    if (choice === 'ollama') expect(screen.getByText('settings.providers.local.onboardingTitle')).toBeTruthy();
+    else if (choice === 'builtin-key') expect(screen.getByDisplayValue('unsaved-key')).toBeTruthy();
+    else if (choice === 'oauth-api') expect(screen.getByDisplayValue('My latest provider')).toBeTruthy();
+    else expect(screen.getByRole('button', { name: 'settings.providers.localAccount.useClaude' })).toBeTruthy();
+    expect(onUnavailable).not.toHaveBeenCalled();
+  },
+);
+
+it('returns the untouched search draft once when its directory fails', async () => {
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockRejectedValueOnce(new Error('directory unavailable'));
+  const onUnavailable = vi.fn();
+  render(<AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId: 'missing-remote-only' }}
+    onEntryUnavailable={onUnavailable} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} />);
+  await waitFor(() => expect(onUnavailable).toHaveBeenCalledOnce());
+});
+
+// #8065 r4431018996: renderer unit; prior failed-directory coverage only used
+// a missing remote preset. A rejected catalog must retain static speech/official
+// setup for search callers and direct deep links rather than strand step 1.
+it.each([
+  { presetId: 'elevenlabs-api', name: 'ElevenLabs', search: true },
+  { presetId: 'elevenlabs-api', name: 'ElevenLabs', search: false },
+  { presetId: 'anthropic-api', name: 'Anthropic API', search: true },
+  { presetId: 'anthropic-api', name: 'Anthropic API', search: false },
+])('opens fallback $presetId after catalog failure (search=$search)', async ({ presetId, name, search }) => {
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockRejectedValueOnce(new Error('directory unavailable'));
+  const unavailable = vi.fn();
+  render(<AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId }}
+    onEntryUnavailable={search ? unavailable : undefined} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} />);
+  expect(await screen.findByDisplayValue(name)).toBeTruthy();
+  expect(screen.getByPlaceholderText('sk-…')).toBeTruthy();
+  expect(unavailable).not.toHaveBeenCalled();
+});
+
+// #8065 r4431297879: name search retains bundled targets when IPC fails.
+// Cover both search and ordinary deep links, plus an explicit ready-empty result
+// so an actual target removal is not silently resurrected by the offline copy.
+it.each([true, false])('opens bundled DeepSeek when directory IPC fails (search=%s)', async search => {
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockRejectedValueOnce(new Error('directory unavailable'));
+  const unavailable = vi.fn();
+  render(<AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId: 'deepseek' }}
+    onEntryUnavailable={search ? unavailable : undefined} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} />);
+  expect(await screen.findByDisplayValue('DeepSeek')).toBeTruthy();
+  expect(screen.getByPlaceholderText('sk-…')).toBeTruthy();
+  expect(unavailable).not.toHaveBeenCalled();
+});
+it('respects an explicitly empty live directory for a bundled search target', async () => {
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValueOnce({ presets: [] });
+  const unavailable = vi.fn();
+  render(<AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId: 'deepseek' }}
+    onEntryUnavailable={unavailable} onOpenCustomForm={vi.fn()} onClose={vi.fn()} onDone={vi.fn()} />);
+  await waitFor(() => expect(unavailable).toHaveBeenCalledOnce());
+  expect(screen.queryByDisplayValue('DeepSeek')).toBeNull();
+});
+
+it('offers one Google Gemini API setup and saves a shared key with all chat models unchecked', async () => {
+  const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-gemini-api')!;
+  const legacy = { ...anthropicProvider, id: 'gemini', name: 'Google Gemini',
+    auth: { method: 'apiKey' }, imageModels: [{ id: 'fixture', name: 'Fixture' }] } as ProviderView;
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  vi.mocked(createCustomProvider).mockResolvedValueOnce({ ok: true });
+  const onDone = vi.fn();
+  render(<AddProviderWizard providers={[legacy]} onOpenCustomForm={vi.fn()} onDone={onDone} onClose={vi.fn()} />);
+  const row = await screen.findByRole('button', { name: /Google Gemini API/ });
+  expect(screen.queryByText('Google Gemini', { exact: true })).toBeNull();
+  fireEvent.click(row);
+  expect(await screen.findByText('settings.providers.wizard.geminiImageKeyNote')).toBeTruthy();
+  fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fake-gemini-key' } });
+  fireEvent.click(screen.getByText('settings.providers.wizard.next'));
+  const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
+  await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
+  for (const model of preset.runtimes.codex!.models.filter(model => model.defaultEnabled !== false)) {
+    fireEvent.click(screen.getByText(model.name));
+  }
+  fireEvent.click(finish);
+  await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+  const [config, keys, options] = vi.mocked(createCustomProvider).mock.calls[0];
+  expect(config.name).toBe('Google Gemini API');
+  expect(options).toEqual({ bindGeminiImages: true });
+  expect(config.runtimes.codex!.models.every(model => model.defaultEnabled === false)).toBe(true);
+  expect(keys).toEqual(Object.fromEntries(Object.keys(preset.runtimes).map(agent => [agent, 'fake-gemini-key'])));
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：AddProviderWizard（showOfficialModelPlugins）→ 订阅账号区「Google Gemini」→
+ *   自动安装/启用官方 Antigravity 插件 → 自动检测引擎/引导 CLI → 原生 Google 登录并回传插件引擎 providerId。
+ * - Bug／规则依据：产品需求（运营商添加直接支持 Google Gemini 订阅并自动安装 Antigravity 插件）与
+ *   plugin-security-and-authoring.md（经由 pluginMarket.detail + installReviewedMarketRelease 走标准确认与身份核验）。
+ * - 现有覆盖缺口：原有测试仅覆盖手动点选「官方模型插件」的二次确认页，未覆盖 Google Gemini 订阅入口、
+ *   安装/启用、取消重试、CLI 就绪后的原生登录或旧版设置完成，以及区分已有归属和可用连接。
+ * - 最小失败输入：未装插件、权限取消、没有原生登录方法的 CLI 从 unavailable 变为 available；已有退出登录的基础或独立账号。
+ * - tier：unit（jsdom 组件行为，进程内 IPC fake）。
+ */
+describe('AddProviderWizard — Google Gemini subscription', () => {
+  const ANTIGRAVITY_ENGINE_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const makeInstalledAntigravity = (enabled = true) => ({
+    manifest: {
+      id: 'cindy-antigravity-acp',
+      name: 'Antigravity',
+      version: '0.7.2',
+      settingsHtml: 'settings.html',
+      harnesses: [{ id: 'agy', name: 'Antigravity', protocol: 'acp' as const, entry: 'agy-acp.js' }],
+    },
+    dir: '/plugins/_ns/_root/cindy-antigravity-acp',
+    namespace: null,
+    enabled,
+    approval: { state: 'approved' as const, revision: 'rev-1' },
+  });
+  const makeEngineView = (state: 'available' | 'unavailable', withAccounts = true) => ({
+    key: '_root__cindy-antigravity-acp:agy',
+    providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+    ghostId: '_root__cindy-antigravity-acp',
+    harnessId: 'agy',
+    name: 'Antigravity',
+    availability: { state, ...(state === 'unavailable' ? { reason: 'not-installed' as const } : {}) },
+    models: [],
+    permissionModes: [],
+    defaultPermissionMode: 'ask' as const,
+    ...(state === 'available' && withAccounts
+      ? { accounts: { methods: [{ id: 'oauth-personal', label: 'Google 账号', kind: 'browser' as const }] } }
+      : {}),
+  });
+
+  beforeEach(() => {
+    __resetInstalledGhostsStoreForTest();
+    __resetPluginInstallProgressForTest();
+    resetPluginEnginesStoreForTests();
+  });
+
+  afterEach(() => {
+    __resetInstalledGhostsStoreForTest();
+    __resetPluginInstallProgressForTest();
+    resetPluginEnginesStoreForTests();
+  });
+
+  it('lists Google Gemini under subscriptions, deduplicates Antigravity, auto-installs on click, and signs in natively', async () => {
+    let pushEngines: ((engines: unknown[]) => void) | null = null;
+    const listPluginEngines = vi.fn().mockResolvedValue([]);
+    const refreshPluginEngines = vi.fn().mockResolvedValue(undefined);
+    const onPluginEnginesChanged = vi.fn((cb: (engines: unknown[]) => void) => {
+      pushEngines = cb;
+      return () => { pushEngines = null; };
+    });
+    const officialListing = {
+      pluginId: 'market-agy-1',
+      ghostId: 'cindy-antigravity-acp',
+      namespace: null,
+      name: 'Antigravity',
+      description: 'Run Cindy tasks with agy',
+      scope: 'public' as const,
+      sourceType: 'server' as const,
+      publisherKind: 'official' as const,
+      installState: 'not-installed' as const,
+    };
+    const lookup = vi.fn().mockResolvedValue({ items: [officialListing], unavailableReason: null });
+    const detail = vi.fn().mockResolvedValue({
+      ...officialListing,
+      releaseId: 'rel-0.7.2',
+      manifest: {
+        id: 'cindy-antigravity-acp',
+        name: 'Antigravity',
+        version: '0.7.2',
+        harnesses: [{ id: 'agy', name: 'Antigravity', protocol: 'acp', entry: 'agy-acp.js' }],
+      },
+    });
+    const installedGhost = makeInstalledAntigravity(true);
+    const install = vi.fn()
+      .mockRejectedValueOnce(new Error('[MUTATION_CANCELLED] cancelled'))
+      .mockResolvedValueOnce({ ghost: installedGhost });
+    const subCommand = vi.fn(async (cmd: { action: string }) => {
+      if (cmd.action === 'read') {
+        return { providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] };
+      }
+      if (cmd.action === 'add') {
+        return {
+          providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+          configured: true,
+          strategy: 'expiring',
+          accounts: [{ id: 'acc-1', identity: 'dash@example.com', status: 'ready', paused: false, limit: 0, weight: 1, directory: '/tmp/a', running: 0 }],
+        };
+      }
+      return { providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] };
+    });
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: () => () => {} },
+      pluginMarket: {
+        officialModelPlugins: vi.fn().mockResolvedValue({
+          items: [{ pluginId: 'market-agy-1', ghostId: 'cindy-antigravity-acp', namespace: null, name: 'Antigravity', description: 'agy' }],
+          officialIds: ['market-agy-1'],
+          totalOfficial: 1,
+          nextCursor: null,
+        }),
+        cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined),
+        lookup,
+        detail,
+        install,
+      },
+      subscriptionAccounts: { command: subCommand, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines,
+      refreshPluginEngines,
+      onPluginEnginesChanged,
+    });
+
+    const onDone = vi.fn();
+    render(
+      <AddProviderWizard
+        providers={[anthropicProvider]}
+        onOpenCustomForm={vi.fn()}
+        onClose={vi.fn()}
+        onDone={onDone}
+        showOfficialModelPlugins
+      />,
+    );
+
+    // Google Gemini appears under subscriptions and Antigravity is not duplicated in official model plugins.
+    const geminiRow = await screen.findByRole('button', { name: /Google Gemini.*settings\.providers\.wizard\.metaOAuth/ });
+    expect(screen.queryByText('settings.providers.wizard.officialModelPlugins')).toBeNull();
+
+    // Searching by "antigravity" still surfaces Google Gemini.
+    const search = screen.getByRole('textbox', { name: 'settings.providers.wizard.searchPlaceholder' });
+    fireEvent.change(search, { target: { value: 'antigravity' } });
+    expect(screen.getByRole('button', { name: /Google Gemini/ })).toBeTruthy();
+
+    // Clicking Google Gemini immediately triggers automatic installation without an extra install button.
+    fireEvent.click(geminiRow);
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
+    expect(install).toHaveBeenCalledWith('market-agy-1', {
+      expectedReleaseId: 'rel-0.7.2',
+      expectedManifest: expect.objectContaining({ id: 'cindy-antigravity-acp' }),
+      allowSourceReplacement: false,
+    });
+
+    // Declining the permission dialog shows calm retry state, not an error alert.
+    const installBtn = await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.installAction',
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Retrying installs the plugin and starts waiting for the engine.
+    fireEvent.click(installBtn);
+    await waitFor(() => expect(install).toHaveBeenCalledTimes(2));
+    await screen.findByText('settings.providers.wizard.googleGeminiSubscription.detecting');
+
+    // Engine reports CLI missing -> shows CLI guidance, then auto-transitions when CLI becomes available.
+    act(() => {
+      pushEngines?.([makeEngineView('unavailable')]);
+    });
+    await screen.findByText('settings.providers.wizard.googleGeminiSubscription.cliSetupHint');
+
+    act(() => {
+      pushEngines?.([makeEngineView('available')]);
+    });
+    const signInBtn = await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.signInWithGoogle',
+    });
+    fireEvent.click(signInBtn);
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(ANTIGRAVITY_ENGINE_PROVIDER));
+    expect(subCommand).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'add',
+      providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+      methodId: 'oauth-personal',
+    }));
+  });
+
+  it('finishes legacy plugin setup only when its CLI is available, without reading native accounts', async () => {
+    let publish: ((engines: unknown[]) => void) | undefined;
+    const command = vi.fn();
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [makeInstalledAntigravity()] }), onChanged: () => () => {} },
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: vi.fn().mockResolvedValue([makeEngineView('unavailable', false)]),
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn((handler: typeof publish) => { publish = handler; return () => {}; }),
+    });
+    const onDone = vi.fn();
+    render(<AddProviderWizard
+      providers={[]}
+      entry={{ kind: 'google-gemini-subscription' }}
+      onOpenCustomForm={vi.fn()}
+      onClose={vi.fn()}
+      onDone={onDone}
+      showOfficialModelPlugins
+    />);
+
+    await screen.findByText('settings.providers.wizard.googleGeminiSubscription.cliSetupHint');
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(screen.getByRole('dialog').querySelector('webview')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.providers.wizard.finish' })).toBeNull();
+    act(() => { publish?.([makeEngineView('available', false)]); });
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.wizard.finish' }));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(ANTIGRAVITY_ENGINE_PROVIDER));
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it('auto-enables a disabled Antigravity plugin and shows already-connected Google accounts', async () => {
+    const disabledGhost = makeInstalledAntigravity(false);
+    const setEnabled = vi.fn().mockResolvedValue(undefined);
+    const listPluginEngines = vi.fn().mockResolvedValue([makeEngineView('available')]);
+    const subCommand = vi.fn().mockResolvedValue({
+      providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [{
+        id: 'default',
+        identity: 'dash@google.com',
+        planDisplayName: 'Google AI Ultra',
+        status: 'ready',
+        paused: false,
+        limit: 0,
+        weight: 1,
+        directory: '/tmp/default',
+        running: 0,
+      }],
+    });
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [disabledGhost] }), onChanged: () => () => {}, setEnabled },
+      pluginMarket: {
+        officialModelPlugins: vi.fn().mockResolvedValue({ items: [], officialIds: [], totalOfficial: 0, nextCursor: null }),
+        cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined),
+        install: vi.fn(),
+      },
+      subscriptionAccounts: { command: subCommand, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines,
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn(() => () => {}),
+    });
+
+    const onDone = vi.fn();
+    render(
+      <AddProviderWizard
+        providers={[]}
+        entry={{ kind: 'google-gemini-subscription' }}
+        onOpenCustomForm={vi.fn()}
+        onClose={vi.fn()}
+        onDone={onDone}
+        showOfficialModelPlugins
+      />,
+    );
+
+    await waitFor(() =>
+      expect(setEnabled).toHaveBeenCalledWith('_root__cindy-antigravity-acp', true, 'approved:rev-1'),
+    );
+    expect(window.electronAPI.pluginMarket.install).not.toHaveBeenCalled();
+    expect(await screen.findByText('dash@google.com')).toBeTruthy();
+    expect(screen.getByText('Google AI Ultra')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(ANTIGRAVITY_ENGINE_PROVIDER));
+  });
+
+  it('cancels an in-flight Google sign-in when returning to the provider list and allows switching to API key', async () => {
+    const geminiPreset = BUNDLED_CATALOG.presets!.find((p) => p.id === 'google-gemini-api')!;
+    vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [geminiPreset] });
+    const installedGhost = makeInstalledAntigravity(true);
+    let resolveLogin!: (value: unknown) => void;
+    const subCommand = vi.fn((cmd: { action: string }) => {
+      if (cmd.action === 'read') {
+        return Promise.resolve({ providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] });
+      }
+      if (cmd.action === 'add') {
+        return new Promise((resolve) => { resolveLogin = resolve; });
+      }
+      return Promise.resolve({ providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] });
+    });
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [installedGhost] }), onChanged: () => () => {} },
+      pluginMarket: {
+        officialModelPlugins: vi.fn().mockResolvedValue({ items: [], officialIds: [], totalOfficial: 0, nextCursor: null }),
+        cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined),
+      },
+      subscriptionAccounts: { command: subCommand, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: vi.fn().mockResolvedValue([makeEngineView('available')]),
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn(() => () => {}),
+    });
+
+    render(
+      <AddProviderWizard
+        providers={[]}
+        entry={{ kind: 'google-gemini-subscription' }}
+        onOpenCustomForm={vi.fn()}
+        onClose={vi.fn()}
+        onDone={vi.fn()}
+        showOfficialModelPlugins
+      />,
+    );
+
+    const signInBtn = await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.signInWithGoogle',
+    });
+    fireEvent.click(signInBtn);
+    await screen.findByText('settings.providers.wizard.googleGeminiSubscription.signingInHint');
+
+    // Going back cancels the in-flight Google sign-in.
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    await waitFor(() =>
+      expect(subCommand).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'cancel',
+        providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+      })),
+    );
+    resolveLogin({ providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] });
+
+    // Re-entering and clicking API key switches cleanly to the Google Gemini API preset.
+    fireEvent.click(await screen.findByRole('button', { name: /Google Gemini.*settings\.providers\.wizard\.metaOAuth/ }));
+    const useApiKey = await screen.findByRole('button', { name: 'settings.providers.wizard.useApiKey' });
+    fireEvent.click(useApiKey);
+    expect(await screen.findByText('settings.providers.wizard.geminiImageKeyNote')).toBeTruthy();
+  });
+
+  it.each(['ready', 'signed-out'] as const)('defaults to a standalone provider when the existing Google account is %s', async (status) => {
+    const installedGhost = makeInstalledAntigravity(true);
+    const createdProviderId = `${ANTIGRAVITY_ENGINE_PROVIDER}~ab12cd34`;
+    const subCommand = vi.fn((cmd: { action: string; providerId: string; methodId?: string }) => {
+      if (cmd.action === 'read') {
+        return Promise.resolve({
+          providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+          configured: true,
+          strategy: 'expiring',
+          accounts: [{ id: 'default', status, identity: 'dash@google.com', running: 0, limit: null, weight: 1, paused: false }],
+        });
+      }
+      if (cmd.action === 'create') {
+        return Promise.resolve({
+          providerId: createdProviderId,
+          configured: true,
+          strategy: 'expiring',
+          accounts: [{ id: 'acct-2', status: 'ready', identity: 'work@google.com', running: 0, limit: null, weight: 1, paused: false }],
+        });
+      }
+      return Promise.resolve({
+        providerId: cmd.providerId,
+        configured: true,
+        strategy: 'expiring',
+        accounts: [],
+      });
+    });
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [installedGhost] }), onChanged: () => () => {} },
+      pluginMarket: {
+        officialModelPlugins: vi.fn().mockResolvedValue({ items: [], officialIds: [], totalOfficial: 0, nextCursor: null }),
+        cancelOfficialModelPlugins: vi.fn().mockResolvedValue(undefined),
+      },
+      subscriptionAccounts: { command: subCommand, onChanged: () => () => {} },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: vi.fn().mockResolvedValue([makeEngineView('available')]),
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn(() => () => {}),
+    });
+
+    const onDone = vi.fn();
+    render(
+      <AddProviderWizard
+        providers={[]}
+        entry={{ kind: 'google-gemini-subscription' }}
+        onOpenCustomForm={vi.fn()}
+        onClose={vi.fn()}
+        onDone={onDone}
+        showOfficialModelPlugins
+      />,
+    );
+
+    if (status === 'ready') expect(await screen.findByText('dash@google.com')).toBeTruthy();
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: status === 'ready'
+          ? 'settings.providers.wizard.googleGeminiSubscription.addAnotherAccount'
+          : 'settings.providers.wizard.googleGeminiSubscription.signInWithGoogle',
+      }),
+    );
+
+    // Placement choice appears with standalone selected by default and existing Google Gemini as merge target.
+    const placement = await screen.findByTestId('subscription-sign-in-placement');
+    expect(within(placement).getByText('subscriptionAccounts.placement.signInSeparate')).toBeTruthy();
+    expect(within(placement).getByText('subscriptionAccounts.placement.signInInto')).toBeTruthy();
+
+    fireEvent.click(
+      within(placement).getByRole('button', { name: 'subscriptionAccounts.placement.signInContinue' }),
+    );
+    await waitFor(() =>
+      expect(subCommand).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'create',
+        providerId: ANTIGRAVITY_ENGINE_PROVIDER,
+        methodId: 'oauth-personal',
+      })),
+    );
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(createdProviderId));
+  });
+
+  it('finishes only on a connected standalone Google provider', async () => {
+    const base = makeEngineView('available');
+    const standalone = (suffix: string, name: string) => ({
+      ...base, key: base.key + '~' + suffix, providerId: base.providerId + '~' + suffix, name, accountProviderOf: base.key,
+    });
+    const unavailable = standalone('ab12cd34', 'Personal Gemini');
+    const work = standalone('ef56ab78', 'Work Gemini');
+    let workStatus = 'unavailable';
+    let publish: ((event: { providerId: string }) => void) | undefined;
+    const command = vi.fn(async ({ providerId }: { providerId: string }) => ({
+      providerId,
+      accounts: providerId === base.providerId ? [] : [{
+        id: 'account-2', status: providerId === work.providerId ? workStatus : 'signed-out',
+      }],
+    }));
+    Object.assign(window.electronAPI, {
+      ghosts: { listSync: () => ({ ghosts: [makeInstalledAntigravity()] }), onChanged: () => () => {} },
+      subscriptionAccounts: { command, onChanged: (handler: typeof publish) => { publish = handler; return () => {}; } },
+    });
+    Object.assign(window.electronAPI.maker, {
+      listPluginEngines: vi.fn().mockResolvedValue([base, unavailable, work]),
+      refreshPluginEngines: vi.fn().mockResolvedValue(undefined),
+      onPluginEnginesChanged: vi.fn(() => () => {}),
+    });
+    const onDone = vi.fn();
+    render(<AddProviderWizard
+      providers={[]}
+      entry={{ kind: 'google-gemini-subscription' }}
+      onOpenCustomForm={vi.fn()}
+      onClose={vi.fn()}
+      onDone={onDone}
+      showOfficialModelPlugins
+    />);
+    expect(await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.signInWithGoogle',
+    })).toBeTruthy();
+    expect(screen.queryByTestId('google-gemini-connected-accounts')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.providers.wizard.finish' })).toBeNull();
+    workStatus = 'ready';
+    expect(publish).toBeDefined();
+    publish?.({ providerId: work.providerId });
+    const connected = await screen.findByTestId('google-gemini-connected-accounts');
+    expect(within(connected).getByText('Work Gemini')).toBeTruthy();
+    expect(within(connected).queryByText('Personal Gemini')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.finish' }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(work.providerId));
   });
 });

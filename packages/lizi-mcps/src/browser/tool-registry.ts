@@ -1,4 +1,6 @@
+import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 
 export type BrowserToolCategory = 'browser';
 
@@ -28,6 +30,11 @@ export interface BrowserToolDef {
    */
   rules?: string[];
   inputShape: z.ZodRawShape;
+  /**
+   * Moves arguments the agent put in an unambiguous wrong place before strict validation (for example
+   * extraction fields written next to `extract` instead of inside it). Anything else still fails.
+   */
+  normalizeArgs?: (raw: Record<string, unknown>) => Record<string, unknown>;
   handler: BrowserToolHandler;
 }
 
@@ -39,7 +46,20 @@ export interface BrowserToolSummary {
 }
 
 export class BrowserToolRegistry {
+  private readonly invalidArgs = new InvalidArgsFeedback();
   private readonly tools = new Map<string, BrowserToolDef>();
+  private readonly compiledSchemas = new Map<string, z.ZodObject<z.ZodRawShape>>();
+  /** Backend the workflow rules were last tailored to in this server session ('all' = untailored). */
+  rulesBackend?: string;
+
+  private schemaFor(def: BrowserToolDef): z.ZodObject<z.ZodRawShape> {
+    let schema = this.compiledSchemas.get(def.name);
+    if (!schema) {
+      schema = z.strictObject(def.inputShape);
+      this.compiledSchemas.set(def.name, schema);
+    }
+    return schema;
+  }
 
   register<T extends z.ZodRawShape>(def: {
     name: string;
@@ -47,11 +67,13 @@ export class BrowserToolRegistry {
     description: string;
     rules?: string[];
     inputShape: T;
+    normalizeArgs?: (raw: Record<string, unknown>) => Record<string, unknown>;
     handler: BrowserToolHandler<{ [K in keyof T]: z.infer<T[K]> }>;
   }): void {
     if (this.tools.has(def.name)) {
       throw new Error(`[browserToolRegistry] duplicate tool name: ${def.name}`);
     }
+    this.compiledSchemas.delete(def.name);
     this.tools.set(def.name, def as unknown as BrowserToolDef);
   }
 
@@ -89,6 +111,20 @@ export class BrowserToolRegistry {
     return Array.from(set);
   }
 
+  /**
+   * Validate arguments exactly as `call` would (same relocation and strict schema) without running
+   * the tool. Lets a tool check every step of a sequence before the first one takes effect.
+   */
+  check(name: string, rawArgs: unknown): { ok: true; data: Record<string, unknown> } | { ok: false; issues: string[] } {
+    const def = this.tools.get(name);
+    if (!def) return { ok: false, issues: [`unknown tool: ${name}`] };
+    const input = rawArgs && typeof rawArgs === 'object' && def.normalizeArgs ? def.normalizeArgs(rawArgs as Record<string, unknown>) : rawArgs;
+    ensureZodDefaultLocale();
+    const parsed = this.schemaFor(def).safeParse(input ?? {});
+    if (parsed.success) return { ok: true, data: parsed.data as Record<string, unknown> };
+    return { ok: false, issues: parsed.error.issues.slice(0, 5).map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`) };
+  }
+
   async call(name: string, rawArgs: unknown): Promise<BrowserToolResult> {
     const def = this.tools.get(name);
     if (!def) {
@@ -114,15 +150,29 @@ export class BrowserToolRegistry {
     // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了拼错 / 不支持的字段会
     // "返回成功、实际忽略",误导其以为生效(典型:camelCase 写成 sessionIds 而非 session_ids)。
     // 失败分支已带 schema + hint,agent 可据此自纠重试。
-    const objSchema = z.strictObject(def.inputShape);
-    const parsed = objSchema.safeParse(rawArgs ?? {});
+    ensureZodDefaultLocale();
+    const objSchema = this.schemaFor(def);
+    const input = rawArgs && typeof rawArgs === 'object' && def.normalizeArgs ? def.normalizeArgs(rawArgs as Record<string, unknown>) : rawArgs;
+    const parsed = objSchema.safeParse(input ?? {});
     if (!parsed.success) {
-      let jsonSchema: unknown;
-      try {
-        jsonSchema = z.toJSONSchema(objSchema);
-      } catch {
-        jsonSchema = '<schema serialization failed>';
+      // The whole schema is several thousand tokens; a mistake in one field only needs that field's part.
+      // Fields named by the issues are described, unknown top-level keys get the list of valid ones, and
+      // anything that cannot be pinned to a field (or an empty call asking what exists) gets everything.
+      const issues = parsed.error.issues;
+      const named = new Set<string>();
+      let unknownKeys = false;
+      let whole = !input || typeof input !== 'object' || Object.keys(input).length === 0;
+      for (const issue of issues) {
+        const top = issue.path[0];
+        if (typeof top === 'string' && top in def.inputShape) named.add(top);
+        else if (issue.code === 'unrecognized_keys' && issue.path.length === 0) unknownKeys = true;
+        else whole = true;
       }
+      const schema = whole ? objSchema
+        : z.object(Object.fromEntries([...named].map((key) => [key, def.inputShape[key]!])));
+      const projection = whole ? undefined : {
+        fields: [...named], hint: '请按 schema 修正参数后重试(只列出有问题的字段;args 传 {} 可取完整 schema)',
+      };
       return {
         content: [
           {
@@ -131,10 +181,8 @@ export class BrowserToolRegistry {
               ok: false,
               errorCode: 'INVALID_ARGS',
               data: {
-                tool: name,
-                validation_errors: parsed.error.issues,
-                schema: jsonSchema,
-                hint: '请按 schema 修正参数后重试',
+                ...this.invalidArgs.describe(name, rawArgs, issues, schema, projection),
+                ...(!whole && unknownKeys ? { validKeys: Object.keys(def.inputShape) } : {}),
               },
             }),
           },

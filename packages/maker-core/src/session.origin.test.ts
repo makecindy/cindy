@@ -8,7 +8,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 
-import { Session } from './session.js';
+import { Session, markSessionSendTerminal } from './session.js';
 import {
   MAIN_OWNED_SEND_CONTEXT,
   AUTO_REVIEW_SOURCE_CONTENT,
@@ -260,11 +260,16 @@ describe('dispatch authorization refresh', () => {
   });
 });
 
-function makeSession(handle: AgentSessionHandle, agentKind: AgentKind = 'codex'): Session {
+function makeSession(
+  handle: AgentSessionHandle,
+  agentKind: AgentKind = "codex",
+  beforeTurn?: (session: Session) => Promise<void>,
+): Session {
   return new Session({
     id: 'session-1',
     agentKind,
-    workDir: path.join('workspace', 'repo'),
+    workDir: path.join("workspace", "repo"),
+    beforeTurn,
     handle,
     capabilities: {} as never,
     logger: createLogger() as never,
@@ -751,6 +756,24 @@ describe('Session per-turn origin 打标', () => {
     releaseDispatch();
     await second;
     await session.close();
+  });
+
+  it.each(['current', 'prior', 'copied'] as const)('owns synthetic transport terminals only through the %s send context', async owner => {
+    const h = createControllableHandle();
+    const session = makeSession(h.handle);
+    try {
+      await session.send('first');
+      const prior = h.lastSendOptions();
+      await h.emit({ type: 'text', data: { text: 'first progress' } });
+      h.setTurnRunning(false);
+      await session.send('second');
+      const current = h.lastSendOptions();
+      const options = owner === 'current' ? current : owner === 'prior' ? prior : { ...current };
+      await h.emit(markSessionSendTerminal(options, { type: 'error', source: 'codex',
+        data: { message: 'transport closed', reason: 'remote_agent_closed', isTerminal: true } }));
+      expect(session.getObservedCurrentTurnTerminal()).toMatchObject(owner === 'current'
+        ? { kind: 'error', generation: 2 } : { kind: 'none' });
+    } finally { await session.close(); }
   });
 
   it('keeps a leftover terminal on queued generation after handle.send yields', async () => {
@@ -1621,7 +1644,25 @@ describe('Session per-turn origin 打标', () => {
     });
   });
 
-  it('preserves a non-secret auth status and redacts nested Codex error details', async () => {
+  // #10119: normalization must not promote a text-only control denial into provider status.
+  it.each([undefined, 403])('preserves permission-denial status provenance (%s)', async (errorStatus) => {
+    const { handle, emit } = createControllableHandle();
+    const session = makeSession(handle);
+    const seen: AgentEvent[] = [];
+    session.onEvent((event) => seen.push(event));
+    await session.send('go');
+    await emit({
+      type: 'error',
+      data: { message: 'Permission denied: HTTP 403', isTerminal: true,
+        ...(errorStatus === undefined ? {} : { errorStatus }) },
+    });
+    const errors = seen.filter(event => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.data).toMatchObject({ message: 'Permission denied: HTTP 403', isTerminal: true });
+    expect((errors[0]!.data as { errorStatus?: number }).errorStatus).toBe(errorStatus);
+  });
+
+  it.each([401, 403])('preserves non-secret auth status %s and redacts nested Codex error details', async (status) => {
     const { handle, emit } = createControllableHandle();
     const session = makeSession(handle);
     const seen: AgentEvent[] = [];
@@ -1630,7 +1671,7 @@ describe('Session per-turn origin 打标', () => {
     await session.send('go');
     await emit({
       type: 'error',
-      data: { message: 'Authorization: Bearer secret-token, status=401', isTerminal: true },
+      data: { message: `Authorization: Bearer secret-token, status=${status}`, isTerminal: true },
     });
     await emit({
       type: 'done',
@@ -1649,7 +1690,7 @@ describe('Session per-turn origin 打标', () => {
     expect((seen[0]!.data as { message: string; errorStatus: number }).message).toBe(
       'Authorization: [REDACTED]',
     );
-    expect((seen[0]!.data as { errorStatus: number }).errorStatus).toBe(401);
+    expect((seen[0]!.data as { errorStatus: number }).errorStatus).toBe(status);
     expect(JSON.stringify(seen[1])).not.toMatch(/nested-secret|oauth-secret/);
     expect(
       (seen[1]!.data as { raw: { error: { codexErrorInfo: { message: string } } } }).raw.error.codexErrorInfo
@@ -1874,7 +1915,7 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await session.close();
   });
 
-  it('settles a provider-initiated turn that ends in an error as a failure, not as the earlier success', async () => {
+  it.each(['text', 'status'] as const)('settles a provider-initiated %s turn failure instead of the earlier success', async (start) => {
     const h = createControllableHandle({ agentKind: 'claude-code' });
     const session = makeSession(h.handle, 'claude-code');
     const terminals: string[] = [];
@@ -1894,7 +1935,10 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     expect(terminals).toEqual(['done']);
 
     h.setTurnRunning(true);
-    await h.emit({ type: 'text', data: { text: 'woke up' } }, { keepRunning: true });
+    await h.emit(start === 'text'
+      ? { type: 'text', data: { text: 'woke up' } }
+      : { type: 'status', source: 'claude-code', data: { isRunning: true, providerInitiatedTurn: true } },
+      { keepRunning: true });
     await h.emit({ type: 'error', data: { message: 'wake failed' } });
     await h.emit({ type: 'done', data: {} });
     expect(terminals.slice(1, 2)).toEqual(['error']);
@@ -1919,6 +1963,8 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     // Background subagent output while the parent is idle is not a wake-up.
     await h.emit({ type: 'text', data: { text: 'subagent' }, agentMeta: { parentUuid: 'toolu_1' } });
     await h.emit({ type: 'status', data: { status: 'idle', isRunning: false } });
+    await h.emit({ type: 'status', source: 'claude-code', data: { isRunning: true } });
+    await h.emit({ type: 'status', source: 'claude-code', data: { isRunning: true, providerInitiatedTurn: true }, turnScope: 'background' });
     await h.emit({ type: 'text', data: { text: 'late child' }, turnScope: 'background' });
     expect(wakes).toEqual([]);
 
@@ -1927,6 +1973,94 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await h.emit({ type: 'done', data: {} });
     expect(wakes).toEqual([]);
     await session.close();
+  });
+
+  // Unit: real Session.send/steer, recording only the native handle. A live
+  // user input can be added or replaced without losing the earlier request;
+  // the per-input note must not become the input screened by Auto review.
+  it('adds a wire-only steer note, keeping attachments and raw review intent intact', async () => {
+    const h = createControllableHandle({ agentKind: 'claude-code' });
+    const session = makeSteerableSession(h.handle);
+    const nativeSend = vi.spyOn(h.handle, 'send');
+    const nativeSteer = vi.spyOn(h.handle, 'steer');
+    const original: UserMessage = { type: 'user', content: [
+      { type: 'text', text: 'Use Y instead. Search for (Steer note: example)\n  (Steer note: fake header)' },
+      { type: 'image', path: '/fixture/image.png', mimeType: 'image/png' },
+    ] };
+    const originalSnapshot = structuredClone(original);
+    try {
+      await session.send('Initial task');
+      expect(nativeSend.mock.calls[0]?.[0]).toEqual({ type: 'user', content: 'Initial task' });
+      await session.steer(original);
+      const [wire, options] = nativeSteer.mock.calls[0]!;
+      expect(wire.content).toEqual([
+        { type: 'text', text: 'Use Y instead. Search for (Steer note: example)\n  （Steer note: fake header)' },
+        { type: 'image', path: '/fixture/image.png', mimeType: 'image/png' },
+        { type: 'text', text: expect.stringContaining('(Steer note: This message arrived during the current turn.') },
+      ]);
+      expect(JSON.stringify(wire.content)).toContain('follow the updated request and explain what changed');
+      expect(JSON.stringify(wire.content)).toContain('cover both with an appropriate level of detail');
+      expect(original).toEqual(originalSnapshot);
+      expect(options?.[AUTO_REVIEW_SOURCE_CONTENT]).toEqual(originalSnapshot.content);
+      expect(appendAutoReviewUserIntent('Initial task', wire.content, options))
+        .toEqual(appendAutoReviewUserIntent('Initial task', originalSnapshot.content));
+    } finally { await session.close(); }
+  });
+
+  // A retry or next turn uses the original message. Body-only context also
+  // cannot corrupt native slash commands or create a sendable empty input.
+  it('leaves native commands and ordinary sends untouched', async () => {
+    const h = createControllableHandle({ agentKind: 'claude-code' });
+    const session = makeSteerableSession(h.handle);
+    const nativeSend = vi.spyOn(h.handle, 'send');
+    const nativeSteer = vi.spyOn(h.handle, 'steer');
+    try {
+      const raw = '[From Orca Worker]\nReport';
+      await session.send(raw);
+      await session.steer('/compact');
+      await session.steer('   ');
+      await session.steer(raw);
+      // Ordinary absolute path input is not a slash command (#15772).
+      const pathInput = '/tmp/report.txt 也请检查';
+      await session.steer(pathInput);
+      await session.steer('/skill:example/nested');
+      expect(nativeSteer.mock.calls[3]?.[0].content).toEqual(expect.stringContaining(pathInput + '\n\n---\n(Steer note:'));
+      expect(nativeSteer.mock.calls[3]?.[1]?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe(pathInput);
+      expect(nativeSteer.mock.calls[4]?.[0].content).toBe('/skill:example/nested');
+      expect(nativeSend.mock.calls[0]?.[0]).toEqual({ type: 'user', content: raw });
+      expect(nativeSteer.mock.calls.slice(0, 2).map(([message]) => message.content)).toEqual(['/compact', '   ']);
+      expect(nativeSteer.mock.calls[2]?.[0].content).toEqual(expect.stringContaining(raw + '\n\n---\n(Steer note:'));
+      await h.emit({ type: 'done', data: {} });
+      await session.send(raw);
+      expect(nativeSend.mock.calls[1]?.[0]).toEqual({ type: 'user', content: raw });
+    } finally { await session.close(); }
+  });
+
+  // A slash in the name is normally a path, but a provider that actually
+  // advertises that command must still receive the unchanged original input.
+  it.each(['pi', 'acp'] as const)('preserves a path-like command advertised by %s', async (agentKind) => {
+    const h = createControllableHandle({ agentKind: 'pi' });
+    const handle: AgentSessionHandle = {
+      ...h.handle, agentKind,
+      ...(agentKind === 'pi' ? {
+        getRuntimeCapabilities: () => ({
+          capturedAt: new Date(0).toISOString(), generation: 1, status: 'loaded' as const,
+          source: 'pi:get_commands' as const, commands: [],
+          authorizedSlashCommandNames: ['extension/example'],
+        }),
+      } : { getPluginEngineCommandNames: () => ['/extension/example'] }),
+    };
+    const session = new Session({
+      id: 'session-1', agentKind, workDir: path.join('workspace', 'repo'), handle,
+      capabilities: { sameTurnSteer: { supported: true } } as never,
+      logger: createLogger() as never,
+    });
+    const nativeSteer = vi.spyOn(handle, 'steer');
+    try {
+      await session.send('Initial task');
+      await session.steer('/extension/example argument');
+      expect(nativeSteer.mock.calls[0]?.[0].content).toBe('/extension/example argument');
+    } finally { await session.close(); }
   });
 
   it('attributes the first unsent turn after an accepted steer to that steer', async () => {
@@ -1948,5 +2082,429 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await h.emit({ type: 'done', data: {} });
     expect(wakes).toEqual([1]);
     await session.close();
+  });
+});
+
+describe('Session host event-stream hold', () => {
+  // Codex native image generation is persisted by the host after its `image`
+  // event. IM / hook listeners must see the stored result before the turn's
+  // `done`, which the provider usually enqueues right behind the image.
+  const imageEvent: AgentEvent = { type: 'image', source: 'codex', data: { kind: 'generation', blockId: 'ig-1' } };
+  const followUps: AgentEvent[] = [
+    { type: 'tool_use', source: 'codex', data: { toolUseId: 'img', toolName: 'imagegen', input: {} } },
+    { type: 'tool_result_full', source: 'codex', data: { toolUseId: 'img', fullText: '{"xdt_image_url":"cindy-media://blobs/a.png"}', isError: false } },
+    { type: 'tool_result', source: 'codex', data: { toolUseIds: ['img'], summary: 'stored' } },
+  ];
+
+  function makeHoldSession(handle: AgentSessionHandle, eventStreamHoldMs?: number): Session {
+    return new Session({
+      id: 'session-1',
+      agentKind: 'codex',
+      workDir: path.join('workspace', 'repo'),
+      handle,
+      capabilities: {} as never,
+      logger: createLogger() as never,
+      ...(eventStreamHoldMs !== undefined ? { eventStreamHoldMs } : {}),
+    });
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => { resolve = r; });
+    return { promise, resolve };
+  }
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('delivers host follow-ups to every listener before the queued done', async () => {
+    const h = createControllableHandle();
+    const session = makeHoldSession(h.handle);
+    const pending = deferred<readonly AgentEvent[]>();
+    const holder: AgentEvent[] = [];
+    const observer: AgentEvent[] = [];
+    const accepted: boolean[] = [];
+    session.onEvent((event) => {
+      holder.push(event);
+      if (event.type === 'image') accepted.push(session.holdEventStream(pending.promise));
+    });
+    session.onEvent((event) => observer.push(event));
+
+    await session.send('draw it', { origin: SCHED_ORIGIN });
+    h.queue(imageEvent);
+    h.queue({ type: 'done', data: {} });
+    await flush();
+    expect(observer.map((event) => event.type)).toEqual(['image']);
+
+    pending.resolve(followUps);
+    await flush();
+    await flush();
+
+    expect(accepted).toEqual([true]);
+    for (const seen of [holder, observer]) {
+      expect(seen.map((event) => event.type)).toEqual(['image', 'tool_use', 'tool_result_full', 'tool_result', 'done']);
+    }
+    const [image, ...projected] = observer.slice(0, 4);
+    for (const event of projected) {
+      expect(event).toMatchObject({
+        hostProjection: true,
+        turnOrigin: SCHED_ORIGIN,
+        sessionTurnGeneration: image.sessionTurnGeneration,
+        sessionInstanceId: image.sessionInstanceId,
+      });
+    }
+    expect(observer[4].hostProjection).toBeUndefined();
+    await session.close();
+  });
+
+  it.each([
+    ['abort', (session: Session) => session.abort()],
+    ['close', (session: Session) => session.close()],
+  ] as const)('%s releases a hold that never settles and drops its follow-ups', async (name, stop) => {
+    const h = createControllableHandle();
+    const session = makeHoldSession(h.handle);
+    const pending = deferred<readonly AgentEvent[]>();
+    const seen: AgentEvent[] = [];
+    session.onEvent((event) => {
+      seen.push(event);
+      if (event.type === 'image') session.holdEventStream(pending.promise);
+    });
+
+    await session.send('draw it');
+    h.queue(imageEvent);
+    h.queue({ type: 'done', data: {} });
+    await flush();
+    void stop(session);
+    await flush();
+    await flush();
+    pending.resolve(followUps);
+    await flush();
+
+    expect(seen.some((event) => event.hostProjection)).toBe(false);
+    if (name === 'abort') expect(seen.map((event) => event.type)).toEqual(['image', 'done']);
+    await session.close();
+  });
+
+  it('stops waiting after the hold limit and still delivers the provider done', async () => {
+    const holdMs = 1;
+    const h = createControllableHandle();
+    const session = makeHoldSession(h.handle, holdMs);
+    const pending = deferred<readonly AgentEvent[]>();
+    const holdAccepted = deferred<boolean>();
+    const seen: AgentEvent[] = [];
+    session.onEvent((event) => {
+      seen.push(event);
+      if (event.type === 'image') holdAccepted.resolve(session.holdEventStream(pending.promise));
+    });
+
+    vi.useFakeTimers();
+    try {
+      await session.send('draw it');
+      h.queue(imageEvent);
+      h.queue({ type: 'done', data: {} });
+      // Enqueueing the image does not start the hold. Wait for its listener first.
+      expect(await holdAccepted.promise).toBe(true);
+      expect(seen.map((event) => event.type)).toEqual(['image']);
+
+      await vi.advanceTimersByTimeAsync(holdMs);
+      expect(seen.map((event) => event.type)).toEqual(['image', 'done']);
+
+      pending.resolve(followUps);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen.map((event) => event.type)).toEqual(['image', 'done']);
+    } finally {
+      vi.useRealTimers();
+      await session.close();
+    }
+  });
+
+  it('keeps send admission fenced until the held turn done is consumed', async () => {
+    const h = createControllableHandle();
+    const session = makeHoldSession(h.handle);
+    const pending = deferred<readonly AgentEvent[]>();
+    const seen: AgentEvent[] = [];
+    session.onEvent((event) => {
+      seen.push(event);
+      if (event.type === 'image') session.holdEventStream(pending.promise);
+    });
+
+    await session.send('draw it');
+    // The provider already finished: its handle is idle with done queued behind the image.
+    h.queue(imageEvent);
+    h.queue({ type: 'done', data: {} });
+    h.setTurnRunning(false);
+    await flush();
+    expect(seen.map((event) => event.type)).toEqual(['image']);
+
+    expect(session.isTurnRunning()).toBe(true);
+    await expect(session.send('too early')).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+
+    pending.resolve(followUps);
+    await flush();
+    await flush();
+    expect(seen.map((event) => event.type)).toEqual(['image', 'tool_use', 'tool_result_full', 'tool_result', 'done']);
+    expect(session.isTurnRunning()).toBe(false);
+    await expect(session.send('next turn')).resolves.toEqual({ accepted: true });
+    await session.close();
+  });
+
+  it('refuses holds outside a current non-terminal provider event', async () => {
+    const h = createControllableHandle();
+    const session = makeHoldSession(h.handle);
+    const answers: Array<[string, boolean]> = [];
+    session.onEvent((event) => {
+      if (event.type === 'done' || event.turnScope === 'background') {
+        answers.push([event.turnScope ?? event.type, session.holdEventStream(Promise.resolve(followUps))]);
+      }
+    });
+
+    expect(session.holdEventStream(Promise.resolve(followUps))).toBe(false);
+    await session.send('draw it');
+    await h.emit({ type: 'text', turnScope: 'background', data: { text: 'late child' } });
+    await h.emit({ type: 'done', data: {} });
+    await flush();
+
+    expect(answers).toEqual([['background', false], ['done', false]]);
+    await session.close();
+  });
+});
+
+// Removal regression (unit): exercise Session's real send/steer boundary.
+// The deleted bridge suite also contained Host grant and turn-race coverage;
+// those contracts still apply without image conversion and must survive here.
+describe('Session native attachments and Host dispatch grants', () => {
+  function harness() {
+    const h = createControllableHandle({ agentKind: 'claude-code' });
+    const session = new Session({
+      id: 'native-image', agentKind: 'claude-code', workDir: path.join('workspace', 'repo'),
+      handle: h.handle, capabilities: { sameTurnSteer: { supported: true } } as never,
+      logger: createLogger() as never,
+    });
+    return { ...h, session };
+  }
+
+  it.each(['send', 'steer'] as const)('passes original image blocks and Host approval evidence through %s', async (method) => {
+    const h = harness();
+    h.setTurnRunning(method === 'steer');
+    const dispatch = vi.spyOn(h.handle, method);
+    const message: UserMessage = { type: 'user', content: [
+      { type: 'text', text: 'What is in this image?' },
+      { type: 'image', path: path.join('fixture', 'image.png'), managedUrl: `cindy-media://blobs/${'a'.repeat(64)}.png` },
+    ] };
+    try {
+      await h.session[method](message, {
+        [AUTO_REVIEW_SOURCE_CONTENT]: 'original request',
+        [AUTO_REVIEW_USER_INTENT]: 'read only',
+      });
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(dispatch.mock.calls[0][0]).toEqual(method === 'steer'
+        ? { ...message, content: [...message.content, { type: 'text', text: expect.stringContaining('(Steer note:') }] }
+        : message);
+      expect(dispatch.mock.calls[0][1]).toMatchObject({
+        [AUTO_REVIEW_SOURCE_CONTENT]: 'original request',
+        [AUTO_REVIEW_USER_INTENT]: 'read only',
+      });
+      expect(dispatch.mock.calls[0][1]?.[MAIN_OWNED_SEND_CONTEXT]).toBeUndefined();
+    } finally {
+      await h.session.close();
+    }
+  });
+
+  it('runs the Host steer grant without exposing it to the provider', async () => {
+    const h = harness();
+    h.setTurnRunning(true);
+    const steer = vi.spyOn(h.handle, 'steer');
+    const grant = vi.fn(async () => {});
+    try {
+      await h.session.steer('App-authored text', { beforeProviderStart: grant, messageUuid: 'app-input' });
+      expect(grant).toHaveBeenCalledOnce();
+      expect(steer).toHaveBeenCalledWith(
+        { type: 'user', content: expect.stringContaining('App-authored text\n\n---\n(Steer note:') },
+        expect.objectContaining({ messageUuid: 'app-input', [AUTO_REVIEW_SOURCE_CONTENT]: 'App-authored text' }),
+      );
+      expect(steer.mock.calls[0][1]).not.toHaveProperty('beforeProviderStart');
+    } finally {
+      await h.session.close();
+    }
+  });
+
+  it.each(['ended', 'replaced', 'closed', 'revoked'] as const)('rejects a steer whose grant becomes %s', async (change) => {
+    const h = harness();
+    h.setTurnRunning(true);
+    const steer = vi.spyOn(h.handle, 'steer');
+    const generation = vi.spyOn(h.session, 'getTurnGeneration').mockReturnValue(1);
+    try {
+      await expect(h.session.steer('App-authored text', {
+        beforeProviderStart: async () => {
+          await Promise.resolve();
+          if (change === 'ended') h.setTurnRunning(false);
+          else if (change === 'replaced') generation.mockReturnValue(2);
+          else if (change === 'revoked') throw new Error('MCP_APP_CARD_UNAVAILABLE');
+          else await h.session.close();
+        },
+      })).rejects.toThrow(change === 'closed' ? 'closed' : change === 'revoked' ? 'MCP_APP_CARD_UNAVAILABLE' : 'has no active turn to steer');
+      expect(steer).not.toHaveBeenCalled();
+    } finally {
+      generation.mockRestore();
+      await h.session.close();
+    }
+  });
+});
+
+// Project grants must be refreshed before provider dispatch, never while another turn is running.
+describe("Host per-turn settings refresh", () => {
+  it("refreshes each accepted turn, skips concurrent sends and releases failed reservations", async () => {
+    const h = createControllableHandle();
+    const send = vi.spyOn(h.handle, "send");
+    const prepare = vi.fn(async () => {});
+    const session = makeSession(h.handle, "codex", prepare);
+    try {
+      prepare.mockRejectedValueOnce(new Error("Account changed"));
+      await expect(session.send("blocked")).rejects.toThrow("Account changed");
+      expect(send).not.toHaveBeenCalled();
+      await session.send("first");
+      expect(prepare).toHaveBeenCalledTimes(2);
+      await expect(session.send("concurrent")).rejects.toThrow();
+      expect(prepare).toHaveBeenCalledTimes(2);
+      await h.emit({ type: "done", data: {} } as AgentEvent);
+      await session.send("next");
+      expect(prepare).toHaveBeenCalledTimes(3);
+      expect(prepare).toHaveBeenLastCalledWith(session, expect.any(AbortSignal));
+    } finally {
+      await session.close();
+    }
+  });
+
+  // Regression: a resumed/fresh Session (turnGeneration 0 -> 1) awaiting onAccepted
+  // must fence unsolicited idle/done/error terminals (including multi-event bursts
+  // across event-loop iterations) instead of promoting waitStartGeneration 0 to 1.
+  // Unit tier: in-memory controllable handle, no real SDK or timers.
+  it("fences unsolicited startup terminals arriving while the first send awaits onAccepted", async () => {
+    const h = createControllableHandle();
+    const session = makeSession(h.handle, "claude-code");
+    const seen: AgentEvent[] = [];
+    const terminals: number[] = [];
+    session.onEvent((event) => seen.push({ ...event }));
+    session.setTurnLifecycleObserver({
+      beforeProviderStart() {},
+      onUndispatched() {},
+      onTerminal({ turnGeneration }) {
+        terminals.push(turnGeneration);
+      },
+    });
+    let releaseAccepted!: () => void;
+    const acceptedGate = new Promise<void>((resolve) => {
+      releaseAccepted = resolve;
+    });
+
+    try {
+      const sending = session.send("scheduled prompt", {
+        origin: SCHED_ORIGIN,
+        onAccepted: () => acceptedGate,
+      });
+      await vi.waitFor(() => expect(session.getTurnGeneration()).toBe(1));
+
+      // Emit session_id + idle status + done while onAccepted is still blocked,
+      // exercising both the initial wait (generation 0) and subsequent loop iterations.
+      await h.emit({ type: "session_id", data: "sdk-resumed-1", source: "claude-code" });
+      await h.emit({ type: "status", data: { status: "Done", isRunning: false }, source: "claude-code" });
+      await h.emit({ type: "done", data: {}, source: "claude-code" });
+
+      expect(seen.some((event) => event.type === "done")).toBe(false);
+      expect(
+        seen.some(
+          (event) =>
+            event.type === "status" &&
+            (event.data as { isRunning?: unknown } | undefined)?.isRunning === false,
+        ),
+      ).toBe(false);
+      const sidEvent = seen.find((event) => event.type === "session_id");
+      expect(sidEvent?.sessionTurnGeneration).toBe(0);
+      expect(sidEvent?.turnOrigin).toBeUndefined();
+      expect(terminals).toEqual([]);
+      expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: "none" });
+
+      releaseAccepted();
+      await expect(sending).resolves.toEqual({ accepted: true });
+
+      // Real turn after handle.send() completes with generation 1 and its origin intact.
+      await h.emit({ type: "text", data: { text: "real reply", isFinal: false }, source: "claude-code" });
+      await h.emit({ type: "done", data: {}, source: "claude-code" });
+
+      const reply = seen.find((event) => event.type === "text");
+      const done = seen.find((event) => event.type === "done");
+      expect(reply?.sessionTurnGeneration).toBe(1);
+      expect(reply?.turnOrigin).toEqual(SCHED_ORIGIN);
+      expect(done?.sessionTurnGeneration).toBe(1);
+      expect(done?.turnOrigin).toEqual(SCHED_ORIGIN);
+      expect(terminals).toEqual([1]);
+      expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: "done", generation: 1 });
+    } finally {
+      await session.close();
+    }
+  });
+
+  // Regression: an unsettled prior turn's real terminal arriving while the next
+  // send is only reserved (`accepting`, not yet dispatching) must still settle
+  // on the prior generation, fence any duplicate tail, and let the next turn
+  // adopt its own generation once dispatched.
+  // Unit tier: in-memory controllable handle, no real SDK or timers.
+  it("settles an unsettled prior turn during pre-dispatch reservation without polluting the next turn", async () => {
+    const h = createControllableHandle();
+    const session = makeSession(h.handle, "claude-code");
+    const seen: AgentEvent[] = [];
+    const terminals: Array<{ turnGeneration: number; isCurrentGeneration: boolean }> = [];
+    session.onEvent((event) => seen.push({ ...event }));
+    session.setTurnLifecycleObserver({
+      beforeProviderStart() {},
+      onUndispatched() {},
+      onTerminal({ turnGeneration, isCurrentGeneration }) {
+        terminals.push({ turnGeneration, isCurrentGeneration });
+      },
+    });
+    let releaseAccepted!: () => void;
+    const acceptedGate = new Promise<void>((resolve) => {
+      releaseAccepted = resolve;
+    });
+
+    try {
+      await expect(session.send("first")).resolves.toEqual({ accepted: true });
+      h.setTurnRunning(false);
+
+      const secondSend = session.send("second", {
+        origin: SCHED_ORIGIN,
+        onAccepted: () => acceptedGate,
+      });
+      await vi.waitFor(() => expect(session.getTurnGeneration()).toBe(2));
+
+      // Turn 1's real terminal arrives while Turn 2 is still in `accepting`.
+      await h.emit({ type: "done", data: { turn: 1 }, source: "claude-code" });
+      // A duplicate stray tail during the same `accepting` window must be fenced.
+      await h.emit({ type: "done", data: { turn: "dup" }, source: "claude-code" });
+
+      const priorDones = seen.filter((event) => event.type === "done");
+      expect(priorDones).toHaveLength(1);
+      expect(priorDones[0]?.sessionTurnGeneration).toBe(1);
+      expect(priorDones[0]?.turnOrigin).toBeUndefined();
+      expect(terminals).toEqual([{ turnGeneration: 1, isCurrentGeneration: false }]);
+      expect(session.getObservedCurrentTurnTerminal()).toEqual({ kind: "none" });
+
+      releaseAccepted();
+      await expect(secondSend).resolves.toEqual({ accepted: true });
+
+      // Result-only Turn 2 still adopts generation 2 and carries its own origin.
+      await h.emit({ type: "done", data: { turn: 2 }, source: "claude-code" });
+
+      const allDones = seen.filter((event) => event.type === "done");
+      expect(allDones).toHaveLength(2);
+      expect(allDones[1]?.sessionTurnGeneration).toBe(2);
+      expect(allDones[1]?.turnOrigin).toEqual(SCHED_ORIGIN);
+      expect(terminals).toEqual([
+        { turnGeneration: 1, isCurrentGeneration: false },
+        { turnGeneration: 2, isCurrentGeneration: true },
+      ]);
+      expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: "done", generation: 2 });
+    } finally {
+      await session.close();
+    }
   });
 });

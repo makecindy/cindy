@@ -89,6 +89,29 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 afterEach(() => vi.useRealTimers());
+it('starts an explicitly selected realtime call without requiring any TTS model', async () => {
+  const ttsModels = vi.fn().mockRejectedValue(new Error('TTS catalog unavailable'));
+  window.electronAPI.voiceConversation.models = ttsModels;
+  const realtimeSelection = { mode: 'realtime' as const, providerId: 'openai', agent: 'codex' as const,
+    modelId: 'gpt-realtime-2', protocol: 'openai-realtime' as const, voice: 'marin' };
+  vi.mocked(window.electronAPI.voiceConversation.preference).mockResolvedValue({ selection: null, customized: false, realtimeSelection });
+  window.electronAPI.voiceConversation.realtimeModels = async () => [{ ...realtimeSelection, id: realtimeSelection.modelId, name: 'Realtime', providerName: 'OpenAI API', protocolLocked: true }];
+  render(panel());
+  await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining(realtimeSelection)));
+  expect(audio.start).toHaveBeenCalledOnce();
+  expect(configure).not.toHaveBeenCalled();
+  expect(ttsModels).not.toHaveBeenCalled();
+});
+it('opens configuration when a saved realtime connection is unavailable without falling back to TTS', async () => {
+  vi.mocked(window.electronAPI.voiceConversation.preference).mockResolvedValue({ selection: { modelId: 'tts', voice: 'alloy' }, customized: false,
+    realtimeSelection: { mode: 'realtime', providerId: 'missing', agent: 'codex', modelId: 'gpt-realtime-2', protocol: 'openai-realtime', voice: 'marin' } });
+  models = [{ id: 'tts', name: 'Speech', protocol: 'openai' }];
+  window.electronAPI.voiceConversation.realtimeModels = async () => [];
+  render(panel());
+  await waitFor(() => expect(configure).toHaveBeenCalledOnce());
+  expect(start).not.toHaveBeenCalled();
+  expect(audio.start).not.toHaveBeenCalled();
+});
 const configure = vi.fn();
 const close = vi.fn();
 const panel = (blocked = false, taskBusy = false, open = true, taskFailure?: VoiceTaskFailure) => (
@@ -481,16 +504,20 @@ it('starts once under StrictMode and keeps end and settings actions separate fro
   render(<StrictMode>{panel()}</StrictMode>);
   await waitFor(() => expect(audio.start).toHaveBeenCalledOnce());
   expect(start).toHaveBeenCalledOnce();
+  // Settings stays hidden until the card is expanded, and opening it closes the disclosure.
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.openSettings' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
   fireEvent.click(await screen.findByRole('button', { name: 'bots.voiceMode.openSettings' }));
   expect(configure).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.end' }));
   expect(close).toHaveBeenCalledOnce();
 });
 
-// Real panel/controller: the disclosure owns both saved turns and current ASR,
-// and opening accepted work is navigation only, never another send or hangup.
-it('merges the live draft into the call record and opens accepted work without ending capture', async () => {
+// Real panel/controller: the collapsed bar shows a single-line live preview of
+// current speech, and expanding moves the full transcript (including live draft
+// and accepted task links) into the disclosure without duplicating the text.
+it('shows single-line live speech on the bar, expands without duplication, and opens accepted work without ending capture', async () => {
   models = [{ id: 'tts', name: 'Speech', defaultVoice: 'alloy' }];
   const openTask = vi.fn();
   const callChanged = vi.fn();
@@ -499,12 +526,22 @@ it('merges the live draft into the call record and opens accepted work without e
   act(() => inputEvent({
     callId: 'call', event: { type: 'call-record', record: {
       version: 1, callId: 'call', startedAt: 1000,
-      turns: [{ id: 'u1', role: 'user', text: '在后台整理计划', complete: true, createdAt: 1100 }],
+      turns: [
+        { id: 'u1', role: 'user', text: '在后台整理计划', complete: true, createdAt: 1100 },
+        { id: 'a1', role: 'assistant', text: '好的，我这就开始整理。', complete: true, createdAt: 1150 },
+      ],
       handoffs: [{ id: 'voice-task:call:u1', inputId: 'u1', text: '在后台整理计划', state: 'accepted' }],
     } },
   }));
+  // Latest AI turn appears inline on the collapsed card.
+  expect(
+    screen.getByText('好的，我这就开始整理。').closest('[data-voice-call-live-preview="assistant"]'),
+  ).toBeTruthy();
+  // In-flight user draft takes priority on the single-line preview.
   act(() => inputEvent({ callId: 'call', event: { type: 'draft', text: '还有一个想法' } }));
-  expect(screen.queryByText('还有一个想法')).toBeNull();
+  expect(
+    screen.getByText('还有一个想法').closest('[data-voice-call-live-preview="user"]'),
+  ).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
   expect(screen.getByText('还有一个想法').closest('[data-voice-call-transcript]')).toBeTruthy();
   expect(screen.getByText('在后台整理计划').closest('[data-voice-call-transcript]')).toBeTruthy();
@@ -556,6 +593,22 @@ it('hides only the active call card and restores one folded record after End', a
 
 // Empty calls used to leave both a placeholder card and a standalone timestamp.
 // Filter before the real timeline grouping while retaining the saved source rows.
+it('shows send failure only on the user input, including in older interrupted call records', () => {
+  const record: VoiceCallRecord = {
+    version: 1, callId: 'interrupted', startedAt: 1000, handoffs: [],
+    turns: [
+      { id: 'a', role: 'assistant', text: 'Partial reply', createdAt: 1100, complete: true, failed: true },
+      { id: 'u', role: 'user', text: 'Unsent input', createdAt: 1200, complete: true, failed: true },
+    ],
+  };
+  const view = render(<VoiceCallTranscript record={record} live />);
+  for (const live of [true, false]) {
+    view.rerender(<VoiceCallTranscript record={record} live={live} />);
+    expect(screen.getByText('Partial reply')).toBeTruthy();
+    expect(screen.getByText('bots.voiceMode.callSendFailed').closest('[data-role]')?.getAttribute('data-role')).toBe('user');
+  }
+});
+
 it('shows the speaking prompt only in a live call and never renders a direct empty history card', () => {
   const record: VoiceCallRecord = {
     version: 1, callId: 'empty', startedAt: 1000, endedAt: 8241, turns: [], handoffs: [],
@@ -684,7 +737,7 @@ it('keeps a load failure visible and retries without silently switching provider
   await screen.findByText('bots.voiceMode.preferenceError');
   expect(start).not.toHaveBeenCalled();
   expect(configure).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.resume' }));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.reconnect' }));
   await waitFor(() => expect(audio.start).toHaveBeenCalledOnce());
 });
 
@@ -753,7 +806,9 @@ it('keeps Send secondary and preserves the draft inside the disclosure when mute
       screen.getByRole('button', { name: 'bots.voiceMode.unmute' }).hasAttribute('disabled'),
     ).toBe(false),
   );
-  expect(screen.queryByText('unfinished thought')).toBeNull();
+  expect(
+    screen.getByText('unfinished thought').closest('[data-voice-call-live-preview="user"]'),
+  ).toBeTruthy();
   expect(screen.getByRole('button', { name: 'bots.voiceMode.send' })).toBeTruthy();
   expect(window.electronAPI.voiceConversation.end).not.toHaveBeenCalled();
 
@@ -762,13 +817,17 @@ it('keeps Send secondary and preserves the draft inside the disclosure when mute
   // had no disclosure. Minimal input: one draft, then mute + expand/Escape.
   // Unit/jsdom, existing real controller with only audio/API boundaries faked.
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
-  expect(screen.getByText('unfinished thought')).toBeTruthy();
+  expect(screen.getByText('unfinished thought').closest('[data-voice-call-transcript]')).toBeTruthy();
+  expect(screen.getAllByText('unfinished thought')).toHaveLength(1);
   const disclosure = screen.getByRole('button', { name: 'bots.voiceMode.hideDetails' });
   expect(disclosure.getAttribute('aria-expanded')).toBe('true');
   fireEvent.keyDown(disclosure, { key: 'Escape' });
-  // The draft has one home. Collapse keeps it only for its exit animation;
-  // reopening restores it without recreating capture or changing mute.
-  await waitFor(() => expect(screen.queryByText('unfinished thought')).toBeNull());
+  // Collapsing dismisses the disclosure and restores the single-line preview
+  // without recreating capture or changing mute.
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(
+    screen.getByText('unfinished thought').closest('[data-voice-call-live-preview="user"]'),
+  ).toBeTruthy();
   expect(document.activeElement).toBe(
     screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }),
   );
@@ -799,4 +858,24 @@ it('offers unmute again after capture fails without replacing the call with a fu
   );
   expect(screen.queryByRole('button', { name: 'bots.voiceMode.resume' })).toBeNull();
   expect(window.electronAPI.voiceConversation.end).not.toHaveBeenCalled();
+});
+
+it('uses explicit assistantLabel (e.g. Cindy) on ordinary task voice transcripts and falls back to companion key', () => {
+  const record: VoiceCallRecord = {
+    version: 1,
+    callId: 'session-call',
+    startedAt: 1000,
+    endedAt: 5000,
+    turns: [
+      { id: 'u1', role: 'user', text: 'Check tests', complete: true, createdAt: 1100 },
+      { id: 'a1', role: 'assistant', text: 'All green.', complete: true, createdAt: 1200 },
+    ],
+    handoffs: [],
+  };
+  const view = render(<VoiceCallTranscript record={record} assistantLabel="Cindy" />);
+  expect(screen.getByText('Cindy')).toBeTruthy();
+  expect(screen.queryByText('bots.voiceMode.companion')).toBeNull();
+
+  view.rerender(<VoiceCallTranscript record={record} />);
+  expect(screen.getByText('bots.voiceMode.companion')).toBeTruthy();
 });

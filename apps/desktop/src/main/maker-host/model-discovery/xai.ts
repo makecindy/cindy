@@ -9,8 +9,8 @@ export { parseXaiAccountModels } from './xai-models.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { createLogger, type Logger } from '../../logger.js';
 import { setXaiDiscoveredModels, type XaiDiscoveredModel } from '../active-catalog.js';
-import { getGrokAccessToken, hasGrokOAuthLogin, peekGrokAccessToken } from '../grok-oauth-login.js';
-import { outboundFetch } from '../outbound-fetch.js';
+import { getGrokAccessToken, hasGrokOAuthLogin, peekGrokAccessToken } from '../grok-oauth-login.desktop.js';
+import { outboundFetch } from '../outbound-fetch.desktop.js';
 import { invalidateXaiBridgeAuth } from '../xai-auth-invalidation-host.js';
 import type {
   XaiBridgeAuthFailure,
@@ -18,10 +18,19 @@ import type {
 } from '../xai-bridge-auth-invalidation.js';
 import type { AuthoritativeAccountModelSnapshot } from './connection-source.js';
 import { getNativeProviderAuthSource } from '../nativeProviderAuthBinding.js';
+import {
+  XAI_ACCOUNT_USER_URL,
+  XAI_ACCOUNT_MODELS_URL,
+  XAI_GROK_CLIENT_VERSION,
+  buildXaiCliProxyHeaders,
+} from './xaiHeaders.js';
 
-export const XAI_ACCOUNT_USER_URL = 'https://cli-chat-proxy.grok.com/v1/user?include=subscription';
-export const XAI_ACCOUNT_MODELS_URL = 'https://cli-chat-proxy.grok.com/v1/models';
-export const XAI_GROK_CLIENT_VERSION = '1.0.3';
+export {
+  XAI_ACCOUNT_USER_URL,
+  XAI_ACCOUNT_MODELS_URL,
+  XAI_GROK_CLIENT_VERSION,
+  buildXaiCliProxyHeaders,
+};
 
 function stringField(record: Record<string, unknown>, ...keys: string[]): string | undefined {
   for (const key of keys) {
@@ -170,21 +179,6 @@ async function fetchJson(
   } catch {
     throw new Error(`xAI account model discovery ${stage} returned invalid JSON`);
   }
-}
-
-/** SuperGrok cli-chat-proxy 共用请求头。用量查询与模型发现走同一套。 */
-export function buildXaiCliProxyHeaders(
-  accessToken: string,
-  extras?: { userId?: string },
-): Record<string, string> {
-  return {
-    Authorization: `Bearer ${accessToken}`,
-    Accept: 'application/json',
-    'X-XAI-Token-Auth': 'xai-grok-cli',
-    'x-grok-client-version': XAI_GROK_CLIENT_VERSION,
-    'x-grok-client-mode': 'interactive',
-    ...(extras?.userId ? { 'x-userid': extras.userId } : {}),
-  };
 }
 
 function baseHeaders(accessToken: string): Record<string, string> {

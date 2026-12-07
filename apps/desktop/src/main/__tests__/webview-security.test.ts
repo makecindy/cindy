@@ -18,14 +18,21 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { BrowserWindow, Session, WebContents } from 'electron';
+import { RSB_POPUP_SWIPE_ENABLE_CHANNEL } from '../../shared/navigationGestures';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const nativeSurfaceMocks = vi.hoisted(() => ({
   create: vi.fn(() => 'surface-oauth'),
   attribute: vi.fn(),
 }));
+
+// Native capture's focus/frame/lifecycle contract has its own injected tests.
+vi.mock('../nativeTrackpad', () => ({ installNativeTrackpad: vi.fn() }));
 
 vi.mock('../rsb-browser-bridge/native-popup-surfaces', () => ({
   createRsbNativePopupSurface: nativeSurfaceMocks.create,
@@ -37,10 +44,17 @@ import {
   LOGIN_CAPTCHA_CANCEL_HASH,
   LOGIN_CAPTCHA_PARTITION,
 } from '../../shared/webviewPartition';
-import { getEffectiveAppShortcuts, type AppShortcutId } from '../../shared/appShortcuts';
+import { getEffectiveAppShortcuts } from '../../shared/appShortcuts';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
 import * as appSessionState from '../appSessionState';
+import * as appShortcuts from '../app-shortcuts/index';
+import { AppShortcutStore } from '../app-shortcuts/AppShortcutStore';
+import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore';
 import { resolveGhostMediaHandoverTarget } from '../cindy-brain/ghostMediaHandoverTargetTracker';
+import {
+  appendGhostPanelSlotToken,
+  GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM,
+} from '../../shared/pluginIdentity';
 import {
   BLANK_POPUP_WINDOW_WEB_PREFERENCES,
   DEFERRED_POPUP_ROUTE_TIMEOUT_MS,
@@ -49,10 +63,12 @@ import {
   setRsbPopupHostResolver,
   setRsbPopupOpenerReportSubscriber,
   RSB_BROWSER_POPUP_CHANNEL,
+  RSB_BROWSER_COMMAND_CHANNEL,
   applyGhostWebviewHardening,
   applyLoginCaptchaWebviewHardening,
   applyWebviewHardening,
   authorizeGhostWebviewAttach,
+  extractGhostPanelSlotAttachMeta,
   hardenLoginCaptchaSession,
   installGhostGuestNavigationHandlers,
   installGhostMediaHandoverSource,
@@ -266,6 +282,114 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
   }
 
   it.each([
+    ['darwin', true],
+    ['win32', false],
+  ] as const)('forwards the existing terminal override instead of the palette default on %s', (platform, meta) => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-shortcuts-'));
+    const filePath = join(directory, 'app-shortcuts.v1.json');
+    const store = new AppShortcutStore({ platform, getFilePath: () => filePath });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    try {
+      writeFileSync(filePath, JSON.stringify({
+        version: 1,
+        overrides: {
+          'open-terminal': { code: 'KeyK', meta, ctrl: !meta, alt: false, shift: false },
+        },
+      }));
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const event = { preventDefault: vi.fn() };
+
+      guest.emit('before-input-event', event, {
+        type: 'keyDown', code: 'KeyK', meta, control: !meta, alt: false, shift: false,
+      });
+
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: 'open-terminal',
+      });
+    } finally {
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  // #15778, unit. Real guest before-input listener and persisted Windows
+  // overrides. Only an effective binding may consume the guest's key.
+  it('forwards only currently bound Buddy keys from a Windows guest outside recording', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-buddy-'));
+    const store = new AppShortcutStore({ platform: 'win32', getFilePath: () => join(directory, 'keys.json') });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    const recording = vi.spyOn(appShortcuts, 'isAppShortcutRecordingActive').mockReturnValue(false);
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const emit = (code: string) => {
+        const event = { preventDefault: vi.fn() };
+        guest.emit('before-input-event', event, {
+          type: 'rawKeyDown', code, meta: false, control: true, alt: true, shift: false,
+        });
+        return event.preventDefault.mock.calls.length;
+      };
+      const buddy = 'open-companion:synthetic';
+      expect(store.setOverride(buddy, { code: 'KeyJ', meta: false, ctrl: true, alt: true, shift: false })).toBeNull();
+      expect(emit('KeyL')).toBe(0);
+      recording.mockReturnValue(true);
+      expect(emit('KeyJ')).toBe(0);
+      recording.mockReturnValue(false);
+      expect(emit('KeyJ')).toBe(1);
+      store.clearOverride(buddy);
+      expect(emit('KeyJ')).toBe(0);
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: buddy,
+      });
+    } finally {
+      storeSpy.mockRestore();
+      recording.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a dictation key with voice input and restores the palette after clearing it', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-shortcuts-'));
+    const store = new AppShortcutStore({
+      platform: 'darwin',
+      getFilePath: () => join(directory, 'app-shortcuts.v1.json'),
+    });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    const voiceSpy = vi.spyOn(voiceInputDataStore, 'getLoadedShortcut').mockReturnValue({
+      code: 'KeyK', key: 'k',
+      modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false },
+    });
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const event = { preventDefault: vi.fn() };
+      const input = {
+        type: 'keyDown', code: 'KeyK', meta: true, control: false, alt: false, shift: false,
+      };
+
+      guest.emit('before-input-event', event, input);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(host.send).not.toHaveBeenCalled();
+
+      voiceSpy.mockReturnValue(null);
+      guest.emit('before-input-event', event, input);
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: 'command-palette',
+      });
+    } finally {
+      voiceSpy.mockRestore();
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
     ['direct URL', 'https://accounts.example.com/oauth'],
     ['about:blank', 'about:blank'],
   ])('adopts Electron pre-created WebContents for %s', (_label, url) => {
@@ -293,6 +417,9 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
 
     const returned = response.createWindow({ webContents: popup as never });
     expect(returned).toBe(popup);
+    popup.emit('dom-ready');
+    expect(popup.send).toHaveBeenCalledWith(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
+    expect(opener.send).not.toHaveBeenCalledWith(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
     expect(nativeSurfaceMocks.create).toHaveBeenCalledWith(host, popup);
     // Nested popup handler is installed on the adopted child too.
     expect(popup.setWindowOpenHandler).toHaveBeenCalledOnce();
@@ -302,6 +429,63 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
       nativePopupSurfaceId: 'surface-oauth',
     });
     expect(popup.close).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：installBrowserGuestHandlers 的 createWindow 回调；即使 Electron 没给 child WebContents，目标链接仍作为 RSB 标签投递、回调不抛错且 opener 保持打开。
+  // - Bug／规则依据：#7910；Electron 从链接触发的新窗口路径允许 createWindow 收到缺省 guest。
+  // - 现有覆盖缺口：已有测试只传入 Electron 预创建的 popup WebContents。
+  // - 最小失败输入：HTTP(S) window-open 回调后调用 createWindow({})。
+  // - tier：unit；通过生产回调和内存 WebContents fake 观察 host IPC。
+  it('routes to a tab when Electron calls createWindow without popup WebContents', () => {
+    const host = makeContents(1);
+    const opener = makeContents(42);
+    installBrowserGuestHandlers(host as never, opener as never);
+
+    const response = opener.getOpenHandler()!({
+      url: 'https://x.com/i/jf/onboarding/web?mode=login',
+      disposition: 'foreground-tab',
+    }) as {
+      action: string;
+      createWindow: (options: { webContents?: WebContents }) => WebContents;
+    };
+
+    expect(response.action).toBe('allow');
+    expect(response.createWindow({})).toBe(opener);
+    expect(opener.close).not.toHaveBeenCalled();
+    expect(nativeSurfaceMocks.create).not.toHaveBeenCalled();
+    expect(host.send).toHaveBeenCalledWith(RSB_BROWSER_POPUP_CHANNEL, {
+      url: 'https://x.com/i/jf/onboarding/web?mode=login',
+      disposition: 'foreground-tab',
+    });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：验证同一 createWindow 回调对 about:blank 不抛异常、不创建 native surface，也不向 renderer 投递空白标签。
+  // - Bug／规则依据：#7910；缺少 Electron child WebContents 时，主进程不能因允许的初始空白页退出。
+  // - 现有覆盖缺口：HTTP(S) 缺省 guest 已覆盖；about:blank 分支仍需验证不会被误路由。
+  // - 最小失败输入：about:blank window-open 回调后调用 createWindow({})。
+  // - tier：unit；通过生产回调与内存 WebContents fake 观察 host IPC 和 native surface。
+  it('does not route about:blank when Electron omits popup WebContents', () => {
+    const host = makeContents(1);
+    const opener = makeContents(42);
+    installBrowserGuestHandlers(host as never, opener as never);
+
+    const response = opener.getOpenHandler()!({
+      url: 'about:blank',
+      disposition: 'foreground-tab',
+    }) as {
+      action: string;
+      createWindow: (options: { webContents?: WebContents }) => WebContents;
+    };
+
+    expect(response.action).toBe('allow');
+    expect(response.createWindow({})).toBe(opener);
+    expect(nativeSurfaceMocks.create).not.toHaveBeenCalled();
+    expect(host.send).not.toHaveBeenCalledWith(
+      RSB_BROWSER_POPUP_CHANNEL,
+      expect.anything(),
+    );
   });
 });
 
@@ -427,6 +611,45 @@ describe('applyGhostWebviewHardening(意识面板 webview)', () => {
       }) as never),
     ).toBeNull();
     expect(params.partition).toBe('cindy-ghost-same-ghost');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果:extractGhostPanelSlotAttachMeta(will-attach-webview 阶段入口);
+  //   可观察的是带单活许可 token 的 cindy-ghost:// URL 被提取 token 并就地剥离出 params.src
+  //   (guest 不可见),未申请许可的豁免视图返回 slotToken: undefined 且原样保留 src。
+  // - Bug / 规则依据:makecindy/cindy#14942(PR #14958 review P2:同文件 mainView.multiple 豁免
+  //   guest 不得冒充面板许可的 guest)。
+  // - 现有覆盖缺口:此前 will-attach-webview 只按 URL 推导 scope,不剥离也不校验 lease token。
+  // - 最小失败输入:带/不带 __cindy_panel_slot_token 的 cindy-ghost:// params.src 与空/超长 token。
+  // - tier:unit(纯函数直接验证 params 变更与返回值)。
+  it('extracts and strips the internal lease token from ghost params.src while leaving exempt views untokened', () => {
+    const leasedParams: Record<string, string> = {
+      src: appendGhostPanelSlotToken('cindy-ghost://mivo/panel.html?session=s-1', 'gp-42'),
+    };
+    expect(extractGhostPanelSlotAttachMeta(leasedParams)).toEqual({
+      scope: 'task:s-1',
+      slotToken: 'gp-42',
+    });
+    expect(leasedParams.src).toBe('cindy-ghost://mivo/panel.html?session=s-1');
+    expect(leasedParams.src).not.toContain(GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM);
+
+    const exemptParams: Record<string, string> = {
+      src: 'cindy-ghost://mivo/panel.html',
+    };
+    expect(extractGhostPanelSlotAttachMeta(exemptParams)).toEqual({
+      scope: 'view:panel.html',
+      slotToken: undefined,
+    });
+    expect(exemptParams.src).toBe('cindy-ghost://mivo/panel.html');
+
+    const emptyTokenParams: Record<string, string> = {
+      src: `cindy-ghost://mivo/panel.html?${GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM}=`,
+    };
+    expect(extractGhostPanelSlotAttachMeta(emptyTokenParams)).toEqual({
+      scope: 'view:panel.html',
+      slotToken: undefined,
+    });
+    expect(emptyTokenParams.src).toBe('cindy-ghost://mivo/panel.html');
   });
 });
 
@@ -1234,10 +1457,7 @@ describe('installDeferredPopupRouter', () => {
 describe('resolveGuestShortcutAction', () => {
   // 用 registry 的真实平台默认组合驱动断言 —— 保证「按键 → 动作」映射与
   // app-shortcuts 单一事实来源不漂移。
-  const combosFor = (platform: string) => {
-    const effective = getEffectiveAppShortcuts({}, platform);
-    return (id: AppShortcutId) => effective.get(id) ?? [];
-  };
+  const combosFor = (platform: string) => getEffectiveAppShortcuts({}, platform);
   const key = (
     code: string,
     mods: Partial<{ meta: boolean; control: boolean; alt: boolean; shift: boolean }> = {},
@@ -1365,9 +1585,34 @@ describe('resolveGuestShortcutAction', () => {
     expect(
       resolveGuestShortcutAction(
         key('KeyW', { control: true }),
-        (id) => effective.get(id) ?? [],
+        effective,
       ),
     ).toEqual({ kind: 'command', command: 'close-tab' });
+  });
+
+  it('forwards high-frequency app shortcuts from guest webview while keeping browser/close-tab priority', () => {
+    const macCombos = combosFor('darwin');
+    expect(resolveGuestShortcutAction(key('KeyK', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'command-palette',
+    });
+    expect(resolveGuestShortcutAction(key('KeyE', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'archive-or-complete-task',
+    });
+    expect(resolveGuestShortcutAction(key('Slash', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'shortcut-cheatsheet',
+    });
+    expect(resolveGuestShortcutAction(key('KeyB', { meta: true, shift: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'toggle-right-sidebar',
+    });
+    // close-tab-or-window stays higher priority than forwarded app shortcuts.
+    expect(resolveGuestShortcutAction(key('KeyW', { meta: true }), macCombos)).toEqual({
+      kind: 'command',
+      command: 'close-tab',
+    });
   });
 
   it('returns null for unrelated keys or wrong modifier state', () => {

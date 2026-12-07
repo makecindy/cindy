@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Session, MANUAL_ABORT_RECOVERY_GRACE_MS } from './session.js';
 import { createAsyncQueue } from './agents/shared/async-queue.js';
 import { createPiTranslateContext, translatePiEvent } from './agents/pi/translator.js';
-import { newCodexRuntimeState, translateItemNotification } from './agents/codex/translator.js';
+import { newCodexRuntimeState, translateItemNotification, translateOmittedItem } from './agents/codex/translator.js';
 import { AUTO_REVIEW_USER_INTENT, type AgentSessionHandle } from './agents/base-agent.js';
 import type { AgentEvent, InteractionDecision, InteractionResolver } from './types/events.js';
 import type { Logger } from './interfaces/logger.js';
@@ -77,6 +77,49 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     }
     expect(t.errors()).toHaveLength(1);
     expect(t.errors()[0]).toMatchObject({ data: { reason: 'tool_use_loop_detected' } });
+  });
+
+  // #15691: replay each engine's native MCP events through the translator and Session.
+  it.each([
+    { server: 'cindy_scheduler', rejected: true, stop: true },
+    { server: 'cindy_scheduler_test', rejected: true, stop: false },
+    { server: 'cindy_scheduler', rejected: false, stop: false },
+  ])('handles repeated $server receipts (rejected=$rejected)', async ({ server, rejected, stop }) => {
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+    const t = setup(agentKind, false, reviewer);
+    const pi = createPiTranslateContext(t.logger);
+    const codex = { rt: newCodexRuntimeState(), log: t.logger };
+    const input = rejected ? { name: 'schedule_get' } : { name: 'schedule_get', args: { id: 'job' } };
+    const text = JSON.stringify(rejected
+      ? { ok: false, errorCode: 'INVALID_ARGS', data: { tool: 'schedule_get', validation_errors: [{ path: ['id'] }] } }
+      : { ok: true, data: { state: 'running' } });
+    const result = { content: [{ type: 'text', text }] };
+    await t.session.send('Check the scheduled task.');
+    const count = stop ? 4 : 24;
+    for (let i = 1; i <= count; i++) {
+      const id = String(i);
+      await vi.advanceTimersByTimeAsync(3_000);
+      if (agentKind === 'pi') {
+        const call = { toolCallId: id, toolName: 'cindy_mcp_call_tool' };
+        translatePiEvent({ type: 'tool_execution_start', ...call,
+          args: { server, tool: 'call_tool', args: input } }, t.queue, pi);
+        translatePiEvent({ type: 'tool_execution_end', ...call, result, isError: rejected }, t.queue, pi);
+      } else {
+        const call = { type: 'mcpToolCall', id, server, tool: 'call_tool', arguments: input };
+        translateItemNotification('started', { threadId: 'parent', turnId: 'turn', item: { ...call, status: 'inProgress' } }, t.queue, codex);
+        translateItemNotification('completed', { threadId: 'parent', turnId: 'turn',
+          item: { ...call, status: rejected ? 'failed' : 'completed', result, error: null } }, t.queue, codex);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(reviewer).toHaveBeenCalledOnce();
+    expect(reviewer.mock.calls[0]![0]).toMatchObject({
+      verdict: { reason: 'consecutive', count: 4, toolName: `mcp:${server}:call_tool` },
+      evidence: Array(4).fill({ input, output: text, isError: rejected }),
+    });
+    expect(t.seen.filter(e => e.type === 'tool_result')).toHaveLength(count);
+    expect(t.handle.abort).toHaveBeenCalledTimes(stop ? 1 : 0);
+    if (stop) expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
   });
 
   it('does not interpret one parallel batch of distinct contract failures as retries', async () => {
@@ -391,6 +434,35 @@ it('does not count a Codex call repeated in a script burst, but still stops a mo
   expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
 });
 
+// #8412, unit: production translator -> Session -> monitor. Existing tests feed
+// real result text only. Thirty omitted completions must close their tools and
+// retain input-based review, without fabricating equal-output hard stops.
+it('keeps omitted Codex results out of equal-output loop detection', async () => {
+  const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
+  const t = setup('codex', false, reviewer);
+  const context = { rt: newCodexRuntimeState(), log: { info() {}, warn() {}, error() {}, debug() {} } };
+  await t.session.send('Process the changing results.');
+  for (let i = 0; i < 35; i++) {
+    await vi.advanceTimersByTimeAsync(3_000);
+    translateItemNotification('started', { threadId: 'parent', turnId: 'turn', item: {
+      type: 'commandExecution', id: `omitted-${i}`, command: 'read-next-result', cwd: '/repo',
+      status: 'inProgress', aggregatedOutput: '', exitCode: null,
+    } }, t.queue, context);
+    translateOmittedItem('completed', { threadId: 'parent', turnId: 'turn',
+      item: { id: `omitted-${i}`, type: 'commandExecution' } }, t.queue, context);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(t.seen.filter(event => event.type === 'tool_result')).toHaveLength(35);
+  expect(t.errors()).toEqual([]);
+  expect(t.handle.abort).not.toHaveBeenCalled();
+  expect(reviewer).toHaveBeenCalled();
+  expect(reviewer.mock.calls[0]![0].verdict.reason).toBe('pingpong');
+  // Lifecycle closure is still visible to graceful stop, independent of output evidence.
+  t.handle.requestGracefulStop = vi.fn(async () => {});
+  await expect(t.session.requestGracefulStop()).resolves.toMatchObject({ status: 'requested' });
+  expect(t.handle.requestGracefulStop).toHaveBeenCalledOnce();
+});
+
 it.each([false, true])('keeps translated Codex waits alive with agent states=%s', async (hasAgentStates) => {
   const t = setup('codex');
   const context = { rt: newCodexRuntimeState(), log: { info() {}, warn() {}, error() {}, debug() {} } };
@@ -414,7 +486,7 @@ it.each([false, true])('keeps translated Codex waits alive with agent states=%s'
   expect(t.seen.filter(e => e.type === 'tool_result')).toHaveLength(20);
   expect(t.seen.filter(e => e.type === 'tool_result_full').map(e => e.data)).toEqual(
     Array.from({ length: 20 }, (_, i) => ({
-      toolUseId: `wait-${i}`, fullText: hasAgentStates ? 'child: running' : 'completed', isError: false,
+      toolUseId: `wait-${i}`, fullText: hasAgentStates ? 'child: running' : '', isError: false,
     })),
   );
   await t.end();

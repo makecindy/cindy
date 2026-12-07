@@ -137,6 +137,17 @@ export function classifyToolContractError(
   return null;
 }
 
+/** Use the full scheduler registry receipt; the embedded schema may exceed evidence capture limits. */
+function isSchedulerArgumentRejection(output: string): boolean {
+  try {
+    const receipt = JSON.parse(output);
+    return receipt?.ok === false && receipt.errorCode === 'INVALID_ARGS'
+      && Array.isArray(receipt.data?.validation_errors) && receipt.data.validation_errors.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * TaskOutput 是 SDK 明确定义的等待/轮询工具。状态文本不变只代表任务仍在等待,
  * 不能作为模型死循环证据。它本身不进入指纹,但也不重置普通工具的轨迹,
@@ -250,6 +261,8 @@ export type ToolLoopGuardVerdict =
     toolName: string;
     /** 仅 reason='contract' 时存在:命中的契约错误类别。 */
     contractCategory?: ToolContractErrorCategory;
+    /** Consecutive identical errors rejected by the scheduler's argument validator. */
+    repeatedInvalidArgs?: true;
     /**
      * true = 证据已足以直接中断(最终上限、长只读轮转);false = 疑似,调用方
      * 可交给辅助模型复核后再决定。
@@ -418,7 +431,7 @@ export class ToolLoopGuard {
    */
   onToolResult(
     toolUseId: string,
-    output: string,
+    output: string | null,
     isError = false,
     toolResultBatchId?: string,
   ): ToolLoopGuardVerdict {
@@ -437,8 +450,18 @@ export class ToolLoopGuard {
         && finishedAt - this.lastOrdinaryFinishedAt >= this.pacedIntervalMs);
     this.lastOrdinaryStartedAt = Math.max(this.lastOrdinaryStartedAt ?? toolUse.startedAt, toolUse.startedAt);
     this.lastOrdinaryFinishedAt = finishedAt;
-    this.recordEvidence(toolUse, output, isError);
-    const fullFingerprint = fingerprintToolCall(toolUse.name, toolUse.input, output);
+    // null means the result body is unavailable, not an empty/identical result.
+    // Close the pending call and retain input-based review, but break every
+    // output-equality window; unknown output cannot bridge two known results.
+    this.recordEvidence(toolUse, output ?? '[Tool output omitted; contents unknown]', isError);
+    const fullFingerprint = output === null ? null : fingerprintToolCall(toolUse.name, toolUse.input, output);
+    if (output === null) {
+      this.lastFullFingerprint = null;
+      this.consecutiveStreak = 0;
+      this.streakResults = 0;
+      this.streakStartedAt = 0;
+      this.stableReadWindow = [];
+    }
     const callFingerprint = toolUse.callFingerprint ?? fingerprintToolCall(toolUse.name, toolUse.input, null);
     this.lastResultCallFingerprintValue = callFingerprint;
     const burstRepeat = toolUse.burstRepeat === true;
@@ -449,7 +472,7 @@ export class ToolLoopGuard {
     if (paced) {
       // 写入或命令照常打断长只读窗口,节奏本身不改变这一点。
       if (!READ_ONLY_TOOL_NAMES.has(toolUse.name)) this.stableReadWindow = [];
-      this.observeStreak(fullFingerprint, false);
+      if (fullFingerprint !== null) this.observeStreak(fullFingerprint, false);
       return this.finalVerdict(toolUse.name);
     }
     // 突发重复:不计入任何疑似判据,也不算参与判定(不打破模式,进行中的复核不被它取消)。
@@ -457,7 +480,7 @@ export class ToolLoopGuard {
     if (burstRepeat) {
       this.lastResultObservedValue = false;
       if (!READ_ONLY_TOOL_NAMES.has(toolUse.name)) this.stableReadWindow = [];
-      if (fullFingerprint !== this.lastFullFingerprint) return { kind: 'ok' };
+      if (fullFingerprint === null || fullFingerprint !== this.lastFullFingerprint) return { kind: 'ok' };
       this.observeStreak(fullFingerprint, false);
       return this.finalVerdict(toolUse.name);
     }
@@ -472,7 +495,7 @@ export class ToolLoopGuard {
     // 有 batch id 时按“连续批次”计数, 同一批次每个 key 最多计一次; 成功/其它
     // 工具结果不能因到达顺序把同批次的契约错误抹掉。没有 batch id 的旧调用方
     // 保留原先逐结果计数语义。
-    const contractCategory = isError ? classifyToolContractError(toolUse.name, output) : null;
+    const contractCategory = isError && output !== null ? classifyToolContractError(toolUse.name, output) : null;
     if (toolResultBatchId !== undefined) {
       this.beginContractBatch(toolResultBatchId);
       if (contractCategory !== null) {
@@ -522,7 +545,7 @@ export class ToolLoopGuard {
     }
 
     // 长只读轮转证据已足够强,不经复核
-    if (READ_ONLY_TOOL_NAMES.has(toolUse.name)) {
+    if (fullFingerprint !== null && READ_ONLY_TOOL_NAMES.has(toolUse.name)) {
       this.stableReadWindow.push(fullFingerprint);
       if (this.stableReadWindow.length > STABLE_READ_WINDOW_SIZE) this.stableReadWindow.shift();
       if (this.stableReadWindow.length === STABLE_READ_WINDOW_SIZE) {
@@ -544,11 +567,17 @@ export class ToolLoopGuard {
     }
 
     // 第 1 层: 连续 name+input+output 完全相同
-    this.observeStreak(fullFingerprint, true);
+    if (fullFingerprint !== null) this.observeStreak(fullFingerprint, true);
     const final = this.finalVerdict(toolUse.name);
     if (final.kind === 'hard') return final;
     if (this.consecutiveStreak >= this.consecutiveLimit) {
+      const repeatedInvalidArgs = !inGrace && isError && output !== null
+        && (toolUse.name === 'mcp__cindy_scheduler__call_tool' || toolUse.name === 'mcp:cindy_scheduler:call_tool')
+        && this.consecutiveLimit <= this.evidence.length
+        && this.evidence.slice(-this.consecutiveLimit).every(call => call.isError)
+        && isSchedulerArgumentRejection(output);
       return suspect({
+        ...(repeatedInvalidArgs ? { repeatedInvalidArgs: true as const } : {}),
         kind: 'hard',
         reason: 'consecutive',
         count: this.consecutiveStreak,

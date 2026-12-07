@@ -35,6 +35,76 @@ const runAttentionBaselines = new Map<
   { sessionId: string; hadSessionAttention: boolean }
 >();
 const clearTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const silentTurnArchivePendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const SILENT_TURN_ARCHIVE_PENDING_MAX_MS = 5_000;
+let inflightSilencedSessionIds: ReadonlySet<string> = new Set();
+const inflightSilencedListeners = new Set<() => void>();
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const value of a) {
+    if (!b.has(value)) return false;
+  }
+  return true;
+}
+
+function syncInflightSilencedSnapshot(): void {
+  const next = new Set<string>();
+  for (const [sessionId, runId] of silencedSessionRunIds) {
+    if (!clearTimers.has(runId)) next.add(sessionId);
+  }
+  for (const sessionId of silentTurnArchivePendingTimers.keys()) {
+    next.add(sessionId);
+  }
+  if (setsEqual(inflightSilencedSessionIds, next)) return;
+  inflightSilencedSessionIds = next;
+  for (const listener of inflightSilencedListeners) listener();
+}
+
+/**
+ * Holds a non-scheduler silent task (e.g. `send_to_session(create, silent: true)`)
+ * in TaskInbox's "Working" section during the brief window between `done` and
+ * host `archiveQuietSilentTask` committing `status: 'archived'`, preventing a
+ * one-frame flash into "Pending".
+ */
+export function markSilentTurnArchivePending(
+  sessionId: string,
+  timeoutMs = SILENT_TURN_ARCHIVE_PENDING_MAX_MS,
+): void {
+  if (!sessionId) return;
+  const existing = silentTurnArchivePendingTimers.get(sessionId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    silentTurnArchivePendingTimers.delete(sessionId);
+    syncInflightSilencedSnapshot();
+  }, Math.max(0, timeoutMs));
+  silentTurnArchivePendingTimers.set(sessionId, timer);
+  syncInflightSilencedSnapshot();
+}
+
+export function clearSilentTurnArchivePending(sessionId: string): void {
+  const existing = silentTurnArchivePendingTimers.get(sessionId);
+  if (!existing) return;
+  clearTimeout(existing);
+  silentTurnArchivePendingTimers.delete(sessionId);
+  syncInflightSilencedSnapshot();
+}
+
+/**
+ * 仍在飞行中的静默自动任务 sessionId 快照（不含已进入 terminal linger 退场倒计时的 run）。
+ * 供 TaskInbox 在 start/settle 窗口（`session-bound` 之后 `isRunning` 之前，以及 `done` 之后
+ * `withQuietRunArchive` 归档之前）把安静运行的未绑定任务留在「进行中」，避免一闪进「待处理」。
+ */
+export function getInflightSilencedSessionIdsSnapshot(): ReadonlySet<string> {
+  return inflightSilencedSessionIds;
+}
+
+export function subscribeInflightSilencedSessionIds(listener: () => void): () => void {
+  inflightSilencedListeners.add(listener);
+  return () => {
+    inflightSilencedListeners.delete(listener);
+  };
+}
 
 /**
  * 事件丢失的自愈**不用定时器**。历史上试过三种「猜 run 还在不在飞行」的判据,
@@ -69,10 +139,11 @@ export function getScheduleRunSessionAttentionBaseline(
   return runAttentionBaselines.get(runId);
 }
 
-export function markNextSessionDoneSilenced(
+function setSilencedRunMarker(
   runId: string,
   sessionId: string,
-  hadSessionAttention = false,
+  hadSessionAttention: boolean,
+  notify: boolean,
 ): void {
   if (!runId || !sessionId) return;
   const previousRunId = silencedSessionRunIds.get(sessionId);
@@ -89,6 +160,15 @@ export function markNextSessionDoneSilenced(
   silencedRunSessionIds.set(runId, sessionId);
   silencedSessionRunIds.set(sessionId, runId);
   silencedRunHadAttention.set(runId, hadSessionAttention);
+  if (notify) syncInflightSilencedSnapshot();
+}
+
+export function markNextSessionDoneSilenced(
+  runId: string,
+  sessionId: string,
+  hadSessionAttention = false,
+): void {
+  setSilencedRunMarker(runId, sessionId, hadSessionAttention, true);
 }
 
 /** 纯查询:同一个 run 内每次 done 转换都要得到 true(见文件头注释)。 */
@@ -262,7 +342,7 @@ export function restoreRecentlyReadSilentMarkers(
     if (run.status !== 'success' || !run.sessionId || run.readAt == null) continue;
     if (now - run.readAt >= MARKER_TERMINAL_LINGER_MS) continue;
     if (!silencedRunSessionIds.has(run.runId)) {
-      markNextSessionDoneSilenced(run.runId, run.sessionId, hadAttention(run.sessionId));
+      setSilencedRunMarker(run.runId, run.sessionId, hadAttention(run.sessionId), false);
     }
     if (!schedulerOwnedRunSessionIds.has(run.runId)) {
       markNextSessionTerminalNotificationOwnedByScheduler(run.runId, run.sessionId);
@@ -312,10 +392,12 @@ export function scheduleClearSilencedRun(runId: string, delayMs: number): void {
     clearSilencedRun(runId);
   }, delayMs);
   clearTimers.set(runId, timer);
+  syncInflightSilencedSnapshot();
 }
 
 /** 与 `clearCompletedSchedulerOwnedRunForNewActivity` 对称。 */
 export function clearCompletedSilencedRunForNewActivity(sessionId: string): void {
+  clearSilentTurnArchivePending(sessionId);
   const runId = silencedSessionRunIds.get(sessionId);
   if (!runId || !clearTimers.has(runId)) return;
   clearSilencedRun(runId);
@@ -334,6 +416,7 @@ export function clearSilencedRun(runId: string): string | undefined {
   if (silencedSessionRunIds.get(sessionId) === runId) {
     silencedSessionRunIds.delete(sessionId);
   }
+  syncInflightSilencedSnapshot();
   return sessionId;
 }
 
@@ -357,6 +440,9 @@ export function resetSilencedSessionDoneStoreForTests(): void {
   schedulerOwnedClearTimers.clear();
   schedulerOwnedRunSessionIds.clear();
   schedulerOwnedSessionRunIds.clear();
+  for (const timer of silentTurnArchivePendingTimers.values()) clearTimeout(timer);
+  silentTurnArchivePendingTimers.clear();
+  syncInflightSilencedSnapshot();
 }
 
 function clearPendingTimer(runId: string | undefined): void {

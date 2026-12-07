@@ -1,3 +1,4 @@
+import { prepareShareAvailability } from './providerShareAvailability.js';
 /**
  * 供应商分享 · 分享者这台电脑(host)。
  *
@@ -17,18 +18,28 @@ import {
   type ProviderShareRequestItem,
 } from '@cindy/device-link';
 
-import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { createLogger } from '../logger.js';
+import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { providerShareApi, providerShareOwnerKey } from './providerShareApi.js';
+import type { ProviderShareMemberCommit } from './agentNetSharing.js';
+import {
+  delegatedProviderShareGuestAccess,
+  delegatedProviderShareGuestDenial,
+  locallyProvenProviderShareDelegation,
+  type DelegatedProviderShareGuestDenial,
+} from './providerShareDelegatedAccess.js';
 import {
   PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS,
   readProviderShareApprovalWindows,
   updateProviderShareApprovalWindows,
 } from './providerShareApprovalWindows.js';
-import { readDeviceLinkSettings } from './settings-store.js';
+import { readDeviceLinkSettings } from './settings-store.desktop.js';
+import { ProviderShareListContinuity, ProviderShareListUnavailableError, onProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 
 export { PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS } from './providerShareApprovalWindows.js';
 
@@ -46,6 +57,9 @@ export interface ProviderShareGuestAccess {
 }
 
 export interface ProviderShareHostEvents {
+  /** Durable membership fencing and cleanup run before this snapshot admits guests. */
+  prepareSnapshot?(shares: readonly ProviderShareOwned[]): Promise<void>;
+  memberReady?(member: ProviderShareMemberRef & { joinedAt: string }): boolean;
   /** 快照变化(管理页刷新)。 */
   changed(shares: readonly ProviderShareOwned[]): void;
   /**
@@ -87,10 +101,17 @@ interface RemoteLinkWatch {
 }
 
 interface Runtime {
+  ownerLifetime: number;
   events: ProviderShareHostEvents;
   scope: string | null;
   shares: ProviderShareOwned[];
+  unavailable: ReadonlySet<string>;
+  continuity: ProviderShareListContinuity;
+  stopAuthority?: () => void;
+  retryAfterMs?: number;
   fetchedAt: number;
+  /** 最近一次本机分享读取是否完整(各分享服务都读到了)。 */
+  complete: boolean;
   hotUntil: number;
   timer: ReturnType<typeof setTimeout> | null;
   refreshing: Promise<void> | null;
@@ -99,6 +120,10 @@ interface Runtime {
   knownRequests: Set<string>;
   reconciled: boolean;
   stopped: boolean;
+  blockedMembers: Set<string>;
+  authorityRevokedMembers: Set<string>;
+  shareAuthorities: Map<string, string>;
+  blockingRevision: number;
   /** 本机分享：供应商 → 另一台电脑生成的链接的窗口期截止时刻。 */
   quietUntil: Map<string, number>;
   /** 本机分享：服务端返回 linkId 时，按具体链接归属的窗口期截止时刻。 */
@@ -123,6 +148,16 @@ let accessRevision = 0;
 export function providerShareAccessRevision(): number { return accessRevision; }
 /** 分享快照变化的旁听者(见 onProviderShareHostChanged)。 */
 const snapshotListeners = new Set<() => void>();
+const accessListeners = new Set<() => void>();
+/** Local unfinished migrations may retry after a successful authority read. */
+const refreshListeners = new Set<() => void>();
+
+/** Requests, display names and list order do not change execution authority. */
+function accessFacts(shares: readonly ProviderShareOwned[]): string {
+  return JSON.stringify(shares.map(share => [share.shareId, share.providerId, share.hostDeviceId,
+    share.members.map(member => [member.memberId, member.status, member.joinedAt]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  ]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+}
 
 /**
  * 远程管理生成链接后，host runtime 可能因设备互联断开、重新接管或账号边界重建。
@@ -192,7 +227,7 @@ function restoreRemoteLinkState(scope: string | null): RetainedRemoteLinkState {
 
 function current(rt: Runtime): boolean {
   return runtime === rt && !rt.stopped && getAuthState().isAuthenticated && !isAppSessionBoundaryPending()
-    && providerShareOwnerKey() === rt.scope;
+    && providerShareOwnerKey() === rt.scope && getDataOwnerLifetime() === rt.ownerLifetime;
 }
 
 /** 某个成员的全部设备(本地 peer key 里带设备 id，同一成员可能从多台电脑连进来)。 */
@@ -210,14 +245,16 @@ function schedule(rt: Runtime): void {
   if (runtime !== rt || rt.stopped) return;
   const pending = rt.shares.some((share) => share.requests.length > 0) || rt.watched.size > 0;
   const hot = Date.now() < rt.hotUntil || pending || rt.watches.some((watch) => watch.until > Date.now());
-  if (!hot && rt.shares.length === 0 && rt.fetchedAt > 0) return;
-  rt.timer = setTimeout(() => { void refreshProviderShareHost('poll'); }, hot ? FAST_POLL_MS : SLOW_POLL_MS);
+  if (!hot && rt.shares.length === 0 && rt.fetchedAt > 0 && !rt.retryAfterMs) return;
+  rt.timer = setTimeout(() => { void refreshProviderShareHost('poll'); }, rt.retryAfterMs ?? (hot ? FAST_POLL_MS : SLOW_POLL_MS));
   (rt.timer as { unref?: () => void }).unref?.();
 }
 
-function applySnapshot(rt: Runtime, next: ProviderShareOwned[]): void {
+function applySnapshot(rt: Runtime, next: ProviderShareOwned[], prepared = false, completenessChanged = false): void {
   const previous = rt.shares;
-  if (JSON.stringify(previous) !== JSON.stringify(next)) accessRevision++;
+  const changed = rt.fetchedAt === 0 || JSON.stringify(previous) !== JSON.stringify(next);
+  const accessChanged = rt.fetchedAt === 0 || accessFacts(previous) !== accessFacts(next);
+  if (changed) accessRevision++;
   rt.shares = next;
   rt.fetchedAt = Date.now();
   // 原来 active 的成员不再 active：结束任务、断开连接。成员从快照里消失(删除、退出)时，不论之前
@@ -225,8 +262,15 @@ function applySnapshot(rt: Runtime, next: ProviderShareOwned[]): void {
   for (const share of previous) {
     for (const member of share.members) {
       const after = next.find((item) => item.shareId === share.shareId)?.members.find((item) => item.memberId === member.memberId);
-      if (!after) rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, true);
-      else if (member.status === 'active' && after.status !== 'active') rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
+      if (!after || after.joinedAt !== member.joinedAt) {
+        // The durable preparation hook has already queued/purged this incarnation.
+        // Do not launch a second asynchronous purge after admitting the new one.
+        if (!prepared) rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, true);
+      }
+      else if (member.status === 'active' && after.status !== 'active'
+        && !rt.authorityRevokedMembers.has(JSON.stringify([share.shareId, member.memberId]))) {
+        rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
+      }
     }
   }
   const now = Date.now();
@@ -253,7 +297,8 @@ function applySnapshot(rt: Runtime, next: ProviderShareOwned[]): void {
     if (until <= now) rt.quietLinks.delete(key);
   }
   rt.events.changed(next);
-  for (const listener of snapshotListeners) {
+  for (const listener of [...(changed || completenessChanged ? snapshotListeners : []),
+    ...(accessChanged ? accessListeners : []), ...refreshListeners]) {
     try {
       listener();
     } catch (error) {
@@ -265,11 +310,14 @@ function applySnapshot(rt: Runtime, next: ProviderShareOwned[]): void {
 /**
  * 分享快照变了(成员加入、暂停、删除等)：供应商组的转分享据此重新报上分享的人(provider-sharing.md §4.3)。
  * 只通知，不带内容；读最新的用 {@link getProviderShareHostLoadedSnapshot}。
+ * 默认也通知完整性变化；accessOnly 只看权限事实，refreshed 供未完成的本地补记重试。
  */
-export function onProviderShareHostChanged(listener: () => void): () => void {
-  snapshotListeners.add(listener);
+export function onProviderShareHostChanged(listener: () => void,
+  options: { accessOnly?: boolean; refreshed?: boolean } = {}): () => void {
+  const listeners = options.refreshed ? refreshListeners : options.accessOnly ? accessListeners : snapshotListeners;
+  listeners.add(listener);
   return () => {
-    snapshotListeners.delete(listener);
+    listeners.delete(listener);
   };
 }
 
@@ -278,6 +326,16 @@ export function getProviderShareHostLoadedSnapshot(): readonly ProviderShareOwne
   const rt = runtime;
   if (!rt || rt.fetchedAt === 0 || !current(rt)) return null;
   return rt.shares;
+}
+
+/**
+ * 与 {@link getProviderShareHostLoadedSnapshot} 相同，但只在最近一次读取完整时返回：有分享服务暂时
+ * 读不到时为 null，供只能做一次、漏读就无法补救的判断使用。
+ */
+export function getProviderShareHostCompleteSnapshot(): readonly ProviderShareOwned[] | null {
+  const rt = runtime;
+  return rt && rt.complete && rt.unavailable.size === 0 && rt.continuity.unavailable().size === 0
+    ? getProviderShareHostLoadedSnapshot() : null;
 }
 
 /**
@@ -334,10 +392,21 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
     });
   }
   const rt: Runtime = {
+    ownerLifetime: getDataOwnerLifetime(),
     events,
     scope,
     shares: [],
+    unavailable: new Set(),
+    continuity: new ProviderShareListContinuity(() => {
+      if (current(rt)) {
+        const expired = rt.continuity.unavailable();
+        if (![...expired].some(id => !rt.unavailable.has(id))) return;
+        log.warn('provider share authority grace expired', { retainedSnapshot: false });
+        withdrawUnavailable(rt, new Set([...rt.unavailable, ...expired]));
+      }
+    }),
     fetchedAt: 0,
+    complete: false,
     hotUntil: 0,
     timer: null,
     refreshing: null,
@@ -346,6 +415,10 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
     knownRequests: new Set(),
     reconciled: false,
     stopped: false,
+    blockedMembers: new Set(),
+    authorityRevokedMembers: new Set(),
+    shareAuthorities: new Map(),
+    blockingRevision: 0,
     quietUntil: saved ? new Map(Object.entries(saved.quietUntil)) : retainedQuiet,
     quietLinks: saved
       ? new Map((saved.quietLinks ?? []).map((item) => [`${item.providerId}:${item.linkId}`, item.until]))
@@ -356,6 +429,57 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
     watchedSeen: remoteLinkState.watchedSeen,
   };
   runtime = rt;
+  rt.stopAuthority = onProviderShareAuthorityObservation(event => {
+    if (!event.received && current(rt) && event.isCurrent()) {
+      const wasComplete = rt.complete;
+      const unavailable = new Set([...event.shareIds, ...(event.unavailableAll ? rt.shares.map(share => share.shareId) : []), ...[...rt.shareAuthorities]
+        .filter(([, source]) => event.unavailableSources?.has(source)).map(([id]) => id)]);
+      if (event.incomplete || unavailable.size) {
+        rt.complete = false;
+        withdrawUnavailable(rt, new Set([...rt.unavailable, ...unavailable]));
+      }
+      let reduced = false;
+      if (event.owned) {
+        const next = new Map(event.owned.shares.map(share => [share.shareId, share]));
+        for (const share of rt.shares) if (event.owned.previousShareIds.has(share.shareId)
+          || next.has(share.shareId) || rt.shareAuthorities.get(share.shareId) === event.owned.sourceKey) {
+          const source = rt.shareAuthorities.get(share.shareId);
+          if (source && source !== event.owned.sourceKey && next.has(share.shareId)) {
+            rt.complete = false;
+            withdrawUnavailable(rt, new Set([...rt.unavailable, share.shareId]));
+            continue;
+          }
+          const after = next.get(share.shareId), members = new Map(after?.members.map(member => [member.memberId, member]));
+          for (const member of share.members) if (member.status === 'active') {
+            const saved = members.get(member.memberId), key = JSON.stringify([share.shareId, member.memberId]);
+            if (after?.providerId === share.providerId && after.hostDeviceId === share.hostDeviceId
+              && saved?.status === 'active' && saved.joinedAt === member.joinedAt) continue;
+            rt.blockedMembers.add(key);
+            if (rt.authorityRevokedMembers.has(key)) continue;
+            rt.authorityRevokedMembers.add(key);
+            reduced = true;
+            rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
+          }
+        }
+        if (event.owned.confirmedAt) {
+          const renewed = rt.shares.filter(share => {
+            const after = next.get(share.shareId);
+            return rt.shareAuthorities.get(share.shareId) === event.owned!.sourceKey
+              && after?.providerId === share.providerId && after.hostDeviceId === share.hostDeviceId;
+          }).map(share => share.shareId);
+          rt.continuity.confirm(renewed, event.owned.confirmedAt);
+          // Recovery changes source availability, never the member fences just
+          // installed above. A delayed confirmation with no budget cannot reopen it.
+          const recovered = new Set(renewed.filter(id => !rt.continuity.isUnavailable(id)));
+          withdrawUnavailable(rt, new Set([...rt.unavailable].filter(id => !recovered.has(id))));
+        }
+      }
+      if (reduced) { rt.complete = false; rt.blockingRevision++; accessRevision++; notifyAccessChange(); }
+      if (wasComplete && !rt.complete && !unavailable.size && !reduced) for (const listener of snapshotListeners) {
+        try { listener(); } catch { log.warn('provider share completeness listener failed'); }
+      }
+    }
+  });
   void refreshProviderShareHost('start');
 }
 
@@ -365,6 +489,8 @@ export function stopProviderShareHost(): void {
   if (!rt) return;
   rt.stopped = true;
   if (rt.timer) clearTimeout(rt.timer);
+  rt.continuity.stop();
+  rt.stopAuthority?.();
   retainQuietUntil(rt);
   retainRemoteLinkState(rt);
   runtime = null;
@@ -374,18 +500,109 @@ export function stopProviderShareHost(): void {
 export function refreshProviderShareHost(reason: string): Promise<void> {
   const rt = runtime;
   if (!rt) return Promise.resolve();
+  if (getDataOwnerLifetime() !== rt.ownerLifetime) {
+    rt.complete = false;
+    withdrawUnavailable(rt, new Set(rt.shares.map(share => share.shareId)));
+    return Promise.resolve();
+  }
   const readLocal = async () => {
-    try {
-      const shares = await providerShareApi.listOwned();
-      if (!current(rt)) return;
-      const self = getDeviceId();
-      applySnapshot(rt, shares.filter((share) => !self || share.hostDeviceId === self));
-      if (!rt.reconciled) {
-        rt.reconciled = true;
-        rt.events.reconcile(new Map(rt.shares.map((share) => [share.shareId, new Set(share.members.map((member) => member.memberId))])));
+    // A local decision replaces the snapshot. Capture it before REST, not after:
+    // all callers share this read and one follow-up for decisions made in flight.
+    while (current(rt)) {
+      let before = rt.shares;
+      const requestedBlockingRevision = rt.blockingRevision;
+      const requestedGeneration = activeOwnerScopeKey();
+      let observedBlockingRevision = requestedBlockingRevision;
+      const requestedWall = Date.now(), requestedMono = performance.now();
+      try {
+        const shares = await providerShareApi.listOwned();
+        if (!current(rt)) return;
+        if (activeOwnerScopeKey() !== requestedGeneration) continue;
+        if (rt.shares !== before || shares.authorityCurrent?.() === false
+          || rt.blockingRevision !== requestedBlockingRevision && !shares.authorityCurrent) continue;
+        rt.continuity.update(shares, requestedWall, requestedMono);
+        rt.retryAfterMs = shares.retryAfterMs;
+        const unavailable = new Set([...(shares.unavailableShareIds ?? []), ...rt.continuity.unavailable()]);
+        const self = getDeviceId();
+        const retained = new Set(shares.retainedShareIds);
+        // Local pause/removal is newer than an authority's retained cache.
+        const next = shares.filter((share) => !self || share.hostDeviceId === self).map(share => {
+          const source = shares.authoritySource?.(share.shareId), previousSource = rt.shareAuthorities.get(share.shareId);
+          if (source && previousSource && source !== previousSource) {
+            unavailable.add(share.shareId);
+            return before.find(old => old.shareId === share.shareId) ?? share;
+          }
+          if (source) rt.shareAuthorities.set(share.shareId, source);
+          return retained.has(share.shareId) ? before.find(old => old.shareId === share.shareId) ?? share : share;
+        });
+        if (shares.authorityIncomplete || shares.authorityConfirmed) {
+          // A source with no cache may omit an entire old share. Stop admitting
+          // it, but do not feed an unproven deletion into durable preparation.
+          const present = new Set(next.map(share => share.shareId));
+          for (const share of before) if (!present.has(share.shareId)) {
+            const source = rt.shareAuthorities.get(share.shareId);
+            const confirmed = source ? shares.authorityConfirmed?.(source) : undefined;
+            if (confirmed === true || confirmed === undefined && !shares.authorityIncomplete) continue;
+            next.push(share);
+            unavailable.add(share.shareId);
+          }
+        }
+        for (const share of before) for (const member of share.members) {
+          const afterShare = next.find((item) => item.shareId === share.shareId);
+          const after = afterShare?.members.find((item) => item.memberId === member.memberId);
+          if (afterShare?.providerId !== share.providerId || !after || after.status !== 'active' || after.joinedAt !== member.joinedAt) {
+            rt.blockedMembers.add(JSON.stringify([share.shareId, member.memberId]));
+          }
+        }
+        withdrawUnavailable(rt, unavailable);
+        const preparedBlockingRevision = rt.blockingRevision;
+        observedBlockingRevision = preparedBlockingRevision;
+        await rt.events.prepareSnapshot?.(next);
+        if (!current(rt)) return;
+        if (activeOwnerScopeKey() !== requestedGeneration) continue;
+        if (rt.shares !== before || rt.blockingRevision !== preparedBlockingRevision || shares.authorityCurrent?.() === false) continue;
+        for (const id of rt.continuity.unavailable()) unavailable.add(id);
+        withdrawUnavailable(rt, unavailable);
+        const complete = !shares.authorityIncomplete && unavailable.size === 0;
+        const completenessChanged = rt.complete !== complete;
+        rt.complete = complete;
+        before = next;
+        applySnapshot(rt, next, !!rt.events.prepareSnapshot, completenessChanged);
+        if (complete) { rt.blockedMembers.clear(); rt.authorityRevokedMembers.clear(); }
+        else {
+          const fresh = new Set(next.filter(share => !retained.has(share.shareId) && !unavailable.has(share.shareId)
+            && shares.shareBudgets?.some(item => item.shareId === share.shareId && item.remainingMs > 0)).map(share => share.shareId));
+          for (const key of rt.blockedMembers) {
+            const [shareId] = JSON.parse(key) as [string, string];
+            if (fresh.has(shareId)) rt.blockedMembers.delete(key);
+          }
+          for (const key of rt.authorityRevokedMembers) {
+            const [shareId] = JSON.parse(key) as [string, string];
+            if (fresh.has(shareId)) rt.authorityRevokedMembers.delete(key);
+          }
+        }
+        if (complete) {
+          const present = new Set(next.map(share => share.shareId));
+          for (const id of rt.shareAuthorities.keys()) if (!present.has(id)) rt.shareAuthorities.delete(id);
+        }
+        if (!rt.reconciled && complete) {
+          rt.reconciled = true;
+          rt.events.reconcile(new Map(rt.shares.map((share) => [share.shareId, new Set(share.members.map((member) => member.memberId))])));
+        }
+      } catch (error) {
+        if (activeOwnerScopeKey() !== requestedGeneration) continue;
+        const ownEvidence = error instanceof ProviderShareListUnavailableError && error.authorityCurrent?.() === true;
+        if (current(rt) && (rt.shares !== before || rt.blockingRevision !== observedBlockingRevision && !ownEvidence)) continue;
+        if (current(rt)) {
+          rt.complete = false;
+          if (error instanceof ProviderShareListUnavailableError) {
+            withdrawUnavailable(rt, new Set([...rt.unavailable, ...error.unavailableShareIds]));
+          }
+          rt.retryAfterMs = Math.min(60_000, (rt.retryAfterMs ?? 2_500) * 2);
+          log.warn('provider share snapshot refresh failed', { reason, error: error instanceof Error ? error.message : String(error) });
+        }
       }
-    } catch (error) {
-      if (current(rt)) log.warn('provider share snapshot refresh failed', { reason, error: error instanceof Error ? error.message : String(error) });
+      return;
     }
   };
   // REST 只返回本机分享。远端申请经已有同账号管理通道读取，每台电脑最多一次在途；
@@ -416,6 +633,29 @@ export function refreshProviderShareHost(reason: string): Promise<void> {
   return Promise.all([local, ...remote]).then(() => undefined);
 }
 
+/** Unavailability stops execution, but never purges membership or guest data.
+ * A later authoritative removal still goes through normal durable cleanup. */
+function withdrawUnavailable(rt: Runtime, unavailable: ReadonlySet<string>): void {
+  const added = [...unavailable].filter(id => !rt.unavailable.has(id));
+  const changed = added.length > 0 || [...rt.unavailable].some(id => !unavailable.has(id));
+  rt.unavailable = unavailable;
+  if (!changed) return;
+  rt.blockingRevision++;
+  accessRevision++;
+  for (const share of rt.shares) if (added.includes(share.shareId)) {
+    for (const member of share.members) if (member.status === 'active') {
+      rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
+    }
+  }
+  notifyAccessChange();
+}
+
+function notifyAccessChange(): void {
+  for (const listener of [...snapshotListeners, ...accessListeners]) {
+    try { listener(); } catch { log.warn('provider share availability listener failed'); }
+  }
+}
+
 /** 生成链接、打开管理页时进入快速拉取。 */
 export function markProviderShareHostActive(durationMs = HOT_AFTER_LINK_MS): void {
   const rt = runtime;
@@ -426,6 +666,46 @@ export function markProviderShareHostActive(durationMs = HOT_AFTER_LINK_MS): voi
 
 export function getProviderShareHostSnapshot(): readonly ProviderShareOwned[] {
   return runtime?.shares ?? [];
+}
+
+/** After S issues a pair grant, verify it did not authorize a newer incarnation
+ * than O's prepared snapshot. A cached snapshot alone cannot close that race. */
+export async function verifyProviderShareMemberGeneration(member: ProviderShareMemberRef & { joinedAt: string }): Promise<void> {
+  const rt = runtime;
+  if (!rt || !current(rt)) throw new Error('Provider share owner changed');
+  const shares = await providerShareApi.listOwned().catch(error => {
+    if (current(rt)) {
+      rt.complete = false;
+      if (error instanceof ProviderShareListUnavailableError) {
+        withdrawUnavailable(rt, new Set([...rt.unavailable, ...error.unavailableShareIds]));
+      }
+    }
+    throw error;
+  });
+  if (!current(rt)) throw new Error('Provider share owner changed');
+  const source = shares.authoritySource?.(member.shareId), previousSource = rt.shareAuthorities.get(member.shareId);
+  if (shares.authorityCurrent?.(source) === false) throw new Error('[SERVICE_UNAVAILABLE] Provider share authority superseded');
+  if (shares.authorityIncomplete) {
+    rt.complete = false;
+    // This read can race the background poll. Do not leave already known
+    // authentication refusals/expired origins usable until that poll completes.
+    withdrawUnavailable(rt, new Set([...rt.unavailable, ...(shares.unavailableShareIds ?? [])]));
+  }
+  const saved = shares.find((share) => share.shareId === member.shareId && share.hostDeviceId === getDeviceId())
+    ?.members.find((entry) => entry.memberId === member.memberId);
+  const unavailable = shares.unavailableShareIds?.includes(member.shareId);
+  const retained = shares.retainedShareIds?.includes(member.shareId);
+  const targetConfirmed = shares.shareBudgets?.some(item => item.shareId === member.shareId && item.remainingMs > 0);
+  if (unavailable || retained || source && previousSource && source !== previousSource
+    || shares.authorityIncomplete && (!saved || !targetConfirmed)) {
+    throw new Error('[SERVICE_UNAVAILABLE] Provider share authority unavailable');
+  }
+  if (!saved || saved.status !== 'active' || saved.joinedAt !== member.joinedAt) {
+    rt.blockedMembers.add(JSON.stringify([member.shareId, member.memberId]));
+    rt.blockingRevision++;
+    void refreshProviderShareHost('membership-generation');
+    throw new Error('Provider share membership changed during grant');
+  }
 }
 
 /** 同账号另一台电脑经管理生成的链接：只将这条链接的申请交给那台弹窗。 */
@@ -501,36 +781,66 @@ export function getProviderShareWatchedRequests(): ProviderShareWatchedRequest[]
   return [...(runtime?.watched.values() ?? [])];
 }
 
-/** 受邀者对端被拒的原因(只进日志，不发给对方)。 */
-export type ProviderShareGuestDenial =
+/** 本机拥有分享时的受邀者被拒原因(只进日志，不发给对方)。 */
+export type OwnedProviderShareGuestDenial =
   | 'host-not-running'
   | 'host-scope-stale'
   | 'not-guest-peer'
-  | 'self-device'
   | 'snapshot-not-loaded'
   | 'share-unknown'
   | 'share-on-other-device'
   | 'member-not-active'
+  | 'member-cleanup-pending'
   | 'remote-control-off'
   | 'provider-not-remote';
 
-type GuestAccessCheck = { access: ProviderShareGuestAccess } | { denied: ProviderShareGuestDenial };
+/** 受邀者对端被拒的原因(含委托执行机侧原因；只进日志，不发给对方)。 */
+export type ProviderShareGuestDenial = OwnedProviderShareGuestDenial | DelegatedProviderShareGuestDenial;
+
+type GuestAccessCheck = { access: ProviderShareGuestAccess } | { denied: OwnedProviderShareGuestDenial };
+
+// A poll phase is synchronous: no permission result survives its next await.
+let guestAccessSnapshot: Map<string, GuestAccessCheck> | undefined;
+export function withProviderShareGuestAccessSnapshot<T>(read: () => T): T {
+  const previous = guestAccessSnapshot;
+  guestAccessSnapshot = new Map();
+  try { return read(); }
+  finally { guestAccessSnapshot = previous; }
+}
 
 function checkGuestAccess(controller: string): GuestAccessCheck {
+  const cached = guestAccessSnapshot?.get(controller);
+  if (cached) return cached;
+  const result = readGuestAccess(controller);
+  guestAccessSnapshot?.set(controller, result);
+  return result;
+}
+
+function readGuestAccess(controller: string): GuestAccessCheck {
   const rt = runtime;
   if (!rt || rt.stopped || runtime !== rt) return { denied: 'host-not-running' };
   if (!current(rt)) return { denied: 'host-scope-stale' };
   const peer = parseProviderSharePeer(controller);
   if (!peer || peer.role !== 'guest') return { denied: 'not-guest-peer' };
+  if (rt.unavailable.has(peer.shareId) || rt.continuity.isUnavailable(peer.shareId)) return { denied: 'snapshot-not-loaded' };
   const self = getDeviceId();
-  if (self && peer.deviceId === self) return { denied: 'self-device' };
+  // Cloned Windows installations can report the same device ID across accounts.
+  // The verified share and member scope identifies the guest for admission.
   const share = rt.shares.find((item) => item.shareId === peer.shareId);
-  if (!share) return { denied: rt.fetchedAt === 0 ? 'snapshot-not-loaded' : 'share-unknown' };
+  if (!share) return { denied: rt.fetchedAt === 0 || !rt.complete ? 'snapshot-not-loaded' : 'share-unknown' };
   if (self && share.hostDeviceId !== self) return { denied: 'share-on-other-device' };
   const member = share.members.find((item) => item.memberId === peer.memberId);
   if (!member || member.status !== 'active') return { denied: 'member-not-active' };
-  if (!readDeviceLinkSettings().remoteControlEnabled) return { denied: 'remote-control-off' };
-  if (!isRemoteProviderInvocationAllowed(share.providerId)) return { denied: 'provider-not-remote' };
+  if (rt.blockedMembers.has(JSON.stringify([share.shareId, member.memberId]))
+    || rt.events.memberReady?.({ shareId: share.shareId, memberId: member.memberId, joinedAt: member.joinedAt }) === false) {
+    return { denied: 'member-cleanup-pending' };
+  }
+  if (!readDeviceLinkSettings(false, 60_000).remoteControlEnabled) return { denied: 'remote-control-off' };
+  if (pluginEngineKeyFromProviderId(share.providerId)
+    ? !isPluginEngineOfferedToGuests(share.providerId)
+    : !isRemoteProviderInvocationAllowed(share.providerId)) {
+    return { denied: 'provider-not-remote' };
+  }
   return { access: { shareId: share.shareId, memberId: member.memberId, providerId: share.providerId } };
 }
 
@@ -540,19 +850,52 @@ function checkGuestAccess(controller: string): GuestAccessCheck {
  */
 export function providerShareGuestAccess(controller: string): ProviderShareGuestAccess | null {
   const result = checkGuestAccess(controller);
+  return 'access' in result ? result.access : delegatedProviderShareGuestAccess(controller);
+}
+
+/** An O-only decision must never use the executor's delegated fallback. */
+export function ownedProviderShareGuestAccess(controller: string): ProviderShareGuestAccess | null {
+  const result = checkGuestAccess(controller);
   return 'access' in result ? result.access : null;
+}
+
+/** An O-only denial check must never consult the executor's delegated state. */
+export function ownedProviderShareGuestDenial(controller: string): OwnedProviderShareGuestDenial | null {
+  const result = checkGuestAccess(controller);
+  return 'denied' in result ? result.denied : null;
 }
 
 /** 受邀者对端为什么被拒；放行时为 null。只用于诊断日志。 */
 export function providerShareGuestDenial(controller: string): ProviderShareGuestDenial | null {
   const result = checkGuestAccess(controller);
-  return 'denied' in result ? result.denied : null;
+  if ('access' in result) return null;
+  if (delegatedProviderShareGuestAccess(controller)) return null;
+  if (
+    result.denied === 'share-unknown'
+    || result.denied === 'share-on-other-device'
+    || result.denied === 'host-not-running'
+    || result.denied === 'snapshot-not-loaded'
+  ) {
+    return delegatedProviderShareGuestDenial(controller) ?? result.denied;
+  }
+  return result.denied;
 }
 
 /** 不认识的受邀者连进来：可能是刚同意的成员，按需立即拉一次(限频)。 */
 export async function ensureProviderSharePeerKnown(controller: string): Promise<void> {
   const rt = runtime;
-  if (!rt || providerShareGuestAccess(controller)) return;
+  if (!rt || ownedProviderShareGuestAccess(controller) || locallyProvenProviderShareDelegation(controller)) return;
+  if (!readDeviceLinkSettings().remoteControlEnabled) return;
+  const peer = parseProviderSharePeer(controller);
+  const selfDeviceId = getDeviceId();
+  const ownedShareOnThisDevice = peer?.role === 'guest' && rt.shares.some(
+    share => share.shareId === peer.shareId && (!selfDeviceId || !share.hostDeviceId || share.hostDeviceId === selfDeviceId),
+  );
+  if (!ownedShareOnThisDevice) {
+    // A second task may arrive on an already admitted executor connection.
+    try { await prepareShareAvailability(controller, { opportunistic: true, forLinkOpen: true }); } catch { /* Old server or no registered standby: retain the existing owner path. */ }
+  }
+  if (providerShareGuestAccess(controller)) return;
   const now = Date.now();
   if (now - rt.lastOnDemandAt < ON_DEMAND_MIN_INTERVAL_MS) {
     await rt.refreshing;
@@ -562,18 +905,33 @@ export async function ensureProviderSharePeerKnown(controller: string): Promise<
   await refreshProviderShareHost('peer');
 }
 
-/** 本机执行暂停 / 恢复 / 删除后立即更新快照并撤权，不等下一次拉取。 */
-export function applyLocalMemberChange(memberId: string, status: 'active' | 'paused' | 'removed'): void {
+/** 本机暂停 / 删除立即撤权；恢复遇到并发名单读取时等提交后的新快照。
+ * Main's committed source proof prevents opaque member IDs on another service
+ * from sharing either this local update or the clearing of its withdrawal. */
+export function applyLocalMemberChange(memberId: string, status: 'active' | 'paused' | 'removed', proof?: ProviderShareMemberCommit): void {
   const rt = runtime;
-  if (!rt) return;
-  const next = rt.shares.map((share) => ({
+  if (!rt || proof && (!proof.member || !proof.isCurrent())) return;
+  const identity = proof?.member;
+  const mayResume = !proof || proof.allowsResume();
+  let unblocked = false, statusChanged = false;
+  const next = rt.shares.map((share) => identity && (rt.shareAuthorities.get(share.shareId) !== identity.sourceKey
+    || share.shareId !== identity.shareId || share.providerId !== identity.providerId || share.hostDeviceId !== identity.hostDeviceId) ? share : ({
     ...share,
     members: share.members.flatMap((member) => {
-      if (member.memberId !== memberId) return [member];
+      if (member.memberId !== memberId || identity && member.joinedAt !== identity.joinedAt || status === 'active' && !mayResume) return [member];
+      statusChanged ||= member.status !== status;
+      if (status === 'active') {
+        const key = JSON.stringify([share.shareId, memberId]);
+        unblocked = rt.blockedMembers.delete(key) || unblocked;
+        unblocked = rt.authorityRevokedMembers.delete(key) || unblocked;
+      }
       return status === 'removed' ? [] : [{ ...member, status }];
     }),
   }));
-  applySnapshot(rt, next);
+  const completenessChanged = !!proof && rt.complete;
+  if (proof) rt.complete = false;
+  applySnapshot(rt, next, false, completenessChanged);
+  if (unblocked && !statusChanged) { accessRevision++; notifyAccessChange(); }
 }
 
 /** 本机审批后从快照里移除这条申请(同意的成员由下一次拉取带回)。 */

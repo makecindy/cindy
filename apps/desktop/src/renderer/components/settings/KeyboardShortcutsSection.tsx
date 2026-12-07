@@ -1,52 +1,95 @@
+import { appShortcutSettings, keyboardShortcutsSettings } from './KeyboardShortcutsSection.settings-search';
+import { useSettingsSubpageScroll } from './useSettingsSubpageScroll';
+import { useSettingsSubpageBack } from './useSettingsEscape';
+import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { Button } from '@/components/ui/button';
+import { Kbd } from '@/components/ui/kbd';
+import { SearchInput } from '@/components/ui/search-input';
+import { SegmentedControl } from '@/components/ui/segmented-control';
+import { Switch } from '@/components/ui/switch';
+import { Tip } from '@/components/ui/tooltip';
 /**
  * KeyboardShortcutsSection — Settings「键盘快捷键」tab 的主区块。
  *
- * 扁平列出 shared/appShortcuts registry 里当前平台可用的全部应用级快捷键
- * (scope 仅用于冲突检测域, 不做展示分组)。每行: 标题 + 说明 | 组合键展示 |
- * 编辑 / 删除按钮; 编辑 (录制) 中组合键位变为"按下新快捷键…", 旁边显示
- * 「取消」按钮。删除 = override 置 null (该快捷键禁用, 显示"未设置");
- * 已自定义 (改绑或删除) 的行显示单项恢复默认, 头部提供"恢复全部默认"。
+ * 按 APP_SHORTCUT_GROUPS 分组呈现 shared/appShortcuts registry 里当前平台可用的
+ * 应用级快捷键（含默认未绑定命令、可展开的 1–9 快速切换格、以及透明公开的
+ * ⌘, / ⌘S / 只读 ⌘W），支持：
+ * - 搜索（按名称 / 说明 / 键位）与状态筛选（全部 / 已自定义 / 未设置）；
+ * - 直接点击右侧键帽进入录制态（无冗余编辑图标，保留 aria-label 与 data-setting-id 契约）；
+ * - 冲突时提供行内「替换原绑定 / 重录 / 取消」一键解决条；
+ * - 新增默认键位与既有自定义或语音输入碰撞自动让位时，展示轻提示；
+ * - 底部提供「内置终端优先接收 Ctrl 快捷键」开关及语音输入 / 发送键跳转入口。
  *
- * 改绑校验: 系统保留键 / registry 内冲突 (scope 重叠域) / 与语音输入快捷键
- * 冲突 / 裸键限制 —— 全部阻断 + 行内提示。
- *
- * 存储语义: 只写用户 override (main 侧 AppShortcutStore), 恢复默认 = 清除
- * override; 生效值与显示通过 appShortcutStore 单例热更新。
- * 录制期间设置 body.dataset.appShortcutRecording 旗标, useAppShortcut 全体
- * 让路, 避免录制 ⌘B 时误触发侧边栏切换。
- *
- * 已检测或已启用的硬件设备出现在快捷键这一级，方便直接打开。
+ * 已检测或已启用的硬件设备继续出现在快捷键这一级，方便直接打开；
  * 「配件」始终列出全部可见设备，不因为某台已经出现在外面就从列表里拿掉。
  */
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ChevronRight, Package, Pencil, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Package,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
 
+import { useBotProfiles } from '@/features/bots/botStore';
+import { withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { botOpenRoute } from '@/features/bots/botNavigation';
 import { cn } from '@/lib/utils';
 import {
+  SettingsBlock,
+  SettingsCard,
+  SettingsPageHeader,
+  SettingsRow,
+  SettingsSection,
+} from '@/components/ui/settings-rows';
+import {
   APP_SHORTCUT_DEFINITIONS,
+  APP_SHORTCUT_GROUPS,
+  SWITCH_SESSION_SHORTCUT_IDS,
   appShortcutCombosEqual,
   comboToElectronAccelerator,
+  companionIdFromShortcut,
+  companionShortcutId,
+  isCompanionShortcutId,
   createAppShortcutComboFromEvent,
-  findAppShortcutConflict,
+  findInteractiveAppShortcutConflict,
+  findYieldedAppShortcutReason,
   formatAppShortcutCombo,
   getAppShortcutDefinition,
   isAppShortcutAvailableOnPlatform,
   isAppShortcutComboBindable,
+  isGlobalAppShortcutComboUsable,
   type AppShortcutCombo,
   type AppShortcutDefinition,
+  type AppShortcutGroup,
   type AppShortcutId,
 } from '../../../shared/appShortcuts';
 import { isSystemReservedShortcut } from '../../../shared/keyboardReserved';
 import {
   getAppShortcutCombos,
+  getAppShortcutGlobalFailures,
+  getAppShortcutLinuxX11,
   getAppShortcutOverrides,
   getAppShortcutPlatform,
   subscribeAppShortcuts,
 } from '@/lib/appShortcutStore';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
+import { voiceInputShortcutToAppShortcutCombo } from '@/voice-input/appShortcutConflict';
+import { useTerminalPreferCtrlShortcuts } from '@/lib/terminalShortcutPriority';
+import { useVimModeEnabled } from '@/lib/vimModePreference';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
 import { useXboxGamepad } from '@/hooks/useXboxGamepad';
 import { createLogger } from '@/lib/logger';
@@ -63,8 +106,14 @@ import {
   type GamepadFamily,
 } from '../../../shared/xboxGamepad';
 import { XboxGamepadEntry, XboxGamepadSettings } from './XboxGamepadSettings';
+import { RestoreDefaultButton } from '@/components/ui/reset-buttons';
 
 const log = createLogger('settings:keyboard-shortcuts');
+
+const SWITCH_SESSION_SET = new Set<AppShortcutId>(SWITCH_SESSION_SHORTCUT_IDS);
+
+const ROW_DIVIDER_CLASS =
+  'relative [&:not(:first-child)]:mt-px [&:not(:first-child)]:before:pointer-events-none [&:not(:first-child)]:before:absolute [&:not(:first-child)]:before:inset-x-4 [&:not(:first-child)]:before:-top-px [&:not(:first-child)]:before:h-px [&:not(:first-child)]:before:bg-[var(--settings-theme-card-border)]';
 
 function shouldShowHardwareOutside(device: {
   present: boolean | null | undefined;
@@ -74,34 +123,31 @@ function shouldShowHardwareOutside(device: {
 }
 
 type HardwarePane = 'list' | 'accessories' | WorkLouderModel | GamepadFamily;
+type ShortcutFilterMode = 'all' | 'customized' | 'unset';
 
 function AccessoriesEntry({ onOpen }: { onOpen(): void }) {
   const { t } = useTranslation();
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      data-testid="settings-shortcuts-accessories"
-      className={cn(
-        'flex w-full items-center gap-3 rounded-xl border p-4 text-left outline-none transition-colors',
-        'border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)]',
-        'hover:bg-[var(--settings-menu-bg-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-      )}
-      aria-label={t('settings.shortcuts.accessories.openAria')}
-    >
-      <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-chip)] text-[var(--text-secondary)]">
-        <Package size={18} aria-hidden="true" />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span id="settings-search-settings-shortcuts-accessories-title" className="truncate text-13 font-medium text-[var(--text-primary)]">
-          {t('settings.shortcuts.accessories.title')}
-        </span>
-        <span className="text-12 leading-[1.4] text-[var(--text-secondary)]">
-          {t('settings.shortcuts.accessories.description')}
-        </span>
-      </span>
-      <ChevronRight size={16} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden="true" />
-    </button>
+    <SettingsCard>
+      <SettingsRow
+        data-setting-id={keyboardShortcutsSettings.shortcutsAccessoriesTitle.id}
+        onClick={onOpen}
+        data-testid="settings-shortcuts-accessories"
+        aria-label={t('settings.shortcuts.accessories.openAria')}
+        lead={
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-chip)] text-[var(--text-secondary)]">
+            <Package size={18} aria-hidden="true" />
+          </span>
+        }
+        title={
+          <span id={keyboardShortcutsSettings.shortcutsAccessoriesTitle.targetId}>
+            {t(keyboardShortcutsSettings.shortcutsAccessoriesTitle.titleKey)}
+          </span>
+        }
+        hint={t(keyboardShortcutsSettings.shortcutsAccessoriesTitle.descriptionKey)}
+        chevron
+      />
+    </SettingsCard>
   );
 }
 
@@ -110,20 +156,62 @@ interface RecordingError {
   message: string;
 }
 
-export function KeyboardShortcutsSection() {
+interface PendingConflict {
+  targetId: AppShortcutId;
+  conflictId: AppShortcutId;
+  combo: AppShortcutCombo;
+}
+
+export function KeyboardShortcutsSection({
+  scrollRef,
+  onSelectTab,
+}: {
+  scrollRef?: RefObject<HTMLDivElement | null>;
+  onSelectTab?: (tab: 'general' | 'voice-input') => void;
+}) {
   const { t } = useTranslation();
   const platform = getAppShortcutPlatform();
+  const linuxX11 = getAppShortcutLinuxX11();
   // overrides 快照订阅: 改绑 / reset 后 main 广播 → appShortcutStore 通知 →
-  // 这里重渲染。快照序列化做 useSyncExternalStore 的相等性判定。
-  const overridesJson = useSyncExternalStore(subscribeAppShortcuts, () =>
-    JSON.stringify(getAppShortcutOverrides()),
+  // 这里重渲染。快照序列化做 useSyncExternalStore 的相等性判定; 全局快捷键
+  // 注册失败列表同属一次广播, 一并纳入快照。
+  const snapshotJson = useSyncExternalStore(subscribeAppShortcuts, () =>
+    JSON.stringify({
+      overrides: getAppShortcutOverrides(),
+      globalFailures: getAppShortcutGlobalFailures(),
+    }),
   );
-  const overrides = JSON.parse(overridesJson) as Partial<
-    Record<AppShortcutId, AppShortcutCombo | null>
-  >;
+  const { overrides, globalFailures } = useMemo(() => JSON.parse(snapshotJson), [snapshotJson]) as {
+    overrides: Partial<Record<AppShortcutId, AppShortcutCombo | null>>;
+    globalFailures: AppShortcutId[];
+  };
+  const [terminalPreferCtrl, setTerminalPreferCtrl] = useTerminalPreferCtrlShortcuts();
+  const [vimModeEnabled, setVimModeEnabled] = useVimModeEnabled();
   const [recordingId, setRecordingId] = useState<AppShortcutId | null>(null);
+  const [pendingConflict, setPendingConflict] = useState<PendingConflict | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<ShortcutFilterMode>('all');
+  const [quickSwitchExpanded, setQuickSwitchExpanded] = useState(false);
   const [hardwarePane, setHardwarePane] = useState<HardwarePane>('list');
+  const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
+  useEffect(() => {
+    if (searchEntry?.tab === 'shortcuts') {
+      setHardwarePane('list');
+      // 外部设置搜索跳转过来时清空页内过滤，确保目标锚点可见。
+      setSearchQuery('');
+      setFilterMode('all');
+    }
+  }, [searchEntry, searchActivation]);
   const [hardwareReturnTo, setHardwareReturnTo] = useState<'list' | 'accessories'>('list');
+  const back = () => setHardwarePane(hardwarePane === 'accessories' ? 'list' : hardwareReturnTo);
+  useSettingsSubpageBack(hardwarePane === 'list' ? null : back);
+  const depth =
+    hardwarePane === 'list' ? 0 : hardwarePane === 'accessories' || hardwareReturnTo === 'list' ? 1 : 2;
+  const captureScroll = useSettingsSubpageScroll(scrollRef, depth, searchActivation);
+  const openHardwarePane = (pane: HardwarePane) => {
+    captureScroll();
+    setHardwarePane(pane);
+  };
   const workLouderCodex = useWorkLouderCodex({ model: 'codex-micro', watchConnection: true });
   const workLouderCreator = useWorkLouderCodex({
     model: 'creator-micro-2',
@@ -174,13 +262,9 @@ export function KeyboardShortcutsSection() {
     }
   }, [workLouderOpenRequested]);
 
-  const openWorkLouder = (model: WorkLouderModel, from: 'list' | 'accessories') => {
+  const openDevice = (device: WorkLouderModel | GamepadFamily, from: 'list' | 'accessories') => {
     setHardwareReturnTo(from);
-    setHardwarePane(model);
-  };
-  const openGamepad = (family: GamepadFamily, from: 'list' | 'accessories') => {
-    setHardwareReturnTo(from);
-    setHardwarePane(family);
+    openHardwarePane(device);
   };
 
   const mutationErrorMessage = useCallback(
@@ -200,6 +284,7 @@ export function KeyboardShortcutsSection() {
     const requestId = ++mutationRequestIdRef.current;
     setError(null);
     setGlobalError(null);
+    setPendingConflict(null);
     return requestId;
   }, []);
 
@@ -216,67 +301,105 @@ export function KeyboardShortcutsSection() {
     [mutationErrorMessage],
   );
 
-  const visibleDefs = APP_SHORTCUT_DEFINITIONS.filter(
-    (def) => !def.hiddenInSettings && isAppShortcutAvailableOnPlatform(def.id, platform),
-  );
+  const profiles = useBotProfiles();
+  const cloud = useCompanionCloud();
+  const availableCompanions = useMemo(() => new Set(withoutShadowedBots(profiles, cloud)
+    .filter(bot => botOpenRoute(bot).state)
+    .map(bot => companionShortcutId(bot.id))), [profiles, cloud]);
+  const platformDefs = useMemo(() => {
+    const companionIds = new Set([...availableCompanions, ...Object.keys(overrides).filter(isCompanionShortcutId)]);
+    return [...APP_SHORTCUT_DEFINITIONS, ...Array.from(companionIds, getAppShortcutDefinition)]
+      .filter(def => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11));
+  }, [availableCompanions, overrides, linuxX11, platform]);
 
   const hasAnyOverride = Object.keys(overrides).length > 0;
-
-  const itemLabel = useCallback(
-    (def: AppShortcutDefinition) => t(def.labelKey, { defaultValue: def.id }),
-    [t],
+  const customizedCount = useMemo(
+    () => platformDefs.filter((def) => def.id in overrides).length,
+    [overrides, platformDefs],
   );
 
-  /** 录制到合法按键后的校验; 返回错误文案, null = 通过。 */
+  const itemLabel = useCallback(
+    (def: AppShortcutDefinition) => {
+      if (isCompanionShortcutId(def.id)) {
+        const botId = companionIdFromShortcut(def.id);
+        return profiles.find(bot => bot.id === botId)?.name || t('settings.imBot.replyTarget.missingCompanion');
+      }
+      return t(def.labelKey, { defaultValue: def.id });
+    },
+    [profiles, t],
+  );
+
+  const voiceShortcut = getVoiceInputSettings().shortcut;
+  const voiceCombosForYield = useMemo<AppShortcutCombo[]>(() => {
+    const combo = voiceShortcut && voiceInputShortcutToAppShortcutCombo(voiceShortcut);
+    return combo ? [combo] : [];
+  }, [voiceShortcut]);
+
+  const cheatsheetDisplay = useMemo(() => {
+    const first = getAppShortcutCombos('shortcut-cheatsheet')[0];
+    return first ? formatAppShortcutCombo(first, platform) : '';
+    // Recompute when overrides change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [platform, snapshotJson]);
+
+  /** 录制到合法按键后的校验; 返回错误文案 / 可替换冲突 / null 通过。 */
   const validateCombo = useCallback(
-    (id: AppShortcutId, combo: AppShortcutCombo): string | null => {
+    (
+      id: AppShortcutId,
+      combo: AppShortcutCombo,
+    ): { kind: 'ok' } | { kind: 'error'; message: string } | { kind: 'conflict'; conflictId: AppShortcutId } => {
       if (!isAppShortcutComboBindable(combo)) {
-        return t('settings.shortcuts.errors.notBindable');
+        return { kind: 'error', message: t('settings.shortcuts.errors.notBindable') };
       }
       const family = platform === 'darwin' ? 'mac' : platform === 'win32' ? 'windows' : 'other';
       if (isSystemReservedShortcut(combo, family)) {
-        return t('settings.shortcuts.errors.systemReserved');
+        return { kind: 'error', message: t('settings.shortcuts.errors.systemReserved') };
       }
-      const selfDef = APP_SHORTCUT_DEFINITIONS.find((d) => d.id === id)!;
-      // darwin 上菜单专属 id (如 新对话) 只能绑可表达为菜单 accelerator 的
-      // 组合, 否则绑定后按键永不生效 (与 main store 校验一致)。
+      const selfDef = getAppShortcutDefinition(id);
       if (
         selfDef.menuBacked &&
         platform === 'darwin' &&
         comboToElectronAccelerator(combo, 'darwin') === null
       ) {
-        return t('settings.shortcuts.errors.menuAccelerator');
+        return { kind: 'error', message: t('settings.shortcuts.errors.menuAccelerator') };
       }
-      // 跨 id 冲突: 与 main store 写入兜底共用 shared 的 findAppShortcutConflict。
-      const conflictId = findAppShortcutConflict(id, combo, getAppShortcutOverrides(), platform);
-      if (conflictId) {
-        return t('settings.shortcuts.errors.conflict', {
-          name: itemLabel(getAppShortcutDefinition(conflictId)),
-        });
+      if (selfDef.scope === 'global' && !isGlobalAppShortcutComboUsable(combo, platform)) {
+        return { kind: 'error', message: t('settings.shortcuts.errors.globalUnusable') };
       }
-      // 语音输入全局快捷键是独立体系, 这里只做占用提示级别的冲突阻断。
       const voice = getVoiceInputSettings().shortcut;
-      if (
-        voice &&
-        voice.trigger !== 'modifier' &&
-        voice.code === combo.code &&
-        voice.modifiers.meta === combo.meta &&
-        voice.modifiers.ctrl === combo.ctrl &&
-        voice.modifiers.alt === combo.alt &&
-        voice.modifiers.shift === combo.shift
-      ) {
-        return t('settings.shortcuts.errors.voiceConflict');
+      const voiceCombo = voice && voiceInputShortcutToAppShortcutCombo(voice);
+      if (voiceCombo && appShortcutCombosEqual(voiceCombo, combo)) {
+        return { kind: 'error', message: t('settings.shortcuts.errors.voiceConflict') };
       }
-      return null;
+      // 跨 id 冲突检测：包含所有当前生效的同域快捷键，若对方在当前会话可用且可改绑则给出「一键替换」选项。
+      const conflictId = findInteractiveAppShortcutConflict(
+        id,
+        combo,
+        getAppShortcutOverrides(),
+        platform,
+        [],
+        linuxX11,
+      );
+      if (conflictId) {
+        const conflictDef = getAppShortcutDefinition(conflictId);
+        if (conflictDef.rebindable && isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11)) {
+          return { kind: 'conflict', conflictId };
+        }
+        return {
+          kind: 'error',
+          message: t('settings.shortcuts.errors.conflict', {
+            name: itemLabel(conflictDef),
+          }),
+        };
+      }
+      return { kind: 'ok' };
     },
-    [itemLabel, platform, t],
+    [itemLabel, linuxX11, platform, t],
   );
 
   // 录制态: window capture 全量吞键, 合法组合 → 校验 → 写 override。
-  // 取消走行内「取消」按钮 (Escape 保留为静默兜底, 不作为宣传的交互)。
   // 互斥双通道: body dataset 让 renderer 的 useAppShortcut 让路;
-  // setRecording IPC 让 main 暂停菜单 accelerator 注册与 before-input 消费
-  // (macOS 菜单 accelerator 在 renderer 收到按键前由系统分发, dataset 拦不住)。
+  // setRecording IPC 让 main 暂停菜单 accelerator 注册与 before-input 消费。
   useEffect(() => {
     if (!recordingId) return;
     document.body.dataset.appShortcutRecording = '1';
@@ -291,21 +414,29 @@ export function KeyboardShortcutsSection() {
       }
       const combo = createAppShortcutComboFromEvent(e);
       if (!combo) return; // 纯修饰键, 等主键
-      // 与当前生效组合相同 → 视为无变化, 直接退出录制
       if (getAppShortcutCombos(recordingId).some((c) => appShortcutCombosEqual(c, combo))) {
         cancel();
         return;
       }
-      const message = validateCombo(recordingId, combo);
-      if (message) {
+      const verdict = validateCombo(recordingId, combo);
+      if (verdict.kind === 'error') {
         beginShortcutAction();
-        setError({ id: recordingId, message });
+        setError({ id: recordingId, message: verdict.message });
+        cancel();
+        return;
+      }
+      if (verdict.kind === 'conflict') {
+        beginShortcutAction();
+        setPendingConflict({
+          targetId: recordingId,
+          conflictId: verdict.conflictId,
+          combo,
+        });
         cancel();
         return;
       }
       const requestId = beginShortcutAction();
       window.electronAPI.appShortcuts.setOverride(recordingId, combo).catch((err: unknown) => {
-        // main 侧校验兜底失败 (理论上 renderer 已前置校验)
         log.warn('setOverride failed', err);
         reportMutationError(requestId, err, recordingId);
       });
@@ -319,7 +450,46 @@ export function KeyboardShortcutsSection() {
       window.removeEventListener('keydown', handler, true);
       window.removeEventListener('blur', cancel);
     };
-  }, [beginShortcutAction, recordingId, reportMutationError, t, validateCombo]);
+  }, [beginShortcutAction, recordingId, reportMutationError, validateCombo]);
+
+  const handleReplaceConflict = useCallback(
+    async (conflict: PendingConflict) => {
+      const requestId = beginShortcutAction();
+      const verdict = validateCombo(conflict.targetId, conflict.combo);
+      if (verdict.kind !== 'conflict' || verdict.conflictId !== conflict.conflictId) {
+        setError({
+          id: conflict.targetId,
+          message: verdict.kind === 'error' ? verdict.message : t('settings.shortcuts.errors.saveFailed'),
+        });
+        return;
+      }
+      const currentOverrides = getAppShortcutOverrides();
+      const hadPrevOverride = conflict.conflictId in currentOverrides;
+      const prevOverrideValue = currentOverrides[conflict.conflictId];
+      try {
+        await window.electronAPI.appShortcuts.setOverride(conflict.conflictId, null);
+        try {
+          await window.electronAPI.appShortcuts.setOverride(conflict.targetId, conflict.combo);
+        } catch (err) {
+          // 若写入新绑定失败，尽力回滚被清空的原绑定，避免出现“两边都丢了”。
+          if (hadPrevOverride) {
+            await window.electronAPI.appShortcuts
+              .setOverride(conflict.conflictId, prevOverrideValue ?? null)
+              .catch(() => {});
+          } else {
+            await window.electronAPI.appShortcuts
+              .clearOverride(conflict.conflictId)
+              .catch(() => {});
+          }
+          throw err;
+        }
+      } catch (err: unknown) {
+        log.warn('replace conflict override failed', err);
+        reportMutationError(requestId, err, conflict.targetId);
+      }
+    },
+    [beginShortcutAction, reportMutationError, t, validateCombo],
+  );
 
   const handleResetAll = useCallback(() => {
     const requestId = beginShortcutAction();
@@ -351,49 +521,91 @@ export function KeyboardShortcutsSection() {
     [beginShortcutAction, reportMutationError],
   );
 
-  const iconButtonClass =
-    'inline-flex h-[26px] w-[26px] items-center justify-center rounded-md text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-chip)] transition-colors';
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const searchTerms = useMemo(
+    () => (normalizedSearch ? normalizedSearch.split(/\s+/).filter(Boolean) : []),
+    [normalizedSearch],
+  );
+
+  const matchesDefFilter = useCallback(
+    (def: AppShortcutDefinition): boolean => {
+      const customized = def.id in overrides;
+      const combos = getAppShortcutCombos(def.id);
+      if (filterMode === 'customized' && !customized) return false;
+      if (filterMode === 'unset' && combos.length > 0) return false;
+      if (searchTerms.length === 0) return true;
+      const label = itemLabel(def);
+      const description = t(def.descriptionKey, { defaultValue: '' });
+      const comboText = combos.map((c) => formatAppShortcutCombo(c, platform)).join(' ');
+      const haystack = `${label} ${description} ${def.id} ${comboText}`.toLowerCase();
+      return searchTerms.every((term) => haystack.includes(term));
+    },
+    [filterMode, itemLabel, overrides, platform, searchTerms, t],
+  );
+
+  const quickSwitchDefs = useMemo(
+    () =>
+      SWITCH_SESSION_SHORTCUT_IDS.map((id) => getAppShortcutDefinition(id)).filter((def) =>
+        isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
+      ),
+    [linuxX11, platform],
+  );
+
+  const matchedQuickSwitchDefs = useMemo(
+    () => quickSwitchDefs.filter(matchesDefFilter),
+    [matchesDefFilter, quickSwitchDefs],
+  );
+
+  const showQuickSwitchRow =
+    matchedQuickSwitchDefs.length > 0 ||
+    (filterMode === 'all' &&
+      searchTerms.length > 0 &&
+      `${t('settings.shortcuts.quickSwitchRange.label')} ${t('settings.shortcuts.quickSwitchRange.description')}`
+        .toLowerCase()
+        .includes(normalizedSearch));
+
+  const quickSwitchOpen =
+    quickSwitchExpanded ||
+    ((searchTerms.length > 0 || filterMode !== 'all') && matchedQuickSwitchDefs.length > 0);
+
+  const groupedSections = useMemo(() => {
+    const byGroup = new Map<AppShortcutGroup, AppShortcutDefinition[]>();
+    for (const group of APP_SHORTCUT_GROUPS) byGroup.set(group, []);
+    for (const def of platformDefs) {
+      if (SWITCH_SESSION_SET.has(def.id)) continue;
+      if (!matchesDefFilter(def)) continue;
+      byGroup.get(def.group)?.push(def);
+    }
+    return APP_SHORTCUT_GROUPS.map((group) => {
+      const defs = byGroup.get(group) ?? [];
+      const hasQuickSwitch = group === 'navigation' && showQuickSwitchRow;
+      return {
+        group,
+        defs,
+        hasQuickSwitch,
+        count: defs.length + (hasQuickSwitch ? 1 : 0),
+      };
+    }).filter((section) => section.count > 0);
+  }, [matchesDefFilter, platformDefs, showQuickSwitchRow]);
+
+  const iconButtonClass = 'w-7 px-0';
 
   if (isWorkLouderModel(hardwarePane)) {
-    return (
-      <WorkLouderCodexSettings
-        model={hardwarePane}
-        onBack={() => setHardwarePane(hardwareReturnTo)}
-      />
-    );
+    return <WorkLouderCodexSettings model={hardwarePane} onBack={back} />;
   }
   if ((GAMEPAD_FAMILIES as readonly string[]).includes(hardwarePane)) {
-    return (
-      <XboxGamepadSettings
-        family={hardwarePane as GamepadFamily}
-        onBack={() => setHardwarePane(hardwareReturnTo)}
-      />
-    );
+    return <XboxGamepadSettings family={hardwarePane as GamepadFamily} onBack={back} />;
   }
   if (hardwarePane === 'accessories') {
     return (
-      <div className="flex flex-col gap-[14px]">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setHardwarePane('list')}
-            className="flex size-8 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]"
-            aria-label={t('settings.shortcuts.accessories.back')}
-          >
-            <ArrowLeft size={17} />
-          </button>
-          <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-            {t('settings.shortcuts.accessories.title')}
-          </h2>
-        </div>
-        <div
-          className={cn(
-            'flex flex-col overflow-hidden rounded-xl',
-            'bg-[var(--settings-theme-card-bg)]',
-            'border border-[var(--settings-theme-card-border)]',
-            '[&>*+*]:border-t [&>*+*]:border-[var(--settings-theme-card-border)]',
-          )}
-        >
+      <div className="flex flex-col gap-6">
+        <SettingsPageHeader
+          title={t(keyboardShortcutsSettings.shortcutsAccessoriesTitle.titleKey)}
+          onBack={back}
+          backLabel={t('settings.shortcuts.accessories.back')}
+          backProps={{ 'data-setting-id': keyboardShortcutsSettings.shortcutsAccessoriesTitle.id }}
+        />
+        <SettingsCard className="flex flex-col">
           {VISIBLE_WORKLOUDER_MODELS.map((model) => (
             <WorkLouderCodexEntry
               key={model}
@@ -401,7 +613,7 @@ export function KeyboardShortcutsSection() {
               state={workLouderBoards[model].state}
               loading={workLouderBoards[model].loading}
               grouped
-              onOpen={() => openWorkLouder(model, 'accessories')}
+              onOpen={() => openDevice(model, 'accessories')}
             />
           ))}
           {VISIBLE_GAMEPAD_FAMILIES.map((family) => (
@@ -411,105 +623,113 @@ export function KeyboardShortcutsSection() {
               state={gamepads[family].state}
               loading={gamepads[family].loading}
               grouped
-              onOpen={() => openGamepad(family, 'accessories')}
+              onOpen={() => openDevice(family, 'accessories')}
             />
           ))}
-        </div>
+        </SettingsCard>
       </div>
     );
   }
 
-  return (
-    <div className="flex flex-col gap-[14px]">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-16 font-medium leading-[1.2] text-[var(--settings-section-title)]">
-          {t('settings.shortcuts.title')}
-        </h2>
-        {hasAnyOverride && (
-          <button
-            type="button"
-            onClick={handleResetAll}
-            className="shrink-0 text-12 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-          >
-            {t('settings.shortcuts.resetAll')}
-          </button>
-        )}
-      </div>
-      {globalError && <span className="text-12 text-[var(--error-fg)]">{globalError}</span>}
-
-      {VISIBLE_WORKLOUDER_MODELS.filter((model) => workLouderConnected[model]).map((model) => (
-        <WorkLouderCodexEntry
-          key={model}
-          model={model}
-          state={workLouderBoards[model].state}
-          loading={workLouderBoards[model].loading}
-          onOpen={() => openWorkLouder(model, 'list')}
-        />
-      ))}
-      {VISIBLE_GAMEPAD_FAMILIES.filter((family) => gamepadConnected[family]).map((family) => (
-        <XboxGamepadEntry
-          key={family}
-          family={family}
-          state={gamepads[family].state}
-          loading={gamepads[family].loading}
-          onOpen={() => openGamepad(family, 'list')}
-        />
-      ))}
-      <AccessoriesEntry onOpen={() => setHardwarePane('accessories')} />
-
-      <div
-        className={cn(
-          'flex flex-col rounded-xl p-5 gap-1',
-          'bg-[var(--settings-theme-card-bg)]',
-          'border border-[var(--settings-theme-card-border)]',
-        )}
+  const renderShortcutRow = (def: AppShortcutDefinition) => {
+    const setting = appShortcutSettings[def.id];
+    const controlSetting =
+      'pluginName' in def || isCompanionShortcutId(def.id)
+        ? keyboardShortcutsSettings.shortcuts
+        : def.hiddenInSettings
+          ? keyboardShortcutsSettings.shortcuts
+          : appShortcutSettings[def.id];
+    const isRecording = recordingId === def.id;
+    const customized = def.id in overrides;
+    const combos = getAppShortcutCombos(def.id);
+    const hasBinding = combos.length > 0;
+    const unavailable = isCompanionShortcutId(def.id) && !availableCompanions.has(def.id);
+    const deleteButton = (
+      <Button
+        data-setting-id={controlSetting.id}
+        variant="secondary"
+        tone="quiet"
+        size="sm"
+        type="button"
+        disabled={!hasBinding && !unavailable}
+        onClick={() => isCompanionShortcutId(def.id) ? handleResetOne(def.id) : handleDeleteOne(def.id)}
+        className={cn(iconButtonClass, !hasBinding && !unavailable && 'pointer-events-none')}
+        aria-label={t('settings.shortcuts.deleteAria', { name: itemLabel(def) })}
       >
-        {visibleDefs.map((def) => {
-          const isRecording = recordingId === def.id;
-          const customized = def.id in overrides;
-          const combos = getAppShortcutCombos(def.id);
-          const rowError = error?.id === def.id ? error.message : null;
-          return (
-            <div key={def.id} className="flex items-center gap-2 py-2">
-              {/* 条目标题 + 说明双行: 标题主文字色 + 说明次级色,
-                  对齐 LinkOpenSection 卡片条目的用色规范 */}
-              <div className="flex min-w-0 flex-1 flex-col gap-[2px]">
-                <p className="truncate text-13 font-medium text-[var(--text-primary)]">
-                  {itemLabel(def)}
-                </p>
-                <p className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
-                  {t(def.descriptionKey, { defaultValue: '' })}
-                </p>
-              </div>
-              {rowError && !isRecording && (
-                <span className="text-12 text-[var(--error-fg)]">{rowError}</span>
+        <Trash2 size={15} aria-hidden />
+      </Button>
+    );
+    const conflict = pendingConflict?.targetId === def.id ? pendingConflict : null;
+    const rowError =
+      error?.id === def.id
+        ? error.message
+        : combos.length > 0 && globalFailures.includes(def.id)
+          ? t('settings.shortcuts.errors.globalOccupied')
+          : null;
+    const yieldedReason =
+      !customized && combos.length === 0
+        ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11)
+        : null;
+    const yieldedMessage = yieldedReason
+      ? yieldedReason.kind === 'voice'
+        ? t('settings.shortcuts.yielded.voice')
+        : t('settings.shortcuts.yielded.shortcut', {
+            name: itemLabel(getAppShortcutDefinition(yieldedReason.ownerId)),
+          })
+      : null;
+
+    return (
+      <div
+        id={setting?.targetId}
+        key={def.id}
+        className={cn('flex flex-col px-4 py-3', ROW_DIVIDER_CLASS)}
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <p className="truncate text-13 font-medium text-[var(--text-primary)]">
+                {itemLabel(def)}
+              </p>
+              {def.scope === 'global' && (
+                <span className="shrink-0 rounded-[4px] bg-[var(--surface-chip)] px-1.5 py-px text-11 font-normal text-[var(--text-secondary)]">
+                  {t('settings.shortcuts.badges.global')}
+                </span>
               )}
+              {!def.rebindable && (
+                <span className="shrink-0 rounded-[4px] bg-[var(--surface-chip)] px-1.5 py-px text-11 font-normal text-[var(--text-tertiary)]">
+                  {t('settings.shortcuts.badges.systemConvention')}
+                </span>
+              )}
+            </div>
+            <p className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
+              {unavailable ? t('bots.directMessage.unavailable') : t(def.descriptionKey, { defaultValue: '' })}
+            </p>
+            {yieldedMessage && !isRecording && !conflict && !rowError && (
+              <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{yieldedMessage}</p>
+            )}
+          </div>
 
-              {/* 组合键展示位: 录制中显示提示, 无绑定显示"未设置" */}
-              <span
-                className={cn(
-                  'inline-flex min-w-[72px] items-center justify-center rounded-[4px] px-2 py-1',
-                  // 不用 font-mono: 项目的 mono 映射到 --app-font-code (代码字体),
-                  // 普遍缺 ⌘⇧⌥⌃ 字形, 会 fallback 渲染得又小又不协调。系统 UI
-                  // 字体自带这些符号的正确字形 (与 VoiceInputSection 显示一致)。
-                  'border text-12 font-medium',
-                  isRecording
-                    ? 'border-[var(--focus-ring)] text-[var(--text-primary)] bg-[var(--surface-chip)]'
-                    : 'border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)]',
-                  !isRecording && combos.length === 0
-                    ? 'text-[var(--text-tertiary)]'
-                    : 'text-[var(--text-secondary)]',
-                )}
-              >
-                {isRecording
-                  ? t('settings.shortcuts.recording')
-                  : combos.length === 0
-                    ? t('settings.shortcuts.none')
-                    : combos.map((c) => formatAppShortcutCombo(c, platform)).join(' / ')}
-              </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {customized && !isRecording && def.rebindable && !unavailable && (
+              <RestoreDefaultButton
+                data-setting-id={controlSetting.id}
+                label={t('settings.shortcuts.reset')}
+                onClick={() => handleResetOne(def.id)}
+              />
+            )}
 
-              {isRecording ? (
+            {isRecording ? (
+              <>
+                <span
+                  className={cn(
+                    'inline-flex min-w-[96px] items-center justify-center rounded-[4px] border px-2.5 py-1 text-12 font-medium',
+                    'border-[var(--focus-ring)] bg-[var(--surface-chip)] text-[var(--text-primary)]',
+                  )}
+                >
+                  {t('settings.shortcuts.recording')}
+                </span>
                 <Button
+                  data-settings-search-action="Cancel recording the keyboard shortcut"
                   variant="secondary"
                   size="sm"
                   compact
@@ -519,56 +739,431 @@ export function KeyboardShortcutsSection() {
                 >
                   {t('settings.shortcuts.cancel')}
                 </Button>
-              ) : (
-                <div className="flex shrink-0 items-center gap-1">
+              </>
+            ) : unavailable ? (
+              <>
+                <Kbd>{combos.map(c => formatAppShortcutCombo(c, platform)).join(' / ') || t('settings.shortcuts.none')}</Kbd>
+                {deleteButton}
+              </>
+            ) : !def.rebindable ? (
+              <span
+                className={cn(
+                  'inline-flex min-w-[72px] items-center justify-center rounded-[4px] border px-2 py-1 text-12 font-medium',
+                  'border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] text-[var(--text-tertiary)]',
+                )}
+              >
+                {combos.length === 0
+                  ? t('settings.shortcuts.none')
+                  : combos.map((c) => formatAppShortcutCombo(c, platform)).join(' / ')}
+              </span>
+            ) : (
+              <>
+                <Tip text={t('settings.shortcuts.clickToEdit')}>
                   <button
+                    data-setting-id={controlSetting.id}
                     type="button"
-                    disabled={!def.rebindable}
                     onClick={() => {
                       beginShortcutAction();
                       setRecordingId(def.id);
                     }}
-                    className={cn(
-                      iconButtonClass,
-                      !def.rebindable && 'opacity-50 pointer-events-none',
-                    )}
                     aria-label={t('settings.shortcuts.editAria', { name: itemLabel(def) })}
-                    title={t('settings.shortcuts.edit')}
+                    className={cn(
+                      'inline-flex min-w-[76px] items-center justify-center rounded-[4px] px-2.5 py-1 text-12 font-medium transition-colors',
+                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                      hasBinding
+                        ? 'border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] text-[var(--text-primary)] hover:border-[var(--focus-ring)]'
+                        : 'border border-dashed border-[var(--border-default)] bg-transparent text-[var(--text-tertiary)] hover:border-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                    )}
                   >
-                    <Pencil size={13} />
+                    {hasBinding
+                      ? combos.map((c) => formatAppShortcutCombo(c, platform)).join(' / ')
+                      : t('settings.shortcuts.clickToSet')}
                   </button>
-                  {combos.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={!def.rebindable}
-                      onClick={() => handleDeleteOne(def.id)}
-                      className={cn(
-                        iconButtonClass,
-                        !def.rebindable && 'opacity-50 pointer-events-none',
+                </Tip>
+                <Tip text={t(hasBinding ? 'settings.shortcuts.delete' : 'settings.shortcuts.none')}>
+                  {hasBinding ? deleteButton : <span className="inline-flex">{deleteButton}</span>}
+                </Tip>
+              </>
+            )}
+          </div>
+        </div>
+
+        {rowError && !isRecording && (
+          <p className="mt-1.5 text-12 text-[var(--error-fg)]">{rowError}</p>
+        )}
+
+        {conflict && !isRecording && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-3 py-2">
+            <div className="flex min-w-0 items-center gap-2 text-12 text-[var(--text-primary)]">
+              <AlertTriangle size={14} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />
+              <span>
+                {t('settings.shortcuts.conflictBar.message', {
+                  combo: formatAppShortcutCombo(conflict.combo, platform),
+                  name: itemLabel(getAppShortcutDefinition(conflict.conflictId)),
+                })}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                data-settings-search-action="Replace the conflicting shortcut binding"
+                type="button"
+                variant="secondary"
+                size="sm"
+                compact
+                onClick={() => void handleReplaceConflict(conflict)}
+              >
+                {t('settings.shortcuts.conflictBar.replace')}
+              </Button>
+              <Button
+                data-settings-search-action="Re-record this keyboard shortcut"
+                type="button"
+                variant="secondary"
+                tone="quiet"
+                size="sm"
+                compact
+                onClick={() => {
+                  beginShortcutAction();
+                  setRecordingId(def.id);
+                }}
+              >
+                {t('settings.shortcuts.conflictBar.rerecord')}
+              </Button>
+              <Button
+                data-settings-search-action="Cancel resolving the keyboard shortcut conflict"
+                type="button"
+                variant="secondary"
+                tone="quiet"
+                size="sm"
+                compact
+                onClick={() => setPendingConflict(null)}
+              >
+                {t('settings.shortcuts.cancel')}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderQuickSwitchRangeBlock = () => {
+    const firstCombo = getAppShortcutCombos('switch-session-1')[0];
+    const lastCombo = getAppShortcutCombos('switch-session-9')[0];
+    const rangeBadge =
+      firstCombo && lastCombo
+        ? `${formatAppShortcutCombo(firstCombo, platform)} – ${formatAppShortcutCombo(lastCombo, platform)}`
+        : t('settings.shortcuts.none');
+    const slotsToRender =
+      searchTerms.length > 0 || filterMode !== 'all' ? matchedQuickSwitchDefs : quickSwitchDefs;
+
+    return (
+      <div
+        id={keyboardShortcutsSettings.quickSwitchRange.targetId}
+        className={cn('flex flex-col', ROW_DIVIDER_CLASS)}
+      >
+        <button
+          data-setting-id={keyboardShortcutsSettings.quickSwitchRange.id}
+          type="button"
+          aria-expanded={quickSwitchOpen}
+          onClick={() => setQuickSwitchExpanded((prev) => !prev)}
+          className={cn(
+            'flex w-full items-center gap-3 px-4 py-3 text-left transition-colors',
+            'hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
+          )}
+        >
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-13 font-medium text-[var(--text-primary)]">
+              {t('settings.shortcuts.quickSwitchRange.label')}
+            </span>
+            <span className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
+              {t('settings.shortcuts.quickSwitchRange.description')}
+            </span>
+          </span>
+          <Kbd className="shrink-0">{rangeBadge}</Kbd>
+          {quickSwitchOpen ? (
+            <ChevronDown size={15} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
+          ) : (
+            <ChevronRight size={15} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
+          )}
+        </button>
+
+        {quickSwitchOpen && (
+          <div className="grid grid-cols-1 gap-2 px-4 pb-3.5 pt-1 sm:grid-cols-3">
+            {slotsToRender.map((slotDef) => {
+              const slotNum =
+                (SWITCH_SESSION_SHORTCUT_IDS as readonly AppShortcutId[]).indexOf(slotDef.id) + 1;
+              const slotRecording = recordingId === slotDef.id;
+              const slotCustomized = slotDef.id in overrides;
+              const slotCombos = getAppShortcutCombos(slotDef.id);
+              const slotError = error?.id === slotDef.id ? error.message : null;
+              const slotConflict = pendingConflict?.targetId === slotDef.id ? pendingConflict : null;
+              return (
+                <div
+                  key={slotDef.id}
+                  id={`settings-shortcut-${slotDef.id}`}
+                  className="flex flex-col gap-1.5 rounded-lg border border-[var(--settings-theme-card-border)] bg-[var(--surface-elevated)] px-2.5 py-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-12 font-medium text-[var(--text-secondary)]">
+                      {t('settings.shortcuts.quickSwitchRange.slot', { index: slotNum })}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {slotCustomized && !slotRecording && (
+                        <RestoreDefaultButton
+                          data-settings-search-action="Reset this quick task switch slot to default"
+                          label={t('settings.shortcuts.reset')}
+                          onClick={() => handleResetOne(slotDef.id)}
+                        />
                       )}
-                      aria-label={t('settings.shortcuts.deleteAria', { name: itemLabel(def) })}
-                      title={t('settings.shortcuts.delete')}
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                      {slotRecording ? (
+                        <Button
+                          data-settings-search-action="Cancel recording quick task switch slot"
+                          variant="secondary"
+                          tone="quiet"
+                          size="xs"
+                          compact
+                          type="button"
+                          onClick={() => setRecordingId(null)}
+                        >
+                          {t('settings.shortcuts.cancel')}
+                        </Button>
+                      ) : (
+                        <>
+                          <button
+                            data-settings-search-action="Record a shortcut for this quick task switch slot"
+                            type="button"
+                            onClick={() => {
+                              beginShortcutAction();
+                              setRecordingId(slotDef.id);
+                            }}
+                            aria-label={t('settings.shortcuts.editAria', {
+                              name: itemLabel(slotDef),
+                            })}
+                            className={cn(
+                              'inline-flex min-w-[46px] items-center justify-center rounded-[4px] px-1.5 py-0.5 text-12 font-medium transition-colors',
+                              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                              slotCombos.length === 0
+                                ? 'border border-dashed border-[var(--border-default)] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]'
+                                : 'border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] text-[var(--text-primary)] hover:border-[var(--focus-ring)]',
+                            )}
+                          >
+                            {slotCombos.length === 0
+                              ? t('settings.shortcuts.none')
+                              : formatAppShortcutCombo(slotCombos[0], platform)}
+                          </button>
+                          {slotCombos.length > 0 && (
+                            <Button
+                              data-settings-search-action="Clear this quick task switch slot binding"
+                              variant="secondary"
+                              tone="quiet"
+                              size="xs"
+                              type="button"
+                              className="w-6 px-0"
+                              onClick={() => handleDeleteOne(slotDef.id)}
+                              aria-label={t('settings.shortcuts.deleteAria', {
+                                name: itemLabel(slotDef),
+                              })}
+                            >
+                              <Trash2 size={13} aria-hidden />
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {slotRecording && (
+                    <span className="text-11 text-[var(--text-secondary)]">
+                      {t('settings.shortcuts.recording')}
+                    </span>
                   )}
-                  {customized && (
-                    <button
-                      type="button"
-                      onClick={() => handleResetOne(def.id)}
-                      className={iconButtonClass}
-                      aria-label={t('settings.shortcuts.reset')}
-                      title={t('settings.shortcuts.reset')}
-                    >
-                      <RotateCcw size={13} />
-                    </button>
+                  {slotError && !slotRecording && (
+                    <span className="text-11 text-[var(--error-fg)]">{slotError}</span>
+                  )}
+                  {slotConflict && !slotRecording && (
+                    <div className="flex flex-wrap items-center justify-between gap-1 rounded border border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-2 py-1 text-11">
+                      <span className="text-[var(--text-primary)]">
+                        {t('settings.shortcuts.conflictBar.shortMessage', {
+                          name: itemLabel(getAppShortcutDefinition(slotConflict.conflictId)),
+                        })}
+                      </span>
+                      <Button
+                        data-settings-search-action="Replace conflicting shortcut for this quick switch slot"
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        compact
+                        onClick={() => void handleReplaceConflict(slotConflict)}
+                      >
+                        {t('settings.shortcuts.conflictBar.replace')}
+                      </Button>
+                    </div>
                   )}
                 </div>
-              )}
-            </div>
-          );
-        })}
+              );
+            })}
+          </div>
+        )}
       </div>
-    </div>
+    );
+  };
+
+  return (
+    <SettingsSection
+      variant="page"
+      title={t('settings.shortcuts.title')}
+      description={
+        cheatsheetDisplay
+          ? t('settings.shortcuts.subtitleWithCheatSheet', { shortcut: cheatsheetDisplay })
+          : t('settings.shortcuts.subtitle')
+      }
+      action={
+        hasAnyOverride && (
+          <Button
+            data-setting-id={keyboardShortcutsSettings.shortcuts.id}
+            variant="secondary"
+            size="sm"
+            compact
+            type="button"
+            onClick={handleResetAll}
+          >
+            <RotateCcw size={14} aria-hidden />
+            {t('settings.shortcuts.resetAll')}
+          </Button>
+        )
+      }
+    >
+      {/* 硬件配件入口 */}
+      <SettingsSection>
+        {globalError && <span className="text-12 text-[var(--error-fg)]">{globalError}</span>}
+
+        {VISIBLE_WORKLOUDER_MODELS.filter((model) => workLouderConnected[model]).map((model) => (
+          <WorkLouderCodexEntry
+            key={model}
+            model={model}
+            state={workLouderBoards[model].state}
+            loading={workLouderBoards[model].loading}
+            onOpen={() => openDevice(model, 'list')}
+          />
+        ))}
+        {VISIBLE_GAMEPAD_FAMILIES.filter((family) => gamepadConnected[family]).map((family) => (
+          <XboxGamepadEntry
+            key={family}
+            family={family}
+            state={gamepads[family].state}
+            loading={gamepads[family].loading}
+            onOpen={() => openDevice(family, 'list')}
+          />
+        ))}
+        <AccessoriesEntry onOpen={() => openHardwarePane('accessories')} />
+
+        {/* 搜索 + 筛选工具条 */}
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <div className="min-w-[200px] flex-1">
+            <SearchInput
+              surface="page"
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder={t('settings.shortcuts.searchPlaceholder')}
+              aria-label={t('settings.shortcuts.searchPlaceholder')}
+              data-settings-search-action="Filter keyboard shortcuts by name or key combination"
+            />
+          </div>
+          <SegmentedControl<ShortcutFilterMode>
+            data-settings-search-action="Filter keyboard shortcuts by customization status"
+            aria-label={t('settings.shortcuts.filter.aria')}
+            value={filterMode}
+            onValueChange={setFilterMode}
+            density="md"
+            options={[
+              { value: 'all', label: t('settings.shortcuts.filter.all') },
+              {
+                value: 'customized',
+                label:
+                  customizedCount > 0
+                    ? t('settings.shortcuts.filter.customizedWithCount', {
+                        count: customizedCount,
+                      })
+                    : t('settings.shortcuts.filter.customized'),
+              },
+              { value: 'unset', label: t('settings.shortcuts.filter.unset') },
+            ]}
+          />
+        </div>
+      </SettingsSection>
+
+      {/* 分组快捷键列表 */}
+      {groupedSections.length === 0 ? (
+        <SettingsCard>
+          <SettingsBlock className="py-8 text-center text-13 text-[var(--text-secondary)]">
+            {t('settings.shortcuts.emptyFilter')}
+          </SettingsBlock>
+        </SettingsCard>
+      ) : (
+        groupedSections.map((section) => (
+          <SettingsSection
+            key={section.group}
+            title={t(`settings.shortcuts.groups.${section.group}`)}
+            count={section.count}
+          >
+            <SettingsCard className="flex flex-col">
+              {section.defs.map((def) => renderShortcutRow(def))}
+              {section.hasQuickSwitch && renderQuickSwitchRangeBlock()}
+            </SettingsCard>
+          </SettingsSection>
+        ))
+      )}
+
+      {/* 终端兼容与相关输入 */}
+      <SettingsSection title={t('settings.shortcuts.compatibility.title')}>
+        <SettingsCard>
+          <SettingsRow
+            id={keyboardShortcutsSettings.terminalPreferCtrlShortcuts.targetId}
+            title={t('settings.shortcuts.compatibility.terminalPreferCtrl.label')}
+            hint={t('settings.shortcuts.compatibility.terminalPreferCtrl.description')}
+            trailing={
+              <Switch
+                data-setting-id={keyboardShortcutsSettings.terminalPreferCtrlShortcuts.id}
+                checked={terminalPreferCtrl}
+                onCheckedChange={setTerminalPreferCtrl}
+                aria-label={t('settings.shortcuts.compatibility.terminalPreferCtrl.label')}
+              />
+            }
+          />
+          <SettingsRow
+            id={keyboardShortcutsSettings.vimMode.targetId}
+            title={t('settings.shortcuts.compatibility.vimMode.label')}
+            hint={t('settings.shortcuts.compatibility.vimMode.description')}
+            trailing={
+              <Switch
+                data-setting-id={keyboardShortcutsSettings.vimMode.id}
+                checked={vimModeEnabled}
+                onCheckedChange={setVimModeEnabled}
+                aria-label={t('settings.shortcuts.compatibility.vimMode.label')}
+              />
+            }
+          />
+          <SettingsRow
+            id={keyboardShortcutsSettings.relatedVoiceInputShortcut.targetId}
+            data-setting-id={keyboardShortcutsSettings.relatedVoiceInputShortcut.id}
+            title={t('settings.shortcuts.compatibility.voiceInput.label')}
+            hint={t('settings.shortcuts.compatibility.voiceInput.description')}
+            value={t('settings.shortcuts.compatibility.goToSettings')}
+            chevron
+            disabled={!onSelectTab}
+            onClick={onSelectTab ? () => onSelectTab('voice-input') : undefined}
+          />
+          <SettingsRow
+            id={keyboardShortcutsSettings.relatedMessageSendShortcut.targetId}
+            data-setting-id={keyboardShortcutsSettings.relatedMessageSendShortcut.id}
+            title={t('settings.shortcuts.compatibility.messageSend.label')}
+            hint={t('settings.shortcuts.compatibility.messageSend.description')}
+            value={t('settings.shortcuts.compatibility.goToSettings')}
+            chevron
+            disabled={!onSelectTab}
+            onClick={onSelectTab ? () => onSelectTab('general') : undefined}
+          />
+        </SettingsCard>
+      </SettingsSection>
+    </SettingsSection>
   );
 }

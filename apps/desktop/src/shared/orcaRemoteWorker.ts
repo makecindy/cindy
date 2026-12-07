@@ -14,12 +14,27 @@ export interface OrcaRemoteLead {
   workerLabel: string;
   /** 派活电脑通知结束协同的时刻(unix ms)；缺省 = 协同仍在进行。 */
   releasedAt?: number;
+  /** Provider routes left by this Worker. Each provider fences all of its generations. */
+  previousProviderDevices?: string[];
+  /** Set with releasedAt only after the host closes the Worker runtime. */
+  runtimeClosed?: true;
+}
+
+/** Host-only handoff identity; receipt reconciliation never replays an unknown send. */
+export interface OrcaRemoteReportDelivery {
+  clientId: string;
+  inputClientIds: string[];
+  kind: 'manual' | 'automatic';
+  messageId?: string;
+  /** An explicitly replaced unknown handoff still fences overlapping inputs. */
+  previous?: OrcaRemoteReportDelivery;
 }
 
 /** Lead 侧待回报身份；仅保存消息身份，不重发消息正文。 */
 export interface OrcaRemotePendingReport {
   clientIds: string[];
   baselineMessageId: string | null;
+  delivery?: OrcaRemoteReportDelivery;
 }
 
 const MAX_TEXT = 200;
@@ -44,16 +59,22 @@ export function parseOrcaRemoteLead(raw: unknown): OrcaRemoteLead | null {
   const leadSessionId = text(record.leadSessionId, 128);
   const workerLabel = text(record.workerLabel, 32);
   if (!leadDeviceId || !leadSessionId || !workerLabel) return null;
+  const previous = record.previousProviderDevices;
+  if (previous !== undefined && (!Array.isArray(previous) || !previous.every(id => typeof id === 'string' && id.length > 0))) {
+    return null;
+  }
   const releasedAt =
     typeof record.releasedAt === 'number' && Number.isFinite(record.releasedAt)
       ? record.releasedAt
       : undefined;
   return {
     leadDeviceId,
+    ...(previous ? { previousProviderDevices: previous } : {}),
     leadDeviceName: text(record.leadDeviceName) ?? '',
     leadSessionId,
     leadTitle: text(record.leadTitle) ?? '',
     workerLabel,
+    ...(releasedAt !== undefined && record.runtimeClosed === true ? { runtimeClosed: true as const } : {}),
     ...(releasedAt !== undefined ? { releasedAt } : {}),
   };
 }

@@ -13,7 +13,7 @@ import { BOT_MEMORY_CHANGED } from '../../../../shared/botMemory';
 import type { BotSettingsOp } from '../../../../shared/botRemoteSettings';
 import { extractIpcError } from '../../../utils/ipcError';
 
-const host = vi.hoisted(() => ({ invoke: vi.fn() }));
+const host = vi.hoisted(() => ({ invoke: vi.fn(), deleteWallpaper: vi.fn() }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/hooks/useAvailableAgents', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/hooks/useAvailableAgents')>()), useAvailableAgents: () => ({ availableVendors: new Set(), loaded: false }) }));
 
@@ -30,8 +30,7 @@ const refused = (code: string, message: string) => ({ result: { ok: false, code,
 /** The request a page produced, as the host receives it. */
 const sent = (call = 0) => host.invoke.mock.calls[call][2][0] as { input: { op: BotSettingsOp; args?: Record<string, unknown> }; resourceRef?: { id: string } };
 const ALL_OPS = ['caps', 'profile.get', 'profile.update', 'profile.chooseAvatar', 'profile.retryInvitation', 'lifecycle.run', 'models.default',
-  'memory.list', 'memory.read', 'memory.update', 'memory.delete', 'capabilities.catalog', 'autonomy.get', 'autonomy.set', 'autonomy.reset', 'history.search',
-  'routines.list', 'routines.sources', 'routines.history', 'routines.save', 'routines.runNow', 'routines.remove',
+  'memory.list', 'memory.read', 'memory.update', 'memory.delete', 'capabilities.catalog', 'history.search',
   'voice.models', 'voice.voices', 'voice.preference', 'voice.setPreference',
   'channels.im.list', 'channels.im.remove', 'channels.wechat.get', 'channels.x.get'] as BotSettingsOp[];
 
@@ -41,9 +40,25 @@ function create(ops: BotSettingsOp[] = ALL_OPS) {
 
 beforeEach(() => {
   host.invoke.mockReset();
-  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke: host.invoke } } });
+  host.deleteWallpaper.mockReset().mockResolvedValue({});
+  vi.stubGlobal('window', { electronAPI: {
+    deviceLink: { invoke: host.invoke },
+    companionWallpapers: { deleteEntry: host.deleteWallpaper },
+  } });
 });
 afterEach(() => vi.unstubAllGlobals());
+
+// #10216 unit: the real remote adapter only exposes retry when both operations
+// are advertised, and routes the write to the buddy's host through settings.
+it('offers repository recovery only on supporting hosts and sends explicit retry', async () => {
+  expect(create().target.projectRepository).toBeUndefined();
+  const { target } = create([...ALL_OPS, 'project.repository', 'project.retryRepository']);
+  expect(target.pages.has('advanced')).toBe(true);
+  host.invoke.mockResolvedValue(ok('ready'));
+  expect(await target.projectRepository!('bot-1', true)).toBe('ready');
+  expect(sent()).toMatchObject({ input: { op: 'project.retryRepository' }, resourceRef: { id: 'bot-1' } });
+  expect(host.invoke.mock.calls[0][0]).toBe('mac');
+});
 
 it('applies the host profile after an autosave and sends only what changed', async () => {
   const { target, profiles } = create();
@@ -54,6 +69,86 @@ it('applies the host profile after an autosave and sends only what changed', asy
   expect(sent(1)).toMatchObject({ resourceRef: { id: 'bot-1' }, input: { op: 'profile.update', args: { patch: { description: 'Designer', capabilities: { memory: false } } } } });
   expect(next.description).toBe('Designer');
   expect(profiles.get()?.description).toBe('Designer');
+});
+
+it('accepts a same-model choice once through a host that declares the operation', async () => {
+  const { target, profiles } = create([...ALL_OPS, 'profile.acceptModelSelection']);
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile() }));
+  await profiles.load();
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 2 }) }));
+  await target.profile.update('bot-1', { acceptModelSelection: true });
+  expect(sent(1).input).toEqual({ v: 1, op: 'profile.acceptModelSelection', args: { patch: {}, expectedVersion: 1 } });
+  expect(profiles.get()).not.toHaveProperty('acceptModelSelection');
+});
+
+it('rereads a version conflict even when a concurrent refresh was discarded during the first save', async () => {
+  const { target, profiles } = create([...ALL_OPS, 'profile.acceptModelSelection']);
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile() }));
+  await profiles.load();
+  let finish!: (result: unknown) => void;
+  host.invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const saving = target.profile.update('bot-1', { acceptModelSelection: true });
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 2 }) }));
+  await profiles.refresh();
+  expect(profiles.get()?.currentVersion).toBe(1);
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 2 }) }));
+  finish(refused('PRECONDITION_FAILED', 'Profile changed'));
+  await expect(saving).rejects.toSatisfy(error => extractIpcError(error)?.code === 'PRECONDITION_FAILED');
+  expect(profiles.get()?.currentVersion).toBe(2);
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 3 }) }));
+  await target.profile.update('bot-1', { acceptModelSelection: true });
+  expect(sent(4).input).toMatchObject({ op: 'profile.acceptModelSelection', args: { expectedVersion: 2 } });
+});
+
+it('keeps actual model changes usable on older hosts but refuses unsupported same-model acceptance', async () => {
+  const { target, profiles } = create();
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile() }));
+  await profiles.load();
+  await expect(target.profile.update('bot-1', { acceptModelSelection: true }))
+    .rejects.toSatisfy(error => extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY');
+  expect(host.invoke).toHaveBeenCalledTimes(1);
+  const chain = [{ harness: 'pi' as const, model: 'changed', providerId: null, effort: '', fastMode: false }];
+  host.invoke.mockResolvedValueOnce(ok({ profile: profile({ currentVersion: 2 }) }));
+  await target.profile.update('bot-1', { acceptModelSelection: true, capabilities: { modelChain: chain, modelChainOverride: chain } });
+  expect(sent(1).input.op).toBe('profile.update');
+  expect(sent(1).input.args?.patch).not.toHaveProperty('acceptModelSelection');
+});
+
+// Unit regression: hosts can declare model selection without accepting its newer
+// top-level location mirror. Exercise the production transport against that old
+// field boundary, keeping the chain's execution locations in the saved readback.
+it.each([false, true])('saves model locations and restores defaults on old hosts (accept selection: %s)', async (acceptsSelection) => {
+  const { target, profiles } = create(acceptsSelection ? [...ALL_OPS, 'profile.acceptModelSelection'] : ALL_OPS);
+  const local = { harness: 'pi' as const, model: 'm', providerId: null, effort: '', fastMode: false };
+  const remote = { ...local, agentDeviceId: 'share:one' };
+  let saved = profile({ capabilities: { ...local, modelChain: [remote], modelChainOverride: [remote] } });
+  host.invoke.mockImplementation(async (_device, _channel, requests) => {
+    const { op, args } = requests[0].input;
+    if (op === 'profile.get') return ok({ profile: saved });
+    const capabilities = args.patch.capabilities;
+    if ('agentDeviceId' in capabilities) return refused('INVALID_PARAMS', 'capabilities has an unsupported field');
+    saved = profile({ currentVersion: saved.currentVersion + 1, capabilities });
+    return ok({ profile: saved });
+  });
+  await profiles.load();
+  // 2026-11-26 单模型决定：请求原样发给主机，读回的档案只保留第一条路由。
+  for (const [chain, override, location, expectedChain, expectedOverride] of [
+    [[local], null, null, [local], null],
+    [[remote], [remote], 'share:one', [remote], [remote]],
+    [[local, remote], [local, remote], null, [local], [local]],
+  ] as const) {
+    await target.profile.update('bot-1', { acceptModelSelection: true, capabilities: {
+      ...local, agentDeviceId: location, modelChain: [...chain],
+      modelChainOverride: override === null ? null : [...override], modelOverride: null,
+    } });
+    const request = sent(host.invoke.mock.calls.length - 1).input;
+    expect(request.op).toBe(acceptsSelection ? 'profile.acceptModelSelection' : 'profile.update');
+    expect(request.args?.patch).toMatchObject({ capabilities: { modelChain: chain, modelChainOverride: override } });
+    expect((request.args?.patch as { capabilities: object }).capabilities).not.toHaveProperty('agentDeviceId');
+    await profiles.refresh();
+    expect(profiles.get()?.capabilities.modelChain).toEqual(expectedChain);
+    expect(profiles.get()?.capabilities.modelChainOverride).toEqual(expectedOverride);
+  }
 });
 
 it('rolls an optimistic write back and rejects with the host error when the host refuses it', async () => {
@@ -120,41 +215,19 @@ it('builds the capability lists from the host catalog without the fixed baseline
   expect(catalog.toolset?.map((item) => item.id)).toEqual(['browser']);
 });
 
-it('does not re-read a deleted teammate after the lifecycle action', async () => {
+it('cleans up the viewing computer’s remote wallpaper key without re-reading the deleted teammate', async () => {
   const { target } = create();
   host.invoke.mockResolvedValueOnce(ok({ botId: 'bot-1', action: 'delete', status: 'deleted', affected: {} }));
   await target.lifecycle.run({ botId: 'bot-1', action: 'delete', confirmName: 'Sora' });
   expect(host.invoke).toHaveBeenCalledTimes(1);
+  expect(host.deleteWallpaper).toHaveBeenCalledWith('remote:mac:bot-1');
 });
 
-it('offers routine session modes only to hosts that keep them', async () => {
-  // A host that predates session modes accepts saveWithModel but drops sessionMode.
-  const older = create([...ALL_OPS, 'routines.saveWithModel']);
-  expect(older.target.routineSessionModes).toBe(false);
-  host.invoke.mockResolvedValue(ok([]));
-  await older.target.routines.save('bot-1', { name: 'Digest' } as never, 'r1');
-  expect(sent()).toMatchObject({ input: { op: 'routines.saveWithModel' } });
-  const current = create([...ALL_OPS, 'routines.saveWithModel', 'routines.saveWithSessionMode']);
-  expect(current.target.routineSessionModes).toBe(true);
-  await current.target.routines.save('bot-1', { name: 'Digest', sessionMode: 'fresh' } as never, 'r1');
-  expect(sent(1)).toMatchObject({ input: { op: 'routines.saveWithSessionMode', args: { input: { sessionMode: 'fresh' } } } });
-});
-
-it('runs routines on the teammate computer and tells the page when they change there', async () => {
-  const { target, changed } = create();
-  host.invoke.mockResolvedValue(ok([]));
-  await target.routines.save('bot-1', { name: 'Digest' } as never, 'r1');
-  expect(sent()).toMatchObject({ resourceRef: { id: 'bot-1' }, input: { op: 'routines.save', args: { id: 'r1', input: { name: 'Digest' } } } });
-  await target.routines.sources();
-  expect(sent(1)).toMatchObject({ input: { op: 'routines.sources' } });
-  expect(sent(1).resourceRef).toBeUndefined();
-  const listener = vi.fn();
-  const off = target.routines.onChanged(listener);
-  changed('routines');
-  expect(listener).toHaveBeenCalledTimes(1);
-  off();
-  changed('routines');
-  expect(listener).toHaveBeenCalledTimes(1);
+it('preserves the local wallpaper when the remote host refuses to delete the teammate', async () => {
+  const { target } = create();
+  host.invoke.mockResolvedValueOnce(refused('PRECONDITION_FAILED', 'Name changed'));
+  await expect(target.lifecycle.run({ botId: 'bot-1', action: 'delete', confirmName: 'Sora' })).rejects.toThrow();
+  expect(host.deleteWallpaper).not.toHaveBeenCalled();
 });
 
 it('never takes credentials and leaves browser sign-in and folder choosing to the teammate computer', async () => {
@@ -171,8 +244,9 @@ it('never takes credentials and leaves browser sign-in and folder choosing to th
 });
 
 it('offers only the pages whose operations the host implements', () => {
-  expect([...remoteBotSettingsPages(new Set(ALL_OPS))].sort()).toEqual(['capabilities', 'channels', 'history', 'memory', 'model', 'personality', 'profile', 'routines', 'voice']);
-  expect([...remoteBotSettingsPages(new Set<BotSettingsOp>(['caps', 'profile.get', 'profile.update']))].sort()).toEqual(['personality', 'profile']);
+  // Wallpaper is stored locally in this Desktop profile, so it is always available for remote buddies.
+  expect([...remoteBotSettingsPages(new Set(ALL_OPS))].sort()).toEqual(['capabilities', 'channels', 'history', 'memory', 'model', 'personality', 'profile', 'voice', 'wallpaper']);
+  expect([...remoteBotSettingsPages(new Set<BotSettingsOp>(['caps', 'profile.get', 'profile.update']))].sort()).toEqual(['personality', 'profile', 'wallpaper']);
   // The Home folder is a path on the teammate's computer: no remote host ever offers it.
   expect(remoteBotSettingsPages(new Set(ALL_OPS)).has('advanced')).toBe(false);
 });
@@ -193,3 +267,4 @@ it('starts again from the host profile, not from the old one, when a later part 
   expect(sent(4)).toMatchObject({ input: { op: 'profile.get' } });
   expect(profiles.get()).toMatchObject({ avatarColor: 'blue', identitySource: long, userContextSource: '' });
 });
+

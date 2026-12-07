@@ -40,7 +40,12 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
 } }));
 // Native WebView lifecycle has separate coverage; this suite exercises Provider subscriptions.
 vi.mock('@/device-link/DirectLinkTransport', () => ({ DirectLinkTransport: () => null }));
+// Exercise the existing V1/no-new-native-binary path without loading Expo's device runtime.
+vi.mock('../../modules/cindy-agent-net/src', () => ({ agentNetNative: null }));
+vi.mock('@/notifications/nativeNotifications', () => ({ default: {} }));
+vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: async () => undefined }));
 vi.mock('expo-updates', () => ({ updateId: null, runtimeVersion: null, isEmbeddedLaunch: true }));
+vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array(size) }));
 vi.mock('@/device-link/rnWebSocket', () => ({ createRnWebSocket: vi.fn() }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: vi.fn() }));
 vi.mock('@/debug/visualMock', () => ({ prepareVisualMockDeviceLinkContext: vi.fn() }));
@@ -50,27 +55,39 @@ const transport = vi.hoisted(() => {
   class Client {
     invoke = vi.fn<(_device: string, request: InvokePayload) => Promise<InvokeResultPayload>>();
     openLink = vi.fn(async (): Promise<LinkAcceptPayload> => ({ appVersion: 'test', allowlistHash: 'test' }));
+    noteRemoteControlEnabled = vi.fn();
     start = vi.fn();
     stop = vi.fn();
     connectNow = vi.fn();
     notifyNetworkChanged = vi.fn();
     getStatus = () => 'online';
+    hasOnlineConnection = () => true;
+    connectionFor() { return this; }
     hasServerCapability = () => false;
     isOutboundExplicitlyClosed = () => false;
+    needsLinkRecovery = () => false;
     hasPendingRequestsTo = () => false;
     onStatusChange = () => () => {};
     onPresenceChanged = () => () => {};
     onPeerTransportReset = () => () => {};
+    onPeerPathChanged = () => () => {};
+    hasOfflineDirectPath = () => false;
+    peekOfflineDirectPath = () => false;
     onConnectionIssue = () => () => {};
     frame: (envelope: Envelope) => void = () => {};
     onFrame(listener: Client['frame']) { this.frame = listener; return () => {}; }
     onReliableFrameBeforeLink = () => () => {};
+    onSeparateCrossAccountStatus = () => () => {};
+    onSeparateCrossAccountIssue = () => () => {};
+    onScopedConnectionStatus = () => () => {};
+    crossAccountConnection() { return this; }
+    connectAllNow(...args: unknown[]) { (this.connectNow as (...input: unknown[]) => void)(...args); }
   }
   return { Client, clients: [] as Client[] };
 });
 vi.mock('@cindy/device-link', async (importOriginal) => ({
   ...await importOriginal<typeof import('@cindy/device-link')>(),
-  DeviceLinkClient: class extends transport.Client {
+  RoutedDeviceLinkClient: class extends transport.Client {
     constructor() { super(); transport.clients.push(this); }
   },
 }));
@@ -173,4 +190,40 @@ describe('project aliases follow the Provider sessions subscription lifetime', (
     expect(currentAlias()).toBe('回到前台后的项目名');
     expect(transport.clients[0].stop).not.toHaveBeenCalled();
   });
+});
+
+// Settled reads matter: the existing in-flight test hides redundant requests behind coalescing.
+it('does not reread settled aliases when 20 conversation owners reuse an acknowledged sessions stream', async () => {
+  await act(async () => context.subscribe('home', 'host', ['sessions']));
+  await act(async () => aliasReads[0]('Current project'));
+  for (let n = 0; n < 20; n++) {
+    await act(async () => context.subscribe(`chat-${n}`, 'host', ['sessions', `session:task-${n}`]));
+    await act(async () => context.unsubscribe(`chat-${n}`, 'host', ['sessions', `session:task-${n}`]));
+  }
+  expect(aliasReads).toHaveLength(1);
+  expect(currentAlias()).toBe('Current project');
+});
+
+// Unit regression: Inbox mode issues active + archived sessions:list back-to-back.
+// Passive list refreshes must reuse the accepted alias snapshot within the fresh window
+// while still honoring host change notifications immediately.
+it('reuses settled aliases across consecutive sessions:list invokes until host notifies a change', async () => {
+  await act(async () => context.subscribe('home', 'host', ['sessions']));
+  expect(aliasReads).toHaveLength(1);
+  await act(async () => aliasReads[0]('Cached alias'));
+  await act(async () => {
+    await context.invoke('host', 'local-db:sessions:list', [200, 'active', { includePinned: true, fresh: true }]);
+    await context.invoke('host', 'local-db:sessions:list', [200, 'archived', { includePinned: true, fresh: true }]);
+  });
+  expect(aliasReads).toHaveLength(1);
+  await act(async () => transport.clients[0].frame({
+    kind: 'push', src: 'host', dst: 'controller',
+    payload: {
+      channel: PROJECT_ALIASES_CHANGED_CHANNEL, payload: {},
+      ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 1 },
+    },
+  } as Envelope));
+  expect(aliasReads).toHaveLength(2);
+  await act(async () => aliasReads[1]('Updated alias'));
+  expect(currentAlias()).toBe('Updated alias');
 });

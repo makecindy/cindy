@@ -1,4 +1,12 @@
-import type { PreRunHookRunResult, RunStatus, Schedule } from '../types.js';
+import type { PreRunHookRunResult, RunStatus, Schedule, ScheduleWebhookEvent, ScheduleRunTrigger } from '../types.js';
+
+/** The queued turn was removed before dispatch. The automation itself can continue. */
+export class ScheduleQueueInterruptedError extends Error {}
+
+export interface PreRunHookCompletionOutcome {
+  /** True when a transient precheck failure is kept quiet (no external notify or session bump). */
+  quietFailure?: boolean;
+}
 
 export interface ChildRunInput {
   sessionId?: string;
@@ -10,10 +18,27 @@ export interface ChildRunInput {
 export interface FireContext {
   runId: string;
   firedAt: number;
+  /** True only for a scheduled clock tick, not an explicit Run now. */
+  timed?: boolean;
+  /** Host-owned validity check captured when this fire starts. */
+  assertFireContext?: () => void;
+  /** Continue the interrupted conversation, without replaying the initial prompt or precheck. */
+  resumeSessionId?: string;
   /** Host caller owns deferred retries; never schedule a cron replay for this attempt. */
   deferToCaller?: boolean;
   /** Internal caller validity, checked at the accepted -> vendor-dispatch boundary. Never persisted. */
   canDispatch?: () => boolean;
+  /** Refresh local dispatch eligibility before the final synchronous validity check. */
+  confirmDispatch?: () => Promise<boolean>;
+  /** Events that woke this run. Untrusted external data; never persisted with the run. */
+  webhook?: { events: ScheduleWebhookEvent[]; omitted: number };
+  /** Bound pre-run hooks must execute in the directory shown in the approval card. */
+  expectedPreRunWorkingDir?: string;
+  /**
+   * Why an early run was started by host code (for example a watched PR's status changed).
+   * Passed to the pre-run hook's stdin as `trigger`; absent for cron fires and user run-now.
+   */
+  trigger?: ScheduleRunTrigger;
   /**
    * 由 Scheduler 创建并 own 的 AbortSignal。当用户在 UI 上 delete/pause 这条 schedule 时,
    * Scheduler 会对所有 in-flight 的 runner.fire() 触发 abort。
@@ -63,8 +88,11 @@ export interface FireContext {
   /**
    * 前置检查结束后立即持久化结果。检查发生在 session / agent 创建之前，不能等
    * fire() 返回后再保存，否则 fail-closed 的抛错路径会丢失诊断信息。
+   * 返回 `quietFailure: true` 时表示该瞬时检查失败在静默期内，runner 不应触发外发通知或顶起任务。
    */
-  onPreRunHookCompleted?: (result: PreRunHookRunResult) => Promise<void> | void;
+  onPreRunHookCompleted?: (
+    result: PreRunHookRunResult,
+  ) => Promise<PreRunHookCompletionOutcome | void> | PreRunHookCompletionOutcome | void;
   /**
    * Runner 进入「纯等待」状态时上报。目前唯一的纯等待场景:心跳 prompt 撞上正忙的
    * 目标会话被排进队列,等会话空闲后派发 —— 此刻没有 agent 子进程、没有 MCP 注册、
@@ -117,6 +145,8 @@ export interface FireContext {
   onProgress?: () => void;
 }
 
+export const TASK_MOVING_DEFER_REASON = 'task-moving';
+
 export interface FireResult {
   sessionId: string;
   /**
@@ -136,6 +166,8 @@ export interface FireResult {
    * deferred=true 时必填(否则 nextFireAt 不前移会导致下个 tick 立刻再触发的忙循环)。
    */
   deferRetryMs?: number;
+  /** Optional diagnostic reason for a deferred fire (e.g. 'already-queued', 'session-running'). */
+  deferReason?: string;
   /**
    * true = 本轮被前置检查脚本(preRunHook exit 2)拦截，或发送到模型前被用户停止：
    * 未消耗模型 token。engine 据此:把预插的 running run 改成 status='skipped'(带

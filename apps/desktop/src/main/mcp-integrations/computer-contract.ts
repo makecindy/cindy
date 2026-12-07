@@ -9,6 +9,10 @@ export class ComputerContractError extends Error {
   readonly code = 'COMPUTER_DRIVER_INCOMPATIBLE';
 }
 
+export class ComputerSnapshotRequiredError extends Error {
+  readonly code = 'STALE_SNAPSHOT';
+}
+
 /**
  * Negotiate arguments for an optional driver decoration. Missing tools or a
  * closed schema with no compatible Cindy fields mean the decoration is not
@@ -36,6 +40,7 @@ export function adaptComputerDriverArgs(
   name: string,
   input: Record<string, unknown>,
   schemas: ReadonlyMap<string, ComputerDriverToolSchema>,
+  options: { desktopCaptureValidated?: boolean } = {},
 ): Record<string, unknown> {
   const schema = schemas.get(name);
   if (!schema)
@@ -44,6 +49,19 @@ export function adaptComputerDriverArgs(
     );
   const props = schema.properties ?? {};
   const args = { ...input };
+  if ((args.target as { kind?: unknown } | undefined)?.kind === 'desktop') {
+    if (!('target' in props))
+      throw new ComputerContractError('Installed driver does not advertise capture-bound desktop input; no action was dispatched.');
+    if (!('capture_id' in props)) {
+      // 0.47 drag uses the session's latest desktop capture but has no capture_id
+      // field. Only the serialized host path that checked our latest, unused
+      // credential may adapt it; never weaken target scope or window guards.
+      if (name !== 'drag' || !options.desktopCaptureValidated || !('session' in props)
+        || !schemas.has('get_desktop_state'))
+        throw new ComputerContractError('Installed driver does not advertise capture-bound desktop input; no action was dispatched.');
+      delete args.capture_id;
+    }
+  }
   if (name === 'get_window_state') {
     const screenshot =
       typeof args.include_screenshot === 'boolean'
@@ -75,7 +93,7 @@ export function adaptComputerDriverArgs(
     // Newer drivers address an observed row only as `<snapshot_id>:<row>`.
     if (args.element_token === undefined) {
       if (typeof args.snapshot_id !== 'string')
-        throw new ComputerContractError(
+        throw new ComputerSnapshotRequiredError(
           'Element actions require a fresh snapshot_id or element_token. Call get_window_state first.',
         );
       args.element_token = `${args.snapshot_id}:${args.element_index}`;
@@ -110,7 +128,7 @@ export function adaptComputerDriverArgs(
     !args.snapshot_id &&
     !args.element_token
   ) {
-    throw new ComputerContractError(
+    throw new ComputerSnapshotRequiredError(
       'Element actions require a fresh driver snapshot_id or element_token. Call get_window_state first.',
     );
   }

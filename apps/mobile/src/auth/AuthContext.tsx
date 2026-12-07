@@ -1,4 +1,5 @@
 import * as WebBrowser from 'expo-web-browser';
+import { isAgentNetMediaReference } from '@cindy/agent-net-protocol';
 import { requireNativeModule } from 'expo-modules-core';
 import {
   createContext,
@@ -10,7 +11,20 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { AppState, Keyboard, Linking, Platform } from 'react-native';
+import { AppState, Dimensions, Keyboard, Linking, Platform } from 'react-native';
+import {
+  clearActiveMobileOrgSplash,
+  syncMobileOrgSplashCache,
+} from '@/auth/orgSplashCache';
+
+function readIsTabletWindow(): boolean {
+  try {
+    const win = Dimensions?.get?.('window');
+    return Boolean(win && Math.min(win.width, win.height) >= 600);
+  } catch {
+    return false;
+  }
+}
 import {
   AuthApiError,
   CAPTCHA_CHALLENGE_PAGE_PATH,
@@ -29,6 +43,7 @@ import {
   soleLoginMethod,
   ssoOrgDiscoveryToMethods,
   serializeAuthSessionRecord,
+  SIGNUP_CONFIRMATION_CAPABILITY,
   type AuthFlowState,
   type AuthRegion,
   type AuthSessionRecord,
@@ -39,6 +54,7 @@ import {
   type CaptchaConfig,
   type LoginOutcome,
   type ProviderConfig,
+  type QrLoginPayload,
   type SocialProvider,
   type SsoOrgDiscovery,
   type VerificationKind,
@@ -69,7 +85,7 @@ import {
   resetMobileSessionRealm,
 } from '@/config/env';
 import { syncCanaryChannelAfterAuth } from '@/auth/canaryChannelSync';
-import { ensureDeviceId, hasStoredDeviceId } from '@/auth/deviceId';
+import { ensureDeviceId, hasStoredDeviceId, isCredentialStoreReadable } from '@/auth/deviceId';
 import { decodeJwtOrgSlug, isAccessTokenExpiring } from '@/auth/jwt';
 import {
   maybeEnableNonXdOrgBetaDefault,
@@ -91,6 +107,8 @@ import {
   setSecureItem,
 } from '@/auth/secureStorage';
 import {
+  LOGIN_CREDENTIAL_STORAGE,
+  InvalidMobileAccountVaultError,
   clearMobileLoginCredentialsForLogout,
   commitMobileLoginSessions,
   commitMobileRuntimeResourceSession,
@@ -119,15 +137,24 @@ import {
   migrateExistingLoginAsConsented,
 } from '@/analytics/analyticsConsentStore';
 import { unregisterPushTokenBestEffort } from '@/notifications/pushNotifications';
+import { unregisterActivityPush } from '@/widgets/agentActivityPush';
 import { resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
 import { resetComposerPaletteCache } from '@/session/composerPaletteCache';
+import { clearMobileMarkdownDocumentCache } from '@/session/messageMarkdown';
+import { clearPluginResultCardCache, hydratePluginResultCardCache } from '@/session/pluginResultCardCache';
 import { clearRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { isSelfHostedRelayBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { clearCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
-import { getMobileAuthOwner, invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { clearProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
+import { clearAllMobileOfflineInboxIntents } from '@/session/offlineInboxIntents';
+import { clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { updateCredentialAccessToken } from '@/remote-desktop/credentialIdentity';
 import { clearMobileChatHistoryStore } from '@/chat/chatHistoryStore';
+import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { clearCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { clearPersistedMessageReadingPositions } from '@/session/messageReadingPosition';
 import { clearAllMobileVoiceCredentials } from '@/session/mobileVoiceCredentialStore';
 import { clearMobileSpeakerFilterForAccount, retryPendingMobileSpeakerFilterCleanup } from '@/session/mobileSpeakerFilterStorage';
 import {
@@ -161,6 +188,13 @@ const ACCOUNT_DELETION_RECEIPT_KEY = 'cindy.mobile.auth.accountDeletionReceipt';
 const LEGACY_PENDING_OAUTH_KEY = 'xdt.mobile.pendingOAuth';
 const PENDING_OAUTH_MAX_AGE_MS = 10 * 60 * 1000;
 const AUTH_STARTUP_GATE_TIMEOUT_MS = 20 * 1000;
+/**
+ * When a verified local user profile & realm endpoints are already restored,
+ * cap the startup wait so fast-network refreshes (and instant 401 revocations)
+ * settle cleanly without flashing Home -> Login, while weak/offline launches
+ * release the splash in <=400ms instead of stalling up to 20s.
+ */
+const AUTH_CACHED_IDENTITY_GATE_TIMEOUT_MS = 400;
 type MobilePassportRefreshPair = Awaited<ReturnType<CindyAuthClient['refreshAccount']>>;
 const mobilePassportRefreshFlights = new Map<string, Promise<MobilePassportRefreshPair>>();
 
@@ -222,6 +256,8 @@ async function refreshMobilePassportSingleFlight(
 // 2026-07 产品 /api/user/me 退役:身份完全以 auth-server membership 为准,
 // 原产品增强字段(role/isCanary/feishuId)一并下线(与 desktop 同步)。
 export interface MobileUser {
+  tapdbChargeAlias?: string;
+  tapdbUsageAlias?: string;
   id: string;
   name: string;
   avatar: string | null;
@@ -270,7 +306,13 @@ export type MobileLoginAction =
   | { type: 'request-sso-verification-code' }
   | { type: 'verify-sso-verification'; code: string }
   | { type: 'request-binding-code'; contact: string }
-  | { type: 'verify-binding'; contact: string; code: string };
+  | { type: 'verify-binding'; contact: string; code: string }
+  /** 「还没有 Cindy 账号」里确认创建；注册票据只在本进程内存。 */
+  | { type: 'confirm-signup' }
+  /** 扫到已登录电脑「远程控制 Cindy」里的二维码：认领后等待电脑允许。 */
+  | { type: 'qr-claim'; payload: QrLoginPayload }
+  /** 电脑装的是另一个版本：用户同意切换后到该版本认领。 */
+  | { type: 'confirm-qr-region-switch' };
 
 interface PendingOAuth {
   codeVerifier: string;
@@ -284,6 +326,7 @@ interface PendingOAuth {
 
 export interface AuthContextValue {
   initialized: boolean;
+  recoveringSession: boolean;
   isBusy: boolean;
   isAuthenticated: boolean;
   user: MobileUser | null;
@@ -310,10 +353,11 @@ export interface AuthContextValue {
   syncSavedAccounts(): Promise<void>;
   switchAccount(accountKey: string): Promise<void>;
   beginAddAccount(): Promise<void>;
+  beginQrLogin(payload: QrLoginPayload): Promise<boolean>;
   cancelAddAccount(): Promise<void>;
   logout(): Promise<void>;
   /** 认证服务已明确拒绝当前会话时，单飞执行完整本地退登。 */
-  terminateSession(reason?: 'ACCOUNT_UNAVAILABLE'): Promise<void>;
+  terminateSession(reason?: 'ACCOUNT_UNAVAILABLE' | 'SESSION_EXPIRED'): Promise<void>;
   getAccountDeletionAvailability(): Promise<AccountDeletionAvailability>;
   requestAccountDeletionChallenge(): Promise<AccountDeletionChallenge>;
   confirmAccountDeletion(input: {
@@ -335,6 +379,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   if (MOBILE_VISUAL_MOCK_ENABLED) {
     const value: AuthContextValue = {
       initialized: true,
+      recoveringSession: false,
       isBusy: false,
       isAuthenticated: true,
       user: visualMockUser,
@@ -356,6 +401,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       syncSavedAccounts: async () => undefined,
       switchAccount: async () => undefined,
       beginAddAccount: async () => undefined,
+      beginQrLogin: async () => true,
       cancelAddAccount: async () => undefined,
       logout: async () => undefined,
       terminateSession: async () => undefined,
@@ -425,6 +471,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const pendingLoginTicketRef = useRef<string | null>(null);
   const pendingBindTicketRef = useRef<string | null>(null);
   const pendingSsoVerificationTicketRef = useRef<string | null>(null);
+  // 「创建新账号」确认票据与扫码认领状态：只在内存，随登录流一起清空。
+  const pendingSignupTicketRef = useRef<string | null>(null);
+  const pendingQrClaimRef = useRef<{
+    payload: QrLoginPayload;
+    pollSecret: string | null;
+    expiresAt: number;
+  } | null>(null);
   const activeAuthRealmRef = useRef<AuthRegion>(BUILD_AUTH_REGION);
   const pendingAuthRealmRef = useRef<AuthRegion | null>(null);
   const handledLoginEmailRef = useRef<string | null>(null);
@@ -448,9 +501,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // auth-server rotates refresh tokens, so every caller must share one request.
   const refreshInFlightRef = useRef<Promise<string | null> | null>(null);
   const terminalLogoutInFlightRef = useRef<Promise<void> | null>(null);
+  const localSessionCleanupInFlightRef = useRef<Promise<void> | null>(null);
   // refresh 定义早于完整清理函数；运行时通过 ref 调用本次 render 的最新实现。
   const terminateSessionImplRef = useRef<
-    (reason?: 'ACCOUNT_UNAVAILABLE') => Promise<void>
+    (reason?: 'ACCOUNT_UNAVAILABLE' | 'SESSION_EXPIRED') => Promise<void>
   >(async () => undefined);
   // Logout bumps this generation so a late refresh cannot resurrect the session.
   const authGenerationRef = useRef(0);
@@ -761,6 +815,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       captchaConfigRef.current = next.providers.captcha ?? null;
       loginProvidersRef.current = next.providers;
     }
+    const prevStep = loginStateRef.current?.step ?? null;
+    const nextStep = next?.step ?? null;
+    if (nextStep && nextStep !== prevStep) {
+      mobileDebugLog('info', 'auth', 'login step', {
+        step: nextStep,
+        realm: pendingAuthRealmRef.current ?? activeAuthRealmRef.current,
+        additionalLogin: additionalLoginRef.current,
+      });
+    }
     loginStateRef.current = next;
     setLoginState(next);
   }, []);
@@ -866,6 +929,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setMobileAuthOwner(next?.id, activeAuthRealmRef.current);
       userRef.current = next;
       setUser(next);
+      if (!next || next.membershipKind !== 'org') {
+        clearActiveMobileOrgSplash();
+      }
       void serializeUserProfileMutation(() =>
         writeCachedUserProfile(next, profileAccountKey),
       );
@@ -873,12 +939,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [serializeUserProfileMutation],
   );
 
-  const refreshSavedAccountsSnapshot = useCallback(async () => {
-    const vault = await readMobileAccountVault();
+  const refreshSavedAccountsSnapshot = useCallback(async (options?: { strict?: boolean }) => {
+    const vault = await readMobileAccountVault(options);
     const runtimeActiveAccountKey = userRef.current
       ? accountVaultKey(activeAuthRealmRef.current, userRef.current.id)
       : null;
     setSavedAccounts(listMobileSavedAccounts(vault, runtimeActiveAccountKey));
+    return vault;
   }, []);
 
   const refreshSavedAccountsSnapshotBestEffort = useCallback((): void => {
@@ -888,6 +955,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clearAccountScopedRuntimeForSwitch = useCallback(async () => {
     invalidateMobileAuthOwnerForSwitch();
     await Promise.all([
+      unregisterActivityPush(accessTokenRef.current, activeAuthRealmRef.current),
       unregisterPushTokenBestEffort(
         accessTokenRef.current,
         activeAuthRealmRef.current,
@@ -898,11 +966,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearCachedSessionMessages(),
       clearMobileChatHistoryStore(),
       clearHistoryDisk(),
+      clearPersistedMessageReadingPositions().catch(() => undefined),
       clearRemoteResourceCache().catch(() => undefined),
       clearCachedHomeListSnapshot().catch(() => undefined),
+      clearProjectIconDiskCache().catch(() => undefined),
+      clearAllMobileOfflineInboxIntents().catch(() => undefined),
+      clearHomeSessionPrCache().catch(() => undefined),
+      clearPluginResultCardCache().catch(() => undefined),
     ]);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
+    clearMobileMarkdownDocumentCache();
+    clearChatServerMediaCache({ clearNativeImageCache: true });
   }, []);
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
@@ -936,12 +1011,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           identityResult.value.passportId,
         );
         applyUser(next);
+        void syncMobileOrgSplashCache(identityResult.value.membership, {
+          isTablet: readIsTabletWindow(),
+        });
         void patchMobileAccountMetadata({
           realm: activeAuthRealmRef.current,
           passportId: identityResult.value.passportId,
           memberships: identityResult.value.identities,
         })
-          .then(refreshSavedAccountsSnapshot)
+          .then(() => refreshSavedAccountsSnapshot())
           .catch(() => undefined);
       } else if (isAccountUnavailableAuthError(identityResult.error)) {
         await terminateSessionImplRef.current('ACCOUNT_UNAVAILABLE');
@@ -955,6 +1033,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     org: string,
     did: string,
     expectedLoginFlowEpoch: number,
+    options: { allowPartialSuccess?: boolean } = {},
   ): Promise<SsoOrgDiscovery> => {
     const realmConfig = getMobileEndpointRealmConfig();
     let discovery: SsoOrgDiscovery;
@@ -978,7 +1057,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const selected = await discoverSsoOrgRealm(org, {
         cn: authClientFor(did, 'cn'),
         global: authClientFor(did, 'global'),
-      });
+      }, options);
       assertLoginFlowCurrent(expectedLoginFlowEpoch);
       discovery = selected.discovery;
     } else {
@@ -1022,6 +1101,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         pendingLoginTicketRef.current = outcome.loginTicket;
         pendingBindTicketRef.current = null;
         pendingSsoVerificationTicketRef.current = null;
+        pendingSignupTicketRef.current = null;
+        pendingQrClaimRef.current = null;
         updateLoginState(
           reduceAuthFlow(loginStateRef.current, { type: 'outcome', outcome }),
         );
@@ -1032,6 +1113,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         pendingBindTicketRef.current = outcome.bindTicket;
         pendingLoginTicketRef.current = null;
         pendingSsoVerificationTicketRef.current = null;
+        pendingSignupTicketRef.current = null;
+        pendingQrClaimRef.current = null;
+        updateLoginState(
+          reduceAuthFlow(loginStateRef.current, { type: 'outcome', outcome }),
+        );
+        return;
+      }
+      if (outcome.status === 'signup_required') {
+        pendingAccountDeletionRestoredRef.current = false;
+        pendingSignupTicketRef.current = outcome.signupTicket;
+        pendingLoginTicketRef.current = null;
+        pendingBindTicketRef.current = null;
         updateLoginState(
           reduceAuthFlow(loginStateRef.current, { type: 'outcome', outcome }),
         );
@@ -1097,6 +1190,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         userRef.current !== null &&
         (previousRealm !== committedRealm ||
           userRef.current?.id !== outcome.membership.id);
+      const commitStartedAt = Date.now();
+      const wasAdditionalLogin = additionalLoginRef.current;
+      if (localSessionCleanupInFlightRef.current) {
+        const generationAtStart = authGenerationRef.current;
+        await localSessionCleanupInFlightRef.current.catch(() => undefined);
+        if (
+          authGenerationRef.current !== generationAtStart ||
+          loginFlowEpochRef.current !== expectedLoginFlowEpoch
+        ) {
+          throw authCodeError('AUTH_FLOW_SUPERSEDED');
+        }
+      }
       const generation = ++authGenerationRef.current;
       refreshInFlightRef.current = null;
       let runtimeCleanupStarted = false;
@@ -1158,6 +1263,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 handledLoginEmailRef.current = null;
                 pendingBindTicketRef.current = null;
                 pendingSsoVerificationTicketRef.current = null;
+                pendingSignupTicketRef.current = null;
+                pendingQrClaimRef.current = null;
                 pendingAuthRealmRef.current = null;
                 setToken(outcome.accessToken);
                 applyUser(
@@ -1200,10 +1307,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       });
       if (!persisted) throw authCodeError('AUTH_FLOW_SUPERSEDED');
+      mobileDebugLog('info', 'auth', 'login committed', {
+        realm: committedRealm,
+        replacesActiveSession,
+        additionalLogin: wasAdditionalLogin,
+        elapsedMs: Date.now() - commitStartedAt,
+      });
       refreshSavedAccountsSnapshotBestEffort();
       void clearCanaryChannel().catch(() => undefined);
       scheduleCanaryChannelSync(outcome.accessToken, generation);
       scheduleXdOrgBetaDefault(outcome.accessToken, generation);
+      void syncMobileOrgSplashCache(outcome.membership, {
+        isTablet: readIsTabletWindow(),
+      });
       // Identity is already durable. Product preferences/profile hydration is best effort
       // and must not turn a successful login into an error on a transient downstream outage.
       void loadMe(outcome.accessToken, did, generation).catch(() => undefined);
@@ -1244,8 +1360,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             writePersistedSession: writePersistedAuthSession,
             clearPersistedSession: () => deleteSecureItem(AUTH_SESSION_KEY),
           }),
-        ).catch(() => null);
-        if (!reconciledAuth) return null;
+        ).catch(async error => {
+          if (!(await isCredentialStoreReadable())) throw authCodeError('AUTH_STORAGE_LOCKED');
+          throw error;
+        });
         const persistedVault = reconciledAuth.vault;
         const activeResourceAtStart = persistedVault?.activeAccountKey
           ? {
@@ -1389,6 +1507,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           refreshSavedAccountsSnapshotBestEffort();
           scheduleCanaryChannelSync(pair.accessToken, generation);
           scheduleXdOrgBetaDefault(pair.accessToken, generation);
+          void syncMobileOrgSplashCache(pair.membership, {
+            isTablet: readIsTabletWindow(),
+          });
           void loadMe(pair.accessToken, did, generation).catch(
             () => undefined,
           );
@@ -1429,7 +1550,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               refreshSavedAccountsSnapshotBestEffort();
             }
             if (authGenerationRef.current !== generation) return null;
-            await terminateSessionImplRef.current();
+            await terminateSessionImplRef.current(isAccountUnavailableAuthError(error) ? 'ACCOUNT_UNAVAILABLE' : 'SESSION_EXPIRED');
             return null;
           }
           throw error;
@@ -1481,21 +1602,137 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => { cancelled = true; };
   }, [persistPendingOAuth]);
 
+  const restoreLocalIdentity = useCallback(async (isCurrent: () => boolean) => {
+    const did = await prepareBetaChannelForCurrentDevice();
+    if (!isCurrent()) return null;
+    deviceIdRef.current = did;
+    setDeviceId(did);
+    const persistedAccountVault = await refreshSavedAccountsSnapshot({ strict: true });
+    if (!isCurrent()) return null;
+    const signedOutTombstone =
+      typeof persistedAccountVault?.signedOutAt === 'number';
+    let storedSession = signedOutTombstone
+      ? null
+      : await readPersistedAuthSessionStrict();
+    if (!isCurrent()) return null;
+    if (signedOutTombstone) {
+      // Logout writes the empty-vault tombstone before deleting the
+      // compatibility session key. If the process stopped between those
+      // writes, the tombstone remains authoritative on the next launch.
+      await serializeRefreshTokenMutation(async () => {
+        if (isCurrent()) await deleteSecureItem(AUTH_SESSION_KEY).catch(() => undefined);
+      });
+      await deleteSecureItem(LEGACY_RESOURCE_REFRESH_TOKEN_KEY).catch(
+        () => undefined,
+      );
+    } else if (!storedSession) {
+      const legacyToken = await getSecureItem(
+        LEGACY_RESOURCE_REFRESH_TOKEN_KEY,
+      );
+      if (legacyToken) {
+        await serializeRefreshTokenMutation(async () => {
+          if (isCurrent()) await writePersistedAuthSession(legacyToken, BUILD_AUTH_REGION);
+        });
+        if (!isCurrent()) return null;
+        await deleteSecureItem(LEGACY_RESOURCE_REFRESH_TOKEN_KEY).catch(
+          () => undefined,
+        );
+        storedSession = {
+          version: 1,
+          realm: BUILD_AUTH_REGION,
+          refreshToken: legacyToken,
+        };
+      }
+    }
+    // A previous write may have committed the vault before the compatibility key.
+    if (!storedSession && !signedOutTombstone && persistedAccountVault?.activeAccountKey) {
+      const active = persistedAccountVault.resources[persistedAccountVault.activeAccountKey];
+      if (active) storedSession = { version: 1, realm: active.realm, refreshToken: active.refreshToken };
+    }
+    const [cachedProfile, storedDeletionReceiptRaw] = await Promise.all([
+      readCachedUserProfile(),
+      getSecureItem(ACCOUNT_DELETION_RECEIPT_KEY).catch(() => null),
+    ]);
+    const cachedUser = cachedProfile?.user ?? null;
+    const storedDeletionReceipt =
+      parseAccountDeletionReceiptRecord(storedDeletionReceiptRaw) ??
+      (storedDeletionReceiptRaw &&
+      !storedDeletionReceiptRaw.trimStart().startsWith('{')
+        ? {
+            version: 1 as const,
+            realm: BUILD_AUTH_REGION,
+            receiptToken: storedDeletionReceiptRaw,
+          }
+        : null);
+    if (!isCurrent()) return null;
+    if (storedDeletionReceipt) {
+      accountDeletionReceiptRef.current =
+        storedDeletionReceipt.receiptToken;
+      accountDeletionReceiptRealmRef.current = storedDeletionReceipt.realm;
+      setAccountDeletionReceipt(storedDeletionReceipt.receiptToken);
+      // Older builds stored only the opaque receipt; migrate it atomically
+      // with the deterministic build-region interpretation.
+      if (!parseAccountDeletionReceiptRecord(storedDeletionReceiptRaw)) {
+        await setSecureItem(
+          ACCOUNT_DELETION_RECEIPT_KEY,
+          serializeAccountDeletionReceiptRecord(
+            storedDeletionReceipt.realm,
+            storedDeletionReceipt.receiptToken,
+          ),
+        );
+      }
+    }
+    // 弱网冷启动只有在会话所属 realm 的业务端点已整体激活后，才发布缓存用户。
+    // 构建 realm 命中启动缓存，不增加网络依赖；跨区清单不可用时保持未认证，
+    // 防止业务调用先捕获构建区 URL、随后 refresh 又把对端 token 发给该 URL。
+    const cachedAccountKey =
+      storedSession && cachedUser
+        ? accountVaultKey(storedSession.realm, cachedUser.id)
+        : null;
+    const cachedProfileMatchesActiveAccount =
+      cachedAccountKey !== null &&
+      persistedAccountVault?.activeAccountKey === cachedAccountKey &&
+      (cachedProfile?.accountKey === cachedAccountKey ||
+        cachedProfile?.accountKey === null);
+    if (storedSession && cachedUser && cachedProfileMatchesActiveAccount) {
+      try {
+        await loadMobileEndpointsForRealm(storedSession.realm);
+        if (!isCurrent()) return null;
+        activateMobileSessionRealm(storedSession.realm);
+        activeAuthRealmRef.current = storedSession.realm;
+        userRef.current = cachedUser;
+        setMobileAuthOwner(cachedUser.id, storedSession.realm);
+        setUser(cachedUser);
+        if (cachedProfile.accountKey === null) {
+          void serializeUserProfileMutation(() =>
+            writeCachedUserProfile(cachedUser, cachedAccountKey),
+          );
+        }
+      } catch {
+        // Keep identity private until this realm can be activated.
+      }
+    }
+    return { did, hasSession: Boolean(storedSession) };
+  }, [prepareBetaChannelForCurrentDevice, refreshSavedAccountsSnapshot, serializeRefreshTokenMutation, serializeUserProfileMutation]);
+
+  const allowLoginForInvalidVault = useCallback((error: unknown) => {
+    if (!(error instanceof InvalidMobileAccountVaultError) || userRef.current) return false;
+    // Successful explicit login can repair the vault. Leave the existing
+    // credentials and local data intact until the new login commits.
+    setAuthError('AUTH_VAULT_INVALID');
+    setDeferredSessionRecovery(false);
+    return true;
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
+    const generation = authGenerationRef.current;
+    const isCurrent = () => !cancelled && generation === authGenerationRef.current && !sessionRecoverySuspendedRef.current;
     const run = async () => {
       setIsBusy(true);
       try {
-        const did = await prepareBetaChannelForCurrentDevice();
-        if (cancelled || sessionRecoverySuspendedRef.current) return;
-        deviceIdRef.current = did;
-        setDeviceId(did);
-        await refreshSavedAccountsSnapshot().catch(() => undefined);
-        const persistedAccountVault = await readMobileAccountVault().catch(
-          () => null,
-        );
-        const signedOutTombstone =
-          typeof persistedAccountVault?.signedOutAt === 'number';
+        await prepareBetaChannelForCurrentDevice();
+        if (!isCurrent()) return;
         // Old Feishu refresh tokens are not valid in auth-server. Purge them explicitly
         // instead of sending them to the new endpoint or restoring an unrelated profile.
         await Promise.all([
@@ -1510,105 +1747,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // 服务模式开关与 BYOK LiteLLM key,防止桌面 key 继续躺在 secure storage。
           clearAllMobileVoiceCredentials().catch(() => undefined),
         ]);
-        let storedSession = signedOutTombstone
-          ? null
-          : await readPersistedAuthSession();
-        if (signedOutTombstone) {
-          // Logout writes the empty-vault tombstone before deleting the
-          // compatibility session key. If the process stopped between those
-          // writes, the tombstone remains authoritative on the next launch.
-          await serializeRefreshTokenMutation(() =>
-            deleteSecureItem(AUTH_SESSION_KEY).catch(() => undefined),
-          );
-          await deleteSecureItem(LEGACY_RESOURCE_REFRESH_TOKEN_KEY).catch(
-            () => undefined,
-          );
-        } else if (!storedSession) {
-          const legacyToken = await getSecureItem(
-            LEGACY_RESOURCE_REFRESH_TOKEN_KEY,
-          ).catch(() => null);
-          if (legacyToken) {
-            await writePersistedAuthSession(legacyToken, BUILD_AUTH_REGION);
-            await deleteSecureItem(LEGACY_RESOURCE_REFRESH_TOKEN_KEY).catch(
-              () => undefined,
-            );
-            storedSession = {
-              version: 1,
-              realm: BUILD_AUTH_REGION,
-              refreshToken: legacyToken,
-            };
-          }
-        }
-        const [cachedProfile, storedDeletionReceiptRaw] = await Promise.all([
-          readCachedUserProfile(),
-          getSecureItem(ACCOUNT_DELETION_RECEIPT_KEY).catch(() => null),
-        ]);
-        const cachedUser = cachedProfile?.user ?? null;
-        const storedDeletionReceipt =
-          parseAccountDeletionReceiptRecord(storedDeletionReceiptRaw) ??
-          (storedDeletionReceiptRaw &&
-          !storedDeletionReceiptRaw.trimStart().startsWith('{')
-            ? {
-                version: 1 as const,
-                realm: BUILD_AUTH_REGION,
-                receiptToken: storedDeletionReceiptRaw,
-              }
-            : null);
-        if (storedDeletionReceipt) {
-          accountDeletionReceiptRef.current =
-            storedDeletionReceipt.receiptToken;
-          accountDeletionReceiptRealmRef.current = storedDeletionReceipt.realm;
-          setAccountDeletionReceipt(storedDeletionReceipt.receiptToken);
-          // Older builds stored only the opaque receipt; migrate it atomically
-          // with the deterministic build-region interpretation.
-          if (!parseAccountDeletionReceiptRecord(storedDeletionReceiptRaw)) {
-            await setSecureItem(
-              ACCOUNT_DELETION_RECEIPT_KEY,
-              serializeAccountDeletionReceiptRecord(
-                storedDeletionReceipt.realm,
-                storedDeletionReceipt.receiptToken,
-              ),
-            );
-          }
-        }
-        // 弱网冷启动只有在会话所属 realm 的业务端点已整体激活后，才发布缓存用户。
-        // 构建 realm 命中启动缓存，不增加网络依赖；跨区清单不可用时保持未认证，
-        // 防止业务调用先捕获构建区 URL、随后 refresh 又把对端 token 发给该 URL。
-        const cachedAccountKey =
-          storedSession && cachedUser
-            ? accountVaultKey(storedSession.realm, cachedUser.id)
-            : null;
-        const cachedProfileMatchesActiveAccount =
-          cachedAccountKey !== null &&
-          persistedAccountVault?.activeAccountKey === cachedAccountKey &&
-          (cachedProfile?.accountKey === cachedAccountKey ||
-            cachedProfile?.accountKey === null);
-        if (storedSession && cachedUser && cachedProfileMatchesActiveAccount) {
-          try {
-            await loadMobileEndpointsForRealm(storedSession.realm);
-            if (cancelled) return;
-            activateMobileSessionRealm(storedSession.realm);
-            activeAuthRealmRef.current = storedSession.realm;
-            userRef.current = cachedUser;
-            setMobileAuthOwner(cachedUser.id, storedSession.realm);
-            setUser(cachedUser);
-            if (cachedProfile.accountKey === null) {
-              void serializeUserProfileMutation(() =>
-                writeCachedUserProfile(cachedUser, cachedAccountKey),
-              );
-            }
-          } catch {
-            if (!cancelled) setDeferredSessionRecovery(true);
-          }
-        }
-        if (!storedSession)
-          await deleteSecureItem(USER_PROFILE_KEY).catch(() => undefined);
+        const restored = await restoreLocalIdentity(isCurrent);
+        if (!restored || !isCurrent() || !restored.hasSession) return;
+        const { did } = restored;
+        const hasCachedIdentity = userRef.current !== null;
+        if (!hasCachedIdentity) setDeferredSessionRecovery(true);
         try {
-          await awaitAuthStartupGate(
-            refresh(did),
-            AUTH_STARTUP_GATE_TIMEOUT_MS,
-          );
-        } catch {
+          if (hasCachedIdentity) {
+            await awaitAuthStartupGate(
+              refresh(did),
+              AUTH_CACHED_IDENTITY_GATE_TIMEOUT_MS,
+            );
+          } else {
+            await awaitAuthStartupGate(
+              refresh(did),
+              AUTH_STARTUP_GATE_TIMEOUT_MS,
+            );
+          }
+        } catch (error) {
+          if (isCurrent() && allowLoginForInvalidVault(error)) return;
           // transient:保留降级会话,由下方自愈 effect 自动补刷 token。
         }
         // 使用统计同意闸的一次性存量迁移。放在这里而不是下面的 tapdb effect 里,
@@ -1624,6 +1781,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!cancelled && userRef.current) {
           await migrateExistingLoginAsConsented().catch(() => undefined);
         }
+      } catch (error) {
+        if (isCurrent() && !allowLoginForInvalidVault(error)) setDeferredSessionRecovery(true);
       } finally {
         if (!cancelled) {
           setIsBusy(false);
@@ -1631,27 +1790,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
     };
-    // v6.3:initialize 链外层兜底 catch——ensureDeviceId / 存储异常穿出时归一未登录,
-    // 避免 unhandled rejection;finally 已保证 initialized/isBusy 收敛,此处只清残留会话。
-    void run().catch((error) => {
-      console.warn('[auth] initialize failed; normalized to signed-out', error);
-      if (cancelled) return;
-      userRef.current = null;
-      setMobileAuthOwner(null);
-      setUser(null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    prepareBetaChannelForCurrentDevice,
-    refresh,
-    refreshSavedAccountsSnapshot,
-    serializeRefreshTokenMutation,
-  ]);
+    void run();
+    return () => { cancelled = true; };
+  }, [allowLoginForInvalidVault, prepareBetaChannelForCurrentDevice, restoreLocalIdentity, refresh]);
 
-  // 降级会话自愈:已安全发布的缓存用户，或因跨区清单失败而延迟发布的会话，
-  // 都以退避节奏和回前台时机重试。
+  // 降级会话自愈：无法验证缓存身份时先重读本机凭证，再与已恢复用户共用单飞续期。
   useEffect(() => {
     const hasRecoverableSession =
       user !== null || deferredSessionRecovery;
@@ -1672,53 +1815,75 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => void tryRefresh(), delay);
     };
+    let running = false;
+    const generation = authGenerationRef.current;
+    const isCurrent = () => !cancelled && generation === authGenerationRef.current && !sessionRecoverySuspendedRef.current;
     const tryRefresh = async () => {
-      if (cancelled || sessionRecoverySuspendedRef.current) return;
+      if (!isCurrent() || running) return;
+      running = true;
       try {
-        const token = await refresh();
-        if (cancelled || sessionRecoverySuspendedRef.current) return;
-        if (token) return;
-        let storedSession: AuthSessionRecord | null;
-        try {
-          storedSession = await readPersistedAuthSession();
-        } catch {
-          scheduleNext();
-          return;
+        if (!userRef.current) {
+          const restored = await restoreLocalIdentity(isCurrent);
+          if (!restored || !isCurrent()) return;
+          if (!restored.hasSession) {
+            setDeferredSessionRecovery(false);
+            return;
+          }
         }
-        if (cancelled || sessionRecoverySuspendedRef.current) return;
-        if (!storedSession) {
-          applyUser(null);
-          return;
-        }
-        scheduleNext();
-      } catch {
-        scheduleNext();
+        if (!(await refresh()) && isCurrent()) scheduleNext();
+      } catch (error) {
+        if (isCurrent() && !allowLoginForInvalidVault(error)) scheduleNext();
+      } finally {
+        running = false;
       }
     };
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') void tryRefresh();
     });
-    void tryRefresh();
+    let network: { remove(): void } | undefined;
+    void import('expo-network').then(({ addNetworkStateListener }) => {
+      if (!isCurrent()) return;
+      let reachable: boolean | undefined;
+      network = addNetworkStateListener(state => {
+        const online = state.isConnected === true && state.isInternetReachable !== false;
+        if (online && reachable !== true) void tryRefresh();
+        reachable = online;
+      });
+    }).catch(() => undefined);
+    scheduleNext();
     return () => {
       cancelled = true;
       subscription.remove();
+      network?.remove();
       if (timer) clearTimeout(timer);
     };
   }, [
     accessToken,
-    applyUser,
+    allowLoginForInvalidVault,
+    restoreLocalIdentity,
     deferredSessionRecovery,
     initialized,
     refresh,
     user,
   ]);
 
-  // 存量同意迁移已在冷启动流程里 await 完成(见上方 initialize),这里只负责绑定
-  // 账号标识 —— initialized 变 true 时迁移必然已经落盘。
+  // Bind the retention alias on real foreground visits. A background refresh or
+  // delayed receipt is not a return visit. Account changes also invalidate pending writes.
+  useEffect(() => {
+    if (!initialized) return;
+    if (!user?.id) { void clearTapdbUser(); return; }
+    const bind = () => { void setTapdbUser(user.tapdbUsageAlias); };
+    if (AppState.currentState === 'active') bind();
+    else void clearTapdbUser();
+    const foreground = AppState.addEventListener('change', state => {
+      if (state === 'active') bind();
+    });
+    return () => foreground.remove();
+  }, [initialized, user?.id, user?.tapdbUsageAlias]);
+
   useEffect(() => {
     if (!initialized) return;
     if (user?.id) {
-      void setTapdbUser(user.id);
       // THEMIS 安全 SDK 上报绑定用户 ID(构建期注入原生模块,缺模块时静默降级)。
       // 用 requireNativeModule 而非 require('xdt-themis'):前者是 expo-modules-core
       // 的运行时查找(不受 Metro 静态解析影响),模块缺失时抛出可捕获的错误。
@@ -1729,7 +1894,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // xdt-themis is build-time injected; absent in dev / unconfigured regions.
       }
     } else {
-      void clearTapdbUser();
       // 登出时清除 THEMIS 用户绑定,避免崩溃/强杀上报误归于上一个账号。
       try {
         // eslint-disable-next-line @typescript-eslint/no-unsafe-call,@typescript-eslint/no-unsafe-member-access
@@ -1744,7 +1908,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // 「没删干净」不再等于「下个账号能读到上个账号的词条并发给润色模型」。
   useEffect(() => {
     setMobileVoiceDictionaryAccountScope(user?.id ?? '');
-  }, [user?.id]);
+    if (user?.id) void hydratePluginResultCardCache(accountGeneration, user.id);
+  }, [accountGeneration, user?.id]);
 
   const completeOAuthCallback = useCallback(
     async (
@@ -1905,7 +2070,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // SSO returns through cindycn://auth or cindy://auth. The pending PKCE verifier
   // lives in SecureStore so a browser-triggered app restart can still finish safely.
   useEffect(() => {
-    const handleDeepLink = (url: string | null) => {
+    const handleDeepLink = (url: string | null | undefined) => {
       if (!url || !matchesOAuthCallbackUrl(url, MOBILE_REDIRECT_URL)) return;
       void completeOAuthCallback(url).catch(() => undefined);
     };
@@ -1917,6 +2082,135 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .catch(() => undefined);
     return () => subscription.remove();
   }, [completeOAuthCallback]);
+
+  /**
+   * 认领已登录电脑的二维码：pollSecret 原像只留在本进程，服务端只见摘要。
+   * 认领成功后由下方的轮询等待电脑允许；兑现在电脑账号所在区域提交（pendingAuthRealm）。
+   */
+  const claimQrHandoff = useCallback(
+    async (did: string, region: AuthRegion, expectedLoginFlowEpoch: number): Promise<void> => {
+      const claim = pendingQrClaimRef.current;
+      if (!claim || claim.payload.kind !== 'handoff') {
+        throw new AuthApiError('INVALID_QR_LOGIN', 401, 'No QR claim pending');
+      }
+      const { codeVerifier: pollSecret, codeChallenge: pollSecretHash } = await createPkcePair();
+      const claimed = await authClientFor(did, region).claimQrHandoff({
+        handoffId: claim.payload.id,
+        scanToken: claim.payload.scanToken,
+        pollSecretHash,
+        deviceName: phoneDeviceLabel(),
+        platform: Platform.OS,
+      });
+      assertLoginFlowCurrent(expectedLoginFlowEpoch);
+      const expiresAt = Date.parse(claimed.expiresAt);
+      pendingQrClaimRef.current = {
+        payload: claim.payload,
+        pollSecret,
+        expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + QR_LOGIN_TTL_FALLBACK_MS,
+      };
+      pendingAuthRealmRef.current = region;
+      updateLoginState(reduceAuthFlow(loginStateRef.current, {
+        type: 'qr-waiting',
+        expiresAt: claimed.expiresAt,
+      }));
+    },
+    [assertLoginFlowCurrent, updateLoginState],
+  );
+
+  // 等待电脑允许：每 2 秒轮询一次，到期、被拒绝、离开该步骤即停（单次最多约 60 次请求）。
+  // 依赖具体状态对象引用而非布尔值，确保等待中重复扫码进入新一轮 qr-waiting 时必定重启轮询。
+  const qrWaitingState = loginState?.step === 'qr-waiting' ? loginState : null;
+  useEffect(() => {
+    if (!qrWaitingState) return;
+    const claim = pendingQrClaimRef.current;
+    const did = deviceIdRef.current;
+    if (!claim?.pollSecret || !did) return;
+    const expectedLoginFlowEpoch = loginFlowEpochRef.current;
+    const region = claim.payload.region;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const fail = (code: string) => {
+      pendingQrClaimRef.current = null;
+      pendingAuthRealmRef.current = null;
+      setAuthError(code);
+      if (loginProvidersRef.current) {
+        updateLoginState(
+          reduceAuthFlow(null, { type: 'providers-loaded', providers: loginProvidersRef.current }),
+        );
+        return;
+      }
+      updateLoginState(null);
+      // 冷启动经深链直接进入扫码等待时，providers 尚未加载；失败后静默补拉，让用户
+      // 直接看到完整登录首屏与错误提示，而不是裸重试按钮。
+      void authClientFor(did, BUILD_AUTH_REGION)
+        .getProviders()
+        .then((providers) => {
+          if (loginFlowEpochRef.current === expectedLoginFlowEpoch && !loginStateRef.current) {
+            updateLoginState(reduceAuthFlow(null, { type: 'providers-loaded', providers }));
+          }
+        })
+        .catch(() => undefined);
+    };
+    const tick = async () => {
+      if (cancelled || loginFlowEpochRef.current !== expectedLoginFlowEpoch) return;
+      if (Date.now() >= claim.expiresAt) {
+        fail('QR_LOGIN_EXPIRED');
+        return;
+      }
+      let nextDelay = QR_LOGIN_POLL_INTERVAL_MS;
+      try {
+        const result = await authClientFor(did, region).pollQrHandoff(claim.payload.id, claim.pollSecret!);
+        if (cancelled || loginFlowEpochRef.current !== expectedLoginFlowEpoch) return;
+        if (result.status === 'approved') {
+          pendingQrClaimRef.current = null;
+          setIsBusy(true);
+          try {
+            // 扫码已经选定电脑上的那个账号：不再按邮箱查企业登录方式、不再让用户另选身份。
+            await acceptOutcome(result.outcome, did, expectedLoginFlowEpoch, {
+              skipOrganizationDiscovery: true,
+            });
+          } catch (error) {
+            // 登录结果只会返回一次：保存失败时结束等待并提示，由用户重新扫码，不再继续轮询。
+            if (loginFlowEpochRef.current === expectedLoginFlowEpoch) fail(authErrorCode(error));
+          } finally {
+            if (loginFlowEpochRef.current === expectedLoginFlowEpoch) setIsBusy(false);
+          }
+          return;
+        }
+        if (result.status === 'denied') {
+          fail('QR_LOGIN_DENIED');
+          return;
+        }
+        if (result.status === 'expired') {
+          fail('QR_LOGIN_EXPIRED');
+          return;
+        }
+      } catch (error) {
+        if (cancelled || loginFlowEpochRef.current !== expectedLoginFlowEpoch) return;
+        const code = authErrorCode(error);
+        if (code === 'INVALID_QR_LOGIN') {
+          fail(code);
+          return;
+        }
+        // 服务端要求稍后再试（429 / 503 带 Retry-After）：等到指定时刻再问；要等到码过期之后才行，
+        // 就直接结束等待。其余网络抖动保持 2 秒一次，到期后自然停。
+        const retryAt = error instanceof AuthApiError ? error.retryAt : undefined;
+        if (retryAt !== undefined) {
+          if (retryAt >= claim.expiresAt) {
+            fail(code);
+            return;
+          }
+          nextDelay = Math.max(QR_LOGIN_POLL_INTERVAL_MS, retryAt - Date.now());
+        }
+      }
+      timer = setTimeout(() => void tick(), nextDelay);
+    };
+    timer = setTimeout(() => void tick(), QR_LOGIN_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [qrWaitingState, acceptOutcome, updateLoginState]);
 
   const dispatchLoginAction = useCallback(
     (action: MobileLoginAction): Promise<boolean> => {
@@ -1949,7 +2243,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           loginFlowEpochRef.current === epoch;
         promise = (async () => {
           setIsBusy(true);
-          setAuthError(null);
+          setAuthError(reason =>
+            reason === 'SESSION_EXPIRED' || reason === 'ACCOUNT_UNAVAILABLE' || reason === 'AUTH_VAULT_INVALID'
+              ? reason
+              : null,
+          );
           suspendSessionRecoveryForLogin();
           try {
             const did = await (deviceIdRef.current ?? prepareBetaChannelForCurrentDevice());
@@ -2121,9 +2419,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             throw authCodeError('USER_CANCELLED');
           };
 
-          const discoverOrganization = async (org: string): Promise<SsoOrgDiscovery> => {
+          const discoverOrganization = async (
+            org: string,
+            options: { allowPartialSuccess?: boolean } = {},
+          ): Promise<SsoOrgDiscovery> => {
             pendingAuthRealmRef.current = null;
-            const discovery = await lookupOrganizationRealm(org, did, expectedLoginFlowEpoch);
+            const discovery = await lookupOrganizationRealm(org, did, expectedLoginFlowEpoch, options);
             assertLoginFlowCurrent(expectedLoginFlowEpoch);
             pendingAuthRealmRef.current = discovery.region;
             return discovery;
@@ -2137,6 +2438,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             pendingLoginTicketRef.current = null;
             pendingBindTicketRef.current = null;
             pendingSsoVerificationTicketRef.current = null;
+            pendingSignupTicketRef.current = null;
+            pendingQrClaimRef.current = null;
             pendingAuthRealmRef.current = null;
             if (!additionalLoginRef.current) resetMobileSessionRealm();
             pendingAccountDeletionRestoredRef.current = false;
@@ -2176,6 +2479,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               pendingLoginTicketRef.current = null;
               pendingBindTicketRef.current = null;
               pendingSsoVerificationTicketRef.current = null;
+              pendingSignupTicketRef.current = null;
+              pendingQrClaimRef.current = null;
               pendingAccountDeletionRestoredRef.current = false;
               pendingAuthRealmRef.current = confirmation.targetRegion;
             }
@@ -2299,7 +2604,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // 多连接才映射进 method-choice，复用连接选择 UI 与 start-sso 流程。
           if (action.type === 'discover-sso-org') {
             const org = action.org.trim().toLowerCase();
-            const discovery = await discoverOrganization(org);
+            const discovery = await discoverOrganization(org, { allowPartialSuccess: true });
             const methods = ssoOrgDiscoveryToMethods(discovery);
             // A sole same-region connection auto-starts browser authorization
             // below. Persist the successful discovery first so cancel/timeout
@@ -2374,6 +2679,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               did,
               expectedLoginFlowEpoch,
             );
+            return true;
+          }
+          if (action.type === 'confirm-signup') {
+            const signupTicket = pendingSignupTicketRef.current;
+            if (!signupTicket || loginStateRef.current?.step !== 'signup-confirmation') {
+              throw new AuthApiError('INVALID_SIGNUP_TICKET', 401, 'Missing signup ticket');
+            }
+            // 个人登录与注册确认始终在构建区域完成（与 verify-code 同口径）。
+            const outcome = await authClientFor(did, BUILD_AUTH_REGION).signup(signupTicket);
+            assertLoginFlowCurrent(expectedLoginFlowEpoch);
+            pendingSignupTicketRef.current = null;
+            await acceptOutcome(outcome, did, expectedLoginFlowEpoch);
+            return true;
+          }
+          if (action.type === 'qr-claim') {
+            if (action.payload.kind !== 'handoff') {
+              throw new AuthApiError('QR_LOGIN_WRONG_CODE', 400, 'Not a computer sign-in code');
+            }
+            pendingQrClaimRef.current = { payload: action.payload, pollSecret: null, expiresAt: 0 };
+            if (action.payload.region !== BUILD_AUTH_REGION) {
+              // 电脑装的是另一个版本：先问用户是否切换，不提前向对方区域发任何请求。
+              updateLoginState(reduceAuthFlow(loginStateRef.current, {
+                type: 'qr-region-switch-required',
+                targetRegion: action.payload.region,
+              }));
+              return true;
+            }
+            await claimQrHandoff(did, BUILD_AUTH_REGION, expectedLoginFlowEpoch);
+            return true;
+          }
+          if (action.type === 'confirm-qr-region-switch') {
+            const claim = pendingQrClaimRef.current;
+            if (!claim || loginStateRef.current?.step !== 'qr-region-switch') {
+              throw new AuthApiError('INVALID_QR_LOGIN', 401, 'No QR region switch pending');
+            }
+            try {
+              await loadMobileEndpointsForRealm(claim.payload.region);
+            } catch {
+              throw new AuthApiError('QR_REGION_UNAVAILABLE', 503, 'Unable to load the target region');
+            }
+            assertLoginFlowCurrent(expectedLoginFlowEpoch);
+            await claimQrHandoff(did, claim.payload.region, expectedLoginFlowEpoch);
             return true;
           }
           if (action.type === 'native-social') {
@@ -2535,10 +2882,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             pendingLoginTicketRef.current = null;
             pendingBindTicketRef.current = null;
             pendingSsoVerificationTicketRef.current = null;
+            pendingSignupTicketRef.current = null;
+            pendingQrClaimRef.current = null;
             pendingAuthRealmRef.current = null;
             pendingAccountDeletionRestoredRef.current = false;
             setAccountDeletionRestored(false);
             updateLoginState(null);
+          }
+          if (
+            (action.type === 'qr-claim' || action.type === 'confirm-qr-region-switch') &&
+            !loginStateRef.current
+          ) {
+            if (loginProvidersRef.current) {
+              updateLoginState(
+                reduceAuthFlow(null, {
+                  type: 'providers-loaded',
+                  providers: loginProvidersRef.current,
+                }),
+              );
+            } else {
+              const did = deviceIdRef.current;
+              if (did) {
+                void authClientFor(did, BUILD_AUTH_REGION)
+                  .getProviders()
+                  .then((providers) => {
+                    if (
+                      loginFlowEpochRef.current === expectedLoginFlowEpoch &&
+                      !loginStateRef.current
+                    ) {
+                      updateLoginState(
+                        reduceAuthFlow(null, { type: 'providers-loaded', providers }),
+                      );
+                    }
+                  })
+                  .catch(() => undefined);
+              }
+            }
           }
           setAuthError(code);
           return false;
@@ -2556,6 +2935,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [
       acceptOutcome,
       assertLoginFlowCurrent,
+      claimQrHandoff,
       persistPendingOAuth,
       completeOAuthCallback,
       lookupOrganizationRealm,
@@ -2626,6 +3006,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const switchAccount = useCallback(
     async (accountKey: string): Promise<void> => {
       const generationAtStart = authGenerationRef.current;
+      if (localSessionCleanupInFlightRef.current) {
+        await localSessionCleanupInFlightRef.current.catch(() => undefined);
+        if (authGenerationRef.current !== generationAtStart) {
+          throw authCodeError('AUTH_FLOW_SUPERSEDED');
+        }
+      }
       const initialVault = await readMobileAccountVault();
       const runtimeActiveAccountKey = userRef.current
         ? accountVaultKey(activeAuthRealmRef.current, userRef.current.id)
@@ -2682,7 +3068,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             resourcePairStored = true;
           } catch (error) {
             if (
-              !isDefinitiveSavedSessionError(error) ||
+              !isRejectedRefresh(error) ||
               !(error instanceof AuthApiError)
             ) {
               throw error;
@@ -2844,6 +3230,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void clearCanaryChannel().catch(() => undefined);
         scheduleCanaryChannelSync(pair.accessToken, generation);
         scheduleXdOrgBetaDefault(pair.accessToken, generation);
+        void syncMobileOrgSplashCache(pair.membership, {
+          isTablet: readIsTabletWindow(),
+        });
         void loadMe(pair.accessToken, did, generation).catch(() => undefined);
       } catch (error) {
         setAccountsError(authErrorCode(error));
@@ -2880,6 +3269,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const cancelAddAccount = useCallback(async (): Promise<void> => {
     if (terminalLogoutInFlightRef.current) return terminalLogoutInFlightRef.current;
+    // 登录已完成并触发 <Stack key={accountGeneration}> 重建时，旧 AddAccountScreen 的卸载兜底
+    // 不得反过来取消刚完成的登录态或重置 epoch。
+    if (loginStateRef.current?.step === 'completed') return;
     oauthCancelledRef.current = true;
     loginFlowEpochRef.current += 1;
     const cancelledEpoch = loginFlowEpochRef.current;
@@ -2908,6 +3300,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     pendingLoginTicketRef.current = null;
     pendingBindTicketRef.current = null;
     pendingSsoVerificationTicketRef.current = null;
+    pendingSignupTicketRef.current = null;
+    pendingQrClaimRef.current = null;
     pendingAuthRealmRef.current = null;
     pendingAccountDeletionRestoredRef.current = false;
     additionalLoginRef.current = false;
@@ -2921,8 +3315,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clearLocalSession = useCallback(async (
     options: { persistedAuthAlreadyCleared?: boolean } = {},
   ) => {
+    const clearStartedAt = Date.now();
     oauthCancelledRef.current = true;
     loginFlowEpochRef.current += 1;
+    const cleanupLoginFlowEpoch = loginFlowEpochRef.current;
     setIsBusy(false);
     // 任何登录态清除路径(logout / terminateSession / 账号注销 / ACCOUNT_UNAVAILABLE)
     // 都先 best-effort 注销移动推送 token —— 只挂在 logout 会漏掉终止路径,设备会
@@ -2935,16 +3331,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const cleanupAccountKey = cleanupOwner.accountKey || (userRef.current
       ? accountVaultKey(activeAuthRealmRef.current, userRef.current.id)
       : '');
+    const previousAccessToken = accessTokenRef.current;
+    const previousAuthRealm = activeAuthRealmRef.current;
     setMobileAuthOwner(null);
     setAccountGeneration((value) => value + 1);
-    // 同步失效认证代次，必须早于第一个 await。否则推送 token 注销的网络等待窗口内，
-    // 迟到的 canary / XD beta 探测仍会把旧账号结果写回本地。
+    // 同步失效认证代次并立即退出已登录态，必须早于第一个 await。
+    // 否则推送注销的网络等待窗口内：
+    // 1) 迟到的 canary / XD beta 探测仍会把旧账号结果写回本地；
+    // 2) isAuthenticated 仍为 true 而 accountGeneration 已递增且 owner 为 null，
+    //    会触发 <Stack key={accountGeneration}> 与 DeviceLinkProvider 重建僵尸连接。
     authGenerationRef.current += 1;
+    const cleanupGeneration = authGenerationRef.current;
     refreshInFlightRef.current = null;
-    await unregisterPushTokenBestEffort(
-      accessTokenRef.current,
-      activeAuthRealmRef.current,
-    );
+    const analyticsCleanup = Promise.all([
+      stopMobileTapdbReporting().catch(() => undefined),
+      clearAnalyticsConsent().catch(() => undefined),
+    ]);
+    clearActiveMobileOrgSplash();
     setToken(null);
     applyUser(null);
     updateLoginState(null);
@@ -2958,54 +3361,100 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     pendingLoginTicketRef.current = null;
     pendingBindTicketRef.current = null;
     pendingSsoVerificationTicketRef.current = null;
+    pendingSignupTicketRef.current = null;
+    pendingQrClaimRef.current = null;
     pendingAuthRealmRef.current = null;
     activeAuthRealmRef.current = BUILD_AUTH_REGION;
     resetMobileSessionRealm();
     pendingAccountDeletionRestoredRef.current = false;
-    // 覆盖历史穿透凭据、服务模式与 BYOK key 三类存量存储键(功能已删除)。
-    await clearAllMobileVoiceCredentials().catch(() => undefined);
-    await clearAllMobileVoiceInputHistories().catch(() => undefined);
-    // 词典缓存按 host 设备分区、不含账号身份:同一台电脑在两个账号下是同一个
-    // deviceId,不清就会让下一个账号读到上一个账号的词条并发给润色模型。
-    await clearAllMobileVoiceDictionaryCaches().catch(() => undefined);
-    // 声纹是这个账号的生物特征数据,随账号的其他本机数据一起清;模型文件不含账号数据,保留。
-    await clearMobileSpeakerFilterForAccount(cleanupAccountKey).catch(() => {
-      // The storage helper retains the account's retry marker. Still complete
-      // credential removal; neither an account id nor a voiceprint is logged.
-      console.warn('[auth] speaker filter cleanup pending; will retry');
-    });
-    await clearCachedSessionMessages().catch(() => undefined);
-    await clearMobileChatHistoryStore().catch(() => undefined);
-    await clearHistoryDisk();
-    // 首页设备+会话快照与消息缓存一样属于账号数据,登出必须清掉。
-    await clearRemoteResourceCache().catch(() => undefined);
-    await clearCachedHomeListSnapshot().catch(() => undefined);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
-    await clearCanaryChannel().catch(() => undefined);
-    // 使用统计的同意记录也随登出清除。手机端没有游客模式:登出后 NavigationGate 会
-    // 把所有路由重定向到 /login,设置页里的统计开关从此不可达。保留同意会让用户处在
-    // 「还在被统计、却再也关不掉」的状态;清掉之后,下次登录会重新过登录页的协议门。
-    await stopMobileTapdbReporting().catch(() => undefined);
-    await clearAnalyticsConsent().catch(() => undefined);
-    if (!options.persistedAuthAlreadyCleared) {
-      await serializeRefreshTokenMutation(() =>
-        deleteSecureItem(AUTH_SESSION_KEY).catch(() => undefined),
+    clearMobileMarkdownDocumentCache();
+    clearChatServerMediaCache({ clearNativeImageCache: true });
+    mobileDebugLog('info', 'auth', 'session cleared', {
+      realm: previousAuthRealm,
+      persistedAuthAlreadyCleared: Boolean(options.persistedAuthAlreadyCleared),
+      hasToken: Boolean(previousAccessToken),
+    });
+
+    const previousCleanup = localSessionCleanupInFlightRef.current;
+    const cleanupPromise = (async () => {
+      if (previousCleanup) await previousCleanup.catch(() => undefined);
+      const activityUnregister = unregisterActivityPush(
+        previousAccessToken,
+        previousAuthRealm,
       );
+      await unregisterPushTokenBestEffort(
+        previousAccessToken,
+        previousAuthRealm,
+      );
+      await activityUnregister;
+      // 覆盖历史穿透凭据、服务模式与 BYOK key 三类存量存储键(功能已删除)。
+      await clearAllMobileVoiceCredentials().catch(() => undefined);
+      await clearAllMobileVoiceInputHistories().catch(() => undefined);
+      await Promise.all([
+        // 词典缓存按 host 设备分区、不含账号身份:同一台电脑在两个账号下是同一个
+        // deviceId,不清就会让下一个账号读到上一个账号的词条并发给润色模型。
+        clearAllMobileVoiceDictionaryCaches().catch(() => undefined),
+        // 声纹是这个账号的生物特征数据,随账号的其他本机数据一起清;模型文件不含账号数据,保留。
+        clearMobileSpeakerFilterForAccount(cleanupAccountKey).catch(() => {
+          // The storage helper retains the account's retry marker. Still complete
+          // credential removal; neither an account id nor a voiceprint is logged.
+          console.warn('[auth] speaker filter cleanup pending; will retry');
+        }),
+        clearCachedSessionMessages().catch(() => undefined),
+        clearMobileChatHistoryStore().catch(() => undefined),
+        clearHistoryDisk(),
+        clearPersistedMessageReadingPositions().catch(() => undefined),
+        // 首页设备+会话快照与消息缓存一样属于账号数据,登出必须清掉。
+        clearRemoteResourceCache().catch(() => undefined),
+        clearCachedHomeListSnapshot().catch(() => undefined),
+        clearProjectIconDiskCache().catch(() => undefined),
+        clearAllMobileOfflineInboxIntents().catch(() => undefined),
+        clearHomeSessionPrCache().catch(() => undefined),
+        clearPluginResultCardCache().catch(() => undefined),
+        clearCanaryChannel().catch(() => undefined),
+        analyticsCleanup,
+      ]);
+      if (!options.persistedAuthAlreadyCleared && authGenerationRef.current === cleanupGeneration) {
+        await serializeRefreshTokenMutation(() =>
+          authGenerationRef.current === cleanupGeneration
+            ? deleteSecureItem(AUTH_SESSION_KEY).catch(() => undefined)
+            : Promise.resolve(),
+        );
+      }
+      if (authGenerationRef.current === cleanupGeneration) {
+        await Promise.all([
+          serializeUserProfileMutation(() =>
+            authGenerationRef.current === cleanupGeneration
+              ? deleteSecureItem(USER_PROFILE_KEY).catch(() => undefined)
+              : Promise.resolve(),
+          ),
+          deleteSecureItem(LEGACY_REFRESH_TOKEN_KEY).catch(() => undefined),
+          deleteSecureItem(LEGACY_RESOURCE_REFRESH_TOKEN_KEY).catch(
+            () => undefined,
+          ),
+          deleteSecureItem(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY).catch(() => undefined),
+          loginFlowEpochRef.current === cleanupLoginFlowEpoch
+            ? persistPendingOAuth(null).catch(() => undefined)
+            : Promise.resolve(),
+          deleteSecureItem(LEGACY_PENDING_OAUTH_KEY).catch(() => undefined),
+          deleteSecureItem(LEGACY_USER_PROFILE_KEY).catch(() => undefined),
+        ]);
+      }
+    })();
+    localSessionCleanupInFlightRef.current = cleanupPromise;
+    try {
+      await cleanupPromise;
+    } finally {
+      if (localSessionCleanupInFlightRef.current === cleanupPromise) {
+        localSessionCleanupInFlightRef.current = null;
+      }
+      mobileDebugLog('info', 'auth', 'session cleanup completed', {
+        elapsedMs: Date.now() - clearStartedAt,
+        superseded: authGenerationRef.current !== cleanupGeneration,
+      });
     }
-    await Promise.all([
-      serializeUserProfileMutation(() =>
-        deleteSecureItem(USER_PROFILE_KEY).catch(() => undefined),
-      ),
-      deleteSecureItem(LEGACY_REFRESH_TOKEN_KEY).catch(() => undefined),
-      deleteSecureItem(LEGACY_RESOURCE_REFRESH_TOKEN_KEY).catch(
-        () => undefined,
-      ),
-      deleteSecureItem(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY).catch(() => undefined),
-      persistPendingOAuth(null).catch(() => undefined),
-      deleteSecureItem(LEGACY_PENDING_OAUTH_KEY).catch(() => undefined),
-      deleteSecureItem(LEGACY_USER_PROFILE_KEY).catch(() => undefined),
-    ]);
   }, [
     persistPendingOAuth,
     applyUser,
@@ -3015,8 +3464,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     updateLoginState,
   ]);
 
+  /**
+   * 由外部深链（系统相机 Universal Link / App Link 或官网按钮）拉起扫码登录：
+   * - 未登录：取消旧登录尝试并直接认领二维码（跨版本时先询问切换）。
+   * - 已登录：以添加账号模式认领，取消或过期不打断当前登录态；电脑允许后同账号无缝刷新、不同账号添加并切换。
+   */
+  const beginQrLogin = useCallback(
+    async (payload: QrLoginPayload): Promise<boolean> => {
+      if (terminalLogoutInFlightRef.current) {
+        await terminalLogoutInFlightRef.current;
+      }
+      oauthCancelledRef.current = true;
+      loginInitializationRef.current = null;
+      const epoch = ++loginFlowEpochRef.current;
+      // 彻底清理上一轮未完成登录流残留的暂存票据、账号列表和恢复提示，避免扫码成功后
+      // （扫码 ok 回包不含 accountRefreshToken）把旧账号的 Passport 凭据误写入新账号 Vault。
+      pendingAccountTokenRef.current = null;
+      pendingAccountRefreshTokenRef.current = null;
+      pendingAccountMembershipsRef.current = [];
+      pendingPersonalLoginRef.current = null;
+      handledLoginEmailRef.current = null;
+      pendingLoginTicketRef.current = null;
+      pendingBindTicketRef.current = null;
+      pendingSsoVerificationTicketRef.current = null;
+      pendingSignupTicketRef.current = null;
+      pendingQrClaimRef.current = null;
+      pendingAuthRealmRef.current = null;
+      pendingAccountDeletionRestoredRef.current = false;
+      setAccountDeletionRestored(false);
+      if (userRef.current !== null) {
+        additionalLoginRef.current = true;
+        sessionRecoverySuspendedRef.current = false;
+      } else {
+        additionalLoginRef.current = false;
+        resetMobileSessionRealm();
+      }
+      updateLoginState(null);
+      setAuthError(null);
+      await persistPendingOAuth(null).catch(() => undefined);
+      if (loginFlowEpochRef.current !== epoch) return false;
+      return dispatchLoginAction({ type: 'qr-claim', payload });
+    },
+    [dispatchLoginAction, persistPendingOAuth, updateLoginState],
+  );
+
   const terminateSession = useCallback(
-    (reason?: 'ACCOUNT_UNAVAILABLE'): Promise<void> => {
+    (reason?: 'ACCOUNT_UNAVAILABLE' | 'SESSION_EXPIRED'): Promise<void> => {
       if (reason) setAuthError(reason);
       const existing = terminalLogoutInFlightRef.current;
       if (existing) return existing;
@@ -3028,6 +3521,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setIsBusy(false);
         }
       };
+      mobileDebugLog('warn', 'auth', 'session terminated', {
+        reason: reason ?? 'unspecified',
+      });
       run = clearLocalSession();
       terminalLogoutInFlightRef.current = run;
       setIsBusy(true);
@@ -3054,9 +3550,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsBusy(false);
     authGenerationRef.current += 1;
     refreshInFlightRef.current = null;
+    const logoutStartedAt = Date.now();
     const token = accessTokenRef.current;
     const did = deviceIdRef.current;
     const realm = activeAuthRealmRef.current;
+    mobileDebugLog('info', 'auth', 'logout started', {
+      realm,
+      hasToken: Boolean(token),
+    });
     const vault = await readMobileAccountVault().catch(() => null);
     // 移动推送 token 的注销收口在 clearLocalSession(覆盖 logout 与全部终止路径)。
     // 普通登出代表放弃尚未确认的 challenge；确认注销走 clearLocalSession 直达，
@@ -3072,8 +3573,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearReceipt: () => persistAccountDeletionReceipt(null),
       }),
     );
+    const expectedPostClearGeneration = authGenerationRef.current + 1;
     await clearLocalSession({ persistedAuthAlreadyCleared: true });
-    setSavedAccounts([]);
+    if (authGenerationRef.current === expectedPostClearGeneration) {
+      setSavedAccounts([]);
+    }
     if (!did) return;
     const revocations: Promise<unknown>[] = [];
     if (token) {
@@ -3106,6 +3610,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
     await Promise.allSettled(revocations);
+    mobileDebugLog('info', 'auth', 'logout completed', {
+      realm,
+      elapsedMs: Date.now() - logoutStartedAt,
+      revocations: revocations.length,
+    });
   }, [
     clearLocalSession,
     persistAccountDeletionReceipt,
@@ -3312,56 +3821,81 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       opts: Omit<ApiFetchOptions, 'token'>,
     ): Promise<T> => {
       opts.assertCurrent?.();
-      const token = await getAccessToken();
-      opts.assertCurrent?.();
-      if (!token) throw new Error('UNAUTHENTICATED');
-      try {
-        return await apiFetchRaw<T>(path, { ...opts, token });
-      } catch (error) {
-        opts.assertCurrent?.();
-        if (!(error instanceof ApiError) || error.status !== 401) throw error;
-        if (error.code === 'ACCOUNT_UNAVAILABLE') {
-          if (userRef.current) {
-            await terminateSession('ACCOUNT_UNAVAILABLE');
-          }
-          throw error;
+      // 自建中转:中转凭证由 apiFetchRaw 按目标地址附上;账号 token 不取、不发,中转的 401
+      // 只说明中转凭证失效,不刷新也不退出账号(docs/self-hosted-relay-plan.md §5.3)。
+      const readLegacy = async (): Promise<T> => {
+        if (isSelfHostedRelayBaseUrl(opts.baseUrl)) {
+          return apiFetchRaw<T>(path, { ...opts, token: null });
         }
-        if (!isRefreshableUnauthorizedCode(error.code)) throw error;
-
-        const fresh = await refresh();
-        opts.assertCurrent?.();
-        if (!fresh) {
-          if (userRef.current) await terminateSession();
-          throw error;
-        }
+        const token = await getAccessToken();
+        nativeGuard();
+        if (!token) throw new Error('UNAUTHENTICATED');
         try {
-          return await apiFetchRaw<T>(path, { ...opts, token: fresh });
-        } catch (retryError) {
-          opts.assertCurrent?.();
-          if (
-            retryError instanceof ApiError &&
-            retryError.status === 401 &&
-            (retryError.code === 'ACCOUNT_UNAVAILABLE' ||
-              isRefreshableUnauthorizedCode(retryError.code))
-          ) {
+          return await apiFetchRaw<T>(path, { ...opts, token });
+        } catch (error) {
+          nativeGuard();
+          if (!(error instanceof ApiError) || error.status !== 401) throw error;
+          if (error.code === 'ACCOUNT_UNAVAILABLE') {
             if (userRef.current) {
-              await terminateSession(
-                retryError.code === 'ACCOUNT_UNAVAILABLE'
-                  ? 'ACCOUNT_UNAVAILABLE'
-                  : undefined,
-              );
+              await terminateSession('ACCOUNT_UNAVAILABLE');
             }
+            throw error;
           }
-          throw retryError;
+          if (!isRefreshableUnauthorizedCode(error.code)) throw error;
+
+          const fresh = await refresh();
+          nativeGuard();
+          if (!fresh) throw error;
+          try {
+            return await apiFetchRaw<T>(path, { ...opts, token: fresh });
+          } catch (retryError) {
+            nativeGuard();
+            if (
+              retryError instanceof ApiError &&
+              retryError.status === 401 &&
+              retryError.code === 'ACCOUNT_UNAVAILABLE'
+            ) {
+              if (userRef.current) {
+                await terminateSession('ACCOUNT_UNAVAILABLE');
+              }
+            }
+            throw retryError;
+          }
         }
+      };
+      const nativeOwner = getMobileAuthOwner(), nativeRoute = getSelfHostedRelayRouteGeneration(), nativeDevice = deviceIdRef.current;
+      const nativeGuard = () => {
+        opts.assertCurrent?.();
+        if (!isMobileAuthOwnerCurrent(nativeOwner) || getSelfHostedRelayRouteGeneration() !== nativeRoute || deviceIdRef.current !== nativeDevice) {
+          throw new Error('AGENT_NET_OWNER_CHANGED');
+        }
+      };
+      if (path.startsWith('/api/device-link/media') && nativeDevice
+        && typeof (opts.body as { key?: unknown })?.key === 'string'
+        && isAgentNetMediaReference((opts.body as { key: string }).key)) {
+        const { mobileAgentNetMediaRequest } = await import('@/device-link/agentNetMediaApi');
+        nativeGuard();
+        const result = await mobileAgentNetMediaRequest<T>(path, { ...opts, assertCurrent: nativeGuard }, { deviceId: nativeDevice,
+          deviceName: nativeDevice, getAccessToken });
+        if (result.handled) return result.value;
       }
+      if (/^\/api\/device-link\/devices(?:\/|$)/.test(path) && nativeDevice) {
+        const { mobileAgentNetDeviceRequest } = await import('@/device-link/agentNetDeviceApi');
+        nativeGuard();
+        const result = await mobileAgentNetDeviceRequest<T>(path, { ...opts, assertCurrent: nativeGuard }, { deviceId: nativeDevice,
+          deviceName: nativeDevice, getAccessToken }, readLegacy);
+        if (result.handled) return result.value;
+      }
+      return readLegacy();
     },
     [getAccessToken, refresh, terminateSession],
   );
 
+  const recoveringSession = initialized && deferredSessionRecovery && user === null;
   const value = useMemo<AuthContextValue>(
     () => ({
-      initialized,
+      initialized: initialized && !recoveringSession,
+      recoveringSession,
       isBusy,
       // 以 user 为准:弱网冷启动 token 可能尚未刷到,但会话仍可降级恢复。
       isAuthenticated: user !== null,
@@ -3384,6 +3918,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       syncSavedAccounts,
       switchAccount,
       beginAddAccount,
+      beginQrLogin,
       cancelAddAccount,
       logout,
       terminateSession,
@@ -3408,6 +3943,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearAccountDeletionReceipt,
       clearAuthError,
       beginAddAccount,
+      beginQrLogin,
       cancelAddAccount,
       completeOAuthCallback,
       confirmAccountDeletion,
@@ -3418,6 +3954,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       getAccountDeletionAvailability,
       getAccountDeletionStatus,
       refresh,
+      recoveringSession,
       initialized,
       isBusy,
       loginState,
@@ -3445,6 +3982,17 @@ export function useAuth(): AuthContextValue {
   return context;
 }
 
+/** 扫码登录轮询间隔与本地兜底有效期（服务端 2 分钟过期）。 */
+const QR_LOGIN_POLL_INTERVAL_MS = 2_000;
+const QR_LOGIN_TTL_FALLBACK_MS = 2 * 60_000;
+
+/** 展示给电脑「允许手机登录」确认框的设备名：只用机型类别，不读取用户自定义的设备名。 */
+function phoneDeviceLabel(): string {
+  if (Platform.OS === 'ios') return Platform.isPad ? 'iPad' : 'iPhone';
+  if (Platform.OS === 'android') return 'Android';
+  return Platform.OS;
+}
+
 function authClientFor(
   deviceId: string,
   region: AuthRegion = BUILD_AUTH_REGION,
@@ -3465,6 +4013,8 @@ function authClientFor(
     deviceId,
     clientType: 'mobile',
     locale: getAuthLocale(),
+    // 手机登录页能处理「创建新账号」确认；未声明的调用方保持首登即注册。
+    capabilities: [SIGNUP_CONFIRMATION_CAPABILITY],
     fetch: scenarioFetch ?? (async (input, init) => fetch(input, init)),
     onRequestError: (path, status, error) => {
       mobileDebugLog('warn', 'auth', 'request failed', { path, region, status }, error);
@@ -3501,41 +4051,19 @@ function awaitAuthStartupGate<T>(
   });
 }
 
-function isRejectedRefresh(error: unknown): boolean {
-  return (
-    error instanceof AuthApiError &&
-    (error.statusCode === 401 ||
-      error.code.includes('REFRESH_TOKEN') ||
-      error.code === 'MEMBERSHIP_DISABLED')
-  );
-}
-
-function isDefinitiveSavedSessionError(error: unknown): boolean {
-  return (
-    error instanceof AuthApiError &&
-    (error.statusCode === 401 ||
-      [
-        'INVALID_REFRESH_TOKEN',
-        'REFRESH_TOKEN_EXPIRED',
-        'DEVICE_MISMATCH',
-        'ACCOUNT_UNAVAILABLE',
-        'MEMBERSHIP_DISABLED',
-      ].includes(error.code))
-  );
+/** Only a recognized refusal from the auth service invalidates a saved credential.
+ * A gateway can return a generic or malformed 401 while the session is valid. */
+function isRejectedRefresh(error: unknown): error is AuthApiError {
+  return error instanceof AuthApiError &&
+    (error.statusCode === 401 || error.statusCode === 403) &&
+    [
+      'INVALID_REFRESH_TOKEN', 'REFRESH_TOKEN_EXPIRED', 'DEVICE_MISMATCH',
+      'ACCOUNT_NOT_FOUND', 'ACCOUNT_DISABLED', 'ACCOUNT_UNAVAILABLE', 'MEMBERSHIP_DISABLED',
+    ].includes(error.code);
 }
 
 function isDefinitivePassportSessionError(error: unknown): boolean {
-  return (
-    error instanceof AuthApiError &&
-    (error.statusCode === 401 ||
-      [
-        'INVALID_REFRESH_TOKEN',
-        'REFRESH_TOKEN_EXPIRED',
-        'DEVICE_MISMATCH',
-        'ACCOUNT_UNAVAILABLE',
-      ].includes(error.code)) &&
-    error.code !== 'MEMBERSHIP_DISABLED'
-  );
+  return isRejectedRefresh(error) && error.code !== 'MEMBERSHIP_DISABLED';
 }
 
 function isAccountUnavailableAuthError(error: unknown): boolean {
@@ -3582,10 +4110,6 @@ function authCodeError(code: string): Error & { code: string } {
   return Object.assign(new Error(code), { code });
 }
 
-async function readPersistedAuthSession(): Promise<AuthSessionRecord | null> {
-  return readPersistedAuthSessionStrict().catch(() => null);
-}
-
 async function readPersistedAuthSessionStrict(): Promise<AuthSessionRecord | null> {
   return parseAuthSessionRecord(await getSecureItem(AUTH_SESSION_KEY));
 }
@@ -3597,6 +4121,7 @@ async function writePersistedAuthSession(
   await setSecureItem(
     AUTH_SESSION_KEY,
     serializeAuthSessionRecord(realm, refreshToken),
+    LOGIN_CREDENTIAL_STORAGE,
   );
 }
 
@@ -3604,7 +4129,7 @@ async function restorePersistedAuthSessionRaw(raw: string | null): Promise<void>
   if (raw === null) {
     await deleteSecureItem(AUTH_SESSION_KEY);
   } else {
-    await setSecureItem(AUTH_SESSION_KEY, raw);
+    await setSecureItem(AUTH_SESSION_KEY, raw, LOGIN_CREDENTIAL_STORAGE);
   }
 }
 

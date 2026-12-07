@@ -36,6 +36,7 @@ import {
   useTheme,
 } from "@/theme";
 import { Text as AppText } from "@/components/AppText";
+import { FilterReminderDot } from "@/components/FilterReminderDot";
 import type { NativePullDownAction } from "./NativePullDownMenu";
 
 /** Compose's exported modifiers lack a tri-state semantic setter. Keep one RN
@@ -115,6 +116,7 @@ function CheckedMenuItem({
               </AppText>
             ) : null}
           </View>
+          {action.filterReminder ? <FilterReminderDot /> : null}
           {action.subactions?.length || action.state !== "off" ? (
             <AppText
               style={{
@@ -140,6 +142,7 @@ function CheckedMenuItem({
 export function AnchoredPullDownMenu({
   actions,
   children,
+  disabled = false,
   longPress,
   onAction,
   onPress,
@@ -173,13 +176,14 @@ export function AnchoredPullDownMenu({
   const submenu = resolvePullDownSubmenu(actions, path);
   const sections = buildPullDownMenuSections(submenu?.subactions ?? actions);
   const show = () => {
+    if (disabled) return;
     setMounted(true);
     setPath([]);
     setOpen(true);
   };
   const back = () => setPath((current) => current.slice(0, -1));
   const choose = (action: NativePullDownAction) => {
-    if (action.disabled) return;
+    if (disabled || action.disabled) return;
     if (action.subactions?.length && !action.displayInline) {
       setPath((current) => [...current, action.id]);
       return;
@@ -198,7 +202,8 @@ export function AnchoredPullDownMenu({
         accessibilityHint={child.accessibilityHint}
         accessibilityValue={child.accessibilityValue}
         accessibilityRole="button"
-        accessibilityState={{ ...child.accessibilityState, expanded: open }}
+        accessibilityState={{ ...child.accessibilityState, ...(disabled ? { disabled: true } : {}), expanded: open }}
+        disabled={disabled}
         onPress={longPress ? onPress : show}
         onLongPress={longPress ? show : undefined}
         testID={testID}
@@ -297,18 +302,24 @@ export function AnchoredPullDownMenu({
                           }}
                           onClick={() => choose(action)}
                         >
-                          {action.icon ? (
+                          {action.icon || action.filterReminder ? (
                             <DropdownMenuItem.LeadingIcon>
                               <RNHostView matchContents>
-                                <action.icon
-                                  color={action.disabled
-                                    ? colors.textTertiary
-                                    : action.destructive
-                                      ? colors.destructive
-                                      : colors.textPrimary}
-                                  size={iconSize.md}
-                                  strokeWidth={iconStroke.regular}
-                                />
+                                <View>
+                                  {action.filterReminder ? (
+                                    <FilterReminderDot />
+                                  ) : action.icon ? (
+                                    <action.icon
+                                      color={action.disabled
+                                        ? colors.textTertiary
+                                        : action.destructive
+                                          ? colors.destructive
+                                          : colors.textPrimary}
+                                      size={iconSize.md}
+                                      strokeWidth={iconStroke.regular}
+                                    />
+                                  ) : null}
+                                </View>
                               </RNHostView>
                             </DropdownMenuItem.LeadingIcon>
                           ) : null}

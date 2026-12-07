@@ -3,6 +3,7 @@ import type {
   BrowserControlRuntime,
 } from '@cindy/browser-control-runtime';
 import type { AgentKind } from '@cindy/maker-core';
+import type { ScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 
 import type { Recipe, SiteGuide } from './browser/recipe-loader.js';
 
@@ -158,20 +159,21 @@ export interface FeishuBotLaneScope {
   /** 话题 id;非话题为空串。 */
   threadId: string;
   chatKind: 'direct' | 'group';
-  /** 触发本轮的是不是主人(Main 校验过的身份)。 */
+  /** 触发本轮的是不是用户(Main 校验过的身份)。 */
   requesterIsOwner: boolean;
   /** 触发消息的 message_id(回复 / 表情的默认目标)。 */
   triggerMessageId: string;
   /** 伙伴自有连接(true)还是设置页个人 bot(false)。 */
   companion: boolean;
   /**
-   * 当前任务工作目录(来自本次 tool-call 的 session ctx,不来自模型参数);非主人触发的
+   * 当前任务工作目录(来自本次 tool-call 的 session ctx,不来自模型参数);非本人触发的
    * 轮次 send_file 只能发这里面的文件,缺省时一律拒绝。
    */
   workingDir?: string;
 }
 
 export interface FeishuBotMcpHostDeps {
+  interactiveCard?(input: import('./feishuCardTool.js').FeishuCardToolInput, session: FeishuBotHostSession): Promise<unknown>;
   /**
    * 读取当前 session 的飞书逐轮作用域;非飞书轮次 / 轮次已结束返回 null。宿主实现
    * 用 `session.sessionId` + `sessionInstanceId` 查租约(旧实例借不到新实例权限)。
@@ -259,7 +261,21 @@ export type SlackToolBridgeResult =
  * status 工具必须带 teamId, server 拒绝猜测(AMBIGUOUS_TEAM)。旧 host 实现
  * 可能缺这两个字段, 消费方按 undefined 宽松处理。
  */
+export type SlackUploadConsentResult = 'authorized' | 'denied' | 'expired' | 'cancelled' | 'account_changed' | 'unavailable';
+export interface SlackUploadConsent {
+  current(): boolean;
+  sessionId: string;
+  teamId: string;
+  slackUserId: string;
+  filename?: string;
+  channelId?: string;
+  channelName?: string;
+  threadTs?: string;
+  signal: AbortSignal;
+}
+
 export interface SlackToolBridgeLike {
+  authorizeUpload?(input: SlackUploadConsent): Promise<SlackUploadConsentResult>;
   availability(): {
     connected: boolean;
     bound: boolean;
@@ -279,23 +295,27 @@ export interface SlackToolBridgeLike {
  * dispose 时为 null, 工具 fail-closed); workingDir 由 provider 从 ctx 绑定
  * (大结果落盘的钳制根)。
  */
+export interface SlackShareJournal {
+  lookup(key: string): Promise<string | null>;
+  claim(key: string): Promise<boolean>;
+  confirm(key: string, fileId: string): Promise<void>;
+}
+
 export interface SlackHookMcpDeps {
+  /** Proxy-aware fetch for local Slack byte uploads (the desktop passes outboundFetch). Defaults to the global fetch. */
+  outboundFetch?: import('@cindy/remote-file-service/slack-upload').SlackUploadFetch;
+  remoteFile?: {
+    inspect(host: string, root: string, file: string, beforeSend: () => Promise<void>): Promise<import('@cindy/remote-file-service/slack-upload').SlackFileSnapshot>;
+    post(host: string, root: string, file: string, snapshot: import('@cindy/remote-file-service/slack-upload').SlackFileSnapshot, url: string, beforeSend: () => Promise<void>): Promise<void>;
+  };
+  captureFileAction?(context: LiziMcpSessionContext): { key: string; current(): boolean; journal?: SlackShareJournal };
+  compressInlineImage?: CompressInlineImageFn;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   getSessionContext?: () => LiziMcpSessionContext;
   getBridge(): SlackToolBridgeLike | null;
   /** 当前会话工作目录(out_file 泄洪根; 空 = 不落盘只截断)。 */
   workingDir?: string;
   logger?: LiziMcpLogger;
-}
-
-/** Native routine service; only caller-bound companion tools expose it to agents. */
-export interface RoutineToolService {
-  list(botId: string): Promise<import('@cindy/maker-scheduler').Routine[]>;
-  sources(): Promise<import('@cindy/maker-scheduler').RoutineSource[]>;
-  save(botId: string, input: import('@cindy/maker-scheduler').RoutineInput, id?: string): Promise<import('@cindy/maker-scheduler').Routine>;
-  history(botId: string, id: string): Promise<import('@cindy/maker-scheduler').RoutineRun[]>;
-  remove(botId: string, id: string): Promise<void>;
-  runNow(botId: string, id: string): Promise<void>;
 }
 
 /**
@@ -309,11 +329,85 @@ export interface RoutineToolService {
  * coupling stays one-way (@cindy/mcps → @cindy/maker-scheduler types only;
  * @cindy/maker-scheduler still has zero runtime deps per Phase 1).
  */
+/**
+ * Dedicated-session provisioning request for `schedule_create({ dedicatedSession })`.
+ * Creates a new Cindy session (DB row + optional isolated git worktree, zero LLM turn)
+ * inheriting workspace, permissionMode, and default route from `sourceSessionId`, then binds
+ * the newly created schedule to that session atomically.
+ */
+export interface DedicatedScheduleSessionRequest {
+  sourceSessionId: string;
+  title?: string;
+  /**
+   * - `'auto'` (default): create an isolated git worktree when the resolved workingDir is a git repo;
+   *   when the resolved workingDir is not a git repo (e.g. a multi-repo workspace folder) or the source
+   *   session is a dialogue task, open a dedicated session directly without failing. Still fails closed
+   *   when git worktree creation fails on a git repo or an unregistered worktree.
+   * - `true`: strictly require an isolated git worktree (fail closed with WORKTREE_UNAVAILABLE otherwise).
+   * - `false`: open a dedicated session without creating a worktree.
+   */
+  useWorktree?: boolean | 'auto';
+  workingDir?: string;
+  baseRef?: string;
+  /** Optional Smart Routing model group from `schedule_create.modelGroup` to resolve and bind onto the dedicated session. */
+  modelGroup?: string;
+  /** Optional schedule-level fallback route & context when provisioning a dedicated session with `modelGroup`. */
+  modelRoute?: {
+    agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
+    model?: string;
+    providerId?: string;
+    effort?: string;
+    fastMode?: boolean | 'ultrafast';
+    agentDeviceId?: string;
+    localOnly?: boolean;
+  };
+}
+
+export interface ProvisionedDedicatedScheduleSession {
+  sessionId: string;
+  title: string | null;
+  worktreeStatus?: 'ready' | 'skipped-non-git';
+  worktreePath?: string | null;
+  /** Invoked after `scheduler.create()` succeeds (e.g. to broadcast the newly created session). */
+  commit?: () => Promise<void> | void;
+  /** Invoked when pre-create stabilization or `scheduler.create()` fails, cleaning up session & worktree. */
+  rollback: () => Promise<void>;
+}
+
 export interface SchedulerMcpDeps {
+  getSessionProject?: (sessionId: string) => Promise<{ projectDir: string | null; remoteHostId: string | null }>;
+  /**
+   * Optional host callback for `schedule_create({ dedicatedSession })`: provisions an empty
+   * dedicated session (inheriting config & permissionMode from `sourceSessionId`, plus optional
+   * isolated worktree) without running an LLM turn. Omitted = returns UNSUPPORTED_CAPABILITY.
+   */
+  provisionDedicatedSession?: (
+    request: DedicatedScheduleSessionRequest,
+  ) => Promise<ProvisionedDedicatedScheduleSession>;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   /** Live per-call check (Bot main tasks may change automations only on their owner's own turn). */
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
+  /** Captured before an explicit create/update. Only the verified Feishu owner may grant delivery. */
+  captureFeishuDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
+  /** Captured before an explicit create/update. Only a verified owner-authored turn may grant Cindy group delivery. */
+  captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
+  /** Resolves the active companion botId when the caller session belongs to a companion. */
+  resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
+  /** Live physical device ID, for matching qualified local task references without device discovery. */
+  getLocalDeviceId?: () => string | null;
+  /** A Host without a desktop notifier opts out of the local create default. */
+  supportsScheduleDesktopNotification?: boolean;
+  describeUnsupportedReason?: (reason: ScheduleUnsupportedReason) => string;
+  /** Host approval snapshot for the current schedule mutation, if one exists. */
+  getApprovedScheduleGuard?: () => import('@cindy/maker-scheduler').ScheduleMutationGuard | undefined;
+  /**
+   * Host-attested session IDs currently awaiting an in-flight tool call into the
+   * calling plugin. Used only by `schedule_delete` / `schedule_pause` so a plugin
+   * finishing or pausing its own schedule inside a scheduled run does not abort
+   * the run blocked waiting for that plugin tool call to return.
+   */
+  getPluginPendingCallSessionIds?: (pluginId: string) => readonly string[];
   /**
    * 同账号其它电脑上的定时任务(host 注入,desktop 经既有 `maker:schedule:*` 远程控制通道)。
    * 缺省 = host 未接 → 工具的 `device` 只接受 local,其它值返 REMOTE_UNSUPPORTED。
@@ -323,10 +417,46 @@ export interface SchedulerMcpDeps {
    * 前置检查脚本(preRunHook)统一安装服务(host 注入,desktop 实现为
    * scheduler-host/hook-script-generator.installHookScript):落盘路径规范、
    * 命令拼装、落盘后自测全部由 host 代码保证,agent 不允许绕开它手写脚本文件。
-   * 缺省 = host 未接 → schedule_set_pre_run_hook 工具不注册
+   * 只提供路径稳定化时可保存已有检查命令，不注册 schedule_set_pre_run_hook
    * (同 MemoryMcpDeps.searchSessions 模式)。
    */
   hookScript?: SchedulerHookScriptService;
+  /** 本机 Webhook 触发的状态(host 注入);不含密钥。缺省 = schedule_get 不带 webhookStatus。 */
+  webhookStatus?: (schedule: import('@cindy/maker-scheduler').Schedule) => {
+    receiver: string;
+    url?: string;
+    hasSecret: boolean;
+    lastReceivedAt?: number;
+    received: number;
+    ignored: number;
+    dispatched?: number;
+    maxRuns?: number;
+    limitReachedAt?: number;
+    connected?: boolean;
+    problem?: string;
+    quotaLimit?: number;
+    quotaResetAt?: number;
+    /** 插件事件来源：每个选中插件的监听状态。 */
+    plugins?: Array<{ plugin: string; state: string; reportedAt?: number; lastEventAt?: number }>;
+  } | null;
+  /**
+   * 本机已启用、声明了事件的插件及其事件与字段(host 注入)。缺省 = schedule_list_event_sources
+   * 不注册。只返回声明与监听状态，不含事件内容。
+   */
+  pluginEventSources?: () => Promise<Array<{
+    plugin: string;
+    name: string;
+    state: string;
+    events: Array<{ type: string; name: string; fields: string[] }>;
+  }>>;
+  /** 这台电脑的 Webhook 接收方;signed-out / unavailable 时拒绝开启触发条件。缺省 = 不检查。 */
+  webhookReceiver?: () => 'cloud' | 'local' | 'signed-out' | 'unavailable';
+  /** 同账号云端地址管理；只返回安全摘要，不暴露签名密钥。 */
+  webhookManagement?: {
+    list(): Promise<unknown>;
+    release(id: string): Promise<void>;
+    restore(scheduleId: string): Promise<void>;
+  };
   /**
    * 本机定时任务可选的 Agent 运行位置与各处的模型(与协同 Worker 的 list_available_models
    * 同一份 host 实现)。agentDeviceId:null = 本机。缺省 = schedule_list_models 不注册。
@@ -350,7 +480,7 @@ export interface SchedulerHookScriptService {
    * 缺少原 cwd 或文件不存在时必须报错，避免改绑后以 fail-open 静默绕过 hook。
    */
   stabilizeCommand?(input: { command: string; workingDir?: string }): Promise<string>;
-  install(input: {
+  install?(input: {
     /** agent 写好的脚本内容(Node ESM);与 description 至少给一个,都给时 script 优先。 */
     script?: string;
     /** 自然语言需求,由 host 侧 utility model 生成脚本(与 UI「AI 生成」同通道)。 */
@@ -389,11 +519,11 @@ export interface SchedulerHookScriptService {
  *  - searchSessions: 历史对话 FTS5 检索. 数据在 desktop SQLite (messages 表 + messages_fts
  *    虚拟表), maker-core 不可达 — 必须 host 注入。可选: host 没接 messages_fts 时
  *    缺省, session_search tool 注册时跳过。
- *
- * 依赖 @cindy/maker-core 的类型与少量 runtime 实现(ContactsError / import 管道 /
- * vCard 序列化, workspace dep 已声明), 依赖方向仍单向 @cindy/mcps → maker-core。
  */
 export interface MemoryMcpDeps {
+  /** Optional runtime providers. Undefined means no provider was selected for the caller. */
+  searchProviders?: (query: string, opts: { type?: 'user' | 'feedback' | 'project' | 'reference'; limit?: number },
+    context: LiziMcpSessionContext | undefined) => Promise<MemoryProviderHit[] | MemoryProviderSearchResult> | undefined;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   /** Host captures the source turn before storage; invoked only for a successful write. */
   beginWrite?: (context: LiziMcpSessionContext | undefined) => ((receipt: { key: string; title: string; action: 'created' | 'updated' }) => void);
@@ -408,6 +538,18 @@ export interface MemoryMcpDeps {
   searchSessions?: SessionSearchFn;
   logger?: LiziMcpLogger;
 }
+
+/** Inline provider content: no invented local filename and no memory_read round trip. */
+export interface MemoryProviderHit {
+  id: string;
+  title: string;
+  content: string;
+  type?: 'user' | 'feedback' | 'project' | 'reference';
+  sourcePlugin: { id: string; name: string };
+  truncated?: boolean;
+}
+
+export interface MemoryProviderSearchResult { hits: MemoryProviderHit[]; truncated?: boolean }
 
 export interface LspMcpDeps {
   workdir: string;
@@ -425,6 +567,7 @@ export interface LspMcpDeps {
 /** ConnectionPool.list() 返回的单主机快照子集。 */
 export interface SshHostSnapshotLike {
   config: {
+    displayName?: string;
     /** SSH alias（= ~/.ssh/config 的 Host 指令），也是 pool 的主键。 */
     id: string;
     hostname: string;
@@ -491,54 +634,30 @@ export interface SshPoolLike {
  *  - 插件启用策略由 host 在 Agent runtime / Codex thread 创建时冻结；这里不得
  *    注入调用时读取设置的门控，否则工具暴露状态与执行权限会在运行中分叉。
  */
+/** 与「设置 → 远程连接」添加表单同一份字段。 */
+export interface SshAddHostInput {
+  id: string;
+  hostname: string;
+  port?: number;
+  user: string;
+  authMethod?: 'agent' | 'key';
+  identityFile?: string;
+  displayName?: string;
+}
+
 export interface SshMcpDeps {
   getPool(): Promise<SshPoolLike>;
   ensureReady(id: string): Promise<void>;
+  /** 设置页同一添加流程：写入本机 SSH 配置并刷新连接池；失败以 `[CODE] message` 抛出。 */
+  addHost(input: SshAddHostInput): Promise<void>;
+  /** Same settings mutations. Optional for older hosts. */
+  updateHost?(input: { id: string } & Partial<Omit<SshAddHostInput, 'id'>>): Promise<SshHostSnapshotLike>;
+  removeHost?(id: string): Promise<void>;
+  listHosts?(): Promise<SshHostSnapshotLike[]>;
+  /** 设置页「重新读取 ~/.ssh/config」。读取失败时返回诊断类别，连接池保持上次成功的结果。 */
+  reloadConfig(): Promise<{ diagnostic: string | null; warningCount: number }>;
   /** Host-owned synchronous boundary redactor. It must not retain its inputs. */
   redactSensitiveText(snapshot: SshHostSnapshotLike, text: string): string;
-  logger?: LiziMcpLogger;
-}
-
-/**
- * cindy_contacts(智能通讯录)MCP server 工厂参数。
- *
- * 与 memory 的差异: 通讯录是全局单库(人不属于 workdir)，调用上下文仅供 Host
- * 核验账号数据访问边界。开关由 host 设置层注入 isEnabled — provider 注册门控 +
- * withContacts 工具级双重拦截(Codex host 长生命周期下 server 可能已 spawn,
- * 运行期关闭靠工具级拦截兜底, 跟 memory 的 MAKER_MEMORY_NOT_READY 同模式)。
- *
- * 依赖 @cindy/maker-core 的类型与少量 runtime 实现(ContactsError / import 管道 /
- * vCard 序列化, workspace dep 已声明), 依赖方向仍单向 @cindy/mcps → maker-core。
- */
-export interface ContactsMcpDeps {
-  withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
-  getSessionContext?: () => LiziMcpSessionContext;
-  getManager(): import('@cindy/maker-core').MakerContactsManager;
-  /** host 设置层的功能开关. 缺省视为常开(测试/独立复用场景) */
-  isEnabled?: () => boolean;
-  /**
-   * 系统通讯录只读拉取(macOS 由 host 注入 JXA 读取器; 其它平台缺省)。
-   * 缺省时 contacts_import_system 工具不注册(跟 memory 的 session_search 同模式)。
-   */
-  readSystemContacts?: () => Promise<import('@cindy/maker-core').ImportContactRecord[]>;
-  /**
-   * 系统通讯录回写(macOS host 注入)。缺省时 contacts_export_system 不注册。
-   * 语义: 只增/改结构化字段, 系统侧永不删除。
-   */
-  writeSystemContacts?: (
-    items: import('@cindy/maker-core').SystemContactWriteItem[],
-  ) => Promise<import('@cindy/maker-core').SystemContactWriteResult[]>;
-  /**
-   * 系统通讯录回写的单批上限(host 侧 writeSystemContacts 一次能接收的最大条数)。
-   * 只接受 1..200 的整数, 缺省 200(host 硬限制);非法值/超限回退 200。
-   * 测试注入小值可省去大量建卡开销, 仍能验证分批边界。
-   */
-  systemWriteBatchSize?: number;
-  /**
-   * write/manage 类工具成功后的变更通知(host 注入, 用于广播 renderer 刷新)。
-   * MCP 直写同进程 store 不经 IPC 层, 没有这个回调 UI 就收不到 agent 侧变更。
-   */
-  onMutated?: () => void;
   logger?: LiziMcpLogger;
 }
 
@@ -600,7 +719,6 @@ export type LiziMcpId =
   | 'cindy_scheduler'
   | 'cindy_ssh'
   | 'cindy_memory'
-  | 'cindy_contacts'
   | 'cindy_helper'
   | 'cindy_orca'
   | 'cindy_docs'
@@ -640,10 +758,36 @@ export type ControlResult<T extends object = object, E extends string = never> =
  * LLM tool calls to fail zod enum validation.
  */
 export type ControlWorkerAgent = 'claude-code' | 'codex' | 'pi';
+/**
+ * 任务与 Orca Worker 的执行引擎：内置引擎，或 'acp' = 插件提供的执行引擎(docs/plans/acp-plugin-bridge.md)，
+ * 配 provider_id = acp-plugin:<插件>:<引擎>。用于普通任务(send_to_session)与协同 Worker。
+ */
+export type ControlWorkerEngine = ControlWorkerAgent | 'acp';
 
 export interface ResolvedBrowserScreenshot {
   buffer: Buffer;
   mimeType: 'image/png' | 'image/jpeg';
+}
+
+/** Host-wide automation targets: managed Chrome, sidebar webview, or the user's own browser via extension. */
+export type BrowserBackendKind = 'external' | 'rsb-webview' | 'user-browser';
+
+/** Per-backend capability flags consulted before dispatch; keys mirror the host's status payload. */
+export interface BrowserBackendCapabilities {
+  evaluate?: boolean;
+  screenshot?: boolean;
+  network?: boolean;
+  upload?: boolean;
+  dialog?: boolean;
+  console?: boolean;
+  pdf?: boolean;
+  focus?: boolean;
+  close?: boolean;
+  trustedInput?: boolean;
+  /** Coordinate clicks, drags and viewport resize (synthetic events are enough). */
+  pointer?: boolean;
+  /** Raw protocol commands that recipe adapters drive (needs a debugger attachment). */
+  rawProtocol?: boolean;
 }
 
 /** Browser automation MCP host deps. Core browser execution is injected by host. */
@@ -651,10 +795,16 @@ export interface BrowserMcpDeps {
   /** Local structural observations only; no URLs, scripts, selectors or input values. */
   experienceStore?: import('./browser/experience.js').BrowserExperienceStore;
   getRuntime(): BrowserControlRuntime;
-  /** Resolve the actual host profile before validation, discovery and execution. */
-  resolveProfile?(profile?: string): string;
+  /**
+   * Resolve the actual host profile before validation, discovery and execution.
+   * undefined keeps the agent's own choice (the user-browser backend picks the
+   * only connected browser, or asks for one when several are connected).
+   */
+  resolveProfile?(profile?: string): string | undefined;
   /** Existing host lifecycle/backend identities; changes invalidate session evidence. */
   getBackendScope?(): { lifecycle: object; backend: object };
+  /** Active automation target; lets the workflow rules carry only what applies to it. Absent → all rules. */
+  getBackendKind?(): BrowserBackendKind;
   /**
    * Resolve a successful screenshot runtime result into verified image bytes.
    * The host owns file-system access so this package never receives a generic
@@ -666,7 +816,12 @@ export interface BrowserMcpDeps {
   /** Shrink the LLM-facing copy to the shared stream-safe byte budget. */
   compressInlineImage?: CompressInlineImageFn;
   /** Switch the host-wide, persisted automation target; returns the actual mode. */
-  setBackend?(backend: 'external' | 'rsb-webview'): Promise<'external' | 'rsb-webview'>;
+  setBackend?(backend: BrowserBackendKind): Promise<BrowserBackendKind>;
+  /**
+   * Capability flags of the active backend (false = the action/kind must be
+   * refused before dispatch with a clear hint). Absent → everything allowed.
+   */
+  backendCapabilities?(): BrowserBackendCapabilities;
   /** Whether the active backend accepts managed resource downloads. */
   supportsResourceDownloads?(): boolean;
   /** Whether the active backend accepts semantic element queries. */
@@ -713,6 +868,7 @@ export type ComputerMcpToolName =
   | 'list_apps'
   | 'list_windows'
   | 'get_window_state'
+  | 'get_desktop_state'
   | 'verify_state'
   | 'click'
   | 'double_click'
@@ -723,6 +879,10 @@ export type ComputerMcpToolName =
   | 'press_key'
   | 'hotkey'
   | 'scroll'
+  | 'invoke_menu'
+  | 'bring_to_front'
+  | 'set_window_frame'
+  | 'run_steps'
   | 'zoom'
   | 'get_screen_size'
   | 'get_cursor_position'
@@ -766,6 +926,10 @@ export interface ComputerDriverPermissionState {
 
 export interface ComputerMcpCallContext {
   sessionId?: string;
+  /** Another attested Host caller; this is not an Agent task identity. */
+  hostCaller?: Extract<import('./tool-call-authority.js').HostToolCaller, { kind: 'plugin' }>;
+  /** Recheck the Host invocation before driver dispatch, including queued input. */
+  assertCurrent?: () => void;
   /** Host-only observation origin; automatic reads must not authorize resumed input. */
   observationPurpose?: 'recovery';
   /** Request cancellation stays on the host side; never serialized to the driver. */
@@ -776,6 +940,8 @@ export interface ComputerMcpCallContext {
 
 export interface ComputerMcpDeps {
   getStatus(): Promise<ComputerDriverStatus>;
+  /** Release the native connection owned by this Host caller. */
+  closeContext?(context?: ComputerMcpCallContext): Promise<void>;
   callTool(
     name: ComputerMcpToolName,
     args: Record<string, unknown>,
@@ -786,6 +952,11 @@ export interface ComputerMcpDeps {
    * screen point of this app, or its focused element. Roles only, never values.
    */
   isSecureTarget?(target: { pid: number; point?: { x: number; y: number } }): Promise<boolean>;
+  /**
+   * Host-side desktop facts the driver cannot report: whether the screen is
+   * locked. Used to name the reason when an observation produces nothing.
+   */
+  describeDesktop?(): Promise<{ screen_locked?: boolean }>;
   logger?: LiziMcpLogger;
 }
 
@@ -922,6 +1093,10 @@ export type LiziMcpCallerKind = 'root' | 'descendant' | 'unknown';
 export interface LiziMcpSessionContext {
   agentKind: string;
   workingDir: string;
+  /** In-process identity shared by Codex startup and registered thread contexts. */
+  startupCatalogKey?: object;
+  /** Host-attested plugin caller. This never supplies or inherits a Session identity. */
+  hostCaller?: Extract<import('./tool-call-authority.js').HostToolCaller, { kind: 'plugin' }>;
   /** Host-owned memory namespace override shared with the agent prompt path. */
   memoryScopeKey?: string;
   /**
@@ -963,8 +1138,6 @@ export interface LiziMcpSessionContext {
   mcpCallerKind?: LiziMcpCallerKind;
   /** True only when the harness bridge has installed provenance enforcement. */
   mcpCallerAttested?: boolean;
-  /** In-process host callback; only the attested Codex root route may use it. */
-  nativeHarnessHook?: (input: unknown, metadata: unknown) => Promise<Record<string, unknown>>;
 }
 
 export interface CodexHttpMcpConfig {
@@ -984,6 +1157,8 @@ export interface LiziMcpProvider {
   };
   isEnabled?(context: LiziMcpSessionContext): boolean;
   toClaudeSdkConfig(context: LiziMcpSessionContext): unknown | null;
+  /** Same registered tool handlers, for another attested in-process caller. */
+  toHostTools?(context: LiziMcpSessionContext): import('./host-tool-runtime.js').HostToolRuntime;
   /** Remote MCP config for Codex app-server; SDK instance providers use the host HTTP bridge instead. */
   toCodexMcpConfig?(context: LiziMcpSessionContext): CodexHttpMcpConfig | null;
   /** Extra env required by remote MCP configs, e.g. bearer tokens. */

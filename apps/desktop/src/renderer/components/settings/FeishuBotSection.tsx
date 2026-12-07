@@ -1,3 +1,4 @@
+import { imBotSettings } from './ImBotSection.settings-search';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Eye, EyeOff, Trash2, Check, RefreshCw, Link } from 'lucide-react';
@@ -7,12 +8,30 @@ import { cn } from '@/lib/utils';
 import { useFeishuBot, type FeishuBotService, type FeishuBotStatus } from '@/hooks/useFeishuBot';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Button } from '@/components/ui/button';
+import { SettingsBlock, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
 import { Spinner } from '@/components/ui/spinner';
 import { ImConnectionError, ImReconnectButton } from './ImConnectionRecovery';
 import { savedCredentialsNoteKey, shouldShowSavedCredentialsCard } from './feishuBotPresentation';
-import { ImChannelSettingsCard, useImChannelSettingsSummary } from './ImChannelSettingsCard';
+import {
+  formatImDefaultRouteSummary,
+  ImChannelSettingsCard,
+  useImChannelSettingsSummary,
+} from './ImChannelSettingsCard';
 import { ImDefaultSettingsSection } from './ImDefaultSettingsSection';
 import { FeishuBotNotificationSection } from './FeishuBotNotificationSection';
+import {
+  ImBotBlockCard,
+  ImBotPersonalWay,
+  ImBotStatusText,
+  ImBotSubPage,
+  ImPersonalBotLayout,
+  useImBotNav,
+  type ImBotStatusTone,
+} from './ImBotPageParts';
+import { ImChatSettingsCard } from './ImChatSettingsSection';
+import { ImBotDefaultsCard } from './ImChannelProjectRows';
+import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
+import { FeishuBotQrConfig } from './FeishuBotQrConfig';
 
 const APP_LAUNCHER_URL: Record<FeishuBotService, string> = {
   feishu: 'https://open.feishu.cn/page/launcher?from=backend_oneclick',
@@ -65,6 +84,68 @@ export function FeishuBotSection({
   preferredService?: FeishuBotService | null;
   searchActivation?: number;
 }) {
+  const controller = useFeishuBot();
+  const [routeSummary, setRouteSummary] = useImChannelSettingsSummary('feishu');
+  return (
+    <FeishuBotSectionView
+      expanded={expanded}
+      onToggle={onToggle}
+      preferredService={preferredService}
+      searchActivation={searchActivation}
+      controller={controller}
+      routeSummary={routeSummary}
+      defaultSettings={
+        <ImDefaultSettingsSection channel="feishu" embedded onSummaryChange={setRouteSummary} />
+      }
+      notificationSettings={
+        <>
+          <ImChatSettingsCard channel="feishu" />
+          <div className="h-px w-full bg-[var(--border-default)]" />
+          <FeishuBotNotificationSection />
+        </>
+      }
+    />
+  );
+}
+
+export function FeishuBotSectionView({
+  controller,
+  services = FEISHU_SERVICES,
+  canSubmit = true,
+  idPrefix = '',
+  canDisconnect = true,
+  canReconnect = true,
+  credentialEntry = 'qr',
+  routeSummary,
+  defaultSettings,
+  connectionDetails,
+  notificationSettings,
+  expanded,
+  onToggle,
+  preferredService,
+  searchActivation,
+}: {
+  services?: readonly FeishuBotService[];
+  canSubmit?: boolean;
+  idPrefix?: string;
+  canDisconnect?: boolean;
+  canReconnect?: boolean;
+  /** 本地设置页用扫码授权; 云端表单没有本机 IPC, 继续用手填凭证。 */
+  credentialEntry?: 'qr' | 'form';
+  controller: Omit<
+    ReturnType<typeof useFeishuBot>,
+    'lifecycleAnnouncement' | 'setLifecycleAnnouncement' | 'saveSuccess'
+  >;
+  routeSummary: import('./ImDefaultSettingsSection').ImDefaultSettingsSummary | null;
+  defaultSettings: React.ReactNode;
+  connectionDetails?: React.ReactNode;
+  notificationSettings?: React.ReactNode;
+
+  expanded: boolean;
+  onToggle: () => void;
+  preferredService?: FeishuBotService | null;
+  searchActivation?: number;
+}) {
   const {
     service,
     setService,
@@ -84,10 +165,9 @@ export function FeishuBotSection({
     save,
     reconnect,
     clear,
-  } = useFeishuBot();
+  } = controller;
 
   const [showSecret, setShowSecret] = useState(false);
-  const [routeSummary, setRouteSummary] = useImChannelSettingsSummary('feishu');
   const { confirm } = useConfirmDialog();
   const { t } = useTranslation();
 
@@ -97,7 +177,12 @@ export function FeishuBotSection({
 
   const showSavedCredentialsCard = shouldShowSavedCredentialsCard(hasSavedCreds);
   const displayStatus = isReconnecting ? 'testing' : status;
-  const canSave = appId.trim().length > 0 && appSecret.trim().length > 0 && !isSaving;
+  const canSave =
+    canSubmit &&
+    services.includes(service) &&
+    appId.trim().length > 0 &&
+    appSecret.trim().length > 0 &&
+    !isSaving;
 
   const handleClearClick = useCallback(async () => {
     const confirmed = await confirm({
@@ -116,14 +201,10 @@ export function FeishuBotSection({
 
   return (
     <ImChannelSettingsCard
-      id="personal-im-feishu"
-      title={t('settings.feishuBot.title')}
+      id={`${idPrefix}${imBotSettings.feishu.targetId}`}
+      title={t(imBotSettings.feishu.titleKey)}
       description={t('settings.feishuBot.description')}
-      routeSummary={
-        routeSummary
-          ? `${t(`settings.imBot.defaults.agents.${routeSummary.agentKind}`)} · ${routeSummary.model}`
-          : null
-      }
+      routeSummary={formatImDefaultRouteSummary(routeSummary, t)}
       expanded={expanded}
       onToggle={onToggle}
       status={
@@ -151,6 +232,9 @@ export function FeishuBotSection({
     >
       {showSavedCredentialsCard ? (
         <SavedCredentialsCard
+          canDisconnect={canDisconnect}
+          canReconnect={canReconnect}
+          connectionDetails={connectionDetails}
           appId={appId}
           service={service}
           ownerOpenId={ownerOpenId}
@@ -161,8 +245,9 @@ export function FeishuBotSection({
           onReconnect={reconnect}
           onClear={handleClearClick}
         />
-      ) : (
+      ) : credentialEntry === 'form' ? (
         <ManualConfig
+          services={services}
           service={service}
           setService={setService}
           appId={appId}
@@ -178,13 +263,15 @@ export function FeishuBotSection({
           onSave={save}
           onOpenLauncher={openLauncher}
         />
+      ) : (
+        <FeishuBotQrConfig service={service} setService={setService} />
       )}
       <div className="h-px w-full bg-[var(--border-default)]" />
-      <ImDefaultSettingsSection channel="feishu" embedded onSummaryChange={setRouteSummary} />
+      {defaultSettings}
       {hasSavedCreds && (
         <>
           <div className="h-px w-full bg-[var(--border-default)]" />
-          <FeishuBotNotificationSection />
+          {notificationSettings}
         </>
       )}
     </ImChannelSettingsCard>
@@ -192,6 +279,9 @@ export function FeishuBotSection({
 }
 
 function SavedCredentialsCard(props: {
+  canDisconnect: boolean;
+  canReconnect: boolean;
+  connectionDetails?: React.ReactNode;
   appId: string;
   service: FeishuBotService;
   ownerOpenId: string | null;
@@ -214,7 +304,7 @@ function SavedCredentialsCard(props: {
       size="sm"
       loading={props.isReconnecting}
       onReconnect={props.onReconnect}
-      disabled={props.isClearing || props.status === 'testing'}
+      disabled={!props.canReconnect || props.isClearing || props.status === 'testing'}
       aria-label={t('settings.feishuBot.connected.reconnect', { service: serviceName })}
     >
       <RefreshCw size={14} />
@@ -276,35 +366,37 @@ function SavedCredentialsCard(props: {
           </div>
         </div>
       )}
-      <div className="grid gap-2 text-12 text-[var(--settings-section-desc)]">
-        <div className="flex justify-between gap-4">
-          <span>{t('settings.feishuBot.connected.serviceLabel')}</span>
-          <span className="font-medium text-[var(--settings-section-title)]">{serviceName}</span>
+      {props.connectionDetails ?? (
+        <div className="grid gap-2 text-12 text-[var(--settings-section-desc)]">
+          <div className="flex justify-between gap-4">
+            <span>{t('settings.feishuBot.connected.serviceLabel')}</span>
+            <span className="font-medium text-[var(--settings-section-title)]">{serviceName}</span>
+          </div>
+          <div className="flex justify-between gap-4">
+            <span>{t('settings.feishuBot.connected.appIdLabel')}</span>
+            <span className="font-medium text-[var(--settings-section-title)]">
+              {maskTail(props.appId)}
+            </span>
+          </div>
+          <div className="flex justify-between gap-4">
+            <span>{t('settings.feishuBot.connected.ownerLabel')}</span>
+            <span className="font-medium text-[var(--settings-section-title)]">
+              {props.ownerOpenId
+                ? maskTail(props.ownerOpenId)
+                : t('settings.feishuBot.connected.ownerWaiting')}
+            </span>
+          </div>
         </div>
-        <div className="flex justify-between gap-4">
-          <span>{t('settings.feishuBot.connected.appIdLabel')}</span>
-          <span className="font-medium text-[var(--settings-section-title)]">
-            {maskTail(props.appId)}
-          </span>
-        </div>
-        <div className="flex justify-between gap-4">
-          <span>{t('settings.feishuBot.connected.ownerLabel')}</span>
-          <span className="font-medium text-[var(--settings-section-title)]">
-            {props.ownerOpenId
-              ? maskTail(props.ownerOpenId)
-              : t('settings.feishuBot.connected.ownerWaiting')}
-          </span>
-        </div>
-      </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {!hasError && reconnectButton}
-        <Button
+        <Button data-settings-search-action="Clear the failed bot connection"
           tone="quiet"
           size="sm"
           loading={props.isClearing}
           type="button"
           onClick={props.onClear}
-          disabled={props.isClearing || props.isReconnecting}
+          disabled={!props.canDisconnect || props.isClearing || props.isReconnecting}
         >
           <Trash2 size={13} />
           {t('settings.feishuBot.connected.clear')}
@@ -315,6 +407,7 @@ function SavedCredentialsCard(props: {
 }
 
 function ManualConfig(props: {
+  services: readonly FeishuBotService[];
   service: FeishuBotService;
   setService: (service: FeishuBotService) => void;
   appId: string;
@@ -340,17 +433,16 @@ function ManualConfig(props: {
         >
           {t('settings.feishuBot.serviceLabel')}
         </legend>
-        <SegmentedControl
+        <SegmentedControl data-setting-id={imBotSettings.feishu.id}
           aria-label={t('settings.feishuBot.serviceAria')}
           value={props.service}
           onValueChange={props.setService}
-          options={FEISHU_SERVICES.map((service) => ({
+          options={props.services.map((service) => ({
             value: service,
             label: t(`settings.feishuBot.services.${service}`),
           }))}
           fullWidth
-          height={44}
-          optionHeight={34}
+          density="lg"
         />
       </fieldset>
 
@@ -360,15 +452,16 @@ function ManualConfig(props: {
       >
         {t('settings.feishuBot.appIdLabel')}
       </label>
-      <input
+      <input data-setting-id={imBotSettings.feishu.id}
         type="text"
+        aria-label={t('settings.feishuBot.appIdLabel')}
         value={props.appId}
         onChange={(e) => props.setAppId(e.target.value)}
         placeholder={t('settings.feishuBot.appIdPlaceholder')}
         spellCheck={false}
         autoComplete="off"
         className={cn(
-          'h-[42px] w-full rounded-full pl-[14px] pr-[14px]',
+          'h-[42px] w-full rounded-full pl-3.5 pr-3.5',
           'bg-[var(--settings-input-bg)] border border-[var(--settings-input-border)]',
           'text-13 text-[var(--settings-input-text)] placeholder:text-[var(--settings-input-placeholder)]',
           'outline-none transition-colors focus:border-[var(--settings-input-border-focus)]',
@@ -383,22 +476,23 @@ function ManualConfig(props: {
         {t('settings.feishuBot.appSecretLabel')}
       </label>
       <div className="relative">
-        <input
+        <input data-setting-id={imBotSettings.feishu.id}
           type={props.showSecret ? 'text' : 'password'}
+          aria-label={t('settings.feishuBot.appSecretLabel')}
           value={props.appSecret}
           onChange={(e) => props.setAppSecret(e.target.value)}
           placeholder={t('settings.feishuBot.appSecretPlaceholder')}
           spellCheck={false}
           autoComplete="off"
           className={cn(
-            'h-[42px] w-full rounded-full pl-[14px] pr-10',
+            'h-[42px] w-full rounded-full pl-3.5 pr-10',
             'bg-[var(--settings-input-bg)] border border-[var(--settings-input-border)]',
             'text-13 text-[var(--settings-input-text)] placeholder:text-[var(--settings-input-placeholder)]',
             'outline-none transition-colors focus:border-[var(--settings-input-border-focus)]',
           )}
           style={{ userSelect: 'text', WebkitUserSelect: 'text' }}
         />
-        <button
+        <button data-settings-search-action="Reveal or conceal the entered secret"
           type="button"
           onClick={() => props.setShowSecret(!props.showSecret)}
           className="absolute right-[14px] top-1/2 -translate-y-1/2 text-[var(--settings-eye-icon)] transition-colors hover:text-[var(--settings-eye-icon-hover)]"
@@ -427,7 +521,7 @@ function ManualConfig(props: {
               className="text-12 text-[var(--settings-source-meta)]"
               style={{ letterSpacing: '0.12px' }}
             >
-              <button
+              <button data-settings-search-action="Open the bot setup guide"
                 type="button"
                 onClick={props.onOpenLauncher}
                 className="cursor-pointer bg-transparent p-0 font-medium text-[var(--settings-source-link)] underline decoration-[var(--settings-source-link)] decoration-1 underline-offset-2"
@@ -442,7 +536,7 @@ function ManualConfig(props: {
         </div>
       </div>
 
-      <Button
+      <Button data-settings-search-action="Save the bot connection form"
         variant="cta"
         size="lg"
         loading={props.isSaving}
@@ -454,5 +548,170 @@ function ManualConfig(props: {
         {t('settings.feishuBot.bind')}
       </Button>
     </div>
+  );
+}
+
+const statusTone: Record<FeishuBotStatus, ImBotStatusTone> = {
+  idle: 'off',
+  testing: 'progress',
+  connected: 'connected',
+  reconnecting: 'progress',
+  conflict: 'attention',
+  error: 'error',
+};
+
+export function useFeishuListStatus(): { configured: boolean; tone: ImBotStatusTone; labelKey: string } {
+  const { status, hasSavedCreds, isReconnecting } = useFeishuBot();
+  const display = isReconnecting ? 'testing' : status;
+  return { configured: hasSavedCreds, tone: statusTone[display], labelKey: statusKey[display] };
+}
+
+/** 设置 → IM 机器人 → 飞书 / Lark 里「你自己的机器人」, 以及它的更深一层页面。 */
+export function FeishuBotSettings({
+  preferredService,
+  searchActivation,
+}: {
+  preferredService?: FeishuBotService | null;
+  searchActivation?: number;
+}) {
+  const {
+    service,
+    setService,
+    appId,
+    status,
+    errorMessage,
+    hasSavedCreds,
+    hasLoadedState,
+    ownerOpenId,
+    isClearing,
+    isReconnecting,
+    reconnect,
+    clear,
+  } = useFeishuBot();
+
+  const nav = useImBotNav();
+  const replyTarget = useImReplyTarget('feishu');
+  const toCompanion = replyTarget.supported && !!replyTarget.companionBotId;
+  const { confirm } = useConfirmDialog();
+  const { t } = useTranslation();
+  const name = t('settings.imBot.apps.feishu');
+
+  useEffect(() => {
+    if (hasLoadedState && !hasSavedCreds && preferredService) setService(preferredService);
+  }, [hasLoadedState, hasSavedCreds, preferredService, searchActivation, setService]);
+
+  // 在填写页绑好之后进这个机器人的设置页。
+  useEffect(() => {
+    if (hasSavedCreds && nav.page === 'setup') nav.open('personal');
+  }, [hasSavedCreds, nav]);
+
+  const displayStatus = isReconnecting ? 'testing' : status;
+
+  const handleClearClick = useCallback(async () => {
+    const confirmed = await confirm({
+      title: t('settings.feishuBot.clearConfirm.title'),
+      description: t('settings.feishuBot.clearConfirm.description'),
+      confirmText: t('settings.feishuBot.clearConfirm.confirm'),
+      cancelText: t('settings.feishuBot.clearConfirm.cancel'),
+    });
+    if (!confirmed) return;
+    await clear();
+  }, [confirm, clear, t]);
+
+  // 本机个人机器人新增绑定走扫码授权(#13166 的既定行为): 设备码流程自己建应用,
+  // 不再让用户手填 App ID / App Secret。云端表单没有本机 IPC, 仍用手填。
+  const qrConfig = <FeishuBotQrConfig service={service} setService={setService} />;
+
+  switch (nav.page) {
+    case 'groupPermission':
+      return (
+        <ImBotSubPage title={t('settings.imBot.rows.groupPermission')} description={name}>
+          <ImBotBlockCard><ImDefaultSettingsSection channel="feishu" variant="group-permission" /></ImBotBlockCard>
+        </ImBotSubPage>
+      );
+    case 'notifications':
+      return (
+        <ImBotSubPage title={t('settings.imBot.rows.notifications')} description={name}>
+          <FeishuBotNotificationSection />
+        </ImBotSubPage>
+      );
+    case 'setup':
+      return (
+        <ImBotSubPage title={t('settings.imBot.ways.personalSetupTitle')} description={t('settings.feishuBot.description')}>
+          <ImBotBlockCard>{qrConfig}</ImBotBlockCard>
+        </ImBotSubPage>
+      );
+  }
+
+  if (!shouldShowSavedCredentialsCard(hasSavedCreds)) {
+    return (
+      <ImBotPersonalWay id={imBotSettings.feishu.targetId}>
+        <ImBotBlockCard>{qrConfig}</ImBotBlockCard>
+      </ImBotPersonalWay>
+    );
+  }
+
+  const serviceName = t(`settings.feishuBot.services.${service}`);
+  const hasError = !isReconnecting && (displayStatus === 'error' || displayStatus === 'conflict');
+  return (
+    <ImPersonalBotLayout
+      id={imBotSettings.feishu.targetId}
+      toCompanion={toCompanion}
+      receive={<ImReplyTargetField target={replyTarget} setting="feishu" />}
+      defaults={<ImBotDefaultsCard channel="feishu" appName={name} settingId={imBotSettings.feishu.id} />}
+      chats={(
+        // 设置搜索「飞书群聊」落在这张卡上(锚点 id 沿用, 深链不失效)。
+        <div id={imBotSettings.feishuGroups.targetId} className="scroll-mt-4">
+          <ImChatSettingsCard channel="feishu" />
+        </div>
+      )}
+      more={(
+        <>
+          {toCompanion ? null : (
+            <SettingsRow title={t('settings.imBot.rows.groupPermission')} hint={t('settings.imBot.rows.groupPermissionHint')}
+              chevron onClick={() => nav.open('groupPermission')} />
+          )}
+          <SettingsRow title={t('settings.imBot.rows.notifications')} chevron onClick={() => nav.open('notifications')} />
+        </>
+      )}
+      connection={(
+        <SettingsCard data-feishu-connection-card="">
+          <SettingsRow
+            wrap
+            title={`${serviceName} · ${maskTail(appId)}`}
+            hint={<ImBotStatusText tone={statusTone[displayStatus]}>
+              {[t(statusKey[displayStatus]), ownerOpenId
+                ? t('settings.imBot.rows.ownerId', { id: maskTail(ownerOpenId) })
+                : t('settings.feishuBot.connected.ownerWaiting')].join(' · ')}
+            </ImBotStatusText>}
+            trailing={
+              <ImReconnectButton
+                variant="secondary"
+                size="sm"
+                loading={isReconnecting}
+                onReconnect={reconnect}
+                disabled={isClearing || displayStatus === 'testing'}
+                aria-label={t('settings.feishuBot.connected.reconnect', { service: serviceName })}
+              >
+                <RefreshCw size={14} />
+                {t('settings.feishuBot.saved.reconnect')}
+              </ImReconnectButton>
+            }
+          />
+          {hasError ? (
+            <SettingsBlock>
+              <ImConnectionError
+                role="status"
+                message={t('settings.feishuBot.saved.errorHeading', { service: serviceName })}
+                description={t(savedCredentialsNoteKey(displayStatus, errorMessage))}
+                details={errorMessage ?? undefined}
+              />
+            </SettingsBlock>
+          ) : null}
+          <SettingsRow data-settings-search-action="Clear the failed bot connection" danger title={t('settings.imBot.rows.unbind')}
+            disabled={isClearing || isReconnecting} onClick={() => void handleClearClick()} />
+        </SettingsCard>
+      )}
+    />
   );
 }

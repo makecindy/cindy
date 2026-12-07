@@ -15,8 +15,8 @@ vi.mock('@/hooks/useRemoteMediaUrl', () => ({
 }));
 
 vi.mock('../components/chat/ImageLightbox', () => ({
-  ImageLightbox: ({ onClose }: { onClose: () => void }) => React.createElement(
-    'button', { 'data-testid': 'image-lightbox', onClick: onClose }, 'close preview',
+  ImageLightbox: ({ onClose, enableGallery }: { onClose: () => void; enableGallery?: boolean }) => React.createElement(
+    'button', { 'data-testid': 'image-lightbox', 'data-gallery-enabled': String(enableGallery), onClick: onClose }, 'close preview',
   ),
 }));
 
@@ -24,13 +24,20 @@ vi.mock('../components/chat/ModelLightbox', () => ({
   ModelLightbox: () => React.createElement('div', { 'data-testid': 'model-lightbox' }),
 }));
 
-vi.mock('../components/chat/ImageMissingPlaceholder', () => ({
-  ImageMissingPlaceholder: ({ filename, status = 'unavailable' }: { filename: string; status?: string }) =>
-    React.createElement('div', { 'data-testid': 'image-failure', 'data-status': status }, filename),
-}));
+vi.mock('../components/chat/ImageMissingPlaceholder', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../components/chat/ImageMissingPlaceholder')>();
+  const { Tooltip } = await import('../components/ui/tooltip');
+  return {
+    ImageMissingPlaceholder: (props: React.ComponentProps<typeof actual.ImageMissingPlaceholder>) =>
+      React.createElement(Tooltip.Provider, null,
+        React.createElement('div', { 'data-testid': 'image-failure', 'data-status': props.status ?? 'unavailable' },
+          React.createElement(actual.ImageMissingPlaceholder, props))),
+  };
+});
 
 import { ChatImageView } from '../components/chat/ChatImageView';
 import { prepareShareMessageClone } from '../lib/shareConversationImage';
+import { activateInlineLinkFromKeyboard } from '../components/chat/linkInteraction';
 
 afterEach(() => {
   cleanup();
@@ -92,7 +99,72 @@ describe('ChatImageView', () => {
     expect(screen.queryByText('chat.media.longImagePreview')).toBeNull();
   });
 
+  // #8214 review, unit: an image may be wrapped by a Markdown target link.
+  // Retry must cancel both the anchor's default action and bubbling activation.
+  it('keeps a linked image retry from opening its target', async () => {
+    vi.stubGlobal('electronAPI', {
+      readCachedImageAsBase64: vi.fn().mockResolvedValue({ base64: 'aW1hZ2U=', mimeType: 'image/png' }),
+    });
+    const openTarget = vi.fn((event: React.MouseEvent) => event.preventDefault());
+    render(React.createElement('a', {
+      href: 'https://example.com', onClick: openTarget, onAuxClick: openTarget,
+      onKeyDown: activateInlineLinkFromKeyboard,
+    },
+      React.createElement(ChatImageView, {
+        src: 'cindy-media://blobs/a.png', filename: 'a.png', variant: 'tool-output',
+      })));
+    fireEvent.error(screen.getByAltText('a.png'));
+    const retry = await screen.findByRole('button', { name: 'commonUi.retry: a.png' });
+    fireEvent.keyDown(retry, { key: 'Enter' });
+    fireEvent.keyDown(retry, { key: ' ' });
+    const middleClick = new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true });
+    fireEvent(retry, middleClick);
+    expect(middleClick.defaultPrevented).toBe(true);
+    expect(openTarget).not.toHaveBeenCalled();
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    fireEvent(retry, click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(openTarget).not.toHaveBeenCalled();
+    expect(screen.getByAltText('a.png')).toBeTruthy();
+  });
+
+  // #8214 review, unit: export uses the production clone path and must keep
+  // the error/filename while removing only the live retry action.
+  it('omits the image retry control from its share clone', async () => {
+    vi.stubGlobal('electronAPI', {
+      readCachedImageAsBase64: vi.fn().mockResolvedValue({ base64: 'aW1hZ2U=', mimeType: 'image/png' }),
+    });
+    const { container } = render(React.createElement(ChatImageView, {
+      src: 'cindy-media://blobs/a.png', filename: 'a.png', variant: 'tool-output',
+    }));
+    fireEvent.error(screen.getByAltText('a.png'));
+    await screen.findByRole('button', { name: 'commonUi.retry: a.png' });
+    const clone = prepareShareMessageClone(container);
+    expect(clone?.querySelector('button')).toBeNull();
+    expect(clone?.textContent).toContain('chat.imageMissing.unavailable');
+    expect(clone?.textContent).toContain('a.png');
+    expect(screen.getByRole('button', { name: 'commonUi.retry: a.png' })).toBeTruthy();
+  });
+
   describe.each(['user-attached', 'tool-output'] as const)('%s diagnostics', (variant) => {
+    // #8208, unit: exercise the real failure card's action, not only the hook.
+    // Existing tests recovered on window focus but had no user-triggered retry.
+    it('retries a readable image through its failure card without requesting new bytes itself', async () => {
+      const read = vi.fn().mockResolvedValue({ base64: 'aW1hZ2U=', mimeType: 'image/png' });
+      vi.stubGlobal('electronAPI', { readCachedImageAsBase64: read });
+      render(React.createElement(ChatImageView, {
+        src: 'cindy-media://blobs/a.png', filename: 'a.png', variant,
+      }));
+      fireEvent.error(screen.getByAltText('a.png'));
+      const retry = await screen.findByRole('button', { name: 'commonUi.retry: a.png' });
+      expect(screen.queryByAltText('a.png')).toBeNull();
+      fireEvent.click(retry);
+      expect(screen.queryByTestId('image-failure')).toBeNull();
+      fireEvent.load(screen.getByAltText('a.png'));
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps a loading frame until decode and resets it for a different source', async () => {
       const props = { filename: 'a.png', variant };
       const { rerender } = render(React.createElement(ChatImageView, {
@@ -152,6 +224,25 @@ describe('ChatImageView', () => {
       await waitFor(() => expect(screen.getByTestId('image-failure').dataset.status).toBe('missing'));
       expect(screen.queryByRole('status')).toBeNull();
       expect(read).toHaveBeenCalledExactlyOnceWith({ url: src });
+    });
+
+    // 2026-12-02: in long image-heavy sessions (e.g. 170+ local PNGs), Chromium's
+    // image decode cache fills up and rejects img.decode() with EncodingError even
+    // after onload succeeded with valid dimensions. Reveal the loaded image so
+    // paint-time decoding renders it instead of flagging healthy images as broken.
+    it('reveals a loaded image with valid dimensions when img.decode() rejects under cache pressure', async () => {
+      const read = vi.fn().mockResolvedValue({ base64: 'aW1hZ2U=', mimeType: 'image/png' });
+      vi.stubGlobal('electronAPI', { readCachedImageAsBase64: read });
+      const src = 'cindy-media://blobs/a.png';
+      render(React.createElement(ChatImageView, { src, filename: 'a.png', variant }));
+      const image = screen.getByAltText('a.png') as HTMLImageElement;
+      Object.defineProperties(image, { naturalWidth: { value: 1280 }, naturalHeight: { value: 720 } });
+      image.decode = vi.fn().mockRejectedValue(new DOMException('The source image cannot be decoded.', 'EncodingError'));
+      fireEvent.load(image);
+      await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+      expect(screen.queryByTestId('image-failure')).toBeNull();
+      expect(image.style.display).toBe('');
+      expect(read).not.toHaveBeenCalled();
     });
 
     it.each(['xdt-image://images/a.png', 'cindy-media://blobs/a.png'])(
@@ -217,6 +308,97 @@ describe('ChatImageView', () => {
     act(() => vi.advanceTimersByTime(60000));
     expect(screen.getByTestId('image-failure').dataset.status).toBe('unavailable');
     expect(read).not.toHaveBeenCalled();
+  });
+
+  // 2026-11-04 / 2026-12-02: both remote tasks (77+ images saturating device link)
+  // and local image-heavy sessions (170+ PNGs saturating main I/O and Chromium's
+  // decode cache) must defer non-inline images until near the scroll viewport,
+  // while keeping inline data URLs eager and preserving deferred src for share.
+  it('requests remote and local images only near the scroll viewport, keeps them for share, and leaves data URLs eager', () => {
+    const observers: { callback: IntersectionObserverCallback; options?: IntersectionObserverInit; disconnect: ReturnType<typeof vi.fn> }[] = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      readonly disconnect = vi.fn();
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        observers.push({ callback, options, disconnect: this.disconnect });
+      }
+      observe() {}
+    });
+    const scroller = document.createElement('div');
+    scroller.style.overflowY = 'auto';
+    Object.defineProperties(scroller, { scrollHeight: { value: 9000 }, clientHeight: { value: 900 } });
+    document.body.appendChild(scroller);
+    const remote = 'cindy-remote-media://m/device/far';
+    const localBlob = 'cindy-media://blobs/far.png';
+    const inlineData = 'data:image/png;base64,test';
+    const { container } = render(
+      React.createElement('div', null,
+        React.createElement(ChatImageView, { src: remote, filename: 'far.png', variant: 'tool-output' }),
+        React.createElement(ChatImageView, { src: localBlob, filename: 'local.png', variant: 'tool-output' }),
+        React.createElement(ChatImageView, { src: inlineData, filename: 'inline.png', variant: 'tool-output' })),
+      { container: scroller.appendChild(document.createElement('div')) },
+    );
+    expect(screen.getByAltText('far.png').hasAttribute('src')).toBe(false);
+    expect(screen.getByAltText('local.png').hasAttribute('src')).toBe(false);
+    expect(screen.getByAltText('inline.png').getAttribute('src')).toBe(inlineData);
+    expect(observers).toHaveLength(2);
+    for (const observer of observers) {
+      expect(observer.options?.root).toBe(scroller);
+      // Three viewport heights of the scroller, in pixels (rootMargin % would follow its width).
+      expect(observer.options?.rootMargin).toBe('2700px 0px');
+    }
+    // Sharing before the user scrolled there still includes both remote and local deferred images.
+    const shareClone = prepareShareMessageClone(container);
+    expect(shareClone?.querySelector('img[alt="far.png"]')?.getAttribute('src')).toBe(remote);
+    expect(shareClone?.querySelector('img[alt="local.png"]')?.getAttribute('src')).toBe(localBlob);
+
+    act(() => observers[0].callback([{ isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(screen.getByAltText('far.png').hasAttribute('src')).toBe(false);
+    act(() => observers[0].callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(screen.getByAltText('far.png').getAttribute('src')).toBe(remote);
+    expect(observers[0].disconnect).toHaveBeenCalled();
+
+    act(() => observers[1].callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+    expect(screen.getByAltText('local.png').getAttribute('src')).toBe(localBlob);
+    expect(observers[1].disconnect).toHaveBeenCalled();
+    expect(observers).toHaveLength(2);
+    scroller.remove();
+  });
+
+  // PR #8776 review: an inactive sidebar tab mounts its message stream hidden, where
+  // no ancestor has a size. Observing then would fall back to the window and lose the
+  // preload; wait until the placeholder is laid out, then use the real scroller.
+  it('finds the remote preload scroller once a hidden panel becomes visible', () => {
+    const observers: IntersectionObserverInit[] = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(_callback: IntersectionObserverCallback, options?: IntersectionObserverInit) { observers.push(options ?? {}); }
+      observe() {}
+      disconnect() {}
+    });
+    let relayout: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { relayout = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    let laidOut = false;
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(
+      () => (laidOut ? [{}] : []) as unknown as DOMRectList,
+    );
+    const scroller = document.createElement('div');
+    scroller.style.overflowY = 'auto';
+    Object.defineProperties(scroller, { scrollHeight: { value: 9000 }, clientHeight: { value: 600 } });
+    document.body.appendChild(scroller);
+    render(React.createElement(ChatImageView, { src: 'cindy-remote-media://m/device/tab', filename: 'tab.png', variant: 'tool-output' }),
+      { container: scroller.appendChild(document.createElement('div')) });
+    expect(observers).toHaveLength(0);
+    act(() => relayout?.());
+    expect(observers).toHaveLength(0);
+    laidOut = true;
+    act(() => relayout?.());
+    expect(observers).toEqual([{ root: scroller, rootMargin: '1800px 0px' }]);
+    expect(screen.getByAltText('tab.png').hasAttribute('src')).toBe(false);
+    vi.restoreAllMocks();
+    scroller.remove();
   });
 
   it('displaySrc 变化后清掉上一张图的错误占位', () => {
@@ -296,7 +478,7 @@ describe('ChatImageView', () => {
     trigger.focus();
     fireEvent.keyDown(trigger, { key });
     expect(screen.getByTestId('image-lightbox')).toBeTruthy();
-    expect(trigger.dataset.galleryActive).toBe('1');
+    expect(screen.getByTestId('image-lightbox').dataset.galleryEnabled).toBe('true');
     const close = screen.getByTestId('image-lightbox');
     close.focus();
     fireEvent.click(close);

@@ -369,7 +369,7 @@ describe("model access catalog contract", () => {
     }
   });
 
-  it.each(["embedding", "audio_generation", "audio_speech", "audio_transcription", "realtime"])("v4/v5 允许 provider-level %s 模型使用空 agents 且省略 contextWindow", (mode) => {
+  it.each(["embedding", "audio_generation", "audio_speech", "audio_transcription", "realtime", "evaluation", "rerank"])("v4/v5 允许 provider-level %s 模型使用空 agents 且省略 contextWindow", (mode) => {
     const embeddingModel = {
       id: "voyage/voyage-4",
       name: "Voyage 4",
@@ -391,6 +391,46 @@ describe("model access catalog contract", () => {
         models: [{ ...embeddingModel, availability: "available" }],
       }).ok,
     ).toBe(true);
+    if (mode === "realtime") {
+      const validWithDefaults = parseListModelsResponse({
+        schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+        accountTier: "paid",
+        models: [
+          { ...embeddingModel, id: "qwen-audio-3.1-realtime-flash", availability: "available" },
+          { ...embeddingModel, id: "qwen-audio-3.1-realtime-plus", availability: "available" },
+          { ...embeddingModel, id: "paid-only-rt", availability: "requires_payment" },
+        ],
+        realtimeVoiceDefaults: {
+          standard: "qwen-audio-3.1-realtime-flash",
+          pro: "qwen-audio-3.1-realtime-plus",
+        },
+      });
+      expect(validWithDefaults.ok).toBe(true);
+      if (validWithDefaults.ok) {
+        expect(validWithDefaults.value.realtimeVoiceDefaults).toEqual({
+          standard: "qwen-audio-3.1-realtime-flash",
+          pro: "qwen-audio-3.1-realtime-plus",
+        });
+      }
+      expectReject(
+        {
+          schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+          accountTier: "free",
+          models: [{ ...embeddingModel, id: "paid-only-rt", availability: "requires_payment" }],
+          realtimeVoiceDefaults: { standard: "paid-only-rt" },
+        },
+        "response.realtimeVoiceDefaults.standard",
+      );
+      expectReject(
+        {
+          schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+          accountTier: "paid",
+          models: [{ ...embeddingModel, id: "qwen-audio-3.1-realtime-flash", availability: "available" }],
+          realtimeVoiceDefaults: {},
+        },
+        "response.realtimeVoiceDefaults",
+      );
+    }
     expect(
       parseListModelsResponse({
         schemaVersion: MODEL_ACCESS_CATALOG_V3_SCHEMA_VERSION,
@@ -1216,6 +1256,39 @@ describe('V5 display pricing extension', () => {
   });
 });
 
+// Tier: unit. 协议契约：`X-Cindy-Model-Capabilities: exchange_rate` 时 V5 目录可带顶层 `exchangeRate`
+// （docs/dev-rules/protocol-compatibility/model-access-exchange-rate.md）。覆盖缺口：V5 解析器对未知顶层
+// 字段整份拒收，新字段若不进白名单，声明能力反而会丢掉整份目录；汇率是展示参考数据，格式不对只能丢掉
+// 汇率本身。最小失败输入：带合法 exchangeRate 的空 V5 目录被拒收。
+describe('V5 exchangeRate extension', () => {
+  const v5 = (extra: Record<string, unknown>) => ({
+    schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+    accountTier: 'paid',
+    models: [],
+    ...extra,
+  });
+  it('keeps a valid USD→CNY rate as a number with its publication time', () => {
+    expect(parseListModelsResponse(v5({
+      exchangeRate: { base: 'USD', quote: 'CNY', rate: '6.6699', publishedAt: '2026-11-20T00:00:00Z' },
+    }))).toEqual({
+      ok: true,
+      value: v5({ exchangeRate: { base: 'USD', quote: 'CNY', rate: 6.6699, publishedAt: '2026-11-20T00:00:00Z' } }),
+    });
+  });
+  it.each([
+    ['null', null],
+    ['another pair', { base: 'USD', quote: 'EUR', rate: '0.92', publishedAt: '2026-11-20T00:00:00Z' }],
+    ['a numeric rate', { base: 'USD', quote: 'CNY', rate: 6.67, publishedAt: '2026-11-20T00:00:00Z' }],
+    ['a zero rate', { base: 'USD', quote: 'CNY', rate: '0', publishedAt: '2026-11-20T00:00:00Z' }],
+    ['a non-UTC timestamp', { base: 'USD', quote: 'CNY', rate: '6.67', publishedAt: '2026-11-20 08:00' }],
+  ])('drops %s without rejecting the catalog', (_label, exchangeRate) => {
+    expect(parseListModelsResponse(v5({ exchangeRate }))).toEqual({ ok: true, value: v5({}) });
+  });
+  it('still rejects other unknown top-level fields', () => {
+    expect(parseListModelsResponse(v5({ fxRates: {} })).ok).toBe(false);
+  });
+});
+
 // Tier: unit. Reject an entire malformed V6 snapshot before cache/route activation.
 describe('V6 interface contract', () => {
   const registry = (): ModelRegistry => ({ schemaVersion: 6, updatedAt: '2099-01-01T00:00:00.000Z',
@@ -1238,5 +1311,33 @@ describe('V6 interface contract', () => {
   it('retains unknown required capabilities as data for execution-time exclusion', () => {
     const value = registry(); value.interfaceProfiles![0].requires = ['future-runtime-v99'];
     expect(parseModelRegistry(value)).toEqual({ ok: true, value });
+  });
+  // Recommendations are capability-gated: capable clients accept them, released parsers never see them.
+  it('accepts recommended engines only as exact-or-prefix rules and strips them for older clients', async () => {
+    const { withoutRecommendedAgents, projectRegistryV5 } = await import('../modelInterfaceContract.js');
+    const { resolveRecommendedAgent } = await import('../modelRegistry.js');
+    const value = registry();
+    value.recommendedAgents = [
+      { providerId: 'vendor', modelIdPrefix: 'mod', agent: 'pi' },
+      { providerId: 'vendor', modelIdPrefix: 'model', agent: 'codex' },
+      { providerId: 'vendor', modelId: 'model', agent: 'claude-code' },
+    ];
+    expect(parseModelRegistry(value)).toEqual({ ok: true, value });
+    expect(resolveRecommendedAgent(value, 'vendor', 'model')).toBe('claude-code');
+    expect(resolveRecommendedAgent(value, 'vendor', 'model-2')).toBe('codex');
+    expect(resolveRecommendedAgent(value, 'other', 'model')).toBeUndefined();
+    expect(withoutRecommendedAgents(value)).not.toHaveProperty('recommendedAgents');
+    expect(projectRegistryV5(value)).not.toHaveProperty('recommendedAgents');
+    for (const bad of [
+      { providerId: 'vendor', agent: 'pi' },
+      { providerId: 'vendor', modelId: 'model', modelIdPrefix: 'm', agent: 'pi' },
+      { providerId: 'vendor', modelId: 'model', agent: 'gemini' },
+      { providerId: 'vendor', modelId: 'model', agent: 'pi', reason: 'x' },
+    ]) {
+      expect(parseModelRegistry({ ...value, recommendedAgents: [bad] } as unknown as ModelRegistry).ok).toBe(false);
+    }
+    expect(parseModelRegistry({ ...value, recommendedAgents: [value.recommendedAgents[2], value.recommendedAgents[2]] }).ok).toBe(false);
+    expect(parseModelRegistry({ ...value, schemaVersion: 5, recommendedAgents: value.recommendedAgents } as unknown as ModelRegistry).ok).toBe(false);
+    expect(parseModelRegistry({ ...value, recommendedAgents: null } as unknown as ModelRegistry).ok).toBe(false);
   });
 });

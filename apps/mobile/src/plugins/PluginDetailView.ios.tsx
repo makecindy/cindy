@@ -221,7 +221,13 @@ export function PluginDetailView(p: PluginDetailViewProps) {
                 {note(p.previewLabel)}
               </VStack>
             ) : null}
+            {p.pageNotice ? (
+              <VStack modifiers={[listRowSeparator("hidden")]}><PluginNativeNotice {...p.pageNotice} /></VStack>
+            ) : null}
             {status}
+            {p.uiApprovalNotice ? (
+              <VStack modifiers={[listRowSeparator("hidden")]}><PluginNativeNotice {...p.uiApprovalNotice} /></VStack>
+            ) : null}
             {p.managementNotice ? (
               <VStack modifiers={[listRowSeparator("hidden")]}>
                 <PluginNativeNotice {...p.managementNotice} />
@@ -258,7 +264,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
                     <RNHostView matchContents>
                       <View collapsable={false} style={styles.icon}>
                         {uri &&
-                        /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/.test(
+                        /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/.test(
                           uri,
                         ) ? (
                           <Image source={{ uri }} style={styles.icon} />
@@ -330,6 +336,15 @@ export function PluginDetailView(p: PluginDetailViewProps) {
                   </Text>
                 ) : null}
               </VStack>
+            ) : null}
+            {!p.settingsOpen && model.readme && p.onOpenReadme ? (
+              <ComposerNativeRow
+                title={t("plugins.detail.readme")}
+                accessory={chevron}
+                disabled={!p.online}
+                onPress={p.onOpenReadme}
+                testID="plugins.readme"
+              />
             ) : null}
             {p.settingsContent ? (
               <VStack

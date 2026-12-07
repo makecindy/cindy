@@ -3,13 +3,44 @@
  * mirror cursors and uploaded preference hashes. Never authoritative data; losing
  * it only costs a re-check against the server.
  */
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { userDataPath } from '../userDataPath.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import type { CompanionLog } from './types.js';
+
+/** One id per Cindy installation, shared by the desktop and Node Host assemblies. */
+export function companionInstallationId(): string {
+  const file = userDataPath('companion-installation-id');
+  try {
+    const stored = readAtomicFileSync(file)?.trim();
+    if (stored && /^[0-9a-f-]{36}$/.test(stored)) return stored;
+  } catch { /* regenerate below */ }
+  const created = randomUUID();
+  atomicWriteFileSync(file, created);
+  return created;
+}
+
+/** Owner-scoped list of demoted companions, read before the server answers. */
+export function companionShadowStore() {
+  const file = () => ownerScopedUserDataPath('companion-cloud', 'shadowed.json');
+  return {
+    read(): string[] {
+      try {
+        const value = JSON.parse(readAtomicFileSync(file()) ?? '[]');
+        return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+      } catch { return []; }
+    },
+    write(ids: string[]) { atomicWriteFileSync(file(), JSON.stringify([...ids].sort())); },
+  };
+}
 
 const pref = z.object({
   hash: z.string(),
   revision: z.number().int().nonnegative(),
+  /** Store entries only: the preference revision the stored value supersedes. */
+  prefRevision: z.number().int().nonnegative().optional(),
   /**
    * This device had exactly this value locally (uploaded it, or applied it while taking over).
    * Only such keys may be tombstoned by the uploader or deleted locally by a cloud tombstone;
@@ -35,17 +66,36 @@ const bot = z.object({
   prefs: z.record(z.string(), pref).default({}),
   /** Revisions were read back from the server once (after a fresh or lost state file). */
   prefsSeeded: z.boolean().optional(),
+  /** The same per value for the companion store (store.ts), whose revisions are its own. */
+  stored: z.record(z.string(), pref).optional(),
+  storeSeeded: z.boolean().optional(),
+  /** Local restore failed for these cloud keys. No local value or deletion may replace them. */
+  restoreBlockedKeys: z.array(z.string()).optional(),
+  /** Last take-over's unsupported project schedules. Keep future reasons on downgrade so the ledger still loads. */
+  automationRestoreIssues: z.record(z.string(), z.string()).optional(),
   /** This computer gave the companion away; never re-register it as home here. */
   demoted: z.boolean().optional(),
   /** Cloud history was added while the canonical Session was busy; rebuild at the next idle point. */
   pendingRebuild: z.boolean().optional(),
   /** The never-synced local copy was backed up before a take-over; retries do not back it up again. */
   backedUp: z.boolean().optional(),
+  /** Owner-approved correction for an unfinished restore; local/account scoped, never sent on the wire. */
+  profileCorrection: z.object({
+    homeDeviceId: z.string(), version: z.string(),
+    values: z.object({ identitySource: z.string().max(12000).optional(), userContextSource: z.string().max(12000).optional() }),
+    backedUp: z.boolean().optional(),
+    /** Once restored, the uploader owns retries. Drop this only after its profile revision advances. */
+    restored: z.object({ preference: z.number(), store: z.number() }).optional(),
+  }).optional(),
   /**
    * What the last take-over could not keep of the old setup (cloud-companions.md §2): shown once
    * after the move, then cleared by the owner.
    */
-  arrivalNotices: z.array(z.enum(['permissions', 'model'])).optional(),
+  arrivalNotices: z.array(z.enum(['permissions', 'model', 'model_setup', 'partial_content'])).optional(),
+  /** Room file holding each skill file's content (by sha256), so unchanged files are not sent again. */
+  skillFileMedia: z.record(z.string(), z.string()).optional(),
+  /** Skill files the cloud does not have, learned at take-over; passed on until this computer has them. */
+  skillFileGaps: z.record(z.string(), z.object({ omitted: z.array(z.string()), truncated: z.boolean().optional(), stale: z.record(z.string(), z.string()).optional() })).optional(),
   /** Deleted here while this computer was the home; disable the cloud actor until it succeeds. */
   retirePending: z.boolean().optional(),
 });

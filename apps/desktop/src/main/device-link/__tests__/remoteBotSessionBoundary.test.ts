@@ -5,6 +5,23 @@ import {
 
 afterEach(() => setRemoteBotSessionLookup(null));
 
+// Unit, #9801: the existing history boundary accepted only sessions/hits,
+// rejecting both new successful source-query shapes. Repeated delivery must
+// still revoke a hidden profile/session and preserve pagination as one page.
+it('projects new directory and relationship results with fresh source visibility', async () => {
+  let hidden = false;
+  setRemoteBotSessionLookup(async (_id, kind) => hidden ? 'hidden' : kind === 'bot' ? 'visible' : 'background');
+  const directory = { ok: true, teammates: [{ id: 'teammate', name: 'Companion' }], nextCursor: 'next', hasMore: true };
+  const relationships = { ok: true, teammateId: 'teammate', relationships: [{ sessionId: 'task', role: 'history' }], nextCursor: null, hasMore: false };
+  for (const result of [directory, relationships]) {
+    expect(await projectRemoteSessionResult('local-db:history:query', result)).toEqual(result);
+  }
+  hidden = true;
+  for (const result of [directory, relationships]) {
+    await expect(projectRemoteSessionResult('local-db:history:query', result)).rejects.toThrow('[NOT_FOUND]');
+  }
+});
+
 it.each([false, true])('rechecks parent references on repeated history delivery (batch=%s)', async (useBatch) => {
   let parentAccess: 'visible' | 'hidden' | 'missing' = 'visible';
   const single = vi.fn(async (id: string) => id === 'parent' ? parentAccess : 'ordinary' as const);
@@ -136,6 +153,35 @@ it('filters batch detail reads using the shared fresh visibility lookup', async 
   expect(batch).toHaveBeenCalledTimes(2);
 });
 
+// Unit, plugin-readonly-project-tasks: a repeated status reply must recheck the task itself.
+// Ordinary detail rows can carry an origin and preview. Neither belongs in this projection.
+it.each([false, true])('delivers only id and status for currently ordinary tasks (batch=%s)', async (useBatch) => {
+  let access: 'ordinary' | 'visible' | 'background' | 'hidden' | 'missing' = 'ordinary';
+  const single = vi.fn(async () => access);
+  const batch = vi.fn(async (ids: readonly string[]) => new Map(ids.map(id => [id, access])));
+  setRemoteBotSessionLookup(single, useBatch ? batch : null);
+  const status = { id: 's', status: 'awaiting' };
+  const row = {
+    ...status,
+    get messagePreview(): never { throw new Error('read message preview'); },
+    get createdBySession(): never { throw new Error('read task origin'); },
+  };
+  const project = () => projectRemoteSessionResult('local-db:sessions:get-many', { sessions: [row] });
+  expect(await project()).toEqual({ sessions: [status] });
+  for (const denied of ['visible', 'background', 'hidden', 'missing'] as const) {
+    access = denied;
+    expect(await project()).toEqual({ sessions: [] });
+  }
+  if (useBatch) {
+    expect(batch).toHaveBeenLastCalledWith(['s'], 'sidebar-status');
+    expect(single).not.toHaveBeenCalled();
+  } else {
+    expect(single).toHaveBeenLastCalledWith('s', 'sidebar-status');
+  }
+  setRemoteBotSessionLookup(null);
+  await expect(project()).rejects.toThrow('HOST_NOT_READY');
+});
+
 it('checks every target of a label batch and filters only task rows in label results', async () => {
   setRemoteBotSessionLookup(async (id) => (id === 'hidden' ? 'hidden' : 'ordinary'));
   await expect(
@@ -215,4 +261,25 @@ it('rechecks companion search snippets on queued delivery without hiding ordinar
   expect(await projectRemoteSessionResult('local-db:conversations:search', page)).toEqual(page);
   hidden = true;
   expect(await projectRemoteSessionResult('local-db:conversations:search', page)).toEqual({ results: [ordinary] });
+});
+
+// Remote topic channels carry a Bot and a root Session, not a top-level sessionId.
+// Verify both at dispatch/replay, and reject malformed input before lookup (unit).
+it.each(['list', 'ensure'])('checks private-topic %s ownership on every delivery', async (op) => {
+  const channel = `local-db:bots:dm-thread:${op}`;
+  const args = [{ botId: 'bot', rootSessionId: 'root', rootClientId: 'opening:1' }];
+  await expect(assertRemoteBotInvocationAllowed(args, channel)).rejects.toThrow('HOST_NOT_READY');
+  let hidden = '';
+  const lookup = vi.fn(async (id: string) => id === hidden ? 'hidden' as const : 'visible' as const);
+  setRemoteBotSessionLookup(lookup);
+  await assertRemoteBotInvocationAllowed(args, channel);
+  expect(lookup).toHaveBeenCalledWith('bot', 'bot');
+  expect(lookup).toHaveBeenCalledWith('root', 'session');
+  for (const id of ['bot', 'root']) {
+    hidden = id;
+    await expect(assertRemoteBotInvocationAllowed(args, channel)).rejects.toThrow('NOT_FOUND');
+  }
+  lookup.mockClear();
+  await expect(assertRemoteBotInvocationAllowed([{ ...args[0], rootSessionId: ['root'] }], channel)).rejects.toThrow('INVALID_PARAMS');
+  expect(lookup).not.toHaveBeenCalled();
 });

@@ -3,6 +3,20 @@ vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMed
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
 vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {} })) }));
+import type { PendingSamplingSettlement } from '../assistantSamplingSettlement.js';
+import type { Message } from '../../renderer/lib/ccAgent.types';
+const settlements = vi.hoisted(() => ({ entries: new Map<string, PendingSamplingSettlement>(), sequence: 0 }));
+vi.mock('../assistantSamplingSettlement.js', () => ({ assistantSamplingSettlements: {
+  put(entry: Omit<PendingSamplingSettlement, 'file'>) {
+    const file = `${ownerScopeState.scope.ownerScopeKey}/${++settlements.sequence}`;
+    const stored = { ...entry, file };
+    settlements.entries.set(file, stored);
+    return stored;
+  },
+  list(sessionId: string) { return [...settlements.entries.values()].filter(entry =>
+    entry.sessionId === sessionId && entry.file.startsWith(`${ownerScopeState.scope.ownerScopeKey}/`)); },
+  acknowledge(entry: PendingSamplingSettlement) { settlements.entries.delete(entry.file); },
+} }));
 vi.mock('../botTaskReplyResults.js', () => ({ readTaskResultsForReply: vi.fn(async () => []) }));
 import { readTaskResultsForReply } from '../botTaskReplyResults.js';
 /**
@@ -14,12 +28,45 @@ import { readTaskResultsForReply } from '../botTaskReplyResults.js';
  *   - 返回的 { persistId, content } 与实际落库内容**同源同值**(Option C 不 diverge 的命门);
  *   - 两种到达顺序都最终落全文;buffer / eager-create / done-orphan 三条路径;
  *   - 幂等(内容未变不重复 update)、guard。
+ * ACP 补参回归（PR #11549）：待执行调用没有参数，稍后补参数时更新同一个持久化行并广播给控制端。
  *
  * createMessage / updateMessageContent(better-sqlite3 路径)被 mock 掉,只断言调用入参;
  * 落库走模块内 writeChain microtask,断言前先 flush 一个宏任务边界。
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
+import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
+
+it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
+  const sessionId = `sampling-replacement-${buffered}`;
+  clearSessionPersistState(sessionId);
+  const bindings = createSessionBindingLifecycle({
+    log: { warn: vi.fn() }, restoreInteractionListener: vi.fn(), beforeReplace: vi.fn(),
+    onBind: () => noteSessionAgentKind(sessionId, 'codex'), broadcastStatus: vi.fn(),
+    captureCloseContext: () => null, cleanupClosedSession: vi.fn(), beforeCloseTeardown: vi.fn(), finalizeClosedSession: vi.fn(),
+  });
+  const session = () => ({ id: sessionId, onStatusChange: vi.fn(() => () => {}), setInteractionListener: vi.fn() });
+  const first = session();
+  bindings.beginBinding(first);
+  const oldEpoch = getAssistantSamplingRuntimeId(sessionId);
+  const oldId = onAssistantTextEvent(sessionId, { agentMessageId: 'reused-item', text: 'retained prose', isFinal: !buffered }, null);
+  expect(bindings.beginBinding(first)).toBeNull();
+  expect(getAssistantSamplingRuntimeId(sessionId)).toBe(oldEpoch);
+  bindings.beginBinding(session());
+  const newEpoch = getAssistantSamplingRuntimeId(sessionId);
+  expect(newEpoch).not.toBe(oldEpoch);
+  // Even identical replayed prose/item IDs belong to the new native runtime.
+  const newId = onAssistantTextEvent(sessionId, { agentMessageId: 'reused-item', text: 'retained prose', isFinal: true }, null);
+  expect(newId).not.toBe(oldId);
+  onAssistantSamplingAccepted(sessionId);
+  await drainPersistQueue();
+  expect(createMessage).toHaveBeenCalledWith(sessionId, expect.objectContaining({ clientId: oldId,
+    agentMeta: expect.objectContaining({ samplingAttemptPending: { runtimeId: oldEpoch } }) }), expect.anything());
+  expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalledWith(sessionId, oldId, expect.anything());
+  expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(sessionId, newId, { samplingAttemptPending: false });
+  clearSessionPersistState(sessionId);
+});
 
 // #6351: a completed text item can still belong to a failed sampling request.
 // The observable contract is durable metadata plus the existing row broadcast;
@@ -46,6 +93,7 @@ it('marks exact failed assistant items, including a live block, without rewritin
   await drainPersistQueue();
   expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(sessionId, first, {
     failedSamplingAttempt: { threadId: 'native-thread', turnId: 'native-turn', attempt: 1, itemId: 'failed-1' },
+    samplingAttemptPending: false,
     turnCompleted: false,
   });
   expect(createMessage).toHaveBeenCalledWith(sessionId, expect.objectContaining({
@@ -54,7 +102,7 @@ it('marks exact failed assistant items, including a live block, without rewritin
     }),
   }), expect.anything());
   expect(createMessage).toHaveBeenCalledWith(sessionId, expect.objectContaining({
-    content: 'Successful opening', agentMeta: null,
+    content: 'Successful opening', agentMeta: { agentMessageId: 'success' },
   }), expect.anything());
   expect(updateMessageContent).not.toHaveBeenCalled();
   expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledWith(sessionId, first, expect.anything());
@@ -68,6 +116,72 @@ it('marks exact failed assistant items, including a live block, without rewritin
   expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
   clearSessionPersistState(sessionId);
   clearSessionPersistState(otherSession);
+});
+
+// A completed item is durable before its sampling request succeeds. Protect that
+// interval, but release accepted pre-tool text without waiting for the whole turn.
+it('persists native sampling uncertainty and releases exact accepted items without reviving failed ones', async () => {
+  const sessionId = 'pending-sampling';
+  clearSessionPersistState(sessionId);
+  noteSessionAgentKind(sessionId, 'codex');
+  noteAgentMeta(sessionId, { model: 'test-model' });
+  const text = (id: string) => onAssistantTextEvent(sessionId, { agentMessageId: id, text: id, isFinal: true, isFullText: true }, null);
+  const accepted = onAssistantTextEvent(sessionId, { agentMessageId: 'accepted', text: 'accepted' }, null);
+  flushAssistantBlock(sessionId);
+  const failed = text('failed');
+  await drainPersistQueue();
+  expect(createMessage).toHaveBeenCalledWith(sessionId, expect.objectContaining({ clientId: accepted,
+    agentMeta: { agentMessageId: 'accepted', model: 'test-model', samplingAttemptPending: { runtimeId: expect.any(String) } } }), expect.anything());
+  onAssistantAttemptFailure(sessionId, { assistantAttemptFailure: {
+    threadId: 't', turnId: 'u', attempt: 1, agentMessageIds: ['failed'],
+  } });
+  onAssistantSamplingAccepted(sessionId, ['accepted', 'failed']);
+  await drainPersistQueue();
+  expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(sessionId, failed, expect.objectContaining({
+    failedSamplingAttempt: expect.anything(), samplingAttemptPending: false,
+  }));
+  expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(sessionId, accepted, { samplingAttemptPending: false });
+  const patches = vi.mocked(patchMessageAgentMetaWithResult).mock.calls.filter(([id, clientId]) => id === sessionId && clientId === failed);
+  expect(patches).toHaveLength(1);
+  // Late calibration of an already accepted item must not put it back in pending.
+  text('accepted');
+  await drainPersistQueue();
+  expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(sessionId, accepted, expect.objectContaining({ samplingAttemptPending: false }));
+  const final = text('final');
+  onAssistantSamplingAccepted(sessionId);
+  await drainPersistQueue();
+  expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(sessionId, final, { samplingAttemptPending: false });
+  clearSessionPersistState(sessionId);
+});
+
+it.each(['accepted', 'failed'])('retries a rejected %s metadata patch and retires its native runtime on close', async outcome => {
+  const sessionId = `sampling-retry-${outcome}`;
+  clearSessionPersistState(sessionId);
+  noteSessionAgentKind(sessionId, 'codex');
+  const runtimeId = getAssistantSamplingRuntimeId(sessionId);
+  const persistId = onAssistantTextEvent(sessionId, { agentMessageId: 'item', text: 'retained locally', isFinal: true }, null);
+  await drainPersistQueue();
+  vi.mocked(patchMessageAgentMetaWithResult).mockRejectedValueOnce(new Error('transient write failure'));
+  if (outcome === 'accepted') onAssistantSamplingAccepted(sessionId);
+  else onAssistantAttemptFailure(sessionId, { assistantAttemptFailure: {
+    threadId: 't', turnId: 'u', attempt: 1, agentMessageIds: ['item'],
+  } });
+  await drainPersistQueue();
+  // Close before any mirror read: the durable intent must outlive runtime cleanup.
+  clearSessionPersistState(sessionId);
+  vi.mocked(patchMessageAgentMetaWithResult).mockRejectedValueOnce(new Error('still unavailable after restart'));
+  expect(await flushAssistantSamplingMetadata(sessionId)).toBe(false);
+  expect(await flushAssistantSamplingMetadata(`${sessionId}-unrelated`)).toBe(true);
+  expect(await flushAssistantSamplingMetadata(sessionId)).toBe(true);
+  expect(patchMessageAgentMetaWithResult).toHaveBeenLastCalledWith(sessionId, persistId, expect.objectContaining({ samplingAttemptPending: false }));
+  const patches = vi.mocked(patchMessageAgentMetaWithResult).mock.calls.filter(([id]) => id === sessionId);
+  expect(patches).toHaveLength(3);
+  if (outcome === 'failed') expect(patches[1]![2]).toHaveProperty('failedSamplingAttempt');
+  clearSessionPersistState(sessionId);
+  expect(getAssistantSamplingRuntimeId(sessionId)).toBeNull();
+  noteSessionAgentKind(sessionId, 'codex');
+  expect(getAssistantSamplingRuntimeId(sessionId)).not.toBe(runtimeId);
+  clearSessionPersistState(sessionId);
 });
 
 vi.mock('../localDb/ipc/messages.js', () => ({
@@ -144,6 +258,9 @@ import {
   prepareSyntheticToolEventForBroadcast,
   onAssistantTextEvent,
   onAssistantAttemptFailure,
+  onAssistantSamplingAccepted,
+  flushAssistantSamplingMetadata,
+  getAssistantSamplingRuntimeId,
   drainPersistQueue,
   onStandaloneTextEvent,
   getSessionTextSnapshot,
@@ -177,7 +294,7 @@ import {
   saveTurnStartedAtForDeferred,
   preserveTurnPersistStateForBackground,
   redactToolInputForUntrustedBoundary,
-} from '../messagePersistBroadcaster.js';
+} from '../messagePersistBroadcaster.desktop.js';
 
 const SESSION = 'sess-tr';
 const FULL =
@@ -186,6 +303,7 @@ const SUMMARY = 'tool finished';
 
 // 落库走 writeChain microtask,断言前 flush 一个宏任务边界把队列排空。
 const flushWrites = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 const broadcastGuard = () => expect.objectContaining({ shouldBroadcast: expect.any(Function) });
 const terminalSubagentObservation = (taskId: string, parentToolUseId?: string) => ({
   subagentObservation: {
@@ -193,6 +311,411 @@ const terminalSubagentObservation = (taskId: string, parentToolUseId?: string) =
     logicalSubagentId: taskId,
     ...(parentToolUseId ? { parentToolUseId } : {}),
   },
+});
+
+// Unit: a commentary-only turn may pause before the next tool or final. Exercise the
+// real stream assembler and writer: no draft, one complete row, while the turn is live.
+it('makes completed plugin progress readable before the next event without flushing a later draft', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'codex' } as Args[1];
+  noteSessionAgentKind(SESSION, 'codex');
+  const emit = (id: string, text: string, phase: string, isFinal: boolean) =>
+    persistSessionStreamEventCore({
+      persistence, orcaTeamServiceForEvents: null, log: { warn: vi.fn() }, broadcastSubagentRunsChanged: vi.fn(),
+    }, session, { event: { type: 'text', source: 'codex', data: {
+      text, agentMessageId: id, phase, isFinal, isFullText: isFinal,
+    } }, eventAgentMeta: { replyToClientId: 'plugin-task:r' }, groupLaneInputClientId: 'plugin-task:r' });
+
+  emit('progress', '检查', 'commentary', false);
+  await drainPersistQueue();
+  expect(createMessage).not.toHaveBeenCalled();
+  emit('progress', '检查通过。', 'commentary', true);
+  emit('answer', '答案草稿', 'final_answer', false);
+  emit('progress', '检查通过。', 'commentary', true);
+  await drainPersistQueue();
+  expect(createMessage).toHaveBeenCalledTimes(1);
+  expect(createMessage).toHaveBeenCalledWith(SESSION, expect.objectContaining({
+    role: 'assistant', content: '检查通过。', agentMeta: expect.objectContaining({ pluginProgressInputId: 'plugin-task:r' }),
+  }), expect.anything());
+  expect(persistence.getSessionTextSnapshot(SESSION)?.event.data.text).toBe('答案草稿');
+});
+
+// Unit, PR #12557: the stream writer must persist one plugin progress row at
+// the Claude tool boundary. The Codex test above covers whole-item snapshots;
+// Claude can stream two text blocks and then confirm each separately.
+it('persists Claude multi-block plugin progress once at the tool boundary', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'claude-code' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const inputId = 'plugin-task:r';
+  const emit = (event: Args[2]['event'], eventAgentMeta: Args[2]['eventAgentMeta']) =>
+    persistSessionStreamEventCore(deps, session, {
+      event, eventAgentMeta, groupLaneInputClientId: inputId,
+    });
+  const meta = { stopReason: 'tool_use', replyToClientId: inputId };
+  for (const text of ['First. ', 'Second.']) {
+    emit({ type: 'text', source: 'claude-code', data: { text, isFinal: false } }, null);
+  }
+  for (const text of ['First. ', 'Second.']) {
+    emit({ type: 'text', source: 'claude-code', data: { text, isFinal: true } }, meta);
+  }
+  emit({ type: 'tool_use', source: 'claude-code', data: {
+    toolUseId: 'progress-tool', toolName: 'Read', input: {},
+  } }, meta);
+  await drainPersistQueue();
+
+  const assistantRows = vi.mocked(createMessage).mock.calls
+    .map(([, row]) => row)
+    .filter((row) => row.role === 'assistant');
+  expect(assistantRows).toEqual([
+    expect.objectContaining({
+      content: 'First. Second.',
+      agentMeta: expect.objectContaining({ pluginProgressInputId: inputId }),
+    }),
+  ]);
+});
+
+// Unit: live Claude Code streams emit per-block assistant events with stop_reason=null
+// before message_delta arrives, so relying on stopReason==='tool_use' dropped all live
+// Claude plugin progress. The tool_use boundary must stamp progress directly on flush
+// (or patch a burst-persisted row), while leaving the final answer unmarked.
+it('marks Claude live-stream and burst progress at tool_use without stopReason, leaving final answers unmarked', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'claude-code' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const inputId = 'plugin-task:live-cc';
+  const liveMeta = { uuid: 'u-1', requestId: 'msg_1', replyToClientId: inputId };
+  const emit = (
+    event: Args[2]['event'],
+    eventAgentMeta: Args[2]['eventAgentMeta'] = liveMeta,
+    groupLaneInputClientId: string | null = inputId,
+  ) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta, groupLaneInputClientId });
+
+  // 1) Streaming progress block (stopReason omitted, matching live Claude CLI stream-json)
+  emit({ type: 'text', source: 'claude-code', data: { text: '先查仓库列表。', isFinal: false } });
+  emit({ type: 'text', source: 'claude-code', data: { text: '先查仓库列表。', isFinal: true } });
+  emit({ type: 'tool_use', source: 'claude-code', data: { toolUseId: 'tu-1', toolName: 'Bash', input: {} } });
+  emit({ type: 'tool_result', source: 'claude-code', data: { summary: 'ok', toolUseIds: ['tu-1'] } });
+
+  // 2) Non-streaming burst progress block (no prior delta, stopReason omitted)
+  const burst = emit({ type: 'text', source: 'claude-code', data: { text: '再核对权限。', isFinal: true } });
+  emit({ type: 'tool_use', source: 'claude-code', data: { toolUseId: 'tu-2', toolName: 'Bash', input: {} } });
+  emit({ type: 'tool_result', source: 'claude-code', data: { summary: 'ok', toolUseIds: ['tu-2'] } });
+
+  // 3) Final answer (no subsequent tool_use)
+  emit({ type: 'text', source: 'claude-code', data: { text: '最终结论。', isFinal: false } });
+  emit({ type: 'text', source: 'claude-code', data: { text: '最终结论。', isFinal: true } });
+  flushAssistantBlock(SESSION, liveMeta);
+  resetTurnPersistState(SESSION);
+  await drainPersistQueue();
+
+  const assistantRows = vi.mocked(createMessage).mock.calls
+    .map(([, row]) => row)
+    .filter((row) => row.role === 'assistant');
+  expect(assistantRows).toEqual([
+    expect.objectContaining({
+      content: '先查仓库列表。',
+      agentMeta: expect.objectContaining({ replyToClientId: inputId, pluginProgressInputId: inputId }),
+    }),
+    expect.objectContaining({
+      content: '再核对权限。',
+      agentMeta: expect.not.objectContaining({ pluginProgressInputId: expect.anything() }),
+    }),
+    expect.objectContaining({
+      content: '最终结论。',
+      agentMeta: expect.not.objectContaining({ pluginProgressInputId: expect.anything() }),
+    }),
+  ]);
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).toHaveBeenCalledWith(
+    SESSION,
+    burst.persistId,
+    { pluginProgressInputId: inputId },
+  );
+  expect(vi.mocked(broadcastMessageAgentMetaUpdate)).toHaveBeenCalledTimes(1);
+});
+
+// Unit: ineligible Claude events (subagent, runtimeRecovery, human steer, background) must
+// never be promoted as plugin progress, while a parallel subagent tool_use must not drop
+// main-thread text from being promoted when the main thread later calls its own tool.
+it('enforces eligibility guards for deferred Claude plugin progress promotion', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'claude-code' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const inputId = 'plugin-task:guard-cc';
+  const emit = (
+    event: Args[2]['event'],
+    eventAgentMeta: Args[2]['eventAgentMeta'],
+    groupLaneInputClientId: string | null = inputId,
+  ) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta, groupLaneInputClientId });
+
+  // Subagent text + subagent tool_use -> never promoted
+  emit(
+    { type: 'text', source: 'claude-code', data: { text: 'subagent note', isFinal: false } },
+    { parentUuid: 'agent-1', replyToClientId: inputId },
+  );
+  emit(
+    { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'sub-tu', toolName: 'Read', input: {} } },
+    { parentUuid: 'agent-1', replyToClientId: inputId },
+  );
+
+  // runtimeRecovery text followed by main tool_use -> never promoted
+  emit(
+    { type: 'text', source: 'claude-code', runtimeRecovery: true, data: { text: '正在重连', isFinal: true } },
+    { replyToClientId: inputId },
+  );
+  emit(
+    { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'main-tu-0', toolName: 'Read', input: {} } },
+    { replyToClientId: inputId },
+  );
+
+  // Human steer mid-block before tool_use -> never promoted
+  emit(
+    { type: 'text', source: 'claude-code', data: { text: '被插话截断', isFinal: false } },
+    { replyToClientId: inputId },
+    inputId,
+  );
+  emit(
+    { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'steer-tu', toolName: 'Read', input: {} } },
+    { replyToClientId: 'human-steer' },
+    'human-steer',
+  );
+
+  // Parallel subagent tool_use flushes main text without promoting; main tool_use then promotes it
+  const mainText = emit(
+    { type: 'text', source: 'claude-code', data: { text: '主线程进展', isFinal: false } },
+    null,
+    inputId,
+  );
+  emit(
+    { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'sub-tu-2', toolName: 'Read', input: {} } },
+    { parentUuid: 'agent-1', replyToClientId: inputId },
+    inputId,
+  );
+  emit(
+    { type: 'text', source: 'claude-code', data: { text: '主线程进展', isFinal: true } },
+    { parentUuid: 'agent-1', replyToClientId: inputId },
+  );
+  await drainPersistQueue();
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).not.toHaveBeenCalled();
+
+  emit(
+    { type: 'tool_use', source: 'claude-code', data: { toolUseId: 'main-tu-1', toolName: 'Read', input: {} } },
+    { replyToClientId: inputId },
+    inputId,
+  );
+  resetTurnPersistState(SESSION);
+  await drainPersistQueue();
+
+  const assistantRows = vi.mocked(createMessage).mock.calls
+    .map(([, row]) => row)
+    .filter((row) => row.role === 'assistant');
+  for (const row of assistantRows) {
+    expect(row.agentMeta).not.toEqual(expect.objectContaining({ pluginProgressInputId: expect.anything() }));
+  }
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).toHaveBeenCalledWith(
+    SESSION,
+    mainText.persistId,
+    { pluginProgressInputId: inputId },
+  );
+});
+
+it.each(['claude-code', 'acp'] as const)('keeps late %s text snapshots from retargeting plugin progress', async (agentKind) => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind } as Args[1];
+  const inputId = 'plugin-task:late-snapshot';
+  const emit = (event: Args[2]['event']) => persistSessionStreamEventCore({
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  }, session, {
+    event: agentKind === 'claude-code' ? { ...event, source: 'claude-code' } : event,
+    eventAgentMeta: null,
+    groupLaneInputClientId: inputId,
+  });
+  const older = emit({ type: 'text', data: { text: '旧段', isFinal: true, isFullText: true, agentMessageId: 'old' } });
+  const active = emit({ type: 'text', data: { text: '当前进展', isFinal: false, agentMessageId: 'live' } });
+  const late = emit({ type: 'text', data: { text: '旧段补全', isFinal: true, isFullText: true, agentMessageId: 'old' } });
+  expect(late.persistId).toBe(older.persistId);
+  expect(getSessionTextSnapshot(SESSION)?.persistId).toBe(active.persistId);
+
+  noteAgentMeta(SESSION, { parentUuid: 'unrelated-subagent', pluginProgressInputId: 'plugin-task:other' });
+  emit({ type: 'tool_use', data: { toolUseId: 'live-tool', toolName: 'Read', input: {} } });
+  await drainPersistQueue();
+
+  const assistantRows = vi.mocked(createMessage).mock.calls.map(([, row]) => row).filter((row) => row.role === 'assistant');
+  expect(assistantRows).toEqual([
+    expect.objectContaining({ clientId: older.persistId, agentMeta: { agentMessageId: 'old' } }),
+    expect.objectContaining({ clientId: active.persistId, agentMeta: { agentMessageId: 'live', pluginProgressInputId: inputId } }),
+  ]);
+  expect(vi.mocked(patchMessageAgentMetaWithResult)).not.toHaveBeenCalled();
+});
+
+// Unit: ACP flushes each segment (isFinal + isFullText) without stopReason before
+// tool_use or thinking. A final answer split by the idle timer is still one answer,
+// not progress, even when text resumes.
+it('promotes ACP plugin progress at tool and thinking boundaries but not on an idle-split answer', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'acp' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const inputId = 'plugin-task:acp-run';
+  const meta = { replyToClientId: inputId };
+  const emit = (
+    event: Args[2]['event'],
+    groupLaneInputClientId: string | null = inputId,
+  ) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: meta, groupLaneInputClientId });
+
+  // Segment 1 -> tool_use (plus acpInputPatch must not double-patch)
+  emit({ type: 'text', data: { text: '第一步查代码。', isFinal: false } });
+  const seg1 = emit({ type: 'text', data: { text: '第一步查代码。', isFinal: true, isFullText: true } });
+  emit({ type: 'tool_use', data: { toolUseId: 'acp-t1', toolName: 'read_file', input: {} } });
+  emit({ type: 'tool_use', data: { toolUseId: 'acp-t1', toolName: 'read_file', input: { path: 'a.ts' }, acpInputPatch: true } });
+
+  // Segment 2 -> thinking (start/delta/final) -> tool_use (must promote once at thinking start)
+  emit({ type: 'text', data: { text: '\n\n', isFinal: false } });
+  emit({ type: 'text', data: { text: '第二步分析。', isFinal: false } });
+  const seg2 = emit({ type: 'text', data: { text: '\n\n第二步分析。', isFinal: true, isFullText: true } });
+  emit({ type: 'thinking', data: { stage: 'start', blockId: 'acp-think-1', startedAt: 1000 } });
+  emit({ type: 'thinking', data: { stage: 'delta', blockId: 'acp-think-1', text: 'reasoning' } });
+  emit({ type: 'thinking', data: { stage: 'final', blockId: 'acp-think-1', text: 'reasoning', durationMs: 500 } });
+  emit({ type: 'tool_use', data: { toolUseId: 'acp-t2', toolName: 'run_cmd', input: {} } });
+
+  emit({ type: 'text', data: { text: '最终答复的前半段。', isFinal: false } });
+  const seg3 = emit({ type: 'text', data: { text: '最终答复的前半段。', isFinal: true, isFullText: true } });
+  emit({ type: 'text', data: { text: '后半段。', isFinal: false } });
+  await drainPersistQueue();
+  expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls.map(([, id]) => id)).toEqual([
+    seg1.persistId,
+    seg2.persistId,
+  ]);
+
+  const seg4 = emit({ type: 'text', data: { text: '后半段。', isFinal: true, isFullText: true } });
+  resetTurnPersistState(SESSION);
+  await drainPersistQueue();
+
+  expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls).toEqual([
+    [SESSION, seg1.persistId, { pluginProgressInputId: inputId }],
+    [SESSION, seg2.persistId, { pluginProgressInputId: inputId }],
+  ]);
+  expect(seg4.persistId).toBeDefined();
+  expect(seg3.persistId).not.toBe(seg4.persistId);
+  const answerRows = vi.mocked(createMessage).mock.calls.map(([, row]) => row).filter(
+    (row) => row.clientId === seg3.persistId || row.clientId === seg4.persistId,
+  );
+  expect(answerRows.map((row) => row.content)).toEqual(['最终答复的前半段。', '后半段。']);
+  expect(answerRows.every((row) => !row.agentMeta?.pluginProgressInputId)).toBe(true);
+});
+
+// Unit: AcpUpdateTranslator flushes each assistant segment (isFinal + isFullText)
+// before a later thinking block, steer, messageId switch, or tool update in the
+// same turn and resets its segment buffer. Without committing the first segment,
+// the second segment reuses the same persistId and overwrites the first report.
+it('preserves earlier ACP in-turn assistant segments when a later thinking block and segment follow', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'acp' } as Args[1];
+  const deps = {
+    persistence,
+    orcaTeamServiceForEvents: null,
+    log: { warn: vi.fn() },
+    broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const replyMeta = { replyToClientId: 'user-msg-1' };
+  const emit = (event: Args[2]['event']) =>
+    persistSessionStreamEventCore(deps, session, { event, eventAgentMeta: replyMeta });
+
+  const firstDelta = emit({ type: 'text', data: { text: 'Full report part 1. ', isFinal: false } });
+  const secondDelta = emit({ type: 'text', data: { text: 'Full report part 2.', isFinal: false } });
+  const firstFinal = emit({
+    type: 'text',
+    data: { text: 'Full report part 1. Full report part 2.', isFinal: true, isFullText: true },
+  });
+  expect(firstDelta.persistId).toBeDefined();
+  expect(secondDelta.persistId).toBe(firstDelta.persistId);
+  expect(firstFinal.persistId).toBe(firstDelta.persistId);
+
+  // Mid-turn reactive wakeup (e.g. background task finished in agy): thinking then a short follow-up.
+  emit({ type: 'thinking', data: { stage: 'start', blockId: 'acp-s-think-2', startedAt: 2000 } });
+  emit({ type: 'thinking', data: { stage: 'delta', blockId: 'acp-s-think-2', text: 'Checking done.' } });
+  emit({
+    type: 'thinking',
+    data: { stage: 'final', blockId: 'acp-s-think-2', text: 'Checking done.', durationMs: 800 },
+  });
+
+  const followUpDelta = emit({ type: 'text', data: { text: '\n\nBackground check done.', isFinal: false } });
+  const followUpFinal = emit({
+    type: 'text',
+    data: { text: '\n\nBackground check done.', isFinal: true, isFullText: true },
+  });
+  expect(followUpDelta.persistId).toBeDefined();
+  expect(followUpDelta.persistId).not.toBe(firstFinal.persistId);
+  expect(followUpFinal.persistId).toBe(followUpDelta.persistId);
+
+  // Terminal done flush must be idempotent and seal the final segment.
+  persistence.flushAssistantBlock(SESSION, replyMeta);
+  expect(persistence.consumeLastTopLevelAssistantPersistId(SESSION)).toBe(followUpFinal.persistId);
+  await drainPersistQueue();
+
+  const persisted = vi.mocked(createMessage).mock.calls.map(([, row]) => ({
+    clientId: row.clientId,
+    role: row.role,
+    content: row.content,
+  }));
+  expect(persisted).toEqual([
+    {
+      clientId: firstFinal.persistId,
+      role: 'assistant',
+      content: 'Full report part 1. Full report part 2.',
+    },
+    {
+      clientId: 'acp-s-think-2',
+      role: 'thinking',
+      content: expect.objectContaining({ kind: 'thinking', text: 'Checking done.' }),
+    },
+    {
+      clientId: followUpFinal.persistId,
+      role: 'assistant',
+      content: '\n\nBackground check done.',
+    },
+  ]);
 });
 
 describe('Codex done completion boundary', () => {
@@ -659,6 +1182,46 @@ describe('update_plan tool_use persistence', () => {
     );
   });
 
+  it('patches and republishes the existing ACP tool row when a pending call gains input', async () => {
+    const start = { toolUseId: 'acp-tool-1', toolName: 'Edit', input: {} };
+    const parameters = { ...start, input: { path: 'notes.txt' } };
+    const rowId = onToolUseEvent(SESSION, start, null, 'turn', undefined, undefined, true);
+    expect(rowId).toBeDefined();
+    const updated = { clientId: rowId!, role: 'tool_use' as const, content: parameters } as Message;
+    vi.mocked(updateMessageContent).mockResolvedValueOnce(updated);
+    const patchedId = onToolUseEvent(SESSION, { ...parameters, acpInputPatch: true }, null,
+      'background', undefined, undefined, true);
+
+    await flushWrites();
+    expect(patchedId).toBe(rowId);
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, rowId, parameters);
+    expect(broadcastMessageRow).toHaveBeenCalledWith(SESSION, updated, ownerScopeState.scope);
+  });
+
+  // #15870: metadata-only updates must replace the original row and reach the same
+  // shared descriptor used by a reloaded work fold. Previous coverage only patched input.
+  it('republishes late ACP locations on the original file step', async () => {
+    const { parseMessageToolUse } = await import('@cindy/maker-shared/message-normalize');
+    const { describeToolUse } = await import('@cindy/maker-shared/tool-use-descriptor');
+    const start = { toolUseId: 'read', toolName: 'File ../../fixtures/example.js', input: {}, acpKind: 'read' };
+    const id = onToolUseEvent(SESSION, start, null, 'turn', undefined, undefined, true);
+    const content = { ...start, acpLocations: [{ path: '../../fixtures/example.js', line: 2 }] };
+    const updated = { clientId: id, role: 'tool_use', content } as Message;
+    vi.mocked(updateMessageContent).mockResolvedValueOnce(updated);
+    expect(onToolUseEvent(SESSION, { ...content, acpInputPatch: true }, null,
+      'turn', undefined, undefined, true)).toBe(id);
+    await drainPersistQueue();
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(createMessage).toHaveBeenCalledWith(SESSION, expect.objectContaining({ clientId: id, content: start }), expect.anything());
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, id, content);
+    expect(broadcastMessageRow).toHaveBeenCalledWith(SESSION, updated, ownerScopeState.scope);
+    const tool = parseMessageToolUse({ role: 'tool_use', content: vi.mocked(updateMessageContent).mock.calls[0][2] });
+    expect(describeToolUse(tool.toolName, tool.input, tool)).toMatchObject({
+      kind: 'file', action: 'read', fileName: 'example.js', toolName: start.toolName,
+    });
+  });
+
   it('updates the existing web_search row when completed carries authoritative input', async () => {
     const firstPersistId = onToolUseEvent(
       SESSION,
@@ -693,6 +1256,33 @@ describe('update_plan tool_use persistence', () => {
           query: 'https://example.com/final',
           action: { type: 'openPage', url: 'https://example.com/final' },
         },
+      },
+    );
+  });
+
+  it('updates the existing sleep row in place when duration arrives on a later event', async () => {
+    const firstPersistId = onToolUseEvent(
+      SESSION,
+      { toolUseId: 'sleep-1', toolName: 'sleep', input: {} },
+      null,
+    );
+    const secondPersistId = onToolUseEvent(
+      SESSION,
+      { toolUseId: 'sleep-1', toolName: 'sleep', input: { durationMs: 30_000 } },
+      null,
+    );
+
+    expect(secondPersistId).toBe(firstPersistId);
+
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(updateMessageContent).toHaveBeenCalledWith(
+      SESSION,
+      firstPersistId,
+      {
+        toolUseId: 'sleep-1',
+        toolName: 'sleep',
+        input: { durationMs: 30_000 },
       },
     );
   });
@@ -1719,6 +2309,87 @@ describe('background tool_result persistence', () => {
     );
   });
 
+  // PR #11776 review: a plugin engine (Antigravity) keeps a call it has not finished open past
+  // `end_turn` and reports the result between turns. Only collab calls kept their context, so the
+  // late result of an ordinary call (its `git commit`) was dropped and gone after reopening the task.
+  it('keeps a plugin engine call left running at the end of its answer, so its later result is saved', async () => {
+    const meta = { uuid: 'acp-turn' };
+    noteSessionAgentKind(SESSION, 'acp');
+    noteAgentMeta(SESSION, meta);
+    onToolUseEvent(SESSION, { toolUseId: 'commit', toolName: 'git commit', input: {} }, meta);
+    preserveTurnPersistStateForBackground(SESSION);
+    resetTurnPersistState(SESSION);
+
+    const fullResult = onToolResultFullEvent(SESSION, { toolUseId: 'commit', fullText: FULL }, null, 'background');
+    const result = onToolResultEvent(SESSION, { summary: SUMMARY, toolUseIds: ['commit'] }, null, 'background');
+    await flushWrites();
+
+    expect(fullResult).toEqual({ persistId: expect.any(String), content: FULL });
+    expect(result).toEqual(fullResult);
+    expect(createMessage).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({ role: 'tool_result', content: FULL, agentMeta: meta }),
+      broadcastGuard(),
+    );
+  });
+
+  // #13001: ACP `plan` / `plan_update` emits a display-only `update_plan` tool_use with
+  // `runtimeActivity: 'snapshot'` and no matching tool_result. Retaining it in
+  // `backgroundTurnPersistStatesBySession` leaks one snapshot per turn that updates a plan.
+  // Coverage gap: adjacent ACP test only covers a real unfinished tool call (`git commit`).
+  // Minimal failing input: ACP turn emits a snapshot `update_plan` then ends via
+  // `preserveTurnPersistStateForBackground` + `resetTurnPersistState`.
+  // tier: unit (in-memory persist broadcaster).
+  it('does not retain background persist state for display-only snapshot tool_use events', async () => {
+    const meta = { uuid: 'acp-plan-turn' };
+    noteSessionAgentKind(SESSION, 'acp');
+    noteAgentMeta(SESSION, meta);
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'plan:acp-1-plan-1',
+        toolName: 'update_plan',
+        runtimeActivity: 'snapshot',
+        input: { plan: [{ step: 'Done', status: 'completed' }] },
+      },
+      meta,
+    );
+    preserveTurnPersistStateForBackground(SESSION);
+    resetTurnPersistState(SESSION);
+    await flushWrites();
+    vi.clearAllMocks();
+
+    const lateResult = onToolResultEvent(
+      SESSION,
+      { summary: SUMMARY, toolUseIds: ['plan:acp-1-plan-1'] },
+      null,
+      'background',
+    );
+    expect(lateResult).toBeNull();
+    expect(createMessage).not.toHaveBeenCalled();
+  });
+
+  // Same review: a reply a plugin engine writes between turns has no done to commit it. Once its
+  // final segment is committed (sessionEventStreamCore) the whole reply is written as one row.
+  it('saves a plugin engine reply written between turns when its final segment is committed', async () => {
+    noteSessionAgentKind(SESSION, 'acp');
+    onAssistantTextEvent(SESSION, { text: 'The content is ', isFinal: false }, null, 'background');
+    onAssistantTextEvent(
+      SESSION,
+      { text: 'The content is `finished`', isFinal: true, isFullText: true },
+      null,
+      'background',
+    );
+    flushAssistantBlock(SESSION, null);
+    await flushWrites();
+
+    expect(createMessage).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({ role: 'assistant', content: 'The content is `finished`' }),
+      broadcastGuard(),
+    );
+  });
+
   it('retains an in-flight background context beyond four later turns', async () => {
     const oldMeta = { uuid: 'old-in-flight-turn' };
     noteAgentMeta(SESSION, oldMeta);
@@ -2041,6 +2712,29 @@ describe('done orphan:残留 buffer 在 turn 末 flush', () => {
 });
 
 describe('thinking persistence', () => {
+  it('drops interrupted thinking at the turn boundary but keeps finalized blocks pending write', async () => {
+    // 回归：turn 中途死掉的思考块(无 final)若留在快照里,历史视图会把它当 live 行
+    // 追加到时间线末尾,「正在工作…」预览被钉死在早已结束的历史思考上。
+    // 旧实现里 resetTurnPersistState 不碰快照,本用例在修复前返回两条而失败。
+    let finishWrite!: () => void;
+    vi.mocked(createMessage).mockImplementationOnce(() => new Promise((resolve) => {
+      finishWrite = () => resolve({} as Awaited<ReturnType<typeof createMessage>>);
+    }));
+    onThinkingEvent(SESSION, { stage: 'start', blockId: 'dead-thought' }, null);
+    onThinkingEvent(SESSION, { stage: 'delta', blockId: 'dead-thought', text: 'streamed, then the attempt died' }, null);
+    onThinkingEvent(SESSION, { stage: 'final', blockId: 'sealed-thought', text: 'complete thought' }, null);
+    resetTurnPersistState(SESSION);
+    expect(getSessionThinkingSnapshots(SESSION)).toEqual([expect.objectContaining({
+      clientId: 'sealed-thought', content: expect.objectContaining({ text: 'complete thought' }),
+    })]);
+    // Drain before resolving: the queued write must consume its pending mock first,
+    // otherwise the module-level writeChain stalls for every later test.
+    await flushWrites();
+    finishWrite();
+    await flushWrites();
+    expect(getSessionThinkingSnapshots(SESSION)).toEqual([]);
+  });
+
   it('keeps final thinking across terminal resets until the queued write succeeds', async () => {
     let finishWrite!: () => void;
     vi.mocked(createMessage).mockImplementationOnce(() => new Promise((resolve) => {
@@ -2078,6 +2772,35 @@ describe('thinking persistence', () => {
     },
   );
 
+  it('keeps a replacement final marker when an older write settles after history cleanup', async () => {
+    // Greptile P2 回归：releaseSnapshot 闭包持旧快照。若按 blockId 无条件删当前标记,
+    // 旧写收口会误删同 blockId 替代快照的 final 标记 → 随后的 turn 终态误删待写快照,
+    // 写失败时也无法按既有契约保留。修复后标记按捕获的快照身份比对。
+    let finishOld!: () => void;
+    let finishNew!: () => void;
+    vi.mocked(createMessage).mockImplementationOnce(() => new Promise((resolve) => {
+      finishOld = () => resolve({} as Awaited<ReturnType<typeof createMessage>>);
+    }));
+    vi.mocked(createMessage).mockImplementationOnce(() => new Promise((resolve) => {
+      finishNew = () => resolve({} as Awaited<ReturnType<typeof createMessage>>);
+    }));
+    onThinkingEvent(SESSION, { stage: 'final', blockId: 'reused', text: 'old' }, null);
+    await flushWrites(); // 旧写已开跑、挂起
+    clearSessionThinkingSnapshots(SESSION);
+    onThinkingEvent(SESSION, { stage: 'delta', blockId: 'reused', text: 'new' }, null);
+    onThinkingEvent(SESSION, { stage: 'final', blockId: 'reused', text: 'new full' }, null);
+    finishOld(); // 旧写收口 → 旧 release 回调跑,不得碰替代快照的标记
+    await flushWrites();
+    expect(getSessionThinkingSnapshots(SESSION)).toEqual([expect.objectContaining({
+      clientId: 'reused', content: expect.objectContaining({ text: 'new full' }),
+    })]);
+    resetTurnPersistState(SESSION);
+    expect(getSessionThinkingSnapshots(SESSION)).toHaveLength(1);
+    finishNew();
+    await flushWrites();
+    expect(getSessionThinkingSnapshots(SESSION)).toEqual([]);
+  });
+
   it('does not let an old write release a replacement snapshot after history cleanup', async () => {
     let finishWrite!: () => void;
     vi.mocked(createMessage).mockImplementationOnce(() => new Promise((resolve) => {
@@ -2110,7 +2833,9 @@ describe('thinking persistence', () => {
     expect(getSessionThinkingSnapshots(SESSION)).toEqual([]);
   });
 
-  it('uses the final event timestamp instead of delayed write time', async () => {
+  it('anchors the row at the thinking start instead of the delayed write time', async () => {
+    // 块结束时才写入,但排序锚点必须是块的真实起点:按写入时刻排,一个跨过最终回复的
+    // 思考块会落到回复之后,渲染层就为它多折出一段「已工作」。
     const finishedAt = Date.parse('2026-06-20T09:10:00.000Z');
     const delayedWriteTime = Date.parse('2026-06-20T09:10:04.000Z');
     const nowSpy = vi.spyOn(Date, 'now');
@@ -2138,7 +2863,7 @@ describe('thinking persistence', () => {
           isRedacted: false,
           finishedAt,
         },
-        createdAt: finishedAt,
+        createdAt: finishedAt - 7_000,
       }),
       broadcastGuard(),
     );
@@ -3523,6 +4248,57 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
 });
 
 describe('onTurnErrorEvent — terminal error 持久化', () => {
+  it.each([
+    ['immediate', 'turn_no_event_timeout'],
+    ['provider-switch', 'bridge_turn_no_event_timeout'],
+    ['auto-resume', 'turn_no_event_timeout'],
+    ['auto-resume', 'turn-failed'],
+    ['immediate', 'turn-failed'],
+  ])('persists bounded watchdog diagnostics through %s for %s', async (path, reason) => {
+    const data = {
+      message: 'interrupted', reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+      lastEventType: 'status', activeToolCount: 8,
+      activeToolIds: ['call_1', 'sk-syntheticexample', '/private/file', 'x'.repeat(1024), 'call_5', 'call_6'],
+      toolInput: 'private prompt',
+    };
+    const expected = reason === 'turn-failed' ? { message: data.message, reason } : {
+      message: data.message, reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+      lastEventType: 'status', activeToolCount: 8,
+      activeToolIds: ['call_1', '[REDACTED_KEY]', 'call_5'],
+    };
+    if (path === 'auto-resume') {
+      const persist = vi.fn(onTurnErrorEvent);
+      const book = new AutoResumeBookkeeping({
+        persistSuppressedError: persist, markOutcome: vi.fn(),
+        rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+      });
+      book.stashSuppressedError(SESSION, data);
+      data.activeToolIds[0] = 'new turn';
+      book.finalizeSuppressedError(SESSION, { surfaceError: false });
+      expect(persist).toHaveBeenCalledWith(SESSION, expected);
+    } else if (path === 'provider-switch') {
+      const row = captureDeferredTurnError(SESSION, data)!;
+      data.activeToolIds[0] = 'new turn';
+      persistDeferredTurnError(SESSION, row);
+    } else {
+      onTurnErrorEvent(SESSION, data);
+    }
+    await flushWrites();
+    const [, body] = vi.mocked(createMessage).mock.calls[0];
+    expect(body.content).toEqual(expected);
+  });
+
+  it('persists only bounded output-limit usage for later history rendering', async () => {
+    onTurnErrorEvent(SESSION, { message: 'limit', reason: 'output-limit',
+      outputLimit: { outputTokens: 131072, reasoningTokens: 131064, raw: 'discard' } });
+    await flushWrites();
+    const [, bodyArg] = vi.mocked(createMessage).mock.calls[0];
+    expect((bodyArg as { content: unknown }).content).toMatchObject({
+      reason: 'output-limit', outputLimit: { outputTokens: 131072, reasoningTokens: 131064 },
+    });
+    expect((bodyArg as { content: { outputLimit: object } }).content.outputLimit).not.toHaveProperty('raw');
+  });
+
   it('落一条 role=error 行,content 保留 message/reason/sdkError,且绝不广播', async () => {
     const persistId = onTurnErrorEvent(SESSION, {
       message: '任务执行失败（模型未返回错误详情）。',
@@ -3621,11 +4397,13 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(roles).toEqual(['assistant', 'error']);
   });
 
-  it('error 事件自带的 agentMeta 透传给 flush 边界与 error 行(rewind/fork 锚点不丢)', async () => {
+  it.each([undefined, 'native-item'])('error 事件自带的 agentMeta 透传给 flush 边界与 error 行(rewind/fork 锚点不丢, item=%s)', async (agentMessageId) => {
     // 失败轮只有 error 边界携带 SDK uuid 的场景:在飞 assistant 无自带 meta,
     // 会话级兜底也为空 —— 若不透传,assistant 行以 null meta 落库(greptile P1)。
     const boundaryMeta = { uuid: 'uuid-err-boundary', sdkSessionId: 'sdk-1' };
-    onAssistantTextEvent(SESSION, { text: '写到一半…', isFinal: false }, null);
+    // #8005: retaining a native item ID must not suppress the boundary's SDK
+    // metadata fallback. The prior no-ID fixture could not catch that loss.
+    onAssistantTextEvent(SESSION, { text: '写到一半…', isFinal: false, agentMessageId }, null);
     onTurnErrorEvent(SESSION, { message: 'turn 崩了' }, boundaryMeta as never);
 
     await flushWrites();
@@ -3634,7 +4412,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       (c) => c[1] as { role: string; agentMeta?: unknown },
     );
     expect(bodies[0].role).toBe('assistant');
-    expect(bodies[0].agentMeta).toMatchObject({ uuid: 'uuid-err-boundary' });
+    expect(bodies[0].agentMeta).toEqual({ ...boundaryMeta, ...(agentMessageId ? { agentMessageId } : {}) });
     expect(bodies[1].role).toBe('error');
     expect(bodies[1].agentMeta).toMatchObject({ uuid: 'uuid-err-boundary' });
   });
@@ -4183,6 +4961,19 @@ describe('媒体 echo 兜底:flushOrphanToolResults 从 fallback 池认领', () 
 });
 
 describe('ask_user persist first-write-wins', () => {
+  // Regression: withdrawal survives reload without being presented as an answer.
+  // Entry: production interaction writer; tier: unit.
+  it('persists a withdrawal reason with the existing cancelled status', async () => {
+    const request = { kind: 'ask_user_question', requestId: 'obsolete-question', questions: [{ question: 'Logged in?' }] };
+    const persistId = onInteractionMessage(SESSION, request);
+    onInteractionResolved(SESSION, persistId, 'ask_user_question', request,
+      { dismissed: true, withdrawalReason: '已从日志确认' });
+    await flushWrites();
+    expect(updateMessageContent).toHaveBeenCalledWith(SESSION, persistId,
+      expect.objectContaining({ status: 'cancelled', withdrawalReason: '已从日志确认', answers: {} }),
+      { text: '', acceptedAt: expect.any(Number) });
+  });
+
   it.each([
     [{ ' Scope? ': ' only inspect ' }, 'Clarifications:\n- Scope? → only inspect'],
     [{ ' ': ' only inspect ' }, 'Clarifications:\n- only inspect'],
@@ -4224,6 +5015,87 @@ describe('ask_user persist first-write-wins', () => {
     });
   });
 
+  it('persists sanitized image refs on answered ask_user rows and omits raw paths/base64', async () => {
+    const blobUrl = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const request = { kind: 'ask_user_question', requestId: 'ask-with-images', questions: [{ question: 'Pick one?' }] };
+    const persistId = onInteractionMessage(SESSION, request);
+    onInteractionResolved(SESSION, persistId, 'ask_user_question', request, {
+      answers: {},
+      attachments: [
+        {
+          id: 'img-1',
+          name: 'shot.png',
+          originalName: 'shot.png',
+          path: '/Users/alice/secret/shot.png',
+          ext: '.png',
+          size: 42,
+          category: 'image',
+          mimeType: 'image/png',
+          url: blobUrl,
+          base64: 'SHOULD_NOT_PERSIST',
+        },
+        {
+          id: 'img-inline',
+          name: 'fallback.png',
+          path: 'clipboard://1',
+          ext: '.png',
+          size: 12,
+          category: 'image',
+          mimeType: 'image/png',
+          base64: 'INLINE_ONLY',
+        },
+      ],
+    });
+    await flushWrites();
+    expect(updateMessageContent).toHaveBeenCalledWith(
+      SESSION,
+      persistId,
+      expect.objectContaining({
+        requestId: 'ask-with-images',
+        status: 'answered',
+        answers: {},
+        images: [{ url: blobUrl, mimeType: 'image/png', originalName: 'shot.png' }],
+      }),
+      { text: '', acceptedAt: expect.any(Number) },
+    );
+
+    // Caller-supplied decision.images without validated attachments must never be persisted.
+    const spoofedRequest = { kind: 'ask_user_question', requestId: 'ask-spoofed-images', questions: [{ question: 'Spoof?' }] };
+    const spoofedPersistId = onInteractionMessage(SESSION, spoofedRequest);
+    onInteractionResolved(SESSION, spoofedPersistId, 'ask_user_question', spoofedRequest, {
+      answers: { 'Spoof?': 'Yes' },
+      images: [{ url: blobUrl, mimeType: 'image/png', originalName: 'spoof.png' }],
+    });
+    await flushWrites();
+    const spoofedCall = vi.mocked(updateMessageContent).mock.calls.find(([, id]) => id === spoofedPersistId);
+    expect(spoofedCall?.[2]).not.toHaveProperty('images');
+  });
+
+  // Unit regression (top-level ask_user must not inherit subagent parentUuid):
+  // Root cause: onInteractionMessage spread lastAgentMetaBySession verbatim; if the preceding
+  // event came from a subagent, its parentUuid caused subagent grouping to hide the Q/A card.
+  // Minimal failing input: a subagent tool_use with parentUuid followed by onInteractionMessage.
+  it('strips subagent parentUuid and parentToolUseId from top-level ask_user metadata', async () => {
+    noteAgentMeta(SESSION, {
+      parentUuid: 'toolu_parent_agent',
+      parentToolUseId: 'toolu_parent_agent',
+      model: 'claude-sonnet-4-6',
+    } as never);
+    const persistId = onInteractionMessage(SESSION, {
+      kind: 'ask_user_question',
+      requestId: 'ask-after-subagent',
+      questions: [{ question: '照此开工？' }],
+    });
+    await flushWrites();
+    const askCall = vi.mocked(createMessage).mock.calls.find(
+      (call) => call[1]?.clientId === persistId && call[1]?.role === 'ask_user',
+    );
+    expect(askCall).toBeDefined();
+    expect(askCall?.[1]?.agentMeta).not.toHaveProperty('parentUuid');
+    expect(askCall?.[1]?.agentMeta).not.toHaveProperty('parentToolUseId');
+    expect(askCall?.[1]?.agentMeta).toMatchObject({ model: 'claude-sonnet-4-6' });
+  });
+
   it('ignores a later cancelled write after the winner already answered', async () => {
     const persistId = onInteractionMessage(SESSION, {
       kind: 'ask_user_question',
@@ -4254,6 +5126,30 @@ describe('ask_user persist first-write-wins', () => {
         answers: { 'Pick one': 'Keep going' },
       }),
       { text: 'Clarifications:\n- Pick one → Keep going', acceptedAt: expect.any(Number) },
+    );
+  });
+
+  it('stamps Host pending marker on created interaction rows and forwards replyClientId on answered async cards', async () => {
+    const request = { kind: 'ask_user_question', requestId: 'ask-async-pair', questions: [{ question: 'DB?' }] };
+    const persistId = onInteractionMessage(SESSION, request);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledWith(
+      SESSION,
+      expect.objectContaining({
+        clientId: persistId,
+        role: 'ask_user',
+        agentMeta: expect.objectContaining({ autoReviewUserText: { kind: 'pending' } }),
+      }),
+      expect.anything(),
+    );
+    const replyClientId = 'question-reply:answered:ask-async-pair:deadbeef';
+    onInteractionResolved(SESSION, persistId, 'ask_user_question', request, { answers: { 'DB?': 'prod' } }, replyClientId);
+    await flushWrites();
+    expect(updateMessageContent).toHaveBeenCalledWith(
+      SESSION,
+      persistId,
+      expect.objectContaining({ status: 'answered', answers: { 'DB?': 'prod' } }),
+      { text: 'Clarifications:\n- DB? → prod', acceptedAt: expect.any(Number), replyClientId },
     );
   });
 });
@@ -4441,4 +5337,49 @@ it('does not publish a pending media import after its owner is superseded', asyn
   await pending;
   await drainPersistQueue();
   expect(updateMessageContent).not.toHaveBeenCalled();
+});
+
+// Regression: closing an ask_user card with empty {} answers persisted status='answered'
+// instead of 'cancelled', hiding unanswered questions as answered in history.
+// Entry: onInteractionMessage + onInteractionResolved; tier: unit.
+it('persists empty ask_user closes as cancelled and saves skippedKeys and answeredBy on answered rows', async () => {
+  const emptyReq = {
+    kind: 'ask_user_question' as const,
+    requestId: 'ask-empty',
+    questions: [{ question: 'Pick?' }],
+  };
+  const emptyId = onInteractionMessage(SESSION, emptyReq);
+  expect(emptyId).toBeTruthy();
+  onInteractionResolved(SESSION, emptyId, 'ask_user_question', emptyReq, {
+    answers: {},
+  });
+  const collabReq = {
+    kind: 'ask_user_question' as const,
+    requestId: 'ask-collab',
+    questions: [{ question: 'Q1?' }, { question: 'Q2?' }],
+  };
+  const collabId = onInteractionMessage(SESSION, collabReq);
+  expect(collabId).toBeTruthy();
+  onInteractionResolved(SESSION, collabId, 'ask_user_question', collabReq, {
+    answers: { 'Q1?': 'A', 'Q2?': '' },
+    skippedKeys: ['Q2?'],
+    answeredBy: { kind: 'shared_member', displayName: 'Fico', memberId: 'm2' },
+  });
+  await drainPersistQueue();
+
+  const updates = vi.mocked(updateMessageContent).mock.calls;
+  const rawEmpty = updates.find(([, id]) => id === emptyId)?.[2];
+  const emptyPayload = (typeof rawEmpty === 'string' ? JSON.parse(rawEmpty) : rawEmpty) as Record<string, unknown>;
+  expect(emptyPayload.status).toBe('cancelled');
+  expect(emptyPayload.answers).toEqual({});
+
+  const rawCollab = updates.find(([, id]) => id === collabId)?.[2];
+  const collabPayload = (typeof rawCollab === 'string' ? JSON.parse(rawCollab) : rawCollab) as Record<string, unknown>;
+  expect(collabPayload.status).toBe('answered');
+  expect(collabPayload.skippedKeys).toEqual(['Q2?']);
+  expect(collabPayload.answeredBy).toEqual({
+    kind: 'shared_member',
+    displayName: 'Fico',
+    memberId: 'm2',
+  });
 });

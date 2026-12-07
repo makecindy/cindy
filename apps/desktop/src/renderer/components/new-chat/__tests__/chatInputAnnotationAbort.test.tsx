@@ -5,24 +5,35 @@
  * 附件与矢量笔迹原样回到输入框,用户可直接重试。脚手架与 chatInputModelLoading
  * 相同:外部宿主服务全部惰性,编辑器、输入框状态与发送派发真实运行。
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
+import * as cindyImport from '@/cindy-brain/importCindyFile';
+import { toast } from '@/lib/toast';
 import type { ComponentProps, ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { ChatInput } from '../ChatInput';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import type { SlashCommandPalette } from '../SlashCommandPalette';
+import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
+import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
+import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import type { AtMentionPanel } from '../AtMentionPanel';
 import type { scanAtResources } from '@/lib/atResourceService';
 import type { ExtraDirsButton } from '../ExtraDirsButton';
 import type { PermissionSelector } from '../PermissionSelector';
 import type { ModelSelector } from '../ModelSelector';
-import type { UseVoiceInputResult } from '@/voice-input/useVoiceInput';
+import type { UseVoiceInputOptions, UseVoiceInputResult } from '@/voice-input/useVoiceInput';
 import { useAttachments } from '@/hooks/useAttachments';
+import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
 import { makerChatStore } from '@/lib/makerChatStore';
+import type { AgentInputProjection, AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import {
   __testing as promptRecommendations,
   beginPromptRecommendationPrediction,
@@ -38,17 +49,31 @@ const h = vi.hoisted(() => ({ t: (key: string) => key, confirm: vi.fn(), editor:
   atPanel: null as ComponentProps<typeof AtMentionPanel> | null,
   documentChanged: vi.fn(),
   voiceState: null as UseVoiceInputResult['state'] | null,
+  onSamples: undefined as UseVoiceInputOptions['onSamples'],
   draftText: '',
   draftSource: null as UseVoiceInputResult['draftSource'],
   draftRange: null as UseVoiceInputResult['draftRange'],
   cancel: vi.fn().mockResolvedValue(undefined),
   prepare: vi.fn(),
+  micGranted: true,
   realModelSelector: false,
   listAgentSkills: vi.fn(),
   localProviders: [] as ProviderView[],
   uploadChatFolder: vi.fn(),
+  cacheImageFromBuffer: vi.fn(),
+  atPanelStandin: false,
+  realSlashPalette: false,
+  desktopCommands: [] as ComponentProps<typeof SlashCommandPalette>['commands'],
+  botProfiles: [] as Array<{ id: string; name: string; status: string; enabled?: boolean; hiddenAt?: number; description?: string }>,
+  cloud: { enabled: false, selfDeviceId: 'local', humanActorId: null, actors: [], demotedBotIds: [] } as CompanionCloudSnapshot,
 }));
 
+vi.mock('@/features/bots/botStore', async original => ({
+  ...await original<typeof import('@/features/bots/botStore')>(), useBotProfiles: () => h.botProfiles,
+}));
+vi.mock('@/features/bots/companionCloudStore', async original => ({
+  ...await original<typeof import('@/features/bots/companionCloudStore')>(), useCompanionCloud: () => h.cloud,
+}));
 vi.mock('react-i18next', async (original) => ({ ...await original<typeof import('react-i18next')>(), useTranslation: () => ({ t: h.t }) }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('@/components/ui/confirm-dialog-provider', async (original) => ({ ...await original<typeof import('@/components/ui/confirm-dialog-provider')>(), useConfirmDialog: () => ({ confirm: h.confirm }) }));
@@ -85,18 +110,42 @@ vi.mock('../ExtraDirsButton', () => ({ ExtraDirsButton: ({ open, onOpenChange, p
 vi.mock('../PermissionSelector', () => ({ PermissionSelector: ({ disabled }: ComponentProps<typeof PermissionSelector>) => <button data-testid="permission-selector" disabled={disabled} /> }));
 vi.mock('../NewGoalDialog', () => ({ NewGoalDialog: () => null }));
 vi.mock('../FolderPickerPopover', () => ({ FolderPickerPopover: () => null, addRecentFolder: vi.fn() }));
-vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: (props: ComponentProps<typeof AtMentionPanel>) => { h.atPanel = props; return null; } }));
+vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: (props: ComponentProps<typeof AtMentionPanel>) => {
+  h.atPanel = props;
+  // 焦点归还需要真实 DOM:焦点测试用与真实面板同契约的最小替身(面板根标记 + 搜索框)。
+  return h.atPanelStandin ? (
+    <div data-composer-suggestion-panel="">
+      <input data-composer-suggestion-search="" aria-label="newChat.atMention.typeToSearchFiles" />
+    </div>
+  ) : null;
+} }));
 vi.mock('@/lib/atResourceService', async (original) => ({ ...await original<typeof import('@/lib/atResourceService')>(), scanAtResources: h.scan }));
-vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ query }: { query: string }) => <div data-testid="test-slash-palette" data-query={query} /> }));
+vi.mock('../SlashCommandPalette', async (original) => {
+  const real = await original<typeof import('../SlashCommandPalette')>();
+  return { SlashCommandPalette: (props: ComponentProps<typeof SlashCommandPalette>) =>
+    h.realSlashPalette ? <real.SlashCommandPalette {...props} /> :
+      <div data-testid="test-slash-palette" data-query={props.query}
+        data-commands={props.commands.map(command => command.name).join(',')} /> };
+});
 vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHintLayer: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/voice-input/VoiceInputStatusNotice', () => ({ VoiceInputStatusNotice: () => null }));
-vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null) => {
+vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null, _disabled: boolean, _messages: unknown, options: UseVoiceInputOptions) => {
+  h.onSamples = options?.onSamples;
   // Attach before ChatInput's first hydration effect so an empty-document
   // replacement on initial mount cannot hide from the regression assertion.
   if (editor && editor !== h.editor) editor.on('transaction', ({ transaction }) => { if (transaction.docChanged) h.documentChanged(); });
   h.editor = editor;
   const state = h.voiceState ?? (h.listening ? 'listening' : 'idle');
-  return { state, prepare: h.prepare, getState: () => h.voiceState ?? (h.listening ? 'listening' : 'idle'), isListening: state === 'listening', isBusy: state === 'listening' || state === 'submitting' || state === 'refining', draftText: h.draftText, draftSource: h.draftSource, draftRange: h.draftRange, start: () => { h.listening = true; return true; }, stop: h.stop, cancel: h.cancel };
+  return {
+    state, prepare: h.prepare, stop: h.stop, cancel: h.cancel,
+    getState: () => h.voiceState ?? (h.listening ? 'listening' : 'idle'),
+    getLastSubmittedText: () => '',
+    getLastRefinement: () => null,
+    isListening: state === 'listening',
+    isBusy: state === 'listening' || state === 'submitting' || state === 'refining',
+    draftText: h.draftText, draftSource: h.draftSource, draftRange: h.draftRange,
+    start: () => { h.listening = true; return true; },
+  };
 } }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, providerOrder: [], loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({ useDeviceProviders: () => ({ providers: [], loading: false, unsupported: false }) }));
@@ -104,17 +153,25 @@ vi.mock('@/hooks/useConnectedSource', () => ({ useConnectedSource: () => ({ hasC
 vi.mock('@/hooks/useAvailableAgents', () => ({ useAvailableAgents: () => ({ agents: [], loading: false }) }));
 vi.mock('@/hooks/useAgentCapabilities', async (original) => ({ ...await original<typeof import('@/hooks/useAgentCapabilities')>(), useAgentCapabilities: () => ({ capabilities: null, loading: false }) }));
 
+const redeemDrag = vi.fn();
+const localEnqueue = vi.fn();
 const noOp = () => {};
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const api: any = new Proxy({}, { get: (_obj, key) => {
+  if (key === 'takePendingInstall') return async () => ({ filePath: null });
+  if (key === 'enqueue') return localEnqueue;
+  if (key === 'redeemComposerAttachmentDrag') return redeemDrag;
   if (key === 'setModel') return h.setModel;
   if (key === 'uploadChatFolder') return h.uploadChatFolder;
-  if (key === 'getFilePath') return () => '/controller/docs';
+  if (key === 'cacheImageFromBuffer') return h.cacheImageFromBuffer;
+  if (key === 'getFilePath') return (file: File) => file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
   if (key === 'listAgentSkills') return h.listAgentSkills;
-  if (key === 'listAgentCommands' || key === 'listDesktopCommands') return async () => ({ success: true, commands: [] });
+  if (key === 'listDesktopCommands') return async () => ({ success: true, commands: h.desktopCommands });
+  if (key === 'listAgentCommands') return async () => ({ success: true, commands: [] });
   if (key === 'listSync') return () => ({ ghosts: [] });
   if (key === 'getDataSnapshot') return () => { throw new Error('test bridge unavailable'); };
   if (key === 'setGlobalShortcut') return () => Promise.resolve({ ok: true });
+  if (key === 'getMicrophonePermissionCached') return () => ({ ok: h.micGranted, status: h.micGranted ? 'granted' : 'not-determined' });
   if (key === 'platform') return 'darwin';
   if (key === 'modelAccess') return undefined;
   if (key === 'then') return undefined;
@@ -137,8 +194,13 @@ const annotatedImage: AttachedFile = {
 
 beforeEach(() => {
   h.uploadChatFolder.mockReset();
+  h.cacheImageFromBuffer.mockReset().mockResolvedValue(undefined);
   h.listAgentSkills.mockReset().mockResolvedValue({ success: true, skills: [] });
   h.localProviders = [];
+  h.realSlashPalette = false;
+  h.desktopCommands = [];
+  h.botProfiles = [{ id: 'rosa', name: 'SyntheticRosa', status: 'active', description: 'Writing buddy' }];
+  h.cloud = { enabled: false, selfDeviceId: 'local', humanActorId: null, actors: [], demotedBotIds: [] };
   h.editor = null;
   h.documentChanged.mockClear();
   h.listening = false;
@@ -148,6 +210,7 @@ beforeEach(() => {
   h.draftRange = null;
   h.stop.mockClear();
   h.prepare.mockClear();
+  h.micGranted = true;
   h.realModelSelector = false;
   h.cancel.mockReset().mockResolvedValue(undefined);
   h.atPanel = null;
@@ -155,9 +218,21 @@ beforeEach(() => {
   window.electronAPI = api;
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 });
-afterEach(() => { cleanup(); clearDraft('composer-regression'); h.remoteProviders = []; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => {
+  cleanup();
+  clearDraft('composer-regression');
+  clearDraft('dictation-destination');
+  h.remoteProviders = [];
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
-function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}) {
+function TaskComposer(props: ComponentProps<typeof ChatInput>) {
+  const botMentions = useTaskBotMentions(props.deviceLinkDeviceId, props.remoteHostId, props.botMentions);
+  return <ChatInput {...props} botMentions={botMentions} />;
+}
+
+function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, taskRoster = false) {
   const attachmentState: ComponentProps<typeof ChatInput>['attachmentState'] = {
     attachments: [], hasAttachments: false, addFiles: vi.fn(), addClipboardImage: vi.fn(),
     rejections: [], dismissRejection: noOp, clearRejections: noOp, addFolderPath: noOp,
@@ -169,9 +244,302 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}) {
     attachmentState,
     hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
     onSend: vi.fn().mockResolvedValue(true), ...extra };
-  const view = render(<ChatInput {...props} />);
+  const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />);
   return { ...view, props };
 }
+
+it('reports a leading slash when pasted over selected draft text', async () => {
+  supplyRangeGeometry();
+  const onComposerTyping = vi.fn();
+  renderComposer({ onComposerTyping });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>draft</p>');
+    h.editor!.commands.selectAll();
+  });
+  onComposerTyping.mockClear();
+  fireEvent.paste(h.editor!.view.dom, { clipboardData: {
+    items: [], getData: (format: string) => format === 'text/plain' ? '/help' : '',
+  } });
+  expect(onComposerTyping).toHaveBeenCalledWith(true);
+  expect(h.editor!.getText()).toBe('/help');
+});
+
+// Unit: exercise the real editor, send dispatch and queue serialization.
+// Users can send arbitrarily many task links without hitting a send-time cap:
+// plain session links keep only their URL/session ID (no eager history dump),
+// while raw un-inlined `?message=` links cap side-channel anchor hydration at 8
+// so older wire limits never reject the send.
+it('sends arbitrarily many task links without warning and caps raw message-anchor hydration at 8', async () => {
+  const sessionId = 'synthetic-reference-composer';
+  const sessionLinks = Array.from({ length: 10 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const anchorLinks = Array.from(
+    { length: 10 },
+    (_, index) => `cindy://session/synthetic-${index}?message=anchor-${index}`,
+  );
+  h.localProviders = [sshProvider('openai', [sshModel('gpt-6.2-sol')], 'codex')];
+  const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+  localEnqueue.mockReset().mockImplementation(async (id: string, item: AgentInputQueuedMessage): Promise<AgentInputProjection> => {
+    if ((item.sessionRefs?.length ?? 0) > 8) {
+      throw new Error('[INVALID_PARAMS] sessionRefs must contain at most 8 items');
+    }
+    return {
+      sessionId: id,
+      pendingQueue: [item],
+      steeringQueueClientIds: [],
+      queuePaused: false,
+      queueExpanded: false,
+      queueInteractionLocks: [],
+      queueEditLocks: [],
+      queueAbortPending: false,
+      error: null,
+      recovery: null,
+      errorRetryText: null,
+      credentialSwitchWait: null,
+    };
+  });
+  makerChatStore.setSessionRuntime(sessionId, { agentKind: 'codex', sessionProviderId: 'openai', autoTitleDisabled: true });
+  renderComposer({
+    sessionId,
+    runtimeAgentKind: 'codex',
+    vendorKey: 'codex',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'gpt-6.2-sol',
+    initialProviderId: 'openai',
+    onSend: (text, model, effort, permission, files, mentions) =>
+      makerChatStore.sendMessage(sessionId, text, model, effort, permission, '/synthetic-workspace', files, mentions),
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const enter = async (text: string) => {
+    await act(async () => { h.editor!.commands.setContent(`<p>${text}</p>`); });
+  };
+  const send = async () => {
+    const button = screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    await act(async () => { fireEvent.click(button); });
+  };
+
+  // Plain session links (>8): accepted without error and do not trigger eager history injection.
+  const manySessionLinks = sessionLinks.join(' ');
+  await enter(manySessionLinks);
+  await send();
+  expect(localEnqueue).toHaveBeenCalledTimes(1);
+  const queuedSessions = localEnqueue.mock.calls[0][1] as AgentInputQueuedMessage;
+  expect(queuedSessions.text).toBe(manySessionLinks);
+  expect(queuedSessions.sessionRefs).toBeUndefined();
+  expect(h.editor!.getText()).toBe('');
+
+  // Raw message-anchor links (>8): accepted without error, text preserved intact, side channel capped at 8.
+  const manyAnchorLinks = anchorLinks.join(' ');
+  await enter(manyAnchorLinks);
+  await send();
+  expect(localEnqueue).toHaveBeenCalledTimes(2);
+  const queuedAnchors = localEnqueue.mock.calls[1][1] as AgentInputQueuedMessage;
+  expect(queuedAnchors.text).toBe(manyAnchorLinks);
+  expect(queuedAnchors.sessionRefs).toEqual(
+    Array.from({ length: 8 }, (_, index) => ({
+      sessionId: `synthetic-${index}`,
+      messageClientId: `anchor-${index}`,
+    })),
+  );
+  expect(h.editor!.getText()).toBe('');
+
+  await enter('Ordinary message');
+  await send();
+  expect(localEnqueue).toHaveBeenCalledTimes(3);
+  expect(localEnqueue.mock.calls[2][1]).toMatchObject({ text: 'Ordinary message' });
+  expect(localEnqueue.mock.calls[2][1].sessionRefs).toBeUndefined();
+  expect(error).not.toHaveBeenCalled();
+  makerChatStore.purgeSession(sessionId);
+});
+
+it.each(['new task', 'queue edit'])('allows more than 8 task links in %s without blocking submission', async (entry) => {
+  const editing = entry === 'queue edit';
+  const submit = vi.fn().mockResolvedValue(true);
+  const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+  h.localProviders = [sshProvider('openai', [sshModel('gpt-6.2-sol')], 'codex')];
+  renderComposer({
+    runtimeAgentKind: 'codex',
+    vendorKey: 'codex',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'gpt-6.2-sol',
+    initialProviderId: 'openai',
+    ...(editing ? { sessionId: 'synthetic-queue-editor', queueEditingClientId: 'queued-message', onQueueEditSubmit: submit } : { onSend: submit }),
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const links = Array.from({ length: 10 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const buttonName = editing ? 'newChat.pendingQueue.editSaveAria' : 'newChat.sendButton.send';
+  await act(async () => { h.editor!.commands.setContent(`<p>${links.join(' ')}</p>`); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: buttonName })); });
+  expect(error).not.toHaveBeenCalled();
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+// Unit: the editor and outer file handlers share the same drop event. A reserved
+// MIME mixed with plain text must never insert text or fall through to addFiles.
+it('consumes a composer drag ticket before the editor and reports a rejected ticket', async () => {
+  const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+  redeemDrag.mockRejectedValueOnce(new Error('MCP_APP_COMPOSER_DRAG_INVALID'));
+  const view = renderComposer({ sessionId: 'composer-regression' });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const mime = 'application/x-cindy-composer-attachment-v1';
+  const ticket = 'ab'.repeat(24);
+  fireEvent.drop(h.editor!.view.dom, { dataTransfer: {
+    types: [mime, 'text/plain'], items: [], files: [],
+    getData: (type: string) => type === mime ? ticket : 'fallback',
+  } });
+  expect(redeemDrag).toHaveBeenCalledWith({ sessionId: 'composer-regression', ticket });
+  await waitFor(() => expect(error).toHaveBeenCalledWith('mcpApps.composerDragFailed'));
+  expect(h.editor!.getText()).not.toContain('fallback');
+  expect(view.props.attachmentState.addFiles).not.toHaveBeenCalled();
+});
+
+// Integration of the window capture listener with the local composer. Its package
+// handler runs before ChatInput, so a mixed drag used to select the wrong action.
+it('keeps package, file, mention and task-link drops separate from card resources', async () => {
+  supplyRangeGeometry();
+  const open = vi.spyOn(cindyImport, 'importCindyFile').mockResolvedValue(undefined);
+  redeemDrag.mockReset().mockResolvedValue(undefined);
+  render(<GlobalDropImportListener onOpenShareImport={vi.fn()} />);
+  const view = renderComposer({ sessionId: 'composer-regression' });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const target = h.editor!.view.dom.closest('[data-split-group-composer-drop-target]')!;
+  const file = new File(['test'], 'pack.cindy');
+  const drop = (values: Record<string, string>, files: File[] = []) => fireEvent.drop(target, { dataTransfer: {
+    types: [...Object.keys(values), ...(files.length ? ['Files'] : [])],
+    items: files.map(() => ({ kind: 'file' })), files, getData: (type: string) => values[type] ?? '',
+  } });
+  drop({ 'application/x-cindy-composer-attachment-v1': 'ab'.repeat(24) }, [file]);
+  expect(redeemDrag).toHaveBeenCalledOnce();
+  expect(open).not.toHaveBeenCalled();
+  drop({}, [file]);
+  expect(open).toHaveBeenCalledOnce();
+  const local = new File(['x'], 'note.txt');
+  drop({}, [local]);
+  expect(view.props.attachmentState.addFiles).toHaveBeenCalledWith([local]);
+  drop({ 'application/x-xdmaker-composer-mention': JSON.stringify({ type: 'file', relPath: 'a.md', name: 'a.md' }) });
+  await waitFor(() => expect(target.querySelector('[data-kind="file"]')?.getAttribute('data-path')).toBe('a.md'));
+  drop({ 'application/x-cindy-session-link': 'xdt-maker://session/ee59672a-5591-48a7-a44d-aa97e3808c64' });
+  await waitFor(() => expect(target.querySelector('[data-kind="session"]')).not.toBeNull());
+  expect(redeemDrag).toHaveBeenCalledTimes(1);
+});
+
+// Unit, project-settings.md: the panel-only tests cannot catch the project
+// shortcut replacing the task picker when a local task supports both.
+it('offers the task directory picker just before project settings in the + menu', async () => {
+  const openSettings = vi.fn();
+  renderComposer({ writableGrantScope: 'composer-regression', onWritableDirsChange: vi.fn(),
+    onOpenProjectSettings: openSettings });
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  await waitFor(() => expect(h.atPanel?.embedded).toBe(true));
+  expect(h.atPanel!.entries.slice(-2)).toMatchObject([
+    { kind: 'action', action: { label: 'extraDirs.add', opensPanelPage: true } },
+    { kind: 'action', action: { label: 'projectSettings.title' } },
+  ]);
+  await act(async () => h.atPanel!.onSelect(h.atPanel!.entries.at(-1)!));
+  expect(openSettings).toHaveBeenCalledOnce();
+});
+
+// #8941 / #10257 mentions subscope. Unit: the shared production roster hook and
+// real ChatInput/Tiptap must offer a buddy beside its same-name task through both
+// @ and +, then serialize the selected stable bot ID. Existing serializer tests
+// do not exercise roster assembly. Minimal input: one active local buddy and one
+// scanned task with the same name; host APIs/panel DOM remain test substitutes.
+it.each([
+  { entry: '@', sessionId: 'ordinary-task' }, { entry: '+', sessionId: 'ordinary-task' },
+  { entry: '@', sessionId: undefined }, { entry: '+', sessionId: undefined },
+])('offers distinct buddy/task choices in $entry with session $sessionId', async ({ entry, sessionId }) => {
+  h.localProviders = [sshProvider('roster-provider', [sshModel('roster-model')], 'claude-code')];
+  h.scan.mockResolvedValue({ success: true, items: [{ type: 'session', name: 'SyntheticRosa',
+    relPath: 'cindy://sessions/rosa-task', _nameLower: 'syntheticrosa', _relPathLower: 'cindy://sessions/rosa-task' }], truncated: false });
+  supplyRangeGeometry();
+  const onSend = vi.fn<ComponentProps<typeof ChatInput>['onSend']>().mockResolvedValue(true);
+  renderComposer({ sessionId, runtimeAgentKind: 'claude-code', vendorKey: 'cc',
+    initialWorkingDir: '/synthetic-workspace', initialModel: 'roster-model',
+    initialProviderId: 'roster-provider', onSend }, true);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  if (entry === '@') {
+    await act(async () => {
+      h.editor!.commands.setContent('<p>@</p>');
+      h.editor!.commands.setTextSelection(2);
+      h.editor!.commands.insertContent('SyntheticRosa');
+    });
+  } else {
+    fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+    await waitFor(() => expect(h.atPanel?.embedded).toBe(true));
+    await act(async () => h.atPanel!.onSearchChange?.('SyntheticRosa'));
+  }
+  await waitFor(() => expect(h.atPanel?.entries.some(e => e.kind === 'resource' && e.item.type === 'session')).toBe(true));
+  const buddy = h.atPanel!.entries.find(e => e.kind === 'resource' && e.item.type === 'bot');
+  expect(buddy).toMatchObject({ kind: 'resource', item: { type: 'bot', name: 'SyntheticRosa' } });
+  await act(async () => h.atPanel!.onSelect(buddy!));
+  expect(h.editor!.getJSON().content?.[0]?.content).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: 'mentionChip', attrs: expect.objectContaining({ kind: 'bot', path: 'rosa' }) }),
+  ]));
+  const send = screen.getByRole('button', { name: 'newChat.sendButton.send' });
+  await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+  await act(async () => fireEvent.click(send));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0]?.[6]?.agentReferences).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'bot', botId: 'rosa', href: 'cindy://bot/rosa' }),
+  ]));
+});
+
+it('keeps task roster ownership, explicit empty lists and live cloud/profile changes', () => {
+  type Options = Parameters<typeof useTaskBotMentions>;
+  const view = renderHook((args: Options) => useTaskBotMentions(...args), { initialProps: [null, null] as Options });
+  expect(view.result.current).toEqual([{ id: 'rosa', name: 'SyntheticRosa', description: 'Writing buddy' }]);
+  for (const args of [[undefined, null], ['remote-device', null], [null, 'ssh-host']] as Options[]) {
+    view.rerender(args);
+    expect(view.result.current).toBeUndefined();
+  }
+  const explicit = [{ id: 'remote-buddy', name: 'Explicit buddy' }];
+  for (const deviceId of [null, undefined, 'remote-device']) {
+    view.rerender([deviceId, null, explicit]);
+    expect(view.result.current).toBe(explicit);
+    const empty: typeof explicit = [];
+    view.rerender([deviceId, null, empty]);
+    expect(view.result.current).toBe(empty);
+  }
+  h.botProfiles = [
+    { id: 'rosa', name: 'RenamedRosa', status: 'active', hiddenAt: 1 },
+    { id: 'paused', name: 'Paused', status: 'paused' },
+    { id: 'disabled', name: 'Disabled', status: 'active', enabled: false },
+    { id: 'demoted', name: 'Old copy', status: 'active' },
+    { id: 'elsewhere', name: 'Remote home', status: 'active' },
+  ];
+  h.cloud = { ...h.cloud, enabled: true, demotedBotIds: ['demoted'], actors: [
+    { id: 'actor', externalId: 'elsewhere', name: 'Remote home', avatar: null, homeDeviceId: 'other', homeDevice: null },
+  ] };
+  view.rerender([null, null]);
+  expect(view.result.current).toEqual([{ id: 'rosa', name: 'RenamedRosa' }]);
+  h.cloud = { ...h.cloud, enabled: false };
+  view.rerender([null, null]);
+  expect(view.result.current?.map(bot => bot.id)).toEqual(['rosa', 'elsewhere']);
+  h.botProfiles = []; // The owner-scoped store clears before a new account loads.
+  view.rerender([null, null]);
+  expect(view.result.current).toEqual([]);
+});
+
+// Unit regression: existing-task hydration used to scan default Claude/global
+// before the real Codex project arrived. Exercise the actual mounted composer,
+// not just the command loader, and preserve the new-dialogue global roster.
+it('waits for task identity and loads its authoritative project only once', async () => {
+  const view = renderComposer({ sessionId: 'skill-hydration', runtimeAgentKind: null,
+    vendorKey: 'cc', initialWorkingDir: undefined });
+  await act(async () => {});
+  expect(h.listAgentSkills).not.toHaveBeenCalled();
+  view.rerender(<ChatInput {...view.props} runtimeAgentKind="codex" vendorKey="codex"
+    initialWorkingDir="/fixture/real-project" />);
+  await waitFor(() => expect(h.listAgentSkills).toHaveBeenCalledTimes(1));
+  expect(h.listAgentSkills).toHaveBeenLastCalledWith('codex', {
+    sessionId: 'skill-hydration', workingDir: '/fixture/real-project',
+  });
+  view.unmount();
+  h.listAgentSkills.mockClear();
+  renderComposer();
+  await waitFor(() => expect(h.listAgentSkills).toHaveBeenCalledTimes(1));
+});
 
 function supplyRangeGeometry() {
   // jsdom has no layout. Keep real ranges/selections while ProseMirror focuses.
@@ -198,6 +566,93 @@ it('does not replace the empty editor after an external empty-draft notification
   }));
   expect(changed).not.toHaveBeenCalled();
   expect(h.editor!.state.selection.from).toBe(1);
+});
+
+// Unit: the MCP receipt can reach the real editor before its debounced keystroke
+// save. A stored-text assertion alone missed the visible rollback.
+it('keeps freshly typed text when a card immediately adds a composer attachment', async () => {
+  const sessionId = 'composer-regression';
+  saveDraft(sessionId, { text: plainTextToTiptapDoc('old'), attachments: [] });
+  renderComposer();
+  await waitFor(() => expect(h.editor?.getText()).toBe('old'));
+  vi.useFakeTimers();
+  try {
+    act(() => { h.editor!.commands.setContent('<p>fresh input</p>'); });
+    expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('old'));
+    act(() => appendMcpAppComposerAttachment(sessionId, {
+      id: 'receipt', name: 'sample.txt', ext: '.txt', path: '/cache/sample.txt',
+      size: 1, category: 'text', mimeType: 'text/plain',
+    }));
+    expect(h.editor!.getText()).toBe('fresh input');
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('fresh input'));
+    expect(getDraft(sessionId)?.attachments.map(file => file.id)).toEqual(['receipt']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// #8084 / r4428883080: thread textarea coverage missed ChatInput's debounced text save.
+// Unit: real ChatInput/Tiptap + attachment hook, one pending image across a remount;
+// its late result must appear in the tray without replacing unsaved editor text.
+it('keeps unsaved editor text when an unmounted composer finishes caching an image', async () => {
+  let finishCache!: (value: { url: string }) => void;
+  const cached = new Promise<{ url: string }>(resolve => { finishCache = resolve; });
+  h.cacheImageFromBuffer.mockReturnValue(cached);
+  let addImage!: ReturnType<typeof useAttachments>['addClipboardImage'];
+  function Composer() {
+    const attachmentState = useAttachments('composer-regression');
+    addImage = attachmentState.addClipboardImage;
+    return <ChatInput sessionId="composer-regression" deviceLinkDeviceId={null}
+      attachmentState={attachmentState} hideRuntimeControls showFolderPicker={false}
+      disableAutofocus onSend={async () => true} />;
+  }
+  const first = render(<Composer />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  let pending!: Promise<void>;
+  act(() => {
+    pending = addImage({ type: 'image/png', size: 4,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer } as Blob);
+  });
+  await waitFor(() => expect(h.cacheImageFromBuffer).toHaveBeenCalledOnce());
+  first.unmount();
+  const reopened = render(<Composer />);
+  await waitFor(() => expect(h.editor?.isDestroyed).toBe(false));
+  vi.useFakeTimers();
+  try {
+    act(() => { h.editor!.commands.insertContent('Newest draft'); });
+    expect(JSON.stringify(getDraft('composer-regression')?.text)).not.toContain('Newest draft');
+    const url = 'cindy-media://blobs/late-composer.png';
+    await act(async () => { finishCache({ url }); await pending; });
+    expect(h.editor!.getText()).toBe('Newest draft');
+    expect(reopened.container.querySelector(`img[src="${url}"]`)).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+    expect(getDraft('composer-regression')?.text).toEqual(plainTextToTiptapDoc('Newest draft'));
+    expect(getDraft('composer-regression')?.attachments).toEqual([expect.objectContaining({ url })]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// #15768, unit. A shortcut arriving while the destination is read-only must
+// survive until that editor can accept input, even with another composer mounted.
+it('types one character only in the newly writable shortcut destination without sending', async () => {
+  supplyRangeGeometry();
+  const previous = renderComposer({ draftKey: 'shortcut-a', shortcutFocusKey: 'entry-a' });
+  const first = await waitFor(() => {
+    expect(previous.container.querySelector('.ProseMirror')).toBe(document.activeElement);
+    return document.activeElement!;
+  });
+  const next = renderComposer({ draftKey: 'shortcut-b', shortcutFocusKey: 'entry-b', disabled: true });
+  expect(first).toBe(document.activeElement);
+  next.rerender(<ChatInput {...next.props} disabled={false} />);
+  const destination = next.container.querySelector('.ProseMirror');
+  await waitFor(() => expect(document.activeElement).toBe(destination));
+  await userEvent.keyboard('x');
+  expect(destination?.textContent).toBe('x');
+  expect(first.textContent).toBe('');
+  expect(next.props.onSend).not.toHaveBeenCalled();
+  expect(previous.props.onSend).not.toHaveBeenCalled();
 });
 
 // Companion chat 「回复」 bug: the quote appeared above the composer but focus stayed on the
@@ -237,6 +692,15 @@ it('does not rehydrate an empty stored document when voice busy state changes', 
   expect(h.editor!.state.selection.from).toBe(1);
 });
 
+function focusDictationHost(editor: Editor) {
+  // jsdom lacks Chromium's native editing session.
+  supplyRangeGeometry();
+  vi.stubGlobal('EditContext', EventTarget);
+  const host = Object.assign(editor.view.dom, { editContext: null as EventTarget | null });
+  act(() => editor.view.focus());
+  return host;
+}
+
 // Replaces voiceInputEditorEditability's source guard (PR #6196, section 3.2).
 // The voice hook is an external boundary; the editor and ChatInput lock effects
 // are real. Existing hydration tests never observe editability, attachment
@@ -247,11 +711,19 @@ it('does not rehydrate an empty stored document when voice busy state changes', 
 it('locks editor and attachments for the whole voice run, but keeps permissions available', async () => {
   const view = renderComposer();
   await waitFor(() => expect(h.editor).not.toBeNull());
+  const host = focusDictationHost(h.editor!);
+  let recordingContext: EventTarget | null = null;
   for (const state of ['idle', 'listening', 'submitting', 'refining', 'idle'] as const) {
     h.voiceState = state;
     view.rerender(<ChatInput {...view.props} />);
     const busy = state !== 'idle';
     expect(h.editor!.isEditable, state).toBe(!busy);
+    if (state === 'listening') {
+      expect(host.editContext).toBeInstanceOf(EventTarget);
+      recordingContext = host.editContext;
+    }
+    expect(host.editContext, state).toBe(busy ? recordingContext : null);
+    expect(host.getAttribute('aria-readonly'), state).toBe(busy ? 'true' : null);
     expect((screen.getByRole('button', { name: 'test-suggestions' }) as HTMLButtonElement).disabled, state).toBe(busy);
     expect((screen.getByTestId('permission-selector') as HTMLButtonElement).disabled, state).toBe(false);
     if (state === 'listening') {
@@ -262,6 +734,47 @@ it('locks editor and attachments for the whole voice run, but keeps permissions 
       expect(h.stop).toHaveBeenCalledExactlyOnceWith({ waitForRefinement: true, onReadyForEndCue: expect.any(Function) });
     }
   }
+});
+
+// A second lock can take over while the same composer is still read-only.
+// Calling setEditable again emits an update and schedules an unnecessary draft save.
+it('releases the native input session on a second lock and on switching drafts', async () => {
+  const view = renderComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const editor = h.editor!;
+  const host = focusDictationHost(editor);
+  h.voiceState = 'listening';
+  view.rerender(<ChatInput {...view.props} />);
+  expect(host.editContext).toBeInstanceOf(EventTarget);
+
+  const update = vi.fn();
+  editor.on('update', update);
+  view.rerender(<ChatInput {...view.props} disabled />);
+  expect(editor.isEditable).toBe(false);
+  expect(host.editContext).toBeNull();
+  expect(update).not.toHaveBeenCalled();
+
+  view.rerender(<ChatInput {...view.props} />);
+  expect(host.editContext).toBeInstanceOf(EventTarget);
+  h.voiceState = 'refining';
+  h.draftText = 'Source dictation';
+  view.rerender(<ChatInput {...view.props} draftKey="dictation-destination" />);
+  expect(host.editContext).toBeNull();
+  expect(host.getAttribute('aria-readonly')).toBeNull();
+  expect(editor.isEditable).toBe(true);
+  expect(editor.getText()).toBe('');
+  expect(getDraft('composer-regression')?.text).toEqual(plainTextToTiptapDoc('Source dictation'));
+});
+
+it('uses the normal Windows editor lock even when EditContext is available', async () => {
+  window.electronAPI = Object.create(window.electronAPI, { platform: { value: 'win32' } });
+  const view = renderComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const host = focusDictationHost(h.editor!);
+  h.voiceState = 'listening';
+  view.rerender(<ChatInput {...view.props} />);
+  expect(h.editor!.isEditable).toBe(false);
+  expect(host.editContext).toBeNull();
 });
 
 // User request 2026-10-24: empty composer hints must follow hover/hold/click,
@@ -339,6 +852,32 @@ it('shows voice guidance only in an empty composer and distinguishes holding fro
   expect(screen.queryByTestId('composer-voice-hint')).toBeNull();
 });
 
+// 2026-10-30 Slack report: an accidental hold before voice input was ever
+// enabled popped the microphone permission dialog. The hint test above runs
+// granted; here the cached permission is missing (unit/jsdom).
+it('leaves hold-to-talk and its hint off until the microphone is authorized', async () => {
+  h.micGranted = false;
+  const view = renderComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const area = view.container.querySelector('[data-recommendation-active]')
+    ?? h.editor!.view.dom.parentElement!.parentElement!;
+  vi.useFakeTimers();
+  try {
+    fireEvent.pointerEnter(area);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(screen.queryByTestId('composer-voice-hint')).toBeNull();
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => null });
+    fireEvent.mouseDown(h.editor!.view.dom, { button: 0, detail: 1, clientX: 10, clientY: 10 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(h.prepare).not.toHaveBeenCalled();
+    expect(h.listening).toBe(false);
+    fireEvent.mouseUp(window, { button: 0 });
+  } finally {
+    Reflect.deleteProperty(document, 'elementFromPoint');
+    vi.useRealTimers();
+  }
+});
+
 // 2026-10-26 regression (unit/jsdom): existing guidance must survive the 500ms
 // voice hover delay. The empty-composer test above has no recommendation/preview.
 it.each(['recommendation', 'preview'] as const)('keeps %s visible while hovering the empty composer', async kind => {
@@ -378,6 +917,40 @@ it.each(['recommendation', 'preview'] as const)('keeps %s visible while hovering
   }
 });
 
+// Remote recommendation regression (unit/jsdom): a late busy prop used to consume
+// an already received result. The store tests do not mount ChatInput's layout effect.
+it('shows the received recommendation again after a delayed busy projection clears', async () => {
+  const sessionId = 'remote-recommendation-delayed-busy';
+  const prompt = 'Continue with the remote result';
+  const view = renderComposer({ sessionId });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  vi.spyOn(makerChatStore, 'getPromptRecommendationCompletionStatus').mockReturnValue({
+    turnStoppedByUser: false, hasTerminalError: false, sideTask: false,
+    hasBackgroundAgentWork: false, hasAutoDrainingQueue: false,
+  });
+  try {
+    await act(async () => {
+      promptRecommendations.applyRunningSnapshot(new Map([[sessionId, { isRunning: true }]]));
+      promptRecommendations.noteTurnEnded(sessionId, 200);
+      promptRecommendations.applyRunningSnapshot(new Map());
+      promptRecommendations.settleCompletion(sessionId);
+      const seq = beginPromptRecommendationPrediction(sessionId, 200)!;
+      resolvePromptRecommendationPrediction(sessionId, 200, seq, prompt);
+    });
+    expect(screen.getByText(prompt)).toBeTruthy();
+    view.rerender(<ChatInput {...view.props} isAgentBusy />);
+    expect(screen.queryByText(prompt)).toBeNull();
+    view.rerender(<ChatInput {...view.props} isAgentBusy={false} />);
+    expect(screen.getByText(prompt)).toBeTruthy();
+    supplyRangeGeometry();
+    await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Tab' }); });
+    expect(h.editor!.getText()).toBe(prompt);
+    expect(promptRecommendations.getSessionSnapshot(sessionId)).toBeUndefined();
+  } finally {
+    clearPromptRecommendationSession(sessionId);
+  }
+});
+
 // #374 / voiceInputButtonAnchor: the real toolbar must keep the voice control
 // immediately beside the main action while listening, submitting, refining,
 // and returning to idle. A source-text guard could miss a misplaced rendered
@@ -410,6 +983,32 @@ it('keeps the voice button anchored beside the main action through its lifecycle
   }
 });
 
+// Unit: the position test cannot detect a decorative recording loop. One loud
+// PCM window should advance through the button and disappear after silence.
+it('shows recent microphone levels on the recording button and clears them on stop', async () => {
+  h.voiceState = 'listening';
+  const view = renderComposer();
+  const levels = () => [...view.container.querySelectorAll<HTMLElement>('.composer-recording-bar')]
+    .map((bar) => bar.style.transform);
+  const startingBars = () => view.container.querySelectorAll('.composer-recording-bar[data-starting]');
+  expect(startingBars()).toHaveLength(3);
+  const quiet = levels();
+  expect(quiet).toHaveLength(3);
+  const loud = new Int16Array(640).fill(24000).buffer;
+  const silent = new Int16Array(640).buffer;
+  await act(() => h.onSamples!(loud));
+  expect(startingBars()).toHaveLength(0);
+  const raised = levels()[2];
+  expect(raised).not.toBe(quiet[2]);
+  await act(() => h.onSamples!(silent));
+  expect(levels()).toEqual([quiet[0], raised, quiet[2]]);
+  h.voiceState = 'submitting';
+  await act(() => view.rerender(<ChatInput {...view.props} />));
+  expect(levels()).toEqual(quiet);
+  await act(() => h.onSamples!(loud));
+  expect(levels()).toEqual(quiet);
+});
+
 // 9bc20cf894 / composerMorphScope: choosing a model used to drop focus to body.
 // Generic MorphPopover tests supply their own target and miss ChatInput's wiring.
 // Minimal unit input: one real selector choice, then focus returns to the live editor.
@@ -427,10 +1026,11 @@ it('returns focus to the editor after choosing a model from the real selector', 
   await act(async () => {
     fireEvent.pointerDown(nextModel);
     nextModel.focus();
-    fireEvent.click(nextModel);
+    fireEvent.click(nextModel, { detail: 1 });
   });
-  await waitFor(() => expect(screen.queryByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeNull());
+  // 单击选中并收起:只写一次,焦点回到编辑器。
   await waitFor(() => expect(onModelDidChange).toHaveBeenCalledExactlyOnceWith('remote-new'));
+  await waitFor(() => expect(screen.queryByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(h.editor!.view.dom));
 });
 
@@ -453,6 +1053,53 @@ it('defers Escape on top-level surfaces and cancels voice once from the editor',
   });
   expect(allowed).toBe(false);
   expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
+});
+
+// 测试价值
+// - 生产入口与可观察结果:真实 ChatInput + 真实 ImageLightbox 同屏挂载；录音期间打开图片后，
+//   首次 Escape 关闭图片且保持语音输入运行，图片卸载后再次 Escape 才取消语音输入；即使焦点停在
+//   编辑器上也不会误取消语音或中断运行中的任务。
+// - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 误取消了语音输入而不是关闭图片。
+// - 现有覆盖缺口:上方用例只覆盖 alertdialog 与 data-morph-side，未覆盖真实 ImageLightbox 的 Esc 归属。
+// - 最小失败输入:listening 态 ChatInput + 打开 ImageLightbox → 按两次 Escape。
+// - tier:unit (jsdom)。
+it('closes an open ImageLightbox on Escape without cancelling active composer voice input', async () => {
+  h.listening = true;
+  const onStop = vi.fn();
+  renderComposer({ isStreaming: true, onStop });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  vi.useFakeTimers();
+  try {
+    const onClose = vi.fn();
+    const lightbox = render(<ImageLightbox src="data:image/png;base64,AA==" onClose={onClose} />);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    // 即使焦点或派发目标落在编辑器上，首次 Escape 也只关闭图片、不取消语音、不中止运行中任务。
+    let firstAllowed = true;
+    await act(async () => {
+      firstAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+      vi.advanceTimersByTime(250);
+    });
+    expect(firstAllowed).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.cancel).not.toHaveBeenCalled();
+    expect(onStop).not.toHaveBeenCalled();
+
+    lightbox.unmount();
+
+    // 图片关闭后再次按 Escape，此时归还给语音输入取消。
+    let secondAllowed = true;
+    await act(async () => {
+      secondAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+    });
+    expect(secondAllowed).toBe(false);
+    expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 // A prompt preview hides the old draft. Its first key must only dismiss the
@@ -568,6 +1215,130 @@ it.each(['Enter', 'Tab'])('consumes %s for an empty slash result without sending
   expect(view.props.onSend).not.toHaveBeenCalled();
   expect(h.editor!.getText()).toBe(text);
   expect(screen.queryByTestId('test-slash-palette')).toBeNull();
+});
+
+// #14907 / unit: feed the real composer roster through its IPC boundary and
+// submit both rows. The displayed buddy alias must also work as a query, even
+// when the caret splits it and selection is handled by the composer keyboard.
+it('shows the buddy Skill name and submits the selected invocation for each same-named Skill', async () => {
+  supplyRangeGeometry();
+  h.realSlashPalette = true;
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  const buddy = { id: 'bot_1234_123e4567-e89b-12d3-a456-426614174000', name: 'Jiavis' };
+  const buddyCommand = 'cindy-bot-bot_1234_123e4567-e89b-12d3-a456-426614174000:demo';
+  const pluginCommand = 'cindy-bot-external:demo';
+  h.localProviders = [sshProvider('buddy-provider', [sshModel('buddy-model')], 'claude-code')];
+  h.listAgentSkills.mockResolvedValue({ success: true, skills: [buddyCommand, 'demo', pluginCommand].map(name => ({
+    kind: 'agent-skill', name, source: 'skill', runtimeStatus: 'loaded',
+  })) });
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = renderComposer({ sessionId: 'buddy-skill', runtimeAgentKind: 'claude-code', vendorKey: 'cc',
+    initialProviderId: 'buddy-provider', initialModel: 'buddy-model', buddy, onSend });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  for (const [query, caret, label, invocation, key, buddyName] of [
+    ['/demo', 6, 'Jiavis:demo', buddyCommand, null, 'Jiavis'],
+    ['/demo', 6, 'demo', 'demo', null, 'Jiavis'],
+    ['/jiavis:demo', 8, 'Jiavis:demo', buddyCommand, 'Enter', 'Jiavis'],
+    ['/Jiavis:demo', 13, 'Jiavis:demo', buddyCommand, 'Tab', 'Jiavis'],
+    ['/Jill Doe:demo', 15, 'Jill Doe:demo', buddyCommand, 'Enter', 'Jill Doe'],
+    ['/R/D:demo', 10, 'R/D:demo', buddyCommand, 'Tab', 'R/D'],
+  ] as const) {
+    view.rerender(<ChatInput {...view.props} buddy={{ ...buddy, name: buddyName }} />);
+    await act(async () => {
+      h.editor!.commands.setContent(`<p>${query}</p>`);
+      h.editor!.commands.setTextSelection(caret);
+    });
+    const row = await screen.findByRole('button', { name: label });
+    expect(row.textContent).toContain(label);
+    expect(screen.queryByText(buddyCommand)).toBeNull();
+    if (query === '/demo') expect(screen.getByRole('button', { name: pluginCommand })).toBeTruthy();
+    else expect(screen.queryByRole('button', { name: pluginCommand })).toBeNull();
+    await act(async () => {
+      if (key) fireEvent.keyDown(h.editor!.view.dom, { key, code: key });
+      else fireEvent.mouseDown(row);
+    });
+    await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
+    // #15749 / unit: the real editor previously rendered the entire internal
+    // invocation after selection even though the menu displayed the buddy name.
+    if (invocation === buddyCommand) {
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent).toBe(`${buddyName}:`);
+    } else {
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')).toBeNull();
+    }
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    await act(async () => { fireEvent.click(send); });
+    await waitFor(() => expect(onSend.mock.lastCall?.[0]).toBe(`/${invocation}`));
+  }
+});
+
+// #10456 unit: the real composer and palette used to show only the generic empty
+// state for /new. The scope and key checks catch a leaked hint or command row.
+it.each([
+  ['canonical', '/new', false, 'Enter'],
+  ['canonical', '/new', false, 'Escape'],
+  ['task', '/new', false, 'Enter'],
+  ['thread', '/new', false, 'Escape'],
+  ['canonical', '/ne', true, 'Enter'],
+  ['canonical', '/newer', false, 'Enter'],
+] as const)('shows the right slash feedback for %s %s (registered: %s, key: %s)', async (scope, text, registered, key) => {
+  supplyRangeGeometry();
+  h.realSlashPalette = true;
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  if (registered) h.desktopCommands = [{ kind: 'desktop', name: 'new', description: 'Registered command' }];
+  const sessionId = scope;
+  const binding = scope === 'task' ? undefined : { id: 'rosa', name: 'SyntheticRosa', sessionId, canonicalChat: scope === 'canonical' };
+  const showBuddyNewHint = resolveBotChatIdentity(binding, sessionId)?.canonicalChat === true;
+  const view = renderComposer({ sessionId, runtimeAgentKind: 'codex', showBuddyNewHint });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>' + text + '</p>');
+    h.editor!.commands.setTextSelection(text.length + 1);
+  });
+
+  if (registered) {
+    await screen.findByRole('button', { name: 'new' });
+  } else if (showBuddyNewHint && text === '/new') {
+    await screen.findByText('commandPalette.buddyNewHint');
+    expect(screen.queryByRole('button', { name: 'new' })).toBeNull();
+  } else {
+    await screen.findByText('No matching commands');
+  }
+  expect(fireEvent.keyDown(h.editor!.view.dom, { key, code: key })).toBe(false);
+  expect(view.props.onSend).not.toHaveBeenCalled();
+  if (registered) {
+    expect(h.editor!.view.dom.querySelector('[data-slash-command="new"]')).not.toBeNull();
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/new</p>');
+      h.editor!.commands.setTextSelection(5);
+    });
+    await waitFor(() => expect(h.editor!.view.dom.querySelector('[data-slash-command="new"]')).not.toBeNull());
+  } else {
+    expect(h.editor!.getText()).toBe(text);
+  }
+  expect(screen.queryByText('commandPalette.buddyNewHint')).toBeNull();
+  expect(screen.queryByText('No matching commands')).toBeNull();
+});
+
+// A plugin Skill whose plugin is missing is offered in `/`, but choosing it hands
+// off to the install flow: it must not insert `/pr`, send, or keep the typed query.
+it('hands a plugin Skill setup row to its owner instead of inserting it', async () => {
+  const onSelect = vi.fn();
+  const view = renderComposer({ sessionId: 'slash-plugin-setup', runtimeAgentKind: 'codex', vendorKey: 'codex', pluginSkillSetup: {
+    entries: [{ skillName: 'pr', description: 'needs GitHub', meta: 'not installed' }], onSelect } });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>/p</p>');
+    h.editor!.commands.setTextSelection(3);
+  });
+  await waitFor(() => expect(screen.getByTestId('test-slash-palette').getAttribute('data-commands')).toBe('pr'));
+  expect(screen.getByTestId('test-slash-palette').getAttribute('data-query')).toBe('p');
+  await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter' }); });
+  expect(onSelect).toHaveBeenCalledTimes(1);
+  expect(onSelect).toHaveBeenCalledWith('pr');
+  expect(view.props.onSend).not.toHaveBeenCalled();
+  expect(h.editor!.getText()).toBe('');
 });
 
 // PR #6196 / pendingFolderMention: the hook-only drag test proves enqueueing,
@@ -719,6 +1490,8 @@ it('keeps a folder dragged from the remote task browser as a reference without u
 // Unit regression for #6551: the previous Send-only coverage missed queue edits.
 // Submit while A is packing, then drop B: both entry points must use the completed
 // attachment snapshot (including an otherwise empty edit) or preserve the draft.
+// #8084: a 120ms text autosave during A's completion must not restore an older
+// attachment list before React commits it. Fake time makes the CI ordering deterministic.
 it.each([
   { queueEdit: false, success: true, text: 'Read both folders' },
   { queueEdit: false, success: false, text: 'Read both folders' },
@@ -745,31 +1518,40 @@ it.each([
   }
   render(<RemoteComposer />);
   await waitFor(() => expect(h.editor).not.toBeNull());
-  await act(async () => h.editor!.commands.setContent(`<p>${text}</p>`));
-  fireEvent.click(screen.getByRole('button', { name: 'Drop A' }));
-  await waitFor(() => expect(completions).toHaveLength(1));
-  const submit = screen.getByRole('button', {
-    name: queueEdit ? 'newChat.pendingQueue.editSaveAria' : 'newChat.sendButton.send',
-  });
-  expect((submit as HTMLButtonElement).disabled).toBe(false);
-  fireEvent.click(submit);
-  await waitFor(() => expect(h.editor!.isEditable).toBe(false));
-  fireEvent.click(screen.getByRole('button', { name: 'Drop B' }));
-  await waitFor(() => expect(completions).toHaveLength(2));
-  await act(async () => completions[0]({ ok: true, path: '/cache/a.bin', size: 100 }));
-  expect(onSend).not.toHaveBeenCalled();
-  await act(async () => completions[1](success
-    ? { ok: true, path: '/cache/b.bin', size: 100 }
-    : { ok: false, code: 'TRANSFER_FAILED' }));
-  if (success) {
-    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
-    const sent = JSON.stringify(onSend.mock.calls[0]);
-    expect(sent).toContain('/cache/a.bin');
-    expect(sent).toContain('/cache/b.bin');
-    expect(sent).not.toContain('/controller/');
-  } else {
+  vi.useFakeTimers();
+  try {
+    await act(async () => h.editor!.commands.setContent(`<p>${text}</p>`));
+    fireEvent.click(screen.getByRole('button', { name: 'Drop A' }));
+    expect(completions).toHaveLength(1);
+    const submit = screen.getByRole('button', {
+      name: queueEdit ? 'newChat.pendingQueue.editSaveAria' : 'newChat.sendButton.send',
+    });
+    expect((submit as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(submit);
+    expect(h.editor!.isEditable).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Drop B' }));
+    expect(completions).toHaveLength(2);
+    await act(async () => {
+      completions[0]({ ok: true, path: '/cache/a.bin', size: 100 });
+      // Text autosave can run before React mirrors the newly prepared attachment.
+      await vi.advanceTimersByTimeAsync(120);
+    });
     expect(onSend).not.toHaveBeenCalled();
-    expect(h.editor!.getText()).toContain(text);
+    await act(async () => completions[1](success
+      ? { ok: true, path: '/cache/b.bin', size: 100 }
+      : { ok: false, code: 'TRANSFER_FAILED' }));
+    if (success) {
+      expect(onSend).toHaveBeenCalledOnce();
+      const sent = JSON.stringify(onSend.mock.calls[0]);
+      expect(sent).toContain('/cache/a.bin');
+      expect(sent).toContain('/cache/b.bin');
+      expect(sent).not.toContain('/controller/');
+    } else {
+      expect(onSend).not.toHaveBeenCalled();
+      expect(h.editor!.getText()).toContain(text);
+    }
+  } finally {
+    vi.useRealTimers();
   }
 });
 
@@ -790,6 +1572,38 @@ it('does not let a pending local resource scan repopulate an SSH composer', asyn
   expect(currentPanelState()).toEqual({ kind: 'ready', items: [], truncated: false });
 });
 
+// 合成「+」面板的关闭焦点(面板搜索框退格收起走 onClose,不经过 MorphPopover 的
+// onOpenChange):面板内关闭必须把焦点交还编辑器,否则收合快照判「键盘关闭」、
+// 焦点掉回「+」按钮,接着打的字被按钮吃掉;焦点已在面板外则不得抢回。
+it('restores editor focus when the suggestion panel closes while focus is inside it', async () => {
+  h.atPanelStandin = true;
+  supplyRangeGeometry();
+  const view = renderComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  const box = await screen.findByRole('textbox', { name: 'newChat.atMention.typeToSearchFiles' });
+  await act(async () => { box.focus(); });
+  expect(document.activeElement).toBe(box);
+  await act(async () => { h.atPanel!.onClose(); });
+  const editorDom = view.container.querySelector('[contenteditable]');
+  expect(editorDom).not.toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(editorDom));
+});
+
+it('does not steal focus back when the suggestion panel closes after focus moved elsewhere', async () => {
+  h.atPanelStandin = true;
+  supplyRangeGeometry();
+  renderComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  await screen.findByRole('textbox', { name: 'newChat.atMention.typeToSearchFiles' });
+  // 用户已把焦点挪到面板外(如 Tab 到其他控件):关闭不得把焦点抢回编辑器。
+  const chip = screen.getByRole('button', { name: 'test-suggestions' });
+  await act(async () => { chip.focus(); });
+  await act(async () => { h.atPanel!.onClose(); });
+  expect(document.activeElement).toBe(chip);
+});
+
 it('keeps a remote draft with no directory local-scan-free, but searches nonempty queries remotely', async () => {
   renderComposer({ deviceLinkDeviceId: 'remote-device' });
   await waitFor(() => expect(h.editor).not.toBeNull());
@@ -799,6 +1613,35 @@ it('keeps a remote draft with no directory local-scan-free, but searches nonempt
   await act(async () => { h.editor!.commands.insertContent('needle'); });
   await waitFor(() => expect(h.scan).toHaveBeenCalled());
   expect(h.scan).toHaveBeenLastCalledWith('', expect.any(String), 2000, 'needle', 'remote-device', expect.objectContaining({ includeLocalContext: false, includeTaskHistory: true }));
+});
+
+// Unit, L342: the mounted composer sends the admitted route while a model
+// choice is a preview. A missing catalog row leaves the explicit provider in
+// the payload, and the default route stays null. The onSend port is the fixture.
+it.each([
+  ['active provider absent from the catalog', 'missing-connection', false],
+  ['current provider absent from the catalog during a preview', 'missing-connection', true],
+  ['default provider during a preview', null, true],
+] as const)('preserves the %s in the send payload', async (_label, providerId, preview) => {
+  const sessionId = 'composer-provider-route';
+  h.remoteProviders = [sshNativeCodexProvider([sshModel('remote-only'), sshModel('preview-only')])];
+  if (preview) {
+    makerChatStore.noteAgentSwitchIntent(sessionId, 'codex', { model: 'preview-only', providerId: 'openai' });
+  }
+  const onSend = vi.fn<ComponentProps<typeof ChatInput>['onSend']>().mockResolvedValue(true);
+  try {
+    renderComposer({ sessionId, ...(preview ? { remoteHostId: 'builder' } : { deviceLinkDeviceId: 'target' }),
+      runtimeAgentKind: 'codex', vendorKey: 'codex', initialModel: 'remote-only',
+      initialProviderId: providerId, initialEffort: 'low', onSend });
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await act(async () => { h.editor!.commands.setContent('<p>Continue the task</p>'); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][1]).toBe('remote-only');
+    expect(onSend.mock.calls[0][6]).toMatchObject({ providerId });
+  } finally {
+    makerChatStore.clearAgentSwitchIntent(sessionId);
+  }
 });
 
 it('restores text, attachments and strokes after an aborted annotated send', async () => {
@@ -813,7 +1656,7 @@ it('restores text, attachments and strokes after an aborted annotated send', asy
     removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles, restoreFiles,
   };
   // makerChatStore 在烧录失败时返回 false(见 pendingQueueDefer 的中止用例)。
-  const onSend = vi.fn().mockResolvedValue(false);
+  const onSend = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
   const view = render(
     <ChatInput sessionId="ssh-annotated" initialWorkingDir="/workspace" runtimeAgentKind="codex"
       vendorKey="codex" deviceLinkDeviceId={null} remoteHostId="builder" attachmentState={attachmentState}
@@ -836,6 +1679,12 @@ it('restores text, attachments and strokes after an aborted annotated send', asy
   expect(clearFiles).toHaveBeenCalled();
   const restored = restoreFiles.mock.calls.at(-1)?.[0] ?? [];
   expect(restored).toEqual([expect.objectContaining({ id: 'tray-annotated', annotationStrokes: strokes })]);
+  expect(h.editor!.isEditable).toBe(true);
+  await act(async () => { h.editor!.commands.setContent('<p>Edited before retry</p>'); });
+  await act(async () => { fireEvent.click(send); });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+  expect(onSend.mock.calls[1][0]).toBe('Edited before retry');
+  expect(onSend.mock.calls[1][4]).toEqual([expect.objectContaining({ id: 'tray-annotated' })]);
 });
 
 // PR #6433 / unit: retry a recovered creator draft through the real existing-task

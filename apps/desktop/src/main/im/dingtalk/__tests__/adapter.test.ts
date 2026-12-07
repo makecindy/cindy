@@ -20,7 +20,13 @@ import {
   dingtalkManagedWorkingDirName,
   dingtalkSessionIdFor,
 } from '../adapter';
+import { receivedHistoryScope, recordReceivedImageMessage } from '../../shared/receivedImageHistory';
 import { DINGTALK_PERSONAL_GROUP_WINDOW } from '../../shared/channelGroupWindow';
+import { setMainLocale } from '../../../i18n.desktop';
+
+// 断言中文控制文案:显式锁定界面语言,结束后还原默认。
+beforeEach(() => setMainLocale('zh-CN'));
+afterEach(() => setMainLocale('en'));
 
 const CONFIG = {
   agentKind: 'claude-code' as const,
@@ -89,8 +95,17 @@ describe('dingtalk turn permission boundary', () => {
     unsupported: [],
   } satisfies IMMessageEvent;
 
-  it('主人私聊遵循 session permissionMode，不叠加与完全访问互斥的逐轮策略', () => {
+  it('本人私聊遵循 session permissionMode，不叠加与完全访问互斥的逐轮策略', () => {
     expect(adapter.turnPermissionPolicyFor?.(baseEvent)).toBeUndefined();
+  });
+
+  it('directs unsupported permission modes to Cindy, not an unsupported chat command', () => {
+    const copy = adapter.ui.error!.permissionModeUnsupported;
+    const message = typeof copy === 'function' ? copy('bypassPermissions') : copy;
+    expect(message).toContain('尚未执行');
+    expect(message).toContain('Cindy');
+    expect(message).toContain('自动审批');
+    expect(message).not.toContain('/permission');
   });
 
   it('群聊保留逐轮危险操作强确认', () => {
@@ -121,7 +136,7 @@ describe('dingtalk teammate-owned connection', () => {
     expect(adapter.companionLane?.('owner-1')).toEqual({ kind: 'owner-dm' });
     expect(adapter.companionLane?.('stranger')).toEqual({ kind: 'guest-dm', userId: 'stranger' });
     expect(adapter.companionLane?.('g/cid%2F1')).toEqual({ kind: 'group', chatId: 'cid/1', threadId: '' });
-    // 还没人私聊过(TOFU 未发生)时谁都不是主人。
+    // 还没人私聊过(TOFU 未发生)时谁都不是用户。
     const unbound = buildDingTalkAdapter({ getOwnerUserId: () => '' } as unknown as DingTalkIM, CONFIG, { companionBotId: 'bot-mia' });
     expect(unbound.companionLane?.('owner-1')).toEqual({ kind: 'guest-dm', userId: 'owner-1' });
   });
@@ -131,10 +146,19 @@ describe('dingtalk teammate-owned connection', () => {
     const personal = buildDingTalkAdapter(im, CONFIG);
     const ownerEvent = { messageId: 'm1', speaker: { id: 'owner-1', name: 'Owner', isOwner: true } } as unknown as IMMessageEvent;
     const guestEvent = { messageId: 'm2', speaker: { id: 'g', name: 'Guest', isOwner: false } } as unknown as IMMessageEvent;
+    const companionGuestPolicy = adapter.turnPermissionPolicyFor?.(guestEvent);
+    const personalOwnerPolicy = personal.turnPermissionPolicyFor?.(ownerEvent);
+    const personalGuestPolicy = personal.turnPermissionPolicyFor?.(guestEvent);
     expect(adapter.turnPermissionPolicyFor?.(ownerEvent)).toBeUndefined();
-    expect(adapter.turnPermissionPolicyFor?.(guestEvent)).toBeDefined();
-    expect(personal.turnPermissionPolicyFor?.(ownerEvent)).toBeDefined();
+    expect(companionGuestPolicy).toBeDefined();
+    expect(personalOwnerPolicy).toBeDefined();
+    expect(personalGuestPolicy).toBeDefined();
     expect(adapter.turnPermissionPolicyFor?.({ messageId: 'dm' } as IMMessageEvent)).toBeUndefined();
+    // P1 regression: bypassPermissions only exempts verified owner policies, never guest group turns.
+    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalOwnerPolicy!)).toBe(true);
+    expect(personal.turnPolicyOptionalForMode?.('auto', personalOwnerPolicy!)).toBe(false);
+    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalGuestPolicy!)).toBe(false);
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', companionGuestPolicy!)).toBe(false);
   });
 });
 
@@ -143,7 +167,7 @@ describe('dingtalk group window', () => {
 
   beforeEach(async () => {
     const dir = path.resolve(__dirname, '../../../../../drizzle');
-    const sql = ['0083_', '0086_', '0087_', '0088_']
+    const sql = ['0083_', '0086_', '0087_', '0088_', '0136_']
       .map((prefix) => {
         const file = fs.readdirSync(dir).find((name) => name.startsWith(prefix));
         if (!file) throw new Error(`${prefix} migration not found`);
@@ -175,6 +199,21 @@ describe('dingtalk group window', () => {
     unsupported: [],
   });
 
+  it('makes a previously received managed image addressable in the next group turn', async () => {
+    const adapter = buildDingTalkAdapter({ getStatus: () => ({ kind: 'connected', appId: 'ding-app' }) } as unknown as DingTalkIM, CONFIG);
+    const turn = groupEvent('ask', '看看图', '张三', true);
+    await recordReceivedImageMessage({
+      scope: receivedHistoryScope('dingtalk', turn.contextId, turn.chatId),
+      messageId: 'photo-id', text: '', attachments: [{
+        kind: 'image', originalName: 'photo.jpg', mimeType: 'image/jpeg', absPath: '/photo.jpg',
+        url: `cindy-media://blobs/${'a'.repeat(64)}.jpg`,
+      }],
+    });
+    const next = await adapter.prepareAgentTurnText?.(turn);
+    expect(next?.agentText).toContain('[图片消息 #photo-id]');
+    expect(next?.agentText).toContain('get_images');
+  });
+
   it('records member mentions and the bot reply, and the owner turn sees them as the group prefix', async () => {
     const im = {
       getStatus: () => ({ kind: 'connected', appId: 'ding-app' }),
@@ -202,7 +241,7 @@ describe('dingtalk group window', () => {
     expect(text).toContain('[李四]');
     expect(text).toContain('我先看下日志');
     expect(text).not.toContain('运行出错');
-    expect(text.endsWith('[发言人] 张三 · id:张三-id · 主人\n结论呢')).toBe(true);
+    expect(text.endsWith('[发言人] 张三 · id:张三-id · 绑定用户\n结论呢')).toBe(true);
     expect(owner?.contextSnapshot?.groupMessageCount).toBe(2);
   });
 });

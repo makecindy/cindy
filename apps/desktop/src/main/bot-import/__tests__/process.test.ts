@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createEnvironmentRedactor, importedProcessEnvironment, redactEnvironmentData, redactEnvironmentValues } from '../process.js';
+import { createStreamingEnvironmentRedactor, createEnvironmentRedactor, importedProcessEnvironment, redactEnvironmentData, redactEnvironmentValues } from '../process.js';
 import { previewImportRedactions } from '../environmentSelection.js';
 import { connectionRedactions, importedContentRedactions, redactImportedResult } from '../connectionCatalog.js';
 
@@ -140,13 +140,17 @@ it('keeps locale/region configuration and ordinary words intact while masking un
 it.each(['darwin', 'win32'] as const)('inherits only OS basics and explicit imports on %s', platform => {
   const result = importedProcessEnvironment({ DATA_TOKEN: 'fixture-import-token', HTTPS_PROXY: 'fixture-selected-proxy', PATH: 'selected-bin' }, {
     [platform === 'win32' ? 'Path' : 'PATH']: 'host-bin', HOME: 'fixture-home', SystemRoot: 'fixture-system',
+    ...(platform === 'win32' ? { SystemDrive: 'D:', ProgramData: 'D:\\ProgramData' } : {}),
     GITHUB_TOKEN: 'fixture-host-token', HTTPS_PROXY: 'fixture-host-proxy', NODE_OPTIONS: '--require=private.js', PYTHONPATH: 'host-private-code',
   }, platform);
   expect(result).toMatchObject({ HOME: 'fixture-home', PATH: 'selected-bin', DATA_TOKEN: 'fixture-import-token', HTTPS_PROXY: 'fixture-selected-proxy' });
   expect(result).not.toHaveProperty('GITHUB_TOKEN');
   expect(result).not.toHaveProperty('NODE_OPTIONS');
   expect(result).not.toHaveProperty('PYTHONPATH');
-  if (platform === 'win32') { expect(result.SYSTEMROOT).toBe('fixture-system'); expect(result).not.toHaveProperty('Path'); }
+  if (platform === 'win32') {
+    expect(result).toMatchObject({ SYSTEMROOT: 'fixture-system', SYSTEMDRIVE: 'D:', PROGRAMDATA: 'D:\\ProgramData' });
+    expect(result).not.toHaveProperty('Path');
+  }
 });
 
 it('preserves bounded ordinary settings even when deselected, while explicit same-value credentials stay masked', () => {
@@ -192,4 +196,19 @@ it('only exempts explicit routing paths, not arbitrary local or remote path shap
   expect(redactEnvironmentValues('mcp', encodedRoute)).not.toBe('mcp');
   const explicit = connectionRedactions({ name: 'fixture', url: 'http://localhost:9000/native-mcp', headers: { Authorization: 'Bearer native-mcp' } }, {});
   expect(redactEnvironmentValues('native-mcp', explicit)).not.toBe('native-mcp');
+});
+
+// Unit regression: split credentials must use the same boundaries as whole-file
+// projection, including astral Unicode and replacement labels containing secrets.
+it('matches whole-file redaction at every chunk boundary without corrupting Unicode', () => {
+  const env = { FIRST: 'overlap-secret', LONG: 'overlap-secret-extended', SHORT: 'us', UNICODE: '密钥', ASTRAL: '𐐀x', COLLISION: 'FIRST' };
+  const text = 'overlap-secret-extended overlap-secret status us 密钥库 密钥 𐐀x 𐐀us FIRST 尾😀';
+  const expected = createEnvironmentRedactor(env)(text);
+  for (let size = 1; size <= text.length; size++) {
+    const redact = createStreamingEnvironmentRedactor(env);
+    let output = '';
+    for (let offset = 0; offset < text.length; offset += size) output += redact(text.slice(offset, offset + size));
+    output += redact('', true);
+    expect(output, `chunk size ${size}`).toBe(expected);
+  }
 });

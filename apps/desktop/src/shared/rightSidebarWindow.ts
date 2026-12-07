@@ -8,6 +8,15 @@
 import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 
 import type { ConversationSearchJump } from './conversationSearchJump.js';
+import type { DataOwnerPushStamp } from './dataOwnerPush.js';
+import type { PluginViewUsageActivation } from './pluginUsage.js';
+
+/** Internal preview intent derived from the authorized plugin push. */
+export interface RsbPluginPreview {
+  instanceId: string;
+  reuseExisting?: true;
+  ownerStamp: DataOwnerPushStamp;
+}
 
 /** 子窗口全局状态：均仅在当前进程有效；重启后 detached / lastOpen 重置。 */
 export interface RsbWindowState {
@@ -41,18 +50,24 @@ export interface RsbWindowContext {
 
 /** main → 子窗口的命令推送(如主窗终端快捷键转发 / detached RSB 内定位文件)。 */
 export type RsbWindowCommand =
-  | { type: 'open-routines-tab'; sessionId: string; botId: string }
+  /** Global named pages have no task identity; activate them in the sidebar host. */
+  | { type: 'open-plugin-view'; instanceId: string; resourceViewId: string; resourceInput?: Record<string, unknown> }
   /** 打开 / 聚焦插件任务页(taskView):instanceId 是已装插件实例的存储键。 */
   | {
       type: 'open-plugin-task';
       sessionId: string;
       instanceId: string;
+      resourceViewId?: string;
+      resourceInput?: Record<string, unknown>;
+      resourceWorkingDir?: string;
+      /** Verifiable Host event, consumed only by the renderer that accepts the tab. */
+      usageActivation?: PluginViewUsageActivation;
       /** Main 从路由请求写入的来源；缺省为被动，仅用于保留选中与焦点语义。 */
       userInitiated?: boolean;
     }
   | { type: 'open-terminal'; sessionId: string }
   | { type: 'toggle-review-tab'; sessionId: string }
-  | { type: 'open-web-browser'; sessionId: string; url: string }
+  | { type: 'open-web-browser'; sessionId: string; url: string; pluginPreview?: RsbPluginPreview }
   | { type: 'open-mail-preview'; sessionId: string; url: string }
   | { type: 'open-mail-card'; sessionId: string; callId: string }
   | {

@@ -44,6 +44,7 @@ import {
   type DeferredUiAssignment,
 } from './deferredUiAssignment';
 import { buildDraftWorkerInitialTask } from './draftWorkerHandoff';
+import { hasWorkerProjectFields, RemoteWorkerProjectCapabilityError } from './collaborationErrors';
 
 const log = createLogger('remoteCollabHandoff');
 
@@ -53,17 +54,58 @@ function remoteWorkerPermissionModeUnsupportedError(): Error {
   );
 }
 
+function assertWorkerModelGroupCapability(raw: unknown): void {
+  if ((raw as { supportsOrcaWorkerModelGroup?: boolean } | null)?.supportsOrcaWorkerModelGroup !== true) {
+    throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] controlled device does not support Worker model groups');
+  }
+}
+
+type WorkerProjectOptions = Pick<EnableOrcaOptions, 'executionDeviceId' | 'workingDir' | 'projectPath' | 'worktree'>;
+
+function assertWorkerProjectCapability(raw: unknown): void {
+  if ((raw as { supportsOrcaWorkerProject?: boolean } | null)?.supportsOrcaWorkerProject !== true)
+    throw new RemoteWorkerProjectCapabilityError();
+}
+
+async function readWorkerCreationCapabilities(
+  deviceId: string,
+  agent: EnableOrcaOptions['workerAgent'],
+  projectRequested: boolean,
+) {
+  try {
+    return await agentCapabilitiesForDevice(deviceId, agent === 'acp' ? 'claude-code' : agent);
+  } catch (error) {
+    if (projectRequested) throw new RemoteWorkerProjectCapabilityError();
+    throw error;
+  }
+}
+
+export async function assertRemoteWorkerCreationSupported(
+  deviceId: string,
+  options: WorkerProjectOptions & Pick<EnableOrcaOptions, 'modelGroup'>,
+): Promise<void> {
+  const projectRequested = hasWorkerProjectFields(options);
+  if (!projectRequested && !options.modelGroup) return;
+  const raw = await readWorkerCreationCapabilities(deviceId, 'claude-code', projectRequested);
+  if (projectRequested) assertWorkerProjectCapability(raw);
+  if (options.modelGroup) assertWorkerModelGroupCapability(raw);
+}
+
 async function readRemoteCollabCapabilities(
   deviceId: string,
-  options: Pick<EnableOrcaOptions, 'workerAgent' | 'agentDeviceId'>,
+  options: Pick<EnableOrcaOptions, 'workerAgent' | 'agentDeviceId' | 'modelGroup'> & WorkerProjectOptions,
 ): Promise<{
   supportsOrcaWorkerPermissionMode?: boolean;
   supportsDeferredOrcaUiAssignment?: boolean;
 }> {
   // Worker 的 Agent 在另一台电脑运行时，那个 Agent 不一定装在被控电脑上；这些是整台电脑的协议位，
-  // 改用被控电脑一定注册的 Claude Code 读。
-  const probeAgent = typeof options.agentDeviceId === 'string' ? 'claude-code' : options.workerAgent;
-  const raw = await agentCapabilitiesForDevice(deviceId, probeAgent);
+  // 改用被控电脑一定注册的 Claude Code 读。插件引擎不是内置 Agent，同样按 Claude Code 读。
+  const projectRequested = hasWorkerProjectFields(options);
+  const probeAgent = projectRequested || options.modelGroup || typeof options.agentDeviceId === 'string' || options.workerAgent === 'acp'
+    ? 'claude-code'
+    : options.workerAgent;
+  const raw = await readWorkerCreationCapabilities(deviceId, probeAgent, projectRequested);
+  if (projectRequested) assertWorkerProjectCapability(raw);
   if (
     !raw
     || typeof raw !== 'object'
@@ -72,6 +114,7 @@ async function readRemoteCollabCapabilities(
   ) {
     throw remoteWorkerPermissionModeUnsupportedError();
   }
+  if (options.modelGroup) assertWorkerModelGroupCapability(raw);
   // 旧被控端会静默丢掉 Worker 的 Agent 位置、把 Worker 建在 Lead 那里：弹窗之后降级了就直接失败。
   if (
     options.agentDeviceId !== undefined

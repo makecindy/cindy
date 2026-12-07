@@ -221,6 +221,7 @@ function makeFileId(source: FileDiff['source'], path: string, idPrefix?: string)
 }
 
 export function parseGitDiff(raw: string, opts: {
+  unifiedOnly?: boolean;
   source: FileDiff['source'];
   idPrefix?: string;
   pathHint?: string | null;
@@ -231,7 +232,7 @@ export function parseGitDiff(raw: string, opts: {
   isUntracked?: boolean;
   error?: string | null;
 }): FileDiff {
-  const patchStart = raw.indexOf('diff --git ');
+  const patchStart = opts.unifiedOnly ? -1 : raw.indexOf('diff --git ');
   const rawPart = patchStart >= 0 ? raw.slice(0, patchStart) : '';
   const patch = patchStart >= 0 ? raw.slice(patchStart).replace(/\0/g, '') : raw.replace(/\0/g, '');
   const rawMeta = parseRawMeta(rawPart);
@@ -257,6 +258,13 @@ export function parseGitDiff(raw: string, opts: {
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
+    // Git prefixes hunk body lines, so a deleted "-- note" arrives as "--- note"
+    // and an added "++ x" as "+++ x". Those prefixes only mean a file header once
+    // the current hunk's line counts are used up.
+    const inHunkBody = current !== null && (
+      oldLine < current.oldStart + current.oldLines
+      || newLine < current.newStart + current.newLines
+    );
     if (line.startsWith('diff --git ')) {
       headerLines.push(line);
       continue;
@@ -294,7 +302,10 @@ export function parseGitDiff(raw: string, opts: {
       headerLines.push(line);
       continue;
     }
-    if (line.startsWith('--- ') || line.startsWith('+++ ') || line.startsWith('similarity index ')) {
+    if (
+      (!inHunkBody && (line.startsWith('--- ') || line.startsWith('+++ ')))
+      || line.startsWith('similarity index ')
+    ) {
       headerLines.push(line);
       continue;
     }

@@ -1,16 +1,20 @@
 import {
   getEffectiveAppShortcuts,
+  isAppShortcutId,
   normalizeAppShortcutOverrides,
   type AppShortcutCombo,
   type AppShortcutId,
   type AppShortcutOverrides,
+  normalizeAppShortcutCombo,
+  matchesKeyboardEvent,
+  appShortcutCombosEqual,
 } from '../../shared/appShortcuts';
 import { voiceInputShortcutToAppShortcutCombo } from '../voice-input/appShortcutConflict';
 
 /**
  * renderer 侧应用级快捷键状态单例。
  *
- * 启动时同步拉一次 main 的 overrides + platform (sendSync, 数据极小),
+ * 启动时同步拉一次 main 的 overrides 与平台能力 (sendSync, 数据极小),
  * 用 shared/appShortcuts 的 getEffectiveAppShortcuts 在本端合并出生效表 ——
  * 与 main 消费端跑同一份 registry 代码, 判定不漂移。之后订阅
  * app-shortcuts:changed 广播热更新, 设置页改绑立即对所有监听生效。
@@ -24,14 +28,20 @@ import { voiceInputShortcutToAppShortcutCombo } from '../voice-input/appShortcut
  */
 
 let platform = 'darwin';
+let linuxX11 = false;
 let effective = new Map<AppShortcutId, AppShortcutCombo[]>();
 let overridesSnapshot: AppShortcutOverrides = {};
 let voiceYieldCombos: AppShortcutCombo[] = [];
+let globalFailures: AppShortcutId[] = [];
 const listeners = new Set<() => void>();
 let initialized = false;
 
+function readGlobalFailures(raw: unknown): AppShortcutId[] {
+  return Array.isArray(raw) ? raw.filter(isAppShortcutId) : [];
+}
+
 function recomputeEffective(): void {
-  effective = getEffectiveAppShortcuts(overridesSnapshot, platform, voiceYieldCombos);
+  effective = getEffectiveAppShortcuts(overridesSnapshot, platform, voiceYieldCombos, linuxX11);
 }
 
 function readVoiceYieldCombos(): AppShortcutCombo[] {
@@ -48,17 +58,22 @@ function readVoiceYieldCombos(): AppShortcutCombo[] {
 function ensureInitialized(): void {
   if (initialized) return;
   initialized = true;
-  const api = window.electronAPI?.appShortcuts;
+  const electronAPI = window.electronAPI;
+  platform = electronAPI?.platform ?? platform;
+  const api = electronAPI?.appShortcuts;
   if (api) {
     try {
       const state = api.getState();
       platform = state.platform;
+      linuxX11 = state.linuxX11 === true;
       overridesSnapshot = normalizeAppShortcutOverrides(state.overrides, platform);
+      globalFailures = readGlobalFailures(state.globalFailures);
     } catch {
       overridesSnapshot = {};
     }
     api.onChanged((payload) => {
       overridesSnapshot = normalizeAppShortcutOverrides(payload?.overrides, platform);
+      globalFailures = readGlobalFailures(payload?.globalFailures);
       recomputeEffective();
       listeners.forEach((cb) => cb());
     });
@@ -72,7 +87,7 @@ function ensureInitialized(): void {
     } catch {
       // 语音订阅不可用时保持启动快照, 不影响其余快捷键。
     }
-  } else if (typeof navigator !== 'undefined' && !/Mac|iPhone|iPad/.test(navigator.platform)) {
+  } else if (!electronAPI?.platform && typeof navigator !== 'undefined' && !/Mac|iPhone|iPad/.test(navigator.platform)) {
     platform = 'win32';
   }
   recomputeEffective();
@@ -89,6 +104,17 @@ export function getAppShortcutOverrides(): AppShortcutOverrides {
   return { ...overridesSnapshot };
 }
 
+/** 当前生效组合未能注册到系统 (多为被其它应用占用) 的全局快捷键。 */
+export function getAppShortcutGlobalFailures(): AppShortcutId[] {
+  ensureInitialized();
+  return [...globalFailures];
+}
+
+export function getAppShortcutLinuxX11(): boolean {
+  ensureInitialized();
+  return linuxX11;
+}
+
 export function getAppShortcutPlatform(): string {
   ensureInitialized();
   return platform;
@@ -99,4 +125,25 @@ export function subscribeAppShortcuts(listener: () => void): () => void {
   ensureInitialized();
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+/** Plugin defaults participate in the existing effective map and yield to user/Core keys. */
+export function matchesPluginAppShortcut(event: KeyboardEvent, shortcut: string): boolean {
+  ensureInitialized();
+  const parts = shortcut.split('+').map(part => part.trim());
+  const key = parts.pop();
+  if (!key || !parts.length || parts.some(part => !['Mod', 'Meta', 'Ctrl', 'Alt', 'Shift'].includes(part))) return false;
+  const combo = normalizeAppShortcutCombo({
+    code: /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : /^\d$/.test(key) ? `Digit${key}` : key,
+    meta: parts.includes('Meta') || parts.includes('Mod') && platform === 'darwin',
+    ctrl: parts.includes('Ctrl') || parts.includes('Mod') && platform !== 'darwin',
+    alt: parts.includes('Alt'), shift: parts.includes('Shift'),
+  });
+  if (!combo || !(combo.meta || combo.ctrl || combo.alt) ||
+      !combo.shift && !combo.alt && ['KeyA', 'KeyC', 'KeyV', 'KeyX', 'KeyY', 'KeyZ'].includes(combo.code)) return false;
+  for (const combos of effective.values()) {
+    if (combos.some(current => appShortcutCombosEqual(current, combo))) return false;
+  }
+  if (voiceYieldCombos.some(current => appShortcutCombosEqual(current, combo))) return false;
+  return matchesKeyboardEvent(event, combo);
 }

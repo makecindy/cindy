@@ -75,15 +75,35 @@ import Sortable, { type SortableEvent } from 'sortablejs';
  * 本次手势结束后光标卡在抓取态、再也拖不动(2026-10-20 Dash 实测)。
  */
 let externalAbortRequested = false;
-export function cancelActiveSortable(): void {
-  if (!Sortable.active && !Sortable.dragged) return;
+export function isSortableCancellationRequested(): boolean {
+  return externalAbortRequested;
+}
+
+export function cancelActiveSortable(scope?: string): void {
+  const dragged = Sortable.dragged;
+  if (!Sortable.active && !dragged) return;
+  if (scope && !dragged?.closest(scope)) return;
   externalAbortRequested = true;
   try {
-    document.dispatchEvent(new Event('pointercancel'));
-  } catch {
-    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    try {
+      document.dispatchEvent(new Event('pointercancel'));
+    } catch {
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    }
+    // Native Sortable ignores pointercancel and listens for dragend on the row.
+    if (dragged && Sortable.active && Sortable.dragged === dragged) {
+      dragged.dispatchEvent(new Event('dragend'));
+    }
+  } finally {
+    externalAbortRequested = false;
   }
-  externalAbortRequested = false;
+}
+
+export interface SortableReorderMove {
+  movedId: string;
+  oldIndex: number;
+  newIndex: number;
+  newOrderIds: string[];
 }
 
 export interface SortableListProps<T> {
@@ -93,11 +113,15 @@ export interface SortableListProps<T> {
   getId: (item: T) => string;
   /** 拖拽落定后回调，参数是按新顺序排好的 id 列表（包含 items 中所有元素）。 */
   onReorder: (newOrderIds: string[]) => void;
+  /** 可选：携带被拖动项及起止索引的落定回调；提供时替代 onReorder 触发一次。 */
+  onReorderMove?: (move: SortableReorderMove) => void;
   /** 渲染单项。SortableList 会用一个 div 包一层挂 data-sortable-id；
    *  你的 renderItem 输出可以是任意 ReactNode（按钮、嵌套结构等）。 */
   renderItem: (item: T, index: number) => ReactNode;
   /** 禁用拖拽（例如 sortBy !== 'manual' 时）。 */
   disabled?: boolean;
+  /** Limits gesture cancellation to this group of sortable rows. */
+  sortScope?: string;
   /** 系统 "Reduce motion" 偏好；true 时关掉 SortableJS 自带的过渡动画。 */
   reducedMotion?: boolean;
   /** 可选 CSS selector 指定拖拽手柄；不传则整行可拖。 */
@@ -132,8 +156,10 @@ export function SortableList<T>({
   items,
   getId,
   onReorder,
+  onReorderMove,
   renderItem,
   disabled = false,
+  sortScope,
   reducedMotion = false,
   handle,
   onDragActiveChange,
@@ -152,10 +178,12 @@ export function SortableList<T>({
   const itemsRef = useRef(items);
   const getIdRef = useRef(getId);
   const onReorderRef = useRef(onReorder);
+  const onReorderMoveRef = useRef(onReorderMove);
   const onDragActiveChangeRef = useRef(onDragActiveChange);
   itemsRef.current = items;
   getIdRef.current = getId;
   onReorderRef.current = onReorder;
+  onReorderMoveRef.current = onReorderMove;
   onDragActiveChangeRef.current = onDragActiveChange;
 
   // 标记下一次 onEnd 是"窗口失焦兜底"触发的——onEnd 里把 DOM 复位后直接 return,
@@ -245,7 +273,11 @@ export function SortableList<T>({
         const [moved] = nextIds.splice(oldIndex, 1);
         if (moved == null) return;
         nextIds.splice(newIndex, 0, moved);
-        onReorderRef.current(nextIds);
+        if (onReorderMoveRef.current) {
+          onReorderMoveRef.current({ movedId: moved, oldIndex, newIndex, newOrderIds: nextIds });
+        } else {
+          onReorderRef.current(nextIds);
+        }
       },
     });
     sortableRef.current = instance;
@@ -328,6 +360,7 @@ export function SortableList<T>({
   return (
     <div
       ref={containerRef}
+      data-sortable-scope={sortScope}
       data-sortable-native-dnd={forceFallback ? undefined : 'true'}
       role={role}
       aria-label={ariaLabel}

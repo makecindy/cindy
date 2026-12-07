@@ -1,5 +1,12 @@
+import fs from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as ownerContext from '../../ownerContext.js';
+import { captureManualPiBillingRecovery, flushScheduledBillingWrites } from '../billingHolds.js';
 import type { ScheduledModelSelection } from '../../maker-ipc/scheduledModelSelection';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, onTestFinished } from 'vitest';
+import { sharedTaskGuestPeer } from '@cindy/device-link';
 
 import type {
   AgentEvent,
@@ -55,9 +62,11 @@ vi.mock('../runners/_shared', () => ({
   backfillSessionMeta: mocks.backfillSessionMeta,
 }));
 
-import { MakerScheduleRunner } from '../runner';
+import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient';
+import { MakerScheduleRunner } from '../runner.desktop';
 import { ScheduledModelSelectionBusyError } from '../../maker-ipc/scheduledModelSelection';
 import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInteractionSurface';
+import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
 
 type SessionSendOptions = Parameters<Session['send']>[1];
 type SendImpl = (
@@ -83,6 +92,9 @@ function createSessionHarness(sendImpl: SendImpl): FakeSessionHarness {
     id: 'scheduler-session',
     agentKind: 'codex',
     send,
+    getStatus: () => 'active',
+    hasStartedClosing: () => false,
+    manageAsyncUserQuestions: () => ({ questions: [] }),
     onEvent(listener: (event: AgentEvent) => void) {
       listeners.push(listener);
       return off;
@@ -170,9 +182,11 @@ function createRunnerHarness(
   };
   const maker = {
     createSession: vi.fn(async () => session),
+    getSession: vi.fn((id: string) => session.id === id ? session : undefined),
     getSessionMeta: vi.fn(async () => null),
     isSessionAlive: vi.fn(() => false),
     closeSession: vi.fn(async () => undefined),
+    recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   } as unknown as Maker;
   const runner = new MakerScheduleRunner({
     maker,
@@ -357,7 +371,7 @@ describe('MakerScheduleRunner send outcome policy', () => {
     if (explicit) {
       expect(acquirePendingAgentSwitch).toHaveBeenCalledWith('scheduler-session', ctx.signal, {
         agentKind: 'codex', model: 'gpt-5.5-codex', providerId: 'xd', effort: 'high', fastMode: true,
-      });
+      }, undefined, expect.any(Function));
     } else {
       expect(acquirePendingAgentSwitch).toHaveBeenCalledWith('scheduler-session', ctx.signal);
     }
@@ -493,6 +507,31 @@ describe('MakerScheduleRunner send outcome policy', () => {
     expect(mocks.restoreArchivedSessionForSend).toHaveBeenCalledOnce();
     expect(pause).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
+  });
+
+  // A plugin-engine (ACP) task runs a linked automation on its own engine/location or via explicit
+  // modelAgentKind switch (docs/plans/acp-plugin-bridge.md). Legacy model-only overrides, SSH
+  // targets, and raw wire-peer device ids must still fail visibly before restore or switch. Unit fixture.
+  it.each([
+    [{}, {}, 'uses the task\'s own model'],
+    [{ model: undefined }, { remoteHostId: 'ssh-host' }, 'SSH automation targets'],
+    [{ model: undefined }, { agentDeviceId: sharedTaskGuestPeer('task-1', 'member-1', 'peer-1') }, 'cannot be used for scheduled tasks'],
+  ] as const)('refuses an unsupported plugin-engine target before restoring or switching it', async (scheduleOverrides, rowOverrides, reason) => {
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'archived', agentKind: 'acp', ...rowOverrides });
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const acquirePendingAgentSwitch = vi.fn();
+    const { runner, maker, notifier } = createRunnerHarness(h.session, { acquirePendingAgentSwitch });
+    const error = await runner.fire(baseSchedule({ targetSessionId: h.session.id, ...scheduleOverrides }), createFireContext())
+      .catch((refusal: unknown) => refusal);
+    expect(error).toMatchObject({
+      code: 'PLUGIN_ENGINE_UNSUPPORTED',
+      message: expect.stringContaining(reason),
+    });
+    expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: (error as Error).message });
+    expect(mocks.restoreArchivedSessionForSend).not.toHaveBeenCalled();
+    expect(acquirePendingAgentSwitch).not.toHaveBeenCalled();
+    expect(maker.createSession).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
   });
 
   it('keeps the schedule active when the target is archived again during preparation', async () => {
@@ -673,6 +712,182 @@ describe('MakerScheduleRunner send outcome policy', () => {
     expect(ctx.removeAbortListener).toHaveBeenCalledTimes(1);
   });
 
+  // #10161 / unit: the idle scheduler goes straight through this runner.
+  // Its generic error sanitization used to erase the safe, typed send diagnosis.
+  it('keeps the dispatch intent diagnosis in an idle scheduled run', async () => {
+    vi.useFakeTimers();
+    const receipt = Promise.withResolvers<{ attemptId: string }>();
+    const entered = Promise.withResolvers<void>();
+    const snapshots = new GitSnapshotCoordinator({
+      snapshotTimeoutMs: 50,
+      recordTurnAttempt: () => { entered.resolve(); return receipt.promise; },
+      readAutoSnapshotEnabled: () => true,
+      getSessionContext: vi.fn(), detectRepoRoot: vi.fn(),
+      createShadowSavepoint: vi.fn(), createShadowMarker: vi.fn(),
+      logger: createLogger(),
+    });
+    const dispatch = vi.fn();
+    const h = createSessionHarness(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      dispatch();
+      return { accepted: true };
+    });
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      beforeDispatchUserTurn: (id, signal) => snapshots.onTurnStart(id, signal),
+    });
+    try {
+      const result = runner.fire(baseSchedule(), createFireContext()).catch(error => error);
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(50);
+      const errorMsg = expect.stringMatching(/^\[SNAPSHOT_DISPATCH_INTENT_TIMEOUT\]/);
+      expect(await result).toMatchObject({ message: errorMsg });
+      expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg });
+      expect(mocks.createMessage).toHaveBeenCalledOnce();
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      receipt.resolve({ attemptId: 'late' });
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit regression for the idle shared reconnect: after acceptance, a confirmed
+  // startup failure still closes out this occurrence through the normal runner.
+  // The allocator/runtime suite drives the real reconnect and token delivery.
+  it('fails the scheduled occurrence once when an accepted send cannot reopen the old remote run', async () => {
+    const error = new RemoteAgentRemoteError({
+      name: 'AgentStartupStoppedError',
+      code: 'SUBSCRIPTION_ACCOUNT_LIMITED',
+      message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset',
+    }, 'start');
+    const h = createSessionHarness(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      throw error;
+    });
+    const { runner, notifier, maker } = createRunnerHarness(h.session);
+    await expect(runner.fire(baseSchedule(), createFireContext())).rejects.toThrow(/Session send failed before dispatch/);
+    expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed' });
+    expect(notifier.notify).toHaveBeenCalledOnce();
+    expect(mocks.createMessage).toHaveBeenCalledOnce();
+    expect(maker.createSession).toHaveBeenCalledOnce();
+    expect(h.send).toHaveBeenCalledOnce();
+    expect(h.listenerCount()).toBe(0);
+  });
+
+  // #12353 / unit: two independent fires on one pinned Pi connection. The existing
+  // single-session recovery tests cannot detect a second upstream generation.
+  // PR #13553: the accepted notification must retain and persist a rejection even when the first atomic rename fails.
+  it.each([0, 1, 2])('skips the next pinned Pi schedule after an explicit Grok billing rejection (failed writes=%i)', async writeFailures => {
+    const dir = await mkdtemp(join(tmpdir(), 'cindy-billing-'));
+    let owner = 1;
+    vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => join(dir, String(owner), ...parts));
+    vi.spyOn(ownerContext, 'ownerGeneration').mockImplementation(() => owner);
+    vi.spyOn(ownerContext, 'isOwnerBoundaryPending').mockReturnValue(false);
+    const billing = 'HTTP 403: You have run out of credits or need a Grok subscription.';
+    const generation = vi.fn();
+    const { runner, maker, notifier } = createRunnerHarness({} as Session);
+    async function fire(id: string, providerId: string, error?: string, wait?: Promise<void>) {
+      const h = createSessionHarness(async (_input, opts) => {
+        await opts?.onAccepted?.();
+        generation(id);
+        await wait;
+        h.emit(error ? { type: 'error', data: { message: error, isTerminal: true } }
+          : { type: 'done', data: { result: 'done' } });
+        return { accepted: true };
+      });
+      Object.assign(h.session, { id, agentKind: 'pi', model: 'grok-4.6' });
+      vi.mocked(maker.createSession).mockResolvedValueOnce(h.session);
+      return runner.fire(baseSchedule({ id, agentKind: 'pi', model: 'grok-4.6', providerId }), { ...createFireContext(), runId: id });
+    }
+    let release!: () => void;
+    try {
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const inflight = expect(fire('inflight', 'xai', billing, gate)).rejects.toThrow(billing);
+      await vi.waitFor(() => expect(generation).toHaveBeenCalledWith('inflight'));
+      let failedWrites = 0;
+      if (writeFailures) {
+        const rename = fs.renameSync;
+        vi.spyOn(fs, 'renameSync').mockImplementation((src, dst) => {
+          if (failedWrites < writeFailures && dst === join(dir, '1', 'scheduled-billing-holds.json')) {
+            failedWrites++;
+            throw new Error('simulated atomic rename failure');
+          }
+          return rename(src, dst);
+        });
+      }
+      await expect(fire('first', 'xai', billing)).rejects.toThrow(billing);
+      await flushScheduledBillingWrites();
+      expect(failedWrites).toBe(writeFailures);
+      await expect(fire('after-notice', 'xai')).rejects.toThrow('Waiting for credits');
+      await flushScheduledBillingWrites();
+      const persisted = JSON.parse(await readFile(join(dir, '1', 'scheduled-billing-holds.json'), 'utf8'));
+      expect(persisted.holds.xai).toEqual({ version: expect.any(String), notified: true });
+      const stale = captureManualPiBillingRecovery('xai');
+      release();
+      await inflight;
+      const success = { type: 'done', source: 'pi', data: { status: 'completed', result: 'ok' } } as const;
+      stale?.(success);
+      await expect(fire('second', 'xai')).rejects.toThrow('Waiting for credits');
+      expect(notifier.notify).toHaveBeenCalledTimes(1);
+      await expect(fire('ordinary', 'other', 'HTTP 403: forbidden')).rejects.toThrow('forbidden');
+      await expect(fire('other-allowed', 'other')).resolves.toMatchObject({ resultText: 'done' });
+      await expect(fire('rate', 'other', 'HTTP 429: Too many requests')).rejects.toThrow('429');
+      await expect(fire('after-rate', 'other')).resolves.toMatchObject({ resultText: 'done' });
+      await expect(fire('timed', 'other', billing + ' Retry after 5 minutes.')).rejects.toThrow('Retry after');
+      await expect(fire('after-timed', 'other')).resolves.toMatchObject({ resultText: 'done' });
+      await flushScheduledBillingWrites();
+      const stored = JSON.parse(await readFile(join(dir, '1', 'scheduled-billing-holds.json'), 'utf8'));
+      expect(stored.holds.xai).toEqual({ version: expect.any(String), notified: true });
+      owner = 2;
+      await expect(fire('another-owner', 'xai')).resolves.toMatchObject({ resultText: 'done' });
+      owner = 1;
+      const recovered = captureManualPiBillingRecovery('xai');
+      expect(recovered).toBeDefined();
+      recovered?.({ ...success, data: { status: 'cancelled', result: 'partial' } });
+      await expect(fire('still-waiting', 'xai')).rejects.toThrow('Waiting for credits');
+      recovered?.(success);
+      // A different writer records a newer rejection before our queued recovery acquires the lock.
+      const newerHold = { version: '00000000-0000-4000-8000-000000012353', notified: true };
+      fs.writeFileSync(join(dir, '1', 'scheduled-billing-holds.json'), JSON.stringify({ holds: { xai: newerHold } }));
+      await flushScheduledBillingWrites();
+      await expect(fire('after-competing-rejection', 'xai')).rejects.toThrow('Waiting for credits');
+      captureManualPiBillingRecovery('xai')?.(success);
+      await expect(fire('recovered', 'xai')).resolves.toMatchObject({ resultText: 'done' });
+      expect(generation.mock.calls.flat()).toEqual(['inflight', 'first', 'ordinary', 'other-allowed', 'rate', 'after-rate', 'timed', 'after-timed', 'another-owner', 'recovered']);
+    } finally {
+      release?.();
+      await flushScheduledBillingWrites();
+      vi.restoreAllMocks();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #14021 / unit: capture the failed run through fire(), including its terminal-event origin.
+  it.each([
+    ['pi', 'peer', '404 status code (no body)', true],
+    ['pi', null, '404 status code (no body)', false],
+    ['pi', 'peer', '429 status code (no body)', false],
+    ['codex', 'peer', '404 status code (no body)', false],
+  ] as const)('records remote Pi context selectively (%s, %s, %s)', async (agentKind, agentDeviceId, message, addHint) => {
+    const h = createSessionHarness(async (_input, opts) => {
+      await opts?.onAccepted?.();
+      h.emit({ type: 'error', data: { message, isTerminal: true } });
+      return { accepted: true };
+    });
+    Object.assign(h.session, { agentKind, agentDeviceId });
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      resolveModelSelection: async selection => selection,
+    });
+    const schedule = baseSchedule({ agentKind, modelAgentDeviceId: agentDeviceId ?? '' });
+    await expect(runner.fire(schedule, createFireContext())).rejects.toThrow(message);
+    const run = latestNotifiedRun(notifier);
+    expect(run.status).toBe('failed');
+    if (addHint) {
+      expect(run.errorMsg).toMatch(/^404 status code \(no body\)\nThe Pi session on the selected remote computer/);
+    } else {
+      expect(run.errorMsg).toBe(message);
+    }
+  });
+
   it('keeps quota failures in scheduler notifications free of IM recovery instructions', async () => {
     const h = createSessionHarness(async (_message, opts) => {
       await opts?.onAccepted?.();
@@ -693,6 +908,10 @@ describe('MakerScheduleRunner send outcome policy', () => {
   });
 
   it('projects tool-loop terminal errors to a safe scheduler notification', async () => {
+    // 终止原因文案随界面语言（imBot.text.shared.*），这里固定中文以核对投影内容。
+    const { setMainLocale } = await import('../../i18n.desktop');
+    setMainLocale('zh-CN');
+    onTestFinished(() => setMainLocale('en'));
     const h = createSessionHarness(async (_message, opts) => {
       await opts?.onAccepted?.();
       return { accepted: true };
@@ -789,5 +1008,53 @@ describe('MakerScheduleRunner send outcome policy', () => {
     await lateOnAccepted?.();
     expect(isHeadlessGhostSetupTurn('scheduler-session')).toBe(false);
     expect(mocks.createMessage).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds a recycled runtime in place and dispatches on the rebuilt instance (direct-send degradation)', async () => {
+    // 回归(MagicLizi P1):直发降级的「漂移回收 → 就地重建 → wireSessionToIpc 重接」
+    // 分支此前零覆盖;换实例不重接会让本轮回复与工具记录不进聊天页(两次踩中的隐性契约)。
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const rebuilt = createSessionHarness(async () => ({ accepted: true }));
+    const { runner, maker, logger, notifier } = createRunnerHarness(h.session);
+    (maker.recyclePiRuntimeIfResourcesDrifted as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    let created = 0;
+    (maker.createSession as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      created += 1;
+      return created === 1 ? h.session : rebuilt.session;
+    });
+    const ctx = createFireContext();
+    const firePromise = runner.fire(baseSchedule(), ctx);
+    await vi.waitFor(() => expect(rebuilt.send).toHaveBeenCalled());
+    // accepted 后 fire 等 turn 终态:重建实例上发出 done 收口本轮。
+    rebuilt.emit({ type: 'done', data: {} } as AgentEvent);
+    await firePromise;
+
+    expect(maker.recyclePiRuntimeIfResourcesDrifted).toHaveBeenCalledWith(h.session);
+    expect(logger.info).toHaveBeenCalledWith(
+      '[runner] project resources drifted, recycled runtime before dispatch',
+      { sessionId: 'scheduler-session' },
+    );
+    // 投递必须落在重建实例上;旧实例已关闭,打到它只会得到误导性的失败。
+    expect(mocks.wireSessionToIpc).toHaveBeenCalledWith(rebuilt.session);
+    expect(rebuilt.send).toHaveBeenCalledTimes(1);
+    expect(h.send).not.toHaveBeenCalled();
+    expect(latestNotifiedRun(notifier).status).toBe('success');
+  });
+
+  it('surfaces rebuild failure loudly after a successful recycle instead of sending to a closed instance', async () => {
+    // 回归(fe45afa803 语义):回收成功(旧实例已关)后的重建失败必须上抛原始原因,
+    // 继续用已关闭实例只会把真实原因换成误导性的「会话已关闭」。
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const { runner, maker, notifier } = createRunnerHarness(h.session);
+    (maker.recyclePiRuntimeIfResourcesDrifted as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    (maker.createSession as ReturnType<typeof vi.fn>)
+      .mockImplementationOnce(async () => h.session)
+      .mockRejectedValueOnce(new Error('pi startup failed: model catalog unavailable'));
+    const ctx = createFireContext();
+
+    // 重建失败在 run 组装前裸上抛(不产出 failed run):大声失败正是修复语义。
+    await expect(runner.fire(baseSchedule(), ctx)).rejects.toThrow(/pi startup failed/);
+    expect(h.send).not.toHaveBeenCalled();
+    expect(notifier.notify).not.toHaveBeenCalled();
   });
 });

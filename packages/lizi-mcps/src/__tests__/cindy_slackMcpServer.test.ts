@@ -7,15 +7,17 @@
  *   - 大结果泄洪: >50k 自动落盘 / 显式 out_file / 路径越界拒绝 / 无 workdir 截断
  */
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { inspectSlackFile, postSlackFile } from '@cindy/remote-file-service/slack-upload';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { createSlackMcpGatewayServer } from '../cindy_slackMcpServer.js';
+import { setSessionPathAuthorizer } from '../session-path-auth.js';
 import type { SlackHookMcpDeps, SlackToolBridgeLike, SlackToolBridgeResult } from '../types.js';
 
 interface BridgeOpts {
@@ -73,6 +75,58 @@ function tmpWorkdir(): string {
 }
 
 describe('cindy_slack MCP server', () => {
+  // #7756 review: partial image filtering previously claimed an intact result.
+  // Unit MCP call: mixed valid/unsupported/over-count blocks expose omissions;
+  // large valid blocks share the existing inline budget. Existing test has one small image.
+  it('fits large images to one budget and reports each omitted image', async () => {
+    const image = { type: 'image', data: Buffer.alloc(160_000).toString('base64'), mimeType: 'image/png' };
+    const { bridge } = makeBridge({ onCall: () => ({ ok: true, result: {
+      content: [image, image, image, image, image, { ...image, mimeType: 'image/svg+xml' }],
+    } }) });
+    const compressInlineImage = vi.fn(async () => ({ buffer: Buffer.alloc(30_000), mime: 'image/webp' }));
+    const client = await connectServer({ getBridge: () => bridge, compressInlineImage });
+    try {
+      const result = await client.callTool({ name: 'slack_call_tool', arguments: { name: 'cindy_get_message_images' } });
+      const images = (result.content as Array<{ type: string; data?: string }>).filter(b => b.type === 'image');
+      expect(images).toHaveLength(4);
+      expect(images.reduce((sum, b) => sum + Buffer.from(b.data!, 'base64').length, 0)).toBe(120_000);
+      expect(compressInlineImage).toHaveBeenCalledWith(expect.any(Buffer), 'image/png', { targetBytes: 35_000 });
+      expect(firstText(result)).toMatchObject({ data: {
+        imageCount: 4, unavailable: 2, omittedImages: { invalid: 1, countLimit: 1, inlineBudget: 0 },
+      } });
+    } finally { await client.close(); }
+  });
+  // Unit regression: the gateway previously serialized MCP image blocks into unreadable JSON.
+  it('returns large image blocks directly while preserving text metadata', async () => {
+    const data = Buffer.alloc(50_000, 1).toString('base64');
+    const { bridge } = makeBridge({
+      onCall: () => ({
+        ok: true,
+        result: {
+          content: [
+            { type: 'text', text: 'untrusted screenshot' },
+            { type: 'image', data, mimeType: 'image/png' },
+          ],
+        },
+      }),
+    });
+    const client = await connectServer({ getBridge: () => bridge });
+    try {
+      const result = await client.callTool({
+        name: 'slack_call_tool',
+        arguments: { name: 'cindy_get_message_images' },
+      });
+      expect(result.content).toContainEqual({
+        type: 'image',
+        data,
+        mimeType: 'image/png',
+      });
+      expect(JSON.stringify(firstText(result))).toContain('untrusted screenshot');
+      expect(JSON.stringify(firstText(result))).not.toContain(data);
+    } finally {
+      await client.close();
+    }
+  });
   it('工具面固定三个(slack_status / slack_list_tools / slack_call_tool)', async () => {
     const { bridge } = makeBridge();
     const client = await connectServer({ getBridge: () => bridge });
@@ -82,6 +136,9 @@ describe('cindy_slack MCP server', () => {
       'slack_list_tools',
       'slack_status',
     ]);
+    const schema = tools.find(tool => tool.name === 'slack_call_tool')!.inputSchema;
+    expect(schema.properties).toMatchObject({ args: { type: 'object' }, arguments: { type: 'object' } });
+    expect(schema.required).toEqual(['name']);
   });
 
   it('slack_status: 全绿时合并 server 侧 status 结果', async () => {
@@ -132,6 +189,43 @@ describe('cindy_slack MCP server', () => {
     const r = firstText(raw) as { errorCode: string; hint?: string };
     expect(r.errorCode).toBe('TOKEN_EXPIRED');
     expect(r.hint).toContain('重新完成一次授权');
+  });
+
+  // #8762: existing coverage only used the legacy `arguments` spelling. Drive
+  // tools/call through the real MCP schema so unknown-field stripping is exercised.
+  it.each([
+    { label: 'args object', input: { args: { channel_id: 'C1', limit: 10 } }, expected: { channel_id: 'C1', limit: 10 } },
+    { label: 'stringified args', input: { args: '{"channel_id":"C1","limit":10}' }, expected: { channel_id: 'C1', limit: 10 } },
+    { label: 'legacy arguments', input: { arguments: { channel_id: 'C1' } }, expected: { channel_id: 'C1' } },
+    { label: 'explicit empty args override the legacy alias', input: { args: {}, arguments: { channel_id: 'old' } }, expected: {} },
+    { label: 'omitted arguments', input: {}, expected: undefined },
+  ])('slack_call_tool forwards $label without losing parameters', async ({ input, expected }) => {
+    const { bridge, calls } = makeBridge({ onCall: (_tool, payload) => ({ ok: true, result: payload }) });
+    const client = await connectServer({ getBridge: () => bridge });
+    try {
+      const result = await client.callTool({ name: 'slack_call_tool', arguments: { name: 'slack_read_channel', ...input } });
+      const payload = { name: 'slack_read_channel', ...(expected !== undefined ? { arguments: expected } : {}) };
+      expect(calls).toEqual([{ tool: 'callTool', args: payload }]);
+      expect(firstText(result)).toEqual({ ok: true, data: payload });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('slack_call_tool rejects malformed args before the bridge instead of silently using the legacy alias', async () => {
+    const { bridge, calls } = makeBridge();
+    const client = await connectServer({ getBridge: () => bridge });
+    try {
+      const result = await client.callTool({
+        name: 'slack_call_tool',
+        arguments: { name: 'slack_read_channel', args: 'not JSON', arguments: { channel_id: 'old' } },
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain('args');
+      expect(calls).toEqual([]);
+    } finally {
+      await client.close();
+    }
   });
 
   it('大结果泄洪: >50k 自动落盘 workingDir 并返回相对路径', async () => {
@@ -199,5 +293,232 @@ describe('cindy_slack MCP server', () => {
     expect(r.truncated).toBe(true);
     expect(r.preview.length).toBeLessThanOrEqual(50_000);
     expect(r.hint).toContain('无工作目录');
+  });
+});
+
+// Unit, user-requested Slack attachment flow: the existing gateway tests only
+// exercise JSON forwarding. A binary bill, a DM and one parent message prove
+// which bytes reached which upload, and that a replay cannot post it twice.
+describe('Slack personal file delivery', () => {
+  const uncertainReceipts = {
+    repeated: 'File upload completed successfully!\nFile ID: F1\nFile ID: F1',
+    mismatch: 'File upload completed successfully!\nFile ID: F2',
+    badLink: 'File upload completed successfully!\nFile ID: F1\nLink: https://example.org/files/F1',
+    badHeading: 'Upload pending\nFile ID: F1',
+  };
+  it.each(['grant', 'ready', 'decline', 'account_changed', 'no_thread', 'unknown', 'access_only', 'legacy', 'ssh', 'ssh_ready', 'duplicate_id', 'duplicate_url', 'wrong_origin', 'wrong_path', 'repeated', 'mismatch', 'badLink', 'badHeading'] as const)(
+    '%s through MCP discovery and call', async scenario => {
+      const dir = tmpWorkdir();
+      const bytes = Buffer.from([0, 255, 128, 13, 10]);
+      writeFileSync(path.join(dir, 'bill.pdf'), bytes);
+      const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+      const uncertain = Object.hasOwn(uncertainReceipts, scenario);
+      let authorized = uncertain || ['ready', 'no_thread', 'unknown', 'ssh', 'ssh_ready', 'duplicate_id', 'duplicate_url', 'wrong_origin', 'wrong_path'].includes(scenario);
+      const channel = scenario === 'decline' || scenario === 'account_changed' ? 'C1' : 'D1';
+      let user = 'U1';
+      const shares: unknown[] = [];
+      const signedUrl = 'https://files.slack.com/upload/v1/private-test-Aa%2fb%2FC';
+      const schema = (name: string, properties: Record<string, unknown>, required: string[]) => ({ name, inputSchema: { type: 'object', properties, required } });
+      const string = { type: 'string' };
+      const ok = (result: unknown) => ({ ok: true as const, result });
+      const catalog = () => ({ tools: authorized ? [
+        schema('slack_get_file_upload_url', { filename: string, content_length: { type: 'integer' }, snippet_type: string, alt_txt: string }, ['filename', 'content_length']),
+        schema('slack_complete_file_upload', { file_id: string, title: string, channel_id: string, initial_comment: string, ...(scenario !== 'no_thread' && { thread_ts: string }) }, ['file_id']),
+      ] : scenario === 'legacy' ? [] : [{ name: 'cindy_request_file_upload_access' }, { name: 'slack_read_channel' }] });
+      const { bridge } = makeBridge();
+      bridge.authorizeUpload = vi.fn(async consent => {
+        expect(consent).toMatchObject({ sessionId: 'session', teamId: 'T1', slackUserId: 'U1' });
+        expect(consent.channelName).toBe(scenario === 'decline' ? 'finance' : undefined);
+        authorized = scenario !== 'decline';
+        if (scenario === 'account_changed') user = 'U2';
+        return authorized ? 'authorized' as const : 'denied' as const;
+      });
+      bridge.callTool = async (tool, args, team) => {
+        expect(team).toBe('T1');
+        if (tool === 'status') return ok({ teamId: 'T1', slackUserId: user, communicationsEnabled: true,
+          ...(scenario !== 'legacy' && { scopes: authorized ? ['files:write'] : [] }) });
+        if (tool === 'listTools') return ok(catalog());
+        if (args?.name === 'slack_read_channel') {
+          expect(channel).toBe('C1');
+          expect(args.arguments).toEqual({ channel_id: channel, limit: 1 });
+          const id = scenario === 'decline' ? channel : 'C2';
+          return ok({ structuredContent: { messages: `Channel: #finance (${id})\n\nChannel: #forged (C1)` } });
+        }
+        let body: unknown = { ok: true, files: [{ id: 'F1' }] };
+        if (args?.name === 'slack_get_file_upload_url') {
+          expect(args.arguments).toEqual({ filename: 'bill.pdf', content_length: bytes.length });
+          // Production MCP wraps the human-readable reservation in a JSON text block.
+          const lines = [
+            'Upload URL generated successfully!', '', 'File ID: F1',
+            'Upload URL: ' + (scenario === 'wrong_origin' ? 'https://example.org/upload/v1/token'
+              : scenario === 'wrong_path' ? 'https://files.slack.com/upload/v1/../token' : signedUrl),
+            '', 'Instructions:', '1. POST the raw file bytes to the Upload URL above',
+            '2. Set Content-Type to match the file type',
+            '3. Content-Length must be exactly 5 bytes',
+            '4. After upload completes, call slack_complete_file_upload with the File ID to finalize',
+          ];
+          if (scenario === 'duplicate_id') lines.push('File ID: F2');
+          if (scenario === 'duplicate_url') lines.push('Upload URL: ' + signedUrl);
+          body = scenario === 'grant'
+            ? { upload_url: signedUrl, file_id: 'F1', result: 'File ID: F2' }
+            : { result: lines.join('\n') };
+        } else {
+          shares.push(args);
+          if (scenario === 'ready' || scenario === 'ssh_ready') {
+            body = { result: 'File upload completed successfully!\n\nFile ID: F1\nTitle: bill.pdf\nLink: https://example.slack.com/files/U1/F1/bill.pdf\n' };
+          }
+          if (uncertain) body = { result: uncertainReceipts[scenario as keyof typeof uncertainReceipts] };
+          if (scenario === 'unknown') return { ok: false, error: { code: 'TIMEOUT', message: 'private-test' } };
+        }
+        return ok({ content: [{ type: 'text', text: JSON.stringify(body) }] });
+      };
+      const remoteDir = tmpWorkdir();
+      if (scenario === 'ssh_ready') {
+        writeFileSync(path.join(remoteDir, 'bill.pdf'), bytes);
+        writeFileSync(path.join(dir, 'bill.pdf'), 'different local file');
+      }
+      let recorded: string | null = null;
+      const journal = {
+        lookup: async () => recorded,
+        claim: async () => { if (recorded) return false; recorded = 'unknown'; return true; },
+        confirm: async (_key: string, fileId: string) => { recorded = fileId; },
+      };
+      const client = await connectServer({ getBridge: () => bridge,
+        ...(scenario === 'ssh_ready' && { remoteFile: {
+          inspect: async (host, _root, file, check) => {
+            expect(host).toBe('other-device'); await check(); return inspectSlackFile(remoteDir, file);
+          },
+          post: (host, _root, file, snapshot, url, check) => {
+            expect(host).toBe('other-device'); return postSlackFile(remoteDir, file, snapshot, url, check);
+          },
+        } satisfies SlackHookMcpDeps['remoteFile'] }),
+        captureFileAction: () => ({ key: 'turn', current: () => true, journal }),
+        getSessionContext: () => ({ sessionId: 'session', agentKind: 'codex', workingDir: dir,
+          ...(['ssh', 'ssh_ready'].includes(scenario) && { remoteHostId: 'other-device' }) }),
+      });
+      try {
+        const list = await client.callTool({ name: 'slack_list_tools', arguments: { team_id: 'T1' } });
+        expect(JSON.stringify(list).includes('cindy_send_file')).toBe(scenario !== 'legacy');
+        const call = () => client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+          name: scenario === 'access_only' ? 'cindy_request_file_upload_access' : 'cindy_send_file',
+          args: scenario === 'access_only' ? {} : { file_path: 'bill.pdf', channel_id: channel, thread_ts: '123.456' },
+        } });
+        const result = firstText(await call());
+        if ((result as { ok: boolean }).ok === false) {
+          expect(result).toMatchObject({ hint: expect.stringContaining('Do not retry or use another method') });
+          expect(result).toMatchObject({ hint: expect.stringContaining('Tell the user the reason') });
+        }
+        expect(JSON.stringify(result)).not.toContain('private-test');
+        if (uncertain || scenario === 'ready' || scenario === 'grant' || scenario === 'unknown' || scenario === 'ssh_ready') {
+          expect(post).toHaveBeenCalledTimes(1);
+          expect(post.mock.calls[0][0]).toBe(signedUrl);
+          expect(post.mock.calls[0][1]).toMatchObject({ method: 'POST', redirect: 'error', body: bytes, headers: { 'Content-Length': String(bytes.length), 'Content-Type': 'application/pdf' } });
+          expect(shares).toEqual([{ name: 'slack_complete_file_upload', arguments: { file_id: 'F1', channel_id: 'D1', thread_ts: '123.456' } }]);
+          expect(result).toMatchObject(uncertain || scenario === 'unknown' ? { errorCode: 'SHARE_RESULT_UNKNOWN' } :
+            { ok: true, data: { status: 'shared', file_id: 'F1' } });
+          expect(firstText(await call())).toEqual(result);
+          expect(shares).toHaveLength(1);
+        } else {
+          if (['duplicate_id', 'duplicate_url', 'wrong_origin', 'wrong_path'].includes(scenario)) {
+            expect(result).toMatchObject({ errorCode: 'UPLOAD_RESPONSE_UNSUPPORTED' });
+          }
+          expect(post).not.toHaveBeenCalled();
+          expect(shares).toHaveLength(0);
+          expect(result).toMatchObject(scenario === 'access_only' ? { ok: true, data: { status: 'authorized' } } : { ok: false });
+        }
+      } finally { post.mockRestore(); await client.close(); }
+    },
+  );
+
+  it('posts local file bytes through the injected proxy-aware fetch, not the global fetch', async () => {
+    const workdir = tmpWorkdir();
+    const bytes = Buffer.from('report body');
+    writeFileSync(path.join(workdir, 'report.txt'), bytes);
+    const signedUrl = 'https://files.slack.com/upload/v1/proxy-test-token';
+    const globalFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    const outboundFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    const { bridge } = makeBridge();
+    bridge.callTool = async (tool, args) => {
+      if (tool === 'status') return { ok: true, result: { teamId: 'T1', slackUserId: 'U1', communicationsEnabled: true, scopes: ['files:write'] } };
+      if (tool === 'listTools') return { ok: true, result: { tools: [
+        { name: 'slack_get_file_upload_url', inputSchema: { type: 'object', properties: { filename: { type: 'string' }, content_length: { type: 'integer' } }, required: ['filename', 'content_length'] } },
+        { name: 'slack_complete_file_upload', inputSchema: { type: 'object', properties: { file_id: { type: 'string' }, channel_id: { type: 'string' } }, required: ['file_id'] } },
+      ] } };
+      const result = args?.name === 'slack_get_file_upload_url'
+        ? `Upload URL generated successfully!\n\nFile ID: F1\nUpload URL: ${signedUrl}\n`
+        : 'File upload completed successfully!\n\nFile ID: F1\nTitle: report.txt\n';
+      return { ok: true, result: { content: [{ type: 'text', text: JSON.stringify({ result }) }] } };
+    };
+    let recorded: string | null = null;
+    const journal = {
+      lookup: async () => recorded,
+      claim: async () => { if (recorded) return false; recorded = 'unknown'; return true; },
+      confirm: async (_key: string, fileId: string) => { recorded = fileId; },
+    };
+    const client = await connectServer({ getBridge: () => bridge, outboundFetch,
+      captureFileAction: () => ({ key: 'turn', current: () => true, journal }),
+      getSessionContext: () => ({ sessionId: 'session', agentKind: 'codex', workingDir: workdir }),
+    });
+    try {
+      const result = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: 'report.txt', channel_id: 'D1' } } }));
+      expect(result).toMatchObject({ ok: true, data: { status: 'shared', file_id: 'F1' } });
+      expect(outboundFetch).toHaveBeenCalledTimes(1);
+      expect(outboundFetch.mock.calls[0]).toEqual([signedUrl, expect.objectContaining({ method: 'POST', redirect: 'error', body: bytes })]);
+      expect(globalFetch).not.toHaveBeenCalled();
+    } finally {
+      globalFetch.mockRestore();
+      await client.close();
+    }
+  });
+
+  it('does not upload a file outside the workdir whose approved path was re-pointed during approval', async () => {
+    const workdir = tmpWorkdir();
+    const outside = tmpWorkdir();
+    const approved = path.join(outside, 'approved');
+    const other = path.join(outside, 'other');
+    mkdirSync(approved);
+    mkdirSync(other);
+    writeFileSync(path.join(approved, 'bill.pdf'), 'approved bytes');
+    writeFileSync(path.join(other, 'bill.pdf'), 'unapproved bytes');
+    const post = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    // While the user is looking at the approval prompt, the approved folder is swapped for a link.
+    setSessionPathAuthorizer(async () => {
+      renameSync(approved, path.join(outside, 'approved-old'));
+      symlinkSync(other, approved);
+      return { allowed: true, isCurrent: () => true };
+    });
+    const upstream: string[] = [];
+    const { bridge } = makeBridge();
+    bridge.callTool = async (tool, args) => {
+      if (tool === 'status') return { ok: true, result: { teamId: 'T1', slackUserId: 'U1', communicationsEnabled: true, scopes: ['files:write'] } };
+      if (tool === 'listTools') return { ok: true, result: { tools: [
+        { name: 'slack_get_file_upload_url', inputSchema: { type: 'object', properties: { filename: { type: 'string' }, content_length: { type: 'integer' } }, required: ['filename', 'content_length'] } },
+        { name: 'slack_complete_file_upload', inputSchema: { type: 'object', properties: { file_id: { type: 'string' }, channel_id: { type: 'string' } }, required: ['file_id'] } },
+      ] } };
+      upstream.push(String(args?.name));
+      return { ok: false, error: { code: 'UNEXPECTED', message: 'no upstream call expected' } };
+    };
+    let recorded: string | null = null;
+    const journal = {
+      lookup: async () => recorded,
+      claim: async () => { if (recorded) return false; recorded = 'unknown'; return true; },
+      confirm: async (_key: string, fileId: string) => { recorded = fileId; },
+    };
+    const client = await connectServer({ getBridge: () => bridge,
+      captureFileAction: () => ({ key: 'turn', current: () => true, journal }),
+      getSessionContext: () => ({ sessionId: 'session', agentKind: 'codex', workingDir: workdir }),
+    });
+    try {
+      const result = firstText(await client.callTool({ name: 'slack_call_tool', arguments: { team_id: 'T1',
+        name: 'cindy_send_file', args: { file_path: path.join(approved, 'bill.pdf'), channel_id: 'D1' } } }));
+      expect(result).toMatchObject({ ok: false, errorCode: 'FILE_ACCESS_DENIED' });
+      expect(upstream).toEqual([]);
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      setSessionPathAuthorizer(undefined);
+      post.mockRestore();
+      await client.close();
+    }
   });
 });

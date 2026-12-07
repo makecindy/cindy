@@ -1,6 +1,28 @@
 import type { Server } from 'node:http';
+import { generate } from 'selfsigned';
+import { Agent, fetch as undiciFetch } from 'undici';
 
 const LOOPBACK_LISTEN_MAX_ATTEMPTS = 32;
+
+// Every proxy binds a random port in 49152-65535, so a test's new proxy can land on
+// the port of one the previous test disposed. A pool shared across tests, such as
+// global fetch's, would then send the request over the old, closed socket before
+// reading its FIN (Windows CI: `fetch failed`, read ECONNRESET). Requests keep
+// alive like real clients, but each test's connections close with its proxy.
+let testConnections = new Agent();
+
+/** `fetch` for requests to a test's proxy, over connections that `closeTestConnections` ends. */
+export const fetchOverTestConnections = (
+  input: Parameters<typeof undiciFetch>[0],
+  init?: Parameters<typeof undiciFetch>[1],
+): ReturnType<typeof undiciFetch> => undiciFetch(input, { ...init, dispatcher: testConnections });
+
+/** Closes the connections `fetchOverTestConnections` opened; call after disposing a proxy. */
+export async function closeTestConnections(): Promise<void> {
+  const closing = testConnections;
+  testConnections = new Agent();
+  await closing.destroy();
+}
 
 function isRetryableListenError(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('code' in error)) return false;
@@ -61,4 +83,17 @@ export async function listenOnAvailableLoopbackPort(server: Server): Promise<num
     `test loopback server failed to bind after ${LOOPBACK_LISTEN_MAX_ATTEMPTS} attempts` +
       (lastRetryableError === null ? '' : `; last error ${lastRetryableError.message}`),
   );
+}
+
+/** A fresh, test-only CA/server certificate for the named loopback endpoints. */
+export async function createLoopbackCertificate(hostnames: readonly string[]): Promise<{ key: string; cert: string }> {
+  const pems = await generate([{ name: 'commonName', value: hostnames[0] }], {
+    keySize: 2048,
+    algorithm: 'sha256',
+    extensions: [
+      { name: 'basicConstraints', cA: true },
+      { name: 'subjectAltName', altNames: hostnames.map(value => ({ type: 2, value })) },
+    ],
+  });
+  return { key: pems.private, cert: pems.cert };
 }

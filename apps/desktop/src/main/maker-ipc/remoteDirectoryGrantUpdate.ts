@@ -1,11 +1,12 @@
 export type RemoteDirectoryGrantAxis = 'extraDirs' | 'writableDirs';
 
 export interface RemoteDirectoryGrantSession {
-  setExtraDirs(dirs: string[]): Promise<void>;
+  setExtraDirs(dirs: string[], options?: { rollback: true }): Promise<void>;
   setWritableDirs(dirs: string[]): Promise<void>;
 }
 
 export interface RemoteDirectoryGrantUpdateDeps {
+  assertWriteAllowed?(): void;
   validate(dirs: string[]): Promise<{ valid: string[]; rejected: unknown[] }>;
   readExtraDirs(): Promise<string[]>;
   readWritableDirs(): Promise<string[]>;
@@ -52,18 +53,22 @@ export async function applyRemoteDirectoryGrantUpdate(
   const nextDirs = await deps.excludeConflicts(validation.valid, blockedDirs);
   const changed = previousDirs.length !== nextDirs.length
     || previousDirs.some((dir, index) => dir !== nextDirs[index]);
-  const applyRuntime = axis === 'extraDirs'
-    ? (dirs: string[]) => session.setExtraDirs(dirs)
-    : (dirs: string[]) => session.setWritableDirs(dirs);
+  const applyRuntime = (dirs: string[]) => axis === 'extraDirs'
+    ? session.setExtraDirs(dirs)
+    : session.setWritableDirs(dirs);
+  const rollbackRuntime = () => axis === 'extraDirs'
+    ? session.setExtraDirs(previousDirs, { rollback: true })
+    : session.setWritableDirs(previousDirs);
   const patch = (dirs: string[]) => axis === 'extraDirs'
     ? { extraDirs: dirs }
     : { writableDirs: dirs };
 
+  deps.assertWriteAllowed?.();
   try {
     await applyRuntime(nextDirs);
   } catch (applyError) {
     try {
-      await applyRuntime(previousDirs);
+      await rollbackRuntime();
     } catch (rollbackError) {
       const errors: unknown[] = [applyError, rollbackError];
       try {
@@ -79,19 +84,27 @@ export async function applyRemoteDirectoryGrantUpdate(
     throw applyError;
   }
 
+  let persistenceStarted = false;
   try {
+    deps.assertWriteAllowed?.();
     // A rebuilt runtime still needs the grants even when SQLite already has them.
     // Only persistence/mirror broadcasts are redundant in that case.
-    if (changed) await deps.persist(patch(nextDirs));
+    if (changed) {
+      persistenceStarted = true;
+      await deps.persist(patch(nextDirs));
+    }
   } catch (persistenceError) {
     const rollbackErrors: unknown[] = [];
     try {
-      await applyRuntime(previousDirs);
+      await rollbackRuntime();
     } catch (error) {
       rollbackErrors.push(error);
     }
     try {
-      await deps.persist(patch(previousDirs));
+      if (persistenceStarted) {
+        deps.assertWriteAllowed?.();
+        await deps.persist(patch(previousDirs));
+      }
     } catch (error) {
       rollbackErrors.push(error);
     }

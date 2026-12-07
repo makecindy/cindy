@@ -7,7 +7,7 @@
  */
 import { i18n } from '@/i18n';
 
-export type MobileMessageMenuActionId = 'side-chat' | 'add-to-chat' | 'copy-link' | 'rewind' | 'delete';
+export type MobileMessageMenuActionId = 'read-aloud' | 'stop-read-aloud' | 'side-chat' | 'add-to-chat' | 'copy-link' | 'edit' | 'rewind' | 'delete';
 
 export interface MobileMessageMenuItem {
   id: MobileMessageMenuActionId;
@@ -19,13 +19,20 @@ export interface MobileMessageMenuItem {
 }
 
 export function buildMobileMessageMenu(input: {
+  readAction?: 'readAloud' | 'stopReadAloud';
   canSideChat?: boolean;
   canAddToChat: boolean;
   canCopyLink: boolean;
   canDelete: boolean;
+  /** 任务运行中「编辑」不外显，收进菜单(对齐桌面);停下后回到操作行。 */
+  canEditInMenu?: boolean;
   canRewind: boolean;
 }): MobileMessageMenuItem[] {
   const items: MobileMessageMenuItem[] = [];
+  if (input.readAction) {
+    const stopping = input.readAction === 'stopReadAloud';
+    items.push({ id: stopping ? 'stop-read-aloud' : 'read-aloud', label: i18n.t(`message.voiceCall.${input.readAction}`), image: stopping ? 'stop.fill' : 'speaker.wave.2' });
+  }
   if (input.canSideChat) {
     items.push({ id: 'side-chat', label: i18n.t('session.sideChat.ask'), image: 'cindy-message-square-plus' });
   }
@@ -38,6 +45,9 @@ export function buildMobileMessageMenu(input: {
   }
   if (input.canCopyLink) {
     items.push({ id: 'copy-link', label: i18n.t('session.messageMenu.copyLink'), image: 'cindy-link-2' });
+  }
+  if (input.canEditInMenu) {
+    items.push({ id: 'edit', label: i18n.t('message.renderer.controlEdit'), image: 'cindy-pencil' });
   }
   if (input.canRewind) items.push({ id: 'rewind', label: i18n.t('session.messageMenu.rewind'), image: 'cindy-undo-2' });
   if (input.canDelete) {

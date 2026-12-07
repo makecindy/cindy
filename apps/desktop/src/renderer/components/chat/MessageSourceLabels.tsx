@@ -14,11 +14,15 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
+import {
+  useSessionNavigationIntent,
+  useSessionNavigationMode,
+} from '@/features/cc-agent/embeddedSessionNavigation';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import type { MessageAutomationOrigin } from '@/lib/ccAgent.types';
 import {
+  botGroupSourcePath,
   joinSourceTooltip,
   myDevicesFocusPath,
   resolveSourceDeviceDisplay,
@@ -91,7 +95,7 @@ export function MessageSourceDeviceBadge({ device }: { device: MessageSourceDevi
  * MessageSourceDeviceBadge：查看者就是发送设备时不显示。排队行是单行紧凑布局，只展示、不跳转；
  * 本人排队消息仍可编辑 / 插话，标记不改变这一点。
  */
-export function QueueSourceDeviceTag({ device }: { device: MessageSourceDevice }) {
+export function QueueSourceDeviceTag({ device, separator = false }: { device: MessageSourceDevice; separator?: boolean }) {
   const { t } = useTranslation();
   const authDeviceId = useOptionalAuthDeviceId();
   const devices = useDeviceLinkDeviceList();
@@ -110,6 +114,7 @@ export function QueueSourceDeviceTag({ device }: { device: MessageSourceDevice }
       className="relative top-px inline-flex min-w-0 max-w-[120px] shrink-0 items-center gap-1 text-12 leading-[1.25] text-[var(--text-secondary)]"
       title={joinSourceTooltip([label, t('chat.userMessage.sourceIds.device', { id: device.deviceId })])}
     >
+      {separator && <span aria-hidden>·</span>}
       <Icon size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />
       <span className="truncate">{display.name ?? label}</span>
     </span>
@@ -132,13 +137,16 @@ export function MessageSourcePluginBadge({
   const navigationMode = useSessionNavigationMode();
   const remote = Boolean(getStickySessionDeviceId(hostSessionId));
   const isApp = plugin.pluginId.startsWith('mcp-app:');
-  const interactive = navigationMode !== 'sidebar-embedded' && !remote && !isApp;
+  const isLocalApp = plugin.pluginId.startsWith('local-app:');
+  const interactive = navigationMode !== 'sidebar-embedded' && !remote && !plugin.pluginId.includes('::') && !isApp && !isLocalApp;
   return (
     <MessageSourceLabelShell
       kind="plugin"
       icon={<Puzzle size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />}
       label={
-        isApp
+        isLocalApp
+          ? t('localAgent.messageSource', { name: plugin.name ?? plugin.pluginId.slice(10) })
+          : isApp
           ? t('mcpApps.messageSource', { name: plugin.name ?? plugin.pluginId.slice(8) })
           : plugin.name
             ? t('chat.userMessage.pluginSentNamed', { name: plugin.name })
@@ -179,6 +187,7 @@ export function MessageSourceLabels({
     <div
       {...{ [SHARE_SOURCE_ATTR]: '' }}
       data-message-source-labels=""
+      data-selection-quote-scope=""
       className={cn(
         'flex max-w-full flex-wrap items-center gap-x-3 gap-y-0.5 empty:hidden',
         align === 'start' ? 'justify-start' : 'justify-end',
@@ -203,10 +212,37 @@ export function MessageSourceLabels({
 
 function MessageSourceGroupBadge({ group }: { group: MessageSourceGroup }) {
   const { t } = useTranslation();
-  return <MessageSourceLabelShell
-    kind="group"
-    icon={<Users size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />}
-    label={group.name ? t('chat.userMessage.groupSentNamed', { name: group.name }) : t('chat.userMessage.groupSent')}
-    tooltip={t('chat.userMessage.sourceIds.group', { id: group.groupId })}
-  />;
+  const navigate = useNavigate();
+  const navigationMode = useSessionNavigationMode();
+  const reportSessionNavigation = useSessionNavigationIntent();
+  const groupBasePath = botGroupSourcePath(group.groupId);
+  const groupJumpPath = botGroupSourcePath(group.groupId, {
+    messageId: group.messageId,
+    threadRootId: group.threadRootId,
+  });
+  const interactive = navigationMode !== 'sidebar-embedded' && groupBasePath !== null && groupJumpPath !== null;
+  return (
+    <MessageSourceLabelShell
+      kind="group"
+      icon={<Users size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />}
+      label={
+        group.name
+          ? t('chat.userMessage.groupSentNamed', { name: group.name })
+          : t('chat.userMessage.groupSent')
+      }
+      tooltip={joinSourceTooltip([
+        interactive && t('chat.userMessage.groupViewChat'),
+        t('chat.userMessage.sourceIds.group', { id: group.groupId }),
+      ])}
+      underlined={interactive}
+      onOpen={
+        interactive
+          ? () => {
+              reportSessionNavigation?.(groupBasePath, groupBasePath);
+              navigate(groupJumpPath);
+            }
+          : null
+      }
+    />
+  );
 }

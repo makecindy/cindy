@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, isInaccessible, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
+import { CAPACITY_WEEKLY_POOL_KEY } from '@cindy/maker-shared/subscription-capacity';
 
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../../shared/claudeSubscriptionUsage';
 
@@ -37,6 +39,7 @@ vi.mock('react-i18next', () => ({
       if (key === 'quotaCard.timeAndRateValue')
         return `${options.duration} 速度：${options.rate} token/秒`;
       if (key === 'todaySpend.sessionCostLabel') return `本任务 ${options.cost}`;
+      if (key === 'todaySpend.codex.sessionTokensLine') return `本任务 Token ${options.tokens}`;
       if (key === 'todaySpend.tooltip.sessionUsed') return `本任务已用 ${options.cost}`;
       if (key === 'todaySpend.codex.sessionValueLabel') return `本任务价值 ${options.cost}`;
       if (key === 'quotaCard.costLine') return `本轮消耗：${options.cost}`;
@@ -55,7 +58,7 @@ vi.mock('react-i18next', () => ({
 
 import { useTranslation } from 'react-i18next';
 import { QuotaHoverCard as UsageCard, type QuotaHoverCardProps } from '../QuotaHoverCard';
-import { buildClaudeUsageCard } from '../usageCardModel';
+import { buildClaudeUsageCard, buildKimiUsageCard } from '../usageCardModel';
 
 // Exercise the Claude adapter and the shared card together, retaining all existing edge cases.
 function QuotaHoverCard({
@@ -91,6 +94,37 @@ function weeklyAtProgress(utilization: number, progress: number) {
 }
 
 describe('QuotaHoverCard', () => {
+  // F13 unit: a failed quota read must replace the waiting copy, retain usable
+  // counters, and expose a working retry action (not covered by quota warnings).
+  it('shows a retryable read failure without clearing the other usage sections', () => {
+    const retry = vi.fn();
+    const account = {
+      windows: [],
+      emptyText: 'Waiting for quota',
+      refreshFailure: { retry, retrying: false },
+    };
+    const props = {
+      account,
+      sessionUsage: { tokensText: '5,678' },
+      turnUsage: { totalTokensText: '1,234' },
+    };
+    const view = render(<UsageCard {...props} />);
+    expect(screen.queryByText('Waiting for quota')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('quotaCard.codexRefreshFailed');
+    expect(screen.getByTestId('quota-session-usage').textContent).toContain('5,678');
+    expect(screen.getByTestId('quota-turn-usage').textContent).toContain('1,234');
+    fireEvent.click(screen.getByRole('button', { name: 'quotaCard.retryQuota' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    view.rerender(<UsageCard {...props} account={{ ...account, refreshFailure: { retry, retrying: true } }} />);
+    const busyButton = screen.getByRole('button', { name: 'quotaCard.retryingQuota' }) as HTMLButtonElement;
+    expect(busyButton.disabled).toBe(true);
+    fireEvent.click(busyButton);
+    expect(retry).toHaveBeenCalledTimes(1);
+    view.rerender(<UsageCard {...props} account={{ windows: [] }} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'quotaCard.retryQuota' })).toBeNull();
+  });
+
   it.each([undefined, null, 0, NaN, Infinity, 1e20])(
     'renders embedded windows without a reset time (reset=%s)',
     (resetsAt) => {
@@ -144,9 +178,41 @@ describe('QuotaHoverCard', () => {
     const title = screen.getByText(longTitle);
     expect(title.classList.contains('truncate')).toBe(true);
     expect(title.getAttribute('title')).toBe(longTitle);
-    const countdown = screen.getByText('1小时 5分钟后重置');
+    const countdown = screen.getByTitle('1小时 5分钟后重置');
     expect(countdown.classList.contains('truncate')).toBe(true);
     expect(countdown.getAttribute('title')).toBe('1小时 5分钟后重置');
+  });
+
+  it('keeps full embedded quota and reset wording available to screen readers', () => {
+    render(
+      <UsageCard
+        variant="embedded"
+        nowMs={NOW_MS}
+        account={{
+          windows: [
+            {
+              key: 'a',
+              title: '5 小时',
+              window: { utilization: 4, resetsAt: (NOW_MS + 65 * 60_000) / 1000 },
+            },
+            {
+              key: 'b',
+              title: '周限',
+              window: { utilization: 10, resetsAt: (NOW_MS - 60_000) / 1000 },
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText('96%').getAttribute('title')).toBe('剩余 96%');
+    expect(screen.getByRole('progressbar', { name: '5 小时' }).getAttribute('aria-valuetext')).toBe(
+      '剩余 96%',
+    );
+    expect(screen.queryByText('剩余 96%')).toBeNull();
+    expect(isInaccessible(screen.getByText('1小时 5分钟'))).toBe(true);
+    expect(isInaccessible(screen.getByText('1小时 5分钟后重置'))).toBe(false);
+    // An elapsed window has no duration to show, so it keeps the pending notice.
+    expect(screen.getByText('等待重置数据更新')).toBeTruthy();
   });
 
   it('hides duplicate identity without windows and only makes the popover region focusable', () => {
@@ -216,11 +282,11 @@ describe('QuotaHoverCard', () => {
     expect(screen.getByText('周限')).toBeTruthy();
     expect(screen.getByText('Fable 周限')).toBeTruthy();
     expect(screen.getByText('Opus 周限')).toBeTruthy();
-    expect(screen.getByText('剩余 99%')).toBeTruthy();
-    expect(screen.getByText('剩余 96%')).toBeTruthy();
-    expect(screen.getByText('剩余 100%')).toBeTruthy();
-    expect(screen.getByText('剩余 24%')).toBeTruthy();
-    expect(screen.getByText('7小时 5分钟后重置')).toBeTruthy();
+    expect(screen.getByText('99%')).toBeTruthy();
+    expect(screen.getByText('96%')).toBeTruthy();
+    expect(screen.getByText('100%')).toBeTruthy();
+    expect(screen.getByText('24%')).toBeTruthy();
+    expect(screen.getByText('7小时 5分钟')).toBeTruthy();
     expect(screen.queryByText('17:05 重置')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
   });
@@ -1004,4 +1070,136 @@ describe('QuotaHoverCard', () => {
     );
     expect(screen.queryByTestId('quota-pace')).toBeNull();
   });
+});
+
+// Unit/jsdom: the Kimi adapter and real card must agree on remaining direction
+// and avoid rendering a contradictory empty-state message below a valid quota.
+it('renders returned Kimi windows without a fabricated empty state or token total', () => {
+  function KimiCard() {
+    const { t } = useTranslation();
+    return <UsageCard account={buildKimiUsageCard({ kind: 'kimi-coding-quota', fetchedAt: NOW_MS, windows: [{ id: 'limit_5h', usedPercent: 23, resetsAt: null }, { id: 'limit_month_code', usedPercent: 0, resetsAt: null }] }, t)} nowMs={NOW_MS} />;
+  }
+  render(<KimiCard />);
+  expect(screen.getByText('剩余 77%')).toBeTruthy();
+  expect(screen.getByText('剩余 100%')).toBeTruthy();
+  expect(screen.queryByText('quotaCard.noWindows')).toBeNull();
+  expect(screen.getAllByRole('progressbar')).toHaveLength(2);
+});
+
+// Regression / unit: routing map and multi-member QuotaHoverCards receive `pool` so they render
+// dual-layer summary bars when all accounts are 5h-blocked, member capacity shares, pool-total
+// expiring percentage, and the recovery forecast.
+it('renders dual-layer pool summary, member shares, pool-total expiring %, and recovery forecast when pool is provided', () => {
+  const pool = computeWeightedQuotaPool(
+    [
+      {
+        id: 'max',
+        name: 'Claude Max',
+        family: 'anthropic',
+        plan: 'Max 20x',
+        windows: [
+          { label: '5h', remainingPercent: 0, windowMinutes: 300, resetsAtMs: NOW_MS + 2 * 3_600_000 },
+          { label: 'weekly', remainingPercent: 80, windowMinutes: 10_080, resetsAtMs: NOW_MS + 5 * 86_400_000 },
+        ],
+      },
+      {
+        id: 'pro',
+        name: 'Claude Pro',
+        family: 'anthropic',
+        plan: 'Pro',
+        windows: [
+          { label: '5h', remainingPercent: 0, windowMinutes: 300, resetsAtMs: NOW_MS + 3 * 3_600_000 },
+          { label: 'weekly', remainingPercent: 50, windowMinutes: 10_080, resetsAtMs: NOW_MS + 10 * 3_600_000 },
+        ],
+      },
+    ],
+    NOW_MS,
+  );
+  render(
+    <UsageCard
+      account={{
+        title: 'Anthropic Route',
+        identity: '剩余 0%',
+        windows: [
+          { key: 'max', title: 'Claude Max', showRemaining: true, window: { utilization: 100 } },
+          { key: 'pro', title: 'Claude Pro', showRemaining: true, window: { utilization: 100 } },
+        ],
+        expiring: [
+          { key: 'pro', name: 'Claude Pro', remaining: 50, resetsAt: Math.round((NOW_MS + 10 * 3_600_000) / 1000), level: 'warn' },
+        ],
+      }}
+      pool={pool}
+      nowMs={NOW_MS}
+    />,
+  );
+  expect(screen.getByTestId('quota-pool-summary')).toBeTruthy();
+  expect(screen.getByTestId('quota-recovery')).toBeTruthy();
+  expect(screen.queryByTestId('quota-weighting-note')).toBeNull();
+  expect(screen.getByTestId('quota-expiring').textContent).toContain('modelGroups.balance.expiringTotal');
+  expect(screen.getByTestId('quota-expiring').textContent).not.toContain('modelGroups.balance.expiringHint');
+});
+
+it.each([90, 100])('does not show an uncalibrated short token amount unless it is known to be zero (short utilization %s)', (utilization) => {
+  const pool = computeWeightedQuotaPool([{
+    id: 'claude', name: 'Claude', family: 'claude',
+    usage: { claude: {
+      fiveHour: { utilization, resetsAt: NOW_MS / 1000 + 3600 },
+      sevenDay: { utilization: 20, resetsAt: NOW_MS / 1000 + 86_400 },
+    } },
+    capacity: [{
+      poolKey: CAPACITY_WEEKLY_POOL_KEY, windowMinutes: 10_080, status: 'ready',
+      fullUsd: 500, fullTokens: 1_000_000_000, remainingUsd: 400, remainingTokens: 800_000_000,
+      remainingPercent: 80, currentWindowUsd: 0, currentWindowTokens: 0,
+      cacheReadRatio: null, sampleCount: 1, observedDeltaPercent: 20, requiredDeltaPercent: 10, updatedAtMs: NOW_MS,
+    }],
+  }], NOW_MS);
+  render(<UsageCard account={{ title: 'Claude', windows: [
+    { key: 'short', title: '5 小时', showRemaining: true, window: { utilization } },
+  ] }} pool={pool} nowMs={NOW_MS} />);
+  expect(screen.queryByText('modelGroups.balance.tokensRemainingPartial')).toBeNull();
+  expect(pool.usableNowPercent).toBe(utilization === 100 ? 0 : 80);
+  expect(screen.queryAllByText('modelGroups.balance.tokensRemaining')).toHaveLength(utilization === 100 ? 1 : 0);
+  expect(pool.totalUsableTokens).toBe(utilization === 100 ? 0 : null);
+});
+
+it('hides the recovery block for a healthy pool whose resets are more than 5 hours away', () => {
+  const healthyPool = computeWeightedQuotaPool(
+    [
+      {
+        id: 'max',
+        name: 'Claude Max',
+        family: 'anthropic',
+        plan: 'Max 20x',
+        windows: [
+          { label: 'weekly', remainingPercent: 80, windowMinutes: 10_080, resetsAtMs: NOW_MS + 4 * 86_400_000 },
+        ],
+      },
+      {
+        id: 'pro',
+        name: 'Claude Pro',
+        family: 'anthropic',
+        plan: 'Pro',
+        windows: [
+          { label: 'weekly', remainingPercent: 70, windowMinutes: 10_080, resetsAtMs: NOW_MS + 5 * 86_400_000 },
+        ],
+      },
+    ],
+    NOW_MS,
+  );
+  render(
+    <UsageCard
+      account={{
+        title: 'Anthropic Route',
+        identity: '剩余 79%',
+        windows: [
+          { key: 'max', title: 'Claude Max', showRemaining: true, window: { utilization: 20 } },
+          { key: 'pro', title: 'Claude Pro', showRemaining: true, window: { utilization: 30 } },
+        ],
+      }}
+      pool={healthyPool}
+      nowMs={NOW_MS}
+    />,
+  );
+  expect(screen.queryByTestId('quota-recovery')).toBeNull();
+  expect(screen.queryByTestId('quota-weighting-note')).toBeNull();
 });

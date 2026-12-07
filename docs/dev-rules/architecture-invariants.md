@@ -1,62 +1,16 @@
-# 架构不变量
+# 架构原则与不变量
 
-> **状态**：权威开发规则（authoritative）
-> **读取时机**：新增或修改 package 的依赖方向、main 进程的模块加载方式，或主界面布局树
-> 结构之前
+> **读取时机**：修改主界面布局树、双启动器端口装配、Orca 注意力状态或回报派发、跨端 Inbox 分组或自定义 `React.memo` 比较器之前
+> **适用路径**：`apps/host/**`、`apps/desktop/src/main/**/*.desktop.ts`、`apps/desktop/src/main/**/*Core.ts`、`apps/desktop/src/main/maker-ipc/**`、`apps/desktop/src/main/layout/**`、`apps/desktop/src/shared/layoutTree.ts`、`apps/desktop/src/renderer/panels/registry.ts`、`apps/desktop/src/renderer/features/cc-agent/**`、`apps/desktop/src/renderer/features/right-sidebar/plugins/orca-workers/**`、`apps/mobile/src/session/HomeSurface.tsx`、`packages/maker-shared/src/liveTaskPriority.ts`
 
-本文收拢几条影响面很大、破坏后难以定位的架构不变量。进程职责与信任边界另见
-[`electron-security-and-process-boundaries.md`](electron-security-and-process-boundaries.md)，
-Agent 能力归属另见 [`maker-core-and-agent-behavior.md`](maker-core-and-agent-behavior.md)。
+（包解耦、Main 禁动态 `import()`、`*Core.ts` 禁 import Electron/`*.desktop`、自定义 `React.memo` comparator 漏比较 prop 均已由 `pnpm check:engineering-guards` 机械门禁。）
 
-> **增量适用原则**：约束新增和正在修改的代码，不要求为统一形式专项重构存量；但布局树
-> 的结构合法性（下节 3）对任何修改布局树的改动都必须保持。
-
-## 事实来源
-
-| 内容 | 权威来源 |
-|---|---|
-| 布局树结构定义 | `apps/desktop/src/shared/layoutTree.ts` |
-| 布局持久化 | `apps/desktop/src/main/layout/LayoutStore.ts` |
-| 面板注册 | `apps/desktop/src/renderer/panels/registry.ts`、`builtinPanels.tsx` |
-
-## 1. package 解耦
-
-- package 是未来可单独提供能力的模块，设计与实现必须与 render／main 解耦。有关联的部分
-  通过初始化或运行时配置／回调注入，不直接依赖 render／main。
-- package 不 import Desktop Renderer 组件，也不反向 import Desktop Main（与
-  [`electron-security-and-process-boundaries.md`](electron-security-and-process-boundaries.md)
-  §2 的分层一致）。
-
-## 2. main 进程静态依赖
-
-- main 进程**禁止运行时动态 `import()`**；依赖一律使用顶层静态 import。动态 import 会带来
-  打包、加载时机与错误路径上的不确定性。
-
-## 3. 主界面布局树不变量
-
-- 布局真身是 `layoutTree.ts` 定义、`LayoutStore.ts` 持久化的全局递归 split／pane 树。
-- 面板身份只认 `panelKind`，**禁止用「左栏／右栏」等当前位置充当业务身份**。
-- `chat-main` 在整棵树中必须恰好一个、始终可见、不可关闭、不可折叠，最小宽 400px；任何
-  树变换都必须保持结构合法。
-- 布局是**用户级配置**而非 session 数据，启动时必须随首帧同步就位，禁止先画默认布局再
-  跳成用户布局。
-- 未注册、沉睡或已抽离的面板允许保留在存档中但不渲染，重新注入／唤醒后必须原位恢复；
-  不要用清理未知 `panelKind` 的方式破坏这份位置记忆。
-- 右侧栏的页签住在**页签组**里（`shared/layoutTree.ts` 的 `TAB_GROUP_IDS`）：右侧组沿用
-  `right-tabs`，左／上／下边组的 `panelKind` 是 `tab-group:<边>`，上下组与 `chat-main` 同在
-  一层 `chat-column` 纵向分割里。页签归属由 renderer 记（`tabGroups.ts`），边组 pane 在
-  组里第一次有页签时经 `ensureTabGroupPane` 插入，之后**只隐藏不删除**（组空了就按未注册
-  kind 隐藏）；根横排里包着 `chat-main` 的那块是唯一的弹性区域。
-- 新增面板经 panel registry 注册并复用标准 pane chrome／平台顶部安全区；折叠记忆按面板
-  声明的 global／per-session／none 语义处理。详细数据结构与迁移语义由上述模块顶层注释和
-  测试维护。
-
-## Review 清单
-
-1. package 是否通过注入而非直接 import render／main？有没有反向依赖 Desktop Main？
-2. main 进程是否出现运行时动态 `import()`？
-3. 布局树变换后是否仍合法：`chat-main` 唯一且可见、`panelKind` 作身份、未知面板未被清理？
-4. 布局是否随首帧同步就位，没有默认→用户布局的跳变？
-
-验证按 [`desktop-development.md`](desktop-development.md)：改布局树至少跑
-`layoutTree` 相关定向测试与 `typecheck`。
+- **布局树**：面板身份是 `panelKind` 而非左/右位置；`chat-main` 唯一、不可关闭/折叠、最小宽 400px；含 webview 的边组离页时只能 `setPanelKindParked` 停放不可卸载（否则重载 webContents，#8081），停放前后保持同 key 同类型。
+- **双启动器共用主体**：给 `*Core.ts` 或共享服务（如 `sessionControlService.ts`）新增端口/依赖时，Desktop（`*.desktop.ts` / `apps/desktop/src/main/maker-ipc/register.ts`）与 Node Host（`apps/host/src/agent/session-control.ts`）必须同步接入必填类型依赖（禁给静默默认回退），并运行 `pnpm --filter @cindy/host test && pnpm --filter @cindy/host typecheck`；端口使用转调闭包，不在模块加载时固化函数引用。
+- **子系统状态真源**：
+  - **Orca Worker 注意力**：已读/待关注红点唯一真源是 `apps/desktop/src/renderer/features/cc-agent/lib/workerAttentionStore.ts` 的确认状态，禁止与 `worker.status === 'done'` 等运行态做 `||` 拼接。
+  - **Inbox / Home 分组**：Desktop 与 Mobile 的待处理/工作中分组共用 `packages/maker-shared/src/liveTaskPriority.ts`（`taskInboxSection` / `liveTaskPriorityRank`）与 `packages/maker-shared/src/mobileHome.ts`，不要在单端另写并行分组规则。
+  - **收件箱「完成」**：读过不算处理；待处理任务须点「完成」或「稍后处理」才离开。普通任务点「完成」归档；单独置顶或绑定启用中自动化的任务不归档、不回收工作目录，由任务所属宿主记录 `inboxHandledAt`，回到置顶区或进行中。宿主只在提交的活动时间仍匹配时写入，避免迟到确认盖过新活动；写入失败留在待处理。新结果、需回应或失败的自动化轮次等新活动可使任务回到待处理，静默自动化不推进活动时间。旧宿主缺字段时沿用旧规则，控制端不发送新字段；新宿主以 `null` 表示从未完成。
+  - **自定义 `React.memo` 比较器**：给带手动字段比对 comparator 的 memo 组件（如 `GeneratedFilesCard`、`WorkToolActivityRow` 等）新增解构 prop 时必须同步更新 comparator，避免静默不重渲染（已由 `pnpm check:engineering-guards` 的 `memoCustomComparatorPropCoverage` 机械门禁）。
+- **Orca 回报合批**：`queuedTurnBatch.ts` 只合并队首连续、派发设置一致的合格消息，不等新消息、不重排。仅宿主标记的 Worker 主动回报可跨发送方合批，且须去同一 Lead；不得与系统兜底回报混批。只合并模型输入，逐条保留 Worker 身份、历史来源与可见内容；混合来源后的队列提示按条标注来源，不把后续消息归为队首发送方。真人输入和独立授权的请求逐条派发。
+- **测试目录替身**：测 `os.homedir()` 时注入替身，不要只改 `process.env.HOME`（threads 池下 libuv 不读线程 env）。

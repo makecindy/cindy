@@ -1,15 +1,19 @@
-import type { RemoteActionInvokeRequest, RemoteActionInvokeResponse } from '@cindy/device-link';
+import { resolveRemoteText, type RemoteActionInvokeRequest, type RemoteActionInvokeResponse } from '@cindy/device-link';
 import {
   BOT_SETTINGS_HOST_OPS,
   BOT_SETTINGS_PROTOCOL_VERSION,
+  BOT_SETTINGS_RETIRED_OPS,
   isBotSettingsOp,
   type BotSettingsCaps,
   type BotSettingsOp,
   type BotSettingsResult,
 } from '../../../shared/botRemoteSettings.js';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import type { OfficialTelegramStatus } from '../../../shared/hookControlIpc.js';
 import type { RemoteResourceHostContext } from '../../device-link/remoteResourceRegistry.js';
 import { RemoteResourceRegistryError } from '../../device-link/remoteResourceRegistry.js';
+import { pickOfficialTelegramStatus } from '../../hook-control/officialTelegramStatus.js';
+import { editorCopy } from './botRemoteEditors.js';
 
 /** What an operation sees: the validated teammate (null for host-wide operations) and its arguments. */
 export interface BotSettingsCall {
@@ -27,6 +31,7 @@ export interface BotSettingsHostDeps {
   isOwnerCurrent(owner: string): boolean;
   /** Same-account controller that is still authorized to control this computer. */
   controllerAllowed(controllerDeviceId: string): boolean;
+  readOfficialTelegram?(): OfficialTelegramStatus | undefined;
   /** Hidden and archived teammates are recoverable on the local Desktop only. */
   botVisible(botId: string): Promise<boolean>;
 }
@@ -37,9 +42,9 @@ const BOT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /**
  * Host-wide operations that still name a teammate in their arguments. The named teammate is held to
  * the same visibility as a teammate-scoped call, so a controller cannot reach a hidden or archived one
- * through them (e.g. make it the follow-up teammate).
+ * through them.
  */
-const HOST_OP_BOT_ARGS: Partial<Record<BotSettingsOp, string>> = { 'autonomy.set': 'schedulerBotId' };
+const HOST_OP_BOT_ARGS: Partial<Record<BotSettingsOp, string>> = {};
 const MAX_MESSAGE = 300;
 
 const failure = (code: string, message: string): BotSettingsResult => ({ ok: false, code, message: message.slice(0, MAX_MESSAGE) });
@@ -51,7 +56,8 @@ const failure = (code: string, message: string): BotSettingsResult => ({ ok: fal
  */
 export function createBotRemoteSettingsHost(deps: BotSettingsHostDeps) {
   const implemented = (): BotSettingsOp[] => (Object.keys(deps.ops) as BotSettingsOp[]).filter(isBotSettingsOp);
-  const caps = (): BotSettingsCaps => ({ version: BOT_SETTINGS_PROTOCOL_VERSION, ops: ['caps', ...implemented().filter(op => op !== 'caps')] });
+  const caps = (): BotSettingsCaps => ({ version: BOT_SETTINGS_PROTOCOL_VERSION,
+    ops: ['caps', ...implemented().filter(op => op !== 'caps' && !BOT_SETTINGS_RETIRED_OPS.includes(op))] });
 
   async function run(context: RemoteResourceHostContext, request: RemoteActionInvokeRequest): Promise<BotSettingsResult> {
     const input = request.input ?? {};
@@ -65,7 +71,7 @@ export function createBotRemoteSettingsHost(deps: BotSettingsHostDeps) {
     let botId: string | null = null;
     if (botScoped) {
       const ref = request.resourceRef;
-      if (ref?.collectionId !== 'teammates' || ref.kind !== 'bot' || !BOT_ID.test(ref.id)) return failure('INVALID_PARAMS', 'Teammate required');
+      if (ref?.collectionId !== 'teammates' || ref.kind !== 'bot' || !BOT_ID.test(ref.id)) return failure('INVALID_PARAMS', 'Buddy required');
       botId = ref.id;
     }
     const assertCurrent = () => {
@@ -73,18 +79,29 @@ export function createBotRemoteSettingsHost(deps: BotSettingsHostDeps) {
         throw new RemoteResourceRegistryError('NOT_FOUND', 'Account changed');
     };
     try {
-      if (op === 'caps') return { ok: true, value: caps() };
+      if (op === 'caps') {
+        assertCurrent();
+        const value = caps();
+        const official = deps.readOfficialTelegram?.();
+        if (official) {
+          value.officialTelegram = {
+            ...pickOfficialTelegramStatus(official),
+            managementLabel: resolveRemoteText(editorCopy.officialInherited, request.client.locale ?? 'en'),
+          };
+        }
+        return { ok: true, value };
+      }
       const handler = deps.ops[op];
-      if (!handler) return failure('UNSUPPORTED_CAPABILITY', 'Update Cindy on the teammate’s computer');
+      if (!handler) return failure('UNSUPPORTED_CAPABILITY', 'Update Cindy on the buddy’s computer');
       if (botId && !(await deps.botVisible(botId))) {
         assertCurrent();
-        return failure('NOT_FOUND', 'Teammate unavailable');
+        return failure('NOT_FOUND', 'Buddy unavailable');
       }
       const namedArg = HOST_OP_BOT_ARGS[op];
       const named = namedArg ? (args as Record<string, unknown>)[namedArg] : null;
       if (typeof named === 'string' && !(BOT_ID.test(named) && await deps.botVisible(named))) {
         assertCurrent();
-        return failure('NOT_FOUND', 'Teammate unavailable');
+        return failure('NOT_FOUND', 'Buddy unavailable');
       }
       assertCurrent();
       const value = await handler({ controllerDeviceId: context.controllerDeviceId, botId, args: args as Record<string, unknown>, assertCurrent });

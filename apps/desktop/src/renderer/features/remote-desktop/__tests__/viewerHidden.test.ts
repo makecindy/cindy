@@ -34,7 +34,7 @@ async function setup({ viewerHidden = true, failResume = false, failPause = fals
     onActive: () => () => {},
     onLocale: () => () => {},
     onCloseRequested: () => () => {},
-    ice: async () => [],
+    ice: async () => ({ kind: 'stun' }),
     clipboard: async () => {},
     close: async () => {},
     fullscreen: async () => {},

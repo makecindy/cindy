@@ -1,13 +1,22 @@
+import { parseSettingsNavigationUrl, parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
+import { normalizeGiftCardCode } from '../shared/giftCard.js';
 /**
  * deepLink — cindy:// (+ 历史 xdt-maker://) custom URL scheme + folder-context-menu handoff
  * ---------------------------------------------------------------------------
  * URL 形态(scheme 单点在 shared/deepLinkSchemes.ts:生成一律主 scheme cindy://,
  * 解析主 + 历史 scheme 都认——存量消息里的 xdt-maker:// 老链接不能死):
  *   cindy://chat-invite/<token>            —— 打开群邀请，自动预览后由用户确认加入;
+ *   cindy://public-group/<address>         —— 打开群的公开地址，同样先预览、由用户确认加入;
  *                                             口令残缺时只回报「链接无效」,不带链接内容
+ *   cindy://gift/<code>                     —— 礼品卡兑换码:打开计费页的兑换弹窗并预填;
+ *                                             兑换码等同于可领取的余额,不进日志
  *   cindy://session/<sessionId>             —— sessionId 直接是 string id
  *   cindy://project/<urlencoded-workingDir> —— workingDir 全路径 URL-encoded
  *   cindy://settings/providers[?connect=<providerId>] —— 打开设置「模型供应商」页,
+ *   cindy://settings/builtin-tools —— 打开设置「内置工具」页(Computer Use 开关与系统权限引导;
+ *     agent 发现 Computer Use 未开启时把这条链接给用户),
+ *   cindy://settings/im-bot[?group=cindy|personal] —— 打开设置「IM 机器人」页并定位分区
+ *     (官方飞书机器人给未关联用户的引导卡经 https 中转页唤起这条链接),
  *     可选 connect 直达指定内置渠道或预设的接入流程(白名单校验,见 parseDeepLink)
  *
  * 命令行参数形态 (右键菜单 / 命令行):
@@ -36,16 +45,22 @@
  *     不会因为登录流程跳过而丢失"点击右键打开"这个意图。
  *
  * dev 模式说明:
- *   setAsDefaultProtocolClient 可把 scheme 临时注册到 Electron 解释器,因此能在 dev
- *   实例运行期间验证系统 URL 唤起;但协议归属受最后注册的正式版 / dev 实例影响,
- *   发布前仍需用 packaged build 做最终跨平台验证。
+ *   未打包实例不注册 OS 协议，避免退出后仍将正式链接交给临时 checkout 的 Electron。
+ *   macOS 不保存 setAsDefaultProtocolClient 的 Windows-only path / args，冷启动 stock
+ *   Electron.app 会丢失项目入口。URL / argv 接收和解析仍可测试；系统唤起用 packaged build。
  */
 
-import { isValidPluginResourceId } from '@cindy/plugin-protocol';
+import { isLocalPluginSnapshotId, isValidPluginResourceId } from '@cindy/plugin-protocol';
 import { app, BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { SHARE_FILE_EXTS } from '../shared/fileTypes';
 import { parseProviderShareInvitationIntent, parseSharedTaskInvitationIntent } from '@cindy/device-link';
+import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
 import { createLogger } from './logger';
+import { buildSessionDeepLink } from './sessionDeepLink';
+import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
+import { isValidGhostId } from '../shared/ghost';
 import { registerWindowsDeepLinkName } from './deepLinkWindowsRegistration';
 import {
   DEEP_LINK_PRIMARY_SCHEME,
@@ -72,10 +87,13 @@ export type DeepLinkPayload =
   | { type: 'chat-invite'; token: string }
   /** 点开的群邀请链接口令残缺或被改动：不带任何链接内容，只让 Renderer 明确告知。 */
   | { type: 'chat-invite-malformed' }
-  | { type: 'shared-task-join'; invitation: string; server: string }
+  /** 群自己的公开地址（`<shareBaseUrl>/g/<address>` 的拉起形式），与群邀请共用同一确认弹窗。 */
+  | { type: 'public-group'; address: string }
+  | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
   /** 供应商分享链接：原样交给 Renderer 的申请弹窗，由主进程命令再解析与核对区域。 */
   | { type: 'provider-share-join'; link: string }
   | { type: 'plugin'; pluginId: string }
+  | { type: 'local-plugin-share'; snapshotId: string }
   /**
    * islandEntryId 只由主进程的灵动岛点击写入(URL 解析从不产生它),标识这一次点击,
    * 供 renderer 在导航落地后申请处置被点的那张卡。
@@ -99,13 +117,41 @@ export type DeepLinkPayload =
    *      供应商接入流程)。URL 域只开放 tab=providers;connect 是可选的内置
    *      provider / preset id,经白名单校验后透传给 renderer 已有的消费逻辑。
    */
-  | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control'; connect?: string; intent?: 'topup' }
+  | {
+      type: 'settings';
+      tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups';
+      connect?: string;
+      focusDeviceId?: string;
+      intent?: 'topup';
+      /** 仅 im-bot:定位到「官方」(cindy) 或「个人」(personal) 分区。 */
+      imGroup?: 'cindy' | 'personal';
+    }
+  /**
+   * cindy://plugins[/<ghostId>] —— 打开已安装插件列表,带 id 时直达该插件详情页
+   * (随包浏览器扩展等外部表面把用户带回对应插件的启用 / 连接设置)。id 须过
+   * ghost id 白名单,不合法整条拒绝。
+   */
+  | { type: 'installed-plugin'; ghostId?: string }
+  /** 礼品卡兑换码(已归一为 16 位规范形式)。 */
+  | { type: 'gift-card'; code: string }
   /**
    * 纯"把窗口拉回前台"意图,不携带导航语义 (典型来源:OAuth 授权成功页的
    * "打开 xdt-maker" 按钮 / 自动唤起)。main 进程内消化,不发给 renderer、
    * 不进 pending 缓存 (冷启动时 app 启动本身就会前台,缓存无意义)。
    */
-  | { type: 'focus' };
+  | { type: 'focus' }
+  /** Device-bound settings navigation from chat or an authenticated controller. */
+  | { type: 'settings-navigation'; target: SettingsNavigationTarget }
+  /**
+   * 「设置 → 模型供应商」里某个插件引擎的页面。只由 main 在插件页面的请求通过校验后发出
+   * (cindy-brain 的 /harnesses/open-settings)，没有对应的 cindy:// 链接，外部无法构造。
+   */
+  | { type: 'plugin-engine-settings'; engineKey: string }
+  /**
+   * 「状态与设备」弹窗的设备页。只由 main 发出（菜单栏 / 托盘设备页底部的「设备管理」），
+   * 没有对应的 cindy:// 链接，外部无法构造。
+   */
+  | { type: 'device-management' };
 
 /**
  * 解析 cindy:// / xdt-maker:// URL 为 typed payload(两种 scheme 都认,
@@ -118,9 +164,21 @@ export type DeepLinkPayload =
  */
 export function parseDeepLink(url: string): DeepLinkPayload | null {
   if (typeof url !== 'string') return null;
+  if (/^cindy:\/\/settings-link(?:[/?#]|$)/.test(url)) {
+    const target = parseSettingsNavigationUrl(url);
+    return target ? { type: 'settings-navigation', target } : null;
+  }
+  const v2 = parseAgentNetSharingInvitation(url, 'shared-task');
+  if (v2) return { type: 'shared-task-join', invitation: v2.receipt.invitation, server: v2.server,
+    link: buildAgentNetSharingInvitation(v2.receipt, v2.server) };
+  if (parseAgentNetSharingInvitation(url, 'provider-share')) return { type: 'provider-share-join', link: url };
   const invitation = parseSharedTaskInvitationIntent(url);
   if (invitation) return { type: 'shared-task-join', ...invitation };
   if (parseProviderShareInvitationIntent(url)) return { type: 'provider-share-join', link: url };
+  if (/^(?:cindy|xdt-maker):\/\/plugin-share(?:[/?#]|$)/i.test(url)) {
+    const match = /^(?:cindy|xdt-maker):\/\/plugin-share\/([A-Za-z0-9_-]{32})$/.exec(url);
+    return match && isLocalPluginSnapshotId(match[1]) ? { type: 'local-plugin-share', snapshotId: match[1] } : null;
+  }
   if (/^(?:cindy|xdt-maker):\/\/plugin(?:[/?#]|$)/i.test(url)) {
     const match = /^(?:cindy|xdt-maker):\/\/plugin\/(c[a-z0-9]{24})$/.exec(url);
     return match && isValidPluginResourceId(match[1]) ? { type: 'plugin', pluginId: match[1] } : null;
@@ -132,10 +190,35 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
     const token = rest.slice('chat-invite/'.length);
     return /^[A-Za-z0-9_-]{43}$/.test(token) ? { type: 'chat-invite', token } : { type: 'chat-invite-malformed' };
   }
+  if (rest.startsWith('public-group/')) {
+    const address = rest.slice('public-group/'.length);
+    return /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(address) ? { type: 'public-group', address } : { type: 'chat-invite-malformed' };
+  }
+  if (rest.startsWith('gift/')) {
+    let raw = rest.slice('gift/'.length).replace(/[/?#].*$/, '');
+    try {
+      raw = decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+    const code = normalizeGiftCardCode(raw);
+    return code ? { type: 'gift-card', code } : null;
+  }
   // provider/import 是双段精确路径，必须在通用 type/value 解析前消费。
   if (rest.startsWith('provider/')) {
     const importId = createProviderImportDraftFromRest(rest);
     return importId ? { type: 'provider-import', importId } : null;
+  }
+  if (/^plugins(?:[/?#]|$)/.test(rest)) {
+    const rawId = rest.slice('plugins'.length).replace(/^\//, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+    if (!rawId) return { type: 'installed-plugin' };
+    let ghostId: string;
+    try {
+      ghostId = decodeURIComponent(rawId);
+    } catch {
+      return null;
+    }
+    return isValidGhostId(ghostId) ? { type: 'installed-plugin', ghostId } : null;
   }
   const slashIdx = rest.indexOf('/');
   if (slashIdx <= 0) return null;
@@ -151,6 +234,10 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
     return null;
   }
   if (!decoded) return null;
+  if (type === 'devices') {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(rawValue)) return null;
+    return { type: 'settings', tab: 'remote-control', focusDeviceId: rawValue };
+  }
   if (type === 'session') {
     const messageClientId = parseSessionQueryParam(rawValue, 'message');
     const deviceId = parseSessionQueryParam(rawValue, 'device');
@@ -171,6 +258,17 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
     // URL 域只开放精确的 providers 路径(尾随 `/` 可忽略);不能沿用上方对其它
     // payload 的“首段即值”语义,否则 settings/providers/anything 也会被接收。
     const rawSettingsPath = rawValue.replace(/[?#].*$/, '').replace(/\/+$/, '');
+    // builtin-tools 只接受裸路径:Computer Use 的开启与系统权限都在那一页完成,没有参数。
+    if (rawSettingsPath === 'builtin-tools' && decoded === 'builtin-tools') {
+      return { type: 'settings', tab: 'builtin-tools' };
+    }
+    // im-bot:官方 IM 机器人(如飞书)给未关联用户的引导卡直接打开这一页;group 只接受
+    // cindy / personal,其它值整条拒绝。
+    if (rawSettingsPath === 'im-bot' && decoded === 'im-bot') {
+      const group = parseSessionQueryParam(rawValue, 'group');
+      if (group === null) return { type: 'settings', tab: 'im-bot' };
+      return group === 'cindy' || group === 'personal' ? { type: 'settings', tab: 'im-bot', imGroup: group } : null;
+    }
     if (rawSettingsPath !== 'providers' || decoded !== 'providers') return null;
     // connect 是可选 provider / preset id;深链是不可信输入,值必须过共享白名单,
     // 不合法就整条拒绝,避免 main/preload 规则漂移。
@@ -212,7 +310,7 @@ function parseSettingsConnectParam(rawValue: string): string | null | typeof INV
  * 从 session 深链的原始 value 里抽消息锚点或设备归属。
  * 值为空 / 解码失败 → null(锚点非法不拖累 sessionId 本身的解析)。
  */
-function parseSessionQueryParam(rawValue: string, key: 'message' | 'device'): string | null {
+function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'group'): string | null {
   const hashIdx = rawValue.indexOf('#');
   const noHash = hashIdx >= 0 ? rawValue.slice(0, hashIdx) : rawValue;
   const queryIdx = noHash.indexOf('?');
@@ -241,13 +339,8 @@ function parseSessionQueryParam(rawValue: string, key: 'message' | 'device'): st
  * 注意:'new-session' 不提供 builder——它只由 --open-folder argv 产生,不进入
  * "可复制 / 可粘贴"的 URL 域,避免和现有 project deep link 在 URL 域语义混淆。
  */
-export function buildSessionDeepLink(
-  sessionId: string,
-  opts?: { deviceId?: string | null },
-): string {
-  const device = opts?.deviceId ? `?device=${encodeURIComponent(opts.deviceId)}` : '';
-  return `${URL_PREFIX}session/${encodeURIComponent(sessionId)}${device}`;
-}
+// The builder lives in sessionDeepLink.ts (no Electron) so the Node Host builds the same links.
+export { buildSessionDeepLink };
 
 /** History tools use qualified ids for remote tasks; links always name the owning computer. */
 export function buildHistorySessionDeepLink(sessionKey: string, localDeviceId: string): string {
@@ -312,7 +405,7 @@ let pendingDeepLink: DeepLinkPayload | null = null;
 // existing ability to survive login without binding to the signed-out owner.
 let pendingDeepLinkOwner: DataOwnerBroadcastScope | undefined;
 // Invitation targets must survive unrelated navigation and login focus callbacks.
-const pendingChatInvitations: Array<Extract<DeepLinkPayload, { type: 'chat-invite' | 'chat-invite-malformed' }>> = [];
+const pendingChatInvitations: Array<Extract<DeepLinkPayload, { type: 'chat-invite' | 'chat-invite-malformed' | 'public-group' }>> = [];
 let mainWindowRef: BrowserWindow | null = null;
 
 export function setDeepLinkMainWindow(win: BrowserWindow | null): void {
@@ -371,7 +464,7 @@ export function handleIncomingOpenFolder(workingDir: string, source: string): vo
   dispatchDeepLink(payload);
 }
 
-export function handleIncomingShareFile(filePath: string, source: string): void {
+export function handleIncomingShareFile(filePath: string, source: string, owner?: DataOwnerBroadcastScope): void {
   if (typeof filePath !== 'string' || filePath.length === 0) {
     log.warn('ignoring empty --open-share-file', { source });
     return;
@@ -386,18 +479,21 @@ export function handleIncomingShareFile(filePath: string, source: string): void 
     return;
   }
   log.info('received open-share-file', { source, filePath: cleaned });
-  dispatchDeepLink({ type: 'share-import', filePath: cleaned });
+  dispatchDeepLink({ type: 'share-import', filePath: cleaned }, true, owner);
 }
 
 /**
- * 把主窗口拉回前台。Windows 的外部协议唤起需要先激活应用并提升目标窗口
+ * 把指定应用窗口拉回前台。Windows 的外部协议唤起需要先激活应用并提升目标窗口
  * z-order；其它平台短暂置顶后 focus，macOS 再使用 app.focus steal 从其它
  * 前台应用手里抢回焦点。
  * 窗口不存在 / 已销毁时返回 false,调用方自行决定是否忽略。
  */
-export function focusMainWindow(platform: NodeJS.Platform = process.platform): boolean {
-  const win = mainWindowRef;
+export function focusAppWindow(
+  win: BrowserWindow | null,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   if (!win || win.isDestroyed()) return false;
+  cancelPendingWindowHide(win);
   if (!win.isVisible()) win.show();
   if (win.isMinimized()) win.restore();
   if (platform === 'win32') {
@@ -421,6 +517,48 @@ export function focusMainWindow(platform: NodeJS.Platform = process.platform): b
 }
 
 /**
+ * 把主窗口拉回前台。窗口不存在 / 已销毁时返回 false,调用方自行决定是否忽略。
+ */
+export function focusMainWindow(platform: NodeJS.Platform = process.platform): boolean {
+  return focusAppWindow(mainWindowRef, platform);
+}
+
+/** 向已就绪的指定窗口发送一条 deep-link:navigate 导航意图（如副窗口内消息锚点或分屏切换）。 */
+export function sendWindowDeepLink(
+  win: BrowserWindow | null,
+  payload: DeepLinkPayload,
+): boolean {
+  if (
+    !win ||
+    win.isDestroyed() ||
+    !win.webContents ||
+    win.webContents.isDestroyed() ||
+    win.webContents.isLoading()
+  ) {
+    return false;
+  }
+  win.webContents.send('deep-link:navigate', payload);
+  return true;
+}
+
+/** Queue a validated navigation request; this never changes a setting. */
+export function openMainWindowSettingsNavigation(target: SettingsNavigationTarget, owner?: DataOwnerBroadcastScope): void {
+  if (!parseSettingsNavigationTarget(target)) throw new Error('Invalid settings target');
+  dispatchDeepLink({ type: 'settings-navigation', target }, true, owner);
+}
+
+/**
+ * 在主窗口打开某个插件引擎的供应商设置页；没有可用的主窗口时返回 false，不排队等下次启动。
+ * engineKey 由调用方从引擎注册表取得，这里不接受来自插件或 renderer 的任意字符串。
+ */
+export function openMainWindowPluginEngineSettings(engineKey: string): boolean {
+  const win = mainWindowRef;
+  if (!win || win.isDestroyed() || win.webContents.isLoading()) return false;
+  dispatchDeepLink({ type: 'plugin-engine-settings', engineKey });
+  return true;
+}
+
+/**
  * 从独立窗口把用户带回主窗口中的语音相关设置页。
  * tab 是封闭联合类型，避免 IPC 调用方把任意 renderer 路由注入主窗口。
  */
@@ -428,9 +566,9 @@ export function openMainWindowVoiceSettings(tab: 'voice-input' | 'providers'): v
   dispatchDeepLink({ type: 'settings', tab });
 }
 
-/** Internal menu-bar entry; reuse the existing main-window navigation queue. */
-export function openMainWindowRemoteControlSettings(): void {
-  dispatchDeepLink({ type: 'settings', tab: 'remote-control' });
+/** Internal menu-bar / tray entry to the Devices & Status dialog; reuses the main-window navigation queue. */
+export function openMainWindowDeviceManagement(): void {
+  dispatchDeepLink({ type: 'device-management' });
 }
 
 /** 主进程内部入口(菜单栏余量面板)打开账单页的充值流程;URL 深链不开放这个 tab。 */
@@ -439,12 +577,12 @@ export function openMainWindowBillingTopUp(): void {
 }
 
 /**
- * 主进程内部发起的会话聚焦(workspace 槽 focus:true)。复用 deep link 的
- * 前台 + renderer dispatch 通道,行为与用户点 cindy://session/<id> 一致。
+ * 主进程内部发起的会话导航。用户点击默认拉回前台；后台插件用
+ * if-active，仅在 Cindy 已有聚焦窗口时提升主窗口，不打断其它应用。
  */
 export function openMainWindowSession(
   sessionId: string,
-  options?: { focus?: boolean; islandEntryId?: string; deviceId?: string; messageClientId?: string },
+  options?: { focus?: boolean | 'if-active'; islandEntryId?: string; deviceId?: string; messageClientId?: string },
 ): void {
   dispatchDeepLink(
     { type: 'session', id: sessionId,
@@ -452,7 +590,9 @@ export function openMainWindowSession(
       ...(options?.deviceId ? { deviceId: options.deviceId } : {}),
       ...(options?.messageClientId ? { messageClientId: options.messageClientId } : {}),
     },
-    options?.focus !== false,
+    options?.focus === 'if-active'
+      ? BrowserWindow.getFocusedWindow() !== null
+      : options?.focus !== false,
     captureDataOwnerBroadcastScope(),
   );
 }
@@ -480,7 +620,7 @@ export function sendMainWindowMessage(channel: string, payload: unknown): boolea
 
 function safeDeepLinkLog(payload: DeepLinkPayload) {
   // 口令不进日志。
-  return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' ? { type: payload.type } : payload;
+  return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' ? { type: payload.type } : payload;
 }
 
 function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: DataOwnerBroadcastScope): void {
@@ -491,9 +631,10 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
   }
   const win = mainWindowRef;
   const windowReady = win && !win.isDestroyed() && win.webContents && !win.webContents.isLoading();
-  if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed') {
+  if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
     if (!pendingChatInvitations.some(invitation => invitation.type === payload.type
-      && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && invitation.token === payload.token)))) {
+      && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && payload.type === 'chat-invite' && invitation.token === payload.token)
+        || (invitation.type === 'public-group' && payload.type === 'public-group' && invitation.address === payload.address)))) {
       pendingChatInvitations.push(payload);
     }
     if (shouldFocus) focusMainWindow();
@@ -502,7 +643,7 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
   }
   // A loaded login/LocalDbGate page has no MainLayout listener yet. These intents stay
   // in the existing pending slot until the authenticated consumer takes them.
-  if (!windowReady || payload.type === 'provider-import' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'plugin') {
+  if (!windowReady || payload.type === 'provider-import' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'plugin' || payload.type === 'local-plugin-share' || payload.type === 'gift-card') {
     // 保留"用户最后意图"语义:同一次冷启动如果先后入站多条 (例如 argv 同时含
     // deep link URL 和 --open-folder, 现实场景极罕见但 bootstrap 两条 scan 都
     // 会触发),后到的覆盖前者。但 warn log 留下排查线索,事后能从日志识别这种
@@ -589,7 +730,7 @@ export function redactConsumedDeepLinkInArgv(argv: string[], deepLink?: string):
   for (let i = argv.length - 1; i >= 0; i -= 1) {
     const arg = argv[i];
     const prefix = typeof arg === 'string' ? matchDeepLinkPrefix(arg) : null;
-    if (arg !== deepLink && !(prefix && /^(chat-invite\/|provider\/|provider-share\/|shared-task\/|shared-session\?)/.test(arg.slice(prefix.length)))) continue;
+    if (arg !== deepLink && !(prefix && /^(chat-invite\/|public-group\/|provider\/|provider-share\/|shared-task\/|shared-session\?)/.test(arg.slice(prefix.length)))) continue;
     argv[i] = `${DEEP_LINK_PRIMARY_SCHEME}://consumed`;
   }
 }
@@ -609,8 +750,45 @@ export function findOpenFolderInArgv(argv: readonly string[]): string | null {
   return findAbsolutePathAfterFlag(argv, OPEN_FOLDER_FLAG);
 }
 
+function normalizeLocalFileArg(value: string): string | null {
+  if (!value || value.startsWith('-')) return null;
+  if (value.toLowerCase().startsWith('file://')) {
+    try {
+      const url = new URL(value);
+      if (url.hostname && url.hostname.toLowerCase() !== 'localhost') return null;
+      return fileURLToPath(url);
+    } catch {
+      return null;
+    }
+  }
+  return value;
+}
+
+function hasShareFileExtension(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return SHARE_FILE_EXTS.some((ext) => lower.endsWith(ext));
+}
+
 export function findOpenShareFileInArgv(argv: readonly string[]): string | null {
-  return findAbsolutePathAfterFlag(argv, OPEN_SHARE_FILE_FLAG);
+  const flagged = findAbsolutePathAfterFlag(argv, OPEN_SHARE_FILE_FLAG);
+  if (flagged) return flagged;
+
+  // OS file association launch (e.g. Linux .desktop Exec=... %U): double-clicking
+  // a .cshare / .xdtshare passes a positional path or local file:// URI without
+  // --open-share-file. Scan from the end, skipping values paired with --open-folder
+  // or --open-share-file flags.
+  for (let i = argv.length - 1; i >= 1; i--) {
+    const prev = argv[i - 1];
+    if (prev === OPEN_FOLDER_FLAG || prev === OPEN_SHARE_FILE_FLAG) continue;
+    const raw = argv[i];
+    if (typeof raw !== 'string') continue;
+    const normalized = normalizeLocalFileArg(raw);
+    if (!normalized) continue;
+    if (hasShareFileExtension(normalized) && isAbsoluteFilesystemPath(normalized)) {
+      return normalized;
+    }
+  }
+  return null;
 }
 
 function findAbsolutePathAfterFlag(argv: readonly string[], flag: string): string | null {
@@ -661,28 +839,20 @@ function isWindowsSlashSwitch(value: string): boolean {
 }
 
 /**
- * 把当前 packaged / unpackaged 状态下的 client 注册给 OS。主 + 历史 scheme
- * 逐个注册(Windows/Linux 运行时写注册表 / .desktop;macOS 以 Info.plist 的
- * CFBundleURLTypes 双注册为准,此调用是兜底,同样遍历保持行为一致)。
- * - packaged:直接 setAsDefaultProtocolClient(scheme) 即可
- * - dev:需要带 execPath + argv 让系统知道怎么把链接路由回当前 Electron 解释器
+ * 仅为 packaged client 注册主 + 历史 scheme。未打包实例即使没有 process.defaultApp
+ * 也不能接管系统关联；退出时 removeAsDefaultProtocolClient 不保证恢复原处理程序。
+ * Windows/Linux 运行时写注册表 / .desktop；macOS 还需要打包时声明 CFBundleURLTypes。
  *
- * 必须在 app.whenReady 之前调用一次(Electron 文档要求)。重复调用幂等。
+ * 由 bootstrap-electron 启动时调用。open-url listener 另行尽早挂载，以接住冷启动事件。
  */
 export function registerDeepLinkProtocol(): void {
+  // Packaged smoke runs use a disposable profile, but OS protocol ownership is
+  // outside that profile and must remain with the installed desktop client.
+  if (!app.isPackaged || process.argv.includes('--smoke-test')
+    || process.argv.includes('--no-protocol-registration')) return;
+
   for (const scheme of DEEP_LINK_SCHEMES) {
-    let registered: boolean;
-    if (process.defaultApp) {
-      // dev:用 Electron 解释器跑 main 入口
-      if (process.argv.length >= 2) {
-        registered = app.setAsDefaultProtocolClient(scheme, process.execPath, [path.resolve(process.argv[1])]);
-      } else {
-        registered = app.setAsDefaultProtocolClient(scheme);
-      }
-    } else {
-      // packaged:直接调,OS 用 app bundle 路径
-      registered = app.setAsDefaultProtocolClient(scheme);
-    }
+    const registered = app.setAsDefaultProtocolClient(scheme);
     if (registered) void registerWindowsDeepLinkName(scheme);
   }
 }

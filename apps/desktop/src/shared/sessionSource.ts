@@ -7,15 +7,18 @@ export const SESSION_SOURCES = [
   'telegram',
   'x',
   'discord',
+  'discord-hook',
   'wechat',
   'dingtalk',
   'wecom',
+  'imessage',
   'scheduler',
   'learn',
   'review',
   'side-chat',
   'shared',
   'plugin',
+  'plugin-page',
   'bot',
   'cindy-make',
   'cindy-make-merge',
@@ -58,6 +61,8 @@ export function isReviewSessionSource(source: unknown): source is 'review' {
 // telegram: 共享 Cindy Telegram bot 派发并在本机执行的会话。
 // x: 共享 Cindy X (Twitter) bot 派发并在本机执行的会话。
 // discord: IM 渠道自动建的会话——用户在 Discord 发消息后 desktop 同步可见。
+// discord-hook: 官方 Discord bot 派发并在本机执行的会话。与个人 Discord bot 的 'discord'
+//         分开: 个人 bot 的会话启动时会被归入「对话」分组、改写成托管目录, 官方任务不能被接管。
 // dingtalk: 钉钉机器人私聊与群 lane 自动建的会话。
 // feishu: IM 渠道自动建的会话——落侧边栏「对话」分组(workspaceKind='dialogue')。
 // (2026-07-06 曾加入后按 Lizi 要求回退;2026-07-16 按 Lizi 要求重新加入,
@@ -69,8 +74,8 @@ export function isReviewSessionSource(source: unknown): source is 'review' {
 // shared: .xdtshare 导入的分享会话,按 workingDir 归组。
 // plugin: 插件经 workspace 槽创建的工作区会话入口(空 draft,用户确认后建;
 //         projectGrouping 对零消息的 plugin 会话豁免草稿判定,直接落项目分组)。
-// bot: 伙伴的任务(主对话 / 渠道 / 历史)。由 Bots 面板投影，不散进普通任务列表；
-//      任务本身仍是 Cindy 的真实 Session，隐藏的是普通列表投影，不是运行时能力。
+// bot: 伙伴任务通过 bot_session_links 区分：routine/channel 进普通任务列表并标归属；
+//      group 的所有任务（含私人汇总）进入所属伙伴项目；canonical/thread 保留伙伴入口。
 // cindy-make: /cindy-make 弹窗选择制作个人版后创建的代码任务，工作目录是 Cindy 受管
 //      源码。Main 据此注入 cindy_make 工具与任务说明；按 workingDir 归到源码项目分组。
 export const DESKTOP_VISIBLE_SESSION_SOURCES: SessionSource[] = [
@@ -81,14 +86,17 @@ export const DESKTOP_VISIBLE_SESSION_SOURCES: SessionSource[] = [
   'telegram',
   'x',
   'discord',
+  'discord-hook',
   'wechat',
   'dingtalk',
   'wecom',
+  'imessage',
   'scheduler',
   'learn',
   'review',
   'shared',
   'plugin',
+  'plugin-page',
   ...(CINDY_MAKE_ENABLED ? (['cindy-make', 'cindy-make-merge'] as const) : []),
 ];
 
@@ -107,17 +115,30 @@ export function normalizeSessionSource(source: unknown): SessionSource {
     source === 'telegram' ||
     source === 'x' ||
     source === 'discord' ||
+    source === 'discord-hook' ||
     source === 'wechat' ||
     source === 'dingtalk' ||
     source === 'wecom' ||
+    source === 'imessage' ||
     source === 'scheduler' ||
     source === 'learn' ||
     source === 'review' ||
     source === 'shared' ||
     source === 'plugin' ||
+    source === 'plugin-page' ||
     source === 'bot' ||
     source === 'cindy-make' ||
     source === 'cindy-make-merge'
     ? source
     : 'desktop';
+}
+
+/** Standalone teammate work requested in the task list; main chats and private threads keep their own entries. */
+export function isTeammateTaskSession(session: { source?: unknown; companion?: { role?: unknown; taskProjectDir?: string } | null }): boolean {
+  return session.source === 'bot' && (session.companion?.role === 'routine' || session.companion?.role === 'channel' || session.companion?.role === 'group');
+}
+
+export function isOrdinaryTaskListSession(session: { source?: unknown; companion?: { role?: unknown; taskProjectDir?: string } | null }): boolean {
+  return session.source !== 'side-chat' && session.source !== 'review'
+    && (session.source !== 'bot' || isTeammateTaskSession(session));
 }

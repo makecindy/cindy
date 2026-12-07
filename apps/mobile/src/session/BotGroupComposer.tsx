@@ -1,38 +1,47 @@
+import { useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useComposerResize } from './useComposerResize';
+import { useComposerDragOpen } from './useComposerDragOpen';
+import { useComposerPillOpen } from './useComposerPillOpen';
+import { useComposerCardTransition } from './useComposerCardTransition';
+import { useMobileKeyboardState } from './useMobileKeyboardState';
+import { buildSessionNativeShellLayout } from './mobileNativeShellLayout';
+import { composerGeometry, composerRowChrome } from './composerGeometry';
+import { ResizableComposerInputRow } from './ResizableComposerInputRow';
+import { MOBILE_COMPOSER_INPUT_MAX_HEIGHT, MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT } from './MobileComposerInputRow';
+import type { ComposerPullThroughBridge } from './composerPullThrough';
+import type { TextInputInstance } from 'react-native';
 /**
  * 群聊输入框（对照桌面 BotGroupComposer.tsx，docs/product-rules/bot-group-chat.md §4.1 / §7.2 / §8）。
  *
- * 输入 `@` 在输入框上方弹出点名候选，第一项固定是「所有人」。发送时以正文重新解析点名
+ * 输入 `@` 在输入框上方弹出伙伴和成员两组点名候选。发送时以正文重新解析点名
  * （与桌面同一套规则，见 @cindy/maker-shared/botGroupMentions），clientId 作为幂等键：同一段
- * 文字、同一批点名目标、同一个「分工」标签、同一批附件重发沿用同一个 clientId。一轮进行中输入框为空且没有
- * 附件时，发送按钮变成停止；否则照常发送（插话本身就会作废当前一轮）。
- *
- * 附件与一对一聊天同一套（照片、拍照、文件、iOS 最近照片、粘贴图片，见
- * useBotGroupComposerAttachments）：电脑声明 `supportsAttachments` 且在线时，「+」打开与任务
- * 输入框相同的面板；旧电脑会丢掉附件，「+」保持原来的小菜单。附件托盘在输入框聚焦时显示在
- * 卡片里，收起时是一枚小徽标（与会话页一致）。附件只在发出成功后离开托盘。
- *
- * 「+」里的「安排分工」给这条消息加上可去掉的「分工」标签（`division: true`）；安排进行中
- * 或等继续时不能再安排新的：小菜单时点「+」只说明原因，面板里这一行置灰并写明原因（同桌面）。
- * 占位文字跟随未结束的安排。
+ * 文字、点名目标和附件未变时重试沿用同一个 clientId。支持附件时，「+」打开附件面板。
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View, type TextInput as NativeTextInput } from 'react-native';
+import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
+import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
-import { Camera, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
+import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUploading';
 import { BOT_GROUP_MESSAGE_MAX_CHARS, type BotGroupMemberView, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import {
-  filterBotGroupMentionCandidates,
+  ambiguousBotGroupMentionLabels,
   findBotGroupMentionQuery,
   insertBotGroupMention,
+  botGroupReplyMention,
   resolveBotGroupMentions,
   retainBotGroupTrackedMentions,
   type BotGroupTrackedMention,
 } from '@cindy/maker-shared/botGroupMentions';
+import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import {
+  botGroupMentionOptions,
+  canMentionBotGroupMember,
+  type BotGroupMentionOption as MentionOption,
+  chatGroupMentionRoster,
   isActiveBotGroupMember,
-  isBotGroupDivisionBlocked,
+  sortBotGroupMentionCandidates,
   type BotGroupComposerPlanState,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { Text } from '@/components/AppText';
@@ -41,25 +50,26 @@ import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { iconStroke, motionDuration, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { BOT_GROUP_STEP_AVATAR_SIZE, BotGroupAvatar } from './BotGroupAvatars';
-import { BotGroupMenu } from './BotGroupMenu';
 import type { BotGroupIdentityLookup } from './BotGroupPlan';
 import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from './ComposerAttachmentTray';
 import { useComposerPendingImagePreview } from './useComposerPendingImagePreview';
 import { ContextSheet, ContextSheetGroup, ContextSheetRow } from './ContextSheet';
+import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from './ContextSheetMediaSelection';
 import { RecentPhotosStrip } from './ContextSheetMediaViews';
 import { ImageLightbox } from './ImageLightbox';
-import { ComposerToolbarLeftGroup, ComposerToolbarSpacer, MobileComposerInputRow } from './MobileComposerInputRow';
+import { ComposerToolbarLeftGroup, ComposerToolbarSpacer } from './MobileComposerInputRow';
 import { CompanionFadeIn } from './CompanionEntering';
 import { nextBotGroupSendAttempt, type BotGroupSendAttempt } from './botGroupRemote';
 import { canBrowsePhotoLibraryDirectly } from './photoLibraryPolicy';
 import type { RemoteSerializedAttachment } from './types';
 import { useBotGroupComposerAttachments } from './useBotGroupComposerAttachments';
+import { useIncomingShareComposer } from './useIncomingShareComposer';
+import type { UseMobileLocalAttachmentsOptions } from './useMobileLocalAttachments';
 
 const CONTROL_SIZE = 34;
 const CONTROL_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 } as const;
-const TAG_HIT_SLOP = { top: 12, bottom: 12, left: 8, right: 12 } as const;
 /** Five candidate rows stay visible above the keyboard; the rest scroll. */
-const PICKER_MAX_HEIGHT = 5 * 44;
+const PICKER_VISIBLE_ROWS = 5;
 
 export interface BotGroupSendInput {
   text: string;
@@ -68,29 +78,61 @@ export interface BotGroupSendInput {
   division: boolean;
   /** Uploaded attachments, in the same shape the task composer sends; empty when none. */
   attachments: RemoteSerializedAttachment[];
+  alsoSendToMain?: true;
 }
 
-type MentionOption =
-  | { kind: 'all'; label: string }
-  | { kind: 'member'; label: string; member: BotGroupMemberView };
+const mentionHintKeys = {
+  all: 'groupChat.mention.allHint',
+  allBots: 'groupChat.mention.allBotsHint',
+  assistant: 'groupChat.mention.groupBuddyTag',
+  buddy: 'groupChat.groupSettings.teammateTag',
+  owner: 'groupChat.settings.roles.owner',
+  admin: 'groupChat.settings.roles.admin',
+} as const;
+
+export interface BotGroupComposerHandle {
+  mentionMember(botId: string): void;
+  replyToAuthor(authorId: string | null): void;
+}
+
+function focusFromTimeline(input: TextInputInstance | null) {
+  if (!input) return;
+  // Android can keep the input focused after Back hides the keyboard.
+  // Avoid blurring on iOS: resigning first responder commits active IME composition
+  // and drops the pending controlled value update until a second long press.
+  if (Platform.OS === 'android' && input.isFocused() && !Keyboard.isVisible()) input.blur();
+  input.focus();
+}
 
 export function BotGroupComposer({
-  members, identityFor, deviceId, online, running, planState, attachmentsSupported, divisionSupported = true, quoteMessageId, focusRequest, onSend, onStop,
+  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
 }: {
+  ref?: Ref<BotGroupComposerHandle>;
+  pullThrough?: ComposerPullThroughBridge;
+  maskIndicator?: import('react').ReactNode;
+  onParticipate?(): void;
   members: readonly BotGroupMemberView[];
+  assistantEnabled?: boolean;
+  conversationKind?: 'direct';
+  allowMentionAll?: boolean;
+  allowMentionAllBots?: boolean;
   identityFor: BotGroupIdentityLookup;
   deviceId: string;
   online: boolean;
   running: boolean;
+  canStop?: boolean;
+  stopPending?: boolean;
   planState: BotGroupComposerPlanState | null;
-  /** The computer takes attachments on `send` (`BotGroupRemoteChatData.supportsAttachments`). */
+  /** The active server/computer path takes attachments on send. */
   attachmentsSupported: boolean;
-  divisionSupported?: boolean;
+  uploadAttachment?: UseMobileLocalAttachmentsOptions['upload'];
+  topic?: boolean;
+  placeholder?: string;
   /** The message being replied to; part of the send intent. */
   quoteMessageId?: string;
-  /** Bumped on every reply tap, so replying to the same message again still focuses the input. */
-  focusRequest?: number;
-  /** Rejects with the host's error; the draft (and its tag) come back and the attachments stay. */
+  /** Mailbox destination key for OS shares routed into this group chat. */
+  incomingShareDestination?: string;
+  /** Rejects with the host's error; the draft comes back and the attachments stay. */
   onSend(input: BotGroupSendInput): Promise<void>;
   onStop(): Promise<void>;
 }) {
@@ -102,21 +144,17 @@ export function BotGroupComposer({
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [focused, setFocused] = useState(false);
   const [tracked, setTracked] = useState<BotGroupTrackedMention[]>([]);
-  const [division, setDivision] = useState(false);
+  const [alsoSendToMain, setAlsoSendToMain] = useState(false);
   const [sending, setSending] = useState(false);
   const [waitingUploads, setWaitingUploads] = useState(false);
   const waitForLeaveDecision = useConfirmLeaveWhileUploading(waitingUploads);
   const [stopping, setStopping] = useState(false);
-  const inputRef = useRef<NativeTextInput>(null);
-  useEffect(() => {
-    const input = inputRef.current;
-    if (!focusRequest || !input) return;
-    // focus() is a no-op on an input that is already focused, and Android keeps focus after Back
-    // hides the keyboard. Re-focus only then; with the keyboard up, an IME composition is left alone.
-    if (input.isFocused() && !Keyboard.isVisible()) input.blur();
-    input.focus();
-  }, [focusRequest]);
-  const textRef = useRef(text); textRef.current = text;
+  const inputRef = useRef<TextInputInstance>(null);
+  const textRef = useRef(text);
+  const updateText = (value: string) => {
+    textRef.current = value;
+    setText(value);
+  };
   const selectionRef = useRef({ start: 0, end: 0 });
   const sendingRef = useRef(false);
   const stoppingRef = useRef(false);
@@ -126,7 +164,15 @@ export function BotGroupComposer({
   const focusInput = () => requestAnimationFrame(() => inputRef.current?.focus());
   const tray = useBotGroupComposerAttachments({
     deviceId,
+    upload: uploadAttachment,
     onPicked: () => { setSheetOpen(false); focusInput(); },
+  });
+  // Photos picked with their selection circles wait in the sheet until its bottom button adds them.
+  const mediaSelection = useContextSheetMediaSelection({
+    open: sheetOpen,
+    getRemainingSlots: tray.getRemainingSlots,
+    onLimitReached: tray.reportLimit,
+    onChanged: () => tray.setError(null),
   });
   const pendingImagePreview = useComposerPendingImagePreview(tray);
   const attachmentsEnabled = attachmentsSupported && online;
@@ -137,19 +183,24 @@ export function BotGroupComposer({
   const mediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
 
   const activeMembers = useMemo(() => members.filter(isActiveBotGroupMember), [members]);
-  const mentionMembers = useMemo(() => members.filter(member => member.isSelf !== true), [members]);
-  const mentionCandidates = useMemo(() => mentionMembers.filter(isActiveBotGroupMember), [mentionMembers]);
+  const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
+  const mentionCandidates = useMemo(
+    () => sortBotGroupMentionCandidates(mentionMembers.filter(isActiveBotGroupMember)),
+    [mentionMembers],
+  );
+  const searchMembers = useMemo(() => createBotGroupMemberSearch(mentionCandidates), [mentionCandidates]);
   const allLabel = t('groupChat.mention.all');
-  const query = focused ? findBotGroupMentionQuery(text, caret) : null;
+  const allBotsLabel = t('groupChat.mention.allBots');
+  const allBotLabels = [allBotsLabel, 'bots'];
+  const query = focused ? findBotGroupMentionQuery(text, caret, mentionCandidates) : null;
+  const queryText = query?.query;
   const options = useMemo<MentionOption[]>(() => {
-    if (!query || mentionCandidates.length === 0) return [];
-    const everyone: MentionOption[] = filterBotGroupMentionCandidates(query.query, [{ name: allLabel }]).length > 0
-      ? [{ kind: 'all', label: allLabel }]
-      : [];
-    const people = filterBotGroupMentionCandidates(query.query, mentionCandidates)
-      .map((member): MentionOption => ({ kind: 'member', label: member.name, member }));
-    return [...everyone, ...people];
-  }, [mentionCandidates, allLabel, query]);
+    if (queryText === undefined || mentionCandidates.length === 0) return [];
+    return botGroupMentionOptions(searchMembers(queryText), queryText, {
+      allBots: allowMentionAllBots ? allBotsLabel : undefined,
+      all: allowMentionAll ? allLabel : undefined,
+    });
+  }, [mentionCandidates.length, allLabel, allBotsLabel, allowMentionAll, allowMentionAllBots, queryText, searchMembers]);
   const pickerOpen = query !== null && options.length > 0;
 
   const trimmed = text.trim();
@@ -159,47 +210,134 @@ export function BotGroupComposer({
   // Attachments picked while the computer said yes stay unsendable if it later says no.
   const canSend = online && (trimmed.length > 0 || hasAttachments) && !tooLong && hasMembers
     && (attachmentsSupported || !hasAttachments);
-  const showStop = running && trimmed.length === 0 && !hasAttachments;
-  const divisionBlocked = isBotGroupDivisionBlocked(planState);
-  // Same as the task composer: the tray shows inside the focused card, a badge otherwise.
-  const cardActive = focused && hasAttachments;
+  const showStop = canStop && running && trimmed.length === 0 && !hasAttachments;
+  const window = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const keyboard = useMobileKeyboardState();
+  const [contentHeight, setContentHeight] = useState(MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT);
+  const [accessoryHeight, setAccessoryHeight] = useState(0);
+  const pill = useComposerPillOpen(Platform.OS === 'ios' && online && hasMembers, () => inputRef.current?.focus());
+  const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
+    useComposerDragOpen(focused, () => inputRef.current?.focus());
+  const cardActive = focused || pill.opening || composerDragOpen || sheetOpen
+    || (waitingUploads && (tray.pendingUploads.length > 0 || tray.pastePlaceholderCount > 0));
+  useComposerCardTransition(cardActive, keyboard, sheetOpen);
+  const shell = buildSessionNativeShellLayout({
+    screenHeight: window.height, screenWidth: window.width,
+    platform: Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web',
+    keyboardHeight: keyboard.height, keyboardVisible: keyboard.visible,
+    safeAreaBottomInset: insets.bottom, attachmentPickerOpen: false, paletteOpen: pickerOpen,
+  });
+  const chromeHeight = (cardActive ? composerRowChrome.expanded : composerRowChrome.collapsed) + composerRowChrome.verticalPadding + accessoryHeight;
+  const shellScrolls = shell.composerScrollEnabled && hasAttachments;
+  const resize = useComposerResize({
+    autoMaxContentHeight: Math.max(MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT,
+      Math.min(MOBILE_COMPOSER_INPUT_MAX_HEIGHT, shell.composerMaxHeight - chromeHeight)),
+    collapsed: !cardActive, composerChromeHeight: chromeHeight, contentHeight,
+    keyboardHeight: keyboard.visible ? keyboard.height : 0,
+    singleLineContentHeight: MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT, windowHeight: window.height,
+    bodyDragEnabled: online && hasMembers && (!cardActive || !shellScrolls),
+    onDragOpenChange: handleComposerDragOpenChange, onDragOpenCommit: handleComposerDragOpenCommit,
+    onSnapToAuto: () => { inputRef.current?.blur(); setFocused(false); },
+    pullThrough,
+  });
+  const resetResize = resize.reset;
+  useEffect(() => { if (!text) resetResize(); }, [text, resetResize]);
 
-  const choose = (option: MentionOption) => {
-    if (!query) return;
-    const next = insertBotGroupMention(text, { start: query.start, end: caret }, option.label);
-    setText(next.text);
+
+  const applyTextAndCaret = (next: { text: string; caret: number }) => {
+    updateText(next.text);
     selectionRef.current = { start: next.caret, end: next.caret };
     setCaret(next.caret);
     setForcedSelection({ start: next.caret, end: next.caret });
+  };
+
+  useIncomingShareComposer({
+    destination: incomingShareDestination ?? '',
+    ready: Boolean(incomingShareDestination) && online && !topic && hasMembers && !sending,
+    attachmentsSupported,
+    appendText: (incoming) => {
+      const next = [textRef.current, incoming].filter(Boolean).join('\n\n');
+      applyTextAndCaret({ text: next, caret: next.length });
+    },
+    attachmentCount: tray.attachments.length,
+    enqueueUploads: tray.enqueueUploads,
+    getPendingUploadCount: tray.getPendingUploadCount,
+    onError: tray.setError,
+  });
+
+  const insertMention = (option: MentionOption, draft: string, range: { start: number; end: number }) => {
+    const next = insertBotGroupMention(draft, range, option.label);
+    applyTextAndCaret(next);
     setTracked(current => {
-      const remaining = retainBotGroupTrackedMentions(text, next.text, {
-        members: members.map(member => ({ botId: member.botId, name: member.name })),
-        allLabels: [allLabel], tracked: current, editStart: query.start, editEnd: caret,
+      const remaining = retainBotGroupTrackedMentions(draft, next.text, {
+        members: mentionMembers,
+        allLabels: [allLabel], allBotLabels, tracked: current, editStart: range.start, editEnd: range.end,
       });
-      return option.kind === 'member' ? [...remaining, { botId: option.member.botId, label: option.label, start: query.start }] : remaining;
+      return option.kind === 'member' ? [...remaining, { botId: option.member.botId, label: option.label, start: range.start }] : remaining;
     });
+  };
+
+  const choose = (option: MentionOption) => {
+    if (!query) return;
+    insertMention(option, text, { start: query.start, end: caret });
     inputRef.current?.focus();
   };
+
+  useImperativeHandle(ref, () => ({
+    replyToAuthor(authorId) {
+      if (online && conversationKind !== 'direct') {
+        const author = mentionCandidates.find(member => member.botId === authorId);
+        const next = botGroupReplyMention(textRef.current, tracked, author);
+        if (next) {
+          applyTextAndCaret(next);
+          setTracked(next.tracked);
+        }
+      }
+      focusFromTimeline(inputRef.current);
+    },
+    mentionMember(botId) {
+      if (!online) return;
+      const member = mentionCandidates.find(candidate => candidate.botId === botId);
+      if (!canMentionBotGroupMember(member, { assistantEnabled, direct: conversationKind === 'direct' })) return;
+      onParticipate?.();
+      const current = textRef.current;
+      // A timeline gesture keeps the whole draft, including any selected text.
+      const draft = current && !/\s$/.test(current) ? `${current} ` : current;
+      insertMention({ kind: 'member', label: member.name.trim(), member }, draft, { start: draft.length, end: draft.length });
+      focusFromTimeline(inputRef.current);
+    },
+  }));
 
   const send = async () => {
     if (!canSend || sendingRef.current) return;
     const draft = text;
     const draftText = trimmed;
     const draftTracked = tracked;
-    const draftDivision = division;
+    // One @ names one member: a typed name several members share stays in the draft to be picked.
+    const [ambiguousName] = ambiguousBotGroupMentionLabels(draft, {
+      members: mentionMembers,
+      allLabels: [allLabel], allBotLabels, tracked: draftTracked,
+    });
+    if (ambiguousName) {
+      Alert.alert(t('groupChat.errors.mentionAmbiguous', { name: ambiguousName }));
+      return;
+    }
     sendingRef.current = true;
     setSending(true);
+    // 点击发送后先收起软键盘，不等附件上传或发送返回；仍有待上传附件时托盘保持可见，键盘不再遮挡。
+    inputRef.current?.blur();
+    setFocused(false);
+    Keyboard.dismiss();
     // Clear at once like any chat; a failed send puts the draft back if nothing new was typed.
-    setText('');
+    updateText('');
     setCaret(0);
     setTracked([]);
-    setDivision(false);
     const restoreDraft = () => {
       if (textRef.current) return;
-      setText(draft);
+      updateText(draft);
       setTracked(draftTracked);
       // The tag comes back only with its own draft, never onto newly typed text.
-      if (draftDivision) setDivision(true);
     };
     let release: (() => void) | null = null;
     try {
@@ -218,20 +356,29 @@ export function BotGroupComposer({
       }
       const attachmentIds = attachments.map((attachment) => attachment.id);
       const mentions = resolveBotGroupMentions(draft, {
-        members: mentionMembers.map((member) => ({ botId: member.botId, name: member.name })),
-        allLabels: [allLabel],
+        members: mentionMembers,
+        allLabels: [allLabel], allBotLabels,
         tracked: draftTracked,
       });
-      // Targets, tag and attachments are part of the same send intent.
-      const attempt = nextBotGroupSendAttempt(attemptRef.current, draftText, draftDivision, randomUUID, attachmentIds, mentions, quoteMessageId);
+      // Targets and attachments are part of the same send intent.
+      const attempt = nextBotGroupSendAttempt(attemptRef.current, draftText, false, randomUUID, attachmentIds, mentions, quoteMessageId);
       attemptRef.current = attempt;
       release = tray.holdForSend(attachmentIds);
-      await onSend({ text: attempt.text, mentions, clientId: attempt.clientId, division: attempt.division, attachments });
+      await onSend({ text: attempt.text, mentions, clientId: attempt.clientId, division: attempt.division, attachments,
+        ...(topic && alsoSendToMain ? { alsoSendToMain: true as const } : {}) });
       attemptRef.current = null;
+      setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
+      // 发出后再次兜底收起输入框与软键盘(与下拉收起同口径),把屏幕让给群聊;等待期间又打了字就不打断。
+      if (!textRef.current) {
+        inputRef.current?.blur();
+        setFocused(false);
+        Keyboard.dismiss();
+      }
     } catch {
       restoreDraft();
     } finally {
+      setWaitingUploads(false);
       release?.();
       sendingRef.current = false;
       setSending(false);
@@ -239,7 +386,7 @@ export function BotGroupComposer({
   };
 
   const stop = async () => {
-    if (stoppingRef.current) return;
+    if (stopPending || stoppingRef.current) return;
     stoppingRef.current = true;
     setStopping(true);
     try { await onStop(); } catch { /* the screen reports the failure */ } finally {
@@ -251,17 +398,15 @@ export function BotGroupComposer({
   const hint = !hasMembers
     ? t('groupChat.composer.noMembers')
     : tooLong ? t('groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS }) : tray.error;
-  const placeholder = !hasMembers
+  const placeholder = placeholderOverride ?? (!hasMembers
     ? t('groupChat.composer.noMembers')
-    : division
-      ? t('groupChat.composer.placeholderDivision')
-      : planState?.kind === 'proposed'
+    : planState?.kind === 'proposed'
         ? t('groupChat.composer.placeholderPlanProposed')
         : planState?.kind === 'running' && planState.botName
           ? t('groupChat.composer.placeholderPlanRunning', { name: planState.botName })
           : planState?.kind === 'waiting' && planState.stepDone && planState.botName
             ? t('groupChat.composer.placeholderPlanWaiting', { name: planState.botName })
-            : t('groupChat.composer.placeholder');
+            : t('groupChat.composer.placeholder'));
 
   const moreLabel = t('groupChat.composer.more');
   const plusButton = (onPress: (() => void) | undefined) => <Pressable accessibilityRole="button" accessibilityLabel={moreLabel}
@@ -270,17 +415,7 @@ export function BotGroupComposer({
     testID="botGroup.composer.more">
     <Plus size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
   </Pressable>;
-  const plus = !divisionSupported && !attachmentsSupported ? null : attachmentsEnabled
-    // The same panel as a 1:1 chat's 「+」: attachments, then the group's own 安排分工.
-    ? plusButton(() => { tray.armMediaTap(); setSheetOpen(true); })
-    : divisionBlocked
-      // Nothing to pick while a plan runs or waits; say why instead of showing a dead menu.
-      ? plusButton(() => Alert.alert(t('groupChat.composer.division'), t('groupChat.composer.divisionBusy')))
-      : <BotGroupMenu title={moreLabel} accessibilityLabel={moreLabel} disabled={!online} testID="botGroup.composer.menu"
-        sections={[{ id: 'more', options: [{ id: 'division', title: t('groupChat.composer.division'), subtitle: t('groupChat.composer.divisionDescription') }] }]}
-        onSelect={(id) => { if (id === 'division') { setDivision(true); inputRef.current?.focus(); } }}>
-        {(open) => plusButton(open)}
-      </BotGroupMenu>;
+  const plus = attachmentsSupported ? plusButton(() => { tray.armMediaTap(); setSheetOpen(true); }) : null;
   const leading = hasAttachments ? <View style={styles.leading}>
     {plus}
     <ComposerAttachmentCollapsedBadge attachments={tray.attachments} previews={tray.previews} pendingUploads={tray.pendingUploads}
@@ -289,10 +424,10 @@ export function BotGroupComposer({
   </View> : plus;
   const previewUrl = previewId ? tray.galleryImages.find((image) => image.key === previewId)?.url ?? null : null;
 
-  const actionDisabled = showStop ? stopping : !canSend || sending;
+  const actionDisabled = showStop ? stopping || stopPending : !canSend || sending;
   const trailing = <Pressable accessibilityRole="button"
     accessibilityLabel={showStop ? t('groupChat.composer.stop') : t('groupChat.composer.send')}
-    accessibilityState={{ disabled: actionDisabled, busy: sending || stopping || undefined }}
+    accessibilityState={{ disabled: actionDisabled, busy: sending || stopping || stopPending || undefined }}
     disabled={actionDisabled} hitSlop={CONTROL_HIT_SLOP} onPress={() => void (showStop ? stop() : send())}
     style={({ pressed }) => [styles.control, styles.send, actionDisabled && styles.sendInactive, pressed && mobileInteractionStyles.pressed]}
     testID={showStop ? 'botGroup.composer.stop' : 'botGroup.composer.send'}>
@@ -305,34 +440,47 @@ export function BotGroupComposer({
   return <View style={styles.wrap} testID="botGroup.composer">
     {pickerOpen && query ? <View style={styles.picker} accessibilityLabel={t('groupChat.mention.label')} testID="botGroup.mentionPicker">
       <ScrollView keyboardShouldPersistTaps="always" style={styles.pickerScroll}>
-        {/* M9: candidates ease in one after another, 30ms apart, fast 150ms from 4pt below. */}
-        {options.map((option, index) => <CompanionFadeIn key={option.kind === 'all' ? 'all' : option.member.botId} play distance={4}
-          duration={motionDuration.fast} delay={index * 30}>
-          <Pressable accessibilityRole="button"
-          accessibilityLabel={option.label} onPress={() => choose(option)}
-          style={({ pressed }) => [styles.pickerRow, pressed && mobileInteractionStyles.pressed]}
-          testID={`botGroup.mention.${option.kind === 'all' ? 'all' : option.member.botId}`}>
-          {option.kind === 'all'
-            ? <View style={styles.everyone}><Users size={iconSize.sm} color={colors.textSecondary} /></View>
-            : <BotGroupAvatar deviceId={deviceId} identity={identityFor(option.member.botId, option.member.name)} size={BOT_GROUP_STEP_AVATAR_SIZE} online={online} />}
-          <Text numberOfLines={1} style={styles.pickerName}>{option.label}</Text>
-          {option.kind === 'all' ? <Text numberOfLines={1} style={styles.pickerHint}>{t('groupChat.mention.allHint')}</Text> : null}
-          </Pressable>
-        </CompanionFadeIn>)}
+        {/* Stagger only the opening viewport so lower rows are ready when scrolled into view. */}
+        {options.map((option, index) => {
+          const hint = option.kind === 'member' ? option.badge : option.kind;
+          const hintText = hint ? t(mentionHintKeys[hint]) : undefined;
+          const key = option.kind === 'member' ? option.member.botId : option.kind;
+          const row = <Fragment key={key}>
+            {option.dividerBefore &&
+              <View testID="botGroup.mentionDivider" style={styles.pickerDivider} />}
+            <Pressable accessibilityRole="button"
+              accessibilityLabel={option.kind === 'member' && hintText ? `${option.label}, ${hintText}` : option.label}
+              accessibilityHint={option.kind === 'member' ? undefined : hintText} onPress={() => choose(option)}
+              style={({ pressed }) => [styles.pickerRow, pressed && mobileInteractionStyles.pressed]}
+              testID={`botGroup.mention.${option.kind !== 'member' ? option.kind : option.member.botId}`}>
+              {option.kind !== 'member'
+                ? <View style={styles.everyone}><Users size={iconSize.sm} color={colors.textSecondary} /></View>
+                : <BotGroupAvatar deviceId={deviceId} identity={identityFor(option.member.botId, option.member.name)} size={BOT_GROUP_STEP_AVATAR_SIZE} online={online} />}
+              <Text numberOfLines={1} style={styles.pickerName}>{option.label}</Text>
+              {hintText && <Text numberOfLines={1} style={styles.pickerHint}>{hintText}</Text>}
+            </Pressable>
+          </Fragment>;
+          return index < PICKER_VISIBLE_ROWS
+            ? <CompanionFadeIn key={key} play distance={4} duration={motionDuration.fast} delay={index * 30}>{row}</CompanionFadeIn>
+            : row;
+        })}
       </ScrollView>
     </View> : null}
     {hint ? <Text accessibilityLiveRegion="polite" style={styles.hint}>{hint}</Text> : null}
-    {division ? <View style={styles.tagRow}>
-      <View style={styles.tag} testID="botGroup.divisionTag">
-        <Users size={iconSize.xs} color={colors.textSecondary} />
-        <Text style={styles.tagText}>{t('groupChat.composer.divisionTag')}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={t('groupChat.composer.removeDivision')} hitSlop={TAG_HIT_SLOP}
-          onPress={() => setDivision(false)} testID="botGroup.divisionTag.remove">
-          <X size={iconSize.xs} color={colors.textTertiary} />
-        </Pressable>
-      </View>
-    </View> : null}
-    <MobileComposerInputRow
+    <ResizableComposerInputRow
+      resize={resize}
+      autoMaxHeight={shell.composerMaxHeight}
+      chromeHeight={chromeHeight}
+      pullThrough={pullThrough}
+      grabberTestID="botGroup.composerResizeGrabber"
+      collapsedHeight={composerGeometry.pillHeight}
+      // Text longer than the folded pill reads from its first non-blank line; same overflow rule the resize uses.
+      collapsedOverflowText={!cardActive && contentHeight > resize.visibleContentHeight + 1 ? text.trimStart() || undefined : undefined}
+      onCollapsedPress={pill.onCollapsedPress}
+      expandToken={pill.expandToken}
+      bodyScrollEnabled={shellScrolls && !resize.dragging}
+      onAccessoryAboveHeightChange={setAccessoryHeight}
+      onContentSizeChange={event => setContentHeight(Math.max(MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT, Math.ceil(event.nativeEvent.contentSize.height)))}
       accessibilityLabel={t('groupChat.composer.label')}
       inputRef={inputRef}
       inputTestID="botGroup.composer.input"
@@ -344,11 +492,13 @@ export function BotGroupComposer({
       selectionColor={colors.inputCaret}
       selection={forcedSelection}
       onChangeText={(value) => {
+        onParticipate?.();
         const { start: editStart, end: editEnd } = selectionRef.current;
-        setText(value);
-        setTracked(current => retainBotGroupTrackedMentions(text, value, {
-          members: members.map(member => ({ botId: member.botId, name: member.name })),
-          allLabels: [allLabel],
+        const previous = textRef.current;
+        updateText(value);
+        setTracked(current => retainBotGroupTrackedMentions(previous, value, {
+          members: mentionMembers,
+          allLabels: [allLabel], allBotLabels,
           tracked: current,
           editStart,
           editEnd,
@@ -361,10 +511,6 @@ export function BotGroupComposer({
       }}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
-      onKeyPress={(event) => {
-        // Backspace in an empty input takes the 「分工」 tag off (Desktop behavior).
-        if (event.nativeEvent.key === 'Backspace' && division && !textRef.current) setDivision(false);
-      }}
       onPasteImages={(uris) => {
         if (pasteAllowedRef.current) void tray.addPastedImages(uris);
         else tray.dropPastedImages(uris);
@@ -378,11 +524,17 @@ export function BotGroupComposer({
         onPreview={setPreviewId} onRemove={tray.removeAttachment} onRemovePending={tray.removePendingUpload}
         onRetryPending={tray.retryPendingUpload} removeDisabled={sending} testIDPrefix="botGroup" /> : null}
       toolbar={cardActive ? <>
-        <ComposerToolbarLeftGroup>{plus}</ComposerToolbarLeftGroup>
+        <ComposerToolbarLeftGroup>{plus}{topic ? <Pressable accessibilityRole="checkbox"
+          accessibilityState={{ checked: alsoSendToMain, disabled: sending || !online }} disabled={sending || !online}
+          onPress={() => { setAlsoSendToMain(value => !value); attemptRef.current = null; }}
+          style={styles.topicOption} testID="botGroup.thread.alsoSend">
+          {alsoSendToMain ? <CircleCheck size={iconSize.lg} color={colors.textPrimary} /> : <Circle size={iconSize.lg} color={colors.textSecondary} />}
+          <Text style={styles.topicOptionText}>{t('groupChat.thread.alsoSend')}</Text>
+        </Pressable> : maskIndicator}</ComposerToolbarLeftGroup>
         <ComposerToolbarSpacer />
         {trailing}
       </> : undefined}
-      leading={leading}
+      leading={!topic || hasAttachments ? leading : undefined}
       trailing={trailing}
       testID="botGroup.composer.row"
     />
@@ -392,17 +544,20 @@ export function BotGroupComposer({
       title={moreLabel}
       keyboardAvoidingBehavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       error={tray.error}
-      // The panel only opens while attachments are possible; if the computer drops off meanwhile
-      // the attachment entries go away and only 安排分工 is left.
+      // If attachment access goes away while open, keep only supported group actions.
       media={mediaLibraryEnabled && attachmentsEnabled ? <RecentPhotosStrip busyAssetIds={tray.busyAssetIds}
         enabled={sheetOpen} onToggleAsset={tray.toggleMediaAsset} selectedAssetIds={tray.selectedAssetIds}
-        testID="botGroup.contextSheetPhotos" /> : null}
+        selection={mediaSelection} testID="botGroup.contextSheetPhotos" /> : null}
+      footer={mediaLibraryEnabled && attachmentsEnabled && mediaSelection.assets.length > 0
+        ? <ContextSheetMediaAddButton onAddAssets={tray.addMediaAssets} selection={mediaSelection}
+          testID="botGroup.contextSheetAddPhotosButton" />
+        : undefined}
       testID="botGroup.contextSheet"
     >
       {attachmentsEnabled ? <ContextSheetGroup label={Platform.OS === 'ios' && mediaLibraryEnabled ? '' : t('session.common.groupAdd')}>
         <ContextSheetRow dismissBeforePress
           icon={<ImageIcon color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
-          label={t('session.common.photo')} onPress={() => void tray.addImages('library')} testID="botGroup.contextSheetPhotoRow" />
+          label={t('session.common.photosAndVideos')} onPress={() => void tray.addImages('library')} testID="botGroup.contextSheetPhotoRow" />
         <ContextSheetRow dismissBeforePress
           icon={<Camera color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
           label={t('session.common.takePhoto')} onPress={() => void tray.addImages('camera')} testID="botGroup.contextSheetCameraRow" />
@@ -410,13 +565,6 @@ export function BotGroupComposer({
           icon={<Folder color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
           label={t('session.common.file')} onPress={() => void tray.addDocument()} testID="botGroup.contextSheetFileRow" />
       </ContextSheetGroup> : null}
-      <ContextSheetGroup label={t('session.common.groupMode')}>
-        <ContextSheetRow disabled={divisionBlocked} dismissBeforePress
-          icon={<Users color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
-          label={t('groupChat.composer.division')}
-          detail={t(divisionBlocked ? 'groupChat.composer.divisionBusy' : 'groupChat.composer.divisionDescription')}
-          onPress={() => { setDivision(true); inputRef.current?.focus(); }} testID="botGroup.contextSheetDivisionRow" />
-      </ContextSheetGroup>
     </ContextSheet>
     {pendingImagePreview.host}
     {previewUrl ? <ImageLightbox images={tray.galleryImages} initialUrl={previewUrl} onClose={() => setPreviewId(null)} /> : null}
@@ -424,7 +572,9 @@ export function BotGroupComposer({
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  wrap: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.sm },
+  topicOption: { flexDirection: 'row', flexShrink: 1, minWidth: 0, alignItems: 'center', gap: spacing.sm, minHeight: 44 },
+  topicOptionText: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
+  wrap: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.xs, paddingBottom: spacing.sm },
   // The badge brings its own trailing margin (shared with the task composer).
   leading: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   control: { width: CONTROL_SIZE, height: CONTROL_SIZE, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center',
@@ -434,13 +584,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   sendInactive: { backgroundColor: colors.surfaceChip, borderColor: colors.border },
   disabled: { opacity: 0.46 },
   hint: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, paddingHorizontal: spacing.xs },
-  tagRow: { flexDirection: 'row' },
-  tag: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 28, paddingLeft: spacing.sm, paddingRight: spacing.sm,
-    borderRadius: radius.pill, backgroundColor: colors.surfaceChip },
-  tagText: { color: colors.textPrimary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
   picker: { backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.container, paddingVertical: spacing.xs, overflow: 'hidden' },
-  pickerScroll: { maxHeight: PICKER_MAX_HEIGHT },
+  pickerDivider: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginHorizontal: spacing.md, marginVertical: spacing.sm },
+  pickerScroll: { maxHeight: PICKER_VISIBLE_ROWS * 44 },
   pickerRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingHorizontal: spacing.md },
   everyone: { width: BOT_GROUP_STEP_AVATAR_SIZE, height: BOT_GROUP_STEP_AVATAR_SIZE, borderRadius: radius.pill,
     alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceChip },

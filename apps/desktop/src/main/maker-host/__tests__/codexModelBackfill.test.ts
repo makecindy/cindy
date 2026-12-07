@@ -34,9 +34,24 @@ describe('maybeBackfillCodexModels', () => {
 
   it('已有 codex 模型 → 跳过,不重复起 app-server', async () => {
     const refreshLive = vi.fn(async () => true);
-    const r = await maybeBackfillCodexModels(makeDeps({ hasCodexModels: () => true, refreshLive }));
+    const r = await maybeBackfillCodexModels(
+      makeDeps({ hasCodexModels: () => true, isModelListStale: async () => false, refreshLive }),
+    );
     expect(r).toBe('skipped-has-models');
     expect(refreshLive).not.toHaveBeenCalled();
+  });
+
+  it('已有模型但清单过期 → 仍 live 拉取并广播', async () => {
+    // 回归:更新 Cindy 后启动读到过期的 cache(没有 gpt-6.2),旧实现因「已有模型」
+    // 跳过补拉,gpt-6.2 任务一直显示「模型信息暂不可用」,直到用户手动刷新。
+    const refreshLive = vi.fn(async () => true);
+    const onApplied = vi.fn();
+    const r = await maybeBackfillCodexModels(
+      makeDeps({ hasCodexModels: () => true, isModelListStale: async () => true, refreshLive, onApplied }),
+    );
+    expect(r).toBe('applied');
+    expect(refreshLive).toHaveBeenCalledOnce();
+    expect(onApplied).toHaveBeenCalledOnce();
   });
 
   it('已登录 + 无模型 + live applied → 广播', async () => {
@@ -119,6 +134,60 @@ describe('createCodexModelBackfillCoordinator', () => {
     hasModels = false;
     await expect(coordinator.request()).resolves.toBe('applied');
     expect(refreshLive).toHaveBeenCalledTimes(2);
+  });
+
+  it('过期清单本代拉过一次后,cache 尚未回写也不重复拉;换代后再判过期', async () => {
+    // 测试版实测:model/list 返回早于 models_cache 回写,紧随其后的 auth 事件曾再起一次 app-server。
+    const refreshLive = vi.fn(async () => true);
+    const coordinator = createCodexModelBackfillCoordinator(
+      makeDeps({ hasCodexModels: () => true, isModelListStale: async () => true, refreshLive }),
+    );
+
+    await expect(coordinator.request()).resolves.toBe('applied');
+    await expect(coordinator.request()).resolves.toBe('skipped-has-models');
+    expect(refreshLive).toHaveBeenCalledOnce();
+
+    coordinator.reset();
+    await expect(coordinator.request()).resolves.toBe('applied');
+    expect(refreshLive).toHaveBeenCalledTimes(2);
+  });
+
+  // PR #14946 review: 登录先于补拉拿到实时清单，磁盘仍旧。已有用例只覆盖补拉自己拿到清单。
+  // Unit：经 coordinator.request 验证实际补拉结果，已有模型时省掉一次 model/list，空目录时仍补拉。
+  it.each([
+    { hasModels: true, outcome: 'skipped-has-models', requests: 0 },
+    { hasModels: false, outcome: 'applied', requests: 1 },
+  ])('登录已拿到实时清单，目录有模型为 $hasModels 时返回 $outcome', async ({
+    hasModels, outcome, requests,
+  }) => {
+    const refreshLive = vi.fn(async () => true);
+    const coordinator = createCodexModelBackfillCoordinator(
+      makeDeps({ hasCodexModels: () => hasModels, isModelListStale: async () => true, refreshLive }),
+    );
+
+    await expect(coordinator.request({ liveModelsApplied: true })).resolves.toBe(outcome);
+    expect(refreshLive).toHaveBeenCalledTimes(requests);
+  });
+
+  it('读缓存期间登录已拿到清单时，合并后的请求跳过补拉', async () => {
+    let finishCacheRead!: (stale: boolean) => void;
+    const cacheRead = new Promise<boolean>((resolve) => { finishCacheRead = resolve; });
+    const isModelListStale = vi.fn(() => cacheRead);
+    const refreshLive = vi.fn(async () => true);
+    const coordinator = createCodexModelBackfillCoordinator(
+      makeDeps({ hasCodexModels: () => true, isModelListStale, refreshLive }),
+    );
+
+    const startup = coordinator.request();
+    await Promise.resolve();
+    expect(isModelListStale).toHaveBeenCalledOnce();
+    const login = coordinator.request({ liveModelsApplied: true });
+    finishCacheRead(true);
+
+    await expect(Promise.all([startup, login])).resolves.toEqual([
+      'skipped-has-models', 'skipped-has-models',
+    ]);
+    expect(refreshLive).not.toHaveBeenCalled();
   });
 
   it('并发请求合并成一次拉取,不各起一个 app-server', async () => {

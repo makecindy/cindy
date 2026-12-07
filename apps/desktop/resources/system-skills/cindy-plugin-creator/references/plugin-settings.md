@@ -1,5 +1,10 @@
 ## 4.8 设置自绘(settingsHtml)+ 自定义参数存取(/kv)
 
+新宿主还可在 `mcpApps.host.settings[]` 登记普通字段，让它出现在 Cindy 统一设置与 Agent 的
+app-settings 中；数据仍使用下文同一份 `/kv`。复杂配置可使用 `settings.section` MCP App 页面。
+版本核验与完整声明见[插件界面扩展](plugin-host-ui.md#统一插件设置)。
+旧 settingsHtml 与未登记的 KV 不变，不要求存量插件更新。
+
 需要用户配置**凭证之外**的自定义参数(开关、选项、默认风格、服务地址选择等)时,
 声明 `settingsHtml`——主机在主界面侧边栏「插件」的详情页里渲染你自绘的设置界面,
 以后加参数只改你自己的包,不需要主机更新:
@@ -9,11 +14,13 @@
 "settingsHeight": 360              // 可选:固定高度 px(160–800);缺省 = 随内容自适应(矮内容真收矮),超 800 内部滚动
 ```
 
-**宿主默认配置卡（可选）**：顶层 `showTaskPreferences` 只接受布尔值。
-省略或设为 `true` 时，符合能力条件的插件继续显示宿主「模型与任务」卡。
-声明 `"showTaskPreferences": false` 可隐藏 Desktop 和手机上的该卡，供插件在自己的设置界面提供配置。
-这只是显示声明：任务 API、已有配置的读取和执行规则、权限检查均保持原样；也不会为没有相应能力的插件新增卡片。
-旧客户端不识别此字段时仍显示原卡片；依赖隐藏效果的插件应使用支持此字段的客户端版本。
+**宿主默认配置卡（可选）**：每个插件在自己的身份卡声明 `showTaskPreferences`，只接受布尔值。
+省略或声明 `"showTaskPreferences": true` 时，符合能力条件的插件继续显示并使用自己的「模型与任务」默认卡。
+声明 `"showTaskPreferences": false` 隐藏该插件在 Desktop 和手机上的卡片，且不读取其旧模型、目录、权限配置；其它插件不受影响。
+旧值保留，重新启用后恢复原有配置与执行规则。隐藏时由插件自行维护配置并通过任务参数传入；不影响全局设置。
+隐藏插件的新任务权限按参数执行，包括完全访问；不增加独立权限上限或逐次宿主确认。
+Host 仍独立检查能力批准、任务归属、目录和任务当前权限，隐藏字段本身不授予能力。
+旧 Host 可能只隐藏 UI 而继续使用配置；依赖解耦行为须使用实现此契约的客户端版本。
 
 **渲染环境**:与面板同款沙箱页(零桥、无通用网络直连,与同插件面板/逻辑页共用浏览器存储和
 `BroadcastChannel`,脚本/样式/字体/媒体/数据请求仍只认同源)。所有插件 HTML 页面
@@ -74,7 +81,7 @@ await fetch('/kv', { method: 'PUT', body: JSON.stringify({ style: 'anime', autoR
 - **不要在 /kv 里存任何密钥/token 明文**——凭证一律走 network.secrets 声明，
   调用前可由主机 Setup 卡内联入库，详情页管理走 settingsHtml + /secrets 只写通道
   (§4.7)，这是 review 红线;
-- `/kv` 与 `/secrets`、`/oauth`、`/wake`、`/gallery`、`/media/`、`/preview/`、`/__boot__`
+- `/kv` 与 `/secrets`、`/oauth`、`/wake`、`/connections`、`/app-context`、`/agent-models`、`/media-models`、`/model-picker`、`/model-preferences`、`/models`、`/harnesses`、`/gallery`、`/media/`、`/library/`、`/preview/`、`/__boot__`
   一样是主机保留路径,安装目录里的同名文件会被遮蔽,起名避开。
 
 最小骨架(**脚本必须外挂文件**——CSP 同源不放行内联 `<script>`,写了不执行;

@@ -7,9 +7,11 @@
  * - 持有依赖注入的 deps，但具体使用由子类决定
  */
 
+import type { ChildProcess } from 'node:child_process';
+import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
-import { canonicalSkillPath, isSkillDisabled } from './shared/skill-activation.js';
+import { filterDisabledSkillEntries } from './shared/skill-activation.js';
 
 import type {
   AgentEvent,
@@ -24,14 +26,13 @@ import type {
   SendOrigin,
 } from '../types/events.js';
 import type { ContextUsageData } from '../types/context-usage.js';
-import type { HarnessHookHandler, HarnessHookRequest } from '../types/harness-capabilities.js';
 import {
   coerceSessionPermissionUpdates,
   createSessionPermissionUpdate,
   hasSessionPermissionUpdates,
   type SessionPermissionUpdate,
 } from '../types/permissions.js';
-import type { AgentKind, Effort, PermissionMode, ReasoningDisplay, UserMessage, WorkspaceKind } from '../types/common.js';
+import type { AgentKind, EngineKind, Effort, PermissionMode, ReasoningDisplay, UserMessage, WorkspaceKind } from '../types/common.js';
 import type {
   Capabilities,
   EffortDescriptor,
@@ -44,7 +45,7 @@ import type {
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
 import { NotSupportedError } from '../types/capabilities.js';
 import type { AgentCredentialMode, AuthLoginOptions } from '../interfaces/auth-adapter.js';
-import type { ContactsPromptState } from '../contacts/system-prompt.js';
+import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 import type {
   MemoryStatus,
   MemorySetResult,
@@ -105,8 +106,6 @@ export interface CodexMcpThreadContextArgs {
   /** Host-owned app-server thread lineage. */
   mcpCallerKind: 'root' | 'descendant' | 'unknown';
   mcpCallerAttested: boolean;
-  /** Host callback for the native mcp_tool Hook; never model-supplied. */
-  nativeHarnessHook?: (input: unknown, metadata: unknown) => Promise<Record<string, unknown>>;
   /** 当前 Maker Session 实例代号；同 business session 重建后必须变化。 */
   sessionInstanceId?: string;
   workingDir: string;
@@ -139,6 +138,8 @@ export type McpToolApprovalPolicy =
 /** Pi 内 MCP client 的 server 描述；remote 存在时直接访问外部 Streamable HTTP MCP。 */
 export interface PiMcpServerRef {
   name: string;
+  /** Optional human-readable name used by Pi MCP discovery; `name` remains the stable id. */
+  displayName?: string;
   url: string;
   remote?: {
     /** HTTP header 名 → Pi 父进程 env var 名；描述符里绝不放 header 真值。 */
@@ -149,6 +150,22 @@ export interface PiMcpServerRef {
     requestTimeoutMs: number;
   };
 }
+
+/** One Host MCP `tools/call` output recorded for ACP empty-result / media backfill. */
+export interface McpToolResultReceipt {
+  fullText: string;
+  isError: boolean;
+  processMedia?: NativeToolMedia[];
+}
+
+export interface McpToolResultQuery {
+  serverName: string;
+  toolName: string;
+  input?: unknown;
+  requireExactInput?: boolean;
+}
+
+export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
 
 /** pi spawn 附加配置:host 的 MCP HTTP bridge / 外部 HTTP MCP 出口。 */
 export interface PiExtraSpawnConfig {
@@ -165,6 +182,13 @@ export interface PiExtraSpawnConfig {
    * close() 时调用且要求幂等。只要拿到 bridge（包括匿名会话）就应提供。
    */
   disposeSessionCtx?: () => void;
+  /** Close only the transports owned by a confirmed Agent process instance. */
+  closeSessionInstance?: () => void;
+  /**
+   * Consumes one Host MCP `tools/call` result recorded for this session instance.
+   * Present only when `recordMcpToolResults: true` was requested (ACP engines).
+   */
+  takeMcpToolResult?: TakeMcpToolResult;
 }
 
 /** pi models.json 原生 provider 的 api 形态(BYOM 用;不过 anthropic-compat 代理)。 */
@@ -316,6 +340,16 @@ export interface PiNativeProvidersResult {
   env: Record<string, string>;
 }
 
+/** The selected BYOM source was absent from Pi's native route set at startup.
+ * The host must separately verify whether the saved connection still exists.
+ */
+export class PiByomRouteAbsentError extends Error {
+  constructor(readonly providerId: string, message: string) {
+    super(message);
+    this.name = 'PiByomRouteAbsentError';
+  }
+}
+
 /**
  * The host could not construct the first-party Pi provider because its local
  * compatibility proxy is not ready. This is a fatal startup condition for
@@ -365,6 +399,11 @@ export interface PiExtraSpawnConfigContext {
   vendorOptions?: Record<string, unknown>;
   mcpCallerKind?: 'root' | 'descendant' | 'unknown';
   mcpCallerAttested?: boolean;
+  /**
+   * Record Host MCP `tools/call` responses for this session so ACP engines that omit
+   * `content`/`rawOutput` on `tool_call_update` can still backfill `tool_result_full`.
+   */
+  recordMcpToolResults?: boolean;
   /** SSH remote 会话的 host id;host 据此把 bridge URL 改成 remote-forward 地址。 */
   remoteHostId?: string | null;
 }
@@ -377,9 +416,33 @@ export type CodexSubagentRoutingProfile = 'default' | 'configured' | 'oauth-defa
  */
 export interface CodexSessionMcpConfigInput {
   vendorOptions?: Record<string, unknown>;
+  workingDir?: string;
+}
+
+export interface CodexDownshiftModelRejection {
+  model: string;
+  /** A bridge receipt has already verified an explicit model denial in the upstream body. */
+  transport: 'http' | 'bridge';
+}
+
+/**
+ * Structured capacity/overload signal observed at the local codex-proxy layer
+ * (WebSocket inbound error frames or HTTP /responses errors) before Codex's
+ * native app-server strips the cause down to a generic `Reconnecting... N/M`
+ * or silently sleeps through retry 1/5.
+ *
+ * Intentionally carries no raw upstream body or user text.
+ */
+export interface CodexUpstreamCapacitySignal {
+  code: 'server_is_overloaded' | 'server_overloaded' | 'slow_down' | 'at_capacity';
+  status?: number;
+  retryAfterMs?: number;
+  observedAt: number;
 }
 
 export interface CodexExtraSpawnConfig {
+  /** Exact root-connection model IDs frozen with the custom context catalog. */
+  contextProviderModels?: readonly string[];
   extraArgs: string[];
   extraEnv: Record<string, string>;
   /** Host 路由要求更强的 Codex 进程凭证时，冷启动以该模式重建 app-server。 */
@@ -421,6 +484,8 @@ export interface CodexExtraSpawnConfig {
     session?: CodexSessionMcpConfigInput,
   ) => Record<string, unknown>;
   codexProxyActive?: boolean;
+  /** Default native identity for ordinary models routed through the local proxy. */
+  codexDefaultModelProviderId?: string;
   /**
    * ChatGPT 订阅直连的内部 OpenAI transport identity，仅 oauth-bearer spawn 下发。
    */
@@ -444,6 +509,8 @@ export type CodexAppServerProcessRole = 'task-host' | 'control-plane-service';
 
 export interface CodexAppServerProcessRegistration {
   pid: number;
+  /** The local spawn handle used by the owning runtime at shutdown. */
+  child?: ChildProcess;
   role: CodexAppServerProcessRole;
 }
 
@@ -473,6 +540,7 @@ export interface CodexLocalCredentialModeSwitchContext {
 }
 
 export interface RefreshLocalModelsOptions {
+  [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
   providerId?: string;
   /**
    * Bind model discovery to a specific local credential route.
@@ -485,6 +553,10 @@ export interface RefreshLocalModelsOptions {
    * 捕获监听器,让调用方按发起时的登录代际决定是否采用。
    */
   onSupportedModels?: (models: unknown[]) => void;
+  /** Claude discovery hosts may classify failures instead of receiving false. */
+  throwOnError?: boolean;
+  /** Codex: route a complete live snapshot to this caller instead of OAuth discovery. */
+  onModelsListed?: (models: readonly CodexModelListItem[]) => void | Promise<void>;
 }
 
 export interface ClaudeSubagentTaskRegistration {
@@ -495,6 +567,14 @@ export interface ClaudeSubagentTaskRegistration {
 }
 
 export interface ClaudeSubagentTaskUsage {
+  billing?: {
+    sdkSessionId: string;
+    /** Local monotonic reservation time and the invocation known when the request started. */
+    segments: readonly (import('./shared/usage-tracker.js').UsageSegment & {
+      reservedAt: number;
+      parentToolUseId?: string;
+    })[];
+  };
   totalTokens: number;
 }
 
@@ -515,15 +595,25 @@ export interface TurnChangeCaptureHooks {
   /** Capture one known target before the provider is allowed to mutate it. */
   beforeKnownFileWrite(input: {
     sessionId: string;
-    provider: 'claude-code' | 'pi';
+    provider: 'claude-code' | 'pi' | 'acp';
     cwd: string;
     targetPath: string;
+    remote?: boolean;
+  }): Promise<void>;
+  /** Record a proven baseline, such as an explicit creation with no prior file. */
+  recordKnownFilePreimage?(input: {
+    sessionId: string;
+    provider: 'claude-code' | 'pi' | 'acp';
+    cwd: string;
+    targetPath: string;
+    beforeExists: boolean;
+    beforeText: string;
     remote?: boolean;
   }): Promise<void>;
   /** Record a tool whose filesystem effects cannot be known before execution. */
   noteOpaqueWrite(input: {
     sessionId: string;
-    provider: 'claude-code' | 'pi';
+    provider: 'claude-code' | 'pi' | 'acp';
     cwd: string;
     remote?: boolean;
   }): void;
@@ -616,7 +706,7 @@ export function projectPiManagedCommandFailure(value: unknown): import('./pi/man
     phase: data.phase as import('./pi/managed-command.js').PiManagedCommandFailure['phase'],
     packagesUpdated: data.packagesUpdated,
     recovery: data.recovery as import('./pi/managed-command.js').PiManagedCommandFailure['recovery'],
-    ...(typeof data.hostStage === 'string' && ['release-lookup', 'asset-validation', 'prepare', 'download', 'extract', 'version-verification', 'publish'].includes(data.hostStage)
+    ...(typeof data.hostStage === 'string' && ['release-lookup', 'asset-validation', 'prepare', 'download', 'extract', 'version-verification', 'publish', 'unsupported'].includes(data.hostStage)
       ? { hostStage: data.hostStage as import('./pi/managed-command.js').PiBinaryUpdateFailureStage } : {}),
   };
 }
@@ -677,11 +767,16 @@ export interface PiSubagentRunnerLaunchRequest {
   env: NodeJS.ProcessEnv;
 }
 
+export type CodexNativeRequestCatalog =
+  | { kind: 'default' }
+  | { kind: 'pinned'; catalogPath: string; extraArgs: string[] }
+  | { kind: 'unconfirmed' };
+
 export interface AgentDeps {
   /** Opaque companion credential identity, freshly resolved at startup. No values enter the harness. */
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
   /** Cindy-only local Skill overrides. Freeze at native runtime startup; never apply to SSH. */
-  getDisabledSkillPaths?: () => readonly string[];
+  getDisabledSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
   /** Optional host isolation for SkillHub discovery; native runtime discovery is unaffected. */
   scanLocalCustomizations?: (
     engine: 'claude-code' | 'codex' | 'pi',
@@ -698,9 +793,9 @@ export interface AgentDeps {
   auth: AuthAdapter;
   runtimeConfig: AgentRuntimeConfig;
   /**
-   * Agent CLI 二进制绝对路径。host 在构造 agent 前必须已经把二进制 provisioned 好
-   * (splash 阶段下载/解压); maker-core 自己不下载、不解析 manifest, 拿到就用。
-   * 缺省 / 空串 → BaseAgent 构造期立即抛错, 不让 session 进半就绪状态。
+   * Agent CLI 的绝对路径，由 host 准备，maker-core 不下载或解析 manifest。
+   * 可由 getter 延迟解析，使缺少运行环境时仍能构造本地服务；getter 必须在
+   * 实际使用时返回已准备好的路径或抛错。普通空值仍在构造期拒绝。
    */
   binaryPath: string;
   logger: Logger;
@@ -733,6 +828,14 @@ export interface AgentDeps {
    * provider，并转换成底层 SDK 接受的 MCP 配置。
    */
   mcpProviders?: McpProvider[];
+
+  /** Explicit local user choices only; never used by Bots, SSH or hosted runtimes. */
+  resolveLocalMcpDuplicateChoices?: (input: { workingDir: string; env: NodeJS.ProcessEnv }) => Promise<{
+    skipHostServers: string[];
+    denyNativeServers: string[];
+    /** Confirm these native connections in the live CLI before omitting any host. */
+    nativeServersToKeep?: string[];
+  }>;
 
   /**
    * pi 专用:pi 配置目录(PI_CODING_AGENT_DIR,内含 models.json / sessions/ 等)
@@ -797,6 +900,10 @@ export interface AgentDeps {
    * interaction surfaces, so maker-core never hard-codes one UI language.
    */
   getPiExtensionUiStrings?: () => PiExtensionUiStrings;
+  /** Localized recovery hint for a confirmed dataless context-file candidate.
+   * The supplied path is already redacted and escaped for display, not execution.
+   */
+  formatPiStartupCloudFileHint?: (displayPath: string) => string;
 
   /**
    * Pi-only: start a durable Subagent runner through a host-supported Node
@@ -846,7 +953,7 @@ export interface AgentDeps {
     sessionId: string,
     token: string,
     resolveProviderId: () => string | null,
-    options?: { scope?: 'session' | 'subagent-route' },
+    options?: { scope?: 'session' | 'subagent-route'; nativeSubscriptionAccount?: NativeSubscriptionAccount },
   ) => (() => void) | void;
 
   /**
@@ -878,6 +985,17 @@ export interface AgentDeps {
       sessionId?: string;
     },
   ) => Promise<PiNativeProvidersResult | null>;
+
+  /**
+   * Pi-only:宿主已知的订阅来源连接态(纯读,无自愈副作用)。
+   *
+   * 子代理路由不列确知断开的来源:账号断开或被移除后目录里的模型名仍在,按这些名字
+   * 派发的子任务会先建 run、随后在首次上游请求时因缺凭证必败(#12298)。
+   *
+   * 入参是 provider 的**来源 id**(spec.sourceProviderId ?? spec.id),不是 Pi 侧的 provider id。
+   * 缺省 / 读不到结论 → 视为连接,不过滤(宁可多列也不误伤可用来源)。
+   */
+  isNativeProviderSourceConnected?: (sourceProviderId: string) => boolean;
 
   /**
    * Pi-only:按实际 provider/model 路由解析运行时描述符。用于启动前校验已持久化 effort，
@@ -919,11 +1037,10 @@ export interface AgentDeps {
     context?: { remote: boolean; runtimeBinaryPath?: string },
   ) => PiGatewayModelSpec | null | undefined;
 
-  /**
-   * Pi-only：host 已学到（自愈写入）的 per-model compat 覆盖。写 models.json 时
-   * 合并进该原生 provider 模型的 compat；undefined = 无覆盖。不改变路由与凭证，
-   * 只关掉上游已明确拒收的可选字段（如 supportsLongCacheRetention: false）。
-   */
+  /** Execution-local cache compatibility store; never copy local records to SSH. */
+  resolvePiNativeCompatStorePath?: (remoteHostId?: string | null) => string;
+
+  /** Legacy host recovery snapshot; native Pi applies learning at final payload time. */
   resolvePiNativeCompatOverride?: (
     providerId: string,
     modelId: string,
@@ -939,17 +1056,6 @@ export interface AgentDeps {
    */
   capabilityAdditions?: AgentCapabilityAdditions;
 
-  /**
-   * Pi-only:视觉桥后端 env（层 C）。host 解析视觉桥配置（主/fallback 视觉后端 →
-   * OpenAI 兼容端点 + model + key）后返回键值对，PiAgent 注入 pi 子进程 spawnEnv，
-   * cindy-bridge 的 vision 工具读取。缺省 = 不注入（视觉桥工具不可用，零干扰）。
-   * model 参数供 host 按 session 模型判定是否命中视觉桥目标模型——未命中返回 null，
-   * 保证非目标/已有视觉能力的 Pi 模型不注册 vision 工具、不改变工具面（零干扰）。
-   * sessionId 供需要上游会话头的后端（OpenCode Go）确定性派生头值：spawn env 必须
-   * 同 session 重建逐字节稳定（pi-harness §4.10），不得用随机值。
-   * 返回的键应纳入 piSecretEnvNames 剥离面（host 实现应把含 key 的键名一并声明）。
-   */
-  resolvePiVisionBridgeEnv?: (model: string, sessionId?: string) => Record<string, string> | null;
 
   /**
    * Host-owned arbitration for capabilities that overlap with harness-native
@@ -986,6 +1092,13 @@ export interface AgentDeps {
     modelId: string,
   ) => number | null;
 
+  /** Output limit for this exact provider/model route. Missing retains native defaults;
+   * never resolve from the provider-deduplicated availableModels table. */
+  resolveModelMaxOutputTokens?: (
+    providerId: string | null | undefined,
+    modelId: string,
+  ) => number | null;
+
   /** Host-resolved model percentage. Hosts without a policy retain their runtime defaults. */
   resolveModelCompactionPct?: (
     providerId: string | null | undefined,
@@ -1000,6 +1113,19 @@ export interface AgentDeps {
     codexHome?: string,
   ) => Promise<CodexContextWindowInfo | null>;
 
+  /** Pin a configured model catalog in the native app-server startup arguments. */
+  prepareCodexNativeRequestCatalog?: (
+    codexHome: string, extraArgs: string[],
+  ) => Promise<CodexNativeRequestCatalog>;
+
+  /** Local evidence from the concrete Codex app-server's execution catalog. */
+  supportsCodexNativeRequestTier?: (route: {
+    codexHome: string;
+    model: string;
+    pinnedCatalogPath?: string;
+    tier: 'priority' | 'ultrafast';
+  }) => Promise<boolean>;
+
   /** Private native catalog with executable edit tools removed for a host-owned conversation. */
   prepareCodexHostToolCatalog?: (modelId: string, contextWindow: number | null) => Promise<string>;
 
@@ -1013,6 +1139,7 @@ export interface AgentDeps {
   resolveVerifiedContextWindow?: (
     providerId: string | null | undefined,
     modelId: string,
+    workingBudget?: number,
   ) => number | null;
 
   /**
@@ -1032,6 +1159,9 @@ export interface AgentDeps {
     modelId: string,
     signal?: AbortSignal,
   ) => CodexLocalAuthPolicyResolution | Promise<CodexLocalAuthPolicyResolution>;
+
+  /** Whether the selected local route adds a Fast declaration to its native catalog. */
+  needsCodexFastCatalog?: (providerId: string | null | undefined, modelId: string) => boolean;
 
   /**
    * Per-model requested context window (user override first, explicit provider default second).
@@ -1193,10 +1323,16 @@ export interface AgentDeps {
   /** Synchronous local policy registration; no RPC or IO on a send. Returns owner-scoped cleanup. */
   registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
+  /** Snapshot App tools before user interrupt; invoke only after upstream ACK. Local, nonblocking. */
+  prepareCodexMcpToolCancellation?: (
+    args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'threadId'> & { sessionInstanceId: string },
+  ) => () => void;
   unregisterCodexMcpThreadContext?: (
     threadId: string,
     expectedSessionInstanceId?: string,
   ) => void;
+  /** Release instance-owned MCP transports on handle termination, not on thread replacement. */
+  closeCodexMcpSessionInstance?: (sessionInstanceId: string) => void;
 
   /**
    * Codex 专用:为远端机器构造一个 codex app-server transport。
@@ -1212,6 +1348,13 @@ export interface AgentDeps {
    * 缺省 / undefined → 不支持远端, 任何带 remoteHostId 的 session 会被拒。
    */
   getRemoteCodexTransport?: (remoteHostId: string) => import('./codex/app-server/transport.js').Transport;
+
+  /**
+   * Probe the selected BYOM endpoint from the SSH execution host, without credentials.
+   * Success permits direct use of the configured URL; it does not authorize a host forward.
+   * Hosts without this capability keep loopback BYOM fail-closed.
+   */
+  probeRemotePiProviderEndpoint?: (remoteHostId: string, baseUrl: string) => Promise<boolean>;
 
   /**
    * Pi 专用:为远端机器构造一个 pi `--mode rpc` transport。
@@ -1266,6 +1409,9 @@ export interface AgentDeps {
    */
   getRemotePiAgentProxyEnv?: (remoteHostId: string) => Promise<Record<string, string> | null>;
 
+  /** Local CLI's HTTPS bridge, when provided by a desktop with system proxy support. */
+  getLocalPiHttpsProxy?: (env: NodeJS.ProcessEnv) => Promise<string | undefined>;
+
   /**
    * Pi 专用:远端 agentHome 文件操作原语。
    *
@@ -1316,24 +1462,6 @@ export interface AgentDeps {
    */
   makerMemory?: MakerMemoryManager;
 
-  /**
-   * 智能通讯录「本会话有效状态」(host 注入)。决定注入哪段 contacts prompt
-   * (enabled = 使用规范, disabled = 可选功能告示, unavailable = 不注入, 语义见
-   * contacts/system-prompt.ts 的 ContactsPromptState)。host 必须按**有效策略**
-   * 计算, 不能只读全局开关: desktop 侧 = 全局开关 ∧ PluginRegistry 的
-   * 工作区/用户覆盖(workingDir 传入即为此), codex 侧还要与实际应用到 running
-   * app-server 的 spawn 快照对齐(失效失败时 stale 配置里没有新工具面)。
-   * 求值时机与 MCP 工具注册对齐, 保证 prompt 状态与工具可用性不分叉:
-   *  - claude-code: 每次 buildQuery(含 rewind/fresh 重建)与 buildMcpServers
-   *    同点求值, enabled 还会与本次 build 实际注册的 server 集合取交;
-   *    单次 build 内恒定, 前缀缓存不受影响。
-   *  - codex: session 启动求值一次(MCP flags 冻结在 spawn 配置)。
-   * remote 会话两端都不注入(cindy_contacts 不随远端转发)。
-   *
-   * 缺省 / undefined → 两段都不注入 (host 未接线, 与改造前行为一致)。
-   */
-  getContactsPromptState?: (ctx: { workingDir?: string }) => ContactsPromptState;
-
   /** Session 装配时求值一次的插件花名册 system/developer 段；空清单返回空串。 */
   getGhostRosterPrompt?: (ctx: { workingDir?: string }) => string;
 
@@ -1347,6 +1475,8 @@ export interface AgentDeps {
    * Missing or failed classifiers cannot grant a trusted shortcut.
    */
   getMcpToolApprovalPolicy?: (context: McpToolApprovalContext) => McpToolApprovalPolicy;
+  /** Optional host-resolved review input for an alias. Never replaces execution input. */
+  getMcpToolApprovalEvidence?: (context: McpToolApprovalContext) => unknown;
 
   /**
    * Codex 专用钩子：resume / fork 外部本地 thread 前由 host 准备底层 session state。
@@ -1358,6 +1488,8 @@ export interface AgentDeps {
    * 缺省 / no-op → 行为与改动前一致。
    */
   prepareCodexResumeSession?: (threadId: string, context?: { codexHome: string; providerId?: string }) => Promise<string | void>;
+  /** null/absent preserves native policy; sampled at session start/resume. */
+  getCodexServerCompactionPreference?: () => boolean | null;
   recordCodexThreadLocation?: (threadId: string, codexHome: string, rolloutPath?: string) => Promise<void>;
   /** readOnly locates existing storage without invoking resume recovery or copying history. */
   resolveCodexThreadStorage?: (threadId: string, options?: { readOnly?: boolean }) => Promise<{ historyHome: string; sqliteHome: string; rolloutPath?: string } | undefined>;
@@ -1388,7 +1520,28 @@ export interface AgentDeps {
       catalogModel: string;
       reasoningEffort?: ReasoningEffort | null;
     }>;
+    /**
+     * 本任务当前的思维深度。只在带了智能子代理路由时附上。
+     * 冷恢复登记路由时，session effort store 往往还没从数据库 hydrate；
+     * 空字符串是「这个模型不用推理」的哨兵，不得改成目录默认。
+     */
+    reasoningEffort?: Effort | '';
   }) => void;
+
+  /** Original model of the local root's rejected native pre-turn downshift request, if observed. */
+  getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
+
+  /** Latest proxy-observed upstream capacity signal for a local Codex root thread, if any. */
+  getObservedCodexUpstreamCapacity?: (sessionId: string, threadId: string) => CodexUpstreamCapacitySignal | undefined;
+
+  /**
+   * Subscribe to real-time upstream capacity signals observed by local codex-proxy
+   * for `sessionId` (covers retry 1/5 where Codex app-server emits no error event).
+   */
+  subscribeCodexUpstreamCapacity?: (
+    sessionId: string,
+    listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
+  ) => () => void;
 
   /** Desktop proxy observation of the model actually sent for one Codex child thread. */
   getCodexSubagentIdentity?: (args: { childThreadId: string }) => {
@@ -1456,9 +1609,13 @@ export interface AgentDeps {
    */
   claudeHooks?: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 
+  /** Optional native tool hooks; the host owns live task selection and plugin lifecycle. */
+  toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
+  nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
+
   /** Host bridge for repairing Claude Code subagent usage when provider usage is zero. */
   registerClaudeSubagentTask?: (task: ClaudeSubagentTaskRegistration) => void;
-  getClaudeSubagentTaskUsage?: (taskId: string) => ClaudeSubagentTaskUsage | undefined;
+  getClaudeSubagentTaskUsage?: (taskId: string, sdkSessionId?: string) => ClaudeSubagentTaskUsage | undefined;
 
   /**
    * Claude Code 专用:为远端机器构造一个 SDK `Query` (实际是 cc-mgr daemon 端
@@ -1600,11 +1757,26 @@ export interface RemoteClaudeRoute {
   env: Record<string, string>;
 }
 
+export interface OneShotUsage {
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreateTokens?: number;
+}
+
 export interface OneShotOptions {
+  /** Accounting attribution only; never sent as prompt content. */
+  source?: string;
+  sessionId?: string;
+  providerId?: string;
+  onUsage?: (usage: OneShotUsage) => void | Promise<void>;
+
   /** 输出 token 上限。默认 100 (起标题用); skillReview 这种大 prompt 应传 4096。 */
   maxTokens?: number;
   /**
-   * 模型 ID。不传时 agent 内部用各自默认 (Claude → claude-haiku-4-5, Codex → gpt-5.4-mini)。
+   * 模型 ID。不传时 agent 内部用各自默认: Claude → claude-haiku-4-5; Codex 不带 model,
+   * 由 app-server 按当前账号与配置选默认模型 (不写死型号, 型号下线后自动跟随)。
    * 仅当调用方对模型敏感时才传 (例如 skillReview 锁定 haiku 控制成本)。
    */
   model?: string;
@@ -1624,8 +1796,13 @@ export interface OneShotOptions {
    * provider dispatch. Returning false must fail closed without sending the
    * one-shot request (for example when the owning workflow was replaced while
    * the agent host was starting).
+   *
+   * `route.model` is the model the agent resolved for this dispatch, when it
+   * is known at that point. Codex reports it on the check between
+   * thread/start and turn/start, which is the only place a caller can see
+   * the server-chosen default model before the prompt is sent.
    */
-  beforeDispatch?: () => boolean | Promise<boolean>;
+  beforeDispatch?: (route?: { model?: string }) => boolean | Promise<boolean>;
 }
 
 /**
@@ -1681,14 +1858,24 @@ export class AgentStartupStoppedError extends Error {
   }
 }
 
-/** An adapter failed before returning a handle, but its process has not confirmed exit. */
+/** A shared-process adapter confirmed release/transfer of all unpublished task resources. */
+export class AgentStartupResourcesReleasedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'AgentStartupResourcesReleasedError';
+  }
+}
+
+/** An adapter failed before returning a handle, but its task runtime is not confirmed quiescent. */
 export class AgentStartupCleanupPendingError extends Error {
   readonly whenStopped: Promise<void>;
+  readonly retryCleanup?: () => Promise<void>;
 
-  constructor(message: string, options: { cause: unknown; whenStopped: Promise<void> }) {
+  constructor(message: string, options: { cause: unknown; whenStopped: Promise<void>; retryCleanup?: () => Promise<void> }) {
     super(message, { cause: options.cause });
     this.name = 'AgentStartupCleanupPendingError';
     this.whenStopped = options.whenStopped;
+    this.retryCleanup = options.retryCleanup;
   }
 }
 
@@ -1766,6 +1953,34 @@ export interface BotRuntimeProfile {
   skillPolicy: BotRuntimeSkillPolicy;
   mcpPolicy: BotRuntimeMcpPolicy;
   toolsetPolicy: BotRuntimeToolsetPolicy;
+  /**
+   * Teammate V2 (project mode): the teammate is an ordinary project task with
+   * its identity layered on top. Context files, settings, Skills, MCP, memory
+   * and the host prompt are exactly those of an ordinary task in the same
+   * working directory; only the identity prompt and the teammate's own Skills
+   * are added. Without it the classic, isolated teammate runtime applies.
+   */
+  projectContext?: boolean;
+}
+
+/** The profile when the classic isolated teammate runtime applies; undefined for V2 and ordinary tasks. */
+export function isolatedBotProfile(profile: BotRuntimeProfile | undefined): BotRuntimeProfile | undefined {
+  return profile && !profile.projectContext ? profile : undefined;
+}
+
+/**
+ * Skill policy handed to the engines: the full allowlist for a classic teammate,
+ * only the teammate's own Skills for V2 (everything else loads as for any task).
+ */
+export function botRuntimeSkillPolicy(profile: BotRuntimeProfile | undefined): BotRuntimeSkillPolicy | undefined {
+  if (!profile) return undefined;
+  if (!profile.projectContext) return profile.skillPolicy;
+  const { ownSkills, ownSkillPluginRoots } = profile.skillPolicy;
+  return {
+    mode: 'inherit', configured: [], catalog: [],
+    ...(ownSkills ? { ownSkills } : {}),
+    ...(ownSkillPluginRoots ? { ownSkillPluginRoots } : {}),
+  };
 }
 
 /**
@@ -1790,9 +2005,47 @@ export const PI_REQUEST_BODY_RECOVERY_EXHAUSTED = 'PI_REQUEST_BODY_RECOVERY_EXHA
 /** The provider explicitly rejected the turn before accepting any work. */
 export class TurnDispatchRejectedError extends Error {
   readonly code = 'TURN_DISPATCH_REJECTED';
+  /**
+   * Bounded rejection cause for the host to act on. Only host-selected enums
+   * live here — never SDK/CLI text, prompts or task output.
+   * - `pi-retry-history-frame-too-large`: the history read needed to replay a
+   *   retry hit the local 16 MiB frame limit.
+   * - `pi-retry-history-unavailable`: the same history read failed for another
+   *   reason (upstream refused it, RPC error). The message was never accepted
+   *   by the provider, so the host must say "not sent" rather than "reply
+   *   failed".
+   * - `shared-turn-busy`: the computer running the shared Agent was still
+   *   admitting or running the previous turn.
+   * - `shared-turn-stopped`: that computer stopped the turn before dispatch.
+   */
+  readonly diagnostic?:
+    | 'pi-retry-history-frame-too-large'
+    | 'pi-retry-history-unavailable'
+    | 'acp-image-prompt-too-large'
+    | 'shared-turn-busy'
+    | 'shared-turn-stopped';
+  /**
+   * Bounded HTTP status the upstream answered with (400–599), when the
+   * rejection carries one. A number only — never the upstream body.
+   */
+  readonly upstreamStatus?: number;
 
-  constructor(msg: string, options?: ErrorOptions) {
+  constructor(
+    msg: string,
+    options?: ErrorOptions & {
+      diagnostic?: TurnDispatchRejectedError['diagnostic'];
+      upstreamStatus?: number;
+    },
+  ) {
     super(msg, options);
+    this.diagnostic = options?.diagnostic;
+    this.upstreamStatus =
+      typeof options?.upstreamStatus === 'number' &&
+      Number.isInteger(options.upstreamStatus) &&
+      options.upstreamStatus >= 400 &&
+      options.upstreamStatus <= 599
+        ? options.upstreamStatus
+        : undefined;
     this.name = 'TurnDispatchRejectedError';
   }
 }
@@ -1842,11 +2095,24 @@ export interface DeviceHostedSession {
    */
   guestProvider?: DeviceHostedGuestProvider;
   /**
+   * 任务所在电脑提供了这个任务的 Cindy 托管 Skill(内置与插件带的，已按那台的启用状态与伙伴授权过滤)。
+   * 存在时 Agent 不再加载本机的托管 Skill，受邀者也一样；缺省(旧控制端)时沿用原规则。
+   *  - claudePluginRoots：Claude Code 以本地插件挂载的目录(在影子目录里，保持 `cindy:` 等命名)；
+   *    Codex / Pi 的托管 Skill 已作为项目 Skill 放在影子目录，这里为空。
+   */
+  controllerManagedSkills?: { claudePluginRoots: string[] };
+  /**
    * 任务隧道的往来记录。托管会话里 Codex 每读一个项目文件都要过一次设备互联，慢链路下线程启动会
    * 合法地超过关键 RPC 的固定上限(#5764)：链路上还有往来就顺延等待，超时时把这里的计数写进错误说明。
    * 不提供时按固定上限。
    */
   linkActivity?: () => DeviceHostedLinkActivity;
+  /**
+   * 本机 Claude Code 子进程实际使用的配置目录(含多账号订阅 profile 的 CLAUDE_CONFIG_DIR)。
+   * 仅进程内回调，不跨网络；runHost 据此只允许当前任务经 cindy_exec Read 读取本机自己落盘的
+   * tool-results 溢出文件。
+   */
+  onClaudeConfigDir?: (configDir: string) => void;
 }
 
 /**
@@ -1859,6 +2125,8 @@ export interface DeviceHostedLinkActivity {
    * 执行环境主动推的通知(后台命令输出等)不算。还没有往来时为 null。
    */
   lastActivityAt: number | null;
+  /** 最近一次由本机审批续期、且隧道核对过的时间。 */
+  lastWalkApprovalAt?: number;
   /** Agent 发给执行环境(Codex exec-server)的请求数，与其中已收到回复的数量。 */
   execRequests: number;
   execResponses: number;
@@ -1892,6 +2160,10 @@ export const DEVICE_HOSTED_GUEST_ROUTE_HEADER = 'x-cindy-guest-route';
 export const LOCAL_AGENT_CLIENT = Symbol('local-agent-client');
 
 export interface LocalAgentClient {
+  /** Main-resolved remote supplier; never accepted from a client request. */
+  agentDeviceId?: string;
+  /** Main has already selected a member of the application's provider group. */
+  groupAssigned?: boolean;
   url: string;
   token: string;
   hostToolsOnly: boolean;
@@ -1901,7 +2173,27 @@ export interface LocalAgentClient {
   storageDirectory?: string;
 }
 
+export const TASK_SYSTEM_PROMPT = Symbol('cindy.task-system-prompt');
+export interface HostSessionSkill { name: string; description: string; path: string; filePath: string; pluginRoot: string }
+
+export interface RemoteRuntimeAxes {
+  effort: Effort | null;
+  fastMode: boolean | 'ultrafast';
+}
+
+/** Engine-owned result of this operation, independent of optimistic session state. */
+export interface AppliedRemoteRuntimeSelection extends RemoteRuntimeAxes {
+  model: string;
+}
+
 export interface StartSessionOptions {
+  /** Execution-side opt-in to collecting native evidence for the initial thread. */
+  confirmHostedRuntimeSelection?: true;
+  requireRemoteRuntimeSelection?: true;
+  remoteRuntimeWireModelId?: string;
+  /** Host-owned task instructions, appended after the native fixed prompt. */
+  readonly [TASK_SYSTEM_PROMPT]?: string;
+  [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
   [LOCAL_AGENT_CLIENT]?: LocalAgentClient;
   /**
    * Business 层 session id (host 调用 maker.createSession 时传的 opts.id, 由
@@ -1921,12 +2213,16 @@ export interface StartSessionOptions {
    * 暴露成模型或插件可控的工具参数。
    */
   sessionInstanceId?: string;
+  /** Maker can verify that this start has no existing task metadata. */
+  isNewMakerTask?: () => Promise<boolean>;
   workingDir: string;
   /**
    * Product workspace classification. `dialogue` sessions may still receive an
    * app-managed cwd, but must stay out of project grouping when persisted.
    */
   workspaceKind?: WorkspaceKind;
+  /** Product project membership; does not change filesystem permissions or cwd. */
+  projectDir?: string | null;
   /**
    * 远端目标 host id (`@cindy/maker-remote-ssh` ConnectionPool 里的 host alias)。
    * 设置后, agent 不在本机 spawn 进程, 改成通过 deps.getRemoteCodexTransport(id) 拿到
@@ -1976,7 +2272,7 @@ export interface StartSessionOptions {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
-  }) => 'standard' | 'priority' | undefined;
+  }) => 'standard' | 'priority' | { priceVariant?: 'standard' | 'priority'; model?: string } | undefined;
   /** Pi + thinking-toggle 模型：false 时启动即关思考。缺省保持模型默认（开）。 */
   thinkingEnabled?: boolean;
   /**
@@ -1988,6 +2284,24 @@ export interface StartSessionOptions {
    * 用户改 prompt 后，下一次新 session 立即生效，老 session 维持启动时快照。
    */
   userPrompt?: string;
+  /**
+   * Plugin engines only (agentKind 'acp'): host text sent ahead of the first message of a newly
+   * created engine session. Plugin engines get no Cindy system prompt, so role instructions that
+   * the task cannot work without (collaboration Workers) travel this way. Other engines ignore it.
+   */
+  pluginEngineBriefing?: string;
+  /** Bind the host's pending discovery note to a successfully opened local ACP conversation. */
+  bindPluginEngineOrcaDiscoveryBriefing?: (
+    opened: { nativeId: string; fresh: boolean; hasOrca: boolean },
+  ) => (() => { text: string; onSent: () => void } | undefined) | undefined;
+  /** Host-owned role briefing that survives replacing a native session handle. */
+  readPluginEngineRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
+  /**
+   * Plugin engines only: Cindy cannot tell the engine's own sub-agents from the engine itself.
+   * true = the host trusts the engine as a whole, so its tool calls count as the task's own
+   * (collaboration Workers reporting to their Lead). Default: caller unknown.
+   */
+  pluginEngineTrustedCaller?: boolean;
   /**
    * Bot Profile runtime context, resolved by the main/DB authority at session
    * start. It is a startup system-prompt segment, not a per-turn user prefix.
@@ -2013,6 +2327,13 @@ export interface StartSessionOptions {
    */
   botRuntimeProfile?: BotRuntimeProfile;
   /**
+   * Host-owned Skills mounted for this session only, such as Cindy's 「群协作」 Skill for the task of a
+   * group's Cindy. Each is a versioned directory Cindy manages (`path` holds `SKILL.md`, `pluginRoot`
+   * is its Claude Code local plugin). Never written to user or project discovery directories; local,
+   * non-Review sessions only.
+   */
+  hostSkills?: HostSessionSkill[];
+  /**
    * 是否启用 Maker Memory (本次 session 内). 跟 userPrompt 同模式 — renderer 启 session
    * 时透传当前 memoryMode='maker' → true, 'native' / 'off' → false。main 不持久化。
    *
@@ -2031,18 +2352,36 @@ export interface StartSessionOptions {
    */
   makerMemoryScopeKey?: string;
   /**
+   * The host decided `makerMemoryEnabled` from the session owner's own switch (a teammate's memory
+   * setting), so an agent-level memory switch does not turn it off. Implied by a `bot:` scope.
+   */
+  makerMemorySwitchOwned?: boolean;
+  /**
    * Exact host-frozen memory bytes for this runtime start. When present the
    * harness must inject these bytes instead of re-reading MEMORY.md later in
    * startup, otherwise the persisted runtime snapshot and the actual prompt
    * can observe different memory generations.
    */
   makerMemoryIndexSnapshot?: string;
+  /** Project-local Markdown memory on the task's computer; load on demand, never as an index snapshot. */
+  makerMemoryProjectDir?: string;
+  /**
+   * 设备托管：任务所在电脑在打开任务时按真实工作目录生成的插件花名册段。插件工具经隧道
+   * 回到那台电脑，花名册也必须来自那台；Agent 所在电脑不读自己的已装插件。
+   */
+  ghostRosterSnapshot?: string;
   /**
    * Host-owned Cindy Review policy. This is not a user permission preset:
    * adapters must keep the session local, fresh, memory-free and hard
    * read-only even if a later control request tries to widen permissions.
    */
   reviewMode?: true;
+  /**
+   * Host-owned read-only project mode (e.g. group companion guest read-only access):
+   * keeps the companion's profile prompt and read-only project directories while
+   * enforcing hard read-only tool/sandbox boundaries and refusing permission widening.
+   */
+  readOnlyTools?: true;
   /**
    * Exact local files or directories that a host-owned Review may inspect in
    * addition to workingDir. Adapters must treat files as exact grants and
@@ -2098,8 +2437,10 @@ export interface StartSessionOptions {
  * this proof. Main dispatchers attach it only after authenticating the source.
  */
 export const MAIN_OWNED_SEND_CONTEXT = Symbol('cindy.main-owned-send-context');
-/** Optional question replies must never be queued for a later execution. */
+/** Question replies preserve other pending questions; steer still rejects cross-generation delivery. */
 export const ASYNC_QUESTION_ANSWER = Symbol('cindy.async-question-answer');
+/** Host-classified ordinary user input only; absent on automation and question replies. Not an authorization grant. */
+export const SUPERSEDE_ASYNC_QUESTIONS = Symbol('cindy.supersede-async-questions');
 
 /** Call-local user content before Session replaces images with generated descriptions. */
 export const AUTO_REVIEW_SOURCE_CONTENT = Symbol('cindy.auto-review-source-content');
@@ -2142,9 +2483,35 @@ export interface MainOwnedSendContext {
  */
 export const PI_CACHE_RECOVERY_EXPECTATION = Symbol('pi-cache-recovery-expectation');
 
+/** Host-owned, call-local model request interception. Never accepted from wire options. */
+export { assembleSystemPromptSections, type SystemPromptSection } from './shared/system-prompt-sections.js';
+export const MODEL_REQUEST_CONTROL = Symbol('cindy.model-request-control');
+export interface ModelRequestRoute {
+  model: string;
+  providerId: string;
+  effort?: string;
+  fastMode?: boolean | 'ultrafast';
+}
+export interface ModelRequestInput extends ModelRequestRoute {
+  phase: 'select' | 'payload';
+  request?: Record<string, unknown>;
+  /** Oversized string fields externalized by Pi bridge; `file` is stripped before plugins see it. */
+  retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
+  /** Host transport failed before plugin delivery; no partial request is exposed. */
+  failure?: 'request-too-large';
+}
+export type ModelRequestControl = (input: ModelRequestInput) => Promise<{
+  skip?: true;
+  degraded?: true;
+  route?: ModelRequestRoute;
+  request?: Record<string, unknown>;
+}>;
+
 export interface SendOptions {
+  readonly [MODEL_REQUEST_CONTROL]?: ModelRequestControl;
   readonly [PI_CACHE_RECOVERY_EXPECTATION]?: import('./pi/cache-compatibility.js').PiCacheCompatibility;
   readonly [ASYNC_QUESTION_ANSWER]?: true;
+  readonly [SUPERSEDE_ASYNC_QUESTIONS]?: true;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
   readonly [AUTO_REVIEW_USER_INTENT]?: AutoReviewUserIntent;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
@@ -2235,7 +2602,7 @@ export type TurnPermissionOrigin =
   | { kind: 'desktop' }
   | {
       kind: 'im';
-      channel: 'feishu' | 'discord' | 'slack' | 'wechat' | 'telegram' | 'dingtalk' | 'wecom';
+      channel: 'feishu' | 'discord' | 'slack' | 'wechat' | 'telegram' | 'dingtalk' | 'wecom' | 'imessage';
       taskId?: string;
     }
   | { kind: 'scheduler' }
@@ -2257,7 +2624,8 @@ export class TurnPermissionPolicyUnsupportedError extends Error {
   readonly code = 'TURN_PERMISSION_POLICY_UNSUPPORTED';
 
   constructor(
-    readonly agentKind: AgentKind,
+    /** 'acp' = a plugin engine (enforces per-turn policies only when it advertises permissionGate outside bypassPermissions). */
+    readonly agentKind: EngineKind,
     readonly permissionMode: PermissionMode,
   ) {
     super(
@@ -2276,6 +2644,8 @@ export interface BackgroundTaskSnapshot {
   taskId: string;
   /** SDK task_type(local_bash / local_agent / local_workflow 等),缺失表示未知。 */
   taskType?: string;
+  /** 后台命令是工作还是长驻服务;与 agent_task_update 的同名字段同源,缺省按 work。 */
+  backgroundCommandKind?: 'work' | 'service';
   toolUseId?: string;
   title?: string;
   /**
@@ -2302,6 +2672,30 @@ export interface BackgroundTaskSnapshot {
  * session-status paths instead.
  */
 export type TurnContinuationState = 'awaiting' | 'active' | 'cancelled';
+
+/** Fixed diagnostic codes only; never carry SDK errors, prompts or task output. */
+export type TurnContinuationCancellationReason =
+  | 'all_wake_tasks_stopped'
+  | 'bridge_aborted'
+  | 'graceful_stop'
+  | 'user_stop'
+  | 'wake_contract_unfulfilled';
+
+/** Runtime projection for adapters/consumers whose TypeScript contract may be older. */
+export function safeTurnContinuationCancellationReason(
+  reason: unknown,
+): TurnContinuationCancellationReason | undefined {
+  switch (reason) {
+    case 'all_wake_tasks_stopped':
+    case 'bridge_aborted':
+    case 'graceful_stop':
+    case 'user_stop':
+    case 'wake_contract_unfulfilled':
+      return reason;
+    default:
+      return undefined;
+  }
+}
 
 /**
  * Why a session handle is being torn down.
@@ -2351,6 +2745,8 @@ export interface PiModelSwitchPreview {
   targetContextWindow: number | null;
   /** Only true when the live Pi runtime has confirmed this exact target window. */
   windowVerified: boolean;
+  /** The target provider was resolved and its model list excludes this selection. */
+  modelNotOffered?: true;
   /** Non-secret reason suitable for a host error; never include env values. */
   reason?: string;
 }
@@ -2374,17 +2770,20 @@ export type AgentMcpServerToolsState =
 export interface AgentMcpServerToolsReport {
   state: AgentMcpServerToolsState;
   /** Raw MCP tool names as the server declared them, not harness-qualified names. */
-  tools: Array<{ name: string; description?: string }>;
+  tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
 }
 
 export interface AgentSessionHandle {
-  /** Adapter reports only hooks actually installed before native execution. */
-  readonly harnessHooks?: ReadonlyArray<HarnessHookRequest['name']>;
-  /** Actual running executable version, only when confirmed by its adapter. */
-  readonly runtimeVersion?: string;
-  setHarnessHookHandler?(handler: HarnessHookHandler): () => void;
-  /** Native-owned compaction coordination; plain compactSession alone is not sufficient. */
-  requestHarnessCompaction?(): Promise<ManualCompactResult>;
+  /** Freeze a remote connection after its provider confirmed this exact run stopped. */
+  guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
+  /** Native startup reply for a hosted selection that requested confirmation. */
+  readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
+  /** Apply and confirm the complete configuration on the current native session. */
+  applyHostedRuntimeSelection?(
+    model: string, options: RemoteRuntimeAxes & { providerId: string },
+  ): Promise<AppliedRemoteRuntimeSelection>;
+  /** The sharing computer confirmed that it reclaimed this idle native run. */
+  hasReclaimedSharedRun?(): boolean;
   /** Canonical physical Skill identities frozen at native runtime startup. */
   readonly disabledSkillPaths?: readonly string[];
   getCodexContextWindowInfo?(): Promise<CodexContextWindowInfo | null>;
@@ -2394,20 +2793,41 @@ export interface AgentSessionHandle {
    * the engine has no per-session MCP status entry.
    */
   readMcpServerTools?(serverName: string): Promise<AgentMcpServerToolsReport | null>;
+  /** On-demand public harness tool-catalog calls; unsupported methods must fail explicitly. */
+  callNativeToolCatalog?(method: string, args: unknown[]): Promise<unknown>;
   /** Native session identity safe for resume; may retain an unaccepted fork's source. */
   readonly id: string;
   /** Transient native request identity; hosts must not persist it as a resume id. */
   readonly requestSessionId?: string;
-  readonly agentKind: AgentKind;
+  readonly agentKind: EngineKind;
+  /**
+   * Capabilities this session negotiated with its engine. Set only by engines whose
+   * abilities differ per session (the plugin ACP engine); Maker prefers it over the
+   * agent-level set. Built-in engines leave it undefined.
+   */
+  readonly negotiatedCapabilities?: Capabilities;
+  /**
+   * Subscribe to per-session negotiated capability changes (for example, an ACP
+   * engine revoking steering after returning method-not-found or updating config
+   * options). Returns an idempotent disposer.
+   */
+  onCapabilitiesChange?(listener: (capabilities: Capabilities) => void): () => void;
   readonly model: string;
   /** Pi-only, per-session runtime command catalog. Undefined for other agents. */
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
+  /** ACP-only slash-command names advertised by the current plugin session. */
+  getPluginEngineCommandNames?(): readonly string[];
+  /** ACP-only: whether the negotiated session accepted the given MCP server name. */
+  hasAcceptedMcpServer?(name: string): boolean;
+  /** An explicit Skill send may retry exhausted discovery on the existing process. */
+  retryFailedRuntimeCapabilityCapture?(): void;
   /** Subscribe to Pi runtime catalog replacement; returns an idempotent disposer. */
   onRuntimeCapabilitiesChange?(
     listener: (manifest: PiRuntimeCapabilityManifest | undefined) => void,
   ): () => void;
   /** Codex-only: 当前会话绑定的 app-server host 是否经 loopback proxy 出口。 */
   readonly codexProxyActive?: boolean;
+  readonly appliedClaudeToolSearch?: string;
   /** Local runtime identity, never serialized to the remote wire protocol. */
   readonly codexHostKey?: string;
   /**
@@ -2476,7 +2896,8 @@ export interface AgentSessionHandle {
   stopBackgroundTask?(taskId: string): Promise<void>;
 
   /** Resume a terminal durable child on its existing provider session. */
-  resumeBackgroundTask?(taskId: string, message: string, childId?: string): Promise<void>;
+  resumeBackgroundTask?(taskId: string, message: string, childId?: string,
+    assertWriteAuthority?: () => void): Promise<void>;
 
   /**
    * 当前仍在运行的后台任务快照(含 local_bash)。事件流(agent_task_update)是
@@ -2486,7 +2907,10 @@ export interface AgentSessionHandle {
   listBackgroundTasks?(): BackgroundTaskSnapshot[];
 
   /**
-   * 「任务已终态、wake turn 尚未启动或仍在跑」的 continuation claim 数
+   * Native continuation count: wake claims and bounded completion-to-start
+   * retention for provider-triggered background Bash follow-up. This probe
+   * does not itself claim a product turn or change send/Stop semantics.
+   * 「任务已终态、wake turn 尚未启动或仍在跑」
    * (awaiting + active,cancelled 不计)。listBackgroundTasks 在任务终态后
    * 立即不再包含该任务,空快照不能证明后续没有 wake turn —— renderer 的
    * 唤醒桥接对账以本计数为收口权威依据。不支持的 agent 留空(Session 层
@@ -2502,6 +2926,27 @@ export interface AgentSessionHandle {
   hasPendingHostOperation?(): boolean;
 
   /**
+   * Conservative probe for provider-owned work that can outlive a product turn
+   * but is not represented by listBackgroundTasks (for example Codex native
+   * child agents, yielded exec cells and background terminals). Idle runtime
+   * reclamation calls it before closing; true means busy *or unknown*, so a
+   * failed or unsupported probe keeps the runtime. Not for UI hydration.
+   * Agents whose background work is fully covered by listBackgroundTasks omit it.
+   */
+  hasLiveBackgroundWork?(): Promise<boolean>;
+
+  /** Synchronous mirror of `hasLiveBackgroundWork` when the engine tracks background work locally. */
+  hasActiveBackgroundWork?(): boolean;
+
+  /**
+   * Whether closing this runtime keeps the conversation: the next send can reopen
+   * the same native session. Idle runtime reclamation releases only runtimes that
+   * can. Built-in engines always resume and omit it; a plugin engine answers from
+   * what its agent advertised.
+   */
+  canResumeAfterClose?(): boolean;
+
+  /**
    * Resolve the provider claim attached atomically to a specific `done` event.
    * Returns null when that event has no matching continuation boundary.
    */
@@ -2513,8 +2958,11 @@ export interface AgentSessionHandle {
    * wake task does not necessarily produce another provider `done`.
    */
   onTurnContinuationChange?(
-    listener: (continuationId: number, state: TurnContinuationState) => void,
+    listener: (continuationId: number, state: TurnContinuationState, reason?: TurnContinuationCancellationReason) => void,
   ): () => void;
+
+  /** Cause of a retained cancelled claim, including one whose done is still queued. */
+  getTurnContinuationCancellationReason?(continuationId: number): TurnContinuationCancellationReason | undefined;
 
   /** 关闭会话，清理子进程 */
   close(opts?: AgentSessionTeardownOptions): Promise<void>;
@@ -2528,8 +2976,15 @@ export interface AgentSessionHandle {
   /** 事件流（streaming + 翻译后的统一事件） */
   events(): AsyncIterable<AgentEvent>;
 
+  /** Optional redacted diagnostics explaining why the handle's event stream ended (for crash triage). */
+  getCloseDiagnostics?(): Record<string, string | number | boolean | null> | undefined;
+
   /** 当前 usage 快照 */
   getUsageSnapshot(): UsageSnapshot;
+  /** Replayable authoritative usage for Host-synthesized terminal events. */
+  getPendingTurnUsage?(): Record<string, unknown> | undefined;
+  /** True only while a delivered reply is waiting for automatic compaction. */
+  isCompactingDeliveredReply?(): boolean;
 
   /** Structured context usage breakdown. Only Claude Code implements this today. */
   getContextUsage?(): Promise<ContextUsageData>;
@@ -2553,6 +3008,10 @@ export interface AgentSessionHandle {
     opts?: {
       providerId?: string | null;
       effort?: Effort;
+      remoteRuntimeAxes?: RemoteRuntimeAxes;
+      remoteRuntimeWireModelId?: string;
+      /** Local scheduler ownership check. Never serialized to the executor. */
+      assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       /**
        * 本任务级工作上下文预算（tokens）；host 已按目标路由的目录上限与模型级上限
@@ -2576,7 +3035,7 @@ export interface AgentSessionHandle {
    */
   requiresModelSwitchRebuild?(
     model: string,
-    opts?: { providerId?: string | null },
+    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes },
   ): boolean | Promise<boolean>;
 
   /** 运行时切换 effort */
@@ -2615,9 +3074,10 @@ export interface AgentSessionHandle {
   /**
    * 手动压缩会话上下文(可带聚焦指令,由 agent 调 LLM 生成摘要,压缩边界经事件流
    * 上报 —— pi 为 compaction_start/end → compact_boundary)。仅
-   * Capabilities.manualCompact 支持的 agent(pi)实现;不支持的 agent 不实现。
+   * Capabilities.manualCompact 支持的 agent(pi / codex)实现;不支持的 agent 不实现。
+   * acp 总是实现：对端未上报自己的 `compact` 命令时抛 NotSupportedError(见 AcpSession)。
    */
-  compactSession?(instructions?: string): Promise<ManualCompactResult>;
+  compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
 
   /** 读取 / 切换同一 SDK session 内的原生分支树。 */
   getSessionTree?(): Promise<SessionTreeSnapshot>;
@@ -2633,11 +3093,23 @@ export interface AgentSessionHandle {
 
   /**
    * 运行时增删 extraDirs(覆盖式)。Claude 与 Codex 都更新 closure，在下一 turn 生效。
+   * remote 只由宿主提供目标 SSH 主机已验证的项目子集；不把旧控制端路径当远端授权。
    */
-  setExtraDirs?(dirs: string[], libraryRoot?: string | null): Promise<void>;
+  setExtraDirs?(
+    dirs: string[],
+    libraryRoot?: string | null,
+    remote?: { hostId: string; directories: string[] },
+    options?: { rollback: true },
+  ): Promise<void>;
+
+  /**
+   * 附加只读目录变更后是否需要回收并重建运行时（例如 ACP 的 `additionalDirectories`
+   * 仅在 `session/new` / `session/resume` / `session/load` 握手期生效）。缺省 false。
+   */
+  requiresRuntimeRecycleForExtraDirs?(): boolean;
 
   /** 运行时增删附加可读写目录(覆盖式)，下一 turn 生效。 */
-  setWritableDirs?(dirs: string[]): Promise<void>;
+  setWritableDirs?(dirs: string[], remote?: { hostId: string; directories: string[] }): Promise<void>;
 
   /**
    * 运行时合并 vendorOptions(浅合并到内部闭包)。
@@ -2686,6 +3158,11 @@ export interface AgentSessionHandle {
    * 默认实现为 false (capability 缺失时 host 不该问)。
    */
   isTurnRunning?(): boolean;
+  /**
+   * 盘上项目资源相对运行时启动快照是否已漂移(仅原地加载项目资源的 pi 本地根任务实现,
+   * 其余 agent 恒缺省)。host 可据此回收运行时,让下次 spawn 重扫并重算资源 argv。
+   */
+  hasProjectResourceDrift?(): boolean;
   /** A provider-owned preparatory turn still precedes the accepted user input.
    * Host timeouts must not resume it with a generic CONTINUE. Read synchronously
    * before abort clears the provider's existing preparation state.
@@ -2694,7 +3171,7 @@ export interface AgentSessionHandle {
 }
 
 export abstract class BaseAgent {
-  abstract readonly kind: AgentKind;
+  abstract readonly kind: EngineKind;
   abstract readonly capabilities: Capabilities;
 
   /**
@@ -2705,10 +3182,18 @@ export abstract class BaseAgent {
    * 子类的 startSession (CC: buildQuery options.settings; Codex: experimentalFeature/enablement/set)
    * 都从这里读, 保证 "构造期 runtimeConfig.memoryEnabled" 与 "运行时 setMemory" 是同一份事实。
    */
-  protected memoryOverride: boolean | undefined;
+  private savedMemoryOverride: boolean | undefined;
+  protected get memoryOverride(): boolean | undefined {
+    return this.deps.runtimeConfig.readNativeMemoryEnabled?.() ?? this.savedMemoryOverride;
+  }
+  protected set memoryOverride(enabled: boolean | undefined) {
+    this.savedMemoryOverride = enabled;
+  }
 
   constructor(protected deps: AgentDeps) {
-    if (!deps.binaryPath) {
+    // Hosts may supply a live getter: local browsing must work before an
+    // optional runtime is installed. The getter validates on actual use.
+    if (!Object.getOwnPropertyDescriptor(deps, 'binaryPath')?.get && !deps.binaryPath) {
       throw new Error(
         `${this.constructor.name}: binaryPath is required at construction (host must provision binary before instantiating agent)`,
       );
@@ -2810,11 +3295,10 @@ export abstract class BaseAgent {
   }
 
   /** Filter only the palette projection; management discovery retains disabled sources. */
-  filterActiveSkillCommands(result: ListAgentSkillsResult, remoteHostId?: string, snapshot?: readonly string[]): ListAgentSkillsResult {
-    const disabled = remoteHostId ? [] : snapshot ?? this.deps.getDisabledSkillPaths?.() ?? [];
+  async filterActiveSkillCommands(result: ListAgentSkillsResult, remoteHostId?: string, snapshot?: readonly string[], current?: readonly string[]): Promise<ListAgentSkillsResult> {
+    const disabled = remoteHostId ? [] : snapshot ?? current ?? await this.deps.getDisabledSkillPaths?.() ?? [];
     if (disabled.length === 0) return result;
-    return { ...result, skills: result.skills.filter((skill) => !skill.path || !(snapshot
-      ? disabled.includes(canonicalSkillPath(skill.path)) : isSkillDisabled(skill.path, disabled))) };
+    return { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
   }
 
 
@@ -2876,7 +3360,7 @@ export abstract class BaseAgent {
    * 各 agent 选自家最便宜的可用模型实现, 鉴权 / API 路径与 startSession 同源
    * (确保 OAuth-only 用户也能用):
    *   - Claude → sdkQuery + haiku-4-5 + maxTurns:1
-   *   - Codex  → Codex SDK startThread + gpt-5.4-mini
+   *   - Codex  → app-server 临时 thread, 默认模型由 app-server 决定
    * 调用方不关心用哪个模型, 只拿一个 string。
    *
    * 子类可选实现; 不实现时调到这里, 抛 NotSupportedError。
@@ -2903,7 +3387,8 @@ export abstract class BaseAgent {
   }
 
   async requiresCodexThreadHostTransfer(
-    opts: Pick<StartSessionOptions, 'sessionId' | 'model' | 'providerId' | 'reviewMode' | 'remoteHostId'> & { threadId: string },
+    opts: Pick<StartSessionOptions, 'sessionId' | 'model' | 'providerId' | 'reviewMode' | 'remoteHostId' | typeof NATIVE_SUBSCRIPTION_ACCOUNT>
+      & { threadId: string },
   ): Promise<boolean> {
     void opts;
     return false;

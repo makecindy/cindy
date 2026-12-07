@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
-import { linkSync } from 'node:fs';
+import { linkSync, truncateSync, unlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const scope = vi.hoisted(() => ({ snapshot: null as unknown, row: {} as Record<string, unknown>, reply: null as { content: string } | null }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => scope.snapshot }));
+import { ReplyFileUnavailable } from '../chatServerReplyAttachments.js';
 import { messages } from '../../localDb/schema.js';
 import { prepareChatReplyFiles, readReplyFile } from '../chatServerReplyFiles.js';
 
@@ -35,6 +36,78 @@ describe('group reply file delivery', () => {
     expect(result.attachments).toHaveLength(1);
     expect(result.attachments[0]).toMatchObject({ name: path.basename(pdf), mimeType: 'application/pdf', path: null, url: null });
     expect((await result.attachments[0]!.readBytes!()).toString()).toBe('%PDF-1.4\nreport');
+  });
+
+  // #15464, unit: a local image descriptor is valid only in the lane selected at dispatch.
+  it('keeps relative image lookup inside the original canonical directory', async () => {
+    const prepare = (url: string, original = work) =>
+      prepareChatReplyFiles('![picture](' + url + ')', 'lane', () => {}, undefined, true, original);
+    await expect(prepare('pic.png', root)).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    await expect(prepare('../TASK/pic.png')).resolves.toMatchObject({ attachments: [], omittedFiles: 1 });
+    await expect(prepare('https://example.test/pic.png')).resolves.toEqual({ text: '![picture](https://example.test/pic.png)', attachments: [] });
+    await fs.writeFile(path.join(work, 'pic.png'), 'not an image');
+    const prepared = await prepare('./pic.png');
+    await expect(prepared.attachments[0]!.readBytes!()).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+  });
+
+  // #14954, unit: a file can disappear between Markdown preparation and upload.
+  it('distinguishes a late missing file from a revoked execution', async () => {
+    let revoked = false;
+    const result = await prepareChatReplyFiles(`[report](${pathToFileURL(pdf).href})`, 'lane', () => {
+      if (revoked) throw new Error('STALE_EXECUTOR');
+    }, undefined, true);
+    await fs.unlink(pdf);
+    await expect(result.attachments[0]!.readBytes!()).rejects.toBeInstanceOf(ReplyFileUnavailable);
+    revoked = true;
+    await expect(result.attachments[0]!.readBytes!()).rejects.toThrow('STALE_EXECUTOR');
+  });
+
+  it('omits a file removed during collection or emptied just before opening', async () => {
+    const markdown = `[report](${pathToFileURL(pdf).href})`;
+    const prepared = await prepareChatReplyFiles(markdown, 'lane', () => {}, undefined, true);
+    const open = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      await fs.truncate(pdf);
+      return open(...args);
+    });
+    try { await expect(prepared.attachments[0]!.readBytes!()).rejects.toBeInstanceOf(ReplyFileUnavailable); }
+    finally { openSpy.mockRestore(); }
+    await fs.writeFile(pdf, 'report');
+    const original = fs.realpath.bind(fs);
+    const realpathSpy = vi.spyOn(fs, 'realpath').mockImplementation(async source => {
+      if (source === pdf) await fs.unlink(pdf);
+      return original(source);
+    });
+    try {
+      expect(await prepareChatReplyFiles(markdown, 'lane', () => {}, undefined, true))
+        .toMatchObject({ text: 'report', attachments: [], unavailableFiles: 1 });
+    } finally { realpathSpy.mockRestore(); }
+  });
+
+  // #14954: mutate the actual file after descriptor validation, before the first read.
+  it.each(['truncate', 'unlink'])('omits a file changed during the bounded read (%s)', async mode => {
+    let checks = 0;
+    await expect(readReplyFile(pdf, work, () => {
+      if (++checks === 2) {
+        if (mode === 'truncate') truncateSync(pdf);
+        else unlinkSync(pdf);
+      }
+    })).rejects.toBeInstanceOf(ReplyFileUnavailable);
+  });
+
+  it('omits a missing child when its parent has become an ordinary file', async () => {
+    const parent = path.join(work, 'former-folder');
+    await fs.mkdir(parent);
+    const child = path.join(parent, 'note.txt');
+    await fs.writeFile(child, 'note');
+    const markdown = `[note](${pathToFileURL(child).href})`;
+    const prepare = () => prepareChatReplyFiles(markdown, 'lane', () => {}, undefined, true);
+    const pending = await prepare();
+    await fs.unlink(child);
+    await fs.rmdir(parent);
+    await fs.writeFile(parent, 'replacement');
+    await expect(pending.attachments[0]!.readBytes!()).rejects.toBeInstanceOf(ReplyFileUnavailable);
+    expect(await prepare()).toMatchObject({ text: 'note', attachments: [], unavailableFiles: 1 });
   });
 
   it('supports angle-bracket paths, relative and reference links without consuming images or examples', async () => {
@@ -147,18 +220,23 @@ describe('group reply file delivery', () => {
 
   it('deduplicates accepted symlink targets before the file limit, retaining the first link', async () => {
     const aliases: string[] = [];
-    for (let i = 0; i < 24; i++) {
-      const alias = path.join(work, `same-report-${i}.pdf`);
-      await fs.symlink(pdf, alias);
-      aliases.push(alias);
-    }
+    const links: string[] = [];
     try {
+      for (let i = 0; i < 24; i++) {
+        const alias = path.join(work, `same-report-${i}.pdf`);
+        // Directory junctions exercise real symlink resolution on Windows
+        // without requiring the file-symlink privilege.
+        await fs.symlink(process.platform === 'win32' ? work : pdf, alias,
+          process.platform === 'win32' ? 'junction' : 'file');
+        links.push(alias);
+        aliases.push(process.platform === 'win32' ? path.join(alias, path.basename(pdf)) : alias);
+      }
       const body = [...aliases, pdf].map(source => `[report](<${source}>)`).join(' ');
       const result = await prepareChatReplyFiles(body, 'lane', () => {});
       expect(result.attachments).toHaveLength(1);
       expect(result.attachments[0]!.name).toBe(path.basename(aliases[0]!));
       expect((await result.attachments[0]!.readBytes!()).toString()).toBe('%PDF-1.4\nreport');
-    } finally { for (const alias of aliases) await fs.unlink(alias); }
+    } finally { for (const link of links) await fs.unlink(link); }
   });
 
   it('deduplicates real filesystem identities before applying the count limit', async () => {
@@ -262,12 +340,37 @@ describe('group reply file delivery', () => {
     await expect(prepareChatReplyFiles(`[file](<${url}>)`, 'lane', () => {})).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
   });
 
+  // #10612, unit: the real preparer must omit only lexical outside references,
+  // before filesystem inspection; unrelated links and the input Markdown survive.
+  it.each(['relative', 'absolute', 'reference', 'link-only'] as const)('omits an outside file without inspecting it (%s)', async kind => {
+    const outside = path.join(root, 'private.pdf');
+    const target = kind === 'absolute' ? pathToFileURL(outside).href : '../private.pdf';
+    const text = kind === 'reference' ? `Done. [handoff][file]\n\n[file]: ${target}`
+      : `${kind === 'link-only' ? '' : 'Done. '}[handoff](${target})`;
+    const realpath = vi.spyOn(fs, 'realpath');
+    const lstat = vi.spyOn(fs, 'lstat');
+    const open = vi.spyOn(fs, 'open');
+    try {
+      const result = await prepareChatReplyFiles(text, 'lane', () => {}, undefined, true);
+      expect(result).toMatchObject({ omittedFiles: 1, attachments: [] });
+      expect(result.text.trim()).toBe(kind === 'link-only' ? 'handoff' : 'Done. handoff');
+      expect(realpath.mock.calls.map(args => args[0])).toEqual([work]);
+      expect(lstat).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+    } finally { realpath.mockRestore(); lstat.mockRestore(); open.mockRestore(); }
+  });
+
+  it.each(['file://server/private.pdf', 'xdt-file://local?path=/private.pdf&remoteHostId=other', '../%2e%2e/private.pdf'])
+    ('does not turn invalid or remote file syntax into an omitted file: %s', async target => {
+      await expect(prepareChatReplyFiles(`[file](${target})`, 'lane', () => {}, undefined, true)).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    });
+
   it('refuses a symlink escaping the task before reading its bytes', async () => {
     const link = path.join(work, 'escape');
     // A real directory junction also works on unprivileged Windows runners.
     await fs.symlink(root, link, process.platform === 'win32' ? 'junction' : 'dir');
     try {
-      const result = await prepareChatReplyFiles('[file](./escape/private.pdf)', 'lane', () => {});
+      const result = await prepareChatReplyFiles('[file](./escape/private.pdf)', 'lane', () => {}, undefined, true);
       await expect(result.attachments[0]!.readBytes!()).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
     } finally { await fs.unlink(link); }
   });
@@ -276,7 +379,7 @@ describe('group reply file delivery', () => {
     const link = path.join(work, 'hard-link.pdf');
     await fs.link(path.join(root, 'private.pdf'), link);
     try {
-      const result = await prepareChatReplyFiles('[file](./hard-link.pdf)', 'lane', () => {});
+      const result = await prepareChatReplyFiles('[file](./hard-link.pdf)', 'lane', () => {}, undefined, true);
       await expect(result.attachments[0]!.readBytes!()).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
     } finally { await fs.unlink(link); }
   });

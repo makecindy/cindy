@@ -15,34 +15,29 @@
 
 import { EventEmitter } from 'node:events';
 
-import { RemoteHost, type RemoteHostDeps, type StatusListener } from './RemoteHost.js';
-import { FileHostKeyStore, type HostKeyStore } from './hostKeys.js';
+import { RemoteHost, type ConnectOpts, type RemoteHostDeps, type StatusListener } from './RemoteHost.js';
+import type { HostKeyStore } from './hostKeys.js';
 import { effectiveAuthenticationFingerprint } from './sshAuthentication.js';
 import type { HostConfig, HostSnapshot } from './types.js';
 
 export interface ConnectionPoolDeps {
   logger: RemoteHostDeps['logger'];
-  /**
-   * Path to the maker-owned known-hosts store (JSON) used for host key TOFU.
-   * A FileHostKeyStore is built from it and shared across all hosts. When
-   * neither this nor `hostKeys` is provided, connects fail closed — no host
-   * key verification means we refuse rather than trust any presented key.
-   */
-  knownHostsPath?: string;
-  /** Pre-built store; overrides `knownHostsPath` (mainly for tests). */
+  /** Shared trust store with the caller's file lock. Connects fail closed when absent. */
   hostKeys?: HostKeyStore;
+  captureDialAdmission?: RemoteHostDeps['captureDialAdmission'];
+  requestPassphrase?: RemoteHostDeps['requestPassphrase'];
+  captureReconnectTarget?: RemoteHostDeps['captureReconnectTarget'];
+  formatHostKeyError?: RemoteHostDeps['formatHostKeyError'];
+  formatAgentUnavailableError?: RemoteHostDeps['formatAgentUnavailableError'];
 }
 
 export class ConnectionPool {
   private hosts = new Map<string, RemoteHost>();
   private events = new EventEmitter();
   private readonly deps: ConnectionPoolDeps;
-  private readonly hostKeys?: HostKeyStore;
 
   constructor(deps: ConnectionPoolDeps) {
     this.deps = deps;
-    this.hostKeys =
-      deps.hostKeys ?? (deps.knownHostsPath ? new FileHostKeyStore(deps.knownHostsPath) : undefined);
   }
 
   /**
@@ -62,7 +57,7 @@ export class ConnectionPool {
     // Drop hosts no longer present.
     for (const [id, host] of this.hosts) {
       if (!incoming.has(id)) {
-        await host.disconnect();
+        await host.dispose();
         this.hosts.delete(id);
       }
     }
@@ -92,7 +87,7 @@ export class ConnectionPool {
   async remove(id: string): Promise<void> {
     const host = this.hosts.get(id);
     if (!host) return;
-    await host.disconnect();
+    await host.dispose();
     this.hosts.delete(id);
   }
 
@@ -104,14 +99,25 @@ export class ConnectionPool {
     return Array.from(this.hosts.values()).map((h) => h.snapshot());
   }
 
-  async connect(id: string): Promise<void> {
+  async connect(id: string, options?: ConnectOpts): Promise<void> {
     const host = this.requireHost(id);
-    await host.connect();
+    await host.connect(options);
   }
 
   async disconnect(id: string): Promise<void> {
     const host = this.hosts.get(id);
     if (host) await host.disconnect();
+  }
+
+  /**
+   * The system network changed or the machine woke: give hosts that dropped
+   * and exhausted their bounded reconnect one more bounded round. Hosts that
+   * never connected, were disconnected by the user or failed auth are untouched.
+   */
+  retryAfterNetworkChange(): string[] {
+    const retried: string[] = [];
+    for (const [id, host] of this.hosts) if (host.retryAfterNetworkChange()) retried.push(id);
+    return retried;
   }
 
   /**
@@ -127,13 +133,21 @@ export class ConnectionPool {
   async dispose(): Promise<void> {
     const all = Array.from(this.hosts.values());
     this.hosts.clear();
-    await Promise.all(all.map((h) => h.disconnect().catch(() => undefined)));
+    await Promise.all(all.map((h) => h.dispose().catch(() => undefined)));
   }
 
   // ── internals ────────────────────────────────────────────────────────────
 
   private register(cfg: HostConfig): RemoteHost {
-    const host = new RemoteHost(cfg, { logger: this.deps.logger, hostKeys: this.hostKeys });
+    const host = new RemoteHost(cfg, {
+      logger: this.deps.logger,
+      hostKeys: this.deps.hostKeys,
+      captureDialAdmission: this.deps.captureDialAdmission,
+      requestPassphrase: this.deps.requestPassphrase,
+      captureReconnectTarget: this.deps.captureReconnectTarget,
+      formatHostKeyError: this.deps.formatHostKeyError,
+      formatAgentUnavailableError: this.deps.formatAgentUnavailableError,
+    });
     host.onStatus((snap) => this.events.emit('status', snap));
     this.hosts.set(cfg.id, host);
     return host;
@@ -146,9 +160,12 @@ export class ConnectionPool {
   }
 }
 
-function connectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
+export function connectionFieldsChanged(left: HostConfig, right: HostConfig): boolean {
   return left.hostname !== right.hostname
     || left.port !== right.port
     || left.user !== right.user
+    // A live connection was verified under its host-key identity; a new one must verify again.
+    || left.hostKeyAlias !== right.hostKeyAlias
+    || left.strictHostKeyChecking !== right.strictHostKeyChecking
     || effectiveAuthenticationFingerprint(left) !== effectiveAuthenticationFingerprint(right);
 }

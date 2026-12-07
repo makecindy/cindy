@@ -3,6 +3,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 
 import type { Schedule } from '@cindy/maker-scheduler';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '@cindy/maker-core';
@@ -11,12 +13,34 @@ import { GhostFsSlot } from '../../cindy-brain/fsSlot.js';
 import { GhostPipeDispatcher } from '../../cindy-brain/pipeDispatcher.js';
 import type { GhostPipeToolCall, InstalledGhost } from '../../../shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost } from '../../../shared/pluginIdentity.js';
-import { SchedulerScriptCapabilityBroker } from '../script-capability-broker';
+import { SchedulerScriptCapabilityBroker } from '../script-capability-broker.desktop';
+import { SchedulerScriptCapabilityBroker as SharedBroker } from '../script-capability-broker';
+import { ScriptScheduleRunner } from '../script-runner';
 
+const spawnMock = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', async importOriginal => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
+  spawn: (...args: unknown[]) => spawnMock(...args),
+}));
 const sendToSessionMock = vi.hoisted(() => vi.fn());
 const restoreArchivedSessionForSend = vi.hoisted(() => vi.fn());
 const getSessionRowSnapshotStrict = vi.hoisted(() => vi.fn());
 vi.mock('../../localDb/ipc/sessions', () => ({ restoreArchivedSessionForSend, getSessionRowSnapshotStrict }));
+const providerReads = vi.hoisted(() => ({
+  current: true, models: vi.fn(), usage: vi.fn(), shares: vi.fn(), group: vi.fn(), remote: vi.fn(), remoteInvoke: vi.fn(),
+}));
+vi.mock('../../app-settings/models.js', () => ({ manageAppModels: providerReads.models }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({ readSubscriptionUsage: providerReads.usage }));
+vi.mock('../../provider-group/managementScope.js', () => ({ captureProviderManagementScope: () => {
+  const guard = () => { if (!providerReads.current) throw new Error('OWNER_SCOPE_CHANGED'); };
+  guard();
+  return guard;
+} }));
+vi.mock('../../device-link/providerShareRuntime.js', () => ({ executeProviderShareManagementCommand: providerReads.shares }));
+vi.mock('../../provider-group/ipc.js', () => ({ createProviderGroupCommandDeps: () => ({}), executeProviderGroupCommand: providerReads.group }));
+vi.mock('../../provider-group/managementClient.js', () => ({ invokeProviderManagement: providerReads.remote }));
+vi.mock('../../device-link/index.js', () => ({ remoteInvoke: providerReads.remoteInvoke }));
+vi.mock('../../authManager.js', () => ({ getDeviceId: () => 'this-computer' }));
 // ghost pipe 统一入口:缺省回显请求(jira/feishu 用例断言请求形状),
 // 单个用例可 mockResolvedValueOnce 覆盖返回(断言 data 解包 / 错误映射)。
 const callGhostToolMock = vi.hoisted(() =>
@@ -81,6 +105,7 @@ function schedule(overrides: Partial<Schedule> = {}): Schedule {
 
 describe('SchedulerScriptCapabilityBroker', () => {
   beforeEach(() => {
+    spawnMock.mockReset();
     sendToSessionMock.mockReset();
     restoreArchivedSessionForSend.mockReset();
     getSessionRowSnapshotStrict.mockReset().mockResolvedValue({ status: 'active', source: 'user' });
@@ -88,9 +113,231 @@ describe('SchedulerScriptCapabilityBroker', () => {
     callGhostToolMock.mockImplementation(async (request: unknown) => ({ ok: true, result: request }));
     registerCallMock.mockReset();
     finalizeCallMock.mockReset();
+    providerReads.current = true;
+    for (const mock of [providerReads.models, providerReads.usage, providerReads.shares, providerReads.group, providerReads.remote]) mock.mockReset();
     mockAvailableGhosts(['xd-atlassian', 'xd-feishu'].map((id) => ({
       ...makeInstalledGhost(id), namespaceState: 'pending',
     })), ['xd-atlassian', 'xd-feishu']);
+  });
+
+  // Unit: the production broker enforces settings/usage read scopes without an
+  // Agent caller. Previous raw account cases did not cover usage-only grants,
+  // identity projection or the quota view. Minimal inputs exercise real routing,
+  // denied writes, old-host errors and rejection after an owner change.
+  it.each([
+    ['usage.get_subscription_usage', 'usage.read', { providerId: 'anthropic' },
+      { scope: 'local', accounts: [{ accountId: 'default', plan: { type: 'pro', tier: null }, windows: [], usageStatus: 'unavailable' }] },
+      'usage', 'anthropic'],
+    ['usage.get_provider_usage_history', 'usage.read', { providerId: 'anthropic' },
+      { coverageStart: '2026-11-15', todayKey: '2026-11-16', models: [] }, 'shares', { action: 'usage-history', providerId: 'anthropic' }],
+    ['usage.get_provider_group', 'usage.read', { providerId: 'anthropic' },
+      { members: [], quota: null }, 'group', { action: 'get', providerId: 'anthropic' }],
+    ['settings.get_provider_share_model_access', 'settings.read', { providerId: 'anthropic', memberId: 'member' },
+      { models: null, providerModels: null, availableModels: [] }, 'shares', { action: 'get-model-access', providerId: 'anthropic', memberId: 'member' }],
+  ] as const)('delegates %s to the existing host read', async (method, capability, params, raw, handler, command) => {
+    providerReads[handler].mockResolvedValue(raw);
+    const result = await new SchedulerScriptCapabilityBroker().call(
+      { method, params }, new Set([capability]), { schedule: schedule() },
+    );
+    expect(result).toMatchObject(raw);
+    expect(providerReads[handler]).toHaveBeenCalledWith(...(handler === 'group'
+      ? [expect.any(Object), command] : handler === 'usage' ? [command] : [command, expect.any(Function)]));
+    expect(callGhostToolMock).not.toHaveBeenCalled();
+    expect(sendToSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('uses the original lightweight member read and explicit remote route', async () => {
+    const raw = { ready: true, includeUsage: false, shares: [{ shareId: 'share', providerId: 'anthropic',
+      members: [{ memberId: 'member', displayName: 'Member', status: 'active', privateNote: 'excluded' }] }] };
+    providerReads.shares.mockResolvedValue(raw);
+    const broker = new SchedulerScriptCapabilityBroker();
+    expect(await broker.call({ method: 'settings.list_provider_share_members', params: { device: 'this-computer' } },
+      new Set(['settings.read']), { schedule: schedule() })).toEqual({ scope: 'local', deviceId: 'local',
+      members: [{ shareId: 'share', providerId: 'anthropic', memberId: 'member', name: 'Member', status: 'active' }] });
+    expect(providerReads.shares).toHaveBeenCalledWith({ action: 'owned', range: 'all', includeUsage: false }, expect.any(Function));
+    providerReads.remote.mockRejectedValue(new Error('UNSUPPORTED_CAPABILITY'));
+    await expect(broker.call({ method: 'usage.get_provider_usage_history', params: { providerId: 'anthropic', device: 'older-computer' } },
+      new Set(['usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(providerReads.shares).toHaveBeenCalledTimes(1);
+    expect(providerReads.remote).toHaveBeenCalledWith(expect.any(Function), 'older-computer',
+      { action: 'manage-share', command: { action: 'usage-history', providerId: 'anthropic' } });
+  });
+
+  it('keeps subscription identities out of group current names and configuration snapshots', async () => {
+    const raw = { members: [{ providerName: 'Claude · login@example.invalid' }],
+      config: { members: [{ providerName: 'OpenAI · saved-login' }] } };
+    providerReads.group.mockResolvedValue(raw);
+    expect(await new SchedulerScriptCapabilityBroker().call(
+      { method: 'usage.get_provider_group', params: { providerId: 'anthropic' } },
+      new Set(['usage.read']), { schedule: schedule() },
+    )).toEqual({ members: [{ providerName: 'Claude' }], config: { members: [{ providerName: 'OpenAI' }] } });
+    expect(raw.members[0].providerName).toBe('Claude · login@example.invalid');
+    expect(raw.config.members[0].providerName).toBe('OpenAI · saved-login');
+  });
+
+  // Unit regression: the real broker must interpret inputs exactly like the
+  // existing tools. Happy-path routing did not catch untrimmed ids, ignored
+  // fields or invalid quota ids. These inputs previously reached host reads.
+  it('normalizes provider and member ids with the existing tool schemas', async () => {
+    const broker = new SchedulerScriptCapabilityBroker();
+    providerReads.shares.mockImplementation(async command => command.action === 'owned'
+      ? { ready: true, includeUsage: false, shares: [{ shareId: 'share', providerId: 'anthropic', members: [{ memberId: 'member', status: 'active' }] }] }
+      : command.action === 'get-model-access' ? { models: [`${command.providerId}:${command.memberId}`] }
+        : { providerId: command.providerId });
+    providerReads.group.mockImplementation(async (_deps, command) => ({ members: [], providerId: command.providerId }));
+    for (const method of ['usage.get_provider_usage_history', 'usage.get_provider_group']) {
+      expect(await broker.call({ method, params: { providerId: ' anthropic ' } },
+        new Set(['usage.read']), { schedule: schedule() })).toMatchObject({ providerId: 'anthropic' });
+    }
+    expect(await broker.call({ method: 'settings.get_provider_share_model_access',
+      params: { providerId: ' anthropic ', memberId: ' member ' } },
+    new Set(['settings.read']), { schedule: schedule() })).toMatchObject({ models: ['anthropic:member'] });
+    expect(await broker.call({ method: 'settings.list_provider_share_members', params: { providerId: ' anthropic ' } },
+      new Set(['settings.read']), { schedule: schedule() })).toMatchObject({ members: [{ providerId: 'anthropic' }] });
+  });
+
+  it.each([
+    ['usage.get_subscription_usage', { providerId: 'Anthropic' }],
+    ['usage.get_subscription_usage', { device: 'invalid/device' }],
+    ['usage.get_provider_usage_history', { providerId: 'anthropic', extra: true }],
+    ['usage.get_provider_group', { providerId: 'anthropic', device: 'invalid/device' }],
+    ['settings.list_provider_share_members', { providerId: 'a'.repeat(129) }],
+    ['settings.get_provider_share_model_access', { providerId: 'anthropic', memberId: 'member', extra: true }],
+  ] as const)('rejects original-schema violations for %s before reading', async (method, params) => {
+    await expect(new SchedulerScriptCapabilityBroker().call({ method, params },
+      new Set(['settings.read', 'usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    for (const read of [providerReads.usage, providerReads.shares, providerReads.group, providerReads.remote, providerReads.remoteInvoke])
+      expect(read).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：脚本 usage.get_subscription_usage 支持 device 参数查询同账号另一台电脑
+  //   （本机 deviceId 归一为本机），旧端报 INVALID_PARAMS 时映射为 REMOTE_UNSUPPORTED。
+  // - Bug／规则依据：docs/product-rules/agent-user-parity.md（脚本 usage.read 跨电脑订阅用量）。
+  // - 现有覆盖缺口：此前脚本 usage.get_subscription_usage 拒绝 device 参数。
+  // - 最小失败输入：device:'this-computer' 走本机、device:'studio-1' 走远控、旧端回 INVALID_PARAMS 报 REMOTE_UNSUPPORTED。
+  // - tier：unit（内存 mock）。
+  it('supports cross-computer device reads for usage.get_subscription_usage and maps old peers to REMOTE_UNSUPPORTED', async () => {
+    const broker = new SchedulerScriptCapabilityBroker();
+    providerReads.usage.mockResolvedValueOnce({ scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }] });
+    expect(await broker.call({ method: 'usage.get_subscription_usage', params: { device: 'this-computer' } },
+      new Set(['usage.read']), { schedule: schedule() })).toEqual({
+      scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }],
+    });
+    expect(providerReads.remoteInvoke).not.toHaveBeenCalled();
+
+    providerReads.remoteInvoke.mockResolvedValueOnce({
+      ok: true,
+      result: { scope: 'local', accounts: [{ providerId: 'openai', accountId: 'a1', windows: [] }] },
+    });
+    expect(await broker.call({ method: 'usage.get_subscription_usage', params: { providerId: 'openai', device: 'studio-1' } },
+      new Set(['usage.read']), { schedule: schedule() })).toEqual({
+      scope: 'remote', device: 'studio-1', accounts: [{ providerId: 'openai', accountId: 'a1', windows: [] }],
+    });
+    expect(providerReads.remoteInvoke).toHaveBeenCalledWith(
+      'studio-1',
+      'maker:subscription-accounts',
+      [{ action: 'usage', providerId: 'openai' }],
+      expect.objectContaining({ preSend: expect.any(Function) }),
+    );
+
+    providerReads.remoteInvoke.mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid account command' },
+    });
+    await expect(broker.call({ method: 'usage.get_subscription_usage', params: { providerId: 'openai', device: 'old-mac' } },
+      new Set(['usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
+  });
+
+  it('rejects missing or other-group grants, caller injection and raw account/writing methods', async () => {
+    const broker = new SchedulerScriptCapabilityBroker();
+    for (const grants of [[], ['settings.read']] as const) {
+      await expect(broker.call({ method: 'usage.get_provider_usage_history', params: { providerId: 'anthropic' } },
+        new Set(grants), { schedule: schedule() })).rejects.toMatchObject({ code: 'CAPABILITY_DENIED' });
+    }
+    await expect(broker.call({ method: 'settings.list_provider_share_members', params: {} },
+      new Set(['usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'CAPABILITY_DENIED' });
+    await expect(broker.call({ method: 'usage.get_subscription_usage', params: { callerSessionId: 'other' } },
+      new Set(['usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    for (const method of ['settings.list_model_providers', 'settings.configure_model_provider', 'settings.get_provider_usage_history',
+      'settings.get_provider_group', 'settings.set_provider_share_member_status', 'usage.set_provider_share_member_status']) {
+      await expect(broker.call({ method, params: { providerId: 'anthropic', change: { action: 'subscriptionAccounts',
+        providerId: 'anthropic', command: { action: 'read' } } } },
+      new Set(['settings.read', 'usage.read']), { schedule: schedule() })).rejects.toMatchObject({ code: 'METHOD_NOT_FOUND' });
+    }
+    expect(providerReads.models).not.toHaveBeenCalled();
+    expect(providerReads.shares).not.toHaveBeenCalled();
+    expect(providerReads.usage).not.toHaveBeenCalled();
+  });
+
+  it.each(['get_subscription_usage', 'get_provider_group'])('withholds usage.%s data after an owner change', async method => {
+    const read = async () => { providerReads.current = false; return { private: 'old-owner' }; };
+    providerReads.usage.mockImplementation(read);
+    providerReads.group.mockImplementation(read);
+    await expect(new SchedulerScriptCapabilityBroker().call({ method: `usage.${method}`, params: { providerId: 'anthropic' } },
+      new Set(['usage.read']), { schedule: schedule() })).rejects.toMatchObject({
+      code: method === 'get_subscription_usage' ? 'SUBSCRIPTION_USAGE_UNAVAILABLE' : 'PROVIDER_READ_FAILED',
+    });
+  });
+
+  it('reports unavailable host read ports and discoverable usage grants without loading desktop services', async () => {
+    const broker = new SharedBroker({}, { findTrustedXdGhostForScript: vi.fn(), getGhostCardService: vi.fn(),
+      getGhostPipeDispatcher: vi.fn(), tryGetOrcaCollabService: vi.fn(),
+      getSessionRowSnapshotStrict: vi.fn(), restoreArchivedSessionForSend: vi.fn() });
+    for (const [method, capability] of [
+      ['usage.get_subscription_usage', 'usage.read'], ['settings.list_provider_share_members', 'settings.read'],
+    ] as const) {
+      await expect(broker.call({ method, params: {} },
+        new Set([capability]), { schedule: schedule() })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    }
+    expect(await broker.call({ method: 'host.capabilities', params: {} }, new Set(['usage.read']), { schedule: schedule() }))
+      .toMatchObject({ methods: expect.arrayContaining([{ method: 'usage.get_subscription_usage', capability: 'usage.read',
+        params: expect.any(String), description: expect.any(String), available: false }]) });
+  });
+
+  // Unit / #10840 review: the real broker + runner must preserve public errors
+  // in call_result. Earlier tests checked only thrown text, hiding INTERNAL on
+  // old hosts and remote failures. An in-memory child avoids spawning a process.
+  it.each([
+    ['settings.list_provider_share_members', {}, 'shares', { ready: true, shares: [] }, 'UNSUPPORTED_CAPABILITY'],
+    ['settings.list_provider_share_members', {}, 'shares', { ready: false, includeUsage: false }, 'HOST_NOT_READY'],
+    ['settings.get_provider_share_model_access', { providerId: 'anthropic', memberId: 'member', device: 'other' },
+      'remote', new Error('[NOT_FOUND] Missing member'), 'NOT_FOUND'],
+    ['usage.get_provider_usage_history', { providerId: 'anthropic', device: 'other' },
+      'remote', new Error('[DEVICE_LINK_TIMEOUT] Read timed out'), 'DEVICE_LINK_TIMEOUT'],
+    ['usage.get_provider_group', { providerId: 'anthropic' }, 'group', undefined, 'PRECONDITION_FAILED'],
+    ['usage.get_subscription_usage', {}, 'usage', new Error('private account detail'), 'SUBSCRIPTION_USAGE_UNAVAILABLE'],
+    ['settings.list_provider_share_members', {}, 'shares', new Error('private share detail'), 'PROVIDER_SHARE_OPERATION_FAILED'],
+    ['usage.get_provider_group', { providerId: 'anthropic' }, 'group', new Error('private group detail'), 'PROVIDER_READ_FAILED'],
+  ] as const)('returns the original public error %s / %s', async (method, params, port, raw, code) => {
+    if (raw instanceof Error) providerReads[port].mockRejectedValue(raw);
+    else providerReads[port].mockResolvedValue(raw);
+    const child = Object.assign(new EventEmitter(), {
+      pid: undefined, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
+    });
+    const response = new Promise<Record<string, unknown>>(resolve => child.stdin.on('data', chunk => {
+      for (const line of String(chunk).trim().split('\n')) {
+        const frame = JSON.parse(line) as Record<string, unknown>;
+        if (frame.type === 'call_result') resolve(frame);
+      }
+    }));
+    spawnMock.mockImplementation(() => {
+      queueMicrotask(() => child.stdout.write(`${JSON.stringify({ protocol: 'cindy-script/1', type: 'call',
+        id: 'read', method, params })}\n`));
+      return child;
+    });
+    const runner = new ScriptScheduleRunner({ broker: new SchedulerScriptCapabilityBroker(), logger: {} }, {
+      isManagedScheduledTarget: () => false, restoreScheduledTarget: vi.fn(),
+    });
+    const result = runner.fire(schedule({ scriptConfig: { command: 'read', capabilities: ['settings.read', 'usage.read'] } }), {
+      runId: 'read-errors', firedAt: 1, signal: new AbortController().signal,
+    });
+    const frame = await response;
+    child.stdout.write(`${JSON.stringify({ protocol: 'cindy-script/1', type: 'complete', resultText: 'handled' })}\n`);
+    child.emit('close', 0);
+    await result;
+    expect(frame).toMatchObject({ type: 'call_result', id: 'read', ok: false, error: { code } });
+    expect(JSON.stringify(frame)).not.toContain('private');
   });
 
   it.each([
@@ -474,7 +721,9 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(byMethod.get('feishu.recent_messages')).toBe(false);
     expect(byMethod.get('sessions.dispatch')).toBe(false);
     expect(byMethod.get('jira.search_jql')).toBe(true);
-    expect(result.methods).toHaveLength(7);
+    expect(result.methods).toHaveLength(15);
+    expect(byMethod.get('usage.get_provider_usage_history')).toBe(false);
+    expect(byMethod.get('github.get_pr_status')).toBe(false);
   });
 
   it('rejects missing task grants and unknown methods', async () => {
@@ -582,9 +831,15 @@ describe('SchedulerScriptCapabilityBroker', () => {
 
     expect(sendToSessionMock).toHaveBeenCalledWith({
       targetSessionId: undefined,
+      deliveryClientId: undefined,
       message: 'please investigate',
       title: 'Triage DING-1',
       useWorktree: false,
+      origin: {
+        kind: 'scheduler',
+        scheduleId: 'script-schedule',
+        scheduleName: 'script schedule',
+      },
       createDefaults: {
         agentKind: 'codex',
         model: 'gpt-5.5',
@@ -592,11 +847,43 @@ describe('SchedulerScriptCapabilityBroker', () => {
         effort: 'high',
         fastMode: true,
         workingDir: 'C:\\project',
-        workspaceKind: 'project',
+        workspaceKind: 'dialogue',
+        projectDir: null,
         permissionMode: 'bypassPermissions',
       },
     });
     expect(result).toMatchObject({ target_session_id: 'session-1', wake_kind: 'created' });
+  });
+
+  // PR #6830 / unit: MCP may persist a different model Harness. Exercise the
+  // actual dispatch entry, which previously paired this Codex model with Claude.
+  it('dispatches a new task with the explicit model Harness', async () => {
+    sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'new', agentKind: 'codex', wakeKind: 'created' });
+    await new SchedulerScriptCapabilityBroker().call(
+      { method: 'sessions.dispatch', params: { message: 'run task' } },
+      new Set(['sessions.dispatch']),
+      { schedule: schedule({ agentKind: 'claude-code', modelAgentKind: 'codex', modelAgentDeviceId: '' }) },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      createDefaults: expect.objectContaining({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'provider-1' }),
+    }));
+  });
+
+  // Integration regression: a persisted remote route must never become local
+  // create defaults merely because sessions.dispatch omits a target task.
+  it.each([
+    { modelAgentDeviceId: 'shared:owner', modelAgentKind: 'codex' as const },
+    { agentDeviceId: 'studio' },
+  ])('rejects remote script-dispatch defaults before opening a local session (%j)', async (location) => {
+    await expect(new SchedulerScriptCapabilityBroker().call(
+      { method: 'sessions.dispatch', params: { message: 'run task' } },
+      new Set(['sessions.dispatch']),
+      { schedule: schedule(location) },
+    )).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('script execution does not support remote model sources'),
+    });
+    expect(sendToSessionMock).not.toHaveBeenCalled();
   });
 
   it('resolves blank Pi script-dispatch defaults as one model/provider route', async () => {
@@ -659,18 +946,177 @@ describe('SchedulerScriptCapabilityBroker', () => {
     expect(sendToSessionMock).not.toHaveBeenCalled();
   });
 
+  // 测试价值：验证脚本 sessions.dispatch 透传调度器 origin（不含 runId）与新建任务的 modelGroup，
+  // 且发往已有任务不覆盖其 modelGroup、有 modelGroup 时即使默认模型未连也不提前报 PRECONDITION_FAILED、
+  // 也不把远程/插件引擎旧回退值伪装成本地 createDefaults；依据 model-groups.md §6.3 与 2026-12-02 实机问题
+  // （脚本派发会话丢自动化来源标签且忽略 modelGroup）；生产入口 SchedulerScriptCapabilityBroker.call；tier: unit。
+  it('forwards scheduler origin and modelGroup for new script-dispatched sessions without leaking remote fallback', async () => {
+    sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'session-mg', agentKind: 'claude-code', wakeKind: 'created' });
+    const resolveDefaultModelRoute = vi.fn(async () => null);
+    const broker = new SchedulerScriptCapabilityBroker({ resolveDefaultModelRoute });
+
+    await broker.call(
+      { method: 'sessions.dispatch', params: { message: 'review PR', title: 'XDT PR #662' } },
+      new Set(['sessions.dispatch']),
+      {
+        schedule: schedule({
+          id: 'sched-xdt',
+          name: 'XDT PR 自动审核',
+          agentKind: 'codex',
+          model: undefined,
+          providerId: undefined,
+          modelGroup: 'group-worker',
+          primaryHostKey: 'host-a',
+        }),
+      },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      origin: { kind: 'scheduler', scheduleId: 'sched-xdt', scheduleName: 'XDT PR 自动审核' },
+      modelGroup: 'group-worker',
+      createDefaults: expect.objectContaining({
+        agentKind: 'codex',
+        model: '',
+        modelGroupLocalOnly: true,
+      }),
+    }));
+    expect(sendToSessionMock.mock.calls[0]?.[0].origin).not.toHaveProperty('runId');
+
+    // Persisted remote fallback with modelGroup must not turn into a local saved fallback model.
+    sendToSessionMock.mockClear();
+    await broker.call(
+      { method: 'sessions.dispatch', params: { message: 'review PR' } },
+      new Set(['sessions.dispatch']),
+      {
+        schedule: schedule({
+          id: 'sched-xdt',
+          name: 'XDT PR 自动审核',
+          modelAgentDeviceId: 'remote-mac',
+          modelAgentKind: 'codex',
+          model: 'gpt-remote',
+          providerId: 'openai-remote',
+          modelGroup: 'group-worker',
+        }),
+      },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      modelGroup: 'group-worker',
+      createDefaults: expect.objectContaining({ model: '', providerId: null }),
+    }));
+
+    // Existing-target dispatch keeps automation origin but never overrides the target session's modelGroup.
+    sendToSessionMock.mockClear();
+    await broker.call(
+      { method: 'sessions.dispatch', params: { target_session_id: 'existing-1', message: 'follow up' } },
+      new Set(['sessions.dispatch']),
+      {
+        schedule: schedule({
+          id: 'sched-xdt',
+          name: 'XDT PR 自动审核',
+          modelGroup: 'group-worker',
+        }),
+      },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'existing-1',
+      origin: { kind: 'scheduler', scheduleId: 'sched-xdt', scheduleName: 'XDT PR 自动审核' },
+    }));
+    expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('modelGroup');
+  });
+
+  // 测试价值：验证脚本 sessions.dispatch 支持可选 silent 布尔参数，新建静默会话透传 silent:true、
+  // 唤醒原本已归档的自由目标时保留原 archivedAt 以在静默完成后自动重新归档、唤醒活跃目标不附带自动归档，
+  // 且对非布尔 silent 显式拒绝（INVALID_ARGS）；依据 PR #15532 轮次静默机制与 2026-12-05 实机问题
+  // （脚本派发收尾会话无法走宿主静默而落入收件箱待处理）；生产入口 SchedulerScriptCapabilityBroker.call；
+  // 最小失败输入为 { method:'sessions.dispatch', params:{ message:'x', silent:true } }；tier: unit。
+  it('forwards silent dispatch and preserves priorArchivedAt when waking archived targets', async () => {
+    sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'session-silent', agentKind: 'codex', wakeKind: 'created' });
+    const broker = new SchedulerScriptCapabilityBroker();
+
+    await broker.call(
+      { method: 'sessions.dispatch', params: { message: 'finalize PR #819', title: 'XDT PR #819 合入收尾', silent: true } },
+      new Set(['sessions.dispatch']),
+      { schedule: schedule() },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'finalize PR #819',
+      title: 'XDT PR #819 合入收尾',
+      silent: true,
+    }));
+    expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('quietArchiveOnSilentComplete');
+
+    // Waking an archived unbound target silently must preserve priorArchivedAt so quiet completion re-archives it.
+    sendToSessionMock.mockClear();
+    restoreArchivedSessionForSend.mockClear();
+    getSessionRowSnapshotStrict.mockResolvedValueOnce({ status: 'archived', source: 'desktop', archivedAt: 1700000123456 });
+    await broker.call(
+      { method: 'sessions.dispatch', params: { target_session_id: 'archived-1', message: 'retry finalize', silent: true } },
+      new Set(['sessions.dispatch']),
+      { schedule: schedule() },
+    );
+    expect(restoreArchivedSessionForSend).toHaveBeenCalledWith('archived-1');
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'archived-1',
+      silent: true,
+      quietArchiveOnSilentComplete: expect.objectContaining({
+        createdForSilentDispatch: false,
+        priorArchivedAt: 1700000123456,
+      }),
+    }));
+
+    // Waking an active unbound target silently keeps the turn quiet without auto-archiving an active task.
+    sendToSessionMock.mockClear();
+    getSessionRowSnapshotStrict.mockResolvedValueOnce({ status: 'active', source: 'desktop', archivedAt: null });
+    await broker.call(
+      { method: 'sessions.dispatch', params: { target_session_id: 'active-1', message: 'quiet follow-up', silent: true } },
+      new Set(['sessions.dispatch']),
+      { schedule: schedule() },
+    );
+    expect(sendToSessionMock).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'active-1',
+      silent: true,
+    }));
+    expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('quietArchiveOnSilentComplete');
+
+    // Explicit silent: false omits silent, and non-boolean silent fails fast with INVALID_ARGS.
+    sendToSessionMock.mockClear();
+    await broker.call(
+      { method: 'sessions.dispatch', params: { message: 'normal dispatch', silent: false } },
+      new Set(['sessions.dispatch']),
+      { schedule: schedule() },
+    );
+    expect(sendToSessionMock.mock.calls[0]?.[0]).not.toHaveProperty('silent');
+
+    sendToSessionMock.mockClear();
+    for (const badSilent of ['true', 1, null, {}]) {
+      await expect(
+        broker.call(
+          { method: 'sessions.dispatch', params: { message: 'bad', silent: badSilent } },
+          new Set(['sessions.dispatch']),
+          { schedule: schedule() },
+        ),
+      ).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    }
+    expect(sendToSessionMock).not.toHaveBeenCalled();
+  });
+
   it('rejects host-owned session dispatch fields from scripts', async () => {
     const broker = new SchedulerScriptCapabilityBroker();
-    await expect(
-      broker.call(
-        {
-          method: 'sessions.dispatch',
-          params: { message: 'x', dispatcher_session_id: 'spoofed' },
-        },
-        new Set(['sessions.dispatch']),
-        { schedule: schedule() },
-      ),
-    ).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    for (const spoofed of [
+      { dispatcher_session_id: 'spoofed' },
+      { model_group: 'spoofed-group' },
+      { origin: { kind: 'scheduler', scheduleId: 'spoofed', scheduleName: 'spoofed' } },
+    ]) {
+      await expect(
+        broker.call(
+          {
+            method: 'sessions.dispatch',
+            params: { message: 'x', ...spoofed },
+          },
+          new Set(['sessions.dispatch']),
+          { schedule: schedule() },
+        ),
+      ).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+    }
     expect(sendToSessionMock).not.toHaveBeenCalled();
   });
 
@@ -1095,3 +1541,15 @@ function wireRealChannel(tmp: string, installed = makeInstalledGhost('xd-atlassi
   finalizeCallMock.mockImplementation((callId: string) => cardService.finalizeCall(callId));
   return { cardService, fsSlot };
 }
+
+// Unit: retry after a lost receipt must retain the same Host delivery identity, scoped to schedule and target.
+it('keeps dispatch retry keys stable and separates different schedules', async () => {
+  sendToSessionMock.mockResolvedValue({ ok: true, targetSessionId: 'owner', agentKind: 'codex', wakeKind: 'queued' });
+  const broker = new SchedulerScriptCapabilityBroker();
+  const request = { method: 'sessions.dispatch', params: { message: 'update', idempotency_key: 'event-1' } };
+  const run = (id: string) => broker.call(request, new Set(['sessions.dispatch']), { schedule: schedule({ id, targetSessionId: 'owner' }) });
+  const a = await run('one'); const b = await run('one'); const c = await run('two');
+  expect(a).toMatchObject({ delivery_id: expect.stringMatching(/^schedule-delivery:/) });
+  expect(b).toEqual(a); expect(c).not.toEqual(a);
+  expect(sendToSessionMock.mock.calls.at(-1)?.[0]).toMatchObject({ targetSessionId: 'owner', deliveryClientId: (c as { delivery_id: string }).delivery_id });
+});

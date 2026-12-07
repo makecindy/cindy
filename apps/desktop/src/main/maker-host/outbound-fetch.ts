@@ -36,6 +36,7 @@ import {
   Dispatcher,
   ProxyAgent,
   buildConnector,
+  errors,
   fetch as undiciFetch,
 } from 'undici';
 
@@ -52,11 +53,25 @@ import {
 } from '@cindy/anthropic-compat-proxy';
 import { fetchSingleHopWithSsrFGuard } from '@cindy/browser-control-runtime/ssrf-runtime';
 
-import { createMakerLogger } from './logger-adapter.js';
-import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 
-const log = createMakerLogger('outbound-fetch');
 
+export interface ResolveOutboundDispatcherOptions {
+  /** 直连(或代理不可用)时返回的 dispatcher —— 调用方已有的连接池。 */
+  fallback?: Dispatcher;
+  /** 代理 dispatcher 的连接池调优(keepAlive / connections 等),参与缓存 key。 */
+  agentOptions?: UndiciAgent.Options;
+  /**
+   * 调用方的取消信号。选路发生在请求出发之前,不传的话它就落在调用方的超时预算之外
+   * (见 PROXY_RESOLVE_TIMEOUT_MS 的注释);传了则 abort 时立刻抛,与 fetch 语义一致。
+   */
+  signal?: AbortSignal;
+}
+
+/** Shared transport; the launcher owns proxy discovery, not the request rules. */
+export function createOutboundTransport(
+  resolveDesktopOutboundProxy: (url: string) => Promise<string | null | undefined> | string | null | undefined,
+  log: { warn(message: string, fields?: Record<string, unknown>): void; debug(message: string, fields?: Record<string, unknown>): void },
+) {
 /**
  * Happy Eyeballs 单地址握手超时。与 `main/index.ts` 的进程级默认值、
  * `voice-input/refinerHttpDispatcher.ts` 的 per-pool 值同为 2500ms:代理软件背后可能
@@ -89,17 +104,6 @@ const WARNED_ORIGINS_MAX_ENTRIES = 256;
  */
 const PROXY_DECISION_TTL_MS = 30 * 1000;
 
-export interface ResolveOutboundDispatcherOptions {
-  /** 直连(或代理不可用)时返回的 dispatcher —— 调用方已有的连接池。 */
-  fallback?: Dispatcher;
-  /** 代理 dispatcher 的连接池调优(keepAlive / connections 等),参与缓存 key。 */
-  agentOptions?: UndiciAgent.Options;
-  /**
-   * 调用方的取消信号。选路发生在请求出发之前,不传的话它就落在调用方的超时预算之外
-   * (见 PROXY_RESOLVE_TIMEOUT_MS 的注释);传了则 abort 时立刻抛,与 fetch 语义一致。
-   */
-  signal?: AbortSignal;
-}
 
 const dispatcherPool = new Map<string, Dispatcher>();
 const routingPool = new Map<string, Dispatcher>();
@@ -108,9 +112,10 @@ const warnedOrigins = new Set<string>();
 const proxyDecisionCache = new Map<string, { raw: string | null; expiresAt: number }>();
 let directAgent: UndiciAgent | null = null;
 
-/** 重定向落到 loopback / 已知直连 origin 时用的直连池(与代理池同握手调优)。 */
+/** 重定向落到 loopback / 已知直连 origin 时用的直连池(与代理池同握手调优,禁用 H2 防 node:http2 OOM)。 */
 function getDirectAgent(): UndiciAgent {
   directAgent ??= new UndiciAgent({
+    allowH2: false,
     connect: { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS },
   });
   return directAgent;
@@ -399,7 +404,7 @@ function createSocks5Connector(
  *
  * @internal 导出仅供单测断言合并规则。
  */
-export function resolveConnectOptions(
+function resolveConnectOptions(
   agentOptions: UndiciAgent.Options | undefined,
 ): Record<string, unknown> | UndiciAgent.Options['connect'] {
   const callerConnect = agentOptions?.connect;
@@ -425,22 +430,30 @@ function createProxyDispatcher(
     // 自带 connector 无法复用 —— 那时 TLS 段退回默认握手参数。
     const tlsOptions =
       typeof connect === 'function'
-        ? { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS }
+        ? { autoSelectFamilyAttemptTimeout: CONNECT_ATTEMPT_TIMEOUT_MS, allowH2: false }
         : {
             ...((connect ?? {}) as Record<string, unknown>),
             ...(targetServername ? { servername: targetServername } : {}),
+            allowH2: false,
           };
     return new UndiciAgent({
       ...agentOptions,
+      allowH2: false,
       connect: createSocks5Connector(proxy, tlsOptions),
     });
   }
+  // 注意：不要在没有 targetServername 时传 `requestTls: { allowH2: false }`。
+  // undici ProxyAgent 在 `this[kRequestTls]` 为真时会直接取 `this[kRequestTls].servername`，
+  // 不再回退到 `opts.servername`，会导致常规代理 HTTPS 请求丢失 TLS SNI。
+  // 顶层 `allowH2: false` 已让 ProxyAgent 走内建的 `kConnectEndpointHTTP1`（固定 HTTP/1.1）。
   return new ProxyAgent({
     ...agentOptions,
+    allowH2: false,
     uri: proxy.url,
     ...(proxy.authHeader ? { token: proxy.authHeader } : {}),
     connect,
-    ...(targetServername ? { requestTls: { servername: targetServername } } : {}),
+    proxyTls: { allowH2: false },
+    ...(targetServername ? { requestTls: { servername: targetServername, allowH2: false } } : {}),
   });
 }
 
@@ -473,7 +486,7 @@ function withOriginalHost(
 }
 
 /** @internal 导出供安全回归测试断言代理实际拨号目标与 Host 分离。 */
-export function rewritePinnedProxyDispatchOptions(
+function rewritePinnedProxyDispatchOptions(
   options: Dispatcher.DispatchOptions,
   upstream: URL,
   address: string,
@@ -491,12 +504,13 @@ export function rewritePinnedProxyDispatchOptions(
  * dispatcher 为单次请求所有，响应消费完由 SSRF shell 统一关闭。
  */
 /** @internal 导出供安全回归测试断言多地址故障转移只发生在请求发出前。 */
-export function createPinnedProxyDispatcher(
+function createPinnedProxyDispatcher(
   proxy: OutboundProxyTarget,
   upstream: URL,
   addresses: readonly string[],
   beforeRetry: () => void | Promise<void>,
   signal?: AbortSignal,
+  dispatchGate?: () => void,
 ): Dispatcher {
   if (addresses.length === 0) throw new Error(`Unable to resolve hostname: ${upstream.hostname}`);
   const base = createProxyDispatcher(
@@ -544,6 +558,7 @@ export function createPinnedProxyDispatcher(
                       return;
                     }
                     try {
+                      dispatchGate?.();
                       dispatchAt(index + 1);
                     } catch (nextError) {
                       handler.onResponseError?.(
@@ -597,13 +612,22 @@ export function createPinnedProxyDispatcher(
 /**
  * Agent 在途访问未声明公网目标的单跳出口：沿用 Desktop 的系统/PAC/env 代理判定，
  * 但无论直连还是代理都只连接 SSRF 守门已确认的地址。beforeDispatch 在代理解析与
- * DNS await 之后执行，避免已经结束的 callId 继续真正发包。
+ * DNS await 之后执行，避免已经结束的 callId 继续真正发包。等待 beforeDispatch
+ * 仍会让出微任务；需要准入与派发原子的调用方再传 dispatchGate，它在 fetch（及代理
+ * 换 IP 重派）的同一同步段执行。
  */
-export async function guardedOutboundFetch(
+async function guardedOutboundFetch(
   url: string,
   init: RequestInit,
   beforeDispatch: () => void | Promise<void>,
-  approval?: { targetUrl: string; allowHttp?: boolean; allowPrivateNetwork?: boolean },
+  approval?: {
+    targetUrl: string;
+    allowHttp?: boolean;
+    allowPrivateNetwork?: boolean;
+    /** Host-owned benchmark-only exception; never allows ULA or private networks. */
+    allowBenchmarkFakeIp?: boolean;
+  },
+  dispatchGate?: () => void,
 ): Promise<{ response: Response; release: () => Promise<void> }> {
   const upstream = new URL(url);
   // Host-owned, single-target exception. Never inherit it across a redirect.
@@ -619,14 +643,21 @@ export async function guardedOutboundFetch(
     requireHttps: !approval?.allowHttp,
     ...(approval?.allowPrivateNetwork
       ? { policy: { dangerouslyAllowPrivateNetwork: true, hostnameAllowlist: [upstream.hostname] } }
-      : {}),
+      : approval?.allowBenchmarkFakeIp
+        ? { policy: {
+            allowRfc2544BenchmarkRange: true,
+            allowIpv6BenchmarkingRange: true,
+            hostnameAllowlist: [upstream.hostname],
+          } }
+        : {}),
     ...(proxy
       ? {
           dispatcherFactory: ({ url: guardedUrl, pinned }) =>
-            createPinnedProxyDispatcher(proxy, guardedUrl, pinned.addresses, beforeDispatch, signal),
+            createPinnedProxyDispatcher(proxy, guardedUrl, pinned.addresses, beforeDispatch, signal, dispatchGate),
         }
       : {}),
     beforeDispatch,
+    ...(dispatchGate ? { dispatchGate } : {}),
   });
 }
 
@@ -749,7 +780,7 @@ function routingDispatcherCtor(): OriginRoutingDispatcherCtor {
  * 取该上游当前该用的 undici dispatcher。直连 → `opts.fallback`(默认 undefined,
  * 即 undici 全局 dispatcher,行为与改造前逐字节一致)。
  */
-export async function resolveOutboundDispatcher(
+async function resolveOutboundDispatcher(
   url: string,
   opts: ResolveOutboundDispatcherOptions = {},
 ): Promise<Dispatcher | undefined> {
@@ -780,9 +811,11 @@ export async function resolveOutboundDispatcher(
  * 校验照旧;宿主与单测对全局 fetch 的替换也照旧生效)。只有代理生效时才切到 npm
  * undici 的 fetch —— 那是唯一能挂 dispatcher 的入口。类型断言收口在这一处。
  */
-export const outboundFetch = (async (
+const outboundFetch = (async (
   input: Parameters<typeof globalThis.fetch>[0],
   init?: Parameters<typeof globalThis.fetch>[1],
+  beforeDispatch?: () => void,
+  onProxyConnectRefused?: (status: number) => void,
 ) => {
   const target =
     typeof input === 'string'
@@ -792,14 +825,38 @@ export const outboundFetch = (async (
         : ((input as { url?: string }).url ?? '');
   const signal = signalOf(input, init);
   const dispatcher = await resolveOutboundDispatcher(target, { signal });
-  if (!dispatcher) return globalThis.fetch(input, init);
+  // Guarded callers pin the destination for this authorization. Fetch may otherwise
+  // follow a redirect internally, without another opportunity to recheck access.
+  if (beforeDispatch) init = { ...init, redirect: 'error' };
+  if (!dispatcher) {
+    beforeDispatch?.();
+    return globalThis.fetch(input, init);
+  }
   const request = await normalizeForUndici(input, init);
   if (request.init.redirect !== 'follow') {
     // 调用方要 manual / error 语义(插件 network 槽靠 manual 逐跳守门),原样交给 undici。
-    return undiciFetch(request.url as never, { ...request.init, dispatcher } as never);
+    beforeDispatch?.();
+    const requestDispatcher = onProxyConnectRefused
+      ? dispatcher.compose(dispatch => (options, handler) => dispatch(options, {
+        ...handler,
+        onResponseError(controller, error) {
+          if (!signal?.aborted && error instanceof errors.RequestAbortedError) {
+            const refusal = /^Proxy response \(([1-5]\d{2})\) !== 200 when HTTP Tunneling$/.exec(error.message);
+            if (refusal) onProxyConnectRefused(Number(refusal[1]));
+          }
+          handler.onResponseError?.call(this, controller, error);
+        },
+      }))
+      : dispatcher;
+    return undiciFetch(request.url as never, { ...request.init, dispatcher: requestDispatcher } as never);
   }
-  return followRedirectsThroughProxy(request, dispatcher, signal);
-}) as unknown as typeof globalThis.fetch;
+  return followRedirectsThroughProxy(request, dispatcher, signal, beforeDispatch);
+}) as unknown as (
+  input: Parameters<typeof globalThis.fetch>[0],
+  init?: Parameters<typeof globalThis.fetch>[1],
+  beforeDispatch?: () => void,
+  onProxyConnectRefused?: (status: number) => void,
+) => Promise<Response>;
 
 function signalOf(
   input: Parameters<typeof globalThis.fetch>[0],
@@ -852,21 +909,23 @@ async function followRedirectsThroughProxy(
   request: { url: string; init: Record<string, unknown> },
   initialDispatcher: Dispatcher,
   signal: AbortSignal | undefined,
+  beforeDispatch?: () => void,
 ): Promise<unknown> {
   let url = request.url;
   let method = String(request.init.method ?? 'GET');
   let body = request.init.body as Buffer | undefined;
   const headers = new Headers(request.init.headers as Array<[string, string]>);
-  let dispatcher: Dispatcher | undefined = initialDispatcher;
+  let dispatcher = initialDispatcher;
 
   for (let hop = 0; ; hop += 1) {
+    beforeDispatch?.();
     const res = (await undiciFetch(url as never, {
       method,
       headers: [...headers] as Array<[string, string]>,
       ...(body ? { body } : {}),
       redirect: 'manual',
       ...(signal ? { signal } : {}),
-      ...(dispatcher ? { dispatcher } : {}),
+      dispatcher,
     } as never)) as unknown as {
       status: number;
       headers: { get(name: string): string | null };
@@ -910,7 +969,8 @@ async function followRedirectsThroughProxy(
     // 3xx 的 body 不会被消费,显式取消以归还连接。
     await res.body?.cancel().catch(() => undefined);
     url = next.href;
-    dispatcher = await resolveOutboundDispatcher(url, { signal });
+    // Node Host does not install Desktop's global HTTP/1.1 dispatcher.
+    dispatcher = (await resolveOutboundDispatcher(url, { signal })) ?? getDirectAgent();
   }
 }
 
@@ -949,7 +1009,7 @@ async function normalizeForUndici(
  * 且消费 undici 的 Response(如 `response.body?.cancel()`)时用这个,避免为了换通道
  * 顺带改一圈类型。语义与 `outboundFetch` 完全一致。
  */
-export const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
+const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
   const target =
     typeof input === 'string'
       ? input
@@ -963,7 +1023,9 @@ export const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
     init as Parameters<typeof globalThis.fetch>[1],
   );
   const dispatcher = await resolveOutboundDispatcher(target, { signal });
-  if (!dispatcher) return undiciFetch(input, init);
+  if (!dispatcher) {
+    return undiciFetch(input, init?.dispatcher ? init : { ...init, dispatcher: getDirectAgent() });
+  }
   const request = await normalizeForUndici(
     input as Parameters<typeof globalThis.fetch>[0],
     init as Parameters<typeof globalThis.fetch>[1],
@@ -986,7 +1048,7 @@ export const outboundUndiciFetch: typeof undiciFetch = async (input, init) => {
  * 绝对形式请求,而 WebSocket 的 upgrade 握手必须是隧道。实际用到的外网 WS 端点都是
  * `wss://`;真遇到就记一次告警并直连,不静默。
  */
-export async function createOutboundHttpAgent(url: string): Promise<NodeHttpAgent | undefined> {
+async function createOutboundHttpAgent(url: string): Promise<NodeHttpAgent | undefined> {
   const upstream = parseUpstream(url);
   if (!upstream) return undefined;
   const proxy = await resolveProxyTarget(upstream);
@@ -1006,7 +1068,7 @@ export async function createOutboundHttpAgent(url: string): Promise<NodeHttpAgen
 }
 
 /** @internal 单测用:清空 dispatcher 池与告警去重状态。 */
-export function resetOutboundFetchStateForTest(): void {
+function resetOutboundFetchStateForTest(): void {
   for (const dispatcher of dispatcherPool.values()) {
     void dispatcher.close().catch(() => {
       /* no-op */
@@ -1024,4 +1086,7 @@ export function resetOutboundFetchStateForTest(): void {
       /* no-op */
     });
   }
+}
+
+return { resolveConnectOptions, rewritePinnedProxyDispatchOptions, createPinnedProxyDispatcher, guardedOutboundFetch, resolveOutboundDispatcher, outboundFetch, outboundUndiciFetch, createOutboundHttpAgent, resetOutboundFetchStateForTest };
 }

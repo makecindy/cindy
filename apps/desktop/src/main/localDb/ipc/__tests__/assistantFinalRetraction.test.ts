@@ -2,14 +2,17 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
+import { markAppContentWindow } from '../../../windowFocusClassifier';
 import { messages, sessions } from '../../schema';
 import { tx } from '../../worker/opHandlers/tx';
 import { createMessage, discardPersistedAssistantMessage, updateMessageContent } from '../messages';
 import * as prRefsStore from '../../../git-context/prRefsStore';
 import * as previewRows from '../../latestMessageText';
+import * as broadcastTap from '../../../device-link/broadcast-tap';
 import { commitMessageMediaRefs } from '../../../cindy-media/chatAttachments';
 import { onAssistantTextEvent, clearSessionPersistState, drainPersistQueue,
-  flushAssistantBlock, noteSessionClearBoundary } from '../../../messagePersistBroadcaster';
+  flushAssistantBlock, noteSessionClearBoundary } from '../../../messagePersistBroadcaster.desktop';
 
 const h = vi.hoisted(() => ({
   sqlite: null as Database.Database | null,
@@ -25,7 +28,11 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
-  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.broadcast } }] },
+  BrowserWindow: { getAllWindows: () => {
+    const window = { isDestroyed: () => false, webContents: { send: h.broadcast } } as unknown as BrowserWindow;
+    markAppContentWindow(window);
+    return [window];
+  } },
 }));
 vi.mock('../../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
@@ -33,11 +40,8 @@ vi.mock('../../../logger', () => ({
 vi.mock('../../../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
 }));
-vi.mock('../../../maker-host/codex-local-sessions', () => ({
-  importExternalCodexMessagesForSession: vi.fn(async () => undefined),
-}));
-vi.mock('../../../maker-host/claude-local-sessions', () => ({
-  importExternalClaudeCodeMessagesForSession: vi.fn(async () => undefined),
+vi.mock('../../../session-import/legacy', () => ({
+  adoptLegacySessionBeforeOpen: vi.fn(async () => undefined),
 }));
 vi.mock('../../../embedders/chat-history-embedder', () => ({
   onMessageCreated: vi.fn(async () => undefined),
@@ -51,6 +55,7 @@ vi.mock('../../../device-link/invoke-context', () => ({
 }));
 vi.mock('../../../device-link/broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: vi.fn(() => null),
+  isDataOwnerBroadcastScopeCurrent: vi.fn(() => true),
   getSafeDataOwnerPushStamp: vi.fn(() => undefined),
   tapWindowBroadcast: vi.fn(),
 }));
@@ -67,6 +72,7 @@ function setupDb(): void {
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER,
+      source TEXT NOT NULL DEFAULT 'desktop',
       status TEXT NOT NULL DEFAULT 'active'
     );
     CREATE TABLE messages (
@@ -93,10 +99,15 @@ function setupDb(): void {
       origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER NOT NULL
     );
     CREATE TABLE session_pr_refs (
-      id TEXT PRIMARY KEY, session_id TEXT NOT NULL, owner TEXT NOT NULL,
+      id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT 'github', host TEXT NOT NULL DEFAULT 'github.com',
+      owner TEXT NOT NULL,
       repo TEXT NOT NULL, pr_number INTEGER NOT NULL, url TEXT NOT NULL,
       first_seen_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
-      UNIQUE(session_id, owner, repo, pr_number)
+      pinned INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0,
+      manually_added INTEGER NOT NULL DEFAULT 0, removed_at INTEGER,
+      association_source TEXT NOT NULL DEFAULT 'legacy', association_origin TEXT,
+      UNIQUE(session_id, provider, host, owner, repo, pr_number)
     );
   `);
   sqlite.prepare("INSERT INTO sessions (id, cleared_at, status) VALUES ('s1', NULL, 'active')").run();
@@ -115,6 +126,57 @@ function setupDb(): void {
 
 beforeEach(() => { vi.clearAllMocks(); clearSessionPersistState('s1'); setupDb(); });
 afterEach(async () => { await drainPersistQueue(); clearSessionPersistState('s1'); h.sqlite?.close(); });
+
+it('does not deliver a committed message to the account that replaced its writer', async () => {
+  const oldOwner = { dataOwnerId: 'account-a', ownerGeneration: 1 };
+  const newOwner = { dataOwnerId: 'account-b', ownerGeneration: 2 };
+  let currentOwner = oldOwner;
+  const capture = vi.spyOn(broadcastTap, 'captureDataOwnerBroadcastScope')
+    .mockImplementation(() => ({ ownerStamp: currentOwner }));
+  const stamp = vi.spyOn(broadcastTap, 'getSafeDataOwnerPushStamp').mockImplementation(() => currentOwner);
+  const isCurrent = vi.spyOn(broadcastTap, 'isDataOwnerBroadcastScopeCurrent')
+    .mockImplementation((scope) => scope.ownerStamp === currentOwner);
+  const original = h.client!.tx;
+  h.client!.tx = async (name, args) => {
+    const result = await original(name, args);
+    currentOwner = newOwner;
+    return result;
+  };
+  try {
+    await createMessage('s1', { clientId: 'old-owner-row', role: 'assistant', content: 'Original reply' });
+    expect(h.sqlite!.prepare('SELECT client_id FROM messages').get()).toEqual({ client_id: 'old-owner-row' });
+    expect(h.broadcast).not.toHaveBeenCalled();
+    expect(broadcastTap.tapWindowBroadcast).not.toHaveBeenCalled();
+  } finally {
+    capture.mockRestore();
+    stamp.mockRestore();
+    isCurrent.mockRestore();
+  }
+});
+
+it('drops the initial assistant preview if clear advances during its read', async () => {
+  const latest = previewRows.latestVisiblePreviewRow;
+  const preview = vi.spyOn(previewRows, 'latestVisiblePreviewRow').mockImplementationOnce(async (sessionId, db) => {
+    const row = await latest(sessionId, db);
+    if (!row) throw new Error('Expected the just-persisted assistant row');
+    const boundary = row.createdAt + 1;
+    h.sqlite!.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(boundary, sessionId);
+    noteSessionClearBoundary(sessionId, boundary);
+    return row;
+  });
+  try {
+    onAssistantTextEvent('s1', { text: 'Reply just before clear', agentMessageId: 'initial-clear' }, null);
+    flushAssistantBlock('s1');
+    await drainPersistQueue();
+    expect(h.broadcast).toHaveBeenCalledWith('local-db:messages:created', expect.objectContaining({ sessionId: 's1' }));
+    expect(h.sqlite!.prepare('SELECT cleared_at FROM sessions').get())
+      .toEqual({ cleared_at: expect.any(Number) });
+    expect(h.broadcast.mock.calls.filter(([channel]) => channel === 'local-db:sessions:patched')).toHaveLength(0);
+    expect(await latest('s1')).toBeNull();
+  } finally {
+    preview.mockRestore();
+  }
+});
 
 it('removes a flushed draft from history and broadcasts deletion while preserving the newer item', async () => {
   const first = onAssistantTextEvent('s1', { text: 'Withdrawn draft', agentMessageId: 'a' }, null);
@@ -166,15 +228,19 @@ it('keeps a row changed while the exact-row rollback was being queued', async ()
 
 
 it('removes the withdrawn draft PR reference but retains a surviving message reference', async () => {
-  onAssistantTextEvent('s1', { text: 'https://github.com/o/r/pull/1', agentMessageId: 'keep' }, null);
-  flushAssistantBlock('s1');
-  onAssistantTextEvent('s1', { text: 'https://github.com/o/r/pull/2', agentMessageId: 'withdraw' }, null);
-  flushAssistantBlock('s1');
-  await drainPersistQueue();
-  expect((await prRefsStore.listPrRefs('s1')).map((ref) => ref.prNumber).sort()).toEqual([1, 2]);
-  onAssistantTextEvent('s1', { text: '', agentMessageId: 'withdraw', isFinal: true, isFullText: true }, null);
-  await drainPersistQueue();
-  expect((await prRefsStore.listPrRefs('s1')).map((ref) => ref.prNumber)).toEqual([1]);
+  const hook = vi.spyOn(prRefsStore, 'recordPrRefsForMessage');
+  try {
+    onAssistantTextEvent('s1', { text: 'https://github.com/o/r/pull/1', agentMessageId: 'keep' }, null);
+    flushAssistantBlock('s1');
+    onAssistantTextEvent('s1', { text: 'https://github.com/o/r/pull/2', agentMessageId: 'withdraw' }, null);
+    flushAssistantBlock('s1');
+    await drainPersistQueue();
+    await Promise.all(hook.mock.results.map(result => result.value));
+    expect((await prRefsStore.listPrRefs('s1')).map((ref) => ref.prNumber).sort()).toEqual([1, 2]);
+    onAssistantTextEvent('s1', { text: '', agentMessageId: 'withdraw', isFinal: true, isFullText: true }, null);
+    await drainPersistQueue();
+    expect((await prRefsStore.listPrRefs('s1')).map((ref) => ref.prNumber)).toEqual([1]);
+  } finally { hook.mockRestore(); }
 });
 
 it('orders retraction cleanup after the original asynchronous PR publication hook', async () => {
@@ -478,6 +544,17 @@ it('publishes a null preview when an ordinary latest-message rewrite has an empt
   });
 });
 
+// Empty rows no longer win the list preview, so the push must carry what the list will show.
+it('publishes the surviving preview when an ordinary latest-message rewrite has an empty body', async () => {
+  const insert = h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 's1', 'assistant', ?, ?)");
+  insert.run('previous', 'previous', JSON.stringify('Previous answer'), 1);
+  insert.run('target', 'target', JSON.stringify('Old body'), 2);
+  await updateMessageContent('s1', 'target', '');
+  expect(h.broadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+    sessionId: 's1', patch: { preview: 'Previous answer' },
+  });
+});
+
 
 it('does not republish a rewritten message at the session clear boundary', async () => {
   h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('target', 'target', 's1', 'assistant', 'Old body', 10)").run();
@@ -499,7 +576,7 @@ it.each(['correction', 'retraction'])('preserves concurrent new-message PR refs 
   let paused = false;
   const spy = vi.spyOn(db, 'select').mockImplementation((fields) => {
     const query = select(fields);
-    if (!fields || Object.keys(fields).sort().join(',') !== 'content,createdAt') return query;
+    if (fields) return query;
     const from = query.from.bind(query);
     vi.spyOn(query, 'from').mockImplementation((table) => {
       const builder = from(table);
@@ -520,8 +597,9 @@ it.each(['correction', 'retraction'])('preserves concurrent new-message PR refs 
     await createMessage('s1', { clientId: 'new-user', role: 'user', content: 'https://github.com/o/r/pull/2' });
     const newMessagePrWrite = hook.mock.results.at(-1)!.value;
     // A blocked recompute in s1 must not block another task's publication.
-    await prRefsStore.recordPrRefsForMessage({ sessionId: 's2', role: 'user',
-      content: 'https://github.com/o/r/pull/3', createdAt: Date.now() });
+    h.sqlite!.prepare("INSERT INTO sessions (id) VALUES ('s2')").run();
+    const otherMessage = await createMessage('s2', { clientId: 'other-task', role: 'user', content: 'https://github.com/o/r/pull/3' });
+    await prRefsStore.recordPrRefsForMessage(otherMessage);
     expect((await prRefsStore.listPrRefs('s2')).map(ref => ref.prNumber)).toEqual([3]);
     // Let a non-serialized publication finish; a correctly queued hook waits
     // for the recompute. Do not await that hook while holding its predecessor.
@@ -539,10 +617,59 @@ it('releases the PR write queue after a failed publication', async () => {
     throw new Error('simulated PR write failure');
   });
   try {
-    await prRefsStore.recordPrRefsForMessage({ sessionId: 's1', role: 'user',
-      content: 'https://github.com/o/r/pull/1', createdAt: Date.now() });
-    await prRefsStore.recordPrRefsForMessage({ sessionId: 's1', role: 'user',
-      content: 'https://github.com/o/r/pull/2', createdAt: Date.now() });
+    for (const n of [1, 2]) {
+      h.sqlite!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(`queue-${n}`, `queue-${n}`, 's1', 'user', JSON.stringify(`https://github.com/o/r/pull/${n}`), n);
+      await prRefsStore.recordPrRefsForMessage({ id: `queue-${n}`, sessionId: 's1', role: 'user',
+        content: `https://github.com/o/r/pull/${n}`, createdAt: n });
+    }
     expect((await prRefsStore.listPrRefs('s1')).map(ref => ref.prNumber)).toEqual([2]);
   } finally { insert.mockRestore(); }
+});
+
+// Ordinary plugin/IPC edits must update associations, including a delayed create hook.
+it.each(['user', 'assistant'] as const)('reconciles PRs after an ordinary %s rewrite with pending creation', async (role) => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const original = prRefsStore.recordPrRefsForMessage;
+  const hook = vi.spyOn(prRefsStore, 'recordPrRefsForMessage').mockImplementationOnce(async msg => {
+    await pending; await original(msg);
+  });
+  try {
+    await createMessage('s1', { clientId: 'ordinary-edit', role, content: 'https://github.com/o/r/pull/81' });
+    const update = updateMessageContent('s1', 'ordinary-edit', 'https://github.com/o/r/pull/82');
+    release(); await update; await hook.mock.results[0].value;
+    expect((await prRefsStore.listPrRefs('s1')).map(r => r.prNumber)).toEqual([82]);
+  } finally { release(); hook.mockRestore(); }
+});
+
+// A pending manual GitHub check must not hold the PR lock needed by the global
+// broadcaster FIFO. Observe another task's committed row before releasing it.
+it.each(['correction', 'retraction'] as const)('persists another task during PR verification and final %s', async mode => {
+  let release!: () => void, entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const verifying = new Promise<void>(resolve => { entered = resolve; });
+  onAssistantTextEvent('s1', { text: 'Original draft', agentMessageId: 'pending-check' }, null);
+  flushAssistantBlock('s1'); await drainPersistQueue();
+  h.sqlite!.prepare("INSERT INTO sessions (id) VALUES ('s2')").run();
+  const attaching = prRefsStore.managePrRefs('s1',
+    { action: 'add', url: 'https://github.com/o/r/pull/99' }, async () => { entered(); await gate; });
+  await verifying;
+  let drained: Promise<void> | undefined;
+  try {
+    onAssistantTextEvent('s1', { text: mode === 'retraction' ? '' : 'Corrected draft',
+      agentMessageId: 'pending-check', isFinal: true, isFullText: true }, null);
+    onAssistantTextEvent('s2', { text: 'Other task reply', agentMessageId: 'other-task-check',
+      isFinal: true, isFullText: true }, null);
+    drained = drainPersistQueue();
+    const completion = await Promise.race([
+      drained.then(() => 'settled'),
+      new Promise<string>(resolve => setImmediate(() => resolve('blocked'))),
+    ]);
+    expect(completion).toBe('settled');
+    expect(h.sqlite!.prepare("SELECT content FROM messages WHERE session_id='s2'").get())
+      .toEqual({ content: 'Other task reply' });
+  } finally {
+    release(); await attaching; await drained; clearSessionPersistState('s2');
+  }
 });

@@ -16,7 +16,7 @@ import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { createLogger } from '../logger.js';
-import { t } from '../i18n.js';
+import { t } from '../i18n.desktop.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { createMakeDoctorCommand } from '../cindy-make/doctorCommand.js';
@@ -32,6 +32,7 @@ import type { MakeDoctorReport } from '../../shared/cindyMakeDoctor.js';
 import type { GoalController } from '../goal-host/controller.js';
 import type { LearnController } from '../learn-host/controller.js';
 import type { DesktopCommandContext, DesktopCommandRegistry } from './registry.js';
+import { helpCommand, jumpSessionCommand } from './windowBuiltins.js';
 
 const log = createLogger('desktop-commands');
 
@@ -395,7 +396,7 @@ export function registerBuiltinDesktopCommands(
           }),
         allowInstallTest: () => !app.isPackaged,
         searchUpstream: async (request, signal) => {
-          const { outboundFetch } = await import('../maker-host/outbound-fetch.js');
+          const { outboundFetch } = await import('../maker-host/outbound-fetch.desktop.js');
           const runtime = await resolveMakeRuntime(
             { packaged: app.isPackaged, version: app.getVersion() },
             signal,
@@ -504,11 +505,7 @@ export function registerBuiltinDesktopCommands(
         },
       }),
     );
-  registry.register({
-    name: 'help',
-    description: 'Show the help card with every available command and usage example.',
-    execute: (ctx) => broadcastDesktopCommand(buildPayload('help', ctx)),
-  });
+  registry.register(helpCommand((ctx) => broadcastDesktopCommand(buildPayload('help', ctx))));
 
   registry.register({
     name: 'clear',
@@ -771,11 +768,5 @@ export function registerBuiltinDesktopCommands(
     execute: (ctx) => broadcastDesktopCommand(buildPayload('workflows', ctx)),
   });
 
-  registry.register({
-    name: 'jump-session',
-    description: '输入 sessionId 后直接跳转到该任务。',
-    // 实际执行在 renderer 本地拦截(navigationCommands.ts)；这里仅负责让命令出现在
-    // `/` 菜单并提供描述，不走 executeDesktopCommand broadcast。
-    execute: () => {},
-  });
+  registry.register(jumpSessionCommand);
 }

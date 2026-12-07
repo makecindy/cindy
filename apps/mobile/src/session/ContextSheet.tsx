@@ -11,7 +11,7 @@ import { ErrorNotice } from '@/components/ErrorNotice';
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronRight } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, Folder, Plus } from 'lucide-react-native';
 import {
   ActivityIndicator,
   Pressable,
@@ -23,6 +23,7 @@ import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { MOBILE_COMPOSER_CONTROL_SIZE } from '@/session/composerVoiceButtonAnchor';
 import { computeContextSheetSnapHeights, type ContextSheetSnap } from '@/session/contextSheetModel';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
@@ -47,6 +48,10 @@ export interface ContextSheetProps {
 
 /** 系统选择器要等面板真正关闭后再呈现，避免叠在面板上（与 iOS ContextSheet 同一语义）。 */
 const DismissAction = createContext<(action: () => void) => void>((action) => action());
+
+export function useContextSheetDismissAction() {
+  return useContext(DismissAction);
+}
 
 export function ContextSheet({
   visible,
@@ -168,6 +173,17 @@ function flattenChildren(children: ReactNode): ReactNode[] {
   return [children];
 }
 
+export interface ContextSheetRowTrailingAction {
+  /** Android / fallback 图标（Lucide）。 */
+  icon: ReactNode;
+  /** iOS 原生 SF Symbol 名称；传入时 iOS 用原生 SwiftUI Button + Image 承载。 */
+  iosSystemName?: string;
+  accessibilityLabel: string;
+  onPress: () => void;
+  disabled?: boolean;
+  testID?: string;
+}
+
 export interface ContextSheetRowProps {
   /** Dismiss the sheet before presenting a system picker. */
   dismissBeforePress?: boolean;
@@ -176,6 +192,9 @@ export interface ContextSheetRowProps {
   label: string;
   /** 右侧取值(16/22 400 textSecondary),在箭头之前;过长截断。 */
   value?: string;
+  /** 右侧取值语义色；传入时用于紧凑状态词（如出错标红）。 */
+  valueTone?: 'secondary' | 'error';
+  valueTestID?: string;
   onPress: () => void;
   /** 长按(如协同 Worker 行的管理操作);不传则只有点按。 */
   onLongPress?: () => void;
@@ -183,6 +202,8 @@ export interface ContextSheetRowProps {
   trailing?: 'chevron' | ReactNode;
   /** 自定义尾部图标的方形承载尺寸；文字等尾部内容不传，继续按内容布局。 */
   trailingSize?: number;
+  /** 行尾独立动作按钮（如 Worker 行的「…」管理入口）；iOS 拆为独立 SwiftUI Button 避免与行手势竞争。 */
+  trailingAction?: ContextSheetRowTrailingAction;
   disabled?: boolean;
   busy?: boolean;
   accessibilityHint?: string;
@@ -191,6 +212,8 @@ export interface ContextSheetRowProps {
   destructive?: boolean;
   /** 标签下方的次要说明(如 Worker 的 Agent · 模型)。 */
   detail?: string;
+  /** 次要说明最多显示几行；默认 1 行。 */
+  detailLines?: number;
 }
 
 export function ContextSheetRow({
@@ -198,16 +221,20 @@ export function ContextSheetRow({
   icon,
   label,
   value,
+  valueTone,
+  valueTestID,
   onPress,
   onLongPress,
   trailing,
   trailingSize,
+  trailingAction,
   disabled,
   busy,
   accessibilityHint,
   testID,
   destructive = false,
   detail,
+  detailLines = 1,
 }: ContextSheetRowProps) {
   const styles = useThemedStyles(makeContextSheetStyles);
   const { colors } = useTheme();
@@ -221,7 +248,7 @@ export function ContextSheetRow({
       disabled={disabled || busy}
       onLongPress={onLongPress}
       onPress={() => (dismissBeforePress ? dismiss(onPress) : onPress())}
-      style={({ pressed }) => [styles.row, pressed && styles.rowPressed, disabled && styles.rowDisabled]}
+      style={({ pressed }) => [styles.row, detail ? styles.rowWithDetail : undefined, pressed && styles.rowPressed, disabled && styles.rowDisabled]}
       testID={testID}
     >
       <View style={styles.rowLeft}>
@@ -229,7 +256,7 @@ export function ContextSheetRow({
         {detail ? (
           <View style={styles.rowTextColumn}>
             <Text numberOfLines={1} style={[styles.rowLabel, destructive && { color: colors.destructive }]}>{label}</Text>
-            <Text numberOfLines={1} style={styles.rowDetail}>{detail}</Text>
+            <Text numberOfLines={detailLines} style={styles.rowDetail}>{detail}</Text>
           </View>
         ) : (
           <Text style={[styles.rowLabel, destructive && { color: colors.destructive }]}>{label}</Text>
@@ -237,7 +264,8 @@ export function ContextSheetRow({
       </View>
       <View style={[
         styles.rowTrailing,
-        !busy && trailing && trailing !== 'chevron' && trailingSize != null
+        (!value || trailingAction) && styles.rowTrailingFixed,
+        !busy && !trailingAction && trailing && trailing !== 'chevron' && trailingSize != null
           ? { width: trailingSize, height: trailingSize, justifyContent: 'center' as const }
           : undefined,
       ]}>
@@ -245,8 +273,34 @@ export function ContextSheetRow({
           <ActivityIndicator color={colors.textSecondary} size="small" />
         ) : (
           <>
-            {value ? <Text numberOfLines={1} style={styles.rowValue}>{value}</Text> : null}
-            {trailing === 'chevron' ? (
+            {value ? (
+              <Text
+                numberOfLines={1}
+                style={[
+                  valueTone ? styles.rowStatusValue : styles.rowValue,
+                  valueTone === 'error' && styles.rowValueError,
+                ]}
+                testID={valueTestID}
+              >
+                {value}
+              </Text>
+            ) : null}
+            {trailingAction ? (
+              <Pressable
+                accessibilityLabel={trailingAction.accessibilityLabel}
+                accessibilityRole="button"
+                disabled={disabled || busy || trailingAction.disabled}
+                hitSlop={10}
+                onPress={(event) => {
+                  event.stopPropagation?.();
+                  trailingAction.onPress();
+                }}
+                style={({ pressed }) => [styles.rowTrailingAction, pressed && styles.rowTrailingActionPressed]}
+                testID={trailingAction.testID}
+              >
+                {trailingAction.icon}
+              </Pressable>
+            ) : trailing === 'chevron' ? (
               <ChevronRight color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
             ) : (
               trailing ?? null
@@ -296,6 +350,62 @@ export function ContextSheetNote({ text, tone = 'secondary', testID }: {
 /** 独立操作失败；字段校验继续使用 ContextSheetNote。 */
 export function ContextSheetError({ text, testID }: { text: string; testID?: string }) {
   return <ErrorNotice message={text} messageTestID={testID} />;
+}
+
+export interface ContextSheetInfoCardProps {
+  /** 左侧状态点或图标。 */
+  icon?: ReactNode;
+  /** 主行标题（如设备名或目标 Worker）。 */
+  title: string;
+  /** 右侧短状态或来源标记。 */
+  badge?: string;
+  badgeTone?: 'secondary' | 'error';
+  /** 第二行短摘要（如模型名）。 */
+  subtitle?: string | null;
+  /** 单行路径（如跨机工作目录，中间省略）。 */
+  path?: string | null;
+  testID?: string;
+}
+
+/** 面板顶部的轻量只读信息卡片（全对比度、不可点击），用于呈现对象状态而非禁用行。 */
+export function ContextSheetInfoCard({
+  icon,
+  title,
+  badge,
+  badgeTone = 'secondary',
+  subtitle,
+  path,
+  testID,
+}: ContextSheetInfoCardProps) {
+  const styles = useThemedStyles(makeContextSheetStyles);
+  const { colors } = useTheme();
+  return (
+    <View style={styles.infoCard} testID={testID}>
+      <View style={styles.infoHeader}>
+        <View style={styles.infoTitleWrap}>
+          {icon}
+          <Text numberOfLines={1} style={styles.infoTitle}>{title}</Text>
+        </View>
+        {badge ? (
+          <Text
+            numberOfLines={1}
+            style={[styles.infoBadge, badgeTone === 'error' && styles.infoBadgeError]}
+          >
+            {badge}
+          </Text>
+        ) : null}
+      </View>
+      {subtitle ? (
+        <Text numberOfLines={1} style={styles.infoSubtitle}>{subtitle}</Text>
+      ) : null}
+      {path ? (
+        <View style={styles.infoPathRow}>
+          <Folder color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+          <Text ellipsizeMode="middle" numberOfLines={1} style={styles.infoPath}>{path}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
 export interface ContextSheetChoiceRowProps<T extends string> {
@@ -398,6 +508,175 @@ export function ContextSheetChoiceRow<T extends string>({
   );
 }
 
+export interface ContextSheetChipRowProps {
+  /** 这一排的名字(读屏分组名)。 */
+  label: string;
+  chips: readonly { id: string; label: string }[];
+  /** 选中的那个；null = 都没选中(如正在添加)。 */
+  value: string | null;
+  onChange: (id: string) => void;
+  /** 长按一个 chip(如移除角色)；不传则只有点按。 */
+  onLongPress?: (id: string) => void;
+  /** 长按能做什么，读给读屏用户。 */
+  longPressHint?: string;
+  /** 末尾的加号；selected 表示正在添加。 */
+  add?: { label: string; selected: boolean; onPress: () => void };
+  disabled?: boolean;
+  testID?: string;
+}
+
+/** 一排可点的小标签(角色等)，末尾可带加号；iOS 版横向滑动，这里自动换行。 */
+export function ContextSheetChipRow({
+  label,
+  chips,
+  value,
+  onChange,
+  onLongPress,
+  longPressHint,
+  add,
+  disabled,
+  testID,
+}: ContextSheetChipRowProps) {
+  const styles = useThemedStyles(makeContextSheetStyles);
+  const { colors } = useTheme();
+  return (
+    <View accessibilityLabel={label} accessibilityRole="radiogroup" style={styles.choiceRow} testID={testID}>
+      <View style={styles.choicePills}>
+        {chips.map((chip) => {
+          const selected = chip.id === value;
+          return (
+            <Pressable
+              accessibilityHint={onLongPress ? longPressHint : undefined}
+              accessibilityLabel={chip.label}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: selected, disabled }}
+              disabled={disabled}
+              key={chip.id}
+              onLongPress={onLongPress ? () => onLongPress(chip.id) : undefined}
+              onPress={() => onChange(chip.id)}
+              style={styles.choiceHitArea}
+              testID={testID ? `${testID}.${chip.id}` : undefined}
+            >
+              {({ pressed }) => (
+                <View
+                  style={[
+                    styles.choicePill,
+                    selected && styles.choicePillSelected,
+                    pressed && styles.rowPressed,
+                    disabled && styles.rowDisabled,
+                  ]}
+                >
+                  <Text numberOfLines={1} style={[styles.choicePillText, selected && styles.choicePillTextSelected]}>{chip.label}</Text>
+                </View>
+              )}
+            </Pressable>
+          );
+        })}
+        {add ? (
+          <Pressable
+            accessibilityLabel={add.label}
+            accessibilityRole="button"
+            accessibilityState={{ selected: add.selected, disabled }}
+            disabled={disabled}
+            onPress={add.onPress}
+            style={styles.choiceHitArea}
+            testID={testID ? `${testID}.add` : undefined}
+          >
+            {({ pressed }) => (
+              <View
+                style={[
+                  styles.choicePill,
+                  styles.choicePillIcon,
+                  add.selected && styles.choicePillSelected,
+                  pressed && styles.rowPressed,
+                  disabled && styles.rowDisabled,
+                ]}
+              >
+                <Plus
+                  color={add.selected ? colors.ctaText : colors.textPrimary}
+                  size={iconSize.md}
+                  strokeWidth={iconStroke.regular}
+                />
+              </View>
+            )}
+          </Pressable>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+export interface ContextSheetToolbarRowProps {
+  /**
+   * 左侧只放图标的菜单(如权限)，对齐输入框里的权限圆钮：点开在旁边列出选项，当前项打勾。
+   * 图标与着色由调用方按当前取值给。
+   */
+  menu?: {
+    accessibilityLabel: string;
+    icon: ReactNode;
+    value: string;
+    options: readonly { id: string; label: string }[];
+    onChange: (id: string) => void;
+    testID?: string;
+  } | null;
+  /** 右侧带文字的入口(如模型)。 */
+  action: {
+    label: string;
+    accessibilityLabel: string;
+    onPress: () => void;
+    /** 先收起面板再执行(系统 sheet 不能叠开)。 */
+    dismissBeforePress?: boolean;
+    testID?: string;
+  };
+  disabled?: boolean;
+}
+
+/** 输入框里底部的一行工具：与聊天输入框同序，左边是只有图标的菜单，右边是带文字的入口。 */
+function ContextSheetToolbarRow({ menu, action, disabled }: ContextSheetToolbarRowProps) {
+  const styles = useThemedStyles(makeContextSheetStyles);
+  const { colors } = useTheme();
+  const dismiss = useContext(DismissAction);
+  const menuButton = menu ? (
+    <View style={[styles.toolbarIconButton, disabled && styles.rowDisabled]}>{menu.icon}</View>
+  ) : null;
+  return (
+    <View style={styles.toolbarRow}>
+      {menu && menuButton ? (
+        disabled ? menuButton : (
+          <AnchoredPullDownMenu
+            accessibilityLabel={menu.accessibilityLabel}
+            actions={menu.options.map((option) => ({
+              id: option.id,
+              title: option.label,
+              state: option.id === menu.value ? 'on' as const : 'off' as const,
+            }))}
+            onAction={(id) => {
+              if (menu.options.some((option) => option.id === id)) menu.onChange(id);
+            }}
+            testID={menu.testID}
+          >
+            {menuButton}
+          </AnchoredPullDownMenu>
+        )
+      ) : null}
+      <View style={styles.toolbarSpacer} />
+      <Pressable
+        accessibilityLabel={action.accessibilityLabel}
+        accessibilityRole="button"
+        accessibilityState={{ disabled }}
+        disabled={disabled}
+        hitSlop={8}
+        onPress={() => (action.dismissBeforePress ? dismiss(action.onPress) : action.onPress())}
+        style={({ pressed }) => [styles.toolbarAction, pressed && styles.rowPressed, disabled && styles.rowDisabled]}
+        testID={action.testID}
+      >
+        <Text numberOfLines={1} style={styles.toolbarActionText}>{action.label}</Text>
+        <ChevronDown color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+      </Pressable>
+    </View>
+  );
+}
+
 export interface ContextSheetTextFieldProps {
   value: string;
   onChange: (value: string) => void;
@@ -406,7 +685,11 @@ export interface ContextSheetTextFieldProps {
   multiline?: boolean;
   disabled?: boolean;
   maxLength?: number;
+  /** 出现时直接聚焦(如点加号后的角色名输入)。 */
+  autoFocus?: boolean;
   testID?: string;
+  /** 输入框里底部的一行工具(如权限与模型)，和输入框连成一块，像聊天输入框那样。 */
+  toolbar?: ContextSheetToolbarRowProps;
 }
 
 /** 文本输入(iOS 版为原生 TextField)。 */
@@ -418,23 +701,34 @@ export function ContextSheetTextField({
   multiline,
   disabled,
   maxLength,
+  autoFocus,
   testID,
+  toolbar,
 }: ContextSheetTextFieldProps) {
   const styles = useThemedStyles(makeContextSheetStyles);
   const { colors } = useTheme();
-  return (
+  const input = (
     <TextInput
       accessibilityLabel={accessibilityLabel}
+      autoFocus={autoFocus}
       editable={!disabled}
       maxLength={maxLength}
       multiline={multiline}
       onChangeText={onChange}
       placeholder={placeholder}
       placeholderTextColor={colors.textTertiary}
-      style={[styles.textField, multiline && styles.textFieldMultiline]}
+      style={[styles.textField, multiline && styles.textFieldMultiline, toolbar && styles.textFieldInBox]}
       testID={testID}
       value={value}
     />
+  );
+  if (!toolbar) return input;
+  // 边框画在外层，输入区和工具行同在一个框里。
+  return (
+    <View style={styles.textFieldBox}>
+      {input}
+      <ContextSheetToolbarRow {...toolbar} disabled={toolbar.disabled ?? disabled} />
+    </View>
   );
 }
 
@@ -471,6 +765,9 @@ function makeContextSheetStyles(colors: ThemeColors) {
       minHeight: ROW_HEIGHT,
       justifyContent: 'space-between' as const,
     },
+    rowWithDetail: {
+      paddingVertical: spacing.sm + 2,
+    },
     rowPressed: mobileInteractionStyles.pressed,
     rowDisabled: {
       opacity: 0.4,
@@ -495,6 +792,27 @@ function makeContextSheetStyles(colors: ThemeColors) {
       lineHeight: lineHeight.body,
       fontWeight: fontWeight.regular,
       maxWidth: '60%' as const,
+    },
+    rowStatusValue: {
+      color: colors.textSecondary,
+      flexShrink: 0,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+    },
+    rowValueError: {
+      color: colors.errorText,
+    },
+    rowTrailingAction: {
+      alignItems: 'center' as const,
+      borderRadius: radius.pill,
+      flexShrink: 0,
+      height: 32,
+      justifyContent: 'center' as const,
+      width: 32,
+    },
+    rowTrailingActionPressed: {
+      backgroundColor: colors.surfaceChip,
     },
     rowTextColumn: {
       flexShrink: 1,
@@ -550,6 +868,66 @@ function makeContextSheetStyles(colors: ThemeColors) {
     choicePillTextSelected: {
       color: colors.ctaText,
     },
+    // 只放图标的 pill(加号)：与文字 pill 同高的圆。
+    choicePillIcon: {
+      paddingHorizontal: 0,
+      width: 32,
+    },
+    textFieldBox: {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+      borderRadius: radius.control,
+      borderWidth: StyleSheet.hairlineWidth,
+      marginVertical: spacing.sm,
+    },
+    textFieldInBox: {
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      marginVertical: 0,
+    },
+    toolbarRow: {
+      alignItems: 'center' as const,
+      flexDirection: 'row' as const,
+      gap: spacing.sm,
+      minHeight: 44,
+      paddingHorizontal: spacing.sm,
+    },
+    toolbarSpacer: {
+      flex: 1,
+    },
+    // 与输入框里的权限圆钮同款：只有图标的圆钮。
+    toolbarIconButton: {
+      alignItems: 'center' as const,
+      backgroundColor: colors.sheetActionSurface,
+      borderColor: colors.sheetActionBorder,
+      borderRadius: radius.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      height: MOBILE_COMPOSER_CONTROL_SIZE,
+      justifyContent: 'center' as const,
+      width: MOBILE_COMPOSER_CONTROL_SIZE,
+    },
+    // 与输入框里的模型 pill 同款。
+    toolbarAction: {
+      alignItems: 'center' as const,
+      backgroundColor: colors.sheetActionSurface,
+      borderColor: colors.sheetActionBorder,
+      borderRadius: radius.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      flexDirection: 'row' as const,
+      flexShrink: 1,
+      gap: spacing.xs,
+      minHeight: MOBILE_COMPOSER_CONTROL_SIZE,
+      minWidth: 0,
+      paddingHorizontal: spacing.md,
+    },
+    toolbarActionText: {
+      color: colors.textPrimary,
+      flexShrink: 1,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.medium,
+      minWidth: 0,
+    },
     // 单行输入按 pill,多行输入按 inner-control 8px(DESIGN.md §5)。
     textField: {
       backgroundColor: colors.surface,
@@ -572,6 +950,66 @@ function makeContextSheetStyles(colors: ThemeColors) {
       flexDirection: 'row' as const,
       flexShrink: 1,
       gap: spacing.sm,
+      marginLeft: spacing.sm,
+    },
+    rowTrailingFixed: {
+      flexShrink: 0,
+    },
+    infoCard: {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+      borderRadius: radius.container,
+      borderWidth: StyleSheet.hairlineWidth,
+      gap: spacing.xs,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm + 2,
+    },
+    infoHeader: {
+      alignItems: 'center' as const,
+      flexDirection: 'row' as const,
+      gap: spacing.sm,
+      justifyContent: 'space-between' as const,
+    },
+    infoTitleWrap: {
+      alignItems: 'center' as const,
+      flexDirection: 'row' as const,
+      flexShrink: 1,
+      gap: spacing.sm,
+    },
+    infoTitle: {
+      color: colors.textPrimary,
+      flexShrink: 1,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.medium,
+    },
+    infoBadge: {
+      color: colors.textSecondary,
+      flexShrink: 0,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+    },
+    infoBadgeError: {
+      color: colors.errorText,
+    },
+    infoSubtitle: {
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+    },
+    infoPathRow: {
+      alignItems: 'center' as const,
+      flexDirection: 'row' as const,
+      gap: spacing.xs,
+    },
+    infoPath: {
+      color: colors.textTertiary,
+      flexShrink: 1,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
     },
   };
 }

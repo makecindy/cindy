@@ -1,4 +1,6 @@
+import type { ScrollViewInstance, ViewInstance } from 'react-native';
 import { ComposerFrame, nativeComposerFrameAvailable } from './ComposerFrame';
+import * as ReactNative from 'react-native';
 import {
   Animated,
   Platform,
@@ -14,18 +16,20 @@ import {
   type ViewProps,
   type ViewStyle,
 } from 'react-native';
-import { TextInput } from '@/components/AppText';
+import { Text, TextInput } from '@/components/AppText';
 import Reanimated, { useAnimatedStyle, useSharedValue, type AnimatedRef, type SharedValue } from 'react-native-reanimated';
-import { GestureDetector } from '@/platform/gestureHandler';
-import type { NativeGesture, PanGesture } from 'react-native-gesture-handler';
+import { GestureDetector, type Gesture } from '@/platform/gestureHandler';
+type NativeGesture = ReturnType<typeof Gesture.Native>;
+type PanGesture = ReturnType<typeof Gesture.Pan>;
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { TextInputWrapper, type PasteEventPayload } from 'expo-paste-input';
 import { Mic } from 'lucide-react-native';
-import { useCallback, useEffect, useRef, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useRef, type MutableRefObject, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { motionDuration, motionEasing, radius, spacing } from '@/theme/tokens';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { useIosKeyboardFocusRecovery, type KeyboardEventSource } from '@/session/useIosKeyboardFocusRecovery';
 import { useVoicePillWidthStyle } from './voicePillWidthMotion';
 import {
   COMPOSER_SINGLE_LINE_HEIGHT,
@@ -86,12 +90,22 @@ const COMPOSER_CARD_PADDING_TOP = 26;
 const RESIZE_GRABBER_HIT_HEIGHT = Platform.OS === 'ios' ? COMPOSER_CARD_PADDING_TOP_IOS : COMPOSER_CARD_PADDING_TOP;
 const isExpoGo =
   Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+const rnKeyboard: KeyboardEventSource | null =
+  Object.prototype.hasOwnProperty.call(ReactNative, 'Keyboard')
+  && typeof (ReactNative as unknown as { Keyboard?: KeyboardEventSource }).Keyboard?.addListener === 'function'
+    ? ((ReactNative as unknown as { Keyboard?: KeyboardEventSource }).Keyboard ?? null)
+    : null;
 
 export interface MobileComposerInputRowProps {
   entryTransitionId?: string;
   onEntryTransitionComplete?(): void;
   /** Compact (non-card) outer height; on the iOS composer dock it matches the new-task button. */
   collapsedHeight?: number;
+  /**
+   * Text that no longer fits the one-line collapsed pill. Shown from its start on one line, ending in an
+   * ellipsis, instead of the native input scrolled to its last line with the line above cut in half.
+   */
+  collapsedOverflowText?: string;
   /** When set, a tap on the compact input calls this instead of focusing directly. */
   onCollapsedPress?(): void;
   /** See ComposerFrame; changes when onCollapsedPress opens the pill. */
@@ -104,6 +118,11 @@ export interface MobileComposerInputRowProps {
    */
   accessoryAbove?: ReactNode;
   /**
+   * accessoryAbove 的自然高度(未显示时为 0)。页面把它计入输入区高度上限:
+   * 内容超出时由输入框自身滚动裁掉上方文字,附件保持可见。
+   */
+  onAccessoryAboveHeightChange?: (height: number) => void;
+  /**
    * 聚焦卡片形态开关。true 时输入区独占整行、底部工具排展开；
    * false 时保持单行简洁态，工具排折叠为 0 高（保持挂载，展开时按钮
    * 像抽屉滑出而非淡入重建，配合 useComposerCardTransition 的布局动画）。
@@ -114,7 +133,7 @@ export interface MobileComposerInputRowProps {
   frameOutside?: boolean;
   /** Scroll attachments/text independently; the toolbar remains outside this viewport. */
   bodyScrollGesture?: NativeGesture;
-  bodyScrollRef?: Ref<ScrollView>;
+  bodyScrollRef?: Ref<ScrollViewInstance>;
   bodyScrollEnabled?: boolean;
   bodyScrollTestID?: string;
   caretHidden?: boolean;
@@ -134,11 +153,13 @@ export interface MobileComposerInputRowProps {
   floatingVoiceButton?: (style: StyleProp<ViewStyle>) => ReactNode;
   floatingVoiceButtonStyle?: StyleProp<ViewStyle>;
   /**
-   * 输入区（inputFrame）的显式高度：拖拽跟手时传 Animated 值、manual 定高时传数值，
+   * 输入区（inputFrame）的显式高度：manual 定高时传数值；拖拽跟手样式走 inputFrameAnimatedStyle，
    * null / undefined 走内容自动增长（现状行为）。
    */
-  inputFrameHeight?: number | Animated.Value | null;
-  inputFrameAnimatedStyle?: ReturnType<typeof useAnimatedStyle>;
+  inputFrameHeight?: number | null;
+  inputFrameAnimatedStyle?: ReturnType<typeof useAnimatedStyle<ViewStyle>>;
+  /** 文字区（inputFrame）的 UI 线程测量句柄：按在卡片上拖动调高时据此区分文字区与留白。 */
+  inputFrameRef?: AnimatedRef<ViewInstance>;
   /**
    * 输入区（inputFrame）的最小高度。给语音听写用：听写期间「点输入区停止听写」的命中层
    * 盖在 inputFrame 上，而单行听写时 inputFrame 只有 28pt，不满足触控目标 44pt；
@@ -155,6 +176,7 @@ export interface MobileComposerInputRowProps {
   maxHeight?: number;
   multiline?: boolean;
   multilineShape?: boolean;
+  onScroll?: TextInputProps['onScroll'];
   onBlur?: TextInputProps['onBlur'];
   onChangeText: (value: string) => void;
   onKeyPress?: TextInputProps['onKeyPress'];
@@ -212,11 +234,13 @@ export function MobileComposerInputRow({
   entryTransitionId,
   onEntryTransitionComplete,
   collapsedHeight,
+  collapsedOverflowText,
   onCollapsedPress,
   expandToken,
   accessibilityHint,
   accessibilityLabel,
   accessoryAbove,
+  onAccessoryAboveHeightChange,
   autoFocus,
   cardActive,
   frameOutside,
@@ -233,6 +257,7 @@ export function MobileComposerInputRow({
   floatingVoiceButtonStyle,
   inputFrameHeight,
   inputFrameAnimatedStyle,
+  inputFrameRef,
   inputFrameMinHeight,
   inputElement,
   inputOverlay,
@@ -243,6 +268,7 @@ export function MobileComposerInputRow({
   maxHeight = MOBILE_COMPOSER_INPUT_MAX_HEIGHT,
   multiline = true,
   multilineShape,
+  onScroll,
   onBlur,
   onChangeText,
   onKeyPress,
@@ -272,6 +298,76 @@ export function MobileComposerInputRow({
   // 但 mode/manual 与多行草稿判定仍会让 multilineShape 为 true;若据此关掉几何居中,
   // 收起态文字会继续走 iOS 6/0 光学偏移,对不齐新增的 34pt +。
   const geometricSingleLine = !cardLayout;
+  // The collapsed viewport is one line, but a multiline native input wraps its
+  // placeholder. Draw an ellipsized hint without changing/remounting the editor.
+  const collapsedPlaceholder = geometricSingleLine && inputElement == null && value.length === 0 && !!placeholder;
+  const collapsedPreview = geometricSingleLine && inputElement == null && value.length > 0 && !!collapsedOverflowText;
+  // The row's own opaque surface, from the same source as the row: its base colour, or the caller's rowStyle
+  // override (which must then be opaque too). A native glass frame (iOS 26+; never on Android) leaves the row
+  // transparent, so there is none. Only resolved while the preview shows.
+  const rowSurface = !collapsedPreview || nativeComposerFrameAvailable
+    ? null
+    : (StyleSheet.flatten(rowStyle)?.backgroundColor ?? styles.row.backgroundColor);
+  const rawTextInputRef = useRef<{ focus?(): void; blur?(): void } | null>(null);
+  const getRawTextInputTarget = () =>
+    rawTextInputRef.current
+    ?? (inputRef as { current?: { focus?(): void; blur?(): void } | null } | undefined)?.current;
+  const onBlurRef = useRef(onBlur);
+  onBlurRef.current = onBlur;
+  const wrapTextInputRef = Platform.OS === 'ios' && inputElement == null;
+  const keyboardRecovery = useIosKeyboardFocusRecovery({
+    enabled: wrapTextInputRef,
+    editable: editable !== false,
+    blur: () => {
+      getRawTextInputTarget()?.blur?.();
+    },
+    focus: () => {
+      getRawTextInputTarget()?.focus?.();
+    },
+    onBlurFallback: () => onBlurRef.current?.({} as never),
+    keyboard: rnKeyboard,
+  });
+  const keyboardRecoveryRef = useRef(keyboardRecovery);
+  keyboardRecoveryRef.current = keyboardRecovery;
+  const setTextInputRef = useCallback((node: ({ focus?(): void; blur?(): void } & object) | null) => {
+    rawTextInputRef.current = node;
+    const exposedNode = node && wrapTextInputRef && typeof Proxy === 'function'
+      ? new Proxy(node, {
+          get(target, prop) {
+            if (prop === 'focus') {
+              return () => {
+                if (!keyboardRecoveryRef.current.recoverIfNeeded()) {
+                  target.focus?.();
+                }
+              };
+            }
+            if (prop === 'blur') {
+              return () => {
+                keyboardRecoveryRef.current.reset();
+                target.blur?.();
+              };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        })
+      : node;
+    if (typeof inputRef === 'function') {
+      (inputRef as (instance: unknown) => void)(exposedNode);
+    } else if (inputRef && typeof inputRef === 'object' && 'current' in inputRef) {
+      (inputRef as MutableRefObject<unknown>).current = exposedNode;
+    }
+  }, [inputRef, wrapTextInputRef]);
+  const focusInputKeepingSelection = () => {
+    if (editable === false) return;
+    if (inputElement == null) {
+      if (!keyboardRecoveryRef.current.recoverIfNeeded()) {
+        getRawTextInputTarget()?.focus?.();
+      }
+      return;
+    }
+    (inputRef as { current?: { focus?(): void } | null } | undefined)?.current?.focus?.();
+  };
   // iOS composer dock pill: every end control sits concentric with the pill,
   // i.e. its visible circle is as far from the pill edge as from the top and
   // bottom. The leading attachment keeps its 44pt hit area (its visible 34pt
@@ -299,24 +395,49 @@ export function MobileComposerInputRow({
       onPasteImagesLoadFailed?.();
     }
   }, [onPasteImages, onPasteImagesLoading, onPasteImagesLoadFailed]);
+  const bodyScrollNodeRef = useRef<ScrollViewInstance | null>(null);
+  const setBodyScrollRef = useCallback((node: ScrollViewInstance | null) => {
+    bodyScrollNodeRef.current = node;
+    if (typeof bodyScrollRef === 'function') bodyScrollRef(node);
+    else if (bodyScrollRef) (bodyScrollRef as MutableRefObject<ScrollViewInstance | null>).current = node;
+  }, [bodyScrollRef]);
+  // 输入区上限已扣除附件高度,正常不会溢出;极端情况(附件多行、屏幕很矮)仍溢出时贴底,
+  // 保证正在输入的文字不被裁掉。
+  const pinBodyScrollToEnd = useCallback(() => {
+    if (cardLayout) bodyScrollNodeRef.current?.scrollToEnd({ animated: false });
+  }, [cardLayout]);
+  const showAccessoryAbove = cardLayout && !!accessoryAbove;
+  useEffect(() => {
+    if (!showAccessoryAbove) onAccessoryAboveHeightChange?.(0);
+  }, [showAccessoryAbove, onAccessoryAboveHeightChange]);
   const textInputElement = (
     <TextInput
-      ref={inputRef as never}
+      ref={setTextInputRef as never}
       accessibilityLabel={accessibilityLabel}
-      accessibilityHint={accessibilityHint}
+      accessibilityHint={accessibilityHint ?? (collapsedPlaceholder ? placeholder : undefined)}
       autoFocus={autoFocus}
       caretHidden={caretHidden}
       cursorColor={cursorColor}
       editable={editable}
       multiline={multiline}
-      onBlur={onBlur}
+      onScroll={onScroll}
+      onBlur={(event) => {
+        if (keyboardRecovery.onBlur()) return;
+        onBlur?.(event);
+      }}
       onChangeText={onChangeText}
       onSelectionChange={onSelectionChange}
       onKeyPress={onKeyPress}
       onContentSizeChange={onContentSizeChange}
-      onFocus={onFocus}
+      onFocus={(event) => {
+        keyboardRecovery.onFocus();
+        onFocus?.(event);
+      }}
       onPressIn={onPressIn}
-      placeholder={placeholder}
+      onTouchCancel={keyboardRecovery.onTouchCancel}
+      onTouchEnd={keyboardRecovery.onTouchEnd}
+      onTouchStart={keyboardRecovery.onTouchStart}
+      placeholder={collapsedPlaceholder ? '' : placeholder}
       placeholderTextColor={placeholderTextColor}
       scrollEnabled={scrollEnabled}
       selection={selection}
@@ -326,14 +447,44 @@ export function MobileComposerInputRow({
         geometricSingleLine && styles.inputGeometricSingleLine,
         { maxHeight },
         inputStyle,
+        // Only without an opaque row surface to cover it: the native text stays laid out, its glyphs hidden.
+        collapsedPreview && rowSurface == null && styles.inputUnderPreview,
       ]}
       testID={inputTestID}
       value={value}
     />
   );
+  const inputContent = (
+    <>
+      {inputElement ?? (onPasteImages && !isExpoGo ? (
+        <TextInputWrapper onPaste={handleNativePaste} style={styles.pasteWrapper}>
+          {textInputElement}
+        </TextInputWrapper>
+      ) : textInputElement)}
+      {collapsedPlaceholder ? <Text
+        accessible={false} importantForAccessibility="no-hide-descendants" pointerEvents="none"
+        numberOfLines={1} ellipsizeMode="tail"
+        style={[styles.input, styles.inputGeometricSingleLine, inputStyle, StyleSheet.absoluteFill, { color: placeholderTextColor }]}
+      >{placeholder}</Text> : null}
+      {collapsedPreview ? <Text
+        accessible={false} importantForAccessibility="no-hide-descendants" pointerEvents="none"
+        numberOfLines={1} ellipsizeMode="tail"
+        // On the row's opaque surface the preview covers everything the native input draws there (glyphs,
+        // emoji, spell-check and link decorations, autofill highlight, scroll bar), while the input itself
+        // stays visible to screen readers and focusable. It is gone once the row opens.
+        style={[styles.input, styles.inputGeometricSingleLine, inputStyle, StyleSheet.absoluteFill,
+          rowSurface != null && { backgroundColor: rowSurface }]}
+        testID={`${inputTestID}.collapsedPreview`}
+      >{collapsedOverflowText}</Text> : null}
+    </>
+  );
   const inputBody = (
     <>
-      {cardLayout && accessoryAbove ? <ComposerFoldingSection progress={collapseProgress}>{accessoryAbove}</ComposerFoldingSection> : null}
+      {showAccessoryAbove ? (
+        <ComposerFoldingSection onNaturalHeight={onAccessoryAboveHeightChange} progress={collapseProgress}>
+          {accessoryAbove}
+        </ComposerFoldingSection>
+      ) : null}
       <View
         style={[
           styles.mainRow,
@@ -344,25 +495,38 @@ export function MobileComposerInputRow({
       >
         {cardLayout ? null : leading}
         <Reanimated.View
+          ref={inputFrameRef}
+          collapsable={false}
           style={[
             styles.inputFrame,
             // 收起单行与 34pt + 并排：输入盒在行内居中。
             geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine,
             inputFrameMinHeight != null && { minHeight: inputFrameMinHeight },
+            // Under an opaque preview the frame clips to a capsule, so the cover stays clear of the pill's rounded
+            // ends and border even with no leading control beside it. A glass frame has no cover and is left as is.
+            rowSurface != null && styles.inputFramePreviewClip,
             resolvedInputFrameHeight != null && { height: resolvedInputFrameHeight },
             inputFrameAnimatedStyle,
           ]}
         >
-          {inputElement ?? (onPasteImages && !isExpoGo ? (
-            <TextInputWrapper onPaste={handleNativePaste} style={styles.pasteWrapper}>
-              {textInputElement}
-            </TextInputWrapper>
-          ) : textInputElement)}
+          {Platform.OS === 'android' ? (
+            // Android clips each child of the capsule frame separately on its anti-aliased edge, so the native
+            // input would still blend into the edge pixels under the cover. While the opaque cover shows, input and
+            // cover are drawn into one offscreen layer first and the frame clips that single image instead.
+            // Never flattened, so the native input keeps its parent when the layer turns on or off.
+            <View collapsable={false} renderToHardwareTextureAndroid={rowSurface != null}
+              style={[styles.inputLayer, geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine]}>
+              {inputContent}
+            </View>
+          ) : inputContent}
           {inputOverlay}
-          {!cardLayout && onCollapsedPress ? (
-            // VoiceOver still reaches the input itself and focuses it directly.
-            <Pressable accessible={false} importantForAccessibility="no-hide-descendants"
-              onPress={onCollapsedPress} style={StyleSheet.absoluteFill} testID={testID ? `${testID}.collapsedOpen` : undefined} />
+          {!cardLayout && (onCollapsedPress || collapsedPreview) ? (
+            // Screen readers skip this layer and reach the input itself (it only hides its glyphs, never its view),
+            // which they focus directly. Keyboard focus skips it too. Over a preview the first tap only opens the
+            // input; the hidden native text would otherwise take the tap at an unseen spot. Without the pill entry
+            // (Android, Reduce Motion) it focuses the input directly, keeping its selection.
+            <Pressable accessible={false} importantForAccessibility="no-hide-descendants" focusable={false}
+              onPress={onCollapsedPress ?? focusInputKeepingSelection} style={StyleSheet.absoluteFill} testID={testID ? `${testID}.collapsedOpen` : undefined} />
           ) : null}
         </Reanimated.View>
         {cardLayout ? null : trailing}
@@ -398,7 +562,9 @@ export function MobileComposerInputRow({
       {bodyScrollGesture ? (
         <GestureDetector gesture={bodyScrollGesture}>
           <ScrollView
-            ref={bodyScrollRef}
+            ref={setBodyScrollRef}
+            onContentSizeChange={pinBodyScrollToEnd}
+            onLayout={pinBodyScrollToEnd}
             style={[styles.bodyScroll, geometricSingleLine && styles.bodyScrollCollapsed]}
             contentContainerStyle={[styles.bodyScrollContent, geometricSingleLine && styles.bodyScrollCollapsed]}
             keyboardShouldPersistTaps="handled"
@@ -495,11 +661,15 @@ export interface ComposerResizeGrabberProps {
   /** 不可见时淡出且不响应触摸，布局位置保持不变（避免出现/消失跳变）。 */
   visible: boolean;
   /** 「聊天记录拖进输入框」在 UI 线程测量顶边位置用（composerPullThrough）。 */
-  measureRef?: AnimatedRef<View>;
+  measureRef?: AnimatedRef<ViewInstance>;
   testID?: string;
 }
 
-function ComposerFoldingSection({ progress, children }: { progress?: SharedValue<number>; children: ReactNode }) {
+function ComposerFoldingSection({ progress, onNaturalHeight, children }: {
+  progress?: SharedValue<number>;
+  onNaturalHeight?: (height: number) => void;
+  children: ReactNode;
+}) {
   const measuredHeight = useSharedValue(0);
   const style = useAnimatedStyle(() => {
     const amount = progress?.value ?? 0;
@@ -514,8 +684,11 @@ function ComposerFoldingSection({ progress, children }: { progress?: SharedValue
     <View style={{ flexShrink: 0 }} onLayout={event => {
       // Never feed an animated/constrained measurement back into its own height.
       // Keep the natural expanded size until the gesture has fully reversed.
-      if ((progress?.value ?? 0) === 0) {
+      // Dragging the collapsed pill open mounts this folded: take the first
+      // (unconstrained inner) measurement so the toolbar can unfold with the finger.
+      if ((progress?.value ?? 0) === 0 || measuredHeight.value === 0) {
         measuredHeight.value = event.nativeEvent.layout.height;
+        onNaturalHeight?.(event.nativeEvent.layout.height);
       }
     }}>
       {children}
@@ -588,7 +761,7 @@ export function ComposerResizeGrabber({ onAdjust, panHandlers, gesture, visible,
 const VOICE_WAVE_HALF_CYCLE_MS = 550;
 const VOICE_WAVE_STAGGER_MS = 180;
 
-export function VoiceMicWaveCaret({ color, testID, viewRef }: { color: string; testID?: string; viewRef?: Ref<View> }) {
+export function VoiceMicWaveCaret({ color, testID, viewRef }: { color: string; testID?: string; viewRef?: Ref<ViewInstance> }) {
   const styles = useThemedStyles(makeMobileComposerInputRowStyles);
   const bar1 = useRef(new Animated.Value(0)).current;
   const bar2 = useRef(new Animated.Value(0)).current;
@@ -740,6 +913,15 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     minWidth: 0,
     position: 'relative',
   },
+  inputFramePreviewClip: { borderRadius: radius.pill, overflow: 'hidden' as const },
+  // Android only: fills the frame exactly like its children did, so wrapping them changes no layout.
+  inputLayer: {
+    alignSelf: 'stretch',
+    flex: 1,
+    flexDirection: 'row',
+    minWidth: 0,
+    position: 'relative',
+  },
   inputFrameSingleLine: {
     alignItems: 'center',
   },
@@ -802,6 +984,10 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     paddingTop: COMPOSER_TEXT_PADDING_TOP,
     textAlignVertical: 'top',
   },
+  // Glass frame only (iOS): no opaque surface to cover with, so the native glyphs are hidden instead; the input
+  // stays laid out, tappable and the screen reader's node. Not view opacity: below 0.01 iOS stops taps, and
+  // Android's alpha 0 marks the node invisible to TalkBack.
+  inputUnderPreview: { color: 'transparent' },
   inputGeometricSingleLine: {
     paddingBottom: COMPOSER_TEXT_GEOMETRIC_PADDING_BOTTOM,
     paddingTop: COMPOSER_TEXT_GEOMETRIC_PADDING_TOP,

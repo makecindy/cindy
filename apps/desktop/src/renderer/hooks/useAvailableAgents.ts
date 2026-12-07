@@ -14,6 +14,8 @@
  * "未加载" 当作 "先别隐藏任何入口"(避免异步 fetch 期间误隐藏合法 agent)。
  */
 import { useEffect, useState } from 'react';
+import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
+import { CONTROLLED_MODEL_CATALOG_CHANGED, parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
@@ -78,7 +80,7 @@ async function fetchAvailableAgents(deviceId?: string | null): Promise<RuntimeAg
   if (deviceId) {
     const dl = getDeviceLink();
     if (!dl) throw new Error('device-link IPC not available');
-    const raw = await dl.invoke(deviceId, 'maker:list-available-agents', []);
+    const raw = await invokeModelCatalog(dl, deviceId, 'maker:list-available-agents', []);
     return Array.isArray(raw) ? (raw.filter((v): v is RuntimeAgentKind =>
       v === 'claude-code' || v === 'codex' || v === 'pi') as RuntimeAgentKind[]) : [];
   }
@@ -145,6 +147,12 @@ function remoteRosterKeys(): Set<string> {
 }
 
 function notifyRosterChanged(deviceId?: string): void {
+  if (deviceId && !parseModelCatalogKey(deviceId)) {
+    for (const key of remoteRosterKeys()) {
+      const route = parseModelCatalogKey(key);
+      if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) notifyRosterChanged(key);
+    }
+  }
   // Presence includes controller-only phones. Query only devices whose agent
   // roster has actually been used; probing phones can reject the reverse link
   // and interrupt their incoming remote-control connection.
@@ -154,6 +162,13 @@ function notifyRosterChanged(deviceId?: string): void {
   if (deviceId) refreshRemoteCapabilitiesOnce(deviceId);
   else refreshLocalCapabilitiesOnce();
   for (const listener of rosterListeners.get(key) ?? []) listener();
+}
+
+/** Refresh only rosters routed through this task host, including locally owned sources. */
+export function refreshControlledAvailableAgents(taskDeviceId: string): void {
+  for (const key of remoteRosterKeys()) {
+    if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId) notifyRosterChanged(key);
+  }
 }
 
 function ensureRosterSource(key: string): void {
@@ -170,7 +185,7 @@ function ensureRosterSource(key: string): void {
   if (!dl) return;
   remoteRosterSourceInstalled = true;
   dl.onRemotePush?.((push) => {
-    if (push.channel === 'maker:agents:changed') notifyRosterChanged(push.deviceId);
+    if (push.channel === 'maker:agents:changed' || push.channel === CONTROLLED_MODEL_CATALOG_CHANGED) notifyRosterChanged(push.deviceId);
   });
   dl.onPresenceChanged?.((snapshot) => {
     const wasOnline = deviceOnline.get(snapshot.deviceId);
@@ -223,26 +238,33 @@ function loadAvailableAgents(deviceId?: string | null): Promise<ReadonlySet<Make
   return promise;
 }
 
+const EMPTY_VENDORS: ReadonlySet<MakerVendor> = new Set();
+
 export interface UseAvailableAgentsResult {
   /** runtime 已注册的 vendor 集合(cc/codex/pi);loaded=false 时为空。 */
   availableVendors: ReadonlySet<MakerVendor>;
   /** 首次结果是否已返回。未加载完成时消费方不应据此隐藏任何入口。 */
   loaded: boolean;
+  /** 当前查询是否仍在进行；查询失败后为 false，loaded 仍可为 false。 */
+  loading: boolean;
 }
 
 /**
  * @param deviceId 省略/undefined = 本机;传值 = 该被控端(device-link)。
+ * @param enabled false = 暂停该消费者的读取/订阅，不回退到本机或其他设备。
  */
-export function useAvailableAgents(deviceId?: string | null): UseAvailableAgentsResult {
-  const cached = agentsCache.get(cacheKeyOf(deviceId));
+export function useAvailableAgents(deviceId?: string | null, enabled = true): UseAvailableAgentsResult {
+  const cached = enabled ? agentsCache.get(cacheKeyOf(deviceId)) : undefined;
   // 初值取缓存:同一 deviceId 已经查过时,新实例挂载即出值,不再走一遍「空集合 → loaded」
   // 的闪帧。useState 的 lazy 初值只在首次 render 取一次,后续由下面的 effect 维护。
   const [availableVendors, setAvailableVendors] = useState<ReadonlySet<MakerVendor>>(
     () => cached?.vendors ?? new Set(),
   );
   const [loaded, setLoaded] = useState(() => cached !== undefined);
+  const [loading, setLoading] = useState(() => enabled && cached === undefined);
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     const hit = agentsCache.get(cacheKeyOf(deviceId));
     setAvailableVendors(hit?.vendors ?? new Set());
@@ -250,6 +272,7 @@ export function useAvailableAgents(deviceId?: string | null): UseAvailableAgents
     const key = cacheKeyOf(deviceId);
     const run = (): void => {
       const requestGeneration = currentAgentsCacheGeneration(key);
+      setLoading(true);
       loadAvailableAgents(deviceId)
         .then((vendors) => {
           if (cancelled || currentAgentsCacheGeneration(key) !== requestGeneration) return;
@@ -263,6 +286,10 @@ export function useAvailableAgents(deviceId?: string | null): UseAvailableAgents
           log.warn('listAvailableAgents failed; not gating agent entries this cycle', {
             error: err instanceof Error ? err.message : String(err),
           });
+        })
+        .finally(() => {
+          if (cancelled || currentAgentsCacheGeneration(key) !== requestGeneration) return;
+          setLoading(false);
         });
     };
     run();
@@ -287,9 +314,9 @@ export function useAvailableAgents(deviceId?: string | null): UseAvailableAgents
       window.removeEventListener('focus', onFocus);
       offRosterChanged();
     };
-  }, [deviceId]);
+  }, [deviceId, enabled]);
 
-  return { availableVendors, loaded };
+  return enabled ? { availableVendors, loaded, loading } : { availableVendors: EMPTY_VENDORS, loaded: false, loading: false };
 }
 
 /** 测试用 —— 清进程内缓存与在途请求(其它代码不应调用)。 */
@@ -307,8 +334,8 @@ export function __resetAvailableAgentsCacheForTest(): void {
 }
 
 /** Model pickers keep the current Harness visible while excluding unregistered runtimes. */
-export function useModelPickerAgents(current: RuntimeAgentKind, deviceId?: string | null): readonly RuntimeAgentKind[] | undefined {
-  const { availableVendors, loaded } = useAvailableAgents(deviceId);
+export function useModelPickerAgents(current: RuntimeAgentKind, deviceId?: string | null, enabled = true): readonly RuntimeAgentKind[] | undefined {
+  const { availableVendors, loaded } = useAvailableAgents(deviceId, enabled);
   if (!loaded) return undefined;
   return (['claude-code', 'codex', 'pi'] as const).filter(
     (agent) => agent === current || availableVendors.has(toVendor(agent)),

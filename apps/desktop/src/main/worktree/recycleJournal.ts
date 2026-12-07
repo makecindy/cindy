@@ -3,7 +3,7 @@ import { watch } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import { app } from 'electron';
+import { getUserDataDir, getAppDataDir } from '../userDataPath.js';
 
 import { physicalWorktreeKey, worktreeResourceId } from './resourceLock';
 import type { WorktreeRecyclePolicy } from './recyclePolicy';
@@ -11,6 +11,9 @@ import type { WorktreeMeta } from './types';
 import type { WorktreeRecoveryArchive } from './recoveryArchive';
 import { createLogger } from '../logger';
 import { notifyWorktreeRecycleRecordChanged } from './recycleEvents';
+import { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
+
+export { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
 
 const log = createLogger('worktreeRecycleJournal');
 
@@ -28,15 +31,67 @@ export interface WorktreeRecycleRecord {
   retryPolicy?: WorktreeRecyclePolicy;
   /** null is a durable marker that recovery has reserved a previously absent directory. */
   directoryIdentity?: string | null;
+  /** Release only this verified snapshot after removal succeeds. */
+  discardRecovery?: true;
+  /**
+   * Frozen unmerged-index baseline when the user explicitly opted to discard uncommitted
+   * changes in a conflicted worktree. Never treated as restorable recovery evidence.
+   */
+  discardUnmerged?: { head: string; headRef?: string | null; indexHash: string; tree: string };
+  /** Keeps a failed Git ref deletion eligible for the startup sweep, without exposing recovery. */
+  discardedSnapshot?: Pick<NonNullable<WorktreeRecycleRecord['snapshot']>, 'ref' | 'commit'>;
   /** `untracked` marks a tree that also holds new non-ignored files; older snapshots relied on `archive`. */
-  snapshot?: { head: string; headRef?: string | null; tree: string; indexTree: string; commit: string; ref: string; indexHash: string; untracked?: true };
+  snapshot?: {
+    head: string;
+    headRef?: string | null;
+    tree: string;
+    indexTree: string;
+    conflictTree?: string;
+    commit: string;
+    ref: string;
+    indexHash: string;
+    untracked?: true;
+  };
   restoredGeneration?: string;
   /** Temporary checkout used to repair a partially removed worktree. */
   restoreCheckoutPath?: string;
+  /** Fresh Multibox snapshot checkout still needs its original HEAD/index reattached. */
+  multiboxRestore?: true;
   /** Written only by older clients; still honoured when restoring their records. */
   archive?: WorktreeRecoveryArchive;
   /** The one fresh retry budget for a request an older client paused over its archive. */
   legacyArchiveRetry?: true;
+  /**
+   * The one fresh retry budget for a request paused before its snapshot, when Git listings of a
+   * very large repository (~1M files) still exceeded the default output ceiling.
+   */
+  largeListingRetry?: true;
+  /**
+   * The one fresh retry budget for a request paused as `directory-replaced` after a volume
+   * remount/reboot changed only `stat.dev` while inode and birthtime still identify the directory.
+   */
+  deviceIdDriftRetry?: true;
+  /**
+   * The one fresh retry budget for a pre-snapshot `recycle-failed` pause in a sparse-checkout
+   * repository or a repository declaring Git submodules (uninitialized submodules now recycle;
+   * initialized ones reclassify cleanly as `submodule-unsupported`).
+   */
+  sparseOrSubmoduleRetry?: true;
+  /**
+   * The one fresh retry budget for a removing request paused by `ENOTEMPTY` when an older client
+   * ran fallback `fs.rm` through Electron's ASAR-patched `node:fs/promises`.
+   */
+  asarRmRetry?: true;
+  /**
+   * The one fresh retry budget for a historical `unmerged-conflict` pause created before
+   * recovery snapshots preserved unresolved merge/rebase/cherry-pick conflict state natively.
+   */
+  conflictSnapshotRetry?: true;
+  /**
+   * The one fresh retry budget for a pause created before recycling finished directories that a
+   * temporary-folder purge had emptied down to bare folders (the missing `.git` paused them).
+   */
+  emptiedTreeRetry?: true;
   /** When deletion was first allowed to start; files written since stop a resumed removal. */
   removingSince?: number;
   /** Ignored and nested paths a snapshot left out, captured when removal began. */
@@ -44,11 +99,11 @@ export interface WorktreeRecycleRecord {
 }
 
 export function recycleJournalRoot(): string {
-  return path.join(app.getPath('userData'), 'worktree-recycle');
+  return path.join(getUserDataDir(), 'worktree-recycle');
 }
 
 function sharedJournalLocationsRoot(): string {
-  return path.join(app.getPath('appData'), 'Cindy', 'shared-worktree-recycle-journals');
+  return path.join(getAppDataDir(), 'Cindy', 'shared-worktree-recycle-journals');
 }
 
 /** Keep publishing locators for older clients that may still borrow across profiles. */
@@ -59,12 +114,28 @@ async function publishJournalLocation(root: string): Promise<void> {
   await writeRecordFile(path.join(directory, `${id}.json`), { version: 1, root });
 }
 
-export function worktreeGeneration(meta: WorktreeMeta): string {
-  return meta.generation ?? `${meta.sessionId}:${meta.createdAt}`;
+function isGitObjectId(value: unknown): value is string {
+  return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
+}
+
+function hasRestoredHeadPin(record: WorktreeRecycleRecord): boolean {
+  const { discardedSnapshot, snapshot } = record;
+  if (!discardedSnapshot || !snapshot || !isGitObjectId(snapshot.head)
+    || !isGitObjectId(discardedSnapshot.commit) || discardedSnapshot.commit.length !== snapshot.head.length
+    || typeof discardedSnapshot.ref !== 'string') return false;
+  const prefix = `refs/cindy/worktree-recovery/${record.id}/`;
+  return discardedSnapshot.ref.startsWith(prefix)
+    && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(discardedSnapshot.ref.slice(prefix.length))
+    && snapshot.ref === `${discardedSnapshot.ref}-head` && snapshot.commit === snapshot.head;
 }
 
 function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
-  const record = JSON.parse(raw) as WorktreeRecycleRecord;
+  let record: WorktreeRecycleRecord;
+  try {
+    record = JSON.parse(raw) as WorktreeRecycleRecord;
+  } catch {
+    throw new InvalidRecycleRecordError();
+  }
   if (!record || record.version !== 1 || record.id !== id || !record.meta
     || typeof record.generation !== 'string' || !record.generation
     || typeof record.meta.sessionId !== 'string' || !record.meta.sessionId
@@ -72,6 +143,30 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || typeof record.meta.baseRepo !== 'string' || !path.isAbsolute(record.meta.baseRepo)
     || (record.restoreCheckoutPath !== undefined
       && (typeof record.restoreCheckoutPath !== 'string' || !path.isAbsolute(record.restoreCheckoutPath)))
+    || (record.discardRecovery !== undefined && record.discardRecovery !== true)
+    || (record.discardUnmerged !== undefined && (
+      !record.discardUnmerged
+      || typeof record.discardUnmerged.head !== 'string' || !record.discardUnmerged.head
+      || (record.discardUnmerged.headRef !== undefined && record.discardUnmerged.headRef !== null
+        && (typeof record.discardUnmerged.headRef !== 'string' || !record.discardUnmerged.headRef.startsWith('refs/heads/')))
+      || typeof record.discardUnmerged.indexHash !== 'string' || !record.discardUnmerged.indexHash
+      || typeof record.discardUnmerged.tree !== 'string' || !record.discardUnmerged.tree))
+    || (record.deviceIdDriftRetry !== undefined && record.deviceIdDriftRetry !== true)
+    || (record.sparseOrSubmoduleRetry !== undefined && record.sparseOrSubmoduleRetry !== true)
+    || (record.asarRmRetry !== undefined && record.asarRmRetry !== true)
+    || (record.conflictSnapshotRetry !== undefined && record.conflictSnapshotRetry !== true)
+    || (record.emptiedTreeRetry !== undefined && record.emptiedTreeRetry !== true)
+    || (record.snapshot?.conflictTree !== undefined
+      && !isGitObjectId(record.snapshot.conflictTree))
+    || (record.discardedSnapshot !== undefined && (
+      // Restore carries the old ref forward for deferred cleanup alongside the recoverable HEAD pin.
+      !record.discardedSnapshot || (record.phase !== 'removed' && !(
+        (record.phase === 'restoring' || record.phase === 'restored')
+        && typeof record.restoredGeneration === 'string' && record.restoredGeneration.length > 0
+        && hasRestoredHeadPin(record)))
+      || typeof record.discardedSnapshot.ref !== 'string'
+      || typeof record.discardedSnapshot.commit !== 'string'))
+    || (record.multiboxRestore !== undefined && record.multiboxRestore !== true)
     || typeof record.requestedAt !== 'string' || !Number.isFinite(Date.parse(record.requestedAt))
     || !Number.isInteger(record.attempts) || record.attempts < 0
     || (record.retryPolicy !== undefined && (!record.retryPolicy
@@ -80,25 +175,46 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
       || !Number.isFinite(record.retryPolicy.failedWorkMs) || record.retryPolicy.failedWorkMs < 0))
     || !Number.isFinite(record.nextAttemptAt)
     || !['pending', 'snapshotted', 'removing', 'removed', 'restoring', 'restored'].includes(record.phase)) {
-    throw new Error('invalid worktree recycle record');
+    const phase = (record as { phase?: unknown } | null)?.phase;
+    throw new InvalidRecycleRecordError(typeof phase === 'string' ? phase : undefined);
   }
   return record;
 }
 
+export async function readRecycleRecordById(id: string): Promise<WorktreeRecycleRecord | null> {
+  if (!/^[a-f0-9]{64}$/.test(id)) return null;
+  try {
+    return parseRecord(await fs.readFile(path.join(recycleJournalRoot(), `${id}.json`), 'utf8'), id);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 export async function readRecycleRecord(value: string, sessionId?: string): Promise<WorktreeRecycleRecord | null> {
   const id = worktreeResourceId(await physicalWorktreeKey(value));
+  return readRecycleRecordFrom(id, sessionId, {
+    read: name => fs.readFile(path.join(recycleJournalRoot(), name), 'utf8'),
+    history: () => fs.readdir(path.join(recycleJournalRoot(), 'history')),
+  });
+}
+
+export async function readRecycleRecordFrom(
+  id: string,
+  sessionId: string | undefined,
+  reads: { read(name: string): Promise<string>; history(): Promise<string[]> },
+): Promise<WorktreeRecycleRecord | null> {
   try {
-    const record = parseRecord(await fs.readFile(path.join(recycleJournalRoot(), `${id}.json`), 'utf8'), id);
+    const record = parseRecord(await reads.read(`${id}.json`), id);
     if (!sessionId || record.meta.sessionId === sessionId) return record;
-    const history = path.join(recycleJournalRoot(), 'history');
     let names: string[];
-    try { names = await fs.readdir(history); } catch (error) {
+    try { names = await reads.history(); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
     }
     const matches: WorktreeRecycleRecord[] = [];
     for (const name of names.filter((name) => name.startsWith(`${id}-`) && name.endsWith('.json'))) {
-      const candidate = parseRecord(await fs.readFile(path.join(history, name), 'utf8'), id);
+      const candidate = parseRecord(await reads.read(path.join('history', name)), id);
       if (candidate.meta.sessionId === sessionId) matches.push(candidate);
     }
     return matches.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))[0] ?? null;
@@ -115,10 +231,11 @@ export async function writeRecycleRecord(record: WorktreeRecycleRecord): Promise
   await fs.mkdir(root, { recursive: true });
   // Must be discoverable before committing an intent that permits destructive I/O.
   await publishJournalLocation(root);
-  if (record.snapshot && record.phase === 'removed') {
+  const removedSnapshot = record.snapshot ?? record.discardedSnapshot;
+  if (removedSnapshot && record.phase === 'removed') {
     const history = path.join(root, 'history');
     await fs.mkdir(history, { recursive: true });
-    const key = createHash('sha256').update(`${record.generation}:${record.requestedAt}:${record.snapshot.commit}`).digest('hex');
+    const key = createHash('sha256').update(`${record.generation}:${record.requestedAt}:${removedSnapshot.commit}`).digest('hex');
     await writeRecordFile(path.join(history, `${record.id}-${key}.json`), record);
   }
   await writeRecordFile(path.join(root, `${record.id}.json`), record);
@@ -165,6 +282,35 @@ export async function newRecycleRecord(meta: WorktreeMeta): Promise<WorktreeRecy
 const archiveNamePattern = /^[a-f0-9-]+\.tar\.gz\.enc$/;
 /** Older clients may still be writing an archive in a shared profile; their writes finish well within this. */
 const ORPHAN_ARCHIVE_MIN_AGE_MS = 2 * 60 * 60_000;
+
+export async function listPresentRecoveryArchives(): Promise<ReadonlySet<string>> {
+  let names: string[];
+  try {
+    names = await fs.readdir(recycleJournalRoot());
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Set();
+    throw error;
+  }
+  return new Set(names.filter((name) => archiveNamePattern.test(name)));
+}
+
+/**
+ * Delete a named legacy recovery archive once startup reconciliation proves every referencing
+ * record was restored or belongs exclusively to deleted tasks across all known databases.
+ */
+export async function removeObsoleteRecoveryArchive(fileName: string): Promise<boolean> {
+  if (!archiveNamePattern.test(fileName)) return false;
+  const target = path.join(recycleJournalRoot(), fileName);
+  try {
+    const stat = await fs.lstat(target);
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    await fs.rm(target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
 
 /**
  * Delete recovery archives no record points to. Older clients left one per interrupted attempt;

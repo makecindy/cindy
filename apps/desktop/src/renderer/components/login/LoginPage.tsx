@@ -24,7 +24,7 @@ import { setLoginEmailCaptchaGate } from '@/lib/loginCaptchaGate';
 import { flashScrollbar } from '@/lib/scrollbarAutoHide';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { CredentialStoreHelpDialog } from '@/components/auth/CredentialStoreHelpDialog';
-import { useLogin } from '@/hooks/useLogin';
+import { useLogin, type UseLoginReturn } from '@/hooks/useLogin';
 import { endLoginFirstLaunchLightGate, loginFirstLaunchLightActive } from '@/hooks/useTheme';
 import { LOGIN_HANDOFF_TIMINGS, useLoginHandoff } from '@/contexts/LoginHandoffContext';
 
@@ -62,9 +62,11 @@ import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { shouldLabelRegion } from '../../../shared/regionCode';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
 import { resolveIdentifierMethod } from '../../../shared/loginIdentifierMethod';
+import { hostStartFailureMessageKeys } from '../../../shared/hostStartFailure';
 import {
   ACCOUNT_LIST,
   DRAG_BAR_HEIGHT,
+  ERROR_TEXT,
   LOADING_RING,
   LOGIN_COLORS,
   LOGIN_DELETION_BUBBLE,
@@ -76,6 +78,7 @@ import {
 import { PANEL_FIXED_SCALE } from './loginScale';
 import { canResumePendingConsent, makeConsentStamp, type ConsentStamp } from './consentGate';
 import { getSsoOrgHistory } from '@/state/ssoOrgHistory';
+import appI18n from 'i18next';
 
 /**
  * 标题旁区域徽标的 i18n key(2026-07-27 拍板)。
@@ -125,12 +128,26 @@ export function LoginPage({
   onClose?: () => void;
 }) {
   // AddAccountLoginPage owns initialization: a second load would race its flow reset.
+  const login = useLogin({ autoLoad: intent !== 'add-account' });
+  return <LoginPageView intent={intent} onClose={onClose} login={login} />;
+}
+
+/** Shared presentation for local and cloud login. The controller owns the target;
+ * this view must never select a credential store or switch the local account. */
+export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel, captchaChallengeUrl }: {
+  intent?: 'sign-in' | 'add-account' | 'cloud-instance';
+  onClose?: () => void;
+  login: Pick<UseLoginReturn, 'isLoading' | 'errorCode' | 'retryAt' | 'loginState' | 'dispatch' | 'dispatchWithResult' | 'clearError'> & Partial<UseLoginReturn>;
+  targetLabel?: string;
+  captchaChallengeUrl?: string;
+}) {
   const {
     isLoading,
     errorCode,
     retryAt,
     loginState,
     credentialStoreUnavailable = false,
+    hostUnavailableReason = null,
     hasAccountDeletionReceipt = false,
     getAccountDeletionStatus,
     clearAccountDeletionReceipt,
@@ -138,9 +155,20 @@ export function LoginPage({
     dispatchWithResult,
     clearError,
     enterLocalMode,
-  } = useLogin({ autoLoad: intent !== 'add-account' });
+  } = login;
   const { t, i18n } = useTranslation();
   const [credentialHelpOpen, setCredentialHelpOpen] = useState(false);
+  // Client mode: the Host serving this window did not start. The window shows why and offers no local
+  // sign-in or skip sign-in (Main refuses local auth writes in client mode via S6). For recoverable
+  // Host error states (all reasons except desktop profile hold), the panel lets the user enter the
+  // delegated Host sign-in flow to recover without CLI restart (client-mode-account-switch.md §3.5).
+  const hostNotStarted = hostUnavailableReason !== null;
+  const canStartHostRecoveryLogin =
+    hostUnavailableReason !== null && hostUnavailableReason !== 'HOST_PROFILE_IN_USE_BY_DESKTOP';
+  const [hostRecoveryLoginOpen, setHostRecoveryLoginOpen] = useState(false);
+  useEffect(() => {
+    if (!canStartHostRecoveryLogin) setHostRecoveryLoginOpen(false);
+  }, [canStartHostRecoveryLogin]);
   const credentialStoreFailed =
     credentialStoreUnavailable ||
     errorCode === 'CREDENTIAL_STORE_UNAVAILABLE' ||
@@ -149,8 +177,13 @@ export function LoginPage({
     !credentialStoreFailed &&
     (errorCode === 'RATE_LIMITED' ||
       (loginState?.step === 'error' && loginState.code === 'RATE_LIMITED'));
+  const subagentBoundaryBlocked =
+    !credentialStoreFailed &&
+    !rateLimited &&
+    (errorCode === 'SUBAGENT_BOUNDARY_BLOCKED' ||
+      (loginState?.step === 'error' && loginState.code === 'SUBAGENT_BOUNDARY_BLOCKED'));
   const handoff = useLoginHandoff();
-  const isAddAccount = intent === 'add-account';
+  const isAddAccount = intent !== 'sign-in';
   const canLeaveProviderLoad =
     !loginState || loginState.step === 'error' || loginState.step === 'entry';
   const accountListRef = useRef<HTMLDivElement>(null);
@@ -198,6 +231,7 @@ export function LoginPage({
    */
   const openLocalMode = async () => {
     if (
+      hostNotStarted ||
       credentialStoreFailed ||
       (isLoading && !canLeaveProviderLoad) ||
       localModePendingRef.current ||
@@ -371,7 +405,7 @@ export function LoginPage({
   // 「跳过登录」常驻入口在面板内(identifier 视图 SKIP_ENTRY 文字链);footer 仅保留
   // 准备态、离线入口和 error 步的逃生入口，不依赖登录服务恢复。
   const showLocalModeFooter =
-    !isAddAccount && canLeaveProviderLoad && !credentialStoreFailed;
+    !isAddAccount && enterLocalMode !== null && canLeaveProviderLoad && !credentialStoreFailed && !hostNotStarted;
   // 面板底部预留恒取全流程最大值(footer 124;协议行 48 被其覆盖):step 切换时
   // 面板/品牌层零跳位(规则 7,codex 审查 P1)。browser-redirect/completed 维持 0,
   // 与迁移前 main 口径一致(该两步由品牌 overlay/跳转态接管)。
@@ -556,7 +590,7 @@ export function LoginPage({
     try {
       let baseUrl: string;
       try {
-        baseUrl = await window.electronAPI.authGetCaptchaChallengeUrl();
+        baseUrl = captchaChallengeUrl ?? await window.electronAPI.authGetCaptchaChallengeUrl();
         const target = new URL(baseUrl);
         target.searchParams.set('action', captchaRequiredActionForVerificationKind(kind));
         baseUrl = target.toString();
@@ -741,13 +775,18 @@ export function LoginPage({
         <LoginPanel testId="login-panel-identifier">
           {isAddAccount && onClose ? (
             <LoginBackButton label={t('login.back')} onClick={onClose} />
+          ) : canStartHostRecoveryLogin && hostRecoveryLoginOpen ? (
+            <LoginBackButton
+              label={t('login.back')}
+              onClick={() => setHostRecoveryLoginOpen(false)}
+            />
           ) : null}
           {/* noValidate:关掉浏览器对 type="email" 的原生约束校验气泡(英文系统提示,
               不受主题控制),改由下方本地校验渲染设计稿定义的红边+红字错误态。 */}
           <form onSubmit={submitIdentifier} noValidate>
             <LoginTitleBlock
-              title={t('login.title')}
-              subtitle={t('login.subtitle')}
+              title={targetLabel ? t('cloudSettings.onboarding.initialize') : t('login.title')}
+              subtitle={targetLabel ?? t('login.subtitle')}
               regionPill={regionPillKey ? t(regionPillKey) : undefined}
             />
             <LoginInput
@@ -789,11 +828,21 @@ export function LoginPage({
               </LoginErrorText>
             )}
           </form>
+          {loginState.canRetrySavedLogin && !isAddAccount && !identifierFormatError && !errorMessage && (
+            <LoginTextLink
+              top={ERROR_TEXT.y}
+              disabled={isLoading || localModePending}
+              onClick={reset}
+              testId="login-retry-saved-login"
+            >
+              {t('login.retry')}
+            </LoginTextLink>
+          )}
           {/* 「跳过登录」= 面板内文字按钮(新稿 705:1068 容器 680×60 @y430,取代旧游客
               圆钮;LoginSkipEntry ≠ LoginTextLink,见该组件注释):接既有 local mode
               链路,过协议门(2026-07-29 拍板)。槽位在 error_text(380..430)之下、
               与其首尾相接,两者同时可见互不重叠;error 出现不推移本入口(均 absolute)。 */}
-          {!isAddAccount ? (
+          {!isAddAccount && !hostNotStarted && enterLocalMode !== null ? (
             <LoginSkipEntry
               testId="login-skip-entry"
               disabled={isLoading || localModePending}
@@ -1073,10 +1122,44 @@ export function LoginPage({
             disabled={verificationCode.length !== 6}
             loading={isLoading}
           >
-            {isLoading ? t('login.verifying') : t('login.signIn')}
+            {isLoading ? t('login.verifying') : t('login.continue')}
           </LoginPrimaryButton>
           {errorMessage && <LoginErrorText>{errorMessage}</LoginErrorText>}
         </form>
+      </LoginPanel>
+    );
+  };
+
+  /* ── signup-confirmation:本区没有该身份的账号,先问再建(注册票据只在 main) ── */
+  const renderSignupConfirmation = () => {
+    if (loginState?.step !== 'signup-confirmation') return null;
+    const social = loginState.channel !== 'email' && loginState.channel !== 'phone';
+    const providerName = social
+      ? t(`login.social.${loginState.channel}`, { defaultValue: loginState.channel })
+      : '';
+    const subtitle = social
+      ? t('login.signup.subtitleSocial', { provider: providerName })
+      : t('login.signup.subtitle', { target: loginState.targetMasked ?? '' });
+    const createDesc =
+      loginState.channel === 'email'
+        ? t('login.signup.createDescEmail')
+        : loginState.channel === 'phone'
+          ? t('login.signup.createDescPhone')
+          : t('login.signup.createDescSocial', { provider: providerName });
+    return (
+      <LoginPanel testId="login-panel-signup-confirmation">
+        <LoginBackButton disabled={isLoading} label={t('login.back')} onClick={reset} />
+        <LoginTitleBlock title={t('login.signup.title')} subtitle={subtitle} />
+        <LoginMethodRow
+          testId="login-signup-create"
+          icon="person-add"
+          top={158}
+          disabled={isLoading}
+          title={t('login.signup.create')}
+          subtitle={createDesc}
+          onClick={() => void dispatch({ type: 'confirm-signup' })}
+        />
+        {errorMessage && <LoginErrorText>{errorMessage}</LoginErrorText>}
       </LoginPanel>
     );
   };
@@ -1293,10 +1376,60 @@ export function LoginPage({
       if (isAddAccount && onClose) onClose();
       else void dispatch({ type: 'back' });
     };
-    if (loginState?.step === 'error' || credentialStoreFailed || rateLimited) {
+    if (hostUnavailableReason !== null && !(canStartHostRecoveryLogin && hostRecoveryLoginOpen)) {
+      const keys = hostStartFailureMessageKeys(hostUnavailableReason);
+      return {
+        ssoOrgGroupY: false,
+        node: (
+          <LoginPanel testId="login-panel-host-unavailable">
+            <LoginTitleBlock
+              subtitleMaxLines={6}
+              title={t('login.hostUnavailable.title')}
+              subtitle={
+                <>
+                  {t(keys.body)}
+                  {keys.action && (
+                    <>
+                      <br />
+                      {t(keys.action)}
+                    </>
+                  )}
+                </>
+              }
+            />
+            {canStartHostRecoveryLogin && (
+              <LoginPrimaryButton
+                disabled={isLoading}
+                loading={isLoading}
+                onClick={() => {
+                  setHostRecoveryLoginOpen(true);
+                  if (!loginState || loginState.step === 'error') {
+                    reset();
+                  }
+                }}
+                testId="login-host-recovery-sign-in"
+              >
+                {t('login.signIn')}
+              </LoginPrimaryButton>
+            )}
+          </LoginPanel>
+        ),
+      };
+    }
+    if (loginState?.step === 'error' || credentialStoreFailed || rateLimited || subagentBoundaryBlocked) {
+      const httpStatus = loginState?.step === 'error' && loginState.code === 'INVALID_RESPONSE'
+        ? loginState.httpStatus : undefined;
+      const networkResponseFailed = Number.isInteger(httpStatus) && httpStatus! >= 400 && httpStatus! <= 599;
       // A rate limit can cover a still-valid form. Dismiss only the notice:
       // resetting main's flow would discard its ticket and require another code.
       const resumeForm = rateLimited && loginState !== null && !canLeaveProviderLoad;
+      // Not a transient failure: the cloud instance needs its claiming account.
+      const ownershipMismatch =
+        !credentialStoreFailed &&
+        !rateLimited &&
+        !subagentBoundaryBlocked &&
+        (loginState?.step === 'error' ? loginState.code : errorCode) === 'LOGIN_OWNERSHIP_MISMATCH';
+      const showHelpDialogAction = credentialStoreFailed || rateLimited || subagentBoundaryBlocked;
       const returnFromError = () => {
         if (localModePendingRef.current) return;
         if (isAddAccount && onClose) {
@@ -1320,11 +1453,22 @@ export function LoginPage({
               onClick={returnFromError}
             />
             <LoginTitleBlock
+              subtitleMaxLines={networkResponseFailed ? 6 : undefined}
               title={t(
-                credentialStoreFailed ? 'credentialStore.dialog.title' : 'login.unavailable',
+                credentialStoreFailed
+                  ? 'credentialStore.dialog.title'
+                  : subagentBoundaryBlocked
+                    ? 'login.subagentBoundary.title'
+                    : ownershipMismatch
+                      ? 'login.ownershipMismatch.title'
+                      : 'login.unavailable',
               )}
               subtitle={
-                rateLimited
+                ownershipMismatch
+                  ? t('login.errors.LOGIN_OWNERSHIP_MISMATCH')
+                  : subagentBoundaryBlocked
+                    ? t('login.subagentBoundary.subtitle')
+                    : rateLimited
                   ? typeof retryAt === 'number' &&
                     Number.isFinite(retryAt) &&
                     Math.abs(retryAt) <= 8.64e15
@@ -1332,48 +1476,62 @@ export function LoginPage({
                         time: new Date(retryAt).toLocaleString(i18n.language),
                       })
                     : t('login.rateLimit.unknownWait')
-                  : t(credentialStoreFailed ? 'login.savedLoginPreserved' : 'login.errors.fallback')
+                  : networkResponseFailed
+                    ? t('login.networkResponseHint')
+                    : t(credentialStoreFailed ? 'login.savedLoginPreserved' : 'login.errors.fallback')
               }
             />
-            {(credentialStoreFailed || rateLimited) && (
+            {showHelpDialogAction && (
               <LoginTextLink
                 disabled={isLoading}
                 onClick={resumeForm ? returnFromError : reset}
                 testId="login-credential-recheck"
               >
-                {t(resumeForm ? 'login.back' : 'credentialStore.recheck')}
+                {t(
+                  resumeForm
+                    ? 'login.back'
+                    : subagentBoundaryBlocked
+                      ? 'login.retry'
+                      : 'credentialStore.recheck',
+                )}
               </LoginTextLink>
             )}
             <LoginPrimaryButton
               disabled={isLoading}
               loading={isLoading}
               onClick={
-                credentialStoreFailed || rateLimited ? () => setCredentialHelpOpen(true) : reset
+                showHelpDialogAction ? () => setCredentialHelpOpen(true) : reset
               }
               testId="login-error-retry"
             >
               {isLoading
                 ? t('login.working')
                 : t(
-                    credentialStoreFailed || rateLimited
+                    showHelpDialogAction
                       ? 'credentialStore.banner.viewHelp'
-                      : 'login.retry',
+                      : ownershipMismatch
+                        ? 'login.ownershipMismatch.switchAccount'
+                        : 'login.retry',
                   )}
             </LoginPrimaryButton>
-            <LoginErrorText>
-              {t(
-                `login.errors.${
-                  credentialStoreFailed
-                    ? 'CREDENTIAL_STORE_UNAVAILABLE'
-                    : loginState?.step === 'error'
-                      ? loginState.code
-                      : errorCode
-                }`,
-                {
-                  defaultValue: t('login.errors.fallback'),
-                },
-              )}
-            </LoginErrorText>
+            {!ownershipMismatch && (
+              <LoginErrorText>
+                {networkResponseFailed ? `HTTP ${httpStatus}` : t(
+                  `login.errors.${
+                    credentialStoreFailed
+                      ? 'CREDENTIAL_STORE_UNAVAILABLE'
+                      : subagentBoundaryBlocked
+                        ? 'SUBAGENT_BOUNDARY_BLOCKED'
+                        : loginState?.step === 'error'
+                          ? loginState.code
+                          : errorCode
+                  }`,
+                  {
+                    defaultValue: t('login.errors.fallback'),
+                  },
+                )}
+              </LoginErrorText>
+            )}
           </LoginPanel>
         ),
       };
@@ -1441,7 +1599,8 @@ export function LoginPage({
         renderVerification() ??
         renderAccountSelection() ??
         renderSsoVerification() ??
-        renderBinding(),
+        renderBinding() ??
+        renderSignupConfirmation(),
     };
   };
 
@@ -1506,9 +1665,15 @@ export function LoginPage({
         {node}
       </LoginStage>
       <CredentialStoreHelpDialog
-        open={credentialHelpOpen && (credentialStoreFailed || rateLimited)}
+        open={credentialHelpOpen && (credentialStoreFailed || rateLimited || subagentBoundaryBlocked)}
         onOpenChange={setCredentialHelpOpen}
-        reason={rateLimited ? 'rate-limit' : 'credentials'}
+        reason={
+          rateLimited
+            ? 'rate-limit'
+            : subagentBoundaryBlocked
+              ? 'subagent-boundary'
+              : 'credentials'
+        }
       />
       {/* 注销状态提示气泡(figma 678:1075「注销状态」组件集):浮层——不占文档流、
           不推挤下方内容,z-30 盖过 stage 全部内容(低于拖拽条 z-40 与协议弹窗 z-50);
@@ -1542,12 +1707,17 @@ export function LoginPage({
         className="absolute left-0 top-0 z-40 flex w-full items-center justify-end"
         style={{ height: DRAG_BAR_HEIGHT, WebkitAppRegion: 'drag' } as React.CSSProperties}
       >
+        {targetLabel ? (
+          <span data-testid="cloud-login-target" className="pointer-events-none absolute left-1/2 max-w-[60%] -translate-x-1/2 truncate text-13" style={{ color: LOGIN_COLORS.secondaryText }}>
+            {t('cloudSettings.onboarding.initialize')} · {targetLabel}
+          </span>
+        ) : null}
         {!isMac ? (
           <div
             className="flex h-full items-center"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
           >
-            <WindowControls />
+            <WindowControls onClose={intent === 'cloud-instance' ? onClose : undefined} />
           </div>
         ) : null}
       </div>
@@ -1759,7 +1929,7 @@ function AccountDeletionStatusPanel({
 function formatAccountDeletionDate(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
+  return new Intl.DateTimeFormat(appI18n.language, { dateStyle: 'medium' }).format(date);
 }
 
 function SsoGlyph() {

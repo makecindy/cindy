@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { localModelDescription } from '@cindy/model-providers';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -7,7 +8,6 @@ import { extractIpcError } from '@/utils/ipcError';
 import type {
   CuratedOllamaModel,
   LocalInstalledModel,
-  LocalModelPullPhase,
   LocalModelPullProgress,
   LocalRecommendReason,
   LocalRuntimeStatus,
@@ -19,8 +19,9 @@ import {
   isHfMlxPullName,
   normalizeOllamaPullName,
   ollamaModelRefsEqual,
+  pullDownloadProgress,
 } from '../../../shared/localModelRuntime';
-import { DownloadMeter } from './DownloadMeter';
+import { DownloadMeter } from '@/components/ui/download-meter';
 import { LocalOllamaInstall, offersManagedOllamaInstall } from './LocalOllamaInstall';
 import { LocalPackagingTag } from './LocalPackagingTag';
 import {
@@ -31,6 +32,7 @@ import {
   LocalModelManualDownload,
   localModelBrowserItems,
 } from './LocalModelDownloadUI';
+import { useProvidersPageApi } from './providersPageApi';
 
 function formatModelSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -40,26 +42,18 @@ function formatModelSize(bytes?: number): string {
 
 function PullMeter({ pull }: { pull: LocalModelPullProgress }) {
   const { t } = useTranslation();
-  const pullPhase = (pull.phase ?? 'starting') as LocalModelPullPhase;
   const errorKind = pull.phase === 'error' ? classifyOllamaPullError(pull.error, pull.name) : null;
   return (
     <DownloadMeter
-      progress={{
-        label: errorKind
-          ? t(`settings.providers.local.pullError.${errorKind}`)
-          : t(`settings.providers.local.pullPhase.${pullPhase}`),
-        percent: pull.percent,
-        completed: pull.completed,
-        total: pull.total,
-        bytesPerSecond: pull.bytesPerSecond,
-        error: pull.phase === 'error',
-        paused: pull.phase === 'paused',
-      }}
+      label={pull.name}
+      progress={pullDownloadProgress(pull)}
+      error={errorKind ? t(`settings.providers.local.pullError.${errorKind}`) : null}
     />
   );
 }
 
 export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
+  const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
   const [status, setStatus] = useState<LocalRuntimeStatus | null>(null);
   const [models, setModels] = useState<LocalInstalledModel[]>([]);
@@ -121,7 +115,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     const generation = ++refreshGeneration.current;
     const since = progressRevision.current;
     const statusSince = statusRevision.current;
-    const result = await window.electronAPI.maker.localModelList();
+    const result = await pageApi.maker.localModelList();
     if (generation !== refreshGeneration.current) return;
     if (statusSince === statusRevision.current) setStatus(result.status);
     setModels(result.models);
@@ -136,14 +130,14 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
 
   useEffect(() => {
     void refresh().catch(() => undefined);
-    const offCatalog = window.electronAPI.maker.onProvidersChanged(() => {
+    const offCatalog = pageApi.maker.onProvidersChanged(() => {
       void refresh().catch(() => undefined);
     });
-    const offStatus = window.electronAPI.maker.onLocalModelStatus((next) => {
+    const offStatus = pageApi.maker.onLocalModelStatus((next) => {
       statusRevision.current += 1;
       setStatus(next as LocalRuntimeStatus);
     });
-    const offPull = window.electronAPI.maker.onLocalModelPullProgress((next) => {
+    const offPull = pageApi.maker.onLocalModelPullProgress((next) => {
       upsertPull(next as LocalModelPullProgress);
     });
     return () => {
@@ -157,7 +151,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
   const handleStart = async () => {
     setBusy(true);
     try {
-      const next = await window.electronAPI.maker.localModelStart();
+      const next = await pageApi.maker.localModelStart();
       setStatus(next);
       await refresh();
     } catch {
@@ -185,7 +179,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     try {
       let result;
       try {
-        result = await window.electronAPI.maker.localModelPull(name);
+        result = await pageApi.maker.localModelPull(name);
       } finally {
         // Release only this IPC's guard, before awaiting a refresh that may
         // outlive a resumed download. Never clear another call's guard later.
@@ -224,9 +218,9 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     try {
       const current = pulls[canonicalOllamaModelRef(name)];
       if (reason === 'cancel' && current?.phase === 'paused') {
-        await window.electronAPI.maker.localModelDiscardPaused(name);
+        await pageApi.maker.localModelDiscardPaused(name);
       } else {
-        await window.electronAPI.maker.localModelAbort(reason, name);
+        await pageApi.maker.localModelAbort(reason, name);
       }
       if (reason === 'cancel') {
         upsertPull({ name, status: 'cancelled', phase: 'cancelled', done: true });
@@ -284,13 +278,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         name={entry.name}
         packaging={<LocalPackagingTag libraryName={entry.libraryName} />}
         badge={badge}
-        description={
-          entry.descriptions?.[
-            (i18n.resolvedLanguage ?? i18n.language) as keyof NonNullable<typeof entry.descriptions>
-          ] ??
-          entry.descriptions?.en ??
-          ''
-        }
+        description={localModelDescription(entry.descriptions, i18n.resolvedLanguage ?? i18n.language) ?? ''}
         details={
           <>
             <span className="text-11" style={{ color: 'var(--text-tertiary)' }}>

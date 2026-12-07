@@ -1,3 +1,9 @@
+import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { MCP_APPS_MAX_BYTES } from '../mcp-apps/protocol.js';
+import interactiveExampleManifest from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/static/ghost.json?raw';
+import interactiveExampleMain from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/static/main.js?raw';
+import interactiveExampleHtml from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/static/ui/page.html?raw';
+import { PLUGIN_UI_MIN_CINDY_VERSION, compareCindyVersions, pluginHasToolUi } from '@cindy/plugin-protocol';
 /**
  * forge.ts — 意识锻造(agent 帮用户做意识的主机真身,2026-07-11 Lizi 定案)。
  *
@@ -29,7 +35,7 @@ import {
 } from '@cindy/plugin-protocol';
 
 import {
-  GHOST_ICON_MAX_BYTES,
+  GHOST_ICON_PORTABLE_MAX_BYTES,
   GHOST_INSTALL_MANIFEST_MAX_BYTES,
   GHOST_MANUAL_ENTRY_FILE,
   GHOST_MANUAL_MD_MAX_BYTES,
@@ -48,6 +54,7 @@ import {
   decodeGhostManualMarkdown,
   ghostManualLogicalPathForEntry,
 } from './ghostManualValidation.js';
+import { checkGhostReadmeForPack } from './ghostReadme.js';
 import { validateGhostLocaleResourcesInDirectory } from './ghostLocaleFiles.js';
 import { GHOST_SIGNATURE_FILE } from './ghostSignature.js';
 import {
@@ -208,6 +215,7 @@ export type ForgeScaffoldResult =
 interface ForgeScaffoldInput {
   dir: string;
   template: ForgeScaffoldTemplate;
+  withUi?: boolean;
   id: string;
   name: string;
   description?: string;
@@ -266,7 +274,6 @@ function scaffoldManifest(input: ForgeScaffoldInput): Record<string, unknown> {
     version: '1.0.0',
     kind: 'chip',
     entry: 'main.js',
-    icon: 'assets/icon.png',
   };
   if (input.template === 'agent-action') {
     return {
@@ -533,17 +540,14 @@ readline.createInterface({ input: process.stdin }).on('line', function (line) {
 `;
 }
 
-/**
- * 占位图标(128×128 纯色 PNG,离线生成后内嵌)。让「有图标」成为骨架默认:
- * 不配 icon 的插件在面板和身份头里只有默认拼图占位符,作者往往到发布才发现。
- * 官方插件仓惯例图标放 assets/icon.png(见 FORGE_GUIDE §8.1),骨架直接对齐。
- */
-const SCAFFOLD_ICON_PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAABEElEQVR42u3SMREAIAwAsfpFAAsKOETgtCyYgGZ4A3+J1leqbmECAEYAIABuY259HAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJgEgAAQAAJAAAgAASAABIAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQAAIAAEgAASAABAAAkAACAABIAAEgAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAmASAABAAAkAACAABIAAEgAAQAAJAAAgAASAABIAAEAACQADodQCqFQAAmACAynYAQtWXyojiIUQAAAAASUVORK5CYII=';
-
 /** 按模板产出相对路径到源码内容的完整映射。 */
 function scaffoldFiles(input: ForgeScaffoldInput): Record<string, string | Buffer> {
   const manifest = scaffoldManifest(input);
+  if (input.withUi) {
+    const example = JSON.parse(interactiveExampleManifest) as { tools: unknown[]; mcpApps: unknown };
+    manifest.tools = [...(manifest.tools as unknown[]), ...example.tools];
+    manifest.mcpApps = example.mcpApps;
+  }
   const files: Record<string, string | Buffer> = {
     [GHOST_MANIFEST_FILE]: `${JSON.stringify(manifest, null, 2)}\n`,
     'main.js':
@@ -554,8 +558,15 @@ function scaffoldFiles(input: ForgeScaffoldInput): Record<string, string | Buffe
           : input.template === 'node-mcp'
             ? nodeMcpMainSource()
             : plainMainSource(),
-    'assets/icon.png': Buffer.from(SCAFFOLD_ICON_PNG_BASE64, 'base64'),
   };
+  if (input.withUi) {
+    const handler = interactiveExampleMain.replace('cindy.onHostMessage(handleInteractivePage);', '');
+    files['main.js'] = handler + String(files['main.js']).replace(
+      'cindy.onHostMessage(async function (msg) {',
+      'cindy.onHostMessage(async function (msg) {\n  if (handleInteractivePage(msg)) return;',
+    );
+    files['ui/page.html'] = interactiveExampleHtml;
+  }
   if (input.template === 'node-json-rpc') files['node/worker.cjs'] = nodeJsonRpcWorkerSource();
   if (input.template === 'node-mcp') files['node/worker.cjs'] = nodeMcpWorkerSource();
   return files;
@@ -583,6 +594,10 @@ export async function scaffoldGhostDir(
     isCurrent?: () => boolean;
   },
 ): Promise<ForgeScaffoldResult> {
+  if (input.withUi !== undefined && typeof input.withUi !== 'boolean')
+    return { ok: false, errorCode: 'INVALID_INPUT', message: 'withUi 必须是布尔值' };
+  if (input.withUi && (compareCindyVersions(input.minCindyVersion, PLUGIN_UI_MIN_CINDY_VERSION) ?? -1) < 0)
+    return { ok: false, errorCode: 'INVALID_INPUT', message: `交互页面要求 minCindyVersion >= ${PLUGIN_UI_MIN_CINDY_VERSION}` };
   const template = input.template;
   if (!FORGE_SCAFFOLD_TEMPLATES.includes(template)) {
     return { ok: false, errorCode: 'INVALID_INPUT', message: `不认识的模板:${String(template)}` };
@@ -803,7 +818,8 @@ export async function scaffoldGhostDir(
     files: Object.keys(files).sort(),
     nextSteps: [
       '按需要修改 ghost.json、main.js 和 worker 源码。',
-      '调用 ghost_forge_pack 校验并生成 .cindy；打包本身不会安装插件。',
+      '图标尚未设置。按插件用途推荐一个图形，沿用用户已选来源。用户同意后才生成插件图标。',
+      '只交付 .cindy 时调用 ghost_forge_pack。用户要求安装或更新时调用 ghost_forge_install，它会校验并打包。',
       'Node 模板不允许在安装或首次运行时执行 npm install、npx 或 postinstall。',
     ],
   };
@@ -812,7 +828,7 @@ export async function scaffoldGhostDir(
 /**
  * 打包核心:校验 + 收集 + 生成 zip buffer,不写盘。packGhostDir(产物进源码目录)
  * 与 packGhostDirToFile(产物去调用方指定路径,自定义市场安装管道用)共用,
- * 保证两条路径的校验与打包规则永远一致。
+ * 安装重打包保留既有图标规则，跨端体积预检只约束作者打包。
  */
 async function buildGhostPackage(
   dir: string,
@@ -827,7 +843,7 @@ async function buildGhostPackage(
    * 对账也发现不了)。锚点必须来自上游的既有结论,不能在下游重新发明。
    */
   expectedRealDir?: string,
-  options?: { iconPng?: Buffer },
+  options?: { authoring: true; iconPng?: Buffer },
 ): Promise<
   // manifestRaw = 校验前的原始清单对象。作者期严格校验(见 firstGhostAuthoringIssue)
   // 需要它来看见「作者写了但被校验器按未登记字段忽略掉」的内容——校验后的
@@ -892,17 +908,17 @@ async function buildGhostPackage(
     }
     const iconPng = options?.iconPng;
     if (iconPng !== undefined) {
-      if (iconPng.byteLength === 0 || iconPng.byteLength > GHOST_ICON_MAX_BYTES) {
+      if (iconPng.byteLength === 0 || iconPng.byteLength > GHOST_ICON_PORTABLE_MAX_BYTES) {
         return {
           ok: false,
           errorCode: 'TOO_LARGE',
-          message: `AI 图标体积必须在 1–${GHOST_ICON_MAX_BYTES} 字节之间`,
+          message: `AI 图标体积必须在 1–${GHOST_ICON_PORTABLE_MAX_BYTES} 字节之间`,
         };
       }
       // 无效清单先交给正式 validator，避免 overlay 把 null/数组等输入改造成
       // 另一种形状、掩盖原始 MANIFEST_INVALID。只有普通对象才写入快照。
       if (typeof manifestRaw === 'object' && manifestRaw !== null && !Array.isArray(manifestRaw)) {
-        // icon_source 是打包期 overlay：源码仍保留 scaffold 占位图，只有用户
+        // icon_source 是打包期 overlay：源码保留原图标或缺省状态，只有用户
         // 确认生成成功的这一包替换图标。清单快照也同步指向固定安全路径。
         manifestRaw = { ...manifestRaw, icon: FORGE_AI_ICON_PATH };
         // 采用紧凑 JSON，避免仅为 overlay 重排空白就把清单推过安装侧上限。
@@ -912,6 +928,13 @@ async function buildGhostPackage(
     const reservedNamespace = authorDeclaredNamespaceReason(manifestRaw);
     if (reservedNamespace) {
       return { ok: false, errorCode: 'MANIFEST_INVALID', message: `清单不合格:${reservedNamespace}` };
+    }
+    if (manifestRaw && typeof manifestRaw === 'object' && !Array.isArray(manifestRaw) &&
+        'mcpApps' in manifestRaw && manifestRaw.mcpApps && typeof manifestRaw.mcpApps === 'object' &&
+        'ui' in manifestRaw.mcpApps &&
+        !('minCindyVersion' in manifestRaw)) {
+      manifestRaw = { ...manifestRaw, minCindyVersion: PLUGIN_UI_MIN_CINDY_VERSION };
+      manifestBytes = Buffer.from(`${JSON.stringify(manifestRaw)}\n`, 'utf8');
     }
     const v = validateGhostManifest(manifestRaw);
     if (!v.ok) {
@@ -929,6 +952,9 @@ async function buildGhostPackage(
       };
     }
     const manifest = v.manifest;
+    if (pluginHasToolUi(manifest) && (!manifest.minCindyVersion ||
+        (compareCindyVersions(manifest.minCindyVersion, PLUGIN_UI_MIN_CINDY_VERSION) ?? -1) < 0))
+      return { ok: false, errorCode: 'MANIFEST_INVALID', message: `交互页面要求 minCindyVersion >= ${PLUGIN_UI_MIN_CINDY_VERSION}` };
 
     // 2) locale 资源必须真实、可解析且提供的条目合法(缺译回退原文,不拒)。
     // 与装入侧使用同一 validator，避免 Forge 能打包、安装却被拒的契约漂移。
@@ -942,7 +968,8 @@ async function buildGhostPackage(
     }
 
     // 3) 清单声明的入口文件必须真实在场(打包期拦,别等装入后沙箱 404)。
-    const mustExist: string[] = [];
+    const uiFiles = new Set((getPluginToolUi(manifest)?.resources ?? []).map(resource => resource.file));
+    const mustExist: string[] = [...uiFiles];
     if (manifest.entry) mustExist.push(manifest.entry);
     if (manifest.node?.entry) {
       mustExist.push(manifest.node.entry, ...(manifest.node.entries ?? []));
@@ -959,9 +986,35 @@ async function buildGhostPackage(
         // stat 会判"在场"而 walk 不收集它,装出的包缺入口、运行期才 404。
         const st = await fs.promises.lstat(path.join(dir, rel));
         if (!st.isFile()) throw new Error('not a file');
+        if (uiFiles.has(rel) && st.size > MCP_APPS_MAX_BYTES) {
+          return { ok: false, errorCode: 'MANIFEST_INVALID', message: `交互页面 ${rel} 超过 ${MCP_APPS_MAX_BYTES} 字节上限` };
+        }
+        if (options?.authoring && iconPng === undefined && manifest.icon === rel) {
+          if (st.size <= 0) {
+            return {
+              ok: false,
+              errorCode: 'MANIFEST_INVALID',
+              message: `图标 ${rel} 不能为空文件`,
+            };
+          }
+          if (st.size > GHOST_ICON_PORTABLE_MAX_BYTES) {
+            return {
+              ok: false,
+              errorCode: 'TOO_LARGE',
+              message: `图标 ${rel} 体积 ${st.size} 字节超过跨端上限(${GHOST_ICON_PORTABLE_MAX_BYTES} 字节 / 180 KiB，超限图标在旧版手机端会回退为默认图标)，请压缩或缩放至 256×256–512×512 PNG/WebP 后重试`,
+            };
+          }
+        }
       } catch {
         return { ok: false, errorCode: 'ENTRY_MISSING', message: `清单声明的文件不存在:${rel}` };
       }
+    }
+
+    // 3.4) 详细介绍:声明的 Markdown 与正文引用的包内图片在场且不超限,
+    // 与详情页读取同一套上限(读取侧超限只静默跳过,作者在这里得到明确原因)。
+    const readmeProblem = await checkGhostReadmeForPack(dir, manifest);
+    if (readmeProblem) {
+      return { ok: false, errorCode: 'MANIFEST_INVALID', message: readmeProblem };
     }
 
     // 3.5) skill 能力:SKILL.md frontmatter 与清单声明必须逐字一致。与装入侧
@@ -1322,6 +1375,22 @@ async function buildGhostPackage(
         }
         content = read.bytes;
         unixPermissions = unixRegularFilePermissionsForArchive(read.stat.mode);
+        if (options?.authoring && iconPng === undefined && f.rel === manifest.icon) {
+          if (content.byteLength === 0) {
+            return {
+              ok: false,
+              errorCode: 'MANIFEST_INVALID',
+              message: `图标 ${f.rel} 不能为空文件`,
+            };
+          }
+          if (content.byteLength > GHOST_ICON_PORTABLE_MAX_BYTES) {
+            return {
+              ok: false,
+              errorCode: 'TOO_LARGE',
+              message: `图标 ${f.rel} 体积 ${content.byteLength} 字节超过跨端上限(${GHOST_ICON_PORTABLE_MAX_BYTES} 字节 / 180 KiB，超限图标在旧版手机端会回退为默认图标)，请压缩或缩放至 256×256–512×512 PNG/WebP 后重试`,
+            };
+          }
+        }
       }
       packedBytes += content.byteLength;
       if (packedBytes > maxTotalBytes) {
@@ -1466,7 +1535,7 @@ export async function packGhostDir(
   const built = await buildGhostPackage(
     dir,
     realSourceDir,
-    options ? { iconPng: options.iconPng } : undefined,
+    { authoring: true, iconPng: options?.iconPng },
   );
   if (!built.ok) return built;
   const authoringIssue = firstGhostAuthoringIssue(built.manifestRaw);
@@ -1524,7 +1593,7 @@ function firstGhostAuthoringIssue(raw: Record<string, unknown>): string | null {
 
 /**
  * 打包到调用方指定的绝对路径。自定义市场安装管道用:市场克隆缓存是只读事实,
- * 产物落到临时目录,装完即删。校验与打包规则与 packGhostDir 完全一致。
+ * 产物落到临时目录,装完即删。共享基础校验，但不执行作者的跨端图标预检。
  *
  * `expectedRealDir` **必填**:这条路径的输入来自用户可写的市场目录,打包器不能
  * 自己 realpath 一次就当锚点(自我参照,见 buildGhostPackage 的说明)。做成必填
@@ -1551,4 +1620,4 @@ export async function packGhostDirToFile(
 }
 
 // Keep the existing tool/test export while the built-in Skill owns the documentation.
-export { FORGE_GUIDE } from './forgeGuide.js';
+export { FORGE_GUIDE, FORGE_PAGE_MANUAL } from './forgeGuide.js';

@@ -52,12 +52,26 @@ public final class MobileCredentialClient {
 
   private let storageDirectory: URL?
   public init(storageDirectory: URL? = nil) { self.storageDirectory = storageDirectory }
-  private var foreground: Bool {
+  private var foregroundState: CredentialForegroundGate.State {
     #if os(iOS)
-    return UIApplication.shared.applicationState == .active
+    switch UIApplication.shared.applicationState {
+    case .active: return .active
+    case .inactive: return .inactive
+    default: return .background
+    }
     #else
-    return NSApp.isActive || NSWorkspace.shared.frontmostApplication?.processIdentifier == getppid()
+    let front = NSWorkspace.shared.frontmostApplication
+    if let pid = front?.processIdentifier, pid == getpid() || pid == getppid() { return .active }
+    // The system sheet may briefly own focus or leave no frontmost app as it closes.
+    // These states can wait for the viewer to return, never authorize a secret read.
+    if front == nil || ["com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent",
+      "com.apple.CoreServicesUIAgent"].contains(front?.bundleIdentifier ?? "") { return .inactive }
+    return .background
     #endif
+  }
+  private func awaitActive(epoch: UInt64) async throws {
+    try await CredentialForegroundGate.waitForActive(isCurrent: { self.generation == epoch },
+      state: { self.foregroundState })
   }
   private func storageRoot() throws -> URL {
     if let storageDirectory { return storageDirectory }
@@ -97,7 +111,8 @@ public final class MobileCredentialClient {
   }
   public func changeBiometric(realm: String, membership: String, authDevice: String, target: String,
     enabled: Bool, locale: String) async throws {
-    guard foreground, authentication == nil, !operationPending else { throw CredentialError.cancelled }
+    try await awaitActive(epoch: generation)
+    guard authentication == nil, !operationPending else { throw CredentialError.cancelled }
     let vault = try localVault(), key = try settingsKey(realm: realm, membership: membership, authDevice: authDevice, target: target)
     guard let settings = try vault.settings(key) else { throw CredentialError.unavailable }
     if settings.biometric == enabled { return }
@@ -106,10 +121,10 @@ public final class MobileCredentialClient {
     let epoch = generation, reason = try CredentialLabels(locale: locale)["biometric"]
     if enabled {
       try await evaluateBiometrics(reason: reason)
-      try requireForeground(epoch: epoch)
+      try await requireForeground(epoch: epoch)
     }
     let secret = try await readProtectedSecret(vault: vault, binding: settings.binding, reason: reason)
-    try requireForeground(epoch: epoch)
+    try await requireForeground(epoch: epoch)
     var binding = settings.binding; binding.protectionVersion = UUID().uuidString.lowercased()
     try vault.store(secret, binding: binding, requireBiometric: enabled)
     do { try vault.setSettings(key, SavedUnlockSettings(targetPublicKey: settings.targetPublicKey, binding: binding, biometric: enabled)) }
@@ -138,8 +153,8 @@ public final class MobileCredentialClient {
   public func pushHeaders(method: String, body: [String: String]) async throws -> [String: String] { throw CredentialError.unavailable }
 
   public func begin(target: String, descriptor: String = "", setup: Bool = false, savedOnly: Bool = false, biometric: Bool = false) async throws -> [String: String] {
-    guard foreground,
-      let owner, let key, let vault else { throw CredentialError.unavailable }
+    try await awaitActive(epoch: generation)
+    guard let owner, let key, let vault else { throw CredentialError.unavailable }
     close()
     let local = LocalCredentialIdentity(device: owner.authDevice, membership: owner.membership, realm: owner.realm, publicKey: key.publicKey).peer
     let remoteDescriptor = try LocalCredentialIdentity.decode(descriptor, device: target, membership: owner.membership, realm: owner.realm)
@@ -200,7 +215,8 @@ public final class MobileCredentialClient {
   public func password(handle: String, useSaved: Bool, locale: String, theme: String) async throws -> String {
     let state = try current(handle)
     try state.channel.requireConfirmed()
-    guard foreground else { throw CredentialError.applicationInactive }
+    let epoch = generation
+    try await awaitActive(epoch: epoch)
     guard let account = state.account, let vault else { throw CredentialError.unavailable }
     guard form == nil, authentication == nil, !operationPending else { throw CredentialError.authenticationBusy }
     operationPending = true
@@ -214,14 +230,12 @@ public final class MobileCredentialClient {
     }
     if useSaved {
       do {
-      let secret = try await readProtectedSecret(vault: vault, binding: state.binding(account), reason: labels["biometric"])
-      guard session === state else { throw CredentialError.cancelled }
-      let epoch = generation
-      try requireForeground(epoch: epoch)
-      guard session === state else { throw CredentialError.cancelled }
-      _ = try current(handle)
-      state.usedSavedPassword = true
-      return try state.controller.authenticate(password: secret, remember: false)
+        let secret = try await readProtectedSecret(vault: vault, binding: state.binding(account), reason: labels["biometric"])
+        try await requireForeground(epoch: epoch)
+        guard session === state else { throw CredentialError.cancelled }
+        _ = try current(handle)
+        state.usedSavedPassword = true
+        return try state.controller.authenticate(password: secret, remember: false)
       } catch {
         guard session === state else { throw CredentialError.cancelled }
         if state.savedOnly { throw error }
@@ -232,6 +246,9 @@ public final class MobileCredentialClient {
         // Cancellation is never turned into another prompt.
       }
     }
+    // A failed Keychain read may have suspended while the user switched apps.
+    try await awaitActive(epoch: epoch)
+    guard session === state else { throw CredentialError.cancelled }
     #if os(iOS)
     guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
       .first(where: { $0.activationState == .foregroundActive }),
@@ -253,7 +270,8 @@ public final class MobileCredentialClient {
       form.present(theme: theme)
       #endif
     }
-    guard session === state, foreground else { throw CredentialError.cancelled }
+    try await requireForeground(epoch: epoch)
+    guard session === state else { throw CredentialError.cancelled }
     _ = try current(handle)
     state.usedSavedPassword = false
     return try state.controller.authenticate(password: entered.0, remember: state.setup || entered.1)
@@ -314,18 +332,12 @@ public final class MobileCredentialClient {
     }
   }
 
-  private func requireForeground(epoch: UInt64) throws {
-    let state: CredentialForegroundGate.State
+  private func requireForeground(epoch: UInt64) async throws {
     #if os(iOS)
-    switch UIApplication.shared.applicationState {
-    case .active: state = .active
-    case .inactive: state = .inactive
-    default: state = .background
-    }
+    try CredentialForegroundGate.require(isCurrent: generation == epoch, state: foregroundState)
     #else
-    state = foreground ? .active : .background
+    try await awaitActive(epoch: epoch)
     #endif
-    try CredentialForegroundGate.require(isCurrent: generation == epoch, state: state)
   }
 
   private func current(_ handle: String) throws -> Session {

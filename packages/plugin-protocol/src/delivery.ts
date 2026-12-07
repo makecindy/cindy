@@ -1,12 +1,12 @@
+import { parsePluginObjectUrl, type PluginObjectUrlOptions } from './deliveryObjectUrl.js';
 import {
   ghostManifestUsesOidcToken,
   isValidGhostId,
-  validateGhostManifest,
+  validateStoredGhostManifest,
   type GhostManifest,
 } from './manifest.js';
 import {
   PluginProtocolError,
-  httpsUrl,
   isoDate,
   nextCursor,
   object,
@@ -14,7 +14,10 @@ import {
   string,
 } from './internal/parse.js';
 import { isValidPluginResourceId } from './internal/pluginResourceId.js';
+import { isSafeGhostRelativePath } from './internal/ghostPath.js';
+import { GHOST_README_MAX_BYTES, GHOST_README_MAX_IMAGES } from './readme.js';
 import { isValidPluginNamespace, parseOptionalNamespace } from './internal/namespace.js';
+import { parsePluginRatingStatistics, type PluginRatingStatistics } from './reviews.js';
 
 export {
   AUTHOR_DECLARED_NAMESPACE_REASON,
@@ -23,6 +26,7 @@ export {
   isValidPluginNamespace,
 } from './internal/namespace.js';
 export { PluginProtocolError } from './internal/parse.js';
+export { parsePluginObjectUrl, type PluginObjectUrlOptions } from './deliveryObjectUrl.js';
 export { isValidPluginResourceId } from './internal/pluginResourceId.js';
 
 /** Plugin 客户端 HTTP list/detail envelope 版本；与 ghost.json 版本独立演进。 */
@@ -67,8 +71,27 @@ export interface PluginIconMetadata {
   sizeBytes: number;
   /** 短期 HTTPS 图标下载地址。 */
   url: string;
+  /** Optional OSS-resized list image. Hash and size above describe the original. */
+  thumbnailUrl?: string;
   /** 图标地址过期时间，格式为带毫秒的 UTC ISO 8601。 */
   expiresAt: string;
+}
+
+/** 详细介绍引用的一张包内图片；`path` 为包内规范路径，URL 为短期授权地址。 */
+export interface PluginReadmeImageMetadata extends PluginIconMetadata {
+  path: string;
+}
+
+/**
+ * 详情响应可选携带的详细介绍：服务端按请求的 `readmeLocale` 选好 manifest.readme 的
+ * 一种语言（缺少时回退英文），正文原样下发，图片单独存储并签发短期地址。
+ * 旧服务端不提供；格式不合法时客户端丢弃它，不影响详情其余部分。
+ */
+export interface PluginReadmeDelivery {
+  /** 实际选用的 Markdown 文件，必须是 manifest.readme 声明的路径之一。 */
+  path: string;
+  markdown: string;
+  images: PluginReadmeImageMetadata[];
 }
 
 /** 列表和详情共用的客户端兼容 Release 摘要。 */
@@ -101,12 +124,16 @@ export interface PluginDownloadStatistics {
   last7DaysRequestCount?: string;
 }
 
+/** An exact decimal counter as the plugin server sends it; anything else is treated as missing. */
+export function isPluginStatisticCount(count: unknown): count is string {
+  return typeof count === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(count);
+}
+
 /** Preserve exact counters while allowing older servers to omit statistics. */
 export function parsePluginDownloadStatistics(value: unknown): PluginDownloadStatistics | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
-  const isCount = (count: unknown): count is string =>
-    typeof count === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(count);
+  const isCount = isPluginStatisticCount;
   if (!isCount(raw.requestCount)) return undefined;
   return {
     requestCount: raw.requestCount,
@@ -130,14 +157,14 @@ export function parsePluginUsageStatistics(value: unknown): PluginUsageStatistic
   if (typeof raw.asOf !== 'string' || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(raw.asOf) || !Number.isFinite(Date.parse(raw.asOf))) return undefined;
   const result: PluginUsageStatistics = { asOf: raw.asOf };
   for (const key of keys) {
-    if (typeof raw[key] === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(raw[key] as string))
-      result[key] = raw[key] as string;
+    if (isPluginStatisticCount(raw[key])) result[key] = raw[key];
   }
   return keys.some(key => result[key] !== undefined) ? result : undefined;
 }
 
 /** Plugin 列表项；只含市场展示和版本对账所需的摘要。 */
 export interface VisiblePluginSummary {
+  ratingStatistics?: PluginRatingStatistics;
   /** plugin-server 生成的永久资源 ID，也是客户端管理安装实例的主键。 */
   id: string;
   /** 包内 `ghost.json.id`；跨不同来源允许重名，不能代替 `id`。 */
@@ -148,6 +175,11 @@ export interface VisiblePluginSummary {
   description: string | null;
   /** 客户端兼容 Release manifest 的作者；未声明时为 `null`。 */
   author: string | null;
+  /** Full workflow-owned nickname; omitted by older servers. */
+  displayAuthor?: string | null;
+  /** Derived from the verified public authorship binding; not a new database column. */
+  marketCategory?: string;
+  publisherKind?: 'official' | 'personal' | null;
   /** Plugin 的来源范围。 */
   scope: PluginScope;
   /** Organization 必须是非空组织 ID；Public 和 Personal 恒为 `null`。 */
@@ -163,6 +195,7 @@ export interface VisiblePluginSummary {
 
 /** Plugin 详情；展示字段必须与 `currentRelease.manifest` 保持一致。 */
 export interface VisiblePluginDetail {
+  ratingStatistics?: PluginRatingStatistics;
   /** plugin-server 生成的永久资源 ID，也是客户端管理安装实例的主键。 */
   id: string;
   /** 包内 `ghost.json.id`；跨不同来源允许重名，不能代替 `id`。 */
@@ -173,6 +206,11 @@ export interface VisiblePluginDetail {
   description: string | null;
   /** 客户端兼容 Release manifest 的作者；未声明时为 `null`。 */
   author: string | null;
+  /** Full workflow-owned nickname; omitted by older servers. */
+  displayAuthor?: string | null;
+  /** Derived from the verified public authorship binding; not a new database column. */
+  marketCategory?: string;
+  publisherKind?: 'official' | 'personal' | null;
   /** Plugin 的来源范围。 */
   scope: PluginScope;
   /** Organization 必须是非空组织 ID；Public 和 Personal 恒为 `null`。 */
@@ -182,6 +220,8 @@ export interface VisiblePluginDetail {
   defaultInstall: boolean;
   /** 服务端为该客户端选择的 Release，包含完整 manifest。 */
   currentRelease: PluginReleaseDetail;
+  /** 当前 Release 的详细介绍；旧服务端缺省，未声明 readme 时为 null。 */
+  readme?: PluginReadmeDelivery | null;
   usageStatistics?: PluginUsageStatistics;
   downloadStatistics?: PluginDownloadStatistics;
 }
@@ -268,7 +308,7 @@ export interface PluginDownloadResponse {
   sizeBytes: number;
 }
 
-function parseIconMetadata(value: unknown, path: string): PluginIconMetadata | null {
+function parseIconMetadata(value: unknown, path: string, options?: PluginObjectUrlOptions): PluginIconMetadata | null {
   // 老的 v2 服务端尚未提供 icon 字段时，客户端继续使用本地兜底图标。
   if (value === null || value === undefined) return null;
   const raw = object(value, path);
@@ -287,12 +327,46 @@ function parseIconMetadata(value: unknown, path: string): PluginIconMetadata | n
     mimeType,
     sha256: sha256(raw.sha256, `${path}.sha256`),
     sizeBytes: raw.sizeBytes,
-    url: httpsUrl(raw.url, `${path}.url`),
+    ...(raw.thumbnailUrl === undefined ? {} : { thumbnailUrl: parsePluginObjectUrl(raw.thumbnailUrl, `${path}.thumbnailUrl`, options) }),
+    url: parsePluginObjectUrl(raw.url, `${path}.url`, options),
     expiresAt: isoDate(raw.expiresAt, `${path}.expiresAt`),
   };
 }
 
-function parseReleaseSummary(value: unknown, path: string): PluginReleaseSummary {
+/** 详细介绍只用于展示：任何不合法都整体丢弃（返回 undefined），不让详情失败。 */
+function parseReadmeDelivery(
+  value: unknown,
+  manifest: GhostManifest,
+  options?: PluginObjectUrlOptions,
+): PluginReadmeDelivery | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  try {
+    const raw = object(value, 'readme');
+    const declared = Object.values(manifest.readme ?? {});
+    if (typeof raw.path !== 'string' || !declared.includes(raw.path)) return undefined;
+    if (
+      typeof raw.markdown !== 'string' ||
+      new TextEncoder().encode(raw.markdown).length > GHOST_README_MAX_BYTES
+    ) {
+      return undefined;
+    }
+    if (!Array.isArray(raw.images) || raw.images.length > GHOST_README_MAX_IMAGES) return undefined;
+    const images = raw.images.map((image, index) => {
+      const metadata = parseIconMetadata(image, `readme.images[${index}]`, options);
+      const imagePath = object(image, `readme.images[${index}]`).path;
+      if (!metadata || typeof imagePath !== 'string' || !isSafeGhostRelativePath(imagePath)) {
+        throw new PluginProtocolError(`readme.images[${index}].path 不合法`);
+      }
+      return { ...metadata, path: imagePath };
+    });
+    return { path: raw.path, markdown: raw.markdown, images };
+  } catch {
+    return undefined;
+  }
+}
+
+function parseReleaseSummary(value: unknown, path: string, options?: PluginObjectUrlOptions): PluginReleaseSummary {
   const raw = object(value, path);
   const version = string(raw.version, `${path}.version`, 32);
   if (
@@ -308,14 +382,14 @@ function parseReleaseSummary(value: unknown, path: string): PluginReleaseSummary
     sha256: sha256(raw.sha256, `${path}.sha256`),
     sizeBytes: raw.sizeBytes,
     publishedAt: isoDate(raw.publishedAt, `${path}.publishedAt`),
-    icon: parseIconMetadata(raw.icon, `${path}.icon`),
+    icon: parseIconMetadata(raw.icon, `${path}.icon`, options),
   };
 }
 
-function parseReleaseDetail(value: unknown, ghostId: string, path: string): PluginReleaseDetail {
+function parseReleaseDetail(value: unknown, ghostId: string, path: string, options?: PluginObjectUrlOptions): PluginReleaseDetail {
   const raw = object(value, path);
-  const summary = parseReleaseSummary(raw, path);
-  const validatedManifest = validateGhostManifest(raw.manifest);
+  const summary = parseReleaseSummary(raw, path, options);
+  const validatedManifest = validateStoredGhostManifest(raw.manifest);
   if (!validatedManifest.ok) {
     throw new PluginProtocolError(`${path}.manifest 不合法: ${validatedManifest.reason}`);
   }
@@ -376,6 +450,11 @@ function parseVisiblePluginBase(
   name: string;
   description: string | null;
   author: string | null;
+  /** Full workflow-owned nickname; omitted by older servers. */
+  displayAuthor?: string | null;
+  /** Derived from the verified public authorship binding; not a new database column. */
+  marketCategory?: string;
+  publisherKind?: 'official' | 'personal' | null;
   scope: PluginScope;
   namespace?: string | null;
   organizationId: string | null;
@@ -385,6 +464,10 @@ function parseVisiblePluginBase(
   if (!isValidPluginResourceId(raw.id)) throw new PluginProtocolError(`${path}.id 不合法`);
   if (!isValidGhostId(raw.ghostId)) throw new PluginProtocolError(`${path}.ghostId 不合法`);
   const scope = parseScope(raw.scope, path);
+  if (raw.publisherKind !== undefined && raw.publisherKind !== null
+    && (scope !== 'public' || (raw.publisherKind !== 'official' && raw.publisherKind !== 'personal'))) {
+    throw new PluginProtocolError(`${path}.publisherKind 不合法`);
+  }
   const organizationId = parseScopedOrganizationId(scope, raw.organizationId, path);
   const identity = parseScopedNamespace(raw, scope, path);
   if (typeof raw.defaultInstall !== 'boolean') {
@@ -398,6 +481,10 @@ function parseVisiblePluginBase(
     description:
       raw.description === null ? null : string(raw.description, `${path}.description`, 300),
     author: raw.author === null ? null : string(raw.author, `${path}.author`),
+    ...(raw.displayAuthor === undefined ? {} : { displayAuthor: raw.displayAuthor === null ? null : string(raw.displayAuthor, `${path}.displayAuthor`, 100) }),
+    ...(scope === 'public' && typeof raw.marketCategory === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(raw.marketCategory)
+      ? { marketCategory: raw.marketCategory } : {}),
+    ...(raw.publisherKind === undefined ? {} : { publisherKind: raw.publisherKind as 'official' | 'personal' | null }),
     scope,
     ...identity,
     organizationId,
@@ -405,25 +492,29 @@ function parseVisiblePluginBase(
   };
 }
 
-function parseVisiblePluginSummary(value: unknown, index: number): VisiblePluginSummary {
+function parseVisiblePluginSummary(value: unknown, index: number, options?: PluginObjectUrlOptions): VisiblePluginSummary {
   const path = `plugins[${index}]`;
   const { raw, ...base } = parseVisiblePluginBase(value, path);
   const downloadStatistics = parsePluginDownloadStatistics(raw.downloadStatistics);
+  const ratingStatistics = parsePluginRatingStatistics(raw.ratingStatistics);
   return {
     ...base,
     ...(parsePluginUsageStatistics(raw.usageStatistics) ? { usageStatistics: parsePluginUsageStatistics(raw.usageStatistics) } : {}),
     ...(downloadStatistics ? { downloadStatistics } : {}),
-    currentRelease: parseReleaseSummary(raw.currentRelease, `${path}.currentRelease`),
+    ...(ratingStatistics ? { ratingStatistics } : {}),
+    currentRelease: parseReleaseSummary(raw.currentRelease, `${path}.currentRelease`, options),
   };
 }
 
-function parseVisiblePluginDetail(value: unknown, path: string): VisiblePluginDetail {
+function parseVisiblePluginDetail(value: unknown, path: string, options?: PluginObjectUrlOptions): VisiblePluginDetail {
   const { raw, ...parsed } = parseVisiblePluginBase(value, path);
   const downloadStatistics = parsePluginDownloadStatistics(raw.downloadStatistics);
+  const ratingStatistics = parsePluginRatingStatistics(raw.ratingStatistics);
   const currentRelease = parseReleaseDetail(
     raw.currentRelease,
     parsed.ghostId,
     `${path}.currentRelease`,
+    options,
   );
   if (ghostManifestUsesOidcToken(currentRelease.manifest) && parsed.scope !== 'organization') {
     throw new PluginProtocolError(
@@ -446,11 +537,14 @@ function parseVisiblePluginDetail(value: unknown, path: string): VisiblePluginDe
   if (parsed.author !== manifestAuthor) {
     throw new PluginProtocolError(`${path}.author 与 currentRelease.manifest.author 不一致`);
   }
+  const readme = parseReadmeDelivery(raw.readme, currentRelease.manifest, options);
   return {
     ...parsed,
     ...(parsePluginUsageStatistics(raw.usageStatistics) ? { usageStatistics: parsePluginUsageStatistics(raw.usageStatistics) } : {}),
     ...(downloadStatistics ? { downloadStatistics } : {}),
+    ...(ratingStatistics ? { ratingStatistics } : {}),
     currentRelease,
+    ...(readme !== undefined ? { readme } : {}),
   };
 }
 
@@ -530,13 +624,13 @@ function parseCurrentOrganization(value: unknown): PluginCurrentOrganization | n
  * `null`；对象存在但缺少 `pluginPrefix` 键时抛错。`organizationAccessError`
  * 缺失时不保留；出现时必须同时有组织身份，且不能夹带企业条目或清理通告。
  */
-export function parseListPluginsResponse(value: unknown): ListPluginsResponse {
+export function parseListPluginsResponse(value: unknown, options?: PluginObjectUrlOptions): ListPluginsResponse {
   const raw = object(value, 'response');
   if (raw.schemaVersion !== PLUGIN_API_SCHEMA_VERSION) {
     throw new PluginProtocolError(`response.schemaVersion 必须为 ${PLUGIN_API_SCHEMA_VERSION}`);
   }
   if (!Array.isArray(raw.plugins)) throw new PluginProtocolError('response.plugins 必须是数组');
-  const plugins = raw.plugins.map(parseVisiblePluginSummary);
+  const plugins = raw.plugins.map((plugin, index) => parseVisiblePluginSummary(plugin, index, options));
   const removals = parseRemovals(raw.removals);
   const currentOrganization = parseCurrentOrganization(raw.currentOrganization);
   const organizationAccessError = parseOrganizationAccessError(raw.organizationAccessError);
@@ -599,24 +693,24 @@ export function assertPluginListOrganizationNamespace(
  * 除通用字段校验外，还要求 manifest 的 id、version 和展示字段与外层数据一致。
  * 校验失败时抛出 `PluginProtocolError`。
  */
-export function parseGetPluginResponse(value: unknown): GetPluginResponse {
+export function parseGetPluginResponse(value: unknown, options?: PluginObjectUrlOptions): GetPluginResponse {
   const raw = object(value, 'response');
   if (raw.schemaVersion !== PLUGIN_API_SCHEMA_VERSION) {
     throw new PluginProtocolError(`response.schemaVersion 必须为 ${PLUGIN_API_SCHEMA_VERSION}`);
   }
   return {
     schemaVersion: PLUGIN_API_SCHEMA_VERSION,
-    plugin: parseVisiblePluginDetail(raw.plugin, 'response.plugin'),
+    plugin: parseVisiblePluginDetail(raw.plugin, 'response.plugin', options),
   };
 }
 
 /**
  * 解析并规范化当前 Release 的短期下载凭证。
  *
- * 只接受 HTTPS URL、UTC 时间、合法 SHA-256 和正整数文件大小；校验失败时抛出
+ * 默认只接受 HTTPS URL；Host 可显式启用受限本地开发对象地址。UTC 时间、SHA-256 和大小仍严格校验；失败时抛出
  * `PluginProtocolError`。
  */
-export function parsePluginDownloadResponse(value: unknown): PluginDownloadResponse {
+export function parsePluginDownloadResponse(value: unknown, options?: PluginObjectUrlOptions): PluginDownloadResponse {
   const raw = object(value, 'response');
   if (
     typeof raw.sizeBytes !== 'number' ||
@@ -646,7 +740,7 @@ export function parsePluginDownloadResponse(value: unknown): PluginDownloadRespo
           ...identity,
         }
       : {}),
-    url: httpsUrl(raw.url, 'response.url'),
+    url: parsePluginObjectUrl(raw.url, 'response.url', options),
     expiresAt: isoDate(raw.expiresAt, 'response.expiresAt'),
     sha256: sha256(raw.sha256, 'response.sha256'),
     sizeBytes: raw.sizeBytes,

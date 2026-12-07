@@ -16,7 +16,7 @@ describe('hookTaskCardHeading', () => {
     ).toEqual({ label: 'chat.threadContext.cindyFrom:{"platform":"settings.tina.prefs.providerTelegram"}' });
   });
 
-  it('names a group member with the group, and a stranger DM as not the owner', () => {
+  it('names the sender and the group or direct message source', () => {
     expect(
       hookTaskCardHeading(
         'telegram',
@@ -39,7 +39,7 @@ describe('hookTaskCardHeading', () => {
     ).toEqual({
       label: 'chat.threadContext.guestFromDm:{"name":"Bob","platform":"settings.feishuBot.services.feishu"}',
     });
-    // 早落库只有发言人、还没有群 / 私聊时按群成员显示, 不冒充主人。
+    // 早落库只有发言人、还没有群 / 私聊时按群成员显示, 不冒充用户。
     expect(hookTaskCardHeading('telegram', { sender: { isOwner: false } }, t).label).toBe(
       'chat.threadContext.memberFromPlatform:{"name":"chat.threadContext.unknownSender","platform":"settings.tina.prefs.providerTelegram"}',
     );

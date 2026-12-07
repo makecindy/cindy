@@ -1,4 +1,5 @@
-import { useContext, useEffect, useMemo } from 'react';
+import type { ScrollViewInstance } from 'react-native';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import { NativeSheetContext } from './NativeSheetContext';
 import { FloatingSheetContext, usePaneViewport } from '@/platform/AdaptiveWindowContext';
 /**
@@ -38,6 +39,9 @@ export interface SheetSurfaceProps {
   backAccessibilityLabel?: string;
   /** header 右侧插槽(如模型浮窗的权限小入口);缺省为对称占位 spacer。 */
   headerTrailing?: ReactNode;
+  headerLeading?: ReactNode;
+  /** Fit the title between the standard back slot and a variable-width trailing action. */
+  balanceTitleForTrailingAction?: boolean;
   /** header 下、滚动区上的固定插槽(如搜索框);不传不占位。 */
   pinnedTop?: ReactNode;
   children: ReactNode;
@@ -46,7 +50,7 @@ export interface SheetSurfaceProps {
   /** 固定在面板底部(滚动区之外)的操作区。 */
   footer?: ReactNode;
   /** 暴露内容 ScrollView(打开时滚动到选中行用);不传则内部自管。 */
-  scrollRef?: RefObject<ScrollView | null>;
+  scrollRef?: RefObject<ScrollViewInstance | null>;
   /** 档位三件套(受控):heights 由调用方 useMemo computeContextSheetSnapHeights 保持身份稳定。 */
   heights: ContextSheetSnapHeights;
   snap: ContextSheetSnap;
@@ -66,6 +70,8 @@ export function SheetSurface({
   onBack,
   backAccessibilityLabel,
   headerTrailing,
+  headerLeading,
+  balanceTitleForTrailingAction,
   pinnedTop,
   children,
   renderScrollContent,
@@ -81,6 +87,8 @@ export function SheetSurface({
   const styles = useThemedStyles(makeSheetSurfaceStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const [trailingWidth, setTrailingWidth] = useState(0);
+  const balanceTitle = balanceTitleForTrailingAction && !headerLeading && !!headerTrailing;
   const viewport = usePaneViewport();
   const floating = useContext(FloatingSheetContext);
   const nativeSheet = useContext(NativeSheetContext);
@@ -113,7 +121,7 @@ export function SheetSurface({
       <View collapsable={false} style={styles.dragZone} {...(nativeSheet ? {} : drag.panHandlers)}>
         {!nativeSheet && <SheetGrabber variant={variant} />}
         <View style={styles.header}>
-          {onBack ? (
+          {headerLeading ?? (onBack ? (
             <Pressable
               accessibilityLabel={backAccessibilityLabel ?? t('shared.back')}
               accessibilityRole="button"
@@ -126,11 +134,18 @@ export function SheetSurface({
             </Pressable>
           ) : (
             <View style={styles.headerSpacer} />
-          )}
-          <View pointerEvents="none" style={styles.headerTitleOverlay}>
+          ))}
+          {balanceTitle && <View pointerEvents="none" style={{
+            // Mirror the extra trailing width when it fits. Give it back before squeezing the controls.
+            flexShrink: 1,
+            width: Math.max(0, trailingWidth - HEADER_SIDE_WIDTH),
+          }} />}
+          <View pointerEvents="none" style={balanceTitle ? styles.headerTitleInFlow : styles.headerTitleOverlay}>
             <Text numberOfLines={1} style={styles.headerTitle}>{title}</Text>
           </View>
-          {headerTrailing ?? <View style={styles.headerSpacer} />}
+          {balanceTitle ? <View onLayout={event => setTrailingWidth(event.nativeEvent.layout.width)}>
+            {headerTrailing}
+          </View> : headerTrailing ?? <View style={styles.headerSpacer} />}
         </View>
       </View>
       </GestureDetector>
@@ -179,7 +194,8 @@ export function SheetGrabber({
   );
 }
 
-const SHEET_HORIZONTAL_PADDING = 20;
+export const SHEET_HORIZONTAL_PADDING = 20;
+const HEADER_SIDE_WIDTH = 36;
 
 function makeSheetSurfaceStyles(colors: ThemeColors) {
   return {
@@ -224,7 +240,7 @@ function makeSheetSurfaceStyles(colors: ThemeColors) {
       borderRadius: radius.pill,
       height: 36,
       justifyContent: 'center' as const,
-      width: 36,
+      width: HEADER_SIDE_WIDTH,
     },
     // 标题绝对居中覆盖层:左右两侧宽度可以不对称(如权限入口比返回键宽),标题始终屏幕居中。
     // 两侧各留 44 避开按钮区;pointerEvents none 不挡拖动/点击。
@@ -237,6 +253,13 @@ function makeSheetSurfaceStyles(colors: ThemeColors) {
       right: 44,
       top: 0,
     },
+    headerTitleInFlow: {
+      alignItems: 'center' as const,
+      flex: 1,
+      minWidth: 0,
+      overflow: 'hidden' as const,
+      paddingHorizontal: spacing.sm,
+    },
     headerTitle: {
       color: colors.textPrimary,
       fontSize: typeScale.body,
@@ -246,7 +269,7 @@ function makeSheetSurfaceStyles(colors: ThemeColors) {
     },
     headerSpacer: {
       height: 36,
-      width: 36,
+      width: HEADER_SIDE_WIDTH,
     },
     pinnedTop: {
       paddingHorizontal: SHEET_HORIZONTAL_PADDING,

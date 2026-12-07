@@ -51,6 +51,17 @@ function session(partial: Partial<Session> & Pick<Session, 'id' | 'title'>): Ses
   } as Session;
 }
 
+// Offline fallback uses the same query syntax as the host; quotes are not
+// literal punctuation in a title and AND must not become fuzzy OR (unit).
+it('matches quoted phrases and conjunctions in cached titles', () => {
+  const sessions = [session({ id: 'exact', title: 'login error cache' }), session({ id: 'gap', title: 'login other error' })];
+  for (const query of ['"login error"', 'login + cache']) {
+    const page = searchCachedSessionsByTitle(sessions, { query });
+    expect(page.results.map((item) => item.session.id)).toEqual(['exact']);
+    expect(page.poolCapped).toBe(true);
+  }
+});
+
 function result(
   id: string,
   rankScore: number,
@@ -93,6 +104,43 @@ const devices = [
   { deviceId: 'dev-a', deviceName: 'Studio', connected: true },
   { deviceId: 'dev-b', deviceName: 'Laptop', connected: false },
 ];
+
+// Unit: a dialogue in the same directory used to take the cached page's only
+// slot before project membership was checked. Exercise the actual fanout path.
+it('applies pinned project membership before limiting offline mirror results', async () => {
+  const cached = [
+    session({ id: 'dialogue', title: 'needle', workspaceKind: 'dialogue' }),
+    session({ id: 'project', title: 'needle', workspaceKind: 'project' }),
+  ];
+  const invokeRemote = vi.fn();
+  const page = await searchConversationsAcrossOrigins({ query: 'needle', limit: 1 }, {
+    origins: [{ kind: 'remote', deviceId: 'dev-b', deviceName: 'Laptop', connected: false,
+      sessionIds: null, workingDirs: ['/repo'], projectTasksOnly: true }],
+    searchLocal: vi.fn(), invokeRemote, listCachedRemoteSessions: () => cached,
+  });
+  expect(page.results.map(item => item.session.id)).toEqual(['project']);
+  expect(invokeRemote).not.toHaveBeenCalled();
+});
+
+// Unit: a full indexed directory page composed of ordinary dialogues cannot
+// establish that the pinned project has no later results.
+it('reports a bounded online pin page as incomplete after project membership filtering', async () => {
+  const dialogues = Array.from({ length: 50 }, (_, index) =>
+    result(`dialogue-${index}`, 100 - index, { workspaceKind: 'dialogue' }),
+  );
+  const invokeRemote = vi.fn().mockResolvedValue(response(dialogues));
+  const page = await searchConversationsAcrossOrigins({ query: 'needle', limit: 24 }, {
+    origins: [{ kind: 'remote', deviceId: 'dev-a', deviceName: 'Studio', connected: true,
+      sessionIds: null, workingDirs: ['/repo'], projectTasksOnly: true }],
+    searchLocal: vi.fn(), invokeRemote, listCachedRemoteSessions: () => [],
+  });
+  expect(page.results).toEqual([]);
+  expect(page.poolCapped).toBe(true);
+  expect(invokeRemote).toHaveBeenCalledTimes(1);
+  expect(invokeRemote).toHaveBeenCalledWith('dev-a', 'local-db:conversations:search', [
+    expect.objectContaining({ filters: expect.objectContaining({ workingDirs: ['/repo'], projectTasksOnly: true }) }),
+  ]);
+});
 
 describe('resolveConversationSearchOrigins', () => {
   it('searches local plus every known device when the machine filter is all', () => {
@@ -691,6 +739,16 @@ describe('requestForOrigin', () => {
 });
 
 describe('filterResultsByWorkingDirs', () => {
+  it('uses explicit membership for indexed search without changing cwd', () => {
+    const page = response([result('checkout', 1, { projectDir: '/project', workingDir: '/tmp/checkout' })]);
+    expect(filterResultsByWorkingDirs(page, ['/project']).results).toHaveLength(1);
+    expect(filterResultsByWorkingDirs(page, ['/tmp/checkout']).results).toHaveLength(0);
+    expect(remoteIndexedSearchIgnoredWorkingDirs(page, ['/project'])).toBe(false);
+    const buddy = response([result('group', 1, { taskProjectDir: '/buddy', projectDir: '/group-repo', workingDir: '/group-repo' })]);
+    expect(filterResultsByWorkingDirs(buddy, ['/buddy']).results).toHaveLength(1);
+    expect(filterResultsByWorkingDirs(buddy, ['/group-repo']).results).toHaveLength(0);
+    expect(remoteIndexedSearchIgnoredWorkingDirs(buddy, ['/buddy'])).toBe(false);
+  });
   it('drops remote hits that belong to another project', () => {
     const page = filterResultsByWorkingDirs(
       response([
@@ -810,4 +868,12 @@ describe('remoteIndexedSearchIgnoredWorkingDirs', () => {
       ),
     ).toBe(false);
   });
+});
+
+// Unit regression: offline/legacy title search discarded tags during projection;
+// the existing cached-search cases only supplied untagged tasks.
+it('keeps task labels in cached title search results', () => {
+  const tags = [{ id: 'red', name: 'Important', color: 'red' as const, favoriteOrder: null, revision: 1 }];
+  const page = searchCachedSessionsByTitle([session({ id: 'tagged', title: 'needle', tags })], { query: 'needle' });
+  expect(page.results[0]?.session.tags).toEqual(tags);
 });

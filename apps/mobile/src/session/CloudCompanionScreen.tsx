@@ -1,6 +1,10 @@
+import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
+import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
+import { companionWallpaperKey, useWallpaper, wallpaperReadingSurface } from '@/theme/wallpaper';
+import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useNavigation, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -9,7 +13,7 @@ import { Text } from '@/components/AppText';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { chatHttpsUrl } from '@/chat/chatServerClient';
 import {
-  CLOUD_SWITCH_POLL_MS, cloudCompanionMessages, cloudSwitchAfterSetHome, cloudSwitchCandidates, cloudSwitchTick,
+  CLOUD_SWITCH_POLL_MS, cloudCompanionMessages, cloudSwitchArrival, cloudSwitchAfterSetHome, cloudSwitchCandidates, cloudSwitchTick,
   type CloudSwitchCandidate, type CloudSwitchState,
 } from '@/chat/cloudCompanion';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -21,18 +25,24 @@ import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
-import { goBackGuarded } from '@/utils/backGuard';
+import { useTaskListBack } from '@/utils/useTaskListBack';
 import { BOT_GROUP_MESSAGE_AVATAR_SIZE } from './BotGroupAvatars';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
+import { ChatMediaTintColor } from './ChatMediaTint';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { MarkdownBody } from './MessageRenderer';
+import { ImageLightbox } from './ImageLightbox';
+import { lightboxImagesForPayload } from './messageGallery';
+import type { MessagePayload } from './messagePayload';
+import { isDirectPreviewableMediaUrl } from './remoteMedia';
 import { buildMessageContentLayout } from './messageContentLayout';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { CHAT_HEADER_MARK_SIZE, ChatIdentityHeader, ChatIdentitySubtitle } from './ChatIdentityHeader';
 import { CompanionCardActions, CompanionCardButton } from './CompanionCardButton';
 import { CompanionSettingsRow } from './CompanionSettingsRow';
 import { CompanionSheet } from './CompanionSheet';
+import { staleCompanionChatCount } from './teammateNavigation';
 import { useTeammateNavigation } from './useTeammateNavigation';
 import { TEAMMATE_COLLECTION_ID, useTeammateRoster } from './useTeammateRoster';
 
@@ -57,16 +67,27 @@ type Notice = 'noTargets' | 'devicesFailed' | null;
 export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title }: {
   actorId: string; botId: string; deviceId: string; deviceName: string; title: string;
 }) {
+  useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, true));
   const { t } = useTranslation();
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const { selected, appearance } = useWallpaper();
+  const readingSurface = wallpaperReadingSurface(selected, colors.surface, mode, appearance);
   const { width, barEdge } = useAdaptiveWindow();
   const nativeHeader = Platform.OS === 'ios' && barEdge === 'none';
   const nativeHeaderHeight = useHeaderHeight();
   const answerLayout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
-  const { user } = useAuth();
-  const { readDeviceList } = useDeviceLink();
+  const backToTaskList = useTaskListBack();
+  const { user, accountGeneration } = useAuth();
+  const [openMedia, setOpenMedia] = useState<Extract<MessagePayload, { kind: 'media' }> | null>(null);
+  const openPayload = useCallback((payload: MessagePayload) => {
+    if (payload.kind === 'media' && (payload.media.kind === 'image' || payload.media.kind === 'video')
+      && isDirectPreviewableMediaUrl(payload.media.url)) setOpenMedia(payload);
+  }, []);
+  useEffect(() => { setOpenMedia(null); }, [actorId, accountGeneration]);
+  const gallery = useMemo(() => openMedia ? lightboxImagesForPayload([], openMedia) : [], [openMedia]);
+  const { readDeviceList, rosterVersion = 0 } = useDeviceLink();
   const revoked = useRevokedDevices();
   const navigation = useTeammateNavigation();
   const home = useCloudCompanionHome(true);
@@ -94,14 +115,23 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const [switching, setSwitching] = useState<CloudSwitchState>({ phase: 'idle' });
   const switchingRef = useRef(switching); switchingRef.current = switching;
   const mounted = useRef(true);
+  const rosterVersionRef = useRef(rosterVersion);
+  rosterVersionRef.current = rosterVersion;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    if (rosterVersion === 0) return;
+    setCandidates([]);
+    setPicker(false);
+    setNames(new Map([[deviceId, deviceName]]));
+  }, [deviceId, deviceName, rosterVersion]);
 
   const openPicker = async () => {
     if (loadingDevices) return;
+    const rosterVersionAtStart = rosterVersionRef.current;
     setNotice(null); setLoadingDevices(true);
     try {
       const response = await readDeviceList();
-      if (!mounted.current) return;
+      if (!mounted.current || rosterVersionRef.current !== rosterVersionAtStart) return;
       const rows = toDeviceListItems(response.devices, Date.now(), revoked);
       setNames(new Map([[deviceId, deviceName], ...rows.map(row => [row.device.deviceId, row.device.name] as const)]));
       const next = cloudSwitchCandidates(rows, currentHome);
@@ -126,9 +156,10 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     }
   };
 
-  // Watch the roster only while the new main computer is getting ready.
+  // The roster re-reads on focus, foreground and presence changes; it polls only while a new main
+  // computer is getting ready.
   const waiting = switching.phase === 'waiting';
-  const roster = useTeammateRoster(waiting);
+  const roster = useTeammateRoster(true);
   const rosterRef = useRef(roster); rosterRef.current = roster;
   const openTeammate = useRef(navigation.openTeammate); openTeammate.current = navigation.openTeammate;
   const tick = useCallback(() => {
@@ -143,6 +174,23 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   }, [botId, deviceId]);
   // Every roster change may be the arrival; the interval re-reads the roster and enforces the timeout.
   useEffect(() => { if (waiting) tick(); });
+  // The cloud view is only the fallback: once this phone reads the companion live from its main
+  // computer again (it came online, or allowed control), open that chat instead (2026-11-10).
+  // Only when opened from the list: a cloud view opened from that chat (messages not reaching the
+  // computer) stays until the owner leaves it.
+  const stackNavigation = useNavigation();
+  const handedBack = useRef<boolean | null>(null);
+  if (handedBack.current === null) {
+    const state = stackNavigation.getState();
+    handedBack.current = state ? staleCompanionChatCount(state.routes.slice(0, state.index + 1), botId, deviceId) > 0 : false;
+  }
+  useEffect(() => {
+    if (handedBack.current || switching.phase !== 'idle' || !currentHome) return;
+    const back = cloudSwitchArrival(roster.items, currentHome, botId, row => roster.isOnline(row.host));
+    if (!back) return;
+    handedBack.current = true;
+    void openTeammate.current(back, { replace: true });
+  });
   useEffect(() => {
     if (!waiting) return;
     const timer = setInterval(() => { void rosterRef.current.refresh(); tick(); }, CLOUD_SWITCH_POLL_MS);
@@ -151,15 +199,35 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
 
   // Timeline: newest at the bottom; older pages load near the top.
   const messages = useMemo(() => cloudCompanionMessages(room.messages, actorId), [actorId, room.messages]);
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
   const stickToBottom = useRef(true);
-  const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const userScrolling = useRef(false);
+  const previousScroll = useRef<{ offsetY: number; contentHeight: number; viewportHeight: number } | null>(null);
+  const updateScrollPosition = (event: NativeSyntheticEvent<NativeScrollEvent>, duringGesture: boolean) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    stickToBottom.current = contentSize.height - contentOffset.y - layoutMeasurement.height < STICK_TO_BOTTOM_PX;
-    if (contentOffset.y < LOAD_OLDER_THRESHOLD_PX && room.before && !room.loadingOlder && contentSize.height > layoutMeasurement.height) {
+    const metrics = {
+      offsetY: contentOffset.y,
+      contentHeight: contentSize.height,
+      viewportHeight: layoutMeasurement.height,
+    };
+    const previous = previousScroll.current;
+    previousScroll.current = metrics;
+    // Controller and accessibility scrolling can move the native ScrollView without
+    // drag callbacks. Upward movement in an unchanged scroll range is not layout growth.
+    const movedUp = previous !== null && previous.contentHeight === metrics.contentHeight
+      && previous.viewportHeight === metrics.viewportHeight && metrics.offsetY < previous.offsetY;
+    const userMoved = duringGesture || movedUp;
+    const atBottom = metrics.contentHeight - metrics.offsetY - metrics.viewportHeight < STICK_TO_BOTTOM_PX;
+    if (atBottom || userMoved) stickToBottom.current = atBottom;
+    if (userMoved && metrics.offsetY < LOAD_OLDER_THRESHOLD_PX && room.before && !room.loadingOlder
+      && metrics.contentHeight > metrics.viewportHeight) {
       stickToBottom.current = false;
       void room.loadOlder();
     }
+  };
+  const finishScrollGesture = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    updateScrollPosition(event, true);
+    userScrolling.current = false;
   };
 
   const avatar = (size: number) => <RemoteCompanionAvatar avatar={cached?.display.avatar} imageUrl={imageUrl} deviceId={deviceId} name={name}
@@ -202,8 +270,12 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   } else {
     timeline = <ScrollView ref={scrollRef} style={styles.flex} contentContainerStyle={styles.timeline}
       maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
-      onScroll={onScroll} scrollEventThrottle={64}
-      onContentSizeChange={() => { if (stickToBottom.current) scrollRef.current?.scrollToEnd({ animated: false }); }}
+      onScroll={event => updateScrollPosition(event, userScrolling.current)} scrollEventThrottle={64}
+      onScrollBeginDrag={() => { userScrolling.current = true; }}
+      onScrollEndDrag={finishScrollGesture}
+      onMomentumScrollBegin={() => { userScrolling.current = true; }}
+      onMomentumScrollEnd={finishScrollGesture}
+      onContentSizeChange={() => { if (stickToBottom.current && !userScrolling.current) scrollRef.current?.scrollToEnd({ animated: false }); }}
       testID="cloudCompanion.timeline">
       <View style={styles.olderSlot}>
         {room.loadingOlder ? <ActivityIndicator color={colors.textTertiary} testID="cloudCompanion.loadingOlder" />
@@ -228,9 +300,9 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
         const continued = index > 0 && messages[index - 1]!.fromCompanion;
         return <View key={message.id} style={[styles.replyRow, continued && styles.replyRowContinued]} testID="cloudCompanion.message.companion">
           {continued ? <View style={styles.avatarSpacer} /> : <View style={styles.avatarSlot}>{avatar(BOT_GROUP_MESSAGE_AVATAR_SIZE)}</View>}
-          <View style={styles.replyColumn}>
+          <View style={[styles.replyColumn, readingSurface]}>
             {!message.text ? null : hasRichAnswer(message.text)
-              ? <MarkdownBody renderRichAnswers markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable />
+              ? <MarkdownBody renderRichAnswers markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable onOpenPayload={openPayload} />
               : <BotGroupMarkdownText content={message.text} />}
             {attachments}
           </View>
@@ -242,6 +314,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const busy = loadingDevices || switching.phase === 'requesting';
   return <SafeAreaView style={[styles.screen, nativeHeader && { paddingTop: nativeHeaderHeight }]}
     edges={nativeHeader ? ['left', 'right', 'bottom'] : ['top', 'left', 'right', 'bottom']} testID="cloudCompanion.screen">
+      <WallpaperBackdrop />
     {nativeHeader ? null : <Stack.Screen options={{ headerShown: false }} />}
     <ChatIdentityHeader testIDPrefix="cloudCompanion" nativeHeader={nativeHeader}
       mark={avatar(CHAT_HEADER_MARK_SIZE)}
@@ -251,7 +324,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
         <ChatIdentitySubtitle>{homeOffline}</ChatIdentitySubtitle>
       </View>}
       identityLabel={[name, homeOffline].join(', ')}
-      onBack={() => goBackGuarded(router)} />
+      onBack={backToTaskList} />
     <View style={styles.banner} testID="cloudCompanion.banner">
       <Text style={styles.bannerTitle}>{homeOffline}</Text>
       {status ?? <Text style={styles.bannerCopy}>{t('devices.cloudCompanion.readOnlyNote')}</Text>}
@@ -262,7 +335,9 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
           onPress={() => { void openPicker(); }} />
       </CompanionCardActions>}
     </View>
-    {timeline}
+    <ChatMediaTintColor.Provider value={colors.textPrimary}>{timeline}</ChatMediaTintColor.Provider>
+    {openMedia ? <ImageLightbox images={gallery} initialUrl={openMedia.media.url}
+      onClose={() => setOpenMedia(null)} onResolveRemoteMedia={noRemoteMedia} /> : null}
     <View style={styles.footer} testID="cloudCompanion.composerHint">
       <Text style={styles.footerText}>{t('devices.cloudCompanion.composerHint')}</Text>
     </View>

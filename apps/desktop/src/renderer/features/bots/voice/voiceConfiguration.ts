@@ -1,9 +1,11 @@
 import {
+  DEFAULT_VOICE_CALL_OPENING_GREETING,
   normalizeVoiceConversationSelection,
   resolveSpeechSpeed,
   speechSpeedRange,
   voiceModelKey,
   type VoiceConversationModel,
+  type VoiceConversationApi,
   type VoiceConversationSelection,
 } from '@/../shared/voiceConversation';
 
@@ -56,4 +58,64 @@ export function resolveVoiceConfiguration(
     speed: resolvedSpeed,
     speedAdjusted: speed !== undefined && speed !== resolvedSpeed,
   };
+}
+
+/** The composer and the call host must validate the same saved route. */
+export async function readVoiceCallConfiguration(api: VoiceConversationApi, botId?: string) {
+  if (api.effectiveConfig) {
+    const resolved = await api.effectiveConfig(botId || undefined);
+    return {
+      mode: resolved.mode,
+      selection: resolved.selection,
+      speechSelection: resolved.speechSelection,
+      realtimeSelection: resolved.realtimeSelection,
+      sentencePlayback: resolved.sentencePlayback,
+      openingGreeting: resolved.openingGreeting,
+    };
+  }
+  if (!botId) {
+    const { selection, protocol } = resolveVoiceConfiguration(await api.models(), null);
+    return {
+      selection: protocol ? selection : null,
+      sentencePlayback: true,
+      openingGreeting: DEFAULT_VOICE_CALL_OPENING_GREETING,
+    };
+  }
+  const { realtimeSelection, selection: speechSelection, sentencePlayback = true } = await api.preference(botId);
+  if (realtimeSelection) {
+    const models = await api.realtimeModels?.();
+    const available = models?.some(model => voiceModelKey(model) === voiceModelKey(realtimeSelection));
+    return {
+      selection: available ? realtimeSelection : null,
+      sentencePlayback,
+      openingGreeting: DEFAULT_VOICE_CALL_OPENING_GREETING,
+    };
+  }
+  const { selection, protocol } = resolveVoiceConfiguration(await api.models(), speechSelection);
+  return {
+    selection: protocol ? selection : null,
+    sentencePlayback,
+    openingGreeting: DEFAULT_VOICE_CALL_OPENING_GREETING,
+  };
+}
+
+/** Resolves the effective TTS selection for explicit message read-aloud (companions & ordinary tasks). */
+export async function readSpeechPlaybackConfiguration(
+  api: VoiceConversationApi,
+  botId?: string,
+): Promise<VoiceConversationSelection | undefined> {
+  if (api.effectiveConfig) {
+    const resolved = await api.effectiveConfig(botId || undefined);
+    return resolved.speechSelection ?? undefined;
+  }
+  const [models, prefSelection] = await Promise.all([
+    api.models(),
+    botId
+      ? api.preference(botId).then((p) => p.selection)
+      : api.globalPreference
+        ? api.globalPreference().then((p) => p.speechSelection)
+        : Promise.resolve(null),
+  ]);
+  const { selection, protocol } = resolveVoiceConfiguration(models, prefSelection);
+  return protocol && selection ? selection : undefined;
 }

@@ -1,3 +1,4 @@
+import { compactMobileToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import { isAgentTaskToolName } from '@cindy/maker-shared/agent-task';
 import { isAgentPlanToolName } from '@cindy/maker-shared/message-render';
 import { isOrcaCommunicationTool } from '@cindy/maker-shared/message-normalize';
@@ -64,7 +65,7 @@ export function projectMobileToolResult(content: unknown): unknown {
       };
       // Presentation control flags precede references so compaction cannot revive
       // suppressed assets or images already owned by a card.
-      for (const key of ['_xdt_render_image', 'xdt_images_in_card', 'xdt_audio_in_card']) {
+      for (const key of ['_xdt_render_image', 'xdt_images_in_card', 'xdt_audio_in_card', 'xdt_card_turn_end']) {
         if (typeof source[key] === 'boolean') add(key, source[key]);
       }
       for (const key of ['xdt_card_id', 'xdt_anchor_card_id', 'xdt_image_url', 'xdt_video_url']) {
@@ -118,8 +119,7 @@ export function projectMobileToolMessage(message: unknown): unknown {
       || meta?.remoteContentTruncated === true || !exceedsInputBudget(content.input)) return message;
     return {
       ...row,
-      content: { ...content, input: /(?:^|:|__)ghost_call$/.test(toolName)
-        ? pluginCallIdentity(content.input) : null, mobilePayloadProjected: true },
+      content: { ...content, input: compactMobileToolInput(toolName, content.input, content), mobilePayloadProjected: true },
       mobileToolInputProjection: {
         projected: true,
         version: 1,
@@ -157,7 +157,7 @@ export function projectMobileToolPush(channel: string, payload: unknown): unknow
   let projectedData = data;
   if (event.type === 'tool_use') {
     if (canProjectInput(data.toolName) && exceedsInputBudget(data.input)) {
-      projectedData = { ...data, input: null };
+      projectedData = { ...data, input: compactMobileToolInput(data.toolName, data.input, data) };
     }
   } else {
     for (const key of ['fullText', 'summary']) {
@@ -194,13 +194,4 @@ export function projectMobileMessagePage(messages: unknown[], options: unknown):
       agentMeta: { ...record(value.agentMeta), remoteRowsTrimmed: true, remoteOriginalRowCount: rows.length },
     } : row;
   });
-}
-
-
-function pluginCallIdentity(value: unknown): Record<string, unknown> {
-  const input = record(value);
-  return Object.fromEntries(['ghost_id', 'tool', 'grant_only'].flatMap((key) => {
-    const value = input?.[key];
-    return typeof value === 'boolean' || (typeof value === 'string' && value.length <= 256) ? [[key, value]] : [];
-  }));
 }

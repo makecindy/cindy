@@ -1,8 +1,12 @@
+import { MODEL_SPECTRUM_COLORS } from '@cindy/model-providers/branding';
 import { colorRegistry } from './color-registry';
+import { setThemeRowGlide } from './decorationGlide';
+import { serializeThemeDecorationCss } from './decorations';
 import { Emitter } from './event';
 import type { ColorIdentifier, ColorValue, Theme } from './types';
 
 const THEME_STYLE_ID = 'theme-vars';
+const THEME_DECORATION_STYLE_ID = 'theme-decorations';
 
 export function resolveThemeValue(
   theme: Theme,
@@ -46,6 +50,10 @@ export function exportThemeColors(theme: Theme): Record<string, ColorValue> {
 function serializeThemeCss(theme: Theme): string {
   const declarations = Object.entries(exportThemeColors(theme))
     .map(([id, value]) => `--${id}:${value}`);
+  // This existing model-name/brand palette is shared with Mobile, outside user theme overrides.
+  MODEL_SPECTRUM_COLORS[theme.type].forEach((color, index) => {
+    declarations.push(`--model-spectrum-${index + 1}:${color}`);
+  });
   return `:root{${declarations.join(';')};}`;
 }
 
@@ -54,8 +62,14 @@ export class ThemeService {
   private currentTheme: Theme | null = null;
 
   applyTheme(theme: Theme): void {
-    const style = this.getOrCreateThemeStyle();
+    const style = this.getOrCreateStyle(THEME_STYLE_ID);
     style.textContent = serializeThemeCss(theme);
+    // Decorations follow the palette in the same synchronous step, so a theme
+    // switch never shows one theme's ornaments over another theme's colors.
+    const decorations = serializeThemeDecorationCss(theme, id => resolveThemeValue(theme, id));
+    const decorationStyle = decorations ? this.getOrCreateStyle(THEME_DECORATION_STYLE_ID) : document.getElementById(THEME_DECORATION_STYLE_ID);
+    if (decorationStyle) decorationStyle.textContent = decorations;
+    setThemeRowGlide(theme.decorations?.row?.selected?.glideMs);
 
     const root = document.documentElement;
     root.dataset.theme = theme.id;
@@ -84,14 +98,14 @@ export class ThemeService {
     return this.didChangeTheme.event(listener);
   }
 
-  private getOrCreateThemeStyle(): HTMLStyleElement {
-    const existing = document.getElementById(THEME_STYLE_ID);
+  private getOrCreateStyle(id: string): HTMLStyleElement {
+    const existing = document.getElementById(id);
     if (existing instanceof HTMLStyleElement) {
       return existing;
     }
 
     const style = document.createElement('style');
-    style.id = THEME_STYLE_ID;
+    style.id = id;
     document.head.appendChild(style);
     return style;
   }

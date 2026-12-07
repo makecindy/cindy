@@ -68,9 +68,11 @@ vi.mock('../localDb/client/current', () => ({
 import {
   RELAUNCH_BLOCKING_ACTIVITY_CHANNEL,
   RELAUNCH_BLOCKING_SUMMARY_CHANNEL,
+  readRelaunchActivityStatus,
   readRelaunchBackgroundActivity,
   readRelaunchBlockingActivity,
   registerRelaunchBusyActivityIpc,
+  setRelaunchActivityClientDelegate,
 } from '../relaunchBusyActivityIpc.js';
 import { RELAUNCH_TURN_FACTS_BUDGET_MS, readRelaunchTurnFacts } from '../relaunchTurnFacts.js';
 
@@ -141,6 +143,34 @@ describe('registerRelaunchBusyActivityIpc', () => {
     const handler = h.handlers.get(RELAUNCH_BLOCKING_ACTIVITY_CHANNEL)!;
     await expect(handler(fakeEvent, { silent: true })).resolves.toBe(true);
     expect(h.log.info).not.toHaveBeenCalled();
+  });
+
+  // Regression: starting a scheduled script while the banner awaits Pi must
+  // still block a manual restart, even though the script has no session.
+  it('横幅异步读取 Pi 时，手动重启仍能查到刚启动的定时脚本', async () => {
+    let schedulerRunning = false;
+    let finishBannerProbe!: (busy: boolean) => void;
+    const readPiActivityForBanner = vi.fn(() => new Promise<boolean>((resolve) => {
+      finishBannerProbe = resolve;
+    }));
+    const readPiForRestart = vi.fn(() => false);
+    registerRelaunchBusyActivityIpc(() => ({
+      ...countingSources(false)(),
+      anyPiSubagentRunning: readPiForRestart,
+      anySchedulerRunRunning: async () => schedulerRunning,
+    }), { readPiActivityForBanner });
+    const handler = h.handlers.get(RELAUNCH_BLOCKING_ACTIVITY_CHANNEL)!;
+
+    const banner = handler(fakeEvent, { silent: true });
+    expect(readPiActivityForBanner).toHaveBeenCalledOnce();
+    expect(readPiForRestart).not.toHaveBeenCalled();
+    schedulerRunning = true;
+    await expect(handler(fakeEvent)).resolves.toBe(true);
+    expect(readPiForRestart).toHaveBeenCalledTimes(2);
+
+    finishBannerProbe(false);
+    await expect(banner).resolves.toBe(true);
+    expect(readPiForRestart).toHaveBeenCalledTimes(2);
   });
 
   it('非 boolean true 的 silent 不当静默', async () => {
@@ -447,5 +477,53 @@ describe('readRelaunchTurnFacts', () => {
     const ids = Array.from({ length: 33 }, (_, index) => 'session-' + index);
     await expect(readRelaunchTurnFacts(ids)).resolves.toBeNull();
     expect(h.selects).toBe(0);
+  });
+});
+
+describe('setRelaunchActivityClientDelegate', () => {
+  it('routes main-process relaunch probes to the Host delegate in client mode and restores embedded probes when cleared', async () => {
+    const readBlockingActivity = vi.fn(async () => ({ busy: false, reasons: [] }));
+    const readActivityStatus = vi.fn(async () => ({
+      busy: true,
+      activeTaskCount: 3,
+      hasNonResumableBackgroundWork: true,
+    }));
+    const readBackgroundActivity = vi.fn(async () => ({ busy: true, reasons: ['host-background-busy'] }));
+    const readsBeforeDelegate = h.reads;
+    setRelaunchActivityClientDelegate({
+      readBlockingActivity,
+      readActivityStatus,
+      readBackgroundActivity,
+    });
+    try {
+      await expect(readRelaunchBlockingActivity()).resolves.toEqual({ busy: false, reasons: [] });
+      await expect(readRelaunchActivityStatus()).resolves.toEqual({
+        busy: true,
+        activeTaskCount: 3,
+        hasNonResumableBackgroundWork: true,
+      });
+      await expect(readRelaunchBackgroundActivity()).resolves.toEqual({
+        busy: true,
+        reasons: ['host-background-busy'],
+      });
+      expect(readBlockingActivity).toHaveBeenCalledTimes(1);
+      expect(readActivityStatus).toHaveBeenCalledTimes(1);
+      expect(readBackgroundActivity).toHaveBeenCalledTimes(1);
+      expect(h.reads).toBe(readsBeforeDelegate);
+    } finally {
+      setRelaunchActivityClientDelegate(null);
+    }
+    // After clearing the delegate, probes fall back to embedded Desktop sources (which report an
+    // active session-in-turn and idle background) instead of calling the cleared delegate.
+    await expect(readRelaunchBlockingActivity()).resolves.toEqual({ busy: true, reasons: ['session-in-turn'] });
+    await expect(readRelaunchActivityStatus()).resolves.toEqual({
+      busy: true,
+      hasNonResumableBackgroundWork: false,
+    });
+    await expect(readRelaunchBackgroundActivity()).resolves.toEqual({ busy: false, reasons: [] });
+    expect(h.reads).toBeGreaterThan(readsBeforeDelegate);
+    expect(readBlockingActivity).toHaveBeenCalledTimes(1);
+    expect(readActivityStatus).toHaveBeenCalledTimes(1);
+    expect(readBackgroundActivity).toHaveBeenCalledTimes(1);
   });
 });

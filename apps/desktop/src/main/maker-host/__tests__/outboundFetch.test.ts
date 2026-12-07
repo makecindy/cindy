@@ -11,6 +11,7 @@ const resolverState = vi.hoisted(() => ({
 
 const undiciState = vi.hoisted(() => ({
   fetch: vi.fn(async () => ({ ok: true, status: 200, headers: new Headers(), body: null })),
+  actualFetch: null as ((...args: unknown[]) => Promise<unknown>) | null,
 }));
 
 /** 造一个 3xx 响应桩(带可取消的 body,验证我们会归还连接)。 */
@@ -50,6 +51,7 @@ vi.mock('../outbound-proxy-resolver.js', () => ({
 // 只替换 fetch:ProxyAgent / Agent 用真实类,断言才能验证选型。
 vi.mock('undici', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
+  undiciState.actualFetch = actual.fetch as (...args: unknown[]) => Promise<unknown>;
   return { ...actual, fetch: (...args: unknown[]) => undiciState.fetch(...(args as [])) };
 });
 
@@ -63,7 +65,7 @@ import {
   rewritePinnedProxyDispatchOptions,
   resolveConnectOptions,
   resolveOutboundDispatcher,
-} from '../outbound-fetch.js';
+} from '../outbound-fetch.desktop.js';
 
 /** 取包装 dispatcher 对某个目标 URL 实际选中的底层 dispatcher(重定向选路即走这条)。 */
 function pick(dispatcher: unknown, url: string): unknown {
@@ -440,6 +442,40 @@ describe('outboundFetch', () => {
     }
   });
 
+  // 4D-4 cross-check P1: awaiting the retry recheck yields a microtask; the gate
+  // closes that window for callers that need admission atomic with dispatch.
+  it('runs the dispatch gate before failing over to the next pinned proxy target', async () => {
+    const dispatchSpy = vi.spyOn(ProxyAgent.prototype, 'dispatch');
+    const controller = {} as Dispatcher.DispatchController;
+    const responseError = vi.fn();
+    let admitted = true;
+    try {
+      dispatchSpy.mockImplementationOnce((_options, handler) => {
+        handler.onResponseError?.(controller, new Error('first address unreachable'));
+        return true;
+      });
+      const dispatcher = createPinnedProxyDispatcher(
+        { kind: 'http', url: 'http://127.0.0.1:7890', hostname: '127.0.0.1', port: 7890 },
+        new URL('https://api.example.com/data'),
+        ['203.0.113.10', '203.0.113.11'],
+        () => { queueMicrotask(() => { admitted = false; }); },
+        undefined,
+        () => { if (!admitted) throw new Error('admission lost'); },
+      );
+      dispatcher.dispatch(
+        { origin: 'https://api.example.com', path: '/data', method: 'PUT', body: 'payload' },
+        { onResponseError: responseError },
+      );
+      await vi.waitFor(() =>
+        expect(responseError).toHaveBeenCalledWith(controller, expect.objectContaining({ message: 'admission lost' })),
+      );
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      await dispatcher.close();
+    } finally {
+      dispatchSpy.mockRestore();
+    }
+  });
+
   it('does not try another proxy target when retry authorization has expired', async () => {
     const dispatchSpy = vi.spyOn(ProxyAgent.prototype, 'dispatch');
     const controller = {} as Dispatcher.DispatchController;
@@ -515,10 +551,30 @@ describe('outboundFetch', () => {
     );
   });
 
+  // #9208 unit: benchmark-only approval must retain exact URL and HTTPS checks.
+  // Existing private-network approval coverage cannot detect broad fake-IP grants.
+  it('binds the benchmark-only exception to one HTTPS target', async () => {
+    const url = 'https://198.18.0.73/data';
+    const approval = { targetUrl: url, allowBenchmarkFakeIp: true };
+    const before = vi.fn(() => { throw new Error('dispatch reached'); });
+    await expect(guardedOutboundFetch(url, {}, before, approval)).rejects.toThrow('dispatch reached');
+    expect(before).toHaveBeenCalledOnce();
+    before.mockClear();
+    await expect(guardedOutboundFetch(url + '?changed=1', {}, before, approval)).rejects.toThrow('approval target mismatch');
+    const cleartext = url.replace('https:', 'http:');
+    await expect(guardedOutboundFetch(cleartext, {}, before, { ...approval, targetUrl: cleartext })).rejects.toThrow(/HTTPS/i);
+    expect(before).not.toHaveBeenCalled();
+    expect(undiciState.fetch).not.toHaveBeenCalled();
+  });
+
   it('allows only the explicitly approved network target and keeps manual redirects', async () => {
     const requests: Array<{ path?: string; method?: string; authorization?: string }> = [];
-    // The shared runtime resolves its own undici version; use a server owned by
-    // this test instead of relying on the Desktop-only fetch mock above.
+    // Use a server owned by this test. With pnpm hoisting, the shared runtime can
+    // resolve the same undici module as this file and get the fetch mock above, so
+    // let that mock reach the network here.
+    undiciState.fetch.mockImplementation(
+      async (...args: unknown[]) => (await undiciState.actualFetch!(...args)) as never,
+    );
     const server = createServer((request, response) => {
       requests.push({ path: request.url, method: request.method, authorization: request.headers.authorization });
       response.writeHead(302, { location: '/unapproved' });
@@ -630,8 +686,7 @@ describe('outboundFetch', () => {
     expect(firstInit.redirect).toBe('manual');
     expect(firstInit.dispatcher).toBeDefined();
     expect(secondUrl).toBe('https://cdn.example.net/final');
-    // 第二跳解析为直连 → 不带 dispatcher(走 undici 自己的全局池)。
-    expect(secondInit.dispatcher).toBeUndefined();
+    expect(secondInit.dispatcher).toBeInstanceOf(UndiciAgent);
     expect(resolverState.resolve).toHaveBeenCalledWith('https://cdn.example.net/final');
   });
 
@@ -714,6 +769,27 @@ describe('outboundFetch', () => {
     expect(second.body?.toString()).toBe('payload');
   });
 
+  // #11948 / unit: an image account revoked while PAC resolves must never hand its
+  // credentialed POST to either native fetch. Existing tests only covered cancellation.
+  it.each([null, 'http://127.0.0.1:7890'])('checks dispatch permission after proxy lookup (%s)', async proxy => {
+    const directFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
+    let allowed = true;
+    const guard = () => { if (!allowed) throw new Error('Account moved'); };
+    resolverState.resolve.mockImplementation(async () => {
+      await Promise.resolve();
+      allowed = false;
+      return proxy;
+    });
+    try {
+      await expect(outboundFetch('https://chatgpt.com/backend-api/codex/images/generations',
+        { method: 'POST', body: '{}' }, guard)).rejects.toThrow('Account moved');
+      expect(directFetch).not.toHaveBeenCalled();
+      expect(undiciState.fetch).not.toHaveBeenCalled();
+    } finally {
+      directFetch.mockRestore();
+    }
+  });
+
   it('rejects with the abort reason instead of hanging on proxy resolution', async () => {
     const controller = new AbortController();
     resolverState.resolve.mockImplementation(() => new Promise(() => {}));
@@ -793,9 +869,19 @@ describe('outboundUndiciFetch', () => {
   it('keeps using undici on both paths (callers consume undici Response)', async () => {
     await outboundUndiciFetch('https://api.openai.com/v1/models');
     expect(undiciState.fetch).toHaveBeenCalledTimes(1);
+    const [, directInit] = undiciState.fetch.mock.calls[0] as unknown as [unknown, Record<string, unknown>];
+    expect(directInit.dispatcher).toBeInstanceOf(UndiciAgent);
+    const customDispatcher = new UndiciAgent({ allowH2: false });
+    try {
+      await outboundUndiciFetch('https://api.openai.com/v1/models', { dispatcher: customDispatcher });
+      const [, customInit] = undiciState.fetch.mock.calls[1] as unknown as [unknown, Record<string, unknown>];
+      expect(customInit.dispatcher).toBe(customDispatcher);
+    } finally {
+      await customDispatcher.close();
+    }
     resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
     await outboundUndiciFetch('https://api.openai.com/v1/models');
-    const [, init] = undiciState.fetch.mock.calls[1] as unknown as [unknown, Record<string, unknown>];
+    const [, init] = undiciState.fetch.mock.calls[2] as unknown as [unknown, Record<string, unknown>];
     expect(pick(init.dispatcher, 'https://api.openai.com/v1/models')).toBeInstanceOf(ProxyAgent);
   });
 });

@@ -17,10 +17,15 @@ import {
   awaitAgentInputQueueSnapshotPersistence,
   loadAgentInputQueueSnapshotCounts,
   loadAgentInputQueueSnapshot,
+  loadAgentInputQueueSnapshotState,
+  listQueuedOrcaReportSessionIds,
+  listResumableQueuedSessionIds,
+  hasPendingStartupQueueError,
   saveAgentInputQueueSnapshot,
   saveCancelledInputDelivery,
   hasInputDeliveryCancellation,
   readInputDeliveryReceipts,
+  readExpiredSessionInput,
 } from '../agentInputQueueSnapshots.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 
@@ -70,6 +75,246 @@ function installDb(
 }
 
 describe('agent input queue snapshot durability boundary', () => {
+  // #15217, db tier: an empty queue previously gave senders no terminal evidence.
+  // One expired ID survives a new owner epoch and remains private to its sender.
+  it('reads the sender expiry receipt after queue removal and restart', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+      tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));`);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    try {
+      await saveCancelledInputDelivery('receiver', 'A', { senderSessionId: 'sender', expiresAtMs: 1000 });
+      mocks.epoch += 1;
+      expect(await readExpiredSessionInput('receiver', 'A', 'sender')).toEqual({
+        status: 'expired', source: 'sender', expires_at: '1970-01-01T00:00:01.000Z',
+      });
+      expect(await readExpiredSessionInput('receiver', 'A', 'other')).toBeNull();
+    } finally { sqlite.close(); }
+  });
+  // #9346, db tier: real writer/readers must not retire B before the [A+B]
+  // snapshot owns B's body. Existing tests only cover single delivery IDs.
+  // Two rows and an injected snapshot/alias failure expose both crash windows.
+  it.each(['snapshot', 'alias'] as const)('retains every coalesced report across a failed %s write', async failure => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+        tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+    `);
+    const sid = `batch-failure-${failure}`;
+    const db = { drizzle: drizzle(sqlite) };
+    mocks.getDbClient.mockReturnValue(db);
+    const a = queued('first', 'a'), b = queued('second', 'b');
+    const batch = { ...a, text: 'first + second', persistedContent: 'first + second', mergedDeliveryClientIds: ['b'],
+      orcaReportDelivery: { workerId: 'w-a', members: [
+        { clientId: 'a', workerId: 'w-a', senderSessionId: 's-a' },
+        { clientId: 'b', workerId: 'w-b', senderSessionId: 's-b' },
+      ] } };
+    try {
+      await saveAgentInputQueueSnapshot(sid, [a, b]);
+      sqlite.exec(failure === 'snapshot'
+        ? `CREATE TRIGGER fail_write BEFORE UPDATE ON agent_input_queue_snapshots BEGIN SELECT RAISE(FAIL, 'snapshot unavailable'); END;`
+        : `CREATE TRIGGER fail_write BEFORE INSERT ON messages BEGIN SELECT RAISE(FAIL, 'alias unavailable'); END;`);
+      await expect(saveAgentInputQueueSnapshot(sid, [batch])).rejects.toThrow('unavailable');
+      expect(sqlite.prepare('SELECT * FROM messages').all()).toEqual([]);
+      // A new owner epoch models a fresh process: the persisted row is the only evidence.
+      mocks.epoch += 1;
+      expect(await loadAgentInputQueueSnapshot(sid)).toEqual(failure === 'snapshot' ? [a, b] : [batch]);
+      expect(await readInputDeliveryReceipts(sid, ['a', 'b'])).toEqual([
+        { clientId: 'a', state: 'pending' }, { clientId: 'b', state: 'pending' },
+      ]);
+      sqlite.exec('DROP TRIGGER fail_write');
+      // Editing revokes automatic recovery, while receipt identities remain owned.
+      const next = failure === 'alias' ? { ...batch, orcaReportDelivery: undefined } : batch;
+      await saveAgentInputQueueSnapshot(sid, [next]);
+      expect(await loadAgentInputQueueSnapshot(sid)).toEqual([JSON.parse(JSON.stringify(next))]);
+      expect(await readInputDeliveryReceipts(sid, ['a', 'b'])).toEqual([
+        { clientId: 'a', state: 'pending' }, { clientId: 'b', state: 'removed' },
+      ]);
+    } finally { sqlite.close(); }
+  });
+
+  // #9346, db tier: an empty-queue Stop had no durable representation. Exercise
+  // the real writer/readers, discovery, counts and receipts without creating a message.
+  it('persists an empty report Stop separately from queued messages and clears it on resume', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+      INSERT INTO sessions VALUES ('stopped-lead', NULL);
+    `);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite),
+      query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args) });
+    const sid = 'stopped-lead';
+    const report = { ...queued('report'), origin: { kind: 'orca' as const, senderLabel: 'reviewer' },
+      orcaReportDelivery: { workerId: 'worker' } };
+    try {
+      await saveAgentInputQueueSnapshot(sid, [], true);
+      expect(await loadAgentInputQueueSnapshotState(sid)).toEqual({ items: [], orcaReportsStopped: true });
+      expect(await loadAgentInputQueueSnapshotCounts([sid])).toEqual({ [sid]: 0 });
+      await saveAgentInputQueueSnapshot(sid, [report], true);
+      expect(await loadAgentInputQueueSnapshotState(sid)).toEqual({ items: [report], orcaReportsStopped: true });
+      expect(await loadAgentInputQueueSnapshot(sid)).toEqual([report]);
+      expect(await loadAgentInputQueueSnapshotCounts([sid])).toEqual({ [sid]: 1 });
+      expect(await listQueuedOrcaReportSessionIds()).toEqual([]);
+      expect(await readInputDeliveryReceipts(sid, [report.clientId])).toEqual([{ clientId: report.clientId, state: 'pending' }]);
+      await saveAgentInputQueueSnapshot(sid, [report]);
+      expect(await loadAgentInputQueueSnapshotState(sid)).toEqual({ items: [report], orcaReportsStopped: false });
+      expect(await listQueuedOrcaReportSessionIds()).toEqual([sid]);
+      // Message extension fields must never grant Main-only stop authority.
+      const withMarkerFields = { ...report, type: 'orca-report-stop', version: 1 };
+      await saveAgentInputQueueSnapshot(sid, [withMarkerFields]);
+      expect(await loadAgentInputQueueSnapshotState(sid)).toEqual({ items: [withMarkerFields], orcaReportsStopped: false });
+      expect(await listQueuedOrcaReportSessionIds()).toEqual([sid]);
+      await saveAgentInputQueueSnapshot(sid, []);
+      expect(sqlite.prepare('SELECT * FROM agent_input_queue_snapshots').all()).toEqual([]);
+    } finally { sqlite.close(); }
+  });
+
+  // DB tier, PR #15296 review: a requeued retry copy must keep replaying its accepted row's
+  // attachments after restart. The mark is a separate record older readers drop; an inline
+  // message field is untrusted and never grants it.
+  it('round-trips the accepted replay mark as a separate record and ignores an inline mark', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+    `);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    const sid = 'accepted-replay';
+    const copy = queued('two', 'copy'), next = queued('three', 'next');
+    const payload = () => JSON.parse((sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots').get() as { payload: string }).payload);
+    try {
+      await saveAgentInputQueueSnapshot(sid, [{ ...copy, acceptedReplay: true }, next]);
+      expect(payload()).toEqual([copy, { type: 'accepted-history-replay', clientId: 'copy' }, next]);
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([{ ...copy, acceptedReplay: true }, next]);
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ?')
+        .run(JSON.stringify([{ ...copy, acceptedReplay: true }, next]));
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([copy, next]);
+    } finally { sqlite.close(); }
+  });
+
+  // DB-tier: startup discovery must find retained Worker reports without loading
+  // ordinary message bodies or waking stopped reports; malformed legacy rows stay harmless.
+  it('discovers only eligible report snapshots for startup restoration', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+    const insert = sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 1)');
+    const report = { ...queued('report'), origin: { kind: 'orca', senderLabel: 'reviewer' },
+      orcaReportDelivery: { workerId: 'worker' } };
+    insert.run('pending', JSON.stringify([null, 'legacy', report]));
+    insert.run('stopped', JSON.stringify([{ ...report, orcaReportDelivery: { workerId: 'worker', recoveryBlocked: true } }]));
+    insert.run('ordinary', JSON.stringify([queued('ordinary')]));
+    insert.run('corrupt', '{');
+    mocks.getDbClient.mockReturnValue({ query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args) });
+    try { expect(await listQueuedOrcaReportSessionIds()).toEqual(['pending']); }
+    finally { sqlite.close(); }
+  });
+
+  // DB-tier: explicit user Stop/Rewind pauses persist via a backward-compatible marker so
+  // startup auto-resume unlocks only queues that were not explicitly paused before restart.
+  it('persists explicit user pause marker without affecting counts and filters startup discovery', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'active',
+        archived_at INTEGER,
+        cleared_at INTEGER,
+        active_turn_started_at INTEGER,
+        last_turn_ended_at INTEGER
+      );
+      INSERT INTO sessions (id, status, active_turn_started_at, last_turn_ended_at) VALUES
+        ('resumable-older', 'active', 100, 200),
+        ('resumable-newer', 'active', NULL, NULL),
+        ('user-paused', 'active', 100, 200),
+        ('interrupted-turn', 'active', 300, 200),
+        ('archived-task', 'archived', 100, 200),
+        ('orca-stopped', 'active', 100, 200),
+        ('scheduler-only', 'active', 100, 200),
+        ('corrupt-task', 'active', 100, 200);
+      UPDATE sessions SET archived_at = 250 WHERE id = 'archived-task';
+    `);
+    mocks.getDbClient.mockReturnValue({
+      drizzle: drizzle(sqlite),
+      query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args),
+    });
+    const ordinary = queued('ordinary', 'queued-1');
+    const schedulerItem = { ...queued('sched', 'sched-1'), origin: { kind: 'scheduler' as const, scheduleId: 's1', runId: 'r1' } };
+    try {
+      await saveAgentInputQueueSnapshot('user-paused', [ordinary], false, true);
+      expect(await loadAgentInputQueueSnapshotState('user-paused')).toEqual({
+        items: [ordinary],
+        orcaReportsStopped: false,
+        queuePausedByUser: true,
+      });
+      expect(await loadAgentInputQueueSnapshotCounts(['user-paused'])).toEqual({ 'user-paused': 1 });
+      expect(await readInputDeliveryReceipts('user-paused', [ordinary.clientId])).toEqual([
+        { clientId: ordinary.clientId, state: 'pending' },
+      ]);
+
+      // Inline message fields must never forge a Main-only queue-user-paused marker.
+      const forged = { ...ordinary, type: 'queue-user-paused', version: 1 };
+      await saveAgentInputQueueSnapshot('resumable-older', [forged]);
+      expect(await loadAgentInputQueueSnapshotState('resumable-older')).toEqual({
+        items: [forged],
+        orcaReportsStopped: false,
+      });
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET updated_at = 1000 WHERE session_id = ?').run('resumable-older');
+
+      await saveAgentInputQueueSnapshot('resumable-newer', [ordinary]);
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET updated_at = 2000 WHERE session_id = ?').run('resumable-newer');
+      await saveAgentInputQueueSnapshot('interrupted-turn', [ordinary]);
+      await saveAgentInputQueueSnapshot('archived-task', [ordinary]);
+      await saveAgentInputQueueSnapshot('orca-stopped', [ordinary], true, false);
+      sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 1500)').run('scheduler-only', JSON.stringify([schedulerItem]));
+      sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 1500)').run('corrupt-task', '{');
+
+      expect(await listResumableQueuedSessionIds()).toEqual(['resumable-newer', 'resumable-older']);
+
+      // Clearing userPaused makes the session discoverable again.
+      await saveAgentInputQueueSnapshot('user-paused', [ordinary], false, false);
+      expect(await loadAgentInputQueueSnapshotState('user-paused')).toEqual({
+        items: [ordinary],
+        orcaReportsStopped: false,
+      });
+      expect(await listResumableQueuedSessionIds()).toContain('user-paused');
+    } finally { sqlite.close(); }
+  });
+
+  it('keeps a finished but undismissed error ahead of startup queued input', async () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(
+        'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER);' +
+        'CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
+        'CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER);' +
+        "INSERT INTO sessions VALUES ('task', 'active', NULL, 0, 100, 200);" +
+        "INSERT INTO messages VALUES ('task', 'error', 'legacy error', 200, NULL);",
+      );
+      sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 210)')
+        .run('task', JSON.stringify([queued('follow-up')]));
+      mocks.getDbClient.mockReturnValue({ query: async (text: string, args: unknown[]) => sqlite.prepare(text).all(...args) });
+      expect(await listResumableQueuedSessionIds()).toEqual([]);
+      sqlite.prepare('UPDATE messages SET content = ?').run(JSON.stringify({ dismissed: true }));
+      expect(await listResumableQueuedSessionIds()).toEqual(['task']);
+      sqlite.prepare('UPDATE messages SET content = ?').run('{}');
+      sqlite.exec("INSERT INTO messages VALUES ('task', 'assistant', '', 200, NULL)");
+      expect(await listResumableQueuedSessionIds()).toEqual(['task']);
+      sqlite.exec("UPDATE messages SET rewind_at = 220 WHERE role = 'assistant'");
+      expect(await hasPendingStartupQueueError('task')).toBe(true);
+      expect(await listResumableQueuedSessionIds()).toEqual([]);
+      sqlite.exec('UPDATE sessions SET cleared_at = 200');
+      expect(await hasPendingStartupQueueError('task')).toBe(false);
+      expect(await listResumableQueuedSessionIds()).toEqual(['task']);
+    } finally { sqlite.close(); }
+  });
+
   it.each([false, true])('matches restoration when a persisted array contains malformed rows (all malformed: %s)', async (allMalformed) => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -260,6 +505,8 @@ describe('agent input queue snapshot durability boundary', () => {
       CREATE TABLE messages (
         session_id TEXT NOT NULL,
         client_id TEXT NOT NULL,
+        role TEXT DEFAULT 'user',
+        rewind_at INTEGER,
         UNIQUE(session_id, client_id)
       );
     `);

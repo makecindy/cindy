@@ -11,25 +11,24 @@ import type {
   SlackHookMcpDeps,
   SshMcpDeps,
   MemoryMcpDeps,
-  ContactsMcpDeps,
   LspMcpDeps,
 } from './types.js';
-import { createFeishuBotMcpServer } from './cindy_feishuBotMcpServer.js';
+import type { HostToolRuntime } from './host-tool-runtime.js';
+import { createFeishuBotMcpServer, createFeishuCardOnlyMcpServer } from './cindy_feishuBotMcpServer.js';
 import { createWechatMcpServer } from './cindy_wechatMcpServer.js';
 import { createSlackMcpGatewayServer } from './cindy_slackMcpServer.js';
-import { createSchedulerMcpServer } from './cindy_schedulerMcpServer.js';
-import { createSshMcpServer } from './cindy_sshMcpServer.js';
+import { createSchedulerHostTools, createSchedulerMcpServer } from './cindy_schedulerMcpServer.js';
+import { createSshHostTools, createSshMcpServer } from './cindy_sshMcpServer.js';
 import { createCindyMemoryMcpServer } from './cindy_memoryMcpServer.js';
-import { createCindyContactsMcpServer } from './cindy_contactsMcpServer.js';
-import { createXdtHelperMcpServer, type XdtHelperMcpDeps } from './lizi_xdtHelperMcpServer.js';
-import { createCindyDocsMcpServer } from './cindy_docsMcpServer.js';
+import { createXdtHelperHostTools, createXdtHelperMcpServer, type XdtHelperMcpDeps } from './lizi_xdtHelperMcpServer.js';
+import { createCindyDocsHostTools, createCindyDocsMcpServer } from './cindy_docsMcpServer.js';
 import type { DocsMcpDeps } from './cindy-docs/types.js';
 import { createOrcaMcpServer, type OrcaMcpDeps } from './orca/index.js';
 import { createCindyLspMcpServer, detectTypeScriptProject } from './lsp/index.js';
-import { createBrowserMcpServer } from './browser/index.js';
+import { createBrowserHostTools, createBrowserMcpServer } from './browser/index.js';
 import { createComputerMcpServer } from './computer/index.js';
 import { createAndroidMcpServer } from './android/index.js';
-import { resolveLiziMcpSessionContext } from './session-context.js';
+import { getLiziMcpSessionContext, resolveLiziMcpSessionContext, runWithLiziMcpSessionContext } from './session-context.js';
 
 export interface CreateLiziMcpProvidersOptions {
   /**
@@ -42,6 +41,8 @@ export interface CreateLiziMcpProvidersOptions {
   /** Local desktop computer-use tools backed by a host-managed external driver. */
   computer?: ComputerMcpDeps;
   feishuBot?: FeishuBotMcpHostDeps;
+  feishuInteractiveCard?: NonNullable<FeishuBotMcpHostDeps['interactiveCard']>;
+  feishuInteractiveCardEnabled?: () => boolean;
   wechatBot?: WechatBotMcpHostDeps;
   /**
    * cindy_slack: Slack 网关工具(经 hook 通道由 slack-hook-server 以托管
@@ -65,11 +66,6 @@ export interface CreateLiziMcpProvidersOptions {
    * 只需要 host 提供 getManager + 可选 logger。
    */
   memory?: Omit<MemoryMcpDeps, 'workdir'>;
-  /**
-   * 智能通讯录(cindy_contacts)deps. 全局单库, 无 workdir 绑定;
-   * isEnabled 来自 host 设置层开关(缺省常开)。
-   */
-  contacts?: ContactsMcpDeps;
   /**
    * TypeScript LSP MCP. workdir is bound per session. A blank workdir means the
    * host cannot provide per-session context (current Codex bridge), so the
@@ -119,6 +115,36 @@ function readSessionSource(ctx: LiziMcpSessionContext): string | undefined {
   return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
 }
 
+/**
+ * Authoritative per-call ALS context for cached stateless HostToolRuntimes.
+ * `bindHostToolRuntime` installs each invocation's caller context via
+ * `runWithLiziMcpSessionContext`; outside an active call this returns
+ * `undefined` so `resolveLiziMcpSessionContext` fails closed.
+ */
+const HOST_TOOLS_ALS_CTX = {
+  agentKind: 'claude-code' as const,
+  workingDir: '',
+  getSessionContext: (): LiziMcpSessionContext | undefined => {
+    const active = getLiziMcpSessionContext();
+    return active?.getSessionContext ? active.getSessionContext() : active;
+  },
+};
+
+function bindHostToolRuntime(
+  shared: HostToolRuntime,
+  ctx: LiziMcpSessionContext,
+): HostToolRuntime {
+  return {
+    ...(shared.list ? { list: shared.list } : {}),
+    describe: shared.describe,
+    call: (name, args, signal) => {
+      const scopedCtx = ctx.getSessionContext ? ctx : resolveLiziMcpSessionContext(ctx);
+      return runWithLiziMcpSessionContext(scopedCtx, () => shared.call(name, args, signal));
+    },
+    close: async () => {},
+  };
+}
+
 export function createLiziMcpProviders(
   opts: CreateLiziMcpProvidersOptions,
 ): LiziMcpProvider[] {
@@ -126,8 +152,30 @@ export function createLiziMcpProviders(
   const providers: LiziMcpProvider[] = [];
 
   if (opts.browser && selected(enabled, 'browser')) {
+    const buildDeps = (ctx: LiziMcpSessionContext): BrowserMcpDeps => {
+      const baseDeps = opts.browser!;
+      return {
+        ...baseDeps,
+        recipeFiles: baseDeps.recipeFiles
+          ? () => baseDeps.recipeFiles!(resolveLiziMcpSessionContext(ctx).sessionId)
+          : undefined,
+        getRuntime: () => {
+          const inner = baseDeps.getRuntime();
+          return { call: req => {
+            const context = resolveLiziMcpSessionContext(ctx);
+            if (context.hostCaller?.kind === 'plugin' && baseDeps.getBackendKind?.() === 'rsb-webview') {
+              return Promise.resolve({ ok: false, action: req.action, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED' as const,
+                message: 'Plugins do not support the sidebar browser because they have no task-owned tabs. Use the dedicated browser or your browser.' });
+            }
+            const sessionId = context.sessionId;
+            return inner.call(sessionId ? { ...req, __mcpSessionId: sessionId } as typeof req : req);
+          } };
+        },
+      };
+    };
     providers.push({
       name: 'cindy_browser',
+      toHostTools: ctx => createBrowserHostTools(buildDeps(ctx)),
       // ctx 注入:agent 实际跑在哪个 chat session 里,backend 必须以那个 session
       // 为操作主体,不能依赖 host 端的 UI-焦点推断(用户提交 prompt 后立刻切到
       // 别的 session,会让 backend 把 tab 落到错误 session)。
@@ -142,35 +190,7 @@ export function createLiziMcpProviders(
       // 真实 session 由 bridge 按 params._meta.threadId 在 tool-call 时写进
       // AsyncLocalStorage。factory 期绑死闭包会让 Codex agent 的所有浏览器请求
       // 退回 UI-焦点推断 → tab 落进用户正在看的无关 session。
-      toClaudeSdkConfig: (ctx) => {
-        const baseDeps = opts.browser!;
-        return {
-          type: 'sdk',
-          name: 'cindy_browser',
-          instance: createBrowserMcpServer({
-            ...baseDeps,
-            recipeFiles: baseDeps.recipeFiles
-              ? () => baseDeps.recipeFiles!(resolveLiziMcpSessionContext(ctx).sessionId)
-              : undefined,
-            getRuntime: () => {
-              const inner = baseDeps.getRuntime();
-              return {
-                call: (req) => {
-                  const sessionId = resolveLiziMcpSessionContext(ctx).sessionId;
-                  if (!sessionId) return inner.call(req);
-                  return inner.call({
-                    ...req,
-                    // Extra field on the request — vendored runtime ignores
-                    // unknown keys, host RsbWebviewBackend reads it as the
-                    // authoritative agent session.
-                    __mcpSessionId: sessionId,
-                  } as typeof req);
-                },
-              };
-            },
-          }),
-        };
-      },
+      toClaudeSdkConfig: ctx => ({ type: 'sdk', name: 'cindy_browser', instance: createBrowserMcpServer(buildDeps(ctx)) }),
     });
   }
 
@@ -189,15 +209,16 @@ export function createLiziMcpProviders(
   }
 
   if (opts.computer && selected(enabled, 'computer')) {
+    const createServer = (ctx: LiziMcpSessionContext) => createComputerMcpServer(opts.computer!, {
+      sessionId: ctx.sessionId, getSessionContext: () => resolveLiziMcpSessionContext(ctx),
+    });
     providers.push({
       name: 'cindy_computer',
+      toHostTools: ctx => createServer(ctx).hostTools,
       toClaudeSdkConfig: (ctx) => ({
         type: 'sdk',
         name: 'cindy_computer',
-        instance: createComputerMcpServer(opts.computer!, {
-          sessionId: ctx.sessionId,
-          getSessionContext: () => resolveLiziMcpSessionContext(ctx),
-        }),
+        instance: createServer(ctx),
       }),
     });
   }
@@ -252,6 +273,7 @@ export function createLiziMcpProviders(
         type: 'sdk',
         name: 'cindy_feishu_bot',
         instance: createFeishuBotMcpServer({
+          ...(opts.feishuBot!.interactiveCard ? { interactiveCard: input => opts.feishuBot!.interactiveCard!(input, resolveLiziMcpSessionContext(ctx)) } : {}),
           // 每个 host dep 都带上当前 tool-call 的 session:宿主据此选出这一轮真正要
           // 出站的 bot(个人设置页那份,或触发本轮的伙伴自有连接)。
           getChatId: async () => {
@@ -283,6 +305,14 @@ export function createLiziMcpProviders(
     });
   }
 
+  if (!opts.feishuBot && opts.feishuInteractiveCard && selected(enabled, 'cindy_feishu_bot')) {
+    const run = opts.feishuInteractiveCard;
+    providers.push({ name: 'cindy_feishu_bot', isEnabled: opts.feishuInteractiveCardEnabled, toClaudeSdkConfig: ctx => ({
+      type: 'sdk', name: 'cindy_feishu_bot', instance: createFeishuCardOnlyMcpServer(
+        input => run(input, resolveLiziMcpSessionContext(ctx))),
+    }) });
+  }
+
   if (opts.wechatBot && selected(enabled, 'cindy_wechat')) {
     providers.push({
       name: 'cindy_wechat',
@@ -299,7 +329,11 @@ export function createLiziMcpProviders(
               (await opts.wechatBot!.getMostRecentPeerId())
             );
           },
-          workingDir: ctx.workingDir,
+          getWorkingDir: () => {
+            const current = resolveLiziMcpSessionContext(ctx);
+            // SSH paths belong to the remote host, never to this local filesystem.
+            return current.remoteHostId ? undefined : current.workingDir;
+          },
         }),
       }),
     });
@@ -323,6 +357,10 @@ export function createLiziMcpProviders(
         type: 'sdk',
         name: 'cindy_slack',
         instance: createSlackMcpGatewayServer({
+          remoteFile: opts.slackHook!.remoteFile,
+          outboundFetch: opts.slackHook!.outboundFetch,
+          captureFileAction: opts.slackHook!.captureFileAction,
+          compressInlineImage: opts.slackHook!.compressInlineImage,
           getBridge: opts.slackHook!.getBridge,
           withAccountDataAccess: opts.slackHook!.withAccountDataAccess,
           getSessionContext: () => resolveLiziMcpSessionContext(ctx),
@@ -335,8 +373,23 @@ export function createLiziMcpProviders(
   }
 
   if (opts.scheduler && selected(enabled, 'cindy_scheduler')) {
+    const createServer = (ctx: LiziMcpSessionContext) => createSchedulerMcpServer(opts.scheduler!, {
+      agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
+      workingDir: ctx.workingDir,
+      ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
+      sessionId: ctx.sessionId,
+      vendorOptions: ctx.vendorOptions,
+      hostCaller: ctx.hostCaller,
+    });
+    // Per-provider lazy cache: invalidated automatically when setHostToolProviders /
+    // clearHostToolProviders / Host runtime teardown drops this provider instance.
+    let sharedHostTools: HostToolRuntime | undefined;
     providers.push({
       name: 'cindy_scheduler',
+      toHostTools: (ctx) => {
+        sharedHostTools ??= createSchedulerHostTools(opts.scheduler!, HOST_TOOLS_ALS_CTX);
+        return bindHostToolRuntime(sharedHostTools, ctx);
+      },
       // Host 可按实时任务来源限制账号调度数据；独立 Renderer IPC 保持原路径。
       // 绑定 ctx 仅为 schedule_silence_current_run / schedule_notify_current_run 服务：
       // 它们据 sessionId 反查本会话当前 in-flight run,免去 agent 传 runId
@@ -345,20 +398,19 @@ export function createLiziMcpProviders(
       toClaudeSdkConfig: (ctx) => ({
         type: 'sdk',
         name: 'cindy_scheduler',
-        instance: createSchedulerMcpServer(opts.scheduler!, {
-          agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
-          workingDir: ctx.workingDir,
-          ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
-          sessionId: ctx.sessionId,
-          vendorOptions: ctx.vendorOptions,
-        }),
+        instance: createServer(ctx),
       }),
     });
   }
 
   if (opts.ssh && selected(enabled, 'cindy_ssh')) {
+    let sharedHostTools: HostToolRuntime | undefined;
     providers.push({
       name: 'cindy_ssh',
+      toHostTools: (ctx) => {
+        sharedHostTools ??= createSshHostTools(opts.ssh!, HOST_TOOLS_ALS_CTX.getSessionContext);
+        return bindHostToolRuntime(sharedHostTools, ctx);
+      },
       // 无 isEnabled 门控:plugin 系统已在 host 层(mcp-providers.ts wrap)按
       // plugin id 'ssh' 包了 isEnabled 检查,这里再加就是双重门(同 cindy_orca)。
       // 启用策略由 host 在 Agent runtime / Codex thread 创建时冻结；SSH server
@@ -372,8 +424,27 @@ export function createLiziMcpProviders(
   }
 
   if (opts.xdtHelper && selected(enabled, 'cindy_helper')) {
+    const createServer = (ctx: LiziMcpSessionContext) => createXdtHelperMcpServer(opts.xdtHelper!, {
+      agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
+      workingDir: ctx.workingDir,
+      ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
+      sessionId: ctx.sessionId,
+      vendorOptions: ctx.vendorOptions,
+      hostCaller: ctx.hostCaller,
+    });
+    // Per-provider lazy cache scoped to this provider's owner/deps lifetime.
+    // Split local vs remote only because appModels/botCapabilities registration checks
+    // !sessionCtx.remoteHostId; per-call caller/workingDir/sessionId bind via ALS.
+    let localHostTools: HostToolRuntime | undefined;
+    let remoteHostTools: HostToolRuntime | undefined;
     providers.push({
       name: 'cindy_helper',
+      toHostTools: (ctx) => {
+        const shared = ctx.remoteHostId
+          ? (remoteHostTools ??= createXdtHelperHostTools(opts.xdtHelper!, { ...HOST_TOOLS_ALS_CTX, remoteHostId: '__remote__' }))
+          : (localHostTools ??= createXdtHelperHostTools(opts.xdtHelper!, HOST_TOOLS_ALS_CTX));
+        return bindHostToolRuntime(shared, ctx);
+      },
       // 无门控:任何 cc / codex session 都能让模型查 Cindy 自身能力。
       // 自省类工具 (get_capabilities / get_current_session_id) 全静态数据/读 ctx, 无 auth、无 IPC。
       // send_to_session 走 host 注入的 deps.sendToSession, ctx 闭包绑定 sessionId 让工具知道 dispatcher 是谁。
@@ -385,22 +456,25 @@ export function createLiziMcpProviders(
       toClaudeSdkConfig: (ctx) => ({
         type: 'sdk',
         name: 'cindy_helper',
-        instance: createXdtHelperMcpServer({ ...opts.xdtHelper!,
-          ...(opts.xdtHelper!.botRoutines ? { botRoutines: { ...opts.xdtHelper!.botRoutines, scheduler: opts.scheduler } } : {}),
-        }, {
-          agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
-          workingDir: ctx.workingDir,
-          ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
-          sessionId: ctx.sessionId,
-          vendorOptions: ctx.vendorOptions,
-        }),
+        instance: createServer(ctx),
       }),
     });
   }
 
   if (opts.docs && selected(enabled, 'cindy_docs')) {
+    const createServer = (ctx: LiziMcpSessionContext) => createCindyDocsMcpServer(opts.docs!, {
+      agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
+      workingDir: ctx.workingDir,
+      ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
+      sessionId: ctx.sessionId, vendorOptions: ctx.vendorOptions, hostCaller: ctx.hostCaller,
+    });
+    let sharedHostTools: HostToolRuntime | undefined;
     providers.push({
       name: 'cindy_docs',
+      toHostTools: (ctx) => {
+        sharedHostTools ??= createCindyDocsHostTools(opts.docs!, HOST_TOOLS_ALS_CTX);
+        return bindHostToolRuntime(sharedHostTools, ctx);
+      },
       // 无 isEnabled 门控:plugin 系统已在 host 层(mcp-providers.ts wrap)按
       // 宿主内置能力开关 id 'docs' 已包了 isEnabled 检查,这里再加就是双重门(同 cindy_ssh / cindy_orca)。
       // ctx 闭包绑定 workingDir/sessionId —— 所有文件路径都以它为根做边界钳制;
@@ -409,13 +483,7 @@ export function createLiziMcpProviders(
       toClaudeSdkConfig: (ctx) => ({
         type: 'sdk',
         name: 'cindy_docs',
-        instance: createCindyDocsMcpServer(opts.docs!, {
-          agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
-          workingDir: ctx.workingDir,
-          ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
-          sessionId: ctx.sessionId,
-          vendorOptions: ctx.vendorOptions,
-        }),
+        instance: createServer(ctx),
       }),
     });
   }
@@ -470,24 +538,10 @@ export function createLiziMcpProviders(
           workdir: ctx.workingDir,
           getSessionContext: () => resolveLiziMcpSessionContext(ctx),
           beginWrite: opts.memory!.beginWrite,
+          ...(opts.memory!.searchProviders ? { searchProviders: opts.memory!.searchProviders } : {}),
           ...(opts.memory!.searchSessions ? { searchSessions: opts.memory!.searchSessions } : {}),
           ...(opts.memory!.logger ? { logger: opts.memory!.logger } : {}),
         }),
-      }),
-    });
-  }
-
-  if (opts.contacts && selected(enabled, 'cindy_contacts')) {
-    providers.push({
-      name: 'cindy_contacts',
-      // 跟 memory 同模式: 设置层开关关闭时 server 整个不注册(LLM 看不到, 不浪费
-      // token); Codex host 长生命周期下运行期关闭由 withContacts 的
-      // CONTACTS_NOT_READY 工具级拦截兜底。
-      ...(opts.contacts.isEnabled ? { isEnabled: () => opts.contacts!.isEnabled!() } : {}),
-      toClaudeSdkConfig: (ctx) => ({
-        type: 'sdk',
-        name: 'cindy_contacts',
-        instance: createCindyContactsMcpServer({ ...opts.contacts!, getSessionContext: () => resolveLiziMcpSessionContext(ctx) }),
       }),
     });
   }

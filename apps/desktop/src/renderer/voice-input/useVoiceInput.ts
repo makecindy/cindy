@@ -1,16 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/core';
+import { closeHistory, undo as pmUndo } from '@tiptap/pm/history';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import type { Transaction } from '@tiptap/pm/state';
 import { useTranslation } from 'react-i18next';
 import type {
   DictationRefinementContext,
+  RetainedFailedVoiceAudio,
   VoiceInputDraftSource,
   VoiceInputErrorCode,
   VoiceInputRendererEvent,
   VoiceInputState,
 } from '@cindy/voice-input-core';
+import {
+  FailedVoiceAudioAccumulator,
+  FAILED_VOICE_AUDIO_TTL_MS,
+  isRetainedFailedVoiceAudioExpired,
+  shouldRetainFailedVoiceAudio,
+  takeRefinementContextHead,
+  takeRefinementContextTail,
+} from '@cindy/voice-input-core';
 
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import {
@@ -49,22 +60,31 @@ import {
 import { prewarmVoiceInputAudio } from './audioContextPool';
 import { createVoiceInputAudioProfile } from './audioProfile';
 import { startVoiceInputCaptureSession } from './captureSession';
+import { streamRetainedAudioToMain } from './failedAudioReplay';
 import {
   buildBaseVoiceInputRefinementContext,
   resolveBrowserVoiceInputLanguage,
 } from './refinementContextBuilder';
+import {
+  createStartCueEchoTracker,
+  createStartCueGate,
+  type StartCueEchoTracker,
+  type StartCueGate,
+} from './startCue';
 import { resolveVoiceInputStartGuards } from './startGuards';
 import { createVoiceInputStartupTimeline, type VoiceInputStartupTimeline } from './startupTimeline';
 import { getVoiceInputWorkletUrl } from './workletUrl';
 import { buildRefinementPreviewText } from './refinementPreviewText';
+import { useSpeakerFilterNotice } from './useSpeakerFilterNotice';
 import { clearVoiceInputDraftInTransaction } from '@/components/new-chat/VoiceInputDraftDecoration';
-import { isVoiceInputEventScopeActive, shouldHandleVoiceInputEvent } from './eventScope';
+import { dispatchVoiceInputEvent } from './eventScope';
 import {
   clampEditorTextRangeToDoc,
   mapEditorTextRange,
   resolveInsertedTextRange,
   type EditorTextRange,
 } from './editorRangeMapping';
+import { mapTextTargetWatchRange } from './textTargetDictionaryWatch';
 import { getVoiceInputErrorMessageKey, VOICE_INPUT_ERROR_CODE_KEYS } from './overlayErrors';
 import {
   hasArmedDetachedVoiceDraft,
@@ -75,7 +95,14 @@ import {
 } from '../../shared/voiceInputDictionaryLearning';
 
 const log = createLogger('voice-input');
-const workletUrl = getVoiceInputWorkletUrl();
+
+function getVoiceInputBridge() {
+  try {
+    return typeof window !== 'undefined' ? (window.electronAPI?.voiceInput ?? null) : null;
+  } catch {
+    return null;
+  }
+}
 
 type VisibleTextChangePayload = {
   runId: string;
@@ -93,6 +120,28 @@ type SubmittedTextRange = {
   end: number;
   submittedText: string;
   rawTranscriptText?: string;
+  beforeSpanText?: string;
+  historyEntryId: string | null;
+};
+
+type PreRefinedUndoEntry = {
+  segmentId: string;
+  start: number;
+  end: number;
+  rawText: string;
+  refinedText: string;
+  beforeSpanText: string;
+  historyEntryId: string | null;
+};
+
+type FieldUndoState = {
+  stage: 'refined' | 'raw';
+  segmentId: string;
+  start: number;
+  end: number;
+  beforeSpanText: string;
+  rawText: string;
+  refinedText: string;
   historyEntryId: string | null;
 };
 
@@ -106,6 +155,9 @@ type DictionaryLearningWatch = {
   end: number;
   createdAt: number;
   lastActivityAt: number;
+  /** Last full input value observed for controlled plain-text (`textTarget`) watches. */
+  lastFullText?: string;
+  touchedTrailingEdge?: boolean;
   pendingEvidence?: VoiceInputDictionaryLearningEvidence;
   pendingAdviceTimer?: number;
 };
@@ -126,6 +178,11 @@ const STOP_WAIT_RAW_TIMEOUT_MS = 1_000;
 const STOP_WAIT_REFINEMENT_FAILSAFE_MS = 90_000;
 const START_READY_STOP_TIMEOUT_MS = 10_000;
 const INLINE_ERROR_AUTO_DISMISS_MS = 8_000;
+const INLINE_RETRYABLE_ERROR_AUTO_DISMISS_MS = 60_000;
+
+// Only the latest recording may issue a delayed mute. Restoration always carries
+// that recording's ID so main can release an old lease while preserving its successor.
+let systemAudioMuteOwner: string | null = null;
 
 export type VoiceInputRefinementSnapshot = {
   basedOnText: string;
@@ -138,9 +195,19 @@ export type UseVoiceInputResult = {
   draftSource: VoiceInputDraftSource | null;
   draftRange: EditorTextRange | null;
   lastError: string | null;
+  /** Whether locally retained voiced audio from the last failed take can be re-recognized. */
+  canRetryRecognition: boolean;
   isListening: boolean;
   isCaptureReady: boolean;
   isBusy: boolean;
+  /** The voiceprint filter just muted someone else's speech in this run. */
+  speakerFiltered: boolean;
+  /** True when the latest dictation refinement can be reverted back to raw ASR text. */
+  canUndoRefinement: boolean;
+  /** Reverts the latest refined dictation span back to raw ASR text. */
+  undoRefinement: () => boolean;
+  /** Handles Cmd/Ctrl+Z for pre-refined pause dictations and controlled plain-text targets. */
+  handleUndoKeyDown: (event: KeyboardEvent) => boolean;
   getLastSubmittedText: () => string;
   getLastRefinement: () => VoiceInputRefinementSnapshot | null;
   /** 同步读取当前状态，不经过 React 渲染。长按手势靠它判断是否占用了录音。 */
@@ -149,13 +216,23 @@ export type UseVoiceInputResult = {
   prepare: () => void;
   /** 同步 claim 录音后立刻返回是否占用；启动流程（授权确认、采集、连接）在后台继续。 */
   start: (options?: VoiceInputStartOptions) => boolean;
+  /** Replay the locally retained failed audio through ASR + refinement without reopening the mic. */
+  retryRecognition: () => boolean;
+  clearRetainedFailedAudio: () => void;
   stop: (options?: VoiceInputStopOptions) => Promise<void>;
   cancel: () => Promise<void>;
+  /** Notify controlled `textTarget` dictionary watches after a user edit. */
+  inspectTextTargetValue: (nextText: string) => void;
+  /** Flush pending dictionary-learning edits (e.g. before switching drafts) and clear watches. */
+  flushDictionaryLearningWatches: () => void;
+  /** Drop active dictionary-learning watches without publishing (e.g. on account switch). */
+  discardDictionaryLearningWatches: () => void;
 };
 
 export type VoiceInputStartOptions = {
   startedAt?: number;
   beforeStart?: () => boolean | Promise<boolean>;
+  /** Audible start feedback. Runs once the microphone is open, or after a short cap. */
   onStartFeedback?: () => void | Promise<void>;
 };
 
@@ -176,10 +253,20 @@ type StopCompletionWaiter = {
 };
 
 export type UseVoiceInputOptions = {
+  onSamples?: (pcm: ArrayBuffer) => void;
+  /** Plain-text composers use string offsets instead of ProseMirror positions. */
+  textTarget?: VoiceInputTextTarget;
   onMicrophonePermissionRequired?: (error: string) => void | Promise<void>;
   /** When false, keep refining in the background but do not write the live editor. */
   shouldApplyToEditor?: () => boolean;
   getDraftStorageKey?: () => string | undefined;
+};
+
+export type VoiceInputTextTarget = {
+  getText: () => string;
+  getSelection: () => EditorTextRange;
+  replace: (range: EditorTextRange, text: string) => { start: number; end: number } | null;
+  focus: () => void;
 };
 
 /**
@@ -201,13 +288,23 @@ export function useVoiceInput(
   const [draftText, setDraftText] = useState('');
   const [draftSource, setDraftSource] = useState<VoiceInputDraftSource | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [canRetryRecognition, setCanRetryRecognition] = useState(false);
+  const {
+    visible: speakerFiltered,
+    show: showSpeakerFiltered,
+    clear: clearSpeakerFiltered,
+  } = useSpeakerFilterNotice();
   const { t } = useTranslation();
   const { settings: voiceInputSettings } = useVoiceInputSettings();
   const promptCodexSessionExpired = useCodexSessionExpiredPrompt();
   const stateRef = useRef<VoiceInputState>('idle');
   const engineRef = useRef<WebMicAudioEngine | null>(null);
+  const startCueGateRef = useRef<StartCueGate | null>(null);
+  const startCueEchoTrackerRef = useRef<StartCueEchoTracker>(createStartCueEchoTracker());
   const runIdRef = useRef<string | null>(null);
   const systemAudioMutedRef = useRef(false);
+  const systemAudioMuteOwnerRef = useRef<string | null>(null);
+  const recordingIdRef = useRef<string>('');
   // The mute IPC takes 50-150ms (osascript on macOS). Recording start fires it
   // and forgets, so a fast stop may race with mute completion. Tracking the
   // in-flight promise lets restoreSystemAudioForRecording await it before
@@ -216,10 +313,12 @@ export function useVoiceInput(
   const stopCompletionWaitersRef = useRef<StopCompletionWaiter[]>([]);
   const sentAudioMsRef = useRef(0);
   const hasRecordingContentRef = useRef(false);
+  const hasCaptureSoundRef = useRef<(() => boolean) | null>(null);
   const terminalOutcomeRef = useRef<VoiceInputUsageOutcome>('success');
   const startAttemptIdRef = useRef(0);
   const startReadyRef = useRef<StartReadyState | null>(null);
   const ownedRunIdRef = useRef<string | null>(null);
+  const eventAdmissionRevokedRef = useRef(false);
   // Whether this run's transcript actually reached the editor. The main-process
   // onSubmitted bridge is fire-and-forget — it emits the event and synthesizes a
   // range, so the controller's transcriptKept flag only means "the bridge took
@@ -230,11 +329,18 @@ export function useVoiceInput(
   const stopInFlightPromiseRef = useRef<Promise<void> | null>(null);
   const inlineErrorDismissTimerRef = useRef<number | null>(null);
   const lastErrorRef = useRef<string | null>(null);
+  const audioAccumulatorRef = useRef(new FailedVoiceAudioAccumulator());
+  const retainedFailedAudioRef = useRef<RetainedFailedVoiceAudio | null>(null);
+  const retainedAudioExpireTimerRef = useRef<number | null>(null);
+  const retryingAudioRef = useRef(false);
   const shouldRestoreEditorFocusRef = useRef(false);
   const insertionRangeRef = useRef<EditorTextRange | null>(null);
   const draftDisplayRangeRef = useRef<EditorTextRange | null>(null);
   const submittedRangesRef = useRef(new Map<string, SubmittedTextRange>());
   const dictionaryLearningWatchesRef = useRef(new Map<string, DictionaryLearningWatch>());
+  const preRefinedUndoRef = useRef<PreRefinedUndoEntry | null>(null);
+  const fieldUndoStateRef = useRef<FieldUndoState | null>(null);
+  const [canUndoRefinement, setCanUndoRefinement] = useState(false);
   const applyingVoiceTextRef = useRef(false);
   const editorRef = useRef<Editor | null>(editor);
   const disabledRef = useRef(Boolean(disabled));
@@ -333,6 +439,9 @@ export function useVoiceInput(
   }, []);
 
   const stopEngine = useCallback(async () => {
+    // The attempt is ending: nothing is left for the start cue to wait for.
+    startCueGateRef.current?.abandon();
+    startCueEchoTrackerRef.current.reset();
     const engine = engineRef.current;
     engineRef.current = null;
     if (engine) await engine.stop();
@@ -354,6 +463,8 @@ export function useVoiceInput(
   }, []);
 
   const drainAndStopEngine = useCallback(async () => {
+    startCueGateRef.current?.abandon();
+    startCueEchoTrackerRef.current.reset();
     const engine = engineRef.current;
     if (!engine) return;
     // Normal submission must preserve the last sub-chunk of microphone audio.
@@ -385,6 +496,17 @@ export function useVoiceInput(
     // editor and leave keyboard input feeling stuck after dictation ends.
     window.requestAnimationFrame(() => {
       window.setTimeout(() => {
+        if (
+          optionsRef.current?.shouldApplyToEditor?.() === false ||
+          disabledRef.current ||
+          hasOpenLightboxLayer()
+        ) {
+          return;
+        }
+        if (optionsRef.current?.textTarget) {
+          optionsRef.current.textTarget.focus();
+          return;
+        }
         const current = editorRef.current;
         if (!current || current.isDestroyed || disabledRef.current) return;
         if (!current.isEditable) {
@@ -394,6 +516,70 @@ export function useVoiceInput(
       }, 0);
     });
   }, []);
+
+  const clearRetainedFailedAudio = useCallback(() => {
+    if (retainedAudioExpireTimerRef.current !== null) {
+      window.clearTimeout(retainedAudioExpireTimerRef.current);
+      retainedAudioExpireTimerRef.current = null;
+    }
+    retainedFailedAudioRef.current = null;
+    retryingAudioRef.current = false;
+    setCanRetryRecognition(false);
+  }, []);
+
+  const retainFailedAudioIfEligible = useCallback((flags?: {
+    cancelled?: boolean;
+    permissionDenied?: boolean;
+    captureFailed?: boolean;
+  }): boolean => {
+    if (retryingAudioRef.current) {
+      retryingAudioRef.current = false;
+      if (retainedFailedAudioRef.current && !isRetainedFailedVoiceAudioExpired(retainedFailedAudioRef.current)) {
+        setCanRetryRecognition(true);
+        return true;
+      }
+      clearRetainedFailedAudio();
+      return false;
+    }
+    const recordingId = recordingIdRef.current;
+    if (
+      !flags?.cancelled &&
+      !flags?.permissionDenied &&
+      !flags?.captureFailed &&
+      recordingId &&
+      retainedFailedAudioRef.current?.id === recordingId &&
+      !isRetainedFailedVoiceAudioExpired(retainedFailedAudioRef.current)
+    ) {
+      setCanRetryRecognition(true);
+      return true;
+    }
+    const eligible = shouldRetainFailedVoiceAudio({
+      hasSound: audioAccumulatorRef.current.hasSound,
+      transcriptLanded: transcriptLandedRef.current,
+      cancelled: Boolean(flags?.cancelled),
+      permissionDenied: flags?.permissionDenied,
+      captureFailed: flags?.captureFailed,
+    });
+    const snapshot = eligible
+      ? audioAccumulatorRef.current.snapshot(recordingId || `voice-${Date.now()}`)
+      : null;
+    audioAccumulatorRef.current.clear();
+    if (!snapshot) {
+      clearRetainedFailedAudio();
+      return false;
+    }
+    if (retainedAudioExpireTimerRef.current !== null) {
+      window.clearTimeout(retainedAudioExpireTimerRef.current);
+    }
+    retainedFailedAudioRef.current = snapshot;
+    setCanRetryRecognition(true);
+    retainedAudioExpireTimerRef.current = window.setTimeout(() => {
+      retainedAudioExpireTimerRef.current = null;
+      retainedFailedAudioRef.current = null;
+      setCanRetryRecognition(false);
+    }, FAILED_VOICE_AUDIO_TTL_MS);
+    return true;
+  }, [clearRetainedFailedAudio]);
 
   const clearInlineErrorDismissTimer = useCallback(() => {
     if (inlineErrorDismissTimerRef.current === null) return;
@@ -411,10 +597,13 @@ export function useVoiceInput(
     clearInlineErrorDismissTimer();
     lastErrorRef.current = message;
     setLastError(message);
+    const dismissDelayMs = retainedFailedAudioRef.current
+      ? INLINE_RETRYABLE_ERROR_AUTO_DISMISS_MS
+      : INLINE_ERROR_AUTO_DISMISS_MS;
     inlineErrorDismissTimerRef.current = window.setTimeout(() => {
       inlineErrorDismissTimerRef.current = null;
       setLastError(null);
-    }, INLINE_ERROR_AUTO_DISMISS_MS);
+    }, dismissDelayMs);
   }, [clearInlineErrorDismissTimer]);
 
   const formatVoiceInputStartError = useCallback((message: string): string => {
@@ -457,15 +646,16 @@ export function useVoiceInput(
     if (!supportsSystemAudioMute()) {
       return Promise.resolve();
     }
-    if (systemAudioMutedRef.current) {
-      return pendingSystemAudioMutePromiseRef.current ?? Promise.resolve();
-    }
-    if (pendingSystemAudioMutePromiseRef.current) {
-      return pendingSystemAudioMutePromiseRef.current;
-    }
+    const owner = recordingIdRef.current;
+    systemAudioMuteOwner = owner;
+    systemAudioMuteOwnerRef.current = owner;
+    systemAudioMutedRef.current = false;
     const mutePromise = feedback.catch(() => undefined)
-      .then(() => window.electronAPI.voiceInput.muteSystemAudio())
+      .then(() => systemAudioMuteOwner === owner
+        ? window.electronAPI.voiceInput.muteSystemAudio({ recordingId: owner })
+        : null)
       .then((result) => {
+        if (!result || systemAudioMuteOwnerRef.current !== owner || systemAudioMuteOwner !== owner) return;
         if (result.ok) {
           systemAudioMutedRef.current = true;
         } else {
@@ -484,16 +674,21 @@ export function useVoiceInput(
     return mutePromise;
   }, []);
 
-  const restoreSystemAudioForRecording = useCallback(async () => {
+  const restoreSystemAudioForRecording = useCallback(async (expectedOwner = systemAudioMuteOwnerRef.current) => {
     if (!supportsSystemAudioMute()) return;
+    const owner = expectedOwner;
+    if (!owner) return;
     // Await any in-flight mute so we never skip a restore for a mute that
     // hadn't yet flipped systemAudioMutedRef when restore began.
     const pendingMute = pendingSystemAudioMutePromiseRef.current;
     if (pendingMute) await pendingMute;
-    if (!systemAudioMutedRef.current) return;
-    systemAudioMutedRef.current = false;
+    if (systemAudioMuteOwnerRef.current === owner) {
+      systemAudioMuteOwnerRef.current = null;
+      systemAudioMutedRef.current = false;
+    }
+    if (systemAudioMuteOwner === owner) systemAudioMuteOwner = null;
     try {
-      const result = await window.electronAPI.voiceInput.restoreSystemAudio();
+      const result = await window.electronAPI.voiceInput.restoreSystemAudio({ recordingId: owner });
       if (!result.ok) {
         log.warn('system audio restore failed:', result.error);
       }
@@ -502,7 +697,7 @@ export function useVoiceInput(
     }
   }, []);
 
-  const failActiveRecording = useCallback(async (message: string) => {
+  const failActiveRecording = useCallback(async (message: string, flags?: { captureFailed?: boolean }) => {
     if (stateRef.current !== 'listening') return;
     log.warn('microphone capture interrupted:', message);
     invalidateStartAttempt();
@@ -515,13 +710,14 @@ export function useVoiceInput(
     draftDisplayRangeRef.current = null;
     insertionRangeRef.current = null;
     submittedRangesRef.current.clear();
+    await stopEngine();
+    retainFailedAudioIfEligible(flags);
     setVoiceState('error');
     reportVoiceInputError(message);
     restoreEditorFocusAfterVoiceInput();
 
-    await stopEngine();
     try {
-      await window.electronAPI.voiceInput.cancel(runId ? { runId } : undefined);
+      if (runId) await window.electronAPI.voiceInput.cancel({ runId });
     } finally {
       await restoreSystemAudioForRecording();
       commitUsageStats();
@@ -533,11 +729,17 @@ export function useVoiceInput(
     resolveStopCompletion,
     restoreSystemAudioForRecording,
     restoreEditorFocusAfterVoiceInput,
+    retainFailedAudioIfEligible,
     setVoiceState,
     stopEngine,
   ]);
 
   const readEditorSnapshot = useCallback(() => {
+    const target = optionsRef.current?.textTarget;
+    if (target) {
+      const range = target.getSelection();
+      return { inputValue: target.getText(), selectionStart: range.from, selectionEnd: range.to };
+    }
     const current = editorRef.current;
     if (!current || current.isDestroyed) {
       return {
@@ -554,6 +756,7 @@ export function useVoiceInput(
   }, []);
 
   const readEditorSelectionRange = useCallback((): EditorTextRange | null => {
+    if (optionsRef.current?.textTarget) return optionsRef.current.textTarget.getSelection();
     const current = editorRef.current;
     if (!current || current.isDestroyed) return null;
     return {
@@ -613,10 +816,24 @@ export function useVoiceInput(
     dictionaryLearningWatchesRef.current.clear();
   }, [clearDictionaryLearningWatchTimer, publishDictionaryLearningEvidence]);
 
+  const discardDictionaryLearningWatches = useCallback(() => {
+    dictionaryLearningWatchesRef.current.forEach((watch) => {
+      clearDictionaryLearningWatchTimer(watch);
+    });
+    dictionaryLearningWatchesRef.current.clear();
+  }, [clearDictionaryLearningWatchTimer]);
+
   const upsertDictionaryLearningWatch = useCallback((watch: DictionaryLearningWatch) => {
+    const target = optionsRef.current?.textTarget;
+    const normalizedWatch: DictionaryLearningWatch = target
+      ? {
+          ...watch,
+          lastFullText: watch.lastFullText ?? target.getText(),
+        }
+      : watch;
     const watches = dictionaryLearningWatchesRef.current;
-    clearDictionaryLearningWatchTimer(watches.get(watch.segmentId));
-    watches.set(watch.segmentId, watch);
+    clearDictionaryLearningWatchTimer(watches.get(normalizedWatch.segmentId));
+    watches.set(normalizedWatch.segmentId, normalizedWatch);
     if (watches.size <= MAX_DICTIONARY_LEARNING_WATCHES) return;
     const oldest = Array.from(watches.values()).sort((a, b) => a.createdAt - b.createdAt)[0];
     if (oldest) {
@@ -635,6 +852,32 @@ export function useVoiceInput(
     const timer = window.setTimeout(() => {
       const currentWatch = dictionaryLearningWatchesRef.current.get(segmentId);
       if (!currentWatch || currentWatch.pendingAdviceTimer !== timer) return;
+      const target = optionsRef.current?.textTarget;
+      if (target) {
+        const fullText = target.getText();
+        const start = Math.max(0, Math.min(currentWatch.start, fullText.length));
+        const end = Math.max(start, Math.min(currentWatch.end, fullText.length));
+        const afterText = fullText.slice(start, end);
+        if (!afterText || afterText === currentWatch.baselineText) {
+          dictionaryLearningWatchesRef.current.delete(segmentId);
+          return;
+        }
+        const latestEvidence: VoiceInputDictionaryLearningEvidence = {
+          source: evidence.source,
+          rawTranscriptText: currentWatch.rawTranscriptText,
+          beforeText: currentWatch.baselineText,
+          afterText,
+          context: {
+            uiLanguage: navigator.language,
+            sourceLanguage: resolveBrowserVoiceInputLanguage(voiceInputSettings.language),
+            selectionBefore: fullText.slice(Math.max(0, start - DICTIONARY_LEARNING_CONTEXT_CHARS), start),
+            selectionAfter: fullText.slice(end, Math.min(fullText.length, end + DICTIONARY_LEARNING_CONTEXT_CHARS)),
+          },
+        };
+        dictionaryLearningWatchesRef.current.delete(segmentId);
+        publishDictionaryLearningEvidence(latestEvidence, 'track_timeout');
+        return;
+      }
       const current = editorRef.current;
       if (!current || current.isDestroyed) {
         dictionaryLearningWatchesRef.current.set(segmentId, {
@@ -708,6 +951,12 @@ export function useVoiceInput(
     if (!current || current.isDestroyed) return;
     const now = Date.now();
     pruneDictionaryLearningWatches(now);
+    const activePreRefined = preRefinedUndoRef.current;
+    if (activePreRefined) {
+      // A later edit becomes the top history step. Leave its normal undo alone.
+      preRefinedUndoRef.current = null;
+      setCanUndoRefinement(false);
+    }
     const evidences = Array.from(dictionaryLearningWatchesRef.current.values())
       .flatMap((watch) => {
         const start = transaction.mapping.map(watch.start, -1);
@@ -716,6 +965,42 @@ export function useVoiceInput(
         const currentText = transaction.doc.textBetween(range.from, range.to, '\n', '\n');
         if (!currentText) {
           finalizeDictionaryLearningWatch(watch.segmentId, 'clear_input_box');
+          setCanUndoRefinement(false);
+          return [];
+        }
+        // User undid refinement back to raw ASR text (e.g. Cmd/Ctrl+Z). Never
+        // learn refined -> raw ASR filler/casing regressions as dictionary
+        // edits; keep the watch alive with raw ASR as the new baseline so a
+        // subsequent manual fix on the raw text still learns cleanly.
+        if (
+          watch.rawTranscriptText
+          && watch.rawTranscriptText !== watch.baselineText
+          && currentText === watch.rawTranscriptText
+        ) {
+          clearDictionaryLearningWatchTimer(watch);
+          dictionaryLearningWatchesRef.current.set(watch.segmentId, {
+            ...watch,
+            baselineText: watch.rawTranscriptText,
+            start: range.from,
+            end: range.to,
+            lastActivityAt: now,
+            pendingAdviceTimer: undefined,
+            pendingEvidence: undefined,
+          });
+          const submitted = submittedRangesRef.current.get(watch.segmentId);
+          if (submitted) {
+            submittedRangesRef.current.set(watch.segmentId, {
+              ...submitted,
+              start: range.from,
+              end: range.to,
+              submittedText: watch.rawTranscriptText,
+            });
+            if (submitted.historyEntryId) {
+              updateVoiceInputHistoryEntry(submitted.historyEntryId, watch.rawTranscriptText);
+            }
+          }
+          preRefinedUndoRef.current = null;
+          setCanUndoRefinement(false);
           return [];
         }
         if (currentText === watch.baselineText) {
@@ -730,6 +1015,7 @@ export function useVoiceInput(
           });
           return [];
         }
+        setCanUndoRefinement(false);
 
         const evidence = {
           source: 'in_app' as const,
@@ -783,12 +1069,116 @@ export function useVoiceInput(
     voiceInputSettings.language,
   ]);
 
+  const inspectTextTargetValue = useCallback((nextFullText: string) => {
+    if (applyingVoiceTextRef.current || !optionsRef.current?.textTarget) return;
+    if (dictionaryLearningWatchesRef.current.size === 0) return;
+    const now = Date.now();
+    pruneDictionaryLearningWatches(now);
+    const evidences: Array<{ segmentId: string; evidence: VoiceInputDictionaryLearningEvidence }> = [];
+    for (const watch of Array.from(dictionaryLearningWatchesRef.current.values())) {
+      const prevFullText = watch.lastFullText ?? '';
+      if (prevFullText === nextFullText) continue;
+      const mapped = mapTextTargetWatchRange(prevFullText, nextFullText, {
+        start: watch.start,
+        end: watch.end,
+        touchedTrailingEdge: watch.touchedTrailingEdge,
+      });
+      if (mapped.status === 'cleared') {
+        finalizeDictionaryLearningWatch(watch.segmentId, 'clear_input_box');
+        continue;
+      }
+      if (mapped.status === 'lost') {
+        finalizeDictionaryLearningWatch(watch.segmentId, 'range_lost');
+        continue;
+      }
+      if (mapped.status === 'unchanged') {
+        dictionaryLearningWatchesRef.current.set(watch.segmentId, {
+          ...watch,
+          start: mapped.start,
+          end: mapped.end,
+          touchedTrailingEdge: mapped.touchedTrailingEdge,
+          lastFullText: nextFullText,
+        });
+        continue;
+      }
+      if (mapped.text === watch.baselineText) {
+        clearDictionaryLearningWatchTimer(watch);
+        dictionaryLearningWatchesRef.current.set(watch.segmentId, {
+          ...watch,
+          start: mapped.start,
+          end: mapped.end,
+          touchedTrailingEdge: mapped.touchedTrailingEdge,
+          lastFullText: nextFullText,
+          pendingAdviceTimer: undefined,
+          pendingEvidence: undefined,
+        });
+        continue;
+      }
+      const evidence: VoiceInputDictionaryLearningEvidence = {
+        source: 'in_app',
+        rawTranscriptText: watch.rawTranscriptText,
+        beforeText: watch.baselineText,
+        afterText: mapped.text,
+        context: {
+          uiLanguage: navigator.language,
+          sourceLanguage: resolveBrowserVoiceInputLanguage(voiceInputSettings.language),
+          selectionBefore: nextFullText.slice(
+            Math.max(0, mapped.start - DICTIONARY_LEARNING_CONTEXT_CHARS),
+            mapped.start,
+          ),
+          selectionAfter: nextFullText.slice(
+            mapped.end,
+            Math.min(nextFullText.length, mapped.end + DICTIONARY_LEARNING_CONTEXT_CHARS),
+          ),
+        },
+      };
+      dictionaryLearningWatchesRef.current.set(watch.segmentId, {
+        ...watch,
+        start: mapped.start,
+        end: mapped.end,
+        touchedTrailingEdge: mapped.touchedTrailingEdge,
+        lastFullText: nextFullText,
+        lastActivityAt: now,
+      });
+      evidences.push({ segmentId: watch.segmentId, evidence });
+    }
+    if (evidences.length > 0) {
+      evidences.forEach(({ segmentId, evidence }) => {
+        scheduleDictionaryLearningAdvice(segmentId, evidence);
+      });
+      log.debug('voice input textTarget dictionary learning evidence detected', {
+        count: evidences.length,
+        rawTranscriptChars: evidences.map(({ evidence }) => evidence.rawTranscriptText?.length ?? 0),
+        beforeChars: evidences.map(({ evidence }) => evidence.beforeText.length),
+        afterChars: evidences.map(({ evidence }) => evidence.afterText.length),
+      });
+    }
+  }, [
+    clearDictionaryLearningWatchTimer,
+    finalizeDictionaryLearningWatch,
+    pruneDictionaryLearningWatches,
+    scheduleDictionaryLearningAdvice,
+    voiceInputSettings.language,
+  ]);
+
   const buildRefinementContext = useCallback((): DictationRefinementContext => {
     const current = editorRef.current;
     const baseContext = buildBaseVoiceInputRefinementContext({
       settings: voiceInputSettings,
     });
     const replyToMessage = buildReplyToMessageFromChatMessages(chatMessages);
+    const target = optionsRef.current?.textTarget;
+    if (target) {
+      const text = target.getText();
+      const range = insertionRangeRef.current ?? target.getSelection();
+      return {
+        ...baseContext,
+        selectionBefore: takeRefinementContextTail(text.slice(0, range.from)),
+        selectedText: takeRefinementContextHead(text.slice(range.from, range.to)),
+        selectionAfter: takeRefinementContextHead(text.slice(range.to)),
+        replyToMessage,
+      };
+    }
     if (!current || current.isDestroyed) {
       return {
         ...baseContext,
@@ -837,26 +1227,46 @@ export function useVoiceInput(
     });
   }, [readEditorSnapshot]);
 
-  const insertSubmittedText = useCallback((text: string): { start: number; end: number } | null => {
+  const insertSubmittedText = useCallback((
+    text: string,
+  ): { start: number; end: number; beforeSpanText?: string } | null => {
     if (optionsRef.current?.shouldApplyToEditor?.() === false) return null;
+    const target = optionsRef.current?.textTarget;
+    if (target) {
+      const range = insertionRangeRef.current ?? target.getSelection();
+      insertionRangeRef.current = null;
+      const beforeSpanText = target.getText().slice(range.from, range.to);
+      applyingVoiceTextRef.current = true;
+      try {
+        const inserted = target.replace(range, text);
+        return inserted ? { ...inserted, beforeSpanText } : null;
+      } finally {
+        applyingVoiceTextRef.current = false;
+      }
+    }
     const current = editorRef.current;
     if (!current || current.isDestroyed) return null;
-    current.commands.focus();
+    if (!hasOpenLightboxLayer()) {
+      current.commands.focus();
+    }
     const { state, dispatch } = current.view;
     const range = insertionRangeRef.current
       ? clampEditorTextRange(insertionRangeRef.current, state.doc)
       : { from: state.selection.from, to: state.selection.to };
+    const beforeSpanText = state.doc.textBetween(range.from, range.to, '\n', '\n');
     insertionRangeRef.current = null;
     applyingVoiceTextRef.current = true;
     try {
-      const transaction = state.tr.insertText(text, range.from, range.to);
+      // Close the previous ProseMirror history group so raw dictation lands as
+      // its own undo step, distinct from both prior typing and later refinement.
+      const transaction = closeHistory(state.tr.insertText(text, range.from, range.to));
       // 上屏范围必须从事务推导,不能用插入前的 from:替换区间可以合法地从 block
       // 边界开始(全选后听写就是 0..content.size),ProseMirror 会把 inline 文本
       // fit 进段落,字形实际落在边界之后。用旧 from 记录会让润色回填、润色预览与
       // 词典学习 watch 整体错位(润色会因读到截断文本而被丢弃)。
       const inserted = resolveInsertedTextRange(transaction, range.from, text.length);
       dispatch(clearVoiceInputDraftInTransaction(transaction));
-      return inserted;
+      return { ...inserted, beforeSpanText };
     } finally {
       applyingVoiceTextRef.current = false;
     }
@@ -866,6 +1276,47 @@ export function useVoiceInput(
     if (optionsRef.current?.shouldApplyToEditor?.() === false) return false;
     const segmentId = event.range.segmentIds[0];
     const range = segmentId ? submittedRangesRef.current.get(segmentId) : undefined;
+    const target = optionsRef.current?.textTarget;
+    if (target) {
+      if (!segmentId || !range) return false;
+      const text = target.getText();
+      const basedOnText = event.segment.basedOnText ?? range.rawTranscriptText ?? range.submittedText;
+      if (range.end > text.length || ![range.submittedText, basedOnText].includes(text.slice(range.start, range.end))) return false;
+      applyingVoiceTextRef.current = true;
+      let replaced: { start: number; end: number } | null = null;
+      try {
+        replaced = target.replace({ from: range.start, to: range.end }, event.text);
+      } finally {
+        applyingVoiceTextRef.current = false;
+      }
+      if (!replaced) return false;
+      submittedRangesRef.current.set(segmentId, { ...range, ...replaced, submittedText: event.text });
+      if (basedOnText && basedOnText !== event.text) {
+        fieldUndoStateRef.current = {
+          stage: 'refined',
+          segmentId,
+          start: replaced.start,
+          end: replaced.end,
+          beforeSpanText: range.beforeSpanText ?? '',
+          rawText: basedOnText,
+          refinedText: event.text,
+          historyEntryId: range.historyEntryId,
+        };
+        setCanUndoRefinement(true);
+      }
+      upsertDictionaryLearningWatch({
+        segmentId,
+        rawTranscriptText: basedOnText,
+        baselineText: event.text,
+        start: replaced.start,
+        end: replaced.end,
+        createdAt: Date.now(),
+        lastActivityAt: Date.now(),
+        lastFullText: target.getText(),
+      });
+      if (range.historyEntryId) updateVoiceInputHistoryEntry(range.historyEntryId, event.text, basedOnText);
+      return true;
+    }
     const current = editorRef.current;
     if (!segmentId) {
       log.debug('refinement skipped: missing segment id', {
@@ -918,39 +1369,268 @@ export function useVoiceInput(
       return false;
     }
 
+    const isDistinctReplacement = currentText !== event.text;
     applyingVoiceTextRef.current = true;
     try {
-      dispatch(clearVoiceInputDraftInTransaction(state.tr.insertText(event.text, range.start, range.end)));
+      // Split raw insertion and refinement replacement into separate ProseMirror
+      // history groups so the first Cmd/Ctrl+Z reverts back to raw ASR text and
+      // the second Cmd/Ctrl+Z removes the dictation.
+      const tr = isDistinctReplacement
+        ? closeHistory(state.tr.insertText(event.text, range.start, range.end))
+        : state.tr.insertText(event.text, range.start, range.end);
+      dispatch(clearVoiceInputDraftInTransaction(tr));
+      if (isDistinctReplacement) {
+        // Close the refinement group immediately so subsequent typing within
+        // ProseMirror's 500ms newGroupDelay does not merge into it.
+        dispatch(closeHistory(current.view.state.tr));
+      }
     } finally {
       applyingVoiceTextRef.current = false;
     }
+    const nextEnd = range.start + event.text.length;
     submittedRangesRef.current.set(segmentId, {
       ...range,
-      end: range.start + event.text.length,
+      end: nextEnd,
       submittedText: event.text,
     });
+    if (isDistinctReplacement) {
+      preRefinedUndoRef.current = null;
+      setCanUndoRefinement(Boolean(basedOnText && basedOnText !== event.text));
+    } else if (basedOnText && basedOnText !== event.text) {
+      preRefinedUndoRef.current = {
+        segmentId,
+        start: range.start,
+        end: nextEnd,
+        rawText: basedOnText,
+        refinedText: event.text,
+        beforeSpanText: range.beforeSpanText ?? '',
+        historyEntryId: range.historyEntryId,
+      };
+      setCanUndoRefinement(true);
+    }
     upsertDictionaryLearningWatch({
       segmentId,
       rawTranscriptText: basedOnText,
       baselineText: event.text,
       start: range.start,
-      end: range.start + event.text.length,
+      end: nextEnd,
       createdAt: Date.now(),
       lastActivityAt: Date.now(),
     });
     if (range.historyEntryId) {
-      updateVoiceInputHistoryEntry(range.historyEntryId, event.text);
+      updateVoiceInputHistoryEntry(range.historyEntryId, event.text, basedOnText);
     }
     return true;
   }, [upsertDictionaryLearningWatch]);
 
+  const undoRefinement = useCallback((): boolean => {
+    const target = optionsRef.current?.textTarget;
+    if (target) {
+      const undoState = fieldUndoStateRef.current;
+      if (!undoState || undoState.stage !== 'refined') return false;
+      const text = target.getText();
+      if (undoState.end > text.length || text.slice(undoState.start, undoState.end) !== undoState.refinedText) {
+        fieldUndoStateRef.current = null;
+        setCanUndoRefinement(false);
+        return false;
+      }
+      applyingVoiceTextRef.current = true;
+      let replaced: { start: number; end: number } | null = null;
+      try {
+        replaced = target.replace({ from: undoState.start, to: undoState.end }, undoState.rawText);
+      } finally {
+        applyingVoiceTextRef.current = false;
+      }
+      if (!replaced) return false;
+      const existingWatch = dictionaryLearningWatchesRef.current.get(undoState.segmentId);
+      if (existingWatch) {
+        clearDictionaryLearningWatchTimer(existingWatch);
+        dictionaryLearningWatchesRef.current.set(undoState.segmentId, {
+          ...existingWatch,
+          baselineText: undoState.rawText,
+          start: replaced.start,
+          end: replaced.end,
+          lastFullText: target.getText(),
+          lastActivityAt: Date.now(),
+          pendingAdviceTimer: undefined,
+          pendingEvidence: undefined,
+        });
+      }
+      fieldUndoStateRef.current = {
+        ...undoState,
+        stage: 'raw',
+        start: replaced.start,
+        end: replaced.end,
+      };
+      const existingRange = submittedRangesRef.current.get(undoState.segmentId);
+      if (existingRange) {
+        submittedRangesRef.current.set(undoState.segmentId, {
+          ...existingRange,
+          start: replaced.start,
+          end: replaced.end,
+          submittedText: undoState.rawText,
+        });
+      }
+      if (undoState.historyEntryId) {
+        updateVoiceInputHistoryEntry(undoState.historyEntryId, undoState.rawText);
+      }
+      setCanUndoRefinement(false);
+      return true;
+    }
+
+    const current = editorRef.current;
+    if (!current || current.isDestroyed) return false;
+
+    const preRefined = preRefinedUndoRef.current;
+    if (preRefined) {
+      const { state, dispatch } = current.view;
+      if (preRefined.end > state.doc.content.size) {
+        preRefinedUndoRef.current = null;
+        setCanUndoRefinement(false);
+        return false;
+      }
+      const span = state.doc.textBetween(preRefined.start, preRefined.end, '\n', '\n');
+      if (span !== preRefined.refinedText) {
+        preRefinedUndoRef.current = null;
+        setCanUndoRefinement(false);
+        return false;
+      }
+      const expectedAfterUndo = state.doc.textBetween(0, preRefined.start, '\n', '\n')
+        + preRefined.beforeSpanText
+        + state.doc.textBetween(preRefined.end, state.doc.content.size, '\n', '\n');
+      applyingVoiceTextRef.current = true;
+      let nextStart = preRefined.start;
+      let nextEnd = preRefined.start + preRefined.rawText.length;
+      try {
+        // Pop the pre-refined insertion group first when ProseMirror history is
+        // mounted, then insert raw ASR as a fresh group so a second Cmd/Ctrl+Z
+        // cleanly removes the dictation instead of toggling back to refined.
+        const didPop = pmUndo(current.view.state, dispatch);
+        const afterUndoState = current.view.state;
+        const poppedText = afterUndoState.doc.textBetween(0, afterUndoState.doc.content.size, '\n', '\n');
+        if (didPop && poppedText === expectedAfterUndo) {
+          const insertPos = clampEditorTextRange(
+            { from: afterUndoState.selection.from, to: afterUndoState.selection.to },
+            afterUndoState.doc,
+          );
+          const rawTr = closeHistory(afterUndoState.tr.insertText(preRefined.rawText, insertPos.from, insertPos.to));
+          const inserted = resolveInsertedTextRange(rawTr, insertPos.from, preRefined.rawText.length);
+          dispatch(rawTr);
+          dispatch(closeHistory(current.view.state.tr));
+          nextStart = inserted.start;
+          nextEnd = inserted.end;
+        } else if (!didPop) {
+          const replaceTr = closeHistory(
+            current.view.state.tr.insertText(preRefined.rawText, preRefined.start, preRefined.end),
+          );
+          const inserted = resolveInsertedTextRange(replaceTr, preRefined.start, preRefined.rawText.length);
+          dispatch(replaceTr);
+          dispatch(closeHistory(current.view.state.tr));
+          nextStart = inserted.start;
+          nextEnd = inserted.end;
+        } else {
+          // History changed unexpectedly. It already undid one step; never
+          // apply the stale dictation range to a different document.
+          preRefinedUndoRef.current = null;
+          setCanUndoRefinement(false);
+          return true;
+        }
+      } finally {
+        applyingVoiceTextRef.current = false;
+      }
+      const existingWatch = dictionaryLearningWatchesRef.current.get(preRefined.segmentId);
+      if (existingWatch) {
+        clearDictionaryLearningWatchTimer(existingWatch);
+        dictionaryLearningWatchesRef.current.set(preRefined.segmentId, {
+          ...existingWatch,
+          baselineText: preRefined.rawText,
+          start: nextStart,
+          end: nextEnd,
+          lastActivityAt: Date.now(),
+          pendingAdviceTimer: undefined,
+          pendingEvidence: undefined,
+        });
+      }
+      const existingRange = submittedRangesRef.current.get(preRefined.segmentId);
+      if (existingRange) {
+        submittedRangesRef.current.set(preRefined.segmentId, {
+          ...existingRange,
+          start: nextStart,
+          end: nextEnd,
+          submittedText: preRefined.rawText,
+        });
+      }
+      if (preRefined.historyEntryId) {
+        updateVoiceInputHistoryEntry(preRefined.historyEntryId, preRefined.rawText);
+      }
+      preRefinedUndoRef.current = null;
+      setCanUndoRefinement(false);
+      return true;
+    }
+
+    // Post-stop refinement already sits in its own ProseMirror history group;
+    // native undo restores raw ASR and inspectDictionaryLearningTransaction
+    // resets the dictionary watch baseline cleanly.
+    const latestRefined = Array.from(submittedRangesRef.current.values())
+      .reverse()
+      .find((entry) => entry.rawTranscriptText && entry.rawTranscriptText !== entry.submittedText);
+    if (!latestRefined) return false;
+    if (pmUndo(current.view.state, current.view.dispatch)) {
+      return true;
+    }
+    return false;
+  }, [clampEditorTextRange, clearDictionaryLearningWatchTimer]);
+
+  const handleUndoKeyDown = useCallback((event: KeyboardEvent): boolean => {
+    if (
+      event.isComposing
+      || event.altKey
+      || event.shiftKey
+      || !(event.metaKey || event.ctrlKey)
+      || event.key.toLowerCase() !== 'z'
+    ) {
+      return false;
+    }
+    const target = optionsRef.current?.textTarget;
+    if (target) {
+      const undoState = fieldUndoStateRef.current;
+      if (!undoState) return false;
+      if (undoState.stage === 'refined') {
+        const handled = undoRefinement();
+        if (handled) event.preventDefault?.();
+        return handled;
+      }
+      const text = target.getText();
+      if (undoState.end > text.length || text.slice(undoState.start, undoState.end) !== undoState.rawText) {
+        fieldUndoStateRef.current = null;
+        return false;
+      }
+      const replaced = target.replace({ from: undoState.start, to: undoState.end }, undoState.beforeSpanText);
+      fieldUndoStateRef.current = null;
+      if (replaced) {
+        event.preventDefault?.();
+        return true;
+      }
+      return false;
+    }
+    if (!preRefinedUndoRef.current) return false;
+    const handled = undoRefinement();
+    if (handled) event.preventDefault?.();
+    return handled;
+  }, [undoRefinement]);
+
   useEffect(() => {
-    const unsubscribe = window.electronAPI.voiceInput.onEvent((event) => {
-      if (!shouldHandleVoiceInputEvent(
-        ownedRunIdRef.current,
-        event.runId,
-        isVoiceInputEventScopeActive(stateRef.current),
-      )) return;
+    let subscribed = true;
+    const unsubscribe = getVoiceInputBridge()?.onEvent((event) => {
+      if (eventAdmissionRevokedRef.current) return;
+      dispatchVoiceInputEvent(
+        event,
+        () => subscribed && !eventAdmissionRevokedRef.current ? ownedRunIdRef.current : null,
+        startReadyRef.current?.promise,
+        handleEvent,
+      );
+    });
+    function handleEvent(event: VoiceInputRendererEvent): void {
       switch (event.type) {
         case 'auth-required':
           promptCodexSessionExpired(event.reason);
@@ -997,18 +1677,51 @@ export function useVoiceInput(
             const range = insertSubmittedText(event.text);
             transcriptLandedRef.current = Boolean(range);
             if (range) {
+              audioAccumulatorRef.current.clear();
+              clearRetainedFailedAudio();
+              const rawTranscriptText = event.segment.basedOnText ?? event.text;
               const historyEntryId = recordVoiceInputHistory(event.text);
               submittedRangesRef.current.set(event.segment.id, {
                 segmentId: event.segment.id,
                 start: range.start,
                 end: range.end,
                 submittedText: event.text,
-                rawTranscriptText: event.segment.basedOnText ?? event.text,
+                rawTranscriptText,
+                beforeSpanText: range.beforeSpanText,
                 historyEntryId,
               });
+              if (rawTranscriptText !== event.text) {
+                if (optionsRef.current?.textTarget) {
+                  fieldUndoStateRef.current = {
+                    stage: 'refined',
+                    segmentId: event.segment.id,
+                    start: range.start,
+                    end: range.end,
+                    beforeSpanText: range.beforeSpanText ?? '',
+                    rawText: rawTranscriptText,
+                    refinedText: event.text,
+                    historyEntryId,
+                  };
+                } else {
+                  preRefinedUndoRef.current = {
+                    segmentId: event.segment.id,
+                    start: range.start,
+                    end: range.end,
+                    rawText: rawTranscriptText,
+                    refinedText: event.text,
+                    beforeSpanText: range.beforeSpanText ?? '',
+                    historyEntryId,
+                  };
+                }
+                setCanUndoRefinement(true);
+              } else {
+                preRefinedUndoRef.current = null;
+                fieldUndoStateRef.current = null;
+                setCanUndoRefinement(false);
+              }
               upsertDictionaryLearningWatch({
                 segmentId: event.segment.id,
-                rawTranscriptText: event.segment.basedOnText ?? event.text,
+                rawTranscriptText,
                 baselineText: event.text,
                 start: range.start,
                 end: range.end,
@@ -1039,6 +1752,14 @@ export function useVoiceInput(
             if (optionsRef.current?.shouldApplyToEditor?.() === false) break;
             const segmentId = event.range.segmentIds[0];
             const range = segmentId ? submittedRangesRef.current.get(segmentId) : undefined;
+            const target = optionsRef.current?.textTarget;
+            if (range && target) {
+              if (target.getText().slice(range.start, range.end) !== range.submittedText) break;
+              draftDisplayRangeRef.current = { from: range.start, to: range.end };
+              setDraftText(buildRefinementPreviewText(event.segment.basedOnText ?? range.submittedText, event.text));
+              setDraftSource('refinement');
+              break;
+            }
             const current = editorRef.current;
             if (range && current && !current.isDestroyed) {
               const currentDoc = current.state.doc;
@@ -1095,8 +1816,18 @@ export function useVoiceInput(
           draftDisplayRangeRef.current = null;
           insertionRangeRef.current = null;
           setVoiceState('error');
+          // Dispose the failed main-process run before dropping its ID. This
+          // releases inline shortcut routing even if the composer stays mounted;
+          // a scoped cancel cannot stop a newer run from another composer.
+          const failedRunId = ownedRunIdRef.current ?? runIdRef.current;
           runIdRef.current = null;
           ownedRunIdRef.current = null;
+          if (failedRunId) {
+            void window.electronAPI.voiceInput.cancel({ runId: failedRunId }).catch((error) => {
+              log.warn('failed voice input cleanup:', error instanceof Error ? error.message : String(error));
+            });
+          }
+          retainFailedAudioIfEligible();
           resolveStopCompletion();
           reportVoiceInputError(formattedMessage);
           restoreEditorFocusAfterVoiceInput();
@@ -1104,6 +1835,9 @@ export function useVoiceInput(
         }
         case 'usage':
           recordVoiceInputRefinementUsage(event.refinement);
+          break;
+        case 'speaker-filtered':
+          showSpeakerFiltered();
           break;
         case 'timeline':
           if (
@@ -1114,26 +1848,30 @@ export function useVoiceInput(
           }
           break;
       }
-    });
+    }
+    const stopListening = () => {
+      subscribed = false;
+      unsubscribe?.();
+    };
     return () => {
-      if (hasArmedDetachedVoiceDraft(optionsRef.current?.getDraftStorageKey?.())) {
-        const timeoutId = window.setTimeout(unsubscribe, STOP_WAIT_REFINEMENT_FAILSAFE_MS);
+      if (!optionsRef.current?.textTarget && hasArmedDetachedVoiceDraft(optionsRef.current?.getDraftStorageKey?.())) {
+        const timeoutId = window.setTimeout(stopListening, STOP_WAIT_REFINEMENT_FAILSAFE_MS);
         const intervalId = window.setInterval(() => {
           if (hasArmedDetachedVoiceDraft(optionsRef.current?.getDraftStorageKey?.())) return;
           window.clearInterval(intervalId);
           window.clearTimeout(timeoutId);
-          unsubscribe();
+          stopListening();
         }, 100);
         return;
       }
-      unsubscribe();
+      stopListening();
     };
-  }, [applyRefinedText, clampEditorTextRange, commitUsageStats, formatVoiceInputError, insertSubmittedText, promptCodexSessionExpired, recordVisibleTextChanged, reportVoiceInputError, resolveStopCompletion, restoreEditorFocusAfterVoiceInput, restoreSystemAudioForRecording, setVoiceState, stopEngine, upsertDictionaryLearningWatch]);
+  }, [applyRefinedText, clampEditorTextRange, clearRetainedFailedAudio, commitUsageStats, formatVoiceInputError, insertSubmittedText, promptCodexSessionExpired, recordVisibleTextChanged, reportVoiceInputError, resolveStopCompletion, restoreEditorFocusAfterVoiceInput, restoreSystemAudioForRecording, retainFailedAudioIfEligible, setVoiceState, showSpeakerFiltered, stopEngine, upsertDictionaryLearningWatch]);
 
   useEffect(() => {
     return () => {
       const draftKey = optionsRef.current?.getDraftStorageKey?.();
-      if (hasArmedDetachedVoiceDraft(draftKey)) {
+      if (!optionsRef.current?.textTarget && hasArmedDetachedVoiceDraft(draftKey)) {
         const stop = stopWithGateRef.current;
         void (stop ? stop({ waitForRefinement: true }) : Promise.resolve())
           .catch(() => undefined)
@@ -1149,21 +1887,31 @@ export function useVoiceInput(
           });
         return;
       }
-      if (hasArmedDetachedVoiceDraft()) {
+      if (!optionsRef.current?.textTarget && hasArmedDetachedVoiceDraft()) {
         // Another ChatInput owns the in-flight persist; do not cancel or settle it.
         return;
       }
       resolveStopCompletion();
+      invalidateStartAttempt();
+      const ownedRunId = ownedRunIdRef.current ?? runIdRef.current;
+      ownedRunIdRef.current = null;
+      runIdRef.current = null;
       commitUsageStats();
       clearDictionaryLearningWatches();
+      audioAccumulatorRef.current.clear();
+      clearRetainedFailedAudio();
       void stopEngine();
       void restoreSystemAudioForRecording();
-      void window.electronAPI.voiceInput.cancel();
+      // A main-group and a thread composer can coexist. Disposing an idle
+      // composer must never cancel the other one's recording.
+      if (ownedRunId) void window.electronAPI.voiceInput.cancel({ runId: ownedRunId });
       clearInlineErrorDismissTimer();
     };
   }, [
     clearDictionaryLearningWatches,
     clearInlineErrorDismissTimer,
+    clearRetainedFailedAudio,
+    invalidateStartAttempt,
     commitUsageStats,
     resolveStopCompletion,
     restoreSystemAudioForRecording,
@@ -1190,33 +1938,39 @@ export function useVoiceInput(
     };
   }, [editor, inspectDictionaryLearningTransaction]);
 
-  // Mount-time prewarm: pull provider auth into main's hot cache, and create
-  // the shared AudioContext + load the PCM worklet module. Both calls are
-  // idempotent and throttled internally — running on every ChatInput mount
-  // is cheap. Errors are swallowed; prewarm must never disrupt the UI.
+  // Mount-time prewarm: pull provider auth into main's hot cache (async IPC,
+  // throttled internally). AudioContext + worklet creation is deliberately
+  // deferred until voice input is prepared or started (prepare() /
+  // WebMicAudioEngine.start()), because `new AudioContext()` synchronously
+  // blocks the renderer main thread during non-voice view mounts (ChatInput,
+  // Settings UserPromptSection / HelpThreadView, etc.).
   useEffect(() => {
-    if (disabledRef.current) return;
-    void window.electronAPI.voiceInput.prewarm({
+    const bridge = getVoiceInputBridge();
+    if (disabledRef.current || !bridge) return;
+    void bridge.prewarm?.({
       sourceLanguage: voiceInputSettings.language,
       refinementEnabled: voiceInputSettings.refinementEnabled,
-    }).catch(() => undefined);
-    void prewarmVoiceInputAudio(workletUrl).catch(() => undefined);
+    })?.catch(() => undefined);
     if (import.meta.env.DEV) void prewarmVoiceInputBenchmarkFixture().catch(() => undefined);
   }, [voiceInputSettings.language, voiceInputSettings.refinementEnabled]);
 
   // Microphone keep-alive is deliberately a separate effect: unlike the prewarm
   // above it opens a real capture device and turns on the OS privacy indicator,
-  // so it must not re-run for settings unrelated to the microphone. Language and
-  // refinement changes used to re-assert keep-alive intent here, which kept the
-  // device warm for reasons the user never asked for.
+  // so it must not re-run for settings unrelated to the microphone. It only
+  // opens the device while the user is inside the use window, so a remount
+  // cannot relight the indicator on its own (see WebMicAudioEngine). Language
+  // and refinement changes used to re-assert keep-alive intent here, which kept
+  // the device warm for reasons the user never asked for.
   useEffect(() => {
-    if (disabledRef.current) return;
+    const bridge = getVoiceInputBridge();
+    if (disabledRef.current || !bridge) return;
     if (!voiceInputSettings.fastActivationEnabled) {
       void disposeKeepAliveVoiceInputMicrophone('setting_disabled').catch(() => undefined);
       return;
     }
-    const permission = window.electronAPI.voiceInput.getMicrophonePermissionCached();
-    if (!permission.ok) return;
+    const permission = bridge.getMicrophonePermissionCached?.();
+    if (!permission?.ok) return;
+    const workletUrl = getVoiceInputWorkletUrl();
     void prewarmVoiceInputMicrophoneWithAutomaticFallback(
       {
         workletUrl,
@@ -1239,23 +1993,28 @@ export function useVoiceInput(
   ]);
 
   const prepare = useCallback(() => {
-    if (disabledRef.current || !editorRef.current || editorRef.current.isDestroyed) return;
+    const bridge = getVoiceInputBridge();
+    const hasTarget = editorRef.current
+      ? !editorRef.current.isDestroyed
+      : Boolean(optionsRef.current?.textTarget);
+    if (disabledRef.current || !bridge || !hasTarget) return;
     if (!['idle', 'done', 'error'].includes(stateRef.current)) return;
-    // Every composer mouse-down reaches here, including ordinary clicks and
-    // text selection. Opening even an authorized microphone can switch Bluetooth
-    // headphones to call audio, so leave device capture to start() after the hold.
-    void prewarmVoiceInputAudio(workletUrl).catch(() => undefined);
-    void window.electronAPI.voiceInput.prewarm({
+    // Called once a hold gesture is recognized (never on ordinary clicks/selection).
+    // Opening even an authorized microphone can switch Bluetooth headphones to
+    // call audio, so leave device capture to start() while warming AudioContext/auth.
+    void prewarmVoiceInputAudio(getVoiceInputWorkletUrl()).catch(() => undefined);
+    void bridge.prewarm?.({
       sourceLanguage: voiceInputSettings.language,
       refinementEnabled: voiceInputSettings.refinementEnabled,
-    }).catch(() => undefined);
+    })?.catch(() => undefined);
   }, [voiceInputSettings.language, voiceInputSettings.refinementEnabled]);
 
   const start = useCallback((startOptions?: VoiceInputStartOptions): boolean => {
     const currentState = stateRef.current;
     if (
       disabled ||
-      !editorRef.current ||
+      !getVoiceInputBridge()?.start ||
+      (!editorRef.current && !optionsRef.current?.textTarget) ||
       stopInFlightRef.current ||
       currentState === 'listening' ||
       currentState === 'submitting' ||
@@ -1267,21 +2026,32 @@ export function useVoiceInput(
     startupTimelineRef.current = timeline;
     setCaptureReady(false);
     dismissInlineError();
+    clearSpeakerFiltered();
+    audioAccumulatorRef.current.clear();
+    clearRetainedFailedAudio();
     shouldRestoreEditorFocusRef.current = true;
     insertionRangeRef.current = readEditorSelectionRange();
     draftDisplayRangeRef.current = insertionRangeRef.current;
     setDraftText('');
     setDraftSource(null);
     setVoiceState('listening');
+    eventAdmissionRevokedRef.current = false;
+    const recordingId = crypto.randomUUID();
+    recordingIdRef.current = recordingId;
     const attemptId = startAttemptIdRef.current + 1;
     startAttemptIdRef.current = attemptId;
     createStartReadyState(attemptId);
     runIdRef.current = null;
     ownedRunIdRef.current = null;
     submittedRangesRef.current.clear();
+    preRefinedUndoRef.current = null;
+    fieldUndoStateRef.current = null;
+    setCanUndoRefinement(false);
     lastRefinementRef.current = null;
     lastSubmittedTextRef.current = '';
+    transcriptLandedRef.current = false;
     hasRecordingContentRef.current = false;
+    hasCaptureSoundRef.current = null;
     sentAudioMsRef.current = 0;
     terminalOutcomeRef.current = 'success';
 
@@ -1291,9 +2061,17 @@ export function useVoiceInput(
     void (async () => {
     const { elapsedMs } = timeline;
 
+    // The start cue and system mute both touch the speakers. Hold them until the
+    // microphone is open so capture does not queue behind that (see
+    // createStartCueGate).
+    const cueGate = createStartCueGate();
+    startCueGateRef.current = cueGate;
+    const cueEchoTracker = createStartCueEchoTracker();
+    startCueEchoTrackerRef.current = cueEchoTracker;
+
     const capturePromise = startVoiceInputCaptureSession({
       label: '',
-      workletUrl,
+      workletUrl: getVoiceInputWorkletUrl(),
       deviceId: voiceInputSettings.microphoneDeviceId ?? undefined,
       fastActivationEnabled: voiceInputSettings.fastActivationEnabled,
       getRunId: () => runIdRef.current,
@@ -1303,13 +2081,18 @@ export function useVoiceInput(
       isCurrentEngine: (engine) => startAttemptIdRef.current === attemptId && engineRef.current === engine,
       timeline,
       onCaptureReady: () => {
+        cueGate.release();
         if (!isActiveStartAttempt(attemptId) || stateRef.current !== 'listening') return;
         setCaptureReady(true);
       },
+      onPcmCaptured: (pcm) => audioAccumulatorRef.current.append(pcm),
+      onSamples: optionsRef.current?.onSamples,
       onSoundDetected: () => { hasRecordingContentRef.current = true; },
+      onSoundEvidenceAvailable: (hasSound) => { hasCaptureSoundRef.current = hasSound; },
+      isInStartCueEchoWindow: () => cueEchoTracker.isInEchoWindow(),
       appendAudioChunk,
       onInterrupted: (message) => {
-        if (isActiveStartAttempt(attemptId)) void failActiveRecording(message);
+        if (isActiveStartAttempt(attemptId)) void failActiveRecording(message, { captureFailed: true });
       },
       onStateChange: (event, details) => {
         log.debug('microphone engine', event, details);
@@ -1322,12 +2105,21 @@ export function useVoiceInput(
       elapsedMs,
     });
 
-    // Start capture first; feedback runs independently without awaiting the
-    // microphone. Only system mute waits for playback to avoid cutting it off.
-    const feedback = Promise.resolve().then(() => {
-      if (!isActiveStartAttempt(attemptId) || stateRef.current !== 'listening') return;
-      return startOptions?.onStartFeedback?.();
+    // Start capture first; feedback follows the open microphone (bounded by the
+    // gate's cap) and never waits for service checks or the cloud. Only system
+    // mute waits for playback to avoid cutting it off.
+    const feedback = cueGate.released.then((play) => {
+      const playCue = startOptions?.onStartFeedback;
+      if (!play || !playCue || !isActiveStartAttempt(attemptId) || stateRef.current !== 'listening') return;
+      timeline.mark('start_cue_released');
+      cueEchoTracker.markCueStarted();
+      return Promise.resolve(playCue()).finally(() => {
+        cueEchoTracker.markCueEnded();
+      });
     });
+    // A capture that never becomes ready (denied, unavailable, cancelled) has no
+    // cue to wait for; do not leave system mute waiting for the cap.
+    void capturePromise.then((capture) => { if (!capture.ok) cueGate.abandon(); });
     if (voiceInputSettings.muteSystemAudio && supportsSystemAudioMute()) {
       void muteSystemAudioForRecording(feedback).then(() => timeline.mark('mute_finished'));
     } else {
@@ -1425,6 +2217,7 @@ export function useVoiceInput(
     }
 
     const startPayload = {
+      recordingId,
       sourceLanguage: voiceInputSettings.language,
       refinementEnabled: voiceInputSettings.refinementEnabled,
       refinementContext: voiceInputSettings.refinementEnabled ? buildRefinementContext() : undefined,
@@ -1520,6 +2313,7 @@ export function useVoiceInput(
       resolveStartReadyState(attemptId, result);
       await stopEngine();
       await restoreSystemAudioForRecording();
+      retainFailedAudioIfEligible();
       draftDisplayRangeRef.current = null;
       insertionRangeRef.current = null;
       setVoiceState('error');
@@ -1626,15 +2420,33 @@ export function useVoiceInput(
   }, []);
 
   const cancel = useCallback(async () => {
-    const runId = runIdRef.current;
+    const runId = ownedRunIdRef.current ?? runIdRef.current;
+    const audioOwner = systemAudioMuteOwnerRef.current;
     invalidateStartAttempt();
+    // Revoke event admission before any device/IPC await. Main may still be
+    // draining stop ahead of cancel in the lifecycle queue.
+    ownedRunIdRef.current = null;
+    runIdRef.current = null;
+    eventAdmissionRevokedRef.current = true;
+    setDraftText('');
+    setDraftSource(null);
+    audioAccumulatorRef.current.clear();
+    clearRetainedFailedAudio();
+    const cancelledAttempt = startAttemptIdRef.current;
     resolveStopCompletion();
     await stopEngine();
     try {
-      await window.electronAPI.voiceInput.cancel(runId ? { runId } : undefined);
+      // A pending start is invalidated above and cleaned by its late runId.
+      // An unscoped cancel could instead target another composer's new run.
+      if (runId) await window.electronAPI.voiceInput.cancel({ runId });
+    } catch {
+      // Main releases the run in finally even if the provider rejects stop.
+      // Admission is already revoked; local completion must still unlock the editor.
+      log.warn('voice input cancel failed after local cancellation');
     } finally {
-      await restoreSystemAudioForRecording();
+      await restoreSystemAudioForRecording(audioOwner);
     }
+    if (startAttemptIdRef.current !== cancelledAttempt) return;
     commitUsageStats();
     setDraftText('');
     setDraftSource(null);
@@ -1648,6 +2460,7 @@ export function useVoiceInput(
   }, [commitUsageStats, invalidateStartAttempt, resolveStopCompletion, restoreEditorFocusAfterVoiceInput, restoreSystemAudioForRecording, setVoiceState, stopEngine]);
 
   const stop = useCallback(async (options?: VoiceInputStopOptions) => {
+    const attemptId = startAttemptIdRef.current;
     const currentState = stateRef.current;
     if (currentState === 'submitting' || currentState === 'refining') {
       await waitForBusyCompletion(Boolean(options?.waitForRefinement));
@@ -1662,6 +2475,10 @@ export function useVoiceInput(
     // Include the final worklet sub-chunk before deciding there was no sound.
     // A silent recording must not wait for a pending cloud start or final text.
     await drainAndStopEngine();
+    if (hasCaptureSoundRef.current?.()) hasRecordingContentRef.current = true;
+    // An error during drain still belongs to this stop and must reject Send.
+    // Only cancellation/replacement makes its continuation stale.
+    if (startAttemptIdRef.current !== attemptId) return;
     if (stateRef.current === 'error') {
       throw new Error(lastErrorRef.current ?? 'Voice input failed.');
     }
@@ -1681,9 +2498,13 @@ export function useVoiceInput(
       restorePromise = restoreSystemAudioAndNotifyEndCue(options);
       if (startReady) {
         const startResult = await waitForStartReadyWhileStopping(startReady);
+        // Readiness may have failed this same attempt while stop was waiting.
+        // Only cancellation/replacement skips its existing failure handling.
+        if (startAttemptIdRef.current !== attemptId) return;
         if (!startResult.ok) {
           invalidateStartAttempt();
           await restorePromise;
+          retainFailedAudioIfEligible();
           commitUsageStats();
           setDraftText('');
           setDraftSource(null);
@@ -1703,11 +2524,7 @@ export function useVoiceInput(
         await drainQueuedAudioToMain();
       } else {
         invalidateStartAttempt();
-        try {
-          await window.electronAPI.voiceInput.cancel();
-        } finally {
-          await restorePromise;
-        }
+        await restorePromise;
         commitUsageStats();
         setDraftText('');
         setDraftSource(null);
@@ -1723,6 +2540,14 @@ export function useVoiceInput(
     } else {
       await drainAndStopEngine();
     }
+    // The extra post-start drain can fail this attempt and clear its run ID.
+    // Only a new generation makes Send stale; report its failure first.
+    if (startAttemptIdRef.current !== attemptId) return;
+    const stateAfterDrain = stateRef.current as VoiceInputState;
+    if (stateAfterDrain === 'error') {
+      throw new Error(lastErrorRef.current ?? 'Voice input failed.');
+    }
+    if (!isActiveStartAttempt(attemptId) || ownedRunIdRef.current !== runId) return;
     runIdRef.current = null;
     restorePromise ??= restoreSystemAudioAndNotifyEndCue(options);
 
@@ -1734,7 +2559,12 @@ export function useVoiceInput(
     } finally {
       await restorePromise;
     }
+    // Main may already have emitted refining/done/error before this reply.
+    // Only cancellation/replacement makes it stale; current runs still need
+    // their completion wait and failure checks below.
+    if (startAttemptIdRef.current !== attemptId) return;
     if (!result.ok) {
+      retainFailedAudioIfEligible();
       resolveStopCompletion();
       setVoiceState('error');
       commitUsageStats();
@@ -1758,7 +2588,7 @@ export function useVoiceInput(
       setVoiceState('done');
       restoreEditorFocusAfterVoiceInput();
     }
-  }, [cancel, notifyReadyForEndCue, commitUsageStats, dismissInlineError, drainAndStopEngine, drainQueuedAudioToMain, formatVoiceInputStartError, invalidateStartAttempt, reportVoiceInputError, resolveStopCompletion, restoreEditorFocusAfterVoiceInput, restoreSystemAudioAndNotifyEndCue, setVoiceState, waitForBusyCompletion, waitForStartReadyWhileStopping]);
+  }, [cancel, notifyReadyForEndCue, clearSpeakerFiltered, commitUsageStats, dismissInlineError, drainAndStopEngine, drainQueuedAudioToMain, formatVoiceInputStartError, invalidateStartAttempt, isActiveStartAttempt, reportVoiceInputError, resolveStopCompletion, restoreEditorFocusAfterVoiceInput, restoreSystemAudioAndNotifyEndCue, setVoiceState, waitForBusyCompletion, waitForStartReadyWhileStopping]);
 
   const stopWithGate = useCallback(async (options?: VoiceInputStopOptions) => {
     if (stopInFlightPromiseRef.current) return stopInFlightPromiseRef.current;
@@ -1773,7 +2603,7 @@ export function useVoiceInput(
   stopWithGateRef.current = stopWithGate;
 
   useEffect(() => {
-    const editorUnavailable = !editor || editor.isDestroyed || disabled;
+    const editorUnavailable = (!options?.textTarget && (!editor || editor.isDestroyed)) || disabled;
     if (!editorUnavailable) return;
     const currentState = stateRef.current;
     if (
@@ -1790,7 +2620,136 @@ export function useVoiceInput(
       editorDestroyed: Boolean(editor?.isDestroyed),
     });
     void cancel();
-  }, [cancel, disabled, editor]);
+  }, [cancel, disabled, editor, options?.textTarget]);
+
+  const retryRecognition = useCallback((): boolean => {
+    const bridge = getVoiceInputBridge();
+    const retained = retainedFailedAudioRef.current;
+    if (!retained || isRetainedFailedVoiceAudioExpired(retained)) {
+      clearRetainedFailedAudio();
+      return false;
+    }
+    const currentState = stateRef.current;
+    if (
+      disabled ||
+      !bridge?.start ||
+      (!editorRef.current && !optionsRef.current?.textTarget) ||
+      stopInFlightRef.current ||
+      currentState === 'listening' ||
+      currentState === 'submitting' ||
+      currentState === 'refining'
+    ) {
+      return false;
+    }
+    dismissInlineError();
+    clearSpeakerFiltered();
+    shouldRestoreEditorFocusRef.current = true;
+    insertionRangeRef.current = readEditorSelectionRange();
+    draftDisplayRangeRef.current = insertionRangeRef.current;
+    setDraftText('');
+    setDraftSource(null);
+    setVoiceState('submitting');
+    eventAdmissionRevokedRef.current = false;
+    retryingAudioRef.current = true;
+    const recordingId = crypto.randomUUID();
+    recordingIdRef.current = recordingId;
+    const attemptId = startAttemptIdRef.current + 1;
+    startAttemptIdRef.current = attemptId;
+    createStartReadyState(attemptId);
+    runIdRef.current = null;
+    ownedRunIdRef.current = null;
+    submittedRangesRef.current.clear();
+    lastRefinementRef.current = null;
+    lastSubmittedTextRef.current = '';
+    hasRecordingContentRef.current = true;
+    sentAudioMsRef.current = retained.durationMs;
+    transcriptLandedRef.current = false;
+    terminalOutcomeRef.current = 'success';
+
+    void (async () => {
+      const startPayload = {
+        recordingId,
+        sourceLanguage: voiceInputSettings.language,
+        refinementEnabled: voiceInputSettings.refinementEnabled,
+        refinementContext: voiceInputSettings.refinementEnabled ? buildRefinementContext() : undefined,
+        refinementCacheScope: VOICE_INPUT_REFINEMENT_CACHE_SCOPE,
+      };
+      let result: StartVoiceInputResult;
+      try {
+        result = await bridge.start(startPayload);
+      } catch (startError) {
+        result = {
+          ok: false,
+          error: startError instanceof Error ? startError.message : String(startError),
+        };
+      }
+      if (!isActiveStartAttempt(attemptId)) {
+        resolveStartReadyState(attemptId, { ok: false, error: 'Voice input start was cancelled.' });
+        if (result.ok) await bridge.cancel({ runId: result.runId }).catch(() => undefined);
+        return;
+      }
+      if (!result.ok) {
+        resolveStartReadyState(attemptId, result);
+        retainFailedAudioIfEligible();
+        draftDisplayRangeRef.current = null;
+        insertionRangeRef.current = null;
+        setVoiceState('error');
+        promptCodexSessionExpired(result.authErrorReason ?? result.error);
+        reportVoiceInputError(formatVoiceInputStartError(result.error));
+        restoreEditorFocusAfterVoiceInput();
+        return;
+      }
+      runIdRef.current = result.runId;
+      ownedRunIdRef.current = result.runId;
+      resolveStartReadyState(attemptId, result);
+      const streamed = await streamRetainedAudioToMain(retained, () => isActiveStartAttempt(attemptId));
+      if (!streamed || !isActiveStartAttempt(attemptId)) return;
+      runIdRef.current = null;
+      let stopResult: { ok: true } | { ok: false; error: string };
+      try {
+        stopResult = await bridge.stop();
+      } catch (stopError) {
+        stopResult = {
+          ok: false,
+          error: stopError instanceof Error ? stopError.message : String(stopError),
+        };
+      }
+      if (startAttemptIdRef.current !== attemptId) return;
+      if (!stopResult.ok) {
+        retainFailedAudioIfEligible();
+        resolveStopCompletion();
+        setVoiceState('error');
+        commitUsageStats();
+        reportVoiceInputError(formatVoiceInputStartError(stopResult.error));
+        restoreEditorFocusAfterVoiceInput();
+      }
+    })().catch((error) => {
+      log.warn('voice input retry failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return true;
+  }, [
+    buildRefinementContext,
+    clearRetainedFailedAudio,
+    clearSpeakerFiltered,
+    commitUsageStats,
+    createStartReadyState,
+    disabled,
+    dismissInlineError,
+    formatVoiceInputStartError,
+    isActiveStartAttempt,
+    promptCodexSessionExpired,
+    readEditorSelectionRange,
+    reportVoiceInputError,
+    resolveStartReadyState,
+    resolveStopCompletion,
+    restoreEditorFocusAfterVoiceInput,
+    retainFailedAudioIfEligible,
+    setVoiceState,
+    voiceInputSettings.language,
+    voiceInputSettings.refinementEnabled,
+  ]);
 
   return {
     state,
@@ -1798,19 +2757,34 @@ export function useVoiceInput(
     draftSource,
     draftRange: draftDisplayRangeRef.current ?? insertionRangeRef.current,
     lastError,
+    canRetryRecognition,
     isListening: state === 'listening',
     isCaptureReady: state === 'listening' && captureReady,
     isBusy: state === 'listening' || state === 'submitting' || state === 'refining',
+    speakerFiltered,
+    canUndoRefinement,
+    undoRefinement,
+    handleUndoKeyDown,
     getLastSubmittedText: () => lastSubmittedTextRef.current,
     getLastRefinement: () => lastRefinementRef.current,
     getState,
     prepare,
     start,
+    retryRecognition,
+    clearRetainedFailedAudio,
     stop: stopWithGate,
     cancel,
+    inspectTextTargetValue,
+    flushDictionaryLearningWatches: clearDictionaryLearningWatches,
+    discardDictionaryLearningWatches,
   };
 }
 
 function supportsSystemAudioMute(): boolean {
-  return window.electronAPI.platform === 'darwin' || window.electronAPI.platform === 'win32';
+  try {
+    const platform = window.electronAPI?.platform;
+    return platform === 'darwin' || platform === 'win32' || platform === 'linux';
+  } catch {
+    return false;
+  }
 }

@@ -20,6 +20,7 @@ import {
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
 } from './maintenanceStore';
+import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from './sharedTaskClosureSql';
 
 const TEMP_SPACE_MARGIN_BYTES = 64 * 1024 * 1024;
@@ -700,6 +701,16 @@ function compactWorkingCopy(
               )`,
         );
       }
+      // Only archived desktop and plugin tasks survive slimming with message-derived IM provenance.
+      if (sessionColumns.has('im_channel')) {
+        activeDb.exec(
+          `UPDATE sessions
+              SET im_channel = ${SESSION_LIST_IM_CHANNEL_SQL}
+            WHERE id IN (SELECT id FROM temp.db_slimming_targets WHERE status = 'archived')
+              AND source IN ('desktop', 'plugin')
+              AND (im_channel IS NULL OR im_channel = 'im')`,
+        );
+      }
       activeDb.exec(
         `DELETE FROM messages
           WHERE session_id IN (SELECT id FROM temp.db_slimming_targets)`,
@@ -710,6 +721,23 @@ function compactWorkingCopy(
               SET ${listProjectionColumns.map((column) => `${column} = NULL`).join(', ')}
             WHERE id IN (SELECT id FROM temp.db_slimming_targets)`,
         );
+      }
+      // Archived tasks stay visible after their history is purged, so they need the same
+      // cleared_at boundary as active tasks. Without it the renderer cannot tell
+      // "history cleared by maintenance" from "history failed to load" and shows a blank
+      // pane instead of the cleared placeholder (#3709). This runs before the
+      // includeActiveTasks block so archived tasks are stamped even when active tasks are
+      // excluded, and it only touches the archived targets in the current scan window.
+      if (sessionColumns.has('cleared_at')) {
+        activeDb
+          .prepare(
+            `UPDATE sessions
+                SET cleared_at = MAX(COALESCE(cleared_at, 0), ?)
+              WHERE id IN (
+                SELECT id FROM temp.db_slimming_targets WHERE status = 'archived'
+              )`,
+          )
+          .run(Math.floor(request.scannedAt));
       }
       if (request.includeActiveTasks === true) {
         if (tableExists(activeDb, 'session_goals')) {

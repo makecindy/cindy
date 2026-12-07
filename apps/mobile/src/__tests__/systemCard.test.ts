@@ -98,6 +98,21 @@ describe('systemCard', () => {
     ]);
   });
 
+  it('formats goal-resumed cards separately for usage, capacity, and network recovery', () => {
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'usage-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalResumed'),
+      rows: [],
+    });
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'capacity-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalCapacityRetry'),
+      rows: [],
+    });
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'network-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalNetworkResumed'),
+      rows: [],
+    });
+  });
+
   it('formats desktop compact and command result cards without adding local commands', () => {
     expect(parseMobileLocalSystemCommand('/cmd')).toBeNull();
     expect(parseMobileLocalSystemCommand('/compact')).toBeNull();
@@ -141,8 +156,10 @@ describe('formatMobileSystemCard — goal 续跑卡按原因分说法', () => {
 });
 
 describe('compact and context-rebuild notices', () => {
-  it('only reports savings when both token counts are known', () => {
-    for (const postTokens of [undefined, NaN, Infinity, -1, '1000']) {
+  // 2026-12-04: the divider shows the context before and after (plugin engines' own compaction
+  // reports both); a size after that is missing or zero (Codex) is unknown, never "all saved".
+  it('shows the context before and after only when both token counts are known', () => {
+    for (const postTokens of [undefined, NaN, Infinity, -1, 0, '1000']) {
       expect(formatMobileSystemCard('compact', { preTokens: 25000, postTokens }).title)
         .toBe(i18n.t('message.systemCard.compact.auto'));
     }
@@ -150,9 +167,14 @@ describe('compact and context-rebuild notices', () => {
       trigger: 'manual', preTokens: 25000, postTokens: 1000, durationMs: 2400,
     }).title).toBe([
       i18n.t('message.systemCard.compact.manual'),
-      i18n.t('message.systemCard.compact.savedTokens', { tokens: '24.0k' }),
+      i18n.t('message.systemCard.compact.tokensBeforeAfter', { before: '25.0k', after: '1.0k' }),
       '2.4s',
     ].join(' · '));
+    expect(formatMobileSystemCard('compact', { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 }).title)
+      .toBe([
+        i18n.t('message.systemCard.compact.auto'),
+        i18n.t('message.systemCard.compact.tokensBeforeAfter', { before: '486.7k', after: '45.2k' }),
+      ].join(' · '));
   });
 
   it.each([
@@ -181,6 +203,25 @@ describe('compact and context-rebuild notices', () => {
   });
 });
 
+describe('formatMobileSystemCard — task moved between computers', () => {
+  // Same divider as the desktop: where the task came from and went, and a model it could not keep.
+  it('names both computers, falling back to a neutral name, and notes a model change', () => {
+    expect(formatMobileSystemCard('task-move', { direction: 'in', from: 'Laptop', to: 'Studio' })).toEqual({
+      title: i18n.t('message.systemCard.taskMove.moved', { from: 'Laptop', to: 'Studio' }),
+      rows: [],
+    });
+    const other = i18n.t('message.systemCard.taskMove.anotherComputer');
+    expect(formatMobileSystemCard('task-move', {
+      from: ' ', to: 'Studio', model: { from: 'opus', to: 'sonnet' },
+    })).toEqual({
+      title: i18n.t('message.systemCard.taskMove.moved', { from: other, to: 'Studio' }),
+      rows: [],
+      handoffNotice: i18n.t('message.systemCard.taskMove.modelChanged', { from: 'opus', to: 'sonnet' }),
+    });
+    expect(formatMobileSystemCard('task-move', { model: { from: 'opus' } }).handoffNotice).toBeUndefined();
+  });
+});
+
 describe('formatMobileSystemCard — 中断自动重连状态', () => {
   const info = { error: 'socket hang up', attempt: 2, maxAttempts: 5, sessionTotal: 3 };
   it('shows live progress, reason, current attempt, and session total', () => {
@@ -193,11 +234,22 @@ describe('formatMobileSystemCard — 中断自动重连状态', () => {
   it('uses persisted outcome while keeping silent-stop records on their original copy', () => {
     expect(['succeeded', 'failed', undefined].map((outcome) =>
       formatMobileSystemCard('auto-resume', outcome ? { ...info, outcome } : {}).title,
-    )).toEqual(['Reconnected', 'Reconnect failed', 'Connection interrupted — resumed automatically']);
+    )).toEqual(['Reconnected', 'Reconnect failed', 'Empty response — resumed automatically']);
   });
 });
 
 describe('formatMobileSystemCard — Agent 切换', () => {
+  // Unit, 2026-11-18 decision. A newer host can report coverage alongside
+  // nativeHistory=fallback. A location-only fixture cannot catch stale copy.
+  it.each([
+    ['complete', 'Full chat history carried over'],
+    ['condensed', 'Earlier messages were condensed. The full chat history is still available.'],
+    [undefined, 'Continued from summary'],
+  ] as const)('prefers reported coverage to the legacy fallback (%s)', (handoffCoverage, value) => {
+    const card = formatMobileSystemCard('agent-switch', { nativeHistory: 'fallback', handoffCoverage });
+    expect(card.rows).toHaveLength(1);
+    expect(card.rows[0].value).toBe(value);
+  });
   it('keeps Pi distinct from Claude Code in persisted switch cards', () => {
     expect(formatMobileSystemCard('agent-switch', {
       fromAgentKind: 'pi',

@@ -4,6 +4,7 @@
  * 显式清除(explicit)可清任何 kind,并把 intent 随 IPC 桥接给 main。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import {
   addSessionAttention,
@@ -19,8 +20,11 @@ import {
   setRemoteTerminalErrorProbe,
 } from '@/lib/sessionAttentionStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   applyRemoteSessionActivity,
+  getRemoteSessionActivity,
+  removeRemoteSessionActivityForDevice,
   removeRemoteSessionActivityEntry,
 } from '@/features/device-link/remoteSessionActivityStore';
 
@@ -187,6 +191,53 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       'notification:clear-session-attention',
       ['rs1', 'passive'],
     );
+  });
+
+  // Unit regression: shared guests cannot clear the host's notification. Existing
+  // receipt tests only used same-account devices, missing this rejected invoke.
+  it('consumes shared completion locally after display and fresh sync, without clearing the host', () => {
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    const id = 'shared-session';
+    remoteProjectsStore.setDeviceSessions(peer, 'Host', [{ id } as never]);
+    const completed = { sessionId: id, phase: 'completed', attention: true, compactDetail: 'Done', completionToken: 'turn-1' };
+    try {
+      applyRemoteSessionActivity(peer, completed);
+      clearSystemSessionAttention(id);
+      expect(getRemoteSessionActivity(id, peer)?.attention).toBe(true);
+      setRemoteReceiptDisplayReady(id, true);
+      noteRemoteSessionSyncCompleted(id, noteRemoteSessionSyncStarted(id));
+      expect(getRemoteSessionActivity(id, peer)?.attention ?? false).toBe(false);
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+      // Replayed host unread must not restore an already consumed green dot.
+      applyRemoteSessionActivity(peer, completed);
+      expect(getRemoteSessionActivity(id, peer)?.attention ?? false).toBe(false);
+      applyRemoteSessionActivity(peer, { ...completed, completionNotification: 'silent', compactDetail: 'Final summary' });
+      expect(getRemoteSessionActivity(id, peer)?.attention ?? false).toBe(false);
+      applyRemoteSessionActivity(peer, { ...completed, completionToken: 'turn-2' });
+      expect(getRemoteSessionActivity(id, peer)?.attention).toBe(true);
+      clearSystemSessionAttention(id);
+      noteRemoteSessionSyncCompleted(id, noteRemoteSessionSyncStarted(id));
+      // Older hosts have no token: an intervening running phase still starts
+      // a new unread completion even when its visible summary is identical.
+      applyRemoteSessionActivity(peer, { ...completed, completionToken: undefined, phase: 'running' });
+      clearSystemSessionAttention(id);
+      noteRemoteSessionSyncCompleted(id, noteRemoteSessionSyncStarted(id));
+      expect(getRemoteSessionActivity(id, peer)?.phase).toBe('running');
+      applyRemoteSessionActivity(peer, { ...completed, completionToken: undefined });
+      expect(getRemoteSessionActivity(id, peer)?.attention).toBe(true);
+      for (const phase of ['needs-interaction', 'error']) {
+        applyRemoteSessionActivity(peer, { ...completed, phase });
+        clearSystemSessionAttention(id);
+        noteRemoteSessionSyncCompleted(id, noteRemoteSessionSyncStarted(id));
+        expect(getRemoteSessionActivity(id, peer)).toMatchObject({ phase, attention: true });
+      }
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+    } finally {
+      clearSystemSessionAttention(id, 'explicit');
+      setRemoteReceiptDisplayReady(id, false);
+      remoteProjectsStore.setDeviceSessions(peer, 'Host', []);
+      removeRemoteSessionActivityForDevice(peer);
+    }
   });
 
   it('explicit receipts release on display-ready without waiting for a fresh sync', () => {
@@ -433,5 +484,86 @@ describe('clearSystemSessionAttention 的远程路由', () => {
       ['rs1', 'passive'],
     );
     setRemoteReceiptDisplayReady('rs1', false);
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：addSessionAttention / clearSessionAttention 写入，重新加载模块后
+//   hydrateSessionAttentionForOwner 读回；用户看到的是重启后侧栏绿点仍在、看过的不再出现。
+// - 依据：2026-12-05 用户确认「完成未读」绿点跨重启保留；红点由告警推导、蓝点不恢复。
+// - 现有覆盖缺口：此前 attention 只在内存，没有任何跨重启读写路径。
+// - 最小失败输入：标记一个 done 后重新加载模块再读回。
+// - tier：unit（jsdom localStorage，不触碰真实磁盘）。
+describe('sessionAttentionStore restart persistence (done only)', () => {
+  beforeEach(() => {
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationClearSessionAttention: ipcClearMock,
+      notificationMarkSessionAttention: ipcMarkMock,
+      deviceLink: { invoke: deviceLinkInvokeMock },
+    };
+    window.localStorage.clear();
+  });
+  afterEach(() => {
+    clearSessionAttentionMany(['p-done', 'p-wait', 'p-err', 'p-seen'], { intent: 'explicit' });
+    setDataOwnerGeneration(null);
+    window.localStorage.clear();
+    vi.clearAllMocks();
+  });
+
+  it('restores unread completions for the same account without replaying reminders', async () => {
+    setDataOwnerGeneration('att-alice', 1);
+    addSessionAttention('p-done', 'done');
+    addSessionAttention('p-wait', 'awaiting');
+    addSessionAttention('p-err', 'done');
+    addSessionAttention('p-err', 'error');
+    addSessionAttention('p-seen', 'done');
+    clearSessionAttention('p-seen');
+
+    // reset-modules: sessionAttentionStore 的内存角标表与已读回账号集合（模拟应用重启）
+    vi.resetModules();
+    const fresh = await import('@/lib/sessionAttentionStore');
+    ipcMarkMock.mockClear();
+    fresh.hydrateSessionAttentionForOwner('att-bob');
+    expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
+    fresh.hydrateSessionAttentionForOwner('att-alice');
+    expect(fresh.getSessionAttentionKind('p-done')).toBe('done');
+    expect(fresh.getSessionAttentionKind('p-wait')).toBeUndefined();
+    expect(fresh.getSessionAttentionKind('p-err')).toBeUndefined();
+    expect(fresh.getSessionAttentionKind('p-seen')).toBeUndefined();
+    expect(ipcMarkMock).not.toHaveBeenCalled();
+  });
+
+  it('explicit mark-as-read drops a persisted dot this window never loaded', async () => {
+    setDataOwnerGeneration('att-alice', 1);
+    addSessionAttention('p-done', 'done');
+
+    // reset-modules: 模拟另一个窗口(内存里没有 p-done,也未读回)
+    vi.resetModules();
+    const other = await import('@/lib/sessionAttentionStore');
+    (await import('@/contexts/dataOwnerGeneration')).setDataOwnerGeneration('att-alice', 1);
+    other.clearSessionAttention('p-done', { intent: 'explicit' });
+
+    // reset-modules: 模拟应用重启后读回
+    vi.resetModules();
+    const fresh = await import('@/lib/sessionAttentionStore');
+    fresh.hydrateSessionAttentionForOwner('att-alice');
+    expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
+  });
+
+  it('a read broadcast from main drops a persisted dot this window never loaded', async () => {
+    setDataOwnerGeneration('att-alice', 1);
+    addSessionAttention('p-done', 'done');
+
+    // reset-modules: 模拟另一个窗口(内存里没有 p-done,也未读回)
+    vi.resetModules();
+    const other = await import('@/lib/sessionAttentionStore');
+    (await import('@/contexts/dataOwnerGeneration')).setDataOwnerGeneration('att-alice', 1);
+    other.applyMainSessionAttentionCleared('p-done', 'passive');
+
+    // reset-modules: 模拟应用重启后读回
+    vi.resetModules();
+    const fresh = await import('@/lib/sessionAttentionStore');
+    fresh.hydrateSessionAttentionForOwner('att-alice');
+    expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
   });
 });

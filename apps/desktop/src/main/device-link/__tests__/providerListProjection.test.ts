@@ -15,7 +15,8 @@
  * 只 mock electron(app)+ logger,与同目录 dispatchSendSafety.test 同范式。
  */
 import { describe, it, expect, vi } from 'vitest';
-import { connectedProvidersForAgent, pickRecommendedAgent, type ProviderView } from '@cindy/model-providers';
+import { connectedProvidersForAgent, pickRecommendedAgent, remoteInvocationModels, type ProviderView } from '@cindy/model-providers';
+import { PROVIDER_METADATA_TRUST_MS } from '@cindy/device-link';
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
 
 // The projection never reads persistence; avoid loading Electron through transitive stores.
@@ -35,19 +36,42 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-import { __testing } from '../dispatch';
+import { __testing } from '../dispatch.desktop';
+import { buildByokProvider } from '../../model-access/byokProvider.js';
 
 const project = (result: unknown) =>
   __testing.projectInvokeResultForTunnel('maker:provider:list', result) as {
     providers: Record<string, unknown>[];
     modelVisibilityOverrides?: Record<string, boolean>;
     providerOrder?: string[];
+    providerContinuity?: { stale: boolean; remainingMs: number };
   };
 const projectForCurrentController = (result: unknown) =>
   __testing.projectInvokeResultForTunnel('maker:provider:list', result, true) as {
     providers: Record<string, unknown>[];
     modelVisibilityOverrides?: Record<string, boolean>;
   };
+
+// 2026-11-18 (Dash): remote control and the phone listed the pool plus the old connections merged into
+// it, which the computer's own Settings hides. Only the provider switch decides remote use now, and a
+// merged connection follows its pool, so the catalog keeps it behind the pool whatever the switches or
+// models are. Only same-account readers learn which pool it belongs to.
+it.each([
+  { pool: false, old: true, sameAccount: true },
+  { pool: true, old: true, sameAccount: true },
+  { pool: false, old: false, sameAccount: true },
+  { pool: true, old: true, sameAccount: false },
+])('keeps a merged connection behind its pool in every remote catalog: %j', ({ pool, old, sameAccount }) => {
+  const models = (ids: string[]) => ({ codex: ids.map(id => ({ id, name: id, efforts: [], contextWindow: 1000 })) });
+  const projected = __testing.projectInvokeResultForTunnel('maker:provider:list', { providers: [
+    { id: 'target', name: 'Target', agents: ['codex'], models: models(['model-a']), remoteInvocationEnabled: pool },
+    { id: 'original', name: 'Original', agents: ['codex'], models: models(['model-a', 'model-b']), remoteInvocationEnabled: old,
+      subscriptionPoolAlias: true, subscriptionPoolTarget: 'target' },
+  ] }, false, [], sameAccount) as { providers: Record<string, unknown>[] };
+  const original = projected.providers.find(provider => provider.id === 'original');
+  expect(original?.subscriptionPoolAlias).toBe(true);
+  expect(original?.subscriptionPoolTarget).toBe(sameAccount ? 'target' : undefined);
+});
 
 describe('schedule binding list projection', () => {
   const fields = {
@@ -60,8 +84,13 @@ describe('schedule binding list projection', () => {
       { ...fields, id: 'second', recurring: false },
       { ...fields, id: 'persistent', persistentSession: true },
       { ...fields, id: 'explicit-off', persistentSession: false },
+      { ...fields, id: 'user-source', source: 'user' },
+      { ...fields, id: 'project-source', source: 'project' },
+      { ...fields, id: 'unknown-source', source: 'unexpected' },
       { ...fields, id: 'expired', status: 'expired' },
       { ...fields, id: 'unbound', targetSessionId: undefined },
+      // The pre-run command never crosses the tunnel.
+      { ...fields, id: 'pr', preRunHook: { command: "node gate.mjs 'https://github.com/o/r/pull/9'" } },
     ];
     const projected = __testing.projectInvokeResultForTunnel(
       'maker:schedule:list', full, false, [null, { sessionBindings: true }],
@@ -71,15 +100,93 @@ describe('schedule binding list projection', () => {
       { ...fields, id: 'second', recurring: false },
       { ...fields, id: 'persistent', persistentSession: true },
       { ...fields, id: 'explicit-off' },
+      { ...fields, id: 'user-source', source: 'user' },
+      { ...fields, id: 'project-source', source: 'project' },
+      { ...fields, id: 'unknown-source' },
+      { ...fields, id: 'pr' },
     ]);
+    expect(JSON.stringify(projected)).not.toContain('gate.mjs');
     expect(Buffer.byteLength(JSON.stringify(full))).toBeGreaterThan(4 * 1024 * 1024);
-    expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(1024);
+    expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(1536);
   });
   it('keeps existing local/mobile/old-controller list responses intact without explicit opt-in', () => {
     const full = [{ ...fields, prompt: 'execution config' }];
-    for (const args of [[], [null], [null, { sessionBindings: false }]]) {
+    for (const args of [[], [null], [null, { sessionBindings: false }], [null, { summaryOnly: false }]]) {
       expect(__testing.projectInvokeResultForTunnel('maker:schedule:list', full, false, args)).toBe(full);
     }
+  });
+
+  // Basis: thousands of automations with multi-KB prompts exceed the 4 MiB transport frame ceiling.
+  // Gap: existing tests only exercised `sessionBindings: true`, leaving `summaryOnly: true` unverified.
+  // Minimal failing input: a schedule carrying a >4 MiB prompt + preRunHook requested with `[null, { summaryOnly: true }]`.
+  // Tier: unit (real `projectInvokeResultForTunnel` production entry).
+  it('projects compact directory summaries when `{ summaryOnly: true }` is requested, dropping prompts and hooks', () => {
+    const full = [
+      {
+        ...fields,
+        id: 'heavy-pr',
+        name: 'PR #14134',
+        prompt: 'p'.repeat(5 * 1024 * 1024),
+        preRunHook: { command: 'node gate.mjs --secret-token' },
+        script: { code: 'console.log("heavy")' },
+        notify: { desktop: true, feishu: true },
+        model: 'claude-sonnet-4-6',
+        providerId: 'xd',
+        executionMode: 'agent',
+        source: 'user',
+        timezone: 'Asia/Shanghai',
+        agentKind: 'codex',
+        workspaceKind: 'project',
+        workingDir: '/repo/cindy',
+        silentWhenIdle: true,
+        lastFiredAt: 1_700_000_000_000,
+        nextFireAt: 1_700_000_300_000,
+        updatedAt: 1_700_000_000_000,
+      },
+      {
+        id: 'paused-item',
+        name: 'Nightly',
+        status: 'paused',
+        source: 'project',
+        projectConfigId: 'nightly.yaml',
+        prompt: 'full prompt body',
+      },
+    ];
+    const projected = __testing.projectInvokeResultForTunnel(
+      'maker:schedule:list', full, false, [null, { summaryOnly: true }],
+    ) as Array<Record<string, unknown>>;
+
+    expect(projected).toEqual([
+      {
+        ...fields,
+        id: 'heavy-pr',
+        name: 'PR #14134',
+        executionMode: 'agent',
+        source: 'user',
+        timezone: 'Asia/Shanghai',
+        agentKind: 'codex',
+        workspaceKind: 'project',
+        workingDir: '/repo/cindy',
+        silentWhenIdle: true,
+        updatedAt: 1_700_000_000_000,
+        lastFiredAt: 1_700_000_000_000,
+        nextFireAt: 1_700_000_300_000,
+        summaryOnly: true,
+      },
+      {
+        id: 'paused-item',
+        name: 'Nightly',
+        status: 'paused',
+        source: 'project',
+        projectConfigId: 'nightly.yaml',
+        summaryOnly: true,
+      },
+    ]);
+    const serialized = JSON.stringify(projected);
+    expect(serialized).not.toContain('gate.mjs');
+    expect(serialized).not.toContain('full prompt body');
+    expect(Buffer.byteLength(JSON.stringify(full))).toBeGreaterThan(5 * 1024 * 1024);
+    expect(Buffer.byteLength(serialized)).toBeLessThan(1024);
   });
 });
 
@@ -132,7 +239,52 @@ function xdProviderWithFullRouting() {
   };
 }
 
+
+describe('allowed object-form read stamps', () => {
+  it.each(['maker:get-capabilities', 'maker:agent:status'] as const)(
+    'adds the host first-hop stamp to %s and keeps a shorter upstream budget',
+    (channel) => {
+      const value = channel === 'maker:agent:status' ? { binaryReady: true } : { availableModels: [] };
+      expect(__testing.projectInvokeResultForTunnel(channel, value)).toEqual({
+        ...value, providerContinuity: { stale: false, remainingMs: PROVIDER_METADATA_TRUST_MS },
+      });
+      const shorter = { ...value, providerContinuity: { stale: true, remainingMs: 1000 } };
+      expect(__testing.projectInvokeResultForTunnel(channel, shorter)).toEqual(shorter);
+    },
+  );
+
+  it('keeps array replies and unrelated object channels unchanged', () => {
+    const agents = ['claude-code', 'codex'];
+    expect(__testing.projectInvokeResultForTunnel('maker:list-available-agents', agents)).toBe(agents);
+    const other = { ok: true };
+    expect(__testing.projectInvokeResultForTunnel('maker:set-model', other)).toBe(other);
+  });
+});
+
 describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
+  // #9501 unit: the actual tunnel projection must preserve the host-only budget
+  // for Remote Agent selection while remote-control/settings keep the default.
+  it('preserves separate context overrides across tunnel serialization', () => {
+    const provider = xdProviderWithFullRouting();
+    const model = { ...provider.models['claude-code'][0], contextWindow: 200_000, contextWindowOverride: 1_000_000 };
+    provider.models['claude-code'] = [model];
+    const result = JSON.parse(JSON.stringify(project({ providers: [provider] })));
+    expect(result.providers[0].models['claude-code'][0]).toMatchObject({ contextWindow: 200_000, contextWindowOverride: 1_000_000 });
+    expect(remoteInvocationModels(result.providers[0]).models['claude-code']![0].contextWindow).toBe(1_000_000);
+  });
+  it('advertises the bounded directory budget and keeps a shorter upstream remainder', () => {
+    expect(project({ providers: [] }).providerContinuity)
+      .toEqual({ stale: false, remainingMs: PROVIDER_METADATA_TRUST_MS });
+    expect(project({ providers: [], providerContinuity: { stale: true, remainingMs: 1000 } }).providerContinuity)
+      .toEqual({ stale: true, remainingMs: 1000 });
+  });
+  it('keeps the source account name for mobile and desktop controllers', () => {
+    for (const name of ['Cindy AI · 个人', 'Cindy AI · 心动', 'Cindy AI · Example Studio']) {
+      const input = { providers: [{ ...xdProviderWithFullRouting(), name }] };
+      expect(project(input).providers[0]?.name).toBe(name);
+      expect(projectForCurrentController(input).providers[0]?.name).toBe(name);
+    }
+  });
   it('applies owner visibility per provider and runtime before transport, preserving enabled model options', () => {
     const models = [
       { id: 'default-on', defaultEnabled: true, supportsFastMode: true },
@@ -311,6 +463,31 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     expect(models['claude-code'].every((model) => model.availability === undefined)).toBe(true);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：buildByokProvider 产出的组织供应商经隧道投影后，手机 / 远控端只拿到
+  //   可执行模型；上游要求本人申请的锁定模型与 upstreamAccess 都不出被控端，控制端选不到必失败的模型。
+  // - 规则依据：docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md（Mobile 展示延后）。
+  // - 现有覆盖缺口：上一条只覆盖 Cindy AI 的 requires_payment 行。
+  // - 最小失败输入：一个带 upstreamAccess 的 BYOK 供应商与一个可用 BYOK 供应商。
+  // - tier：unit（纯投影，进程内）。
+  it('不向控制端投影组织供应商里需上游申请的锁定模型', () => {
+    const credential = { providerId: 'byok-a', connectionRevision: 1, status: 'ready' as const,
+      endpoint: 'https://gateway.example.invalid/v1', apiKey: 'invalid-test-key' };
+    const chat = (id: string) => ({ id, name: id, agents: ['pi'] as Array<'pi'>, mode: 'chat' as const,
+      currency: 'CNY' as const, contextWindow: 128000, nativeApi: 'openai-completions' as const,
+      perAgent: { pi: { wireProtocol: 'openai-completions' as const } } });
+    const locked = buildByokProvider({ provider: { id: 'byok-a', name: 'Pool', connectionRevision: 1,
+      models: [chat('byok-a/chat')],
+      upstreamAccess: { state: 'requires_application', reason: 'revoked', applyUrl: 'https://apply.example.test/22' } },
+    credential });
+    const open = buildByokProvider({ provider: { id: 'byok-b', name: 'Open', connectionRevision: 1,
+      models: [chat('byok-b/chat')] }, credential: { ...credential, providerId: 'byok-b' } });
+    const { providers } = project({ providers: [{ ...locked, connected: true }, { ...open, connected: true }] });
+    const models = providers.map((provider) => (provider.models as Record<string, { id: string }[]>).pi);
+    expect(models.map((list) => list.map((model) => model.id))).toEqual([[], ['byok-b/chat']]);
+    expect(JSON.stringify(providers)).not.toContain('apply.example.test');
+  });
+
   it('保留模型显示 override 快照并过滤非布尔值', () => {
     const projected = project({
       providers: [xdProviderWithFullRouting()],
@@ -397,6 +574,58 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
 
     expect(providers[0].logoKind).toBe('vercel');
     expect(providers[0].routing).toEqual({ codex: {} });
+  });
+
+  // PR #9941 review, unit: the enterprise artwork set by the host reaches this account's
+  // current controllers only. Other accounts (shared-task / provider-share guests), legacy
+  // controllers and non-organization sources never receive it.
+  it('企业专属图标只透传给同账号的当前控制端，且只认企业来源', () => {
+    const enterprise = {
+      ...xdProviderWithFullRouting(),
+      id: 'byok-1b2c3d4e',
+      source: 'organization',
+      logoKind: 'openai-spectrum',
+      routing: { codex: { upstream: 'https://gateway.example.invalid/v1' } },
+    };
+    const forged = { ...enterprise, id: 'custom-provider', source: 'user' };
+    const work = { ...forged, id: 'zhipu-glm-cn', logoKind: 'work' };
+    const projectFor = (supportsFullLogoKinds: boolean, sameAccount: boolean) =>
+      (__testing.projectInvokeResultForTunnel(
+        'maker:provider:list', { providers: [enterprise, forged, work] }, supportsFullLogoKinds, [], sameAccount,
+      ) as { providers: Record<string, unknown>[] }).providers;
+
+    const own = projectFor(true, true);
+    expect(own[0].logoKind).toBe('openai-spectrum');
+    expect(own[1]).not.toHaveProperty('logoKind');
+    expect(own[2].logoKind).toBe('work');
+    expect(projectFor(true, false)[2].logoKind).toBe('zhipu');
+    expect(projectFor(false, true)[2].logoKind).not.toBe('work');
+    expect(projectFor(true, false)[0]).not.toHaveProperty('logoKind');
+    expect(projectFor(false, true)[0]).not.toHaveProperty('logoKind');
+  });
+
+  // Unit: the real tunnel projection only exposes the optional v2 directory SVG to the same
+  // account. A foreign controller or a user provider with the same field must get no SVG.
+  it('restricts custom artwork to same-account organization suppliers', () => {
+    const customIcon = '<svg/>';
+    const enterprise = { ...xdProviderWithFullRouting(), id: 'byok-test', source: 'organization', customIcon };
+    const forged = { ...enterprise, id: 'user-test', source: 'user' };
+    const payload = { providers: [enterprise, forged] };
+    expect(__testing.projectInvokeResultForTunnel('maker:provider:list', payload, true, [], true))
+      .toMatchObject({ providers: [expect.objectContaining({ customIcon }), expect.not.objectContaining({ customIcon })] });
+    expect(__testing.projectInvokeResultForTunnel('maker:provider:list', payload, true, [], false))
+      .toMatchObject({ providers: [expect.not.objectContaining({ customIcon }), expect.not.objectContaining({ customIcon })] });
+  });
+
+  // Unit: an uploaded thumbnail belongs to this owner, including for shared GLM models.
+  it('projects a user PNG only to the owner with artwork support', () => {
+    const customIcon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAH0lEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAALwYkMAAB5ewAXAAAAABJRU5ErkJggg==';
+    const view = { providers: [{ id: 'glm', source: 'user', customIcon }] };
+    const read = (supported: boolean, own: boolean) =>
+      (__testing.projectInvokeResultForTunnel('maker:provider:list', view, supported, [], own) as typeof view).providers[0];
+    expect(read(true, true).customIcon).toBe(customIcon);
+    expect(read(false, true)).not.toHaveProperty('customIcon');
+    expect(read(true, false)).not.toHaveProperty('customIcon');
   });
 
   it('混合品牌 routing 不产生 logoKind,也不透传伪造值', () => {
@@ -495,6 +724,25 @@ describe('active runtime summary projection', () => {
       { sessionId: 'session-0', isTurnRunning: true },
       { sessionId: 'session-1', isTurnRunning: false },
     ]);
+  });
+
+  // Wire contract: only a same-account opted-in Lead receives the optional display
+  // metadata for requested session rows; legacy/scoped summaries remain unchanged.
+  it('preserves Worker source metadata only for requested rows in same-account summaries', () => {
+    const workerModelIdentity = { agentKind: 'codex', model: 'gpt-5', effort: 'high', providerId: 'openai', modelGroupRouteName: 'Route' };
+    const result = { format: 'active-sessions-v2', sessions: rows.map(row => ({ ...row, workerModelIdentity })) };
+    const options = [{ summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: ['session-0'] }];
+    const invoke = (sameAccount: boolean, args: unknown[]) =>
+      __testing.projectInvokeResultForTunnel('maker:list-active', result, false, args, sameAccount);
+    expect(invoke(true, options)).toEqual({ format: 'active-sessions-v2', sessions: [
+      { sessionId: 'session-0', isTurnRunning: true, workerModelIdentity },
+      { sessionId: 'session-1', isTurnRunning: false },
+    ] });
+    for (const [sameAccount, args] of [[false, options], [true, [{ summary: true, snapshotVersion: 2 }]]] as const) {
+      expect(invoke(sameAccount, [...args])).toEqual({ format: 'active-sessions-v2', sessions: [
+        { sessionId: 'session-0', isTurnRunning: true }, { sessionId: 'session-1', isTurnRunning: false },
+      ] });
+    }
   });
 
   it.each([[], [null], [{ summary: false }], [{ summary: 'true' }]])(

@@ -122,6 +122,15 @@ describe('MessageSourceLabels device label', () => {
 });
 
 describe('MessageSourceLabels plugin and row', () => {
+  // #7631: local app source IDs must not open an unrelated plugin page.
+  it('identifies a local application and shows its app ID without plugin navigation', () => {
+    render(<MessageSourceLabels sourcePlugin={{ pluginId: 'local-app:com.taptap.pc', name: 'TapTap' }} />);
+    const label = screen.getByText('localAgent.messageSource:TapTap');
+    expect(label.closest('[title]')?.getAttribute('title')).toBe('chat.userMessage.sourceIds.localApp:com.taptap.pc');
+    expect(screen.queryByRole('button')).toBeNull();
+    fireEvent.click(label);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
   it.each([['Reports', 'Reports'], [undefined, 'reports']])(
     'identifies MCP Apps by server name or ID without opening plugin details (%s)',
     (name, expectedLabel) => {
@@ -150,6 +159,13 @@ describe('MessageSourceLabels plugin and row', () => {
   it('uses the generic plugin text without a name', () => {
     render(<MessageSourceLabels sourcePlugin={{ pluginId: 'p' }} />);
     expect(screen.getByRole('button').textContent).toBe('chat.userMessage.pluginSent');
+  });
+
+  // A received plugin message belongs to the source computer, even in a local task.
+  it('shows a remote plugin source without opening an unrelated local installation', () => {
+    render(<MessageSourceLabels sourcePlugin={{ pluginId: 'other-device::dashboard', name: 'Dashboard' }} />);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByTitle('chat.userMessage.sourceIds.plugin:other-device::dashboard')).toBeTruthy();
   });
 
   it('shows at most one sender label plus the device label, marked as a share-image source', () => {
@@ -194,11 +210,51 @@ describe('QueueSourceDeviceTag (pending queue rows)', () => {
 
 
 describe('private group reply source', () => {
-  it('shows the group name and id in the existing source row, excluded from share images', () => {
-    const { container } = render(<MessageSourceLabels sourceGroup={{ groupId: 'g-1', name: 'Design' }} align="start" />);
-    const label = screen.getByText('chat.userMessage.groupSentNamed:Design');
-    expect(label.closest('[data-message-origin]')?.getAttribute('title')).toBe('chat.userMessage.sourceIds.group:g-1');
+  it('opens the source group from the existing source row, excluded from share images', () => {
+    const onSessionNavigate = vi.fn();
+    const { container } = render(
+      <SessionNavigationModeProvider mode="split-pane" onSessionNavigate={onSessionNavigate}>
+        <MessageSourceLabels sourceGroup={{ groupId: 'g#1', name: 'Design' }} align="start" />
+      </SessionNavigationModeProvider>,
+    );
+    const button = screen.getByRole('button', { name: 'chat.userMessage.groupSentNamed:Design' });
+    expect(button.getAttribute('title')).toBe(
+      'chat.userMessage.groupViewChat\nchat.userMessage.sourceIds.group:g#1',
+    );
     expect(container.querySelector(`[${SHARE_SOURCE_ATTR}]`)).not.toBeNull();
-    expect(container.querySelector('button')).toBeNull();
+    fireEvent.click(button);
+    expect(onSessionNavigate).toHaveBeenCalledWith('/bots/groups/g%231', '/bots/groups/g%231');
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/groups/g%231');
+  });
+
+  it.each([
+    { label: 'embedded view', mode: 'sidebar-embedded' as const, groupId: 'g-1' },
+    { label: 'traversal group id', mode: 'route-owner' as const, groupId: '..' },
+  ])('renders display-only in $label without action tooltip', ({ mode, groupId }) => {
+    render(
+      <SessionNavigationModeProvider mode={mode}>
+        <MessageSourceLabels sourceGroup={{ groupId, name: 'Design' }} align="start" />
+      </SessionNavigationModeProvider>,
+    );
+    const label = screen.getByText('chat.userMessage.groupSentNamed:Design');
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(label.closest('[data-message-origin]')?.getAttribute('title')).toBe(
+      `chat.userMessage.sourceIds.group:${groupId}`,
+    );
+    fireEvent.click(label);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('jumps to the specific group message when sourceGroup carries a valid messageId', () => {
+    const messageId = '33333333-3333-4333-8333-333333333333';
+    const onSessionNavigate = vi.fn();
+    render(
+      <SessionNavigationModeProvider mode="split-pane" onSessionNavigate={onSessionNavigate}>
+        <MessageSourceLabels sourceGroup={{ groupId: 'g#1', name: 'Design', messageId }} align="start" />
+      </SessionNavigationModeProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.groupSentNamed:Design' }));
+    expect(onSessionNavigate).toHaveBeenCalledWith('/bots/groups/g%231', '/bots/groups/g%231');
+    expect(mocks.navigate).toHaveBeenCalledWith(`/bots/groups/g%231?messageId=${messageId}`);
   });
 });

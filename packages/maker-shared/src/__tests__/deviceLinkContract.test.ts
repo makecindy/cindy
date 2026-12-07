@@ -7,6 +7,7 @@ import {
   DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL,
   DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL,
   MOBILE_REMOTE_INVOKE_CHANNELS,
+  TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE,
   connectionIssueHint,
   connectionIssueTitle,
   describeAgentAuthError,
@@ -16,16 +17,36 @@ import {
   isAccessRevokedRemoteError,
   isDeviceUnresponsiveRemoteError,
   isPreconditionFailedRemoteError,
+  isTaskBusyArchiveBlockedError,
   isMobileRemoteInvokeChannel,
   isTransientRemoteError,
   relayStatusHint,
   relayStatusLabel,
+  patchSessionWithDeleteTarget,
   withTransientRemoteRetry,
 } from '../deviceLinkContract.js';
 
 const noSleep = async () => {};
 
 describe('device-link shared contract', () => {
+  // Unit: the caller may fall back only after a legacy host explicitly refuses the
+  // new key before writing. A missing acknowledgment or a promotion conflict cannot retry.
+  it.each([
+    ['[INVALID_PARAMS] field not allowed in patch-meta: deleteTarget', true],
+    ['[PRECONDITION_FAILED] This follow-up is now an independent task.', false],
+    ['[INVOKE_TIMEOUT] result unknown', false],
+  ] as const)('retries a follow-up close only after a definitive old-host rejection (%s)', async (message, retries) => {
+    const invoke = vi.fn().mockRejectedValueOnce(new Error(message)).mockResolvedValueOnce({ status: 'deleted' });
+    const closing = patchSessionWithDeleteTarget({ status: 'deleted' }, 'side-chat', invoke);
+    if (retries) {
+      await expect(closing).resolves.toEqual({ status: 'deleted' });
+      expect(invoke.mock.calls).toEqual([[{ status: 'deleted', deleteTarget: 'side-chat' }], [{ status: 'deleted' }]]);
+    } else {
+      await expect(closing).rejects.toThrow(message);
+      expect(invoke).toHaveBeenCalledExactlyOnceWith({ status: 'deleted', deleteTarget: 'side-chat' });
+    }
+  });
+
   it('documents mobile remote invoke channels and media special channels', () => {
     expect(DEVICE_LINK_MEDIA_FETCH_CHANNEL).toBe('device-link:media:fetch');
     expect(DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL).toBe('device-link:voice:transcribe');
@@ -75,6 +96,7 @@ describe('device-link shared contract', () => {
     expect(describeRemoteError('[LINK_NOT_OPEN] no link')).toContain('控制链路已断开');
     expect(describeRemoteError('[PRECONDITION_FAILED] OFFER_EXPIRED: expired')).toContain('重新确认');
     expect(describeRemoteError('[PRECONDITION_FAILED] ACCOUNT_CHANGED: changed')).toContain('账号或工作区');
+    expect(describeRemoteError(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`)).toContain('仍在运行');
     expect(describeRemoteError('[INTERNAL] relay crashed')).toContain('远程调用失败');
     expect(describeRemoteError('[INTERNAL] relay crashed')).toContain('[INTERNAL] relay crashed');
     expect(describeRemoteError('unknown failure')).toBe('unknown failure');
@@ -88,6 +110,27 @@ describe('device-link shared contract', () => {
       new Error('[PRECONDITION_FAILED] OFFER_EXPIRED: refresh usage'),
     )).toBe(true);
     expect(isPreconditionFailedRemoteError(new Error('[INTERNAL] failed'))).toBe(false);
+  });
+
+  it('recognizes busy-archive precondition refusals across wire and IPC envelopes', () => {
+    expect(isTaskBusyArchiveBlockedError(
+      new Error(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`),
+    )).toBe(true);
+    expect(isTaskBusyArchiveBlockedError(
+      new Error(`Error invoking remote method 'local-db:sessions:patch-meta': Error: [PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`),
+    )).toBe(true);
+    expect(isTaskBusyArchiveBlockedError(
+      Object.assign(new Error(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`), { code: 'IPC_ERROR' }),
+    )).toBe(true);
+    expect(isTaskBusyArchiveBlockedError(
+      Object.assign(new Error(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE), { code: 'PRECONDITION_FAILED' }),
+    )).toBe(true);
+    expect(isTaskBusyArchiveBlockedError(
+      new Error('[PRECONDITION_FAILED] ACCOUNT_CHANGED: changed'),
+    )).toBe(false);
+    expect(isTaskBusyArchiveBlockedError(
+      Object.assign(new Error(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE), { code: 'INTERNAL' }),
+    )).toBe(false);
   });
 
   it('maps agent not-authenticated errors to guidance copy', () => {

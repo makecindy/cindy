@@ -17,6 +17,8 @@
  * 依赖全注入(规则 14):broadcast / 时钟 / 定时器可替换,单测零 Electron。
  */
 
+import { GHOST_CARD_SPAWN_SEP } from '../../shared/ghost.js';
+
 export interface GhostSessionActivityDeps {
   /** 会话忙闲变化广播(0↔1 转变才调;busy=true 亮呼吸,false 熄)。 */
   broadcast(sessionId: string, busy: boolean): void;
@@ -38,7 +40,10 @@ export const GHOST_SESSION_ACTIVITY_TTL_MS = 180_000;
 
 interface ActivityEntry {
   sessionId: string;
+  runtimeId?: string;
   timer: unknown;
+  /** 该卡位自己收到过 card-update(意识把结果画在了这张衍生卡上)。 */
+  updated?: boolean;
 }
 
 /** 意识后台活动跟踪器(单例装配见 cindy-brain/index.ts)。 */
@@ -76,18 +81,25 @@ export class GhostSessionActivityTracker {
     return false;
   }
 
+  hasActivityForRuntime(runtimeId: string): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.runtimeId === runtimeId) return true;
+    }
+    return false;
+  }
+
   /**
    * 活动开始(card-action 派发成功时调;key = 衍生卡位 spawnCallId,兜底原
    * callId)。同 key 重复 begin 只续 TTL,不重复计数。
    */
-  begin(key: string, sessionId: string): void {
+  begin(key: string, sessionId: string, runtimeId?: string): void {
     const existing = this.entries.get(key);
     if (existing) {
       this.cancel(existing.timer);
       existing.timer = this.armTtl(key);
       return;
     }
-    this.entries.set(key, { sessionId, timer: this.armTtl(key) });
+    this.entries.set(key, { sessionId, runtimeId, timer: this.armTtl(key) });
     let keys = this.sessionKeys.get(sessionId);
     if (!keys) {
       keys = new Set();
@@ -106,18 +118,41 @@ export class GhostSessionActivityTracker {
    * - state 'working' → 续 TTL;没跟踪过则补开(TTL 已过期 / 重启后仍在干活);
    * - 未声明(null)→ 只给已跟踪的 key 续 TTL(不凭空点亮,避免误报)。
    */
-  noteCardUpdate(key: string, sessionId: string | null, state: 'working' | 'done' | null): void {
+  noteCardUpdate(key: string, sessionId: string | null, state: 'working' | 'done' | null, runtimeId?: string): void {
     if (state === 'done') {
       this.end(key);
+      this.endClicksAnsweredInPlace(key);
       return;
     }
     const existing = this.entries.get(key);
     if (existing) {
+      existing.updated = true;
       this.cancel(existing.timer);
       existing.timer = this.armTtl(key);
       return;
     }
-    if (state === 'working' && sessionId) this.begin(key, sessionId);
+    if (state === 'working' && sessionId) {
+      this.begin(key, sessionId, runtimeId);
+      const entry = this.entries.get(key);
+      if (entry) entry.updated = true;
+    }
+  }
+
+  /**
+   * 意识回应点击时原地换了被点的根卡、没给衍生卡位供片:根卡的 done 也就结束了
+   * 这次点击,否则会话要白白呼吸到 TTL。已经给衍生卡供过片的点击照旧等它自己的 done。
+   * 一次 done 只回应一次点击(最早的那次):同一张根卡上并发的另一个动作还在干活,
+   * 不能因此被一并结束而让会话提前熄灭;多答复的那次最坏等到 TTL。
+   */
+  private endClicksAnsweredInPlace(rootKey: string): void {
+    if (rootKey.includes(GHOST_CARD_SPAWN_SEP)) return;
+    const prefix = rootKey + GHOST_CARD_SPAWN_SEP;
+    for (const [key, entry] of this.entries) {
+      if (key.startsWith(prefix) && !entry.updated) {
+        this.end(key);
+        return;
+      }
+    }
   }
 
   /** 活动结束(done 声明 / TTL 超时):引用计数归零才熄该会话的呼吸。 */

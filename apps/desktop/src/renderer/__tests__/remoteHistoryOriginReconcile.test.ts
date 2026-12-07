@@ -340,4 +340,41 @@ describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)'
 
     expect(makerChatStore.getSnapshot(s).continuationTurnClientId).toBe('continue-owner');
   });
+
+  it('未打开且从未加载历史的远程后台会话，reconcileOpenSessionOrigins 不触发远程拉取风暴', async () => {
+    const s = sid();
+    remoteHistory = [dbMessage(s, 'r1', 'remote')];
+    seedRemote(s);
+    // 后台推送（如 fastMode/status/live message）留下切片，但从未调 ensureInitialMessages 或 enterView。
+    makerChatStore.mirrorSessionFields(s, { fastMode: true });
+    expect(makerChatStore.__hasSessionForTest(s)).toBe(true);
+
+    makerChatStore.reconcileOpenSessionOrigins();
+    makerChatStore.reconcileOpenSessionOrigins();
+    await flush();
+
+    expect(invoke).not.toHaveBeenCalled();
+    expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(false);
+    makerChatStore.purgeSession(s);
+  });
+
+  it('非当前视图的已加载远程会话在设备断连重连后不主动风暴重载', async () => {
+    const s = sid();
+    remoteHistory = [dbMessage(s, 'r1', 'initial')];
+    seedRemote(s);
+    makerChatStore.ensureInitialMessages(s);
+    await flush();
+    expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(true);
+    invoke.mockClear();
+
+    // 设备断连后恢复（当前没有打开该会话视图）：reconcileOpenSessionOrigins 不应替后台缓存会话重拉。
+    remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+    makerChatStore.reconcileOpenSessionOrigins();
+    seedRemote(s);
+    makerChatStore.reconcileOpenSessionOrigins();
+    await flush();
+
+    expect(invoke).not.toHaveBeenCalled();
+    makerChatStore.purgeSession(s);
+  });
 });

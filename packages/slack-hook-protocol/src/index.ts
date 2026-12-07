@@ -8,6 +8,10 @@
 export * from './types';
 export { parseHookMessage, isHookMessageType } from './parse';
 export {
+  makeFeishuCardRequest,
+  makeFeishuCardResult,
+  makeFeishuCardSubmission,
+  makeFeishuCardReceipt,
   makeHello,
   makeWelcome,
   makePing,
@@ -16,6 +20,11 @@ export {
   makeTaskAck,
   makeTurnEnd,
   makeTurnDelivery,
+  makeXMediaAbort,
+  makeXMediaAppend,
+  makeXMediaFinalize,
+  makeXMediaInit,
+  makeXMediaResult,
   makeTurnProgress,
   makeMessageOp,
   makeMessageOpResult,
@@ -27,6 +36,8 @@ export {
   makeProviderBindStart,
   makeProviderBindCancel,
   makeProviderBindRevoke,
+  makeProviderBindSelect,
+  makeProviderBindSelection,
   makeProviderBindUpdate,
   makeProviderBindState,
   makeQueryRequest,
@@ -53,3 +64,7 @@ export {
   serializeHookMessage,
   type HelloInput,
 } from './build';
+
+export * from './channelHistory';
+
+export * from './feishuCards';

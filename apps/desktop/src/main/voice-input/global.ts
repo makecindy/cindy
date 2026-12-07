@@ -10,6 +10,7 @@ import {
 } from 'electron';
 import type { Display, IpcMainInvokeEvent, NativeImage, Point, Rectangle, WebContents } from 'electron';
 import path from 'node:path';
+import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import {
@@ -17,19 +18,41 @@ import {
   type DictationDictionaryAdviceInput,
 } from '@cindy/voice-input-core';
 
+import { hasPersistedSessionHint } from '../authSessionHint.js';
 import { markAppearanceSettingsReaderWindow } from '../appearance-settings-reader.js';
+import { markMicrophonePermissionReaderWindow } from './microphonePermissionIpc.js';
 import { createLogger } from '../logger.js';
+import { acquireOverlayEscape } from '../overlayEscape.js';
 import { scheduleMainAppPresenceRestore } from '../appPresence.js';
 import { openMainWindowVoiceSettings } from '../deepLink.js';
+import { createSecureWebPreferences } from '../security/secureWebPreferences.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { onQuit } from '../lifecycle.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { prewarmVoiceInputProvider } from './index.js';
 import {
+  assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
+} from '../security/trustedAppRenderer.js';
+import {
+  canGlobalVoiceInputOverlayStartDictation,
+  onVoiceInputReady,
+  prewarmVoiceInputProvider,
+} from './index.js';
+import {
+  VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL,
   VOICE_INPUT_DICTIONARY_LEARNING_TRACK_TIMEOUT_MS,
 } from '../../shared/voiceInputDictionaryLearning.js';
 import {
+  DEFAULT_LOCALE,
+  resolvePreferredSystemLocale,
+} from '../../shared/locale.js';
+import {
+  createVoiceGlobalShortcutSupportedArgument,
+  createVoiceOverlayAuthPersistedHintArgument,
+  createVoiceOverlayOsReleaseArgument,
+  createVoiceOverlayPreferredLocaleArgument,
+  isLinuxX11GlobalVoiceSupported,
   isVoiceInputBareFunctionKeyShortcut,
+  supportsGlobalVoiceShortcut,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
   type VoiceInputSettings,
@@ -61,8 +84,17 @@ import {
   assertHelperCommandSucceeded,
   waitForSpawnedProcess,
 } from './macHelperProcess.js';
+import {
+  executeWindowsGuardedPaste,
+  windowsTextInsertionClient,
+} from './windowsTextInsertion.js';
+import {
+  executeLinuxX11GuardedPaste,
+  linuxTextInsertionClient,
+} from './linuxTextInsertion.js';
 
 const log = createLogger('voice-input-global');
+const DISABLE_GLOBAL_SHORTCUTS = process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1';
 type GlobalVoiceInputShortcutPhase = 'start' | 'tap' | 'end';
 
 const modifierShortcutRecordingWebContentsIds = new Set<number>();
@@ -79,6 +111,11 @@ const modifierShortcutRecordingCleanupWebContentsIds = new Set<number>();
 const modifierShortcutRecordingSessionIds = new Set<number>();
 const activeInlineVoiceInputWebContentsIds = new Set<number>();
 const activeInlineVoiceInputCleanupWebContentsIds = new Set<number>();
+let escapeLayerSeq = 0;
+let overlayEscapePresentedSeq = 0;
+const foregroundLightboxSeqByWebContents = new Map<number, Map<number, number>>();
+const MAX_TRACKED_LIGHTBOX_LAYERS = 64;
+const foregroundLightboxCleanupWebContentsIds = new Set<number>();
 
 /**
  * 有任何窗口的快捷键录制框开着时，全局快捷键的**新激活**一律丢弃。
@@ -191,6 +228,8 @@ type VoiceInputGlobalErrorCode =
   | 'unavailable'
   | 'unconfirmed'
   | 'permission'
+  /** macOS 27.3+: Cindy may control only chosen apps, and the target is not one of them. */
+  | 'appNotAllowed'
   | 'failed'
   /**
    * 这次调用在启动 listener 期间被更晚的一轮顶掉了。既不是故障也不该清理状态，
@@ -223,6 +262,12 @@ type MacPasteTarget = {
   processName: string;
   bundleId: string;
   pid?: number;
+  /** Win32 HWND serialized as decimal string (Windows global overlay only). */
+  hwnd?: string;
+  /** X11 Window ID serialized as decimal string (Linux X11 global overlay only). */
+  xid?: string;
+  /** X11 WM_CLASS strings (instance / class) for terminal paste shortcut detection. */
+  wmClass?: string[];
 };
 
 // Surrounding text around the user's cursor in the originally-focused element.
@@ -321,6 +366,10 @@ const MAC_CORE_EDITING_SHORTCUTS = new Set(['KeyA', 'KeyC', 'KeyV', 'KeyX', 'Key
 const DEFAULT_COMMAND_TIMEOUT_MS = 2500;
 const MAC_TEXT_INSERTION_HELPER_PASTE_TIMEOUT_MS = 5000;
 const CLIPBOARD_RESTORE_DELAY_MS = 600;
+// X11 clipboard pastes are asynchronous SelectionRequest round-trips from the
+// target application back to Cindy after XTest sends Ctrl+V / Ctrl+Shift+V.
+// Restoring too early can race the target app and paste prior clipboard data.
+const LINUX_X11_CLIPBOARD_RESTORE_DELAY_MS = 1200;
 const OVERLAY_CANCEL_ACCELERATOR = 'Escape';
 const PASTE_DEBUG_TAG = '[global-paste-debug]';
 // Explicit dev diagnostics for tuning external dictionary learning. This
@@ -335,7 +384,7 @@ let registeredAccelerator: string | null = null;
 let registeredShortcut: VoiceInputShortcut | null = null;
 let registeredNativeShortcutLabel: string | null = null;
 let registeredNativeShortcutKey: string | null = null;
-let overlayCancelRegistered = false;
+let releaseOverlayCancel: (() => void) | null = null;
 let overlayWindow: BrowserWindow | null = null;
 let overlayLoaded = false;
 let overlayPresentationActive = false;
@@ -455,6 +504,11 @@ let pendingFocusedWindowShortcutClaim: {
   modifierEndQueued?: boolean;
   modifierTapQueued?: boolean;
 } | null = null;
+// Each prewarm attempt awaits the readiness gate; a newer attempt supersedes it.
+let overlayPrewarmAttempt = 0;
+// Set when a prewarm was skipped for lack of a dictation path; the next ready
+// readiness refresh retries once.
+let overlayPrewarmSkippedUntilReady = false;
 
 /**
  * Pre-create the overlay BrowserWindow + renderer at idle time so the first
@@ -462,17 +516,48 @@ let pendingFocusedWindowShortcutClaim: {
  * start cost. The hidden window is kept in an explicit idle presentation state;
  * otherwise macOS can restore it when the app is activated by unrelated menu
  * shortcuts such as Cmd+,.
+ *
+ * Local and signed-out profiles without a ready dictation path skip the warm
+ * renderer: the shortcut can only show a setup error there. The skip is
+ * remembered, and the next readiness refresh that finds a startable path
+ * (configuring user credentials, signing in) prewarms again, so a usable
+ * profile does not keep the cold first press. A press before that still opens
+ * the existing cold path.
  */
 export function prewarmGlobalVoiceInputOverlay(): void {
-  const shortcutLabel = registeredAccelerator ?? registeredNativeShortcutLabel;
-  if (!shortcutLabel) return;
+  if (!(registeredAccelerator ?? registeredNativeShortcutLabel)) return;
   if (getOverlayWindow()) return;
-  const window = createOverlayWindow(Date.now());
-  setOverlayIdlePresentationState(window);
-  log.info('global overlay prewarmed', {
-    shortcut: shortcutLabel,
-    windowId: window.id,
+  const attempt = ++overlayPrewarmAttempt;
+  void canGlobalVoiceInputOverlayStartDictation().then((canStart) => {
+    if (attempt !== overlayPrewarmAttempt) return;
+    const shortcutLabel = registeredAccelerator ?? registeredNativeShortcutLabel;
+    if (!shortcutLabel || getOverlayWindow()) return;
+    if (!canStart) {
+      overlayPrewarmSkippedUntilReady = true;
+      log.info('global overlay prewarm skipped: no ready dictation path', { shortcut: shortcutLabel });
+      return;
+    }
+    overlayPrewarmSkippedUntilReady = false;
+    const window = createOverlayWindow(Date.now());
+    setOverlayIdlePresentationState(window);
+    if (process.platform === 'win32') {
+      windowsTextInsertionClient.prewarm();
+    } else if (isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
+      linuxTextInsertionClient.prewarm();
+    }
+    log.info('global overlay prewarmed', {
+      shortcut: shortcutLabel,
+      windowId: window.id,
+    });
   });
+}
+
+function prewarmGlobalVoiceInputOverlayAfterReady(): void {
+  if (!overlayPrewarmSkippedUntilReady) return;
+  // Consume the flag first: the prewarm below refreshes readiness again, and
+  // its own ready notification must not re-enter this path.
+  overlayPrewarmSkippedUntilReady = false;
+  setImmediate(() => prewarmGlobalVoiceInputOverlay());
 }
 
 export function isGlobalVoiceInputOverlayVisible(): boolean {
@@ -500,6 +585,10 @@ export function getGlobalOverlayPasteContext(): MacPasteContext | null {
   return overlayPasteContext;
 }
 
+export function getGlobalOverlayPasteTarget(): MacPasteTarget | null {
+  return overlayPasteTarget;
+}
+
 /**
  * Same as getGlobalOverlayPasteContext, but waits up to `timeoutMs` for an
  * in-flight capture to finish first. Capture is fired off when the overlay
@@ -511,14 +600,29 @@ export function getGlobalOverlayPasteContext(): MacPasteContext | null {
 export async function awaitGlobalOverlayPasteContext(
   options?: { timeoutMs?: number },
 ): Promise<MacPasteContext | null> {
-  if (overlayPasteContext) return overlayPasteContext;
-  if (!overlayPasteTargetPromise) return null;
+  const snapshot = await awaitGlobalOverlayPasteSnapshot(options);
+  return snapshot.context;
+}
+
+/**
+ * Awaits the in-flight overlay target + AX context capture (bounded by
+ * `timeoutMs`) and returns both the foreground app target and AX surroundings.
+ */
+export async function awaitGlobalOverlayPasteSnapshot(
+  options?: { timeoutMs?: number },
+): Promise<{ context: MacPasteContext | null; target: MacPasteTarget | null }> {
+  if (overlayPasteContext && overlayPasteTarget) {
+    return { context: overlayPasteContext, target: overlayPasteTarget };
+  }
+  if (!overlayPasteTargetPromise) {
+    return { context: overlayPasteContext, target: overlayPasteTarget };
+  }
   const timeoutMs = options?.timeoutMs ?? 800;
   await Promise.race([
     overlayPasteTargetPromise.catch(() => null),
     new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
   ]);
-  return overlayPasteContext;
+  return { context: overlayPasteContext, target: overlayPasteTarget };
 }
 
 /**
@@ -666,6 +770,39 @@ export function registerActiveInlineVoiceInputWebContents(sender: WebContents): 
 
 export function unregisterActiveInlineVoiceInputWebContents(webContentsId: number): void {
   activeInlineVoiceInputWebContentsIds.delete(webContentsId);
+}
+
+function setForegroundLightboxOpenForWebContents(sender: WebContents, layerId: number, open: boolean): void {
+  if (isGlobalVoiceInputOverlaySender(sender)) return;
+  const webContentsId = sender.id;
+  const layers = foregroundLightboxSeqByWebContents.get(webContentsId);
+  if (!open) {
+    layers?.delete(layerId);
+    if (layers?.size === 0) foregroundLightboxSeqByWebContents.delete(webContentsId);
+    return;
+  }
+  if (layers) {
+    if (layers.has(layerId) || layers.size >= MAX_TRACKED_LIGHTBOX_LAYERS) return;
+    layers.set(layerId, ++escapeLayerSeq);
+  } else {
+    foregroundLightboxSeqByWebContents.set(webContentsId, new Map([[layerId, ++escapeLayerSeq]]));
+  }
+  if (foregroundLightboxCleanupWebContentsIds.has(webContentsId)) return;
+  foregroundLightboxCleanupWebContentsIds.add(webContentsId);
+  const clear = (): void => {
+    foregroundLightboxSeqByWebContents.delete(webContentsId);
+  };
+  sender.on?.(
+    'did-start-navigation',
+    (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) clear();
+    },
+  );
+  sender.on?.('render-process-gone', clear);
+  sender.once?.('destroyed', () => {
+    foregroundLightboxCleanupWebContentsIds.delete(webContentsId);
+    clear();
+  });
 }
 
 export type GlobalVoiceInputIpcDeps = {
@@ -915,6 +1052,7 @@ function schedulePendingShortcutRecoveryRetry(delayMs: number): void {
 }
 
 async function recoverPendingNativeShortcutRegistration(): Promise<void> {
+  if (DISABLE_GLOBAL_SHORTCUTS) return;
   if (process.platform !== 'darwin') return;
   if (pendingShortcutRecoveryRunning) {
     // 同限流那条的道理：在飞的那次可能刚好在用户点开开关**之前**读到了 denied，而这次聚焦
@@ -1038,6 +1176,13 @@ function registerModifierShortcutRecordingCleanup(sender: WebContents): void {
 export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void {
   if (registered) return;
   registered = true;
+
+  // 两个全局入口共用开关，只在这里记录一次，避免设置同步和窗口聚焦反复刷日志。
+  if (DISABLE_GLOBAL_SHORTCUTS) {
+    log.info('global voice input and region screenshot shortcuts skipped (XDT_DISABLE_GLOBAL_SHORTCUTS=1)');
+  }
+
+  onVoiceInputReady(prewarmGlobalVoiceInputOverlayAfterReady);
 
   // 从系统设置切回 Cindy 就会走到这里 —— 这正是用户刚打开开关的那一刻，且与设置页开着
   // 没关系。设置页自己那条权限 effect 保留：它还负责录制期只补 Fn capture 那条路。
@@ -1373,6 +1518,16 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     log.debug('focused window claimed global shortcut', { id });
   });
 
+  ipcMain.on(
+    'voice-input:foreground-lightbox-state',
+    (event, payload: { layerId?: unknown; open?: unknown } | undefined) => {
+      if (!guardTrustedAppRendererIpcOnEvent(event, 'voice-input:foreground-lightbox-state')) return;
+      if (typeof payload?.open !== 'boolean' || typeof payload.layerId !== 'number' ||
+          !Number.isSafeInteger(payload.layerId) || payload.layerId <= 0) return;
+      setForegroundLightboxOpenForWebContents(event.sender, payload.layerId, payload.open);
+    },
+  );
+
   ipcMain.handle('voice-input:open-accessibility-settings', async (): Promise<VoiceInputGlobalResult> => {
     if (process.platform !== 'darwin') {
       return {
@@ -1519,7 +1674,13 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
       log.debug(PASTE_DEBUG_TAG, 'restore target focus requested', {
         target: describePasteTarget(target),
       });
-      await focusMacPasteTarget(target);
+      if (process.platform === 'win32') {
+        await focusWindowsPasteTarget(target);
+      } else if (process.platform === 'linux') {
+        await focusLinuxX11PasteTarget(target);
+      } else {
+        await focusMacPasteTarget(target);
+      }
       return { ok: true };
     } catch (error) {
       const presentation = getPasteErrorPresentation(error);
@@ -1546,7 +1707,11 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     registeredNativeShortcutKey = null;
     macModifierShortcutListener.stop();
     windowsFunctionKeyShortcutListener.stop();
+    windowsTextInsertionClient.shutdown();
+    linuxTextInsertionClient.shutdown();
     unregisterOverlayCancelShortcut();
+    foregroundLightboxSeqByWebContents.clear();
+    foregroundLightboxCleanupWebContentsIds.clear();
     destroyOverlayWindow();
   });
 }
@@ -1589,10 +1754,11 @@ async function startWindowsNativeListener(
 async function setVoiceInputGlobalShortcut(
   shortcut: VoiceInputShortcut | null,
 ): Promise<VoiceInputGlobalResult> {
-  if (process.platform === 'linux' && shortcut) {
+  if (DISABLE_GLOBAL_SHORTCUTS) return { ok: true };
+  if (process.platform === 'linux' && shortcut && !isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
     return {
       ok: false,
-      error: 'Linux first release does not support global voice input shortcuts.',
+      error: 'Global voice input shortcuts on Linux require an X11 session.',
       errorCode: 'unavailable',
     };
   }
@@ -1884,11 +2050,11 @@ function handleGlobalVoiceInputShortcut(phase?: Extract<GlobalVoiceInputShortcut
 
   if (sendShortcutToActiveInlineVoiceInput(phase)) return;
 
-  // Warm the provider auth path the moment the shortcut is detected. The
-  // overlay/renderer takes ~100ms to ask for `voice-input:start`; doing the
-  // disk read + token parse now overlaps that window so the WebSocket dial
-  // finds the token already hot in memory.
-  void prewarmVoiceInputProvider();
+  // Warm the provider auth & managed press-triggered ASR path the moment the
+  // shortcut is detected. The overlay/renderer takes ~100-250ms to claim the
+  // trigger and invoke `voice-input:start`; overlapping session allocation +
+  // WS dial with that window cuts TTFT without keeping any idle connection.
+  void prewarmVoiceInputProvider({ pressTriggered: true });
 
   const focusedWindow = BrowserWindow.getFocusedWindow();
   if (focusedWindow) {
@@ -2208,23 +2374,35 @@ function cancelExternalDictionaryLearningWatch(): void {
 }
 
 function registerOverlayCancelShortcut(): void {
-  if (overlayCancelRegistered) return;
-  const ok = globalShortcut.register(OVERLAY_CANCEL_ACCELERATOR, () => {
+  if (releaseOverlayCancel) return;
+  releaseOverlayCancel = acquireOverlayEscape(() => {
     const overlay = getOverlayWindow();
     if (!overlay) return;
+    const focusedWindow = BrowserWindow.getFocusedWindow();
+    if (
+      focusedWindow &&
+      !focusedWindow.isDestroyed() &&
+      focusedWindow !== overlay &&
+      !focusedWindow.webContents.isDestroyed()
+    ) {
+      const layers = foregroundLightboxSeqByWebContents.get(focusedWindow.webContents.id);
+      if (layers && [...layers.values()].some((seq) => seq > overlayEscapePresentedSeq)) {
+        focusedWindow.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+        focusedWindow.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+        return;
+      }
+    }
     overlay.webContents.send('voice-input:global-overlay-command', { type: 'cancel' });
   });
-  if (!ok) {
+  if (!releaseOverlayCancel) {
     log.warn('overlay cancel shortcut registration failed', { accelerator: OVERLAY_CANCEL_ACCELERATOR });
     return;
   }
-  overlayCancelRegistered = true;
 }
 
 function unregisterOverlayCancelShortcut(): void {
-  if (!overlayCancelRegistered) return;
-  globalShortcut.unregister(OVERLAY_CANCEL_ACCELERATOR);
-  overlayCancelRegistered = false;
+  releaseOverlayCancel?.();
+  releaseOverlayCancel = null;
 }
 
 async function showOverlayWindow(shortcutInvokedAt = Date.now()): Promise<void> {
@@ -2247,6 +2425,35 @@ async function showOverlayWindow(shortcutInvokedAt = Date.now()): Promise<void> 
     pendingOverlayStart = null;
     startLoadedOverlaySession(window, shortcutInvokedAt);
   }
+}
+
+function buildVoiceOverlayAdditionalArguments(): string[] {
+  const langs =
+    typeof app.getPreferredSystemLanguages === 'function'
+      ? app.getPreferredSystemLanguages()
+      : [];
+  const preferredLocale =
+    langs.length > 0
+      ? resolvePreferredSystemLocale(langs)
+      : typeof app.getLocale === 'function'
+        ? resolvePreferredSystemLocale([app.getLocale()])
+        : DEFAULT_LOCALE;
+  let persistedHint = false;
+  try {
+    if (typeof app.getPath === 'function') {
+      persistedHint = hasPersistedSessionHint({ userDataPath: app.getPath('userData') });
+    }
+  } catch {
+    persistedHint = false;
+  }
+  return [
+    createVoiceGlobalShortcutSupportedArgument(
+      supportsGlobalVoiceShortcut(process.platform, process.env),
+    ),
+    createVoiceOverlayOsReleaseArgument(os.release()),
+    createVoiceOverlayPreferredLocaleArgument(preferredLocale),
+    createVoiceOverlayAuthPersistedHintArgument(persistedHint),
+  ];
 }
 
 function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
@@ -2295,15 +2502,17 @@ function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
     // creates a visible stray outline below the actual card on macOS.
     hasShadow: false,
     backgroundColor: '#00000000',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+    webPreferences: createSecureWebPreferences({
+      preload: path.join(__dirname, 'voiceInputOverlayPreload.js'),
+      additionalArguments: buildVoiceOverlayAdditionalArguments(),
       // The overlay is intentionally non-activating. Keep its renderer on the
       // foreground scheduling path so microphone callbacks are not delayed.
       backgroundThrottling: false,
-    },
+    }),
   });
 
   markAppearanceSettingsReaderWindow(window);
+  markMicrophonePermissionReaderWindow(window);
   overlayWindow = window;
   overlayLoaded = false;
   // 浮窗建窗即 backgroundThrottling:false(保住麦克风回调调度),它的 Renderer 也装了
@@ -2432,14 +2641,16 @@ function createDictionaryToastWindow(payload: DictionaryToastPayload): BrowserWi
     alwaysOnTop: true,
     hasShadow: false,
     backgroundColor: '#00000000',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+    webPreferences: createSecureWebPreferences({
+      preload: path.join(__dirname, 'voiceInputOverlayPreload.js'),
+      additionalArguments: buildVoiceOverlayAdditionalArguments(),
       backgroundThrottling: false,
       spellcheck: false,
-    },
+    }),
   });
 
   markAppearanceSettingsReaderWindow(window);
+  markMicrophonePermissionReaderWindow(window);
   window.once('closed', () => {
     if (dictionaryToastWindow === window) dictionaryToastWindow = null;
     if (dictionaryToastCloseTimer) {
@@ -2508,14 +2719,14 @@ function startLoadedOverlaySession(window: BrowserWindow, shortcutInvokedAt: num
     resolvePreferredFrame = resolve;
   });
   const wantsFocusedDisplay = shouldResolveFocusedDisplay();
-  const captureOverlayPromise = captureMacPasteTarget(
+  const captureOverlayPromise = captureOverlayPasteTarget(
     wantsFocusedDisplay
       ? {
         onFocusedWindowFrame: (frame, source) => {
           if (!frame || hasAuthoritativeFrame) return;
           bestFocusedWindowFrame = frame;
-          if (source !== 'ax') return;
-          // AX 是权威答案，到了就不再等，也不再被后续行覆盖。
+          if (source !== 'ax' && source !== 'win32') return;
+          // AX / Win32 GetWindowRect 是权威答案，到了就不再等，也不再被后续行覆盖。
           hasAuthoritativeFrame = true;
           resolvePreferredFrame();
         },
@@ -2556,6 +2767,7 @@ function startLoadedOverlaySession(window: BrowserWindow, shortcutInvokedAt: num
       log.warn('capture paste target failed', { error: stringifyError(error) });
     });
 
+  overlayEscapePresentedSeq = ++escapeLayerSeq;
   registerOverlayCancelShortcut();
   window.setAlwaysOnTop(true, 'floating');
   // macOS transforms the whole process type by default when changing
@@ -2638,6 +2850,7 @@ function showPassiveOverlayWindow(window: BrowserWindow): void {
   } else {
     positionOverlayWindow(window);
   }
+  overlayEscapePresentedSeq = ++escapeLayerSeq;
   registerOverlayCancelShortcut();
   window.setAlwaysOnTop(true, 'floating');
   window.setVisibleOnAllWorkspaces(true, {
@@ -2678,11 +2891,17 @@ function getCursorDisplay(): Display {
  * 是否值得去问「前台窗口在哪块屏」。false 时既不采集 frame 也不推迟显示，直接用
  * 鼠标所在屏：
  * - 只有一块屏时答案唯一；
- * - 非 macOS 平台没有可用的低成本前台窗口查询（Electron 只能看自己的窗口），
- *   Windows 一律按鼠标所在屏判定。
+ * - macOS 走 native AX/CGWindowList，Windows 走常驻 Win32 GetWindowRect 换算 DIP；
+ *   Linux 退回鼠标所在屏。
  */
 function shouldResolveFocusedDisplay(): boolean {
-  if (process.platform !== 'darwin') return false;
+  if (
+    process.platform !== 'darwin' &&
+    process.platform !== 'win32' &&
+    !isLinuxX11GlobalVoiceSupported(process.platform, process.env)
+  ) {
+    return false;
+  }
   return screen.getAllDisplays().length > 1;
 }
 
@@ -2804,6 +3023,14 @@ async function pasteTextToFocusedTarget(text: string, rawTranscriptText?: string
   if (process.platform === 'darwin') {
     await pasteTextToMacTarget(text, pasteTarget);
     scheduleExternalDictionaryLearningWatch(text, rawTranscriptText, pasteTarget, overlayPasteContext, toastAnchor);
+    return;
+  }
+  if (process.platform === 'win32') {
+    await pasteTextToWindowsTarget(text, pasteTarget);
+    return;
+  }
+  if (process.platform === 'linux') {
+    await pasteTextToLinuxX11Target(text, pasteTarget);
     return;
   }
 
@@ -2939,6 +3166,15 @@ async function pasteTextToMacTarget(text: string, pasteTarget: MacPasteTarget | 
       'permission',
     );
   }
+  // macOS 27.3+: Cindy may control only the apps the person chose, and this
+  // target is not one of them. The helper refuses before touching the clipboard.
+  if (isMacAppControlNotAllowedError(result.reason) || isMacAppControlNotAllowedError(result.error)) {
+    throw new PasteCommandError(
+      'This app is not one of the apps Cindy may control.',
+      result.reason || result.error || 'App control is limited to chosen apps.',
+      'appNotAllowed',
+    );
+  }
 
   // Accept-unconfirmed has two channels:
   //
@@ -3002,18 +3238,21 @@ async function pasteTextToMacTarget(text: string, pasteTarget: MacPasteTarget | 
   );
 }
 
-function scheduleClipboardRestore(snapshot: ClipboardSnapshot | null, expectedTemporaryText: string): void {
+function scheduleClipboardRestore(
+  snapshot: ClipboardSnapshot | null,
+  expectedTemporaryText: string,
+  delayMs: number = CLIPBOARD_RESTORE_DELAY_MS,
+): void {
   if (!snapshot) return;
-  // macOS paste is asynchronous from the target app's point of view. Even after
-  // the paste command returns, the target app may still be about to read the
-  // clipboard. Restore later, and do it off the UI-critical paste path so the
-  // overlay can close as soon as paste has been issued.
+  // Paste is asynchronous from the target app's point of view (especially on
+  // X11 where the target fetches CLIPBOARD via SelectionRequest). Restore later,
+  // off the UI-critical paste path so the overlay can close immediately.
   log.debug(PASTE_DEBUG_TAG, 'clipboard restore scheduled', {
-    delayMs: CLIPBOARD_RESTORE_DELAY_MS,
+    delayMs,
   });
   setTimeout(() => {
     restoreClipboardSnapshot(snapshot, expectedTemporaryText);
-  }, CLIPBOARD_RESTORE_DELAY_MS);
+  }, delayMs);
 }
 
 type CapturedOverlayTarget = {
@@ -3026,6 +3265,193 @@ type CapturedOverlayTarget = {
    */
   frame: Rectangle | null;
 };
+
+async function captureOverlayPasteTarget(
+  options?: { onFocusedWindowFrame?: (frame: Rectangle | null, source: string) => void },
+): Promise<CapturedOverlayTarget | null> {
+  if (process.platform === 'darwin') {
+    return captureMacPasteTarget(options);
+  }
+  if (process.platform === 'win32') {
+    return captureWindowsPasteTarget(options);
+  }
+  if (isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
+    return captureLinuxX11PasteTarget(options);
+  }
+  return null;
+}
+
+async function captureLinuxX11PasteTarget(
+  options?: { onFocusedWindowFrame?: (frame: Rectangle | null, source: string) => void },
+): Promise<CapturedOverlayTarget | null> {
+  const onFocusedWindowFrame = options?.onFocusedWindowFrame;
+  try {
+    const captured = await linuxTextInsertionClient.captureTarget({
+      withFocusedFrame: Boolean(onFocusedWindowFrame),
+      physicalToDip: (rect) => screen.screenToDipRect(null, rect),
+    });
+    if (!captured) return null;
+    if (onFocusedWindowFrame) {
+      onFocusedWindowFrame(captured.frame, 'x11');
+    }
+    log.debug(PASTE_DEBUG_TAG, 'capture target result (linux-x11)', {
+      target: describePasteTarget(captured.target),
+      wmClass: captured.target.wmClass,
+      hasFocusedWindowFrame: Boolean(captured.frame),
+    });
+    return {
+      target: captured.target,
+      context: null,
+      frame: captured.frame,
+    };
+  } catch (error) {
+    log.debug(PASTE_DEBUG_TAG, 'linux x11 capture target unavailable', {
+      error: getPasteErrorDetail(error),
+    });
+    return null;
+  }
+}
+
+async function pasteTextToLinuxX11Target(text: string, pasteTarget: MacPasteTarget | null): Promise<void> {
+  if (!isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
+    throw new PasteCommandError(
+      'Automatic input on Linux requires an X11 session.',
+      'linux_x11_session_required',
+      'unavailable',
+    );
+  }
+  const pasteStartedAt = Date.now();
+  const result = await executeLinuxX11GuardedPaste({
+    text,
+    target: pasteTarget,
+    client: linuxTextInsertionClient,
+    clipboard: {
+      writeText: (value) => clipboard.writeText(value, 'clipboard'),
+      readText: () => clipboard.readText('clipboard'),
+      clear: () => clipboard.clear('clipboard'),
+    },
+    captureSnapshot: captureClipboardSnapshot,
+    restoreSnapshotSync: restoreClipboardSnapshot,
+    scheduleSnapshotRestore: (snapshot, expectedTemporaryText) =>
+      scheduleClipboardRestore(snapshot, expectedTemporaryText, LINUX_X11_CLIPBOARD_RESTORE_DELAY_MS),
+  });
+  if (!result.ok) {
+    throw new PasteCommandError(result.message, result.detail, result.code);
+  }
+  log.info('pasted global voice input text via x11', {
+    chars: text.length,
+    platform: process.platform,
+    target: describePasteTarget(pasteTarget),
+    currentProcessName: result.currentProcessName,
+    shortcut: result.shortcut,
+    commandIssued: true,
+    verified: Boolean(pasteTarget?.xid || pasteTarget?.pid),
+    elapsedMs: Date.now() - pasteStartedAt,
+  });
+}
+
+async function focusLinuxX11PasteTarget(pasteTarget: MacPasteTarget | null | undefined): Promise<void> {
+  if (!isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
+    throw new PasteCommandError(
+      'Restoring target focus on Linux requires an X11 session.',
+      'linux_x11_session_required',
+      'unavailable',
+    );
+  }
+  if (!pasteTarget?.xid && !pasteTarget?.pid) {
+    throw new PasteCommandError(
+      'Could not identify the target app for voice input.',
+      'Missing Linux X11 target XID/PID.',
+      'unavailable',
+    );
+  }
+  const result = await linuxTextInsertionClient.restoreFocus(pasteTarget);
+  if (!result.ok) {
+    throw new PasteCommandError(
+      'Could not restore focus to the target app.',
+      result.reason || 'linux_x11_restore_focus_failed',
+      'unavailable',
+    );
+  }
+}
+
+async function captureWindowsPasteTarget(
+  options?: { onFocusedWindowFrame?: (frame: Rectangle | null, source: string) => void },
+): Promise<CapturedOverlayTarget | null> {
+  const onFocusedWindowFrame = options?.onFocusedWindowFrame;
+  try {
+    const captured = await windowsTextInsertionClient.captureTarget({
+      withFocusedFrame: Boolean(onFocusedWindowFrame),
+      physicalToDip: (rect) => screen.screenToDipRect(null, rect),
+    });
+    if (!captured) return null;
+    if (onFocusedWindowFrame) {
+      onFocusedWindowFrame(captured.frame, 'win32');
+    }
+    log.debug(PASTE_DEBUG_TAG, 'capture target result (win32)', {
+      target: describePasteTarget(captured.target),
+      context: summarizePasteContext(captured.context),
+      hasFocusedWindowFrame: Boolean(captured.frame),
+    });
+    return {
+      target: captured.target,
+      context: captured.context,
+      frame: captured.frame,
+    };
+  } catch (error) {
+    log.debug(PASTE_DEBUG_TAG, 'windows capture target unavailable', {
+      error: getPasteErrorDetail(error),
+    });
+    return null;
+  }
+}
+
+async function pasteTextToWindowsTarget(text: string, pasteTarget: MacPasteTarget | null): Promise<void> {
+  const pasteStartedAt = Date.now();
+  const result = await executeWindowsGuardedPaste({
+    text,
+    target: pasteTarget,
+    client: windowsTextInsertionClient,
+    clipboard: {
+      writeText: (value) => clipboard.writeText(value, 'clipboard'),
+      readText: () => clipboard.readText('clipboard'),
+      clear: () => clipboard.clear('clipboard'),
+    },
+    captureSnapshot: captureClipboardSnapshot,
+    restoreSnapshotSync: restoreClipboardSnapshot,
+    scheduleSnapshotRestore: scheduleClipboardRestore,
+  });
+  if (!result.ok) {
+    throw new PasteCommandError(result.message, result.detail, result.code);
+  }
+  log.info('pasted global voice input text', {
+    chars: text.length,
+    platform: process.platform,
+    target: describePasteTarget(pasteTarget),
+    currentProcessName: result.currentProcessName,
+    commandIssued: true,
+    verified: Boolean(pasteTarget?.hwnd || pasteTarget?.pid),
+    elapsedMs: Date.now() - pasteStartedAt,
+  });
+}
+
+async function focusWindowsPasteTarget(pasteTarget: MacPasteTarget | null | undefined): Promise<void> {
+  if (!pasteTarget?.hwnd && !pasteTarget?.pid) {
+    throw new PasteCommandError(
+      'Could not identify the target app for voice input paste.',
+      'Missing Windows target HWND/PID.',
+      'unavailable',
+    );
+  }
+  const result = await windowsTextInsertionClient.restoreFocus(pasteTarget);
+  if (!result.ok) {
+    throw new PasteCommandError(
+      'Could not restore focus to the target app.',
+      result.reason || 'windows_restore_focus_failed',
+      'unavailable',
+    );
+  }
+}
 
 /**
  * `onFocusedWindowFrame` 会在 helper 吐出前台窗口 frame 行时立刻回调——远早于整个
@@ -3538,7 +3964,7 @@ function publishExternalDictionaryLearningEvidence(
       pendingDictionaryToastAnchors.shift();
     }
   }
-  window.webContents.send('voice-input:dictionary-learning-evidence', { evidence });
+  window.webContents.send(VOICE_INPUT_DICTIONARY_LEARNING_EVIDENCE_CHANNEL, { evidence });
 }
 
 /** 拍下「当前这次浮窗现场」，供之后给它的词典 toast 定位。 */
@@ -4019,8 +4445,7 @@ async function simulatePasteShortcut(): Promise<void> {
       ]);
       return;
     case 'linux':
-      await execFilePromise('xdotool', ['key', 'ctrl+v']);
-      return;
+      throw new Error('Linux global voice input must use the verified X11 text insertion helper.');
     default:
       throw new Error(`Global paste is not supported on ${process.platform}.`);
   }
@@ -4034,10 +4459,13 @@ function parseOptionalInteger(value: string | undefined): number | undefined {
 
 function describePasteTarget(target: MacPasteTarget | null | undefined): Record<string, string> | null {
   if (!target) return null;
-  return {
+  const summary: Record<string, string> = {
     processName: target.processName || '<empty>',
     bundleId: target.bundleId || '<empty>',
   };
+  if (target.hwnd) summary.hwnd = target.hwnd;
+  if (target.xid) summary.xid = target.xid;
+  return summary;
 }
 
 // Mirrors the Swift helper's isTextRole allowlist. AXSecureTextField is
@@ -4218,6 +4646,11 @@ function isMacAccessibilityPermissionError(value: string | null | undefined): bo
   return value.toLowerCase().includes('accessibility permission is not granted');
 }
 
+/** Exact phrase of HelperError.appControlNotAllowed in macos-text-insertion-helper.swift. */
+function isMacAppControlNotAllowedError(value: string | null | undefined): boolean {
+  return value?.includes('App control is limited to chosen apps') === true;
+}
+
 function getPasteErrorDetail(error: unknown): string {
   if (error instanceof PasteCommandError) return error.detail;
   if (error instanceof Error) return error.message;
@@ -4241,6 +4674,23 @@ function isReservedGlobalShortcut(shortcut: VoiceInputShortcut): boolean {
   if (process.platform === 'win32') {
     return isWindowsReservedGlobalShortcut(shortcut);
   }
+  if (process.platform === 'linux') {
+    return isLinuxReservedGlobalShortcut(shortcut);
+  }
+  return false;
+}
+
+function isLinuxReservedGlobalShortcut(shortcut: VoiceInputShortcut): boolean {
+  const altOnly = shortcut.modifiers.alt &&
+    !shortcut.modifiers.ctrl &&
+    !shortcut.modifiers.shift &&
+    !shortcut.modifiers.meta;
+  const ctrlAlt = shortcut.modifiers.ctrl &&
+    shortcut.modifiers.alt &&
+    !shortcut.modifiers.shift &&
+    !shortcut.modifiers.meta;
+  if (altOnly && new Set(['Tab', 'F4', 'Escape']).has(shortcut.code)) return true;
+  if (ctrlAlt && shortcut.code === 'Delete') return true;
   return false;
 }
 
@@ -4266,7 +4716,7 @@ function isWindowsReservedGlobalShortcut(shortcut: VoiceInputShortcut): boolean 
 }
 
 function toElectronAccelerator(shortcut: VoiceInputShortcut): string | null {
-  if (shortcut.modifiers.fn) return null;
+  if (shortcut.trigger === 'modifier' || shortcut.modifiers.fn) return null;
   const key = toAcceleratorKey(shortcut);
   if (!key) return null;
 

@@ -5,6 +5,7 @@
 // 被测逻辑以纯函数为主，版本占位契约包含少量仓库内文件 IO。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,9 +14,13 @@ import { spawnSync } from 'node:child_process';
 import {
   PLATFORM_ARCHS,
   VERSIONLESS_VERSION,
+  assertPageManualCommitted,
+  buildBuildInfo,
   debianArch,
+  pageManualBuildInfo,
   parsePackageArgs,
   packageNodeOptions,
+  signedBuildInfo,
 } from '../../apps/desktop/scripts/ci/package-lib.mjs';
 
 test('package Node options add headroom and preserve explicit limits and unrelated options', () => {
@@ -136,6 +141,70 @@ test('parsePackageArgs: 版本化打包必须显式指定 region', () => {
   );
 });
 
+// 有版本打包在持有签名密钥的机器上进行:缺省用已评审、已过测试门的 pin,只下载校验、不执行
+// 上游代码;升到上游最新由无凭证的每日 CI 负责,显式 --vendors latest 才在打包机上浮动。
+// 版本无关的社区包不处理。build-info 记下实际带上的组件,发布侧据此推 CDN。
+test('有版本打包缺省用已评审的 pin,并写进 build-info', () => {
+  const host = { platform: 'linux', arch: 'x64' };
+  assert.equal(parsePackageArgs(['--version', '1.2.3', '--region', 'global'], host).vendors, 'pinned');
+  assert.equal(parsePackageArgs([], host).vendors, null);
+  assert.equal(parsePackageArgs(['--version', 'patch', '--region', 'cn', '--vendors', 'pinned'], host).vendors, 'pinned');
+  assert.equal(parsePackageArgs(['--vendors', 'latest'], host).vendors, 'latest');
+  assert.equal(
+    parsePackageArgs(['--version', '1.2.3', '--region', 'global', '--vendors', 'out/build-info.json'], host).vendors,
+    'out/build-info.json',
+  );
+  assert.throws(() => parsePackageArgs(['--vendors'], host), /--vendors 需要一个值/);
+
+  const base = { version: '1.2.3', versionless: false, region: 'global', platform: 'linux', arch: 'x64', files: [], signing: {} };
+  const vendors = { mode: 'latest', changes: [], gate: [], components: { claude: { version: '2.1.321' } } };
+  assert.deepEqual(buildBuildInfo({ ...base, vendors }).vendors, vendors);
+  assert.equal(buildBuildInfo(base).vendors, null);
+});
+
+// 构建与签名分机:打包机(运行上游代码、不持有密钥)只产出 pending 的 build-info,签名机改写它。
+// 防的错:签名机把已签名或非分机产物再签一遍、Team ID 对不上时签出 Touch ID 失效的包、
+// 改写时丢掉 vendors 等构建事实(发布侧据此推 CDN)、非 macOS 或版本无关包误用 --stage build、
+// 被入侵的打包机借 build-info 字段在签名机上注入命令或跳出产物目录。
+test('--stage build 只用于 macOS 有版本打包,签名机按 pending build-info 改写', () => {
+  const mac = { platform: 'darwin', arch: 'arm64' };
+  const versioned = ['--version', '1.2.3', '--region', 'global'];
+  assert.equal(parsePackageArgs([...versioned, '--stage', 'build'], mac).stage, 'build');
+  assert.equal(parsePackageArgs(versioned, mac).stage, null);
+  assert.throws(() => parsePackageArgs([...versioned, '--stage', 'sign'], mac), /只支持 build/);
+  assert.throws(() => parsePackageArgs(['--stage', 'build'], mac), /有版本打包/);
+  assert.throws(() => parsePackageArgs([...versioned, '--stage', 'build', '--no-sign'], mac), /--no-sign/);
+  assert.throws(() => parsePackageArgs([...versioned, '--stage', 'build'], { platform: 'win32', arch: 'x64' }), /CINDY_WIN_SIGN_CMD/);
+
+  const unsigned = { role: 'unsigned-app', name: 'cindy-1.2.3-arm64-unsigned.zip', sha256: 'a'.repeat(64), size: 1 };
+  const vendors = { mode: 'latest', components: { claude: { version: '2.1.321' } } };
+  const pending = buildBuildInfo({ version: '1.2.3', versionless: false, region: 'global', platform: 'darwin', arch: 'arm64', files: [unsigned], signing: { mode: 'pending', webAuthnAppleTeamId: 'ABCDE12345' }, vendors });
+  const files = [{ role: 'installer', name: 'cindy-1.2.3-arm64.dmg', sha256: 'b'.repeat(64), size: 2 }];
+  const signed = signedBuildInfo(pending, { files, teamId: 'ABCDE12345' });
+  assert.deepEqual(signed.files, files);
+  assert.equal(signed.signing.mode, 'developer-id+notarized');
+  assert.deepEqual(signed.signing.signedFrom, unsigned);
+  assert.deepEqual(signed.vendors, vendors);
+  assert.equal(signed.version, '1.2.3');
+  const injected = signedBuildInfo({ ...pending, scripts: { 'release:sign': 'id' } }, { files, teamId: 'ABCDE12345' });
+  assert.equal('scripts' in injected, false);
+  assert.deepEqual(Object.keys(injected).sort(), Object.keys(signed).sort());
+  assert.throws(() => signedBuildInfo(pending, { files, teamId: 'ZZZZZ99999' }), /Team ID/);
+  assert.throws(() => signedBuildInfo(signed, { files, teamId: 'ABCDE12345' }), /pending/);
+  // 打包机运行上游代码、可能被入侵:进签名机路径与 shell 命令的字段必须是固定格式。
+  for (const bad of [
+    { arch: 'arm64$(touch /tmp/pwned)' },
+    { version: '1.2.3"; id; "' },
+    { region: '../global' },
+    { files: [{ ...unsigned, name: '../../cindy-1.2.3-arm64-unsigned.zip' }] },
+    { signing: { mode: 'pending', webAuthnAppleTeamId: 'X$(id)' } },
+  ]) {
+    assert.throws(() => signedBuildInfo({ ...pending, ...bad }, { files, teamId: 'ABCDE12345' }), /非法|只记录一个未签名包/, JSON.stringify(bad));
+  }
+  const noTeam = { ...pending, signing: { mode: 'pending', webAuthnAppleTeamId: null } };
+  assert.equal(signedBuildInfo(noTeam, { files, teamId: 'ZZZZZ99999' }).signing.mode, 'developer-id+notarized');
+});
+
 test('parsePackageArgs: linux 显式 --arch 指向宿主架构时放行', () => {
   // defaults 注入宿主身份,让断言不依赖跑测试的机器。
   for (const arch of ['x64', 'arm64']) {
@@ -223,4 +292,26 @@ test('debianArch: deb 架构名与 maker-deb 一致', () => {
   assert.equal(debianArch('ia32'), 'i386');
   assert.equal(debianArch('armv7l'), 'armhf');
   assert.equal(debianArch('arm'), 'armel');
+});
+
+// build-info.mcpAppsManual 是发布侧(publish-page-manual.mjs)核对上传字节的依据:
+// 记的必须是安装包里实际打进去的手册;版本无关包与没有内置手册的构建记 null。
+// 有版本打包时手册有未提交改动必须拒绝,否则安装包内置的手册和发版提交对不上。
+test('build-info 记录安装包内手册,打包拒绝未提交的手册', () => {
+  const bytes = new TextEncoder().encode('# manual\n');
+  const manual = pageManualBuildInfo(bytes);
+  assert.deepEqual(manual, {
+    sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+    size: bytes.length,
+  });
+  assert.equal(pageManualBuildInfo(null), null);
+  const base = { version: '1.2.3', region: 'global', platform: 'darwin', arch: 'arm64', files: [], signing: {} };
+  assert.deepEqual(buildBuildInfo({ ...base, versionless: false, mcpAppsManual: manual }).mcpAppsManual, manual);
+  assert.equal(buildBuildInfo({ ...base, versionless: false, mcpAppsManual: null }).mcpAppsManual, null);
+  assert.equal(buildBuildInfo({ ...base, versionless: true, mcpAppsManual: manual }).mcpAppsManual, null);
+
+  const manualPath = 'apps/desktop/resources/system-skills/x/PAGE-GENERATION.md';
+  assert.doesNotThrow(() => assertPageManualCommitted({ porcelain: '', versionless: false, manualPath }));
+  assert.throws(() => assertPageManualCommitted({ porcelain: ' M x/PAGE-GENERATION.md\n', versionless: false, manualPath }), /未提交改动/);
+  assert.doesNotThrow(() => assertPageManualCommitted({ porcelain: ' M x/PAGE-GENERATION.md\n', versionless: true, manualPath }));
 });

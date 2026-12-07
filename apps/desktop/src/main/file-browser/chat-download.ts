@@ -20,7 +20,7 @@ import { sanitizeSaveFileName } from '../cindy-brain/dirDeposit.js';
 import { assertDiskCapacity } from '../task-migration/resources.js';
 import { receiveParts } from '../task-migration/transferParts.js';
 import type { ChatFileDeps, ChatFileFetchArgs, ChatFileFetchResult } from './chat-file.js';
-import { toWorkdirRel } from './chat-file.js';
+import { isForbiddenError, isSymlinkEscapeError, toWorkdirRel } from './chat-file.js';
 import { isWorkdirRoot } from '../../shared/workdirPath.js';
 import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
 import { extractDirectoryArchive } from './dir-archive.js';
@@ -55,7 +55,7 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new Error('DOWNLOAD_CANCELLED');
 }
 
-export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'deviceStat'> {
+export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'sshStatAbs' | 'deviceStat'> {
   downloadsDir(): string;
   fetchFile(
     args: ChatFileFetchArgs,
@@ -82,10 +82,20 @@ const POLL_MS = 1500;
 const MAX_TRANSIENT_POLL_FAILURES = 20;
 
 function errorCode(err: unknown): Exclude<ChatDownloadResult, { ok: true }>['code'] {
+  if (isForbiddenError(err)) return 'FORBIDDEN';
   const message = String(err);
   if (/REMOTE_UNSUPPORTED/.test(message)) return 'REMOTE_UNSUPPORTED';
   if (/MIGRATION_NO_SPACE|ENOSPC/.test(message)) return 'NO_SPACE';
   return 'FETCH_FAILED';
+}
+
+function splitParentAndBase(absPath: string): { parent: string; base: string } | null {
+  const p = /^[A-Za-z]:[\\/]|^\\\\/.test(absPath) ? path.win32 : path.posix;
+  const normalized = p.resolve(absPath);
+  const parent = p.dirname(normalized);
+  const base = p.basename(normalized);
+  if (!parent || !base || parent === normalized) return null;
+  return { parent, base };
 }
 
 /** 第 n 个重名在扩展名前插 " (n)"(`Game.app` → `Game (1).app`)。 */
@@ -309,17 +319,65 @@ export async function downloadChatEntry(
   }
   // 引用的正好是工作目录本身时按目录下载(toWorkdirRel 对根返回 null)。
   const isRoot = isWorkdirRoot(workdir, absPath);
+  const nestedSsh = origin.kind === 'device' && Boolean(origin.ssh);
+  if (isRoot && nestedSsh) return { ok: false, code: 'REMOTE_UNSUPPORTED' };
   const relPath = isRoot ? '' : toWorkdirRel(workdir, absPath);
   let isDirectory = isRoot;
-  if (relPath) {
+  let sshAbsDir = isRoot ? workdir : relPath ? path.posix.join(workdir, relPath) : absPath;
+  let deviceDirWorkdir = workdir;
+  let deviceDirRelPath = relPath ?? '';
+  const sshPathLike = absPath.startsWith('/') || absPath === '~' || absPath.startsWith('~/');
+  if (relPath && !nestedSsh) {
     try {
       const stat =
         origin.kind === 'ssh'
           ? await deps.sshStat(origin.remoteHostId, workdir, relPath)
           : await deps.deviceStat(origin.deviceId, workdir, relPath);
       isDirectory = stat.type === 'directory';
-    } catch {
+    } catch (err) {
+      // workdir 内 symlink 指向 workdir 外目录:SSH 走 statAbs 校验黑名单后再打包。
+      if (origin.kind === 'ssh' && isSymlinkEscapeError(err) && deps.sshStatAbs && sshPathLike) {
+        try {
+          const absStat = await deps.sshStatAbs(origin.remoteHostId, absPath);
+          if (absStat.type === 'directory') {
+            isDirectory = true;
+            sshAbsDir = absStat.absPath;
+          }
+        } catch (absErr) {
+          if (isForbiddenError(absErr)) {
+            return { ok: false, code: 'FORBIDDEN', message: String(absErr) };
+          }
+        }
+      }
       // 不存在 / 链路断:交给文件取回链路给出 NOT_FOUND 或历史副本兜底。
+    }
+  } else if (!isRoot && !nestedSsh) {
+    if (origin.kind === 'ssh' && deps.sshStatAbs && sshPathLike) {
+      try {
+        const absStat = await deps.sshStatAbs(origin.remoteHostId, absPath);
+        if (absStat.type === 'directory') {
+          isDirectory = true;
+          sshAbsDir = absStat.absPath;
+        }
+      } catch (err) {
+        if (isForbiddenError(err)) {
+          return { ok: false, code: 'FORBIDDEN', message: String(err) };
+        }
+      }
+    } else if (origin.kind === 'device') {
+      const split = splitParentAndBase(absPath);
+      if (split) {
+        try {
+          const stat = await deps.deviceStat(origin.deviceId, split.parent, split.base);
+          if (stat.type === 'directory') {
+            isDirectory = true;
+            deviceDirWorkdir = absPath;
+            deviceDirRelPath = '';
+          }
+        } catch {
+          // 可能是文件 / 不存在 / 链路断:交给文件取回链路处理。
+        }
+      }
     }
   }
   const name = sanitizeSaveFileName(absPath.split(/[\\/]/).filter(Boolean).pop());
@@ -333,7 +391,12 @@ export async function downloadChatEntry(
         (received, total, phase) => onProgress(received, total, phase ?? 'download'),
         signal,
       );
-      if (!fetched.ok) return fetched;
+      if (!fetched.ok) {
+        if (nestedSsh && fetched.message?.includes('[REMOTE_UNSUPPORTED]')) {
+          return { ok: false, code: 'REMOTE_UNSUPPORTED' };
+        }
+        return fetched;
+      }
       throwIfAborted(signal);
       await fsp.mkdir(downloads, { recursive: true });
       staging = await fsp.mkdtemp(path.join(downloads, '.cindy-download-'));
@@ -351,7 +414,7 @@ export async function downloadChatEntry(
       origin.kind === 'ssh'
         ? await downloadSshDirectory(
             origin.remoteHostId,
-            path.posix.join(workdir, relPath ?? ''),
+            sshAbsDir,
             root,
             onProgress,
             deps,
@@ -359,8 +422,8 @@ export async function downloadChatEntry(
           )
         : await downloadDeviceDirectory(
             origin.deviceId,
-            workdir,
-            relPath ?? '',
+            deviceDirWorkdir,
+            deviceDirRelPath,
             staging,
             root,
             onProgress,

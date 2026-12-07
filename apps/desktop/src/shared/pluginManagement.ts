@@ -2,6 +2,19 @@ import type { InstalledGhost } from './ghost';
 import type { GhostInstallConsentRequest } from './ghostInstallConsent';
 import type { PluginMarketSnapshot } from './pluginMarket';
 
+export const AGENT_PLUGIN_OPERATION_TIMEOUT_MS = 5 * 60_000;
+
+export interface PluginUninstallIdentity {
+  ghost_id: string;
+  instance_id: string;
+  /** Missing for an installation with unconfirmed namespace; null is confirmed public. */
+  namespace?: string | null;
+}
+
+export interface PluginUninstallConfirmation extends PluginUninstallIdentity {
+  installed_version: string;
+}
+
 export interface PluginManagementProject {
   /** Host-owned identity, never a controller filesystem path. */
   id: string;
@@ -26,10 +39,23 @@ export interface PluginManagementSnapshot {
   projectBrowse?: true;
   hostPreferences?: true;
   settingsPage?: true;
+  /** Older targets omitted this field while supporting file installation. */
+  installFile?: boolean;
+  /** The Host can install an authenticated immutable local-package share. */
+  localShares?: true;
+  uiCapabilityApproval?: true;
+  communityPublication?: true;
 }
 export interface PluginManagementReceipt {
   operationId: string;
   phase: 'running' | 'confirmation' | 'succeeded' | 'cancelled' | 'failed';
   consent?: GhostInstallConsentRequest;
+  writeConfirmationId?: string;
+  uninstallTarget?: PluginUninstallConfirmation;
   errorCode?: string;
+  value?: Record<string, unknown>;
 }
+
+export type RemotePluginPublicationStatus =
+  | { stage: 'pending' | 'submitted' }
+  | { stage: 'failed'; errorCode: string };

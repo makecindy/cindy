@@ -42,8 +42,11 @@ export class GatewayCodexRestartService {
     for (const service of this.hosts.values()) service.onSessionSettled();
   }
 
-  async flushBeforeLocalCodexSessionStart(): Promise<void> {
-    await Promise.all([...this.hosts.values()].map(service => service.flushBeforeLocalCodexSessionStart()));
+  async flushBeforeLocalCodexSessionStart(): Promise<boolean> {
+    const hadPendingRestarts = await Promise.all(
+      [...this.hosts.values()].map(service => service.flushBeforeLocalCodexSessionStart()),
+    );
+    return hadPendingRestarts.includes(true);
   }
 
   isSessionRestarting(sessionId: string): boolean {

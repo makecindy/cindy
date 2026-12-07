@@ -2,11 +2,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Maximize2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { externalMailImageUrl, hasMailExternalImages, mailInlineDocument, safeMailDocument, validMailImageUrl } from '@cindy/maker-shared/mail-text-edit';
+import { externalMailImageUrl, hasMailExternalImages, mailInlineDocument, mailReadingDocument, safeMailDocument, validMailImageUrl } from '@cindy/maker-shared/mail-text-edit';
 import { Button } from '@/components/ui/button';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { useChatSessionFile } from './ChatSessionFileContext';
-import { activateMessageUrl } from './useOpenWithMenu';
+import { activateMessageUrl } from './messageLinkActions';
 import { followMailPreviewTheme, mailPreviewLinkUrl } from './mailPreviewAppearance';
 import { mailBodySerializer } from './mailBodyEditing';
 
@@ -29,9 +29,10 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
   const current = useRef({ disabled, onChange, images, reading, sidebarTargetSessionId, t });
   current.current = { disabled, onChange, images, reading, sidebarTargetSessionId, t };
   const revision = model.current.revision;
+  const previewDocument = onChange ? mailInlineDocument : mailReadingDocument;
   // Keep the browsing context alive in both views. Other-view autosaves update
   // its sanitized DOM before paint rather than navigating through a blank page.
-  const [html] = useState(() => mailInlineDocument(value, images, allowExternalImages));
+  const [html] = useState(() => previewDocument(value, images, allowExternalImages));
   const ready = useRef(false);
   const serialize = useRef<ReturnType<typeof mailBodySerializer> | undefined>(undefined);
   const fit = () => {
@@ -65,7 +66,7 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
     const scroll = [doc.documentElement.scrollTop, doc.body.scrollTop];
     stopTheme.current?.();
     if (replaceContents) {
-      const next = new DOMParser().parseFromString(mailInlineDocument(model.current.emitted, current.current.images, allowExternalImages), 'text/html');
+      const next = new DOMParser().parseFromString(previewDocument(model.current.emitted, current.current.images, allowExternalImages), 'text/html');
       for (const [target, source] of [[doc.documentElement, next.documentElement], [doc.head, next.head], [doc.body, next.body]]) {
         for (const attr of [...target.attributes]) target.removeAttribute(attr.name);
         for (const attr of source.attributes) target.setAttribute(attr.name, attr.value);
@@ -73,8 +74,8 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
       doc.head.replaceChildren(...[...next.head.childNodes].map(node => doc.importNode(node, true)));
       doc.body.replaceChildren(...[...next.body.childNodes].map(node => doc.importNode(node, true)));
     }
-    serialize.current = mailBodySerializer(doc, model.current.emitted, () => current.current.images);
-    stopTheme.current = followMailPreviewTheme(doc, document, current.current.reading && !current.current.onChange);
+    serialize.current = current.current.onChange ? mailBodySerializer(doc, model.current.emitted, () => current.current.images) : undefined;
+    stopTheme.current = followMailPreviewTheme(doc, document, !current.current.onChange);
     bodyResize.current?.disconnect();
     if (!enlarged && typeof ResizeObserver !== 'undefined') {
       bodyResize.current = new ResizeObserver(fit);
@@ -95,7 +96,7 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
     return () => observer.disconnect();
   }, [enlarged, reading]);
   // Hide only the initial load. Synchronized content never hides/remounts it.
-  return <iframe ref={frame} title={t('chat.ghostCall.mailPreview')} sandbox="allow-same-origin" scrolling={reading ? 'no' : undefined}
+  return <iframe ref={frame} title={t('chat.ghostCall.mailPreview')} sandbox="allow-same-origin"
     className="block w-full border-0" aria-busy="true"
     style={{ height: enlarged ? '100%' : 120, visibility: 'hidden', backgroundColor: 'transparent' }} srcDoc={html}
     onLoad={() => {
@@ -104,7 +105,7 @@ function PreviewFrame({ value, images = [], enlarged = false, reading = false, d
       if (boundDocument.current === doc) return;
       boundDocument.current = doc;
       ready.current = true;
-      applySource(mailInlineDocument(model.current.emitted, current.current.images, allowExternalImages) !== html);
+      applySource(previewDocument(model.current.emitted, current.current.images, allowExternalImages) !== html);
       let composing = false;
       const update = () => {
         if (composing || current.current.disabled || !current.current.onChange) return;
@@ -158,16 +159,16 @@ export function MailHtmlPreview(props: PreviewProps) {
   return <div className="w-full min-w-0 py-2">
     <div className="mb-1 flex justify-end gap-2">
       <button type="button" title={t('chat.ghostCall.mailEnlarge')} aria-label={t('chat.ghostCall.mailEnlarge')}
-        className="rounded p-1 text-muted-foreground hover:bg-[var(--surface-hover)]" onClick={props.onEnlarge ?? (() => setOpen(true))}><Maximize2 className="h-3.5 w-3.5" /></button>
+        className="rounded-lg p-1 text-muted-foreground hover:bg-[var(--surface-hover)]" onClick={props.onEnlarge ?? (() => setOpen(true))}><Maximize2 className="h-3.5 w-3.5" /></button>
     </div>
     <PreviewFrame {...props} />
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-50" />
-        <Dialog.Content aria-describedby={undefined} onPointerDownOutside={event => event.preventDefault()} className="modal-panel fixed left-1/2 top-1/2 z-50 flex h-[85vh] w-[min(960px,94vw)] -translate-x-1/2 -translate-y-1/2 flex-col p-4">
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+        <Dialog.Content aria-describedby={undefined} onPointerDownOutside={event => event.preventDefault()} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex h-[85vh] w-[min(960px,94vw)] -translate-x-1/2 -translate-y-1/2 flex-col p-4">
           <div className="mb-3 flex items-center justify-between">
             <Dialog.Title className="text-sm font-medium">{t('chat.ghostCall.mailPreview')}</Dialog.Title>
-            <Dialog.Close aria-label={t('chat.lightbox.close')} className="rounded p-1 text-muted-foreground hover:bg-[var(--surface-hover)]"><X className="h-4 w-4" /></Dialog.Close>
+            <Dialog.Close aria-label={t('chat.lightbox.close')} className="rounded-lg p-1 text-muted-foreground hover:bg-[var(--surface-hover)]"><X className="h-4 w-4" /></Dialog.Close>
           </div>
           <div className="min-h-0 flex-1"><PreviewFrame {...props} enlarged /></div>
         </Dialog.Content>

@@ -1,3 +1,4 @@
+import { usageEngineKey } from '../../../../shared/usagePluginEngine';
 /**
  * UsageBreakdownTables — 用量历史页的两张明细表: 按 agent / harness 与按模型。
  *
@@ -13,11 +14,16 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
-import { formatCompactTokens, formatModelShort } from '@/lib/usageFormat';
+import { formatCompactTokens, formatModelShort, formatTurnCostMoney } from '@/lib/usageFormat';
 import { usageRankOf } from '@/components/new-chat/usagePalette';
-import { type AgentTokenRow, type ModelTokenRow } from './usageHistoryStats';
+import {
+  type AgentTokenRow,
+  type ModelTokenRow,
+  type AuxiliaryTokenRow,
+} from './usageHistoryStats';
 import { usageHistoryAgentColor, usageHistoryModelColor } from './usageHistoryColors';
 import { formatUsagePercent } from './formatUsagePercent';
+import { Badge } from '@/components/ui/badge';
 
 const UNKNOWN_VALUE = '—';
 // 表格样式、色块与占比格也给「远程与分享」页的用量表复用(provider-groups.md §7)，两处保持同一套。
@@ -54,6 +60,12 @@ export function ShareCell({ share, color }: { share: number; color: string }): R
   );
 }
 
+function engineLabel(row: { agentKind: string; engineName?: string }, t: ReturnType<typeof useTranslation>['t']) {
+  if (row.agentKind === 'acp') return row.engineName || t('newChat.pluginEngines.genericName');
+  if (row.agentKind === 'auxiliary') return t('usageHistory.auxiliary.label');
+  return row.agentKind;
+}
+
 export function UsageAgentTable({
   rows,
   rangeLabel,
@@ -74,13 +86,16 @@ export function UsageAgentTable({
       <div className="mb-3 flex h-2 overflow-hidden rounded-[2px]">
         {rows.map((row) => (
           <div
-            key={row.agentKind}
-            title={`${row.agentKind} · ${t('usageDashboard.tokensOnly', {
-              tokens: formatCompactTokens(row.tokens),
-            })}`}
+            key={usageEngineKey(row.agentKind, row.providerId)}
+            title={`${engineLabel(row, t)} · ${t(
+              'usageDashboard.tokensOnly',
+              {
+                tokens: formatCompactTokens(row.tokens),
+              },
+            )}`}
             style={{
               width: `${total > 0 ? (row.tokens / total) * 100 : 0}%`,
-              backgroundColor: usageHistoryAgentColor(row.agentKind),
+              backgroundColor: usageHistoryAgentColor(row.agentKind, row.providerId),
             }}
           />
         ))}
@@ -106,14 +121,19 @@ export function UsageAgentTable({
         </thead>
         <tbody>
           {rows.map((row) => {
-            const color = usageHistoryAgentColor(row.agentKind);
+            const color = usageHistoryAgentColor(row.agentKind, row.providerId);
             return (
-              <tr key={row.agentKind}>
+              <tr key={usageEngineKey(row.agentKind, row.providerId)}>
                 <td className={cn(TD_CLASS, FIRST_COL_CLASS, 'text-left')}>
                   <span className="flex min-w-0 items-center gap-2">
                     <Swatch color={color} />
-                    <span className="truncate font-medium" title={row.agentKind}>
-                      {row.agentKind}
+                    <span
+                      className="truncate font-medium"
+                      title={
+                        engineLabel(row, t)
+                      }
+                    >
+                      {engineLabel(row, t)}
                     </span>
                   </span>
                 </td>
@@ -176,13 +196,22 @@ export function UsageModelTable({
                 <span className="flex min-w-0 items-center gap-2">
                   <Swatch color={color} />
                   <span className="truncate font-medium" title={row.model}>
-                    {formatModelShort(row.model)}
+                    {row.modelLabel ?? formatModelShort(row.model)}
                   </span>
                   {/* 同一模型 id 可能跨 agent 撞名, 标签让两行区分得开 */}
-                  <span className="shrink-0 rounded border border-[var(--border-default)] px-1 py-px text-11 leading-[1.4] text-[var(--text-tertiary)]">
-                    {row.agentKind}
-                  </span>
+                  <Badge tone="outline">
+                    {row.agentKind === 'acp' && <Swatch color={usageHistoryAgentColor(row.agentKind, row.providerId)} />}
+                    {engineLabel(row, t)}
+                  </Badge>
                 </span>
+                {row.agentKind === 'acp' && (
+                  <div className="mt-1 text-12 text-[var(--text-secondary)]">
+                    {row.estimate
+                      ? [t('usageHistory.referenceValue'), formatTurnCostMoney(row.estimate),
+                          row.acpMissingPrice && t('usageHistory.partialEstimate')].filter(Boolean).join(' ')
+                      : t('usageHistory.estimateUnavailable')}
+                  </div>
+                )}
               </td>
               <td className={TD_CLASS}>{formatCompactTokens(row.tokens)}</td>
               <ShareCell share={row.share} color={color} />
@@ -194,6 +223,46 @@ export function UsageModelTable({
             </tr>
           );
         })}
+      </tbody>
+    </table>
+  );
+}
+
+export function UsageAuxiliaryTable({ rows }: { rows: AuxiliaryTokenRow[] }): React.JSX.Element {
+  const { t } = useTranslation();
+  return (
+    <table className="w-full border-collapse">
+      <thead>
+        <tr>
+          <th className={cn(TH_CLASS, FIRST_COL_CLASS, 'text-left')}>
+            {t('usageHistory.auxiliary.purpose')}
+          </th>
+          <th className={TH_CLASS}>{t('usageHistory.auxiliary.requests')}</th>
+          <th className={TH_CLASS}>Token</th>
+          <th className={TH_CLASS}>{t('usageHistory.byAgent.col.share')}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr key={row.source}>
+            <td className={cn(TD_CLASS, FIRST_COL_CLASS, 'text-left')}>
+              <div className="truncate font-medium">
+                {t(`usageHistory.auxiliary.sources.${row.source}`, {
+                  defaultValue: t('usageHistory.auxiliary.sources.auxiliary'),
+                })}
+              </div>
+              <div
+                className="truncate text-11 text-[var(--text-tertiary)]"
+                title={row.models.join(' · ')}
+              >
+                {row.models.join(' · ')}
+              </div>
+            </td>
+            <td className={TD_CLASS}>{row.requests.toLocaleString()}</td>
+            <td className={TD_CLASS}>{formatCompactTokens(row.tokens)}</td>
+            <td className={TD_CLASS}>{formatUsagePercent(row.share)}</td>
+          </tr>
+        ))}
       </tbody>
     </table>
   );

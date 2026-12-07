@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage';
 import type { ProviderGroupMember } from '../../../shared/providerGroup';
+import { pickRouteMember } from '../scheduler';
 import {
   createProviderGroupUsageReader, providerGroupUsageSnapshot, providerGroupUsageState,
   providerGroupCodexUsageSnapshot, providerGroupMemberUsageState,
   providerGroupCodexUsageFromReads, providerGroupRebalanceTarget,
   PROVIDER_GROUP_USAGE_MAX_AGE_MS, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
+  providerGroupShareQuotaFromInsights, providerGroupShareQuotaSnapshot,
 } from '../usage';
 
 const NOW = 1_000_000;
@@ -84,6 +86,38 @@ describe('OpenAI group quota snapshots', () => {
     expect(state(fresh, 'gpt-5.3-codex', 'pi')).toMatchObject({ limited: false, urgency: null });
     expect(state(providerGroupCodexUsageFromReads(bucket(40), null, NOW)).urgency).toEqual(urgencyOneDayLeft(20));
   });
+
+  // Unit regression: native account/rateLimits/read uses windowDurationMins,
+  // while running-task events already normalize it. Previous fixtures only used
+  // windowMinutes, masking an idle account's exclusion from quota-first selection.
+  it('selects the unused native account over a busy account with normalized weekly usage', () => {
+    const weekly = (usedPercent: number, duration: object) => ({
+      limitId: 'codex', primary: { usedPercent, resetsAt: (NOW + 6 * DAY) / 1000, ...duration },
+    });
+    const busy = providerGroupCodexUsageSnapshot({
+      ...weekly(29, { windowMinutes: 10_080 }), updatedAt: NOW,
+    });
+    const idle = providerGroupCodexUsageFromReads(null, {
+      rateLimits: weekly(0, { windowDurationMins: 10_080 }),
+      rateLimitsByLimitId: { codex: weekly(0, { windowDurationMins: 10_080 }) },
+    }, NOW);
+    const members = [busy, idle].map((usage, index) => ({
+      key: String(index), usable: true, paused: false, running: index === 0 ? 13 : 0,
+      limit: 16, weight: 1, ...state(usage),
+    }));
+    expect(pickRouteMember(members, 'expiring').key).toBe('1');
+    expect(idle?.appServerBuckets?.codex.primary?.windowMinutes).toBe(10_080);
+  });
+
+  it('recognizes native five-hour pressure and preserves explicit normalized durations', () => {
+    const usage = providerGroupCodexUsageFromReads(null, {
+      rateLimits: {
+        primary: { usedPercent: 90, windowDurationMins: 300, resetsAt: (NOW + 3 * 3_600_000) / 1000 },
+        secondary: { usedPercent: 20, windowMinutes: 10_080, windowDurationMins: 60, resetsAt: (NOW + DAY) / 1000 },
+      },
+    }, NOW);
+    expect(state(usage)).toMatchObject({ fiveHourTight: true, urgency: urgencyOneDayLeft(20) });
+  });
 });
 const member = (kind: ProviderGroupMember['kind'], agentDeviceId: string | null, providerId = 'anthropic'): ProviderGroupMember => ({
   key: `${kind}:${agentDeviceId}:${providerId}`, kind, agentDeviceId, providerId, paused: false, limit: 4, weight: 1,
@@ -160,7 +194,7 @@ describe('provider group quota eligibility', () => {
   it('does not keep blocking a reset window or rank it as unused before fresh data arrives', () => {
     const value = { ...snapshot(20, 100), sevenDay: { utilization: 100, resetsAt: NOW / 1000 } };
     expect(providerGroupUsageState(value, 'opus', NOW))
-      .toEqual({ limited: false, resetAtMs: null, fiveHourTight: false, urgency: null, quota: null });
+      .toEqual({ limited: false, resetAtMs: null, fiveHourTight: false, fiveHourLeft: null, urgency: null, headroom: null, quota: null });
   });
 
   it('keeps unknown and stale data distinct from low usage', () => {
@@ -173,12 +207,95 @@ describe('provider group quota eligibility', () => {
     expect(providerGroupUsageState({ ...snapshot(), sevenDay: null, fiveHour: { utilization: 100 } }, 'opus', NOW).limited).toBe(true);
   });
 
-  it('reuses the rejected-window check and sanitizes remote data without exposing account identity', () => {
+  it('reuses the rejected-window check, preserves usingOverage, and sanitizes remote data without exposing account identity', () => {
     const value = { ...snapshot(), rateLimitStatus: 'rejected', representativeClaim: 'five_hour',
       accountFingerprint: 'private-account', scoped: [null, { modelDisplayName: 8, utilization: 100 }] };
     expect(providerGroupUsageState(value, 'opus', NOW).limited).toBe(true);
     expect(providerGroupUsageSnapshot(value, NOW)).not.toHaveProperty('accountFingerprint');
     expect(providerGroupUsageSnapshot(value, NOW)?.scoped).toEqual([]);
+    const overage = { ...snapshot(40, 50), usingOverage: true, accountFingerprint: 'private-account' };
+    expect(providerGroupUsageSnapshot(overage, NOW)).toMatchObject({ usingOverage: true });
+    expect(providerGroupUsageState(overage, 'claude-sonnet', NOW).limited).toBe(true);
+  });
+});
+
+// Unit, provider-groups.md §5「分享边界」(2026-11-19; 2026-12-04 Claude Extra Usage 修订)：
+// 入口 providerGroupShareQuotaFromInsights → providerGroupMemberUsageState。未开放、余额账号、过期快照按未知处理；
+// 多账号优先取未耗尽且周余量最多的账号；Claude 分享全部可读账号的适用窗口(5h/周/分模型周)归零时判耗尽以防烧 Extra Usage credits，
+// ChatGPT 分享保留 credits 兜底不据此判耗尽。
+describe('received share quota for group ranking', () => {
+  const account = (week: number, patch: Record<string, unknown> = {}) => ({ state: 'ready', updatedAt: NOW, balance: null, windows: [
+    { kind: 'session', label: null, remainingPercent: 50, resetsAt: NOW + 3_600_000, windowMinutes: 300 },
+    { kind: 'week', label: null, remainingPercent: week, resetsAt: NOW + DAY, windowMinutes: null },
+    { kind: 'scoped', label: 'Opus', remainingPercent: 0, resetsAt: NOW + DAY, windowMinutes: 10_080 },
+  ], ...patch });
+  const insights = (accounts: unknown[], patch: Record<string, unknown> = {}) => ({ version: 1,
+    capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' },
+    quota: { group: accounts.length > 1, partial: false, accounts }, usage: null, ...patch });
+
+  it.each([
+    ['quota not opened', insights([account(60)], { capabilities: { quota: false, usage: false }, status: { quota: 'disabled', usage: 'disabled' }, quota: null })],
+    ['only a balance account', insights([account(60, { balance: { remaining: 1, total: 2, currency: 'USD', resetsAt: null, pools: [] } })])],
+    ['a stale snapshot', insights([account(60, { updatedAt: NOW - PROVIDER_GROUP_USAGE_MAX_AGE_MS - 1 })])],
+    ['malformed data', { version: 1 }],
+  ])('treats %s as unknown', (_name, raw) => {
+    expect(providerGroupShareQuotaFromInsights(raw, NOW)).toBeNull();
+  });
+
+  it('ranks by the best non-exhausted account, blocks exhausted Claude shares (5h/7d/scoped), and keeps ChatGPT credits fallback', () => {
+    const shareQuota = providerGroupShareQuotaFromInsights(insights([account(10), account(60), { ...account(90), state: 'offline' }]), NOW);
+    expect(shareQuota?.windows).toEqual([
+      { usedPercent: 50, resetAtMs: NOW + 3_600_000, windowMs: 300 * 60_000 },
+      { usedPercent: 40, resetAtMs: NOW + DAY, windowMs: 7 * DAY },
+    ]);
+    // Claude model with Opus scoped window at 0% remaining is blocked; Sonnet remains available.
+    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-opus-5-5', NOW, 'claude-code')).toMatchObject({
+      limited: true, resetAtMs: NOW + DAY, urgency: urgencyOneDayLeft(40), fiveHourTight: false,
+    });
+    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-sonnet-5', NOW, 'claude-code')).toMatchObject({
+      limited: false, urgency: urgencyOneDayLeft(40), fiveHourTight: false,
+    });
+    // Exhausted Claude share (week=0%) reports limited=true; OpenAI/unknown share keeps limited=false for credits.
+    const claudeUsed = providerGroupShareQuotaFromInsights(insights([account(0)]), NOW, { providerKind: 'claude' });
+    expect(providerGroupMemberUsageState({ shareQuota: claudeUsed }, null, NOW)).toMatchObject({
+      limited: true, resetAtMs: NOW + DAY, urgency: 0,
+    });
+    const openaiUsed = providerGroupShareQuotaFromInsights(insights([account(0)]), NOW, { providerKind: 'openai' });
+    expect(providerGroupMemberUsageState({ shareQuota: openaiUsed }, 'gpt-5.3-codex', NOW, 'codex')).toMatchObject({
+      limited: false, resetAtMs: null, urgency: 0,
+    });
+    // Multi-account share prefers a non-exhausted account over one with 0% 5h even if the exhausted one has more weekly quota.
+    const exhausted5h = account(80, {
+      windows: [
+        { kind: 'session', label: null, remainingPercent: 0, resetsAt: NOW + 3_600_000, windowMinutes: 300 },
+        { kind: 'week', label: null, remainingPercent: 80, resetsAt: NOW + DAY, windowMinutes: null },
+      ],
+    });
+    const healthy = account(30, {
+      windows: [
+        { kind: 'session', label: null, remainingPercent: 70, resetsAt: NOW + 3_600_000, windowMinutes: 300 },
+        { kind: 'week', label: null, remainingPercent: 30, resetsAt: NOW + DAY, windowMinutes: null },
+      ],
+    });
+    const picked = providerGroupShareQuotaFromInsights(insights([exhausted5h, healthy]), NOW, { providerKind: 'claude' });
+    expect(providerGroupMemberUsageState({ shareQuota: picked }, 'claude-sonnet-5', NOW, 'claude-code').limited).toBe(false);
+    // A cached reading expires on its own clock rather than staying ranked.
+    expect(providerGroupMemberUsageState({ shareQuota }, null, NOW + PROVIDER_GROUP_USAGE_MAX_AGE_MS + 1).urgency).toBeNull();
+  });
+
+  it('routes each Claude model using the best account that can serve that model', () => {
+    const shareQuota = providerGroupShareQuotaFromInsights(insights([account(80), account(30, {
+      windows: [
+        { kind: 'week', label: null, remainingPercent: 30, resetsAt: NOW + DAY, windowMinutes: null },
+        { kind: 'scoped', label: 'Opus', remainingPercent: 50, resetsAt: NOW + DAY, windowMinutes: 10_080 },
+      ],
+    })]), NOW, { providerKind: 'claude' });
+    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-opus-5-5', NOW)).toMatchObject({
+      limited: false, urgency: urgencyOneDayLeft(70),
+    });
+    expect(providerGroupMemberUsageState({ shareQuota }, 'claude-sonnet-5', NOW)).toMatchObject({
+      limited: false, urgency: urgencyOneDayLeft(20),
+    });
   });
 });
 
@@ -211,12 +328,39 @@ describe('provider group usage reads', () => {
     expect(h.readRemote).toHaveBeenCalledTimes(4);
   });
 
-  it('never requests another person’s subscription quota', async () => {
+  // Unit: an account pause invalidates quota while a read may still be in
+  // flight. Existing coverage only cleared completed reads, allowing old quota back.
+  it('discards a late quota reply after account settings invalidate it', async () => {
+    const h = harness();
+    let finish!: (value: ReturnType<typeof snapshot>) => void;
+    h.readRemote.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = h.reader.read(REMOTE);
+    await Promise.resolve();
+    h.reader.invalidate();
+    finish(snapshot());
+    expect(await pending).toBeNull();
+    expect(h.reader.peek(REMOTE)).toBeNull();
+    await h.reader.read(REMOTE);
+    expect(h.readRemote).toHaveBeenCalledTimes(2);
+  });
+
+  // Permission boundary (provider-groups.md §5「分享边界」): subscription channels never reach a sharer's computer;
+  // only the share-quota reader, which goes through the share's own authorization, reads share members, and nothing else.
+  it('never requests another person’s subscription quota, and the share-quota reader reads only share members', async () => {
     const h = harness();
     expect(await h.reader.read(member('share', 'share:s1'))).toBeNull();
     expect(await h.reader.read(member('device', 'share:s1'))).toBeNull();
     expect(h.readLocal).not.toHaveBeenCalled();
     expect(h.readRemote).not.toHaveBeenCalled();
+    const readRemote = vi.fn(async () => ({ updatedAt: NOW, windows: [{ usedPercent: 30, resetAtMs: NOW + DAY, windowMs: 7 * DAY }] }));
+    const shares = createProviderGroupUsageReader({ readShares: true, readLocal: vi.fn(), readRemote,
+      parseSnapshot: providerGroupShareQuotaSnapshot, now: () => NOW, isCurrent: () => true });
+    expect(await shares.read(member('local', null))).toBeNull();
+    expect(await shares.read(REMOTE)).toBeNull();
+    expect(await shares.read(member('device', 'share:s1'))).toBeNull();
+    expect(readRemote).not.toHaveBeenCalled();
+    expect(await shares.read(member('share', 'share:s1'))).toMatchObject({ windows: [{ usedPercent: 30 }] });
+    expect(readRemote).toHaveBeenCalledExactlyOnceWith('share:s1', 'anthropic');
   });
 
   it('falls back on unsupported peers or failed reads without caching an invented zero', async () => {

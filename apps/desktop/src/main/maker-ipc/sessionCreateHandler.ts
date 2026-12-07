@@ -1,4 +1,5 @@
-import type { AgentKind } from '@cindy/maker-core';
+import { assertSessionCreationCurrent, currentSessionCreationSignal, runSessionCreationAttempt } from '../localDb/sessionRuntimeCleanup.js';
+import type { EngineKind } from '@cindy/maker-core';
 
 import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
@@ -40,7 +41,7 @@ function remoteRouteErrorCode(err: unknown): IpcErrorCode | null {
 
 export interface MakerSessionCreateResultSession {
   id: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   workDir: string;
   capabilities: unknown;
 }
@@ -52,6 +53,16 @@ export interface MakerSessionCreateResultSession {
 export interface MakerSessionCreateHandlerDeps<
   TSession extends MakerSessionCreateResultSession = MakerSessionCreateResultSession,
 > {
+  /** Captured per creation; prevents another account with the same UUID cancelling it. */
+  creationOwner?: () => object;
+  closeCancelledSession?: (session: TSession) => Promise<void>;
+  /** Persist a new ordinary dialogue; returning null keeps the native create path. */
+  prepareSession?: (opts: MakerSessionCreateOpts) => Promise<{
+    sessionId: string;
+    agentKind: string;
+    workDir: string;
+    session: unknown;
+  } | null>;
   bootstrapSession(opts: MakerSessionCreateOpts): Promise<{
     session: TSession;
     didInjectOrcaInstructions: boolean;
@@ -73,7 +84,7 @@ export interface MakerSessionCreateHandlerDeps<
   sendWorkerReadyMessage(session: TSession): void;
   broadcastSessionCreated(sessionId: string): void;
   logCreateSession(fields: Record<string, unknown>): void;
-  warnStderr(agentKind: AgentKind, line: string): void;
+  warnStderr(agentKind: EngineKind, line: string): void;
 }
 
 export function registerMakerSessionCreateHandler<TSession extends MakerSessionCreateResultSession>(
@@ -91,6 +102,32 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
     );
 
     const run = async () => {
+      assertSessionCreationCurrent();
+      // Mobile only needs a durable task before handing off its first input.
+      // Starting the runtime here made the send ACK wait on native thread/start.
+      // First-send bootstrap still owns all runtime, credential and workspace guards.
+      if (o.deferRuntimeStart === true && o.id && o.workspaceKind === 'dialogue'
+        && !o.remoteHostId && !o.agentDeviceId && !o.orcaRole && !o.resumeSessionId
+        && o.agentKind !== 'acp' && deps.prepareSession) {
+        const prepared = await deps.prepareSession(o);
+        assertSessionCreationCurrent();
+        if (prepared) {
+          deps.logCreateSession({
+            agentKind: o.agentKind,
+            model: o.model,
+            fastMode: o.fastMode ?? 'default',
+            workDir: prepared.workDir,
+            providedId: true,
+            usedOrcaInstructions: false,
+            usedProjectContext: false,
+            extraDirsCount: o.extraDirs?.length ?? 0,
+            deferredRuntimeStart: true,
+          });
+          deps.markKnownNonOrcaIfApplicable(prepared.sessionId, o);
+          deps.broadcastSessionCreated(prepared.sessionId);
+          return prepared;
+        }
+      }
       let bootstrapped: Awaited<ReturnType<typeof deps.bootstrapSession>>;
       try {
         bootstrapped = await deps.bootstrapSession(o);
@@ -112,38 +149,62 @@ export function registerMakerSessionCreateHandler<TSession extends MakerSessionC
       }
       const { session, didInjectOrcaInstructions, didInjectProjectContext } = bootstrapped;
 
-      deps.logCreateSession({
-        agentKind: o.agentKind,
-        model: o.model,
-        fastMode: o.fastMode ?? 'default',
-        workDir: o.workingDir,
-        providedId: !!o.id,
-        usedOrcaInstructions: didInjectOrcaInstructions,
-        usedProjectContext: didInjectProjectContext,
-        extraDirsCount: o.extraDirs?.length ?? 0,
-      });
-
-      if (o.orcaRole === 'lead') {
-        await deps.markOrcaRoleIfNeeded(session.id, o.orcaRole);
-      }
-      deps.markKnownNonOrcaIfApplicable(session.id, o);
-      if (o.orcaRole === 'worker' && !o.resumeSessionId) {
-        deps.sendWorkerReadyMessage(session);
-      }
-      deps.broadcastSessionCreated(session.id);
-
-      return {
-        sessionId: session.id,
-        agentKind: session.agentKind,
-        workDir: session.workDir,
-        capabilities: session.capabilities,
-        usedProjectContext: didInjectProjectContext,
+      const signal = currentSessionCreationSignal(session.id);
+      let closing = false;
+      const closeCancelled = () => {
+        if (closing) return;
+        closing = true;
+        void deps.closeCancelledSession?.(session).catch(error => {
+          deps.warnStderr(session.agentKind, 'Cancelled creation cleanup failed: ' + String(error));
+        });
       };
+      signal?.addEventListener('abort', closeCancelled, { once: true });
+      if (signal?.aborted) closeCancelled();
+      try {
+        assertSessionCreationCurrent();
+        deps.logCreateSession({
+          agentKind: o.agentKind,
+          model: o.model,
+          fastMode: o.fastMode ?? 'default',
+          workDir: o.workingDir,
+          providedId: !!o.id,
+          usedOrcaInstructions: didInjectOrcaInstructions,
+          usedProjectContext: didInjectProjectContext,
+          extraDirsCount: o.extraDirs?.length ?? 0,
+        });
+
+        if (o.orcaRole === 'lead') {
+          await deps.markOrcaRoleIfNeeded(session.id, o.orcaRole);
+        }
+        assertSessionCreationCurrent();
+        deps.markKnownNonOrcaIfApplicable(session.id, o);
+        if (o.orcaRole === 'worker' && !o.resumeSessionId) {
+          deps.sendWorkerReadyMessage(session);
+        }
+        deps.broadcastSessionCreated(session.id);
+
+        return {
+          sessionId: session.id,
+          agentKind: session.agentKind,
+          workDir: session.workDir,
+          capabilities: session.capabilities,
+          usedProjectContext: didInjectProjectContext,
+        };
+      } finally { signal?.removeEventListener('abort', closeCancelled); }
     };
 
     const explicitSessionId = typeof o.id === 'string' && o.id ? o.id : null;
+    const owner = deps.creationOwner?.();
+    const create = () => {
+      if (owner && deps.creationOwner?.() !== owner) {
+        throw new Error('[REMOTE_AGENT_EXPIRED] The task owner has changed.');
+      }
+      return explicitSessionId && deps.creationOwner
+        ? runSessionCreationAttempt(explicitSessionId, deps.creationOwner, run)
+        : run();
+    };
     return explicitSessionId && deps.withSessionLock
-      ? deps.withSessionLock(explicitSessionId, run)
-      : run();
+      ? deps.withSessionLock(explicitSessionId, create)
+      : create();
   });
 }

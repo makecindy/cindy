@@ -1,4 +1,5 @@
 import { createLiziMcpProviders } from '@cindy/mcps';
+import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +14,8 @@ import {
   setCodexEnvironmentShutdownHook,
   shutdownCodexEnvironment,
   unregisterCodexMcpThreadContext,
-} from '../codexEnvironment.js';
+  closeCodexMcpSessionInstance,
+} from '../codexEnvironment.desktop.js';
 import { CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY, CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../codexBuiltinToolPolicy.js';
 import { registerAppServer, clearAppServerConfigs } from '../../mcp-apps/runtime.js';
 import { CINDY_MAKE_VENDOR_OPTION_KEY } from '../../../shared/cindyMakeSession.js';
@@ -81,6 +83,43 @@ describe('codexEnvironment', () => {
     clearAppServerConfigs();
   });
 
+  // Regression: Codex handle cleanup used to remove only thread identity, retaining
+  // full McpServer objects without a client DELETE. Unit tier, real loopback bridge;
+  // existing tests covered routing but not retained transports across ended instances.
+  it('releases ended instance transports without closing a sibling or a replacement thread', async () => {
+    const config = await getCodexExtraSpawnConfig({ mcpProviders: [testProvider()], logger: noopLogger() });
+    const bridge = config.bridge!;
+    const initialize = async (instance: string) => {
+      const url = new URL(bridge.url('cindy_test'));
+      url.searchParams.set('instance', instance);
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bridge.token}`, accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+          protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' },
+        } }),
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+    };
+    await initialize('sibling');
+    for (const instance of ['first', 'second', 'third']) {
+      const ctx = { agentKind: 'codex' as const, sessionId: 'task', sessionInstanceId: instance, workingDir: '/repo', vendorOptions: {} };
+      registerCodexMcpThreadContext('thread', ctx);
+      await initialize(instance);
+      expect(bridge.mcpSessionCount()).toBe(2);
+      // Rewind/fork keeps the same instance and must not lose its already-started MCP client.
+      unregisterCodexMcpThreadContext('thread', instance);
+      registerCodexMcpThreadContext('replacement-thread', ctx);
+      expect(bridge.mcpSessionCount()).toBe(2);
+      unregisterCodexMcpThreadContext('replacement-thread', instance);
+      closeCodexMcpSessionInstance(instance);
+      expect(bridge.mcpSessionCount()).toBe(1);
+    }
+    closeCodexMcpSessionInstance('sibling');
+    expect(bridge.mcpSessionCount()).toBe(0);
+  });
+
   it('reuses one bridge and exposes unbound MCP server URLs', async () => {
     const logger = noopLogger();
     const providers = [testProvider()];
@@ -124,6 +163,7 @@ describe('codexEnvironment', () => {
     const appProxy = vi.fn((read: () => AppServerConfig, context: McpProviderContext) => {
       expect(read()).toEqual({
         id: 'custom_test',
+        name: 'Custom Test',
         url: 'https://example.test/mcp',
         transport,
         headers: { Authorization: 'Bearer test-only-token' },
@@ -436,7 +476,9 @@ describe('codexEnvironment', () => {
     registerCodexMcpThreadContext('slack-thread', {
       agentKind: 'codex', workingDir: '/workspace', sessionId: 'slack-session', sessionInstanceId: 'slack-instance',
     });
-    const url = new URL(config.buildSessionMcpConfig!('slack-instance')['mcp_servers.cindy_slack.url'] as string);
+    const unboundConfig = config.buildSessionMcpConfig!('slack-instance');
+    expect(unboundConfig['mcp_servers.cindy_slack.enabled']).toBe(false);
+    const url = new URL(unboundConfig['mcp_servers.cindy_slack.url'] as string);
     const client = new Client({ name: 'slack-recovery', version: '1' });
     await client.connect(new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { Authorization: `Bearer ${config.bridge!.token}` } },
@@ -444,6 +486,8 @@ describe('codexEnvironment', () => {
     try {
       for (const next of [false, true, false]) {
         bound = next;
+        const threadConfig = config.buildSessionMcpConfig!(`slack-instance-${String(next)}`, { workingDir: '/workspace' });
+        expect(threadConfig['mcp_servers.cindy_slack.enabled']).toBe(next ? undefined : false);
         const result = await client.callTool({ name: 'slack_status', arguments: {}, _meta: { threadId: 'slack-thread' } });
         expect(JSON.parse((result.content as Array<{ text: string }>)[0]!.text)).toMatchObject({ bound });
         expect(await getCodexExtraSpawnConfig({ mcpProviders: providers, logger: noopLogger() })).toBe(config);
@@ -527,5 +571,37 @@ describe('codexEnvironment', () => {
     // 未启动过时 (cached 为空) shutdown 是 no-op, 不调 hook。
     await shutdownCodexEnvironment();
     expect(hook).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables orca_worker_bridge for ordinary and Lead threads while keeping it enabled for Workers', async () => {
+    const logger = noopLogger();
+    const workerBridge = createOrcaWorkerBridgeMcpProvider({
+      logger,
+      getMaker: () => {
+        throw new Error('not called while registering the MCP server');
+      },
+      persistUserMessage: async () => {},
+      wireSession: () => undefined,
+    });
+    const cfg = await getCodexExtraSpawnConfig({
+      mcpProviders: [testProvider(), workerBridge],
+      logger,
+    });
+    expect(cfg.bridgeServerNames).toContain('orca_worker_bridge');
+
+    const ordinary = cfg.buildSessionMcpConfig!('ordinary-instance', { vendorOptions: {}, workingDir: '/repo' });
+    expect(ordinary['mcp_servers.orca_worker_bridge.enabled']).toBe(false);
+
+    const lead = cfg.buildSessionMcpConfig!('lead-instance', { vendorOptions: { orcaRole: 'lead' }, workingDir: '/repo' });
+    expect(lead['mcp_servers.orca_worker_bridge.enabled']).toBe(false);
+
+    const worker = cfg.buildSessionMcpConfig!('worker-instance', { vendorOptions: { orcaRole: 'worker' }, workingDir: '/repo' });
+    expect(worker['mcp_servers.orca_worker_bridge.enabled']).toBeUndefined();
+
+    const remoteWorker = cfg.buildSessionMcpConfig!('remote-worker-instance', {
+      vendorOptions: { orcaRemoteWorker: true },
+      workingDir: '/repo',
+    });
+    expect(remoteWorker['mcp_servers.orca_worker_bridge.enabled']).toBeUndefined();
   });
 });

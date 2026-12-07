@@ -7,6 +7,8 @@ import {
   setHistoryWorkPageReader,
   thinkingDeltaUpdatesWorkLine,
 } from '../historyViewPush';
+import { HistoryViewDeltaCache, parseHistoryViewDeltaOptions } from '@cindy/device-link';
+import { clearHistoryViewDeltas, encodeHistoryViewDelta } from '../historyViewDelta';
 
 let clock = 0;
 function at(): string {
@@ -30,7 +32,7 @@ function thinking(n: number, text: string): HistoryMessageSource {
 }
 
 /** Outline reads omit bodies like the real Host; every write bumps the DB-wide revision. */
-function host(source: HistoryMessageSource[]) {
+function host(source: HistoryMessageSource[], options: { failHydrate?: ReadonlySet<string> } = {}) {
   let writes = 0;
   const list = async (_sid: string, opts: { before?: string; after?: string; limit: number }) => {
     const start = opts.after ? source.findIndex((r) => r.id === opts.after) + 1 : 0;
@@ -54,7 +56,10 @@ function host(source: HistoryMessageSource[]) {
       }
       return stamped;
     }),
-    hydrate: async (_sid, ids) => source.filter((row) => ids.includes(row.id)),
+    hydrate: async (_sid, ids) => {
+      if (ids.some((id) => options.failHydrate?.has(id))) throw new Error('HYDRATE_FAILED');
+      return source.filter((row) => ids.includes(row.id));
+    },
     revision: async () => `db:${writes}`,
     anchor: async (_sid, id) => {
       const found = source.find((row) => row.id === id);
@@ -89,7 +94,7 @@ const bigOutput = (n: number) => `line ${n}: ${'output '.repeat(3000)}`;
 afterEach(() => setHistoryWorkPageReader(null));
 
 describe('running work lines', () => {
-  it('attaches the latest five Host-projected lines to the running item without any body', async () => {
+  it('attaches the latest three Host-projected lines to the running item without any body', async () => {
     const source = [user(0), assistant(1, 'Starting.')];
     let n = 2;
     for (let step = 0; step < 8; step += 1) {
@@ -101,13 +106,48 @@ describe('running work lines', () => {
     const running = page.items.at(-1);
     if (running?.type !== 'work') throw new Error('missing running item');
     const lines = running.summary.lines!;
-    expect(lines).toHaveLength(5);
+    expect(lines).toHaveLength(3);
     expect(lines.at(-1)).toMatchObject({ kind: 'thinking', truncated: true });
     const last = lines.at(-1)!;
     expect(last.kind === 'thinking' ? last.text.length : Infinity).toBeLessThanOrEqual(160);
-    expect(lines.slice(0, 4).every((line) => line.kind === 'tool' && line.status === 'done')).toBe(true);
+    expect(lines.slice(0, 2).every((line) => line.kind === 'tool' && line.status === 'done')).toBe(true);
     expect(JSON.stringify(lines)).not.toContain('output output');
     expect(shape.running.get(running.key)).toBe(running.summary.revision);
+  });
+
+  // Basis: P4-1 (xdanger/cindy#118) — Host lines follow the shared slow-call rule. Gap: the Host
+  // reads only a bounded tail of rows, so a slow call older than that tail was never seen.
+  // Minimum: a still-running call followed by fifteen settled ones (beyond the first 24-row
+  // read) → the slow call, then the two newest settled calls. Tier: unit.
+  it('keeps a slow running call that started before the scanned tail on the first line', async () => {
+    const source = [user(0), toolUse(1, 'Bash', { command: 'pnpm test' })];
+    let n = 2;
+    for (let step = 0; step < 15; step += 1) {
+      source.push(toolUse(n, 'Read', { file_path: `/repo/file-${step}.ts` }), toolResult(n + 1, n, 'contents'));
+      n += 2;
+    }
+    const { page } = await host(source).page();
+    const running = page.items.at(-1);
+    if (running?.type !== 'work') throw new Error('missing running item');
+    expect(running.summary.lines!.map((line) => line.kind === 'tool' ? [line.key, line.status] : [line.key]))
+      .toEqual([['c1', 'running'], [`c${n - 4}`, 'done'], [`c${n - 2}`, 'done']]);
+  });
+
+  // Basis: P4-1 previews are a display hint; the extra older row is optional. Gap: a failed
+  // hydration of that row used to discard the complete three-row tail. Minimum: the pending
+  // row cannot be read while fifteen settled calls still produce a preview. Tier: unit.
+  it('keeps the complete tail when the older slow call cannot be hydrated', async () => {
+    const source = [user(0), toolUse(1, 'Bash', { command: 'pnpm test' })];
+    let n = 2;
+    for (let step = 0; step < 15; step += 1) {
+      source.push(toolUse(n, 'Read', { file_path: '/repo/file-' + step + '.ts' }), toolResult(n + 1, n, 'contents'));
+      n += 2;
+    }
+    const { page } = await host(source, { failHydrate: new Set(['m1']) }).page();
+    const running = page.items.at(-1);
+    if (running?.type !== 'work') throw new Error('missing running item');
+    expect(running.summary.lines!.map((line) => line.key))
+      .toEqual(['c' + (n - 6), 'c' + (n - 4), 'c' + (n - 2)]);
   });
 
   it('resolves intent from the full command before cutting it, so a long command keeps its intent', async () => {
@@ -242,7 +282,7 @@ describe('running work lines', () => {
     expect((await buildHistoryWorkPatch('s', delivered.shape)).kind).toBe('refresh');
   });
 
-  it('widens past repeated reads so five display lines survive de-duplication', async () => {
+  it('widens past repeated reads so a full set of display lines survives de-duplication', async () => {
     const source = [user(0)];
     let n = 1;
     for (const file of ['/a', '/b', '/c', '/d', '/e', '/z', '/z', '/z', '/z', '/z', '/z', '/z', '/z', '/z', '/z',
@@ -255,6 +295,93 @@ describe('running work lines', () => {
     const running = page.items.at(-1);
     if (running?.type !== 'work') throw new Error('missing running item');
     expect(running.summary.lines!.map((line) => line.kind === 'tool' && line.descriptor.kind === 'file' ? line.descriptor.filePath : line.kind))
-      .toEqual(['/b', '/c', '/d', '/e', '/z']);
+      .toEqual(['/d', '/e', '/z']);
+  });
+});
+
+/**
+ * history-view-delta-v1 contract, Host reader + messages:view encoding → JSON wire → the shared
+ * client restore. A wrong `same` would show stale history; a wrong suffix swap would make every
+ * controller re-read expanded details or reject work patches.
+ */
+describe('history view delta', () => {
+  afterEach(() => clearHistoryViewDeltas());
+
+  function controller(h: ReturnType<typeof host>, base?: string) {
+    const cache = new HistoryViewDeltaCache();
+    return async () => {
+      const prepared = cache.prepare('host-device', { channel: 'local-db:messages:view', args: ['s', { lazyDetails: true, workLines: true }] });
+      const options = prepared.payload.args[1] as { historyDelta: { version: 1; base?: string } };
+      if (base) options.historyDelta.base = base;
+      let shape: HistoryPageShape | undefined;
+      const page = await h.reader.page('s', undefined, true, { workLines: true, onShape: (value) => { shape = value; } });
+      const wire = JSON.parse(JSON.stringify(encodeHistoryViewDelta('controller', 's', 'true:true', parseHistoryViewDeltaOptions(options)!, page, shape)));
+      const result = { page: JSON.parse(JSON.stringify(page)) as HistoryViewPage<HistoryMessageSource>, wire, restored: prepared.decode(wire),
+        sameKeys: sameKeys(wire) };
+      basePage = result.page;
+      return result;
+    };
+  }
+  /** Base-page keys named by `same` runs: each run is `{ from, count }` into the previous page. */
+  let basePage: HistoryViewPage<HistoryMessageSource> | null = null;
+  const sameKeys = (wire: { items: Array<{ type: string; from?: number; count?: number }> }) => wire.items
+    .filter((item) => item.type === 'same')
+    .flatMap((item) => basePage!.items.slice(item.from!, item.from! + item.count!).map((value) => value.key));
+
+  it('sends only changed items and restores the exact full page, including a rewritten hidden body', async () => {
+    const source = [user(0), toolUse(1, 'Bash', { command: 'pnpm build' }), toolResult(2, 1, 'summary'),
+      assistant(3, 'Build started, checking tests.'), toolUse(4, 'Read', { file_path: '/repo/a.ts' })];
+    const h = host(source);
+    const read = controller(h);
+    const first = await read();
+    expect(first.restored).toEqual(first.page);
+    expect(first.sameKeys).toEqual([]);
+    const completed = first.page.items.filter((item) => !(item.type === 'work' && item.summary.isStreaming)).map((item) => item.key);
+    expect(completed).toHaveLength(3);
+
+    h.write(toolResult(5, 4, 'contents of a'));
+    const second = await read();
+    const revision = (page: HistoryViewPage<HistoryMessageSource>) => {
+      const item = page.items.find((value) => value.key === completed[1]);
+      return item?.type === 'work' ? item.summary.revision : undefined;
+    };
+    // The write changed every completed revision's suffix; the restore swaps it exactly.
+    expect(revision(second.page)).not.toBe(revision(first.page));
+    expect(second.sameKeys).toEqual(completed);
+    expect(second.restored).toEqual(second.page);
+
+    // Only the completed group's tool result changes: its stamp must make it travel again.
+    h.rewrite('m2', `summary\n${'full build log '.repeat(200)}`);
+    const third = await read();
+    expect(third.sameKeys).toEqual(completed.filter((key) => key !== completed[1]));
+    expect(third.restored).toEqual(third.page);
+  });
+
+  it('lets a prefetch page read without work lines serve as the base of the open view', async () => {
+    // The Host applies work lines only once the controller holds the task topic; a prefetch
+    // before that must still be usable, or the open view re-reads every body.
+    const h = host([user(0), assistant(1, 'Earlier answer'), user(2), assistant(3, 'Done.')]);
+    const cache = new HistoryViewDeltaCache();
+    const read = async (workLines: boolean) => {
+      const prepared = cache.prepare('host-device', { channel: 'local-db:messages:view', args: ['s', { lazyDetails: true, workLines: true }] });
+      let shape: HistoryPageShape | undefined;
+      const page = await h.reader.page('s', undefined, true, { workLines, onShape: (value) => { shape = value; } });
+      const wire = JSON.parse(JSON.stringify(encodeHistoryViewDelta('controller', 's', `true:${workLines}`,
+        parseHistoryViewDeltaOptions(prepared.payload.args[1])!, page, shape)));
+      return { page: JSON.parse(JSON.stringify(page)), wire, restored: prepared.decode(wire) };
+    };
+    await read(false);
+    const open = await read(true);
+    expect(open.wire.items).toEqual([{ type: 'same', from: 0, count: open.page.items.length }]);
+    expect(open.restored).toEqual(open.page);
+  });
+
+  it('answers a base it does not know (Host restarted, evicted) with a complete page', async () => {
+    const h = host([user(0), assistant(1, 'Earlier answer'), user(2), toolUse(3, 'Read', { file_path: '/repo/a.ts' })]);
+    const { wire, restored, page, sameKeys: same } = await controller(h, 'unknown-base')();
+    expect(same).toEqual([]);
+    expect(wire.historyDelta).toMatchObject({ version: 1, token: expect.any(String) });
+    expect(wire.historyDelta).not.toHaveProperty('base');
+    expect(restored).toEqual(page);
   });
 });

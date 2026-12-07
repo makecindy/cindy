@@ -29,6 +29,9 @@
  *   - process.on('uncaughtException')   —— main 进程未捕获异常
  *   - app.on('render-process-gone')     —— renderer 崩 (main 还活)
  *
+ * Windows 关机 / 重启 / 注销 (BrowserWindow 'session-end') 不进这条链, 只记退出原因,
+ * 见 installQuitHandler 的 Layer 6。
+ *
  * unhandledRejection 只记日志、不退出 —— 悬空 Promise 不必然致命, 让上游决定。
  * 真硬崩 (segfault / kill -9) JS 层无能为力, 这里覆盖不到; 子进程靠 stdin EOF 自死。
  */
@@ -43,16 +46,31 @@ import { app, BrowserWindow, session } from 'electron';
 import {
   createLogger,
   disableDevTerminalMirror,
+  flushMainLogSync,
   isBrokenStdioError,
   isTransientNetworkError,
 } from './logger';
-import { noteQuitDisposersCompleted, noteShutdownBegin } from './startup-diagnostics';
+import {
+  noteExpectedExit,
+  noteQuitDisposersCompleted,
+  noteShutdownBegin,
+  noteUncaughtExceptionDuringQuit,
+  WINDOWS_SESSION_END_REASON,
+} from './startup-diagnostics';
 import { isGhostSandboxWebContentsId } from './cindy-brain/runtime/electronSandboxAdapter';
 import { isRsbNativePopupWebContentsId } from './rsb-browser-bridge/native-popup-surfaces';
+import { isCloudLoginWindow } from './cloud-settings-client/login-window-registry.js';
 import { isResourceUsageWebContentsId } from './resource-usage-window/registry.js';
 import { isRemoteDesktopViewer } from './remote-desktop-viewer/registry.js';
+import { isDeviceTerminalWindow } from './device-terminal-window/registry.js';
 import { isRsbWindowWebContentsId } from './right-sidebar-window/registry.js';
 import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactConfirmWindowRegistry.js';
+import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
+import { createGpuCrashTracker, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
+import {
+  PRE_RUN_HOOK_SKIP_EXIT_CODE,
+  PRE_RUN_HOOK_UTILITY_SERVICE_NAME,
+} from './scheduler-host/pre-run-hook-protocol.js';
 
 /**
  * 瞬时网络错误的 wire payload (main → renderer)。code 永远存在 (Node 的 ErrnoException
@@ -113,15 +131,30 @@ export function onQuit(
   registry.push({ name, phase, fn });
 }
 
+/**
+ * Told when a quit step did not finish cleanly and when the quit chain completed. A managed cloud
+ * instance records clean shutdowns with it; nothing else observes the quit chain.
+ */
+export interface QuitStepObserver {
+  fault(): void;
+  completed(reason: string): void;
+}
+let quitObserver: QuitStepObserver | null = null;
+export function observeQuitSteps(observer: QuitStepObserver): void {
+  quitObserver = observer;
+}
+
 export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
   // ── Phase 1: sync ────────────────────────────────────────────────────────
   for (const d of registry.filter((x) => x.phase === 'sync')) {
     try {
       const ret = d.fn();
       if (ret && typeof (ret as Promise<unknown>).then === 'function') {
+        quitObserver?.fault();
         log.warn(`sync disposer "${d.name}" returned a promise — not awaited`);
       }
     } catch (err) {
+      quitObserver?.fault();
       log.error(`sync disposer "${d.name}" threw`, err);
     }
   }
@@ -134,6 +167,7 @@ export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
         Promise.resolve()
           .then(() => d.fn())
           .catch((err) => {
+            quitObserver?.fault();
             log.error(`async disposer "${d.name}" threw`, err);
             throw err;
           }),
@@ -150,6 +184,7 @@ export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
       ),
     ]);
     if (timedOut) {
+      quitObserver?.fault();
       log.warn(`async disposers timed out after ${timeoutMs}ms — proceeding to post-async`);
     }
   }
@@ -162,9 +197,10 @@ export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
     try {
       const ret = d.fn();
       if (ret && typeof (ret as Promise<unknown>).then === 'function') {
-        const settled = (ret as Promise<unknown>).catch((err) =>
-          log.error(`post-async disposer "${d.name}" threw`, err),
-        );
+        const settled = (ret as Promise<unknown>).catch((err) => {
+          quitObserver?.fault();
+          log.error(`post-async disposer "${d.name}" threw`, err);
+        });
         let timer: NodeJS.Timeout | undefined;
         let timedOut = false;
         await Promise.race([
@@ -178,10 +214,12 @@ export async function runQuitDisposers(timeoutMs = 2000): Promise<void> {
         ]);
         clearTimeout(timer);
         if (timedOut) {
+          quitObserver?.fault();
           log.warn(`post-async disposer "${d.name}" timed out after ${timeoutMs}ms — continuing`);
         }
       }
     } catch (err) {
+      quitObserver?.fault();
       log.error(`post-async disposer "${d.name}" threw`, err);
     }
   }
@@ -327,7 +365,7 @@ function noteWatchdogSpawnFailure(err: unknown, options: Parameters<typeof armSh
  * P1 两轮): 映像名/命令行校验区分不了同一 App 的两次运行 (正常退出后更新器立即
  * 重启、新实例在宽限期内拿到复用 PID 会被误杀), 所以 watchdog 在布防时刻 (本进程
  * 必然存活) 先捕获目标 PID 的**进程创建时间** (POSIX: ps lstart; win32: WMI
- * CreationDate), 补刀前重取一次并比对 execPath, 不一致 = PID 已易主, 放弃。
+ * CreationDate), 补刀前重取一次并比对 execPath, 不一致 = PID 已被复用, 放弃。
  * 残余窗口只剩 "本进程在 watchdog 子进程完成首次捕获前 (毫秒级) 就退出且
  * PID 立即复用给另一个同路径进程", 视为可接受。
  *
@@ -358,7 +396,7 @@ export function armShutdownHardKillWatchdog(
   try {
     // 杀前校验进程身份 (review P1 两轮): 宽限期内 OS 复用了该 PID 时, 盲杀会误伤。
     // 两平台都以进程创建时间为身份锚点: 布防时刻本进程必然存活, watchdog 先捕获
-    // 目标 PID 的创建时间, 补刀前重取比对, 不一致 = PID 已易主, 放弃补刀。
+    // 目标 PID 的创建时间, 补刀前重取比对, 不一致 = PID 已被复用, 放弃补刀。
     const child =
       platform === 'win32'
         ? (() => {
@@ -422,8 +460,8 @@ export function armShutdownHardKillWatchdog(
       noteWatchdogSpawnFailure(err, options);
     });
     child.unref();
-    // log 放在 spawn 之后 (review P1): 统一 logger 同步写日志文件, 坏盘/网络盘
-    // 上可能阻塞 —— watchdog 必须在任何可能卡住的盘 IO 之前先布防好。
+    // log 放在 spawn 之后 (review P1): shutdown 热路径会紧接同步刷盘(flushMainLogSync),
+    // 坏盘/网络盘上可能阻塞 —— watchdog 必须在任何可能卡住的盘 IO 之前先布防好。
     log.info(`arming shutdown hard-kill watchdog: pid=${pid} grace=${graceSeconds}s`);
   } catch (err) {
     // 同步 spawn 失败 = 实际未布防:与异步 error 共享尝试预算,预算内重试,
@@ -477,6 +515,53 @@ function notifyFatalShutdown(reason: string): void {
   }
 }
 
+const mainRenderers = new WeakSet<Electron.WebContents>();
+const isolatedRenderers = new WeakMap<Electron.WebContents, string>();
+let currentMainRenderer: WeakRef<Electron.WebContents> | undefined;
+
+export function trackIsolatedRenderer(contents: Electron.WebContents, description: string): void {
+  isolatedRenderers.set(contents, description);
+}
+
+export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean): void {
+  const contents = window.webContents;
+  mainRenderers.add(contents);
+  currentMainRenderer = new WeakRef(contents);
+  // A normal close request can hide the window. Only a close during app quit
+  // retires it. An unexpected 'closed' can precede the global crash event.
+  window.on('close', () => {
+    if (isQuitting() && currentMainRenderer?.deref() === contents) currentMainRenderer = undefined;
+  });
+}
+
+function isolatedRendererDescription(contents: Electron.WebContents): string | undefined {
+  if (currentMainRenderer?.deref() === contents) return;
+  const tracked = isolatedRenderers.get(contents);
+  if (tracked) return `${tracked} render-process-gone (isolated, no shutdown)`;
+  if (mainRenderers.has(contents)) return 'retired main renderer render-process-gone (isolated, no shutdown)';
+  if (isCaptureWindowWebContents(contents)) return 'capture transport render-process-gone (isolated, no shutdown)';
+
+  // The JS wrapper can outlive the native WebContents. Without metadata or
+  // positive main-window identity, this event must not shut down the app.
+  let id: number;
+  let type: string;
+  try {
+    if (contents.isDestroyed()) return 'unidentified render-process-gone (isolated, no shutdown)';
+    id = contents.id;
+    type = contents.getType();
+  } catch {
+    return 'unidentified render-process-gone (isolated, no shutdown)';
+  }
+  if (isGhostSandboxWebContentsId(id)) return 'ghost sandbox render-process-gone (isolated, no shutdown)';
+  if (type === 'webview') return 'webview guest render-process-gone (isolated, no shutdown)';
+  if (isRsbNativePopupWebContentsId(id)) return 'native popup render-process-gone (isolated, no shutdown)';
+  if (isResourceUsageWebContentsId(id) || isRemoteDesktopViewer(id) || isDeviceTerminalWindow(id) || isCloudLoginWindow(id)) {
+    return 'resource usage render-process-gone (isolated, no shutdown)';
+  }
+  if (isRsbWindowWebContentsId(id)) return 'right sidebar render-process-gone (isolated, no shutdown)';
+  if (isReviewArtifactConfirmWebContentsId(id)) return 'Review artifact consent render-process-gone (isolated, access denied)';
+}
+
 /**
  * 幂等启动 disposer chain: 第一次调用真的跑, 后续调用复用同一个 Promise。
  * 返回的 Promise 在 sync + async + post-async 三阶段都跑完 (或 async 超时) 后 resolve。
@@ -488,15 +573,19 @@ function notifyFatalShutdown(reason: string): void {
 function beginShutdown(timeoutMs: number, reason: string): Promise<void> {
   if (_disposeStarted) return _disposeStarted;
   _isDisposing = true;
-  // watchdog 必须是 shutdown 的第一个动作 (review P1): log 与 noteShutdownBegin
-  // 都是同步盘 IO (日志文件 / run-marker 的 mkdirSync+writeFileSync), 落在坏盘
-  // 或网络盘上可能无限阻塞 —— 那正是 watchdog 要兜的挂死形态, 不能让布防
-  // 排在它们后面。spawn 本身不做盘写 (win32 的 watchdog 脚本已在启动期由
+  // watchdog 必须是 shutdown 的第一个动作 (review P1): 下方的 noteShutdownBegin
+  // (run-marker 的 mkdirSync+writeFileSync) 与 flushMainLogSync (主日志同步落盘)
+  // 都是同步盘 IO, 落在坏盘或网络盘上可能无限阻塞 —— 那正是 watchdog 要兜的挂死形态,
+  // 不能让布防排在它们后面。spawn 本身不做盘写 (win32 的 watchdog 脚本已在启动期由
   // installQuitHandler 预生成; 布防期只做存在性校验——脚本被外部删除时
   // prepareShutdownWatchdogScript 会清缓存并重建, 启动期写盘失败则直接走缺席标记)。
   armShutdownHardKillWatchdog();
   log.info(`beginShutdown timeoutMs=${timeoutMs} reason=${reason}`);
   noteShutdownBegin(reason);
+  // 同步刷出本 turn 累积的崩溃/退出主日志并切入同步落盘模式：
+  // 1) 排在 armShutdownHardKillWatchdog() 之后，保证坏盘阻塞时 watchdog 已在位；
+  // 2) 排在 notifyFatalShutdown() 之前，保证 crash-immediate 读盘与快速退出前核心日志均已落盘。
+  flushMainLogSync({ enterSyncMode: true });
   // 致命崩溃的观察者派发排在 disposer chain **之前**: 崩溃现场的待补传标记必须在清理链
   // 开始前落盘(清理链可能超时被腰斩,甚至进程可能马上就没了)。回调不进 registry,
   // 不占 timeoutMs 预算(见 onFatalShutdown 的注释)。
@@ -505,11 +594,48 @@ function beginShutdown(timeoutMs: number, reason: string): Promise<void> {
     .then(() => {
       log.info('runQuitDisposers completed');
       noteQuitDisposersCompleted();
+      quitObserver?.completed(reason);
     })
     .catch((err) => {
+      quitObserver?.fault();
       log.error('runQuitDisposers threw', err);
+    })
+    .finally(() => {
+      flushMainLogSync({ enterSyncMode: true });
     });
   return _disposeStarted;
+}
+
+/**
+ * 判断 `child-process-gone` 是否为定时任务前置检查钩子 (`cindy-schedule-hook`)
+ * 按 pre-run-hook 协议以退出码 2 正常跳过本轮。
+ *
+ * Electron 跨平台差异（已对照生产 SLS 日志与 Chromium `GetTerminationStatus` 核实）：
+ * - Windows (`win32`): `GetExitCodeProcess` 返回原始退出码 `2`，Chromium 将其归类为
+ *   `reason='crashed'`（兼容未来改为 `'abnormal-exit'`）, `exitCode=2`。
+ * - POSIX (`darwin` / `linux`): `waitpid` 返回原始 `wstatus = (exitCode << 8)`，
+ *   Chromium 对 `WIFEXITED && WEXITSTATUS != 0` 归类为 `reason='abnormal-exit'`，
+ *   `exitCode=512`（亦兼容未来解码后的 `exitCode=2`，`WIFEXITED` 状态为 256 的倍数，
+ *   不会碰撞；POSIX 下 `reason='crashed'` 仅对应信号崩溃，绝不放行）。
+ */
+export function isPreRunHookProtocolSkip(
+  details: Pick<Electron.Details, 'type' | 'reason' | 'exitCode' | 'name'>,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (details.type !== 'Utility' || details.name !== PRE_RUN_HOOK_UTILITY_SERVICE_NAME) {
+    return false;
+  }
+  if (platform === 'win32') {
+    return (
+      (details.reason === 'crashed' || details.reason === 'abnormal-exit') &&
+      details.exitCode === PRE_RUN_HOOK_SKIP_EXIT_CODE
+    );
+  }
+  return (
+    details.reason === 'abnormal-exit' &&
+    (details.exitCode === PRE_RUN_HOOK_SKIP_EXIT_CODE << 8 ||
+      details.exitCode === PRE_RUN_HOOK_SKIP_EXIT_CODE)
+  );
 }
 
 export function installQuitHandler(timeoutMs = 2000): void {
@@ -549,16 +675,27 @@ export function installQuitHandler(timeoutMs = 2000): void {
   );
 
   // ── Layer 1: graceful quit (before-quit) ────────────────────────────────
-  // preventDefault 阻断默认 quit, 等 disposer chain 跑完再 app.exit(0)。
+  // preventDefault 阻断默认 quit, 等 disposer chain 跑完再退出。
+  // undefined 表示清理尚未由 before-quit 启动。
+  let beforeQuitExitCode: number | undefined;
   app.on('before-quit', (e) => {
-    // arm-first(review P1):本 handler 必然走向退出,而下面第一行 log 就是
-    // 同步盘 IO——日志落在坏盘/网络盘上时会在布防前就挂死,watchdog 形同虚设。
+    // arm-first(review P1):本 handler 必然走向退出,先布防再进入任何同步盘 IO
+    // (beginShutdown 内的 noteShutdownBegin / flushMainLogSync)。
     // 幂等,与 beginShutdown 里的布防互为兜底。
     armShutdownHardKillWatchdog();
     log.info('before-quit received');
-    if (_isDisposing) return;
+    if (_isDisposing) {
+      flushMainLogSync({ enterSyncMode: true });
+      // 再次退出也必须等待已启动的清理链，否则 Electron 可能以默认状态码退出。
+      if (beforeQuitExitCode !== undefined) e.preventDefault();
+      return;
+    }
     e.preventDefault();
-    void beginShutdown(timeoutMs, 'before-quit').finally(() => app.exit(0));
+    beforeQuitExitCode = 0;
+    void beginShutdown(timeoutMs, 'before-quit').finally(() => {
+      flushMainLogSync({ enterSyncMode: true });
+      app.exit(beforeQuitExitCode);
+    });
   });
 
   // ── Layer 2: Unix process signals ───────────────────────────────────────
@@ -570,15 +707,22 @@ export function installQuitHandler(timeoutMs = 2000): void {
   if (process.platform === 'win32') shutdownSignals.push('SIGBREAK');
   for (const sig of shutdownSignals) {
     process.on(sig, () => {
-      // arm-first(review P1):同 before-quit,先布防再碰日志盘 IO。
+      // arm-first(review P1):同 before-quit,先布防再碰同步盘 IO。
       armShutdownHardKillWatchdog();
       log.info(`received ${sig}, gracefully shutting down`);
-      if (_isDisposing) return;
+      if (_isDisposing) {
+        flushMainLogSync({ enterSyncMode: true });
+        return;
+      }
       if (app.isReady()) {
+        flushMainLogSync();
         app.quit();
       } else {
         const code = sig === 'SIGINT' ? 130 : sig === 'SIGTERM' ? 143 : 131;
-        void beginShutdown(timeoutMs, `signal:${sig}`).finally(() => app.exit(code));
+        void beginShutdown(timeoutMs, `signal:${sig}`).finally(() => {
+          flushMainLogSync({ enterSyncMode: true });
+          app.exit(code);
+        });
       }
     });
   }
@@ -587,6 +731,7 @@ export function installQuitHandler(timeoutMs = 2000): void {
     if (!_isDisposing) {
       log.warn(`process exit without lifecycle disposal code=${code}`);
     }
+    flushMainLogSync({ enterSyncMode: true });
   });
 
   // ── Layer 3: main 进程未捕获异常 ────────────────────────────────────────
@@ -616,8 +761,20 @@ export function installQuitHandler(timeoutMs = 2000): void {
     // 瞬时网络两个不退出的分支绝不能布防,否则 20s 后 watchdog 会误杀健康进程。
     armShutdownHardKillWatchdog();
     log.error('uncaughtException — shutting down', err);
-    if (_isDisposing) return;
-    void beginShutdown(timeoutMs, 'uncaughtException').finally(() => app.exit(1));
+    if (_isDisposing) {
+      flushMainLogSync({ enterSyncMode: true });
+      // 保留已启动的清理链和原预算，只更新最终退出结果。
+      if (beforeQuitExitCode === 0) {
+        beforeQuitExitCode = 1;
+        noteUncaughtExceptionDuringQuit();
+        notifyFatalShutdown('uncaughtException');
+      }
+      return;
+    }
+    void beginShutdown(timeoutMs, 'uncaughtException').finally(() => {
+      flushMainLogSync({ enterSyncMode: true });
+      app.exit(1);
+    });
   });
 
   // unhandledRejection: 只记日志、不退出。悬空 Promise 不必然致命, 强退反而
@@ -639,57 +796,33 @@ export function installQuitHandler(timeoutMs = 2000): void {
   // 例外 3:RSB popup 虽然是 `window` 类型,但它是局部网页 surface；崩溃时由
   // native popup manager 回收并让对应 tab 展示恢复态,不能拖垮主窗口。
   // 例外 4:资源用量窗是预热复用的辅助 renderer；Controller 会有限重建，崩溃不影响主界面。
+  // 隐藏传输窗口也有自己的失败清理；其 renderer 崩溃只撤下对应传输，不能关闭 device-link。
   app.on('render-process-gone', (_event, webContents, details) => {
-    if (isGhostSandboxWebContentsId(webContents.id)) {
-      log.warn(
-        `ghost sandbox render-process-gone (isolated, no shutdown): reason=${details.reason} exitCode=${details.exitCode}`,
-      );
-      return;
-    }
-    if (webContents.getType() === 'webview') {
-      log.warn(
-        `webview guest render-process-gone (isolated, no shutdown): reason=${details.reason} exitCode=${details.exitCode}`,
-      );
-      return;
-    }
-    if (isRsbNativePopupWebContentsId(webContents.id)) {
-      log.warn(
-        `native popup render-process-gone (isolated, no shutdown): reason=${details.reason} exitCode=${details.exitCode}`,
-      );
-      return;
-    }
-    if (isResourceUsageWebContentsId(webContents.id) || isRemoteDesktopViewer(webContents.id)) {
-      log.warn(
-        `resource usage render-process-gone (isolated, no shutdown): reason=${details.reason} exitCode=${details.exitCode}`,
-      );
-      return;
-    }
-    if (isRsbWindowWebContentsId(webContents.id)) {
-      log.warn(
-        `right sidebar render-process-gone (isolated, no shutdown): reason=${details.reason} exitCode=${details.exitCode}`,
-      );
-      return;
-    }
-    if (isReviewArtifactConfirmWebContentsId(webContents.id)) {
-      log.warn(
-        `Review artifact consent render-process-gone (isolated, access denied): reason=${details.reason} exitCode=${details.exitCode}`,
-      );
+    const isolated = isolatedRendererDescription(webContents);
+    if (isolated) {
+      log.warn(`${isolated}: reason=${details.reason} exitCode=${details.exitCode}`);
       return;
     }
     // arm-first(review P1):所有可隔离恢复的 renderer 分支在上面已 return,
     // 走到这里必然退出。
     armShutdownHardKillWatchdog();
     log.error(`render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`);
-    if (_isDisposing) return;
-    void beginShutdown(timeoutMs, `render-process-gone:${details.reason}`).finally(() =>
-      app.exit(1),
-    );
+    if (_isDisposing) {
+      flushMainLogSync({ enterSyncMode: true });
+      return;
+    }
+    void beginShutdown(timeoutMs, `render-process-gone:${details.reason}`).finally(() => {
+      flushMainLogSync({ enterSyncMode: true });
+      app.exit(1);
+    });
   });
 
   // ── Layer 5: 其它子进程死亡 (GPU / utility / shared worker …) —— 只记日志 ──
   // GPU 崩溃 Chromium 会自行重启 GPU 进程,utility 崩溃影响面局部,都不值得
   // 整个 app 退出;但此前这些事件完全无日志,「app 卡死/白屏前发生过什么」
-  // 无从追溯 (issue #758)。clean-exit / killed 是正常回收,降级 info。
+  // 无从追溯 (issue #758)。clean-exit / killed 是正常回收,降级 info;
+  // cindy-schedule-hook 按 pre-run-hook 协议以退出码 2 正常跳过本轮同样降级 info。
+  const gpuCrashTracker = createGpuCrashTracker();
   app.on('child-process-gone', (_event, details) => {
     const desc =
       `child-process-gone: type=${details.type} reason=${details.reason} ` +
@@ -698,10 +831,61 @@ export function installQuitHandler(timeoutMs = 2000): void {
       (details.serviceName ? ` serviceName=${details.serviceName}` : '');
     if (details.reason === 'clean-exit' || details.reason === 'killed') {
       log.info(desc);
-    } else {
-      log.error(desc);
+      return;
+    }
+    if (isPreRunHookProtocolSkip(details)) {
+      log.info(`${desc} (expected pre-run hook skip)`);
+      return;
+    }
+    log.error(desc);
+    if (details.type === 'GPU') {
+      // GPU 进程异常退出后触发可见窗口重绘，缓解恢复后留黑块/花屏帧。
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed() && win.isVisible() && !win.webContents.isDestroyed()) {
+          try {
+            win.webContents.invalidate();
+          } catch {
+            /* ignore repaint failure on closing window */
+          }
+        }
+      }
+      const crashStatus = gpuCrashTracker.record(Date.now());
+      if (crashStatus.thresholdReached) {
+        try {
+          const armed = recordGpuCrashLoopFallback({
+            userDataDir: app.getPath('userData'),
+            appVersion: app.getVersion(),
+            crashCount: crashStatus.crashCount,
+          });
+          if (armed) {
+            log.warn(
+              `GPU process crashed ${crashStatus.crashCount} times within window — ` +
+                'armed software-rendering fallback for next restart ' +
+                '(set XDT_DISABLE_HARDWARE_ACCELERATION=0 to bypass)',
+            );
+          }
+        } catch (err) {
+          log.warn('failed to persist GPU crash-loop fallback policy', err);
+        }
+      }
     }
   });
+
+  // ── Layer 6: Windows 结束会话 (关机 / 重启 / 注销) —— 只记退出原因 ──────────
+  // 关机不经 before-quit: Electron 收到 WM_ENDSESSION 后给每个窗口发一次 'session-end',
+  // 处理函数一返回就 TerminateCurrentProcessImmediately(0), 'exit' 钩子也不会跑。此前没人
+  // 监听, run marker 停在 running, 下次启动误报「上次意外退出」(issue #9600)。
+  // 这里只同步把原因写进标记 (先写标记再写日志); 不起 disposer chain —— 进程随即被终止,
+  // 链跑不完。markShutdownBegin 保留首个 reason, 多窗口重复触发无害。
+  if (process.platform === 'win32') {
+    const onSessionEnd = (event: Electron.WindowSessionEndEvent) => {
+      noteExpectedExit(WINDOWS_SESSION_END_REASON);
+      log.info(`session-end received reasons=${event.reasons.join(',')}`);
+      flushMainLogSync({ enterSyncMode: true });
+    };
+    for (const win of BrowserWindow.getAllWindows()) win.on('session-end', onSessionEnd);
+    app.on('browser-window-created', (_event, win) => win.on('session-end', onSessionEnd));
+  }
 
   // 真硬崩 (segfault / kill -9) JS 层无能为力 —— 子进程靠 stdin EOF 检测父进程
   // 死亡然后自死 (Codex Rust app-server 的 lines.next_line() 收 None 退出循环)。

@@ -10,6 +10,7 @@ import {
   type SchedulerToolResult,
 } from "../cindy_schedulerToolRegistry.js";
 import {
+  registerScheduleCreateTool,
   registerScheduleDeleteTool,
   registerScheduleGetTool,
   registerScheduleListRunsTool,
@@ -64,6 +65,7 @@ function setup(
   opts: {
     remote?: boolean;
     listDevices?: () => Promise<SchedulerDevice[]>;
+    getLocalDeviceId?: () => string | null;
   } = {},
 ) {
   const scheduler = {
@@ -114,6 +116,7 @@ function setup(
   const registry = new SchedulerToolRegistry();
   const deps = {
     getScheduler: () => scheduler as unknown as Scheduler,
+    getLocalDeviceId: opts.getLocalDeviceId,
     ...(opts.remote === false ? {} : { remote }),
   };
   registerScheduleListTool(registry, deps);
@@ -138,6 +141,24 @@ function parse(result: SchedulerToolResult): Record<string, any> {
 }
 
 describe("cindy_scheduler cross-device routing", () => {
+  it("returns the selected run and the device that actually passed the plugin host check", async () => {
+    const s = setup();
+    const completed = {
+      id: "ran", status: "success",
+      preRunHookResult: { automationHost: { reason: "HOST_VERIFIED", attemptedDeviceId: "mbp" } },
+    };
+    const skipped = {
+      id: "skipped", status: "skipped",
+      preRunHookResult: { automationHost: { reason: "HOST_MISMATCH", attemptedDeviceId: "mbp" } },
+    };
+    s.invoke.mockResolvedValueOnce({ ok: true, data: [skipped, completed] });
+    const reply = parse(await s.registry.call("schedule_list_runs", { scheduleId: "r1", runId: "ran", device: "mbp" }));
+    expect(reply.groups).toMatchObject([{ deviceId: "mbp", data: [{ ...completed, execution_device_id: "mbp" }] }]);
+    s.invoke.mockResolvedValueOnce({ ok: true, data: [skipped, completed] });
+    const other = parse(await s.registry.call("schedule_list_runs", { scheduleId: "r1", runId: "skipped", device: "mbp" }));
+    expect(other.groups[0].data).toEqual([skipped]);
+  });
+
   it("keeps the local shape by default and states that the result is local only", async () => {
     const s = setup();
     const payload = parse(await s.registry.call("schedule_list", {}));
@@ -200,6 +221,74 @@ describe("cindy_scheduler cross-device routing", () => {
     expect(local.data).toEqual([LOCAL[0]]);
     expect(filterSchedulesByText(REMOTE, "sess-9")).toEqual([REMOTE[1]]);
   });
+
+  it("matches remote schedules for bare targetSessionId while keeping explicit device prefix scoped", async () => {
+    const s = setup();
+    const bare = parse(
+      await s.registry.call("schedule_list", {
+        device: "all",
+        targetSessionId: "sess-9",
+      }),
+    );
+    expect(bare.groups[0].data).toEqual([]);
+    expect(bare.groups[1].data).toEqual([
+      { ...REMOTE[1], targetSessionId: "mbp::sess-9" },
+    ]);
+
+    const scopedMatch = parse(
+      await s.registry.call("schedule_list", {
+        device: "mbp",
+        targetSessionId: "mbp::sess-9",
+      }),
+    );
+    expect(scopedMatch.groups[0].data).toEqual([
+      { ...REMOTE[1], targetSessionId: "mbp::sess-9" },
+    ]);
+
+    const scopedOther = parse(
+      await s.registry.call("schedule_list", {
+        device: "mbp",
+        targetSessionId: "other::sess-9",
+      }),
+    );
+    expect(scopedOther.groups[0].data).toEqual([]);
+  });
+
+  // PR #14276, unit: the schedule_list registry must map the local group
+  // using its device identity. The remote-only fixture missed a bare local
+  // binding and a remote binding with the same session ID.
+  it.each(["local", "self-device"])(
+    "matches qualified local bindings with local group ID %s",
+    async (localGroupId) => {
+      const listDevices = vi.fn(async () => [
+        { ...DEVICES[0], deviceId: localGroupId },
+        DEVICES[1],
+      ]);
+      const s = setup({ listDevices, getLocalDeviceId: () => "self-device" });
+      const localRow = { ...LOCAL[0], targetSessionId: "sess-9" };
+      s.scheduler.list.mockResolvedValue([localRow]);
+      const remoteRow = { ...REMOTE[1], targetSessionId: "mbp::sess-9" };
+
+      const direct = parse(await s.registry.call("schedule_list", {
+        targetSessionId: "self-device::sess-9",
+      }));
+      expect(direct).toMatchObject({ scope: "local", data: [localRow] });
+      expect(listDevices).not.toHaveBeenCalled();
+
+      for (const [targetSessionId, expected] of [
+        ["self-device::sess-9", [[localRow], []]],
+        ["local::sess-9", [[localRow], []]],
+        ["mbp::sess-9", [[], [remoteRow]]],
+        ["sess-9", [[localRow], [remoteRow]]],
+      ] as const) {
+        const result = parse(await s.registry.call("schedule_list", {
+          device: "all",
+          targetSessionId,
+        }));
+        expect(result.groups.map((group: { data: unknown }) => group.data)).toEqual(expected);
+      }
+    },
+  );
 
   it("reads one named computer and reports an unknown one", async () => {
     const s = setup();
@@ -391,13 +480,14 @@ describe("cindy_scheduler cross-device routing", () => {
       device: "mbp",
       name: "renamed",
       intervalMs: null,
+      expireAt: null,
     });
     expect(s.invoke.mock.calls).toEqual([
       ["mbp", "pause", ["r1"]],
       ["mbp", "delete", ["r1"]],
       ["mbp", "resume", ["r1"]],
       ["mbp", "run-now", ["r1"]],
-      ["mbp", "update", ["r1", { name: "renamed", intervalMs: null }]],
+      ["mbp", "update", ["r1", { name: "renamed", intervalMs: null, expireAt: null }]],
     ]);
     for (const method of [
       "pause",
@@ -413,6 +503,17 @@ describe("cindy_scheduler cross-device routing", () => {
     expect(s.scheduler.pause).toHaveBeenCalledWith("l1", undefined);
   });
 
+  // PR #6830, unit: the real MCP entry must retain explicit clearing across JSON;
+  // replacing null with undefined here would silently keep the old remote route.
+  it("forwards model selection clearing as JSON null without changing omitted fields", async () => {
+    const s = setup();
+    const patch = { modelAgentDeviceId: null, modelAgentKind: null, model: null, providerId: null, effort: null, fastMode: false };
+    const result = parse(await s.registry.call("schedule_update", { id: "r1", device: "mbp", ...patch }));
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(JSON.stringify(s.invoke.mock.calls[0]))).toEqual(["mbp", "update", ["r1", patch]]);
+    expect(s.scheduler.updateFromCurrent).not.toHaveBeenCalled();
+  });
+
   it("rejects writes that cannot be expressed on another computer instead of guessing", async () => {
     const s = setup();
     for (const args of [{ id: "r1", device: "all" }]) {
@@ -425,7 +526,7 @@ describe("cindy_scheduler cross-device routing", () => {
     }
     for (const patch of [
       { bindToCurrentSession: true },
-      { model: null },
+      { workingDir: null },
       { cronExpr: "not a cron" },
       // 运行位置 id 相对本机的设备目录,对那台电脑没有意义。
       { agentDeviceId: "studio", model: "claude-opus-5-5" },
@@ -444,10 +545,10 @@ describe("cindy_scheduler cross-device routing", () => {
     expect(s.invoke).not.toHaveBeenCalled();
   });
 
-  it("cannot produce the legacy full-form patch that the remote IPC entry rewrites", async () => {
+  it("rejects the ambiguous legacy full-form patch before remote writes", async () => {
     // 对方电脑的 maker:schedule:update 把「device-link 来源 + 带 manual 与 notify、不带
-    // intervalMs」认作旧版手机的全量表单并清空间隔 / 重写模型选择。本工具的 schema 不收
-    // manual，因此 partial patch 到不了那个形状；若要给本工具加 manual，必须先处理这一点。
+    // intervalMs」认作旧版手机的全量表单并清空间隔 / 重写模型选择。#10791 开放 manual 后
+    // 仍须在发送前明确拒绝这一歧义组合，不能把 partial patch 当旧表单写入。
     const s = setup();
     const result = await s.registry.call("schedule_update", {
       id: "r1",
@@ -458,7 +559,7 @@ describe("cindy_scheduler cross-device routing", () => {
     });
     expect(parse(result)).toMatchObject({
       ok: false,
-      errorCode: "INVALID_ARGS",
+      code: "INVALID_PARAMS",
     });
     await s.registry.call("schedule_update", {
       id: "r1",
@@ -497,4 +598,102 @@ describe("cindy_scheduler cross-device routing", () => {
       });
     }
   });
+});
+
+describe('remote schedule create', () => {
+  function setup() {
+    const scheduler = {
+      create: vi.fn(async () => ({ id: 'local' })),
+    };
+    const invoke = vi.fn(async (_deviceId: string, op: string, args: unknown[]): Promise<SchedulerRemoteResult> => {
+      if (op === 'create') return { ok: true, data: { ...(args[0] as object), id: 'dst', status: 'active' } };
+      return { ok: false, code: 'REMOTE_UNSUPPORTED', message: op };
+    });
+    const registry = new SchedulerToolRegistry();
+    const deps = {
+      getScheduler: () => scheduler as unknown as Scheduler,
+      remote: { listDevices: async () => [], invoke },
+      listModels: vi.fn(async () => ({
+        ok: true as const,
+        pi: [{ id: 'grok-4.6', label: 'Grok 4.6', providers: [{ id: 'xai-2fdb5bc7', name: 'xAI' }], defaultProviderId: 'xai-2fdb5bc7' }],
+      })),
+    };
+    registerScheduleCreateTool(registry, deps);
+    return { registry, invoke, scheduler };
+  }
+
+  it('creates on the named computer and does not touch the local scheduler', async () => {
+    const s = setup();
+    const result = parse(await s.registry.call('schedule_create', {
+      device: 'spark',
+      name: '游戏领域雷达',
+      prompt: '围绕主题搜集动态',
+      cronExpr: '0 9 * * 1-5',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      agentKind: 'pi',
+      model: 'grok-4.6',
+      providerId: 'xai-2fdb5bc7',
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+    }));
+    expect(result.ok).toBe(true);
+    expect(s.invoke).toHaveBeenCalledWith('spark', 'create', [expect.objectContaining({
+      name: '游戏领域雷达',
+      providerId: 'xai-2fdb5bc7',
+    })]);
+    expect(s.scheduler.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects binding the current session when creating remotely', async () => {
+    const s = setup();
+    const result = parse(await s.registry.call('schedule_create', {
+      device: 'spark',
+      bindToCurrentSession: true,
+      name: 'n',
+      prompt: 'p',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      agentKind: 'pi',
+      useWorktree: false,
+      notify: { desktop: true, feishu: false },
+    }));
+    expect(result).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+    expect(s.invoke).not.toHaveBeenCalled();
+  });
+
+  // PR #8470, unit: the host adapter negotiates target capabilities; the MCP
+  // must forward non-secret configuration instead of rejecting every remote target.
+  it('forwards event-only webhook creation without touching the local scheduler', async () => {
+    const s = setup();
+    const result = parse(await s.registry.call('schedule_create', {
+      device: 'spark', name: 'n', prompt: 'p', cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai', recurring: true, manual: true, agentKind: 'pi', useWorktree: false,
+      notify: { desktop: true, feishu: false }, webhookTrigger: { events: ['issues.opened'] },
+    }));
+    expect(result.ok).toBe(true);
+    expect(s.invoke).toHaveBeenCalledWith('spark', 'create', [expect.objectContaining({ manual: true, webhookTrigger: { events: ['issues.opened'] } })]);
+    expect(s.scheduler.create).not.toHaveBeenCalled();
+  });
+});
+
+// #10791, unit: manual must survive the actual registry/JSON route as a partial
+// write; omitted interval/model fields must not be synthesized or read then copied.
+it.each([true, false])('forwards remote manual=%s without changing omitted fields', async (manual) => {
+  const s = setup();
+  const result = parse(await s.registry.call('schedule_update', { id: 'r1', device: 'mbp', manual }));
+  expect(result.ok).toBe(true);
+  expect(JSON.parse(JSON.stringify(s.invoke.mock.calls))).toEqual([
+    ['mbp', 'update', ['r1', { manual }]],
+  ]);
+  expect(s.scheduler.updateFromCurrent).not.toHaveBeenCalled();
+});
+
+it.each([{ events: ['issues.opened'] }, null])('forwards remote webhook update/clear through the target host: %j', async (webhookTrigger) => {
+  const s = setup();
+  const result = parse(await s.registry.call('schedule_update', { id: 'r1', device: 'mbp', webhookTrigger }));
+  expect(result.ok).toBe(true);
+  expect(s.invoke).toHaveBeenCalledWith('mbp', 'update', ['r1', { webhookTrigger }]);
+  expect(s.scheduler.updateFromCurrent).not.toHaveBeenCalled();
 });

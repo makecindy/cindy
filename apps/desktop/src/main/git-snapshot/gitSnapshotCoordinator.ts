@@ -5,17 +5,36 @@
  * can be tested without Electron, maker, or a real Git repository.
  */
 
-import type { AgentKind } from '@cindy/maker-core';
-import { OperationBudget, operationCheckpoint, operationWait } from '../utils/operationBudget';
+import path from 'node:path';
 
-import { createAfterEditLabel } from './gitSnapshotLabeler';
+import type { AgentKind } from '@cindy/maker-core';
+import {
+  OperationBudget,
+  operationCheckpoint,
+  operationWait,
+  SnapshotDispatchIntentDeadlineError,
+  SnapshotOperationDeadlineError,
+} from '../utils/operationBudget';
+import { GitExecError } from '../worktree/gitExec';
+
+import { deterministicLabel } from './gitSnapshotLabeler';
 import { enqueueGitRepoWrite } from './gitRepoWriteQueue';
+import { SnapshotCaptureBudgetExceededError } from './snapshotFileFilter';
 import type {
   CreateShadowMarkerInput,
   CreateShadowSavepointInput,
   ShadowSavepointResult,
   SkippedFileFingerprint,
 } from './gitSnapshotService';
+
+// Automatic captures sit on the send path. Bound the changed/untracked work
+// before staging; a failed capture uses the existing rewind-gap semantics.
+// This is not a repository-size limit and does not apply to manual snapshots.
+const AUTO_CAPTURE_BUDGET = {
+  maxFiles: 10_000,
+  maxTotalBytes: 256 * 1024 * 1024,
+  timeoutMs: 5_000,
+};
 
 interface CoordinatorLogger {
   info: (msg: string, meta?: Record<string, unknown>) => void;
@@ -52,12 +71,10 @@ export interface GitSnapshotCoordinatorDeps {
     context: GitSnapshotSessionContext,
     opts: { autoSnapshotEnabled: boolean; autoInitProjectGit?: boolean },
   ) => Promise<{ repoRoot?: string | null } | null>;
-  /** Session lookup used for workingDir detection and label-agent routing. */
+  /** Session lookup used for workingDir detection and rewind-chain capability. */
   getSessionContext: (sessionId: string) => Promise<GitSnapshotSessionContext | null>;
   /** Optional message anchor attached to the savepoint trailer metadata. */
   resolveAnchor?: (sessionId: string) => Promise<string | undefined>;
-  /** Optional last user prompt, used only as label context. */
-  getLastUserPrompt?: (sessionId: string) => Promise<string | undefined>;
   /** Shadow savepoint kernel dependency, injected for tests. */
   createShadowSavepoint: (
     repoPath: string,
@@ -68,14 +85,11 @@ export interface GitSnapshotCoordinatorDeps {
     repoPath: string,
     input: CreateShadowMarkerInput,
   ) => Promise<string | null>;
-  /** Out-of-band label generation dependency. */
-  oneShot: (agentKind: AgentKind, prompt: string) => Promise<string>;
   logger: CoordinatorLogger;
 }
 
 interface ResolvedSnapshotSession {
   repoRoot: string;
-  agentKind: AgentKind;
   /** 文件回退走保存点链(Codex / Pi，以及另一台电脑上运行的 Claude Code)。 */
   savepointRewind: boolean;
 }
@@ -91,6 +105,8 @@ interface TurnStartState {
 
 interface TurnStartRecord extends Partial<TurnStartState> {
   operation: OperationBudget;
+  /** Baseline failure is fenced before dispatch, including turns later aborted. */
+  rewindGapRecorded?: boolean;
   autoSnapshotEnabled: boolean;
   autoInitProjectGit: boolean;
   promise: Promise<void>;
@@ -109,11 +125,39 @@ interface TurnStartRecord extends Partial<TurnStartState> {
 
 export interface TurnStartMetadata {
   anchor?: string;
-  userPrompt?: string;
   attemptId?: string;
 }
 
 const TURN_SNAPSHOT_BUDGET_MS = 8_000;
+/**
+ * Per-repository exponential backoff after automatic snapshot timeouts so huge
+ * repositories do not stall every turn on a doomed 5s `git status`.
+ */
+const TIMEOUT_BACKOFF_BASE_MS = 60_000;
+const TIMEOUT_BACKOFF_MAX_MS = 10 * 60_000;
+const MAX_TIMEOUT_BACKOFF_REPOS = 256;
+
+interface RepoTimeoutBackoff {
+  consecutiveTimeouts: number;
+  untilMs: number;
+}
+
+function normalizeRepoBackoffKey(repoRoot: string): string {
+  const resolved = path.resolve(repoRoot);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isSnapshotTimeoutError(err: unknown): boolean {
+  if (err instanceof GitExecError && err.timedOut) return true;
+  if (err instanceof SnapshotCaptureBudgetExceededError && err.reason === 'deadline') return true;
+  if (
+    err instanceof SnapshotOperationDeadlineError &&
+    !(err instanceof SnapshotDispatchIntentDeadlineError)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export class GitSnapshotCoordinator {
   private readonly sessionCache = new Map<string, ResolvedSnapshotSession>();
@@ -121,6 +165,7 @@ export class GitSnapshotCoordinator {
   /** In-flight turn records per repo root, for same-repo concurrency checks. */
   private readonly activeTurnRecordsByRepo = new Map<string, Set<TurnStartRecord>>();
   private readonly operations = new Map<string, Set<OperationBudget>>();
+  private readonly repoTimeoutBackoff = new Map<string, RepoTimeoutBackoff>();
 
   constructor(private readonly deps: GitSnapshotCoordinatorDeps) {}
 
@@ -155,6 +200,11 @@ export class GitSnapshotCoordinator {
       const index = queue?.indexOf(record) ?? -1;
       if (index >= 0) queue!.splice(index, 1);
       if (queue?.length === 0) this.turnStartQueues.delete(sessionId);
+      if (error instanceof SnapshotOperationDeadlineError) {
+        // This rejection is before intent confirmation. Keep the local deadline
+        // type for the scheduler's existing guarded retry, and identify it in history.
+        throw new SnapshotDispatchIntentDeadlineError(error);
+      }
       throw error;
     }
   }
@@ -187,13 +237,41 @@ export class GitSnapshotCoordinator {
       await enqueueGitRepoWrite(resolved.repoRoot, async () => {
         const metadata = await operationWait(metadataPromise);
         record.metadata = metadata;
-        const turnStart = await operationWait(this.createTurnStartSavepoint(
-          sessionId,
-          resolved.repoRoot,
-          metadata,
-        ));
-        record.turnStartCommit = turnStart.commit;
-        record.turnStartSkippedFingerprints = turnStart.skippedFingerprints;
+        try {
+          const backoff = this.getActiveTimeoutBackoff(resolved.repoRoot);
+          if (backoff) {
+            this.deps.logger.debug('[git-snapshot] repo in timeout backoff, skip turn-start baseline', {
+              sessionId,
+              repoRoot: resolved.repoRoot,
+              consecutiveTimeouts: backoff.consecutiveTimeouts,
+              retryAfterMs: Math.max(0, backoff.untilMs - Date.now()),
+            });
+          } else {
+            const turnStart = await operationWait(this.createTurnStartSavepoint(
+              sessionId,
+              resolved.repoRoot,
+              metadata,
+            ));
+            this.clearTimeoutBackoff(resolved.repoRoot);
+            record.turnStartCommit = turnStart.commit;
+            record.turnStartSkippedFingerprints = turnStart.skippedFingerprints;
+          }
+        } catch (err) {
+          if (isSnapshotTimeoutError(err)) {
+            this.recordTimeoutBackoff(resolved.repoRoot, sessionId);
+          }
+          throw err;
+        } finally {
+          // Budget failures must fence rewind before the agent can edit files.
+          // Waiting until onTurnEnd misses turns that are stopped or fail.
+          if (!record.turnStartCommit && resolved.savepointRewind) {
+            record.rewindGapRecorded = await this.createRewindBlockedMarker(
+              sessionId, resolved.repoRoot,
+              'File rewind gap: turn-start baseline unavailable',
+              '[git-snapshot] rewind gap marker created', metadata,
+            );
+          }
+        }
       });
       record.metadata ??= await operationWait(metadataPromise);
     } catch (err) {
@@ -294,7 +372,6 @@ export class GitSnapshotCoordinator {
 
     const resolved = {
       repoRoot,
-      agentKind: ctx.agentKind,
       savepointRewind: ctx.agentKind === 'codex' || ctx.agentKind === 'pi' || ctx.savepointRewind === true,
     };
     operationCheckpoint();
@@ -304,7 +381,7 @@ export class GitSnapshotCoordinator {
 
   private async snapshotAfterEdit(
     sessionId: string,
-    { repoRoot, agentKind, savepointRewind }: ResolvedSnapshotSession,
+    { repoRoot, savepointRewind }: ResolvedSnapshotSession,
     turnStart: TurnStartRecord | undefined,
   ): Promise<void> {
     const baseline =
@@ -317,7 +394,7 @@ export class GitSnapshotCoordinator {
       // Without a baseline this turn's delta is unrecoverable; append a gap
       // marker so the file-rewind planner truncates ranges that cross it.
       // Only codex/pi consume the savepoint chain for file rewind.
-      if (savepointRewind) {
+      if (savepointRewind && !turnStart?.rewindGapRecorded) {
         await this.createRewindBlockedMarker(
           sessionId,
           repoRoot,
@@ -358,11 +435,8 @@ export class GitSnapshotCoordinator {
     try {
       result = await operationWait(this.deps.createShadowSavepoint(repoRoot, {
         sessionId,
-        label: (diff) =>
-          createAfterEditLabel(
-            { diff, userPrompt: metadata.userPrompt },
-            { oneShot: (prompt) => this.deps.oneShot(agentKind, prompt) },
-          ),
+        captureBudget: AUTO_CAPTURE_BUDGET,
+        label: (diff) => deterministicLabel(diff.diffStat),
         meta: {
           kind: 'after-edit',
           baselineCommit: baseline,
@@ -373,7 +447,11 @@ export class GitSnapshotCoordinator {
         recordUnchanged: true,
         baselineSkippedFingerprints: turnStart?.turnStartSkippedFingerprints ?? [],
       }));
+      this.clearTimeoutBackoff(repoRoot);
     } catch (err) {
+      if (isSnapshotTimeoutError(err)) {
+        this.recordTimeoutBackoff(repoRoot, sessionId);
+      }
       this.deps.logger.warn('[git-snapshot] after-edit savepoint failed', {
         sessionId,
         repoRoot,
@@ -459,11 +537,11 @@ export class GitSnapshotCoordinator {
     repoRoot: string,
     metadata: TurnStartMetadata,
   ): Promise<{ commit: string | undefined; skippedFingerprints: SkippedFileFingerprint[] }> {
-    // Always created, dirty or clean, so every turn has a uniform restore
-    // baseline; an unchanged tree costs almost nothing thanks to object reuse.
+    // Attempt a baseline even for a clean worktree; a fresh index still hashes dirty files.
     operationCheckpoint();
     const result = await operationWait(this.deps.createShadowSavepoint(repoRoot, {
       sessionId,
+      captureBudget: AUTO_CAPTURE_BUDGET,
       label: '本轮开始时的工作区基线',
       meta: {
         kind: 'turn-start',
@@ -490,14 +568,8 @@ export class GitSnapshotCoordinator {
   }
 
   private async resolveTurnStartMetadata(sessionId: string): Promise<TurnStartMetadata> {
-    const [anchor, userPrompt] = await Promise.all([
-      this.resolveOptional(sessionId, 'resolveAnchor', this.deps.resolveAnchor),
-      this.resolveOptional(sessionId, 'getLastUserPrompt', this.deps.getLastUserPrompt),
-    ]);
-    return {
-      ...(anchor ? { anchor } : {}),
-      ...(userPrompt ? { userPrompt } : {}),
-    };
+    const anchor = await this.resolveOptional(sessionId, 'resolveAnchor', this.deps.resolveAnchor);
+    return anchor ? { anchor } : {};
   }
 
   private async resolveOptional<T>(
@@ -525,7 +597,7 @@ export class GitSnapshotCoordinator {
     label: string,
     logMessage: string,
     metadata: TurnStartMetadata,
-  ): Promise<void> {
+  ): Promise<boolean> {
     operationCheckpoint();
     const commit = await operationWait(this.deps.createShadowMarker(repoRoot, {
       sessionId,
@@ -538,7 +610,7 @@ export class GitSnapshotCoordinator {
     if (!commit) {
       // Marker tree could not be built (git fully unavailable); the failure
       // is logged by the kernel and the outer swallow keeps the turn alive.
-      return;
+      return false;
     }
     this.deps.logger.info(logMessage, {
       sessionId,
@@ -546,6 +618,7 @@ export class GitSnapshotCoordinator {
       commit: commit.slice(0, 8),
       ...(metadata.anchor ? { anchor: metadata.anchor } : {}),
     });
+    return true;
   }
 
   private pushTurnStartRecord(sessionId: string, record: TurnStartRecord): void {
@@ -621,5 +694,41 @@ export class GitSnapshotCoordinator {
     if (peers.size === 0) {
       this.activeTurnRecordsByRepo.delete(repoRoot);
     }
+  }
+
+  private getActiveTimeoutBackoff(repoRoot: string): RepoTimeoutBackoff | null {
+    const entry = this.repoTimeoutBackoff.get(normalizeRepoBackoffKey(repoRoot));
+    if (!entry) return null;
+    return Date.now() < entry.untilMs ? entry : null;
+  }
+
+  private recordTimeoutBackoff(repoRoot: string, sessionId: string): void {
+    const key = normalizeRepoBackoffKey(repoRoot);
+    const prev = this.repoTimeoutBackoff.get(key);
+    const consecutiveTimeouts = (prev?.consecutiveTimeouts ?? 0) + 1;
+    const backoffMs = Math.min(
+      TIMEOUT_BACKOFF_MAX_MS,
+      TIMEOUT_BACKOFF_BASE_MS * 2 ** Math.min(consecutiveTimeouts - 1, 10),
+    );
+    if (prev) this.repoTimeoutBackoff.delete(key);
+    while (this.repoTimeoutBackoff.size >= MAX_TIMEOUT_BACKOFF_REPOS) {
+      const oldestKey = this.repoTimeoutBackoff.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.repoTimeoutBackoff.delete(oldestKey);
+    }
+    this.repoTimeoutBackoff.set(key, {
+      consecutiveTimeouts,
+      untilMs: Date.now() + backoffMs,
+    });
+    this.deps.logger.warn('[git-snapshot] snapshot timed out; entering repo timeout backoff', {
+      sessionId,
+      repoRoot,
+      consecutiveTimeouts,
+      backoffMs,
+    });
+  }
+
+  private clearTimeoutBackoff(repoRoot: string): void {
+    this.repoTimeoutBackoff.delete(normalizeRepoBackoffKey(repoRoot));
   }
 }

@@ -5,10 +5,16 @@
  * deps 注入内存实现验证调用序列、期望值传递、归属表生命周期与失败重试语义。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
 
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }),
 }));
+
+vi.mock('../../localDb/client/current.js', () => {
+  const owner = { userId: 'title-test' };
+  return { getCurrentDbClientSnapshot: () => owner };
+});
 
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getOverwritableAutoTitle: vi.fn(async () => ({
@@ -60,6 +66,15 @@ function persistCalls(deps: SessionAutoTitleDeps): Array<[string, string | undef
 }
 
 describe('runSessionAutoTitle — 用户写了字', () => {
+  // unit: plugin context should inform the generated title without flashing
+  // capture headers in the immediate sidebar placeholder.
+  it('uses the visible instruction as placeholder while naming from the full separate context', async () => {
+    const deps = makeDeps();
+    const text = 'Look here\n\nWindow details: login request failed';
+    await runSessionAutoTitle({ sessionId: 's1', text, placeholderText: 'Look here', agentKind: 'codex' }, deps);
+    expect(persistCalls(deps)[0]).toEqual(['Look here', 'New Maker']);
+    expect(deps.generateTitle).toHaveBeenCalledWith(text, 'codex', 's1');
+  });
   it('先写原话占位,再用智能标题覆盖占位(期望值 = 占位串)', async () => {
     const deps = makeDeps();
 
@@ -219,7 +234,7 @@ describe('runSessionAutoTitle — 用户一个字没写(合成描述)', () => {
     const deps = makeDeps({
       // 模型返回前用户按下了保存(标题与占位一模一样)。
       generateTitle: vi.fn(async () => {
-        notify?.('s1');
+        notify?.('s1', getCurrentDbClientSnapshot());
         return '登录失败排查';
       }),
     });
@@ -263,7 +278,7 @@ describe('runSessionAutoTitle — 用户一个字没写(合成描述)', () => {
   it('用户改过名的会话:后续消息一律不再起名', async () => {
     const { setOnUserSessionTitleWritten } = await import('../../localDb/ipc/sessions.js');
     registerSessionAutoTitleHooks();
-    vi.mocked(setOnUserSessionTitleWritten).mock.calls.at(-1)?.[0]?.('s1');
+    vi.mocked(setOnUserSessionTitleWritten).mock.calls.at(-1)?.[0]?.('s1', getCurrentDbClientSnapshot());
 
     const deps = makeDeps();
     const result = await runSessionAutoTitle(

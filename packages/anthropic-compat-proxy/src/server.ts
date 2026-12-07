@@ -14,11 +14,16 @@
  */
 
 import { installResponseGuard } from './response-guard.js';
-import { collectRecoverableBody } from './oversized-attachments.js';
-import { createHash } from 'node:crypto';
+import { collectRecoverableBody, reserveAttachmentTransferDisk } from './oversized-attachments.js';
+import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, withParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
+import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { Socket, TcpSocketConnectOpts } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
 import { PassThrough, Readable, Transform } from 'node:stream';
 import { URL } from 'node:url';
 import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } from 'node:zlib';
@@ -47,6 +52,8 @@ import {
 import type {
   ForwardLifecycleObserver,
   ForwardLifecycleFailure,
+  InboundAdmissionCtx,
+  InboundRejection,
   LocalRequestHandler,
   ProxyHandle,
   ProxyLogger,
@@ -130,6 +137,7 @@ const DEBUG_REQUEST_DUMP_MAX_BYTES = 64 * 1024;
 // 错误响应 (status >= 400) body 的 dump 上限。错误响应通常只是一个 JSON error 对象
 // (~几百字节),给 16KB 已经非常宽裕,超出按相同截断策略尾部追加 "... (truncated, total N bytes)"。
 const ERROR_RESPONSE_DUMP_MAX_BYTES = 16 * 1024;
+const RECOVERY_ERROR_BODY_LIMIT_BYTES = 64 * 1024;
 /**
  * 流式响应的终态事件:Responses `response.completed|failed|incomplete`、Anthropic
  * `message_stop`、Chat Completions `data: [DONE]`。见 forward() 里 client close 的收口。
@@ -320,6 +328,11 @@ function formatUpstreamBase(t: UpstreamTarget): string {
   );
 }
 
+/** 只含协议、主机与非默认端口;不含 basePath / query(可能带密钥),用于失败日志。 */
+function formatUpstreamOrigin(t: UpstreamTarget): string {
+  return `${t.protocol}//${formatHostHeader(t.hostname, t.port, t.protocol)}`;
+}
+
 function isRetryableListenError(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('code' in error)) return false;
   const code = (error as NodeJS.ErrnoException).code;
@@ -427,6 +440,19 @@ function respondRoutingFailure(
     return;
   }
   res.destroy(err instanceof Error ? err : new Error(String(err)));
+}
+
+/** Runs the optional inbound admission check; a throwing check rejects. */
+function admitInbound(
+  check: ProxyOptions['authorizeInbound'],
+  ctx: InboundAdmissionCtx,
+): InboundRejection | null {
+  if (!check) return null;
+  try {
+    return check(ctx);
+  } catch {
+    return { status: 401, code: 'inbound_admission_failed', message: 'The request could not be admitted.' };
+  }
 }
 
 /**
@@ -615,16 +641,29 @@ function collectRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buf
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
-    const onEnd = () => resolve(Buffer.concat(chunks));
-    const onError = (e: Error) => reject(e);
+    const detach = () => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+    };
+    const onEnd = () => {
+      detach();
+      const body = Buffer.concat(chunks, total);
+      chunks.length = 0;
+      resolve(body);
+    };
+    const onError = (e: Error) => {
+      detach();
+      chunks.length = 0;
+      reject(e);
+    };
     const onData = (chunk: Buffer) => {
       total += chunk.length;
       if (total > maxBytes) {
         // 三个监听器一起摘干净 —— 调用方随后 resume drain 剩余 body,end/error
         // 留着虽因 Promise 已 settled 只是 no-op,但没必要挂到 GC。
-        req.off('data', onData);
-        req.off('end', onEnd);
-        req.off('error', onError);
+        detach();
+        chunks.length = 0;
         req.pause();
         const err = new Error('REQUEST_TOO_LARGE') as Error & { receivedBytes?: number };
         err.receivedBytes = total;
@@ -677,7 +716,8 @@ function respondRequestTooLarge(opts: {
   /** Content-Length 预检命中时的声明字节数;流式守卫命中时为 null。 */
   declaredBytes: number | null;
   receivedBytes: number;
-  reason?: 'request_body_too_large' | 'attachment_recovery_storage_exhausted';
+  reason?: 'request_body_too_large' | 'attachment_recovery_storage_exhausted'
+    | 'attachment_recovery_unavailable' | 'recovered_body_too_large';
 }): void {
   const { req, res, logger } = opts;
   const storageExhausted = opts.reason === 'attachment_recovery_storage_exhausted';
@@ -886,15 +926,15 @@ function dumpBody(buf: Buffer, maxBytes: number): string {
  * 任何失败(未知编码 / 截断的压缩流 / 非法数据)都返回**原始 buffer 引用**, 调用方据此
  * 判断"是否成功解压"(decoded !== buf 即成功), 失败时日志退回原样, 不抛错、不影响主流程。
  */
-function decodeBodyForLog(buf: Buffer, contentEncoding: string | undefined): Buffer {
+function decodeBodyForLog(buf: Buffer, contentEncoding: string | undefined, maxOutputLength?: number): Buffer {
   if (!contentEncoding || buf.length === 0) return buf;
   const enc = contentEncoding.toLowerCase().trim();
   try {
-    if (enc === 'gzip' || enc === 'x-gzip') return gunzipSync(buf);
-    if (enc === 'br') return brotliDecompressSync(buf);
+    if (enc === 'gzip' || enc === 'x-gzip') return gunzipSync(buf, { maxOutputLength });
+    if (enc === 'br') return brotliDecompressSync(buf, { maxOutputLength });
     if (enc === 'deflate') {
       // deflate 有两种封装: zlib 头(inflateSync)和裸 deflate(inflateRawSync), 依次尝试。
-      try { return inflateSync(buf); } catch { return inflateRawSync(buf); }
+      try { return inflateSync(buf, { maxOutputLength }); } catch { return inflateRawSync(buf, { maxOutputLength }); }
     }
   } catch {
     // 截断的压缩流 / 非法数据 → 回退原始字节(日志里仍是乱码但不崩)
@@ -959,7 +999,9 @@ function forward(
   beforeRetry?: () => Promise<boolean>,
   // Optional request-local operational observer. It never receives raw request/response data.
   forwardLifecycle?: ForwardLifecycleObserver | null,
-  recoverUpstreamOversized?: (body: Buffer, signal: AbortSignal) => Promise<Buffer>,
+  recoverUpstreamOversized?: (body: Buffer, signal: AbortSignal, error: () => RequestSizeError) => Promise<Buffer | null>,
+  recoverRequestSize?: (body: Buffer, error: ReturnType<typeof classifyRequestSizeError>, signal: AbortSignal, ctx?: RequestTransformCtx) => Promise<Buffer | null>,
+  requestContext?: RequestTransformCtx,
 ): void {
   // Diagnostics are a strict side channel: callback failures must never change forwarding.
   const notifyForwardLifecycle = (notify: () => void): void => {
@@ -993,10 +1035,38 @@ function forward(
   const queryIndex = routedPath.indexOf('?');
   const routedPathname = queryIndex === -1 ? routedPath : routedPath.slice(0, queryIndex);
   const routedQuery = queryIndex === -1 ? '' : routedPath.slice(queryIndex + 1);
+  // #12233: 与连接探测 joinAnthropicMessagesUrl 同一把尺子——有效请求路径以 /v1/ 开头
+  // (或就是 /v1)时,剥掉上游 basePath 末尾重叠的一段 /v1。自定义供应商的 Messages 地址
+  // 常存成 …/v1(Pi/Codex 通道需要带 /v1),Claude Code CLI 又自己补 /v1/messages,直接
+  // 相加会拼出 /v1/v1/messages,上游空 404 还被误报成「模型不存在」;探测能过、会话挂,
+  // 就是两条路径规则不一致。网关前缀只消除重叠的一段(/proxy/v1 → /proxy/v1/messages);
+  // 显式 requestPath(pathOverride)仍优先——剥与不剥由它自己的前缀决定,不另设规则。
+  const upstreamBasePath =
+    routedPathname === '/v1' || routedPathname.startsWith('/v1/')
+      ? actualTarget.basePath.replace(/\/v1$/, '')
+      : actualTarget.basePath;
   const upstreamPathname =
-    `${actualTarget.basePath}${routedPathname.startsWith('/') ? routedPathname : '/' + routedPathname}`;
+    `${upstreamBasePath}${routedPathname.startsWith('/') ? routedPathname : '/' + routedPathname}`;
   const upstreamQuery = [actualTarget.baseQuery, routedQuery].filter(Boolean).join('&');
   const upstreamPath = upstreamQuery ? `${upstreamPathname}?${upstreamQuery}` : upstreamPathname;
+
+  const bodyBytes = body.length;
+  // Hold the outbound body and retry callbacks in mutable slots so they can be
+  // dropped as soon as upstream commits a non-retryable response, rather than
+  // staying pinned in V8 closures for the entire 30-180s response stream.
+  let pendingBody: Buffer | undefined = body;
+  let activeRecoverOversized = recoverUpstreamOversized;
+  let activeRecoverSize = recoverRequestSize;
+  let activeBeforeRetry = beforeRetry;
+  const releaseRetryClosures = (): void => {
+    activeRecoverOversized = undefined;
+    activeRecoverSize = undefined;
+    activeBeforeRetry = undefined;
+  };
+  const releasePendingBody = (): void => {
+    pendingBody = undefined;
+    releaseRetryClosures();
+  };
 
   // http.request 会把 options 原样透传给 agent.createConnection → net.connect,
   // 所以 socket 级 connect 选项运行时有效;但 @types/node 的 RequestOptions 没收录
@@ -1009,7 +1079,7 @@ function forward(
     headers: {
       ...actualHeaders,
       host: actualTarget.hostname,
-      'content-length': String(body.length),
+      'content-length': String(bodyBytes),
     },
     timeout: UPSTREAM_SOCKET_TIMEOUT_MS,
     autoSelectFamilyAttemptTimeout: UPSTREAM_CONNECT_ATTEMPT_TIMEOUT_MS,
@@ -1037,6 +1107,7 @@ function forward(
     }
   }
   const upstreamReq = reqFn(upstreamOptions);
+  const upstreamStartedAt = Date.now();
   if (forwardLifecycle?.onStart) {
     notifyForwardLifecycle(() => forwardLifecycle.onStart?.());
   }
@@ -1110,13 +1181,18 @@ function forward(
   clientRes.on('close', () => {
     // 透明重试的上一笔 forward 也保留着 close listener;它的上游已经 end,
     // 后一笔若因上游故障 destroy clientRes,不能被旧 listener 误报成客户端断开。
-    if (proxyDestroyedClient || upstreamResponseTerminal === 'end' || clientRes.writableEnded) return;
+    if (proxyDestroyedClient || upstreamResponseTerminal === 'end' || clientRes.writableEnded) {
+      releasePendingBody();
+      return;
+    }
     if (completeAfterTerminalSseEvent?.()) {
       // 生成已经结束,不存在计费泄漏;仍释放上游 socket,不让它悬挂到 body 自然结束。
+      releasePendingBody();
       upstreamReq.destroy();
       return;
     }
     clientAborted = true;
+    releasePendingBody();
     if (upstreamResponseTerminal === null) upstreamResponseTerminal = 'client-aborted';
     if (forwardLifecycle?.onFailure) {
       notifyForwardLifecycle(() => forwardLifecycle.onFailure?.('client-aborted'));
@@ -1129,7 +1205,7 @@ function forward(
     upstreamReq.destroy(new Error('client aborted before response completed'));
   });
 
-  upstreamReq.on('response', (upstreamRes) => {
+  const handleUpstreamResponse = (upstreamRes: IncomingMessage, skipRecovery = false): void => {
     // 请求已经因客户端断开或另一条 upstream error 路径收口时,不要再向同一个
     // ServerResponse 写 header/pipe;恢复上游读取以释放 socket。
     if (clientAborted || upstreamFailureHandled || clientRes.destroyed || upstreamResponseTerminal === 'client-aborted') {
@@ -1145,24 +1221,89 @@ function forward(
     }
     const status = upstreamRes.statusCode ?? 502;
 
-    // ── 上游 400/422 的透明重试 ──────────────────────────────────────────────
-    // 只对启用恢复规则的客户端错误(400/422)缓冲判定:
-    // 先把(很小的) 错误体完整缓冲下来, 在 'end' 找第一条 match 命中且 strip 出东西的规则,
-    // 剥字段重发最多一次, 对客户端透明；重试后只分类不可恢复的错误，不再重发。
-    // xAI 对不可反序列化 / 解不开的 encrypted_content 可能回 422 invalid-argument, 不能只认 400。
-    // 2xx 流式响应 / 其它 4xx5xx / 无适用规则走下面原有的 writeHead + pipe, 零额外延迟。
-    const activeRules = (status === 400 || status === 422)
-      ? recoveryRules.filter((r) => r.enabled() && (canRetry || r.unrecoverableCode))
-      : [];
-    const recover413 = status === 413 && canRetry && recoverUpstreamOversized;
-    if (activeRules.length > 0 || recover413) {
+    const candidateRules = skipRecovery ? [] : recoveryRules.filter((rule) =>
+      (rule.statusCodes?.includes(status) ?? (status === 400 || status === 422)) &&
+      rule.enabled() && (canRetry || rule.unrecoverableCode),
+    );
+    const boundedErrorBody = status === 404 || recoveryRules.some(
+      (rule) => rule.boundedErrorBody && rule.statusCodes?.includes(status),
+    );
+    const recoveryBodyLimit = boundedErrorBody ? RECOVERY_ERROR_BODY_LIMIT_BYTES : Infinity;
+    const contentLength = Number(upstreamRes.headers['content-length']);
+    const activeRules = contentLength > recoveryBodyLimit ? [] : candidateRules;
+    const recover413 = status === 413 && canRetry && activeRecoverOversized;
+    const recoverSize400 = status === 400 && canRetry && activeRecoverSize;
+    if (recover413) {
+      const currentBody = pendingBody ?? Buffer.alloc(0);
+      const recoverOversizedFn = recover413;
+      const beforeRetryFn = activeBeforeRetry;
+      // A 413 is final at the HTTP status line. Start recovery immediately instead of waiting
+      // for a gateway body that may never finish (ALB commonly follows it with a 400/FIN).
+      const recoveryAbort = new AbortController();
+      const abortRecovery = (): void => recoveryAbort.abort();
+      clientRes.once('close', abortRecovery);
+      const early413Chunks: Buffer[] = [];
+      upstreamRes.on('data', (chunk: Buffer) => early413Chunks.push(chunk));
+      upstreamRes.once('error', () => undefined);
+      upstreamRes.resume();
+      // Let the already-arrived status body drain for compatibility, then close the old
+      // upload connection so a late ALB 400/FIN cannot keep it alive.
+      setImmediate(() => upstreamReq.destroy());
+      void (async () => {
+        let recovered: Buffer | null | undefined;
+        try { recovered = await recoverOversizedFn(currentBody, recoveryAbort.signal, () => {
+          const error = classifyRequestSizeError(decodeBodyForLog(Buffer.concat(early413Chunks), String(upstreamRes.headers['content-encoding'] ?? '')).toString('utf8'));
+          return error.kind === 'other' ? { kind: 'request-too-large' } : error;
+        }); }
+        catch { recovered = undefined; }
+        finally { clientRes.off('close', abortRecovery); }
+        if (clientRes.destroyed || clientRes.writableEnded) { releasePendingBody(); return; }
+        if (recovered && !recovered.equals(currentBody)) {
+          try {
+            if (beforeRetryFn && !(await beforeRetryFn())) { releasePendingBody(); return; }
+          } catch {
+            recovered = undefined;
+          }
+          if (!recovered || clientRes.destroyed || clientRes.writableEnded) { releasePendingBody(); return; }
+          logger.info?.('upstream 413 attachment recovery retry', {
+            reqId, originalBytes: currentBody.length, recoveredBytes: recovered.length,
+          });
+          releasePendingBody();
+          forward(
+            target, method, path, headers, recovered, clientRes, logger,
+            recoveryRules, reqId, false, overrideTarget, headerOverride,
+            headerDelete, responseObserver, transformResponse, clientModel,
+            outboundProxy, pathOverride, responseToolUseIds, threadMintedIdCache,
+            requestDeclaredStream, beforeRetryFn, forwardLifecycle,
+          );
+          return;
+        }
+        releasePendingBody();
+        if (!clientRes.headersSent) {
+          if (upstreamRes.readableEnded) {
+            // Preserve complete errors byte-for-byte, including their encoding.
+            clientRes.writeHead(413, { ...respHeaders, connection: 'close' });
+            clientRes.end(Buffer.concat(early413Chunks));
+          } else {
+            // Early cancellation may leave only part of a gzip/br body. Do not
+            // forward that fragment or wait for the closed upload to finish it.
+            clientRes.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
+            clientRes.end(JSON.stringify({ error: { type: 'request_too_large', message: 'Upstream rejected this request as too large.' } }));
+          }
+        }
+      })();
+      return;
+    }
+    if (activeRules.length > 0 || recover413 || recoverSize400) {
       const chunks: Buffer[] = [];
+      let bufferedBytes = 0;
       const failBufferedResponse = (
         reason: 'error' | 'aborted' | 'close',
         rawError?: unknown,
       ): void => {
         if (upstreamResponseTerminal !== null) return;
         upstreamResponseTerminal = reason;
+        releasePendingBody();
         if (clientAborted || clientRes.destroyed) return;
         const err = rawError instanceof Error
           ? rawError
@@ -1176,79 +1317,99 @@ function forward(
             forwardLifecycle.onFailure?.(failure, status),
           );
         }
-        logger.error?.('upstream response stream error (during 400 buffering)', {
+        logger.error?.('upstream response stream error during recovery buffering', {
           reqId,
           err: String(err),
           reason,
           status,
-          bytes: chunks.reduce((sum, chunk) => sum + chunk.length, 0),
+          bytes: bufferedBytes,
         });
-        // 400/422 buffering never creates a responseObserver sink; only the
+        // Recovery buffering never creates a responseObserver sink; only the
         // streaming path below owns observer start/data/end/error callbacks.
         finishClientAfterUpstreamFailure(err);
       };
       failActiveResponse = (err) => failBufferedResponse('error', err);
 
-      upstreamRes.on('data', (chunk: Buffer) => {
+      const onData = (chunk: Buffer) => {
         if (upstreamResponseTerminal !== null) return;
+        if (bufferedBytes + chunk.length > recoveryBodyLimit) {
+          upstreamRes.pause();
+          upstreamRes.off('data', onData);
+          upstreamRes.off('end', onEnd);
+          upstreamRes.off('error', onError);
+          upstreamRes.off('aborted', onAborted);
+          upstreamRes.off('close', onClose);
+          // Replay the bounded prefix through the ordinary response path, which owns
+          // backpressure, observers and terminal events for the unchanged response.
+          upstreamRes.unshift(chunk);
+          for (const prefix of chunks.reverse()) upstreamRes.unshift(prefix);
+          chunks.length = 0;
+          handleUpstreamResponse(upstreamRes, true);
+          return;
+        }
+        bufferedBytes += chunk.length;
         chunks.push(chunk);
-      });
-      upstreamRes.on('end', async () => {
+      };
+      const onEnd = async () => {
         if (upstreamResponseTerminal !== null) return;
         upstreamResponseTerminal = 'end';
         if (clientAborted || clientRes.destroyed || upstreamFailureHandled) return;
-        const errBody = Buffer.concat(chunks);
+        const errBody = Buffer.concat(chunks, bufferedBytes);
         // 先按 content-encoding 解压一次 —— 规则 matches / errorType / body dump 都吃解压后的字节。
         // node:http 不自动解压; 上游若 gzip/br 压缩, 直接对压缩字节跑 regex 会漏判, 透明重试就不触发。
         // (回客户端仍是原始 errBody + content-encoding 头透传, 客户端自己解压, 见下方 clientRes.end)
-        const decodedErrBody = decodeBodyForLog(errBody, String(upstreamRes.headers['content-encoding'] ?? ''));
-        const decodedText = decodedErrBody.toString('utf8');
-        if (recover413) {
-          const recoveryAbort = new AbortController();
-          const abortRecovery = (): void => recoveryAbort.abort();
-          clientRes.once('close', abortRecovery);
-          let recovered: Buffer | undefined;
-          try {
-            recovered = await recover413(body, recoveryAbort.signal);
-          } catch {
-            // Storage failure, unsupported content and cancellation must never
-            // replace the original 413 with an unrelated recovery error.
-            logger.info?.('upstream 413 attachment recovery unavailable', { reqId });
-          } finally {
-            clientRes.off('close', abortRecovery);
-          }
-          if (clientRes.destroyed || clientRes.writableEnded) return;
-          if (recovered && recovered.length < body.length) {
-            try {
-              if (beforeRetry && !(await beforeRetry())) return;
-            } catch {
-              recovered = undefined;
+        const encoding = String(upstreamRes.headers['content-encoding'] ?? '').trim().toLowerCase();
+        const decodedErrBody = decodeBodyForLog(
+          errBody, encoding, boundedErrorBody ? recoveryBodyLimit : undefined,
+        );
+        const unreadableRecoveryBody = boundedErrorBody && encoding !== '' && encoding !== 'identity' &&
+          decodedErrBody === errBody;
+        const decodedText = unreadableRecoveryBody ? '' : decodedErrBody.toString('utf8');
+        if (status === 400 && activeRecoverSize && canRetry) {
+          const currentBody = pendingBody ?? Buffer.alloc(0);
+          const recoverSizeFn = activeRecoverSize;
+          const beforeRetryFn = activeBeforeRetry;
+          const sizeError = classifyRequestSizeError(decodedText);
+          if (sizeError.kind !== 'other' && sizeError.kind !== 'unsupported-image' && sizeError.kind !== 'context-too-long') {
+            const retryAbort = new AbortController();
+            const abortRetry = (): void => retryAbort.abort();
+            clientRes.once('close', abortRetry);
+            let recovered: Buffer | null = null;
+            try { recovered = await recoverSizeFn(currentBody, sizeError, retryAbort.signal, requestContext); }
+            catch { recovered = null; }
+            finally { clientRes.off('close', abortRetry); }
+            if (clientRes.destroyed || clientRes.writableEnded) { releasePendingBody(); return; }
+            if (recovered && !recovered.equals(currentBody)) {
+              try { if (beforeRetryFn && !(await beforeRetryFn())) { releasePendingBody(); return; } }
+              catch { recovered = null; }
             }
-            if (clientRes.destroyed || clientRes.writableEnded) return;
-            if (recovered) {
-              logger.info?.('upstream 413 attachment recovery retry', {
-                reqId, originalBytes: body.length, recoveredBytes: recovered.length,
+            if (recovered && !recovered.equals(currentBody)) {
+              logger.info?.('upstream request size recovery retry', {
+                reqId, originalBytes: currentBody.length, recoveredBytes: recovered.length, reason: sizeError.kind,
               });
+              releasePendingBody();
               forward(
                 target, method, path, headers, recovered, clientRes, logger,
                 recoveryRules, reqId, false, overrideTarget, headerOverride,
                 headerDelete, responseObserver, transformResponse, clientModel,
                 outboundProxy, pathOverride, responseToolUseIds, threadMintedIdCache,
-                requestDeclaredStream, beforeRetry, forwardLifecycle,
+                requestDeclaredStream, beforeRetryFn, forwardLifecycle,
               );
               return;
             }
           }
         }
+        const currentBody = pendingBody ?? Buffer.alloc(0);
+        const beforeRetryFn = activeBeforeRetry;
         // 取第一条 match 命中且 strip 出东西的规则;命中错误文案但没东西可删 → 试下一条。
         for (const [matchedIndex, rule] of activeRules.entries()) {
           if (!canRetry) break;
           if (!rule.matches(decodedText)) continue;
-          const stripped = rule.strip(body);
+          const stripped = rule.strip(currentBody, decodedText);
           if (!stripped) continue;
           let retryBody = stripped;
           const appliedRules: RecoveryRule[] = [rule];
-          // 透明重试只有一次。若同一历史里同时存在多类已知坏 payload,在这一次 retry
+          // 普通规则共享一次透明重试。若同一历史里同时存在多类已知坏 payload,在这一次 retry
           // 前把其它安全 strip 也顺手应用掉,避免第一类 400 恢复后立刻撞第二类 400。
           // applyOnUnmatchedRetry === false 的规则只在自己 matches 时跑,不能叠到
           // 别人的 400 上(xAI ModelInput 清洗会改写 OpenAI collab 历史)。
@@ -1268,18 +1429,19 @@ function forward(
             reqId,
             ruleId: rule.id,
             appliedRuleIds: appliedRules.map((r) => r.id),
-            originalBytes: body.length,
+            originalBytes: currentBody.length,
             strippedBytes: retryBody.length,
           });
           const threadId = selectedHeaderValue(headers, rule.threadIdHeaders ?? DEFAULT_THREAD_ID_HEADERS);
           if (threadId) {
             for (const appliedRule of appliedRules) {
               const model = appliedRule.useUpstreamModel
-                ? extractBodyModel(body)
-                : clientModel || extractBodyModel(body);
-              if (model) appliedRule.onRetry?.(threadId, model);
+                ? extractBodyModel(currentBody)
+                : clientModel || extractBodyModel(currentBody);
+              if (model) appliedRule.onRetry?.(threadId, model, formatUpstreamBase(actualTarget));
             }
           }
+          releasePendingBody();
           const retry = (): void => {
             forward(
               target,
@@ -1289,9 +1451,9 @@ function forward(
               retryBody,
               clientRes,
               logger,
-              recoveryRules,
+              rule.followUpRule ? [rule.followUpRule] : recoveryRules,
               reqId,
-              false,
+              rule.followUpRule !== undefined,
               overrideTarget,
               headerOverride,
               headerDelete,
@@ -1303,11 +1465,11 @@ function forward(
               responseToolUseIds,
               threadMintedIdCache,
               requestDeclaredStream,
-              beforeRetry,
+              beforeRetryFn,
               forwardLifecycle,
             );
           };
-          if (!beforeRetry) {
+          if (!beforeRetryFn) {
             retry();
             return;
           }
@@ -1318,7 +1480,7 @@ function forward(
             }
           };
           clientRes.once('close', onRetryClientClose);
-          void beforeRetry().then((proceed) => {
+          void beforeRetryFn().then((proceed) => {
             clientRes.off('close', onRetryClientClose);
             if (!proceed) {
               if (forwardLifecycle?.onFailure) {
@@ -1368,13 +1530,13 @@ function forward(
               requestHeaders: headers,
               outboundHeaders: actualHeaders,
               responseHeaders: flattenResponseHeaders(upstreamRes.headers),
-              requestBody: body,
+              requestBody: currentBody,
             }) ?? null;
             // 与流式路径同口径喂原始字节(观察器自己按 content-encoding 解码)。
             sink?.onData?.(errBody);
             sink?.onEnd?.();
           } catch (err) {
-            logger.warn?.('responseObserver threw on buffered 400', { reqId, err: String(err) });
+            logger.warn?.('responseObserver threw on buffered recovery response', { reqId, err: String(err) });
           }
         }
         const errorType = extractErrorType(decodedErrBody, String(upstreamRes.headers['content-type'] ?? ''));
@@ -1392,8 +1554,9 @@ function forward(
         }
         const recoveryCode = activeRules
           .filter((rule) => rule.matches(decodedText))
-          .map((rule) => rule.unrecoverableCode?.(body))
+          .map((rule) => rule.unrecoverableCode?.(currentBody))
           .find((code) => !!code);
+        releasePendingBody();
         if (recoveryCode) {
           // The vendor rejected the preserved compaction blob. Return a stable
           // machine-readable error; never delete the blob or silently lose history.
@@ -1408,18 +1571,25 @@ function forward(
           clientRes.writeHead(status, upstreamRes.statusMessage, respHeaders);
         }
         clientRes.end(errBody);
-      });
-      upstreamRes.on('error', (err) => failBufferedResponse('error', err));
-      // IncomingMessage 在连接被对端提前掐断时可能只发 `aborted`,不一定随后发
-      // `error`;两条事件都接入同一个幂等收口。
-      upstreamRes.on('aborted', () => failBufferedResponse('aborted'));
-      upstreamRes.on('close', () => {
+      };
+      const onError = (err: Error) => failBufferedResponse('error', err);
+      const onAborted = () => failBufferedResponse('aborted');
+      const onClose = () => {
         if (upstreamResponseTerminal !== null || upstreamRes.complete) return;
         failBufferedResponse('close');
-      });
+      };
+      upstreamRes.on('data', onData);
+      upstreamRes.on('end', onEnd);
+      upstreamRes.on('error', onError);
+      upstreamRes.on('aborted', onAborted);
+      upstreamRes.on('close', onClose);
       return;
     }
 
+    // Non-recovery streaming path: no retry can occur for this response, so release
+    // retry closures immediately and release the outbound body as soon as
+    // responseObserver (and optional 2xx transformResponse) have seen it.
+    releaseRetryClosures();
     let observerSink: ResponseObserverSink | null = null;
     if (responseObserver) {
       try {
@@ -1432,12 +1602,15 @@ function forward(
           requestHeaders: headers,
           outboundHeaders: actualHeaders,
           responseHeaders: flattenResponseHeaders(upstreamRes.headers),
-          requestBody: body,
+          requestBody: pendingBody ?? Buffer.alloc(0),
         }) ?? null;
       } catch (err) {
         observerSink = null;
         logger.warn?.('responseObserver threw on response start', { reqId, err: String(err) });
       }
+    }
+    if (!(transformResponse && status >= 200 && status < 300)) {
+      releasePendingBody();
     }
     const observerData = (chunk: Buffer) => {
       if (!observerSink?.onData) return;
@@ -1480,6 +1653,7 @@ function forward(
       if (upstreamResponseTerminal !== null && !isPendingTransformFailure) return;
       if (isPendingTransformFailure) pendingResponseTransforms.clear();
       upstreamResponseTerminal = reason;
+      releasePendingBody();
       // 客户端主动停止是预期的取消路径,不应再通知 observer 为上游故障。
       if (clientAborted || clientRes.destroyed) return;
       const err = rawError instanceof Error
@@ -1603,6 +1777,8 @@ function forward(
       // before committing 200. Invalid or cancelled streams never reach adapters.
       let responseBodyTransform: Transform | null = null;
       if (transformResponse && status >= 200 && status < 300) {
+        const requestBodyForTransform = pendingBody ?? Buffer.alloc(0);
+        releasePendingBody();
         try {
           responseBodyTransform = transformResponse({
             reqId,
@@ -1613,7 +1789,7 @@ function forward(
             requestHeaders: headers,
             outboundHeaders: actualHeaders,
             responseHeaders: flattenResponseHeaders(respHeaders),
-            requestBody: body,
+            requestBody: requestBodyForTransform,
           }) ?? null;
         } catch (err) {
           upstreamResponseTerminal = 'error';
@@ -1847,6 +2023,7 @@ function forward(
       }
     });
     upstreamRes.on('end', () => {
+      releasePendingBody();
       if (upstreamResponseTerminal !== null) return;
       upstreamResponseTerminal = 'end';
       if (clientAborted || clientRes.destroyed || upstreamFailureHandled) return;
@@ -1887,7 +2064,11 @@ function forward(
         const merged = Buffer.concat(errBuf);
         // 先按 content-encoding 解压(失败 / 截断会返回 merged 原引用), errorType 与 body dump 共用。
         // 注意: errBuf 最多收 16KB 压缩字节, 截断的 gzip/br 解不开 → decoded === merged → 走原始字节分支。
-        const decoded = decodeBodyForLog(merged, String(upstreamRes.headers['content-encoding'] ?? ''));
+        const decoded = decodeBodyForLog(
+          merged,
+          String(upstreamRes.headers['content-encoding'] ?? ''),
+          boundedErrorBody ? recoveryBodyLimit : undefined,
+        );
         const errorType = extractErrorType(decoded, String(upstreamRes.headers['content-type'] ?? ''));
         if (errorType) baseCtx.errorType = errorType;
         if (logger.isDebugEnabled?.()) {
@@ -1918,7 +2099,8 @@ function forward(
       failStreamingResponse('close');
     });
 
-  });
+  };
+  upstreamReq.on('response', handleUpstreamResponse);
 
   let requestTimedOut = false;
   upstreamReq.on('error', (err) => {
@@ -1935,6 +2117,7 @@ function forward(
       failActiveResponse(err);
       return;
     }
+    releasePendingBody();
     if (forwardLifecycle?.onFailure) {
       notifyForwardLifecycle(() =>
         forwardLifecycle.onFailure?.(
@@ -1942,11 +2125,22 @@ function forward(
         ),
       );
     }
+    // 只凭错误文案(如 write EPIPE)分不清原因:上游嫌请求太大而断开、复用了上游已关闭的
+    // 空闲连接、还是超时。补上请求体字节数、耗时与连接是否复用("写完"只代表进了本机缓冲,
+    // 不代表上游收到,故不记)。上游地址只记协议/主机/端口,query 可能带用户配置的密钥,
+    // 不进日志。
+    const errorCode = (err as NodeJS.ErrnoException | null)?.code;
     logger.error?.('upstream request failed', {
       reqId,
       err: String(err),
+      ...(typeof errorCode === 'string' ? { errorCode } : {}),
       method,
       path: upstreamPathname,
+      upstreamOrigin: formatUpstreamOrigin(actualTarget),
+      bodyBytes,
+      reusedSocket: upstreamReq.reusedSocket,
+      elapsedMs: Date.now() - upstreamStartedAt,
+      ...(requestTimedOut ? { timedOut: true } : {}),
       ...(outboundProxy ? { viaProxy: outboundProxy.target.url } : {}),
     });
     if (upstreamResponseTerminal === null) upstreamResponseTerminal = 'error';
@@ -1962,6 +2156,277 @@ function forward(
   });
 
   upstreamReq.end(body);
+}
+
+// Spooling must not change route identity when `model` follows a large input.
+// Skip JSON strings in the byte buffer; only decode short keys and the top-level
+// model value, without parsing or materializing the whole request again.
+function requestModelHint(body: Buffer): { model?: string } {
+  const whitespace = (byte: number) => byte === 32 || byte === 9 || byte === 10 || byte === 13;
+  const stringEnd = (start: number): number => {
+    let end = body.indexOf(34, start + 1);
+    while (end !== -1) {
+      let slash = end - 1;
+      while (slash > start && body[slash] === 92) slash--;
+      if ((end - slash - 1) % 2 === 0) return end;
+      end = body.indexOf(34, end + 1);
+    }
+    throw new SyntaxError('Unterminated JSON string');
+  };
+  let depth = 0;
+  let model: string | undefined;
+  for (let offset = 0; offset < body.length; offset++) {
+    const byte = body[offset];
+    if (byte === 34) {
+      const end = stringEnd(offset);
+      if (depth === 1 && end - offset <= 32) {
+        let colon = end + 1;
+        while (whitespace(body[colon])) colon++;
+        if (body[colon] === 58) {
+          const key = body.toString('utf8', offset, end + 1);
+          if (key === '"model"' || (key.includes('\\') && JSON.parse(key) === 'model')) {
+            let value = colon + 1;
+            while (whitespace(body[value])) value++;
+            model = body[value] === 34 ? JSON.parse(body.toString('utf8', value, stringEnd(value) + 1)) as string : undefined;
+          }
+        }
+      }
+      offset = end;
+    } else if (byte === 123 || byte === 91) depth++;
+    else if (byte === 125 || byte === 93) depth--;
+  }
+  return model === undefined ? {} : { model };
+}
+
+/**
+ * Replay source above this size (when distinct from outBody) is spooled to a
+ * private temp file before forwarding so waiting for upstream TTFT does not pin
+ * 35–66 MiB raw Buffers in RAM while still preserving full 413/400 retry semantics.
+ */
+const REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES = 8 * 1024 * 1024;
+
+export interface ReplaySourceStoreOptions {
+  readSpoolFile?: (filePath: string, options?: { signal?: AbortSignal }) => Promise<Buffer>;
+  removeSpoolDir?: (dir: string) => Promise<void>;
+  spoolRoot?: string;
+}
+
+const replaySpoolRoots = new WeakMap<ProxyOptions, string>();
+export async function withReplaySpoolRoot<T>(opts: ProxyOptions, spoolRoot: string, run: () => Promise<T>): Promise<T> {
+  replaySpoolRoots.set(opts, spoolRoot);
+  try {
+    return await run();
+  } finally {
+    replaySpoolRoots.delete(opts);
+  }
+}
+
+export class ReplaySourceStore {
+  private memoryBuf: Buffer | undefined;
+  private spool: { dir: string; filePath: string; releaseDisk: () => void } | undefined;
+  private released = false;
+  private activeOps = 0;
+  private cleanupPromise: Promise<void> | undefined;
+  private drainPromise: Promise<void> | undefined;
+  private resolveDrain: (() => void) | undefined;
+  private readonly readSpoolFile: (filePath: string, options?: { signal?: AbortSignal }) => Promise<Buffer>;
+  private readonly removeSpoolDir: (dir: string) => Promise<void>;
+  private readonly spoolRoot: string;
+
+  constructor(
+    private readonly registry: Set<ReplaySourceStore>,
+    options?: ReplaySourceStoreOptions,
+  ) {
+    this.readSpoolFile = options?.readSpoolFile ?? readFile;
+    this.removeSpoolDir = options?.removeSpoolDir ?? ((dir) => rm(dir, { recursive: true, force: true }));
+    this.spoolRoot = options?.spoolRoot ?? tmpdir();
+  }
+
+  setMemory(buf: Buffer): void {
+    if (this.released || this.spool || this.memoryBuf) return;
+    this.memoryBuf = buf;
+  }
+
+  /**
+   * Adopt an already-closed disk spool file from collectRecoverableBody via
+   * same-volume rename (zero bytes copied), falling back to memory on error.
+   */
+  async adoptSpoolFile(sourceFilePath: string, bytes: number, fallbackBuf: Buffer): Promise<void> {
+    if (this.released || this.spool) return;
+    this.activeOps++;
+    this.registry.add(this);
+    let releaseDisk: (() => void) | undefined;
+    let dir: string | undefined;
+    try {
+      releaseDisk = await reserveAttachmentTransferDisk(bytes);
+      if (this.released) { releaseDisk(); return; }
+      dir = await mkdtemp(joinPath(this.spoolRoot, 'cindy-replay-'));
+      const filePath = joinPath(dir, 'body.json');
+      await rename(sourceFilePath, filePath);
+      if (this.released) {
+        await this.removeSpoolDir(dir).catch(() => undefined);
+        releaseDisk();
+        return;
+      }
+      this.memoryBuf = undefined;
+      this.spool = { dir, filePath, releaseDisk };
+    } catch {
+      if (dir) await this.removeSpoolDir(dir).catch(() => undefined);
+      releaseDisk?.();
+      this.setMemory(fallbackBuf);
+    } finally {
+      if (!this.spool) this.registry.delete(this);
+      this.finishOp();
+    }
+  }
+
+  /**
+   * Drop redundant references when replaySource === outBody, or spill distinct
+   * oversized buffers to disk before waiting for upstream response headers.
+   */
+  async spillIfLarge(outBody: Buffer): Promise<void> {
+    if (this.released || this.spool || !this.memoryBuf) return;
+    if (this.memoryBuf === outBody) {
+      this.memoryBuf = undefined;
+      return;
+    }
+    if (this.memoryBuf.length <= REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES) return;
+    const buf = this.memoryBuf;
+    this.activeOps++;
+    this.registry.add(this);
+    let releaseDisk: (() => void) | undefined;
+    let dir: string | undefined;
+    try {
+      releaseDisk = await reserveAttachmentTransferDisk(buf.length);
+      if (this.released) { releaseDisk(); return; }
+      dir = await mkdtemp(joinPath(this.spoolRoot, 'cindy-replay-'));
+      const filePath = joinPath(dir, 'body.json');
+      await writeFile(filePath, buf, { flag: 'wx', mode: 0o600 });
+      if (this.released) {
+        await this.removeSpoolDir(dir).catch(() => undefined);
+        releaseDisk();
+        return;
+      }
+      this.memoryBuf = undefined;
+      this.spool = { dir, filePath, releaseDisk };
+    } catch {
+      if (dir) await this.removeSpoolDir(dir).catch(() => undefined);
+      releaseDisk?.();
+      // Fail-open: retain in memory so 413/400 retry semantics are preserved.
+    } finally {
+      if (!this.spool) this.registry.delete(this);
+      this.finishOp();
+    }
+  }
+
+  async read(signal?: AbortSignal): Promise<Buffer | undefined> {
+    if (this.released) return undefined;
+    if (this.memoryBuf) return this.memoryBuf;
+    const currentSpool = this.spool;
+    if (!currentSpool) return undefined;
+    this.activeOps++;
+    try {
+      return await this.readSpoolFile(currentSpool.filePath, { signal });
+    } finally {
+      this.finishOp();
+    }
+  }
+
+  release(): Promise<void> {
+    this.released = true;
+    this.memoryBuf = undefined;
+    if (this.activeOps === 0) return this.cleanupSpool();
+    if (!this.drainPromise) {
+      this.drainPromise = new Promise<void>(resolve => { this.resolveDrain = resolve; });
+    }
+    return this.drainPromise;
+  }
+
+  private finishOp(): void {
+    this.activeOps--;
+    if (this.released && this.activeOps === 0) {
+      const cleanup = this.cleanupSpool();
+      if (this.resolveDrain) {
+        const done = this.resolveDrain;
+        this.resolveDrain = undefined;
+        void cleanup.finally(done);
+      }
+    }
+  }
+
+  private cleanupSpool(): Promise<void> {
+    if (this.cleanupPromise) return this.cleanupPromise;
+    const currentSpool = this.spool;
+    if (!currentSpool) {
+      this.registry.delete(this);
+      return Promise.resolve();
+    }
+    this.spool = undefined;
+    this.cleanupPromise = this.removeSpoolDir(currentSpool.dir)
+      .catch(() => undefined)
+      .finally(() => {
+        currentSpool.releaseDisk();
+        this.registry.delete(this);
+      });
+    return this.cleanupPromise;
+  }
+}
+
+type RequestGuardInstance = ReturnType<NonNullable<ProxyOptions['requestGuard']>>;
+
+function attachResponseGuard(
+  res: ServerResponse,
+  guard: NonNullable<RequestGuardInstance>,
+  logger: ProxyLogger,
+  reqId: number,
+): void {
+  installResponseGuard(
+    res,
+    () => (res.statusCode >= 400
+      ? new PassThrough() // Native clients treat HTTP failures as errors, never executable output.
+      : guard.response(res.getHeaders())),
+    error => {
+      logger.warn?.('response guard rejected upstream payload', { reqId, err: String(error) });
+    },
+  );
+}
+
+interface TransformSettlement {
+  markResponseSettled(): void;
+  setTransformsCompleted(completed: boolean): void;
+  notify(): void;
+}
+
+function createTransformSettlement(
+  transforms: readonly RequestTransform[],
+  reqId: number,
+  logger: ProxyLogger,
+): TransformSettlement {
+  let responseSettled = false;
+  let transformsCompleted = false;
+  let transformSettlementNotified = false;
+  const notify = (): void => {
+    if (!responseSettled || !transformsCompleted || transformSettlementNotified) return;
+    transformSettlementNotified = true;
+    for (const transform of transforms) {
+      try {
+        transform.onRequestSettled?.(reqId);
+      } catch (err) {
+        logger.warn?.('request transform settlement hook threw', { reqId, err: String(err) });
+      }
+    }
+  };
+  return {
+    markResponseSettled() {
+      responseSettled = true;
+      notify();
+    },
+    setTransformsCompleted(completed: boolean) {
+      transformsCompleted = completed;
+      if (completed) notify();
+    },
+    notify,
+  };
 }
 
 /**
@@ -1991,6 +2456,13 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   const host = opts.host ?? '127.0.0.1';
   const maxBodyBytes = opts.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
   const oversizedRequestCompactor: OversizedRequestCompactor | undefined = opts.oversizedRequestCompactor;
+  const requestSizeController = opts.requestSizeController;
+  const learnedRequestSizeRoutes = new Map<string, RequestSizeBudget>();
+  const requestSizeRouteKey = (ctx: RequestTransformCtx, body: unknown, format: string, route: ImageRouteInfo): string => {
+    const model = route.modelId ?? (isRecord(body) && typeof body.model === 'string' ? body.model : '');
+    const account = ctx.headers.authorization ?? ctx.headers['x-api-key'] ?? '';
+    return JSON.stringify([account, route.providerId ?? '', route.endpoint ?? ctx.url, model, 'http', format]);
+  };
   // Treat a malformed ingress override as unset.  Letting NaN reach the
   // stream guard would make `total > NaN` false forever and turn the bounded
   // ingress into an unbounded read.
@@ -2140,6 +2612,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   const resolveOutboundForTarget = async (
     target: UpstreamTarget,
     reqId: number,
+    wsAttempt?: { proxyInstanceId: string; reqId: number; attempt: number },
   ): Promise<ResolvedOutboundProxy | undefined> => {
     const resolver = opts.resolveOutboundProxy;
     if (!resolver) return undefined;
@@ -2150,20 +2623,20 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     try {
       raw = await resolver(upstreamOrigin);
     } catch (err) {
-      logger.warn?.('outbound proxy resolver threw — using direct connection', { reqId, err: String(err) });
+      logger.warn?.('outbound proxy resolver threw — using direct connection', wsAttempt ?? { reqId, err: String(err) });
       return undefined;
     }
     if (!raw) return undefined;
     const parsed = parseOutboundProxyUrl(raw);
     if (!parsed) {
       // raw 可能带凭证,只记脱敏形态。
-      logger.warn?.('unsupported outbound proxy url — using direct connection', {
+      logger.warn?.('unsupported outbound proxy url — using direct connection', wsAttempt ?? {
         reqId,
         proxy: redactProxyUrlForLog(String(raw)),
       });
       return undefined;
     }
-    logger.debug?.('using outbound proxy for upstream', {
+    logger.debug?.('using outbound proxy for upstream', wsAttempt ?? {
       reqId,
       proxy: parsed.url,
       upstream: upstreamOrigin,
@@ -2189,91 +2662,169 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   // in-flight 请求计数 —— dispose 时等清零或 2s 超时
   let inflight = 0;
   const inflightSockets = new Set<Socket>();
+  const activeReplayStores = new Set<ReplaySourceStore>();
+  const replaySpoolRoot = replaySpoolRoots.get(opts);
 
-  // 单调递增 reqId, 用来在 cc-proxy.log 里把"▶ forward / ◀ response / error" 三条
-  // 日志归到同一笔请求,grep `reqId=N` 就能拉出完整往返。整数 wrap 后(非常远的未来)
-  // 重复也无所谓,只用于读日志的人眼对齐。
+  // reqId 仅在本实例内递增。跨实例统计 WS 握手用 (proxyInstanceId, reqId)，不能只数 reqId。
+  const proxyInstanceId = randomUUID();
   let reqIdSeq = 0;
 
-  const server: Server = createServer(async (req, res) => {
-    inflight++;
-    const reqId = ++reqIdSeq;
-    let responseSettled = false;
-    let transformsCompleted = false;
-    let transformSettlementNotified = false;
-    const notifyTransformSettlement = (): void => {
-      if (!responseSettled || !transformsCompleted || transformSettlementNotified) return;
-      transformSettlementNotified = true;
-      for (const transform of transforms) {
-        try {
-          transform.onRequestSettled?.(reqId);
-        } catch (err) {
-          logger.warn?.('request transform settlement hook threw', { reqId, err: String(err) });
-        }
-      }
-    };
-    const markResponseSettled = (): void => {
-      responseSettled = true;
-      notifyTransformSettlement();
-    };
-    res.once('finish', markResponseSettled);
-    res.once('close', () => {
-      inflight--;
-      markResponseSettled();
-    });
+  type ResolvedRoute = NonNullable<ReturnType<typeof resolveForwardRoute>>;
+  type OversizedRecoveryFn = ReturnType<NonNullable<ProxyOptions['oversizedRequestRecovery']>>;
 
+  interface PreparedForward {
+    kind: 'simple' | 'body';
+    route: ResolvedRoute;
+    method: string;
+    url: string;
+    headers: Record<string, string>;
+    outBody: Buffer;
+    clientModel: string;
+    outbound: ResolvedOutboundProxy | undefined;
+    responseToolUseIds: Set<string> | null;
+    requestDeclaredStream: boolean;
+    decision: RoutingDecision | null;
+    requestGuard: RequestGuardInstance;
+    requestCtx: RequestTransformCtx;
+    transformCtx: RequestTransformCtx;
+    contentType: string;
+    sizeIdentity: { key: string; route: ImageRouteInfo; format: WireFormat } | undefined;
+    sizeControlEnabled: boolean;
+    recoverOversized: OversizedRecoveryFn;
+  }
+
+  /**
+   * Prepare an inbound HTTP request in its own lexical scope so V8 never links
+   * rawBody, parsed JSON trees, readParsedBody, controlRequestBody, or
+   * ingressRecovery into the long-lived closure Context kept by res/forward.
+   */
+  const prepareInboundRequest = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    reqId: number,
+    settlement: TransformSettlement,
+    replayStore: ReplaySourceStore,
+  ): Promise<PreparedForward | null> => {
     const method = req.method ?? 'GET';
     const url = req.url ?? '/';
     const headers = flattenRequestHeaders(req.headers);
+    const inboundRejection = admitInbound(opts.authorizeInbound, { method, url, headers });
+    if (inboundRejection) {
+      logger.warn?.('inbound request rejected', { reqId, method, path: url.split('?')[0], code: inboundRejection.code });
+      req.resume();
+      res.writeHead(inboundRejection.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ type: 'error', error: {
+        type: inboundRejection.status === 401 ? 'authentication_error' : 'permission_error',
+        code: inboundRejection.code, message: inboundRejection.message } }));
+      return null;
+    }
     const requestCtx: RequestTransformCtx = { reqId, method, url, headers };
+    const logRequestSizeSkip = (reason: string, body: Buffer, error?: unknown) => {
+      logger.info?.('request size control skipped', {
+        reqId, reason, originalBytes: body.length, imageCount: countInlineRequestImages(body),
+        ...(error === undefined ? {} : { errorType: error instanceof TypeError ? 'TypeError'
+          : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
+          : error instanceof Error ? 'Error' : typeof error }),
+      });
+    };
     const threadId = selectedHeaderValue(headers, STABLE_THREAD_ID_HEADERS) ?? '';
     const contentType = headers['content-type'] ?? '';
-    let recoverOversized: ReturnType<NonNullable<ProxyOptions['oversizedRequestRecovery']>> = null;
+    let recoverOversized: OversizedRecoveryFn = null;
     // Capture the owner before receiving bytes. Compressed/opaque bodies retain
     // their existing behavior; recovery must never interpret compressed JSON.
     if (contentType.toLowerCase().startsWith('application/json') && !req.headers['content-encoding']) {
       try { recoverOversized = opts.oversizedRequestRecovery?.(requestCtx) ?? null; }
       catch { /* No stable owner: retain the existing bounded request path. */ }
     }
-    let requestGuard: ReturnType<NonNullable<ProxyOptions['requestGuard']>>;
+    // Freeze the kill switch for this request. Compression still runs below, but
+    // disabled size control must retain the original disk-backed overflow recovery.
+    const sizeControlEnabled = Boolean(requestSizeController) && requestSizeController?.enabled?.() !== false;
+    let sizeIdentity: { key: string; route: ImageRouteInfo; format: WireFormat } | undefined;
+    // Keep route identity, learned limits and controller inputs identical for
+    // buffered bodies and bodies collected through the disk spool.
+    const controlRequestBody = async (
+      body: Buffer,
+      parsed: unknown,
+      format: WireFormat,
+      signal: AbortSignal,
+      options?: { parsedBody?: unknown; spoolSource?: { filePath: string; bytes: number } },
+    ) => {
+      if (!requestSizeController) return null;
+      const route = requestSizeController.route?.(requestCtx, parsed) ?? {};
+      sizeIdentity = { key: requestSizeRouteKey(requestCtx, parsed, format, route), route, format };
+      if (sizeControlEnabled) {
+        if (options?.spoolSource) {
+          // Spool adoption happens after control() returns so the file remains untouched
+          // if control() throws; setMemory is skipped so the 32–66 MiB raw Buffer is not pinned.
+        } else {
+          replayStore.setMemory(body);
+        }
+      }
+      const learned = sizeControlEnabled ? learnedRequestSizeRoutes.get(sizeIdentity.key) : undefined;
+      return withParsedBodyHint(body, options?.parsedBody, () => requestSizeController.control(body, format, {
+        route, signal, context: requestCtx, allowRemoval: sizeControlEnabled,
+        ...learned, ...(learned ? { reason: 'learned' } : {}),
+      }));
+    };
+    let sizeControlledAtIngress = false;
+    let ingressParsedBody: unknown;
+    // Request-size control owns the pre-dispatch 32 MiB budget. Above that threshold use the
+    // existing disk-backed collector; only the bounded controller result returns to memory.
+    const ingressRecovery = sizeControlEnabled && requestSizeController
+      ? async (body: import('./oversized-attachments.js').OversizedBody): Promise<Buffer | null> => {
+        let raw: Buffer | undefined;
+        try {
+          raw = await readFile(body.filePath);
+          const parsedHint = requestModelHint(raw);
+          const format = requestSizeController.format?.(requestCtx, parsedHint);
+          if (!format) { logRequestSizeSkip('format-unknown', raw); return null; }
+          const controlled = await controlRequestBody(raw, parsedHint, format, body.signal, {
+            spoolSource: { filePath: body.filePath, bytes: body.bytes },
+          });
+          if (!controlled) return null;
+          // Reuse the already-written disk spool via atomic rename so the 32–66 MiB
+          // raw Buffer is freed immediately instead of being pinned for 413 retries.
+          await replayStore.adoptSpoolFile(body.filePath, body.bytes, raw);
+          sizeControlledAtIngress = true;
+          ingressParsedBody = controlled.parsedBody;
+          logger.info?.('request size control applied from disk spool', {
+            reqId, originalBytes: controlled.originalBytes, bytes: controlled.bytes,
+            removedImages: controlled.removedImages, reason: controlled.reason,
+          });
+          return controlled.body;
+        } catch (error) {
+          if (raw) logRequestSizeSkip('error', raw, error);
+          else logger.info?.('request size control skipped', { reqId, reason: 'error', originalBytes: body.bytes, imageCount: 0, errorType: 'Error' });
+          return null;
+        }
+      }
+      : recoverOversized
+      ? (body: import('./oversized-attachments.js').OversizedBody) => recoverOversized!(body, maxBodyBytes)
+      : null;
+    let requestGuard: RequestGuardInstance;
     try {
       requestGuard = opts.requestGuard?.(requestCtx) ?? null;
       if (requestGuard) {
         headers['accept-encoding'] = 'identity';
-        installResponseGuard(res, () => res.statusCode >= 400
-          ? new PassThrough() // Native clients treat HTTP failures as errors, never executable output.
-          : requestGuard!.response(res.getHeaders()), error => {
-          logger.warn?.('response guard rejected upstream payload', { reqId, err: String(error) });
-        });
+        attachResponseGuard(res, requestGuard, logger, reqId);
       }
     } catch {
-      res.writeHead(403); res.end(); req.resume(); return;
+      res.writeHead(403); res.end(); req.resume(); return null;
     }
 
     // The compactor only understands JSON request histories.  Keep the normal
     // hard limit for other media types so enabling it cannot accidentally make
     // binary/form uploads consume the larger ingress window.
     const requestIngressBytes =
-      oversizedRequestCompactor && contentType.toLowerCase().startsWith('application/json')
+      sizeControlEnabled && contentType.toLowerCase().startsWith('application/json')
+        ? maxBodyBytes
+        : oversizedRequestCompactor && contentType.toLowerCase().startsWith('application/json')
         ? oversizedIngressBytes
         : maxBodyBytes;
 
     // 请求一开始就盖章:collectRequestBody 是第一段 await,拖到 routingTransform
     // 会把 body 上传期间完成的 owner 切换当成「起始」scope。
     let decision: RoutingDecision | null = applyDispatchGate(null, reqId, requestCtx);
-    const beforeRetry = async (): Promise<boolean> => {
-      const gated = applyDispatchGate(decision, reqId, requestCtx, true);
-      if (gated?.localHandler) {
-        await runLocalHandler(
-          gated.localHandler,
-          { rawBody: Buffer.alloc(0), parsedBody: undefined, ctx: requestCtx, res },
-          logger,
-          reqId,
-        );
-        return false;
-      }
-      return true;
-    };
     if (decision?.localHandler) {
       if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
         await drainRequest(req);
@@ -2284,7 +2835,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         logger,
         reqId,
       );
-      return;
+      return null;
     }
 
     // 非 POST / 没 body(GET / HEAD / DELETE 等)→ 不收集 stream,但仍跑一次路由决策:
@@ -2312,10 +2863,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           logger,
           reqId,
         );
-        return;
+        return null;
       }
       const route = resolveForwardRoute(decision, res, reqId);
-      if (!route) return;
+      if (!route) return null;
       if (logger.isDebugEnabled?.()) {
         logger.debug?.('▶ inbound request from client', {
           reqId,
@@ -2334,34 +2885,28 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           logger,
           reqId,
         );
-        return;
+        return null;
       }
-      forward(
-        route.target,
+      return {
+        kind: 'simple',
+        route,
         method,
         url,
         headers,
-        Buffer.alloc(0),
-        res,
-        logger,
-        opts.recoveryRules ?? [],
-        reqId,
-        true,
-        route.overrideTarget,
-        route.headerOverride,
-        route.headerDelete,
-        opts.responseObserver,
-        opts.transformResponse,
-        '',
+        outBody: Buffer.alloc(0),
+        clientModel: '',
         outbound,
-        route.pathOverride,
-        undefined,
-        undefined,
-        false,
-        beforeRetry,
-        guardForwardLifecycleObserver(decision?.forwardLifecycle),
-      );
-      return;
+        responseToolUseIds: null,
+        requestDeclaredStream: false,
+        decision,
+        requestGuard,
+        requestCtx,
+        transformCtx: requestCtx,
+        contentType,
+        sizeIdentity: undefined,
+        sizeControlEnabled: false,
+        recoverOversized: null,
+      };
     }
 
     // Content-Length 预检: 声明就超限的直接 413,不让客户端白传几十 MB 后再失败
@@ -2369,14 +2914,14 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     // 只有 chunked 上传才落到 collectRequestBody 的流式守卫)。
     // 注意读原始 req.headers —— flattenRequestHeaders 会剥掉 content-length(转发时重算)。
     const declaredBytes = Number(req.headers['content-length'] ?? '');
-    if (!recoverOversized && Number.isFinite(declaredBytes) && declaredBytes > requestIngressBytes) {
+    if (!ingressRecovery && Number.isFinite(declaredBytes) && declaredBytes > requestIngressBytes) {
       respondRequestTooLarge({
         req, res, logger, reqId, method, url, headers,
         limitBytes: maxBodyBytes,
         declaredBytes,
         receivedBytes: 0,
       });
-      return;
+      return null;
     }
 
     let rawBody: Buffer;
@@ -2384,10 +2929,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     const abortRecovery = () => recoveryAbort.abort();
     res.once('close', abortRecovery);
     try {
-      rawBody = recoverOversized
+      rawBody = ingressRecovery
         ? await collectRecoverableBody(req, maxBodyBytes, async body => {
             try {
-              const recovered = await recoverOversized!(body, maxBodyBytes);
+              const recovered = await ingressRecovery!(body);
               if (recovered) logger.info?.('oversized attachments preserved outside request', {
                 reqId, originalBytes: body.bytes, recoveredBytes: recovered.length,
               });
@@ -2403,26 +2948,35 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'REQUEST_TOO_LARGE' || msg === 'RECOVERY_STORAGE_EXHAUSTED') {
+        const recoveryReason = (err as { recoveryReason?: string }).recoveryReason;
         respondRequestTooLarge({
           req, res, logger, reqId, method, url, headers,
           limitBytes: maxBodyBytes,
-          reason: msg === 'RECOVERY_STORAGE_EXHAUSTED' ? 'attachment_recovery_storage_exhausted' : 'request_body_too_large',
+          reason: msg === 'RECOVERY_STORAGE_EXHAUSTED' ? 'attachment_recovery_storage_exhausted'
+            : recoveryReason === 'attachment_recovery_unavailable' || recoveryReason === 'recovered_body_too_large'
+              ? recoveryReason : 'request_body_too_large',
           declaredBytes: null,
           receivedBytes: (err as { receivedBytes?: number }).receivedBytes ?? 0,
         });
-        return;
+        return null;
       }
       logger.warn?.('failed to read request body', { reqId, err: msg });
       res.writeHead(400);
       res.end();
-      return;
+      return null;
     } finally {
       res.off('close', abortRecovery);
     }
 
     if (requestGuard) {
-      try { rawBody = requestGuard.transformBody(rawBody); headers['content-length'] = String(rawBody.length); }
-      catch { res.destroy(); return; }
+      try {
+        rawBody = requestGuard.transformBody(rawBody);
+        // The ingress controller parsed the pre-guard bytes. Never let a local
+        // bridge reuse that object and reintroduce tools removed by the guard.
+        ingressParsedBody = undefined;
+        headers['content-length'] = String(rawBody.length);
+      }
+      catch { res.destroy(); return null; }
     }
 
     // 路由决策: 基于**原始** body(transform 链改写前)判路由 —— 能看到上游看不到的原始字段
@@ -2430,12 +2984,21 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     // 提前到 ▶ inbound 日志**之前**计算: 路由只依赖 rawBody / headers / contentType,与下方
     // runTransforms 的输出无关,提前是安全的; 这样 inbound 日志能直接打出本请求**最终**发往的
     // upstream(订阅直连 api.anthropic.com / 走网关 endpoint),而非静态默认上游。
-    let rawParsed: unknown = undefined;
+    let rawParsed: unknown = ingressParsedBody;
+    let parsedBodyBytes: Buffer | undefined = ingressParsedBody === undefined ? undefined : rawBody;
+    let cachedParsedBody: unknown = ingressParsedBody;
+    const readParsedBody = (): unknown => {
+      if (parsedBodyBytes === rawBody) return cachedParsedBody;
+      parsedBodyBytes = rawBody;
+      cachedParsedBody = undefined;
+      cachedParsedBody = JSON.parse(rawBody.toString('utf8'));
+      return cachedParsedBody;
+    };
     const jsonRequest = contentType.toLowerCase().startsWith('application/json');
     const routeOpaqueRequest = !jsonRequest && opts.routeOpaqueRequestBody?.(requestCtx) === true;
     if (opts.routingTransform && (jsonRequest || routeOpaqueRequest)) {
       try {
-        if (jsonRequest) rawParsed = JSON.parse(rawBody.toString('utf8'));
+        if (jsonRequest) rawParsed = readParsedBody();
       } catch {
         // Some native clients (notably PI's ChatGPT adapter) send compressed
         // JSON while keeping content-type=application/json. Header/path based
@@ -2453,9 +3016,52 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     }
     decision = applyDispatchGate(decision, reqId, requestCtx);
 
+    // Apply request-size control before either local dispatch or the normal transform chain.
+    // The controller is host-injected so this package remains independent of media storage.
+    if (requestSizeController && jsonRequest && !sizeControlledAtIngress) {
+      let sizeParsed = rawParsed;
+      if (sizeParsed === undefined) {
+        try { sizeParsed = rawParsed = readParsedBody(); }
+        catch { sizeParsed = undefined; }
+      }
+      const format = sizeParsed === undefined ? null : requestSizeController.format?.(requestCtx, sizeParsed);
+      if (format) {
+        const sizeStartedAt = Date.now();
+        try {
+          const controlled = await controlRequestBody(rawBody, sizeParsed, format, recoveryAbort.signal, {
+            parsedBody: sizeParsed,
+          });
+          if (controlled) {
+            rawBody = controlled.body;
+            rawParsed = controlled.parsedBody ?? readParsedBody();
+            parsedBodyBytes = rawBody;
+            cachedParsedBody = rawParsed;
+            logger.info?.('request size control applied', {
+              reqId,
+              originalBytes: controlled.originalBytes,
+              bytes: controlled.bytes,
+              removedImages: controlled.removedImages,
+              reason: controlled.reason,
+              elapsedMs: Date.now() - sizeStartedAt,
+            });
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (message === 'REQUEST_TEXT_TOO_LARGE') {
+            logger.warn?.('request text exceeds local size budget', { reqId, bytes: rawBody.length });
+            res.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
+            res.end(JSON.stringify({ error: { type: 'request_too_large', message: 'Request text exceeds the local 32 MiB request budget after image recovery.' } }));
+            return null;
+          }
+          logRequestSizeSkip('error', rawBody, error);
+        }
+      } else logRequestSizeSkip('format-unknown', rawBody);
+    }
+
     // 本地 handler 命中:不转发上游、不跑 transform 链,由 handler 直接消费(协议翻译场景)。
     // parsedBody 复用路由阶段的解析结果,不二次 parse。
     if (decision?.localHandler) {
+      void replayStore.release();
       // PI native subscription handlers also receive provider-native JSON and
       // can carry the same accumulated vision history as forwarded requests.
       // Apply the bounded compactor before the local-handler hard-limit check;
@@ -2468,7 +3074,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         let oversizedParsed: unknown = rawParsed;
         if (oversizedParsed === undefined && jsonRequest) {
           try {
-            oversizedParsed = JSON.parse(rawBody.toString('utf8'));
+            oversizedParsed = readParsedBody();
           } catch {
             oversizedParsed = undefined;
           }
@@ -2512,7 +3118,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           declaredBytes: Number.isFinite(declaredBytes) ? declaredBytes : null,
           receivedBytes: localRawBody.length,
         });
-        return;
+        return null;
       }
       if (logger.isDebugEnabled?.()) {
         logger.debug?.('▶ inbound request from client', {
@@ -2530,10 +3136,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         logger,
         reqId,
       );
-      return;
+      return null;
     }
     const route = resolveForwardRoute(decision, res, reqId);
-    if (!route) return;
+    if (!route) return null;
 
     const debugOn = logger.isDebugEnabled?.() ?? false;
     if (debugOn) {
@@ -2557,13 +3163,17 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     };
     const originalRawBodyBytes = rawBody.length;
     let bodyForTransforms = rawBody;
-    let parsedForTransforms: unknown = undefined;
+    let parsedForTransforms: unknown = rawParsed;
+    if (parsedForTransforms === undefined && jsonRequest) {
+      try { parsedForTransforms = rawParsed = readParsedBody(); }
+      catch { /* Opaque/compressed bodies keep the existing passthrough path. */ }
+    }
     if (rawBody.length > maxBodyBytes && oversizedRequestCompactor) {
       const compactStartedAt = Date.now();
       let oversizedParsed: unknown = rawParsed;
       if (oversizedParsed === undefined && jsonRequest) {
         try {
-          oversizedParsed = JSON.parse(rawBody.toString('utf8'));
+          oversizedParsed = readParsedBody();
         } catch {
           oversizedParsed = undefined;
         }
@@ -2627,8 +3237,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         }
       }
     } catch (err) {
-      transformsCompleted = true;
-      notifyTransformSettlement();
+      settlement.setTransformsCompleted(true);
       logger.warn?.('request transform rejected request', { reqId, err: String(err) });
       res.writeHead(502, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
@@ -2637,16 +3246,15 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           message: 'request could not be transformed safely',
         },
       }));
-      return;
+      return null;
     }
-    transformsCompleted = true;
-    notifyTransformSettlement();
+    settlement.setTransformsCompleted(true);
     let outBody = transformed ?? bodyForTransforms;
     if (requestGuard) {
       // Compatibility transforms may reintroduce provider-hosted tools. Apply
       // the same frozen policy at the final outbound boundary as well.
       try { outBody = requestGuard.transformBody(outBody, transformCtx); }
-      catch { res.destroy(); return; }
+      catch { res.destroy(); return null; }
     }
     if (outBody.length > maxBodyBytes) {
       respondRequestTooLarge({
@@ -2655,13 +3263,13 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         declaredBytes: Number.isFinite(declaredBytes) ? declaredBytes : null,
         receivedBytes: outBody.length,
       });
-      return;
+      return null;
     }
 
     let parsedForRewrite: unknown = rawParsed ?? parsedForTransforms;
     if (parsedForRewrite === undefined && jsonRequest) {
       try {
-        parsedForRewrite = JSON.parse(rawBody.toString('utf8'));
+        parsedForRewrite = readParsedBody();
       } catch {
         parsedForRewrite = undefined;
       }
@@ -2727,16 +3335,175 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     const outbound = await resolveOutboundForTarget(route.target, reqId);
     decision = applyDispatchGate(decision, reqId, requestCtx);
     if (decision?.localHandler) {
+      void replayStore.release();
       await runLocalHandler(
         decision.localHandler,
         { rawBody, parsedBody: rawParsed, ctx: requestCtx, res },
         logger,
         reqId,
       );
+      return null;
+    }
+
+    const clientModel = isRecord(parsedForRewrite) && typeof parsedForRewrite.model === 'string'
+      ? parsedForRewrite.model
+      : '';
+    // Spill distinct oversized replay sources to disk (or drop redundant refs
+    // when replaySource === outBody) before returning so the preparation frame's
+    // large buffers and parsed JSON trees become immediately GC-eligible.
+    await replayStore.spillIfLarge(outBody);
+
+    return {
+      kind: 'body',
+      route,
+      method,
+      url,
+      headers,
+      outBody,
+      clientModel,
+      outbound,
+      responseToolUseIds,
+      requestDeclaredStream,
+      decision,
+      requestGuard,
+      requestCtx,
+      transformCtx,
+      contentType,
+      sizeIdentity,
+      sizeControlEnabled,
+      recoverOversized,
+    };
+  };
+
+  /**
+   * Build long-lived forwarding/retry callbacks from ONLY the compact handoff
+   * object so no preparation-phase Buffer or parsed AST is retained during streaming.
+   */
+  const dispatchPreparedForward = (
+    prepared: PreparedForward,
+    res: ServerResponse,
+    settlement: TransformSettlement,
+    replayStore: ReplaySourceStore,
+  ): void => {
+    const {
+      kind,
+      route,
+      method,
+      url,
+      headers,
+      outBody,
+      clientModel,
+      outbound,
+      responseToolUseIds,
+      requestDeclaredStream,
+      decision,
+      requestGuard,
+      requestCtx,
+      transformCtx,
+      contentType,
+      sizeIdentity,
+      sizeControlEnabled,
+      recoverOversized,
+    } = prepared;
+    const { reqId } = requestCtx;
+
+    const beforeRetry = async (): Promise<boolean> => {
+      const gated = applyDispatchGate(decision, reqId, requestCtx, true);
+      if (gated?.localHandler) {
+        await runLocalHandler(
+          gated.localHandler,
+          { rawBody: Buffer.alloc(0), parsedBody: undefined, ctx: requestCtx, res },
+          logger,
+          reqId,
+        );
+        return false;
+      }
+      return true;
+    };
+
+    if (kind === 'simple') {
+      forward(
+        route.target,
+        method,
+        url,
+        headers,
+        outBody,
+        res,
+        logger,
+        opts.recoveryRules ?? [],
+        reqId,
+        true,
+        route.overrideTarget,
+        route.headerOverride,
+        route.headerDelete,
+        opts.responseObserver,
+        opts.transformResponse,
+        '',
+        outbound,
+        route.pathOverride,
+        undefined,
+        undefined,
+        false,
+        beforeRetry,
+        guardForwardLifecycleObserver(decision?.forwardLifecycle),
+      );
       return;
     }
 
-    const forwardLifecycle = guardForwardLifecycleObserver(decision?.forwardLifecycle);
+    let pendingBudget: { key: string; rule: RequestSizeBudget } | undefined;
+    const originalLifecycle = guardForwardLifecycleObserver(decision?.forwardLifecycle);
+    const forwardLifecycle: ForwardLifecycleObserver = {
+      ...originalLifecycle,
+      onComplete: status => {
+        if (pendingBudget && status >= 200 && status < 300 && sizeControlEnabled && requestSizeController?.enabled?.() !== false) {
+          learnedRequestSizeRoutes.set(pendingBudget.key,
+            mergeRequestSizeBudgets(learnedRequestSizeRoutes.get(pendingBudget.key), pendingBudget.rule));
+        }
+        pendingBudget = undefined;
+        originalLifecycle?.onComplete?.(status);
+      },
+    };
+    const recoverSize = async (body: Buffer, error: RequestSizeError, signal: AbortSignal): Promise<Buffer | null> => {
+      if (!requestSizeController || !sizeControlEnabled || requestSizeController.enabled?.() === false) return null;
+      if (error.kind === 'unsupported-image-format') {
+        const restored = await requestSizeController.retry?.(body, error, requestCtx, signal);
+        return restored && restored.length <= maxBodyBytes ? restored : null;
+      }
+      const source = (await replayStore.read(signal)) ?? body;
+      const parsed = requestModelHint(source);
+      const format = sizeIdentity?.format ?? requestSizeController.format?.(requestCtx, parsed);
+      if (!format) return null;
+      const imageRoute = sizeIdentity?.route ?? requestSizeController.route?.(requestCtx, parsed) ?? {};
+      const key = sizeIdentity?.key ?? requestSizeRouteKey(requestCtx, parsed, format, imageRoute);
+      const proposed = requestSizeBudgetAfterRejection(learnedRequestSizeRoutes.get(key), error,
+        { bytes: body.length, images: error.kind === 'image-count' || error.limitCount !== undefined ? countInlineRequestImages(body) : 0 },
+        requestSizeModelFamily(imageRoute.modelId));
+      let recovered: Buffer | null;
+      settlement.setTransformsCompleted(false);
+      try {
+        if (opts.requestSizeRetry) recovered = await opts.requestSizeRetry(body, error, signal);
+        else {
+          const controlled = await requestSizeController.control(source, format, {
+            route: imageRoute, signal, context: requestCtx, ...proposed, reason: `retry:${error.kind}`, allowRemoval: true,
+          });
+          if (!controlled) return null;
+          signal.throwIfAborted();
+          let restored = controlled.body;
+          if (requestGuard) restored = requestGuard.transformBody(restored);
+          const parsedRestored = restored === controlled.body ? controlled.parsedBody : undefined;
+          const bypass = opts.bypassRequestTransforms?.(parsedRestored, transformCtx) === true;
+          recovered = bypass ? restored : await runTransforms(restored, contentType, transforms, transformCtx, logger, parsedRestored) ?? restored;
+          if (decision?.transformRequestBody) recovered = (await decision.transformRequestBody(recovered, transformCtx)).body;
+          if (requestGuard) recovered = requestGuard.transformBody(recovered, transformCtx);
+        }
+      } finally {
+        settlement.setTransformsCompleted(true);
+      }
+      signal.throwIfAborted();
+      if (!recovered || recovered.equals(body) || recovered.length > maxBodyBytes) return null;
+      pendingBudget = { key, rule: proposed };
+      return recovered;
+    };
 
     forward(
       route.target,
@@ -2752,9 +3519,12 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       route.overrideTarget,
       route.headerOverride,
       route.headerDelete,
-      opts.responseObserver,
+      ctx => {
+        void replayStore.release();
+        return opts.responseObserver?.(ctx) ?? null;
+      },
       opts.transformResponse,
-      extractBodyModel(rawBody),
+      clientModel,
       outbound,
       route.pathOverride,
       responseToolUseIds,
@@ -2762,15 +3532,50 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       requestDeclaredStream,
       beforeRetry,
       forwardLifecycle,
-      recoverOversized
-        ? (body, signal) => collectRecoverableBody(
-            Readable.from([body]),
-            body.length - 1,
-            (spooled) => recoverOversized!({ ...spooled, upstreamRejected: true }, body.length - 1),
-            signal,
-          )
-        : undefined,
+      sizeControlEnabled && requestSizeController
+        ? async (body, signal, readError) => {
+          // Recovery starts from the 413 status; one event-loop turn lets the
+          // old upload close and any already-arrived limit text drain, without
+          // waiting for an error body's end (which may never arrive).
+          await new Promise<void>(resolve => setImmediate(resolve));
+          signal.throwIfAborted();
+          const error = readError();
+          return recoverSize(body, error.kind === 'other' ? { kind: 'request-too-large' } : error, signal);
+        }
+        : recoverOversized ? (body, signal) => collectRecoverableBody(
+          Readable.from([body]), body.length - 1,
+          spooled => recoverOversized!({ ...spooled, upstreamRejected: true }, body.length - 1), signal,
+        ) : undefined,
+      requestSizeController && !sizeControlEnabled ? undefined : requestSizeController
+        ? recoverSize : opts.requestSizeRetry,
+      requestCtx,
     );
+  };
+
+  const server: Server = createServer(async (req, res) => {
+    inflight++;
+    const reqId = ++reqIdSeq;
+    const settlement = createTransformSettlement(transforms, reqId, logger);
+    const replayStore = new ReplaySourceStore(
+      activeReplayStores,
+      replaySpoolRoot ? { spoolRoot: replaySpoolRoot } : undefined,
+    );
+    const onSettled = (): void => {
+      settlement.markResponseSettled();
+      void replayStore.release();
+    };
+    res.once('finish', onSettled);
+    res.once('close', () => {
+      inflight--;
+      onSettled();
+    });
+
+    const prepared = await prepareInboundRequest(req, res, reqId, settlement, replayStore);
+    if (!prepared) {
+      void replayStore.release();
+      return;
+    }
+    dispatchPreparedForward(prepared, res, settlement, replayStore);
   });
 
   // 同时占用的 WS 数(正在握手 + 已建立),仅用于日志观测,不参与拒绝策略。
@@ -2810,33 +3615,47 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
    */
   server.on('upgrade', (req, clientSocket: Socket, head: Buffer) => {
     const reqId = ++reqIdSeq;
+    let upstreamAttempt = 0;
+    const attemptFields = () => ({ proxyInstanceId, reqId, attempt: upstreamAttempt });
+    const startedAt = performance.now();
+    let handshakeFinished = false;
+    const finishUpgrade = (
+      outcome: 'success' | 'failed' | 'cancelled' | 'http-fallback', why: string, status?: number,
+      level: 'info' | 'warn' | 'error' = 'info',
+    ): void => {
+      if (handshakeFinished) return;
+      handshakeFinished = true;
+      logger[level]?.('websocket upgrade result', {
+        ...attemptFields(), outcome, why, status, elapsedMs: Math.round(performance.now() - startedAt),
+      });
+    };
     const headers = flattenRequestHeaders(req.headers);
     const url = req.url ?? '/';
+    const inboundRejection = admitInbound(opts.authorizeInbound, { method: req.method ?? 'GET', url, headers });
+    if (inboundRejection) {
+      finishUpgrade('failed', 'inbound upgrade rejected', inboundRejection.status, 'warn');
+      writeUpgradeFailure(clientSocket, inboundRejection.status, inboundRejection.status === 401 ? 'Unauthorized' : 'Forbidden');
+      return;
+    }
     const resolveWsUpstream = opts.resolveWebSocketUpstream;
 
     // 不配 resolver = 本 proxy 不接 upgrade(Claude Code 侧就是这样, 行为与扩展前一致)。
     if (!resolveWsUpstream) {
-      logger.debug?.('upgrade rejected — resolveWebSocketUpstream not configured', { reqId, url });
+      finishUpgrade('failed', 'no-upstream-resolver', 501);
       writeUpgradeFailure(clientSocket, 501, 'Not Implemented');
       return;
     }
     // 只接 websocket; 其它 upgrade 协议(h2c 等)不猜语义。
     if ((headers.upgrade ?? '').toLowerCase() !== 'websocket') {
-      logger.debug?.('upgrade rejected — not a websocket upgrade', {
-        reqId, url, upgrade: headers.upgrade ?? '',
-      });
+      finishUpgrade('failed', 'unsupported-upgrade', 501);
       writeUpgradeFailure(clientSocket, 501, 'Not Implemented');
       return;
     }
     let upstreamUrl: string | null;
     try {
       upstreamUrl = resolveWsUpstream({ url, headers });
-    } catch (err) {
-      logger.error?.('resolveWebSocketUpstream threw', {
-        reqId,
-        url,
-        err: String(err),
-      });
+    } catch {
+      finishUpgrade('failed', 'resolver-error', 500, 'error');
       writeUpgradeFailure(clientSocket, 500, 'Internal Server Error');
       return;
     }
@@ -2845,7 +3664,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       // 降级是 session 级(一次即稳定)。宿主返回 null 的语义是"这个会话走 HTTP 更合适"
       // (需要 recoveryRules / responseObserver), 不是拒绝服务 —— 用 501 会让 codex
       // 直接报错而不是降级。
-      logger.debug?.('upgrade declined by host — signalling 426 to fall back to HTTP', { reqId, url });
+      finishUpgrade('http-fallback', 'host-declined', 426);
       writeUpgradeFailure(clientSocket, 426, 'Upgrade Required');
       return;
     }
@@ -2855,11 +3674,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     let target: UpstreamTarget;
     try {
       target = parseUpstream(resolvedWebSocketUpstream);
-    } catch (err) {
-      logger.error?.('resolveWebSocketUpstream returned an unusable url', {
-        reqId,
-        err: String(err),
-      });
+    } catch {
+      finishUpgrade('failed', 'invalid-upstream', 500, 'error');
       writeUpgradeFailure(clientSocket, 500, 'Internal Server Error');
       return;
     }
@@ -2871,7 +3687,12 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     let settled = false;
     let upstreamReqForEarlyClose: ClientRequest | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let upstreamAttempt = 0;
+    let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearHandshakeTimer = (): void => {
+      if (handshakeTimer === null) return;
+      clearTimeout(handshakeTimer);
+      handshakeTimer = null;
+    };
     let removeAuthorizationListener: (() => void) | undefined;
     let authorizeWebSocket: (() => boolean) | undefined;
     let preparedTransforms: (() => { outbound: Transform; inbound: Transform }) | undefined;
@@ -2898,15 +3719,16 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       clientSocket,
       upstreamSocket: null,
       closeForHostFallback: () => {
-        settle('host-http-fallback');
+        settle('host-http-fallback', 'cancelled');
         connection.upstreamSocket?.destroy();
         clientSocket.destroy();
         if (!established) upstreamReqForEarlyClose?.destroy();
       },
     };
-    const settle = (why: string, err?: Error): void => {
+    const settle = (why: string, outcome: 'failed' | 'cancelled' | 'http-fallback' = 'failed', status?: number): void => {
       if (settled) return;
       settled = true;
+      clearHandshakeTimer();
       removeAuthorizationListener?.();
       if (reconnectTimer !== null) {
         clearTimeout(reconnectTimer);
@@ -2914,20 +3736,26 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       }
       liveWebSockets -= 1;
       liveWebSocketConnections.delete(connection);
-      logger.info?.('◀ websocket closed', {
-        reqId,
-        threadId: threadId || undefined,
-        why,
-        live: liveWebSockets,
-        err: err ? String(err) : undefined,
-      });
+      if (handshakeFinished) {
+        logger.info?.('◀ websocket closed', { ...attemptFields(), why, live: liveWebSockets });
+      } else {
+        finishUpgrade(outcome, why, status);
+      }
     };
     liveWebSocketConnections.add(connection);
 
     // client 可能在 resolveOutboundForTarget 尚未返回时就离开。close 必须立即归还预占
     // 槽位;若上游请求已经创建,同时终止它,避免无人接收的握手继续占网络资源。
+    // Before 101 there is no pipe to propagate FIN. An abandoned handshake
+    // can otherwise stay half-open until its upstream eventually responds.
+    clientSocket.on('end', () => {
+      if (established || settled) return;
+      settle('client-end-before-upgrade', 'cancelled');
+      upstreamReqForEarlyClose?.destroy();
+      clientSocket.end();
+    });
     clientSocket.on('close', () => {
-      settle('client-close');
+      settle('client-close', 'cancelled');
       if (!established) {
         upstreamReqForEarlyClose?.destroy();
         return;
@@ -2940,10 +3768,9 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     // resolver / PAC 解析本身是异步的。error listener 必须在 await 之前安装,否则
     // Windows 代理切换、网络瞬断等事件若恰好落在这个窗口,Socket 的未监听 error
     // 可能上抛到进程级。upstream request 尚未创建时只记账；创建后同时终止它。
-    clientSocket.on('error', (err) => {
+    clientSocket.on('error', () => {
       if (established) return;
-      logger.debug?.('client socket error before upgrade established', { reqId, err: String(err) });
-      settle('client-error', err);
+      settle('client-error', 'cancelled');
       upstreamReqForEarlyClose?.destroy();
     });
 
@@ -2953,19 +3780,17 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       clientSocket.pause();
       try {
         clientSocket.write(localHandshake);
-        logger.info?.('websocket reconnect held by local proxy', {
-          reqId,
-          threadId,
-        });
-      } catch (err) {
-        settle('local-reconnect-handshake-error', err instanceof Error ? err : undefined);
+        logger.info?.('websocket reconnect held by local proxy', attemptFields());
+      } catch {
+        settle('local-reconnect-handshake-error');
         clientSocket.destroy();
         return;
       }
     }
 
-    const scheduleReconnectAttempt = (why: string, err?: Error): void => {
+    const scheduleReconnectAttempt = (why: string): void => {
       if (!locallyAcceptedForReconnect || settled || clientSocket.destroyed) return;
+      clearHandshakeTimer();
       upstreamReqForEarlyClose = null;
       const exponent = Math.max(0, Math.min(upstreamAttempt - 1, 8));
       const delayMs = Math.min(
@@ -2973,12 +3798,9 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         WEBSOCKET_RECONNECT_MAX_DELAY_MS,
       );
       logger.warn?.('websocket reconnect upstream unavailable; retrying in proxy', {
-        reqId,
-        threadId,
-        attempt: upstreamAttempt,
+        ...attemptFields(),
         delayMs,
         why,
-        err: err ? String(err) : undefined,
       });
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
@@ -2989,15 +3811,16 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
 
     function startUpstreamAttempt(): void {
       upstreamAttempt += 1;
+      const attempt = attemptFields();
       void (async () => {
-        const outbound = await resolveOutboundForTarget(target, reqId);
+        const outbound = await resolveOutboundForTarget(target, reqId, attempt);
         if (settled || clientSocket.destroyed) return;
         let outboundHeaders = headers;
         if (opts.prepareWebSocketRequest) {
           const prepared = await opts.prepareWebSocketRequest({ url, headers });
           if (settled || clientSocket.destroyed) return;
           const revoke = (): void => {
-            settle('host-authorization-revoked');
+            settle('host-authorization-revoked', 'cancelled');
             upstreamReqForEarlyClose?.destroy();
             connection.upstreamSocket?.destroy();
             clientSocket.destroy();
@@ -3028,10 +3851,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       // 这条链路出问题时"有没有建连 / 谁先关的 / 关在哪一步"是唯一有用的线索,
       // debug 级别在打包版里拿不到。
       logger.info?.('▶ upgrade to upstream', {
-        reqId,
-        upstreamBase: formatUpstreamBase(target),
-        path: upstreamPath,
-        viaProxy: outbound ? outbound.target.url : 'direct',
+        ...attempt, viaProxy: Boolean(outbound),
       });
 
       // flattenRequestHeaders 刻意剥掉 hop-by-hop header(connection / keep-alive /
@@ -3057,25 +3877,28 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         why: 'handshake-timeout' | 'upstream-error',
         status: 502 | 504,
         message: 'Bad Gateway' | 'Gateway Timeout',
-        err?: Error,
       ): void => {
         if (attemptSettled || established || settled) return;
         attemptSettled = true;
+        clearHandshakeTimer();
         if (locallyAcceptedForReconnect) {
-          scheduleReconnectAttempt(why, err);
+          scheduleReconnectAttempt(why);
           return;
         }
-        settle(why, err);
+        settle(why, 'failed', status);
         writeUpgradeFailure(clientSocket, status, message);
       };
 
-      // 握手阶段必须有独立的秒级上限(上游可能既不回 101 也不回响应)。
-      // **建立成功后立刻解除**，避免任何握手 timer 误杀正常长连接。
-      upstreamReq.setTimeout(WEBSOCKET_UPGRADE_TIMEOUT_MS, () => {
-        logger.warn?.('upgrade handshake timed out', { reqId, path: upstreamPath });
+      // Request/socket idle timeouts start after connection and reset on traffic.
+      // Bound the entire network handshake, including DNS/TCP/TLS, instead.
+      // This deadline is removed on 101; it never limits model inference.
+      handshakeTimer = setTimeout(() => {
+        if (attemptSettled || established || settled) return;
+        logger.warn?.('upgrade handshake timed out', attempt);
         failTransientAttempt('handshake-timeout', 504, 'Gateway Timeout');
         upstreamReq.destroy();
-      });
+      }, WEBSOCKET_UPGRADE_TIMEOUT_MS);
+      handshakeTimer.unref?.();
 
       upstreamReq.on('upgrade', (upstreamRes, upstreamSocket: Socket, upstreamHead: Buffer) => {
         if (attemptSettled) {
@@ -3083,6 +3906,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           return;
         }
         attemptSettled = true;
+        clearHandshakeTimer();
         upstreamReqForEarlyClose = null;
         // 解除握手超时(长连接不能被它杀掉)。
         upstreamReq.setTimeout(0);
@@ -3091,7 +3915,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         // 客户端可能恰好在上游 101 到达前断开。此时 close listener 已经 settle，
         // 或 socket 已 destroy 但 close 事件尚未派发；都不能再把上游连接接入隧道。
         if (settled || clientSocket.destroyed || upstreamSocket.destroyed) {
-          settle('upgrade-raced-with-close');
+          settle('upgrade-raced-with-close', clientSocket.destroyed ? 'cancelled' : 'failed');
           upstreamSocket.destroy();
           clientSocket.destroy();
           return;
@@ -3141,8 +3965,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         });
 
         // 只有出错才强拆两端 —— 那时缓冲里的数据已经没有意义。
-        const abort = (why: string) => (err?: Error): void => {
-          settle(why, err);
+        const abort = (why: string) => (): void => {
+          settle(why);
           upstreamSocket.destroy();
           clientSocket.destroy();
         };
@@ -3187,21 +4011,15 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
 
           clientSocket.setNoDelay(true);
           upstreamSocket.setNoDelay(true);
-        } catch (err) {
-          abort('handshake-forward-error')(
-            err instanceof Error ? err : new Error(String(err)),
-          );
+        } catch {
+          abort('handshake-forward-error')();
           return;
         }
 
         upstreamSocket.pipe(guarded?.inbound ?? clientSocket);
         clientSocket.pipe(outboundStream);
         if (locallyAcceptedForReconnect) clientSocket.resume();
-        logger.info?.('◀ websocket established', {
-          reqId, status: upstreamRes.statusCode, live: liveWebSockets,
-          upstreamHeadBytes: upstreamHead?.length ?? 0,
-          clientHeadBytes: head?.length ?? 0,
-        });
+        finishUpgrade('success', 'established', upstreamRes.statusCode);
       });
 
       // 上游没给 101 而是普通响应(403 / 426 / 503 等): **连 body 一起原样回写**。
@@ -3213,9 +4031,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           return;
         }
         attemptSettled = true;
+        clearHandshakeTimer();
         upstreamReqForEarlyClose = null;
-        settle('upstream-refused');
         const status = upstreamRes.statusCode ?? 502;
+        const fallbackToHttp = !locallyAcceptedForReconnect && shouldFallbackToHttpAfterUpgradeResponse(status);
+        settle('upstream-refused', fallbackToHttp ? 'http-fallback' : 'failed', status);
         if (onUpgradeFailure && (status === 401 || status === 403)) {
           const observe = onUpgradeFailure;
           const chunks: Buffer[] = [];
@@ -3229,9 +4049,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           });
         }
         logger.warn?.('upstream refused websocket upgrade', {
-          reqId,
-          status,
-          path: upstreamPath,
+          ...attempt, status,
         });
         upstreamReq.setTimeout(0);
         if (locallyAcceptedForReconnect) {
@@ -3243,21 +4061,16 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
           clientSocket.destroy();
           return;
         }
-        if (shouldFallbackToHttpAfterUpgradeResponse(status)) {
+        if (fallbackToHttp) {
           logger.info?.('websocket upgrade unsupported on current path — falling back to HTTP', {
-            reqId,
-            status,
-            path: upstreamPath,
+            ...attempt, status,
           });
           // 客户端已经只需要 426，仍要消费上游 body 才能复用/释放连接；但 resume
           // 不会吞掉源流 error。代理/WAF 若在 403 body 中途断开，监听并记日志，
           // 避免 IncomingMessage error 上升成进程级未处理异常。
-          upstreamRes.once('error', (err) => {
+          upstreamRes.once('error', () => {
             logger.warn?.('websocket fallback response body failed', {
-              reqId,
-              status,
-              path: upstreamPath,
-              err: String(err),
+              ...attempt, status,
             });
           });
           upstreamRes.resume();
@@ -3280,18 +4093,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         // IncomingMessage error 还可能升级为进程级异常。用 end 而不是立即 destroy，
         // 先尽量刷出已经收到的状态行和错误详情。
         let refusalBodyTerminal = false;
-        const failRefusalBody = (
-          reason: 'error' | 'aborted' | 'close',
-          err?: Error,
-        ): void => {
+        const failRefusalBody = (reason: 'error' | 'aborted' | 'close'): void => {
           if (refusalBodyTerminal) return;
           refusalBodyTerminal = true;
           logger.warn?.('websocket refusal response body failed', {
-            reqId,
-            status,
-            path: upstreamPath,
-            reason,
-            err: err ? String(err) : undefined,
+            ...attempt, status, reason,
           });
           if (!clientSocket.destroyed) {
             clientSocket.end(() => clientSocket.destroy());
@@ -3300,7 +4106,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         upstreamRes.once('end', () => {
           refusalBodyTerminal = true;
         });
-        upstreamRes.once('error', (err) => failRefusalBody('error', err));
+        upstreamRes.once('error', () => failRefusalBody('error'));
         // IncomingMessage 对提前断流的事件形态取决于 Node/代理/平台：可能有 error，
         // 也可能只有 aborted 或 incomplete close。三路必须汇入同一个幂等收口，
         // 否则裸 socket 没有 EOF，Codex 会一直等拒绝响应结束。
@@ -3312,26 +4118,22 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         upstreamRes.pipe(clientSocket);
       });
 
-      upstreamReq.on('error', (err) => {
-        logger.warn?.('upgrade upstream request failed', {
-          reqId,
-          err: String(err),
-        });
-        failTransientAttempt('upstream-error', 502, 'Bad Gateway', err);
+      upstreamReq.on('error', () => {
+        if (!attemptSettled && !established && !settled) logger.warn?.('upgrade upstream request failed', attempt);
+        failTransientAttempt('upstream-error', 502, 'Bad Gateway');
       });
 
       upstreamReq.end();
-      })().catch((err: unknown) => {
+      })().catch(() => {
         // 与 respondRoutingFailure 同款理由: 不让 async handler 的 rejection 漂成
         // process-level unhandledRejection。
-        logger.error?.('websocket upgrade handler threw', { reqId, err: String(err) });
+        logger.error?.('websocket upgrade handler threw', attempt);
         if (established || settled) return;
-        const error = err instanceof Error ? err : new Error(String(err));
         if (locallyAcceptedForReconnect) {
-          scheduleReconnectAttempt('handler-error', error);
+          scheduleReconnectAttempt('handler-error');
           return;
         }
-        settle('handler-error', error);
+        settle('handler-error', 'failed', 500);
         writeUpgradeFailure(clientSocket, 500, 'Internal Server Error');
       });
     }
@@ -3393,6 +4195,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       }
       // 出站代理的 keep-alive 隧道池一并断开,不留空闲 CONNECT 连接。
       outboundAgentPool.destroy();
+      await Promise.all(Array.from(activeReplayStores, store => store.release()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };

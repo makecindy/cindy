@@ -6,6 +6,7 @@ export * from './historyViewController.js';
 export { renderHistoryView } from './historyViewRender.js';
 export { HistoryViewHandoff, historyViewEndMs } from './historyViewHandoff.js';
 export * from './historyViewPrefetch.js';
+export * from './historyReadingTail.js';
 
 export interface MessageScrollMetrics {
   contentHeight: number;
@@ -159,7 +160,12 @@ export function evaluateMessageWindowUpdate(args: {
     autoFollowTarget: shouldAutoFollow ? 'content-end' : 'none',
     preserveVisibleAnchor: false,
     shouldAutoFollow,
-    showNewMessageIndicator: tailChanged && !args.wasNearBottom,
+    // 列表被替换成空时没有可跳转的新消息,不能亮红点。
+    showNewMessageIndicator: shouldShowNewMessageIndicator({
+      previousLastKey,
+      nextLastKey,
+      wasNearBottom: args.wasNearBottom,
+    }),
   };
 }
 

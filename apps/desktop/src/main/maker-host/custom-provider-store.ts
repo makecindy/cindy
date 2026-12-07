@@ -1,4 +1,4 @@
-import { pickModelMetadata, MODEL_METADATA_FIELDS } from '@cindy/model-providers';
+import { pickModelMetadata, MODEL_METADATA_FIELDS, PROVIDER_VIDEO_APIS, isProviderVideoApi, validDiscoveredModelSource } from '@cindy/model-providers';
 import {
   mergeDiscoveredRuntimeModels,
   validModelMetadata,
@@ -19,7 +19,7 @@ import {
  * （测试用 `setCurrentDbClient` 注入内存 db，见 __tests__）。
  */
 
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 
 import type {
   AgentKind,
@@ -43,6 +43,7 @@ import {
 } from '@cindy/model-providers';
 
 import { getDbClient } from '../localDb/client/current.js';
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { customProviders } from '../localDb/schema.js';
 
 /** provider id slug 规则（与 safeStorage key 名 `provider_key_<id>_<agent>` 合法字符对齐）。 */
@@ -204,6 +205,10 @@ function isCatalogPresetId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+function isClaudeMessagesRuntime(agent: string, wireProtocol: unknown): boolean {
+  return agent === 'claude-code' && (wireProtocol === undefined || wireProtocol === 'anthropic-messages');
+}
+
 function validateRuntime(agent: string, rt: unknown): ValidationResult {
   if (!rt || typeof rt !== 'object') return invalid(`runtime '${agent}' must be an object`);
   const r = rt as Record<string, unknown>;
@@ -226,6 +231,12 @@ function validateRuntime(agent: string, rt: unknown): ValidationResult {
   if (r.requestPath !== undefined && !isProviderRequestPath(r.requestPath)) {
     return invalid(`runtime '${agent}' requestPath invalid`);
   }
+  if (r.supportsDeferredTools !== undefined && typeof r.supportsDeferredTools !== 'boolean') {
+    return invalid('supportsDeferredTools must be a boolean');
+  }
+  if (r.supportsDeferredTools === true && !isClaudeMessagesRuntime(agent, r.wireProtocol)) {
+    return invalid('supportsDeferredTools requires a Claude Code Messages route');
+  }
   if (r.supportsImageGeneration !== undefined && typeof r.supportsImageGeneration !== 'boolean') {
     return invalid(`runtime '${agent}' supportsImageGeneration must be a boolean`);
   }
@@ -235,8 +246,8 @@ function validateRuntime(agent: string, rt: unknown): ValidationResult {
   if (r.imageApi !== undefined && r.imageApi !== 'openai-images') {
     return invalid(`runtime '${agent}' imageApi must be openai-images`);
   }
-  if (r.videoApi !== undefined && r.videoApi !== 'xai-videos') {
-    return invalid(`runtime '${agent}' videoApi must be xai-videos`);
+  if (r.videoApi !== undefined && !isProviderVideoApi(r.videoApi)) {
+    return invalid(`runtime '${agent}' videoApi must be one of ${PROVIDER_VIDEO_APIS.join(', ')}`);
   }
   if (!Array.isArray(r.models)) return invalid(`runtime '${agent}' models must be an array`);
   for (const m of r.models) {
@@ -256,6 +267,10 @@ function validateRuntime(agent: string, rt: unknown): ValidationResult {
       Object.entries(mm.discoveredCost).some(([key, value]) =>
         !['input', 'output', 'cacheRead', 'cacheWrite'].includes(key) || typeof value !== 'number' || !Number.isFinite(value) || value < 0)
     )) return invalid(`runtime '${agent}' discoveredCost invalid`);
+    if (mm.opaqueModelId !== undefined && mm.opaqueModelId !== true) return invalid(`runtime '${agent}' opaqueModelId invalid`);
+    if (mm.listedUpstream !== undefined && mm.listedUpstream !== true) return invalid(`runtime '${agent}' listedUpstream invalid`);
+    if (mm.missingUpstream !== undefined && mm.missingUpstream !== true) return invalid(`runtime '${agent}' missingUpstream invalid`);
+    if (mm.discoveredSource !== undefined && !validDiscoveredModelSource(mm.discoveredSource)) return invalid(`runtime '${agent}' discoveredSource invalid`);
     if (mm.discoveredMetadata !== undefined && !validModelMetadata(mm.discoveredMetadata))
       return invalid(`runtime '${agent}' discoveredMetadata invalid`);
     if (mm.supportsUltrafastMode !== undefined && typeof mm.supportsUltrafastMode !== 'boolean')
@@ -610,6 +625,10 @@ function normalizeRuntime(
       name: m.name.trim(),
       ...pickModelMetadata({ ...m, name: m.name.trim() }),
       ...(m.discoveredMetadata ? { discoveredMetadata: m.discoveredMetadata } : {}),
+      ...(m.opaqueModelId === true ? { opaqueModelId: true as const } : {}),
+      ...(m.listedUpstream === true ? { listedUpstream: true as const } : {}),
+      ...(m.missingUpstream === true ? { missingUpstream: true as const } : {}),
+      ...(validDiscoveredModelSource(m.discoveredSource) ? { discoveredSource: m.discoveredSource } : {}),
       ...(typeof m.supportsUltrafastMode === 'boolean'
         ? { supportsUltrafastMode: m.supportsUltrafastMode } : {}),
       ...(m.discoveredCost ? { discoveredCost: m.discoveredCost } : {}),
@@ -655,11 +674,14 @@ function normalizeRuntime(
     ...(rt.catalogPresetId ? { catalogPresetId: rt.catalogPresetId } : {}),
   };
   if (rt.wireProtocol) out.wireProtocol = rt.wireProtocol;
+  if (rt.supportsDeferredTools === true && isClaudeMessagesRuntime(agent, rt.wireProtocol)) {
+    out.supportsDeferredTools = true;
+  }
   if (agent === 'codex' && rt.supportsImageGeneration === true) {
     out.supportsImageGeneration = true;
   }
   if (rt.imageApi === 'openai-images') out.imageApi = rt.imageApi;
-  if (rt.videoApi === 'xai-videos') out.videoApi = rt.videoApi;
+  if (isProviderVideoApi(rt.videoApi)) out.videoApi = rt.videoApi;
   if (agent !== 'pi' && rt.requestPath && rt.requestPath.trim()) {
     out.requestPath = rt.requestPath.trim();
   }
@@ -734,8 +756,20 @@ function invalidateEditedProviderMetadata(
     const before = previous.runtimes[agent];
     const after = next.runtimes[agent];
     if (!before || !after) continue;
+    const context = (runtime: CustomProviderRuntimeConfig, auth: CustomProviderConfig['auth']) =>
+      JSON.stringify([runtime.baseUrl, runtime.modelsUrl, runtime.headers, runtime.wireProtocol, runtime.requestPath,
+        auth?.method === 'apiKey' || !auth ? null : auth]);
+    if (context(before, previous.auth) !== context(after, next.auth)) {
+      // A different endpoint is a different catalog: drop source receipts and the
+      // #11298 upstream-listing marker so its absences are never offered as withdrawals.
+      after.models = after.models.map(({ discoveredSource: _source, listedUpstream: _listed, missingUpstream: _missing, ...model }) => model);
+    }
     after.models = after.models.map(model => {
       const old = before.models.find(row => row.id === model.id);
+      if (old && routeKey(before, old) !== routeKey(after, model) && model.discoveredSource) {
+        const { discoveredSource: _source, ...rest } = model;
+        model = rest;
+      }
       if (!old?.discoveredCost || routeKey(before, old) === routeKey(after, model) ||
           JSON.stringify(old.discoveredCost) !== JSON.stringify(model.discoveredCost)) return model;
       const copy = { ...model };
@@ -752,15 +786,52 @@ function invalidateEditedProviderMetadata(
   )
     return next;
   const normalizeBaseUrl = (value: string) => value.trim().replace(/\/+$/, '');
+  // Removing some models (e.g. confirmed withdrawals, #11298) leaves the remaining
+  // catalog-backed rows untouched; official metadata is looked up per remaining ID.
+  // Replacements, additions alongside removals and emptying the list still clear it.
+  const previousPiIds = new Set(previousPi.models.map((model) => model.id));
+  const nextPiIds = new Set(nextPi.models.map((model) => model.id));
+  const onlyRemoved = nextPiIds.size > 0 && [...nextPiIds].every((id) => previousPiIds.has(id))
+    && preservesPiCatalogModels(previousPi.models.filter((model) => nextPiIds.has(model.id)), nextPi.models);
   const unchanged =
     normalizeBaseUrl(previousPi.baseUrl) === normalizeBaseUrl(nextPi.baseUrl) &&
     effectivePiWireProtocol(previousPi.wireProtocol) ===
       effectivePiWireProtocol(nextPi.wireProtocol) &&
-    preservesPiCatalogModels(previousPi.models, nextPi.models);
+    (preservesPiCatalogModels(previousPi.models, nextPi.models) || onlyRemoved);
   if (unchanged) return next;
   const pi = { ...nextPi };
   delete pi.piCatalogProviderId;
   return { ...next, runtimes: { ...next.runtimes, pi } };
+}
+
+/**
+ * Apply user-confirmed withdrawals (#11298) to the latest saved connection. Only rows
+ * that are still marked `listedUpstream`, have no per-model route and no manual name
+ * are removed; anything changed since the review (re-listed elsewhere, new endpoint or
+ * key cleared the marker, edited into a manual route) is kept.
+ */
+export function removeConfirmedWithdrawnModels(
+  latest: CustomProviderConfig,
+  targets: readonly { agent: AgentKind; modelId: string }[],
+): { config: CustomProviderConfig; removed: { agent: AgentKind; modelId: string }[]; goneIds: string[] } {
+  const config = structuredClone(latest);
+  const removed: { agent: AgentKind; modelId: string }[] = [];
+  for (const agent of VALID_AGENTS) {
+    const runtime = config.runtimes[agent];
+    if (!runtime) continue;
+    const ids = new Set(targets.filter((target) => target.agent === agent).map((target) => target.modelId));
+    if (!ids.size) continue;
+    runtime.models = runtime.models.filter((model) => {
+      // missingUpstream is the latest refresh's absence receipt; a relisted row lost it.
+      if (!ids.has(model.id) || model.listedUpstream !== true || model.missingUpstream !== true
+        || model.route || model.nameExplicit) return true;
+      removed.push({ agent, modelId: model.id });
+      return false;
+    });
+  }
+  const remaining = new Set(Object.values(config.runtimes).flatMap((runtime) => runtime?.models.map((model) => model.id) ?? []));
+  const goneIds = [...new Set(removed.map(({ modelId }) => modelId))].filter((id) => !remaining.has(id));
+  return { config, removed, goneIds };
 }
 
 /**
@@ -863,6 +934,10 @@ function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRun
                 ? { discoveredCost: Object.fromEntries(Object.entries(m.discoveredCost).filter(([key, value]) =>
                   ['input', 'output', 'cacheRead', 'cacheWrite'].includes(key) && typeof value === 'number' && Number.isFinite(value) && value >= 0)) }
                 : {}),
+              ...(m.opaqueModelId === true ? { opaqueModelId: true as const } : {}),
+              ...(m.listedUpstream === true ? { listedUpstream: true as const } : {}),
+              ...(m.missingUpstream === true ? { missingUpstream: true as const } : {}),
+              ...(validDiscoveredModelSource(m.discoveredSource) ? { discoveredSource: m.discoveredSource } : {}),
               ...(validModelMetadata(m.discoveredMetadata)
                 ? { discoveredMetadata: m.discoveredMetadata }
                 : {}),
@@ -901,11 +976,14 @@ function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRun
       // 历史持久化记录时把旧语义物化，避免运行时重新猜测或按供应商穷举兼容。
       entry.wireProtocol = 'openai-chat';
     }
+    if (r.supportsDeferredTools === true && isClaudeMessagesRuntime(agent, r.wireProtocol)) {
+      entry.supportsDeferredTools = true;
+    }
     if (agent === 'codex' && r.supportsImageGeneration === true) {
       entry.supportsImageGeneration = true;
     }
     if (r.imageApi === 'openai-images') entry.imageApi = r.imageApi;
-    if (r.videoApi === 'xai-videos') entry.videoApi = r.videoApi;
+    if (isProviderVideoApi(r.videoApi)) entry.videoApi = r.videoApi;
     if (agent !== 'pi' && isProviderRequestPath(r.requestPath)) {
       entry.requestPath = r.requestPath;
     }
@@ -947,6 +1025,33 @@ export async function listCustomProviders(): Promise<CustomProviderConfig[]> {
     .from(customProviders)
     .orderBy(asc(customProviders.sortOrder), asc(customProviders.createdAt));
   return rows.map(rowToConfig);
+}
+
+/**
+ * The exact row each config was read from. A migration that must scrub plaintext headers
+ * uses it to CAS its UPDATE: a concurrent edit (the desktop renaming the provider, say) makes
+ * the write match zero rows instead of silently overwriting the newer values.
+ */
+export interface CustomProviderRowIdentity {
+  name: string;
+  runtimes: string;
+  auth: string | null;
+  updatedAt: number;
+}
+
+/** List configs together with the raw row identity for migration CAS writes. */
+export async function listCustomProvidersWithRowIdentity(): Promise<
+  Array<{ config: CustomProviderConfig; identity: CustomProviderRowIdentity }>
+> {
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select()
+    .from(customProviders)
+    .orderBy(asc(customProviders.sortOrder), asc(customProviders.createdAt));
+  return rows.map((row) => ({
+    config: rowToConfig(row),
+    identity: { name: row.name, runtimes: row.runtimes, auth: row.auth, updatedAt: row.updatedAt },
+  }));
 }
 
 /** 取单个；不存在返回 null。 */
@@ -993,11 +1098,18 @@ export async function updateCustomProvider(
   id: string,
   config: CustomProviderConfig,
   now: number = Date.now(),
+  options?: { assertWritable?: () => void; expectedRow?: CustomProviderRowIdentity },
 ): Promise<CustomProviderConfig | null> {
-  const db = getDbClient().drizzle;
+  const dbClient = getDbClient();
+  const db = dbClient.drizzle;
+  // The scoped builder binds the guard as WorkerThreadTransport's dispatch-time preSend, so a
+  // proxy write that is still queued refuses before its SQL leaves the main process.
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : db;
+  const expected = options?.expectedRow;
   for (let attempt = 0; attempt < 3; attempt++) {
     const existing = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
     if (!existing) return null;
+    options?.assertWritable?.();
     const previous = rowToConfig(existing);
     const c = invalidateEditedProviderMetadata(previous, normalizeConfig({ ...config, id }));
     const nativeAccount = previous.auth?.native === 'codex' || c.auth?.native === 'codex';
@@ -1011,7 +1123,20 @@ export async function updateCustomProvider(
           && models.get(model.id)?.supportsUltrafastMode === true,
       }));
     }
-    const result = await db
+    const expectedConditions = expected
+      ? [
+          eq(customProviders.name, expected.name),
+          eq(customProviders.runtimes, expected.runtimes),
+          expected.auth === null
+            ? isNull(customProviders.auth)
+            : eq(customProviders.auth, expected.auth),
+          eq(customProviders.updatedAt, expected.updatedAt),
+        ]
+      : [];
+    // Same turn as the dispatch: in-process clients execute right after this, and a queued
+    // proxy write rechecks through its bound preSend before the SQL is sent.
+    options?.assertWritable?.();
+    const result = await writer
       .update(customProviders)
       .set({
         name: c.name,
@@ -1020,10 +1145,17 @@ export async function updateCustomProvider(
         updatedAt: nextUpdatedAt(now, existing.updatedAt),
       })
       .where(nativeAccount
-        ? and(eq(customProviders.id, id), eq(customProviders.updatedAt, existing.updatedAt))
-        : eq(customProviders.id, id))
+        ? and(eq(customProviders.id, id), eq(customProviders.updatedAt, existing.updatedAt), ...expectedConditions)
+        : and(eq(customProviders.id, id), ...expectedConditions))
       .run();
-    if (!nativeAccount || result.changes === 1) return c;
+    if (result.changes === 1) return c;
+    if (expected) {
+      // Another writer replaced the row we read (a desktop rename during the header migration,
+      // say). Keep its values and answer with the newest row instead of overwriting it.
+      const latest = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
+      return latest ? rowToConfig(latest) : null;
+    }
+    if (!nativeAccount) return c;
     // A discovery/revocation raced this write. Merge against the latest grant.
   }
   throw new Error('Provider changed while saving settings; retry the update');

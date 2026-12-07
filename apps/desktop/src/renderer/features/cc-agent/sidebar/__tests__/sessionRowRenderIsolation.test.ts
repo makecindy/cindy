@@ -121,6 +121,8 @@ vi.mock('@/lib/makerChatStore', () => {
       ensureInitialMessages: vi.fn(),
       getRunningSnapshot: () => statuses,
       subscribeAll: () => () => {},
+      hasQueuedInput: () => false,
+      hasPendingIssueConfirm: () => false,
     },
   };
 });
@@ -311,7 +313,7 @@ describe('SessionItem — 归档视觉', () => {
     expect(archivedRow?.className).not.toContain('text-[var(--sidebar-list-muted)]');
 
     const archivedIconBranch = sessionStatusIconSource.slice(
-      sessionStatusIconSource.indexOf('{isArchived ? ('),
+      sessionStatusIconSource.indexOf(': showArchivedIcon ? ('),
       sessionStatusIconSource.indexOf(') : isOrcaLead ? ('),
     );
     expect(archivedIconBranch).toContain('<Archive');
@@ -493,6 +495,42 @@ describe('SessionItem — 父层与 urgency 隔离', () => {
     expect(renderCounts.get('session-a')).toBe((baselineA ?? 0) + 1);
     expect(renderCounts.get('session-b')).toBe(baselineB);
   });
+
+  it('forwards middle-click as button=1 and prevents Cmd+double-click from entering rename', () => {
+    const onClick = vi.fn();
+    render(
+      createElement(SessionAttentionUrgencyProvider, {
+        urgentSessionIds: new Set<string>(),
+        children: createElement(SessionItem, {
+          session: sessionA,
+          isActive: false,
+          isRunning: false,
+          hasAttentionNotification: false,
+          onClick,
+          onAction: noop,
+          onRename: noop,
+          onTogglePin: noop,
+        }),
+      }),
+    );
+    const row = document.querySelector('[data-session-id="session-a"]') as HTMLElement;
+    const prevApi = window.electronAPI;
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { ...(prevApi as unknown as Record<string, unknown> | undefined), platform: 'darwin' },
+    });
+    try {
+      fireEvent(row, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+      expect(onClick).toHaveBeenCalledWith(
+        'session-a',
+        expect.objectContaining({ button: 1 }),
+      );
+      fireEvent.doubleClick(row, { metaKey: true });
+      expect(row.querySelector('input')).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'electronAPI', { configurable: true, value: prevApi });
+    }
+  });
 });
 
 // ── 不变量 4:父层传给行的 props 必须运行期引用稳定 ──────────────────────────
@@ -507,8 +545,9 @@ describe('SessionItem — 父层与 urgency 隔离', () => {
 //   b) 5 个行级 handler 的 deps 里带着 sessions / sessionsById(它们随每条消息换引用)。
 // 两者都会让 onAction / onMoveSession / onClick 等 prop 每渲染换引用,打穿整表 memo。
 
-/** 取 `const <name> = useCallback(...)` 的 deps 数组文本(括号配平扫描)。 */
+/** 取 `const <name> = useCallback(...)` 的 deps 数组文本(括号配平扫描); `useStableCallback` 等价于 `[]` 恒稳。 */
 function useCallbackDeps(source: string, name: string): string {
+  if (source.includes(`const ${name} = useStableCallback(`)) return '[]';
   const start = source.indexOf(`const ${name} = useCallback(`);
   if (start < 0) throw new Error(`未找到 handler: ${name}`);
   let depth = 0;

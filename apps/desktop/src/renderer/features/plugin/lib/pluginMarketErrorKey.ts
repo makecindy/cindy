@@ -1,4 +1,5 @@
 import { extractIpcError } from '@/utils/ipcError';
+import { ghostReinstallCleanupErrorKey } from '@/cindy-brain/installErrorKey';
 
 /** Stable Plugin Market IPC error codes → localized renderer copy keys. */
 export function pluginMarketOrganizationAccessErrorKey(
@@ -19,6 +20,8 @@ export function pluginMarketOrganizationAccessErrorKey(
 
 export function pluginMarketErrorKey(error: unknown): string {
   const code = extractIpcError(error)?.code;
+  const recovery = ghostReinstallCleanupErrorKey(code);
+  if (recovery) return recovery;
   switch (code) {
     case 'PLUGIN_NAMESPACE_CLIENT_REQUIRED':
     case 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE':
@@ -40,6 +43,8 @@ export function pluginMarketErrorKey(error: unknown): string {
       return 'settings.ghosts.market.errors.notConfigured';
     case 'GHOST_FILE_INVALID':
       return 'settings.ghosts.market.errors.invalidPackage';
+    case 'GHOST_DOWNLOAD_AUTHORIZATION_EXPIRED':
+      return 'settings.ghosts.market.errors.downloadAuthorizationExpired';
     case 'GHOST_DOWNLOAD_TIMEOUT':
       return 'settings.ghosts.market.errors.downloadTimeout';
     case 'GHOST_DOWNLOAD_FAILED':

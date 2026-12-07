@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderShareReceived } from '@cindy/device-link';
@@ -11,7 +11,9 @@ import { toast } from '@/lib/toast';
 
 import { ProviderSharePasteButton } from '../ProviderSharePasteDialog';
 import { ProviderShareReceivedDetail, ProviderShareReceivedRailGroup } from '../ProviderShareReceivedRail';
+import { useProviderShareAgentDevices } from '../useProviderShareAgentDevices';
 import { resetProviderShareStoreForTests } from '../providerShareStore';
+import { ProviderShareSourceContext, type ProviderShareSource } from '../providerShareSource';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
@@ -24,7 +26,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 const refreshCatalog = vi.hoisted(() => vi.fn(async () => undefined));
-vi.mock('@/lib/remoteCatalogSnapshot', () => ({ refreshRemoteCatalogSnapshot: refreshCatalog }));
+vi.mock('@/lib/remoteCatalogSnapshot', () => ({ retryProviderShareCatalog: refreshCatalog }));
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: confirmSpy }) }));
 const joinSpy = vi.hoisted(() => vi.fn());
@@ -34,6 +36,9 @@ const catalog = vi.hoisted(() => ({
 }));
 const catalogDeviceIds = vi.hoisted(() => [] as Array<string | undefined>);
 vi.mock('@/hooks/useDeviceProviders', () => ({
+  isSubscriptionShareCatalogStale: () => false,
+  hasDeviceProvidersInterest: () => false,
+  getCachedDeviceProviders: () => null,
   useDeviceProviders: (deviceId?: string) => {
     catalogDeviceIds.push(deviceId);
     return catalog.value;
@@ -122,6 +127,146 @@ describe('ProviderShareReceivedRailGroup', () => {
 });
 
 describe('ProviderShareReceivedDetail', () => {
+  it('renames only the second share across settings, picker routes, reloads and accounts', async () => {
+    const notes = new Map<string, Record<string, string>>();
+    type Stamp = import('../../../../shared/dataOwnerPush').DataOwnerPushStamp;
+    let notify: ((owner: Stamp) => void) | undefined;
+    const read = vi.fn(async ({ dataOwnerId }: Stamp) => ({ ...notes.get(dataOwnerId!) }));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read,
+      onReceivedNotesChanged: (fn: (owner: Stamp) => void) => { notify = fn; return () => { notify = undefined; }; },
+      setReceivedNote: async (owner: Stamp, id: string, note: string) => {
+        notes.set(owner.dataOwnerId!, { ...notes.get(owner.dataOwnerId!), [id]: note });
+        notify?.(owner);
+      },
+    });
+    setDataOwnerGeneration('invitee-A');
+    const first = { ...share, status: 'active' as const };
+    const second = { ...first, shareId: 'share-2', memberId: 'mem-2', hostDeviceId: 'host-2', deviceName: 'Private PC' };
+    received = [first, second];
+    const onSelect = vi.fn();
+    const mount = async () => {
+      render(<>
+        <ProviderShareReceivedRailGroup selectedShareId={second.shareId} onSelect={onSelect} />
+        <ProviderShareReceivedDetail share={second} />
+      </>);
+      const picker = renderHook(() => useProviderShareAgentDevices());
+      await waitFor(() => expect(picker.result.current.devices).toHaveLength(2));
+      return picker;
+    };
+    const reopen = async (account: string) => {
+      cleanup();
+      resetProviderShareStoreForTests();
+      setDataOwnerGeneration(account);
+      return mount();
+    };
+    let picker = await mount();
+    const rows = () => screen.getAllByTestId('provider-share-received-row');
+    const detail = () => within(screen.getByTestId('provider-share-received-detail'));
+    const verify = (name: string) => {
+      expect(rows()[1].textContent).toContain(name);
+      expect(detail().getByText(name)).toBeTruthy();
+      expect(picker.result.current.devices[1]).toEqual({ deviceId: 'share:share-2', name });
+      expect(picker.result.current.devices[0].name).toContain('fromOwner');
+      expect(rows()[0].textContent).toContain(picker.result.current.devices[0].name);
+      expect(document.body.textContent).not.toContain(second.deviceName);
+      expect(document.body.textContent).not.toContain(first.deviceName);
+    };
+    const edit = async (action: 'add' | 'edit', value: string) => {
+      fireEvent.click(detail().getByRole('button', { name: 'providerShare.manage.memberNote.' + action }));
+      fireEvent.change(await screen.findByRole('textbox'), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'providerShare.manage.memberNote.save' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    };
+    try {
+      const fallback = picker.result.current.devices[1].name;
+      expect(fallback).toContain('"index":2');
+      read.mockClear();
+      await edit('add', '办公用');
+      expect(read).toHaveBeenCalledTimes(1);
+      verify('办公用');
+      await edit('edit', '夜间测试');
+      picker = await reopen('invitee-A');
+      verify('夜间测试');
+      fireEvent.click(rows()[1]);
+      expect(onSelect).toHaveBeenCalledWith(second.shareId);
+      picker = await reopen('invitee-B');
+      verify(fallback);
+      picker = await reopen('invitee-A');
+      verify('夜间测试');
+      await edit('edit', '');
+      verify(fallback);
+      expect(second.providerLabel).toBe(first.providerLabel);
+      expect(command.mock.calls.flat().some(cmd => JSON.stringify(cmd).includes('夜间测试'))).toBe(false);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it.each(['success', 'failure'] as const)('opens a fresh draft after a saved note is invalidated: %s', async outcome => {
+    type Stamp = import('../../../../shared/dataOwnerPush').DataOwnerPushStamp;
+    setDataOwnerGeneration('invitee-A');
+    let notify!: (owner: Stamp) => void;
+    let resolve!: (notes: Record<string, string>) => void;
+    let reject!: (reason: Error) => void;
+    const read = vi.fn().mockResolvedValueOnce({ [share.shareId]: 'Old' })
+      .mockImplementationOnce(() => new Promise((ok, fail) => { resolve = ok; reject = fail; }))
+      .mockRejectedValue(new Error('Still unavailable'));
+    const save = vi.fn(async (owner: Stamp) => notify(owner));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read,
+      setReceivedNote: save,
+      onReceivedNotesChanged: (listener: typeof notify) => { notify = listener; return () => {}; },
+    });
+    try {
+      render(<ProviderShareReceivedDetail share={share} />);
+      const edit = await screen.findByRole('button', { name: 'providerShare.manage.memberNote.edit' });
+      fireEvent.click(edit);
+      fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'New' } });
+      fireEvent.click(screen.getByRole('button', { name: 'providerShare.manage.memberNote.save' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      await act(async () => { fireEvent.click(edit); });
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+      if (outcome === 'success') {
+        await act(async () => resolve({ [share.shareId]: 'New' }));
+        expect((await screen.findByRole('textbox') as HTMLInputElement).value).toBe('New');
+      } else {
+        await act(async () => reject(new Error('Unreadable')));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await act(async () => { fireEvent.click(edit); });
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(toast.error).toHaveBeenCalled();
+      }
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it('offers no note on a read-only page, where the note would land on this computer', async () => {
+    const read = vi.fn(async () => ({ [share.shareId]: 'Office' }));
+    Object.assign(window.electronAPI.providerShare, {
+      readReceivedNotes: read, setReceivedNote: vi.fn(), onReceivedNotesChanged: () => () => undefined,
+    });
+    setDataOwnerGeneration('invitee-A');
+    const readOnly: ProviderShareSource = { received: { received: [share], loaded: true }, command, readOnly: true };
+    try {
+      await act(async () => {
+        render(<ProviderShareSourceContext.Provider value={readOnly}><ProviderShareReceivedDetail share={share} /></ProviderShareSourceContext.Provider>);
+      });
+      expect(screen.getByText('providerShare.received.statusPaused')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /providerShare\.manage\.memberNote\./ })).toBeNull();
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+    }
+  });
+
   it('refreshes an active share whose catalog is empty without an error', async () => {
     await act(async () => { render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />); });
     expect(screen.getByText('providerShare.received.modelsEmpty')).toBeTruthy();
@@ -191,7 +336,7 @@ describe('ProviderShareReceivedDetail', () => {
     await act(async () => { render(<ProviderShareReceivedDetail share={{ ...share, status: 'active' }} />); });
     expect(catalogDeviceIds).toContain('share:share-1');
     const list = screen.getByTestId('provider-share-received-models');
-    expect(Array.from(list.querySelectorAll('li')).map((item) => item.textContent)).toEqual(['Opus 5.5', 'GPT-5.5']);
+    expect(Array.from(list.querySelectorAll('li')).map((item) => item.textContent)).toEqual(['Opus 5.5opus', 'GPT-5.5gpt']);
     expect(screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' })).toBeTruthy();
   });
 
@@ -385,7 +530,7 @@ describe('shared read-only insights', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'providerShare.insights.usageTitle' })); });
     expect(screen.getByText('Shared Owner')).toBeTruthy();
     command.mockImplementation(async (cmd) => cmd.action === 'insights' ? insights(false, false) : []);
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(screen.queryByText('$12.34')).toBeNull(); expect(screen.queryByText('Shared Owner')).toBeNull();
   });
   // 默认收起不挡模型；轮询不改变用户选择，切换身份不能继承展开状态。tier: unit。
@@ -397,12 +542,12 @@ describe('shared read-only insights', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByText('Shared Owner')).toBeNull();
     expect(screen.getByText('$12.34')).toBeTruthy();
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     await act(async () => { fireEvent.click(toggle); });
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('Shared Owner')).toBeTruthy();
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     await act(async () => { fireEvent.click(toggle); });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
@@ -425,7 +570,7 @@ describe('shared read-only insights', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByText('$12.34')).toBeTruthy();
     expect(screen.getByText('providerShare.insights.usageUnavailable')).toBeTruthy();
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(command.mock.lastCall?.[0].includeUsage).toBe(false);
     expect(screen.getByText('providerShare.insights.usageUnavailable')).toBeTruthy();
     fail = false;
@@ -475,7 +620,12 @@ describe('shared read-only insights', () => {
     await act(async () => { render(<ProviderShareInsightsSection share={{ ...share, status: 'active' }} />); });
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('72');
     expect(screen.queryByRole('button')).toBeNull();
-    expect(screen.getByText('quotaCard.remainingPercent:{"percent":72}')).toBeTruthy();
+    expect(screen.getByText('72%').getAttribute('title')).toBe(
+      'quotaCard.remainingPercent:{"percent":72}',
+    );
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuetext')).toBe(
+      'quotaCard.remainingPercent:{"percent":72}',
+    );
   });
   // 新只读通道的旧版/离线错误必须清旧数据并显示原因，不能看起来仍有额度。tier: unit。
   it.each([
@@ -488,7 +638,7 @@ describe('shared read-only insights', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'providerShare.insights.usageTitle' })); });
     expect(screen.getByText('Shared Owner')).toBeTruthy();
     command.mockRejectedValue(new Error(`[${code}] unavailable`));
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(screen.getByRole('status').textContent).toBe(`providerShare.insights.${message}`);
     expect(screen.queryByText('$12.34')).toBeNull();
     expect(screen.queryByText('Shared Owner')).toBeNull();
@@ -503,7 +653,7 @@ describe('shared read-only insights', () => {
     await act(async () => { listener([{ ...share, status: 'paused' }]); listener([{ ...share, status: 'active' }]); finish(insights()); });
     expect(screen.queryByText('$12.34')).toBeNull();
     command.mockImplementation(async (cmd) => cmd.action === 'insights' ? insights(true, true, cmd.includeUsage) : []);
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(screen.getByText('$12.34')).toBeTruthy();
   });
   it.each(['share', 'account', 'removed'])('discards in-flight results after %s changes', async (change) => {

@@ -3,6 +3,7 @@ import {
   buildMessageActionBarPresentation,
   countMessageRenderItemDiffs,
   isToolErrorLike,
+  isToolResultFailureLike,
   summarizeToolUseText,
   summarizeMessageBubblePresentation,
   summarizeTodoCardPresentation,
@@ -13,6 +14,7 @@ import {
   type ToolRowWording,
 } from '../messagePresentation';
 import type { PresentationLocalizer } from '../presentationLocalization';
+import { describeToolUse } from '../toolUseDescriptor';
 import type {
   MessageRenderNormalizedMessage,
   MessageRenderSourceMessageLike,
@@ -39,6 +41,28 @@ function message(id: string, patch: Partial<TestMessage> = {}): TestMessage {
 }
 
 describe('messagePresentation', () => {
+  // Unit: plugin/MCP content mentioning errors is data, not execution status.
+  // Previous content-tool cases covered Read/Search only. Preserve explicit MCP
+  // failure signals while a successful skill/document response stays neutral.
+  it.each([
+    ['{"ok":true,"result":"遇到错误时重试；失败记录保留"}', false],
+    ['Available skills\nError handling and timeout recovery', false],
+    ['{"isError":false,"content":[{"type":"text","text":"failure recovery"}]}', false],
+    ['{"isError":true,"content":[{"type":"text","text":"Unavailable"}]}', true],
+    ['{"ok":false,"error":"Unavailable"}', true],
+    ['Error: permission denied', true],
+    // Imported Claude history keeps result text without the original is_error.
+    ['MCP error -32603: request failed', true],
+    ['MCP error: request failed', true],
+    ['Available skills\nMCP error -32603: request failed is a recovery example', false],
+  ])('classifies MCP result %s as failure=%s', (result, failed) => {
+    expect(isToolResultFailureLike(describeToolUse('mcp__helper__call_tool', {}), result)).toBe(failed);
+    const row = message('mcp-result', {
+      label: 'mcp__helper__call_tool', body: '', secondaryBody: result,
+      source: { clientId: 'mcp-result', content: { toolName: 'mcp__helper__call_tool', input: {} }, createdAt: '2026-01-01T00:00:00.000Z' },
+    });
+    expect(summarizeToolRowPresentation(row).hasError).toBe(failed);
+  });
   it('exposes the same compact tool wording to remote channel previews', () => {
     expect(summarizeToolUseText('Read', { file_path: '/repo/src/app.ts' })).toEqual({
       label: '读取 app.ts',
@@ -49,6 +73,39 @@ describe('messagePresentation', () => {
     })).toEqual({
       label: '查看工作区状态',
       detail: 'git status --short',
+    });
+    expect(summarizeToolUseText('collab:wait', {
+      senderThreadId: '019d8f44-1111-7222-8333-444444444444',
+      receiverThreadIds: [],
+      targets: ['scout', 'reviewer'],
+      targetCount: 2,
+    })).toEqual({
+      label: '等待 Subagent scout, reviewer',
+    });
+    expect(summarizeToolUseText('collab:wait', {
+      senderThreadId: '019d8f44-1111-7222-8333-444444444444',
+      receiverThreadIds: ['019d8f44-2222-7222-8333-444444444444', '019d8f44-3333-7222-8333-444444444444'],
+    })).toEqual({
+      label: '等待 2 个 Subagent',
+    });
+    expect(summarizeToolUseText('collab:wait', {
+      senderThreadId: '019d8f44-1111-7222-8333-444444444444',
+      receiverThreadIds: [],
+    })).toEqual({
+      label: '等待 Subagent',
+    });
+    expect(summarizeToolUseText('collab:sendInput', {
+      targets: ['scout'],
+      prompt: 'Inspect the diff',
+    })).toEqual({
+      label: '向 Subagent 发送指令 scout',
+      detail: 'Inspect the diff',
+    });
+    expect(summarizeToolUseText('collab:resumeAgent', { targets: ['scout'] })).toEqual({
+      label: '恢复 Subagent scout',
+    });
+    expect(summarizeToolUseText('collab:closeAgent', { targets: ['scout'] })).toEqual({
+      label: '关闭 Subagent scout',
     });
   });
 
@@ -99,6 +156,7 @@ describe('messagePresentation', () => {
     expect(buildMessageActionBarPresentation({
       align: 'user',
       canCopy: true,
+      canEdit: true,
       canFork: true,
       hasMoreActions: true,
       hasTime: true,
@@ -108,7 +166,8 @@ describe('messagePresentation', () => {
       align: 'right',
       buttonSize: 24,
       iconSize: 14,
-      items: ['time', 'copy', 'fork', 'more'],
+      // Desktop user row: [time][copy][fork][edit][more]; edit only on the last user message.
+      items: ['time', 'copy', 'fork', 'edit', 'more'],
     });
 
     expect(buildMessageActionBarPresentation({
@@ -447,13 +506,23 @@ describe('messagePresentation', () => {
     expect(todoStatusPresentation('pending')).toEqual({ status: 'pending' });
   });
 
-  it('detects common textual and structured tool failures', () => {
-    expect(isToolErrorLike(message('json', { secondaryBody: '{"status":"failed"}' }))).toBe(true);
-    expect(isToolErrorLike(message('text', { secondaryBody: 'process exited with exit code 2' }))).toBe(true);
-    expect(isToolErrorLike(message('ok', { secondaryBody: '{"ok":true}' }))).toBe(false);
-    // 关闭关键词启发式后只信结构化错误记录。
-    expect(isToolErrorLike(message('kw-off', { secondaryBody: 'build failed with error' }), false)).toBe(false);
-    expect(isToolErrorLike(message('rec-on', { secondaryBody: '{"status":"failed"}' }), false)).toBe(true);
+  // 依据:节奏条 / 步骤行把成功的命令标成失败(输出里出现 error、failed、0 failed 等字样即标红)。
+  // 入口 isToolErrorLike 是执行类工具行与工作节奏共用的失败判定;最小失败输入见 `成功输出` 各行。
+  it.each([
+    ['结构化错误记录', '{"status":"failed"}', true],
+    ['非空 errors 数组', '{"errors":["boom"]}', true],
+    ['引擎上报失败时落盘的标记', '<tool_use_error>command not found: pnpm</tool_use_error>', true],
+    ['无标记历史里行首的退出码', 'Exit code 2\nsrc/a.ts(3,1): error TS2304', true],
+    ['首行失败句式', 'Error: listen EADDRINUSE :::3000', true],
+    ['整段只有引擎摘要 failed', 'failed', true],
+    ['成功记录', '{"ok":true}', false],
+    ['成功记录里的空 errors 数组', '{"ok":true,"errors":[]}', false],
+    ['成功输出:测试汇总', 'Tests  42 passed, 0 failed\nDone in 3.1s', false],
+    ['成功输出:日志里提到错误与超时', 'retrying after timeout\nwarning: stderr is not a tty\nbuild succeeded', false],
+    ['成功输出:句中提到退出码', 'previous run: process exited with exit code 2', false],
+    ['成功输出:中文日志', '已处理 3 个文件,0 个失败,无异常', false],
+  ])('execution tools fail only on explicit signals: %s', (_name, secondaryBody, failed) => {
+    expect(isToolErrorLike(message('result', { secondaryBody }))).toBe(failed);
   });
 
   it('does not flag content-output tools (read/search/web) as errors by result keywords', () => {
@@ -539,11 +608,22 @@ describe('messagePresentation', () => {
     }));
     expect(readZhFailed.hasError).toBe(true);
 
-    // 命令类输出仍走关键词启发式(stderr 关键词是真实失败信号)。
+    // 命令类工具多认一条:行首的退出码(无 <tool_use_error> 标记的历史里命令失败的形态)。
     const bashFailed = summarizeToolRowPresentation(message('bash-fail', {
-      secondaryBody: 'process exited with exit code 2',
+      secondaryBody: 'Exit code 2\nerror TS2304: Cannot find name',
     }));
     expect(bashFailed.hasError).toBe(true);
+    // 同样的文本出现在读文件的结果里只是内容。
+    const readLog = summarizeToolRowPresentation(message('read-log', {
+      label: 'Read',
+      source: {
+        clientId: 'read-log',
+        content: { toolName: 'Read', input: { file_path: '/repo/build.log' } },
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      secondaryBody: 'step 1 ok\nExit code 2\nerror TS2304: Cannot find name',
+    }));
+    expect(readLog.hasError).toBe(false);
   });
 
   it('summarizes folded work groups with only the desktop summary row visible', () => {
@@ -674,5 +754,16 @@ describe('messagePresentation', () => {
     expect(summarizeToolRowPresentation(readTool).label).toBe('读取 app.ts');
     expect(summarizeToolRowPresentation(readTool, { wording: enWording }).label).toBe('Read app.ts');
     expect(summarizeToolRowPresentation(readTool, { wording: enWording }).label).not.toContain('读取');
+
+    const sleepTool = message('sleep-en', {
+      label: 'sleep',
+      source: {
+        clientId: 'sleep-en',
+        content: { toolName: 'sleep', input: { durationMs: 45_000 } },
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    expect(summarizeToolRowPresentation(sleepTool).label).toBe('等待 45s');
+    expect(summarizeToolRowPresentation(sleepTool, { wording: enWording }).label).toBe('verb:wait 45s');
   });
 });

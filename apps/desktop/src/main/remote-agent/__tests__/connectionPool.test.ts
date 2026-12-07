@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { AgentEvent, AgentSessionHandle, BackgroundTaskSnapshot, StartSessionOptions } from '@cindy/maker-core';
+import { Session, type AgentEvent, type AgentSessionHandle, type BackgroundTaskSnapshot, type StartSessionOptions } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -20,9 +20,14 @@ import {
 } from '../controller/connectionPool';
 import { hostRewritesResumeId, startRemoteAgentSession, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { ExecServerRelay } from '../controller/execServerRelay';
+import { RemoteAgentRunClient } from '../controller/runClient';
+import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy';
+import { holdsContextRecoveryBroadcast, isContextOverflowErrorData } from '../../maker-ipc/contextOverflowRollover';
 import { RemoteExecutor } from '../executor/executor';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
+import { GoalController } from '../../goal-host/controller';
+import type { GoalState } from '../../goal-host/types';
 
 // ─── 连接池本身 ────────────────────────────────────────────────────
 
@@ -387,6 +392,22 @@ let catTarget = '';
 let nextNativeId: string | null = null;
 
 /** 假 Agent：会话 id 接回 resumeSessionId；按消息内容干活。 */
+/**
+ * agy 在答复 session/new 前连上给它的每个 MCP（#13143）；插件引擎替身照样经隧道连上 cindy_exec，
+ * 否则启动期门禁按「没有工具」拒绝。
+ */
+async function connectStartupTools(tunnel: { url: string; token: string }): Promise<void> {
+  for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
+    const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
+    });
+    await response.arrayBuffer();
+    if (response.status !== 200) throw new Error(`cindy_exec ${method} failed with ${response.status}`);
+  }
+}
+
 function fakeAgent(input: HostedStartInput): AgentSessionHandle {
   scenario.started.push(input);
   const events = queue();
@@ -435,7 +456,20 @@ function fakeAgent(input: HostedStartInput): AgentSessionHandle {
           scenario.releaseHold = resolve;
         });
       } else if (text === 'bg') {
-        say(await tool('Bash', { command: 'while [ ! -e bg.go ]; do sleep 0.01; done; echo bg-finished', run_in_background: true }));
+        // One Node timer waits for the gate. Git Bash's external sleep starts
+        // another Windows process on every iteration, coupling this pool test to
+        // MSYS process scheduling even after the test has written bg.go.
+        fs.rmSync(path.join(project, 'bg.ready'), { force: true });
+        fs.writeFileSync(path.join(project, 'bg.cjs'), `
+          const fs = require('node:fs');
+          fs.writeFileSync('bg.ready', '');
+          const timer = setInterval(() => {
+            if (!fs.existsSync('bg.go')) return;
+            clearInterval(timer);
+            console.log('bg-finished');
+          }, 10);
+        `);
+        say(await tool('Bash', { command: 'node bg.cjs', run_in_background: true }));
       } else if (text.startsWith('read ')) {
         say(await tool('BashOutput', { bash_id: text.slice(5) }));
       } else if (text === 'cat') {
@@ -503,7 +537,7 @@ let host: ReturnType<typeof createRemoteAgentHost>;
 let intercept: ((request: Record<string, unknown>) => unknown) | null;
 let opens: number;
 
-function createHost() {
+function createHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0]> = {}) {
   return createRemoteAgentHost({
     readLimits: () => limits,
     isAgentAvailable: () => true,
@@ -512,10 +546,11 @@ function createHost() {
     captureOwner: () => 'owner',
     isOwnerCurrent: () => true,
     runsRoot: hostRoot,
+    ...extra,
   });
 }
 
-function deps(pool?: RemoteConnectionPool): StartRemoteAgentDeps {
+function deps(pool?: RemoteConnectionPool, controllerId = CONTROLLER): StartRemoteAgentDeps {
   return {
     invoke: async (args) => {
       const request = JSON.parse(JSON.stringify(args[0])) as Record<string, unknown>;
@@ -525,7 +560,7 @@ function deps(pool?: RemoteConnectionPool): StartRemoteAgentDeps {
         const replaced = intercept(request);
         if (replaced !== undefined) return replaced;
       }
-      const result = await host.handle(CONTROLLER, request);
+      const result = await host.handle(controllerId, request);
       return JSON.parse(JSON.stringify(result ?? null));
     },
     rgPath: RG,
@@ -593,6 +628,25 @@ async function ask(handle: AgentSessionHandle, watcher: ReturnType<typeof watch>
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The real command must be waiting in the controller's project before releasing its Agent. */
+async function waitForBackgroundReady(): Promise<void> {
+  await vi.waitFor(() => expect(fs.existsSync(path.join(project, 'bg.ready'))).toBe(true), { timeout: 5_000, interval: 20 });
+}
+
+/** BashOutput is incremental: keep earlier bytes while waiting for a natural, successful exit. */
+async function finishBackground(handle: AgentSessionHandle, events: ReturnType<typeof watch>, id: string): Promise<void> {
+  fs.writeFileSync(path.join(project, 'bg.go'), '');
+  let output = '';
+  await vi.waitFor(async () => {
+    const latest = await ask(handle, events, `read ${id}`);
+    output += /<output>\n([\s\S]*?)\n<\/output>/.exec(latest)?.[1] ?? '';
+    expect(latest).toContain('<status>completed</status>');
+    expect(latest).toContain('<exit_code>0</exit_code>');
+    // The child may exit after readBackground sampled the output file's size.
+    expect(output).toContain('bg-finished');
+  }, { timeout: 5_000, interval: 20 });
+}
+
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-ra-pool-')));
   project = path.join(root, 'project');
@@ -610,16 +664,423 @@ afterEach(async () => {
   scenario.releaseHold?.();
   await Promise.allSettled(opened.splice(0).map((handle) => handle.close({ reason: 'navigation' })));
   await host.abortAll();
-  host.dispose();
+  await host.dispose();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
 describe('remote connection pool with a real host', () => {
+  // #9985 unit: the real proxy + Session must retain a premature transport close.
+  // Existing restart/idle tests never ended an unfinished turn with a normal close
+  // reason. An idle snapshot and background done are not foreground terminals.
+  it.each(['eof', 'closed', 'detached', 'ended', 'superseded'] as const)(
+    'preserves %s closing an unfinished turn without replaying the send', async close => {
+      let interrupt = false;
+      let closedRunId = '';
+      const reason = close === 'eof' ? 'ended' : close;
+      intercept = request => request.op !== 'poll' ? undefined : host.handle(CONTROLLER, request).then(result => {
+        if (!interrupt) return result;
+        interrupt = false;
+        return { runs: (request.runs as Array<{ runId: string; cursor: number }>).map(run => {
+          closedRunId = run.runId;
+          const items = [
+            { t: 'state', state: { turnRunning: false, preparing: false } },
+            { t: 'event', event: { type: 'done', source: 'claude-code', turnScope: 'background', data: {} } },
+            ...(close === 'eof' ? [] : [{ t: 'closed', reason, error: { code: 'AGENT_ERROR', message: 'provider stream ended early' } }]),
+          ];
+          const data = Buffer.from(items.map(item => JSON.stringify(item)).join('\n') + '\n');
+          return { ...run, cursor: run.cursor + data.length, data: data.toString('base64'), done: true };
+        }) };
+      });
+      const handle = await start(undefined);
+      const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+      const session = new Session({ id: 'premature-close', agentKind: 'claude-code', workDir: project,
+        handle, capabilities: {} as never, logger, turnStallMs: 0 });
+      const seen: AgentEvent[] = [];
+      session.onEvent(event => seen.push(event));
+      try {
+        const sending = session.send('hold').catch(() => undefined);
+        await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+        interrupt = true;
+        await host.abortAll(); // Wake the real pending poll; inject only its transport input.
+        await sending;
+        if (close === 'superseded') {
+          // Replacement cancels the old turn; it is not a machine failure.
+          await vi.waitFor(() => expect(seen.some(event => event.type === 'done'
+            && (event.data as { status?: string })?.status === 'cancelled')).toBe(true));
+          expect(seen.filter(event => event.type === 'error')).toEqual([]);
+          const terminals = seen.filter(event => event.type === 'done' && event.turnScope !== 'background');
+          expect(terminals).toHaveLength(1);
+          expect(terminals[0].data).toMatchObject({ status: 'cancelled', reason,
+            remoteCloseReason: reason, remoteRunId: closedRunId });
+        } else {
+          await vi.waitFor(() => expect(seen.some(event => event.type === 'error')).toBe(true));
+          const errors = seen.filter(event => event.type === 'error');
+          expect(errors).toHaveLength(1);
+          expect(errors[0].data).toMatchObject({
+            reason: 'remote_agent_closed', isTerminal: true,
+            remoteCloseReason: reason, remoteRunId: closedRunId,
+            message: close === 'eof' ? expect.stringContaining('(ended)') : 'provider stream ended early',
+          });
+        }
+        expect(session.isTurnRunning()).toBe(false);
+        await expect(handle.send({ type: 'user', content: 'must not reconnect' })).rejects.toThrow();
+        expect(opens).toBe(1);
+        expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+      } finally {
+        scenario.releaseHold?.();
+        await session.close();
+      }
+    },
+  );
+
+  // #9985 review: abort ACK does not mean the remote turn has stopped. A late
+  // busy snapshot must not turn Stop into an error, or mask the next explicit send.
+  it.each([false, true])('retains Stop intent across a late busy snapshot, next turn: %s', async nextTurn => {
+    let interrupt = false;
+    intercept = request => request.op !== 'poll' ? undefined : host.handle(CONTROLLER, request).then(result => {
+      if (!interrupt) return result;
+      interrupt = false;
+      const data = Buffer.from([
+        { t: 'state', state: { turnRunning: true } },
+        { t: 'closed', reason: 'ended' },
+      ].map(item => JSON.stringify(item)).join('\n') + '\n');
+      return { runs: (request.runs as Array<{ runId: string; cursor: number }>).map(run => ({
+        ...run, cursor: run.cursor + data.length, data: data.toString('base64'), done: true,
+      })) };
+    });
+    const handle = await start(undefined);
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const session = new Session({ id: 'stop-late-busy', agentKind: 'claude-code', workDir: project,
+      handle, capabilities: {} as never, logger, turnStallMs: 0 });
+    const seen: AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    try {
+      let sending = session.send('hold').catch(() => undefined);
+      await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+      await session.abort();
+      if (nextTurn) {
+        scenario.releaseHold?.();
+        await sending;
+        await vi.waitFor(() => expect(seen.some(event => event.type === 'done')).toBe(true));
+        scenario.releaseHold = null;
+        sending = session.send('hold').catch(() => undefined);
+        await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+      }
+      interrupt = true;
+      await host.abortAll();
+      await sending;
+      await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+      const errors = seen.filter(event => event.type === 'error');
+      expect(errors).toHaveLength(nextTurn ? 1 : 0);
+      if (nextTurn) expect(errors[0].data).toMatchObject({ reason: 'remote_agent_closed', remoteCloseReason: 'ended' });
+      else expect(seen.filter(event => event.type === 'done')).toEqual([expect.objectContaining({ data: expect.objectContaining({ status: 'cancelled' }) })]);
+      expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(nextTurn ? 2 : 1);
+      expect(opens).toBe(1);
+    } finally {
+      scenario.releaseHold?.();
+      await session.close();
+    }
+  });
+
+  // #16159: archive over the real proxy transport, with an in-memory native Agent.
+  it('seals only the generation confirmed by the provider and ignores replay after reopen', async () => {
+    const sessionId = randomUUID();
+    const first = await start(undefined, { sessionId });
+    const target = { op: 'worker-archive', sessionId };
+    const { runId } = await host.handle(CONTROLLER, target) as { runId: string };
+    expect(first.guardRemoteRunForArchive?.(runId, 'check')).toBe(true);
+    const stop = { ...target, runId };
+    await expect(host.handle(CONTROLLER, stop)).resolves.toEqual({ sessionId, runId, runtimeClosed: true });
+    expect(first.guardRemoteRunForArchive?.(runId, 'seal')).toBe(true);
+    await first.close();
+    const second = await start(undefined, { sessionId });
+    expect(second.guardRemoteRunForArchive?.(runId, 'seal')).toBe(false);
+    await expect(host.handle(CONTROLLER, stop)).rejects.toThrow(/cannot be confirmed/);
+    const latest = await host.handle(CONTROLLER, target) as { runId: string };
+    expect(latest.runId).not.toBe(runId);
+    expect(second.guardRemoteRunForArchive?.(latest.runId, 'check')).toBe(true);
+  });
+
+  // R3 regression: a failed remote close used to leave a disposed handle in the
+  // Maker with a permanently running turn. Fake time exercises the real 15s Stop
+  // recovery without waiting; reconnect uses the original native conversation.
+  it('offline Stop retires the Session so a new message can resume after recovery', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const transport = { ...deps(), codexPath: () => path.join(root, 'unused-codex') };
+    const invoke = transport.invoke;
+    let offline = false;
+    const unavailable = () => Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] target device offline'), { code: 'DEVICE_OFFLINE' });
+    transport.invoke = async args => {
+      if (offline) throw unavailable();
+      const result = await invoke(args);
+      if (offline) throw unavailable(); // The last shutdown poll reply can be lost too.
+      return result;
+    };
+    let session: Session | undefined;
+    let replacement: Session | undefined;
+    let hostStopped: Promise<void> | undefined;
+    const logger = { trace() {}, debug() {}, info() {}, warn: vi.fn(), error() {}, fatal() {}, child() { return logger; } };
+    try {
+      const handle = await startRemoteAgentSession('codex', {
+        sessionId: 'stop-offline', workingDir: project, model: 'm1',
+      }, transport);
+      opened.push(handle);
+      session = new Session({ id: 'stop-offline', agentKind: 'codex', workDir: project,
+        handle, capabilities: {} as never, logger, turnStallMs: 0 });
+      const seen: AgentEvent[] = [];
+      session.onEvent(event => seen.push(event));
+      const first = session.send('first');
+      await vi.waitFor(() => expect(seen.some(e => e.type === 'done')).toBe(true));
+      await first;
+      const nativeId = handle.id;
+      const sending = session.send('hold').catch(() => undefined);
+      await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      offline = true;
+      hostStopped = host.dispose();
+      await session.abort().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.waitFor(() => expect(session!.getStatus()).toBe('closed'));
+      expect(logger.warn.mock.calls.some(call => call[0] === 'abort recovery close failed')).toBe(false);
+      expect(session.isTurnRunning()).toBe(false);
+      expect(seen.filter(event => event.type === 'done')).toHaveLength(2);
+      await sending;
+      // dispose() schedules asynchronous disk cleanup. A real process restart
+      // cannot leave that old process deleting the replacement's workspace.
+      // Drain the old session directory before creating the replacement host.
+      const workspaces = path.join(hostRoot, 'workspaces');
+      const [controllerDirectory] = fs.readdirSync(workspaces);
+      expect(controllerDirectory).toBeTruthy();
+      await vi.waitFor(() => expect(fs.readdirSync(path.join(workspaces, controllerDirectory))).toEqual([]));
+      // Same production lazy-rebuild boundary: a closed Session is replaced,
+      // carrying its native resume ID rather than a fresh conversation.
+      // A restarted provider cannot overlap the old process's filesystem work.
+      // Advancing fake time does not drain the real recursive deletion.
+      await hostStopped;
+      host = createHost();
+      offline = false;
+      const resumed = await startRemoteAgentSession('codex', {
+        sessionId: 'stop-offline', workingDir: project, model: 'm1', resumeSessionId: nativeId,
+      }, transport);
+      opened.push(resumed);
+      replacement = new Session({ id: 'stop-offline', agentKind: 'codex', workDir: project,
+        handle: resumed, capabilities: {} as never, logger, turnStallMs: 0 });
+      replacement.onEvent(event => seen.push(event));
+      const newMessage = replacement.send('after stop');
+      await vi.waitFor(() => expect(seen.some(e => e.type === 'text' && textOf(e) === 'ok:after stop')).toBe(true));
+      await expect(newMessage).resolves.toMatchObject({ accepted: true });
+      expect(resumed.id).toBe(nativeId);
+      expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(3);
+    } finally {
+      offline = false;
+      scenario.releaseHold?.();
+      await session?.close().catch(() => undefined);
+      await replacement?.close().catch(() => undefined);
+      await hostStopped;
+      vi.useRealTimers();
+    }
+  });
+
+  // Both user disconnect and remote-control toggle-off use navigation teardown.
+  // The real Session must retain the user decision, not an EXPIRED send rejection.
+  it('does not recover a turn after the provider owner disconnects it', async () => {
+    const handle = await start(undefined);
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const session = new Session({ id: 'owner-disconnected', agentKind: 'claude-code', workDir: project,
+      handle, capabilities: {} as never, logger, turnStallMs: 0 });
+    const seen: AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    try {
+      const sending = session.send('hold').catch(() => undefined);
+      await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+      await host.abortAll('navigation');
+      await sending;
+      await vi.waitFor(() => expect(seen.some(e => e.type === 'error')).toBe(true));
+      const errors = seen.filter(e => e.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].data).toMatchObject({ reason: 'user-revoked' });
+      expect(decideProviderGroupFailure(providerGroupFailureSignals(errors[0].data), 'run')).toEqual({ action: 'stay', why: 'user' });
+      await expect(handle.send({ type: 'user', content: 'must not reconnect' })).rejects.toThrow();
+      expect(opens).toBe(1);
+    } finally {
+      scenario.releaseHold?.();
+      await session.close();
+    }
+  });
+
+  // Unit regression: the supplier loses its in-memory run during an update. Existing
+  // pool coverage only reclaimed idle runs; these exercise missing and old aborted streams.
+  it('does not recover a run that disappears before opening succeeds', async () => {
+    intercept = request => request.op === 'poll'
+      ? { runs: (request.runs as Array<{ runId: string; cursor: number }>).map(run => ({ ...run, missing: true })) }
+      : undefined;
+    await expect(start(undefined)).rejects.toThrow('REMOTE_AGENT_EXPIRED');
+    expect(opens).toBe(1);
+  });
+
+  it.each(['missing', 'aborted'] as const)('keeps idle local resources after %s and resumes the original conversation', async reason => {
+    let interrupt = false;
+    let injected = false;
+    intercept = request => request.op !== 'poll' ? undefined : host.handle(CONTROLLER, request).then(result => {
+      if (!interrupt || injected) return result;
+      injected = true;
+      return { runs: (request.runs as Array<{ runId: string; cursor: number }>).map(run => {
+        if (reason === 'missing') return { ...run, missing: true };
+        const data = Buffer.from(JSON.stringify({ t: 'closed', reason }) + '\n');
+        return { ...run, cursor: run.cursor + data.length, data: data.toString('base64'), done: true };
+      }) };
+    });
+    const handle = await start(undefined);
+    const watcher = watch(handle);
+    await ask(handle, watcher, 'first');
+    const id = handle.id;
+    const oldClose = vi.spyOn(RemoteExecutor.prototype, 'close');
+    interrupt = true;
+    // Wake the real host's pending long poll without wall-clock sleeps.
+    await host.abortAll();
+    await vi.waitFor(() => expect(injected).toBe(true));
+    expect(watcher.seen.filter(e => e.type === 'error')).toEqual([]);
+    expect(oldClose).not.toHaveBeenCalled();
+    intercept = null;
+    expect(await ask(handle, watcher, 'second')).toBe('ok:second');
+    expect(scenario.started.at(-1)?.options.resumeSessionId).toBe(id);
+    oldClose.mockRestore();
+  });
+
+  it('one controller losing its run does not interrupt the other controller sharing the host', async () => {
+    const aDeps = deps();
+    const invoke = aDeps.invoke;
+    let loseRun = false;
+    let lost = false;
+    aDeps.invoke = async args => {
+      const result = await invoke(args);
+      const request = args[0] as { op: string; runs: Array<{ runId: string; cursor: number }> };
+      if (loseRun && request.op === 'poll') {
+        loseRun = false;
+        lost = true;
+        return { runs: request.runs.map(run => ({ ...run, missing: true })) };
+      }
+      return result;
+    };
+    const a = await startRemoteAgentSession('claude-code', {
+      sessionId: randomUUID(), workingDir: project, model: 'm1',
+    }, aDeps);
+    const b = await startRemoteAgentSession('claude-code', {
+      sessionId: randomUUID(), workingDir: project, model: 'm1',
+    }, deps(undefined, 'controller-device-2'));
+    opened.push(a, b);
+    const wa = watch(a);
+    const wb = watch(b);
+    await ask(a, wa, 'a-first');
+    await ask(b, wb, 'b-first');
+    const nativeB = b.id;
+    loseRun = true;
+    await host.abortControllers(controller => controller === CONTROLLER);
+    await vi.waitFor(() => expect(lost).toBe(true));
+    expect(await ask(a, wa, 'a-resumed')).toBe('ok:a-resumed');
+    expect(await ask(b, wb, 'b-still-running')).toBe('ok:b-still-running');
+    expect(wb.seen.filter(e => e.type === 'error')).toEqual([]);
+    expect(wa.seen.filter(e => e.type === 'error')).toEqual([]);
+    expect(b.id).toBe(nativeB);
+    expect(scenario.started).toHaveLength(3);
+  });
+
+  it('does not send a restart continuation into a replacement native conversation', async () => {
+    const handle = await start(undefined);
+    const watcher = watch(handle);
+    const sending = handle.send({ type: 'user', content: 'hold' });
+    await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+    await host.abortAll('app-quit');
+    await sending;
+    await watcher.until(e => e.type === 'done');
+    scenario.failResume = 'silent';
+    await expect(handle.send({ type: 'user', content: 'continue' })).rejects.toThrow('original conversation');
+    expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+    scenario.releaseHold?.();
+  });
+
+  // #12558 integration: the restart branch must retain the received close reason
+  // and run correlation, not infer an OS process exit. Existing assertions only
+  // counted errors. Minimal input: an unfinished real Session + a missing run.
+  it.each([
+    { reason: 'missing' },
+    { reason: 'aborted' },
+    { reason: 'provider-restarting' },
+    { reason: 'provider-restarting', message: 'provider is shutting down' },
+    { reason: 'provider-restarting', message: '' },
+    { reason: 'provider-restarting', message: 'prompt is too long' },
+    { reason: 'provider-restarting', message: 'tool execution failed' },
+    { reason: 'aborted', message: 'user rejected the request' },
+  ])('settles $reason ($message) during the first turn once and reconnects the live Session', async ({ reason, message }) => {
+    const clients: RemoteAgentRunClient[] = [];
+    const onData = RemoteAgentRunClient.prototype.onData;
+    const receive = vi.spyOn(RemoteAgentRunClient.prototype, 'onData').mockImplementation(function (this: RemoteAgentRunClient, data, done) {
+      if (!clients.includes(this)) clients.push(this);
+      onData.call(this, data, done);
+    });
+    let interrupt = false;
+    intercept = request => request.op !== 'poll' ? undefined : host.handle(CONTROLLER, request).then(result => {
+      if (!interrupt) return result;
+      interrupt = false;
+      return { runs: (request.runs as Array<{ runId: string; cursor: number }>).map(run => {
+        if (reason === 'missing') return { ...run, missing: true };
+        const data = Buffer.from(JSON.stringify({ t: 'closed', reason,
+          ...(message !== undefined ? { error: { code: 'AGENT_ERROR', message } } : {}) }) + '\n');
+        return { ...run, cursor: run.cursor + data.length, data: data.toString('base64'), done: true };
+      }) };
+    });
+    const handle = await start(undefined, { planMode: true });
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const session = new Session({ id: 'restart-live-session', agentKind: 'claude-code', workDir: project,
+      handle, capabilities: {} as never, logger, turnStallMs: 0 });
+    const seen: AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    try {
+      const sending = session.send('hold');
+      await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+      const id = handle.id;
+      interrupt = true;
+      await host.abortAll(); // wakes the in-flight poll; model new/missing and old shutdown streams
+      await expect(sending).resolves.toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(seen.some(e => e.type === 'done')).toBe(true));
+      expect(seen.filter(e => e.type === 'error')).toHaveLength(1);
+      const closedRunId = clients[0].runId;
+      const interruption = seen.find(e => e.type === 'error')!;
+      // #12605: a close detail must not select a second recovery owner. Exercise
+      // the actual projection plus the group's and context delivery's predicates.
+      expect(isContextOverflowErrorData(interruption.data)).toBe(false);
+      expect(holdsContextRecoveryBroadcast({ remoteHostId: null }, interruption)).toBe(false);
+      expect(decideProviderGroupFailure(providerGroupFailureSignals(interruption.data), 'run')).toMatchObject({
+        action: 'switch', connection: 'lost', cool: false,
+      });
+      expect(interruption.data).toMatchObject({
+        reason: 'remote_agent_restarted', isTerminal: true,
+        remoteCloseReason: reason, remoteRunId: closedRunId,
+        sdkError: `Remote agent stream closed (${reason}); runId: ${closedRunId}`,
+        message: '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
+      });
+      expect(session.isTurnRunning()).toBe(false);
+      await expect(session.send('continued')).resolves.toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(seen.some(e => e.type === 'text' && textOf(e) === 'ok:continued')).toBe(true));
+      expect(scenario.started.at(-1)?.options).toMatchObject({ resumeSessionId: id, planMode: true });
+      // #9985: a late superseded close belongs to the retired run, not its replacement.
+      expect(clients).toHaveLength(2);
+      clients[0].onData(Buffer.from(JSON.stringify({ t: 'closed', reason: 'superseded' }) + '\n'), true);
+      expect(seen.filter(e => e.type === 'error')).toHaveLength(1);
+      expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(2);
+      expect(opens).toBe(2);
+    } finally {
+      scenario.releaseHold?.();
+      await session.close();
+      receive.mockRestore();
+    }
+  });
   // #6921 unit: startRemoteAgentSession must attempt every local cleanup and keep
   // its failure for repeated teardown. Existing pool cases only failed remote close.
   // Minimal input: one live run, with each local disposer failing after releasing
   // its real resource. Reuses the loopback host harness without a real Agent process.
-  it('attempts every local disposer and retains all failures across account-boundary teardown', async () => {
+  it.each(['navigation', 'app-quit', 'account-boundary'] as const)('attempts every local disposer and retains all failures across %s teardown', async reason => {
     const pool = newPool();
     const failures = ['pool', 'relay', 'mcp', 'executor'].map((name) => new Error(`${name} cleanup failed`));
     const remove = vi.fn();
@@ -649,12 +1110,15 @@ describe('remote connection pool with a real host', () => {
         prepareMcp: async () => ({ servers: new Map(), dispose: disposeMcp }),
       });
       opened.push(handle);
-      const first = await Promise.allSettled([handle.close({ reason: 'account-boundary' })]);
+      const first = await Promise.allSettled([handle.close({ reason })]);
       expect(first[0].status).toBe('rejected');
       if (first[0].status !== 'rejected') throw new Error('Local cleanup failure must reach the owner');
       expect(first[0].reason).toBeInstanceOf(AggregateError);
-      expect((first[0].reason as AggregateError).errors).toEqual(failures);
-      const repeated = await Promise.allSettled([handle.detach!({ reason: 'account-boundary' })]);
+      const cleanupErrors = (first[0].reason as AggregateError).errors;
+      expect(cleanupErrors).toEqual([failures[0], failures[1], expect.any(AggregateError)]);
+      // Preparation now owns executor and MCP disposal; neither original failure may disappear.
+      expect((cleanupErrors[2] as AggregateError).errors).toEqual([failures[3], failures[2]]);
+      const repeated = await Promise.allSettled([handle.detach!({ reason })]);
       expect(repeated[0].status).toBe('rejected');
       if (repeated[0].status === 'rejected') expect(repeated[0].reason).toBe(first[0].reason);
       expect(remove).toHaveBeenCalledOnce();
@@ -751,6 +1215,10 @@ describe('remote connection pool with a real host', () => {
     expect(await ask(b, bEvents, 'again')).toBe('ok:again');
   });
 
+  // Windows CI run 46708454094's failure is reproducible when external sleep
+  // outlives the 5s output budget. The real startRemoteAgentSession + Host +
+  // cindy_exec path remains under test; only the finite child fixture changes.
+  // Unit: a ready local child, one released slot, and reads by the original ID.
   it('keeps background commands on this computer across a release and reads them by the same id', async () => {
     const pool = newPool();
     const a = await start(pool);
@@ -758,6 +1226,7 @@ describe('remote connection pool with a real host', () => {
     const started = await ask(a, events, 'bg');
     const id = /with ID: (\S+?)\./.exec(started)?.[1];
     expect(id).toBeTruthy();
+    await waitForBackgroundReady();
     // 本机执行器里的后台命令不算忙：a 照样有资格让出。
     await sleep(5);
     await start(pool);
@@ -766,8 +1235,8 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     expect(await ask(a, events, `read ${id}`)).toContain('<status>running</status>');
     expect(scenario.started[2].options.resumeSessionId).toBe(a.id);
-    fs.writeFileSync(path.join(project, 'bg.go'), '');
-    await vi.waitFor(async () => expect(await ask(a, events, `read ${id}`)).toContain('bg-finished'), { timeout: 5_000, interval: 20 });
+    await finishBackground(a, events, id!);
+    expect(await ask(a, events, 'after-background')).toBe('ok:after-background');
     expect(scenario.started).toHaveLength(3);
   });
 
@@ -782,6 +1251,7 @@ describe('remote connection pool with a real host', () => {
       const started = await ask(a, events, 'bg');
       const id = /with ID: (\S+?)\./.exec(started)?.[1];
       expect(id).toBeTruthy();
+      await waitForBackgroundReady();
       const nativeA = a.id;
       await sleep(5);
       // 对方巡检：不忙且闲置满设置的时长，收回。
@@ -791,8 +1261,8 @@ describe('remote connection pool with a real host', () => {
       expect(await ask(a, events, `read ${id}`)).toContain('<status>running</status>');
       expect(scenario.started).toHaveLength(2);
       expect(scenario.started[1].options.resumeSessionId).toBe(nativeA);
-      fs.writeFileSync(path.join(project, 'bg.go'), '');
-      await vi.waitFor(async () => expect(await ask(a, events, `read ${id}`)).toContain('bg-finished'), { timeout: 5_000, interval: 20 });
+      await finishBackground(a, events, id!);
+      expect(await ask(a, events, 'after-background')).toBe('ok:after-background');
     } finally {
       vi.useRealTimers();
     }
@@ -1092,30 +1562,198 @@ describe('remote connection pool with a real host', () => {
     expect(scenario.started).toHaveLength(2);
   });
 
-  it('when a release close does not get through, makes room before opening instead of hitting the limit, then closes it', async () => {
-    limits = { perDevice: 2, total: 64 };
-    const pool = new RemoteConnectionPool({ idleMinutes: () => idleMinutes, checkMs: 3_600_000, closeRetryMs: 20 });
-    const a = await start(pool);
-    await ask(a, watch(a), 'hello');
-    await sleep(5);
-    const b = await start(pool);
-    await ask(b, watch(b), 'hello');
-    // 让出 a 时 close 第一次没送到对方。
-    let dropped = false;
-    intercept = (request) => {
-      if (request.op !== 'close' || dropped) return undefined;
-      dropped = true;
-      throw new Error('[DEVICE_LINK_TIMEOUT] link down');
+  // #11644 unit: the old handle-only tests did not exercise Session's ambiguous
+  // tail fence. Six real starter caps attempts must never dispatch this input or
+  // close its reusable Session. No production network, model, or real 30s wait.
+  it('retains the Session after six caps timeouts and resumes the same history on explicit retry', async () => {
+    limits = { perDevice: 16, total: 64 };
+    const pool = newPool();
+    const handle = await start(pool);
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const session = new Session({ id: 'caps-reconnect', agentKind: 'claude-code', workDir: project,
+      handle, capabilities: {} as never, logger, turnStallMs: 0 });
+    try {
+      expect(await session.send('first')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      let caps = 0;
+      vi.useFakeTimers();
+      intercept = request => request.op !== 'caps' ? undefined : new Promise((_resolve, reject) => {
+        caps++;
+        setTimeout(() => reject(Object.assign(new Error('[INVOKE_TIMEOUT] no invoke-result'),
+          { code: 'INVOKE_TIMEOUT', inFlight: true })), 30_000);
+      });
+      const sending = session.send('not dispatched').catch(error => error);
+      await vi.advanceTimersByTimeAsync(190_000);
+      const result = await sending;
+      expect(caps).toBe(6);
+      expect(result).toMatchObject({ accepted: false, reason: 'provider-rejected-before-dispatch' });
+      expect(session.getStatus()).not.toBe('closed');
+      expect(opens).toBe(1);
+      expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+      vi.useRealTimers();
+      intercept = null;
+      expect(await session.send('not dispatched')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done', generation: 2 }));
+      expect(scenario.started).toHaveLength(2);
+      expect(scenario.started[1].options.resumeSessionId).toBe(handle.id);
+      expect(scenario.calls.filter(call => call.method === 'send').map(call =>
+        (call.args[0] as { content: string }).content)).toEqual(['first', 'not dispatched']);
+    } finally {
+      vi.useRealTimers();
+      intercept = null;
+      await session.close();
+    }
+  });
+
+  // #12612 unit: a real starter converts IPC startup quota into a local typed
+  // error. A bare proxy/startup-envelope test misses that conversion. The queue
+  // needs this type and reset metadata, with no second body dispatch.
+  it.each([null, 5_000_000])('preserves group quota metadata on reconnect (reset=%s)', async resetAtMs => {
+    limits = { perDevice: 16, total: 64 };
+    const pool = newPool();
+    const handle = await start(pool);
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const session = new Session({ id: 'quota-reconnect', agentKind: 'claude-code', workDir: project,
+      handle, capabilities: {} as never, logger, turnStallMs: 0 });
+    try {
+      expect(await session.send('first')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      const remoteQuota = Object.assign(new Error(new ProviderGroupUsageLimitError({ resetAtMs }).message),
+        { code: 'IPC_ERROR' });
+      intercept = request => {
+        if (request.op === 'open') throw remoteQuota;
+        return undefined;
+      };
+      const result = await session.send('not dispatched').catch(error => error);
+      expect(result).toBeInstanceOf(ProviderGroupUsageLimitError);
+      expect(result.limit).toEqual({ resetAtMs });
+      expect(opens).toBe(2);
+      expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+    } finally {
+      intercept = null;
+      await session.close();
+    }
+  });
+
+  // #12612 unit: Goal's provider-rejection backoff starts after preparation
+  // finishes. Exercise the actual Goal -> Session -> remote starter boundary:
+  // a three-minute caps failure must block, not begin another six RPCs.
+  it('blocks a Goal after six preparation timeouts without automatically starting another handshake', async () => {
+    limits = { perDevice: 16, total: 64 };
+    const pool = newPool();
+    const handle = await start(pool);
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const session = new Session({ id: 'goal-caps-reconnect', agentKind: 'claude-code', workDir: project,
+      handle, capabilities: {} as never, logger, turnStallMs: 0 });
+    // Session also supports EngineKinds outside Goal's AgentKind contract.
+    const goalSession = {
+      id: session.id,
+      agentKind: 'claude-code' as const,
+      send: session.send.bind(session),
+      onEvent: session.onEvent.bind(session),
+      getStatus: session.getStatus.bind(session),
+      getTurnGeneration: session.getTurnGeneration.bind(session),
+      isTurnRunning: session.isTurnRunning.bind(session),
+      abort: session.abort.bind(session),
     };
-    expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
-    expect(host.limitUsage().total).toBe(2);
-    await sleep(5);
-    opens = 0;
-    await start(pool);
-    // 本机仍按 a 占着算：打开前先让了 b，没有白开一次撞上限。
-    expect(opens).toBe(1);
-    // 再发的 close 送到后，对方结束 a。
-    await vi.waitFor(() => expect(host.limitUsage().total).toBe(1));
+    let goal: GoalState | null = null;
+    const controller = new GoalController({
+      storage: {
+        get: async () => goal,
+        upsert: async state => { goal = { ...state }; },
+        update: async (_id, patch) => goal ? (goal = { ...goal, ...patch }) : null,
+        clear: async () => { goal = null; },
+        listActive: async () => goal?.status === 'active' ? [goal] : [],
+        listUsageLimited: async () => [],
+      },
+      getSession: () => goalSession,
+      ensureSession: async () => goalSession,
+      isSessionInTurn: () => false,
+      stopActiveGoalTurn() {},
+      emitStatus() {},
+      getDefaults: () => ({ maxTurns: 20, budgetTokens: null, noProgressLimit: 3 }),
+      logger,
+    });
+    try {
+      expect(await session.send('first')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      let caps = 0;
+      vi.useFakeTimers();
+      intercept = request => request.op !== 'caps' ? undefined : new Promise((_resolve, reject) => {
+        caps++;
+        setTimeout(() => reject(Object.assign(new Error('[INVOKE_TIMEOUT] no invoke-result'),
+          { code: 'INVOKE_TIMEOUT', inFlight: true })), 30_000);
+      });
+      const setting = controller.setGoal({ sessionId: session.id, objective: 'continue the task' });
+      await vi.advanceTimersByTimeAsync(190_000);
+      await setting;
+      expect(goal).toMatchObject({ status: 'blocked', turnsUsed: 0 });
+      await vi.advanceTimersByTimeAsync(190_000);
+      expect(caps).toBe(6);
+      expect(opens).toBe(1);
+      expect(scenario.calls.filter(call => call.method === 'send')).toHaveLength(1);
+    } finally {
+      controller.dispose();
+      vi.useRealTimers();
+      intercept = null;
+      await session.close();
+    }
+  });
+
+  it('when a release close does not get through, makes room before opening instead of hitting the limit, then closes it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const retryRequested = Promise.withResolvers<void>();
+    const deliverRetry = Promise.withResolvers<void>();
+    try {
+      limits = { perDevice: 2, total: 64 };
+      const pool = new RemoteConnectionPool({ idleMinutes: () => idleMinutes, checkMs: 3_600_000, closeRetryMs: 20 });
+      const a = await start(pool);
+      await ask(a, watch(a), 'hello');
+      vi.setSystemTime(Date.now() + 1);
+      const b = await start(pool);
+      await ask(b, watch(b), 'hello');
+      vi.setSystemTime(Date.now() + 1);
+
+      const closeRunIds: unknown[] = [];
+      let usageBeforeOpen: number | undefined;
+      intercept = (request) => {
+        if (request.op === 'open') usageBeforeOpen = host.limitUsage().total;
+        if (request.op !== 'close') return undefined;
+        closeRunIds.push(request.runId);
+        if (closeRunIds.length === 1) throw new Error('[DEVICE_LINK_TIMEOUT] link down');
+        if (request.runId !== closeRunIds[0]) return undefined;
+        // #8097: hold the retry in transit until the new connection has opened.
+        retryRequested.resolve();
+        return deliverRetry.promise.then(() => host.handle(CONTROLLER, request));
+      };
+
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      await retryRequested.promise;
+      expect(pool.occupied()).toBe(2);
+      expect(host.limitUsage().total).toBe(2);
+
+      opens = 0;
+      await start(pool);
+      expect(opens).toBe(1);
+      expect(usageBeforeOpen).toBe(1);
+      expect(closeRunIds).toHaveLength(3);
+      expect(closeRunIds[2]).not.toBe(closeRunIds[0]);
+      expect(pool.occupied()).toBe(2);
+      expect(host.limitUsage().total).toBe(2);
+
+      deliverRetry.resolve();
+      await vi.waitFor(() => {
+        expect(host.limitUsage().total).toBe(1);
+        expect(pool.occupied()).toBe(1);
+      });
+      expect(closeRunIds).toHaveLength(3);
+    } finally {
+      deliverRetry.resolve();
+      vi.useRealTimers();
+    }
   });
 
   // PR #6483 review：连回后补发设置失败只记日志，消息照样在缺设置的 Agent 上执行。
@@ -1140,11 +1778,195 @@ describe('remote connection pool with a real host', () => {
     expect(scenario.started).toHaveLength(3);
   });
 
-  // PR #6483 第三轮：self 让出时 close 没送到，接回前本机不算自己的旧 run，对方按上限拒绝，且不会选 self 让出。
+  // Reconnect-upgrade/downgrade regression (unit): real Session + beforeTurn +
+  // startRemoteAgentSession + createRemoteAgentHost across idle release and
+  // reconnect when the peer gains or loses setWritableDirs.
+  it('keeps beforeTurn writableDirs working after idle reconnect to an upgraded peer and skips removed methods on downgrade', async () => {
+    limits = { perDevice: 16, total: 64 };
+    const pool = newPool();
+    let peerSupportsWritableDirs = false;
+    const baseCapabilities = {
+      switchModel: { supported: false, reason: 'sdk-missing' as const },
+      availableModels: [],
+      hasFastMode: false,
+      effort: { supported: false, reason: 'sdk-missing' as const },
+      effortLevels: [],
+      reasoningDisplay: [],
+      permissionModes: [],
+      setPermissionModeMidSession: { supported: true as const },
+      multimodal: { text: { supported: true as const }, image: { supported: false as const, reason: 'sdk-missing' as const }, file: { supported: true as const } },
+      fork: { supported: false as const, reason: 'sdk-missing' as const },
+      rewind: { supported: false as const, reason: 'sdk-missing' as const },
+      abort: { supported: true as const },
+      sameTurnSteer: { supported: false as const, reason: 'sdk-missing' as const },
+      memory: { supported: { supported: false as const, reason: 'sdk-missing' as const } },
+      extraDirs: { supported: false as const, reason: 'not-implemented' as const },
+      writableDirs: { supported: false as const, reason: 'not-implemented' as const },
+    };
+    const hostWithUpgrade = createRemoteAgentHost({
+      readLimits: () => limits,
+      isAgentAvailable: () => true,
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+      startHosted: async (input) => fakeAgent(input),
+      pluginEngines: {
+        isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+        start: async (input) => {
+          await connectStartupTools(input.tunnel);
+          const inner = fakeAgent({ ...input, kind: 'pi' });
+          const caps = {
+            ...baseCapabilities,
+            writableDirs: peerSupportsWritableDirs
+              ? { supported: true as const }
+              : { supported: false as const, reason: 'not-implemented' as const },
+          };
+          return {
+            ...inner,
+            agentKind: 'acp' as const,
+            get negotiatedCapabilities() {
+              return caps;
+            },
+            ...(peerSupportsWritableDirs
+              ? {
+                  async setWritableDirs(dirs: string[]) {
+                    scenario.calls.push({ method: 'setWritableDirs', args: [dirs] });
+                  },
+                }
+              : {}),
+          };
+        },
+      },
+    });
+    const prevHost = host;
+    host = hostWithUpgrade;
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const extraWritable = path.join(root, 'writable-extra');
+    fs.mkdirSync(extraWritable, { recursive: true });
+    let appliedWritableDirs: string[] = [];
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId: randomUUID(),
+      workingDir: project,
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:p:h',
+    } as StartSessionOptions, deps(pool));
+    opened.push(handle);
+    const session = new Session({
+      id: 'acp-upgrade-reconnect',
+      agentKind: 'acp',
+      agentDeviceId: 'provider-device',
+      workDir: project,
+      handle,
+      capabilities: baseCapabilities,
+      logger,
+      turnStallMs: 0,
+      beforeTurn: async (sess) => {
+        if (sess.capabilities.writableDirs?.supported) {
+          await sess.setWritableDirs(appliedWritableDirs);
+        }
+      },
+    });
+    try {
+      // Turn 1: old peer without setWritableDirs.
+      expect(session.capabilities.writableDirs?.supported).toBe(false);
+      expect(await session.send('turn-1')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+
+      // Idle release, then peer upgrades to advertise writableDirs + setWritableDirs.
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      peerSupportsWritableDirs = true;
+
+      // Turn 2 triggers reconnect and updates capabilities + handle methods.
+      expect(await session.send('turn-2')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(session.capabilities.writableDirs?.supported).toBe(true);
+
+      // Turn 3: beforeTurn sees writableDirs.supported === true and must succeed.
+      appliedWritableDirs = [extraWritable];
+      expect(await session.send('turn-3')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+
+      // Idle release again, then peer downgrades (loses setWritableDirs):
+      // capability flips back to false so beforeTurn skips setWritableDirs.
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      peerSupportsWritableDirs = false;
+      expect(await session.send('turn-4')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(session.capabilities.writableDirs?.supported).toBe(false);
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+    } finally {
+      await session.close();
+      await hostWithUpgrade.dispose();
+      host = prevHost;
+    }
+  });
+
+  // PR #13354 review (unit): when the initial connection advertised
+  // setWritableDirs (firstStarted.methods contains it), updating writableDirs
+  // and reconnecting to a downgraded peer lacking setWritableDirs must use the
+  // reconnected peer's methods in reapply() instead of calling setWritableDirs
+  // on the older peer and failing reconnect.
+  it('skips setWritableDirs in reapply when initial peer supported it but reconnected peer does not', async () => {
+    limits = { perDevice: 16, total: 64 };
+    const pool = newPool();
+    let peerSupportsWritableDirs = true;
+    const hostWithDowngrade = createRemoteAgentHost({
+      readLimits: () => limits,
+      isAgentAvailable: () => true,
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+      startHosted: async (input) => {
+        const inner = fakeAgent(input);
+        return {
+          ...inner,
+          ...(peerSupportsWritableDirs
+            ? {
+                async setWritableDirs(dirs: string[]) {
+                  scenario.calls.push({ method: 'setWritableDirs', args: [dirs] });
+                },
+              }
+            : {}),
+        };
+      },
+    });
+    const prevHost = host;
+    host = hostWithDowngrade;
+    const extraWritable = path.join(root, 'writable-downgrade');
+    fs.mkdirSync(extraWritable, { recursive: true });
+    try {
+      const a = await start(pool);
+      const events = watch(a);
+      await ask(a, events, 'first');
+      // Mutate writableDirs while connected so writableDirs !== openedDirs.writableDirs.
+      await a.setWritableDirs!([extraWritable]);
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+
+      // Idle release, then reconnect to a downgraded peer without setWritableDirs.
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      peerSupportsWritableDirs = false;
+      expect(await ask(a, events, 'after-downgrade')).toBe('ok:after-downgrade');
+      expect(a.setWritableDirs).toBeUndefined();
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+    } finally {
+      await hostWithDowngrade.dispose();
+      host = prevHost;
+    }
+  });
+
+  // #12552: real controller + host admission, unit. #6483 covered a lost
+  // close but expected the old host's limit rejection. A new host can finish
+  // this exact idle session before replacing it, even if every close RPC drops.
   it.each([
-    ['gets through', 1, 'ok:again'],
-    ['still fails', Infinity, '[DEVICE_LIMIT]'],
-  ])('when its own release close did not get through and the retried close %s, a reconnect closes the old run first', async (_label, drops, outcome) => {
+    ['gets through', 1],
+    ['still fails', Infinity],
+  ])('when its own release close did not get through and the retried close %s, a reconnect closes the old run first', async (_label, drops) => {
     const pool = new RemoteConnectionPool({ idleMinutes: () => idleMinutes, checkMs: 3_600_000, closeRetryMs: 3_600_000 });
     const a = await start(pool);
     const events = watch(a);
@@ -1160,19 +1982,15 @@ describe('remote connection pool with a real host', () => {
     // 对方还开着 a 的旧 run(名额 1 已占满)。
     expect(host.limitUsage().total).toBe(1);
     opens = 0;
-    if (outcome.startsWith('ok:')) {
-      expect(await ask(a, events, 'again')).toBe(outcome);
-      // 先关掉了 a 的旧 run 再打开，没有撞上限。
-      expect(opens).toBe(1);
-      expect(dropped).toBe(1);
-      expect(host.limitUsage().total).toBe(1);
-      expect(scenario.started).toHaveLength(2);
-    } else {
-      // 旧 run 还是关不掉：照常按对方的上限报错，不死循环。
-      await expect(a.send({ type: 'user', content: 'again' })).rejects.toThrow(outcome);
-      expect(opens).toBe(1);
-      expect(dropped).toBeLessThanOrEqual(3);
-    }
+    expect(await ask(a, events, 'again')).toBe('ok:again');
+    // Either the close RPC or the host's same-session admission finishes the
+    // old idle instance. Never add a second slot or loop on a lost close.
+    expect(opens).toBe(1);
+    expect(dropped).toBeGreaterThanOrEqual(1);
+    expect(dropped).toBeLessThanOrEqual(3);
+    if (drops === 1) expect(dropped).toBe(1);
+    expect(host.limitUsage().total).toBe(1);
+    expect(scenario.started).toHaveLength(2);
   });
 
   it('still counts the old run of a task closed while its release close was undelivered, then drops it once closed', async () => {
@@ -1349,18 +2167,31 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     // 连回的 open 在路上时关掉任务。
     let openGate: (() => void) | null = null;
+    const cleanupGate: { release?: () => void } = {};
+    let openDelivered = false;
     intercept = (request) => {
+      if (request.op === 'close' && openDelivered) return new Promise(resolve => {
+        cleanupGate.release = () => resolve(host.handle(CONTROLLER, request).then(value => value ?? null));
+      });
       if (request.op !== 'open' || openGate) return undefined;
       return new Promise((resolve) => {
-        openGate = () => resolve(host.handle(CONTROLLER, request).then((value) => value ?? null));
+        openGate = () => { openDelivered = true; resolve(host.handle(CONTROLLER, request).then((value) => value ?? null)); };
       });
     };
     const sending = a.send({ type: 'user', content: 'late' });
     await vi.waitFor(() => expect(openGate).not.toBeNull());
-    const closing = a.close({ reason: 'navigation' });
+    let sendSettled = false;
+    const result = sending.then(() => { sendSettled = true; return 'sent'; }, () => { sendSettled = true; return 'rejected'; });
+    await a.close({ reason: 'navigation' });
     openGate!();
-    await closing;
-    await expect(sending).rejects.toThrow();
+    try {
+      await vi.waitFor(() => expect(cleanupGate.release).toBeTypeOf('function'));
+      // One event-loop boundary drains promise handlers without a timing threshold.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(host.limitUsage().total).toBe(1);
+      expect(sendSettled).toBe(false);
+    } finally { cleanupGate.release?.(); }
+    await expect(result).resolves.toBe('rejected');
     // b 为 a 让了位；a 连回途中被关掉，对方不能留下 a 的进程。
     await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
     expect(pool.size).toBe(1);
@@ -1389,6 +2220,76 @@ describe('remote connection pool with a real host', () => {
     return dir;
   };
   const lastExtraDirs = () => scenario.calls.filter((call) => call.method === 'setExtraDirs').at(-1)!.args[0] as string[];
+
+  it('deduplicates confirmed extraDirs only on the live connection and retries after failure', async () => {
+    const pool = newPool();
+    const handle = await start(pool);
+    const events = watch(handle);
+    const first = dirWith('first');
+    const second = dirWith('second');
+    const library = dirWith('library');
+    const otherLibrary = dirWith('other-library');
+    const calls = () => scenario.calls.filter(({ method }) => method === 'setExtraDirs');
+
+    await handle.setExtraDirs!([first], library);
+    await handle.setExtraDirs!([first], library);
+    expect(calls()).toHaveLength(1);
+
+    const changes = [
+      { dirs: [first, second], root: library },
+      { dirs: [second, first], root: library },
+      { dirs: [first], root: library },
+      { dirs: [first], root: otherLibrary },
+      { dirs: [first], root: null },
+    ];
+    for (const [index, change] of changes.entries()) {
+      await handle.setExtraDirs!(change.dirs, change.root);
+      await handle.setExtraDirs!(change.dirs, change.root);
+      expect(calls()).toHaveLength(index + 2);
+    }
+
+    scenario.failSetExtraDirs = 1;
+    await expect(handle.setExtraDirs!([second], null)).rejects.toThrow();
+    await handle.setExtraDirs!([first], null);
+    await handle.setExtraDirs!([second], null);
+    await handle.setExtraDirs!([second], null);
+    expect(calls()).toHaveLength(9);
+    await handle.setExtraDirs!([second], null, undefined, { rollback: true });
+    expect(calls()).toHaveLength(10);
+
+    await sleep(5);
+    expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+    await ask(handle, events, 'reconnect');
+    const before = calls().length;
+    await handle.setExtraDirs!([second], null);
+    await handle.setExtraDirs!([second], null);
+    expect(calls()).toHaveLength(before + 1);
+  });
+
+  it('does not use an extraDirs confirmation after overlapping updates', async () => {
+    const handle = await start(undefined);
+    const first = dirWith('first');
+    const second = dirWith('second');
+    let releaseFirst: (() => void) | undefined;
+    intercept = (request) => {
+      if (releaseFirst || request.op !== 'call' || request.method !== 'setExtraDirs') return undefined;
+      return new Promise((resolve) => {
+        releaseFirst = () => resolve(host.handle(CONTROLLER, request).then((value) => value ?? null));
+      });
+    };
+    const older = handle.setExtraDirs!([first]);
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+    try {
+      await handle.setExtraDirs!([second]);
+    } finally {
+      releaseFirst!();
+      await older;
+    }
+    await handle.setExtraDirs!([second]);
+    const calls = scenario.calls.filter(({ method }) => method === 'setExtraDirs');
+    expect(calls).toHaveLength(3);
+    expect(calls[2].args).toEqual(calls[0].args);
+  });
   /** 让对方 Agent 按虚拟路径读文件。 */
   const readVirtual = (handle: AgentSessionHandle, watcher: ReturnType<typeof watch>, file: string) => {
     catTarget = file;
@@ -1465,5 +2366,251 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     await start(pool);
     expect(a.getUsageSnapshot()).toEqual(usage);
+  });
+
+  // 生产入口：真实 startRemoteAgentSession ↔ createRemoteAgentHost 经 /mcp/cindy_exec 启动后台命令。
+  // 2026-11-30 事故回归：后台工作命令自然退出后自动通过 backgroundContinuation 唤醒会话，
+  // 且用户调用 abort() 后停止前启动的旧作业不再误唤醒。
+  // 2026-12-02 回归(Antigravity 插件引擎)：回合在后台命令跑完前就结束，从回合结束到唤醒之间界面显示空闲。
+  // 执行器经 backgroundCommandWork 上报「仍会唤醒会话的命令有没有」：回合结束时命令还在跑报有，退出报没有，
+  // 停止回合后停止前的命令不再算(修复前没有任何上报)。远程 Claude Code 与插件引擎走同一条执行器路径。
+  it.each([
+    ['a remote Claude Code session', 'claude-code'],
+    ['a plugin engine session', 'acp'],
+  ] as const)('auto-wakes %s when a cindy_exec background job exits, reports the work until then, and suppresses pre-abort jobs after abort()', async (_label, kind) => {
+    if (kind === 'acp') {
+      await host.dispose();
+      host = createHost({
+        pluginEngines: {
+          isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+          start: async (input) => {
+            await connectStartupTools(input.tunnel);
+            return { ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+          },
+        },
+      });
+    }
+    const sessionId = randomUUID();
+    const dispatched: Array<{ sessionId: string; clientId: string; message: string }> = [];
+    const work: Array<{ sessionId: string; reporterId: string; working: boolean }> = [];
+    const handle = await startRemoteAgentSession(kind, {
+      sessionId,
+      workingDir: project,
+      ...(kind === 'acp' ? { model: 'gemini-4-neon', providerId: 'acp-plugin:p:h' } : { model: 'm1' }),
+    } as StartSessionOptions, {
+      ...deps(undefined),
+      backgroundContinuation: {
+        dispatch: async (input) => {
+          input.assertDispatchCurrent?.();
+          dispatched.push({ sessionId: input.sessionId, clientId: input.clientId, message: input.message });
+          return { ok: true, queuedMessageId: input.clientId };
+        },
+      },
+      backgroundCommandWork: (sid, reporterId, working) => work.push({ sessionId: sid, reporterId, working }),
+    });
+    opened.push(handle);
+    const events = watch(handle);
+    const goFile = path.join(project, 'bg.go');
+    fs.rmSync(goFile, { force: true });
+    const reported = () => work.map((item) => item.working);
+
+    const startedText = await ask(handle, events, 'bg');
+    const firstId = /ID: (bash_[0-9a-f]+)/.exec(startedText)?.[1];
+    expect(firstId).toBeTruthy();
+    expect(startedText).toContain('notified automatically when it finishes');
+    // 回合已经结束(ask 等到了 done)，命令还在跑：任务仍在后台工作。
+    expect(reported()).toEqual([true]);
+    expect(work[0]).toMatchObject({ sessionId });
+
+    fs.writeFileSync(goFile, 'go');
+    await vi.waitFor(() => {
+      expect(dispatched).toHaveLength(1);
+    }, { timeout: 5_000 });
+    expect(dispatched[0]).toMatchObject({ sessionId });
+    expect(dispatched[0]!.message).toContain(firstId!);
+    expect(dispatched[0]!.message).toContain('exit code 0');
+    expect(reported()).toEqual([true, false]);
+
+    // Start a second background job, then abort before it finishes: it must NOT wake the session.
+    fs.rmSync(goFile, { force: true });
+    const secondText = await ask(handle, events, 'bg');
+    const secondId = /ID: (bash_[0-9a-f]+)/.exec(secondText)?.[1];
+    expect(secondId).toBeTruthy();
+    expect(reported()).toEqual([true, false, true]);
+    await handle.abort();
+    // 停止前启动的命令跑完也不再唤醒会话：立即不再算作仍在工作。
+    expect(reported()).toEqual([true, false, true, false]);
+    fs.writeFileSync(goFile, 'go');
+    await vi.waitFor(async () => {
+      const output = await ask(handle, events, `read ${secondId}`);
+      expect(output).toContain('<status>completed</status>');
+    }, { timeout: 5_000 });
+    expect(dispatched).toHaveLength(1);
+    expect(reported()).toEqual([true, false, true, false]);
+    // 都来自同一个执行器。
+    expect(new Set(work.map((item) => item.reporterId)).size).toBe(1);
+  });
+
+  // 2026-12-02 回归(远程 ACP 在空闲态遭遇远端重启时 proxyHandle.onInterrupted 因 !running 静默返回,
+  // 需由 startRemote 在释放连接时回调 onRemotePluginEngineReset 清空旧进程遗留的后台活动态,且不碰本机执行器命令):
+  // - 生产入口与可观察结果: startRemoteAgentSession('acp') 正常完成一轮后处于空闲态,远端 host.abortAll()
+  //   释放连接时触发 onRemotePluginEngineReset(sessionId),且不误清本机 cindy_exec 后台命令。
+  // - 现有覆盖缺口: 既有 remote_agent_restarted 用例仅覆盖回合进行中(hasActiveTurn=true)的 Claude Code 会话。
+  // - 最小失败输入: 远程 ACP 会话空闲后 host.abortAll() 触发 restart release。
+  // - tier: unit(进程内 loopback host 夹具)。
+  it('resets plugin-engine background state when an idle remote ACP run restarts without clearing local executor work', async () => {
+    await host.dispose();
+    host = createHost({
+      pluginEngines: {
+        isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+        start: async (input) => {
+          await connectStartupTools(input.tunnel);
+          return { ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+        },
+      },
+    });
+    let loseRun = false;
+    let injected = false;
+    intercept = (request) =>
+      request.op !== 'poll'
+        ? undefined
+        : host.handle(CONTROLLER, request).then((result) => {
+            if (!loseRun || injected) return result;
+            injected = true;
+            return {
+              runs: (request.runs as Array<{ runId: string; cursor: number }>).map((run) => ({
+                ...run,
+                missing: true,
+              })),
+            };
+          });
+    const sessionId = randomUUID();
+    const resets: string[] = [];
+    const work: boolean[] = [];
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId,
+      workingDir: project,
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:p:h',
+    } as StartSessionOptions, {
+      ...deps(undefined),
+      backgroundContinuation: {
+        dispatch: async () => ({ ok: true }),
+      },
+      backgroundCommandWork: (_sid, _reporterId, working) => work.push(working),
+      onRemotePluginEngineReset: (sid) => resets.push(sid),
+    });
+    opened.push(handle);
+    const events = watch(handle);
+    const goFile = path.join(project, 'bg.go');
+    fs.rmSync(goFile, { force: true });
+
+    try {
+      await ask(handle, events, 'bg');
+      expect(work).toEqual([true]);
+      expect(resets).toEqual([]);
+
+      // 空闲态下远端重启(missing):释放旧 ACP 连接时应通知清插件引擎后台态,而本机 cindy_exec 后台命令仍保持运行。
+      loseRun = true;
+      await host.abortAll();
+      await vi.waitFor(() => {
+        expect(injected).toBe(true);
+        expect(resets).toEqual([sessionId]);
+      }, { timeout: 5_000 });
+      expect(work).toEqual([true]);
+    } finally {
+      intercept = null;
+      fs.writeFileSync(goFile, 'go');
+      if (work.at(-1) === true) {
+        await vi.waitFor(() => {
+          expect(work.at(-1)).toBe(false);
+        }, { timeout: 5_000 });
+      }
+    }
+  });
+
+  // 2026-12-03 回归(同一 poll 批次包含 [tool_use, done(end_turn), closed(provider-restarting)] 时,
+  // onEvent(done) 同步把 hasActiveTurn 置为 false,若在 onClosed 同步调 onRemotePluginEngineReset,
+  // 随后 EventQueue 消费 tool_use+done 会把已死远端进程的工具重新写回 engineOpenTools 点亮 31 分钟):
+  // - 生产入口与可观察结果: 经真实 startRemoteAgentSession('acp') + runClient + proxyHandle EventQueue,
+  //   单批交付 tool_use + done + closed(provider-restarting) 后,onRemotePluginEngineReset 必须在消费者收到
+  //   tool_use 与 done 之后才执行。
+  // - 现有覆盖缺口: 上方空闲重启测试在事件全部消费完毕后才注入 missing,未覆盖同批尾包竞态。
+  // - 最小失败输入: 一次 poll 响应的 NDJSON 同批包含 tool_use、done(end_turn) 与 closed(provider-restarting)。
+  // - tier: unit(进程内 loopback host 夹具)。
+  it('runs onRemotePluginEngineReset strictly after queued events from the same poll batch are consumed', async () => {
+    await host.dispose();
+    host = createHost({
+      pluginEngines: {
+        isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+        start: async (input) => {
+          await connectStartupTools(input.tunnel);
+          return { ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+        },
+      },
+    });
+    let injectBatch = false;
+    let injected = false;
+    intercept = (request) =>
+      request.op !== 'poll'
+        ? undefined
+        : host.handle(CONTROLLER, request).then((result) => {
+            if (!injectBatch || injected) return result;
+            injected = true;
+            const ndjson = [
+              JSON.stringify({
+                t: 'event',
+                event: {
+                  type: 'tool_use',
+                  data: { toolUseId: 'tail-open-tool', toolName: 'run_command', input: { command: 'echo hi' } },
+                },
+              }),
+              JSON.stringify({
+                t: 'event',
+                event: { type: 'done', data: { stopReason: 'end_turn' } },
+              }),
+              JSON.stringify({ t: 'closed', reason: 'provider-restarting' }),
+            ].join('\n') + '\n';
+            const chunk = Buffer.from(ndjson, 'utf8');
+            return {
+              runs: (request.runs as Array<{ runId: string; cursor: number }>).map((run) => ({
+                runId: run.runId,
+                cursor: run.cursor + chunk.length,
+                data: chunk.toString('base64'),
+                done: true,
+              })),
+            };
+          });
+    const sessionId = randomUUID();
+    const order: string[] = [];
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId,
+      workingDir: project,
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:p:h',
+    } as StartSessionOptions, {
+      ...deps(undefined),
+      onRemotePluginEngineReset: () => order.push('reset'),
+    });
+    opened.push(handle);
+    const consumer = (async () => {
+      for await (const event of handle.events()) {
+        if (event.type === 'tool_use') order.push('tool_use');
+        if (event.type === 'done') order.push('done');
+      }
+    })();
+
+    try {
+      injectBatch = true;
+      await host.abortAll();
+      await vi.waitFor(() => {
+        expect(injected).toBe(true);
+        expect(order).toEqual(['tool_use', 'done', 'reset']);
+      }, { timeout: 5_000 });
+    } finally {
+      intercept = null;
+      await handle.close();
+      await consumer;
+    }
   });
 });

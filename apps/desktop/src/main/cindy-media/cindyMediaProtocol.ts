@@ -17,7 +17,7 @@
 
 import { protocol, type CustomScheme } from 'electron';
 
-import * as blobStore from './blobStore';
+import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
 import { buildRangedFileResponse, buildRangedMediaResponse } from './rangeResponse';
 import { createLogger } from '../logger';
@@ -42,6 +42,15 @@ export const cindyMediaSchemePrivilege: CustomScheme = {
 export function registerCindyMediaProtocolHandler(): void {
   protocol.handle(SCHEME, async (request) => {
     try {
+      if (blobStore.parseOrgSplashUrl(request.url)) {
+        const { buffer, mimeType } = await blobStore.readOrgSplashFile(request.url);
+        return buildRangedMediaResponse({
+          buffer,
+          mimeType,
+          rangeHeader: request.headers.get('range'),
+          cacheControl: 'public, max-age=31536000, immutable',
+        });
+      }
       if (blobStore.parseClientWallpaperUrl(request.url)?.ext === '.mp4') {
         return await buildRangedFileResponse({
           ...(await blobStore.openClientWallpaperVideo(request.url)),

@@ -7,6 +7,19 @@
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
+    "locales": {
+      "en": "./locales/en.json",
+      "zh-Hans": "./locales/zh-Hans.json",
+      "zh-Hant": "./locales/zh-Hant.json",
+      "ja": "./locales/ja.json",
+      "ko": "./locales/ko.json",
+      "es": "./locales/es.json",
+      "fr": "./locales/fr.json",
+      "de": "./locales/de.json",
+      "pt-PT": "./locales/pt-PT.json",
+      "pt-BR": "./locales/pt-BR.json",
+      "id": "./locales/id.json"
+    },
     "runtimeVersion": {
       "policy": "fingerprint"
     },
@@ -57,7 +70,9 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      "./plugins/with-agent-net-native",
       "./plugins/with-message-menu-icons",
+      "./plugins/with-app-icons",
       "./plugins/with-third-party-notices",
       "./plugins/with-google-signin-modular-headers",
       "./plugins/with-wechat-opensdk-modulemap",
@@ -70,12 +85,12 @@
             "enableShrinkResourcesInReleaseBuilds": true
           },
           "ios": {
-            "buildReactNativeFromSource": true,
-            "enableSceneSupport": true
+            "buildReactNativeFromSource": true
           }
         }
       ],
       "./plugins/with-android-release-optimization",
+      "./plugins/with-android-text-bounds",
       [
         "expo-splash-screen",
         {
@@ -98,6 +113,9 @@
       "expo-apple-authentication",
       "expo-notifications",
       "./plugins/with-communication-notifications",
+      "./plugins/with-notification-content",
+      "./plugins/with-usage-widgets",
+      "./plugins/with-shortcuts",
       "expo-secure-store",
       "expo-web-browser",
       "./plugins/with-incoming-share-files",
@@ -160,8 +178,17 @@
         "expo-image-picker",
         {
           "photosPermission": "Cindy needs photo library access to attach images to remote sessions.",
-          "cameraPermission": "Cindy needs camera access to attach photos to remote sessions.",
+          "cameraPermission": "Cindy needs camera access to take photos for remote sessions and to scan sign-in QR codes.",
           "microphonePermission": "Cindy needs microphone access for voice input in remote sessions."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Cindy needs camera access to take photos for remote sessions and to scan sign-in QR codes.",
+          "microphonePermission": "Cindy needs microphone access for voice input in remote sessions.",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
         }
       ],
       [

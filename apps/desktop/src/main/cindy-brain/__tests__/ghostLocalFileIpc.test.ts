@@ -8,11 +8,13 @@ import {
   type GhostTrustInfo,
 } from '../../../shared/ghost.js';
 import type { PluginMarketInstallationRecord } from '../../plugin-market/ledger.js';
+import type { InstallRejection } from '../GhostManager.js';
 import {
   deliveryNamespaceFields,
   hasDeliveryNamespace,
   findInstalledGhostByInstanceId,
   findInstalledGhostForLocalUpdate,
+  installedGhostPhysicalRelId,
   installedGhostStoragePart,
   isGhostInstanceId,
   resolveInstalledGhost,
@@ -21,7 +23,7 @@ import { loadGhostFirstPartyFactsLoader } from '../ghostFirstPartyFacts.js';
 import { authorizeGhostTokenBroker } from '../ghostFirstPartyPrivilege.js';
 import { createGhostInstallReceipt, type GhostInstallReceipt } from '../ghostInstallReceipt.js';
 import { classifyGhostLocalUpdateSource } from '../ghostLocalUpdateSource.js';
-import { confirmedHarnessCapabilities, confirmedTaskCapability } from '../ghostInstallConsent.js';
+import { obtainGhostInstallConsent } from '../ghostInstallConsent.js';
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
@@ -31,9 +33,10 @@ const callbackChannels = {
 };
 const createCallbacks = createGhostProductionCallbacks<Record<keyof typeof callbackChannels, Handler>>({
   functions: [
-    'readLocalGhostUpdateSource', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
-    'assertGhostRelocationIdle', 'findGhostForInstanceId',
+    'readLocalGhostUpdateSource', 'stopGhostNodeRuntimeForUpdate', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
+    'assertGhostRelocationIdle', 'findGhostForInstanceId', 'throwInstallError',
   ],
+  variables: ['updateLocalFile'],
   callbacks: Object.fromEntries(Object.entries(callbackChannels).map(([name, channel]) =>
     [name, ['ipcMain.handle', channel] as const],
   )),
@@ -167,7 +170,8 @@ function harness(
   };
   const manager = {
     list: () => [...installed.values()],
-    inspect: vi.fn(async () => inspected),
+    startupUninstallRejection: vi.fn<(_: string) => InstallRejection | undefined>(),
+    inspect: vi.fn(async (_path?: string, _source?: 'stored-release') => inspected),
     readApprovedInstallReceipt: vi.fn((id: string, revision: string) =>
       receipts.get(id)?.revision === revision ? receipts.get(id) : null,
     ),
@@ -212,12 +216,15 @@ function harness(
         : { status: 'error', code: 'verify_failed' };
     },
   );
+  const pluginPageActivityCleaner = vi.fn(async () => {});
   const callbacks = productionCallbacks({
     manager,
     assertTrustedAppRendererEvent: vi.fn(),
     captureGhostMutationOwner: () => ({ ...session }),
     beginGhostMutation: () => release,
     pluginDeviceSync: { beginMutation: vi.fn(() => vi.fn()) },
+    getGhostBrowserExtensionSlot: () => ({ prepareUpdate: vi.fn(async () => () => undefined) }),
+    broadcastGhostsChanged: vi.fn(),
     getActiveAppSession: () => session,
     isAppSessionBoundaryPending: () => false,
     isSameAppSession: (left: typeof session, right: typeof session) =>
@@ -227,9 +234,6 @@ function harness(
     },
     throwIpcError: (code: string, message: string) => {
       throw Object.assign(new Error(message), { code });
-    },
-    throwInstallError: (rejection: unknown) => {
-      throw new Error(JSON.stringify(rejection));
     },
     rejectReservedGhostId: vi.fn(),
     rejectBrokerWithoutDeclaredRedirectPort: vi.fn(),
@@ -252,6 +256,7 @@ function harness(
       ),
     findInstalledGhostForLocalUpdate,
     findInstalledGhostByInstanceId,
+    installedGhostPhysicalRelId,
     installedGhostStoragePart,
     resolveInstalledGhost,
     availableGhosts: () => Array.from(installed.values()),
@@ -266,25 +271,29 @@ function harness(
     classifyGhostLocalUpdateSource,
     getPluginMarketLedger: () => ledger,
     ownerScopedUserDataPath: () => '/owner/ledger.json',
-    obtainGhostInstallConsent: vi.fn(async () => ({ action: 'install' })),
-    createWindowGhostInstallConsentPrompt: vi.fn(),
-    assertGhostInstallConsent: vi.fn(),
-    confirmedTaskCapability,
-    confirmedHarnessCapabilities,
+    obtainGhostInstallConsent,
+    createWindowGhostInstallConsentPrompt: () => async () => true,
     withGhostInstallLock: async (_id: string, task: () => unknown) => task(),
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
     getGhostRuntime: () => runtime,
     hasPendingGhostCalls: () => false,
     hasRunningGhostErrand: () => false,
     hasRunningGhostCindyWork: () => false,
+    hasRunningPluginEngineTurn: () => false,
     fsSlotSingleton: { hasInFlightRequests: () => options.fsBusy === true },
     networkSlotSingleton: { hasInFlightRequests: () => options.networkBusy === true },
-    getGhostNodeRuntimeBroker: () => ({ stopAndWait: vi.fn() }),
+    isGhostHandoffBusy: () => false,
+    stopPluginAppInstance: vi.fn(async () => {}),
+    getGhostNodeRuntimeBroker: () => ({ stopAndWait: vi.fn(), whenProcessesExited: vi.fn() }),
     getGhostAgentSlot: () => ({ clearGhost: vi.fn() }),
-    harnessSlotSingleton: null,
     getGhostErrandSlot: () => ({ clearGhost: vi.fn() }),
     getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: vi.fn() }),
     ghostSourceStateArchiveId: () => '_ns__cindy-archive-test__filo-local',
+    getPluginSessionCleanupKey: (candidate: InstalledGhost) =>
+      candidate === ghost ? 'prev-source-key' : 'next-local-key',
+    getPluginSessionInstallationKey: (candidate: InstalledGhost) =>
+      candidate === ghost ? 'prev-source-key' : 'next-local-key',
+    pluginPageActivityCleaner,
     getLayoutStore: () => ({ getLayout: () => ({}), setLayout: vi.fn() }),
     layoutWithGhostPanel: () => null,
     spawnIfResident: vi.fn(),
@@ -317,6 +326,7 @@ function harness(
     runtime,
     release,
     session,
+    pluginPageActivityCleaner,
     replacePackage: (values: Partial<typeof inspected>) => {
       inspected = { ...inspected, ...values };
     },
@@ -327,6 +337,23 @@ function harness(
 }
 
 describe('local file recovery and source gates through production IPC callbacks', () => {
+  // Unit, plugin uninstall recovery. The update IPC can encounter a retained
+  // package before the manager's install path. One startup-pending instance
+  // must surface the same error and leave the existing runtime undisturbed.
+  it('blocks a file update while the selected instance is awaiting startup cleanup', async () => {
+    const target = harness({ approval: 'invalid' });
+    target.manager.startupUninstallRejection.mockReturnValue({
+      code: 'uninstall-startup-cleanup-pending',
+      reason: 'Fixture awaiting startup cleanup',
+    });
+    await expect(
+      target.callbacks['ghosts:update']({}, '/local.cindy', target.updateOptions),
+    ).rejects.toMatchObject({ code: 'GHOST_REINSTALL_STARTUP_CLEANUP_PENDING' });
+    expect(target.manager.startupUninstallRejection).toHaveBeenCalledWith(installedGhostPhysicalRelId(target.ghost));
+    expect(target.runtime.stop).not.toHaveBeenCalled();
+    expect(target.manager.update).not.toHaveBeenCalled();
+  });
+
   it.each(['invalid', 'legacy-unapproved'] as const)(
     'repairs %s receipt without inheriting source state',
     async (approval) => {
@@ -338,7 +365,12 @@ describe('local file recovery and source gates through production IPC callbacks'
         '/local.cindy',
         expect.objectContaining({ sourceStateArchiveId: '_ns__cindy-archive-test__filo-local' }),
       );
-      expect(target.release).toHaveBeenCalledOnce();
+      expect(target.pluginPageActivityCleaner).toHaveBeenCalledWith(
+        '_ns__cindy-archive-test__filo-local',
+        'prev-source-key',
+      );
+      // The operation lease, plus the short owner recheck taken after the browser bridge drains.
+      expect(target.release).toHaveBeenCalledTimes(2);
     },
   );
   it('treats missing approved receipt as source replacement, not inherited approval', async () => {
@@ -362,14 +394,14 @@ describe('local file recovery and source gates through production IPC callbacks'
       expect(target.runtime.stop).not.toHaveBeenCalled();
     },
   );
-  it('inspects an exact same-source legacy Broker package for the selected receiver', async () => {
+  it('rejects a root Broker package even with an exact same-source legacy receipt', async () => {
     const target = harness({ broker: true });
     await expect(
       target.callbacks['ghosts:inspect']({}, '/local.cindy', target.target),
-    ).resolves.toMatchObject({ packageSha256 });
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   });
   it('inspects a verified update signed by the previously pinned publisher', async () => {
-    const target = harness({ broker: true });
+    const target = harness();
     target.receipts.get('filo-local')!.trust = signed;
     target.replacePackage({ trust: signed, packageSha256: 'b'.repeat(64) });
     await expect(
@@ -400,11 +432,22 @@ describe('local file recovery and source gates through production IPC callbacks'
       packageSha256,
     });
   });
-  it('exports the source-qualified legacy snapshot instead of treating it as a fresh install', async () => {
+  it('rejects root Broker export even when the legacy receipt qualifies its source', async () => {
     const target = harness({ broker: true });
-    await expect(target.callbacks['ghosts:export']({}, 'filo-local')).resolves.toMatchObject({
-      status: 'saved',
+    await expect(target.callbacks['ghosts:export']({}, 'filo-local')).rejects.toMatchObject({
+      code: 'INTERNAL',
     });
+  });
+  // Unit: real export IPC must validate the existing snapshot as stored data.
+  // Existing export cases accepted every inspection; this boundary rejects a
+  // missing historical UI only when mistakenly sent through fresh-install validation.
+  it('exports a historical snapshot whose UI is no longer available', async () => {
+    const target = harness();
+    const inspect = target.manager.inspect.getMockImplementation()!;
+    target.manager.inspect.mockImplementation(async (file, source) => source === 'stored-release'
+      ? inspect(file, source)
+      : { rejection: { code: 'file-invalid', reason: 'mcpApps.ui.resources 文件 ui/page.html 缺失' } } as never);
+    await expect(target.callbacks['ghosts:export']({}, 'filo-local')).resolves.toMatchObject({ status: 'saved' });
   });
   it('does not export a Broker merely because an ordinary root has the same name', async () => {
     const target = harness({ broker: true });

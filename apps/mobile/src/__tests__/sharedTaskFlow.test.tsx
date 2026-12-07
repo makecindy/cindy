@@ -1,33 +1,44 @@
 // @vitest-environment jsdom
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { parseSharedTaskInvitation, sharedTaskHostPeer } from '@cindy/device-link';
 import { writeClipboardText } from '@/session/messageActions';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { ApiError } from '@/api/client';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { palettes, type ThemeMode } from '@/theme/tokens';
+import { compositeFill, contrastRatio } from './wallpaperContrast';
+import { wallpaperReadingFill } from '@/theme/wallpaper';
 import { Platform } from 'react-native';
 import { clearSharedTaskInvitationIntent, receiveSharedTaskInvitationIntent, getPendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
 import SharedSessionScreen from '../../app/shared-session';
 
 const h = vi.hoisted(() => ({
+  mode: 'light' as ThemeMode, selected: 'none' as 'custom' | 'none',
   params: {} as { sessionId?: string; deviceId?: string; sharedTaskId?: string; expectedOwnedSharedTaskId?: string; mode?: string }, generation: 1,
   router: { replace: vi.fn(), push: vi.fn() }, alert: vi.fn(), revoked: vi.fn(),
   link: { sharedTaskAvailable: true, invoke: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), readDeviceList: vi.fn() },
-  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn() },
+  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn() },
   store: { getSessions: vi.fn(), removeDevice: vi.fn(), setDeviceSessions: vi.fn(), upsertDeviceSession: vi.fn() },
   t: (key: string, options?: { title?: string; link?: string }) => key === 'sharedTask.invitationMessage' ? `Join “${options?.title}”\n${options?.link}\nOpen the link, or paste it into Join Shared Task in Cindy.` : options?.title ? key + ':' + options.title : key,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: h.t }) }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: vi.fn(async () => null), setItem: vi.fn(async () => undefined) } }));
-vi.mock('@/config/env', () => ({ DEVICE_LINK_API_BASE_URL: 'https://relay.example.test', APP_SCHEME: 'cindy' }));
+// PR #8182: shared invitations contain bearer tokens. The selected device relay
+// must differ from the official sharing origin so copy/admission tests catch
+// accidentally sending the token to a relay operator (real screen, unit tier).
+vi.mock('@/config/env', () => ({ DEVICE_LINK_API_BASE_URL: 'https://own-relay.example.test', getOfficialDeviceLinkApiBaseUrl: () => 'https://relay.example.test', APP_SCHEME: 'cindy' }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, Laptop: () => null, Link: () => null, Users: () => null, Clock: () => null, FileText: () => null, Square: () => null, X: () => null }));
 vi.mock('@/device-link/accessRevoked', () => ({ markDeviceAccessRevoked: h.revoked }));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
-  return { Stack: { Screen: () => null }, useLocalSearchParams: () => h.params, useRouter: () => h.router, useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) };
+  return { Stack: {
+    Screen: ({ options }: { options?: { headerStyle?: { backgroundColor?: string }; headerBlurEffect?: string } }) =>
+      createElement('header', { 'data-native-fill': options?.headerStyle?.backgroundColor, 'data-material': options?.headerBlurEffect }),
+    Toolbar: Object.assign(() => null, { Button: () => null }),
+  }, useLocalSearchParams: () => h.params, useRouter: () => h.router, useFocusEffect: (effect: () => void) => useEffect(effect, [effect]) };
 });
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ isAuthenticated: true, accountGeneration: h.generation, user: { name: 'Account Guest' } }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
@@ -47,15 +58,16 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
   Modal: ({ children }: { children?: ReactNode }) => createElement('div', { role: 'dialog' }, children),
   AccessibilityInfo: { setAccessibilityFocus: vi.fn() }, findNodeHandle: () => null,
-  View: ({ children, testID, accessibilityElementsHidden }: { children?: ReactNode; testID?: string; accessibilityElementsHidden?: boolean }) => createElement('div', { 'data-testid': testID, hidden: accessibilityElementsHidden }, children),
+  View: ({ children, testID, style, accessibilityElementsHidden }: { children?: ReactNode; testID?: string; style?: unknown; accessibilityElementsHidden?: boolean }) => createElement('div', { 'data-testid': testID, 'data-fill': Object.assign({}, ...[style].flat()).backgroundColor, hidden: accessibilityElementsHidden }, children),
   KeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
-  Pressable: ({ children, onPress, accessibilityLabel }: { children?: ReactNode; onPress(): void; accessibilityLabel?: string }) => createElement('button', { onClick: onPress, 'aria-label': accessibilityLabel }, children),
-  ScrollView: ({ children }: { children?: ReactNode }) => createElement('div', null, children),
+  Pressable: ({ children, onPress, accessibilityLabel, accessibilityState }: { children?: ReactNode; onPress(): void; accessibilityLabel?: string; accessibilityState?: { selected?: boolean } }) => createElement('button', { onClick: onPress, 'aria-label': accessibilityLabel, 'aria-selected': accessibilityState?.selected }, children),
+  ScrollView: ({ children, style, contentContainerStyle }: { children?: ReactNode; style?: unknown; contentContainerStyle?: unknown }) =>
+    createElement('main', { 'data-fill': Object.assign({}, ...[style, contentContainerStyle].flat()).backgroundColor }, children),
   StyleSheet: { create: (value: unknown) => value },
 }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => children }));
 vi.mock('@/components/AppText', () => ({
-  Text: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
+  Text: ({ children, style }: { children?: ReactNode; style?: unknown }) => createElement('span', { 'data-ink': Object.assign({}, ...[style].flat()).color }, children),
   TextInput: ({ accessibilityLabel, multiline, maxLength, value, onChangeText }: { accessibilityLabel: string; multiline?: boolean; maxLength?: number; value: string; onChangeText(value: string): void }) => createElement(multiline ? 'textarea' : 'input', { 'aria-label': accessibilityLabel, maxLength, value, onInput: (e: { currentTarget: HTMLInputElement }) => onChangeText(e.currentTarget.value), onChange: () => {} }),
 }));
 vi.mock('@/components/MobilePrimitives', () => ({
@@ -66,7 +78,13 @@ vi.mock('@/components/MobilePrimitives', () => ({
   MainWindowEmptyState: ({ title, copy, children }: { title: string; copy: string; children?: ReactNode }) => createElement('section', null, title, copy, children),
 }));
 vi.mock('@/platform/chrome/SimpleStackHeader', () => ({ SimpleStackHeader: ({ title, onBack }: { title: string; onBack(): void }) => createElement('header', null, title, createElement('button', { onClick: onBack }, 'back')), simpleScreenSafeAreaEdges: () => [], simpleScrollInsetProps: {}, simpleScrollScreenSafeAreaEdges: () => [] }));
-vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
+vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: palettes[h.mode], mode: h.mode }),
+  useThemedStyles: (make: (colors: typeof palettes.light) => unknown) => make(palettes[h.mode]) }));
+vi.mock('@/theme/wallpaper', async importOriginal => ({
+  ...await importOriginal<typeof import('@/theme/wallpaper')>(),
+  useWallpaper: () => ({ selected: h.selected, appearance: { visibility: 100, blur: 0 } }),
+}));
+vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: () => createElement('i', { 'data-testid': 'wallpaper' }) }));
 let element: HTMLDivElement;
 let root: Root;
 const detail = { sharedTaskId: 'shared', sessionId: 'task', hostDeviceId: 'desktop', status: 'active', title: 'Design review', memberLabels: [{ memberId: 'member', displayName: 'Guest' }] };
@@ -86,7 +104,7 @@ const confirmation = () => h.alert.mock.lastCall![2] as { style: string; onPress
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers(); vi.resetAllMocks(); clearSharedTaskInvitationIntent(); h.params = {}; h.generation = 1;
-  Platform.OS = 'android';
+  h.selected = 'none'; h.mode = 'light'; Platform.OS = 'android';
   setMobileAuthOwner('owner'); h.link.sharedTaskAvailable = true;
   h.api.list.mockResolvedValue([]); h.api.get.mockResolvedValue(detail);
   h.store.getSessions.mockReturnValue(['host', 'desktop', sharedTaskHostPeer('shared', 'desktop'), sharedTaskHostPeer('guest-task', 'host'), sharedTaskHostPeer('Already-joined', 'host')]
@@ -97,6 +115,62 @@ beforeEach(() => {
   element = document.createElement('div'); root = createRoot(element);
 });
 afterEach(async () => { await act(async () => root.unmount()); clearSharedTaskInvitationIntent(); setMobileDebugSink(undefined); vi.useRealTimers(); });
+it.each(['dark', 'light'] as const)('backs the native shared-task title over artwork in %s mode', async mode => {
+  const header = await vi.importActual<typeof import('@/platform/chrome/SimpleStackHeader')>('@/platform/chrome/SimpleStackHeader');
+  const live = vi.spyOn(await import('@/platform/chrome/SimpleStackHeader'), 'SimpleStackHeader').mockImplementation(header.SimpleStackHeader);
+  onTestFinished(() => { live.mockRestore(); });
+  Platform.OS = 'ios'; h.mode = mode; h.params = { mode: 'manage' };
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    const bar = element.querySelector('header[data-native-fill]')!;
+    expect(bar.getAttribute('data-native-fill')).toBe(selected === 'none' ? 'transparent' :
+      wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
+    expect(bar.getAttribute('data-material')).toBe(selected === 'none' ? null : mode === 'dark' ? 'systemMaterialDark' : 'systemMaterialLight');
+    if (selected !== 'none') {
+      const frame = mode === 'dark' ? '#ffffff' : '#000000';
+      expect(contrastRatio(palettes[mode].textPrimary, compositeFill(bar.getAttribute('data-native-fill')!, frame))).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});
+
+// Exercise the real management route, including tab selection and the uncovered area outside its content.
+it.each(['dark', 'light'] as const)('backs Android shared-task management content in %s mode', async mode => {
+  h.mode = mode; h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([owned('Owned report'), { ...owned('Already joined'), ownerAccountId: 'other' }]);
+  const fill = wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 });
+  for (const selected of ['custom', 'none'] as const) {
+    h.selected = selected;
+    await render();
+    for (const [tab, name, note] of [
+      ['sharedTask.tabOwned', 'Owned report', 'sharedTask.ownedManageIntro'],
+      ['sharedTask.joinedTab', 'Already joined', 'sharedTask.joinedManageIntro'],
+    ] as const) {
+      await click(tab);
+      const selectedTab = element.querySelector(`button[aria-label="${tab}"]`)!;
+      expect(selectedTab.getAttribute('aria-selected')).toBe('true');
+      expect(selectedTab.querySelector('span')?.dataset.ink).toBe(palettes[mode].textPrimary);
+      expect(element.querySelector<HTMLSpanElement>('button[aria-selected="false"] span')?.dataset.ink).toBe(palettes[mode].textTertiary);
+      for (const label of ['settings.title', 'sharedTask.title', 'sharedTask.managementIntro', tab, name, note]) {
+        const text = [...element.querySelectorAll('span')].find(span => span.textContent === label)!;
+        expect(text, label).toBeTruthy();
+        const backing = text.closest<HTMLElement>(`[data-fill="${fill}"]`);
+        expect(Boolean(backing), label).toBe(selected === 'custom');
+        if (backing) {
+          const frame = mode === 'dark' ? '#ffffff' : '#000000';
+          expect(contrastRatio(text.dataset.ink!, compositeFill(backing.dataset.fill, frame)), label).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      expect(element.querySelector('main')!.closest(`[data-fill="${fill}"]`)).toBeNull();
+    }
+  }
+  // The admission form is another direct child of the same screen over the same wallpaper.
+  h.selected = 'custom'; h.params = {};
+  await render();
+  const intro = [...element.querySelectorAll('span')].find(span => span.textContent === 'sharedTask.joinIntro')!;
+  expect(intro.closest(`[data-fill="${fill}"]`)).toBeTruthy();
+
+});
 it.each(['cindy-make', 'cindy-make-merge'])('hides cold %s shares from both account management lists', async source => {
   h.params = { mode: 'manage' };
   let shares = [owned('Legacy owned'), { ...owned('Legacy joined'), ownerAccountId: 'other' }];
@@ -209,7 +283,7 @@ it('retries failed Make membership rollback without exposing the task', async ()
   expect(h.api.leave).toHaveBeenCalledTimes(2);
   expect(element.textContent).toContain('sharedTask.invitationUnavailable');
 });
-it('copies a shareable invitation message with a link accepted by automatic and manual admission', async () => {
+it('copies an official invitation while using its own relay, accepted by automatic and manual admission', async () => {
   h.params = { sessionId: 'task', deviceId: 'desktop' };
   h.link.invoke.mockImplementation(async (_device, _channel, [command]) => command.action === 'invite' ? { invitation: 'A'.repeat(43) } : { available: true, detail });
   await render(); await click('sharedTask.invite');
@@ -219,8 +293,8 @@ it('copies a shareable invitation message with a link accepted by automatic and 
   expect(content).toContain('paste it into Join Shared Task in Cindy');
   expect(parseSharedTaskInvitation(content, 'https://relay.example.test')).toEqual({ ok: true, invitation: 'A'.repeat(43) });
 });
-it('rejects an invitation from another service without joining', async () => {
-  await render(); await fill('sharedTask.invitation', invitationLink.replace('relay.example.test', 'other.example.test'));
+it('rejects an invitation on the selected self-hosted origin without joining', async () => {
+  await render(); await fill('sharedTask.invitation', invitationLink.replace('relay.example.test', 'own-relay.example.test'));
   await click('sharedTask.join');
   expect(h.api.join).not.toHaveBeenCalled();
   expect(element.textContent).toContain('sharedTask.invitationDifferentServer');
@@ -429,9 +503,12 @@ it('replaces stale guest state only for confirmed membership loss and can join a
   await click('sharedTask.returnToTasks');
   expect(h.router.replace).toHaveBeenCalledWith('/devices');
 });
-it('closes only the confirmed owned tasks and retains failures for retry', async () => {
+// #11276: a private row must close on its original host while existing rows retain their route.
+// Unit through the actual management screen, one successful close and one retryable failure.
+it.each([false, true])('closes only confirmed owned tasks and retains failures for retry (private=%s)', async privateFirst => {
   h.params = { sessionId: 'task', deviceId: 'host' };
-  h.api.list.mockResolvedValue([owned('one'), owned('two'), { ...owned('foreign'), ownerAccountId: 'other' }]);
+  h.api.isPrivateOwner.mockImplementation((id: string) => privateFirst && id === 'one');
+  h.api.list.mockResolvedValue([{ ...owned('one'), hostDeviceId: privateFirst ? 'desktop' : 'host' }, owned('two'), { ...owned('foreign'), ownerAccountId: 'other' }]);
   await render(); await click('sharedTask.tabOwned'); await click('sharedTask.closeAll');
   expect(h.alert.mock.lastCall![3].cancelable).toBe(true);
   await act(async () => h.alert.mock.lastCall![3].onDismiss());
@@ -441,9 +518,14 @@ it('closes only the confirmed owned tasks and retains failures for retry', async
   expect(h.api.close).not.toHaveBeenCalled();
   expect(h.alert.mock.lastCall![1]).toContain('Test computer');
   h.api.close.mockImplementation((id: string) => id === 'two' ? Promise.reject(new Error('offline')) : Promise.resolve());
+  h.link.invoke.mockImplementation(async (_device, _channel, [command]) => command.action === 'close' ? { ok: true } : { available: true, detail: null });
   h.api.list.mockResolvedValue([owned('two')]);
   await act(async () => confirmation()[1].onPress!());
-  expect(h.api.close.mock.calls.map(([id]) => id)).toEqual(['one', 'two']);
+  expect(h.api.close.mock.calls.map(([id]) => id)).toEqual(privateFirst ? ['two'] : ['one', 'two']);
+  if (privateFirst) {
+    expect(h.link.openLink).toHaveBeenCalledWith('desktop');
+    expect(h.link.invoke).toHaveBeenCalledWith('desktop', 'maker:shared-task', [{ action: 'close', sharedTaskId: 'one' }]);
+  }
   expect(element.textContent).toContain('sharedTask.closeFailedToast');
   expect(element.textContent).toContain('two'); expect(element.textContent).not.toContain('one');
 });

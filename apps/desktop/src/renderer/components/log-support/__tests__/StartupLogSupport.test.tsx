@@ -25,7 +25,10 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn(),
   success: vi.fn(),
   openLogsDir: vi.fn(),
+  previewManualLogUpload: vi.fn(),
   uploadLogsNow: vi.fn(),
+  acceptManualLogUploadConsent: vi.fn(),
+  openExternal: vi.fn(),
   getLogUploadSettings: vi.fn(),
   writeText: vi.fn(),
 }));
@@ -36,6 +39,8 @@ vi.mock('@/contexts/LoginHandoffContext', () => ({ useLoginHandoff: () => mocks.
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, success: mocks.success } }));
 
 import { StartupLogSupport } from '../StartupLogSupport';
+import { UploadLogsRow } from '../LogSupportActions';
+import { LEGAL_TERMS_VERSION } from '../../../../shared/legalTermsVersion';
 import { parseStartupGateStallSnapshot } from '../../../../shared/startupGateStall';
 
 beforeAll(async () => {
@@ -60,12 +65,52 @@ beforeEach(() => {
   mocks.handoff.panelRevealed = true;
   mocks.handoff.startSignals.loginPanelMounted = false;
   mocks.openLogsDir.mockResolvedValue({ success: true });
+  mocks.previewManualLogUpload.mockResolvedValue({
+    previewToken: 'preview-tok-1',
+    generatedAtMs: 1733054400000,
+    meta: {
+      userId: 'user-1',
+      deviceId: 'dev-123',
+      appVersion: '0.1.150',
+      region: 'cn',
+      platform: 'linux',
+      arch: 'arm64',
+      osVersion: '7.0.0',
+      uiLanguage: 'zh-CN',
+    },
+    stats: {
+      kept: 2,
+      droppedBySource: 5,
+      droppedByCap: 0,
+      lookbackDays: 2,
+      filesRead: 1,
+    },
+    records: [
+      {
+        ts: '2026-12-01T10:00:00.000Z',
+        level: 'INFO',
+        src: 'main',
+        scope: 'lifecycle',
+        msg: 'app ready [REDACTED]',
+      },
+      {
+        ts: '2026-12-01T10:05:00.000Z',
+        level: 'ERROR',
+        src: 'main',
+        scope: 'updater',
+        msg: 'manifest fetch timeout',
+      },
+    ],
+  });
   mocks.uploadLogsNow.mockResolvedValue({ uploadCode: 'ABCD-EFGH', recordCount: 3 });
+  mocks.openExternal.mockResolvedValue({ success: true });
+  mocks.acceptManualLogUploadConsent.mockReset();
   mocks.writeText.mockResolvedValue(undefined);
   mocks.getLogUploadSettings.mockResolvedValue({
     targetConfigured: true,
     privacyConsentAccepted: true,
     manualUploadAvailable: true,
+    manualUploadConsentRequired: false,
     crashAutoUploadEnabled: false,
     crashAutoUploadCustomized: false,
   });
@@ -73,7 +118,10 @@ beforeEach(() => {
     configurable: true,
     value: {
       openLogsDir: mocks.openLogsDir,
+      previewManualLogUpload: mocks.previewManualLogUpload,
       uploadLogsNow: mocks.uploadLogsNow,
+      acceptManualLogUploadConsent: mocks.acceptManualLogUploadConsent,
+      openExternal: mocks.openExternal,
       getLogUploadSettings: mocks.getLogUploadSettings,
       onLogUploadSettingsChange: () => () => {},
       reportStartupGateStall: mocks.reportStartupGateStall,
@@ -100,11 +148,12 @@ describe('startup log support', () => {
     expect(mocks.uploadLogsNow).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { targetConfigured: false, privacyConsentAccepted: true },
-    { targetConfigured: true, privacyConsentAccepted: false },
-  ])('keeps local logs usable with upload unavailable: %o', async (settings) => {
-    mocks.getLogUploadSettings.mockResolvedValue({ ...settings, manualUploadAvailable: false });
+  it('keeps local logs usable when the upload target is unavailable', async () => {
+    mocks.getLogUploadSettings.mockResolvedValue({
+      targetConfigured: false,
+      privacyConsentAccepted: true,
+      manualUploadAvailable: false,
+    });
     openSupport();
     await waitFor(() => expect(mocks.getLogUploadSettings).toHaveBeenCalledOnce());
     expect(
@@ -118,6 +167,98 @@ describe('startup log support', () => {
     expect(mocks.openLogsDir).toHaveBeenCalledOnce();
   });
 
+  it('only enables the unchanged upload button after explicit inline consent in About', async () => {
+    mocks.getLogUploadSettings.mockResolvedValue({
+      targetConfigured: true,
+      privacyConsentAccepted: false,
+      manualUploadAvailable: false,
+      manualUploadConsentRequired: true,
+    });
+    mocks.acceptManualLogUploadConsent.mockResolvedValue({
+      targetConfigured: true,
+      privacyConsentAccepted: false,
+      manualUploadAvailable: true,
+      manualUploadConsentRequired: false,
+    });
+    render(<UploadLogsRow />);
+    const upload = screen.getByRole<HTMLButtonElement>('button', { name: '上传' });
+    const policy = await screen.findByRole('link', { name: '《隐私政策》' });
+    const accept = screen.getByRole('button', { name: '同意' });
+    expect(upload.disabled).toBe(true);
+    fireEvent.click(policy);
+    expect(mocks.openExternal).toHaveBeenCalledOnce();
+    expect(mocks.acceptManualLogUploadConsent).not.toHaveBeenCalled();
+    // The button is enabled on commit, before the focus effect runs.
+    await act(async () => {
+      fireEvent.click(accept);
+    });
+    expect(upload.disabled).toBe(false);
+    expect(document.activeElement).toBe(upload);
+    expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
+    expect(mocks.acceptManualLogUploadConsent).toHaveBeenCalledExactlyOnceWith(LEGAL_TERMS_VERSION);
+    expect(mocks.uploadLogsNow).not.toHaveBeenCalled();
+    fireEvent.click(upload);
+    expect((await screen.findByRole('status')).textContent).toContain('ABCD-EFGH');
+    expect(mocks.uploadLogsNow).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it('does not show the consent action for already-consented users in About', async () => {
+    render(<UploadLogsRow />);
+    const upload = screen.getByRole<HTMLButtonElement>('button', { name: '上传' });
+    await waitFor(() => expect(upload.disabled).toBe(false));
+    expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+    fireEvent.click(upload);
+    await waitFor(() => expect(mocks.uploadLogsNow).toHaveBeenCalledExactlyOnceWith());
+    expect(mocks.acceptManualLogUploadConsent).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('keeps the startup dialog unchanged with a manual-only grant of %s', async (manualUploadAvailable) => {
+    mocks.getLogUploadSettings.mockResolvedValue({
+      targetConfigured: true,
+      privacyConsentAccepted: false,
+      manualUploadAvailable,
+      manualUploadConsentRequired: !manualUploadAvailable,
+    });
+    openSupport();
+    await screen.findByText(zhCN.settings.about.logUpload.unavailableNoConsent);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '上传' }).disabled).toBe(true);
+    expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
+  });
+
+  it('keeps upload disabled and consent retryable if saving fails', async () => {
+    mocks.getLogUploadSettings.mockResolvedValue({
+      targetConfigured: true,
+      manualUploadAvailable: false,
+      manualUploadConsentRequired: true,
+    });
+    mocks.acceptManualLogUploadConsent.mockRejectedValue(new Error('write failed'));
+    render(<UploadLogsRow />);
+    const accept = await screen.findByRole<HTMLButtonElement>('button', { name: '同意' });
+    fireEvent.click(accept);
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(zhCN.settings.about.logUpload.saveFailed));
+    expect(accept.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '上传' }).disabled).toBe(true);
+    expect(mocks.uploadLogsNow).not.toHaveBeenCalled();
+  });
+
+  it('keeps upload disabled when main cannot verify the consent record', async () => {
+    mocks.getLogUploadSettings.mockResolvedValue({
+      targetConfigured: true,
+      privacyConsentAccepted: false,
+      manualUploadAvailable: false,
+      manualUploadConsentRequired: false,
+    });
+    render(<UploadLogsRow />);
+    await waitFor(() => expect(screen.queryByText(
+      zhCN.settings.about.logUpload.unavailableNotConfigured,
+    )).toBeNull());
+    expect(screen.queryByText(zhCN.settings.about.logUpload.errorFailed)).toBeNull();
+    expect(screen.queryByRole('button', { name: '同意' })).toBeNull();
+    const upload = screen.getByRole('button', { name: zhCN.settings.about.logUpload.uploadButton });
+    expect((upload as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('shows a selectable upload code even when clipboard copying fails', async () => {
     mocks.writeText.mockRejectedValue(new Error('clipboard unavailable'));
     openSupport();
@@ -126,6 +267,7 @@ describe('startup log support', () => {
     fireEvent.click(upload);
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('ABCD-EFGH'));
     expect(mocks.error).not.toHaveBeenCalled();
+    expect(mocks.uploadLogsNow).toHaveBeenCalledExactlyOnceWith();
   });
 
   it('reports an upload error and leaves the local log action available', async () => {
@@ -241,6 +383,153 @@ describe('startup log support', () => {
     mocks.env.status = 'passed';
     view.rerender(<StartupLogSupport />);
     expect(screen.queryByRole('button', { name: zhCN.logSupport.title })).toBeNull();
+  });
+
+  it('previews redacted diagnostics, filters records, and uploads the reviewed previewToken', async () => {
+    render(<UploadLogsRow />);
+    const previewBtn = await screen.findByRole('button', {
+      name: zhCN.settings.about.logUpload.previewButton,
+    });
+    fireEvent.click(previewBtn);
+
+    await screen.findByText('manifest fetch timeout');
+    expect(screen.getByText('app ready [REDACTED]')).toBeTruthy();
+    expect(screen.getByText('dev-123')).toBeTruthy();
+
+    // Filter to errors only.
+    fireEvent.click(screen.getByRole('radio', { name: '错误 (1)' }));
+    expect(screen.queryByText('app ready [REDACTED]')).toBeNull();
+    expect(screen.getByText('manifest fetch timeout')).toBeTruthy();
+
+    // Filter by search text.
+    const search = screen.getByPlaceholderText(
+      zhCN.settings.about.logUpload.preview.searchPlaceholder,
+    );
+    fireEvent.change(search, { target: { value: 'no-such-scope' } });
+    expect(screen.getByText(zhCN.settings.about.logUpload.preview.noMatches)).toBeTruthy();
+    fireEvent.change(search, { target: { value: '' } });
+
+    // Confirm upload from preview passes the exact previewToken.
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: zhCN.settings.about.logUpload.preview.confirmUpload,
+      }),
+    );
+    await waitFor(() =>
+      expect(mocks.uploadLogsNow).toHaveBeenCalledExactlyOnceWith({
+        previewToken: 'preview-tok-1',
+      }),
+    );
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('ABCD-EFGH'));
+  });
+
+  it('allows local read-only preview when upload target is unconfigured', async () => {
+    mocks.getLogUploadSettings.mockResolvedValue({
+      targetConfigured: false,
+      privacyConsentAccepted: false,
+      manualUploadAvailable: false,
+      manualUploadConsentRequired: false,
+      crashAutoUploadEnabled: false,
+      crashAutoUploadCustomized: false,
+    });
+    render(<UploadLogsRow />);
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: zhCN.settings.about.logUpload.previewButton,
+      }),
+    );
+    await screen.findByText('manifest fetch timeout');
+    expect(
+      screen.queryByRole('button', {
+        name: zhCN.settings.about.logUpload.preview.confirmUpload,
+      }),
+    ).toBeNull();
+    expect(mocks.uploadLogsNow).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the preview and stays open when the reviewed previewToken expires', async () => {
+    mocks.uploadLogsNow.mockRejectedValueOnce(new Error('[LOG_UPLOAD_PREVIEW_EXPIRED] expired'));
+    render(<UploadLogsRow />);
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: zhCN.settings.about.logUpload.previewButton,
+      }),
+    );
+    await screen.findByText('manifest fetch timeout');
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: zhCN.settings.about.logUpload.preview.confirmUpload,
+      }),
+    );
+    await waitFor(() =>
+      expect(mocks.error).toHaveBeenCalledWith(zhCN.settings.about.logUpload.errorPreviewExpired),
+    );
+    await waitFor(() => expect(mocks.previewManualLogUpload).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+  });
+
+  // PR #14626 review P2: closing preview while UploadLogsRow stays mounted must release
+  // the preview snapshot from renderer state and ignore late responses from the closed run.
+  it('clears preview records on close and ignores in-flight responses that settle after closing', async () => {
+    render(<UploadLogsRow />);
+    const previewBtn = await screen.findByRole('button', {
+      name: zhCN.settings.about.logUpload.previewButton,
+    });
+    fireEvent.click(previewBtn);
+    await screen.findByText('manifest fetch timeout');
+
+    // Close preview while UploadLogsRow remains mounted.
+    fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.close }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    // Reopen with a pending fetch: old preview records must already be cleared instead of flashing back.
+    let resolveStale!: (payload: unknown) => void;
+    mocks.previewManualLogUpload.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveStale = resolve;
+      }),
+    );
+    fireEvent.click(previewBtn);
+    expect(screen.queryByText('manifest fetch timeout')).toBeNull();
+    expect(
+      screen.queryByRole('button', {
+        name: zhCN.settings.about.logUpload.preview.confirmUpload,
+      }),
+    ).toBeNull();
+    expect(screen.getByText(zhCN.settings.about.logUpload.preview.loading)).toBeTruthy();
+
+    // Close before the in-flight request settles, then settle it and reopen with another pending fetch.
+    fireEvent.click(screen.getByRole('button', { name: zhCN.logSupport.close }));
+    await act(async () => {
+      resolveStale({
+        previewToken: 'stale-tok',
+        generatedAtMs: 1_733_054_500_000,
+        meta: {
+          userId: 'u-1',
+          deviceId: 'dev-123',
+          appVersion: '1.2.3',
+          region: 'cn',
+          platform: 'linux',
+          arch: 'arm64',
+          osVersion: '6.8.0',
+          uiLanguage: 'zh-CN',
+        },
+        stats: { kept: 1, droppedBySource: 0, droppedByCap: 0, lookbackDays: 2, filesRead: 1 },
+        records: [
+          {
+            ts: '2026-12-01T12:05:00.000Z',
+            level: 'ERROR',
+            src: 'main',
+            scope: 'stale',
+            msg: 'stale response after close',
+          },
+        ],
+      });
+    });
+
+    mocks.previewManualLogUpload.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(previewBtn);
+    expect(screen.queryByText('stale response after close')).toBeNull();
   });
 });
 

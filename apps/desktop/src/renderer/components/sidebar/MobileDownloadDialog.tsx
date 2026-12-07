@@ -5,11 +5,16 @@ import { ChevronRight, Monitor, QrCode, Settings2, Smartphone, X } from 'lucide-
 import * as QRCode from 'qrcode';
 
 import cindyIconUrl from '@/../../resources/icon.png?url';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { compareDevicesByName } from '@/features/device-link/deviceSort';
+import { regionalWebsiteUrl } from '@/lib/regionalWebsiteUrl';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+
+import { useQrLoginHandoff } from './useQrLoginHandoff';
 
 interface MobileDownloadDialogProps {
   open: boolean;
@@ -87,43 +92,9 @@ export function resolveMobileRemotePresentation(
   };
 }
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
-
-/**
- * https 之外只放行本机回环 —— `config/endpoint.dev.json.example` 的
- * `websiteUrl` 是 `http://localhost:3000`,开发机不该看到一个禁用的二维码;
- * 但公网 http 仍然拒绝,免得区域配置被改成明文站点。
- */
-function parseWebsiteUrl(value: string): URL | null {
-  try {
-    const url = new URL(value);
-    if (url.username || url.password) return null;
-    if (url.protocol === 'https:') return url;
-    return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) ? url : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 官网 CN 主站是 `cindy.cn`,打包配置里的 `cindy.com.cn` 只是会 302 过去的别名。
- * 二维码是给手机扫的,直接给最终地址少一跳,也避免手机上先闪一下跳转页。
- */
-const WEBSITE_HOST_ALIASES: Record<string, string> = {
-  'cindy.com.cn': 'cindy.cn',
-  'www.cindy.com.cn': 'cindy.cn',
-  'www.cindy.cn': 'cindy.cn',
-  'www.cindy.app': 'cindy.app',
-};
-
 export function resolveMobileDownloadUrl(websiteUrl: string): string | null {
-  const website = parseWebsiteUrl(websiteUrl);
-  if (!website) return null;
-
-  const downloadUrl = new URL('/download/', website);
-  const canonicalHost = WEBSITE_HOST_ALIASES[downloadUrl.hostname];
-  if (canonicalHost) downloadUrl.hostname = canonicalHost;
-  return downloadUrl.toString();
+  const website = regionalWebsiteUrl(websiteUrl);
+  return website ? new URL('/download/', website).href : null;
 }
 
 function getQrDataUrl(downloadUrl: string): Promise<string> {
@@ -172,7 +143,7 @@ function platformLabel(platform: string | null): string {
  * Desktop promotion surface for the regional Cindy mobile download page.
  * The QR card is a bare code: no brand edge, no border, no shadow and no
  * pointer tilt — the only brand artwork left in the dialog is the header icon
- * (DESIGN.md §15.7). Its only motion is the linked ↔ onboarding size tween.
+ * (docs/design-rules/exceptions/brand-surfaces.md). Its only motion is the linked ↔ onboarding size tween.
  */
 export function MobileDownloadDialog({
   open,
@@ -196,6 +167,42 @@ export function MobileDownloadDialog({
   const openHandledRef = useRef(false);
   const websiteUrl = window.electronAPI.clientEndpoints.websiteUrl;
   const downloadUrl = useMemo(() => resolveMobileDownloadUrl(websiteUrl), [websiteUrl]);
+  // 已登录时二维码同时是登录码：系统相机扫打开下载页，Cindy App 扫直接登录这个账号
+  // （本机确认后）。出码失败或服务端未升级时保持原来的纯下载码。
+  // 登录码图片生成失败时，本次打开期间停用登录码（不再轮询，也不会过期后盖掉下载码），
+  // 界面退回下载码与下载文案；关掉弹窗再打开时重新尝试。
+  const [handoffQrRenderFailed, setHandoffQrRenderFailed] = useState(false);
+  useEffect(() => {
+    if (!open) setHandoffQrRenderFailed(false);
+  }, [open]);
+  const handoff = useQrLoginHandoff(open && remoteAvailable && !handoffQrRenderFailed);
+  const [handoffQrDataUrl, setHandoffQrDataUrl] = useState<string | null>(null);
+  const handoffPayload = handoff.phase === 'ready' ? handoff.payload : null;
+  const loginQrPayload = handoffQrRenderFailed ? null : handoffPayload;
+  useEffect(() => {
+    let active = true;
+    setHandoffQrDataUrl(null);
+    if (!handoffPayload) return;
+    // 一次性登录码不进模块级缓存（每张码都不同，缓存只会无界增长）。
+    void QRCode.toDataURL(handoffPayload, { margin: 2, width: 234 })
+      .then((dataUrl) => {
+        if (active) setHandoffQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (active) setHandoffQrRenderFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [handoffPayload]);
+  const lastHandoffDecision = handoff.lastDecision;
+  useEffect(() => {
+    if (lastHandoffDecision === 'approved') toast.success(t('sidebar.mobileDownload.loginApproved'));
+    if (lastHandoffDecision === 'denied') toast.info(t('sidebar.mobileDownload.loginDenied'));
+  }, [lastHandoffDecision, t]);
+  const handoffAwaitingDecision = handoff.phase === 'claimed' || handoff.phase === 'deciding';
+  const handoffExpired = handoff.phase === 'expired';
+  const shownQrDataUrl = loginQrPayload ? handoffQrDataUrl : handoffExpired ? null : qrDataUrl;
 
   // Prepare the QR before the first click so opening the dialog never waits on
   // canvas encoding. The module-level cache keeps this a once-per-endpoint cost.
@@ -353,14 +360,14 @@ export function MobileDownloadDialog({
       <Dialog.Portal>
         <Dialog.Overlay
           className={cn(
-            'modal-scrim fixed inset-0 z-[10000]',
+            'modal-scrim fixed inset-0 z-modal',
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         />
         <Dialog.Content
           onPointerDownOutside={(event) => event.preventDefault()}
           className={cn(
-            'modal-panel fixed left-1/2 top-1/2 z-[10000] -translate-x-1/2 -translate-y-1/2',
+            'modal-panel fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2',
             'max-h-[calc(100vh-32px)] w-[400px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain',
             'select-none p-4',
           )}
@@ -382,14 +389,13 @@ export function MobileDownloadDialog({
             <Tip
               text={t('sidebar.mobileDownload.close')}
               side="bottom"
-              contentClassName="z-[10001]"
             >
               <button
                 ref={closeActionRef}
                 type="button"
                 aria-label={t('sidebar.mobileDownload.close')}
                 className={cn(
-                  'absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-full',
+                  'absolute right-3 top-3 z-raised flex h-8 w-8 items-center justify-center rounded-full',
                   'text-[var(--confirm-desc)] transition-colors',
                   'hover:bg-[var(--surface-hover)] hover:text-[var(--confirm-title)]',
                   'active:scale-[0.98]',
@@ -455,13 +461,22 @@ export function MobileDownloadDialog({
                   )}
                   aria-live="polite"
                 >
-                  {qrDataUrl ? (
+                  {handoffExpired ? (
+                    <span className="flex flex-col items-center gap-3 text-[var(--confirm-desc)]">
+                      <span className="text-12">{t('sidebar.mobileDownload.qrExpired')}</span>
+                    </span>
+                  ) : shownQrDataUrl ? (
                     <img
-                      src={qrDataUrl}
+                      src={shownQrDataUrl}
                       alt={t('sidebar.mobileDownload.qrAlt')}
                       className="h-full w-full select-none"
                       draggable={false}
                     />
+                  ) : handoff.phase === 'creating' || (loginQrPayload && !handoffQrDataUrl) ? (
+                    <span className="flex flex-col items-center gap-3 text-[var(--confirm-desc)]">
+                      <Spinner size={20} />
+                      <span className="text-12">{t('sidebar.mobileDownload.preparing')}</span>
+                    </span>
                   ) : qrError ? (
                     <span className="flex max-w-[160px] flex-col items-center gap-2 text-center text-[var(--error-fg-strong)]">
                       <QrCode className="h-6 w-6" aria-hidden="true" />
@@ -481,23 +496,71 @@ export function MobileDownloadDialog({
               <div className={cn(hasLinkedMobile ? 'min-w-0 flex-1' : 'mt-4')}>
                 {/* 未连设备时只留扫码这一行说明(要求同时说清"登录同一账号"),
                     不再补平台支持副标题。 */}
-                <p
-                  className={cn(
-                    'text-14 font-medium text-[var(--confirm-title)]',
-                    !hasLinkedMobile && 'max-w-[260px]',
-                  )}
-                >
-                  {t(
-                    hasLinkedMobile
-                      ? 'sidebar.mobileDownload.scanAnother'
-                      : 'sidebar.mobileDownload.scanToOpen',
-                  )}
-                </p>
-                {hasLinkedMobile ? (
-                  <p className="mt-1 text-12 leading-[1.5] text-[var(--confirm-desc)]">
-                    {t('sidebar.mobileDownload.scanAnotherHint')}
-                  </p>
-                ) : null}
+                {handoffAwaitingDecision ? (
+                  <div data-testid="mobile-download-qr-approval" className={cn(!hasLinkedMobile && 'max-w-[300px]')}>
+                    <p className="text-14 font-medium text-[var(--confirm-title)]">
+                      {t('sidebar.mobileDownload.approveTitle')}
+                    </p>
+                    <p className="mt-1 text-12 leading-[1.5] text-[var(--confirm-desc)]">
+                      {handoff.requester?.deviceName
+                        ? t('sidebar.mobileDownload.approveBody', { device: handoff.requester.deviceName })
+                        : t('sidebar.mobileDownload.approveBodyUnknown')}
+                    </p>
+                    <div className={cn('mt-3 flex gap-2', !hasLinkedMobile && 'justify-center')}>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={handoff.phase === 'deciding'}
+                        onClick={() => handoff.decide(false)}
+                      >
+                        {t('sidebar.mobileDownload.deny')}
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={handoff.phase === 'deciding'}
+                        onClick={() => handoff.decide(true)}
+                      >
+                        {t('sidebar.mobileDownload.approve')}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <p
+                      className={cn(
+                        'text-14 font-medium text-[var(--confirm-title)]',
+                        !hasLinkedMobile && 'max-w-[260px]',
+                      )}
+                    >
+                      {/* 已连过设备时码同样是登录码：说清楚扫码能直接登录，而不是只能下载。 */}
+                      {hasLinkedMobile
+                        ? loginQrPayload
+                          ? t('sidebar.mobileDownload.scanAnotherToLogin')
+                          : t('sidebar.mobileDownload.scanAnother')
+                        : loginQrPayload
+                          ? t('sidebar.mobileDownload.scanToLogin')
+                          : t('sidebar.mobileDownload.scanToOpen')}
+                    </p>
+                    {hasLinkedMobile ? (
+                      <p className="mt-1 text-12 leading-[1.5] text-[var(--confirm-desc)]">
+                        {loginQrPayload
+                          ? t('sidebar.mobileDownload.scanToLogin')
+                          : t('sidebar.mobileDownload.scanAnotherHint')}
+                      </p>
+                    ) : null}
+                    {handoffExpired ? (
+                      <Button
+                        className="mt-2"
+                        variant="secondary"
+                        size="sm"
+                        onClick={handoff.refresh}
+                      >
+                        {t('sidebar.mobileDownload.qrRefresh')}
+                      </Button>
+                    ) : null}
+                  </>
+                )}
               </div>
             </div>
 
@@ -517,9 +580,7 @@ export function MobileDownloadDialog({
                     {t('sidebar.mobileDownload.myDevices')}
                   </span>
                   <span className="flex items-center gap-2 text-[var(--confirm-desc)]">
-                    <span className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--confirm-title)]">
-                      {remotePresentation.otherDeviceCount}
-                    </span>
+                    <Badge className="tabular-nums">{remotePresentation.otherDeviceCount}</Badge>
                     <ChevronRight className="h-4 w-4" aria-hidden="true" />
                   </span>
                 </span>

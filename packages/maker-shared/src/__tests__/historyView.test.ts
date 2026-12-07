@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { projectHistoryView } from '../historyViewProjection.js';
+import fc from 'fast-check';
+import { hasVisibleHistoryResult, projectHistoryView } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
-import { historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
+import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
 
 function row(id: number, role: string, content: unknown): HistoryMessageSource {
   return { id: String(id), clientId: `c${id}`, role, content,
@@ -9,6 +10,30 @@ function row(id: number, role: string, content: unknown): HistoryMessageSource {
 }
 
 describe('history reading projection', () => {
+  // Cold history kept work counts but no plugin targets. Exercise the real lazy
+  // projection, not a copied DTO: two completed calls, one root and one org;
+  // child-agent calls remain excluded. Existing artifact tests do not cover it.
+  it('retains minimal completed plugin calls on leaf summaries without tool bodies', () => {
+    const call = (id: number, namespace: string | null): HistoryMessageSource => row(id, 'tool_use', {
+      toolName: 'mcp:cindy:ghost_call', toolUseId: `call-${id}`,
+      input: { ghost_id: 'helper', namespace, tool: 'ping', args: { private: 'do not send' } },
+    });
+    const rows = [row(0, 'user', 'Work'), row(1, 'thinking', 'plan'), call(2, null),
+      { ...row(3, 'tool_result', ''), toolUseId: 'call-2' }, row(4, 'assistant', 'Still working'),
+      { ...call(5, 'acme'), agentMeta: { replyToClientId: 'c0' } },
+      { ...row(6, 'tool_result', ''), toolUseId: 'call-5' },
+      { ...call(7, null), agentMeta: { parentUuid: 'child-agent' } },
+      { ...row(8, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    const projected = projectHistoryView(rows, false, true);
+    const calls = historyWorkSummaries(projected).flatMap(summary => summary.pluginCalls ?? []);
+    expect(calls).toEqual([
+      { clientId: 'c2', toolName: 'mcp:cindy:ghost_call', toolUseId: 'call-2', ghostId: 'helper', namespace: null, settled: true },
+      { clientId: 'c5', replyToClientId: 'c0', toolName: 'mcp:cindy:ghost_call', toolUseId: 'call-5', ghostId: 'helper', namespace: 'acme', settled: true },
+    ]);
+    const outer = projected.find(item => item.type === 'work' && item.children);
+    expect(outer?.type === 'work' && 'pluginCalls' in outer.summary).toBe(false);
+    expect(JSON.stringify(calls)).not.toContain('do not send');
+  });
   it.each(['pending', 'card', 'media', 'app'] as const)('keeps a plugin %s available outside deferred work', (kind) => {
     const call = row(1, 'tool_use', { toolName: 'mcp__cindy__ghost_call', toolUseId: 'plugin', input: {} });
     if (kind === 'app') call.agentMeta = { mcpApp: true };
@@ -18,6 +43,73 @@ describe('history reading projection', () => {
     const projected = projectHistoryView(rows, true, true);
     expect(projected.flatMap(item => item.type === 'messages' ? item.messages : []).map(message => message.id))
       .toContain('1');
+  });
+  // Tier: behavior. Tool facts are memoized per (id, outline body); a rewritten body
+  // carries a new digest, so a result that turned into a card must surface again.
+  it('re-derives a tool result when its outline stamp changes', () => {
+    const call = { ...row(1, 'tool_use', { toolName: 'Bash', toolUseId: 't', input: { command: 'ls' } }), historyContentStamp: 'a' };
+    const result = { ...row(2, 'tool_result', 'ready'), toolUseId: 't', historyContentStamp: 'a' };
+    const rows = [row(0, 'user', 'Work'), call, result];
+    const visibleIds = (items: ReturnType<typeof projectHistoryView>) => items
+      .flatMap((item) => item.type === 'messages' ? item.messages : []).map((message) => message.id);
+    expect(visibleIds(projectHistoryView(rows, false, true))).not.toContain('2');
+    const rewritten = rows.map((r) => r.id === '2'
+      ? { ...r, content: JSON.stringify({ xdt_card_id: 'card' }), historyContentStamp: 'b' } : r);
+    expect(visibleIds(projectHistoryView(rewritten, false, true))).toContain('2');
+  });
+  // Tier: behavior. The outline stamp is length plus the last 96 bytes, so an
+  // equal-length rewrite of the middle keeps it: the digest key still re-reads it.
+  it('re-derives a tool result when an equal-length rewrite keeps the outline stamp', () => {
+    const pad = 'y'.repeat(200);
+    const body = (marker: string) => JSON.stringify({ [marker]: 'card', pad });
+    const stamp = `${body('xdt_card_id').length}:same-tail`;
+    const call = { ...row(1, 'tool_use', { toolName: 'Bash', toolUseId: 't', input: { command: 'ls' } }), historyContentStamp: stamp };
+    const rows = [row(0, 'user', 'Work'), call,
+      { ...row(2, 'tool_result', body('xdt_card_id')), toolUseId: 't', historyContentStamp: stamp }];
+    const visibleIds = (items: ReturnType<typeof projectHistoryView>) => items
+      .flatMap((item) => item.type === 'messages' ? item.messages : []).map((message) => message.id);
+    expect(visibleIds(projectHistoryView(rows, false, true))).toContain('2');
+    // Reusing a row object across calls must still recheck its current body:
+    // per-projection reuse must not become an object-identity cache across reads.
+    rows[2].content = body('xdt_card_ix');
+    expect(visibleIds(projectHistoryView(rows, false, true))).not.toContain('2');
+  });
+  // Unit regression: two 16-character bodies that collide under a single 32-bit
+  // FNV-1a (`<tool_use_error>` vs `xdt-file:///Al乇坋`) shared the same stamp here,
+  // so the cache used to keep the tool error's "not visible" bit and fold the newly
+  // delivered file result back into deferred work.
+  it('separates colliding bodies that share an outline stamp', () => {
+    const stamp = '16:same-tail';
+    const call = { ...row(1, 'tool_use', { toolName: 'Bash', toolUseId: 't', input: { command: 'ls' } }), historyContentStamp: stamp };
+    const bodies = ['<tool_use_error>', 'xdt-file:///Al乇坋'];
+    const visibleIds = (items: ReturnType<typeof projectHistoryView>) => items
+      .flatMap((item) => item.type === 'messages' ? item.messages : []).map((message) => message.id);
+    for (const [index, body] of bodies.entries()) {
+      const rows = [row(0, 'user', 'Work'), call,
+        { ...row(2, 'tool_result', body), toolUseId: 't', historyContentStamp: stamp }];
+      const visible = visibleIds(projectHistoryView(rows, false, true)).includes('2');
+      // Only the media URI is a delivered result; the tool error stays an activity.
+      expect({ index, visible }).toEqual({ index, visible: index === 1 });
+    }
+  });
+  // Unit regression: deferred history must return the call itself even when a later reply seals the turn.
+  it('keeps a saved voice call on the timeline beside completed work', () => {
+    const call = { ...row(2, 'assistant', ''), agentMeta: { voiceCall: { version: 1, callId: 'call',
+      startedAt: 1000, endedAt: 2000, turns: [{ id: 'a', role: 'assistant', text: 'Hello', createdAt: 1500, complete: true }], handoffs: [] } } };
+    const rows = [row(0, 'user', 'Start'), row(1, 'thinking', 'checking'), call,
+      { ...row(3, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    const visible = projectHistoryView(rows, false, true).flatMap(item => item.type === 'messages' ? item.messages : []);
+    expect(visible).toContainEqual(call);
+  });
+  // Tier: behavior. A teammate's reply lists the tasks it started from these receipts; folded into
+  // deferred work they never reached the chat (2026-11-10).
+  it('keeps a send_to_session receipt available outside deferred work', () => {
+    const rows = [row(0, 'user', 'Start a task'), row(1, 'thinking', 'plan'),
+      row(2, 'tool_use', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 'send', input: { name: 'send_to_session', args: {} } }),
+      { ...row(3, 'tool_result', JSON.stringify({ ok: true, target_session_id: 's-1', wake_kind: 'created', target_title: 'Fix it' })), toolUseId: 'send' },
+      { ...row(4, 'assistant', 'Started it.'), agentMeta: { turnCompleted: true } }];
+    const visible = projectHistoryView(rows, false, true).flatMap(item => item.type === 'messages' ? item.messages : []).map(message => message.id);
+    expect(visible).toEqual(expect.arrayContaining(['2', '3']));
   });
   it.each([false, true])('archives interrupted progress in recoverable history ranges (streaming=%s)', (streaming) => {
     const rows = [row(0, 'user', 'Work'), row(1, 'assistant', 'Checking the build'),
@@ -60,6 +152,44 @@ describe('history reading projection', () => {
     } });
     expect(JSON.stringify(projected).length).toBeLessThan(JSON.stringify(rows).length / 100);
     expect(rows[1].content).toBe('detail '.repeat(1000));
+  });
+
+  it('ends a work summary at the latest child finish, not the last row start', () => {
+    // thinking 行按块起点落库,结束时刻只在 content.finishedAt。并行的动作会乱序完成:
+    // 「15s 思考 + 之后 1s 内结束的工具」里最后一行是工具,拿它的时刻收口会丢掉思考区间。
+    const base = 1_700_000_000_000;
+    const at = (ms: number) => new Date(base + ms).toISOString();
+    const rows: HistoryMessageSource[] = [
+      { id: '0', clientId: 'c0', role: 'user', content: 'Work', createdAt: at(0) },
+      { id: '1', clientId: 'c1', role: 'thinking',
+        content: { text: 'reasoning', durationMs: 15_000, finishedAt: base + 15_000 }, createdAt: at(500) },
+      { ...row(2, 'tool_use', { toolName: 'Read', input: {} }), createdAt: at(800), toolUseId: 'read' },
+      { ...row(3, 'tool_result', 'ok'), createdAt: at(900), toolUseId: 'read' },
+      { id: '4', clientId: 'c4', role: 'assistant', content: 'Done', agentMeta: { turnCompleted: true }, createdAt: at(20_000) },
+    ];
+    const projected = projectHistoryView(rows, false);
+
+    expect(projected[1]).toMatchObject({ summary: { startedAtMs: base, endedAtMs: base + 15_000 } });
+  });
+
+  it('keeps work ranges monotonic when a legacy thinking row is ordered after the answer', () => {
+    // 存量行(锚点是块结束时刻)会排在回答之后。投影不能把它并进回答上方那一组:分页游标
+    // 按消息 id 切点(nextCursor = 首项首条),work 的 lastMessageId 越过回答后,尾随行会
+    // 两页都取不到。渲染端拿到行后自行重新分组。
+    const base = 1_700_000_000_000;
+    const at = (ms: number) => new Date(base + ms).toISOString();
+    const rows: HistoryMessageSource[] = [
+      { id: '0', clientId: 'c0', role: 'user', content: 'Work', createdAt: at(0) },
+      { id: '1', clientId: 'c1', role: 'thinking', content: { text: 'reasoning', durationMs: 3_000 }, createdAt: at(5_000) },
+      { id: '2', clientId: 'c2', role: 'assistant', content: 'Done', agentMeta: { turnCompleted: true }, createdAt: at(9_000) },
+      { id: '3', clientId: 'c3', role: 'thinking',
+        content: { text: 'signing off', durationMs: 1_200, finishedAt: base + 9_700 }, createdAt: at(9_700) },
+    ];
+    const projected = projectHistoryView(rows, false);
+
+    expect(projected.map(item => item.type)).toEqual(['messages', 'work', 'messages', 'work']);
+    expect(historyWorkSummaries(projected).map(({ firstMessageId, lastMessageId }) => [firstMessageId, lastMessageId]))
+      .toEqual([['1', '1'], ['3', '3']]);
   });
 
   it('keeps delivery prose, interaction tools and reference-bearing results outside summaries', () => {
@@ -126,6 +256,32 @@ describe('history reading projection', () => {
     expect(historyViewLeaves(projected).flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []))
       .toEqual(['0', '1', '3', '4']);
   });
+
+  // Value: fast-path prechecks in hasVisibleHistoryResult and per-row revision hashing in
+  // projectHistoryView must preserve every visible payload kind (including JSON unicode/slash
+  // escapes and send_to_session receipts) while keeping work revisions sensitive to row edits/order.
+  // Gap: exercises unicode-escaped card keys, escaped xdt-file slashes, ordinary JSON folding, and
+  // order-sensitive group revisions after projection optimizations.
+  // Minimal input: escaped JSON tool results + reordered/edited tool rows; tier: unit.
+  it('preserves escaped visible results and content/order-sensitive work revisions', () => {
+    expect(hasVisibleHistoryResult('{"\\u0078dt_card_id":"card-1"}')).toBe(true);
+    expect(hasVisibleHistoryResult('{"url":"xdt-file:\\/\\/\\/work\\/out.pdf"}')).toBe(true);
+    expect(hasVisibleHistoryResult(JSON.stringify({ ok: true, target_session_id: 's1', wake_kind: 'created' }))).toBe(true);
+    expect(hasVisibleHistoryResult(JSON.stringify({ ok: true, rows: [1, 2, 3] }))).toBe(false);
+    expect(hasVisibleHistoryResult('')).toBe(false);
+
+    const a = row(1, 'tool_use', { toolName: 'Bash', toolUseId: 't1', input: { command: 'echo 1' } });
+    const b = row(2, 'tool_use', { toolName: 'Bash', toolUseId: 't2', input: { command: 'echo 2' } });
+    const base = historyWorkSummaries(projectHistoryView([row(0, 'user', 'go'), a, b], false, true))[0]!.revision;
+    const edited = historyWorkSummaries(projectHistoryView([
+      row(0, 'user', 'go'),
+      a,
+      { ...b, content: { toolName: 'Bash', toolUseId: 't2', input: { command: 'echo 3' } } },
+    ], false, true))[0]!.revision;
+    const reordered = historyWorkSummaries(projectHistoryView([row(0, 'user', 'go'), b, a], false, true))[0]!.revision;
+    expect(edited).not.toBe(base);
+    expect(reordered).not.toBe(base);
+  });
 });
 
 describe('automatic process detail reading', () => {
@@ -161,8 +317,9 @@ describe('automatic process detail reading', () => {
   });
 });
 
-import { HistoryViewController } from '../historyViewController.js';
+import { HistoryViewController, type HistoryViewSnapshot } from '../historyViewController.js';
 import { renderHistoryView } from '../historyViewRender.js';
+import { resolveHistoryReadingTail } from '../historyReadingTail.js';
 
 it('does not bind subagent detail fetching to a desktop summary-only enclosing group', async () => {
   const source = [row(0, 'user', 'Question'), row(1, 'tool_use', { toolName: 'Agent', toolUseId: 'toolu_a', input: {} }),
@@ -183,7 +340,7 @@ it('does not bind subagent detail fetching to a desktop summary-only enclosing g
   expect(details).not.toHaveBeenCalled();
   view.setActive(false);
 });
-import type { HistoryViewPage } from '../historyView.js';
+import type { DeferredHistoryWork, HistoryViewPage } from '../historyView.js';
 const ungroupedStructure = {
   placeholder: (summary: import('../historyView.js').HistoryWorkSummary) => ({ ...row(1, 'thinking', ''),
     clientId: summary.anchorClientId ?? summary.key.slice(5) }),
@@ -269,6 +426,50 @@ describe('shared history view lifecycle', () => {
     expect(view.getSnapshot().items).toEqual(overlap ? [...prefix, ...completed] : replacement);
     expect(view.getSnapshot().nextCursor).toBe(overlap ? 'older' : null);
     expect(view.getSnapshot().hasMore).toBe(overlap);
+  });
+
+  // Unit, #13820: after loading one older page, a latest-page read used to
+  // serialize the retained row twice even though it already had the same
+  // reference. A new body of the same length still needs to reach the view.
+  it('reuses retained history without reading its body on a latest-page refresh', async () => {
+    let retainedBodyReads = 0;
+    let latestBody = 'before';
+    const retained = row(0, 'user', 'Earlier');
+    Object.defineProperty(retained, 'content', {
+      enumerable: true,
+      get: () => { retainedBodyReads++; return 'Earlier'; },
+    });
+    const page = vi.fn(async (before?: string): Promise<HistoryViewPage<HistoryMessageSource>> => ({
+      version: 1,
+      items: before
+        ? [{ type: 'messages', key: 'earlier', messages: [retained] }]
+        : projectHistoryView([row(1, 'user', latestBody)], false),
+      hasMore: !before,
+      nextCursor: before ? null : 'latest',
+    }));
+    const view = new HistoryViewController({
+      refreshOnResume: false,
+      page,
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    await view.refresh(true);
+    const loaded = view.getSnapshot();
+    view.setActive(false);
+    view.setActive(true);
+    expect(page).toHaveBeenCalledTimes(2);
+    await view.refresh(false, true);
+    expect(view.getSnapshot().items).toBe(loaded.items);
+
+    latestBody = 'edited';
+    await view.refresh();
+    const edited = view.getSnapshot();
+    expect(edited.items[0]).toBe(loaded.items[0]);
+    expect(edited.items[1]).toMatchObject({ type: 'messages', messages: [{ content: 'edited' }] });
+    expect(edited).toMatchObject({ stale: false, hasMore: false, nextCursor: null });
+    expect(retainedBodyReads).toBe(0);
+    view.setActive(false);
   });
 
   it.each(['success', 'failure', 'blur', 'unavailable'])('reads again after an ACK over an in-flight %s without changing expansion', async (outcome) => {
@@ -398,6 +599,111 @@ describe('shared history view lifecycle', () => {
     expect(view.getSnapshot().expanded.size).toBe(0);
   });
 
+  // Unit: a refreshed projection can remove a work range while its detail read
+  // is pending. That late response must not resurrect an unreachable body.
+  it('discards late details for a range removed by a refreshed page', async () => {
+    let rows = [row(1, 'thinking', 'old')];
+    let resolve!: (page: { version: 1; messages: HistoryMessageSource[]; hasMore: false; nextCursor: null }) => void;
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items: projectHistoryView(rows, false), hasMore: false, nextCursor: null }),
+      details: () => new Promise<Parameters<typeof resolve>[0]>(done => { resolve = done; }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    const group = view.getSnapshot().items[0];
+    if (group.type !== 'work') throw new Error('Expected a work group');
+    view.setExpanded(group.key, true);
+    const pending = view.loadDetails(group.summary);
+    rows = [row(1, 'assistant', 'updated')];
+    await view.refresh();
+    expect(historyWorkSummaries(view.getSnapshot().items)).toHaveLength(0);
+    resolve({ version: 1, messages: [row(1, 'thinking', 'late body')], hasMore: false, nextCursor: null });
+    await pending;
+    expect(view.getSnapshot().details.size).toBe(0);
+  });
+
+  // #11009: cancellation must stop the indicator and discard late completion,
+  // while retaining warm bodies and still evicting large ordinary partial reads.
+  it.each([
+    { cached: false, preview: true }, { cached: true, preview: true }, { cached: false, preview: false },
+  ])('stops a cancelled paginated read (cached=$cached, preview=$preview)', async ({ cached, preview }) => {
+    const body = row(1, 'thinking', 'x'.repeat(1024 * 1024));
+    const items = projectHistoryView([body], preview);
+    const warm = cached ? [row(1, 'thinking', 'previous complete body')] : [];
+    let finish!: (page: { version: 1; messages: HistoryMessageSource[]; hasMore: false; nextCursor: null }) => void;
+    let started!: () => void;
+    const secondPage = new Promise<void>(resolve => { started = resolve; });
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items, hasMore: false, nextCursor: null }),
+      details: async (_ref, after) => {
+        if (!after) return { version: 1, messages: [body], hasMore: true, nextCursor: 'next' };
+        started();
+        return new Promise<Parameters<typeof finish>[0]>(resolve => { finish = resolve; });
+      },
+      expanded: async () => undefined,
+    });
+    if (cached) await view.restoreCachedView(async () => ({
+      ...view.getSnapshot(), items, ready: true,
+      details: new Map([[items[0].key, { messages: warm, revision: 'previous', lastMessageId: body.id,
+        loading: false, complete: true, error: null }]]),
+    }));
+    await view.refresh();
+    const group = view.getSnapshot().items[0];
+    if (group.type !== 'work') throw new Error('Expected a work group');
+    view.setExpanded(group.key, true);
+    const pending = view.loadDetails(group.summary);
+    await secondPage;
+    expect(view.getSnapshot().details.get(group.key)).toMatchObject({
+      messages: cached ? warm : preview ? [] : [body], loading: true,
+    });
+    view.setExpanded(group.key, false);
+    const cancelled = view.getSnapshot().details.get(group.key);
+    if (cached || preview) expect(cancelled).toMatchObject({ messages: warm, loading: false, complete: false });
+    else expect(cancelled).toBeUndefined();
+    finish({ version: 1, messages: [], hasMore: false, nextCursor: null });
+    await pending;
+    expect(view.getSnapshot().details.get(group.key)).toBe(cancelled);
+  });
+
+  // #11009 scope regression (unit): only the full range that can switch back
+  // to a detail preview needs atomic publication. Other first reads must keep
+  // their first page readable during a slow/failing second page.
+  it.each(['completed', 'lines', 'preview', 'preview-full'] as const)(
+    'preserves partial-read availability outside the preview-switch path (%s)', async (mode) => {
+      const rows = Array.from({ length: 8 }, (_, i) => row(i + 1, 'thinking', `step ${i}`));
+      const items = projectHistoryView(rows, mode !== 'completed');
+      const group = items[0];
+      if (group.type !== 'work') throw new Error('Expected a work group');
+      if (mode === 'lines') group.summary.lines = [];
+      const summary = mode === 'preview' ? group.summary.preview! : group.summary;
+      const first = rows.findIndex(message => message.id === summary.firstMessageId);
+      const firstPage = rows.slice(first, first + 2);
+      let fail!: (error: Error) => void;
+      let started!: () => void;
+      const secondPage = new Promise<void>(resolve => { started = resolve; });
+      const view = new HistoryViewController<HistoryMessageSource>({
+        page: async () => ({ version: 1, items, hasMore: false, nextCursor: null }),
+        details: async (_ref, after) => {
+          if (!after) return { version: 1, messages: firstPage, hasMore: true, nextCursor: 'next' };
+          started();
+          return new Promise((_resolve, reject) => { fail = reject; });
+        },
+        expanded: async () => undefined,
+      });
+      await view.refresh();
+      view.setExpanded(summary.key, true);
+      const pending = view.loadDetails(summary);
+      await secondPage;
+      const visible = mode === 'preview-full' ? [] : firstPage;
+      expect(view.getSnapshot().details.get(summary.key)).toMatchObject({ messages: visible, loading: true });
+      const error = new Error('Second page failed');
+      fail(error);
+      await pending;
+      expect(view.getSnapshot().details.get(summary.key)).toMatchObject({ messages: visible, loading: false, error });
+      view.setActive(false);
+    },
+  );
+
   it.each([false, true])('joins an expanded detail read through its latest revision (changed=%s)', async (changed) => {
     let rows = [row(1, 'thinking', 'old')];
     const replies: Array<(page: { version: 1; messages: HistoryMessageSource[]; hasMore: false; nextCursor: null }) => void> = [];
@@ -483,6 +789,58 @@ describe('shared history view lifecycle', () => {
     expect(intents.at(-1)).toEqual([]);
   });
 
+  // Unit regression for #12504: releasing three detail ranges used to scan
+  // 12 cached bodies instead of five and notify the chat after each collapse.
+  it('trims the warm cache once when a mounted group releases its detail ranges', async () => {
+    const visited: string[] = [];
+    const messages = Array.from({ length: 6 }, (_, index) => ({
+      ...row(index + 1, 'thinking', ''),
+      get content() { visited.push(this.id); return 'cached body'; },
+    }));
+    const items = messages.flatMap(message => projectHistoryView([message], false));
+    const summaries = historyWorkSummaries(items);
+    const keys = summaries.slice(2).map(summary => summary.key);
+    const heldKey = keys[0];
+    const queue = { tail: Promise.resolve() };
+    const expanded = vi.fn(async (_refs: readonly { key: string }[]) => {});
+    const readDetails = vi.fn(async () => { throw new Error('Expected a warm read'); });
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items, hasMore: false, nextCursor: null }),
+      details: readDetails, expanded,
+    }, queue);
+    const details = new Map(summaries.map((summary, index) => [summary.key, {
+      messages: [messages[index]], revision: summary.revision, lastMessageId: summary.lastMessageId,
+      loading: false, complete: true, error: null,
+    }]));
+    await view.restoreCachedView(async () => ({
+      items, details, expanded: new Set(), nextCursor: null, hasMore: false,
+      loading: false, ready: true, error: null,
+    }));
+
+    const release = view.retainExpanded(keys);
+    const releaseShared = view.retainExpanded([heldKey]);
+    await queue.tail;
+    const notify = vi.fn();
+    const unsubscribe = view.subscribe(notify);
+    visited.length = 0;
+    release();
+    release();
+    await queue.tail;
+
+    expect([...view.getSnapshot().expanded]).toEqual([heldKey]);
+    expect(view.getSnapshot().details).toBe(details);
+    expect(visited.toSorted()).toEqual(messages.filter((_, i) => i !== 2).map(message => message.id));
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(expanded.mock.calls.map(([refs]) => refs.map(ref => ref.key))).toEqual([keys, [heldKey]]);
+    expect(readDetails).not.toHaveBeenCalled();
+
+    releaseShared();
+    await queue.tail;
+    expect([...view.getSnapshot().expanded]).toEqual([]);
+    expect(expanded.mock.calls.at(-1)?.[0]).toEqual([]);
+    unsubscribe();
+  });
+
   // Unit: a delayed ACK used to queue one identical final replacement per
   // refresh/toggle. Only unsent intents may coalesce; reconnect must resend.
   it.each([false, true])('coalesces queued interest behind a slow ACK (rejected=%s)', async (rejected) => {
@@ -564,7 +922,7 @@ describe('shared history view lifecycle', () => {
     await view.refresh();
     view.setExpanded(items[0].key, true);
     await new Promise((done) => setTimeout(done, 0));
-    expect(expanded).toHaveBeenLastCalledWith([items[0].type === 'work' ? items[0].summary : undefined]);
+    expect(expanded).toHaveBeenLastCalledWith([{ key: items[0].key, firstMessageId: '1', lastMessageId: '1' }]);
     if (inactive) view.setActive(false);
     view.reset();
     await new Promise((done) => setTimeout(done, 0));
@@ -675,9 +1033,12 @@ describe('shared history view lifecycle', () => {
     // Local cards may be older than remote history; timestamps cannot locate them.
     const help = { ...row(1, 'assistant', 'help'), localCard: true };
     const cost = { ...row(2, 'assistant', 'cost'), localCard: true };
+    const isEphemeral = (message: Message) => message.localCard === true;
+    const tail = vi.fn<(message: Message) => void>();
     const render = (liveMessages: Message[]) => renderHistoryView<Message, unknown>({
       view, snapshot: view.getSnapshot(), liveMessages, streaming: false,
-      isLocalMessage: (message) => message.localCard === true,
+      isLocalMessage: isEphemeral, onOrderedOverlayTail: tail,
+      isLocalUser: message => message.content === 'local follow-up',
       build: (rows) => [...rows], structure: ungroupedStructure,
     });
     expect(render([source[0], help, cost, source[1], row(20, 'assistant', 'stale history')]))
@@ -687,6 +1048,18 @@ describe('shared history view lifecycle', () => {
     expect(render([source[0], { ...help, content: 'stale local copy' }, cost, source[2]]))
       .toEqual([source[0], help, cost, source[2]]);
     expect(render(source)).toEqual(source);
+    expect(tail).not.toHaveBeenCalled();
+
+    // A local user before a known row cannot replace it. The same user after
+    // the last known row counts even when an ephemeral card follows it.
+    const pending = row(12, 'user', 'local follow-up');
+    expect(render([source[0], pending, source[2], cost]).at(-1)).toBe(cost);
+    expect(tail).not.toHaveBeenCalled();
+    const raw = [source[0], cost, pending, help];
+    expect(render([source[2], pending, cost]).at(-1)).toBe(cost);
+    expect(tail).toHaveBeenCalledExactlyOnceWith(pending);
+    expect(resolveHistoryReadingTail(undefined, raw, undefined, isEphemeral))
+      .toMatchObject({ clientId: pending.clientId, precedingClientId: source[0].clientId });
     view.setActive(false);
   });
 
@@ -809,6 +1182,126 @@ describe('locating folded history preserves display expansion', () => {
     expect(rendered).toContain(rows[0].clientId);
     expect([...view.getSnapshot().expanded]).toEqual(['preview']);
     view.setActive(false);
+  });
+
+  it.each([false, true])('reads a running tail from the Host range until every split group releases it (Host lines=%s)', async (lines) => {
+    const rows = Array.from({ length: 4 }, (_, i) => row(i + 1, 'thinking', `detail-${i}`));
+    const items = projectHistoryView(rows, true);
+    if (items[0].type !== 'work') throw new Error('missing work');
+    const summary = items[0].summary;
+    summary.preview = { ...summary, key: 'preview' };
+    if (lines) summary.lines = [{ kind: 'thinking', key: 'c4', text: 'detail-3' }];
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items, hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages: rows, hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    // Read prose can split one Host range into two rendered groups that both bind it.
+    type Item = { ids: string[]; children?: Item[]; deferred?: DeferredHistoryWork };
+    const [first, second] = renderHistoryView<HistoryMessageSource, Item>({
+      view, snapshot: view.getSnapshot(), liveMessages: [], streaming: true,
+      build: (messages) => [0, 1].map(() =>
+        ({ ids: [], children: messages.map((message) => ({ ids: [message.clientId] })) })),
+      structure: { ...ungroupedStructure,
+        children: (item) => item.children, sourceIds: (item) => item.ids,
+        rebuild: (item, children, deferred) => ({ ...item, children, deferred }) },
+    }).map((item) => item.deferred);
+    const releaseFirst = first?.setVisible?.(false, true);
+    const releaseSecond = second?.setVisible?.(false, true);
+    expect([...view.getSnapshot().expanded]).toEqual(lines ? [] : ['preview']);
+    releaseFirst?.();
+    expect([...view.getSnapshot().expanded]).toEqual(lines ? [] : ['preview']);
+    releaseSecond?.();
+    expect(view.getSnapshot().expanded.size).toBe(0);
+    view.setActive(false);
+  });
+
+  // Unit regression for #12529. Existing preview tests keep a mounted owner.
+  // A cached running preview must remain usable after its last owner releases
+  // it (a card replaced the work group), until a changed revision needs a read.
+  // 2026-11-26 personal build: a running task page crashed with React #185 in
+  // WorkGroupBlock's layout effect -> setVisible -> retainExpanded. Whatever display
+  // change makes a surface unmount when its own range is retained, the controller
+  // must reach a fixed point instead of oscillating until React aborts the page.
+  // The driver mirrors React: effects run after a commit, a publish schedules another.
+  it('stops a surface that unmounts whenever its own range is retained', async () => {
+    let messages = [row(1, 'thinking', 'first'), row(2, 'tool_use', { toolName: 'Bash', toolUseId: 'a', input: {} })];
+    const loops: unknown[] = [];
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items: projectHistoryView(messages, true), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages, hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+      expansionLoop: (event) => loops.push(event),
+    });
+    try {
+      await view.refresh();
+      const key = historyWorkSummaries(view.getSnapshot().items)[0]?.preview?.key;
+      if (!key) throw new Error('Expected a running preview');
+      let release: (() => void) | null = null;
+      let dirty = false;
+      view.subscribe(() => { dirty = true; });
+      const commit = () => {
+        const mounted = !view.getSnapshot().expanded.has(key);
+        if (!mounted && release) { const unmount = release; release = null; unmount(); }
+        if (mounted && !release) release = view.retainExpanded([key]);
+      };
+      let commits = 0;
+      do {
+        dirty = false;
+        commit();
+        if (++commits > 50) throw new Error('Maximum update depth exceeded');
+      } while (dirty);
+
+      expect(commits).toBeLessThan(10);
+      expect(view.getSnapshot().expanded.has(key)).toBe(true);
+      expect(loops).toEqual([expect.objectContaining({
+        key, retainedWith: [key], range: expect.objectContaining({ preview: true, isStreaming: true }),
+      })]);
+
+      // Once the run finishes its preview leaves the page and the kept range is released.
+      messages = [...messages, row(3, 'assistant', 'done')];
+      await view.refresh();
+      expect(view.getSnapshot().expanded.has(key)).toBe(false);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  it('keeps a completed running preview after release until its revision changes', async () => {
+    let messages = [row(1, 'thinking', 'first activity')];
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items: projectHistoryView(messages, true), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages, hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    const render = () => renderHistoryView({
+      view, snapshot: view.getSnapshot(), liveMessages: [], streaming: true,
+      build: rows => rows.map(message => message.content),
+      structure: ungroupedStructure,
+    });
+    try {
+      await view.refresh();
+      const preview = historyWorkSummaries(view.getSnapshot().items)[0]?.preview;
+      if (!preview) throw new Error('Expected a running preview');
+      const release = view.retainExpanded([preview.key]);
+      await view.loadDetails(preview);
+      release();
+      expect(view.getSnapshot().expanded.size).toBe(0);
+      expect(render()).toEqual(['first activity']);
+
+      messages = [...messages, row(2, 'thinking', 'second activity')];
+      await view.refresh();
+      expect(render()).not.toContain('first activity');
+      const next = historyWorkSummaries(view.getSnapshot().items)[0]?.preview;
+      if (!next) throw new Error('Expected a revised running preview');
+      const releaseNext = view.retainExpanded([next.key]);
+      await view.loadDetails(next);
+      releaseNext();
+      expect(render()).toEqual(['first activity', 'second activity']);
+    } finally {
+      view.setActive(false);
+    }
   });
 
   it('keeps the previous running preview window while its advanced tail is still loading', async () => {
@@ -940,4 +1433,130 @@ it.each(['initial', 'older', 'refresh'])('uses existing raw fallback after a bud
   view.reset(); await view.refresh();
   expect(view.getSnapshot().ready).toBe(true);
   view.setActive(false);
+});
+
+// 测试价值：验证 detached HistoryViewController.applyPrefetchedSnapshot 原地更新并保留未变 item 引用，
+// 且在 active 或 unavailable 降级态下不覆写；覆盖缺口：此前无原地更新 detached view 路径，tier unit。
+it('updates a detached controller in place on prefetch while preserving unchanged item references and active/fallback guards', async () => {
+  const first = row(1, 'user', 'first');
+  const second = row(2, 'assistant', 'second');
+  const view = new HistoryViewController<HistoryMessageSource>({
+    page: async () => ({ version: 1, items: projectHistoryView([first], false), hasMore: false, nextCursor: null }),
+    details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => undefined,
+  });
+  await view.refresh();
+  const initialFirstItem = view.getSnapshot().items[0];
+  const prefetched: HistoryViewSnapshot<HistoryMessageSource> = {
+    items: projectHistoryView([first, second], false),
+    details: new Map(),
+    expanded: new Set(),
+    hasMore: false,
+    nextCursor: null,
+    ready: true,
+    loading: false,
+    error: null,
+  };
+  // Active views ignore detached prefetch updates.
+  view.applyPrefetchedSnapshot(prefetched);
+  expect(view.getSnapshot().items).toHaveLength(1);
+  // Detached views update synchronously in place and preserve unchanged item identities.
+  view.setActive(false);
+  view.applyPrefetchedSnapshot(prefetched);
+  expect(view.getSnapshot()).toMatchObject({ ready: true, stale: true, loading: false, error: null });
+  expect(view.getSnapshot().items).toHaveLength(2);
+  expect(view.getSnapshot().items[0]).toBe(initialFirstItem);
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：`projectHistoryView(rows, streaming, lazyDetails)`（Host 历史投影，决定哪些工具
+ *   结果作为卡片／媒体留在外层、哪些折进「已工作」）与 `historyCacheReceiptFollows`（缓存覆盖顺序）。
+ * - Bug 依据：857bb68e125（行事实缓存按 outline stamp 取 key，等长改写中段后沿用旧的可见性，新卡片被
+ *   折回工作组）、999794f71eb（恢复的旧缓存页可被另一个旧运行的推送覆盖）。
+ * - 现有覆盖缺口：上方用例各固定一对改写正文；这里随机生成同 id、同 stamp 的多轮改写，要求有缓存的
+ *   投影与「全新 id、冷缓存」的投影结构一致。b4df02ada5b 的 32 位 FNV 碰撞随机搜索找不到，仍由上方
+ *   固定的碰撞对用例覆盖。
+ * - 最小失败输入（回退 857bb68e125）：同一 tool_result 先是 `{"xdt_card_ix":…}`、再等长改写为
+ *   `{"xdt_card_id":…}`，第二次投影仍把它折进工作组。
+ * - tier：unit（纯函数）；实测耗时：整文件约 1.5 s。
+ */
+describe('history projection properties from fix history', () => {
+  const pad = 'p'.repeat(120);
+  // Equal-length bodies that differ only in the middle, plus short ordinary results.
+  const bodies = [
+    JSON.stringify({ xdt_card_id: 'card', pad }),
+    JSON.stringify({ xdt_card_ix: 'card', pad }),
+    JSON.stringify({ ok: true, target_session_id: 's', wake_kind: 'w', pad }),
+    JSON.stringify({ ok: true, target_session_iX: 's', wake_kind: 'w', pad }),
+    'cindy-media://blobs/image.png',
+    'cindy-media://blobs/image.txt',
+    '<tool_use_error>',
+    'ready',
+  ];
+  const tools = [
+    { toolName: 'Bash', input: { command: 'ls' } },
+    { toolName: 'mcp__cindy__ghost_call', input: {} },
+    { toolName: 'Read', input: { file_path: '/tmp/a.txt' } },
+  ];
+  type Spec = { tool: number; body: number };
+  const structure = (items: ReturnType<typeof projectHistoryView>, rename: (id: string) => string) =>
+    historyViewLeaves(items).map((item) => item.type === 'messages'
+      ? { messages: item.messages.map((message) => rename(message.id)),
+        deferred: item.deferred ? [rename(item.deferred.firstMessageId), rename(item.deferred.lastMessageId), item.deferred.messageCount] : null }
+      : { work: [rename(item.summary.firstMessageId), rename(item.summary.lastMessageId), item.summary.messageCount] });
+  let generation = 0;
+
+  it('a cached projection after any same-stamp rewrite equals a cold projection of the same rows', () => {
+    fc.assert(fc.property(
+      fc.array(fc.record({ tool: fc.nat({ max: tools.length - 1 }), body: fc.nat({ max: bodies.length - 1 }) }), { minLength: 1, maxLength: 4 }),
+      fc.array(fc.array(fc.nat({ max: bodies.length - 1 }), { minLength: 4, maxLength: 4 }), { minLength: 1, maxLength: 3 }),
+      fc.boolean(), fc.boolean(),
+      (specs: Spec[], rewrites, streaming, lazy) => {
+        const run = ++generation;
+        const build = (bodyOf: (index: number) => string, idPrefix: string): HistoryMessageSource[] => [
+          { ...row(0, 'user', 'Work'), id: `${idPrefix}u` },
+          ...specs.flatMap((spec, index) => {
+            const toolUseId = `t${index}`;
+            const call = { ...row(index * 2 + 1, 'tool_use', { ...tools[spec.tool], toolUseId }),
+              id: `${idPrefix}call${index}`, historyContentStamp: `stamp-call-${index}` };
+            const result = { ...row(index * 2 + 2, 'tool_result', bodyOf(index)), id: `${idPrefix}res${index}`,
+              toolUseId, historyContentStamp: `stamp-res-${index}` };
+            return [call, result];
+          }),
+          { ...row(specs.length * 2 + 1, 'assistant', 'Done'), id: `${idPrefix}a` },
+        ];
+        const cachedPrefix = `g${run}-`;
+        const versions = [specs.map((spec) => spec.body), ...rewrites.map((rewrite) => specs.map((_, index) => rewrite[index]))];
+        for (const [step, version] of versions.entries()) {
+          const cached = projectHistoryView(build((index) => bodies[version[index]], cachedPrefix), streaming, lazy);
+          const coldPrefix = `g${run}-cold${step}-`;
+          const cold = projectHistoryView(build((index) => bodies[version[index]], coldPrefix), streaming, lazy);
+          expect(structure(cached, (id) => id.slice(cachedPrefix.length)))
+            .toEqual(structure(cold, (id) => id.slice(coldPrefix.length)));
+        }
+      },
+    ), { seed: 0x6a02, numRuns: 250 });
+  });
+
+  it('only a newer same-run receipt, or a current-run push over a restored page, supersedes a read', () => {
+    const current = nextHistoryCacheReceipt().run;
+    const receiptArb = fc.oneof(
+      fc.record({ run: fc.constantFrom(current, 'old-run-a', 'old-run-b'), order: fc.integer({ min: 1, max: 6 }) }),
+      fc.constantFrom(null, undefined, { run: current, order: 0 }, { run: 7, order: 1 }, { run: current, order: 1.5 }),
+    );
+    fc.assert(fc.property(receiptArb, receiptArb, fc.boolean(), (receipt, read, restored) => {
+      const follows = historyCacheReceiptFollows(receipt, read, restored);
+      const valid = (value: unknown): value is { run: string; order: number } => !!value
+        && typeof (value as { run: unknown }).run === 'string' && Number.isSafeInteger((value as { order: unknown }).order)
+        && (value as { order: number }).order > 0;
+      let expected: boolean;
+      if (!valid(receipt)) expected = false;
+      else if (!valid(read)) expected = true;
+      else if (receipt.run === read.run) expected = receipt.order > read.order;
+      // Another (previous) run's receipt never supersedes; a fresh read is never superseded across runs.
+      else expected = restored && receipt.run === current;
+      expect(follows).toBe(expected);
+    }), { seed: 0x6a03, numRuns: 400 });
+  });
 });

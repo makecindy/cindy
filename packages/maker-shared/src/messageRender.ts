@@ -1,7 +1,8 @@
-import { hasRichAnswer } from './richAnswer';
-import { groupWorkRuns } from './workRunGrouping.js';
+import { hasRichAnswer, richAnswerMediaSources } from './richAnswer';
+import { groupWorkRuns, type WorkProcessFoldState } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
-export { groupWorkRuns, type WorkRunGroupingAdapter } from './workRunGrouping.js';
+import { isAnsweredAsyncQuestionClientId } from './interaction.js';
+export { collapseLegacyIdleGapCards, groupWorkRuns, groupTeammateProcess, type WorkProcessFoldState, type WorkRunGroupingAdapter } from './workRunGrouping.js';
 import {
   type AgentTaskTerminalStatus,
   type AgentTaskUpdate,
@@ -112,6 +113,8 @@ export interface MessageRenderNormalizedMessage<
   media?: readonly MessageRenderToolMediaLike[];
   files?: readonly { url: string; title: string }[];
   cardIds?: readonly string[];
+  /** cardIds 中声明排到本轮末尾的卡(tool_result 的 xdt_card_turn_end)。 */
+  turnEndCardIds?: readonly string[];
 }
 
 export interface MessageRenderOptions {
@@ -138,6 +141,8 @@ export interface MessageRenderMessageItem<
   type: 'message';
   key: string;
   message: TMessage;
+  /** Source IDs of identical context cards replaced by this visible row. */
+  collapsedClientIds?: readonly string[];
 }
 
 export interface MessageRenderThinkingItem<
@@ -213,6 +218,8 @@ export interface MessageRenderWorkGroupItem<
   TMessage extends MessageRenderNormalizedMessage = MessageRenderNormalizedMessage,
 > {
   type: 'work_group';
+  /** Teammate-only continuous public progress, with ordered activity segments. */
+  teammateJournal?: boolean;
   key: string;
   children: MessageRenderWorkChildItem<TMessage>[];
   deferred?: import('./historyView.js').DeferredHistoryWork;
@@ -221,6 +228,12 @@ export interface MessageRenderWorkGroupItem<
   isStreaming?: boolean;
   /** Epoch milliseconds of the first real activity, for a live elapsed timer. */
   startedAtMs?: number;
+  /**
+   * Present only on the summary of a turn that has no final answer yet (running or stopped):
+   * how many trailing children stay visible while the summary is closed — the current
+   * narration and the group it runs (or stopped) in.
+   */
+  openTail?: number;
 }
 
 export type MessageRenderItem<
@@ -301,6 +314,19 @@ function buildLinearItems<
   includeOrphanTaskUpdates = false,
 ): MessageRenderItem<TMessage>[] {
   const sourceMessages = messages.map((message) => message.source);
+  // Each turn shares one set, filled before projecting tool artifacts. Keep the
+  // original tool rows intact so expanding the work history still shows results.
+  const inlineMediaByMessage = new Map<TMessage, Set<string>>();
+  let inlineMedia = new Set<string>();
+  for (const message of messages) {
+    if (message.kind === 'user' && isPlanUserBoundary({ ...message.source, role: 'user' })) {
+      inlineMedia = new Set<string>();
+    }
+    inlineMediaByMessage.set(message, inlineMedia);
+    if (message.kind === 'assistant' && !message.isStreaming && !message.failedSamplingAttempt) {
+      for (const url of richAnswerMediaSources(message.body)) inlineMedia.add(url);
+    }
+  }
   const todoInsertAt = findMessageTodoInsertions(sourceMessages);
   const agentPlanToolUseIds = collectAgentPlanToolUseIds(sourceMessages);
   const items: MessageRenderItem<TMessage>[] = [];
@@ -318,6 +344,18 @@ function buildLinearItems<
     pendingToolsEndMs = pendingToolsEndMs === null ? ms : Math.max(pendingToolsEndMs, ms);
   };
 
+  // 声明排到本轮末尾的插件卡(如「要发 PR 吗」):不跟所属工具组走,攒到下一条用户消息
+  // 之前(或列表末尾)再出,与桌面把它排在本轮最后同口径。
+  let pendingTurnEndTools: TMessage[] = [];
+  const flushTurnEndCards = () => {
+    if (pendingTurnEndTools.length === 0) return;
+    items.push({
+      type: 'tool_media',
+      key: `turn-end-media-${messageClientId(pendingTurnEndTools[0])}`,
+      tools: pendingTurnEndTools,
+    });
+    pendingTurnEndTools = [];
+  };
   const flushTools = () => {
     pendingToolsEndMs = null;
     if (pendingTools.length === 0) return;
@@ -329,7 +367,17 @@ function buildLinearItems<
     // tool 产出媒体(agent 出图等)提为独立 tool_media 项,紧跟所属 tool_group,
     // 跳出折叠卡可见(对齐桌面 MessageStream flushSegment)。key 派生自组首 tool
     // 的 clientId(与 tool_group 同源、prefix 不同),流式中组内新增 tool 时稳定。
-    const mediaTools = pendingTools.filter((tool) => (tool.media?.length ?? 0) > 0 || (tool.files?.length ?? 0) > 0 || (tool.cardIds?.length ?? 0) > 0);
+    const mediaTools = pendingTools.map((tool) => {
+      // Look the inline URLs up by the original message: splitting off the turn-end card copies it.
+      const urls = inlineMediaByMessage.get(tool);
+      const turnEnd = tool.turnEndCardIds?.length ? new Set(tool.turnEndCardIds) : undefined;
+      if (turnEnd && tool.cardIds?.some((id) => turnEnd.has(id))) {
+        pendingTurnEndTools.push({ ...tool, media: [], files: [], cardIds: tool.cardIds.filter((id) => turnEnd.has(id)) });
+        tool = { ...tool, cardIds: tool.cardIds.filter((id) => !turnEnd.has(id)) };
+      }
+      if (!urls?.size || !tool.media?.some(media => urls.has(media.url))) return tool;
+      return { ...tool, media: tool.media.filter(media => !urls.has(media.url)) };
+    }).filter((tool) => (tool.media?.length ?? 0) > 0 || (tool.files?.length ?? 0) > 0 || (tool.cardIds?.length ?? 0) > 0);
     if (dedupeToolMediaByUrl(mediaTools.flatMap((tool) => tool.media ?? [])).length > 0
       || mediaTools.some((tool) => (tool.files?.length ?? 0) > 0 || (tool.cardIds?.length ?? 0) > 0)) {
       items.push({
@@ -400,6 +448,7 @@ function buildLinearItems<
     }
 
     flushTools();
+    if (message.kind === 'user' && !isSteerUserRow(message.source)) flushTurnEndCards();
     if (message.kind === 'thinking') {
       const thinking = parseThinking(message.source);
       items.push({
@@ -419,6 +468,7 @@ function buildLinearItems<
     });
   }
   flushTools();
+  flushTurnEndCards();
   if (includeOrphanTaskUpdates) {
     appendOrphanAgentTasks(items, taskUpdates, renderedTaskKeys);
   }
@@ -534,7 +584,7 @@ function isHookUserRow(message: MessageRenderSourceMessageLike): boolean {
  * 子代理归属判定:desktop 投影出顶层 parentToolUseId;mobile / main 原始行只有
  * agentMeta.parentUuid。二者任一存在即视为子代理内部消息。
  */
-function hasSubagentParent(message: MessageRenderSourceMessageLike): boolean {
+export function hasSubagentParent(message: MessageRenderSourceMessageLike): boolean {
   const explicit =
     message.parentToolUseId ??
     message.agentMeta?.parentToolUseId ??
@@ -553,8 +603,8 @@ function hasSubagentParent(message: MessageRenderSourceMessageLike): boolean {
   return false;
 }
 
-/** Live Claude/Codex SDK tool-use ids;裸 uuid 形态的 legacy transcript 链边不算。 */
-const SUBAGENT_PARENT_ID_RE = /^(?:toolu|call)[_-]/iu;
+/** SDK tool-use ids，含 HY4 的 chatcmpl-tool-*；裸 legacy transcript uuid 不算。 */
+const SUBAGENT_PARENT_ID_RE = /^(?:(?:toolu|call)[_-]|chatcmpl-tool-)/iu;
 /**
  * 兼容模型(kimi 系等)的 tool-use id 形态:`${ToolName}_${序号}`。resume 前的
  * 转录归一化(maker-core 的 jsonl-tool-id-normalize)还会把它改写成 `Task_x1`
@@ -1512,8 +1562,17 @@ function taskId(record: Record<string, unknown> | undefined): string | undefined
   return firstString(record, ['taskId', 'task_id', 'id']);
 }
 
+/** First character that is not JSON insignificant whitespace (RFC 8259: space, tab, LF, CR). */
+const FIRST_NON_JSON_WHITESPACE = /[^ \t\n\r]/;
+
 function tryParseJsonRecord(text: string | undefined): Record<string, unknown> | null {
   if (!text) return null;
+  // Only a JSON object can yield a record, and a JSON object's first
+  // non-whitespace character is `{`. Most Task results are plain text
+  // ("Task #3 created successfully: …"); letting JSON.parse throw on them cost
+  // ~10µs per call and plan derivation reads each result several times.
+  const first = FIRST_NON_JSON_WHITESPACE.exec(text);
+  if (!first || text[first.index] !== '{') return null;
   try {
     const parsed = JSON.parse(text) as unknown;
     return readRecord(parsed);
@@ -1543,6 +1602,7 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
       userBoundaryEnd: (item, previousEnd) => maxTimestamp(previousEnd, itemEndTimestamp(item)),
       createGroup: createWorkGroup,
       createCompletedGroup: createCompletedWorkGroup,
+      createProcessFold: createProcessWorkFold,
       activeStandalone: (item, isStreaming) => item.type === 'todo' ? { ...item, isStreaming } : item,
     },
   );
@@ -1688,11 +1748,27 @@ function isWorkActivityItem<TMessage extends MessageRenderNormalizedMessage>(
       (item.type === 'message' && item.message.kind === 'assistant' && item.message.failedSamplingAttempt === true));
 }
 
-/** 边界项（用户消息 / assistant 正文）的时间戳；非 message 卡片不作为时间边界。 */
+function interactionAcceptedAtMs(
+  source: MessageRenderSourceMessageLike | undefined,
+): number | null {
+  const autoReview = source?.agentMeta?.autoReviewUserText;
+  if (!autoReview || typeof autoReview !== 'object' || Array.isArray(autoReview)) return null;
+  const acceptedAt = (autoReview as { acceptedAt?: unknown }).acceptedAt;
+  return typeof acceptedAt === 'number' && Number.isFinite(acceptedAt) && acceptedAt > 0
+    ? acceptedAt
+    : null;
+}
+
+/** 边界项（用户消息 / assistant 正文）的时间戳；非 message 卡片不作为时间边界，
+ *  交互卡按作答确认时刻（无则退回后续首活动锚点），不把等待人回答的时间算入工作时长。 */
 function boundaryTimestamp<TMessage extends MessageRenderNormalizedMessage>(
   item: MessageRenderItem<TMessage> | undefined,
 ): number | null {
-  return item?.type === 'message' ? itemTimestamp(item) : null;
+  if (item?.type !== 'message') return null;
+  if (item.message.kind === 'ask_user' || item.message.kind === 'plan_review') {
+    return interactionAcceptedAtMs(item.message.source);
+  }
+  return itemTimestamp(item);
 }
 
 function createWorkGroup<
@@ -1711,8 +1787,12 @@ function createWorkGroup<
     previousBoundaryMs !== null && (anchor === null || previousBoundaryMs <= anchor)
       ? previousBoundaryMs
       : anchor;
-  const end =
+  const nextIsHiddenAsyncAnswerBoundary =
     nextItem?.type === 'message'
+    && nextItem.message.kind === 'user'
+    && isAnsweredAsyncQuestionClientId(nextItem.message.source.clientId);
+  const end =
+    nextItem?.type === 'message' && !nextIsHiddenAsyncAnswerBoundary
       ? itemTimestamp(nextItem)
       : workRunFallbackEnd(children);
   const durationMs = start !== null && end !== null && end >= start ? end - start : undefined;
@@ -1763,6 +1843,30 @@ function createCompletedWorkGroup<TMessage extends MessageRenderNormalizedMessag
     key: `work-summary-${workChildKey(firstActivity ?? run[0])}`,
     children,
     isStreaming: false,
+  };
+}
+
+/**
+ * Summary of a turn without a final answer: its children are the activity groups already built
+ * plus the narration between them. Same key as the completed summary, so the remembered
+ * expansion carries over when the turn finishes.
+ */
+function createProcessWorkFold<TMessage extends MessageRenderNormalizedMessage>(
+  children: MessageRenderItem<TMessage>[],
+  nextItem: MessageRenderItem<TMessage> | undefined,
+  previousBoundaryMs: number | null,
+  state: WorkProcessFoldState,
+): MessageRenderWorkGroupItem<TMessage> {
+  const groupChildren = children as MessageRenderWorkChildItem<TMessage>[];
+  const flat = groupChildren.flatMap((child) => child.type === 'work_group' ? child.children : [child]);
+  const outer = createWorkGroup(flat, nextItem, state.running, previousBoundaryMs);
+  const firstActivity = flat.find((item) => item.type !== 'message' || item.message.kind === 'thinking');
+  return {
+    ...outer,
+    key: `work-summary-${workChildKey(firstActivity ?? flat[0])}`,
+    children: groupChildren,
+    isStreaming: state.running,
+    openTail: state.openTail,
   };
 }
 

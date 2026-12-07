@@ -1,6 +1,7 @@
 import {
   resolveModelReferencePrice,
   type AgentKind,
+  type CatalogModel,
   type ModelRegistry,
 } from '@cindy/model-providers';
 
@@ -30,8 +31,37 @@ function normalizedCostDiscount(value: unknown): number | undefined {
     : undefined;
 }
 
+/** Catalog display prices for platform and enterprise Gateway models; quotes retain list prices. */
+export function effectiveGatewayModelCost(model: Pick<ModelAccessGatewayModel,
+  'inputCostPerToken' | 'outputCostPerToken' | 'cacheReadInputTokenCost' |
+  'cacheCreationInputTokenCost' | 'costDiscount'>): CatalogModel['cost'] | undefined {
+  const input = model.inputCostPerToken;
+  const output = model.outputCostPerToken;
+  if (
+    typeof input !== 'number' ||
+    !Number.isFinite(input) ||
+    input < 0 ||
+    typeof output !== 'number' ||
+    !Number.isFinite(output) ||
+    output < 0
+  ) {
+    return undefined;
+  }
+  const discount = normalizedCostDiscount(model.costDiscount) ?? 0;
+  const multiplier = 1 - discount;
+  const cacheRead = perMtok(model.cacheReadInputTokenCost);
+  const cacheWrite = perMtok(model.cacheCreationInputTokenCost);
+  return {
+    input: input * 1_000_000 * multiplier,
+    output: output * 1_000_000 * multiplier,
+    ...(cacheRead !== undefined ? { cacheRead: cacheRead * multiplier } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite: cacheWrite * multiplier } : {}),
+  };
+}
+
 function gatewayInputTokenPriceBands(
   model: ModelAccessGatewayModel,
+  includeThresholdBaseline = false,
 ): ModelPriceQuote['inputTokenPriceBands'] {
   const explicit = model.tieredPricing
     ?.map((tier) => {
@@ -78,11 +108,22 @@ function gatewayInputTokenPriceBands(
       tier.outputPerMtok !== undefined ||
       tier.cacheReadPerMtok !== undefined,
   );
-  return thresholdBands.length > 0 ? thresholdBands : undefined;
+  if (thresholdBands.length === 0) return undefined;
+  // Reference quotes require complete ranges. Only legacy threshold fields omit
+  // the baseline; explicit tier tables above must keep their declared coverage.
+  return includeThresholdBaseline ? [{
+    minInputTokens: 0,
+    maxInputTokens: thresholdBands[0].minInputTokens,
+    inputPerMtok: perMtok(model.inputCostPerToken),
+    outputPerMtok: perMtok(model.outputCostPerToken),
+    cacheReadPerMtok: perMtok(model.cacheReadInputTokenCost),
+    cacheCreatePerMtok: perMtok(model.cacheCreationInputTokenCost),
+  }, ...thresholdBands] : thresholdBands;
 }
 
 function gatewayPriorityInputTokenPriceBands(
   model: ModelAccessGatewayModel,
+  includeThresholdBaseline = false,
 ): ModelPriceQuote['inputTokenPriceBands'] {
   const thresholdBands = [
     {
@@ -103,7 +144,14 @@ function gatewayPriorityInputTokenPriceBands(
       tier.outputPerMtok !== undefined ||
       tier.cacheReadPerMtok !== undefined,
   );
-  return thresholdBands.length > 0 ? thresholdBands : undefined;
+  if (thresholdBands.length === 0) return undefined;
+  return includeThresholdBaseline ? [{
+    minInputTokens: 0,
+    maxInputTokens: thresholdBands[0].minInputTokens,
+    inputPerMtok: perMtok(model.inputCostPerTokenPriority),
+    outputPerMtok: perMtok(model.outputCostPerTokenPriority),
+    cacheReadPerMtok: perMtok(model.cacheReadInputTokenCostPriority),
+  }, ...thresholdBands] : thresholdBands;
 }
 
 /** 该条目是否会产生报价(与币种无关;目录币种裁决与覆盖率统计共用此判定)。 */
@@ -122,7 +170,7 @@ export function gatewayModelPriceQuote(
   model: ModelAccessGatewayModel,
   fallbackCurrency: MoneyCurrency,
   fallbackIsInferred = false,
-  options: { allowFreeModel?: boolean } = {},
+  options: { allowFreeModel?: boolean; includeThresholdBaseline?: boolean } = {},
 ): ModelPriceQuote | undefined {
   const modelId = model.id.trim();
   const inputPerMtok = perMtok(model.inputCostPerToken);
@@ -135,7 +183,7 @@ export function gatewayModelPriceQuote(
   const priorityInputPerMtok = perMtok(model.inputCostPerTokenPriority);
   const priorityOutputPerMtok = perMtok(model.outputCostPerTokenPriority);
   const priorityCacheReadPerMtok = perMtok(model.cacheReadInputTokenCostPriority);
-  const priorityInputTokenPriceBands = gatewayPriorityInputTokenPriceBands(model);
+  const priorityInputTokenPriceBands = gatewayPriorityInputTokenPriceBands(model, options.includeThresholdBaseline);
   if (
     !options.allowFreeModel &&
     inputPerMtok === 0 &&
@@ -148,7 +196,7 @@ export function gatewayModelPriceQuote(
   // quote 保留标准价供模型选择器展示原价；所有 Gateway 模型统一把
   // costDiscount 带入计费计算，CatalogModel.cost 继续承载折后展示价。
   const costDiscount = normalizedCostDiscount(model.costDiscount);
-  const inputTokenPriceBands = gatewayInputTokenPriceBands(model);
+  const inputTokenPriceBands = gatewayInputTokenPriceBands(model, options.includeThresholdBaseline);
   const declaredCurrency = model.currency;
   return {
     providerId: 'xd',
@@ -229,6 +277,7 @@ function referenceQuote(
     outputPerMtok: number;
     cacheReadPerMtok?: number;
     cacheCreatePerMtok?: number;
+    cacheCreate1hPerMtok?: number;
     inputTokenPriceBands?: ModelPriceQuote['inputTokenPriceBands'];
   },
 ): ModelPriceQuote {
@@ -258,6 +307,54 @@ interface ReferencePriceOptions {
   variant?: 'standard' | 'priority' | 'batch' | 'fast';
 }
 
+export function modelCostQuote(
+  providerId: string,
+  model: CatalogModel,
+): ModelPriceQuote | undefined {
+  const cost = model.cost;
+  if (cost?.input === undefined || cost.output === undefined) return undefined;
+  if (![cost.input, cost.output].every(value => Number.isFinite(value) && value >= 0)) return undefined;
+  const tiers = (cost.tiers ?? [])
+    .filter(tier => Number.isFinite(tier.inputTokensAbove) && tier.inputTokensAbove >= 0)
+    .sort((a, b) => a.inputTokensAbove - b.inputTokensAbove);
+  const inputTokenPriceBands = tiers.length > 0
+    ? [
+        {
+          minInputTokens: 0,
+          maxInputTokens: tiers[0]!.inputTokensAbove + 1,
+          inputPerMtok: cost.input,
+          outputPerMtok: cost.output,
+          ...(cost.cacheRead !== undefined ? { cacheReadPerMtok: cost.cacheRead } : {}),
+          ...(cost.cacheWrite !== undefined ? { cacheCreatePerMtok: cost.cacheWrite } : {}),
+        },
+        ...tiers.map((tier, index) => ({
+          minInputTokens: tier.inputTokensAbove + 1,
+          ...(tiers[index + 1] ? { maxInputTokens: tiers[index + 1]!.inputTokensAbove + 1 } : {}),
+          inputPerMtok: tier.input ?? cost.input,
+          outputPerMtok: tier.output ?? cost.output,
+          ...(tier.cacheRead !== undefined || cost.cacheRead !== undefined
+            ? { cacheReadPerMtok: tier.cacheRead ?? cost.cacheRead }
+            : {}),
+          ...(tier.cacheWrite !== undefined || cost.cacheWrite !== undefined
+            ? { cacheCreatePerMtok: tier.cacheWrite ?? cost.cacheWrite }
+            : {}),
+        })),
+      ]
+    : undefined;
+  return {
+    providerId,
+    modelId: model.id,
+    currency: 'USD',
+    source: 'provider-reference',
+    approximate: true,
+    inputPerMtok: cost.input,
+    outputPerMtok: cost.output,
+    ...(cost.cacheRead !== undefined ? { cacheReadPerMtok: cost.cacheRead } : {}),
+    ...(cost.cacheWrite !== undefined ? { cacheCreatePerMtok: cost.cacheWrite } : {}),
+    ...(inputTokenPriceBands ? { inputTokenPriceBands } : {}),
+  };
+}
+
 export function providerReferencePriceQuote(
   providerId: string,
   modelId: string,
@@ -272,10 +369,16 @@ export function providerReferencePriceQuote(
     referencePriceQuoteForVariant(providerId, modelId, registry, { ...options, variant: 'fast' }) ??
     referencePriceQuoteForVariant(providerId, modelId, registry, { ...options, variant: 'priority' });
   if (!fast || fast.currency !== quote.currency) return quote;
-  const { inputPerMtok, outputPerMtok, cacheReadPerMtok, cacheCreatePerMtok, inputTokenPriceBands } = fast;
+  const {
+    inputPerMtok, outputPerMtok, cacheReadPerMtok, cacheCreatePerMtok, cacheCreate1hPerMtok,
+    inputTokenPriceBands,
+  } = fast;
   return {
     ...quote,
-    priority: { inputPerMtok, outputPerMtok, cacheReadPerMtok, cacheCreatePerMtok, inputTokenPriceBands },
+    priority: {
+      inputPerMtok, outputPerMtok, cacheReadPerMtok, cacheCreatePerMtok, cacheCreate1hPerMtok,
+      inputTokenPriceBands,
+    },
   };
 }
 
@@ -315,6 +418,9 @@ function referencePriceQuoteForVariant(
       ...(price.cacheWritePerMtok !== undefined
         ? { cacheCreatePerMtok: price.cacheWritePerMtok }
         : {}),
+      ...(price.cacheWrite1hPerMtok !== undefined
+        ? { cacheCreate1hPerMtok: price.cacheWrite1hPerMtok }
+        : {}),
     }))
     .sort((a, b) => a.minInputTokens - b.minInputTokens);
   return referenceQuote(providerId, modelId, {
@@ -327,14 +433,19 @@ function referencePriceQuoteForVariant(
     ...(resolved.price.cacheWritePerMtok !== undefined
       ? { cacheCreatePerMtok: resolved.price.cacheWritePerMtok }
       : {}),
+    ...(resolved.price.cacheWrite1hPerMtok !== undefined
+      ? { cacheCreate1hPerMtok: resolved.price.cacheWrite1hPerMtok }
+      : {}),
     ...(inputTokenPriceBands && inputTokenPriceBands.length > 0
       ? { inputTokenPriceBands }
       : {}),
   });
 }
 
+/** `at` 解析某一天生效的路由参考价(历史用量估价)；省略为今天。 */
 export function registryPricingCatalog(
   registry: ModelRegistry | null | undefined,
+  at?: string | Date,
 ): ModelPricingCatalog {
   const catalog: ModelPricingCatalog = {};
   if (!registry) return catalog;
@@ -343,7 +454,7 @@ export function registryPricingCatalog(
       // XD/Cindy AI 的售价只认登录账号对应的 Gateway /models 响应。公共 registry
       // 只提供用户自带 API/OAuth 的参考价，绝不能在 Gateway 离线时伪装成 XD 售价。
       if (route.providerId === 'xd') continue;
-      const quote = providerReferencePriceQuote(route.providerId, route.modelId, registry);
+      const quote = providerReferencePriceQuote(route.providerId, route.modelId, registry, { at });
       if (!quote) continue;
       (catalog[route.providerId] ??= {})[route.modelId] = quote;
     }
@@ -353,6 +464,49 @@ export function registryPricingCatalog(
 
 export function modelPricingKey(modelId: string, agent?: AgentKind): string {
   return agent ? `${modelId}\u0000${agent}` : modelId;
+}
+
+/**
+ * 同一 provider 下，一个上报模型名可能对应的目录路由 id，按优先级排列；首项恒为原名字本身。
+ *
+ * 回落规则只看 provider，不看模型名：
+ * - `openai` 的 `chatgpt/` 前缀是路由前缀而非模型名的一部分；
+ * - `anthropic` 的 Claude Code 会上报带日期的 wire id，而 registry 路由用稳定 id；
+ *   历史 Claude 会话还会只上报家族别名，此时取目录声明序的首条（服务端策展的当前家族）。
+ *
+ * 家族别名只在 provider 的全部路由里展开，结果可能多于一条。
+ * 通道按名字匹配目录时必须复用本函数，否则会与 `getModelPriceQuote` 的判法漂移。
+ */
+export function modelPriceQuoteCandidates(
+  providerId: string,
+  modelId: string,
+  routeModelIds?: readonly string[],
+): string[] {
+  const normalizedProvider = providerId.trim();
+  const normalizedModel = modelId.trim();
+  if (!normalizedProvider || !normalizedModel) return [];
+  const candidates: string[] = [normalizedModel];
+  if (normalizedProvider === 'openai' && normalizedModel.startsWith(CHATGPT_MODEL_PREFIX)) {
+    candidates.push(normalizedModel.slice(CHATGPT_MODEL_PREFIX.length));
+    return candidates;
+  }
+  if (normalizedProvider !== 'anthropic') return candidates;
+  // Claude Code may report a dated wire id although the registry route uses the stable id.
+  const undatedModel = normalizedModel.replace(/-\d{8}$/, '');
+  if (undatedModel !== normalizedModel) candidates.push(undatedModel);
+  // Historical Claude sessions can report a bare family alias. The pricing catalog preserves
+  // server registry order, so the first matching route is the server-curated current family.
+  if (normalizedModel === 'opus' || normalizedModel === 'sonnet' || normalizedModel === 'haiku') {
+    const familyPrefix = `claude-${normalizedModel}-`;
+    const seen = new Set(candidates);
+    for (const routeModelId of routeModelIds ?? []) {
+      const routeModel = routeModelId.split('\u0000', 1)[0]!;
+      if (!routeModel.startsWith(familyPrefix) || seen.has(routeModel)) continue;
+      seen.add(routeModel);
+      candidates.push(routeModel);
+    }
+  }
+  return candidates;
 }
 
 export function getModelPriceQuote(
@@ -369,32 +523,10 @@ export function getModelPriceQuote(
   const exactQuote = (candidate: string): ModelPriceQuote | undefined =>
     (agent ? providerPricing[modelPricingKey(candidate, agent)] : undefined) ??
     providerPricing[candidate];
-  const exact = exactQuote(normalizedModel);
-  if (exact) return exact;
-  if (normalizedProvider === 'openai' && normalizedModel.startsWith(CHATGPT_MODEL_PREFIX)) {
-    const bareModel = normalizedModel.slice(CHATGPT_MODEL_PREFIX.length);
-    return exactQuote(bareModel);
-  }
-  if (normalizedProvider === 'anthropic') {
-    // Claude Code may report a dated wire id although the registry route uses the stable id.
-    const undatedModel = normalizedModel.replace(/-\d{8}$/, '');
-    if (undatedModel !== normalizedModel) {
-      const undated = exactQuote(undatedModel);
-      if (undated) return undated;
-    }
-    // Historical Claude sessions can report a bare family alias. The pricing catalog preserves
-    // server registry order, so the first matching route is the server-curated current family.
-    if (normalizedModel === 'opus' || normalizedModel === 'sonnet' || normalizedModel === 'haiku') {
-      const familyPrefix = `claude-${normalizedModel}-`;
-      for (const key of Object.keys(providerPricing)) {
-        const routeModel = key.split('\u0000', 1)[0];
-        if (!routeModel.startsWith(familyPrefix)) continue;
-        // Select the server-curated canonical family route first, then resolve that route through
-        // exactQuote so an agent-specific user override wins over its generic reference quote.
-        const familyQuote = exactQuote(routeModel);
-        if (familyQuote) return familyQuote;
-      }
-    }
+  const candidates = modelPriceQuoteCandidates(normalizedProvider, normalizedModel, Object.keys(providerPricing));
+  for (const candidate of candidates) {
+    const quote = exactQuote(candidate);
+    if (quote) return quote;
   }
   return undefined;
 }

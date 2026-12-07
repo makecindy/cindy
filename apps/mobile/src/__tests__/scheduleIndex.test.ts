@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
-import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
+  clearConfirmedScheduleRunReads,
   getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
   invalidateScheduleIndexesAfterLinkRecovery,
+  loadDeviceSessionScheduleIndex,
   loadLightweightSessionScheduleIndex,
   loadSessionScheduleIndex,
   loadSharedSessionScheduleIndex,
@@ -36,9 +38,27 @@ function makerWithSchedules(
 }
 
 describe('scheduleIndex', () => {
+  it('keeps the failure dot only while an unconfirmed failed run remains unread', async () => {
+    const index = await loadLightweightSessionScheduleIndex('device', vi.fn().mockResolvedValue({ runs: [
+      { runId: 'success', scheduleId: 'sched-1', scheduleName: 'Check', sessionId: 'task', status: 'success', firedAt: 1 },
+      { runId: 'failure', scheduleId: 'sched-1', scheduleName: 'Check', sessionId: 'task', status: 'failed', firedAt: 2 },
+      { runId: 'other-failure', scheduleId: 'sched-2', scheduleName: 'Other check', sessionId: 'task', status: 'failed', firedAt: 3 },
+    ] }));
+    expect(clearConfirmedScheduleRunReads(index, 'task', [])).toBe(index);
+    const partial = clearConfirmedScheduleRunReads(index, 'task', ['success']);
+    expect(partial.get('task')).toMatchObject({ unreadRunIds: ['failure', 'other-failure'], unreadCount: 2, hasUnreadFailedRun: true });
+    expect(clearConfirmedScheduleRunReads(partial, 'task', ['success'])).toBe(partial);
+    const oneFailureLeft = clearConfirmedScheduleRunReads(index, 'task', ['other-failure']);
+    expect(oneFailureLeft.get('task')).toMatchObject({ unreadRunIds: ['success', 'failure'], unreadCount: 2, hasUnreadFailedRun: true });
+    const successLeft = clearConfirmedScheduleRunReads(oneFailureLeft, 'task', ['failure']);
+    expect(successLeft.get('task')).toMatchObject({ unreadRunIds: ['success'], unreadCount: 1, hasUnreadFailedRun: false, latestFailedRun: { runId: 'other-failure' } });
+    expect(clearConfirmedScheduleRunReads(successLeft, 'task', ['success']).get('task'))
+      .toMatchObject({ unreadRunIds: [], unreadCount: 0, hasUnreadFailedRun: false });
+  });
+
   it.each(['lightweight', 'legacy'] as const)('reconciles recovered failure dots with task details through %s reads', async (source) => {
     const failure = { id: 'failure', runId: 'failure', scheduleId: 'sched-1', scheduleName: 'Check',
-      scheduleStatus: 'active', sessionId: 'task', status: 'failed', firedAt: 1 };
+      scheduleStatus: 'active', sessionId: 'task', status: 'failed', firedAt: 1, errorMsg: 'provider mismatch' };
     const success = { ...failure, id: 'success', runId: 'success', status: 'success', firedAt: 2 };
     const rows = [failure, success];
     const maker = makerWithSchedules(async (id) => id === 'sched-1' ? rows : []);
@@ -57,8 +77,13 @@ describe('scheduleIndex', () => {
     // A fresh failure must still be visible both in the task and on its row.
     rows.push({ ...failure, id: 'new-failure', runId: 'new-failure', firedAt: 3 });
     const failed = (await load()).get('task')!;
-    expect(failed.latestFailedRun?.runId).toBe('new-failure');
+    expect(failed.latestFailedRun).toMatchObject({ runId: 'new-failure', errorMsg: 'provider mismatch' });
     expect(dot(failed)).toBe('error');
+
+    rows.push({ ...failure, id: 'interrupted', runId: 'interrupted', status: 'interrupted', firedAt: 4 });
+    expect((await load()).get('task')!.latestFailedRun).toMatchObject({
+      runId: 'interrupted', errorMsg: undefined,
+    });
   });
 
   it.each([false, true])('peer recovery invalidates only its success or pending snapshot (pending=%s)', async (pending) => {
@@ -859,4 +884,70 @@ it('a drawer status read never replaces the full home binding cache', async () =
   const reload = vi.fn(async () => new Map<string, RemoteSessionScheduleInfo>());
   expect(await loadSessionScheduleIndexThrottled('device', reload)).toBe(full);
   expect(reload).not.toHaveBeenCalled();
+});
+
+it('publishes a follow-up binding change even when the latest run metadata is unchanged', () => {
+  const info: RemoteSessionScheduleInfo = { scheduleId: 'paused', scheduleName: 'Paused', scheduleStatus: 'paused',
+    running: false, latestRunAt: 1, unreadCount: 0, unreadRunIds: [], hasActiveFollowUp: true };
+  const current = new Map([['task', info]]);
+  const next = new Map([['task', { ...info, hasActiveFollowUp: false }]]);
+  const updated = replaceSessionScheduleIndexEntries(current, ['task'], next);
+  expect(updated).not.toBe(current);
+  expect(updated.get('task')?.hasActiveFollowUp).toBe(false);
+});
+
+it('detects latestFailedRun.scheduleStatus changes when updating session schedule entries', () => {
+  const info: RemoteSessionScheduleInfo = {
+    scheduleId: 'other', scheduleName: 'Other', scheduleStatus: 'active',
+    running: false, latestRunAt: 20, unreadCount: 0, unreadRunIds: [],
+    latestFailedRun: { runId: 'r1', firedAt: 10, finishedAt: 11, scheduleId: 'one-shot', scheduleStatus: 'active' },
+  };
+  const current = new Map([['task', info]]);
+  const next = new Map([['task', { ...info, latestFailedRun: { ...info.latestFailedRun!, scheduleStatus: 'expired' as const } }]]);
+  const updated = replaceSessionScheduleIndexEntries(current, ['task'], next);
+  expect(updated).not.toBe(current);
+  expect(updated.get('task')?.latestFailedRun?.scheduleStatus).toBe('expired');
+});
+
+// Unit regression: loadSessionScheduleIndex previously called maker.schedule.list() without
+// summaryOnly, pulling multi-KB prompts/scripts on every index refresh.
+it('requests summaryOnly schedule payloads when building the sidebar schedule index', async () => {
+  resetScheduleIndexThrottleForTesting();
+  const invoke = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
+    if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+    throw new Error(channel);
+  });
+  await loadDeviceSessionScheduleIndex('dev-summary', invoke as unknown as RemoteInvoke);
+  expect(invoke).toHaveBeenCalledWith('dev-summary', 'maker:schedule:list', [null, { summaryOnly: true }]);
+});
+
+it('coalesces rapid event-invalidated schedule index refreshes per device', async () => {
+  vi.useFakeTimers();
+  try {
+    resetScheduleIndexThrottleForTesting();
+    const { noteScheduleEventInIndexCache, SCHEDULE_INDEX_EVENT_COALESCE_MS } = await import('@/session/scheduleIndex');
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [{ id: 's1', name: 'Heartbeat', status: 'active', targetSessionId: 'task-1' }];
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      throw new Error(channel);
+    });
+    // First refresh fires immediately.
+    await loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    // Rapid burst of 3 schedule events within the coalesce window merges into one trailing refresh.
+    noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const p1 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const p2 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
+    const p3 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    await Promise.all([p1, p2, p3]);
+    expect(invoke).toHaveBeenCalledTimes(4);
+  } finally {
+    resetScheduleIndexThrottleForTesting();
+    vi.useRealTimers();
+  }
 });

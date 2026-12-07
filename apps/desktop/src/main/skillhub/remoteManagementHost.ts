@@ -1,3 +1,4 @@
+import { projectSkillList } from './customizationScanHost';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -6,7 +7,7 @@ import {
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
 } from '../device-link/broadcast-tap';
-import { readDeviceLinkSettings } from '../device-link/settings-store';
+import { readDeviceLinkSettings } from '../device-link/settings-store.desktop';
 import { capturePluginOauthPeer } from '../plugin-oauth/runtime';
 import { RemoteSkillsManagement, type RemoteSkillRecord } from './remoteManagement';
 import {
@@ -27,9 +28,10 @@ import {
   isPluginManagedSkillPath,
 } from './localSkillTarget';
 import { tryAcquireSkillInstallLock } from './installLock';
-import * as installService from './installService';
+import * as installService from './installService.desktop';
 import type { SkillhubMarketService } from './marketService';
 import type { RegisterSkillhubIpcOptions } from './registerIpc';
+import { joinSharedSkillPreparation } from './sharedSkillPreparation';
 import type { RemoteSkillMarketItem, RemoteSkillProject } from '../../shared/remoteSkills';
 import { readRemoteSkillCatalog } from './remoteCatalog';
 
@@ -102,6 +104,7 @@ export function createRemoteSkillsHost(
     return match.root;
   };
   const scan = async (): Promise<RemoteSkillRecord<Target>[]> => {
+    await joinSharedSkillPreparation(options.prepareSharedSkills, 'remote-scan');
     const targets = await projectTargets();
     const projects = targets.map(({ root, view }) => ({
       projectRoot: root,
@@ -112,6 +115,7 @@ export function createRemoteSkillsHost(
       options.getMaker(),
       options.getManagedSkillRoots(),
       options.getBuiltInSkills?.() ?? [],
+      projectSkillList,
     );
     if (!result.skills.length && result.sources.some((source) => source.status.state === 'error'))
       throw new Error('Skill discovery unavailable');

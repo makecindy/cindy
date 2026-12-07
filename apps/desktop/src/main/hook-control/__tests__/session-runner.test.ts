@@ -1,3 +1,6 @@
+import { createHookQuestionPublisher } from '../questionPublisher';
+import { createCardReplySender } from '../taskCards';
+import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 /**
  * session-runner.test.ts
  * ---------------------------------------------------------------------------
@@ -18,11 +21,17 @@
  * 跨模块调用顺序。
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setMainLocale } from '../../i18n.desktop';
+import { acceptSessionRuntimeMutation, captureSessionRuntimeControlOwnerEpoch, clearSessionRuntimeControlState,
+  getSessionRuntimeControlSnapshot, remapSessionRuntimeProvider } from '../../maker-ipc/sessionRuntimeControl';
+afterEach(() => clearSessionRuntimeControlState('sess-new'));
 import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import * as taskImages from '../../cindy-media/taskImageDelivery';
-import { rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
-import type { AgentEvent, Effort, PermissionMode, PermissionModeState } from '@cindy/maker-core';
+import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
+import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
 
@@ -31,12 +40,32 @@ const h = vi.hoisted(() => {
   const calls: string[] = [];
   return {
     calls,
+    prepareUnhealthy: vi.fn(
+      async (
+        _id: string,
+        _retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
+      ) => false,
+    ),
     bridgeHandle: vi.fn(async (_args: unknown) => undefined),
     followPolicy: vi.fn(),
     prepareBot: vi.fn(async (): Promise<string | null> => null),
     syncDefaultRoute: vi.fn(async () => false),
     writeDefaultRecord: vi.fn(async (_id: string, _fingerprint: string) => undefined),
     acquirePendingAgentSwitch: vi.fn(async (_id: string, _sync: () => Promise<boolean>): Promise<() => void> => () => {}),
+    acquirePendingAgentSwitchForDirectSend: vi.fn(async (_id: string): Promise<() => void> => () => {}),
+    canSwitchTaskAccount: vi.fn(async (_id: string) => false),
+    canUseModelGroupOverloadFallback: vi.fn(async (_id: string) => false),
+    tryChannelModelGroupOverloadFallback: vi.fn(
+      async (
+        _id: string,
+        _opts?: { hasImages: boolean; retryClientId?: string; isCurrent?: () => boolean },
+      ): Promise<{
+        outcome: 'switched' | 'exhausted' | 'unchanged' | 'failed' | 'superseded';
+        sourceSwitch?: { from: string; to: string };
+      }> => ({ outcome: 'unchanged' }),
+    ),
+    startSessionRuntimeFallbackTurn: vi.fn((_id: string) => undefined),
+    interruptedTurnsResume: vi.fn(() => true),
     touchUserSendInDb: vi.fn(async (id: string) => {
       calls.push(`touch:${id}`);
     }),
@@ -45,7 +74,15 @@ const h = vi.hoisted(() => {
         calls.push(`created:${payload.sessionId}`);
       }
     }),
-    createMessage: vi.fn(async () => {
+    createMessage: vi.fn(async (
+      _sessionId?: string,
+      _body?: {
+        clientId: string;
+        role: string;
+        content: unknown;
+        agentMeta?: Record<string, unknown> | null;
+      },
+    ) => {
       calls.push('createMessage');
     }),
     listMessagesForAgentHandoff: vi.fn(async () => [] as Array<{
@@ -65,6 +102,9 @@ const h = vi.hoisted(() => {
     setSessionSourceInDb: vi.fn(async (id: string, source: string) => {
       calls.push(`sourceDb:${id}:${source}`);
     }),
+    setSessionImChannelInDb: vi.fn(async (id: string, imChannel: string) => {
+      calls.push(`imChannelDb:${id}:${imChannel}`);
+    }),
     setSessionProvider: vi.fn(),
     hydrateSessionProvider: vi.fn(),
     createSessionRow: vi.fn(async () => undefined),
@@ -81,6 +121,7 @@ const h = vi.hoisted(() => {
     readRemotePermissionModes: vi.fn(async () => ['ask', 'bypassPermissions']),
     getWorkspacePref: vi.fn((): unknown => null),
     isWorkspacePrefsMigrated: vi.fn(() => true),
+    isSharedPrefsAdopted: vi.fn(() => true),
     useActualDefaults: false,
     /** 每个 fake session 的事件监听回调(emit done 用)。 */
     statusCbs: new Map<string, (status: 'active' | 'aborting' | 'closed' | 'error') => void>(),
@@ -139,29 +180,44 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   return {
     Session: actual.Session,
+    withAsyncQuestionChannelReply: actual.withAsyncQuestionChannelReply,
     hasSessionPermissionUpdates: actual.hasSessionPermissionUpdates,
     isAutoReviewUnavailableNotice: actual.isAutoReviewUnavailableNotice,
+    isAutoReviewNoAvailableModelNotice: actual.isAutoReviewNoAvailableModelNotice,
+    isAutoReviewQuotaExhaustedNotice: actual.isAutoReviewQuotaExhaustedNotice,
     isAutoReviewUnavailableMetadata: actual.isAutoReviewUnavailableMetadata,
     autoReviewReasonFromMetadata: actual.autoReviewReasonFromMetadata,
     AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT: actual.AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
     isAutoReviewConfirmUndeliveredNotice: actual.isAutoReviewConfirmUndeliveredNotice,
     isTerminalAgentErrorEvent: actual.isTerminalAgentErrorEvent,
+    isContextOverflowErrorMessage: actual.isContextOverflowErrorMessage,
+    isNetworkishErrorMessage: actual.isNetworkishErrorMessage,
+    isOverloadErrorMessage: actual.isOverloadErrorMessage,
     MAIN_OWNED_SEND_CONTEXT: actual.MAIN_OWNED_SEND_CONTEXT,
     parseOverloadError: actual.parseOverloadError,
     parseOverloadRetryProgress: actual.parseOverloadRetryProgress,
     parseTerminalRateLimitRetryProgress: actual.parseTerminalRateLimitRetryProgress,
+    TERMINAL_RATE_LIMIT_RETRY_REASON: actual.TERMINAL_RATE_LIMIT_RETRY_REASON,
     parseToolLoopErrorDetails: actual.parseToolLoopErrorDetails,
+    UPSTREAM_OVERLOAD_REASON: actual.UPSTREAM_OVERLOAD_REASON,
+    UPSTREAM_STREAM_INTERRUPTED_REASON: actual.UPSTREAM_STREAM_INTERRUPTED_REASON,
   };
 });
 vi.mock('../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: vi.fn(() => undefined),
   tapWindowBroadcast: h.tapWindowBroadcast,
 }));
+vi.mock('../../maker-ipc/createdTaskTitles.js', () => ({ refineCreatedTaskTitle: vi.fn() }));
 vi.mock('../../maker-ipc/register.js', () => ({
+  acquirePendingAgentSwitchForDirectSend: h.acquirePendingAgentSwitchForDirectSend,
   acquirePendingAgentSwitchForImSend: h.acquirePendingAgentSwitch,
   beginTurnChangeSetAtDispatch: h.beginTurnChangeSetAtDispatch,
+  canSwitchTaskAccount: h.canSwitchTaskAccount,
+  canUseModelGroupOverloadFallback: h.canUseModelGroupOverloadFallback,
+  tryChannelModelGroupOverloadFallback: h.tryChannelModelGroupOverloadFallback,
+  startSessionRuntimeFallbackTurn: h.startSessionRuntimeFallbackTurn,
   prepareBotSessionForImSend: h.prepareBot,
-  prepareUnhealthySessionForSend: vi.fn(async () => undefined),
+  prepareUnhealthySessionForSend: h.prepareUnhealthy,
   wireSessionToIpc: vi.fn(),
   isSessionInTurn: () => false,
   installDesktopInteractionListener: h.installDesktopInteractionListener,
@@ -179,20 +235,28 @@ vi.mock('../../turn-change-set/store.js', () => ({
   clearPendingTurnChangeSets: h.clearPendingTurnChangeSets,
 }));
 vi.mock('../../maker-host/send-outcome.js', () => ({
-  toDesktopSessionDispatchOutcome: () => ({ dispatched: true as const }),
+  toDesktopSessionDispatchOutcome: (result: { accepted?: boolean; reason?: string } | undefined) =>
+    result?.accepted === false
+      ? { dispatched: false as const, reason: result.reason ?? 'rejected' }
+      : { dispatched: true as const },
 }));
-vi.mock('../../messagePersistBroadcaster.js', () => ({
+vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   enqueueDurableWrite: vi.fn(async (_label: string, fn: () => unknown) => fn()),
 }));
 vi.mock('../../localDb/ipc/messages.js', () => ({
   createMessage: h.createMessage,
+}));
+vi.mock('../../localDb/agentHandoffHistory.js', () => ({
   listMessagesForAgentHandoff: h.listMessagesForAgentHandoff,
 }));
-vi.mock('../../localDb/ipc/sessions.js', () => ({
+vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({
   getSessionRowSnapshot: vi.fn(async () => null),
   getSessionRowSnapshotStrict: vi.fn(async () => null),
+}));
+vi.mock('../../localDb/ipc/sessions.js', () => ({
   setSessionProviderIdInDb: h.setSessionProviderIdInDb,
   setSessionSourceInDb: h.setSessionSourceInDb,
+  setSessionImChannelInDb: h.setSessionImChannelInDb,
   setWorktreePathInDb: vi.fn(async () => undefined),
   touchUserSendInDb: h.touchUserSendInDb,
 }));
@@ -228,10 +292,12 @@ vi.mock('../../maker-ipc/agentHandoffPendingSingleton.js', () => ({
     consume: h.consumePendingHandoff,
   },
 }));
+const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
+vi.mock('../../im/shared/taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
 vi.mock('../../goal-host/inactiveNote.js', () => ({
   peekGoalInactiveNote: h.peekGoalInactiveNote,
 }));
-vi.mock('../../imageCacheStore.js', () => ({
+vi.mock('../../imageCacheStore.desktop.js', () => ({
   resolveSafe: vi.fn(),
 }));
 // cindy-media:入站图片写入媒体总仓,mock 记调用。
@@ -261,7 +327,7 @@ vi.mock('../../cindy-media/ingest.js', () => ({
   ingestMedia: cindyMock.ingestMedia,
   supportedMime: cindyMock.supportedMime,
 }));
-vi.mock('../../cindy-media/blobStore.js', () => ({ resolveSafe: cindyMock.resolveSafe }));
+vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ resolveSafe: cindyMock.resolveSafe }));
 vi.mock('../../worktree/index.js', () => ({
   worktreeStore: { get: () => undefined },
   WorktreeManager: { removeWorktreeForSession: vi.fn(async () => undefined) },
@@ -285,6 +351,7 @@ vi.mock('../workspacePrefsStore.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../workspacePrefsStore.js')>()),
   getWorkspacePref: h.getWorkspacePref,
   isWorkspacePrefsMigrated: h.isWorkspacePrefsMigrated,
+  isSharedPrefsAdopted: h.isSharedPrefsAdopted,
 }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders: h.listProviders }),
@@ -343,10 +410,16 @@ function makePermissionModeFake() {
 }
 
 /** fake maker: createSession 返回"send 即接受、随后立刻 done"的会话。 */
-function makeFakeSession(id: string) {
+function makeFakeSession(
+  id: string,
+  status: 'active' | 'aborting' | 'closed' | 'error' = 'active',
+) {
   const permission = makePermissionModeFake();
   return {
     id,
+    // close 失败会让真实 Session 停在 error;测试用初始状态复刻这一后果。
+    getStatus: () => status,
+
     ...({ instanceId: `instance-${id}` } as { instanceId?: string }),
     workDir: 'D:/repo',
     get permissionModeState() {
@@ -395,6 +468,8 @@ function makeFakeSession(id: string) {
 
 const fakeMaker = {
   createSession: vi.fn(async (opts: { id?: string }) => makeFakeSession(opts.id ?? 'sess-x')),
+  // 默认无漂移:漂移相关用例按需覆写(maker 方法缺省 false → 不回收)
+  recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   getSessionMeta: vi.fn(async () => ({
     workDir: 'D:/repo',
     model: 'meta-model',
@@ -425,21 +500,59 @@ vi.mock('../../im/shared/sessionProviderLabel.js', () => ({
   resolveSessionErrorContext: vi.fn(async () => ({ providerLabel: 'OpenAI', modelLabel: 'GPT-6 Astra', taskLabel: '测试任务（sess-new）' })),
 }));
 
-import { createMakerHookSessionRunner, extractToolResultMediaUrls } from '../session-runner.js';
+import { createDesktopHookSessionRunner as createSessionRunner, resolveSharedImProjectConfig } from '../session-runner.desktop.js';
+import { extractToolResultMediaUrls } from '../session-runner.js';
+import { resolveLenientSessionRoute } from '../../maker-host/model-route-guard-live.js';
 import { MAIN_OWNED_SEND_CONTEXT, Session, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { observeHookTurn } from '../turnObserver.js';
 import { buildHookPromptNote, SLACK_HOOK_PROMPT_NOTE } from '../outbound.js';
-import { getResolvedMainLocale } from '../../i18n.js';
-import { buildUiLanguageErrorNote } from '../../maker-ipc/uiLanguageErrorNote.js';
-import { resolveSafe as resolveXdtImage } from '../../imageCacheStore.js';
+import { resolveSafe as resolveXdtImage } from '../../imageCacheStore.desktop.js';
 import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInteractionSurface.js';
 import { createModelRoutingTransform, setClaudeProxySessionIdResolver } from '../../maker-host/anthropic-compat-proxy-host.js';
 import { clearAllSessionRuntimeAxes, setSessionEffort, setSessionFastMode } from '../../maker-host/session-effort-store.js';
+import { registerModelGroupStartBridge } from '../../model-groups/startBridge.js';
+import { readChannelToolScope } from '../../im/shared/channelToolScope.js';
+import { bindImRuntimeFixture } from '../../im/__tests__/bindImRuntimeFixture.js';
+
+let mockHookAutoReviewHistory: Array<{ clientId: string; role: string; content: unknown; createdAt?: number; agentMeta: Record<string, unknown> | null }> | null = null;
+
+bindImRuntimeFixture({
+  maker: () => fakeMaker as never,
+  createSession: opts => fakeMaker.createSession(opts) as never,
+  readDefaults: h.readImDefaultSettings,
+  listProviders: h.listProviders as never,
+  pendingHandoff: { peek: h.peekPendingHandoff, consume: h.consumePendingHandoff },
+  readAutoReviewHistory: async () => mockHookAutoReviewHistory ?? [],
+  interruptedTurnsResume: () => h.interruptedTurnsResume(),
+  resolveImageUrl: url => (url.startsWith('cindy-media://') ? cindyMock.resolveSafe(url) : resolveXdtImage(url)).absPath,
+  resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
+  sessionControl: {
+    acquirePendingAgentSwitchForDirectSend: h.acquirePendingAgentSwitchForDirectSend,
+    acquirePendingAgentSwitchForImSend: h.acquirePendingAgentSwitch as never,
+    beginTurnChangeSetAtDispatch: h.beginTurnChangeSetAtDispatch as never,
+    canSwitchTaskAccount: h.canSwitchTaskAccount,
+    canUseModelGroupOverloadFallback: h.canUseModelGroupOverloadFallback,
+    tryChannelModelGroupOverloadFallback: h.tryChannelModelGroupOverloadFallback,
+    startSessionRuntimeFallbackTurn: h.startSessionRuntimeFallbackTurn,
+    prepareUnhealthySessionForSend: h.prepareUnhealthy as never,
+    wireSessionToIpcExternal: vi.fn(),
+    noteSilentStopUserSend: vi.fn(),
+    onSilentStopSettled: vi.fn(() => () => {}),
+    isSessionInTurn: () => false,
+  },
+});
 
 const log = { info: vi.fn(), warn: vi.fn() };
 
+function createMakerHookSessionRunner(options: { log: typeof log }) {
+  return createSessionRunner({
+    ...options,
+    attachmentRoot: () => { throw new Error('No plain-file attachments in this fixture'); },
+  });
+}
+
 /** 喂给 agent 的文本 = 用户原话 + 渠道说明(教模型用 xdt-file 回传文件)。 */
-const HELLO_WITH_NOTE = `hello\n\n${SLACK_HOOK_PROMPT_NOTE}\n\n${buildUiLanguageErrorNote(getResolvedMainLocale())}`;
+const HELLO_WITH_NOTE = `hello\n\n${SLACK_HOOK_PROMPT_NOTE}`;
 
 function catalogModel(id: string, name = id): CatalogModel {
   return {
@@ -499,6 +612,13 @@ beforeEach(() => {
   h.acquirePendingAgentSwitch.mockReset();
   h.acquirePendingAgentSwitch.mockResolvedValue(() => {});
   h.calls.length = 0;
+  h.prepareUnhealthy.mockReset().mockResolvedValue(false);
+  h.canSwitchTaskAccount.mockReset().mockResolvedValue(false);
+  h.canUseModelGroupOverloadFallback.mockReset().mockResolvedValue(false);
+  h.tryChannelModelGroupOverloadFallback.mockReset().mockResolvedValue({ outcome: 'unchanged' });
+  h.startSessionRuntimeFallbackTurn.mockReset();
+  h.interruptedTurnsResume.mockReset().mockReturnValue(true);
+  h.peekPendingHandoff.mockReset().mockResolvedValue(null);
   h.eventCbs.clear();
   h.headlessDuringSend.length = 0;
   h.headlessAfterAccepted.length = 0;
@@ -523,12 +643,33 @@ beforeEach(() => {
   } });
   h.getWorkspacePref.mockReturnValue(null);
   h.isWorkspacePrefsMigrated.mockReturnValue(true);
+  h.isSharedPrefsAdopted.mockReturnValue(true);
   h.peekPendingHandoff.mockResolvedValue(null);
   h.listMessagesForAgentHandoff.mockReset();
   h.listMessagesForAgentHandoff.mockResolvedValue([]);
 });
 
+
+// 断言中文控制文案的用例在用例内切到 zh-CN；每个用例结束后复位为 en。
+afterEach(() => setMainLocale('en'));
+
 describe('hook task model selection on next send', () => {
+  // Plugin IM must use the canonical row even before an official channel connects.
+  // Existing runner tests only selected adopted channels. Actual shared resolver; unit.
+  it('resolves plugin IM from the shared project row before any official channel adopts it', async () => {
+    h.useActualDefaults = true;
+    h.isSharedPrefsAdopted.mockReturnValue(false);
+    h.getWorkspacePref.mockImplementation((...args: unknown[]) => args[0] === 'shared'
+      ? { workspace: 'chat', agentKind: 'codex', model: 'remote-model', effort: 'high', permissionMode: 'ask' }
+      : { workspace: 'chat', agentKind: 'codex', model: 'wrong-model', effort: 'low', permissionMode: 'bypassPermissions' });
+    h.getWorkspaceProviderSource.mockImplementation((...args: unknown[]) => args[0] === 'shared' ? 'remote-provider' : 'wrong-provider');
+    h.agentDeviceId = 'share:owner';
+    h.readRemoteRoute.mockResolvedValue({ model: catalogModel('remote-model') });
+    const result = await resolveSharedImProjectConfig('chat', log);
+    expect(result).toMatchObject({ agentKind: 'codex', model: 'remote-model', effort: 'high', permissionMode: 'ask',
+      providerId: 'remote-provider', agentDeviceId: 'share:owner' });
+    expect(h.readRemoteRoute).toHaveBeenCalledWith({ agentDeviceId: 'share:owner', agentKind: 'codex', providerId: 'remote-provider', model: 'remote-model' });
+  });
   // PR #7291 unit: automatic selection must use the execution location and still
   // reach the existing stale-source rule; previous coverage used pinned defaults.
   it('creates an automatic remote workspace task and follows its resolved route', async () => {
@@ -571,6 +712,30 @@ describe('hook task model selection on next send', () => {
       expect(h.createSessionRow).not.toHaveBeenCalled();
     }
   });
+  // PR #10271 / Codex review, unit: recovery now also migrates the persisted source. The real
+  // Hook runner must refresh both startup and bridge routing, not just clear the old native id.
+  // The earlier input only checked unchanged-provider recovery; minimal failure is old-id -> OpenAI.
+  it.each([false, true])('refreshes the migrated provider and drops the stale native id after pre-send account recovery (temporary settings: %s)', async temporary => {
+    const { getSessionRowSnapshot, getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({ providerId: 'openai-old', agentDeviceId: null } as never);
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({ status: 'active', providerId: 'openai' } as never);
+    if (temporary) acceptSessionRuntimeMutation({ sessionId: 'sess-new', source: 'agent', deferred: false,
+      profile: { agentKind: 'claude-code', model: 'effective-model', providerId: 'openai-old', effort: 'max', fastMode: true } });
+    h.prepareUnhealthy.mockImplementationOnce(async () => {
+      remapSessionRuntimeProvider({ sessionId: 'sess-new', fromProviderId: 'openai-old', toProviderId: 'openai',
+        expectedOwnerEpoch: captureSessionRuntimeControlOwnerEpoch(), expectedGeneration: getSessionRuntimeControlSnapshot('sess-new').generation });
+      return true;
+    });
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+    expect(result.status, result.errorMessage ?? undefined).toBe('ok');
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'openai', resumeSessionId: undefined }));
+    expect(h.hydrateSessionProvider).toHaveBeenCalledWith(expect.any(String), 'openai');
+    if (temporary) expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'effective-model', effort: 'max', fastMode: true,
+    }));
+    clearSessionRuntimeControlState('sess-new');
+  });
+
   // Regression #6493: createSession options do not hydrate Claude's bridge.
   // Exercise the production runner + routing transform at provider startup,
   // with no profile switch, both after restart and when clearing old axes (unit).
@@ -608,9 +773,10 @@ describe('hook task model selection on next send', () => {
   // a paused profile must never reach the provider (unit, production runner).
   it('preserves X companion model options and blocks unavailable companions', async () => {
     const runner = createMakerHookSessionRunner({ log });
-    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'x' } });
+    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'x' }, cancelSignal: new AbortController().signal });
     expect((await runner.run(req)).status).toBe('ok');
-    expect(h.prepareBot).toHaveBeenCalledWith(req.sessionId);
+    expect(req.cancelSignal).toBeInstanceOf(AbortSignal);
+    expect(h.prepareBot).toHaveBeenCalledWith(req.sessionId, req.cancelSignal);
     expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
       model: 'meta-model', effort: 'high', fastMode: true,
       vendorOptions: expect.objectContaining({ source: 'x' }),
@@ -635,6 +801,15 @@ describe('hook task model selection on next send', () => {
     await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
   });
 
+  it('tells the chat where a task that moved to another computer went, without running it', async () => {
+    taskMove.notice.mockReturnValueOnce('moved to Office Mac');
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+    expect(result).toMatchObject({ status: 'error', errorMessage: 'moved to Office Mac' });
+    expect(taskMove.notice).toHaveBeenCalledWith('sess-new');
+    expect(h.acquirePendingAgentSwitch).not.toHaveBeenCalled();
+    expect(fakeMaker.getSessionMeta).not.toHaveBeenCalled();
+  });
+
   it('uses current local workspace defaults instead of stale dispatch model hints', async () => {
     h.useActualDefaults = true;
     const providers = [connectedProvider('xd', [catalogModel('test-model')])];
@@ -650,8 +825,56 @@ describe('hook task model selection on next send', () => {
     const target = await policy.resolveTarget(providers);
     expect(target).toMatchObject({ agentKind: 'claude-code', model: 'test-model', providerId: 'xd' });
     expect(target.fingerprint).toBe(policy.fingerprint());
+    // 所有官方机器人共用一套项目配置: 读的是共用的那一份, 不是 Telegram 自己的行。
+    expect(h.getWorkspacePref).toHaveBeenCalledWith('shared', null, 'repo');
+    expect(h.readImDefaultSettings).toHaveBeenCalledWith();
+  });
+
+  // 规则: docs/dev-rules/im-turn-flow.md §0 —— 官方机器人共用一套项目配置。官方 Discord 上线时
+  // 共用那份已是正本: 没有按渠道的旧行要等并入, 也没有 /model 卡, 服务端便签(dispatch options)
+  // 不作数, 更不能读个人 Discord bot 的 'discord' 默认值。
+  // 最小失败输入: source.im='discord' + 共用行有模型 + 派发带旧便签; 修复前取值链认不出 discord,
+  // 直接用便签里的 stale-model / low。生产入口: runner.run 的跟随默认取值链; tier: unit。
+  it('官方 Discord 只读共用项目配置: 不等并入, 也不吃服务端便签', async () => {
+    h.useActualDefaults = true;
+    h.isSharedPrefsAdopted.mockReturnValue(false);
+    h.getWorkspacePref.mockImplementation((...args: unknown[]) => args[0] === 'shared'
+      ? { workspace: 'repo', agentKind: 'claude-code', model: 'test-model', effort: null, permissionMode: null }
+      : null);
+    await createMakerHookSessionRunner({ log }).run(baseReq({
+      isNew: false, model: 'stale-model', effort: 'low', workspaceAlias: 'repo',
+      source: { im: 'discord', userText: 'hello' },
+    }));
+    const policy = h.followPolicy.mock.calls[0][0];
+    const target = await policy.resolveTarget([connectedProvider('xd', [catalogModel('test-model')])]);
+    expect(target).toMatchObject({ agentKind: 'claude-code', model: 'test-model', effort: 'high' });
+    expect(h.getWorkspacePref).toHaveBeenCalledWith('shared', null, 'repo');
+    expect(h.getWorkspaceProviderSource).toHaveBeenCalledWith('shared', null, 'repo');
+    expect((h.getWorkspacePref.mock.calls as unknown[][]).some((call) => call[0] === 'discord')).toBe(false);
+    expect(h.isSharedPrefsAdopted).not.toHaveBeenCalledWith('discord');
+  });
+
+  // 规则: 所有官方机器人共用一套项目配置(sharedProjectPrefs.ts)。升级后某个渠道还没连上过
+  // 服务端时, 它原有的按渠道偏好尚未并入共用的那一份 —— 这段时间必须继续按它自己的行跑,
+  // 否则用户原先给这个项目配的模型会在升级后悄悄变回默认。
+  // 生产入口: runner.run 的取值链; 最小失败输入: 渠道未并入 + 该渠道有自己的行。tier: unit。
+  it('渠道原有偏好尚未并入共用配置时, 继续读它自己的那一行与来源', async () => {
+    h.useActualDefaults = true;
+    h.isSharedPrefsAdopted.mockReturnValue(false);
+    h.getWorkspacePref.mockReturnValue({
+      channel: 'telegram', teamId: null, workspace: 'repo',
+      agentKind: 'claude-code', model: 'test-model', effort: 'high', permissionMode: null,
+    });
+    await createMakerHookSessionRunner({ log }).run(baseReq({
+      isNew: false, workspaceAlias: 'repo',
+      source: { im: 'telegram', userText: 'hello' },
+    }));
+    const policy = h.followPolicy.mock.calls[0][0];
+    const target = await policy.resolveTarget([connectedProvider('xd', [catalogModel('test-model')])]);
+    expect(target).toMatchObject({ agentKind: 'claude-code', model: 'test-model' });
+    expect(h.isSharedPrefsAdopted).toHaveBeenCalledWith('telegram');
     expect(h.getWorkspacePref).toHaveBeenCalledWith('telegram', null, 'repo');
-    expect(h.readImDefaultSettings).toHaveBeenCalledWith(undefined);
+    expect(h.getWorkspaceProviderSource).toHaveBeenCalledWith('telegram', null, 'repo');
   });
 
   it.each(['telegram', 'slack', 'x'])('resolves automatic %s defaults and follows catalog changes', async (channel) => {
@@ -817,6 +1040,53 @@ describe('hook task model selection on next send', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it('surfaces the real rebuild failure after a drift recycle instead of sending on the closed instance', async () => {
+    // 回收已关旧实例后重建失败:错误必须原样上抛,不得吞掉后拿已关闭实例投递
+    // (那只会报误导性的「会话已关闭」,真正的启动原因被吞 —— Greptile P2)。
+    const oldSession = makeFakeSession('sess-old');
+    fakeMaker.recyclePiRuntimeIfResourcesDrifted.mockResolvedValueOnce(true);
+    fakeMaker.createSession
+      .mockImplementationOnce(async () => oldSession)
+      .mockRejectedValueOnce(new Error('pi startup failed: bad extension'));
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+    expect(result.status).toBe('error');
+    expect(result.errorMessage).toContain('pi startup failed: bad extension');
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
+    expect(oldSession.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps delivering on the live instance when the recycle itself fails', async () => {
+    // 回收本身失败但实例仍 active → 原样投递(hook 轮次不因回收故障中断)。
+    const session = makeFakeSession('sess-new');
+    session.send.mockResolvedValue({ accepted: true });
+    fakeMaker.createSession.mockResolvedValueOnce(session);
+    fakeMaker.recyclePiRuntimeIfResourcesDrifted.mockRejectedValueOnce(new Error('recycle boom'));
+    const run = createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+    await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const result = await run;
+    expect(result.status).toBe('ok');
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+    expect(session.send).toHaveBeenCalledOnce();
+  });
+
+  it('rebuilds when the recycle fails and the session is no longer active', async () => {
+    // Codex P2:close 抛出时 Session 已停在 error,旧实例不可用 —— 必须重建,
+    // 否则 send 被 ensureActive 拒、runner 永远绑在坏实例上。
+    const broken = makeFakeSession('sess-new', 'error');
+    const rebuilt = makeFakeSession('sess-new');
+    rebuilt.send.mockResolvedValue({ accepted: true });
+    fakeMaker.createSession.mockResolvedValueOnce(broken).mockResolvedValueOnce(rebuilt);
+    fakeMaker.recyclePiRuntimeIfResourcesDrifted.mockRejectedValueOnce(new Error('close boom'));
+    const run = createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false }));
+    await vi.waitFor(() => expect(rebuilt.send).toHaveBeenCalledOnce());
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const result = await run;
+    expect(result.status).toBe('ok');
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
+    expect(broken.send).not.toHaveBeenCalled();
+  });
+
   it('does not send with the old model when applying the choice fails', async () => {
     h.acquirePendingAgentSwitch.mockRejectedValueOnce(new Error('selection failed'));
     await expect(createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false })))
@@ -876,7 +1146,7 @@ describe('hook session 精确接管边界', () => {
   });
 
   it('inspect 的数据库读取失败向上抛出, 不伪装成不存在', async () => {
-    const { getSessionRowSnapshotStrict } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshotStrict).mockRejectedValueOnce(new Error('database unavailable'));
     const runner = createMakerHookSessionRunner({ log });
 
@@ -890,8 +1160,35 @@ describe('hook session 精确接管边界', () => {
     await expect(runner.inspect('session-under-test')).rejects.toThrow('metadata unavailable');
   });
 
+  it.each([
+    { status: 'archived', workDir: process.cwd(), canResume: true },
+    { status: 'archived', workDir: path.join(process.cwd(), 'package.json'), canResume: false },
+    { status: 'deleted', workDir: process.cwd(), canResume: false },
+  ])('归档绑定能否续聊取决于任务状态和目录 ($status, $canResume)', async ({ status, workDir, canResume }) => {
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status, workingDir: workDir, title: null, userSendAt: null, workspaceKind: 'project', providerId: null,
+    });
+    fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir });
+    const info = await createMakerHookSessionRunner({ log }).inspect('previous', () => true);
+    expect(info?.usable).toBe(false);
+    expect(info?.resumableArchive === true).toBe(canResume);
+  });
+
+  // PR #12405: a shared project can contain a private teammate task. Ordinary hook
+  // routing must distinguish it even when active; archived/remote cases don't cover this (unit).
+  it('identifies teammate-owned tasks during hook target inspection', async () => {
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active', source: 'bot', workingDir: '/repo', title: null, userSendAt: 1,
+      workspaceKind: 'project', providerId: null,
+    });
+    await expect(createMakerHookSessionRunner({ log }).inspect('companion'))
+      .resolves.toMatchObject({ companionOwned: true });
+  });
+
   it('拒绝接管 SSH 远程会话和内部 worker 会话', async () => {
-    const { getSessionRowSnapshot } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshot)
       .mockResolvedValueOnce({
         status: 'active',
@@ -922,6 +1219,7 @@ describe('hook session 精确接管边界', () => {
 
 describe('真正要跑的那个 live session 的目录也要过映射', () => {
   it('活实例仍在已撤权的目录 -> 拒绝执行, 消息不进 agent', async () => {
+    setMainLocale('zh-CN');
     // maker.createSession 对已在 activeSessions 里的 id 直接返回既有实例, 忽略
     // 传入的 workingDir —— 那个实例的 workDir 可能已被移出映射
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) => ({
@@ -939,7 +1237,7 @@ describe('真正要跑的那个 live session 的目录也要过映射', () => {
     );
 
     expect(outcome.status).toBe('error');
-    expect(outcome.errorMessage).toContain('已不在工作目录映射里的目录');
+    expect(outcome.errorMessage).toContain('已不属于任何项目');
     const session = await fakeMaker.createSession.mock.results[0].value;
     expect(session.send).not.toHaveBeenCalled();
   });
@@ -1342,37 +1640,101 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     expect(session.send).not.toHaveBeenCalled();
   });
 
-  it('官方 Telegram 新会话保留 provider 标记并把包命令留给 Desktop 确认', async () => {
+  it.each([
+    ['telegram', 'telegram:dm:bot:user:g0', 'telegram', 'telegram'],
+    // 官方飞书的 vendorOptions.source 刻意不是 'feishu'(个人飞书 bot 会话的值):
+    // cindy_feishu_bot 据此追加官方会话提示, 插件配置按无桌面交互面收口。
+    ['feishu', 'feishu:dm:cli_app:ou_user:g0', 'feishu-hook', 'feishu'],
+    // 安全回归: 官方 Discord 的任务行若记成 'discord'(个人 Discord bot 的来源值), 启动时会被
+    // 个人 bot 的逻辑强制归入「对话」分组并改写成托管目录, cindy_discord 也会把它当个人 bot 任务。
+    ['discord', 'discord:dm:100000000000000001:200000000000000002:g0', 'discord-hook', 'discord-hook'],
+  ] as const)('官方 %s 新会话保留 provider 标记并把包命令留给 Desktop 确认', async (im, externalKey, vendorSource, dbSource) => {
     const runner = createMakerHookSessionRunner({ log });
     const outcome = await runner.run(
       baseReq({
-        source: { im: 'telegram', channelName: 'Release topic', userText: 'hello' },
+        source: { im, channelName: 'Release topic', userText: 'hello' },
         origin: {
-          connectionId: 'slack:account:telegram',
-          connectionName: 'Cindy Telegram',
-          externalKey: 'telegram:dm:bot:user:g0',
+          connectionId: `slack:account:${im}`,
+          connectionName: `Cindy ${im}`,
+          externalKey,
         },
       }),
     );
     expect(outcome.status).toBe('ok');
     expect(fakeMaker.createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ vendorOptions: { source: 'telegram' } }),
+      expect.objectContaining({ vendorOptions: { source: vendorSource } }),
     );
     const session = await fakeMaker.createSession.mock.results[0].value;
     expect(session.send.mock.calls[0][0]).toMatchObject({
-      content: `hello\n\n${buildHookPromptNote('telegram')}\n\n${buildUiLanguageErrorNote(getResolvedMainLocale())}`,
+      content: `hello\n\n${buildHookPromptNote(im)}`,
     });
     expect(session.send.mock.calls[0][1]?.[MAIN_OWNED_SEND_CONTEXT]).toEqual({
-      origin: { kind: 'hook', source: 'telegram' },
+      origin: { kind: 'hook', source: im },
       rawChannelText: 'hello',
     });
-    expect(h.setSessionSourceInDb).toHaveBeenCalledWith('sess-new', 'telegram');
+    expect(h.setSessionSourceInDb).toHaveBeenCalledWith('sess-new', dbSource);
+    expect(h.setSessionImChannelInDb).not.toHaveBeenCalled();
+  });
+
+  // Unit tier: createMakerHookSessionRunner().run() persists sessions.im_channel='slack' for
+  // new official Slack sessions (whose sessions.source remains 'desktop') so DB slimming cannot
+  // drop their IM classification, while desktop takeovers (isNew: false) must not be stamped.
+  it('官方 Slack 新会话落库 im_channel，但不覆盖已有桌面任务的接管会话', async () => {
+    const runner = createMakerHookSessionRunner({ log });
+    const created = await runner.run(
+      baseReq({
+        source: { im: 'slack', channelName: 'Eng', userText: 'hello' },
+        origin: {
+          connectionId: 'slack:account:slack',
+          connectionName: 'Cindy Slack',
+          externalKey: 'slack:T1:C1:1700000000.000100',
+        },
+      }),
+    );
+    expect(created.status).toBe('ok');
+    expect(h.setSessionSourceInDb).not.toHaveBeenCalled();
+    expect(h.setSessionImChannelInDb).toHaveBeenCalledWith('sess-new', 'slack');
+
+    h.setSessionImChannelInDb.mockClear();
+    const createOnly = await runner.run(
+      baseReq({
+        createOnly: true,
+        source: { im: 'slack', channelName: 'Eng', userText: '' },
+        origin: {
+          connectionId: 'slack:account:slack',
+          connectionName: 'Cindy Slack',
+          externalKey: 'slack:T1:C1:1700000000.000200',
+        },
+      }),
+    );
+    expect(createOnly.status).toBe('ok');
+    expect(h.setSessionImChannelInDb).toHaveBeenCalledWith('sess-new', 'slack');
+
+    h.setSessionImChannelInDb.mockClear();
+    const takeover = await runner.run(
+      baseReq({
+        isNew: false,
+        source: { im: 'slack', channelName: 'Eng', userText: 'continue' },
+        origin: {
+          connectionId: 'slack:account:slack',
+          connectionName: 'Cindy Slack',
+          externalKey: 'slack:T1:C1:1700000000.000300',
+        },
+      }),
+    );
+    expect(takeover.status).toBe('ok');
+    expect(h.setSessionImChannelInDb).not.toHaveBeenCalled();
   });
 
   it.each([
     ['slack', { kind: 'im', channel: 'slack' }],
     ['telegram', { kind: 'hook', source: 'telegram' }],
     ['x', { kind: 'hook', source: 'x' }],
+    // 安全回归: 官方飞书 hook 的 source.im 与个人飞书 bot 同为 'feishu', 但它是服务端
+    // 转发的轮次, 不得拿到个人 bot 的可信 IM origin(否则包管理命令绕过桌面确认)。
+    ['feishu', { kind: 'hook', source: 'feishu' }],
+    // 同理: 官方 Discord 与个人 Discord bot 同为 'discord', 只能拿 hook origin。
+    ['discord', { kind: 'hook', source: 'discord' }],
   ] as const)('线程来源 %s 使用 source.userText 作为确定性命令原文', async (im, expectedOrigin) => {
     const runner = createMakerHookSessionRunner({ log });
     const rawCommand = 'pi install npm:context-mode';
@@ -1394,7 +1756,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
       rawChannelText: rawCommand,
     });
     expect(session.send.mock.calls[0][0]).toMatchObject({
-      content: `${decoratedPrompt}\n\n${buildHookPromptNote(im)}\n\n${buildUiLanguageErrorNote(getResolvedMainLocale())}`,
+      content: `${decoratedPrompt}\n\n${buildHookPromptNote(im)}`,
     });
   });
 
@@ -1418,6 +1780,62 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
       autoReviewReferences: {
         attachments: { images: 1, files: 0 },
         quotedMessages: [{ author: '群友', text: '看这个新闻' }],
+      },
+    });
+  });
+
+  // Unit. The runner must use the execution host's attachment root for plain
+  // files. The media tests above only exercise the shared blob store.
+  it('stages a plain file under the injected host attachment root', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-attachment-'));
+    try {
+      const runner = createSessionRunner({ log, attachmentRoot: () => root });
+      const outcome = await runner.run(baseReq({
+        source: { im: 'telegram', userText: 'read the file' },
+        attachments: [{ name: 'example.txt', mimeType: 'text/plain', dataBase64: Buffer.from('example').toString('base64') }],
+      }));
+      expect(outcome.status).toBe('ok');
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      const { content } = session.send.mock.calls[0][0] as { content: Array<{ type: string; path?: string }> };
+      const file = content.find(block => block.type === 'file');
+      if (!file?.path) throw new Error('The runner did not attach the file');
+      expect(path.dirname(file.path)).toBe(path.join(root, 'sess-new'));
+      expect(await fs.readFile(file.path, 'utf8')).toBe('example');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('官方 Telegram 传递托管视频路径给 Auto 审阅，并把近期群图仅送模型不落持久化用户消息', async () => {
+    const videoPath = `/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/${'a'.repeat(64)}.mp4`;
+    const contextImgPath = `/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/${'b'.repeat(64)}.jpg`;
+    cindyMock.resolveSafe.mockReturnValueOnce({
+      absPath: videoPath,
+      mimeType: 'video/mp4',
+      hash: 'a'.repeat(64),
+    });
+    const runner = createMakerHookSessionRunner({ log });
+    const outcome = await runner.run(baseReq({
+      prompt: '帮我分析这个视频和刚才的图',
+      source: { im: 'telegram', userText: '帮我分析这个视频和刚才的图' },
+      attachments: [
+        { name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('mp4').toString('base64') },
+      ],
+      contextImages: [
+        { absPath: contextImgPath, originalName: 'forwarded.jpg', mimeType: 'image/jpeg', author: 'Tom' },
+      ],
+    }));
+    expect(outcome.status).toBe('ok');
+    const session = await fakeMaker.createSession.mock.results[0].value;
+    const sendArg = session.send.mock.calls[0][0] as { content: Array<{ type: string; path?: string }> };
+    expect(sendArg.content.filter((b) => b.type === 'file').map((b) => b.path)).toEqual([videoPath]);
+    expect(sendArg.content.filter((b) => b.type === 'image').map((b) => b.path)).toEqual([contextImgPath]);
+    expect(session.send.mock.calls[0][1]?.[MAIN_OWNED_SEND_CONTEXT]).toEqual({
+      origin: { kind: 'hook', source: 'telegram' },
+      rawChannelText: '帮我分析这个视频和刚才的图',
+      autoReviewReferences: {
+        attachments: { images: 0, files: 1 },
+        readOnlyAttachmentPaths: [videoPath, contextImgPath],
       },
     });
   });
@@ -1531,13 +1949,13 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     expect(outcome.status).toBe('ok');
     const session = await fakeMaker.createSession.mock.results[0].value;
     expect(session.send.mock.calls[0][0]).toMatchObject({
-      content: `再试试\n\n${SLACK_HOOK_PROMPT_NOTE}\n\n${buildUiLanguageErrorNote(getResolvedMainLocale())}`,
+      content: `再试试\n\n${SLACK_HOOK_PROMPT_NOTE}`,
     });
   });
 
   it('被 /clear 清除过的旧任务不恢复已丢弃的上下文', async () => {
     h.listMessagesForAgentHandoff.mockResolvedValueOnce([]);
-    const { getSessionRowSnapshotStrict } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
       status: 'active',
     } as never);
@@ -1733,6 +2151,8 @@ describe('进度快照(turn.progress 链路)', () => {
         return permission.permissionModeState;
       },
       id,
+      // 与 makeFakeSession 同形状:生产代码按 getStatus 判定实例是否仍可用。
+      getStatus: () => 'active' as const,
       workDir: 'D:/repo',
       onEvent(
         cb: (ev: {
@@ -2195,6 +2615,31 @@ describe('进度快照(turn.progress 链路)', () => {
     }
   });
 
+  it('Telegram: 本机文件链接只保留文字', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
+        makeManualSession(opts.id ?? 'sess-tg'),
+      );
+      const runner = createMakerHookSessionRunner({ log });
+      const p = runner.run(baseReq({ source: { im: 'telegram' } }));
+      await flush();
+      const cb = h.eventCbs.get('sess-new')!;
+
+      // 实踩: 对方打不开这台电脑上的文件, Telegram 还会原样显示整段 Markdown。
+      cb({
+        type: 'text',
+        data: { text: '要发 PR 吗？[PR 技能](</Users/a b/SKILL.md>)、[文档](https://example.com)', isFinal: true },
+      });
+      cb({ type: 'done', data: null });
+
+      const outcome = await p;
+      expect(outcome.finalText).toBe('要发 PR 吗？PR 技能、[文档](https://example.com)');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('X: 一条回帖仍保留标题/长正文等桌面版正式内容', async () => {
     vi.useFakeTimers();
     try {
@@ -2499,7 +2944,8 @@ describe('进度快照(turn.progress 链路)', () => {
     expect(session.setPermissionModeTracked).not.toHaveBeenCalled();
   });
 
-  it('Telegram 群轮次仍取 turn lease, 且到 observer 收口(含后台任务)才释放', async () => {
+  // 官方 Discord 的服务器频道轮次同样多人可见(dispatcher 的 deriveLaneKind 判为 group)。
+  it.each(['telegram', 'discord'] as const)('%s 群轮次仍取 turn lease, 且到 observer 收口(含后台任务)才释放', async (im) => {
     // lease 与权限档是两件事: 上一版把它跟临时降档一起删了, 于是「前台 done →
     // 后台任务续跑」的空窗里 Desktop 轮次会被放进来共享 session 事件流 / origin /
     // 交互路由(codex review #1490)。这里锁住「取了、且不早放」。
@@ -2507,7 +2953,7 @@ describe('进度快照(turn.progress 链路)', () => {
       makeManualSession(opts.id ?? 'sess-x'),
     );
     const runner = createMakerHookSessionRunner({ log });
-    const p = runner.run(baseReq({ source: { im: 'telegram', userText: 'hi' }, laneKind: 'group' }));
+    const p = runner.run(baseReq({ source: { im, userText: 'hi' }, laneKind: 'group' }));
     await flush();
 
     const session = await fakeMaker.createSession.mock.results[0].value;
@@ -2552,6 +2998,7 @@ describe('进度快照(turn.progress 链路)', () => {
   });
 
   it('thinking/tool_use/text 驱动友好快照,运行中只保留最后一段文字;done 后停止', async () => {
+    setMainLocale('zh-CN');
     vi.useFakeTimers();
     try {
       fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
@@ -2628,6 +3075,7 @@ describe('进度快照(turn.progress 链路)', () => {
   });
 
   it('官方 Telegram 运行中累计多段正文，done 立即冲刷节流窗里的最后答案', async () => {
+    setMainLocale('zh-CN');
     vi.useFakeTimers();
     try {
       fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
@@ -2705,6 +3153,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     return {
       ...makePermissionModeFake(),
       id,
+      getStatus: () => 'active' as const,
       workDir: 'D:/repo',
       onEvent(cb: (ev: { type: string; data: unknown }) => void) {
         h.eventCbs.set(id, cb);
@@ -2741,12 +3190,41 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     for (let i = 0; i < times; i++) await Promise.resolve();
   }
 
+  // #8706 unit: the Hook observer has its own maker-core mock. Existing overload
+  // cases missed quota notices; one nonterminal event must show safe guidance
+  // through the real observer/presenter without ending the running turn.
+  it('配额故障通过官方 Hook 过程区显示安全提示，不收口', async () => {
+    setMainLocale('zh-CN');
+    vi.useFakeTimers();
+    try {
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
+        makeManualSession(opts.id ?? 'sess-x'),
+      );
+      const emitted: string[] = [];
+      const runner = createMakerHookSessionRunner({ log });
+      const pending = runner.run(baseReq({ onProgress: (text: string) => emitted.push(text) }));
+      await vi.waitFor(() => expect(h.eventCbs.get('sess-new')).toBeDefined());
+      const cb = h.eventCbs.get('sess-new')!;
+      cb({ type: 'error', data: {
+        message: '[AUTO_REVIEW_UNAVAILABLE_QUOTA] PRIVATE_UPSTREAM_BODY', isTerminal: false,
+      } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(emitted.join('\n')).toContain('配额已耗尽');
+      expect(emitted.join('\n')).not.toMatch(/PRIVATE_UPSTREAM_BODY|完全访问/);
+      cb({ type: 'done', data: null });
+      expect((await pending).status).toBe('ok');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /**
    * 本 describe 的核心回归: 过载重投只在**零产出**时发生, 那时过程区与正文都是
    * 空的。若非终止 error 不进过程区, 整个退避窗口(~22-38s)一帧 turn.progress 都
    * 发不出去 —— 渠道那条占位消息一个字不变, 用户只能判断为"卡死"。
    */
   it('非终止过载 error 发出带进度的快照帧, turn 不收口', async () => {
+    setMainLocale('zh-CN');
     vi.useFakeTimers();
     try {
       fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
@@ -2808,6 +3286,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
   });
 
   it('Telegram DM 与群同一套过程区: 工具时间线在上正文在下', async () => {
+    setMainLocale('zh-CN');
     vi.useFakeTimers();
     try {
       fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
@@ -2885,7 +3364,8 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     }
   });
 
-  it('重试耗尽的终态过载错误换成可操作说明(桌面端重试不回流, 必须说清)', async () => {
+  it('重试耗尽的嵌套 529 终态 reason 在官方 Hook 中换成可操作说明', async () => {
+    setMainLocale('zh-CN');
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
       makeManualSession(opts.id ?? 'sess-x'),
     );
@@ -2896,7 +3376,8 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     cb({
       type: 'error',
       data: {
-        message: 'Selected model is at capacity. Please try a different model.',
+        message: 'stream disconnected before completion',
+        reason: 'UPSTREAM_OVERLOADED',
         isTerminal: true,
       },
     });
@@ -2904,8 +3385,1028 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(outcome.status).toBe('error');
     expect(outcome.errorMessage).toContain('模型服务繁忙');
     expect(outcome.errorMessage).toContain('在这里重发这条消息');
-    // 上游原文不外发到渠道, 只留在本地日志里。
-    expect(outcome.errorMessage).not.toContain('Selected model is at capacity');
+    // The generic transport message must not replace the user-facing overload diagnosis.
+    expect(outcome.errorMessage).not.toContain('stream disconnected before completion');
+  });
+
+  it('中途已有输出后命中 upstream-overload 时自动切号并用续跑指令继续完成任务', async () => {
+    setMainLocale('zh-CN');
+    vi.useFakeTimers();
+    try {
+      const sentMessages: unknown[] = [];
+      const makeAttemptSession = (id: string) => {
+        const s = makeManualSession(id);
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+      const firstSession = makeAttemptSession('sess-new');
+      const secondSession = makeAttemptSession('sess-new');
+      fakeMaker.createSession
+        .mockResolvedValueOnce(firstSession)
+        .mockResolvedValueOnce(secondSession);
+      h.canSwitchTaskAccount.mockResolvedValueOnce(true);
+      h.prepareUnhealthy
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      vi.mocked(sessionsMod.getSessionRowSnapshotStrict).mockResolvedValueOnce({
+        id: 'sess-new',
+        status: 'active',
+        providerId: 'openai-pool',
+      } as never);
+      const progressFrames: string[] = [];
+      const onTurnTerminal = vi.fn();
+      const runner = createMakerHookSessionRunner({ log });
+
+      const runPromise = runner.run(
+        baseReq({
+          prompt: '帮我查一下今天的日志',
+          onProgress: (text) => progressFrames.push(text),
+          onTurnTerminal,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      // 第一轮已经调用过工具并输出部分文本，然后上游返回容量过载终态 error。
+      const cb1 = h.eventCbs.get('sess-new')!;
+      cb1({ type: 'tool_use', data: { toolName: 'Bash', input: { command: 'ls' }, toolUseId: 't-1' } });
+      cb1({ type: 'text', data: { text: '已开始排查', isFinal: true } });
+      cb1({
+        type: 'error',
+        data: {
+          message: 'Selected model is at capacity. Please try a different model.',
+          reason: 'upstream-overload',
+          isTerminal: true,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      // 准备重试期间不能提前释放观察归属。
+      expect(onTurnTerminal).not.toHaveBeenCalled();
+
+      // 切号重试短延迟（1500ms）后进入第二轮。
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(h.prepareUnhealthy).toHaveBeenCalledTimes(2);
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
+      expect(sentMessages).toHaveLength(2);
+      // 已有产出：绝不重放原用户消息，改为发送隐藏续跑指令。
+      expect(String((sentMessages[1] as { content: unknown }).content)).toContain('[UI_ACTION_TRIGGER]');
+      expect(String((sentMessages[1] as { content: unknown }).content)).not.toContain('帮我查一下今天的日志');
+      expect(progressFrames.some((f) => f.includes('模型服务繁忙，正在自动重试（1/4）'))).toBe(true);
+
+      const cb2 = h.eventCbs.get('sess-new')!;
+      cb2({ type: 'text', data: { text: '排查完成：一切正常。', isFinal: true } });
+      cb2({ type: 'done', data: null });
+      const outcome = await runPromise;
+
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('排查完成：一切正常。');
+      expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+    } finally {
+      h.canSwitchTaskAccount.mockReset().mockResolvedValue(false);
+      vi.useRealTimers();
+    }
+  });
+
+  // 依据：真实事故任务 a27a0f86（Slack Hook 在 Antigravity 多账号池单号撞 Third-party quota reached，
+  // 未绑智能路由时原逻辑忽略 canSwitchTaskAccount 直接收口报错）。
+  // 覆盖缺口：验证非过载账号限额在同池存在健康兄弟账号时经 prepareUnhealthy 换号并以续跑指令完成任务。
+  // 最小失败输入与 tier：unit，acp-request-failed + Third-party quota reached + canSwitchTaskAccount=true。
+  it('switches to a sibling pool account on non-overload ACP third-party quota limit without Smart Routing', async () => {
+    const pluginProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    vi.useFakeTimers();
+    try {
+      h.readImDefaultSettings.mockReturnValue({
+        ...IM_DEFAULT_SETTINGS,
+        agentKind: 'acp',
+        agents: {
+          ...IM_DEFAULT_SETTINGS.agents,
+          acp: { providerId: pluginProvider, model: 'claude-opus-5-5', effort: 'high', agentDeviceId: null },
+        },
+      });
+      const sentMessages: unknown[] = [];
+      const makeAttemptAcpSession = (id: string) => {
+        const s = { ...makeManualSession(id), agentKind: 'acp' as const };
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+      fakeMaker.createSession
+        .mockResolvedValueOnce(makeAttemptAcpSession('sess-acp-quota'))
+        .mockResolvedValueOnce(makeAttemptAcpSession('sess-acp-quota'));
+      h.canSwitchTaskAccount.mockResolvedValueOnce(true);
+      h.prepareUnhealthy
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      vi.mocked(sessionsMod.getSessionRowSnapshotStrict).mockResolvedValueOnce({
+        id: 'sess-acp-quota',
+        status: 'active',
+        agentKind: 'acp',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        providerId: pluginProvider,
+        sdkSessionId: null,
+      } as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const runPromise = runner.run(baseReq({
+        sessionId: 'sess-acp-quota',
+        prompt: '来修一下这个',
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      const cb1 = h.eventCbs.get('sess-acp-quota')!;
+      cb1({ type: 'text', data: { text: '先排查一半', isFinal: true } });
+      cb1({
+        type: 'error',
+        data: {
+          message: 'ACP session/prompt failed (-32603): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.',
+          reason: 'acp-request-failed',
+          isTerminal: true,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1_600);
+
+      expect(h.acquirePendingAgentSwitchForDirectSend).toHaveBeenCalledWith(
+        'sess-acp-quota',
+        undefined,
+        undefined,
+        undefined,
+        { skipPrepareUnhealthySession: true },
+      );
+      expect(h.prepareUnhealthy).toHaveBeenCalledTimes(2);
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
+      expect(sentMessages).toHaveLength(2);
+      expect(String((sentMessages[1] as { content: unknown }).content)).toContain('[UI_ACTION_TRIGGER]');
+      expect(String((sentMessages[1] as { content: unknown }).content)).not.toContain('来修一下这个');
+
+      const cb2 = h.eventCbs.get('sess-acp-quota')!;
+      cb2({ type: 'text', data: { text: '切号后修复完成。', isFinal: true } });
+      cb2({ type: 'done', data: null });
+      const outcome = await runPromise;
+
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('切号后修复完成。');
+    } finally {
+      h.canSwitchTaskAccount.mockReset().mockResolvedValue(false);
+      vi.useRealTimers();
+    }
+  });
+
+  // 依据：P1-1 / P1-3 审查回归：非过载换号重试须跳过 direct-send 锁内无 retryOption 的重复 prepare，
+  // 在锁内仅调一次 prepareUnhealthySessionForSend(id, retryOption) 清掉旧 resumeSessionId 并携带去重 handoff；
+  // 若退避期间兄弟账号已不可用（prepareUnhealthy 返回 false），须直接终态报错，不再在已耗尽账号上重发。
+  // 最小失败输入与 tier：unit，isNew=false 续跑任务 + Third-party quota reached + prepareUnhealthy true/false。
+  it('clears stale resumeSessionId with deduped retryHandoff and aborts if account switch returns false', async () => {
+    const pluginProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const quotaError = {
+      message: 'ACP session/prompt failed (-32603): Third-party quota reached. Resets in 4h7m52s.',
+      reason: 'acp-request-failed',
+      isTerminal: true,
+    };
+    vi.useFakeTimers();
+    try {
+      const sentMessages: unknown[] = [];
+      const makeAttemptAcpSession = (id: string) => {
+        const s = { ...makeManualSession(id), agentKind: 'acp' as const };
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      // Case 1: resumed task (sdkSessionId='native-acc-1') switches to sibling account with deduped retryHandoff.
+      fakeMaker.getSessionMeta.mockResolvedValueOnce({
+        workDir: '/tmp/repo',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        fastMode: false,
+        sdkSessionId: 'native-acc-1',
+        agentKind: 'acp' as never,
+        providerId: pluginProvider,
+        permissionMode: 'default',
+        agentDeviceId: null,
+      } as never);
+      vi.mocked(sessionsMod.getSessionRowSnapshotStrict).mockResolvedValueOnce({
+        id: 'sess-acp-resumed',
+        status: 'active',
+        agentKind: 'acp',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        providerId: pluginProvider,
+        sdkSessionId: null,
+      } as never);
+      const createdOpts: Array<{ id?: string; resumeSessionId?: string }> = [];
+      fakeMaker.createSession
+        .mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string }) => {
+          createdOpts.push({ ...opts });
+          return makeAttemptAcpSession('sess-acp-resumed');
+        })
+        .mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string }) => {
+          createdOpts.push({ ...opts });
+          return makeAttemptAcpSession('sess-acp-resumed');
+        });
+      h.canSwitchTaskAccount.mockResolvedValueOnce(true);
+      h.prepareUnhealthy
+        .mockResolvedValueOnce(false)
+        .mockImplementationOnce(async (_id, retry) => {
+          retry?.onHandoff('FULL-WITH-DUP-PROMPT', 'STRIPPED-RETRY-HANDOFF');
+          return true;
+        });
+
+      const runner = createMakerHookSessionRunner({ log });
+      const run1 = runner.run(baseReq({
+        sessionId: 'sess-acp-resumed',
+        isNew: false,
+        prompt: '排查这个线上报错',
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      h.eventCbs.get('sess-acp-resumed')!({ type: 'error', data: quotaError });
+      await vi.advanceTimersByTimeAsync(1_600);
+
+      expect(h.acquirePendingAgentSwitchForDirectSend).toHaveBeenCalledWith(
+        'sess-acp-resumed',
+        undefined,
+        undefined,
+        undefined,
+        { skipPrepareUnhealthySession: true },
+      );
+      expect(createdOpts[0]?.resumeSessionId).toBe('native-acc-1');
+      expect(createdOpts[1]?.resumeSessionId).toBeUndefined();
+      expect(sentMessages).toHaveLength(2);
+      const secondWire = String((sentMessages[1] as { content: unknown }).content);
+      expect(secondWire).toContain('STRIPPED-RETRY-HANDOFF');
+      expect(secondWire).not.toContain('FULL-WITH-DUP-PROMPT');
+      expect(secondWire).toContain('排查这个线上报错');
+      h.eventCbs.get('sess-acp-resumed')!({ type: 'text', data: { text: '已切号恢复', isFinal: true } });
+      h.eventCbs.get('sess-acp-resumed')!({ type: 'done', data: null });
+      expect((await run1).status).toBe('ok');
+
+      // Case 2: sibling account disappears before retry prepareUnhealthy -> must NOT re-send on exhausted account.
+      sentMessages.length = 0;
+      fakeMaker.getSessionMeta.mockResolvedValueOnce({
+        workDir: '/tmp/repo',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        fastMode: false,
+        sdkSessionId: null,
+        agentKind: 'acp' as never,
+        providerId: pluginProvider,
+        permissionMode: 'default',
+        agentDeviceId: null,
+      } as never);
+      fakeMaker.createSession.mockResolvedValueOnce(makeAttemptAcpSession('sess-acp-gone'));
+      h.canSwitchTaskAccount.mockResolvedValueOnce(true);
+      h.prepareUnhealthy
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false);
+      const releaseSpy = vi.fn();
+      h.acquirePendingAgentSwitchForDirectSend.mockResolvedValueOnce(releaseSpy);
+
+      const run2 = runner.run(baseReq({
+        sessionId: 'sess-acp-gone',
+        isNew: false,
+        prompt: '不要重复发给耗尽账号',
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      h.eventCbs.get('sess-acp-gone')!({ type: 'error', data: quotaError });
+      await vi.advanceTimersByTimeAsync(1_600);
+      const outcome2 = await run2;
+
+      expect(outcome2.status).toBe('error');
+      expect(sentMessages).toHaveLength(1);
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      h.canSwitchTaskAccount.mockReset().mockResolvedValue(false);
+      h.acquirePendingAgentSwitchForDirectSend.mockReset().mockResolvedValue(() => {});
+      vi.useRealTimers();
+    }
+  });
+
+  it('零产出命中 upstream-overload 且可换号时切号重发原问题且不重复落可见用户消息', async () => {
+    setMainLocale('zh-CN');
+    vi.useFakeTimers();
+    try {
+      const sentMessages: unknown[] = [];
+      const makeAttemptSession = (id: string) => {
+        const s = makeManualSession(id);
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+      fakeMaker.createSession
+        .mockResolvedValueOnce(makeAttemptSession('sess-new'))
+        .mockResolvedValueOnce(makeAttemptSession('sess-new'));
+      h.canSwitchTaskAccount.mockResolvedValueOnce(true);
+      h.prepareUnhealthy
+        .mockResolvedValueOnce(false)
+        .mockImplementationOnce(async (_id, retry) => {
+          retry?.onHandoff('FULL-HANDOFF', 'HANDOFF-CONTEXT');
+          return true;
+        });
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      vi.mocked(sessionsMod.getSessionRowSnapshotStrict).mockResolvedValueOnce({
+        id: 'sess-new',
+        status: 'active',
+        providerId: 'openai-pool',
+      } as never);
+      const runner = createMakerHookSessionRunner({ log });
+
+      const runPromise = runner.run(baseReq({ prompt: '原始提问内容' }));
+      await vi.advanceTimersByTimeAsync(0);
+      h.eventCbs.get('sess-new')!({
+        type: 'error',
+        data: {
+          message: 'Selected model is at capacity. Please try a different model.',
+          reason: 'upstream-overload',
+          isTerminal: true,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1_600);
+
+      expect(sentMessages).toHaveLength(2);
+      // 零产出：重发原提问并注入交接上下文，且不重复写第二条可见 user 消息。
+      const secondWire = String((sentMessages[1] as { content: unknown }).content);
+      expect(secondWire).toContain('HANDOFF-CONTEXT');
+      expect(secondWire).toContain('原始提问内容');
+      expect(h.createMessage).toHaveBeenCalledTimes(1);
+
+      h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '切号成功回答', isFinal: true } });
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+      const outcome = await runPromise;
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('切号成功回答');
+    } finally {
+      h.canSwitchTaskAccount.mockReset().mockResolvedValue(false);
+      vi.useRealTimers();
+    }
+  });
+
+  it('零产出且底层已过载重试耗尽、同池又无可切换账号时直接以本地化错误收口', async () => {
+    setMainLocale('zh-CN');
+    fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
+      makeManualSession(opts.id ?? 'sess-x'),
+    );
+    h.canSwitchTaskAccount.mockResolvedValueOnce(false);
+    const onTurnTerminal = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+    const p = runner.run(baseReq({ onTurnTerminal }));
+    await new Promise((r) => setTimeout(r, 0));
+    const cb = h.eventCbs.get('sess-new')!;
+    cb({
+      type: 'error',
+      data: {
+        message: 'Selected model is at capacity. Please try a different model. (auto-retry 1/4)',
+        isTerminal: false,
+        willRetry: true,
+      },
+    });
+    cb({
+      type: 'error',
+      data: {
+        message: 'Selected model is at capacity. Please try a different model.',
+        reason: 'upstream-overload',
+        isTerminal: true,
+      },
+    });
+    const outcome = await p;
+    expect(outcome.status).toBe('error');
+    expect(outcome.errorMessage).toContain('模型服务繁忙');
+    expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('退避等待期间收到取消信号时立即中止，不等完退避窗口', async () => {
+    setMainLocale('zh-CN');
+    vi.useFakeTimers();
+    try {
+      fakeMaker.createSession.mockResolvedValueOnce(makeManualSession('sess-new'));
+      h.canSwitchTaskAccount.mockResolvedValueOnce(false);
+      let cancelled = false;
+      const cancelController = new AbortController();
+      const onTurnTerminal = vi.fn();
+      const runner = createMakerHookSessionRunner({ log });
+
+      const runPromise = runner.run(
+        baseReq({
+          isCancelRequested: () => cancelled,
+          cancelSignal: cancelController.signal,
+          onTurnTerminal,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      const cb = h.eventCbs.get('sess-new')!;
+      cb({ type: 'text', data: { text: '部分输出', isFinal: false } });
+      cb({
+        type: 'error',
+        data: {
+          message: 'Selected model is at capacity.',
+          reason: 'upstream-overload',
+          isTerminal: true,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      // 不推进退避计时器（原本至少 2250ms），触发取消信号应立即收口。
+      cancelled = true;
+      cancelController.abort();
+      const outcome = await runPromise;
+
+      expect(outcome.status).toBe('error');
+      expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+    } finally {
+      h.canSwitchTaskAccount.mockReset().mockResolvedValue(false);
+      vi.useRealTimers();
+    }
+  });
+
+  // Test value (unit): reproduces real Telegram Official Hook incident (3c17ebbf-105c-46bd-a94f-7c045074a512):
+  // single-account BYOK bound to Smart Routing hits zero-output upstream-overload after in-turn retries.
+  // Must switch immediately (0ms, even when interruptedTurnsResume=false), refresh full createOpts across
+  // engines (codex -> acp), run fallback BEFORE acquiring the send lock, and replay via anchorClientId handoff.
+  // #14864 (unit): exercise the channel terminal event and replay, including the original overload contract.
+  it.each([
+    ['overload', 'Selected model is at capacity. Please try a different model.'],
+    ['usage-limit', "You've hit your weekly limit · resets tomorrow"],
+  ] as const)('recovers after %s without duplicating the original input', async (cause, message) => {
+    setMainLocale('zh-CN');
+    const prevResolved = { ...h.resolvedConfig };
+    try {
+      h.interruptedTurnsResume.mockReturnValue(false);
+      const callOrder: string[] = [];
+      const sentMessages: unknown[] = [];
+      const createdOpts: Array<Record<string, unknown>> = [];
+      const makeAttemptSession = (id: string, agentKind: 'codex' | 'acp') => {
+        const s = makeManualSession(id);
+        Object.defineProperty(s, 'agentKind', { value: agentKind, configurable: true });
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+      const codexSession = makeAttemptSession('sess-new', 'codex');
+      const acpSession = makeAttemptSession('sess-new', 'acp');
+      fakeMaker.createSession
+        .mockImplementationOnce(async (opts: Record<string, unknown>) => {
+          createdOpts.push({ ...opts });
+          return codexSession;
+        })
+        .mockImplementationOnce(async (opts: Record<string, unknown>) => {
+          createdOpts.push({ ...opts });
+          return acpSession;
+        });
+      h.resolvedConfig.agentKind = 'codex' as never;
+      h.resolvedConfig.model = 'gpt-6.2-astra';
+      h.resolvedConfig.providerId = 'openai-codex-byok';
+      h.listProviders.mockResolvedValue([
+        connectedProvider('openai-codex-byok', [catalogModel('gpt-6.2-astra')], 'codex'),
+      ]);
+      h.canSwitchTaskAccount.mockResolvedValue(false);
+      h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+      h.tryChannelModelGroupOverloadFallback.mockImplementationOnce(async () => {
+        callOrder.push('fallback');
+        return {
+          outcome: 'switched',
+          sourceSwitch: { from: 'gpt-6.2-astra · OpenAI-Codex', to: 'claude-opus-5-5 · Claude' },
+        };
+      });
+      h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+        callOrder.push('send-lock');
+        return () => {};
+      });
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      vi.mocked(sessionsMod.getSessionRowSnapshotStrict).mockResolvedValueOnce({
+        status: 'active',
+        agentKind: 'acp',
+        model: 'claude-opus-5-5',
+        providerId: 'plugin-engine:claude-acp',
+        agentDeviceId: null,
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'bypassPermissions',
+        sdkSessionId: null,
+      } as never);
+      h.peekPendingHandoff
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce('REPLAY-HANDOFF-WITHOUT-USER-DUP');
+      const progressFrames: string[] = [];
+      const onTurnTerminal = vi.fn();
+      const runner = createMakerHookSessionRunner({ log });
+
+      const runPromise = runner.run(
+        baseReq({
+          prompt: '帮我查产品运营数据',
+          source: { im: 'telegram', userText: '帮我查产品运营数据' },
+          onProgress: (text) => progressFrames.push(text),
+          onTurnTerminal,
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(h.startSessionRuntimeFallbackTurn).toHaveBeenCalledTimes(1);
+      expect(h.startSessionRuntimeFallbackTurn).toHaveBeenCalledWith('sess-new');
+      const persistedUserClientId = (
+        (h.createMessage.mock.calls[0] as unknown[] | undefined)?.[1] as { clientId?: string } | undefined
+      )?.clientId;
+      expect(typeof persistedUserClientId).toBe('string');
+
+      const cb1 = h.eventCbs.get('sess-new')!;
+      // 底层单号过载自动重试（非终态）后仍失败（终态）。
+      if (cause === 'overload') {
+        cb1({
+          type: 'error',
+          data: {
+            message: 'Selected model is at capacity. Please try a different model. (auto-retry 1/4)',
+            isTerminal: false,
+            willRetry: true,
+          },
+        });
+      }
+      cb1({
+        type: 'error',
+        data: {
+          message,
+          ...(cause === 'overload' ? { reason: 'upstream-overload' } : { sdkError: 'rate_limit' }),
+          isTerminal: true,
+        },
+      });
+      // 等待异步换源 + 重派（0ms 无退避延迟）。
+      await vi.waitFor(() => expect(sentMessages).toHaveLength(2));
+
+      // 必须在获取重试 send 锁之前完成 fallback，避免 withSendToSessionLock 死锁。
+      expect(callOrder).toEqual(['fallback', 'send-lock']);
+      expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledWith(
+        'sess-new',
+        expect.objectContaining({
+          hasImages: false,
+          ...(cause === 'usage-limit' ? { fallbackReason: cause, accountUnavailable: true } : {}),
+          retryClientId: persistedUserClientId,
+        }),
+      );
+      expect(h.peekPendingHandoff).toHaveBeenLastCalledWith('sess-new', persistedUserClientId);
+      // 跨引擎（codex -> acp）完整刷新 createOpts 且不给 acp 写 built-in provider store。
+      expect(createdOpts[1]).toMatchObject({
+        agentKind: 'acp',
+        model: 'claude-opus-5-5',
+        providerId: 'plugin-engine:claude-acp',
+        resumeSessionId: undefined,
+      });
+      expect(createdOpts[1]).not.toHaveProperty('fastMode');
+      expect(h.hydrateSessionProvider).not.toHaveBeenCalled();
+      // 零产出重放原问题并带 replay handoff，且不写第二条用户气泡、不重调 startSessionRuntimeFallbackTurn。
+      const secondWire = String((sentMessages[1] as { content: unknown }).content);
+      expect(secondWire).toContain('REPLAY-HANDOFF-WITHOUT-USER-DUP');
+      expect(secondWire).toContain('帮我查产品运营数据');
+      expect(h.createMessage).toHaveBeenCalledTimes(1);
+      expect(h.startSessionRuntimeFallbackTurn).toHaveBeenCalledTimes(1);
+      expect(
+        progressFrames.some((f) =>
+          f.includes(cause === 'overload'
+            ? 'gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续'
+            : 'gpt-6.2-astra · OpenAI-Codex 已达到用量上限，已换到 claude-opus-5-5 · Claude 继续'),
+        ),
+      ).toBe(true);
+
+      const cb2 = h.eventCbs.get('sess-new')!;
+      cb2({ type: 'text', data: { text: '已用 Claude 完成查询。', isFinal: true } });
+      cb2({ type: 'done', data: null });
+      const outcome = await runPromise;
+
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('已用 Claude 完成查询。');
+      expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.assign(h.resolvedConfig, prevResolved);
+    }
+  });
+
+  it('中途已有产出且绑定智能路由时先同源重试 2 次，第 3 次过载自动换源并带 autoResumeInfo 续跑', async () => {
+    setMainLocale('zh-CN');
+    vi.useFakeTimers();
+    try {
+      const sentMessages: unknown[] = [];
+      const makeAttemptSession = (id: string) => {
+        const s = makeManualSession(id);
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+      fakeMaker.createSession
+        .mockResolvedValueOnce(makeAttemptSession('sess-new'))
+        .mockResolvedValueOnce(makeAttemptSession('sess-new'))
+        .mockResolvedValueOnce(makeAttemptSession('sess-new'))
+        .mockResolvedValueOnce(makeAttemptSession('sess-new'));
+      h.canSwitchTaskAccount.mockResolvedValue(false);
+      h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+      h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+        outcome: 'switched',
+        sourceSwitch: { from: 'gpt-6.2-astra · OpenAI-Codex', to: 'claude-opus-5-5 · Claude' },
+      });
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      vi.mocked(sessionsMod.getSessionRowSnapshotStrict).mockResolvedValueOnce({
+        status: 'active',
+        agentKind: 'cc',
+        model: 'claude-opus-5-5',
+        providerId: 'claude-byok',
+        agentDeviceId: null,
+        sdkSessionId: null,
+      } as never);
+      const progressFrames: string[] = [];
+      const runner = createMakerHookSessionRunner({ log });
+
+      const runPromise = runner.run(
+        baseReq({
+          prompt: '生成周报',
+          onProgress: (text) => progressFrames.push(text),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      // 首次输出部分内容后命中过载 → 同源第 1 次重试（1/2）。
+      h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '正在拉取周报数据', isFinal: false } });
+      h.eventCbs.get('sess-new')!({
+        type: 'error',
+        data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true },
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(sentMessages).toHaveLength(2);
+      expect(progressFrames.some((f) => f.includes('模型服务繁忙，正在自动重试（1/2）'))).toBe(true);
+
+      // 第 2 次失败 → 同源第 2 次重试（2/2）。
+      h.eventCbs.get('sess-new')!({
+        type: 'error',
+        data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true },
+      });
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(sentMessages).toHaveLength(3);
+      expect(progressFrames.some((f) => f.includes('模型服务繁忙，正在自动重试（2/2）'))).toBe(true);
+      expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+
+      // 第 3 次失败（同源 2 次已用尽）→ 立即 0ms 走智能路由换源。
+      h.eventCbs.get('sess-new')!({
+        type: 'error',
+        data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+      expect(sentMessages).toHaveLength(4);
+      expect(String((sentMessages[3] as { content: unknown }).content)).toContain('[UI_ACTION_TRIGGER]');
+      // 续跑消息的 agentMeta 写入 autoResumeInfo.agentSwitch（供桌面/移动端 SystemCard 展示）。
+      const lastCreateArg = (
+        (h.createMessage.mock.calls.at(-1) as unknown[] | undefined)?.[1] as
+          | { agentMeta?: { autoResume?: boolean; autoResumeInfo?: { agentSwitch?: unknown } } }
+          | undefined
+      );
+      expect(lastCreateArg?.agentMeta).toMatchObject({
+        autoResume: true,
+        autoResumeInfo: {
+          reason: 'upstream-overload',
+          agentSwitch: {
+            from: 'gpt-6.2-astra · OpenAI-Codex',
+            to: 'claude-opus-5-5 · Claude',
+            cause: 'overload',
+          },
+        },
+      });
+
+      h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '周报已整理完毕。', isFinal: true } });
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+      const outcome = await runPromise;
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('周报已整理完毕。');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('智能路由所有候选均耗尽（exhausted）时直接以本地化过载错误收口且不补发', async () => {
+    setMainLocale('zh-CN');
+    fakeMaker.createSession.mockResolvedValueOnce(makeManualSession('sess-new'));
+    h.canSwitchTaskAccount.mockResolvedValue(false);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({ outcome: 'exhausted' });
+    const onTurnTerminal = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+
+    const runPromise = runner.run(baseReq({ onTurnTerminal }));
+    await new Promise((r) => setTimeout(r, 0));
+    const cb = h.eventCbs.get('sess-new')!;
+    cb({
+      type: 'error',
+      data: {
+        message: 'Selected model is at capacity. (auto-retry 1/4)',
+        isTerminal: false,
+        willRetry: true,
+      },
+    });
+    cb({
+      type: 'error',
+      data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true },
+    });
+
+    const outcome = await runPromise;
+    expect(outcome.status).toBe('error');
+    expect(outcome.errorMessage).toContain('模型服务繁忙');
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+    expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('智能路由换源进行中收到取消信号时中止收口，不再派发新 attempt', async () => {
+    setMainLocale('zh-CN');
+    fakeMaker.createSession.mockResolvedValueOnce(makeManualSession('sess-new'));
+    h.canSwitchTaskAccount.mockResolvedValue(false);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    let cancelled = false;
+    let resolveFallback!: (r: { outcome: 'switched'; sourceSwitch: { from: string; to: string } }) => void;
+    h.tryChannelModelGroupOverloadFallback.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFallback = resolve;
+        }),
+    );
+    const onTurnTerminal = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+
+    const runPromise = runner.run(
+      baseReq({
+        isCancelRequested: () => cancelled,
+        onTurnTerminal,
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    const cb = h.eventCbs.get('sess-new')!;
+    cb({
+      type: 'error',
+      data: { message: 'Selected model is at capacity. (auto-retry 1/4)', isTerminal: false, willRetry: true },
+    });
+    cb({
+      type: 'error',
+      data: { message: 'Selected model is at capacity.', reason: 'upstream-overload', isTerminal: true },
+    });
+    await vi.waitFor(() => expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledTimes(1));
+
+    cancelled = true;
+    resolveFallback({
+      outcome: 'switched',
+      sourceSwitch: { from: 'a', to: 'b' },
+    });
+    const outcome = await runPromise;
+    expect(outcome.status).toBe('error');
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+    expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  // 依据：docs/product-rules/model-groups.md §4.1 & im-turn-flow.md。
+  // 覆盖缺口：#14668 仅覆盖官方 Hook 过载，429 额度耗尽未走智能路由跨引擎切源与 DB 重载。
+  // 最小失败输入：官方 Hook 命中 429 usageLimit 终态 error，由 claude-code 切到 codex 完成，及候选耗尽仅触发一次 onTurnTerminal。Tier: unit。
+  it('官方 Hook 命中非过载 429 额度耗尽时走智能路由切到新引擎完成任务', async () => {
+    setMainLocale('zh-CN');
+    const sentMessages: unknown[] = [];
+    const firstSession = makeManualSession('sess-new');
+    const secondSession = makeManualSession('sess-new');
+    firstSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    secondSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    fakeMaker.createSession
+      .mockResolvedValueOnce(firstSession)
+      .mockResolvedValueOnce(secondSession);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched',
+      sourceSwitch: { from: 'Claude Opus', to: 'GPT-5.4' },
+    });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai-fallback',
+      agentDeviceId: null,
+      effort: 'medium',
+      fastMode: false,
+      sdkSessionId: null,
+      workingDir: 'D:/repo/.xdt-worktrees/wt-1',
+    } as never);
+
+    const onTurnTerminal = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({ prompt: 'Hook 限额切源问题', onTurnTerminal }));
+    await new Promise((r) => setTimeout(r, 0));
+
+    h.eventCbs.get('sess-new')!({
+      type: 'error',
+      data: {
+        message: 'You have reached your usage limit',
+        errorStatus: 429,
+        usageLimit: true,
+        isTerminal: true,
+      },
+    });
+    await vi.waitFor(() => expect(fakeMaker.createSession).toHaveBeenCalledTimes(2));
+
+    expect(onTurnTerminal).not.toHaveBeenCalled();
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledWith(
+      'sess-new',
+      expect.objectContaining({
+        accountUnavailable: true,
+        fallbackReason: 'usage-limit',
+      }),
+    );
+    expect(fakeMaker.createSession.mock.calls[1][0]).toMatchObject({
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+    });
+    expect(sentMessages).toHaveLength(2);
+    expect(h.createMessage).toHaveBeenCalledTimes(1);
+
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '切到 Codex 完成回答', isFinal: true } });
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const outcome = await runPromise;
+
+    expect(outcome.status).toBe('ok');
+    expect(outcome.finalText).toContain('切到 Codex 完成回答');
+    expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it('官方 Hook 429 额度耗尽且智能路由候选耗尽时只触发一次 onTurnTerminal 并返回 error', async () => {
+    setMainLocale('zh-CN');
+    fakeMaker.createSession.mockResolvedValueOnce(makeManualSession('sess-new'));
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({ outcome: 'exhausted' });
+    const onTurnTerminal = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({ onTurnTerminal }));
+    await new Promise((r) => setTimeout(r, 0));
+
+    h.eventCbs.get('sess-new')!({
+      type: 'error',
+      data: {
+        message: 'You have reached your usage limit',
+        errorStatus: 429,
+        usageLimit: true,
+        isTerminal: true,
+      },
+    });
+    const outcome = await runPromise;
+
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledTimes(1);
+    expect(outcome.status).toBe('error');
+    expect(onTurnTerminal).toHaveBeenCalledTimes(1);
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+  });
+
+  // Basis: botCandidateRecovery.ts & model-groups.md (oversized-image pre-dispatch rejection diagnostic must not trigger futile Smart Routing switch; multi-hop startup rejections A->B->C must continue through the bounded loop).
+  // Coverage gap: previously sendHookTurn dropped diagnostic/upstreamStatus and retry sendHookTurn failed immediately instead of re-entering the recovery loop.
+  // Minimal failing input: (1) rejected diagnostic='acp-image-prompt-too-large'; (2) source A & B both reject pre-dispatch while C accepts. Tier: unit.
+  it('官方 Hook 首派超限图片诊断不误触发换源，且多跳首派被拒 A→B→C 继续切源直至成功', async () => {
+    setMainLocale('zh-CN');
+    const oversizedSession = makeManualSession('sess-new');
+    oversizedSession.send.mockResolvedValueOnce({
+      accepted: false,
+      reason: 'provider-rejected-before-dispatch',
+      diagnostic: 'acp-image-prompt-too-large: exceeds 5MB',
+    });
+    fakeMaker.createSession.mockResolvedValueOnce(oversizedSession);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    const runner = createMakerHookSessionRunner({ log });
+    const oversizedOutcome = await runner.run(baseReq({ prompt: '超大图测试' }));
+    expect(oversizedOutcome.status).toBe('error');
+    expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+
+    // Multi-hop startup rejection: A rejects -> switch B (also rejects) -> switch C (accepts & finishes).
+    const sessionA = makeManualSession('sess-new');
+    const sessionB = makeManualSession('sess-new');
+    const sessionC = makeManualSession('sess-new');
+    sessionA.send.mockResolvedValueOnce({
+      accepted: false,
+      reason: 'provider-rejected-before-dispatch',
+      diagnostic: 'You have reached your usage limit',
+      upstreamStatus: 429,
+    });
+    sessionB.send.mockResolvedValueOnce({
+      accepted: false,
+      reason: 'provider-rejected-before-dispatch',
+      upstreamStatus: 401,
+    });
+    sessionC.send.mockImplementationOnce(async (_msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    fakeMaker.createSession
+      .mockResolvedValueOnce(sessionA)
+      .mockResolvedValueOnce(sessionB)
+      .mockResolvedValueOnce(sessionC);
+    h.tryChannelModelGroupOverloadFallback
+      .mockResolvedValueOnce({ outcome: 'switched', sourceSwitch: { from: 'A', to: 'B' } })
+      .mockResolvedValueOnce({ outcome: 'switched', sourceSwitch: { from: 'B', to: 'C' } });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict)
+      .mockResolvedValueOnce({
+        status: 'active', agentKind: 'codex', model: 'model-b', providerId: 'src-b',
+        agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+      } as never)
+      .mockResolvedValueOnce({
+        status: 'active', agentKind: 'pi', model: 'model-c', providerId: 'src-c',
+        agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+      } as never);
+
+    const runPromise = runner.run(baseReq({ prompt: '多跳首派被拒测试' }));
+    await vi.waitFor(() => expect(sessionC.send).toHaveBeenCalledTimes(1));
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(4);
+    expect(h.tryChannelModelGroupOverloadFallback).toHaveBeenCalledTimes(2);
+    expect(h.tryChannelModelGroupOverloadFallback.mock.calls[0][1]).toMatchObject({
+      accountUnavailable: true,
+      fallbackReason: 'usage-limit',
+    });
+    expect(h.tryChannelModelGroupOverloadFallback.mock.calls[1][1]).toMatchObject({
+      accountUnavailable: true,
+      fallbackReason: 'auth',
+    });
+
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '来源 C 接管成功', isFinal: true } });
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const multiHopOutcome = await runPromise;
+    expect(multiHopOutcome.status).toBe('ok');
+    expect(multiHopOutcome.finalText).toContain('来源 C 接管成功');
+  });
+
+  // Basis: interruptedTurnAutoResume.ts & model-groups.md (accepted continuation-only terminal failure such as acp-agent-exited with zero visible output must force CONTINUE_AFTER_ERROR_PROMPT on retry, never replay original prompt).
+  // Coverage gap: previously Hook retry only checked hadAnyOutput, so zero-output acp-agent-exited replayed original sendContent.
+  // Minimal failing input: Hook turn accepted, zero text emitted, error reason='acp-agent-exited'. Tier: unit.
+  it('官方 Hook 零产出命中 acp-agent-exited 等已受理中断时强制发送续跑指令而不重放原文', async () => {
+    setMainLocale('zh-CN');
+    const sentMessages: unknown[] = [];
+    const firstSession = makeManualSession('sess-new');
+    const secondSession = makeManualSession('sess-new');
+    firstSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    secondSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    fakeMaker.createSession
+      .mockResolvedValueOnce(firstSession)
+      .mockResolvedValueOnce(secondSession);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched',
+      sourceSwitch: { from: 'ACP A', to: 'Codex B' },
+    });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active', agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai-b',
+      agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+    } as never);
+
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({ prompt: 'Hook 不可逆操作原文' }));
+    await vi.waitFor(() => expect(firstSession.send).toHaveBeenCalledTimes(1));
+
+    h.eventCbs.get('sess-new')!({
+      type: 'error',
+      data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+    });
+    await vi.waitFor(() => expect(secondSession.send).toHaveBeenCalledTimes(1));
+
+    expect(h.tryChannelModelGroupOverloadFallback.mock.calls[0]?.[1]).not.toHaveProperty('retryClientId');
+    expect(String((sentMessages[1] as { content: unknown }).content)).not.toContain('Hook 不可逆操作原文');
+
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: 'Hook 续跑完成', isFinal: true } });
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const outcome = await runPromise;
+    expect(outcome.status).toBe('ok');
+    expect(outcome.finalText).toContain('Hook 续跑完成');
   });
 
   it.each([
@@ -2915,6 +4416,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     ['output-limit', '![shot](xdt-image:///C:/Users/task/shot.png)'],
     ['turn-failed', 'partial answer'],
   ])('official Telegram failure preserves only output-limit text (%s, %s)', async (reason, text) => {
+    setMainLocale('zh-CN');
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
       makeManualSession(opts.id ?? 'sess-x'),
     );
@@ -2929,16 +4431,37 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     h.eventCbs.get('sess-new')?.({ type: 'done', data: { result: 'late result' } });
     const outcome = await pending;
     expect(outcome.status).toBe('error');
+    expect(outcome.errorReason).toBe(reason);
     if (text.startsWith('![')) {
       expect(outcome.finalText).toContain('🖼️ _shot_');
       expect(outcome.finalText).not.toContain('shot.png');
     } else expect(outcome.finalText).toBe(reason === 'output-limit' ? text : '');
     expect(outcome.errorMessage).toBe(reason === 'output-limit'
-      ? '模型已达到输出长度上限，本轮回复可能不完整。可以直接发送下一条消息继续。'
+      ? '模型已达到输出长度上限，本轮回复可能不完整。可以发送新消息继续；若反复触发，请降低推理强度或先压缩对话记录。'
       : 'provider failure');
   });
 
+  it('official Telegram carries reasoning exhaustion details into its terminal notice', async () => {
+    setMainLocale('zh-CN');
+    fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) => makeManualSession(opts.id ?? 'sess-x'));
+    const runner = createMakerHookSessionRunner({ log });
+    const pending = runner.run(baseReq({ source: { im: 'telegram', userText: 'hello' } }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    h.eventCbs.get('sess-new')!({ type: 'error', source: 'pi', data: {
+      reason: 'output-limit', message: 'limit', isTerminal: true,
+      outputLimit: { outputTokens: 131072, reasoningTokens: 131064 },
+    } });
+    const outcome = await pending;
+    expect(outcome.status).toBe('error');
+    expect(outcome.errorReason).toBe('output-limit');
+    expect(outcome.errorMessage).toContain('131064');
+    expect(outcome.errorMessage).toContain('131072');
+    expect(outcome.errorMessage).toContain('降低推理强度');
+    expect(outcome.errorMessage).not.toContain('可以发送新消息继续');
+  });
+
   it('工具循环终态在官方 bot 也走共享安全文案, 不透出内部分类', async () => {
+    setMainLocale('zh-CN');
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
       makeManualSession(opts.id ?? 'sess-x'),
     );
@@ -2963,6 +4486,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
   });
 
   it('额度类终态错误: 写清供应商与原因, 处理方式指向官方 bot 的设置', async () => {
+    setMainLocale('zh-CN');
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
       makeManualSession(opts.id ?? 'sess-x'),
     );
@@ -2979,7 +4503,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     });
     const outcome = await p;
     expect(outcome.status).toBe('error');
-    expect(outcome.errorMessage).toContain('⚠️ 供应商额度不足：「OpenAI」已达到工作区所有者设置的花费上限');
+    expect(outcome.errorMessage).toContain('⚠️ 已达供应商限额：「OpenAI」已达到工作区所有者设置的花费上限');
     expect(outcome.errorMessage).toContain('Telegram 官方 bot');
     expect(outcome.errorMessage).toContain('GPT-6 Astra');
     expect(outcome.errorMessage).toContain('测试任务（sess-new）');
@@ -3008,6 +4532,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     return {
       ...makePermissionModeFake(),
       id,
+      getStatus: () => 'active' as const,
       workDir: 'D:/repo',
       onEvent(
         cb: (ev: {
@@ -3028,8 +4553,9 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
           h.statusCbs.delete(id);
         };
       },
-      setInteractionListener(listener: (req: unknown) => Promise<unknown>) {
-        h.interactionListeners.set(id, listener);
+      setInteractionListener(listener: ((req: unknown) => Promise<unknown>) | import('@cindy/maker-core').InteractionResolver | null) {
+        if (listener) h.interactionListeners.set(id, req => listener(req as import('@cindy/maker-core').InteractionRequest));
+        else h.interactionListeners.delete(id);
       },
       send: vi.fn(
         async (
@@ -3047,7 +4573,137 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     };
   }
 
+  // R3: a question can still be answered after turn.end. Verify the actual Session follow-up
+  // and official outbound frame, rather than just the card's answered state (unit).
+  it.each(['feishu', 'desktop'] as const)('returns only the late answer submitted on Feishu (%s)', async surface => {
+    const endFirst = Promise.withResolvers<void>();
+    const endAnswer = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    let running = false;
+    let ask!: import('@cindy/maker-core').InteractionResolver;
+    const handle = {
+      id: 'runtime', agentKind: 'codex', model: 'm',
+      send: vi.fn(async () => { running = true; }),
+      close: async () => { closed.resolve(); }, isTurnRunning: () => running,
+      setInteractionResolver(resolve: typeof ask) { ask = resolve; },
+      async *events() {
+        await endFirst.promise;
+        running = false;
+        yield { type: 'done', data: {} } as AgentEvent;
+        await endAnswer.promise;
+        yield { type: 'text', data: { text: 'follow-up', isFinal: true } } as AgentEvent;
+        running = false;
+        yield { type: 'done', data: {} } as AgentEvent;
+        await closed.promise;
+      },
+    };
+    const logger = { ...log, debug() {}, trace() {}, error() {}, fatal() {}, child() { return this; } };
+    const session = new Session({ id: 'sess-new', agentKind: 'codex', workDir: 'D:/repo',
+      handle: handle as unknown as AgentSessionHandle, logger, turnStallMs: 0,
+      capabilities: { sameTurnSteer: { supported: true } } as Capabilities });
+    fakeMaker.createSession.mockResolvedValueOnce(session as never);
+    fakeMaker.getSession.mockReturnValue(session);
+    const answer = Promise.withResolvers<import('@cindy/maker-core').InteractionDecision>();
+    installDesktopInteractionHandler(session, () => answer.promise, undefined, (_id, decision) => answer.resolve({ ...decision }));
+    let click!: (button: string, text?: string) => Promise<boolean>;
+    const publisher = createHookQuestionPublisher({ requestId: 'turn', sequential: true,
+      send: () => true, register: (_id, callback) => { click = callback; return () => {}; } });
+    const sender = createCardReplySender();
+    const emitted: string[] = [];
+    const sendQuestionReply = (text: string, key: string) => sender.send({ route: {
+      channel: 'official', conversation: 'feishu:topic:app:chat:root:user:g0', group: true,
+      scopeId: 'app', bindingId: 'binding', respondent: 'user', companion: null,
+    } }, text, key, frame => {
+      if (frame.type !== 'tool.request' || !frame.payload.args) throw new Error('Expected an outbound frame');
+      expect(frame.payload.args).toMatchObject({ bindingId: 'binding', chatId: 'chat', threadId: 'root' });
+      emitted.push(String(frame.payload.args.text));
+      sender.result({ replyTo: frame.payload.requestId, ok: true });
+      return true;
+    });
+    try {
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: 'D:/repo',
+        source: { im: 'feishu' }, onQuestion: publisher.open, sendQuestionReply }));
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledOnce());
+      void ask({ kind: 'ask_user_question', delivery: 'async', requestId: 'question',
+        questions: [{ question: 'Pick?', options: [{ label: 'A' }] }] });
+      await vi.waitFor(() => expect(click).toBeTypeOf('function'));
+      endFirst.resolve();
+      await run;
+      await publisher.drain();
+      if (surface === 'feishu') {
+        await click('question:reply', 'A');
+      } else {
+        answer.resolve({ kind: 'ask_user_question', answers: { 'Pick?': 'A' } });
+      }
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(2));
+      const finished = Promise.withResolvers<void>();
+      session.onEvent(ev => { if (ev.type === 'done') finished.resolve(); });
+      endAnswer.resolve();
+      await finished.promise;
+      await Promise.resolve();
+      expect(emitted).toEqual(surface === 'feishu' ? ['follow-up'] : []);
+      expect(await click('question:reply', 'A')).toBe(false);
+    } finally {
+      endFirst.resolve(); endAnswer.resolve(); closed.resolve();
+      await session.close();
+    }
+  });
+
+  // Unit: a bound automation has no incoming dispatch. Accept only the receipt for its own card.
+  it.each([true, false])('matches the bound create receipt to the original operation (matching=%s)', async matching => {
+    const sender = createCardReplySender();
+    const args = { op: 'create' as const, revision: 1, expiresAt: 1000, operationId: 'op', cardId: 'card',
+      requestId: 'bound:52da1e2f-fbf1-490e-a2f6-9d104d826faa', card: { title: 'scheduled' } };
+    const route = { channel: 'official' as const, conversation: 'feishu:topic:app:chat:root:user:g0',
+      group: true, scopeId: 'app', bindingId: 'binding', respondent: 'user', companion: null };
+    const sent = sender.createBound(route, args, frame => {
+      if (frame.type !== 'tool.request') throw new Error('Expected a gateway tool request');
+      expect(frame.payload.tool).toBe('feishu.create_bound_card');
+      expect(frame.payload.args).toMatchObject({ bindingId: 'binding', externalKey: route.conversation, requestId: args.requestId });
+      sender.result({ replyTo: frame.payload.requestId, ok: true, result: {
+        requestId: args.requestId, operationId: args.operationId, revision: 1,
+        cardId: matching ? args.cardId : 'other', ok: true,
+      } });
+      return true;
+    });
+    if (matching) await expect(sent).resolves.toBeUndefined();
+    else await expect(sent).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
+  });
+
+  // Unit regression: native async questions must reach Telegram outside its turn-scoped card carrier.
+  it.each(['async', 'blocking'] as const)('routes %s Telegram questions through the shared App answer gate', async mode => {
+    vi.useFakeTimers();
+    try {
+      const session = makeInteractiveSession('sess-new');
+      let answer!: (decision: import('@cindy/maker-core').InteractionDecision) => void;
+      installDesktopInteractionHandler(session, () => new Promise(resolve => { answer = resolve; }), undefined, (_id, decision) => answer(decision));
+      fakeMaker.createSession.mockResolvedValueOnce(session);
+      const onQuestion = vi.fn(async (_question: InteractionRequest, _controls: import('../../maker-ipc/interactionRouter').QuestionControls) => undefined);
+      const onInteraction = vi.fn();
+      const onInteractionCancel = vi.fn();
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({
+        source: { im: 'telegram', userText: 'Choose a format' },
+        onQuestion, onInteraction, onInteractionCancel,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = h.interactionListeners.get('sess-new')!({
+        kind: 'ask_user_question', requestId: 'async-hook', ...(mode === 'async' ? { delivery: 'async' as const } : {}),
+        questions: [{ question: 'Any constraints?' }],
+      });
+      expect(onQuestion).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'async-hook' }),
+        expect.objectContaining({ answer: expect.any(Function), settled: expect.any(Promise) }));
+      expect(onInteraction).not.toHaveBeenCalled();
+      if (mode === 'async') { h.eventCbs.get('sess-new')!({ type: 'done', data: null }); await run; }
+      expect(onInteractionCancel).not.toHaveBeenCalled();
+      const controls = onQuestion.mock.calls[0][1];
+      controls.answer({ kind: 'ask_user_question', answers: { 'Any constraints?': 'Keep it short' } });
+      await expect(pending).resolves.toMatchObject({ answers: { 'Any constraints?': 'Keep it short' } });
+      if (mode === 'blocking') { h.eventCbs.get('sess-new')!({ type: 'done', data: null }); await run; }
+    } finally { vi.useRealTimers(); }
+  });
+
   it('等授权期间过程区挂一行状态, 决策回流后摘掉', async () => {
+    setMainLocale('zh-CN');
     vi.useFakeTimers();
     try {
       fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
@@ -3101,6 +4757,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
   });
 
   it('过程区状态行按交互类型分: 授权/问答/计划审阅各自措辞', async () => {
+    setMainLocale('zh-CN');
     vi.useFakeTimers();
     try {
       for (const [request, expected] of [
@@ -3148,6 +4805,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
   });
 
   it('待决交互期间的正常进展事件不得抹掉等待提示', async () => {
+    setMainLocale('zh-CN');
     vi.useFakeTimers();
     try {
       fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
@@ -3214,6 +4872,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
   });
 
   it('并发交互: 其中一个收口不摘掉状态行, 最后一个结束才摘', async () => {
+    setMainLocale('zh-CN');
     vi.useFakeTimers();
     try {
       fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
@@ -3417,6 +5076,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
   });
 
   it('permission 未决时 turn 收口: 按默认拒绝收口并发 cancel', async () => {
+    setMainLocale('zh-CN');
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
       makeInteractiveSession(opts.id ?? 'sess-x'),
     );
@@ -3451,6 +5111,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
   });
 
   it('turn 收口时未决交互按默认自决并发 cancel(改写 server 卡片)', async () => {
+    setMainLocale('zh-CN');
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
       makeInteractiveSession(opts.id ?? 'sess-x'),
     );
@@ -3477,7 +5138,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     const outcome = await p;
     expect(outcome.status).toBe('ok');
     await expect(decisionPromise).resolves.toEqual({ kind: 'ask_user_question', answers: {} });
-    expect(cancels).toEqual([{ interactionId: 'int-z', reason: '任务已结束, 此交互已失效' }]);
+    expect(cancels).toEqual([{ interactionId: 'int-z', reason: '任务已结束，此交互已失效' }]);
   });
 });
 
@@ -3622,6 +5283,52 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
     expect(h.createSessionRow).not.toHaveBeenCalled();
   });
 
+  it('narrows unsupported local permissionMode and rejects unsupported remote permissionMode when routed via modelGroup', async () => {
+    h.isWorkspacePrefsMigrated.mockReturnValue(false);
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      modelGroup: 'coding',
+    });
+    const bridge = {
+      resolve: vi.fn(),
+      prepare: vi.fn(),
+      attach: vi.fn(),
+      dispatched: vi.fn(),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      // Local engine switch: Codex only supports ['ask', 'bypassPermissions']; explicit 'acceptEdits' must narrow to 'ask'.
+      bridge.prepare.mockResolvedValueOnce({
+        token: 'tok-local',
+        route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5' },
+      });
+      const localOutcome = await createMakerHookSessionRunner({ log }).run(baseReq({
+        workspaceAlias: 'chat', source: { im: 'slack' }, permissionMode: 'acceptEdits',
+      }));
+      expect(localOutcome.status).toBe('ok');
+      expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'codex',
+        permissionMode: 'ask',
+      }));
+
+      // Remote engine switch: unsupported explicit 'acceptEdits' must reject without falling back or widening.
+      fakeMaker.createSession.mockClear();
+      h.createSessionRow.mockClear();
+      h.readRemotePermissionModes.mockResolvedValueOnce(['ask', 'bypassPermissions']);
+      bridge.prepare.mockResolvedValueOnce({
+        token: 'tok-remote',
+        route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', agentDeviceId: 'share:owner' },
+      });
+      await expect(createMakerHookSessionRunner({ log }).run(baseReq({
+        workspaceAlias: 'chat', source: { im: 'slack' }, permissionMode: 'acceptEdits',
+      }))).rejects.toThrow('Selected permission mode is unavailable');
+      expect(fakeMaker.createSession).not.toHaveBeenCalled();
+      expect(h.createSessionRow).not.toHaveBeenCalled();
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
+  });
+
   it('restores the shared execution location from a cold task', async () => {
     fakeMaker.getSessionMeta.mockResolvedValueOnce({
       workDir: 'D:/repo', model: 'test-model', sdkSessionId: 'sdk-1',
@@ -3727,7 +5434,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
       const outcome = await runner.run(xChatReq());
 
       expect(outcome.status).toBe('ok');
-      expect(h.getWorkspaceProviderSource).toHaveBeenCalledWith('x', null, 'chat');
+      expect(h.getWorkspaceProviderSource).toHaveBeenCalledWith('shared', null, 'chat');
       expect(fakeMaker.createSession).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'test-model', providerId: 'xd' }),
       );
@@ -3753,6 +5460,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
     });
 
     it('目录显式选了模型时, 来源不匹配仍拒绝并给出重新选模型指引', async () => {
+      setMainLocale('zh-CN');
       h.getWorkspaceProviderSource.mockReturnValue('openai');
       h.getWorkspacePref.mockReturnValue({ ...inheritedPref, agentKind: 'claude-code', model: 'test-model' });
       h.listProviders.mockResolvedValueOnce(providersWithOpenAi());
@@ -3804,7 +5512,29 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
     );
 
     expect(outcome.status).toBe('ok');
-    expect(h.readImDefaultSettings).toHaveBeenCalledWith(undefined);
+    expect(h.readImDefaultSettings).toHaveBeenCalledWith();
+  });
+
+  // 规则(2026-11-13 用户裁决): 所有官方机器人共用一套配置, 没单独配置过的项目在哪个官方机器人里
+  // 都按同一份默认跑。官方 Slack 以前另读一份自己的默认(早已没有设置入口), 现在与其它三个一致。
+  // 最小失败输入: 一条来自 Slack 的新任务。tier: unit。
+  it('官方 Slack 新任务读的也是 global 默认设置, 不再另读 slack 那一份', async () => {
+    h.useActualDefaults = true;
+    h.readImDefaultSettings.mockReturnValue({
+      agentKind: 'claude-code',
+      agents: {
+        'claude-code': { providerId: null, model: 'test-model', effort: 'high' },
+        codex: { providerId: null, model: 'gpt-5.6', effort: 'high' },
+      },
+    });
+    h.listProviders.mockResolvedValueOnce([connectedProvider('xd', [catalogModel('test-model')])]);
+    const outcome = await createMakerHookSessionRunner({ log }).run(
+      baseReq({ source: { im: 'slack', userText: 'hello' } }),
+    );
+
+    expect(outcome.status).toBe('ok');
+    expect(h.readImDefaultSettings).toHaveBeenCalledWith();
+    expect(h.readImDefaultSettings).not.toHaveBeenCalledWith('slack');
   });
 
   it('新建: 当前无任何已连接来源时保持无 providerId(no-break)', async () => {
@@ -3819,7 +5549,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
   });
 
   it('复用/接管: sessions.provider_id 权威 -> 传 createSession + hydrate(不显式 set、不重复落库)', async () => {
-    const { getSessionRowSnapshot } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
       status: 'active',
       title: null,
@@ -3846,7 +5576,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
   });
 
   it('复用/接管: 旧会话 provider_id=NULL 时不传 providerId、hydrate(null)、不落库(no-break)', async () => {
-    const { getSessionRowSnapshot } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
       status: 'active',
       title: null,
@@ -3985,6 +5715,80 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
       expect(materialize).toHaveBeenCalledOnce();
       expect(materialize.mock.calls[0][1]).toContain('我先检查。');
     } finally { snapshot.mockRestore(); legacy.mockRestore(); read.mockRestore(); }
+  });
+
+  // 实踩(2026-11-17 官方飞书): 回复里按工作目录写相对路径 `![加载态](evidence/loading-68.png)`, 图片没发出,
+  // 引用原样进了飞书卡片被平台拒绝, 答案没送达。入口: watchContinuation 收口(与 run 共用 collectOutboundForFinalText);
+  // 可观察结果: turn.end 的正文与附件。既有用例只有绝对路径; 相对路径此前不导入(unit, 导入与读盘照旧注入)。
+  it('imports an image referenced relative to the working directory', async () => {
+    const workDir = process.cwd();
+    const relative = 'resources/app-icons/cat.png'; // 仓库里真实存在的图片: 相对路径要落到真文件才算数
+    const absolute = path.resolve(workDir, relative);
+    const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const importImage = vi.fn(async (source: string) => {
+      expect(source).toBe(absolute);
+      return url;
+    });
+    const materialize = (_id: string, text: string) => materializeTaskImageMarkdown(text, { importImage });
+    const snapshot = vi.spyOn(taskImages, 'materializeTaskImageTextResult').mockImplementation(materialize);
+    const read = vi.spyOn(fs, 'readFile').mockImplementation(async () => Buffer.from('cat bytes'));
+    try {
+      fakeMaker.getSession.mockReturnValueOnce({ ...makeManualSession('sess-live'), workDir });
+      const onEnd = vi.fn();
+      createMakerHookSessionRunner({ log }).watchContinuation!(watchReq({ onEnd }).req as never);
+      const emit = h.eventCbs.get('sess-live')!;
+      emit({ type: 'text', data: { text: `结果：![加载态](${relative})`, isFinal: true } });
+      emit({ type: 'done', data: null });
+      await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
+      const outcome = onEnd.mock.calls[0]![0];
+      expect(importImage).toHaveBeenCalledExactlyOnceWith(absolute);
+      expect(outcome.finalText).toBe('结果：🖼️ _加载态_');
+      expect(outcome.attachments).toHaveLength(1);
+      expect(outcome.attachments[0].dataBase64).toBe(Buffer.from('cat bytes').toString('base64'));
+    } finally { snapshot.mockRestore(); read.mockRestore(); }
+  });
+
+  // 评审 #11136: 回复里引用的本机图片超过导入上限(20 MiB)时不入库, 也走不到压缩, 提示里只有图片名。
+  // 入口: watchContinuation 收口; 可观察结果: 正文末尾的提示写明上限。既有用例只覆盖「文件被删」(unit)。
+  // #11607 review: importer rejection must not trigger a second network
+  // access from the official hook's size diagnostic (unit, real finalization).
+  it('does not stat a rejected hostless network image while finalizing the reply', async () => {
+    const source = 'xdt-image:////attacker/share/100%.png';
+    const snapshot = vi.spyOn(taskImages, 'materializeTaskImageTextResult').mockImplementation(async (_id, text) =>
+      ({ text, replacements: new Map<string, string>(), failures: [source] }));
+    const stat = vi.spyOn(fs, 'stat').mockRejectedValue(new Error('NETWORK_ACCESS_FORBIDDEN'));
+    try {
+      fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
+      const onEnd = vi.fn();
+      createMakerHookSessionRunner({ log }).watchContinuation!(watchReq({ onEnd }).req as never);
+      const emit = h.eventCbs.get('sess-live')!;
+      emit({ type: 'text', data: { text: `Result: ![network](<${source}>)`, isFinal: true } });
+      emit({ type: 'done', data: null });
+      await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
+      expect(stat.mock.calls.filter(([file]) => String(file).includes('attacker'))).toEqual([]);
+      expect(onEnd.mock.calls[0]![0].attachments ?? []).toEqual([]);
+    } finally { snapshot.mockRestore(); stat.mockRestore(); }
+  });
+
+  it('says why a local image over the import limit was not sent', async () => {
+    const source = '/private/task/huge.png';
+    const materialize = vi.fn(async (_id: string, text: string) =>
+      ({ text, replacements: new Map<string, string>(), failures: [source] }));
+    const snapshot = vi.spyOn(taskImages, 'materializeTaskImageTextResult').mockImplementation(materialize);
+    const stat = vi.spyOn(fs, 'stat').mockImplementation(async () => ({ size: 21 * 1024 * 1024 }) as never);
+    try {
+      fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
+      const onEnd = vi.fn();
+      createMakerHookSessionRunner({ log }).watchContinuation!(watchReq({ onEnd }).req as never);
+      const emit = h.eventCbs.get('sess-live')!;
+      emit({ type: 'text', data: { text: `结果：![大图](${source})`, isFinal: true } });
+      emit({ type: 'done', data: null });
+      await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
+      const outcome = onEnd.mock.calls[0]![0];
+      expect(outcome.attachments ?? []).toEqual([]);
+      expect(outcome.finalText).toMatch(/大图.*20\s?M[Bo]/);
+      expect(outcome.finalText).not.toContain(source);
+    } finally { snapshot.mockRestore(); stat.mockRestore(); }
   });
 
   it.each(['run', 'continuation'].flatMap((entry) =>
@@ -4298,6 +6102,7 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
     ['output-limit', '![shot](/private/task/shot.png)'],
     ['output-limit', '![shot](xdt-image:///C:/Users/task/shot.png)'],
   ])('continuation failure retains output-limit body only (%s, %s)', async (reason, text) => {
+    setMainLocale('zh-CN');
     fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
     const runner = createMakerHookSessionRunner({ log });
     const { req, ends } = watchReq({ source: { im: 'telegram' } });
@@ -4315,7 +6120,7 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
       expect(ends[0]?.finalText).not.toContain('shot.png');
     } else expect(ends[0]?.finalText).toBe(reason === 'output-limit' ? text : '');
     expect(ends[0]?.errorMessage).toBe(reason === 'output-limit'
-      ? '模型已达到输出长度上限，本轮回复可能不完整。可以直接发送下一条消息继续。'
+      ? '模型已达到输出长度上限，本轮回复可能不完整。可以发送新消息继续；若反复触发，请降低推理强度或先压缩对话记录。'
       : 'provider failure');
   });
 
@@ -4519,5 +6324,631 @@ describe('hook turn change-set anchor', () => {
     expect(h.calls.indexOf('createMessage')).toBeLessThan(
       h.calls.indexOf(`beginChangeSet:sess-new:${message.clientId}`),
     );
+  });
+});
+
+describe('official hook plugin engine (acp) sessions', () => {
+  // 回归：官方 hook(X/飞书/Slack/Discord/Telegram)会话切到插件引擎(acp)或默认配置为 acp 时，
+  // 此前会在 session-runner 抛出 PluginEngineUnsupportedError。现须支持冷恢复复用与新建 acp 会话。
+  // 最小失败输入与 tier：unit，冷恢复 agentKind='acp' 会话与默认配置 agentKind='acp' 新建会话。
+  it('cold-resumes an existing plugin engine (acp) hook session and anchors change-set capture to the accepted message', async () => {
+    const pluginProvider = 'acp-plugin:_ns__local__agy-acp:agy';
+    fakeMaker.getSession.mockReturnValueOnce(undefined);
+    fakeMaker.getSessionMeta.mockResolvedValueOnce({
+      workDir: 'D:/repo',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      fastMode: false,
+      sdkSessionId: 'sdk-acp-1',
+      agentKind: 'acp' as never,
+      permissionMode: 'bypassPermissions',
+      agentDeviceId: 'mini',
+    });
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+      providerId: pluginProvider,
+      agentDeviceId: 'mini',
+    } as never);
+    fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) => ({
+      ...makeFakeSession(opts.id ?? 'sess-acp'),
+      agentKind: 'acp',
+    }));
+
+    const runner = createMakerHookSessionRunner({ log });
+    const outcome = await runner.run(baseReq({ sessionId: 'sess-acp', isNew: false }));
+
+    expect(outcome.status).toBe('ok');
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'sess-acp',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: pluginProvider,
+        agentDeviceId: 'mini',
+        resumeSessionId: 'sdk-acp-1',
+      }),
+    );
+    // #13294 enables ACP capture too: it must use this accepted turn's durable anchor.
+    const [, message] = h.createMessage.mock.calls[0] as unknown as [string, { clientId: string }];
+    expect(h.beginTurnChangeSetAtDispatch).toHaveBeenCalledTimes(1);
+    expect(h.beginTurnChangeSetAtDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'sess-acp', agentKind: 'acp' }),
+      message.clientId,
+    );
+  });
+
+  it('creates a new hook session directly on a plugin engine when IM default is acp', async () => {
+    const pluginProvider = 'acp-plugin:_ns__local__agy-acp:agy';
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind: 'acp',
+      agents: {
+        ...IM_DEFAULT_SETTINGS.agents,
+        acp: {
+          providerId: pluginProvider,
+          model: 'gemini-4-neon',
+          effort: 'high',
+          agentDeviceId: 'mini',
+        },
+      },
+    });
+    fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) => ({
+      ...makeFakeSession(opts.id ?? 'sess-acp-new'),
+      agentKind: 'acp',
+    }));
+
+    const runner = createMakerHookSessionRunner({ log });
+    const outcome = await runner.run(baseReq({}));
+
+    expect(outcome.status).toBe('ok');
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: pluginProvider,
+        agentDeviceId: 'mini',
+      }),
+    );
+    // #13294 enables ACP capture too: it must use this accepted turn's durable anchor.
+    const [, message] = h.createMessage.mock.calls[0] as unknown as [string, { clientId: string }];
+    expect(h.beginTurnChangeSetAtDispatch).toHaveBeenCalledTimes(1);
+    expect(h.beginTurnChangeSetAtDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'sess-new', agentKind: 'acp' }),
+      message.clientId,
+    );
+
+    // createOnly (/new) 路径同样把 acp 与 agentDeviceId 落库
+    const createOnlyOutcome = await runner.run(baseReq({ sessionId: 'sess-acp-create-only', createOnly: true }));
+    expect(createOnlyOutcome.status).toBe('ok');
+    expect(h.createSessionRow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'sess-acp-create-only',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        agentDeviceId: 'mini',
+      }),
+    );
+  });
+
+  // 回归(PR #12927 P1)：项目恢复跟随全局默认后可能残留旧内置供应商 workdirRoute(如 openai)；
+  // 全局默认切到 acp 时不能误用残留内置来源导致 "plugin engine route is incomplete"。
+  // 最小失败输入与 tier：unit，workdirRoute.providerId='openai' + imDefaults.agentKind='acp'。
+  it('ignores a stale built-in workdirRoute when a workspace inherits a global acp default', async () => {
+    const pluginProvider = 'acp-plugin:_ns__local__agy-acp:agy';
+    h.getWorkspaceProviderSource.mockReturnValue('openai');
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      agentKind: 'acp',
+      agents: {
+        ...IM_DEFAULT_SETTINGS.agents,
+        acp: {
+          providerId: pluginProvider,
+          model: 'gemini-4-neon',
+          effort: 'high',
+          agentDeviceId: 'mini',
+        },
+      },
+    });
+    fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) => ({
+      ...makeFakeSession(opts.id ?? 'sess-acp-stale-workdir'),
+      agentKind: 'acp',
+    }));
+
+    const runner = createMakerHookSessionRunner({ log });
+    const outcome = await runner.run(
+      baseReq({
+        sessionId: 'sess-acp-stale-workdir',
+        source: { im: 'slack', channelId: 'C1' } as never,
+        workspaceAlias: 'proj-stale',
+      } as never),
+    );
+
+    expect(outcome.status).toBe('ok');
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'sess-acp-stale-workdir',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: pluginProvider,
+        agentDeviceId: 'mini',
+      }),
+    );
+  });
+
+  // 依据：真实事故任务 a27a0f86（Slack Hook 通过智能路由「工作主力」首次选到 Antigravity acp 后，
+  // session-runner 把 attach 包在 agentKind !== 'acp' 里跳过，导致首轮撞配额时无法触发智能路由换源）。
+  // 覆盖缺口：此前无用例验证 modelGroup 选到 acp 引擎时的 attach 时序（含 createOnly）与 dispatched 结算。
+  // 最小失败输入与 tier：unit，imDefaults.modelGroup='work-main' 解析出 acp 路由 + 新建与 createOnly 两条路径。
+  it('attaches Smart Routing modelGroupStart for new and createOnly acp hook sessions before startSession', async () => {
+    const pluginProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    h.isWorkspacePrefsMigrated.mockReturnValue(false);
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      modelGroup: 'work-main',
+    });
+    const order: string[] = [];
+    const bridge = {
+      resolve: vi.fn(),
+      prepare: vi.fn(),
+      attach: vi.fn((sessionId: string, token: string) => {
+        order.push(`attach:${sessionId}:${token}`);
+      }),
+      dispatched: vi.fn((sessionId: string, clientId: string) => {
+        order.push(`dispatched:${sessionId}:${clientId}`);
+      }),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      bridge.prepare.mockResolvedValueOnce({
+        token: 'tok-acp-new',
+        route: {
+          agentKind: 'acp',
+          providerId: pluginProvider,
+          model: 'claude-opus-5-5',
+          effort: 'high',
+        },
+      });
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) => {
+        order.push(`createSession:${opts.id ?? 'sess-acp-mg'}`);
+        return {
+          ...makeFakeSession(opts.id ?? 'sess-acp-mg'),
+          agentKind: 'acp',
+        };
+      });
+
+      const runner = createMakerHookSessionRunner({ log });
+      const outcome = await runner.run(baseReq({
+        sessionId: 'sess-acp-mg',
+        source: { im: 'slack', channelId: 'C1' } as never,
+      }));
+
+      expect(outcome.status).toBe('ok');
+      expect(bridge.attach).toHaveBeenCalledWith('sess-acp-mg', 'tok-acp-new');
+      expect(bridge.dispatched).toHaveBeenCalledWith('sess-acp-mg', expect.any(String));
+      expect(order.indexOf('attach:sess-acp-mg:tok-acp-new')).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf('attach:sess-acp-mg:tok-acp-new')).toBeLessThan(
+        order.indexOf('createSession:sess-acp-mg'),
+      );
+      expect(h.setSessionProvider).not.toHaveBeenCalled();
+
+      // createOnly (/new) 路径同样必须绑定智能路由，避免首条真实消息发来时丢失路由托管。
+      bridge.prepare.mockResolvedValueOnce({
+        token: 'tok-acp-create-only',
+        route: {
+          agentKind: 'acp',
+          providerId: pluginProvider,
+          model: 'claude-opus-5-5',
+          effort: 'high',
+        },
+      });
+      const createOnlyOutcome = await runner.run(baseReq({
+        sessionId: 'sess-acp-mg-create-only',
+        createOnly: true,
+        source: { im: 'slack', channelId: 'C1' } as never,
+      }));
+      expect(createOnlyOutcome.status).toBe('ok');
+      expect(bridge.attach).toHaveBeenCalledWith('sess-acp-mg-create-only', 'tok-acp-create-only');
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
+  });
+
+  // Regression: official Telegram hook turns must persist autoReviewUserText, expose an owner
+  // HookTurnScope with inputClientId for send_to_session handoffs, and restore prior owner history.
+  it('registers owner HookTurnScope, persists autoReviewUserText, and restores owner history for official Telegram hook', async () => {
+    mockHookAutoReviewHistory = [
+      {
+        clientId: 'prev-tg-1',
+        role: 'user',
+        createdAt: 1,
+        content: '帮我给 Ricky 起草飞书消息',
+        agentMeta: { autoReviewUserText: '帮我给 Ricky 起草飞书消息', delivery: 'turn' },
+      },
+    ];
+    let observedScope: ReturnType<typeof readChannelToolScope> = null;
+    let resolvedIntent: unknown;
+    let persistedClientId: string | undefined;
+    try {
+      const session = makeFakeSession('sess-tg-owner');
+      session.send.mockImplementation(async (_msg: unknown, opts?: {
+        beforeProviderStart?: () => Promise<void> | void;
+        onAccepted?: () => Promise<void> | void;
+        resolveAutoReviewUserIntent?: () => Promise<unknown>;
+      }) => {
+        await opts?.beforeProviderStart?.();
+        await opts?.onAccepted?.();
+        observedScope = readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId });
+        persistedClientId = observedScope?.inputClientId;
+        resolvedIntent = await opts?.resolveAutoReviewUserIntent?.();
+        queueMicrotask(() => {
+          h.eventCbs.get(session.id)?.({ type: 'text', data: { text: '已发送', isFinal: true } });
+          h.eventCbs.get(session.id)?.({ type: 'done', data: null });
+        });
+        return { accepted: true, sessionId: session.id };
+      });
+      fakeMaker.createSession.mockResolvedValueOnce(session as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const outcome = await runner.run(baseReq({
+        sessionId: 'sess-tg-owner',
+        source: { im: 'telegram', userText: '发吧' } as never,
+        userText: '发吧',
+        prompt: '发吧',
+      }));
+
+      expect(outcome.status).toBe('ok');
+      expect(observedScope).toMatchObject({
+        channel: 'hook',
+        hookSource: 'telegram',
+        requesterIsOwner: true,
+        companion: false,
+      });
+      expect(persistedClientId).toBeTruthy();
+      expect(readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId })).toBeNull();
+      expect(h.createMessage).toHaveBeenCalledWith('sess-tg-owner', expect.objectContaining({
+        clientId: persistedClientId,
+        agentMeta: expect.objectContaining({
+          autoReviewUserText: '发吧',
+          delivery: 'turn',
+        }),
+      }));
+      expect(resolvedIntent).toEqual({
+        earlierUserMessages: ['帮我给 Ricky 起草飞书消息'],
+        currentUserMessage: '发吧',
+      });
+    } finally {
+      mockHookAutoReviewHistory = null;
+    }
+  });
+
+  // Rule: a Slack channel thread shares the 'dm' lane kind, but members can read it, so the owner
+  // scope must not call it a private chat (owner-only sign-in codes stay out of it).
+  // Minimal failing input: production-shaped Slack channel-thread and DM keys (unit).
+  it.each([
+    ['slack:T1:C1:1700000000.000100', 'group'],
+    ['slack:dm:T1:U1:g0', 'direct'],
+    ['dm:T1:U1:g2', 'direct'],
+  ])('reports Slack hook key %s as a %s chat', async (externalKey, chatKind) => {
+    let observedScope: ReturnType<typeof readChannelToolScope> = null;
+    const session = makeFakeSession('sess-slack-scope');
+    session.send.mockImplementation(async (_msg: unknown, opts?: {
+      beforeProviderStart?: () => Promise<void> | void;
+      onAccepted?: () => Promise<void> | void;
+    }) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      observedScope = readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId });
+      queueMicrotask(() => {
+        h.eventCbs.get(session.id)?.({ type: 'done', data: null });
+      });
+      return { accepted: true, sessionId: session.id };
+    });
+    fakeMaker.createSession.mockResolvedValueOnce(session as never);
+
+    const outcome = await createMakerHookSessionRunner({ log }).run(baseReq({
+      sessionId: 'sess-slack-scope',
+      source: { im: 'slack', userText: 'hello' } as never,
+      origin: { connectionId: 'slack:account:slack', connectionName: 'Cindy Slack', externalKey },
+    }));
+
+    expect(outcome.status).toBe('ok');
+    expect(observedScope).toMatchObject({ channel: 'hook', hookSource: 'slack', requesterIsOwner: true, chatKind });
+  });
+
+  // PR #14735 review / unit: official hook numeric/boolean/JSON plain-text replies ("1", "true",
+  // '{"ok":true}', '[1,2]') must preserve prior owner authorization and restrictions even when
+  // onAccepted has already persisted the current row to history before resolveAutoReviewUserIntent runs.
+  it.each(['1', 'true', '{"ok":true}', '[1,2]'])('preserves prior owner intent when official hook owner replies %j (including persisted-row replay)', async (replyText) => {
+    mockHookAutoReviewHistory = [
+      {
+        clientId: 'prev-tg-1',
+        role: 'user',
+        createdAt: 1,
+        content: '帮我给 Ricky 起草飞书消息，不要发群里',
+        agentMeta: { autoReviewUserText: '帮我给 Ricky 起草飞书消息，不要发群里', delivery: 'turn' },
+      },
+      {
+        clientId: 'prev-tg-2',
+        role: 'user',
+        createdAt: 2,
+        content: '1',
+        agentMeta: { autoReviewUserText: '1', delivery: 'turn' },
+      },
+    ];
+    h.createMessage.mockImplementationOnce(async (_sid, msg) => {
+      if (!msg) return;
+      mockHookAutoReviewHistory?.push({
+        clientId: msg.clientId,
+        role: msg.role,
+        createdAt: 3,
+        content: msg.content,
+        agentMeta: msg.agentMeta ?? null,
+      });
+    });
+    let resolvedIntent: unknown;
+    try {
+      const session = makeFakeSession(`sess-tg-scalar-${replyText}`);
+      session.send.mockImplementation(async (_msg: unknown, opts?: {
+        beforeProviderStart?: () => Promise<void> | void;
+        onAccepted?: () => Promise<void> | void;
+        resolveAutoReviewUserIntent?: () => Promise<unknown>;
+      }) => {
+        await opts?.beforeProviderStart?.();
+        await opts?.onAccepted?.();
+        resolvedIntent = await opts?.resolveAutoReviewUserIntent?.();
+        queueMicrotask(() => {
+          h.eventCbs.get(session.id)?.({ type: 'text', data: { text: '已发送', isFinal: true } });
+          h.eventCbs.get(session.id)?.({ type: 'done', data: null });
+        });
+        return { accepted: true, sessionId: session.id };
+      });
+      fakeMaker.createSession.mockResolvedValueOnce(session as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const outcome = await runner.run(baseReq({
+        sessionId: session.id,
+        source: { im: 'telegram', userText: replyText } as never,
+        userText: replyText,
+        prompt: replyText,
+      }));
+
+      expect(outcome.status).toBe('ok');
+      expect(resolvedIntent).toEqual({
+        earlierUserMessages: ['帮我给 Ricky 起草飞书消息，不要发群里', '1'],
+        currentUserMessage: replyText,
+      });
+    } finally {
+      mockHookAutoReviewHistory = null;
+    }
+  });
+});
+
+/*
+ * 测试价值（官方 Hook 外部 IM 出站 cindy-ui 降级）
+ * - 生产入口与可观察结果：createMakerHookSessionRunner().run / watchContinuation；
+ *   官方 Telegram / Slack / Feishu / Discord / X 的终稿、流式进度、output-limit 截断、
+ *   续跑/后台回报与图片附件均输出可读 Markdown，绝不透传原始 cindy-ui JSON；会话原始事件保持完整。
+ * - 依据：外部 IM 不具备 cindy-ui 渲染能力，原公式 hook 出站未接入投影导致 Telegram 等渠道直出 JSON。
+ * - 覆盖缺口：既有用例未覆盖官方 hook 任意渠道的 cindy-ui 终稿/流式/图片附件/空组件回退/续跑。
+ * - 最小失败输入：向 session 事件流发出含 cindy-ui 围栏的 text 事件；tier：unit（纯内存，无外部 IO）。
+ */
+describe('official hook external-IM cindy-ui degradation', () => {
+  function makeManualSession(id: string) {
+    const listeners = new Set<(ev: AgentEvent) => void>();
+    return {
+      ...makePermissionModeFake(),
+      id,
+      getStatus: () => 'active' as const,
+      workDir: 'D:/repo',
+      onEvent(cb: (ev: AgentEvent) => void) {
+        listeners.add(cb);
+        h.eventCbs.set(id, (ev: AgentEvent) => {
+          for (const listener of listeners) listener(ev);
+        });
+        return () => {
+          listeners.delete(cb);
+          if (listeners.size === 0) h.eventCbs.delete(id);
+        };
+      },
+      onStatusChange(cb: (status: 'active' | 'aborting' | 'closed' | 'error') => void) {
+        h.statusCbs.set(id, cb);
+        return () => {
+          h.statusCbs.delete(id);
+        };
+      },
+      setInteractionListener(listener: (req: unknown) => Promise<unknown>) {
+        h.interactionListeners.set(id, listener);
+      },
+      send: vi.fn(
+        async (
+          _msg: unknown,
+          opts: {
+            beforeProviderStart?: () => Promise<void> | void;
+            onAccepted?: () => Promise<void>;
+          },
+        ) => {
+          await opts.beforeProviderStart?.();
+          await opts.onAccepted?.();
+          return {};
+        },
+      ),
+    };
+  }
+
+  async function flush(times = 30): Promise<void> {
+    for (let i = 0; i < times; i++) await Promise.resolve();
+  }
+
+  const richReply = '```cindy-ui\n' + [
+    { version: 1, seq: 1, op: 'create', id: 'h', kind: 'heading', props: { text: '状态总览', level: 2 } },
+    { seq: 2, op: 'create', id: 'm', kind: 'markdown', props: { text: '- 第一项\n- 第二项\n\n查看 [文档](https://example.com/doc)' } },
+    { seq: 3, op: 'create', id: 'c', kind: 'code', props: { language: 'bash', text: 'pnpm test' } },
+    { seq: 4, op: 'create', id: 's', kind: 'steps', props: { items: [{ label: '构建', status: 'done' }, { label: '发布', status: 'current' }] } },
+    { seq: 5, op: 'create', id: 'b', kind: 'badge', props: { label: '状态', text: '健康' } },
+    { seq: 6, op: 'create', id: 'link', kind: 'button', props: { label: '打开看板', open: 'https://example.com/board' } },
+  ].map((op) => JSON.stringify(op)).join('\n') + '\n```';
+
+  it.each(['telegram', 'slack', 'feishu', 'discord', 'x'] as const)(
+    'degrades cindy-ui final replies for official %s while keeping native session events intact',
+    async (im) => {
+      const manual = makeManualSession('sess-new');
+      const nativeEvents: AgentEvent[] = [];
+      manual.onEvent((ev) => nativeEvents.push(ev));
+      fakeMaker.createSession.mockImplementationOnce(async () => manual);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const pending = runner.run(baseReq({ source: { im, userText: 'status' } as never }));
+      await flush();
+
+      const event = { type: 'text', data: { text: richReply, isFinal: true } } as unknown as AgentEvent;
+      h.eventCbs.get('sess-new')!(event);
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null } as unknown as AgentEvent);
+      const outcome = await pending;
+
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('## 状态总览');
+      expect(outcome.finalText).toContain('- 第一项\n- 第二项');
+      expect(outcome.finalText).toContain('[文档](https://example.com/doc)');
+      expect(outcome.finalText).toContain('```bash\npnpm test\n```');
+      expect(outcome.finalText).toContain('✓ 构建\n● 发布');
+      expect(outcome.finalText).toContain('状态: 健康');
+      expect(outcome.finalText).toContain('[打开看板](https://example.com/board)');
+      expect(outcome.finalText).not.toContain('cindy-ui');
+      expect(outcome.finalText).not.toContain('"op"');
+      // Cindy 原生端订阅的原始会话事件保持原样，不受外部 IM 降级影响。
+      expect(nativeEvents[0]).toBe(event);
+      expect((nativeEvents[0]?.data as { text?: string })?.text).toBe(richReply);
+    },
+  );
+
+  it.each(['telegram', 'slack'] as const)(
+    'degrades streamed cindy-ui progress snapshots without leaking partial opening fence or JSON (%s)',
+    async (im) => {
+      vi.useFakeTimers();
+      try {
+        fakeMaker.createSession.mockImplementationOnce(async () => makeManualSession('sess-new'));
+        const progress: string[] = [];
+        const runner = createMakerHookSessionRunner({ log });
+        const pending = runner.run(baseReq({
+          source: { im, userText: 'hi' } as never,
+          onProgress: (frame) => progress.push(frame),
+        }));
+        await flush();
+
+        const emit = h.eventCbs.get('sess-new')!;
+        emit({ type: 'text', data: { text: '```cindy', isFinal: false } } as unknown as AgentEvent);
+        await vi.advanceTimersByTimeAsync(1_500);
+        emit({ type: 'text', data: { text: '-ui\n{"version":1,"seq":1', isFinal: false } } as unknown as AgentEvent);
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(progress).toEqual([]);
+
+        emit({
+          type: 'text',
+          data: {
+            text: ',"op":"create","id":"h","kind":"heading","props":{"text":"检查中"}}\n',
+            isFinal: false,
+          },
+        } as unknown as AgentEvent);
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(progress.at(-1)).toBe('### 检查中');
+        expect(progress.join('\n')).not.toContain('cindy-ui');
+        expect(progress.join('\n')).not.toContain('"version"');
+
+        emit({ type: 'text', data: { text: '```', isFinal: false } } as unknown as AgentEvent);
+        emit({ type: 'done', data: null } as unknown as AgentEvent);
+        const outcome = await pending;
+        expect(outcome.finalText).toBe('### 检查中');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('materializes cindy-ui image nodes into attachments without false incomplete notice', async () => {
+    const sourcePath = '/private/task/chart.png';
+    const mediaUrl = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const materializeSpy = vi
+      .spyOn(taskImages, 'materializeTaskImageTextResult')
+      .mockImplementation(async (_id, text) => {
+        const replacements = new Map([[sourcePath, mediaUrl]]);
+        return { text: rewriteTaskImageReferences(text, replacements), replacements, failures: [] };
+      });
+    const readSpy = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from('png-bytes'));
+    try {
+      fakeMaker.createSession.mockImplementationOnce(async () => makeManualSession('sess-new'));
+      const runner = createMakerHookSessionRunner({ log });
+      const pending = runner.run(baseReq({ source: { im: 'telegram', userText: 'chart' } as never }));
+      await flush();
+
+      const imageOnlyRich = '```cindy-ui\n'
+        + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'img', kind: 'image', props: { src: sourcePath, alt: '' } })
+        + '\n```';
+      h.eventCbs.get('sess-new')!({ type: 'text', data: { text: imageOnlyRich, isFinal: true } } as unknown as AgentEvent);
+      h.eventCbs.get('sess-new')!({ type: 'done', data: null } as unknown as AgentEvent);
+      const outcome = await pending;
+
+      expect(outcome.status).toBe('ok');
+      expect(outcome.attachments).toHaveLength(1);
+      expect(outcome.finalText).toBe('');
+      expect(outcome.finalText).not.toContain('cindy-ui');
+    } finally {
+      materializeSpy.mockRestore();
+      readSpy.mockRestore();
+    }
+  });
+
+  it('falls back to localized notice for unreadable cindy-ui and degrades output-limit & watchContinuation', async () => {
+    setMainLocale('en');
+    // 1. Unreadable cindy-ui-only final
+    fakeMaker.createSession.mockImplementationOnce(async () => makeManualSession('sess-new'));
+    const runner = createMakerHookSessionRunner({ log });
+    const p1 = runner.run(baseReq({ source: { im: 'telegram', userText: 'bad' } as never }));
+    await flush();
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: '```cindy-ui\ninvalid\n```', isFinal: true } } as unknown as AgentEvent);
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null } as unknown as AgentEvent);
+    const out1 = await p1;
+    expect(out1.finalText).toBe('Some content could not be displayed.');
+
+    // 2. output-limit terminal error carries degraded partial text
+    fakeMaker.createSession.mockImplementationOnce(async () => makeManualSession('sess-limit'));
+    const p2 = runner.run(baseReq({ sessionId: 'sess-limit', source: { im: 'feishu', userText: 'long' } as never }));
+    await flush();
+    h.eventCbs.get('sess-limit')!({
+      type: 'text',
+      data: {
+        text: '```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"t","kind":"text","props":{"text":"已生成前半段"}}\n```\n\n```cindy-',
+        isFinal: false,
+      },
+    } as unknown as AgentEvent);
+    h.eventCbs.get('sess-limit')!({
+      type: 'error',
+      data: { message: 'output limit', reason: 'output-limit', isTerminal: true },
+    } as unknown as AgentEvent);
+    const out2 = await p2;
+    expect(out2.status).toBe('error');
+    expect(out2.finalText).toBe('已生成前半段');
+    expect(out2.finalText).not.toContain('cindy-ui');
+
+    // 3. watchContinuation (turn.reopen & backgroundResults) degrades cindy-ui
+    fakeMaker.getSession.mockReset();
+    fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-cont'));
+    const onEnd = vi.fn();
+    runner.watchContinuation!({
+      sessionId: 'sess-cont',
+      workingDir: 'D:/repo',
+      source: { im: 'telegram' },
+      onClaim: () => {},
+      onProgress: () => {},
+      onEnd,
+      onAbandon: () => {},
+    } as never);
+    h.eventCbs.get('sess-cont')!({ type: 'text', data: { text: richReply, isFinal: true } } as unknown as AgentEvent);
+    h.eventCbs.get('sess-cont')!({ type: 'done', data: null } as unknown as AgentEvent);
+    await flush();
+    expect(onEnd).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'ok',
+      finalText: expect.stringContaining('## 状态总览'),
+    }));
+    expect(onEnd.mock.calls[0]?.[0]?.finalText).not.toContain('cindy-ui');
   });
 });

@@ -1,6 +1,8 @@
+import { sumUsageAmounts, supplementalConversationAmounts } from '@cindy/maker-shared/usage-cost-details';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 
 import { CURRENT_CINDY_REGION } from './brandRegion.js';
+import { usdToCnyRate } from './usdCnyRate.js';
 
 export type MoneyCurrency = 'CNY' | 'USD';
 export type MoneyKind = 'actual-cost' | 'value-estimate';
@@ -9,10 +11,11 @@ export type MoneyEstimateReason =
   'fixed-fx' | 'legacy-usd' | 'subscription-value' | 'reference-price' | 'inferred-currency';
 
 /**
- * 用量/费用金额始终携带币种。当前构建的本地账本使用区域币种:
- * - Cindy AI Gateway:CN 原生 CNY,Global 原生 USD,数值不做二次换算;
- * - 其它渠道的 USD 费用进入 CN 账本前按固定汇率换成 CNY;
+ * 用量/费用金额始终携带原币种入账，不做写侧换算:
+ * - Cindy AI Gateway:CN 原生 CNY,Global 原生 USD;
+ * - 海外官方价、订阅参考价与其它渠道的 USD 费用保持 USD;
  * - 历史结构化金额保持原样,不在读侧猜测或回填。
+ * 汇总展示的币种规则见 aggregateDisplayCurrency()。
  */
 export interface RegionalMoney {
   amount: number;
@@ -36,12 +39,15 @@ export interface ModelPriceQuote {
   outputPerMtok: number;
   cacheReadPerMtok?: number;
   cacheCreatePerMtok?: number;
+  /** 1h TTL cache write price; missing → 1h writes use cacheCreatePerMtok. */
+  cacheCreate1hPerMtok?: number;
   /** Declared fast/priority tariff. Missing fields make that request unpriceable. */
   priority?: {
     inputPerMtok?: number;
     outputPerMtok?: number;
     cacheReadPerMtok?: number;
     cacheCreatePerMtok?: number;
+    cacheCreate1hPerMtok?: number;
     inputTokenPriceBands?: ModelPriceQuote['inputTokenPriceBands'];
   };
   /**
@@ -55,8 +61,9 @@ export interface ModelPriceQuote {
     outputPerMtok?: number;
     cacheReadPerMtok?: number;
     cacheCreatePerMtok?: number;
+    cacheCreate1hPerMtok?: number;
   }>;
-  /** Gateway 声明的折扣比例；计费金额按原价 × (1 - costDiscount)。 */
+  /** 平台或企业 Gateway 声明的折扣比例；计费金额按原价 × (1 - costDiscount)。 */
   costDiscount?: number;
   /**
    * 该报价的币种不是上游声明的，而是本地按兜底链推断出来的。
@@ -70,8 +77,11 @@ export interface ModelPriceQuote {
 
 export type ModelPricingCatalog = Record<string, Record<string, ModelPriceQuote>>;
 
-/** CN 构建把其它渠道的 USD 费用统一换算为 CNY 时使用的固定汇率。 */
-export const USD_TO_CNY_FIXED_RATE = 6.7;
+/**
+ * 旧版本按固定汇率把 USD 投影成 CNY 写进历史数据时用的值。只用于把这类历史金额反推回原币；
+ * 新的展示换算一律用 usdToCnyRate()。
+ */
+export const LEGACY_USD_TO_CNY_FIXED_RATE = 6.7;
 
 export function gatewayCurrencyForRegion(region: CindyRegion): MoneyCurrency {
   return region === 'global' ? 'USD' : 'CNY';
@@ -136,60 +146,47 @@ export function legacyUsdMoney(amountUsd: number): RegionalMoney {
 }
 
 /**
- * 把来源金额投影到当前区域账本。固定汇率本身不改变 approximate 语义：
- * 精确 USD 费用换算后仍直接展示，价值估算仍保留其原有估算标记。
+ * 汇总展示（今日花费、用量历史、菜单栏/托盘、手机小组件）该用的币种：
+ * 只出现一种币种时保留原币；海外（USD）与国内（CNY）混在一起时统一换成美元；
+ * 没有任何金额时用调用方给的空值币种。
  */
-export function regionalizeMoney(money: RegionalMoney, region: CindyRegion): RegionalMoney {
-  assertAmount(money.amount);
-  if (region === 'global' || money.currency === 'CNY') return money;
-  return {
-    ...money,
-    amount: money.amount * USD_TO_CNY_FIXED_RATE,
-    currency: 'CNY',
-  };
-}
-
-export function regionalizeUsd(
-  amountUsd: number,
-  region: CindyRegion,
-  kind: MoneyKind = 'actual-cost',
-  reason?: MoneyEstimateReason,
-): RegionalMoney {
-  return regionalizeMoney(usdMoney(amountUsd, kind, reason), region);
+export function aggregateDisplayCurrency(
+  currencies: Iterable<MoneyCurrency>,
+  emptyCurrency: MoneyCurrency,
+): MoneyCurrency {
+  const unique = new Set(currencies);
+  if (unique.size === 0) return emptyCurrency;
+  if (unique.size === 1) return unique.values().next().value as MoneyCurrency;
+  return 'USD';
 }
 
 /**
- * 把 USD 口径金额投影到目标账本币种。
- *
- * 与 regionalizeMoney 的区别：投影目标是**账号的结算币种**而不是构建区域。本地账本是
- * 单币种的，写入侧只接受该币种（见 main/usage/ledgerCurrency），所以非 Gateway 渠道
- * （订阅价值估算、第三方供应商 SDK 费用，原始口径都是 USD）必须按账本币种投影而不是按
- * 区域 —— 否则以 USD 结算的账号在 CN 构建上会拿到 CNY 金额，被账本守卫当异币种全部丢弃，
- * 这些渠道的花费就再也记不进日账本、按模型统计与「本对话」累计。
- *
- * 只支持 USD → CNY（固定汇率本就是为这个方向的展示投影设的）。已是目标币种的原样返回；
- * CNY → USD 没有反向汇率契约，不猜、原样返回交给上层的异币种处理。
+ * Convert a RegionalMoney into a target display currency for cross-currency overview
+ * aggregation (usage history charts, totals, menubar/widgets). Original persisted rows
+ * stay in their native currency; non-zero converted values are marked approximate with
+ * `fixed-fx` (the reason token predates the server-provided rate and is kept for stored data).
  */
-export function toLedgerCurrency(
+export function convertMoneyForDisplay(
   money: RegionalMoney,
-  ledgerCurrency: MoneyCurrency,
+  targetCurrency: MoneyCurrency,
+  rate: number = usdToCnyRate(),
 ): RegionalMoney {
   assertAmount(money.amount);
-  if (money.currency === ledgerCurrency) return money;
-  if (ledgerCurrency === 'CNY' && money.currency === 'USD') {
-    return { ...money, amount: money.amount * USD_TO_CNY_FIXED_RATE, currency: 'CNY' };
+  if (money.currency === targetCurrency) return money;
+  if (money.amount === 0) {
+    return { ...money, currency: targetCurrency };
   }
-  return money;
-}
-
-/** usdMoney + 按账本币种投影（替代按区域投影的 regionalizeUsd）。 */
-export function usdToLedgerCurrency(
-  amountUsd: number,
-  ledgerCurrency: MoneyCurrency,
-  kind: MoneyKind = 'actual-cost',
-  reason?: MoneyEstimateReason,
-): RegionalMoney {
-  return toLedgerCurrency(usdMoney(amountUsd, kind, reason), ledgerCurrency);
+  const amount =
+    targetCurrency === 'CNY'
+      ? money.amount * rate
+      : money.amount / rate;
+  return {
+    ...money,
+    amount,
+    currency: targetCurrency,
+    approximate: true,
+    estimateReasons: uniqueReasons([...(money.estimateReasons ?? []), 'fixed-fx']),
+  };
 }
 
 /** Gateway 原生数值；缺省币种跟随本地 usage 账本，账号快照可显式传入币种。 */
@@ -227,6 +224,37 @@ export function addRegionalMoney(values: readonly RegionalMoney[]): RegionalMone
   };
 }
 
+/** Combine the session's dedicated USD column with the amount in its tagged currency. */
+export function sessionSpendAmounts(usd: number, tagged?: RegionalMoney, usdApproximate = false): {
+  totalMoney: RegionalMoney;
+  totalCostUsd?: number;
+  totalCostUsdIsApproximate?: boolean;
+} {
+  const dollars = { ...legacyUsdMoney(usd), approximate: usdApproximate };
+  if (!tagged || (usd > 0 && tagged.amount === 0)) return {totalMoney: dollars, totalCostUsd: usd};
+  if (tagged.currency === 'USD') {
+    const totalMoney = usd > 0 ? addRegionalMoney([dollars, tagged]) : tagged;
+    return {totalMoney, totalCostUsd: totalMoney.amount};
+  }
+  return usd > 0 ? {totalMoney: tagged, totalCostUsd: usd, ...(usdApproximate && { totalCostUsdIsApproximate: true })} : {totalMoney: tagged};
+}
+
+export function mixedEstimateAmounts(values: readonly RegionalMoney[]): { estimatedValueAmounts?: RegionalMoney[] } {
+  const amounts = sumMoneyByCurrency(values.filter(value => value.amount > 0));
+  return amounts.length > 1 ? { estimatedValueAmounts: amounts } : {};
+}
+
+/** Sum each native currency independently, in the order it occurs in the turn. */
+export function sumMoneyByCurrency(values: readonly RegionalMoney[]): RegionalMoney[] {
+  const buckets = new Map<MoneyCurrency, RegionalMoney[]>();
+  for (const value of values) {
+    const bucket = buckets.get(value.currency);
+    if (bucket) bucket.push(value);
+    else buckets.set(value.currency, [value]);
+  }
+  return Array.from(buckets.values(), addRegionalMoney);
+}
+
 /**
  * Read-side compatibility for persisted/history projections.
  *
@@ -248,6 +276,27 @@ export function addCompatibleRegionalMoney(
     currencyCandidates[0].currency;
   const compatible = values.filter((value) => value.currency === currency);
   return compatible.length > 0 ? addRegionalMoney(compatible) : null;
+}
+
+/** Build the display snapshot for one user round, including its single-currency compatibility field. */
+export function userRoundCostProjection(
+  prior: { money: RegionalMoney | null; hasEstimatedValue: boolean; amounts?: RegionalMoney[] },
+  current: RegionalMoney | null,
+  details: unknown,
+) {
+  const supplemental = supplementalConversationAmounts({ turnCost: current, turnUsageDetails: details });
+  const segment = current ? [current, ...supplemental] : supplemental;
+  const primary = addCompatibleRegionalMoney([...(prior.money ? [prior.money] : []), ...segment], current?.currency);
+  if (!primary) return null;
+  const priorDisplay = prior.money && prior.hasEstimatedValue
+    ? { ...prior.money, kind: 'value-estimate' as const } : prior.money;
+  const amounts = sumUsageAmounts([...(prior.amounts ?? (priorDisplay ? [priorDisplay] : [])), ...segment]);
+  const selected = amounts.find(value => value.currency === primary.currency) ?? primary;
+  return {
+    money: { ...primary, amount: selected.amount, approximate: selected.approximate || primary.approximate },
+    isEstimate: selected.kind === 'value-estimate',
+    ...(amounts.length > 1 && { userTurnAmounts: amounts }),
+  };
 }
 
 export function asValueEstimateMoney(money: RegionalMoney): RegionalMoney {

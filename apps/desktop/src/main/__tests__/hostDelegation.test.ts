@@ -1,0 +1,1088 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IpcMainInvokeEvent } from 'electron';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
+
+import {
+  HOST_CLIENT_CAPABILITIES,
+  PROXIED_CHANNELS,
+  claimProxiedChannels,
+  claimProxiedEventChannels,
+  createHostClient,
+  createHostGhostComposerRead,
+  createHostRelaunchActivityClientDelegate,
+  installUnsupportedMakerFallbacks,
+  readHostCapabilities,
+  registerHostDelegatedIpc,
+  registerHostDelegatedSync,
+  forwardScheduleEvent,
+  pushBelongsToOwner,
+  resolveHostDelegation,
+  startHostEventBridge,
+} from '../host-delegation';
+import { createIpcChannelUsage } from '../ipcChannelUsage';
+import { __testing as invokeRegistry, dispatchLocalInvoke } from '../device-link/invoke-registry';
+
+vi.mock('electron', () => ({ ipcMain: {} }));
+vi.mock('../logger', () => ({ createLogger: () => ({}) }));
+
+const roots: string[] = [];
+
+function profileWithToken(token: string | null): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-delegation-'));
+  roots.push(root);
+  if (token !== null) fs.writeFileSync(path.join(root, 'host-api-token'), `${token}\n`, 'utf-8');
+  return root;
+}
+
+afterEach(() => {
+  invokeRegistry.reset();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('forwards the legacy reconciliation probe without admitting a remote owner-stamped read', async () => {
+  const session = { id: 'probe-session' };
+  const request = vi.fn(async () => session);
+  const assertTrusted = vi.fn(() => { throw new Error('UNTRUSTED_RENDERER'); });
+  const ipcMain = { handle: invokeRegistry.register, removeHandler: vi.fn() };
+  const channel = 'local-db:sessions:get';
+  registerHostDelegatedIpc({ client: { request }, ipcMain, assertTrusted });
+
+  await expect(dispatchLocalInvoke(channel, [session.id, DEVICE_LINK_RECONCILIATION_PROBE_MARKER]))
+    .resolves.toEqual(session);
+  expect(assertTrusted).not.toHaveBeenCalled();
+  await expect(dispatchLocalInvoke(channel, [session.id, { dataOwnerId: 'fixture', ownerGeneration: 1 }]))
+    .rejects.toThrow('UNTRUSTED_RENDERER');
+  expect(request).toHaveBeenCalledExactlyOnceWith('/api/sessions/get', { sessionId: session.id });
+});
+
+describe('resolveHostDelegation', () => {
+  it('stays off without the env var', () => {
+    expect(resolveHostDelegation({ env: {}, userDataDir: profileWithToken('t') })).toBeNull();
+  });
+
+  it('does not change desktop mode just because a host endpoint exists', () => {
+    const userDataDir = profileWithToken('unit-test-token');
+    fs.writeFileSync(path.join(userDataDir, 'host-endpoint.json'), JSON.stringify({pid: process.pid, baseUrl: 'http://127.0.0.1:3456'}));
+    expect(resolveHostDelegation({env: {}, userDataDir})).toBeNull();
+  });
+
+  it('ignores an endpoint file whose process is gone', () => {
+    const userDataDir = profileWithToken('unit-test-token');
+    fs.writeFileSync(
+      path.join(userDataDir, 'host-endpoint.json'),
+      JSON.stringify({ pid: 999_999_999, baseUrl: 'http://127.0.0.1:3456' }),
+    );
+    expect(resolveHostDelegation({ env: {}, userDataDir })).toBeNull();
+  });
+
+  it('reads the loopback target and the profile token', () => {
+    const userDataDir = profileWithToken('unit-test-token');
+    expect(
+      resolveHostDelegation({ env: { CINDY_HOST_API: 'http://127.0.0.1:3456/' }, userDataDir }),
+    ).toEqual({ baseUrl: 'http://127.0.0.1:3456', token: 'unit-test-token' });
+  });
+
+  it('refuses a non-loopback host instead of sending the token off-machine', () => {
+    expect(() =>
+      resolveHostDelegation({
+        env: { CINDY_HOST_API: 'https://example.com' },
+        userDataDir: profileWithToken('unit-test-token'),
+      }),
+    ).toThrow(/loopback/);
+  });
+
+  it('refuses to boot without a profile token', () => {
+    expect(() =>
+      resolveHostDelegation({
+        env: { CINDY_HOST_API: 'http://127.0.0.1:3456' },
+        userDataDir: profileWithToken(null),
+      }),
+    ).toThrow(/host-api-token/);
+  });
+});
+
+describe('host proxies', () => {
+  it('replaces the covered channels and forwards the renderer args', async () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const removed: string[] = [];
+    const ipcMain = {
+      removeHandler: (channel: string) => {
+        removed.push(channel);
+      },
+      handle: (
+        channel: string,
+        listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
+      ) => {
+        handlers.set(channel, listener);
+      },
+    };
+    const requests: Array<{ path: string; body: unknown }> = [];
+    const client = {
+      request: async (requestPath: string, body?: unknown) => {
+        requests.push({ path: requestPath, body });
+        return [];
+      },
+    };
+
+    const installed = registerHostDelegatedIpc({ client, ipcMain });
+
+    expect(installed).toEqual(PROXIED_CHANNELS.map((entry) => entry.channel));
+    expect(removed).toEqual(installed);
+    await handlers.get('local-db:messages:list')!({} as IpcMainInvokeEvent, 'task-1', { limit: 50 });
+    expect(requests.at(-1)).toEqual({
+      path: '/api/messages/list',
+      body: { sessionId: 'task-1', limit: 50, before: null },
+    });
+    await handlers.get('maker:input:enqueue')!({} as IpcMainInvokeEvent, 'task-1', {
+      clientId: 'c1',
+      text: 'hi',
+    });
+    expect(requests.at(-1)).toEqual({
+      path: '/api/input/enqueue',
+      body: { sessionId: 'task-1', item: { clientId: 'c1', text: 'hi' } },
+    });
+
+    await handlers.get('local-db:sessions:create')!({} as IpcMainInvokeEvent, { model: 'm' });
+    expect(requests.at(-1)).toEqual({ path: '/api/sessions/create', body: { model: 'm' } });
+    await handlers.get('maker:input:remove')!({} as IpcMainInvokeEvent, 'task-1', 'c1');
+    expect(requests.at(-1)).toEqual({
+      path: '/api/input/remove',
+      body: { sessionId: 'task-1', clientId: 'c1' },
+    });
+
+    await handlers.get('maker:list-agent-commands')!({} as IpcMainInvokeEvent, 'codex', {
+      sessionId: 'task-1',
+    });
+    expect(requests.at(-1)).toEqual({
+      path: '/api/agent-commands',
+      body: { agentKind: 'codex', sessionId: 'task-1' },
+    });
+
+    // The legacy send path maps onto the queue and reports acceptance.
+    const accepted = await handlers.get('maker:send')!({} as IpcMainInvokeEvent, 'task-1', 'hello', {
+      model: 'm1',
+      workingDir: '/tmp',
+    });
+    expect(accepted).toEqual({ accepted: true });
+    const send = requests.at(-1) as { path: string; body: { item: { text: string; model: string } } };
+    expect(send.path).toBe('/api/input/enqueue');
+    expect(send.body.item.text).toBe('hello');
+    expect(send.body.item.model).toBe('m1');
+  });
+});
+
+describe('host proxy round trip', () => {
+  it('reaches a real loopback server with the bearer and maps the reply', async () => {
+    const seen: Array<{ url?: string; auth?: string; body?: string }> = [];
+    const server = http.createServer((request, response) => {
+      let body = '';
+      request.on('data', (chunk) => { body += chunk; });
+      request.on('end', () => {
+        seen.push({ url: request.url, auth: request.headers.authorization, body });
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify([{ id: 'task-1', title: 'from host' }]));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    try {
+      const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+      const ipcMain = {
+        removeHandler: () => {},
+        handle: (
+          channel: string,
+          listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
+        ) => {
+          handlers.set(channel, listener);
+        },
+      };
+      const client = createHostClient({ baseUrl: `http://127.0.0.1:${port}`, token: 'unit-token' });
+      registerHostDelegatedIpc({ client, ipcMain });
+
+      const sessions = await handlers.get('local-db:sessions:list')!({} as IpcMainInvokeEvent);
+      expect(sessions).toEqual([{ id: 'task-1', title: 'from host' }]);
+      expect(seen.at(-1)).toMatchObject({
+        url: '/api/sessions/list',
+        auth: 'Bearer unit-token',
+        body: 'null',
+      });
+
+      const projection = await handlers.get('maker:input:get-projection')!(
+        {} as IpcMainInvokeEvent,
+        'task-1',
+      );
+      expect(projection).toEqual([{ id: 'task-1', title: 'from host' }]);
+      expect(JSON.parse(seen.at(-1)!.body!)).toEqual({ sessionId: 'task-1' });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('createHostClient', () => {
+  it('requires the selected trusted owner window and preserves preload confirmation objects', async () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const client = { request: vi.fn(async () => ({ handled: true })) };
+    const ipcMain = { removeHandler() {}, handle: (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
+      handlers.set(channel, listener);
+    } };
+    const window = {} as IpcMainInvokeEvent;
+    registerHostDelegatedIpc({ client, ipcMain });
+    await expect(handlers.get('ghosts:confirm:resolve')!(window, { requestId: 'r1', confirmed: true }))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(client.request).not.toHaveBeenCalled();
+    registerHostDelegatedIpc({ client, ipcMain, authorizePluginApproval: event => event === window });
+    await expect(handlers.get('ghosts:confirm:resolve')!({} as IpcMainInvokeEvent, { requestId: 'r1', confirmed: true }))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(handlers.get('ghosts:confirm:resolve')!(window, { requestId: 'r1', confirmed: true }))
+      .resolves.toEqual({ handled: true });
+    expect(client.request).toHaveBeenCalledExactlyOnceWith('/api/ghosts/confirm/resolve', { requestId: 'r1', confirmed: true });
+  });
+  it('pins requests to the original Host instance and refuses redirects', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', fetchMock);
+    await createHostClient({ baseUrl: 'http://127.0.0.1:3456', token: 'fixture', instanceId: 'original' }).request('/api/input/enqueue', {});
+    const [, options] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(options.headers).toMatchObject({ 'x-cindy-host-instance': 'original' });
+    expect(options.redirect).toBe('error');
+  });
+  // Unit regression through the registered IPC boundary: the old contract
+  // returned a bare boolean for approval and an object for steer, opposite to
+  // what preload consumers expect. Also keep a successful refresh signed out.
+  // Existing proxy tests only covered request bodies; minimal false verdicts
+  // detect accidental success without an Electron process or real credentials.
+  it('returns preload-compatible approval, steer and auth verdicts', async () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    registerHostDelegatedIpc({
+      ipcMain: {
+        removeHandler() {},
+        handle: (channel, handler) => { handlers.set(channel, handler); },
+      },
+      client: { request: async () => ({ accepted: false, ok: true, isAuthenticated: false }) },
+    });
+    const event = {} as IpcMainInvokeEvent;
+    await expect(handlers.get('maker:resolve-interaction')!(event, 'request-1', { behavior: 'allow' }))
+      .resolves.toEqual({ accepted: false });
+    await expect(handlers.get('maker:input:steer')!(event, 'task-1', { text: 'next' })).resolves.toBe(true);
+    await expect(handlers.get('auth:refresh')!(event)).resolves.toBe(false);
+  });
+
+  it('sends the profile bearer and returns the parsed body', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const token = 'unit-test-token';
+    const client = createHostClient({ baseUrl: 'http://127.0.0.1:3456', token });
+    await expect(client.request('/api/providers', null)).resolves.toEqual({ ok: true });
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('http://127.0.0.1:3456/api/providers');
+    expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${token}`);
+  });
+
+  it('maps Host route rejections to typed IPC errors instead of a JSON message', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' },
+    }), { status: 409 })));
+    const client = createHostClient({ baseUrl: 'http://127.0.0.1:3456', token: 't' });
+    await expect(client.request('/api/ghosts/composer-list', {})).rejects.toMatchObject({
+      code: 'OWNER_CHANGED',
+      message: expect.stringContaining('The active account changed'),
+    });
+  });
+
+  it('maps an unadvertised Host route to UNSUPPORTED_CAPABILITY', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'not_found' }), { status: 404 })));
+    const client = createHostClient({ baseUrl: 'http://127.0.0.1:3456', token: 't' });
+    await expect(client.request('/api/ghosts/composer-list', {})).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+  });
+
+  it('surfaces the host error text instead of a silent empty result', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('boom', { status: 500 })));
+    const client = createHostClient({ baseUrl: 'http://127.0.0.1:3456', token: 't' });
+    await expect(client.request('/api/providers')).rejects.toThrow('boom');
+  });
+});
+
+describe('delegated failure exits', () => {
+  it('re-checks the owner on the failure exit and keeps the business error when it is unchanged', async () => {
+    let owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    const boom = new Error('boom');
+    const read = createHostGhostComposerRead({ client: { request: async () => { throw boom; } }, readOwner: () => owner });
+    await expect(read('/proj')).rejects.toBe(boom);
+
+    // The reply lands after the account switched: the switch wins over the old owner's error.
+    const switching = {
+      request: async () => {
+        owner = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+        throw boom;
+      },
+    };
+    const readWhileSwitching = createHostGhostComposerRead({ client: switching, readOwner: () => owner });
+    await expect(readWhileSwitching('/proj'))
+      .rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+  });
+
+  it('passes the EventEmitter return value through the claimed on()', () => {
+    const chained = { __marker: 7 };
+    const target = {
+      on(_channel: string, _listener: (...args: never[]) => unknown) { return chained; },
+    } as unknown as {
+      on(channel: string, listener: (...args: never[]) => unknown): unknown;
+      __originalOn?: (channel: string, listener: (...args: never[]) => unknown) => unknown;
+    };
+    claimProxiedEventChannels(target, ['ghosts:errand-prefs'], () => {});
+    expect(target.on('ghosts:other', () => {})).toBe(chained);
+    expect(target.on('ghosts:errand-prefs', () => {})).toBe(target);
+  });
+});
+
+describe('Host capability negotiation', () => {
+  async function hostReply(handler: (pathname: string, body: unknown) => { status: number; body: unknown }) {
+    const server = http.createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(chunk as Buffer));
+      request.on('end', () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+        const reply = handler(request.url ?? '/', body);
+        response.writeHead(reply.status, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(reply.body));
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    return { baseUrl: `http://127.0.0.1:${port}`, close: () => server.close() };
+  }
+
+  function fakeIpc() {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    return {
+      handlers,
+      ipcMain: {
+        removeHandler: (channel: string) => { handlers.delete(channel); },
+        handle: (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
+          handlers.set(channel, listener);
+        },
+      },
+    };
+  }
+
+  it('leaves the local composer handler and mirrors alone when the Host does not advertise them', async () => {
+    // Base-point Host: attachment answers, neither optional route exists.
+    const host = await hostReply((pathname) => pathname === '/control/attachment'
+      ? { status: 200, body: { protocol: 1, instanceId: 'base-point-host', ready: true } }
+      : { status: 404, body: { error: 'not_found' } });
+    afterEach(() => host.close());
+    const client = createHostClient({ baseUrl: host.baseUrl, token: 'fixture' });
+    const capabilities = await readHostCapabilities(client);
+    expect(capabilities.size).toBe(0);
+    expect(capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)).toBe(false);
+
+    const { handlers, ipcMain } = fakeIpc();
+    const localComposer = async () => [{ manifest: { id: 'local-plugin', name: 'Local' } }];
+    handlers.set('ghosts:composer-list', localComposer);
+    const deps = { client, ipcMain, deferChannels: ['ghosts:composer-list'] as const };
+    registerHostDelegatedIpc(deps);
+    claimProxiedChannels(ipcMain, () => {}, [], deps.deferChannels);
+    // The desktop registers its own handler later (registerGhostIpc); it must survive.
+    const desktopOwned = async () => [{ manifest: { id: 'desktop-owned', name: 'Owned' } }];
+    ipcMain.handle('ghosts:composer-list', desktopOwned);
+    expect(handlers.get('ghosts:composer-list')).toBe(desktopOwned);
+
+    host.close();
+  });
+
+  it('uses the advertised Host composer route with the current owner stamp', async () => {
+    const seen: Array<{ pathname: string; body: unknown }> = [];
+    const host = await hostReply((pathname, body) => {
+      seen.push({ pathname, body });
+      if (pathname === '/control/attachment') {
+        return { status: 200, body: { protocol: 1, instanceId: 'new-host', ready: true,
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list'] } };
+      }
+      if (pathname === '/api/ghosts/composer-list') return { status: 200, body: [{ manifest: { id: 'host-plugin', name: 'Host' } }] };
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    const client = createHostClient({ baseUrl: host.baseUrl, token: 'fixture' });
+    const capabilities = await readHostCapabilities(client);
+    expect([...capabilities].sort()).toEqual(['ghosts-composer-list', 'ghosts-mirrors']);
+
+    const owner = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
+    const read = createHostGhostComposerRead({ client, readOwner: () => owner });
+    await expect(read('/proj'))
+      .resolves.toEqual([{ manifest: { id: 'host-plugin', name: 'Host' } }]);
+    expect(seen.at(-1)).toEqual({
+      pathname: '/api/ghosts/composer-list',
+      body: { workingDir: '/proj', ownerId: 'owner-a', ownerGeneration: 3 },
+    });
+    host.close();
+  });
+});
+
+describe('claimProxiedChannels and unsupported fallbacks', () => {
+  it('allows registerHostDelegatedIpc even after claimProxiedChannels is called', async () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const ipcMain = {
+      removeHandler: () => {},
+      handle: (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
+        handlers.set(channel, listener);
+      },
+    };
+    const client = { request: async () => ({ ok: true }) };
+
+    claimProxiedChannels(ipcMain, () => {});
+    registerHostDelegatedIpc({ client, ipcMain });
+
+    expect(handlers.has('maker:get-capabilities')).toBe(true);
+    const caps = await handlers.get('maker:get-capabilities')!({} as IpcMainInvokeEvent, 'codex');
+    expect(caps).toEqual({ ok: true });
+  });
+
+  it('drops subsequent registrations of proxied channels without throwing', () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const dropped: string[] = [];
+    const ipcMain = {
+      removeHandler: () => {},
+      handle: (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
+        handlers.set(channel, listener);
+      },
+    };
+    const client = { request: async () => [] };
+    registerHostDelegatedIpc({ client, ipcMain });
+    claimProxiedChannels(ipcMain, (ch) => dropped.push(ch));
+
+    ipcMain.handle('local-db:sessions:list', () => ['competing']);
+    expect(dropped).toContain('local-db:sessions:list');
+  });
+
+  it('fails with UNSUPPORTED_CAPABILITY for unproxied maker:* channels via _invokeHandlers map', async () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const ipcMain = {
+      _invokeHandlers: handlers,
+      removeHandler: () => {},
+      handle: (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
+        handlers.set(channel, listener);
+      },
+    };
+
+    installUnsupportedMakerFallbacks({ ipcMain });
+
+    const fallback = handlers.get('maker:remote-ssh:connect');
+    expect(fallback).toBeDefined();
+    await expect(fallback!({} as IpcMainInvokeEvent)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+  });
+
+  /** Electron 42 order: invoke asks has() then get(); handle() asks has() before it registers. */
+  function electronLikeIpcMain() {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const ipcMain = {
+      _invokeHandlers: handlers,
+      removeHandler: (channel: string) => { handlers.delete(channel); },
+      handle(channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) {
+        if (handlers.has(channel)) throw new Error(`Attempted to register a second handler for '${channel}'`);
+        handlers.set(channel, listener);
+      },
+      handleOnce(channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) {
+        this.handle(channel, listener);
+      },
+    };
+    const invoke = async (channel: string) => {
+      if (!handlers.has(channel)) throw new Error(`No handler registered for '${channel}'`);
+      return handlers.get(channel)!({} as IpcMainInvokeEvent);
+    };
+    return { ipcMain, invoke };
+  }
+
+  it('answers the has() lookup Electron makes before get(), and counts unserved invokes', async () => {
+    const { ipcMain, invoke } = electronLikeIpcMain();
+    const usage = createIpcChannelUsage({ mode: 'client' });
+    const logged: string[] = [];
+    installUnsupportedMakerFallbacks({ ipcMain, usage, log: (channel) => logged.push(channel) });
+
+    await expect(invoke('maker:remote-ssh:connect')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(invoke('maker:remote-ssh:connect')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(invoke('skillhub:list')).rejects.toThrow(/No handler registered/);
+
+    expect(logged).toEqual(['maker:remote-ssh:connect']);
+    expect(usage.report().channels).toEqual({
+      'invoke:maker:remote-ssh:connect': { kind: 'invoke', count: 2, handled: 0, missing: 0, unsupported: 2 },
+      'invoke:skillhub:list': { kind: 'invoke', count: 1, handled: 0, missing: 1, unsupported: 0 },
+    });
+  });
+
+  it('still lets the desktop register a maker:* channel after the fallback is installed', async () => {
+    const { ipcMain, invoke } = electronLikeIpcMain();
+    const usage = createIpcChannelUsage({ mode: 'client' });
+    installUnsupportedMakerFallbacks({ ipcMain, usage });
+
+    expect(() => ipcMain.handle('maker:open-session-in-new-window', () => 'opened')).not.toThrow();
+    expect(() => ipcMain.handleOnce('maker:once', () => 'once')).not.toThrow();
+    await expect(invoke('maker:open-session-in-new-window')).resolves.toBe('opened');
+    await expect(invoke('maker:once')).resolves.toBe('once');
+    // A real duplicate registration still fails loudly.
+    expect(() => ipcMain.handle('maker:open-session-in-new-window', () => 'again')).toThrow(/second handler/);
+    expect(usage.report().channels).toEqual({});
+  });
+
+  it('fails with UNSUPPORTED_CAPABILITY for explicit unproxied channels list', async () => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const ipcMain = {
+      removeHandler: () => {},
+      handle: (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
+        handlers.set(channel, listener);
+      },
+    };
+
+    installUnsupportedMakerFallbacks({
+      ipcMain,
+      channels: ['maker:project-automation:pending-imports', 'maker:send'],
+    });
+
+    expect(handlers.has('maker:send')).toBe(false);
+    expect(handlers.has('maker:project-automation:pending-imports')).toBe(true);
+    await expect(
+      handlers.get('maker:project-automation:pending-imports')!({} as IpcMainInvokeEvent),
+    ).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+  });
+
+  it('covers appearance, layout, project aliases, and auth in PROXIED_CHANNELS', () => {
+    const channelNames = PROXIED_CHANNELS.map((c) => c.channel);
+    expect(channelNames).toContain('appearance-settings:set-patch');
+    expect(channelNames).toContain('appearance-settings:reset');
+    expect(channelNames).toContain('layout:set');
+    expect(channelNames).toContain('layout:reset');
+    expect(channelNames).toContain('local-db:project-aliases:set');
+    expect(channelNames).toContain('local-db:project-aliases:delete');
+    expect(channelNames).toContain('auth:refresh');
+    expect(channelNames).toContain('auth:get-state');
+  });
+
+  it('relays SSE events through startHostEventBridge and dispatches typed callbacks', async () => {
+    const broadcasts: unknown[] = [];
+    const projections: unknown[] = [];
+    const interactions: unknown[] = [];
+    const settingsChanged: Array<{ domain: string; value: unknown }> = [];
+    const sessionEvents: unknown[] = [];
+    const messageEvents: unknown[] = [];
+    const historyChanges: unknown[] = [];
+    const sidebarChanges: unknown[] = [];
+    let projectAliasesNotified = false;
+    const errors: unknown[] = [];
+    const pluginPushes: unknown[] = [];
+    const scheduleEvents: Array<{ event: unknown; ownerStamp: unknown }> = [];
+
+    const server = http.createServer((req, res) => {
+      try {
+        if (req.url?.startsWith('/events')) {
+          res.writeHead(200, {
+            'content-type': 'text/event-stream',
+            'cache-control': 'no-cache',
+            connection: 'keep-alive',
+          });
+          res.flushHeaders();
+          res.write('data: {"seq":1,"type":"settings_changed","domain":"appearance","value":{"theme":"dark"}}\n\n');
+          res.write('data: {"seq":2,"type":"session_changed","action":"create","sessionId":"s1"}\n\n');
+          res.write('data: {"seq":3,"type":"message_created","sessionId":"s1","messageId":"m1"}\n\n');
+          res.write('data: {"seq":4,"type":"project_aliases_changed","catalogChanged":true}\n\n');
+          res.write('data: {"seq":5,"type":"input_projection","projection":{"sessionId":"s1","turnInProgress":true}}\n\n');
+          res.write('data: {"seq":6,"type":"interaction_request","sessionId":"s1","request":{"requestId":"r1"}}\n\n');
+          res.write('data: {"seq":7,"type":"text","sessionId":"s1"}\n\n');
+          res.write('data: {"seq":8,"type":"message_deleted","sessionId":"s1","clientId":"draft"}\n\n');
+          res.write('data: {"seq":9,"type":"error_persisted","sessionId":"s1","persistId":"err"}\n\n');
+          res.write('data: {"seq":10,"type":"subagent_runs_changed","sessionId":"s1"}\n\n');
+          res.write('data: {"seq":11,"type":"right_sidebar_tabs_changed","sessionId":"s1"}\n\n');
+          res.write('data: {"seq":12,"type":"plugin_push","channel":"ghosts:changed","payload":{"ghosts":[]}}\n\n');
+          res.write('data: {"seq":13,"type":"schedule_event","event":{"type":"fired","scheduleId":"s1","runId":"r1"},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+          res.write('data: {"seq":14,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
+        } else {
+          res.writeHead(404);
+          res.end();
+        }
+      } catch (e) {
+        console.error('SERVER HANDLER ERROR:', e);
+        res.writeHead(500);
+        res.end();
+      }
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+
+    const stop = startHostEventBridge({
+      baseUrl: `http://127.0.0.1:${port}`,
+      token: 'test-token',
+      broadcast: (payload) => broadcasts.push(payload),
+      onInputProjection: (payload) => projections.push(payload),
+      onInteractionRequest: (payload) => interactions.push(payload),
+      onPluginPush: (channel, payload, ownerStamp) => pluginPushes.push({ channel, payload, ownerStamp }),
+      onScheduleEvent: (event, ownerStamp) => scheduleEvents.push({ event, ownerStamp }),
+      onSettingsChanged: (domain, value) => settingsChanged.push({ domain, value }),
+      onSessionChanged: (event) => sessionEvents.push(event),
+      onMessageCreated: (event) => messageEvents.push(event),
+      onMessageDeleted: (event) => historyChanges.push(event),
+      onErrorPersisted: (event) => historyChanges.push(event),
+      onSubagentRunsChanged: (event) => historyChanges.push(event),
+      onRightSidebarTabsChanged: (event) => sidebarChanges.push(event),
+      onProjectAliasesChanged: event => {
+        projectAliasesNotified = event.catalogChanged === true;
+      },
+      onError: (err) => {
+        console.error('SSE bridge error:', err);
+        errors.push(err);
+      },
+    });
+
+    // Wait for the stream events to process
+    for (let i = 0; i < 20; i++) {
+      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 2 && scheduleEvents.length) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    stop();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+
+    expect(errors).toHaveLength(0);
+    expect(broadcasts).toEqual([{ seq: 7, type: 'text', sessionId: 's1' }]);
+    expect(projections).toEqual([{ sessionId: 's1', turnInProgress: true }]);
+    expect(interactions).toEqual([{ sessionId: 's1', request: { requestId: 'r1' } }]);
+    expect(pluginPushes).toEqual([
+      { channel: 'ghosts:changed', payload: { ghosts: [] } },
+      {
+        channel: 'maker:bot-group:changed',
+        payload: { groupId: 'group-fixture', change: 'updated' },
+        ownerStamp: { dataOwnerId: 'list-owner', ownerGeneration: 7 },
+      },
+    ]);
+    expect(scheduleEvents).toEqual([{
+      event: { type: 'fired', scheduleId: 's1', runId: 'r1' },
+      ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
+    }]);
+    expect(settingsChanged).toEqual([{ domain: 'appearance', value: { theme: 'dark' } }]);
+    expect(sessionEvents).toEqual([{ seq: 2, type: 'session_changed', action: 'create', sessionId: 's1' }]);
+    expect(messageEvents).toEqual([{ seq: 3, type: 'message_created', sessionId: 's1', messageId: 'm1' }]);
+    expect(historyChanges).toEqual([
+      { seq: 8, type: 'message_deleted', sessionId: 's1', clientId: 'draft' },
+      { seq: 9, type: 'error_persisted', sessionId: 's1', persistId: 'err' },
+      { seq: 10, type: 'subagent_runs_changed', sessionId: 's1' },
+    ]);
+    expect(sidebarChanges).toEqual([{ sessionId: 's1' }]);
+    expect(projectAliasesNotified).toBe(true);
+  });
+});
+
+describe('forwardScheduleEvent', () => {
+  const send = () => {
+    const sent: unknown[] = [];
+    return { sent, send: (event: unknown) => { sent.push(event); } };
+  };
+
+  it('uses the Host authoritative stamp, not the local process generation', () => {
+    const hostAuthoritative = { dataOwnerId: 'owner-a', ownerGeneration: 7 };
+    const localGeneration = { dataOwnerId: 'owner-a', ownerGeneration: 42 };
+    const out = send();
+    const event = { type: 'fired', scheduleId: 's1', runId: 'r1' };
+    expect(forwardScheduleEvent({
+      event,
+      ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 7 },
+      boundaryPending: false,
+      currentOwner: hostAuthoritative,
+      send: out.send,
+    })).toBe(true);
+    expect(out.sent).toEqual([event]);
+    // The old local-generation comparison would have dropped this valid event.
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-a', ownerGeneration: 7 }, localGeneration)).toBe(false);
+  });
+
+  it('drops a stale Host generation', () => {
+    const out = send();
+    expect(forwardScheduleEvent({
+      event: { type: 'completed' },
+      ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 6 },
+      boundaryPending: false,
+      currentOwner: { dataOwnerId: 'owner-a', ownerGeneration: 7 },
+      send: out.send,
+    })).toBe(false);
+    expect(out.sent).toEqual([]);
+  });
+
+  it('after a reconnect only the new Host generation passes', () => {
+    const out = send();
+    const next = { dataOwnerId: 'owner-a', ownerGeneration: 8 };
+    expect(forwardScheduleEvent({ event: {}, ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 7 },
+      boundaryPending: false, currentOwner: next, send: out.send })).toBe(false);
+    expect(forwardScheduleEvent({ event: { type: 'read' }, ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 8 },
+      boundaryPending: false, currentOwner: next, send: out.send })).toBe(true);
+  });
+
+  it('drops everything while an account switch is pending', () => {
+    const out = send();
+    expect(forwardScheduleEvent({ event: {}, ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 7 },
+      boundaryPending: true, currentOwner: { dataOwnerId: 'owner-a', ownerGeneration: 7 }, send: out.send })).toBe(false);
+    expect(out.sent).toEqual([]);
+  });
+});
+
+describe('pushBelongsToOwner', () => {
+  const current = { dataOwnerId: 'owner-a', ownerGeneration: 4 };
+
+  it('accepts only a well-formed stamp for the account the window shows', () => {
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-a', ownerGeneration: 4 }, current)).toBe(true);
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-b', ownerGeneration: 4 }, current)).toBe(false);
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-a', ownerGeneration: 3 }, current)).toBe(false);
+  });
+
+  it('rejects a missing or malformed stamp instead of guessing an owner', () => {
+    expect(pushBelongsToOwner(undefined, current)).toBe(false);
+    expect(pushBelongsToOwner(null, current)).toBe(false);
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-a' }, current)).toBe(false);
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-a', ownerGeneration: '4' }, current)).toBe(false);
+    expect(pushBelongsToOwner('owner-a', current)).toBe(false);
+  });
+});
+
+// Preserve the desktop settings sender gate even when the authoritative browser
+// runtime lives in Host. A later local registration must not shadow the proxy.
+it('delegates browser settings only from the trusted renderer and keeps Host authoritative', async () => {
+  const handlers = new Map<string, (...args: any[]) => unknown>();
+  const ipcMain = { removeHandler: (key: string) => handlers.delete(key), handle: (key: string, fn: (...args: any[]) => unknown) => { handlers.set(key, fn); } };
+  const trusted = {} as IpcMainInvokeEvent;
+  const request = vi.fn(async () => ({ ok: true, active: 'user-browser' }));
+  registerHostDelegatedIpc({ client: { request }, ipcMain, assertTrusted: event => { if (event !== trusted) throw Error('UNTRUSTED'); } });
+  claimProxiedChannels(ipcMain, () => {});
+  const local = vi.fn();
+  ipcMain.handle('browser-backend:set-kind', local);
+  await expect(handlers.get('browser-backend:set-kind')!({}, { kind: 'user-browser' })).rejects.toThrow('UNTRUSTED');
+  expect(request).not.toHaveBeenCalled();
+  await expect(handlers.get('browser-backend:set-kind')!(trusted, { kind: 'user-browser' })).resolves.toEqual({ ok: true, active: 'user-browser' });
+  expect(request).toHaveBeenCalledWith('/api/browser-backend/set-kind', { kind: 'user-browser' });
+  expect(local).not.toHaveBeenCalled();
+});
+
+// Unit: the project channel must never forward Renderer input to the generic owner write route.
+it('routes a delegated project mutation through its window-bound authorization adapter', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const ipcMain = { removeHandler() {}, handle(channel: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) { handlers.set(channel, fn); } };
+  const client = { request: vi.fn(async () => ({})) };
+  const event = {} as IpcMainInvokeEvent;
+  const input = { create: true, projectKey: 'local:', repositoryUrl: 'https://gitlab.com/team/demo' };
+  const channel = 'sidebar-settings:set-project-info';
+  registerHostDelegatedIpc({ client, ipcMain, assertTrusted() {} });
+  await expect(handlers.get(channel)!(event, input)).rejects.toThrow('PERMISSION_DENIED');
+  const forwardProjectWrite = vi.fn(async () => ({}));
+  registerHostDelegatedIpc({ client, ipcMain, assertTrusted() {}, forwardProjectWrite });
+  await handlers.get(channel)!(event, input);
+  expect(forwardProjectWrite).toHaveBeenCalledWith(client, event, input);
+  expect(client.request).not.toHaveBeenCalled();
+});
+
+it('enforces trusted renderer admission for local-db:messages:work-details in Host client mode', async () => {
+  const event = {} as IpcMainInvokeEvent;
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const ipcMain = {
+    handle: (ch: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(ch, fn),
+    removeHandler: (ch: string) => handlers.delete(ch),
+  };
+  let trustedChecks = 0;
+  let requestedPath: string | null = null;
+  registerHostDelegatedIpc({
+    ipcMain,
+    client: {
+      request: async (path: string) => { requestedPath = path; return { messages: [] }; },
+    },
+    assertTrusted: () => { trustedChecks += 1; },
+  });
+  const handler = handlers.get('local-db:messages:work-details');
+  expect(handler).toBeTypeOf('function');
+  await handler!(event, 's1', { key: 'work-1', firstMessageId: 'm1', lastMessageId: 'm2' }, {});
+  expect(trustedChecks).toBe(1);
+  expect(requestedPath).toBe('/api/messages/work-details');
+
+  const noGuardHandlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  registerHostDelegatedIpc({
+    ipcMain: {
+      handle: (ch: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => noGuardHandlers.set(ch, fn),
+      removeHandler: (ch: string) => noGuardHandlers.delete(ch),
+    },
+    client: { request: async () => ({ messages: [] }) },
+  });
+  await expect(noGuardHandlers.get('local-db:messages:work-details')!(event, 's1', {}, {})).rejects.toThrow(/Trusted renderer admission is required/);
+});
+
+it('proxies all 8 single-writer auth account & login channels with trusted-renderer admission and sanitized error decoding', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const ipcMain = {
+    handle: (ch: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(ch, fn),
+    removeHandler: (ch: string) => handlers.delete(ch),
+  };
+  const trusted = { sender: { id: 1 } } as unknown as IpcMainInvokeEvent;
+  const untrusted = { sender: { id: 2 } } as unknown as IpcMainInvokeEvent;
+  const calls: Array<{ path: string; body: unknown }> = [];
+  registerHostDelegatedIpc({
+    ipcMain,
+    assertTrusted: (event) => {
+      if (event !== trusted) throw new Error('UNTRUSTED_RENDERER');
+    },
+    client: {
+      request: async (reqPath: string, body: unknown) => {
+        calls.push({ path: reqPath, body });
+        return { ok: true, path: reqPath };
+      },
+    },
+  });
+
+  const authChannels: Array<[string, string, unknown[]]> = [
+    ['auth:accounts:list', '/api/auth/accounts/list', []],
+    ['auth:accounts:sync', '/api/auth/accounts/sync', []],
+    ['auth:accounts:switch', '/api/auth/accounts/switch', ['["global","b"]', { interruptConfirmed: true }]],
+    ['auth:accounts:begin-add', '/api/auth/accounts/add/begin', []],
+    ['auth:accounts:cancel-add', '/api/auth/accounts/add/cancel', []],
+    ['auth:dispatch-login-action', '/api/auth/accounts/add/action', [{ type: 'discover', email: 'a@b.invalid' }]],
+    ['auth:get-login-state', '/api/auth/accounts/add/state', []],
+    ['auth:get-captcha-challenge-url', '/api/auth/accounts/add/captcha-url', []],
+  ];
+
+  for (const [channel, expectedPath, args] of authChannels) {
+    const fn = handlers.get(channel);
+    expect(fn, `handler registered for ${channel}`).toBeTypeOf('function');
+    await expect(fn!(untrusted, ...args)).rejects.toThrow('UNTRUSTED_RENDERER');
+    await fn!(trusted, ...args);
+    expect(calls.at(-1)?.path).toBe(expectedPath);
+  }
+  const switchCall = calls.find((c) => c.path === '/api/auth/accounts/switch');
+  expect(switchCall?.body).toEqual({ accountKey: '["global","b"]', interruptConfirmed: true });
+
+  // Verify auth:accounts:switch whitelists only interruptConfirmed === true and cannot override accountKey
+  await handlers.get('auth:accounts:switch')!(trusted, '["global","target"]', {
+    accountKey: '["global","hijack"]',
+    interruptConfirmed: 'yes',
+    extra: 1,
+  });
+  expect(calls.at(-1)?.body).toEqual({ accountKey: '["global","target"]' });
+
+  // Verify createHostClient decodes sanitized /api/auth/accounts/* error codes cleanly
+  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  try {
+    const client = createHostClient({ baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: 'inst-1' });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }), { status: 409 }),
+    );
+    await expect(client.request('/api/auth/accounts/switch', { accountKey: 'b' }))
+      .rejects.toMatchObject({ code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED', message: '[RUNNING_TURNS_CONFIRMATION_REQUIRED] RUNNING_TURNS_CONFIRMATION_REQUIRED' });
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'HOST_PROFILE_IN_USE_BY_DESKTOP' }), { status: 409 }),
+    );
+    await expect(client.request('/api/auth/accounts/switch', { accountKey: 'b' }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] HOST_PROFILE_IN_USE_BY_DESKTOP' });
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it('clears and refreshes registerHostDelegatedSync caches on account switch and discards stale in-flight A responses (§8.6)', async () => {
+  const listeners = new Map<string, (event: { returnValue: unknown }) => void>();
+  const ipcMain = {
+    on: (ch: string, fn: (event: { returnValue: unknown }) => void) => { listeners.set(ch, fn); },
+  };
+  let resolveA!: (val: unknown) => void;
+  let callIndex = 0;
+  const client = {
+    request: vi.fn(() => {
+      callIndex += 1;
+      if (callIndex === 1) return Promise.resolve([{ id: 'ghost-a' }]);
+      if (callIndex === 2) return new Promise((r) => { resolveA = r; });
+      return Promise.resolve([{ id: 'ghost-b' }]);
+    }),
+  };
+
+  const handle = registerHostDelegatedSync({
+    channel: 'ghosts:list',
+    path: '/api/ghosts',
+    client,
+    map: (res) => ({ ghosts: Array.isArray(res) ? res : [] }),
+    fallback: { ghosts: [] },
+    ipcMain,
+  });
+
+  // Listener is installed synchronously before initial fetch settles and returns fallback immediately
+  expect(listeners.has('ghosts:list')).toBe(true);
+  const preReadyEvt: { returnValue: unknown } = { returnValue: undefined };
+  listeners.get('ghosts:list')!(preReadyEvt);
+  expect(preReadyEvt.returnValue).toEqual({ ghosts: [] });
+
+  await handle.ready;
+
+  const readSync = () => {
+    const evt: { returnValue: unknown } = { returnValue: undefined };
+    listeners.get('ghosts:list')!(evt);
+    return evt.returnValue;
+  };
+  expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-a' }] });
+
+  // Start an in-flight refresh under A, then clear for A -> B switch before A settles
+  const staleRefresh = handle.refresh();
+  handle.clear();
+  expect(readSync()).toEqual({ ghosts: [] });
+
+  // Now refresh for B and resolve A's stale response afterwards: B's value must win
+  await handle.refresh();
+  resolveA([{ id: 'stale-ghost-a' }]);
+  await staleRefresh;
+  expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-b' }] });
+
+  // Signed-out / initial-fetch failure still installs listener and serves fallback without unhandled rejection
+  const failedListeners = new Map<string, (event: { returnValue: unknown }) => void>();
+  const failedHandle = registerHostDelegatedSync({
+    channel: 'ghosts:list-signed-out',
+    path: '/api/ghosts',
+    client: { request: vi.fn(async () => { throw new Error('409 owner_runtime_unavailable'); }) },
+    fallback: { ghosts: [] },
+    ipcMain: { on: (ch, fn) => { failedListeners.set(ch, fn); } },
+  });
+  await expect(failedHandle.ready).resolves.toBeUndefined();
+  const signedOutEvt: { returnValue: unknown } = { returnValue: undefined };
+  failedListeners.get('ghosts:list-signed-out')!(signedOutEvt);
+  expect(signedOutEvt.returnValue).toEqual({ ghosts: [] });
+});
+
+it('proxies update-relaunch:blocking-activity and blocking-summary with trusted admission, local driver busy, post-await re-check, and unconditional fail-closed', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const ipcMain = {
+    handle: (ch: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(ch, fn),
+    removeHandler: (ch: string) => handlers.delete(ch),
+  };
+  const trusted = { sender: { id: 1 } } as unknown as IpcMainInvokeEvent;
+  const untrusted = { sender: { id: 2 } } as unknown as IpcMainInvokeEvent;
+  let localBusy = false;
+  let flipLocalBusyDuringRequest = false;
+  let nextResponse: unknown = { busy: false };
+  let nextError: Error | null = null;
+  const calls: Array<{ path: string; body: unknown }> = [];
+  const client = {
+    request: async (reqPath: string, body: unknown) => {
+      calls.push({ path: reqPath, body });
+      if (flipLocalBusyDuringRequest) localBusy = true;
+      if (nextError) throw nextError;
+      return nextResponse;
+    },
+  };
+
+  registerHostDelegatedIpc({
+    ipcMain,
+    client,
+    assertTrusted: (ev) => {
+      if (ev !== trusted) throw new Error('PERMISSION_DENIED');
+    },
+    relaunchActivity: {
+      isLocalBusy: () => localBusy,
+    },
+  });
+
+  const blocking = handlers.get('update-relaunch:blocking-activity')!;
+  const summary = handlers.get('update-relaunch:blocking-summary')!;
+  expect(blocking).toBeTypeOf('function');
+  expect(summary).toBeTypeOf('function');
+
+  // 1. Untrusted sender is rejected before touching local state or Host
+  await expect(blocking(untrusted)).rejects.toThrow('PERMISSION_DENIED');
+  await expect(summary(untrusted)).rejects.toThrow('PERMISSION_DENIED');
+  expect(calls).toHaveLength(0);
+
+  // 2. Host idle -> false; silent flag sanitized strictly to boolean true
+  await expect(blocking(trusted, { silent: true, extra: 'drop' })).resolves.toBe(false);
+  expect(calls.at(-1)).toEqual({ path: '/api/relaunch/blocking-activity', body: { silent: true } });
+  await expect(blocking(trusted, { silent: 'yes' })).resolves.toBe(false);
+  expect(calls.at(-1)).toEqual({ path: '/api/relaunch/blocking-activity', body: {} });
+
+  // 3. Host busy summary forwards categories and companionNames; malformed response fails closed with empty arrays
+  nextResponse = { busy: true, categories: ['companion'], companionNames: ['Alice'] };
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: ['companion'], companionNames: ['Alice'] });
+  nextResponse = { busy: 'not-a-bool', categories: ['companion'], companionNames: ['Alice'] };
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
+
+  // 4. Local driver maintenance short-circuits both blocking-activity and blocking-summary (generic warning, no partial categories)
+  localBusy = true;
+  nextResponse = { busy: true, categories: ['companion'], companionNames: ['Alice'] };
+  const callsBeforeLocal = calls.length;
+  await expect(blocking(trusted)).resolves.toBe(true);
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
+  expect(calls.length).toBe(callsBeforeLocal);
+  localBusy = false;
+
+  // 5. Local driver maintenance starting mid-flight during await flips idle Host responses to busy (generic warning)
+  nextResponse = { busy: false, categories: [], companionNames: [] };
+  flipLocalBusyDuringRequest = true;
+  await expect(blocking(trusted)).resolves.toBe(true);
+  localBusy = false;
+  nextResponse = { busy: true, categories: ['companion'], companionNames: ['Alice'] };
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
+  flipLocalBusyDuringRequest = false;
+  localBusy = false;
+
+  // 6. All Host errors (network, start error, bare 409 owner_runtime_unavailable) fail closed unconditionally
+  nextError = new Error('connect ECONNREFUSED');
+  await expect(blocking(trusted)).resolves.toBe(true);
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
+  nextError = new Error(JSON.stringify({ error: 'owner_runtime_unavailable' }));
+  await expect(blocking(trusted)).resolves.toBe(true);
+  await expect(summary(trusted)).resolves.toEqual({ busy: true, categories: [], companionNames: [] });
+
+  // 7. Main-process delegate covers readBlockingActivity / readActivityStatus / readBackgroundActivity + mid-flight localBusy
+  const delegate = createHostRelaunchActivityClientDelegate(client, {
+    isLocalBusy: () => localBusy,
+  });
+  await expect(delegate.readBlockingActivity()).resolves.toEqual({ busy: true, reasons: ['host-probe-failed'] });
+  await expect(delegate.readActivityStatus()).resolves.toEqual({ busy: true });
+  await expect(delegate.readBackgroundActivity()).resolves.toEqual({ busy: true, reasons: ['host-probe-failed'] });
+
+  nextError = null;
+  nextResponse = { busy: false, activeTaskCount: 0, hasNonResumableBackgroundWork: false };
+  await expect(delegate.readBlockingActivity()).resolves.toEqual({ busy: false, reasons: [] });
+  await expect(delegate.readActivityStatus()).resolves.toEqual({
+    busy: false,
+    activeTaskCount: 0,
+    hasNonResumableBackgroundWork: false,
+  });
+  await expect(delegate.readBackgroundActivity()).resolves.toEqual({ busy: false, reasons: [] });
+
+  // Mid-flight localBusy during delegate calls
+  flipLocalBusyDuringRequest = true;
+  await expect(delegate.readBlockingActivity()).resolves.toEqual({ busy: true, reasons: ['computer-driver-maintenance'] });
+  localBusy = false;
+  await expect(delegate.readActivityStatus()).resolves.toEqual({
+    busy: true,
+    activeTaskCount: 0,
+    hasNonResumableBackgroundWork: true,
+  });
+  localBusy = false;
+  await expect(delegate.readBackgroundActivity()).resolves.toEqual({ busy: true, reasons: ['computer-driver-maintenance'] });
+  flipLocalBusyDuringRequest = false;
+  localBusy = false;
+
+  nextResponse = { busy: true, activeTaskCount: 2, hasNonResumableBackgroundWork: false };
+  await expect(delegate.readActivityStatus()).resolves.toEqual({
+    busy: true,
+    activeTaskCount: 2,
+    hasNonResumableBackgroundWork: false,
+  });
+  localBusy = true;
+  await expect(delegate.readActivityStatus()).resolves.toEqual({
+    busy: true,
+    activeTaskCount: 2,
+    hasNonResumableBackgroundWork: true,
+  });
+});

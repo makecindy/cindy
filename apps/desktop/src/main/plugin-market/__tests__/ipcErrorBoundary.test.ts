@@ -3,6 +3,9 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { createIpcError, isIpcError } from '../../../shared/ipc-errors.js';
+import { pluginMarketIpcError } from '../ipcError.js';
+
 /**
  * The IPC registration module imports Electron and the full Ghost host graph,
  * so guard its error-boundary contract using the established main-process
@@ -30,16 +33,65 @@ describe('Plugin Market IPC error boundary', () => {
     'utf8',
   ).replace(/\r\n/g, '\n');
 
-  it('preserves structured errors and normalizes unexpected failures', () => {
-    const start = registerSource.indexOf('async function invokePluginMarket');
-    const end = registerSource.indexOf('\n}\n\n/** 注册 renderer', start);
-    const body = registerSource.slice(start, end);
+  it('preserves structured errors and normalizes unexpected failures through the shared boundary', () => {
+    // An allowlisted server business code survives with a fixed, redacted message.
+    const passthrough = pluginMarketIpcError(Object.assign(new Error('secret upstream detail'), {
+      code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE', statusCode: 403,
+    }));
+    expect(isIpcError(passthrough)).toBe(true);
+    expect(passthrough).toMatchObject({
+      code: 'PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE',
+      message: '[PLUGIN_ORGANIZATION_CONTEXT_UNAVAILABLE] Plugin market operation failed',
+    });
 
-    expect(body).toContain('if (isIpcError(error)) throw error;');
-    expect(body).toContain('isPluginMarketPassthroughErrorCode(error.code)');
-    expect(body).toContain("throwIpcError(error.code, 'Plugin market operation failed');");
-    expect(body).toContain("throwIpcError('INTERNAL', 'Plugin market operation failed');");
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(12);
+    // An error that is already a typed IPC error is returned unchanged.
+    const typed = createIpcError('PRECONDITION_FAILED', 'Plugin market is busy');
+    expect(pluginMarketIpcError(typed)).toBe(typed);
+
+    // Server codes outside the allowlist and unknown failures keep the caller's INTERNAL fallback.
+    expect(pluginMarketIpcError(Object.assign(new Error('secret'), { code: 'PLUGIN_MARKET_ENDPOINT_UNSUPPORTED', statusCode: 404 }))).toBeNull();
+    expect(pluginMarketIpcError(new Error('secret'))).toBeNull();
+
+    // Every desktop market handler still funnels through the one sanitized boundary.
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(26);
+    const invokeStart = registerSource.indexOf('async function invokePluginMarket');
+    const invokeEnd = registerSource.indexOf('\n}\n\n/** 注册 renderer', invokeStart);
+    expect(registerSource.slice(invokeStart, invokeEnd)).toContain('pluginMarketIpcError(error)');
+    for (const action of ['task-recommendations', 'mute-task-recommendation']) {
+      const start = registerSource.indexOf(`ipcMain.handle('plugin-market:${action}'`);
+      const handler = registerSource.slice(start, registerSource.indexOf('\n  });', start));
+      expect(handler).toContain('assertTrustedAppRendererEvent(event);');
+      expect(handler).toContain('return invokePluginMarket(');
+    }
+
+    // Author statistics must pass the trusted-window check before the read.
+    const authorStart = registerSource.indexOf("ipcMain.handle('plugin-market:author-usage'");
+    const authorEnd = registerSource.indexOf('\n  });', authorStart);
+    const authorBody = registerSource.slice(authorStart, authorEnd);
+    const trustedCheck = authorBody.indexOf('assertTrustedAppRendererEvent(event);');
+    const read = authorBody.indexOf("return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));");
+    expect(trustedCheck).toBeGreaterThanOrEqual(0);
+    expect(read).toBeGreaterThan(trustedCheck);
+  });
+
+  it('refuses the local review handlers only when attached to a Host', () => {
+    expect(bootstrapSource).toContain('registerPluginMarketIpc({ hostAttached: hostClientMode });');
+    for (const channel of [
+      'plugin-market:review-target',
+      'plugin-market:reviews',
+      'plugin-market:my-review',
+    ]) {
+      const start = registerSource.indexOf(`ipcMain.handle('${channel}'`);
+      expect(start, channel).toBeGreaterThan(-1);
+      const end = registerSource.indexOf('\n  });', start);
+      const body = registerSource.slice(start, end);
+      const trusted = body.indexOf('assertTrustedAppRendererEvent(event);');
+      const guard = body.indexOf(`if (hostAttached) return unsupportedOnAttachedHost('${channel}')`);
+      expect(trusted, channel).toBeGreaterThanOrEqual(0);
+      expect(guard, channel).toBeGreaterThan(trusted);
+      // The independent desktop branch still reaches the market service exactly once.
+      expect(body.match(/service\(\)/g)?.length ?? 0, channel).toBe(1);
+    }
   });
 
   it('validates local icon keys with the same reserved-prefix contract as the service', () => {
@@ -107,6 +159,10 @@ describe('Plugin Market IPC error boundary', () => {
     const syncEnd = registerSource.indexOf('\n}\n\n/**\n * Preserve stable IPC errors', syncStart);
     const syncBody = registerSource.slice(syncStart, syncEnd);
     expect(syncBody).toContain('const snapshot = await snapshotAndSignalRemovalNotice({');
+    expect(syncBody).toContain('void service().refreshCustomGitSourcesForBackground({');
+    expect(syncBody.indexOf('await snapshotAndSignalRemovalNotice({')).toBeLessThan(
+      syncBody.indexOf('void service().refreshCustomGitSourcesForBackground({'),
+    );
     expect(syncBody).toContain('onDefaultReconciliationOutcome: (outcome) => {');
     expect(syncBody).toContain("reconciliationOutcome ?? 'completed'");
     expect(syncBody).toContain('defaultMarketPluginSyncOutcome(');
@@ -136,9 +192,11 @@ describe('Plugin Market IPC error boundary', () => {
     expect(serviceSource).toContain("const outcome = completed ? 'completed' : 'failed';");
     expect(serviceSource).toContain('options.onDefaultReconciliationOutcome?.(outcome);');
     expect(serviceSource).toContain(
-      'await this.applyDefaultInstalls(plugins, currentOrganization, owner, ledger, refresh)',
+      'await this.applyDefaultInstalls(plugins, currentOrganization, owner, ledger, refresh, upgradeTrigger)',
     );
-    expect(serviceSource).toContain('await this.applyAutomaticUpgrades(plugins, customDiscovery.entries, owner, ledger, refresh)');
+    expect(serviceSource).toContain(
+      'await this.applyAutomaticUpgrades(plugins, customDiscovery.entries, owner, ledger, refresh, upgradeTrigger)',
+    );
     expect(serviceSource).toContain('if (error instanceof SilentUpgradeBusyError) {');
 
     // Capability boundary: catalog readers cannot initiate install/update/removal maintenance.
@@ -163,13 +221,13 @@ describe('Plugin Market IPC error boundary', () => {
       "if (dataOwnerId === null) return needsRetry ? 'failed' : 'completed';",
     );
     expect(ownerTaskBody.indexOf('dataOwnerId === null')).toBeLessThan(
-      ownerTaskBody.indexOf("syncDefaultMarketPlugins('owner-ready')"),
+      ownerTaskBody.indexOf("syncDefaultMarketPlugins('owner-ready'"),
     );
     expect(ownerTaskBody).not.toContain("builtinOutcome === 'failed') return builtinOutcome");
     expect(ownerTaskBody).toContain("outcome === 'retry-pending' ? 'failed' : outcome");
     expect(ownerTaskBody).toContain("builtinOutcome === 'failed'");
     expect(ownerTaskBody).toContain('const marketOutcome = await marketPostCommitStep.run(');
-    expect(ownerTaskBody).toContain("return syncDefaultMarketPlugins('owner-ready');");
+    expect(ownerTaskBody).toContain("return syncDefaultMarketPlugins('owner-ready'");
     expect(ownerTaskBody).toContain("marketOutcome === 'failed'");
     expect(ownerTaskBody).toContain("marketOutcome === 'deferred'");
     expect(ownerTaskBody).toContain('await reconcileGhostOauthAccountsForActiveOwner()');
@@ -195,7 +253,7 @@ describe('Plugin Market IPC error boundary', () => {
     expect(ownerSyncBody).toContain('if (scope === pluginMarketSyncInFlightScope) return;');
     expect(ownerSyncBody).toContain('void marketPostCommitStep.run(scope,');
     expect(ownerSyncBody).toContain('pluginMarketSyncInFlightScope = null;');
-    expect(bootstrapSource).toContain('PLUGIN_MARKET_PERIODIC_SYNC_MS = 30 * 60 * 1000');
+    expect(bootstrapSource).toContain('pluginMarketSyncScheduler.startPeriodic();');
     expect(bootstrapSource).toContain("syncPluginMarketForActiveOwner(30_000, 'resume');");
   });
 });

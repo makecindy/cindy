@@ -1,0 +1,298 @@
+/**
+ * Unit, keys/SSH step through the production request/answer pair
+ * (docs/product-rules/new-device-setup-migration.md §3 invariant 1). The source handler is the one
+ * dispatch calls; the target client talks to it through a fake invoke, so sealing and opening use
+ * the real crypto. New step: no existing coverage. Minimal inputs: one provider key, one refusal,
+ * one tampered reply, a second request while the first prompt is open.
+ */
+import { createHash } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  SETUP_TRANSFER_SKILL_CHUNK_BYTES,
+  SETUP_TRANSFER_SKILL_MAX_BYTES,
+  type SetupSecretBundle,
+  type SetupTransferRequest,
+} from '@cindy/device-link';
+
+import {
+  SetupTransferBox,
+  createSetupTransferSource,
+  requestSetupTransfer,
+  type SetupTransferPrompt,
+  type SetupTransferSourceDeps,
+} from '../transfer.js';
+
+const BUNDLE: SetupSecretBundle = {
+  providers: [{ id: 'or', config: { id: 'or', runtimes: {} }, keys: { codex: 'sk-test-only' } }],
+  mcpServers: [],
+  builtinKeys: [],
+  plugins: [],
+};
+
+function source(overrides: Partial<SetupTransferSourceDeps> = {}) {
+  let owner: string | null = 'owner-a';
+  const prompts: SetupTransferPrompt[] = [];
+  const deps: SetupTransferSourceDeps = {
+    ownerKey: () => owner,
+    requesterName: async (id) => (id === 'dev-new' ? 'New MacBook' : null),
+    describeSecrets: async (request) => request.providers.map((id) => `Provider ${id}`),
+    describeSshHosts: async (hosts) => [...hosts],
+    sshKeyFingerprint: () => 'SHA256:test',
+    confirm: vi.fn(async (prompt: SetupTransferPrompt) => {
+      prompts.push(prompt);
+      return true;
+    }),
+    collectSecrets: vi.fn(async () => BUNDLE),
+    authorizeSsh: vi.fn(async () => []),
+    ...overrides,
+  };
+  const handle = createSetupTransferSource(deps);
+  return { deps, handle, prompts, setOwner: (next: string | null) => (owner = next) };
+}
+
+function client(handle: ReturnType<typeof source>['handle'], tamper?: (reply: Record<string, unknown>) => void) {
+  return {
+    invoke: async (_deviceId: string, request: SetupTransferRequest) => {
+      try {
+        const reply = (await handle(JSON.parse(JSON.stringify(request)), 'dev-new')) as unknown as Record<string, unknown>;
+        if (typeof reply.sealed === 'string') tamper?.(reply);
+        return reply;
+      } catch (error) {
+        // dispatch turns handler errors into `[CODE] …` messages.
+        throw Object.assign(new Error(`[${(error as Error).message}] setup transfer unavailable`), { code: 'IPC_ERROR' });
+      }
+    },
+    randomId: () => 'request-0001',
+  };
+}
+
+describe('setup transfer', () => {
+  it('copies keys only after the person there allowed it, showing the same code on both computers', async () => {
+    const { handle, prompts } = source();
+    const codes: string[] = [];
+    const outcome = await requestSetupTransfer(client(handle), {
+      deviceId: 'dev-old',
+      secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+      ssh: null,
+      onCode: (code) => codes.push(code),
+    });
+    expect(outcome.secrets).toEqual(BUNDLE);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({ requester: 'New MacBook', secrets: ['Provider or'], ssh: null });
+    expect(codes).toEqual([prompts[0].code]);
+    expect(prompts[0].code).toMatch(/^\d{6}$/);
+  });
+
+  it('reads nothing when refused, and the new computer learns why', async () => {
+    const collectSecrets = vi.fn(async () => BUNDLE);
+    const { handle } = source({ confirm: async () => false, collectSecrets });
+    await expect(
+      requestSetupTransfer(client(handle), {
+        deviceId: 'dev-old',
+        secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+        ssh: null,
+        onCode: () => {},
+      }),
+    ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
+    expect(collectSecrets).not.toHaveBeenCalled();
+  });
+
+  it('rejects a reply that was changed on the way', async () => {
+    const { handle } = source();
+    const flip = (reply: Record<string, unknown>) => {
+      const sealed = reply.sealed as string;
+      reply.sealed = `${sealed.slice(0, -2)}${sealed.endsWith('AA') ? 'BB' : 'AA'}`;
+    };
+    await expect(
+      requestSetupTransfer(client(handle, flip), {
+        deviceId: 'dev-old',
+        secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+        ssh: null,
+        onCode: () => {},
+      }),
+    ).rejects.toThrow('SETUP_TRANSFER_INVALID');
+  });
+
+  it('answers one request at a time and stops if the account changed while asking', async () => {
+    let release: (allowed: boolean) => void = () => {};
+    const confirm = vi.fn(() => new Promise<boolean>((resolve) => (release = resolve)));
+    const harness = source({ confirm });
+    const request = {
+      action: 'transfer',
+      requestId: 'request-0001',
+      publicKey: new SetupTransferBox().publicKey,
+      secrets: { providers: ['or'] },
+      ssh: null,
+    };
+    const first = harness.handle(request, 'dev-new');
+    await expect(harness.handle(request, 'dev-new')).rejects.toThrow('SETUP_TRANSFER_BUSY');
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    harness.setOwner('owner-b');
+    release(true);
+    await expect(first).rejects.toThrow('SETUP_SOURCE_UNAVAILABLE');
+    expect(harness.deps.collectSecrets).not.toHaveBeenCalled();
+  });
+
+  it('streams multi-chunk local skills under the same single confirmation, enforces grant bounds, and cleans up', async () => {
+    let clock = 1_000;
+    const bigArchive = Buffer.alloc(SETUP_TRANSFER_SKILL_CHUNK_BYTES * 2 + 1234, 0x5a);
+    bigArchive.write('PK\x03\x04', 0, 'binary');
+    const expectedSha = createHash('sha256').update(bigArchive).digest('hex');
+    const packSkill = vi.fn(async (name: string) => {
+      if (name === 'big-skill') return { buffer: bigArchive, sha256: expectedSha };
+      throw Object.assign(new Error('SKILL_NOT_FOUND'), { code: 'SKILL_NOT_FOUND' });
+    });
+    const { handle, prompts } = source({
+      now: () => clock,
+      describeSkills: async (names) => names.filter((n) => n === 'big-skill'),
+      packSkill,
+    });
+    const outcome = await requestSetupTransfer(client(handle), {
+      deviceId: 'dev-old',
+      secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+      ssh: null,
+      skills: ['big-skill', 'missing-skill'],
+      onCode: () => {},
+    });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].skills).toEqual(['big-skill']);
+    expect(outcome.skills).toEqual([
+      { name: 'big-skill', outcome: 'approved' },
+      { name: 'missing-skill', outcome: 'failed', code: 'SKILL_NOT_FOUND' },
+    ]);
+    const downloaded = await outcome.fetchSkillArchive!('big-skill');
+    expect(downloaded.equals(bigArchive)).toBe(true);
+    expect(packSkill).toHaveBeenCalledTimes(1);
+    // Grant is consumed after final chunk; re-fetching the same skill is denied.
+    await expect(outcome.fetchSkillArchive!('big-skill')).rejects.toThrow('SETUP_TRANSFER_DECLINED');
+    await outcome.finishSkills?.();
+  });
+
+  it('rejects skill chunk tampering, domain confusion, expired grant, wrong device, and oversized archives', async () => {
+    let clock = 1_000;
+    const tiny = Buffer.from('PK\x03\x04hello-skill');
+    const tinySha = createHash('sha256').update(tiny).digest('hex');
+    const tooBig = Buffer.alloc(SETUP_TRANSFER_SKILL_MAX_BYTES + 1, 1);
+    const { handle } = source({
+      now: () => clock,
+      describeSkills: async (names) => [...names],
+      packSkill: async (name) =>
+        name === 'huge'
+          ? { buffer: tooBig, sha256: createHash('sha256').update(tooBig).digest('hex') }
+          : { buffer: tiny, sha256: tinySha },
+    });
+
+    // Oversized archive rejected cleanly without leaking past limit.
+    const oversized = await requestSetupTransfer(client(handle), {
+      deviceId: 'dev-old',
+      secrets: null,
+      ssh: null,
+      skills: ['huge'],
+      onCode: () => {},
+    });
+    await expect(oversized.fetchSkillArchive!('huge')).rejects.toThrow('SKILL_TOO_LARGE');
+
+    // Wrong requester device cannot use another device's grant.
+    const box = new SetupTransferBox();
+    await handle(
+      { action: 'transfer', requestId: 'request-0002', publicKey: box.publicKey, secrets: null, ssh: null, skills: ['ok'] },
+      'dev-new',
+    );
+    await expect(
+      handle({ action: 'skill-chunk', requestId: 'request-0002', skillName: 'ok', chunkIndex: 0 }, 'dev-other'),
+    ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
+
+    // Domain separation: skill chunk cannot be opened as a secret bundle or for another skill name.
+    const chunkReply = (await handle(
+      { action: 'skill-chunk', requestId: 'request-0002', skillName: 'ok', chunkIndex: 0 },
+      'dev-new',
+    )) as { publicKey: string; sealed: string };
+    expect(() => box.open(chunkReply.publicKey, 'request-0002', chunkReply.sealed)).toThrow('SETUP_TRANSFER_INVALID');
+    expect(() => box.openSkillChunk(chunkReply.publicKey, 'request-0002', 'other-skill', 0, chunkReply.sealed)).toThrow('SETUP_TRANSFER_INVALID');
+
+    // Expired grant is denied.
+    await handle(
+      { action: 'transfer', requestId: 'request-0003', publicKey: box.publicKey, secrets: null, ssh: null, skills: ['ok'] },
+      'dev-new',
+    );
+    clock += 6 * 60_000;
+    await expect(
+      handle({ action: 'skill-chunk', requestId: 'request-0003', skillName: 'ok', chunkIndex: 0 }, 'dev-new'),
+    ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
+  });
+
+  it('stays backwards-compatible with v1 sources that do not advertise skill transfer', async () => {
+    const { handle } = source(); // No describeSkills/packSkill => caps returns v1
+    const outcome = await requestSetupTransfer(client(handle), {
+      deviceId: 'dev-old',
+      secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+      ssh: null,
+      skills: ['local-one'],
+      onCode: () => {},
+    });
+    expect(outcome.secrets).toEqual(BUNDLE);
+    expect(outcome.skills).toEqual([{ name: 'local-one', outcome: 'failed', code: 'SETUP_SOURCE_OUTDATED' }]);
+  });
+
+  it('starts the 5-minute skill grant TTL only after authorizeSsh finishes and leaves no grant on failure or owner switch', async () => {
+    let clock = 1_000;
+    const tiny = Buffer.from('PK\x03\x04slow-ssh');
+    const tinySha = createHash('sha256').update(tiny).digest('hex');
+    const sshKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7 new@mac';
+
+    const slow = source({
+      now: () => clock,
+      describeSkills: async (names) => [...names],
+      packSkill: async () => ({ buffer: tiny, sha256: tinySha }),
+      authorizeSsh: async (req) => {
+        // 4 minutes spent authorizing SSH hosts on the source computer must not consume the skill grant window.
+        clock += 4 * 60_000;
+        return req.hosts.map((host) => ({ host, outcome: 'added' as const }));
+      },
+    });
+    const outcome = await requestSetupTransfer(client(slow.handle), {
+      deviceId: 'dev-old',
+      secrets: null,
+      ssh: { publicKey: sshKey, hosts: ['web'] },
+      skills: ['my-skill'],
+      onCode: () => {},
+    });
+    // 2 more minutes after transfer returned (6 min since confirm, but only 2 min since reply) still succeeds.
+    clock += 2 * 60_000;
+    const downloaded = await outcome.fetchSkillArchive!('my-skill');
+    expect(downloaded.equals(tiny)).toBe(true);
+
+    // If owner switches while authorizeSsh is running, transfer fails and leaves no active skill grant.
+    const box = new SetupTransferBox();
+    const switched = source({
+      now: () => clock,
+      describeSkills: async (names) => [...names],
+      packSkill: async () => ({ buffer: tiny, sha256: tinySha }),
+      authorizeSsh: async (req) => {
+        switched.setOwner('owner-b');
+        return req.hosts.map((host) => ({ host, outcome: 'added' as const }));
+      },
+    });
+    await expect(
+      switched.handle(
+        {
+          action: 'transfer',
+          requestId: 'request-0009',
+          publicKey: box.publicKey,
+          secrets: null,
+          ssh: { publicKey: sshKey, hosts: ['web'] },
+          skills: ['my-skill'],
+        },
+        'dev-new',
+      ),
+    ).rejects.toThrow('SETUP_SOURCE_UNAVAILABLE');
+    switched.setOwner('owner-a');
+    await expect(
+      switched.handle(
+        { action: 'skill-chunk', requestId: 'request-0009', skillName: 'my-skill', chunkIndex: 0 },
+        'dev-new',
+      ),
+    ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
+  });
+});

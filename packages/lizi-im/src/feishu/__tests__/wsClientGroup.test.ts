@@ -5,6 +5,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { feishuEvents } from '../events.js';
+import { createFeishuScope, runInScope } from '../moduleScope.js';
 import type { IMMessageEvent } from '../../types.js';
 
 type EventHandler = (data: unknown) => Promise<unknown> | unknown;
@@ -225,6 +226,64 @@ describe('feishu group inbound gate', () => {
     expect(events).toHaveLength(0);
   });
 
+  // Production entry: wsClient's bot/v3/info lookup before group mention
+  // admission. Minimal failure input: one transient request error followed by
+  // a valid open_id. Tier: unit with the real ConnectionRetry scheduler.
+  it('retries bot open_id lookup after a transient failure and then admits a group mention', async () => {
+    vi.useFakeTimers();
+    const request = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('temporary lookup failure'), { code: 'TEMPORARY' }))
+      .mockResolvedValueOnce({ bot: { open_id: BOT_OPEN_ID } });
+    mocks.getBoundClient.mockReturnValue({ request } as never);
+    try {
+      const connecting = wsClient.start(credentials, { announceLifecycle: false });
+      mocks.options.at(-1)?.onReady?.();
+      await connecting;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+
+      const events = collectEvents();
+      await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({}));
+      expect(events).toHaveLength(1);
+    } finally {
+      mocks.getBoundClient.mockReturnValue(null);
+      vi.useRealTimers();
+    }
+  });
+
+  // Regression: a stale bot/v3/info response must not schedule work for the
+  // replacement connection. Tier: unit with two real wsClient generations.
+  it('does not reschedule an open_id lookup after its connection generation is stopped', async () => {
+    vi.useFakeTimers();
+    let rejectOld!: (reason?: unknown) => void;
+    const oldRequest = vi.fn(() => new Promise((_, reject) => { rejectOld = reject; }));
+    const newRequest = vi.fn().mockResolvedValue({ bot: { open_id: BOT_OPEN_ID } });
+    try {
+      mocks.getBoundClient.mockReturnValue({ request: oldRequest } as never);
+      const first = wsClient.start(credentials, { announceLifecycle: false });
+      mocks.options.at(-1)?.onReady?.();
+      await first;
+      await Promise.resolve();
+      expect(oldRequest).toHaveBeenCalledOnce();
+
+      await wsClient.stop({ announceOffline: false, reason: 'test-generation-change' });
+      mocks.getBoundClient.mockReturnValue({ request: newRequest } as never);
+      const second = wsClient.start(credentials, { announceLifecycle: false });
+      mocks.options.at(-1)?.onReady?.();
+      await second;
+      await Promise.resolve();
+      rejectOld(new Error('old connection failed'));
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(oldRequest).toHaveBeenCalledOnce();
+      expect(newRequest).toHaveBeenCalledOnce();
+    } finally {
+      mocks.getBoundClient.mockReturnValue(null);
+      vi.useRealTimers();
+    }
+  });
+
   it('never TOFU-claims owner from a group mention', async () => {
     mocks.firstAllowed.mockReturnValue(null);
     await connect();
@@ -299,6 +358,28 @@ describe('feishu group inbound gate', () => {
     await mocks.eventHandlers['im.message.receive_v1']!(incoming);
     expect(events[0]).toMatchObject({ senderId: OWNER, replyContext: { text: 'quoted text' } });
     expect(mocks.resolveReplyMessage).toHaveBeenCalledWith('om_parent', 'oc_chat1');
+  });
+
+  // 测试价值(#9245): 生产入口是 wsClient 的 im.message.receive_v1。直接转发的模板/
+  // 第三方卡片抽不出正文, 修复前空门禁把事件丢掉, 用户看不到任何回复。引用解析
+  // 仍须留空(incomingContent 的 template 用例), 所以这条只覆盖入站可见性。
+  // 最小失败输入: p2p interactive 模板卡。tier: unit。
+  it('emits an unsupported entry for a private card with no readable text instead of dropping it (#9245)', async () => {
+    await connect();
+    const events = collectEvents();
+    const incoming = groupMessage({});
+    incoming.message.chat_type = 'p2p';
+    incoming.message.message_type = 'interactive';
+    incoming.message.content = JSON.stringify({ type: 'template', data: { template_id: 'ctp_alert' } });
+    incoming.message.mentions = [];
+    await mocks.eventHandlers['im.message.receive_v1']!(incoming);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      senderId: OWNER,
+      text: '',
+      attachments: [],
+      unsupported: [{ type: 'interactive', label: '卡片消息' }],
+    });
   });
 
   it('fetches directly received merged forwards instead of silently dropping them', async () => {
@@ -406,6 +487,52 @@ describe('feishu group inbound gate', () => {
     expect(events[0]!.senderId).toBe(OWNER);
     expect(events[0]!.speaker).toBeUndefined();
     expect(mocks.pushReplyAnchor).not.toHaveBeenCalled();
+  });
+
+  // 测试价值：SDK 入站 handler 的实际事件；复现伙伴 guests=true 同时开放陌生私聊。
+  // 原有默认 scope 测试不含开放群成员的伙伴配置；最小输入为已绑定后的非本人 p2p。
+  // unit tier，SDK/出站均为内存 fake；群 @ 和本人私聊必须保持可用。
+  it('guest group access never grants private-message access', async () => {
+    await runInScope(createFeishuScope({ host: null, guests: true }), async () => {
+      try {
+        await connect();
+        const events = collectEvents();
+        const dm = groupMessage({ sender: STRANGER, messageId: 'om_guest_dm', text: '最近更新的有哪些项目' });
+        dm.message.chat_type = 'p2p';
+        await mocks.eventHandlers['im.message.receive_v1']!(dm);
+        expect(events).toHaveLength(0);
+
+        dm.sender.sender_id.open_id = OWNER;
+        dm.message.message_id = 'om_owner_dm';
+        await mocks.eventHandlers['im.message.receive_v1']!(dm);
+        await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender: STRANGER, messageId: 'om_guest_group' }));
+        expect(events.map((event) => event.senderId)).toEqual([OWNER, 'g/oc_chat1']);
+        expect(events[1].speaker?.isOwner).toBe(false);
+      } finally {
+        await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+        feishuEvents.removeAllListeners('message');
+      }
+    });
+  });
+
+  // 2026-11-24「群成员也能提问」: 个人 bot 按群问宿主(函数形式的 guests)。允许的群放行成员并标成非本人,
+  // 不允许的群照旧礼貌回应、不起任务。最小失败输入: 两个群各一条非本人 @。
+  it('per-group guest access admits members only in the allowed group', async () => {
+    await runInScope(createFeishuScope({ host: null, guests: (chatId) => chatId === 'oc_open' }), async () => {
+      try {
+        await connect();
+        const events = collectEvents();
+        const open = groupMessage({ sender: STRANGER, messageId: 'om_open' });
+        open.message.chat_id = 'oc_open';
+        await mocks.eventHandlers['im.message.receive_v1']!(open);
+        await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender: STRANGER, messageId: 'om_closed' }));
+        expect(events.map((event) => [event.senderId, event.speaker?.isOwner])).toEqual([['g/oc_open', false]]);
+        expect(mocks.replyText).toHaveBeenCalledTimes(1);
+      } finally {
+        await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+        feishuEvents.removeAllListeners('message');
+      }
+    });
   });
 });
 

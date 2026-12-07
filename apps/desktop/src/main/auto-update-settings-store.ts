@@ -13,21 +13,46 @@
 
 import { app } from 'electron';
 import path from 'node:path';
+import { parseAutoUpdateWindow, type AutoUpdateWindow } from '@cindy/device-link';
 
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
 import {
   createOverrideSettingsFile,
+  portableOverrideSettings,
   type OverrideSettingsState,
 } from './maker-host/override-settings-file.js';
 
+import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './maker-host/settings-inspection.js';
+
 const log = desktopMakerLogger.child('auto-update-settings-store');
+
+function isSettingAutoUpdateWindow(value: unknown): boolean {
+  return value === null || parseAutoUpdateWindow(value) !== null;
+}
+
+/** 只读偏好，不检查、下载、应用更新，也不探测系统空闲状态。 */
+export function inspectAutoUpdateSettings() {
+  return inspectSettingsFile({
+    filePath: settingsFilePath,
+    defaults: DEFAULTS,
+    normalize,
+    validate: (raw) =>
+      validateOptionalSettingsFields(raw, {
+        autoRelaunchOnIdle: isSettingBoolean,
+        autoUpdateWindow: isSettingAutoUpdateWindow,
+      }),
+  });
+}
 
 export interface AutoUpdateSettings {
   autoRelaunchOnIdle: boolean;
+  /** Optional local-time window when idle auto-relaunch is allowed; `null` means anytime while idle. */
+  autoUpdateWindow: AutoUpdateWindow | null;
 }
 
 const DEFAULTS: AutoUpdateSettings = {
   autoRelaunchOnIdle: false,
+  autoUpdateWindow: null,
 };
 
 function settingsFilePath(): string {
@@ -37,11 +62,16 @@ function settingsFilePath(): string {
 function normalize(raw: unknown): AutoUpdateSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
   const r = raw as Record<string, unknown>;
+  const autoUpdateWindow =
+    r.autoUpdateWindow === null
+      ? null
+      : parseAutoUpdateWindow(r.autoUpdateWindow) ?? DEFAULTS.autoUpdateWindow;
   return {
     autoRelaunchOnIdle:
       typeof r.autoRelaunchOnIdle === 'boolean'
         ? r.autoRelaunchOnIdle
         : DEFAULTS.autoRelaunchOnIdle,
+    autoUpdateWindow,
   };
 }
 
@@ -61,9 +91,13 @@ export function readAutoUpdateSettingsState(): OverrideSettingsState<AutoUpdateS
   return store.readState();
 }
 
+export function writeAutoUpdateSettings(patch: Partial<AutoUpdateSettings>): void {
+  store.writePatch(patch);
+  log.info('auto-update setting written', patch);
+}
+
 export function writeAutoRelaunchOnIdle(autoRelaunchOnIdle: boolean): void {
-  store.writePatch({ autoRelaunchOnIdle });
-  log.info('auto-update setting written', { autoRelaunchOnIdle });
+  writeAutoUpdateSettings({ autoRelaunchOnIdle });
 }
 
 export function resetAutoUpdateSettings(): AutoUpdateSettings {
@@ -71,3 +105,6 @@ export function resetAutoUpdateSettings(): AutoUpdateSettings {
 }
 
 export const __testing = { normalize };
+
+/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
+export const autoUpdatePortableSettings = portableOverrideSettings(store);

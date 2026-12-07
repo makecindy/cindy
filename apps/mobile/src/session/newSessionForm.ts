@@ -6,9 +6,16 @@ import {
 import type { RemoteSerializedAttachment } from "@/session/types";
 import {
   DEFAULT_NEW_SESSION_DRAFT,
+  sanitizeCustomModelGroupId,
   type NewSessionDraft,
   type NewSessionRemoteAgentPick,
 } from "./newSession";
+import {
+  isPluginEngineEffort,
+  isPluginEngineProviderId,
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  type MobilePluginEngineSelection,
+} from "./pluginEngines";
 import { isRemoteTaskSuggestionId } from "./remoteTaskSuggestionsModel";
 import { appendComposerPluginTrigger } from "./composerPlugins";
 import {
@@ -55,6 +62,21 @@ export type NewSessionRemoteAgentChoice = {
   pick: NewSessionRemoteAgentPick;
   restored?: true;
 } | null;
+export type NewSessionPluginEngineChoice = {
+  controlledDeviceId: string;
+  selection: MobilePluginEngineSelection;
+  permissionMode: string | null;
+  restored?: true;
+  /** A failed creation recovery must wait for the engine catalog before allowing submit. */
+  recoveryPending?: true;
+} | null;
+export type NewSessionModelGroupChoice = {
+  controlledDeviceId: string;
+  id: string;
+  name?: string;
+  effort?: string;
+  restored?: true;
+} | null;
 
 export interface NewSessionDraftRestoreTarget {
   userTouchedWorkspaceRef: RefObject<boolean>;
@@ -66,6 +88,10 @@ export interface NewSessionDraftRestoreTarget {
   attachmentsRef: RefObject<RemoteSerializedAttachment[]>;
   prePlanPermissionModeRef: RefObject<string | null>;
   setRemoteAgentChoice: (choice: NewSessionRemoteAgentChoice) => void;
+  setPluginEngineChoice: (choice: NewSessionPluginEngineChoice) => void;
+  setModelGroupChoice?: (choice: NewSessionModelGroupChoice) => void;
+  setAttachedSourceRouteChoice?: (choice: null) => void;
+  setPinnedSourceDeviceId?: (deviceId: string | null) => void;
   setFirstMessageSelection: (selection: NewSessionSelection) => void;
   setAttachments: (files: RemoteSerializedAttachment[]) => void;
   setPlanModeDraftOn: (enabled: boolean) => void;
@@ -80,9 +106,70 @@ export function restoreNewSessionDraft(
   plan?: { enabled: boolean; restorePermissionMode: string | null },
   controlledDeviceId?: string,
 ): void {
-  const { agentDeviceId, ...recovered } = saved;
+  const { agentDeviceId, pluginEngine, modelGroup, ...recovered } = saved;
+  const restoredModelGroupId = sanitizeCustomModelGroupId(modelGroup?.id);
+  const restoredModelGroupName =
+    typeof modelGroup?.name === "string" && modelGroup.name.trim()
+      ? modelGroup.name.trim().slice(0, 40)
+      : undefined;
+  const restoredModelGroupEffort =
+    typeof modelGroup?.effort === "string" && modelGroup.effort.trim()
+      ? modelGroup.effort.trim().slice(0, 32)
+      : undefined;
+  const restoredModelGroupChoice: NewSessionModelGroupChoice =
+    restoredModelGroupId && controlledDeviceId
+      ? {
+          controlledDeviceId,
+          id: restoredModelGroupId,
+          ...(restoredModelGroupName ? { name: restoredModelGroupName } : {}),
+          ...(restoredModelGroupEffort ? { effort: restoredModelGroupEffort } : {}),
+        }
+      : null;
+  const pluginProviderId =
+    pluginEngine && isPluginEngineProviderId(pluginEngine.providerId)
+      ? pluginEngine.providerId
+      : null;
+  const rawPluginDeviceId =
+    pluginEngine?.agentDeviceId === null
+      ? null
+      : (
+          (typeof pluginEngine?.agentDeviceId === "string"
+            ? pluginEngine.agentDeviceId.trim()
+            : "") ||
+          (typeof agentDeviceId === "string" ? agentDeviceId.trim() : "") ||
+          null
+        );
+  const pluginDeviceId =
+    rawPluginDeviceId && rawPluginDeviceId !== controlledDeviceId
+      ? rawPluginDeviceId
+      : null;
+  const pluginModelId =
+    typeof pluginEngine?.model === "string"
+      ? pluginEngine.model.trim() || PLUGIN_ENGINE_DEFAULT_MODEL
+      : PLUGIN_ENGINE_DEFAULT_MODEL;
+  const pluginPermissionMode =
+    typeof pluginEngine?.permissionMode === "string"
+      ? pluginEngine.permissionMode.trim() || null
+      : null;
+  target.setPluginEngineChoice(
+    !restoredModelGroupChoice && pluginEngine && pluginProviderId && controlledDeviceId
+      ? {
+          controlledDeviceId,
+          selection: {
+            providerId: pluginProviderId,
+            modelId: pluginModelId,
+            ...(isPluginEngineEffort(pluginEngine.effort)
+              ? { effort: pluginEngine.effort }
+              : {}),
+            ...(pluginDeviceId ? { deviceId: pluginDeviceId } : {}),
+          },
+          permissionMode: pluginPermissionMode,
+          recoveryPending: true,
+        }
+      : null,
+  );
   target.setRemoteAgentChoice(
-    agentDeviceId && controlledDeviceId
+    !restoredModelGroupChoice && !pluginEngine && agentDeviceId && controlledDeviceId
       ? {
           controlledDeviceId,
           pick: {
@@ -96,6 +183,9 @@ export function restoreNewSessionDraft(
         }
       : null,
   );
+  target.setModelGroupChoice?.(restoredModelGroupChoice);
+  target.setAttachedSourceRouteChoice?.(null);
+  target.setPinnedSourceDeviceId?.(null);
   target.userTouchedWorkspaceRef.current = true;
   target.userTouchedRuntimeRef.current = true;
   target.appliedPermissionMemoryRef.current = true;
@@ -139,7 +229,7 @@ export function captureNewSessionOwner(
 export interface NewSessionDraftEditTarget {
   firstMessageRef: RefObject<string>;
   creatingRef: RefObject<boolean>;
-  editRecoveredDraft: (patch: { firstMessage: string }) => unknown;
+  editRecoveredDraft: (patch: { firstMessage: string; selectedSkill?: NewSessionDraft["selectedSkill"] }) => unknown;
   voiceDictionaryLearningTrackerRef: RefObject<{
     inspectDraft(text: string): void;
   } | null>;
@@ -153,8 +243,12 @@ export function patchNewSessionDraft(
 ): void {
   if (patch.firstMessage !== undefined) {
     target.firstMessageRef.current = patch.firstMessage;
-    if (!target.creatingRef.current)
-      target.editRecoveredDraft({ firstMessage: patch.firstMessage });
+    if (!target.creatingRef.current) {
+      target.editRecoveredDraft({
+        firstMessage: patch.firstMessage,
+        selectedSkill: patch.selectedSkill,
+      });
+    }
     target.voiceDictionaryLearningTrackerRef.current?.inspectDraft(
       patch.firstMessage,
     );

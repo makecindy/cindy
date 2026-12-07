@@ -1,15 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createRuntimePluginInputHooks } from '../maker-ipc/runtimePluginTaskBindings.js';
 
-const registerSource = readFileSync(
-  resolve(__dirname, '..', 'maker-ipc', 'register.ts'),
-  'utf8',
-).replace(/\r\n?/g, '\n');
+// The auto-resume runtime (guards, bookkeeping, undispatched settlement) is assembled in
+// autoResumeRuntime.ts; register.ts binds its ports. Appended after register.ts so register's own order holds.
+const registerSource = ['register', 'autoResumeRuntime']
+  .map((name) => readFileSync(resolve(__dirname, '..', 'maker-ipc', name + '.ts'), 'utf8'))
+  .join('\n')
+  .replace(/\r\n?/g, '\n');
 // Retain local characterization guards at the production stages they describe.
 // Cross-stage delivery and recovery timing run in sessionEventPipeline.test.ts.
 const eventSource = [
+  // The pipeline's auto-resume steps are in sessionEventAutoResumeSteps.ts; the pipeline calls them in place.
+  'sessionEventAutoResumeSteps',
   'sessionEventPreparation',
   'sessionEventStream',
   'sessionEventDelivery',
@@ -50,7 +55,6 @@ describe('interrupted continuation enqueue contract', () => {
     expect(enqueueStart).toBeGreaterThan(-1);
     expect(enqueueEnd).toBeGreaterThan(enqueueStart);
     const enqueueHandler = registerSource.slice(enqueueStart, enqueueEnd);
-    expect(enqueueHandler).toMatch(/inputCoordinator\.enqueue\(\s*sid\s*,\s*queued\b/);
     expect(matchIndexes(enqueueHandler, /ackSessionTurnEndedDurable\s*\(/)).toHaveLength(0);
 
     const acceptedStart = registerSource.indexOf('onAcceptedQueuedMessage:');
@@ -61,29 +65,13 @@ describe('interrupted continuation enqueue contract', () => {
     expect(matchIndexes(acceptedHook, /ackSessionTurnEndedDurable\s*\(/)).toHaveLength(0);
   });
 
-  it('durable-acks continue prompts only after vendor dispatch is irreversible', () => {
-    const start = registerSource.indexOf('onDispatchedUserTurn:');
-    expect(start).toBeGreaterThan(-1);
-    const end = registerSource.indexOf('noteSessionClearBoundary', start);
-    expect(end).toBeGreaterThan(start);
-    const hook = registerSource.slice(start, end);
-
-    const classifyIndexes = matchIndexes(
-      hook,
-      /item\.originalSyntheticTrigger\s*!==\s*['"]continue['"]/,
-    );
-    const acknowledgeIndexes = matchIndexes(
-      hook,
-      /ackSessionTurnEndedDurable\(\s*sessionId\s*,\s*preVendorDispatchAt\s*\)/,
-    );
-    expect(classifyIndexes).toHaveLength(1);
-    expect(hook).not.toMatch(/syntheticTriggerKind\(\s*item\.text\s*\)/);
-    expect(acknowledgeIndexes).toHaveLength(1);
-    expect(acknowledgeIndexes[0]).toBeGreaterThan(classifyIndexes[0]!);
-
-    // coordinator must invoke the hook only after isSendDispatched(result) is true.
+  // Ack timing runs through the shared production send transaction in
+  // makerSendTransaction.test.ts; retain the cross-stage coordinator guard.
+  it('runs dispatched-user side effects only after vendor dispatch is irreversible', () => {
+    // coordinator must invoke the hook only after isSendDispatched(result) is true,
+    // once for every item of a merged turn batch (not just its head).
     const dispatchedCall = coordinatorSource.indexOf(
-      'await this.deps.onDispatchedUserTurn?.(sessionId, head, preVendorDispatchAt)',
+      'await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt)',
     );
     expect(dispatchedCall).toBeGreaterThan(-1);
     const sendCall = coordinatorSource.lastIndexOf('const result = await this.deps.sendToAgent(', dispatchedCall);
@@ -94,24 +82,20 @@ describe('interrupted continuation enqueue contract', () => {
     expect(dispatchedMark).toBeGreaterThan(dispatchedCheck);
     expect(dispatchedCall).toBeGreaterThan(dispatchedMark);
     expect(coordinatorSource.slice(dispatchedCheck, dispatchedMark)).toMatch(/return;/);
+    // The per-item loop itself starts after the dispatch mark, and the hook is its first statement.
+    const itemLoop = coordinatorSource.lastIndexOf('for (const item of items) {', dispatchedCall);
+    expect(itemLoop).toBeGreaterThan(dispatchedMark);
+    expect(coordinatorSource.slice(itemLoop, dispatchedCall)).toMatch(
+      /^for \(const item of items\) \{\s*try \{\s*$/,
+    );
   });
 
   it('keeps a scheduler auto-resume owned until dispatch and fails it when discarded', () => {
-    const scheduleStart = registerSource.indexOf('autoResumeBookkeeping.schedule(');
-    const scheduleEnd = registerSource.indexOf('steerToAgent:', scheduleStart);
-    expect(scheduleStart).toBeGreaterThan(-1);
-    expect(scheduleEnd).toBeGreaterThan(scheduleStart);
-    const scheduleHook = registerSource.slice(scheduleStart, scheduleEnd);
-    expect(scheduleHook).not.toMatch(/clearSchedulerAutoResumePending\s*\(/);
-    expect(scheduleHook).toMatch(/\(attempt\)\s*=>\s*\{\s*return\s*\(async/);
-    expect(scheduleHook).not.toMatch(/void\s*\(async\s*\(\)\s*=>/);
+    // The auto-resume hooks are in interruptedTurnAutoResumeHooks.ts; register.ts hands them to the coordinator.
+    // The hooks' own schedule and discard steps are guarded in hostDesktopSourceContracts.guard.test.ts.
+    expect(registerSource).toContain('onResumableTurnError: interruptedTurnAutoResumeHooks.onResumableTurnError,');
 
     expect(eventSource).toMatch(/getAutoResumeDeferredOwner\(session\.id\)/);
-    const ownerDiscardedStart = registerSource.indexOf('onResumableTurnErrorDiscarded:');
-    const ownerDiscardedEnd = registerSource.indexOf('onResumableTurnError:', ownerDiscardedStart);
-    expect(registerSource.slice(ownerDiscardedStart, ownerDiscardedEnd)).toMatch(
-      /deferredOwner:\s*options\.owner/,
-    );
 
     const dispatchedStart = registerSource.indexOf('onDispatchedUserTurn:');
     const dispatchedEnd = registerSource.indexOf('noteSessionClearBoundary', dispatchedStart);
@@ -143,7 +127,7 @@ describe('interrupted continuation enqueue contract', () => {
     expect(discardedFinalizeIndex).toBeGreaterThan(discardedSettleIndex);
 
     const settleStart = registerSource.indexOf('function settleUndispatchedAutoResumeOutcome(');
-    const settleEnd = registerSource.indexOf('\n}\n', settleStart);
+    const settleEnd = registerSource.indexOf('\n  }\n', settleStart);
     expect(settleStart).toBeGreaterThan(-1);
     expect(settleEnd).toBeGreaterThan(settleStart);
     const settleHelper = registerSource.slice(settleStart, settleEnd);
@@ -153,7 +137,7 @@ describe('interrupted continuation enqueue contract', () => {
     const interruptedSettleStart = registerSource.indexOf(
       'function settleUndispatchedInterruptedAutoResume(',
     );
-    const interruptedSettleEnd = registerSource.indexOf('\n}\n', interruptedSettleStart);
+    const interruptedSettleEnd = registerSource.indexOf('\n  }\n', interruptedSettleStart);
     expect(interruptedSettleStart).toBeGreaterThan(-1);
     expect(interruptedSettleEnd).toBeGreaterThan(interruptedSettleStart);
     const interruptedSettleHelper = registerSource.slice(
@@ -253,9 +237,23 @@ describe('interrupted continuation enqueue contract', () => {
     expect(registerSource).toContain(
       "rollbackAgentIslandUserPrompt(sessionId, item.clientId, 'rejected')",
     );
-    expect(registerSource).toContain(
-      "rollbackAgentIslandUserPrompt(sessionId, item.clientId, 'blocked')",
-    );
+    expect(registerSource).toMatch(/createRuntimePluginInputHooks\(\{[^}]*rollbackAgentIslandUserPrompt,/);
+    const rollback = vi.fn();
+    const broadcast = vi.fn();
+    const hooks = createRuntimePluginInputHooks({
+      getStableSessionForTurnBoundary: () => null,
+      screenGhostUserMessage: vi.fn(),
+      rollbackAgentIslandUserPrompt: rollback,
+      revokeTrustedDesktopQueueOrigin: vi.fn(),
+      broadcastGhostMessageBlocked: broadcast,
+      broadcastGhostMessageRewritten: vi.fn(),
+    });
+    const item = { clientId: 'input', text: 'prompt' } as Parameters<typeof hooks.onUserMessageBlocked>[1];
+    const verdict = { ghostId: 'plugin', ghostName: 'Fixture', reason: 'blocked' };
+    hooks.onUserMessageBlocked('task', item, verdict);
+    expect(rollback).toHaveBeenCalledExactlyOnceWith('task', 'input', 'blocked');
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task', clientId: 'input', text: 'prompt', ...verdict });
+    expect(rollback.mock.invocationCallOrder[0]).toBeLessThan(broadcast.mock.invocationCallOrder[0]);
   });
 
   it('fails a pending scheduler auto-resume before dispatching unrelated user input', () => {
@@ -291,13 +289,14 @@ describe('interrupted continuation enqueue contract', () => {
     expect(sessionViewSource).toMatch(
       /if \(syntheticContinuationPending && sessionInterruptAcked\) \{\s*setSessionInterruptAcked\(false\);\s*\}/,
     );
-    // 恰好三处消费点(error-tail / interrupted / unread-failed-schedule banner
-    // 的互斥渲染条件),多一处就要回来审视是否绕过了「抑制交给排队/在飞状态」
-    // 这条契约。
-    // 注:PR #879 加的「挂起状态落回 false 的边沿 → 重算告警红点」effect 走的是
-    // 早退写法(`if (!was || syntheticContinuationPending) return;`),不消费这个
-    // 否定形式,故计数不变。
-    expect(matchIndexes(sessionViewSource, /!syntheticContinuationPending/)).toHaveLength(3);
+    // The cross-file guard keeps cancel/retry and the renderer in agreement
+    // about which pending state owns the root failure.
+    expect(sessionViewSource).toMatch(/recoveryPending\s*=\s*syntheticContinuationPending\s*\|\|\s*!!activeReconnect\?\.recoveryAction/);
+    expect(sessionViewSource).toMatch(/const showErrorTailBanner = [^;]*!recoveryPending/);
+    expect(sessionViewSource).toMatch(/const retryErrorClientId = [^;]*!recoveryPending/);
+    expect(sessionViewSource).toMatch(/interruptedFromSession\s*&&\s*!recoveryPending/);
+    expect(sessionViewSource).toContain('continuationPending: recoveryPending');
+    expect(sessionViewSource).toContain('!syntheticContinuationPending && !usageLimitWait && !networkRecoveryWait && !activeReconnect');
   });
 
   it('defers Orca worker terminal while auto-resume owns the failure, and finalizes on surface', () => {

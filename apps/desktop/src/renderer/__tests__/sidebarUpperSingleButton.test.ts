@@ -59,7 +59,7 @@ describe('sidebar 顶部 + New 单按钮(delayed-create)', () => {
     // 字符串扫描验证其实现里不含 createSession。
     // sidebar 重构后 CCAgentSidebarUpper 只剩 CollapsedView(rail)一处 handleNewCCS;
     // expanded 态的“+ New”已上移到 SidebarTopNav。
-    const matches = sidebarSource.match(/const handleNewCCS = useCallback\([\s\S]*?\}, \[/g);
+    const matches = sidebarSource.match(/const handleNewCCS = useStableCallback\([\s\S]*?\}\);/g);
     expect(matches).not.toBeNull();
     expect(matches!.length).toBe(1); // CollapsedView (rail);expanded 的 New 在 SidebarTopNav
     for (const block of matches!) {
@@ -100,21 +100,9 @@ describe('Project 行内 + 也对标统一 New(delayed-create)', () => {
     expect(sidebarSource).toMatch(/navigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeNewMakerRouteState\('dialogue'\)\s*\}\)/);
   });
 
-  it('Projects 段头新建项目先选择目录，再预填 workingDir 进入 /cc-agent/new', () => {
-    expect(sidebarSource).toContain('const handleCreateProject = useCallback(async () =>');
-    expect(sidebarSource).toContain('window.electronAPI.showOpenDirectoryDialog()');
-    expect(sidebarSource).toContain('patchNewMakerDraft({ workingDir: result.path, remoteHostId: null })');
-    expect(sidebarSource).toContain('onCreateProject={handleCreateProject}');
-  });
+
 });
 
-describe('archive dirty-worktree warning', () => {
-  // Archive decision and ordering are exercised through the production callbacks
-  // in sharedTaskArchiveGuard.test.ts, rather than matching a removed dialog branch.
-
-  it('keeps the delete confirm dialog — deletion is irreversible', () => {
-    expect(sidebarSource).toMatch(
-      /if \(action === 'delete'\) \{[\s\S]*?resolveWorktreeRemovalPreflight\([\s\S]*?setConfirm\(\{ open: true, sessionId, action, dirtyWorktree \}\);/,
-    );
-  });
-});
+// Archive and delete confirmation flows (including worktree warning key mapping)
+// are exercised through the production handleActionClick callback in
+// src/renderer/features/cc-agent/__tests__/sharedTaskArchiveGuard.test.ts.

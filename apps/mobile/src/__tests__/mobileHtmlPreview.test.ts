@@ -73,7 +73,7 @@ vi.mock("expo-file-system", () => {
       if (!source) throw new Error("ENOENT");
       mocks.contents.set(target.uri, source);
     }
-    write(text: string | Uint8Array) {
+    writeSync(text: string | Uint8Array) {
       mocks.contents.set(
         this.uri,
         typeof text === "string" ? new TextEncoder().encode(text) : text,
@@ -623,10 +623,17 @@ describe("on-demand mobile HTML previews", () => {
     await preview.close();
   });
 
-  it("isolates missing resources and refuses paths outside the preview root", async () => {
+  // #8805, unit: native HTTP responses must classify the Host's stable missing
+  // marker as 404. The existing NOT_FOUND-only case missed the serialized error.
+  it.each([
+    'NOT_FOUND',
+    'ENOENT',
+    '[MEDIA_SOURCE_MISSING] Media source is missing on this Host',
+    'Error invoking remote method: [MEDIA_FETCH_FAILED] [MEDIA_SOURCE_MISSING] Media source is missing on this Host',
+  ])("isolates missing resources (%s) and refuses paths outside the preview root", async (message) => {
     const { deps } = setup();
     const preview = await prepareMobileHtmlPreview("/site/index.html", deps, new AbortController().signal);
-    mocks.remote.mockRejectedValueOnce(new Error("NOT_FOUND"));
+    mocks.remote.mockRejectedValueOnce(new Error(message));
     request("missing", "missing.js");
     await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledWith(token, "missing", "", "", 404));
     request("escape", "../secret.html");
@@ -636,6 +643,21 @@ describe("on-demand mobile HTML previews", () => {
     await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledWith(token, "page", "2", "text/html", 200));
     await preview.close();
   });
+
+  it.each(['[PERMISSION_DENIED] Access denied', 'FILE_PEER_CHANGED', 'Network request failed'])(
+    'keeps non-missing resource failures as 502 (%s) and serves the next resource', async (message) => {
+      const { deps } = setup();
+      const preview = await prepareMobileHtmlPreview('/site/index.html', deps, new AbortController().signal);
+      mocks.remote.mockRejectedValueOnce(new Error(message));
+      request('failed', 'asset.js');
+      await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledWith(token, 'failed', '', '', 502));
+      request('page', 'second.html');
+      await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledWith(token, 'page', '2', 'text/html', 200));
+      await preview.close();
+      expect(mocks.contents.size).toBe(0);
+      expect(mocks.listeners.size).toBe(0);
+    },
+  );
 
   it("cancels closed requests before publishing and drains cleanup before removing its directory", async () => {
     const { deps } = setup();
@@ -662,14 +684,18 @@ describe("on-demand mobile HTML previews", () => {
     expect(deps.deleteOssObject).toHaveBeenCalledOnce();
   });
 
-  it("keeps SSH identity and rejects an entry outside its workdir", async () => {
+  it.each([
+    ["/project/site/index.html", "/project/site"],
+    ["/other/index.html", "/other"],
+  ])("keeps SSH identity and enforces baseDir for %s in on-demand mode", async (entryPath, expectedBaseDir) => {
     const { deps } = setup();
     const ssh = { workdir: "/project", remoteHostId: "ssh-a", sessionId: "session-a" };
-    await expect(prepareMobileHtmlPreview("/other/index.html", { ...deps, ssh }, new AbortController().signal)).rejects.toThrow("OUTSIDE_WORKDIR");
-    const preview = await prepareMobileHtmlPreview("/project/site/index.html", { ...deps, ssh }, new AbortController().signal);
+    const preview = await prepareMobileHtmlPreview(entryPath, { ...deps, ssh }, new AbortController().signal);
     request("ssh", "index.html");
     await vi.waitFor(() => expect(mocks.resolveRequest).toHaveBeenCalledOnce());
+    expect(mocks.remote.mock.calls[0][1]).toBe(entryPath);
     expect(mocks.remote.mock.calls[0][2]).toEqual(ssh);
+    expect(mocks.remote.mock.calls[0][4]).toMatchObject({ baseDir: expectedBaseDir });
     await preview.close();
   });
 });

@@ -105,6 +105,16 @@ const { buildImDefaultRouteRecord, buildImManualRouteOverrideRecord, parseImDefa
 import type { ImDefaultRoute } from '../channelDefaultRoute';
 import type { ImOrchestratorConfig } from '../types';
 
+import * as control from '../../../maker-ipc/register';
+import { createDrizzleProxy } from '../../../localDb/client/drizzleProxy';
+import { getDesktopProviderService } from '../../../maker-host/createDesktopProviderService';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  sessionControl: control,
+  listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),
+});
+
 const CONFIG = { agentKind: 'claude-code' } as ImOrchestratorConfig;
 const OLD: ImDefaultRoute = { agentKind: 'claude-code', model: 'claude-opus-4-8', providerId: null, effort: 'xhigh' };
 const NEW: ImDefaultRoute = { agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high' };
@@ -211,6 +221,116 @@ beforeEach(() => {
 });
 
 describe('syncUnderLock', () => {
+  /**
+   * 个人飞书 bot 的按群模型(2026-11-23): 生产入口 createImChannelDefaultRouteSync 的
+   * routeOverrideFor。群任务按这个群的设置算指纹与目标, 私聊任务仍按渠道设置。
+   * 缺口: 其余用例只有渠道级默认。最小失败输入: 同一渠道设置下, 群话题任务与私聊任务
+   * 各收到一条消息。tier: unit(真 SQLite)。
+   */
+  it('群任务跟随这个群的固定模型, 私聊任务仍跟随渠道设置', async () => {
+    const GROUP: ImDefaultRoute = { agentKind: 'codex', model: 'gpt-6.2-sol', providerId: null, effort: 'low' };
+    await insertTask('group', OLD);
+    await db.update(sessions).set({ feishuOpenId: 'g/oc_1/omt_t' }).where(eq(sessions.id, 'group'));
+    await insertTask('dm', OLD);
+    mocks.fingerprint.mockImplementation((...args: unknown[]) => (args[1] ? 'fp-group' : 'fp-new'));
+    mocks.resolveDefaults.mockImplementation(async (...args: unknown[]) =>
+      args[3] ? { ...GROUP, fingerprint: 'fp-group' } : { ...NEW, fingerprint: 'fp-new' });
+    const routeOverrideFor = vi.fn((_bot: string, user: string) =>
+      user.startsWith('g/oc_1') ? { ...GROUP, agentDeviceId: null, effort: 'low' as const, agentKind: 'codex' as const } : null);
+    const follower = createImChannelDefaultRouteSync({
+      source: 'feishu',
+      config: CONFIG,
+      isRouteUsable: vi.fn(async () => true),
+      routeOverrideFor,
+    });
+
+    await follower.syncUnderLock('group');
+    await follower.syncUnderLock('dm');
+
+    expect(routeOverrideFor).toHaveBeenCalledWith('cli_bot', 'g/oc_1/omt_t');
+    expect((await rowOf('group')).model).toBe(GROUP.model);
+    expect(parseImDefaultRouteRecord((await rowOf('group')).imDefaultRoute)?.fp).toBe('fp-group');
+    expect((await rowOf('dm')).model).toBe(NEW.model);
+  });
+
+  // Unit, #14225: a changed channel default used to move the runtime before the
+  // send transaction saw the user's saved route. Exercise preview and locked delivery.
+  it('leaves the next turn to the saved user route when the channel default changed', async () => {
+    await insertTask('t1', OLD);
+    const choice = JSON.stringify({ schema: 1, revision: 'r1', kind: 'route', selection: { type: 'route', id: 'user-route' }, options: {} });
+    await db.update(sessions).set({ pendingModelChoice: choice }).where(eq(sessions.id, 't1'));
+    const follower = sync();
+    expect(await follower.previewSwitchTarget('t1')).toBeNull();
+    expect(await follower.syncUnderLock('t1')).toBe(false);
+    expect(await rowOf('t1')).toMatchObject({ model: OLD.model, pendingModelChoice: choice });
+  });
+
+  // Same route key as task creation: receiving a message must keep following the configured group model.
+  it.each(['telegram', 'discord', 'wecom', 'dingtalk'] as const)('uses the saved %s lane when choosing a follow-up model', async (source) => {
+    await insertTask('group', OLD, { source });
+    await db.update(sessions).set({ imUserId: 'group-lane' }).where(eq(sessions.id, 'group'));
+    const groupRoute = { ...NEW, model: 'group-model' };
+    mocks.fingerprint.mockImplementation((...args: unknown[]) => args[1] ? 'fp-group' : 'fp-new');
+    mocks.resolveDefaults.mockImplementation(async (...args: unknown[]) =>
+      args[3] ? { ...groupRoute, fingerprint: 'fp-group' } : { ...NEW, fingerprint: 'fp-new' });
+    const follower = createImChannelDefaultRouteSync({
+      source,
+      config: CONFIG,
+      isRouteUsable: async () => true,
+      routeOverrideFor: (botId, userId) =>
+        botId === 'bot' && userId === 'group-lane'
+          ? { ...groupRoute, effort: 'low', agentDeviceId: null }
+          : null,
+    });
+
+    await follower.syncUnderLock('group');
+
+    expect((await rowOf('group')).model).toBe(groupRoute.model);
+  });
+
+  /**
+   * 绑定项目的群(2026-11-23 用户裁决): 群任务在项目目录里时跟随「项目与模型」里那一行, 还在
+   * 对话目录里的任务仍跟随渠道设置, 直到 `/new`。生产入口 createImChannelDefaultRouteSync 的
+   * laneProjectDefaultsFor。最小失败输入: 同一个群的两条任务, 一条在项目目录、一条在对话目录,
+   * 各收到一条消息。tier: unit(真 SQLite)。
+   */
+  it('群任务在绑定项目目录里时跟随项目设置, 留在对话目录里的仍跟随渠道', async () => {
+    const PROJECT: ImDefaultRoute = { agentKind: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic', effort: 'xhigh' };
+    await insertTask('in-project', OLD);
+    await db.update(sessions).set({ feishuOpenId: 'g/oc_1', workingDir: '/proj/cindy' }).where(eq(sessions.id, 'in-project'));
+    await insertTask('in-dialogue', OLD);
+    await db.update(sessions).set({ feishuOpenId: 'g/oc_1/omt_t' }).where(eq(sessions.id, 'in-dialogue'));
+    mocks.resolveDefaults.mockResolvedValue({ ...NEW, fingerprint: 'fp-new' });
+    const resolveProject = vi.fn(async () => ({
+      ...PROJECT,
+      effort: 'xhigh' as const,
+      agentDeviceId: null,
+      permissionMode: 'bypassPermissions' as const,
+      fastMode: false,
+      fingerprint: 'fp-project',
+    }));
+    const laneProjectDefaultsFor = vi.fn((_bot: string, _user: string, dir: string) =>
+      dir === '/proj/cindy' ? { fingerprint: 'fp-project', permissionMode: 'bypassPermissions' as const, resolve: resolveProject } : null);
+    const follower = createImChannelDefaultRouteSync({
+      source: 'feishu',
+      config: CONFIG,
+      isRouteUsable: vi.fn(async () => true),
+      laneProjectDefaultsFor,
+    });
+
+    await follower.syncUnderLock('in-project');
+    await follower.syncUnderLock('in-dialogue');
+
+    expect(laneProjectDefaultsFor).toHaveBeenCalledWith('cli_bot', 'g/oc_1', '/proj/cindy');
+    expect((await rowOf('in-project')).model).toBe(PROJECT.model);
+    expect(parseImDefaultRouteRecord((await rowOf('in-project')).imDefaultRoute)?.fp).toBe('fp-project');
+    expect((await rowOf('in-dialogue')).model).toBe(NEW.model);
+    // 记录已是项目的指纹后, 下一条消息不再解析。
+    resolveProject.mockClear();
+    await follower.syncUnderLock('in-project');
+    expect(resolveProject).not.toHaveBeenCalled();
+  });
+
   it('rechecks an automatic default after catalog changes without replacing manual task choices', async () => {
     mocks.fingerprint.mockReturnValue('automatic-intent');
     await insertTask('following', OLD, { record: buildImDefaultRouteRecord('resolved-old', OLD) });
@@ -286,13 +406,13 @@ describe('syncUnderLock', () => {
     mocks.resolveDefaults.mockResolvedValue({ ...OLD, fingerprint: 'fp-back' });
     await sync().syncUnderLock('t1');
     expect((await rowOf('t1')).agentDeviceId).toBeNull();
-    expect(mocks.applyRoute).toHaveBeenLastCalledWith('t1', { ...OLD, agentDeviceId: null, fastMode: false }, 'claude-code');
+    expect(mocks.applyRoute).toHaveBeenLastCalledWith('t1', { ...OLD, agentDeviceId: null, fastMode: false }, 'claude-code', null);
   });
   it('switches a following task and records the read-back route under the new fingerprint', async () => {
     await insertTask('t1', OLD);
     await expect(sync().syncUnderLock('t1')).resolves.toBe(false);
 
-    expect(mocks.applyRoute).toHaveBeenCalledWith('t1', { ...NEW, agentDeviceId: null, fastMode: false }, 'claude-code');
+    expect(mocks.applyRoute).toHaveBeenCalledWith('t1', { ...NEW, agentDeviceId: null, fastMode: false }, 'claude-code', null);
     const record = parseImDefaultRouteRecord((await rowOf('t1')).imDefaultRoute);
     expect(record).toEqual({ v: 1, fp: 'fp-new', route: NEW });
   });
@@ -325,7 +445,7 @@ describe('syncUnderLock', () => {
     await insertTask('t1', OLD, { fastMode: true });
     await sync().syncUnderLock('t1');
 
-    expect(mocks.applyRoute).toHaveBeenCalledWith('t1', { ...NEW, agentDeviceId: null, fastMode: true }, 'claude-code');
+    expect(mocks.applyRoute).toHaveBeenCalledWith('t1', { ...NEW, agentDeviceId: null, fastMode: true }, 'claude-code', null);
   });
 
   it('still defers the generic apply when the staged claim write fails', async () => {
@@ -883,13 +1003,29 @@ describe('official bot follows defaults without an extra control', () => {
     await insertTask('official', OLD, { source: 'telegram', marker: false, record: null, fastMode: true });
     await writeHookDefaultRouteRecord('official', hookFp);
     await (await officialFollower()).syncUnderLock('official');
-    expect(mocks.applyRoute).toHaveBeenCalledWith('official', { ...NEW, agentDeviceId: null, fastMode: true }, 'claude-code');
+    expect(mocks.applyRoute).toHaveBeenCalledWith('official', { ...NEW, agentDeviceId: null, fastMode: true }, 'claude-code', null);
     expect((await rowOf('official')).permissionMode).toBe('auto');
     expect(parseImDefaultRouteRecord((await rowOf('official')).imDefaultRoute)?.fp).toBe(nextHookFp);
     mocks.fingerprint.mockReturnValue(hookFp);
     mocks.resolveDefaults.mockResolvedValue({ ...OLD, fingerprint: hookFp });
     await (await officialFollower()).syncUnderLock('official');
     expect((await rowOf('official')).model).toBe(OLD.model);
+  });
+
+  // 回归：默认模型为空时任务由自动选模建出，创建记录的指纹多包一层；旧判断只认
+  // `["hook",` 前缀，这类任务被当成「不归官方跟随」，用户之后选了默认模型也不会切。
+  it('follows a task created by automatic model selection once a default is chosen', async () => {
+    const { writeHookDefaultRouteRecord } = await import('../../../hook-control/defaultRouteFollow');
+    const { resolvedImDefaultFingerprint } = await import('../../../../shared/imAutomaticModel');
+    const automaticFp = resolvedImDefaultFingerprint(hookFp, {
+      agentKind: OLD.agentKind,
+      agents: { [OLD.agentKind]: { model: OLD.model, providerId: OLD.providerId, effort: OLD.effort } },
+    } as unknown as Parameters<typeof resolvedImDefaultFingerprint>[1]);
+    await insertTask('official', OLD, { source: 'telegram', marker: false, record: null });
+    await writeHookDefaultRouteRecord('official', automaticFp);
+    await (await officialFollower()).syncUnderLock('official');
+    expect(mocks.applyRoute).toHaveBeenCalledWith('official', { ...NEW, agentDeviceId: null, fastMode: false }, 'claude-code', null);
+    expect(parseImDefaultRouteRecord((await rowOf('official')).imDefaultRoute)?.fp).toBe(nextHookFp);
   });
 
   it('a same-value manual selection permanently stops following; a new task follows again', async () => {
@@ -915,8 +1051,44 @@ describe('official bot follows defaults without an extra control', () => {
     expect(parseImDefaultRouteRecord((await rowOf('official')).imDefaultRoute)?.route).toMatchObject(remote);
     mocks.resolveDefaults.mockResolvedValue({ ...remote, agentDeviceId: 'share:other', fingerprint: nextHookFp });
     await (await officialFollower()).syncUnderLock('official');
-    expect(mocks.applyRoute).toHaveBeenCalledWith('official', { ...remote, agentDeviceId: 'share:other', fastMode: false }, 'claude-code');
+    expect(mocks.applyRoute).toHaveBeenCalledWith('official', { ...remote, agentDeviceId: 'share:other', fastMode: false }, 'claude-code', null);
     expect((await rowOf('official')).agentDeviceId).toBe('share:other');
+  });
+
+  // 回归：IM/官方 hook 任务切到插件引擎(acp)后，默认路由跟随需传递 currentProviderId、支持切入/切出 acp，
+  // 且手动切到 acp 立墓碑后不再被默认覆盖。最小失败输入：acp 任务与内置默认互切。
+  it('follows channel default to and from a plugin engine and respects manual acp override', async () => {
+    const { writeHookDefaultRouteRecord } = await import('../../../hook-control/defaultRouteFollow');
+    const ACP_ROUTE: ImDefaultRoute = {
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_ns__local__agy-acp:agy',
+      effort: 'high',
+      agentDeviceId: 'mini',
+    };
+    await insertTask('official-acp', OLD, { source: 'x', marker: false, record: null });
+    await writeHookDefaultRouteRecord('official-acp', hookFp);
+    mocks.resolveDefaults.mockResolvedValue({ ...ACP_ROUTE, fingerprint: nextHookFp });
+    await (await officialFollower()).syncUnderLock('official-acp');
+    expect(mocks.applyRoute).toHaveBeenCalledWith(
+      'official-acp',
+      { ...ACP_ROUTE, fastMode: false },
+      'claude-code',
+      null,
+    );
+    expect((await rowOf('official-acp')).agentKind).toBe('acp');
+    expect((await rowOf('official-acp')).providerId).toBe(ACP_ROUTE.providerId);
+
+    // 切回内置默认时，把当前的 acp providerId 传给 applyRoute
+    mocks.fingerprint.mockReturnValue('["hook","fp-back-cc"]');
+    mocks.resolveDefaults.mockResolvedValue({ ...NEW, fingerprint: '["hook","fp-back-cc"]' });
+    await (await officialFollower()).syncUnderLock('official-acp');
+    expect(mocks.applyRoute).toHaveBeenLastCalledWith(
+      'official-acp',
+      { ...NEW, agentDeviceId: null, fastMode: false },
+      'acp',
+      ACP_ROUTE.providerId,
+    );
   });
 
   it('does not claim historical official tasks, personal bot tasks, or remote tasks', async () => {
@@ -938,4 +1110,138 @@ describe('official bot follows defaults without an extra control', () => {
     expect(await (await officialFollower()).syncUnderLock('official')).toBe(true);
     expect(parseImDefaultRouteRecord((await rowOf('official')).imDefaultRoute)?.pendingRev).toBe(7);
   });
+
+  // 2026-11-27: 插件引擎跟随切换必须把当前插件 providerId 传给 applySessionRouteUnderSendLock，
+  // 以便跨插件引擎(同样 agentKind='acp'、不同 providerId)正确识别为跨引擎切换。
+  it('passes current providerId when following away from a plugin engine session', async () => {
+    const oldAcp = {
+      agentKind: 'acp' as const,
+      model: 'deepseek-v4',
+      providerId: 'acp-plugin:dsh:dsh',
+      effort: '',
+    };
+    const nextAcp = {
+      agentKind: 'acp' as const,
+      model: 'gemini-3-pro',
+      providerId: 'acp-plugin:agy:agy',
+      effort: '',
+    };
+    await insertTask('official-acp', oldAcp, {
+      source: 'telegram',
+      marker: false,
+      record: buildImDefaultRouteRecord(hookFp, oldAcp),
+    });
+    mocks.resolveDefaults.mockResolvedValue({ ...nextAcp, fingerprint: nextHookFp });
+    await (await officialFollower()).syncUnderLock('official-acp');
+    expect(mocks.applyRoute).toHaveBeenCalledWith(
+      'official-acp',
+      { ...nextAcp, agentDeviceId: null, fastMode: false },
+      'acp',
+      oldAcp.providerId,
+    );
+  });
+});
+
+it('awaits an asynchronous drizzle proxy run() and propagates its rejection', async () => {
+  const task = {
+    id: 'telegram-async', source: 'telegram', status: 'active', remoteHostId: null, orcaRole: null,
+    // dbAgentKind: the legacy claude-code rows are stored as 'cc'.
+    agentKind: 'cc', model: OLD.model, providerId: OLD.providerId, agentDeviceId: null,
+    effort: OLD.effort, imDefaultRoute: null, feishuBotAppId: null, imBotContextId: 'bot',
+  };
+  let wrote = false;
+  let rejectRun: (err: Error) => void = () => {};
+  let started: () => void = () => {};
+  const runStarted = new Promise<void>(resolve => { started = resolve; });
+  // The desktop's drizzleProxy has run() and returns a Promise that settles on the worker RPC.
+  const runGate = new Promise<void>((_resolve, reject) => { rejectRun = reject; });
+  const dbClient = {
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => Promise.resolve([task]) }) }),
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            run: () => {
+              wrote = true;
+              started();
+              return runGate;
+            },
+          }),
+        }),
+      }),
+    },
+  } as never;
+
+  const pending = backfillLegacyImDefaultRoutes('telegram', CONFIG, dbClient);
+  const assertion = expect(pending).rejects.toThrow('proxy update failed');
+  // The UPDATE has been issued but is still in flight: the backfill must wait for it.
+  await runStarted;
+  rejectRun(new Error('proxy update failed'));
+  await assertion;
+  expect(wrote).toBe(true);
+});
+
+it('a worker UPDATE that is still queued when the guard is revoked never reaches SQLite', async () => {
+  // The production createDrizzleProxy, with a transport that holds the UPDATE until the test
+  // releases it: the guard is bound as dispatch-time preSend (WorkerThreadTransport semantics)
+  // and must refuse before the SQL is sent.
+  const raw = new Database(':memory:');
+  raw.exec(createTableSql());
+  const localDb = drizzle(raw);
+  await localDb.insert(sessions).values({
+    id: 'telegram-queued', title: 'telegram-queued', status: 'active', agentKind: 'cc',
+    model: OLD.model, providerId: OLD.providerId, agentDeviceId: null, effort: OLD.effort,
+    fastMode: false, permissionMode: 'auto', workingDir: '/tmp/im', source: 'telegram',
+    imBotContextId: 'bot', imUserId: 'user', imDefaultRoute: null, createdAt: 1, updatedAt: 1,
+  } as typeof sessions.$inferInsert);
+
+  // The transport contract is generic; this fake answers every op with the raw SQLite result.
+  type Send = <R = unknown>(op: string, args?: unknown, transferList?: unknown[], preSend?: () => void) => Promise<R>;
+  const queued: Array<() => void> = [];
+  const send = ((op: string, args: any, _transfer?: unknown, preSend?: () => void) => {
+    const { sql, params = [] } = args as { sql: string; params?: unknown[] };
+    if (op === 'run' && /^\s*update/i.test(sql)) {
+      return new Promise<unknown>((resolve, reject) => {
+        queued.push(() => {
+          try {
+            preSend?.();
+          } catch (err) {
+            reject(err);
+            return;
+          }
+          try {
+            resolve(raw.prepare(sql).run(...params));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      });
+    }
+    const statement = raw.prepare(sql);
+    if (op === 'rawAll') return Promise.resolve(statement.raw().all(...params));
+    if (op === 'rawGet') return Promise.resolve(statement.raw().get(...params));
+    return Promise.resolve(statement.run(...params));
+  }) as Send;
+  const client = {
+    drizzle: createDrizzleProxy({ send }),
+    drizzleWithPreSend: (preSend: () => void) =>
+      createDrizzleProxy({ send: <R = unknown>(op: string, args?: unknown, transferList?: unknown[]) =>
+        send<R>(op, args, transferList, preSend) }),
+  } as never;
+
+  let revoked = false;
+  const pending = backfillLegacyImDefaultRoutes('telegram', CONFIG, client, {
+    assertWrite: () => { if (revoked) throw new Error('profile handed to the desktop'); },
+  });
+  for (let i = 0; i < 2_000 && queued.length === 0; i += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  expect(queued).toHaveLength(1);
+  // The UPDATE is queued but not dispatched; the desktop takes the profile now.
+  revoked = true;
+  queued[0]();
+  await expect(pending).rejects.toThrow('profile handed to the desktop');
+  const [row] = await localDb.select().from(sessions).where(eq(sessions.id, 'telegram-queued'));
+  expect(row!.imDefaultRoute).toBeNull();
+  raw.close();
 });

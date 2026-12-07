@@ -1,8 +1,9 @@
 import {
   handoffWindowCapabilities,
+  liveScreenCapabilities,
   isRemoteDesktopChannelRequest,
   parseRemoteDesktopRequest,
-  REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
+  remoteDesktopChannelTimeoutMs,
   remoteDesktopVideoSettingsWire,
   isDesktopAttemptId,
   REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS,
@@ -83,12 +84,9 @@ export class RemoteViewerConnection {
   ) {}
   bind(target: RemoteViewerTarget): void {
     const owner = this.deps.owner();
-    const sameScope =
-      this.owner === owner &&
-      this.target?.deviceId === target.deviceId &&
-      this.target.handoff === target.handoff;
+    const samePeer = this.owner === owner && this.target?.deviceId === target.deviceId;
     this.deactivate();
-    if (!sameScope) this.lifecycle = null;
+    if (!samePeer) this.lifecycle = null;
     this.owner = owner;
     this.target = target;
     this.attempted = false;
@@ -97,6 +95,12 @@ export class RemoteViewerConnection {
       ...DEFAULT_VIEWER_PREFERENCES,
     };
     this.safetyState.invalidate(true);
+  }
+  isCurrentOwner(): boolean {
+    return this.owner === this.deps.owner();
+  }
+  updateTargetName(name: string): void {
+    if (this.target) this.target = { ...this.target, name };
   }
   snapshot(): RemoteViewerState {
     return {
@@ -127,10 +131,13 @@ export class RemoteViewerConnection {
     )
       throw new Error('DESKTOP_STOPPED');
   }
-  beginMedia(generation: number, attempt: unknown): void {
+  beginMedia(generation: number, attempt: unknown): string {
     this.check(generation);
-    if (!this.lease || !isDesktopAttemptId(attempt)) throw new Error('DESKTOP_VIDEO_STOPPED');
+    const target = this.target;
+    if (!target || !this.lease || !isDesktopAttemptId(attempt))
+      throw new Error('DESKTOP_VIDEO_STOPPED');
     this.mediaAttempt = attempt;
+    return target.deviceId;
   }
   checkMedia(generation: number, attempt: unknown): void {
     this.check(generation);
@@ -202,6 +209,14 @@ export class RemoteViewerConnection {
       // The window decides whether this is a 代输入 window view; the page cannot widen or swap it.
       if (request.op === 'start' && request.handoff !== this.target?.handoff)
         throw new Error('DESKTOP_UNAVAILABLE');
+      // Likewise a device screen: the page shows exactly the one this window was opened for.
+      if (
+        request.op === 'start' &&
+        (request.screen?.plugin !== this.target?.screen?.plugin ||
+          request.screen?.pluginIdentity !== this.target?.screen?.pluginIdentity ||
+          request.screen?.id !== this.target?.screen?.id)
+      )
+        throw new Error('DESKTOP_UNAVAILABLE');
       // Clipboard contents and credentials are handled only by dedicated Main adapters.
       if (
         request.op === 'clipboard' ||
@@ -243,16 +258,27 @@ export class RemoteViewerConnection {
           const outgoing =
             request.op === 'offer' && request.settings
               ? { ...request, settings: remoteDesktopVideoSettingsWire(request.settings) }
-              : request.op === 'start' || request.op === 'heartbeat'
-                ? { ...request, lockOnExit: this.preferencesValue.lockOnExit }
+              : (request.op === 'start' || request.op === 'heartbeat') && !target.screen
+                ? {
+                    ...request,
+                    lockOnExit: this.preferencesValue.lockOnExit,
+                    ...(this.caps?.idleLock && !target.handoff
+                      ? { idleTimeoutMinutes: this.preferencesValue.idleTimeoutMinutes }
+                      : {}),
+                  }
                 : request;
           const result = await this.send(outgoing, check);
           if (request.op === 'capabilities') {
             check();
             const caps = result as RemoteDesktopCapabilities;
             // A window view never runs whole-desktop safety features (masks, mute, clipboard sync).
+            // Nor does a device screen: nothing on it acts on the computer itself.
             this.caps =
-              target.handoff && caps?.handoffWindow ? handoffWindowCapabilities(caps) : caps;
+              target.handoff && caps?.handoffWindow
+                ? handoffWindowCapabilities(caps)
+                : target.screen && caps?.liveScreens
+                  ? liveScreenCapabilities(caps)
+                  : caps;
           }
           if (isStart) {
             const lease = result as RemoteDesktopLease;
@@ -274,6 +300,7 @@ export class RemoteViewerConnection {
                   .catch(() => {});
               throw new Error('DESKTOP_STOPPED');
             }
+            if (this.lease !== lease.lease) this.mediaAttempt = null;
             this.lease = lease.lease;
           }
           this.check(generation);
@@ -291,7 +318,10 @@ export class RemoteViewerConnection {
               result.controlling === true;
             if (wasControlling && !this.controlling) this.safetyState.invalidate();
           }
-          if (request.op === 'stop' && this.lease === request.lease) this.lease = null;
+          if (request.op === 'stop' && this.lease === request.lease) {
+            this.lease = null;
+            this.mediaAttempt = null;
+          }
           return result;
         };
         const result = await (isStart || request.op === 'stop'
@@ -399,10 +429,17 @@ export class RemoteViewerConnection {
       if (!this.deps.savePreferences) throw new Error('DESKTOP_UNAVAILABLE');
       const value = await this.deps.savePreferences(this.target!.deviceId, patch);
       this.check(generation);
+      const safetyChanged =
+        value.privacyScreen !== this.preferencesValue.privacyScreen ||
+        value.hostMute !== this.preferencesValue.hostMute ||
+        value.clipboardSync !== this.preferencesValue.clipboardSync;
       const reset = value.clipboardSync !== this.preferencesValue.clipboardSync;
       this.preferencesValue = value;
-      this.safetyState.invalidate(reset);
-      if (patch.lockOnExit !== undefined && this.lease) {
+      if (safetyChanged) this.safetyState.invalidate(reset);
+      if (
+        (patch.lockOnExit !== undefined || patch.idleTimeoutMinutes !== undefined) &&
+        this.lease
+      ) {
         // Saving is local; a slow or failed sync must not leave the switch
         // showing the old value. Regular heartbeats also carry this policy.
         void this.request(generation, { op: 'heartbeat', lease: this.lease });
@@ -420,6 +457,7 @@ export class RemoteViewerConnection {
     if (
       !this.deps.channel ||
       this.caps?.channelRequests !== true ||
+      (request.op === 'heartbeat' && this.caps.signalingContinuity !== true) ||
       !('lease' in request) ||
       request.lease !== this.lease ||
       !isRemoteDesktopChannelRequest(request)
@@ -431,7 +469,7 @@ export class RemoteViewerConnection {
     const outcome = await new Promise<RemoteViewerChannelOutcome>((resolve) => {
       const timer = setTimeout(
         () => settle({ kind: 'error', code: 'INVOKE_TIMEOUT' }),
-        REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS,
+        remoteDesktopChannelTimeoutMs(request),
       );
       const settle = (value: RemoteViewerChannelOutcome) => {
         if (this.channelRequests.get(id) !== settle) return;
@@ -550,7 +588,8 @@ export class RemoteViewerConnection {
   }
   async credential(generation: number, action: unknown, enabled: unknown) {
     this.check(generation);
-    if (!this.deps.credentials) throw new Error('CREDENTIAL_UNAVAILABLE');
+    // A device screen never unlocks or signs in to the computer that shows it.
+    if (!this.deps.credentials || this.target?.screen) throw new Error('CREDENTIAL_UNAVAILABLE');
     return this.deps.credentials.run(
       this.target!.deviceId,
       this.caps?.platform,
@@ -563,7 +602,13 @@ export class RemoteViewerConnection {
   }
   close(generation: number): void {
     this.check(generation);
-    const lockScreen = this.preferencesValue.lockOnExit && this.caps?.lockOnExit === true;
+    // Every end, including this computer locking or sleeping, protects the remote one
+    // only as 「退出后保护电脑」 says; the host covers rather than locks where it can.
+    const lockScreen =
+      !this.target?.handoff &&
+      !this.target?.screen &&
+      this.preferencesValue.lockOnExit &&
+      this.caps?.lockOnExit === true;
     // A start reply may arrive after close. Its own cleanup must retain the
     // explicit exit policy even if this window has already opened a new target.
     if (this.starting) this.starting.lockScreen = lockScreen;

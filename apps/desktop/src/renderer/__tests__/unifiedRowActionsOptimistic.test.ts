@@ -351,3 +351,84 @@ describe('withOptimisticConfig', () => {
     ).toBe(config);
   });
 });
+
+// #8485: the storage namespace must survive favorites/recents while requests
+// still carry the full opaque model ID. Older exact-first favorites are unsafe.
+it.each(['foo', 'chatgpt/foo'])('stores an exact gateway shortcut but selects wire ID %s', async modelId => {
+  const { resolveUnifiedRowConfig, resolveFavoriteRowConfig, buildUnifiedListSections } = await import('../components/new-chat/unifiedModelSelection');
+  const { parseRemoteModelFavorite } = await import('@cindy/device-link');
+  const recent = await import('../state/recentModels');
+  const previousOwner = recent.getRecentModelsOwner();
+  recent.setRecentModelsOwner('magpie-shortcut-regression');
+  try {
+    const gateway: UnifiedModelEntry = {
+      ...entry, candidates: ['codex'], recommended: 'codex', nativeAgent: 'codex',
+      modelId, enginePreferenceId: JSON.stringify(['magpie-route', modelId]),
+      capabilities: { codex: { ...config.capability!, agent: 'codex', wireModelId: modelId,
+        efforts: ['medium'], supportsFastMode: false, contextWindow: 200000, contextWindowVerified: false } },
+    };
+    const rowAnchor: UnifiedAnchor = { kind: 'model', providerId: gateway.providerId, modelId };
+    const rowConfig = resolveUnifiedRowConfig({ entry: gateway });
+    const add = vi.fn();
+    const onSelect = vi.fn();
+    const hook = renderActions({ recordRecentUsage: true, onSelect,
+      favoriteStore: { get: vi.fn(), add, update: vi.fn(), remove: vi.fn() } });
+    act(() => { hook.result.current.addFavorite(rowAnchor, rowConfig); });
+    const stored = parseRemoteModelFavorite(JSON.parse(JSON.stringify({ uid: 'fav-gateway', ...add.mock.calls[0][0] })));
+    expect(stored.modelId).toBe(gateway.enginePreferenceId);
+    const rows = buildUnifiedListSections({ entries: [gateway], favorites: [stored], query: '', rail: { kind: 'favorites' } })[0].rows;
+    const favorite = rows[0].favorite!;
+    act(() => { hook.result.current.selectRow(rows[0].anchor, resolveFavoriteRowConfig({ entry: gateway, item: favorite }), favorite, gateway); });
+    expect(onSelect).toHaveBeenCalledWith(gateway.providerId, modelId, expect.any(String), expect.objectContaining({ rowModelId: modelId }));
+    expect(recent.listRecentModels().some(item => item.modelId === gateway.enginePreferenceId)).toBe(true);
+    hook.unmount();
+  } finally { recent.setRecentModelsOwner(previousOwner); }
+});
+
+// 2026-11-27 回归：在合并供应商路由(sroute:)行上收藏或选中时，经 resolveStoredIdentity 落盘为真实本机成员，
+// 不把虚拟 sroute: 前缀泄漏到跨设备收藏或最近使用里。
+it('persists resolved real member identity instead of virtual sroute: prefix on favorite and recent', async () => {
+  const recent = await import('../state/recentModels');
+  const previousOwner = recent.getRecentModelsOwner();
+  recent.setRecentModelsOwner('sroute-storage-regression');
+  try {
+    const mergedEntry: UnifiedModelEntry = {
+      ...entry,
+      providerId: 'sroute:auto:openai',
+      modelId: 'gpt-6-luna',
+      candidates: ['codex'],
+      recommended: 'codex',
+      nativeAgent: 'codex',
+      capabilities: {
+        codex: {
+          ...config.capability!,
+          agent: 'codex',
+          wireModelId: 'gpt-6-luna',
+          efforts: ['medium', 'high'],
+          supportsFastMode: false,
+          contextWindow: 200000,
+          contextWindowVerified: false,
+        },
+      },
+    };
+    const mergedAnchor: UnifiedAnchor = { kind: 'model', providerId: 'sroute:auto:openai', modelId: 'gpt-6-luna' };
+    const mergedConfig: UnifiedRowConfig = { ...config, agent: 'codex', engine: 'codex', wireModelId: 'gpt-6-luna', effort: 'high' };
+    const add = vi.fn();
+    const onSelect = vi.fn(() => true);
+    const hook = renderActions({
+      recordRecentUsage: true,
+      onSelect,
+      resolveStoredIdentity: (providerId, modelId) =>
+        providerId === 'sroute:auto:openai' ? { providerId: 'openai', modelId } : null,
+      favoriteStore: { get: vi.fn(), add, update: vi.fn(), remove: vi.fn() },
+    });
+    act(() => { hook.result.current.addFavorite(mergedAnchor, mergedConfig); });
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'openai', modelId: 'gpt-6-luna' }));
+    act(() => { hook.result.current.selectRow(mergedAnchor, mergedConfig, undefined, mergedEntry); });
+    expect(recent.listRecentModels().some((item) => item.providerId === 'openai' && item.modelId === 'gpt-6-luna')).toBe(true);
+    expect(recent.listRecentModels().some((item) => item.providerId.startsWith('sroute:'))).toBe(false);
+    hook.unmount();
+  } finally {
+    recent.setRecentModelsOwner(previousOwner);
+  }
+});

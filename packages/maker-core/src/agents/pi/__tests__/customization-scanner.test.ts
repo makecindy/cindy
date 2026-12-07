@@ -347,4 +347,51 @@ describe('scanPiCustomizations', () => {
       path.resolve(linkedRepo),
     ].sort());
   });
+
+  // Unit regression (PR #14866 review, engineering-conventions §8.7): a deeply nested
+  // project working directory generates one `.agents/skills` candidate per ancestor up to
+  // the repo root. Candidate canonicalization must stay within the 4-lane filesystem
+  // concurrency budget instead of fanning out all realpath calls in one Promise.all.
+  it('bounds concurrent realpath calls to at most 4 across deeply nested ancestor skill directories', async () => {
+    const root = tempRoot();
+    const repo = path.join(root, 'repo');
+    mkdirSync(path.join(repo, '.git'), { recursive: true });
+    const nestedCwd = path.join(repo, 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9', 'd10');
+    mkdirSync(nestedCwd, { recursive: true });
+    writeSkill(repo, path.join('.agents', 'skills'), 'root-ancestor-skill');
+    writeSkill(nestedCwd, path.join('.pi', 'skills'), 'leaf-pi-skill');
+
+    const origRealpath = fs.promises.realpath.bind(fs.promises);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let totalRealpathCalls = 0;
+    const spy = vi.spyOn(fs.promises, 'realpath').mockImplementation((async (
+      target: Parameters<typeof fs.promises.realpath>[0],
+      options?: Parameters<typeof fs.promises.realpath>[1],
+    ) => {
+      inFlight += 1;
+      totalRealpathCalls += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      try {
+        // Yield across two microtask turns without timers so any unbounded Promise.all
+        // immediately exposes its full fan-out in `maxInFlight`.
+        await new Promise<void>((resolve) => queueMicrotask(resolve));
+        await new Promise<void>((resolve) => queueMicrotask(resolve));
+        return await origRealpath(target, options as never);
+      } finally {
+        inFlight -= 1;
+      }
+    }) as typeof fs.promises.realpath);
+
+    try {
+      const result = await scanPiCustomizations({ workingDirs: [nestedCwd] }, { includeFiles: false });
+      const names = projectItems(result).map((item) => item.name);
+      expect(names).toContain('root-ancestor-skill');
+      expect(names).toContain('leaf-pi-skill');
+      expect(totalRealpathCalls).toBeGreaterThanOrEqual(12);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

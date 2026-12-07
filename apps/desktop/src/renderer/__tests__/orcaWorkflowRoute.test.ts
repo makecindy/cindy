@@ -204,7 +204,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     // legacy /orca 路由(orcaMode)必须先被 `!orcaMode &&` 短路掉,否则它也会去跑项目
     // 策略查询并订阅刷新。
     expect(sessionViewSource).toContain(
-      'const collabPolicyEligible = !orcaMode && !botChatIdentity && collabEntry.eligible;',
+      'const collabPolicyEligible =\n    !orcaMode && (!botChatIdentity || canStartCollabFromBotChat) && collabEntry.eligible;',
     );
     expect(sessionViewSource).toContain('resolveCollabEntryPolicy({');
   });
@@ -239,7 +239,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
 
   it('renders lead labels with dynamic agent text and a VendorIcon in both Orca layouts', () => {
     expect(splitViewSource).toContain("const leadPaneLabel = t('orca.split.leadLabel', {");
-    expect(splitViewSource).toContain('agent: orcaAgentLabel(leadAgentKind)');
+    expect(splitViewSource).toContain('agent: orcaAgentLabel(leadAgentKind, leadPluginIdentity.name)');
     expect(splitViewSource).toContain('const leadPaneIcon = (');
     expect(splitViewSource).toContain('<VendorIcon');
     expect(splitViewSource).toContain('{leadPaneIcon}');
@@ -372,16 +372,16 @@ describe('OrcaWorkflowRoute source invariants', () => {
     // exist), so the attribute and its expression are pinned separately.
     expect(sessionViewSource).toContain('subagentsAvailable={');
     expect(sessionViewSource).toContain(
-      "(session.agentKind === 'pi' && !session.remoteHostId) || durablePiRunsPresent",
+      "(session.agentKind === 'pi' && !session.remoteHostId) || subagentRunsPresent",
     );
     // The harness alone must not declare the entry for an SSH-hosted task:
     // `agents/pi` disables the durable Subagent extension whenever
     // `remoteHostId` is set, so such a task can never produce a run and the tab
     // would stay empty while its controls addressed the local filesystem.
     expect(sessionViewSource).not.toContain(
-      "session ? session.agentKind === 'pi' || durablePiRunsPresent : undefined",
+      "session ? session.agentKind === 'pi' || subagentRunsPresent : undefined",
     );
-    expect(mainLayoutSource).toContain('const declareRightSidebarSessionId = useCallback');
+    expect(mainLayoutSource).toContain('const declareRightSidebarSessionId = useStableCallback');
     expect(mainLayoutSource).toContain('const nextCollapsed = hasInitialCollapsed');
     expect(mainLayoutSource).toContain('setIsRightSidebarCollapsed(nextCollapsed);');
     expect(mainLayoutSource).toContain('writeCollapsedFor(sessionId, nextCollapsed);');
@@ -450,7 +450,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(workerPanelSource).toContain('navigationMode="sidebar-embedded"');
     expect(workerPanelSource).toContain('sidebarTargetSessionId={leadSessionId}');
     expect(sessionViewSource).toContain('sidebarTargetSessionId={sidebarTargetSessionId}');
-    expect(sessionViewSource).toContain("const ownsWindowRoute = navigationMode === 'route-owner';");
+    expect(sessionViewSource).toContain("const ownsWindowRoute = paneFocused && navigationMode === 'route-owner';");
     expect(sessionViewSource).toContain('ownsWindowRoute && handoffFrom');
     expect(sessionViewSource).toContain('canNavigateSession && session?.parentSessionId');
     expect(sessionViewSource).toContain(
@@ -487,12 +487,12 @@ describe('OrcaWorkflowRoute source invariants', () => {
 
   it('shows the Lead identity bar only in the plain Orca Lead route', () => {
     expect(sessionViewSource).toContain(
-      'const ownsRoute = routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode);',
+      'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
     );
     expect(sessionViewSource).toContain('const collabEnabled = isOrcaLeadSessionView;');
     expect(sessionViewSource).toContain('const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;');
     expect(sessionViewSource).toContain("t('orca.split.leadLabel', {");
-    expect(sessionViewSource).toContain('orcaAgentLabel(leadAgentKind)');
+    expect(sessionViewSource).toContain('orcaAgentLabel(leadAgentKind, leadPluginIdentity.name)');
     expect(sessionViewSource).toContain('<VendorIcon');
     expect(sessionViewSource).toContain('{showOrcaLeadIdentityBar && (');
     expect(sessionViewSource).not.toContain('maximizePaneAria');

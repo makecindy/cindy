@@ -68,6 +68,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
+import { setRemoteOptimisticAttachmentUrls } from '@/lib/composerDraftStore';
 import { aroundClientId, updateContent as updateMessageContent } from '@/lib/messageService';
 import { makerChatStore, type AskUserQuestionItem } from '@/lib/makerChatStore';
 
@@ -158,7 +159,7 @@ function emitAskUserRequest(
   });
 }
 
-function emitDone(source: 'codex' | 'claude-code'): void {
+function emitDone(source: 'codex' | 'claude-code' | 'pi'): void {
   onEvent?.({
     sessionId: SESSION_ID,
     event: {
@@ -192,6 +193,53 @@ describe('ask_user 与 done 的时序', () => {
     vi.restoreAllMocks();
   });
 
+  // Regression: withdrawal must preserve a draft, show its reason, and keep supplemental sending explicit.
+  // Entry: real IPC subscription -> store -> input receipt path. Tier: unit.
+  it.each([false, true])('withdraws an async card with edited=%s', async (edited) => {
+    emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
+    const draft = { requestId: 'async-1', currentIndex: 0, answers: {}, started: true, customInput: 'Finished' };
+    if (edited) makerChatStore.setAskUserDraft(SESSION_ID, draft);
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1',
+      reason: 'question_withdrawn', withdrawalReason: '已从日志确认' });
+    const state = makerChatStore.getLightSnapshot(SESSION_ID);
+    expect(state.pendingAskUser?.withdrawalReason).toBe(edited ? '已从日志确认' : undefined);
+    expect(state.askUserDraft).toEqual(edited ? draft : null);
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.find((m) => m.askUserRequestId === 'async-1'))
+      .toMatchObject({ askUserStatus: 'expired', askUserWithdrawalReason: '已从日志确认' });
+    expect(window.electronAPI.maker.input.enqueue).not.toHaveBeenCalled();
+    if (edited) {
+      vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+      makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
+      await vi.waitFor(() => expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledOnce());
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+    }
+  });
+
+  // Regression: a withdrawn question's unsent supplement must outlive a question switch or a blocking preemption.
+  // Entry: real IPC subscription -> store. Tier: unit.
+  it.each(['switched-away', 'preempted'] as const)('keeps a withdrawn supplement draft when %s', (mode) => {
+    emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
+    const draft = { requestId: 'async-1', currentIndex: 0, answers: {}, started: true, customInput: 'Finished' };
+    makerChatStore.setAskUserDraft(SESSION_ID, draft);
+    let other = 'async-2';
+    if (mode === 'switched-away') {
+      emitAskUserRequest('async-2', [{ question: 'Next?' }], 'async');
+      makerChatStore.selectAskUserQuestion(SESSION_ID, 'async-2');
+    } else {
+      other = 'blocking-1';
+      onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'question_withdrawn', withdrawalReason: '已确认' });
+      emitAskUserRequest(other, [{ question: 'Now?' }]);
+    }
+    if (mode === 'switched-away') {
+      onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'question_withdrawn', withdrawalReason: '已确认' });
+    }
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe(other);
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: other, reason: 'resolved' });
+    const restored = makerChatStore.getLightSnapshot(SESSION_ID);
+    expect(restored.pendingAskUser).toMatchObject({ requestId: 'async-1', withdrawalReason: '已确认' });
+    expect(restored.askUserDraft).toEqual(draft);
+  });
+
   it.each(['codex', 'claude-code', 'pi'] as const)('%s keeps an edited async draft after expiry and replacement, then sends the original question', async (agentKind) => {
     makerChatStore.setSessionRuntime(SESSION_ID, { agentKind });
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
@@ -205,7 +253,12 @@ describe('ask_user 与 done 的时序', () => {
     makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
     await vi.waitFor(() => expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledOnce());
     const queued = vi.mocked(window.electronAPI.maker.input.enqueue).mock.calls[0][1];
-    expect(queued.text).toBe('> Original?\n\nFinished');
+    expect(queued.text.split('\n\n<cindy_question_context>')[0]).toBe('> Original?\n\nFinished');
+    expect(queued.text).toContain('This is a delayed answer');
+    expect(queued.text).toContain('do not repeat work already completed');
+    // The note is for the model only: the message people see is the question and the answer.
+    expect(queued.chatMessage.content).toBe('> Original?\n\nFinished');
+    expect(queued.persistedContent).not.toContain('cindy_question_context');
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-2');
   });
 
@@ -243,6 +296,38 @@ describe('ask_user 与 done 的时序', () => {
       expect(makerChatStore.getSnapshot(SESSION_ID).queuePaused).toBe(false);
     },
   );
+
+  it('opens new async questions, preserves manual collapse, and snoozes only a matching nonblocking RPC', async () => {
+    // Regression: async delivery does not make a question optional or initially hidden.
+    emitAskUserRequest('async-visible', [{ id: 'q', question: 'Continue?' }], 'async');
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).askUserViewerState).toBe('expanded');
+    makerChatStore.setAskUserViewerState(SESSION_ID, 'minimized');
+    emitAskUserRequest('async-visible', [{ id: 'q', question: 'Continue?' }], 'async');
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).askUserViewerState).toBe('minimized');
+    emitAskUserRequest('async-next', [{ id: 'q', question: 'Continue?' }], 'async');
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).askUserViewerState).toBe('minimized');
+    makerChatStore.selectAskUserQuestion(SESSION_ID, 'async-next');
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).askUserViewerState).toBe('expanded');
+    onInteractionRequest?.({ sessionId: SESSION_ID, request: { kind: 'ask_user_question', requestId: 'rpc',
+      isBlocking: false, questions: [{ id: 'q', question: 'Continue?' }] } });
+    makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'rpc', currentIndex: 0, answers: {}, started: true });
+    await vi.waitFor(() => expect(window.electronAPI.maker.resolveInteraction).toHaveBeenCalledWith('rpc', {
+      kind: 'ask_user_question', answers: {}, inProgress: true,
+    }));
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('rpc');
+  });
+
+  it('keeps a collapsed protected async question collapsed when the next one arrives', () => {
+    emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-1', currentIndex: 0, answers: {}, started: true, customInput: 'Typing',
+    });
+    makerChatStore.setAskUserViewerState(SESSION_ID, 'minimized');
+    emitAskUserRequest('async-2', [{ question: 'Next?' }], 'async');
+    const snapshot = makerChatStore.getLightSnapshot(SESSION_ID);
+    expect(snapshot.pendingAskUser?.requestId).toBe('async-1');
+    expect(snapshot.askUserViewerState).toBe('minimized');
+  });
 
   it('does not send a protected supplement after its task is purged', async () => {
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
@@ -290,13 +375,16 @@ describe('ask_user 与 done 的时序', () => {
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
   });
 
-  it.each(['close', 'stop', 'accepted-elsewhere', 'unknown'] as const)('handles protected reply boundaries: %s', async (action) => {
+  it.each(['close', 'stop', 'execution-pause', 'accepted-elsewhere', 'unknown'] as const)('handles protected reply boundaries: %s', async (action) => {
     emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
     makerChatStore.setAskUserDraft(SESSION_ID, { requestId: 'async-1', currentIndex: 0, answers: {}, started: true });
-    if (action === 'stop') {
+    if (action === 'stop' || action === 'execution-pause') {
       makerChatStore.stopSession(SESSION_ID);
       await vi.waitFor(() => expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.resumeOnSubmit).toBe(true));
-      vi.mocked(window.electronAPI.maker.input.enqueue).mockResolvedValueOnce({ ...emptyProjection(SESSION_ID), queuePaused: true } as never);
+      vi.mocked(window.electronAPI.maker.input.enqueue).mockResolvedValueOnce({
+        ...emptyProjection(SESSION_ID), queuePaused: true,
+        queueInteractionLocks: action === 'execution-pause' ? ['execution-pause'] : [],
+      } as never);
     } else {
       onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
     }
@@ -315,8 +403,11 @@ describe('ask_user 与 done 的时序', () => {
     } else {
       await vi.waitFor(() => expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull());
     }
-    expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledTimes(action === 'stop' ? 1 : 0);
+    expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledTimes(action === 'stop' || action === 'execution-pause' ? 1 : 0);
     expect(window.electronAPI.maker.input.resume).toHaveBeenCalledTimes(action === 'stop' ? 1 : 0);
+    if (action === 'stop') {
+      expect(window.electronAPI.maker.input.resume).toHaveBeenCalledWith(SESSION_ID, { resumeExecution: false });
+    }
   });
 
   it('keeps the same delivery ID when a supplemental receipt is lost and retried', async () => {
@@ -328,10 +419,34 @@ describe('ask_user 与 done 的时序', () => {
     makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
     await vi.waitFor(() => expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledOnce());
     expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'status', source: 'codex', data: { isRunning: true } } });
     makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' });
     await vi.waitFor(() => expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledTimes(2));
     const calls = vi.mocked(window.electronAPI.maker.input.enqueue).mock.calls;
+    expect(calls[0][1].text).not.toBe(calls[1][1].text);
     expect(calls[0][1].clientId).toBe(calls[1][1].clientId);
+  });
+
+  it.each(['codex', 'claude-code', 'pi'] as const)('%s preserves each live question and draft across completion and navigation', async (agentKind) => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind });
+    emitAskUserRequest('first', [{ question: 'Same title?' }], 'async');
+    const draft = { requestId: 'first', currentIndex: 0, answers: {}, started: true, customInput: 'First draft' };
+    makerChatStore.setAskUserDraft(SESSION_ID, draft);
+    emitAskUserRequest('second', [{ question: 'Same title?' }], 'async');
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUserQueue).toHaveLength(2);
+    makerChatStore.selectAskUserQuestion(SESSION_ID, 'second');
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).askUserDraft).toBeNull();
+    // Replaying an inactive request must not erase its saved draft.
+    emitAskUserRequest('first', [{ question: 'Same title?' }], 'async');
+    makerChatStore.selectAskUserQuestion(SESSION_ID, 'first');
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).askUserDraft).toBe(draft);
+    emitDone(agentKind);
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('first');
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'first', reason: 'resolved',
+      decision: { kind: 'ask_user_question', answers: { 'Same title?': 'First answer' } } });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('second');
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'second', reason: 'superseded' });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
   });
 
   it('codex:done 不吞掉未答提问卡', () => {
@@ -637,6 +752,130 @@ describe('ask_user 与 done 的时序', () => {
     makerChatStore.answerUserQuestion(SESSION_ID, request.requestId, { 'Choose?': 'A' });
     await vi.waitFor(() => expect(pendingAskStatuses()).toEqual(['answered']));
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+  });
+
+  // Regression: Stop and terminal errors must keep retained async questions pending in messages,
+  // empty {} closes must mark bubbles expired (not answered), and followUpExpiredAskUser must
+  // focus a still-live card or send a delayed-context ordinary message when expired.
+  // Entry: makerChatStore event/stop/followUp methods; tier: unit.
+  it('retains pending async bubble status across stop/error, marks empty close expired, and supports safe follow-up', async () => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'codex' });
+    emitAskUserRequest('async-keep', [{ question: 'Keep alive?' }], 'async');
+    makerChatStore.stopSession(SESSION_ID);
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-keep');
+    expect(pendingAskStatuses()).toEqual(['pending']);
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: { type: 'error', source: 'codex', data: { message: 'network blip' } },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-keep');
+    expect(pendingAskStatuses()).toEqual(['pending']);
+
+    // Follow-up against a still-pending question focuses the live card instead of sending duplicate.
+    const focusedLive = await makerChatStore.followUpExpiredAskUser(SESSION_ID, {
+      requestId: 'async-keep',
+      questions: [{ question: 'Keep alive?' }],
+      answers: { 'Keep alive?': 'Yes' },
+    });
+    expect(focusedLive).toBe(true);
+    expect(window.electronAPI.maker.input.enqueue).not.toHaveBeenCalled();
+
+    // Closing with empty answers must settle as expired, NOT answered.
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'async-keep',
+      reason: 'resolved',
+      decision: { kind: 'ask_user_question', answers: {} },
+    });
+    expect(pendingAskStatuses()).toEqual(['expired']);
+
+    // Collaborator-answered card preserves skippedKeys and answeredBy metadata.
+    emitAskUserRequest('async-collab', [{ question: 'Q1?' }, { question: 'Q2?' }], 'async');
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'async-collab',
+      reason: 'resolved',
+      decision: {
+        kind: 'ask_user_question',
+        answers: { 'Q1?': 'A', 'Q2?': '' },
+        skippedKeys: ['Q2?'],
+        answeredBy: { kind: 'shared_member', displayName: 'Fico' },
+      },
+    });
+    const collabMsg = makerChatStore.getSnapshot(SESSION_ID).messages.find(
+      (m) => m.askUserRequestId === 'async-collab',
+    );
+    expect(collabMsg).toMatchObject({
+      askUserStatus: 'answered',
+      askUserSkippedKeys: ['Q2?'],
+      askUserAnsweredBy: { kind: 'shared_member', displayName: 'Fico' },
+    });
+
+    vi.mocked(window.electronAPI.maker.input.enqueue).mockResolvedValueOnce({
+      ...emptyProjection(SESSION_ID), queuePaused: true, queueInteractionLocks: ['execution-pause'],
+    } as never);
+    const sent = await makerChatStore.followUpExpiredAskUser(SESSION_ID, {
+      requestId: 'async-keep',
+      questions: [{ question: 'Keep alive?' }],
+      answers: { 'Keep alive?': 'Yes, please continue' },
+    });
+    expect(sent).toBe(true);
+    expect(window.electronAPI.maker.input.enqueue).toHaveBeenCalledOnce();
+    expect(window.electronAPI.maker.input.resume).not.toHaveBeenCalled();
+    const queued = vi.mocked(window.electronAPI.maker.input.enqueue).mock.calls[0][1];
+    expect(queued.clientId).toContain('question-reply:followup:async-keep:');
+    expect(queued.text).toContain('<cindy_question_context>');
+    expect(queued.text).toContain('Yes, please continue');
+    expect(queued.chatMessage.content).toBe('> Keep alive?\n\nYes, please continue');
+  });
+
+  it('releases protected draft image URLs when interaction_dismissed or session purge discards the draft', () => {
+    const syncSpy = vi.mocked(setRemoteOptimisticAttachmentUrls);
+    const blobUrlA = `cindy-media://blobs/${'e'.repeat(64)}.png`;
+    const blobUrlB = `cindy-media://blobs/${'f'.repeat(64)}.png`;
+
+    emitAskUserRequest('req-gc-dismiss', [{ question: 'Screenshot?' }]);
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'req-gc-dismiss',
+      answers: {},
+      customInput: '',
+      showCustomInput: false,
+      currentIndex: 0,
+      attachments: [
+        { id: 'img-a', name: 'a.png', path: 'clipboard://a', ext: '.png', size: 8, category: 'image', mimeType: 'image/png', url: blobUrlA },
+      ],
+    });
+    expect(syncSpy.mock.calls.at(-1)?.[0]).toContain(blobUrlA);
+
+    // Another window answers -> interaction_dismissed clears draft -> GC protection released.
+    syncSpy.mockClear();
+    onInteractionDismissed?.({
+      sessionId: SESSION_ID,
+      requestId: 'req-gc-dismiss',
+      reason: 'resolved',
+      decision: { answers: { 'Screenshot?': 'Done' } },
+    });
+    expect(syncSpy).toHaveBeenCalled();
+    expect(syncSpy.mock.calls.at(-1)?.[0]).not.toContain(blobUrlA);
+
+    // Purging a session with an unsent draft also releases GC protection.
+    emitAskUserRequest('req-gc-purge', [{ question: 'Another screenshot?' }]);
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'req-gc-purge',
+      answers: {},
+      customInput: '',
+      showCustomInput: false,
+      currentIndex: 0,
+      attachments: [
+        { id: 'img-b', name: 'b.png', path: 'clipboard://b', ext: '.png', size: 8, category: 'image', mimeType: 'image/png', url: blobUrlB },
+      ],
+    });
+    expect(syncSpy.mock.calls.at(-1)?.[0]).toContain(blobUrlB);
+    syncSpy.mockClear();
+    makerChatStore.purgeSession(SESSION_ID);
+    expect(syncSpy).toHaveBeenCalled();
+    expect(syncSpy.mock.calls.at(-1)?.[0]).not.toContain(blobUrlB);
   });
 
 });

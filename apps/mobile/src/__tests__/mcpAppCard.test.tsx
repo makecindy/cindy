@@ -1,21 +1,151 @@
+import { createHash } from 'node:crypto';
 // @vitest-environment jsdom
-import { act, createElement, useEffect, useImperativeHandle } from 'react';
+import { act, createElement, useEffect, useImperativeHandle, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Script } from 'node:vm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
-import { mcpAppSandboxDocument } from '@cindy/maker-shared/mcp-apps';
+import { MCP_APP_CINDY_LINKS, mcpAppSandboxDocument } from '@cindy/maker-shared/mcp-apps';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { MCP_APP_DEFAULT_HEIGHT, McpAppView } from '../session/mcpAppView';
+import { MessageListVisibility, MessageListVisibilityContext } from '../session/messageListVisibility';
+import { MessageListRevealContext, MessageListKeepKeyboardContext } from '../session/messageListReveal';
+
+// #10431 unit: the real View must consume local focus geometry without sending
+// it to the remote host. Existing viewport prop tests do not exercise focus.
+it('keeps focus geometry local and rejects invalid or stale focus events', async () => {
+  const invoke = vi.fn();
+  const view = new McpAppView(invoke, 'device', 'task', 'card', () => {}, () => {}, async () => {}, 0);
+  const receive = (params: unknown, key = view.bridgeKey) => view.receive(JSON.stringify({ key,
+    message: { jsonrpc: '2.0', method: 'ui/notifications/cindy-mobile-focus', params } }));
+  receive({ top: 80, bottom: 200 });
+  expect(view.state.focus).toEqual({ top: 80, bottom: 200 });
+  receive({ top: -10, bottom: 999999 });
+  expect(view.state.focus).toEqual({ top: 80, bottom: 200 });
+  receive({ top: 10, bottom: 20 }, 'other-view');
+  expect(view.state.focus).toEqual({ top: 80, bottom: 200 });
+  receive(null);
+  expect(view.state.focus).toBeUndefined();
+  view.closing = true;
+  receive({ top: 10, bottom: 20 });
+  expect(view.state.focus).toBeUndefined();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+/* #11917 regression: the real mobile View must cancel a quota wait when the
+ * device closes in the gap between the slot check and close-listener setup.
+ * Minimal failure: open reports MCP_APP_VIEW_LIMIT, the close epoch advances
+ * during listener registration, and a later release must not reopen the card. */
+it('cancels a quota wait when the device closes before its close listener is ready', async () => {
+  let epoch = 0;
+  let registered = false;
+  const getEpoch = vi.fn(() => epoch);
+  const onUserClose = vi.fn((_device: string, _listener: () => void) => {
+    registered = true;
+    // Simulate closeLink completing just before this subscription is installed.
+    epoch++;
+    return () => {};
+  });
+  const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]) => {
+    const input = (args[1] ?? {}) as { op?: string };
+    if (input.op === 'open') throw new Error('MCP_APP_VIEW_LIMIT');
+    return {};
+  });
+  const view = new McpAppView(invoke, 'device', 'task', 'card', () => {}, () => {}, async () => {}, 0,
+    MCP_APP_DEFAULT_HEIGHT, false, getEpoch, onUserClose);
+  let completed = false;
+  const opening = view.open({});
+  opening.then(() => { completed = true; });
+  try {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    expect(registered).toBe(true);
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    expect(completed).toBe(true);
+    expect(invoke.mock.calls.filter(([, , args]) => (args[1] as { op?: string }).op === 'open')).toHaveLength(1);
+  } finally {
+    await view.close();
+  }
+});
+
+// #10431 unit: actual card focus and keyboard callbacks must reveal the input
+// using slot window coordinates and release the keyboard lease on blur.
+it('reveals the focused field again after keyboard layout and releases it on blur', async () => {
+  const reveal = vi.fn(), release = vi.fn(), keepKeyboard = vi.fn(() => release);
+  await act(async () => render(<MessageListRevealContext.Provider value={reveal}>
+    <MessageListKeepKeyboardContext.Provider value={keepKeyboard}>
+      <McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />
+    </MessageListKeepKeyboardContext.Provider>
+  </MessageListRevealContext.Provider>));
+  const send = (params: unknown) => state.props.onMessage({ nativeEvent: { data: JSON.stringify({
+    key: state.prepare.mock.calls[0][1], message: { jsonrpc: '2.0', method: 'ui/notifications/cindy-mobile-focus', params },
+  }) } });
+  await act(async () => send({ top: 80, bottom: 200 }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+  expect(reveal).toHaveBeenLastCalledWith({ top: 180, bottom: 300 });
+  expect(keepKeyboard).toHaveBeenCalledOnce();
+  reveal.mockClear();
+  await act(async () => state.keyboardListeners.get('keyboardDidShow')!());
+  await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+  expect(reveal).toHaveBeenLastCalledWith({ top: 180, bottom: 300 });
+  await act(async () => send(null));
+  expect(release).toHaveBeenCalledOnce();
+  reveal.mockClear();
+  await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+  expect(reveal).not.toHaveBeenCalled();
+});
+
+// #10431 unit: keyboard resize can temporarily make the edited row non-viewable.
+// Keep its live document until blur, so focus and unsaved form data survive.
+it('retains the focused document across viewability changes until blur', async () => {
+  const release = vi.fn(), keepKeyboard = vi.fn(() => release);
+  const card = (active: boolean) => <MessageListKeepKeyboardContext.Provider value={keepKeyboard}>
+    <McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" active={active} />
+  </MessageListKeepKeyboardContext.Provider>;
+  await act(async () => render(card(true)));
+  const send = (params: unknown) => state.props.onMessage({ nativeEvent: { data: JSON.stringify({
+    key: state.prepare.mock.calls[0][1], message: { jsonrpc: '2.0', method: 'ui/notifications/cindy-mobile-focus', params },
+  }) } });
+  await act(async () => send({ top: 80, bottom: 200 }));
+  const slot = container.querySelector('[data-slot]')?.getAttribute('data-slot');
+  await act(async () => render(card(false)));
+  expect(container.querySelector('[data-slot]')?.getAttribute('data-slot')).toBe(slot);
+  expect(release).not.toHaveBeenCalled();
+  await act(async () => render(card(true)));
+  expect(state.prepare).toHaveBeenCalledOnce();
+  await act(async () => render(card(false)));
+  await act(async () => send(null));
+  expect(container.querySelector('[data-slot]')).toBeNull();
+  expect(release).toHaveBeenCalledOnce();
+});
 const state = vi.hoisted(() => ({
   props: {} as Record<string, any>,
   inject: vi.fn(),
   invoke: vi.fn(),
+  cachedSessions: [] as Array<{ id: string; deviceLinkDeviceId: string }>,
+  readDeviceList: async () => ({ devices: [{ deviceId: 'settings-device', name: 'Settings fixture' }] }),
+  getUserCloseEpoch: vi.fn(() => 0),
+  onUserClose: vi.fn(() => () => {}),
+  presence: () => true,
+  subscribeSession: vi.fn(async () => {}),
+  unsubscribeSession: vi.fn(async () => {}),
+  maker: { clearSessionAttention: vi.fn(async () => {}) },
+  back: vi.fn(),
+  push: vi.fn(),
+  showSessionOptions: vi.fn(),
+  taskAction: vi.fn(),
+  pageActivity: { attention: true },
   mode: 'light',
+  platform: 'android',
   prepare: vi.fn(),
   random: 0,
   foreground: 'active',
+  keyboardVisible: false,
+  cardLayout: undefined as ((event: { nativeEvent: { layout: { width: number } } }) => void) | undefined,
+  keyboardListeners: new Map<string, () => void>(),
   appStateListeners: new Set<(state: string) => void>(),
   surfaceAvailable: true,
   mounts: 0,
+  webviews: [] as Array<any>,
 }));
 vi.mock('../session/NativeMcpAppSurface', () => ({
   get mcpAppSurfaceAvailable() { return state.surfaceAvailable; },
@@ -24,30 +154,56 @@ vi.mock('../session/NativeMcpAppSurface', () => ({
 }));
 vi.mock('../session/mcpAppNativeDocument', () => ({ prepareMcpAppNativeDocument: state.prepare }));
 vi.mock('react-native', () => ({
-  View: ({ children }: { children: React.ReactNode }) => createElement('div', null, children),
+  View: ({ children, ref, onLayout }: any) => {
+    if (onLayout) state.cardLayout = onLayout;
+    const element = useRef<HTMLDivElement>(null);
+    useImperativeHandle(ref, () => ({
+      getBoundingClientRect: () => {
+        const rect = element.current?.getBoundingClientRect();
+        return rect && rect.width > 0 && rect.height > 0
+          ? rect
+          : DOMRect.fromRect({ x: 0, y: 80, width: 380, height: 60 });
+      },
+      measureInWindow: (callback: any) => callback(0, 100, 380, 320),
+    }));
+    return createElement('div', { ref: element }, children);
+  },
+  Keyboard: { isVisible: () => state.keyboardVisible, addListener: (name: string, listener: () => void) => {
+    state.keyboardListeners.set(name, listener);
+    return { remove: () => state.keyboardListeners.delete(name) };
+  } },
   ActivityIndicator: () => null,
   Pressable: ({ children, onPress }: { children?: React.ReactNode; onPress?: () => void }) =>
     createElement('button', { onClick: onPress }, children),
   Linking: { openURL: vi.fn() },
   StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
-  Platform: { OS: 'android' },
+  Platform: { get OS() { return state.platform; } },
   AppState: {
-    currentState: 'active',
+    get currentState() { return state.foreground; },
     addEventListener: (_name: string, listener: (state: string) => void) => {
       state.appStateListeners.add(listener);
       return { remove: () => state.appStateListeners.delete(listener) };
     },
   },
 }));
+vi.mock('lucide-react-native', () => ({ Ellipsis: () => null }));
 vi.mock('react-native-webview', () => ({
   WebView: ({ ref, ...props }: any) => {
+    const index = useRef<number | undefined>(undefined);
+    if (index.current === undefined) index.current = state.webviews.length;
+    state.webviews[index.current] = props;
     state.props = props;
-    useEffect(() => { ++state.mounts; }, []);
+    useEffect(() => {
+      ++state.mounts;
+      return () => { state.webviews[index.current!] = undefined; };
+    }, []);
     useImperativeHandle(ref, () => ({ injectJavaScript: state.inject }));
     return createElement('div', { 'data-testid': 'mcp-webview' });
   },
 }));
 vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+  digestStringAsync: async (_algorithm: string, text: string) => createHash('sha256').update(text).digest('hex'),
   getRandomBytes: (length: number) => new Uint8Array(length).fill(++state.random),
 }));
 vi.mock('react-i18next', () => ({
@@ -60,7 +216,71 @@ vi.mock('@/components/AppText', () => ({
   Text: ({ children }: { children: React.ReactNode }) => createElement('span', null, children),
 }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
-  useDeviceLink: () => ({ invoke: state.invoke }),
+  useDeviceLink: () => ({
+    invoke: state.invoke, getUserCloseEpoch: state.getUserCloseEpoch, onUserClose: state.onUserClose,
+    readDeviceList: state.readDeviceList,
+    status: 'online', connectionEpoch: 1, getPresenceAvailability: state.presence,
+    subscribe: state.subscribeSession, unsubscribe: state.unsubscribeSession,
+  }),
+}));
+vi.mock('expo-router', () => ({
+  router: { push: state.push },
+  Stack: {
+    Screen: () => null,
+    Toolbar: Object.assign(({ children }: { children: React.ReactNode }) => <>{children}</>, {
+      Button: ({ onPress, accessibilityLabel }: { onPress(): void; accessibilityLabel: string }) =>
+        <button type="button" onClick={onPress}>{accessibilityLabel}</button>,
+    }),
+  },
+}));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
+vi.mock('@/device-link/useSharedTaskAccess', () => ({ useSharedTaskAccess: () => {} }));
+vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => state.maker }));
+vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => state.push }));
+vi.mock('@/utils/useGuardedBack', () => ({ useGuardedBack: () => state.back }));
+vi.mock('@/platform/chrome/SimpleStackHeader', () => ({
+  usesNativeStackHeader: () => state.platform === 'ios',
+  SimpleStackHeader: ({ onBack, title, right, rightToolbar }: {
+    onBack(): void; title: string; right?: React.ReactNode; rightToolbar?: React.ReactNode;
+  }) => <header><button type="button" onClick={onBack}>Back</button>{title}{right}{rightToolbar}</header>,
+}));
+vi.mock('../session/HomeHeaderGlassButton', () => ({
+  HomeHeaderGlassButton: ({ onPress, accessibilityLabel }: { onPress(): void; accessibilityLabel: string }) =>
+    <button type="button" onClick={onPress}>{accessibilityLabel}</button>,
+}));
+vi.mock('../session/useSessionListActions', async () => {
+  const { useState } = await import('react');
+  return { useSessionListActions: ({ preferredRpcDeviceId }: { preferredRpcDeviceId: string }) => {
+    const [actionSheetSession, setActionSheetSession] = useState<RemoteSession | null>(null);
+    return {
+      actionSheetSession, setActionSheetSession, handleSessionSheetClosed: () => {}, renameSessionTarget: null,
+      showSessionOptions: (session: RemoteSession) => {
+        state.showSessionOptions(session.id, preferredRpcDeviceId);
+        setActionSheetSession(session);
+      },
+      handleSessionSheetAction: (action: 'archive') => {
+        state.taskAction(action);
+        setActionSheetSession(null);
+      },
+    };
+  } };
+});
+vi.mock('../session/SessionOptionsExpoSheet', () => ({
+  SessionOptionsPresenter: ({ visible, onOpenSharing, sharingOnly, onAction, onClosed }: {
+    visible: boolean; onOpenSharing(): void; sharingOnly: boolean; onAction(action: 'archive'): void; onClosed(): void;
+  }) => <>
+    {visible && <><button type="button" onClick={onOpenSharing}>Sharing</button>
+      {!sharingOnly && <button type="button" onClick={() => onAction('archive')}>Archive</button>}</>}
+    {!visible && <button type="button" onClick={onClosed}>Finish dismissal</button>}
+  </>,
+}));
+vi.mock('../session/RenameSessionModal', () => ({ RenameSessionModal: () => null }));
+vi.mock('../session/SessionEntryRecovery', () => ({ SessionEntryStatus: () => null }));
+vi.mock('../session/remoteSessionStore', () => ({
+  remoteSessionStore: {
+    subscribe: () => () => {}, getSessionLiveActivity: () => state.pageActivity,
+    getSessions: () => state.cachedSessions, getSessionDeviceId: () => undefined,
+  },
 }));
 vi.mock('@/theme', () => {
   const colors = {
@@ -73,6 +293,8 @@ vi.mock('@/theme', () => {
   };
   return {
     useTheme: () => ({ colors, mode: state.mode }),
+    iconSize: { action: 18 },
+    iconStroke: { regular: 2 },
     textStyles: {},
     fontWeight: {},
     radius: {},
@@ -81,6 +303,9 @@ vi.mock('@/theme', () => {
 });
 import { McpAppCard } from '../session/McpAppCard';
 import { McpAppViewsProvider } from '../session/McpAppViews';
+import { PluginSessionPage } from '../session/PluginSessionPage';
+import type { RemoteSession } from '../session/types';
+import { __testing as authOwnerTesting, getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 const doc = {
   viewId: 'view',
   html: '<script>window.app=true</script>',
@@ -97,18 +322,32 @@ const nativeDocument = {
 };
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
+let ownerTestCounter = 0;
 const render = (children: React.ReactNode) => root.render(<McpAppViewsProvider>{children}</McpAppViewsProvider>);
+const changeAppState = (value: string) => {
+  state.foreground = value;
+  for (const listener of state.appStateListeners) listener(value);
+};
 beforeEach(() => {
   vi.useFakeTimers();
+  authOwnerTesting.reset();
+  setMobileAuthOwner(`mcp-test-${++ownerTestCounter}`);
   state.random = 0;
+  state.keyboardVisible = false;
+  state.cardLayout = undefined;
   state.mounts = 0;
+  state.webviews = [];
   state.surfaceAvailable = true;
+  state.foreground = 'active';
   state.appStateListeners.clear();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   state.invoke.mockReset();
+  state.cachedSessions = [];
+  state.maker.clearSessionAttention.mockClear();
   state.inject.mockReset();
   state.props = {};
   state.mode = 'light';
+  state.platform = 'android';
   state.prepare.mockReset().mockResolvedValue(nativeDocument);
   state.invoke.mockImplementation(async (_device, _channel, [, input]) =>
     input.op === 'open' ? { ...doc } : input.op === 'poll' ? new Promise(() => {}) : {},
@@ -193,7 +432,7 @@ it('binds a served resource origin and gates declared frame navigation', async (
     data: dispatchEvent.mock.calls[0][0].data,
   });
   const appFrame = shell.querySelector('iframe')!;
-  expect(appFrame.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin');
+  expect(appFrame.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin allow-forms');
   expect(appFrame.srcdoc).toBe('');
   expect(appFrame.src).toBe('http://127.0.0.1:5001/resource.html');
   // The same WindowProxy can now name a frame-domain replacement document.
@@ -206,6 +445,82 @@ it('binds a served resource origin and gates declared frame navigation', async (
   expect(nativePost).not.toHaveBeenCalled();
   listeners.get('message')!({ source: appFrame.contentWindow, origin: 'http://127.0.0.1:5001', data: message });
   expect(JSON.parse(nativePost.mock.calls[0][0]).message).toEqual(message);
+});
+
+// MCP Apps compatibility, unit: the real card/controller forwards capability
+// only in its envelope and reports one native routing result for the granted URL.
+it.each([
+  ['cindy://session/target?message=anchor', '/sessions/[sessionId]', { sessionId: 'target', deviceId: 'execution-device', deviceIdSource: 'mcp-app', focusClientId: 'anchor' }, false],
+  ['cindy://session/target?device=execution-device&message=anchor', '/sessions/[sessionId]', { sessionId: 'target', deviceId: 'execution-device', deviceIdSource: 'mcp-app', focusClientId: 'anchor' }, false],
+  ['cindy://settings-link/providers?device=settings-device', '/devices/desktop/[deviceId]', { deviceId: 'settings-device' }, false],
+  ['cindy://settings-link/providers?device=settings-device', '/devices/desktop/[deviceId]', { deviceId: 'settings-device' }, true],
+] as const)('routes %s on the phone through a polled authorization (%s %j, closed=%s)', async (url, pathname, params, closeBeforeSend) => {
+  state.push.mockClear();
+  state.cachedSessions = [{ id: 'target', deviceLinkDeviceId: 'old-cache' }];
+  const sentSettings = vi.fn();
+  let resumeSettings!: () => void;
+  let deliver!: (events: unknown[]) => void;
+  let sentPoll = false;
+  state.invoke.mockImplementation(async (_device, channel, args, options) => {
+    if (channel === 'maker:settings:navigate') {
+      if (closeBeforeSend) await new Promise<void>(resolve => { resumeSettings = resolve; });
+      options?.preSend?.();
+      sentSettings();
+      return { ok: true, deviceId: 'settings-device' };
+    }
+    const input = args[1];
+    if (input.op === 'open') return { ...doc };
+    if (input.op === 'poll') {
+      if (sentPoll) return new Promise(() => {});
+      sentPoll = true;
+      return new Promise(resolve => { deliver = resolve; });
+    }
+    if (input.op === 'authorize-link') return { authorized: true, validForMs: 30_000 };
+    return {};
+  });
+  await act(async () => render(<McpAppCard deviceId="execution-device" sessionId="task" clientId="card" title="App" />));
+  await act(async () => pageMessage('ui/open-link', { url }, 1));
+  expect(state.invoke.mock.calls.some(([, , [, input]]) => input?.op === 'open' && input.context?.[MCP_APP_CINDY_LINKS] === true)).toBe(true);
+  expect(state.push).not.toHaveBeenCalled();
+  await act(async () => deliver([{ seq: 1, openLink: { id: 'link', url } }]));
+  if (closeBeforeSend) {
+    expect(resumeSettings).toBeTypeOf('function');
+    await act(async () => render(null));
+    await act(async () => resumeSettings());
+    expect(sentSettings).not.toHaveBeenCalled();
+    expect(state.push).not.toHaveBeenCalled();
+    return;
+  }
+  expect(state.push).toHaveBeenCalledTimes(1);
+  expect(state.push.mock.lastCall?.[0]).toEqual({ pathname, params: expect.objectContaining(params) });
+  expect(state.invoke.mock.calls.some(([, , [, input]]) => input?.op === 'link-result' && input.success === true)).toBe(true);
+});
+
+/* #10431: the card's native WebView must remain a content-sized inline surface,
+ * including after an App height notification. Existing tests cover navigation and
+ * teardown, but not the native scroll/inset configuration that causes keyboard
+ * clipping. Minimal input: one mounted card and one size-changed message; unit
+ * tier exercises the real card/provider/controller and inspects the native API
+ * boundary. Keyboard/caret behavior still requires iOS/Android device validation. */
+it.each(['ios', 'android'])('keeps the %s native viewport fixed while App content resizes', async (platform) => {
+  state.platform = platform;
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />));
+  const original = container.querySelector('[data-testid="mcp-webview"]');
+  const assertInlineViewport = () => expect(state.props).toMatchObject({
+    scrollEnabled: false,
+    bounces: false,
+    automaticallyAdjustContentInsets: false,
+    contentInsetAdjustmentBehavior: 'never',
+  });
+  assertInlineViewport();
+  await act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({
+    key: state.prepare.mock.calls[0][1],
+    message: { jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: 480 } },
+  }) } }));
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(state.props.style.height).toBe(480);
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBe(original);
+  assertInlineViewport();
 });
 
 it('rejects a Desktop-only descriptor without starting a native document or leaving a View open', async () => {
@@ -264,6 +579,43 @@ it.each(['inactive', 'parent-unmount'])('keeps the same live WebView until teard
     .toEqual([expect.objectContaining({ alreadyNotified: true })]);
 });
 
+it('delivers the final view-state save through device invoke during native close', async () => {
+  let deliverPoll!: (events: unknown[]) => void;
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') return { ...doc };
+    if (input.op === 'poll') return new Promise((resolve) => { deliverPoll = resolve; });
+    return {};
+  });
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />));
+  const props = state.props;
+  const key = state.prepare.mock.calls[0][1];
+  await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ key,
+    message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' } }) } }));
+  state.inject.mockClear();
+  await act(async () => render(null));
+  const dispatchEvent = vi.fn();
+  new Script(state.inject.mock.calls[0][0]).runInNewContext({
+    window: { dispatchEvent },
+    MessageEvent: class { data: unknown; constructor(_type: string, init: any) { this.data = init.data; } },
+  });
+  const teardown = dispatchEvent.mock.calls[0][0].data;
+  const save = { jsonrpc: '2.0', id: 'save', method: 'cindy/view-state/set', params: { state: { version: 1, draft: 'latest' } } };
+  await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ key, message: save }) } }));
+  await act(async () => { await Promise.resolve(); });
+  const messageCall = state.invoke.mock.calls.find(([, , [, input]]) => input.op === 'message' && input.message?.id === save.id);
+  expect(messageCall?.[2][1]).toMatchObject({ op: 'message', message: save });
+  deliverPoll([{ seq: 1, message: { jsonrpc: '2.0', id: save.id, result: {} } }]);
+  await act(async () => { await Promise.resolve(); });
+  await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ key,
+    message: { jsonrpc: '2.0', id: teardown.id, result: {} } }) } }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(899); });
+  expect(close).toHaveBeenCalledOnce();
+  const operations = state.invoke.mock.calls.map(([, , [, input]]) => input.op);
+  expect(operations.indexOf('message')).toBeLessThan(operations.indexOf('teardown'));
+});
+
 it('disposes at one second even when App teardown and remote teardown never return', async () => {
   const close = vi.fn(async () => {});
   state.prepare.mockResolvedValue({ ...nativeDocument, close });
@@ -285,16 +637,220 @@ it('disposes at one second even when App teardown and remote teardown never retu
   expect(close).toHaveBeenCalledOnce();
 });
 
+/* 依据：手机 View 每次重新挂载都从 320 开始；高度缓存必须由真实卡片入口保存并复用。
+ * 缺口：已有生命周期用例只验证销毁和重开，没有验证尺寸事实跨挂载保留；tier: unit/jsdom。 */
+it('reuses a measured height on remount without mixing device, task, or card keys', async () => {
+  const size = (height: number) => act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({
+    key: state.prepare.mock.calls.at(-1)![1],
+    message: { jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height } },
+  }) } }));
+  const renderCard = (deviceId: string, sessionId: string, clientId: string) =>
+    render(<McpAppCard deviceId={deviceId} sessionId={sessionId} clientId={clientId} title="App" />);
+  await act(async () => renderCard('device-a', 'task-a', 'card-a'));
+  await size(640);
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(state.props.style.height).toBe(640);
+  await act(async () => render(null));
+  await act(async () => renderCard('device-a', 'task-a', 'card-a'));
+  expect(state.props.style.height).toBe(640);
+  await act(async () => renderCard('device-b', 'task-a', 'card-a'));
+  expect(state.props.style.height).toBe(320);
+  await act(async () => renderCard('device-a', 'task-b', 'card-a'));
+  expect(state.props.style.height).toBe(320);
+  await act(async () => renderCard('device-a', 'task-a', 'card-b'));
+  expect(state.props.style.height).toBe(320);
+});
+
+// #11918 unit: exercise the card's native message callback and its account-scoped
+// persistence. A warm cache and an inactive keyboard miss these lifecycle races.
+function pageMessage(method: string, params?: Record<string, unknown>, id?: number) {
+  state.props.onMessage({ nativeEvent: { data: JSON.stringify({ key: state.prepare.mock.calls.at(-1)![1],
+    message: { jsonrpc: '2.0', method, params, id } }) } });
+}
+const heightStorageKey = () => 'cindy.mobile.mcpAppHeights.v1.' + getMobileAuthOwner().accountKey;
+
+// #11918, unit: a rotation between remount and the first page measurement
+// must discard the old width's cached height through the real card layout event.
+it('returns to the declared height when a reopened card rotates before measurement', async () => {
+  const card = <McpAppCard deviceId="dev" sessionId="task" clientId="rotate" title="App" initialHeight={240} />;
+  await act(async () => render(card));
+  await act(async () => pageMessage('ui/notifications/size-changed', { height: 640 }));
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  await act(async () => render(null));
+  await act(async () => render(card));
+  expect(state.props.style.height).toBe(640);
+  await act(async () => state.cardLayout!({ nativeEvent: { layout: { width: 760 } } }));
+  expect(state.props.style.height).toBe(240);
+});
+
+// iOS 26.5, 100-row inline App: a 369⅓ pt slot exposes 369 CSS px. Integer-width
+// fixtures miss the four pixels of overflow that capture a drag halfway down.
+// Unit: deliver the SDK measurement to a mounted card and inspect its native height.
+it('fits a tall iOS resource measured in CSS pixels into a fractional-width card', async () => {
+  state.platform = 'ios';
+  await act(async () => render(<McpAppCard deviceId="dev" sessionId="task" clientId="fractional" title="App" />));
+  const measure = async (width: number, height: number) => {
+    await act(async () => pageMessage('ui/notifications/size-changed', { width, height }));
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    return state.props.style.height;
+  };
+  await act(async () => state.cardLayout!({ nativeEvent: { layout: { width: 369 + 1 / 3 } } }));
+  expect(await measure(369, 4040)).toBe(4044);
+  expect(await measure(369, 6300)).toBe(5000);
+  await act(async () => state.cardLayout!({ nativeEvent: { layout: { width: 700 } } }));
+  expect(await measure(369, 4040)).toBe(4040);
+  expect(await measure(700, 4040)).toBe(4040);
+});
+
+it('persists a live card measurement after a slow account read without writing into the next account', async () => {
+  let loaded!: (value: string | null) => void;
+  const read = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(() => new Promise(resolve => { loaded = resolve; }));
+  try {
+    setMobileAuthOwner('slow-height-read');
+    const first = heightStorageKey();
+    await act(async () => render(<McpAppCard deviceId="dev" sessionId="task" clientId="slow" title="App" />));
+    expect(state.prepare).toHaveBeenCalledOnce();
+    await act(async () => pageMessage('ui/notifications/size-changed', { height: 460 }));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(state.props.style.height).toBe(460);
+    const previous = [JSON.stringify(['dev', 'task', 'older']), 380, 510];
+    const cardKey = JSON.stringify(['dev', 'task', 'slow']);
+    await act(async () => loaded(JSON.stringify([previous, [cardKey, 380, 350]])));
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(JSON.parse(await AsyncStorage.getItem(first) ?? '[]')).toEqual([previous, [cardKey, 380, 460]]);
+    await act(async () => pageMessage('ui/notifications/size-changed', { height: 610 }));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(JSON.parse(await AsyncStorage.getItem(first) ?? '[]')).toContainEqual([JSON.stringify(['dev', 'task', 'slow']), 380, 610]);
+
+    await act(async () => setMobileAuthOwner('other-height-account'));
+    await act(async () => pageMessage('ui/notifications/size-changed', { height: 720 }));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(await AsyncStorage.getItem(heightStorageKey())).toBeNull();
+    expect(state.prepare).toHaveBeenCalledOnce();
+  } finally { read.mockRestore(); }
+});
+
+it('displays a keyboard-time measurement without storing it when the static fallback settles', async () => {
+  await act(async () => render(<McpAppCard deviceId="dev" sessionId="task" clientId="keyboard" title="App" />));
+  state.keyboardVisible = true;
+  await act(async () => pageMessage('ui/notifications/size-changed', { height: 710 }));
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  expect(state.props.style.height).toBe(710);
+  await act(async () => pageMessage('ui/notifications/size-changed', { height: 740 }));
+  state.keyboardVisible = false;
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(state.props.style.height).toBe(740);
+  expect(await AsyncStorage.getItem(heightStorageKey())).toBeNull();
+
+  state.keyboardVisible = true;
+  await act(async () => {
+    for (let i = 0; i < 8; i++) pageMessage('ui/notifications/size-changed', { height: i % 2 ? 700 : 500 });
+  });
+  state.keyboardVisible = false;
+  await act(async () => pageMessage('ui/notifications/size-changed', { height: 640 }));
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(state.props.style.height).toBe(640);
+  expect(JSON.parse(await AsyncStorage.getItem(heightStorageKey()) ?? '[]')).toContainEqual([JSON.stringify(['dev', 'task', 'keyboard']), 380, 640]);
+});
+
+it('adopts new heights after a second initialize without replaying the tool result', async () => {
+  let deliver!: (events: unknown[]) => void;
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) =>
+    input.op === 'open' ? doc : input.op === 'poll' ? new Promise(resolve => { deliver = resolve; }) : {});
+  await act(async () => render(<McpAppCard deviceId="dev" sessionId="task" clientId="reinit" title="App" />));
+  await act(async () => {
+    pageMessage('ui/notifications/sandbox-proxy-ready');
+    pageMessage('ui/initialize', {}, 1);
+    pageMessage('ui/notifications/initialized');
+    deliver([{ seq: 1, message: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { content: [] } } }]);
+  });
+  await act(async () => pageMessage('ui/notifications/size-changed', { height: 420 }));
+  expect(state.props.style.height).toBe(420);
+  await act(async () => {
+    pageMessage('ui/initialize', {}, 2);
+    pageMessage('ui/notifications/size-changed', { height: 180 });
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(state.props.style.height).toBe(420);
+  await act(async () => {
+    pageMessage('ui/notifications/initialized');
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(state.props.style.height).toBe(420);
+  await act(async () => {
+    pageMessage('ui/notifications/size-changed', { height: 550 });
+  });
+  expect(state.props.style.height).toBe(550);
+});
+
+/* 依据：高度缓存是进程内有界 LRU，不得无限保留页面身份；tier: unit/jsdom。 */
+it('evicts the oldest height after the bounded cache fills', async () => {
+  await act(async () => render(<>{Array.from({ length: 101 }, (_, index) =>
+    <McpAppCard key={index} deviceId="device" sessionId="task" clientId={`card-${index}`} title="App" />)}</>));
+  await act(async () => {
+    for (let index = 0; index < 101; index++) state.webviews[index].onMessage({ nativeEvent: { data: JSON.stringify({
+      key: state.prepare.mock.calls[index][1],
+      message: { jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: 400 + index } },
+    }) } });
+  });
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  await act(async () => render(null));
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card-0" title="App" />));
+  expect(state.props.style.height).toBe(320);
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card-1" title="App" />));
+  expect(state.props.style.height).toBe(401);
+});
+
+/* 依据：owner generation 是手机账号代次；高度不可跨账号复用；tier: unit/jsdom。 */
+it('does not reuse a previous account height', async () => {
+  const size = (height: number) => act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({
+    key: state.prepare.mock.calls.at(-1)![1],
+    message: { jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height } },
+  }) } }));
+  setMobileAuthOwner('account-a');
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />));
+  await size(720);
+  await act(async () => render(null));
+  setMobileAuthOwner('account-b');
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />));
+  expect(state.props.style.height).toBe(320);
+});
+
+// #12457 unit/jsdom: the existing background test only covers real shutdown.
+// A transient iOS inactive event must leave the card slot and its live document in place.
+it('retains the live iOS card and its draft through a transient inactive state', async () => {
+  state.platform = 'ios';
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />));
+  const webview = container.querySelector('[data-testid="mcp-webview"]')!;
+  const slot = container.querySelector('[data-slot]');
+  expect(slot).not.toBeNull();
+  const draft = document.createElement('input');
+  webview.append(draft);
+  draft.value = 'unsaved draft';
+
+  await act(async () => changeAppState('inactive'));
+  expect(container.querySelector('[data-slot]')).toBe(slot);
+  await act(async () => changeAppState('active'));
+  expect(container.querySelector('[data-testid="mcp-webview"] input')).toBe(draft);
+  expect(draft.value).toBe('unsaved draft');
+  expect(close).not.toHaveBeenCalled();
+  const ops = state.invoke.mock.calls.map(([, , [, input]]) => input.op);
+  expect(ops.filter((op) => op === 'open' || op === 'teardown')).toEqual(['open']);
+});
+
 it('reopens a fresh View after background shutdown without replaying App tools', async () => {
   const close = vi.fn(async () => {});
   state.prepare.mockResolvedValue({ ...nativeDocument, close });
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />));
-  const background = (value: string) => { for (const listener of state.appStateListeners) listener(value); };
   const original = container.querySelector('[data-host]')?.getAttribute('data-host');
-  await act(async () => background('background'));
+  await act(async () => changeAppState('background'));
   expect(container.querySelector('[data-slot]')).toBeNull();
   expect(close).toHaveBeenCalledOnce();
-  await act(async () => background('active'));
+  await act(async () => changeAppState('inactive'));
+  expect(container.querySelector('[data-slot]')).toBeNull();
+  await act(async () => changeAppState('active'));
   expect(container.querySelector('[data-host]')?.getAttribute('data-host')).not.toBe(original);
   const ops = state.invoke.mock.calls.map(([, , [, input]]) => input.op);
   expect(ops.filter((op) => op === 'open')).toHaveLength(2);
@@ -401,6 +957,147 @@ it('cancels an offscreen pending open and disposes its late View without mountin
   ]);
 });
 
+// Real card, controller and Device Link invocation shape. A task page has
+// no historical card id; readonly legacy cards are covered below. Tier: unit.
+it('opens a shared plugin task on its provider and exposes readiness only after initialization', async () => {
+  const deviceId = sharedTaskHostPeer('shared-page', 'provider');
+  const onPageReady = vi.fn();
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) =>
+    input.op === 'open-session' ? doc : input.op === 'poll' ? new Promise(() => {}) : {});
+  await act(async () => render(<McpAppCard pageSession deviceId={deviceId} sessionId="page-task"
+    clientId="session-page" title="Page" onPageReady={onPageReady} />));
+  expect(state.invoke.mock.calls[0].slice(0, 2)).toEqual([deviceId, 'maker:mcp-apps:v1']);
+  expect(state.invoke.mock.calls[0][2]).toEqual(['page-task', expect.objectContaining({ op: 'open-session' })]);
+  expect(onPageReady).not.toHaveBeenCalledWith(true);
+  await act(async () => {
+    pageMessage('ui/notifications/sandbox-proxy-ready');
+    pageMessage('ui/initialize', {}, 1);
+    pageMessage('ui/notifications/initialized');
+  });
+  expect(state.props.scrollEnabled).toBe(true);
+  expect(onPageReady).toHaveBeenLastCalledWith(true);
+  await act(async () => render(null));
+  expect(onPageReady).toHaveBeenLastCalledWith(false);
+});
+
+// Review P1, unit: the actual native bridge receives a document before a late SDK failure.
+it.each([undefined, 'document-load'] as const)('uses the bound native Session readiness mode %s', async (readyWhen) => {
+  const onPageReady = vi.fn();
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open-session') return { ...doc, readyWhen };
+    if (input.op === 'poll') return new Promise(() => {});
+    if (input.op === 'message' && input.message.method === 'ui/initialize') throw new Error('MCP_APP_INITIALIZATION_FAILED');
+    return {};
+  });
+  await act(async () => render(<McpAppCard pageSession deviceId="provider" sessionId="page-task"
+    clientId="session-page" title="Page" onPageReady={onPageReady} />));
+  await act(async () => {
+    pageMessage('ui/notifications/sandbox-proxy-ready');
+    pageMessage('ui/notifications/sandbox-resource-loaded');
+  });
+  if (readyWhen) {
+    expect(onPageReady).toHaveBeenLastCalledWith(true);
+    await act(() => vi.advanceTimersByTimeAsync(45_000));
+    expect(onPageReady).toHaveBeenLastCalledWith(true);
+  } else {
+    await act(() => vi.advanceTimersByTimeAsync(370));
+    await act(async () => pageMessage('ui/initialize', {}, 1));
+    expect(container.textContent).toContain('mcpApps.loadFailed');
+    expect(onPageReady).not.toHaveBeenCalledWith(true);
+  }
+});
+
+// Review P1, unit: the real mobile page issues the passive receipt, with
+// foreground and View identity changing between document load and that receipt.
+// A named provider must not add an identity row under the native task header.
+it('marks a loaded static Session only in the foreground and fences its released View', async () => {
+  state.invoke.mockImplementation(async (_device, _channel, [id, input]) => {
+    if (input.op === 'open-session') return id === 'static'
+      ? { ...doc, viewId: id, readyWhen: 'document-load' } : { ...doc, viewId: id };
+    if (input.op === 'poll') return new Promise(() => {});
+    if (input.op === 'message' && input.message.method === 'ui/initialize') throw new Error('MCP_APP_INITIALIZATION_FAILED');
+    return {};
+  });
+  const page = (id: string) => <PluginSessionPage key={id} deviceId="provider"
+    session={{ id, title: id, source: 'plugin-page',
+      pluginSession: { instanceId: 'provider-plugin', name: 'Provider identity' } } as RemoteSession} />;
+  const load = () => {
+    pageMessage('ui/notifications/sandbox-proxy-ready');
+    pageMessage('ui/notifications/sandbox-resource-loaded');
+  };
+  await act(async () => render(page('static')));
+  await act(async () => load());
+  await act(async () => changeAppState('background'));
+  await act(() => vi.advanceTimersByTimeAsync(1_200));
+  expect(state.maker.clearSessionAttention).not.toHaveBeenCalled();
+  await act(async () => changeAppState('active'));
+  await act(async () => load());
+  await act(() => vi.advanceTimersByTimeAsync(200));
+  expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
+  expect(container.textContent).not.toContain('Provider identity');
+
+  const oldMessage = state.props.onMessage;
+  const oldKey = state.prepare.mock.calls.at(-1)![1];
+  await act(async () => render(page('interactive')));
+  await act(async () => {
+    oldMessage({ nativeEvent: { data: JSON.stringify({ key: oldKey,
+      message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded' } }) } });
+    load();
+  });
+  await act(() => vi.advanceTimersByTimeAsync(370));
+  await act(async () => pageMessage('ui/initialize', {}, 1));
+  expect(container.textContent).toContain('mcpApps.loadFailed');
+  expect(state.maker.clearSessionAttention).toHaveBeenCalledExactlyOnceWith('static', 'passive');
+});
+
+// Unit: the page route bypasses the chat header. Use its real chrome, with the
+// platform controls as boundaries, and exercise owner and shared action dispatch.
+it.each([
+  ['ios', false], ['ios', true], ['android', false], ['android', true],
+])('keeps back and the correct task actions on %s (guest=%s)', async (platform, guest) => {
+  state.platform = platform;
+  const deviceId = guest ? sharedTaskHostPeer('shared-task', 'provider') : 'provider';
+  state.back.mockClear();
+  state.push.mockClear();
+  state.showSessionOptions.mockClear();
+  state.taskAction.mockClear();
+  await act(async () => render(<PluginSessionPage deviceId={deviceId}
+    session={{ id: 'page-task', title: 'Checks', source: 'plugin-page' } as RemoteSession} />));
+  const button = (text: string) => [...container.querySelectorAll('button')].find(item => item.textContent === text);
+  await act(async () => button('Back')!.click());
+  expect(state.back).toHaveBeenCalledOnce();
+  await act(async () => button('session.menu.details')!.click());
+  expect(state.showSessionOptions).toHaveBeenCalledExactlyOnceWith('page-task', deviceId);
+  if (guest) expect(button('Archive')).toBeUndefined();
+  else {
+    await act(async () => button('Archive')!.click());
+    expect(state.taskAction).toHaveBeenCalledExactlyOnceWith('archive');
+    await act(async () => button('Finish dismissal')!.click());
+    await act(async () => button('session.menu.details')!.click());
+  }
+  await act(async () => button('Sharing')!.click());
+  expect(state.push).not.toHaveBeenCalled();
+  await act(async () => button('Finish dismissal')!.click());
+  expect(state.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: '/shared-session', params: { sessionId: 'page-task', deviceId },
+  });
+});
+
+it.each(['Disabled', 'Uninstalled'])('shows the specific provider status (%s) without marking the page ready', async stateName => {
+  const onPageReady = vi.fn();
+  const onManagePlugin = vi.fn();
+  state.invoke.mockRejectedValue(new Error(`MCP_APP_PLUGIN_${stateName.toUpperCase()}`));
+  await act(async () => render(<McpAppCard pageSession deviceId="provider" sessionId="page-task"
+    clientId="session-page" title="Page" onPageReady={onPageReady} onManagePlugin={onManagePlugin} />));
+  expect(container.textContent).toContain(`mcpApps.session${stateName}`);
+  expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
+  expect(onPageReady).not.toHaveBeenCalledWith(true);
+  const manage = [...container.querySelectorAll('button')].find(button => button.textContent === 'mcpApps.sessionPluginDetails');
+  expect(manage).toBeDefined();
+  await act(async () => manage!.click());
+  expect(onManagePlugin).toHaveBeenCalledOnce();
+});
+
 it.each(['light', 'dark'])('renders read-only guest history without invoking the Host in %s mode', async (mode) => {
   state.mode = mode;
   const deviceId = sharedTaskHostPeer('shared-task', 'host-device');
@@ -434,4 +1131,148 @@ it.each(['light', 'dark'])('keeps saved text readable after App failures and ret
   await act(async () => state.props.onError());
   expect(container.textContent).toContain(saved);
   expect(container.querySelector('[data-testid="mcp-webview"], script')).toBeNull();
+});
+
+/* 依据：本期不转发执行电脑文件（含对话交接副本 handoff:）。缺口：已有 App 测试没有本插件文件引用。
+ * 最小输入：Host 向 View 发送含一个 local resource_link 的工具结果；tier: unit，真实卡片/controller。 */
+it.each(['cindy-media://blobs/file.png', 'library:reports/one.pdf', 'handoff:00000000-0000-4000-8000-000000000000', 'https://example.org/image.png'])(
+  'only downgrades execution-computer file references (%s)', async (uri) => {
+    let delivered = false;
+    state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+      if (input.op === 'open') return { ...doc };
+      if (input.op === 'poll') {
+        if (delivered) return new Promise(() => {});
+        delivered = true;
+        return [{ seq: 1, message: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: {
+          content: [{ type: 'resource_link', uri, name: 'file' }],
+        } } }];
+      }
+      return {};
+    });
+    await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" fallbackText="Saved text" />));
+    await act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({ key: state.prepare.mock.calls[0][1],
+      message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' } }) } }));
+    const local = !uri.startsWith('https:');
+    expect(container.textContent?.includes('mcpApps.filesOnExecutionComputer')).toBe(local);
+    expect(container.textContent?.includes('Saved text')).toBe(local);
+    expect(container.textContent).not.toContain('mcpApps.loadFailed');
+    expect(container.querySelector('button')).toBeNull();
+    expect(state.inject.mock.calls.some(([script]) => script.includes(uri))).toBe(!local);
+    expect(container.querySelector('[data-slot]') === null).toBe(local);
+  },
+);
+it.each(['MCP_APP_FILES_LOCAL_ONLY', '[PRECONDITION_FAILED] MCP_APP_FILES_LOCAL_ONLY'])('renders a local-files Host refusal without a retry error (%s)', async message => {
+  state.invoke.mockRejectedValueOnce(new Error(message));
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" fallbackText="Report" />));
+  expect(container.textContent).toContain('mcpApps.filesOnExecutionComputer');
+  expect(container.textContent).toContain('Report');
+  expect(container.querySelector('button, [data-testid="mcp-webview"]')).toBeNull();
+});
+
+it('bypasses result caching only for mobile App open and poll', async () => {
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" />));
+  for (const op of ['open', 'poll']) {
+    const call = state.invoke.mock.calls.find(([, , [, input]]) => input.op === op)!;
+    expect(call).toBeDefined();
+    expect(call[3]).toEqual(op === 'open' ? { noResultCache: true, preSend: expect.any(Function) } : { noResultCache: true });
+    expect(call[2][1]).not.toHaveProperty('noResultCache');
+  }
+  await act(async () => render(null));
+  const teardown = state.invoke.mock.calls.find(([, , [, input]]) => input.op === 'teardown')!;
+  expect(teardown).toBeDefined();
+  expect(teardown[3]).toBeUndefined();
+});
+
+it('restores a warm SDK on the phone without forwarding its cache hash into page context', async () => {
+  const sdk = { source: 'export const phoneApp = 1;' };
+  const hash = createHash('sha256').update(JSON.stringify([sdk.source, null, null])).digest('hex');
+  let opens = 0;
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') return ++opens === 1 ? { ...doc, sdk } : { ...doc, viewId: 'second', sdkRef: hash };
+    return input.op === 'poll' ? new Promise(() => {}) : {};
+  });
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="one" title="App" />));
+  await act(async () => render(null));
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="two" title="App" />));
+  const input = state.invoke.mock.calls.filter(([, , [, input]]) => input.op === 'open').at(-1)![2][1];
+  expect(input.sdkCacheHashes).toEqual([hash]);
+  expect(input.context).not.toHaveProperty('sdkCacheHashes');
+  expect(state.prepare.mock.calls.at(-1)![0].sdk).toEqual(sdk);
+});
+
+// R3 / unit: real mobile presenter must prefer the saved config name; public
+// organization metadata deliberately has no namespace and must not gain a warning.
+it('shows the custom service snapshot and namespace-free organization history', async () => {
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="custom" title="Tool title" customMcp={{ name: 'Team reports' }} />));
+  expect(container.textContent).toContain('Team reports');
+  expect(container.textContent).toContain('mcpApps.customMcp');
+  expect(container.textContent).not.toContain('Tool title');
+  for (const customMcp of [true, {}, { name: 42 }]) {
+    await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="custom" title="Tool title" customMcp={customMcp} />));
+    expect(container.textContent).toContain('Tool title');
+    expect(container.textContent).toContain('mcpApps.customMcp');
+  }
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="org" title="Planner" plugin={{ name: 'Planner', source: { kind: 'organization' } }} />));
+  expect(container.textContent).toContain('Planner');
+  expect(container.textContent).not.toContain('mcpApps.source.');
+});
+
+// The execution computer sends the existing error code; only a card carrying plugin identity is revoked.
+it.each(['MCP_PLUGIN_UNAVAILABLE', 'MCP_APP_SERVER_CHANGED', 'MCP_APP_VIEW_UNAVAILABLE'])(
+  'shows the plugin-specific failure for %s and keeps the fallback for a custom server',
+  async code => {
+    state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+      if (input.op === 'open') throw new Error(code);
+      return {};
+    });
+    await act(async () => render(<>
+      <McpAppCard deviceId="device" sessionId="task" clientId="plugin" title="Plugin" plugin={{ name: 'Plugin' }} />
+      <McpAppCard deviceId="device" sessionId="task" clientId="custom" title="Custom" />
+    </>));
+    expect(container.textContent).toContain('PluginmcpApps.retrymcpApps.pluginRevoked');
+    expect(container.textContent).toContain('CustommcpApps.retrymcpApps.loadFailed');
+  },
+);
+
+// Device View quota: releasing one of four real card controllers admits just the oldest visible waiter.
+it('reopens only the first waiting card when scrolling another page offscreen frees a remote View', async () => {
+  const active = new Set<string>();
+  const opens: string[] = [];
+  state.invoke.mockImplementation(async (_device, _channel, [, input]) => {
+    if (input.op === 'open') {
+      opens.push(input.clientId);
+      if (active.size >= 4) throw new Error('MCP_APP_VIEW_LIMIT');
+      active.add(input.clientId);
+      return { ...doc, viewId: input.clientId };
+    }
+    if (input.op === 'poll') return new Promise(() => {});
+    if (input.op === 'teardown' && !active.delete(input.viewId)) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    return {};
+  });
+  const cards = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  const list = new MessageListVisibility(() => ({ top: 50, bottom: 300 }));
+  let cardTop = 100;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const top = this.closest('[data-card="f"]') ? cardTop : 80;
+    return DOMRect.fromRect({ y: top, height: 60, width: 300 });
+  });
+  async function show(hidden: string[]) {
+    await act(async () => render(<MessageListVisibilityContext.Provider value={list}>
+      {cards.map(key => <div key={key} data-card={key}><McpAppCard deviceId="device"
+        sessionId="task" clientId={key} title={key} active={!hidden.includes(key)} /></div>)}
+    </MessageListVisibilityContext.Provider>));
+  }
+  await show([]);
+  expect(opens).toEqual(cards);
+  expect(container.textContent?.match(/mcpApps.viewLimit/g)).toHaveLength(3);
+  await show(['a']);
+  expect(opens.slice(7)).toEqual(['e']);
+  expect([...active]).toEqual(['b', 'c', 'd', 'e']);
+  active.delete('b'); // The executor already retired this View before the viewer closed it.
+  // The parent row is still visible, but its nested card is now below the list.
+  cardTop = 350;
+  await act(async () => list.viewportChanged());
+  await show(['a', 'b']);
+  expect(opens.slice(7)).toEqual(['e', 'g']);
+  expect(state.invoke.mock.calls.some(([, , [, input]]) => input.op === 'wait-for-view-slot')).toBe(false);
 });

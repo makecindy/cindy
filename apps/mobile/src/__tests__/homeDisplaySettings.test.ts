@@ -2,35 +2,64 @@ import ts from 'typescript';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   activeContentFilterCount,
+  activeHideCount,
+  activeNarrowFilterCount,
   buildHomeSessionInfoPieces,
+  normalizeVendorFilter,
+  serializeVendorFilter,
   toggleProjectFilter,
   toggleTaskInfoField,
+  toggleVendorFilter,
   type HomeContentFilters,
 } from '@/session/homeDisplaySettings';
 import { applyHomeContentFilters, filterSharedHomeRows } from '@/session/homeContentFilters';
-import { buildGroupedHomeRows, buildMixedHomeRows } from '@/session/homeSections';
+import { buildGroupedHomeRows, buildInboxHomeSections, buildMixedHomeRows } from '@/session/homeSections';
+import { EMPTY_HOME_PRIORITY_CONTEXT } from '@/session/homeListPriority';
 import type { MobileHomePresentation, MobileHomeProjectGroup } from '@/session/mobileHome';
 import type { RemoteSessionListItem } from '@/session/sessionList';
 import { groupAutomationListItems } from '@cindy/maker-shared/session-list';
 import { reorderVisibleProjectByDropIndex } from '@/session/homeProjectOrder';
+import { createLowPriorityReadGate } from '@/device-link/lowPriorityReadGate';
 import {
   __testing as prStoreTesting,
+  clearHomeSessionPrCache,
+  expireHomeSessionPr,
+  homeSessionPrCacheKey,
+  hydrateHomeSessionPr,
   latestPrRef,
   loadHomeSessionPr,
   readHomeSessionPr,
   refreshHomeSessionPr,
   subscribeHomeSessionPr,
+  type HomeSessionPrInfo,
 } from '@/session/homeSessionPrStore';
+
+const storage = vi.hoisted(() => new Map<string, string>());
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => storage.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { storage.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { storage.delete(key); }),
+    getAllKeys: vi.fn(async () => [...storage.keys()]),
+    multiRemove: vi.fn(async (keys: readonly string[]) => { for (const key of keys) storage.delete(key); }),
+  },
+}));
 
 const NOW = Date.parse('2026-10-02T00:00:00Z');
 const DAY = 24 * 60 * 60 * 1000;
 
 function item(
   id: string,
-  options: { daysAgo?: number; agentKind?: string; createdDaysAgo?: number } = {},
+  options: {
+    daysAgo?: number;
+    agentKind?: string;
+    providerId?: string;
+    createdDaysAgo?: number;
+    createdBySession?: { sessionId: string; title?: string };
+  } = {},
 ): RemoteSessionListItem {
   const activity = new Date(NOW - (options.daysAgo ?? 0) * DAY).toISOString();
   return {
@@ -38,6 +67,8 @@ function item(
     pendingInteractionCount: 0,
     session: {
       agentKind: options.agentKind ?? 'cc',
+      ...(options.providerId ? { providerId: options.providerId } : {}),
+      ...(options.createdBySession ? { createdBySession: options.createdBySession } : {}),
       createdAt: new Date(NOW - (options.createdDaysAgo ?? options.daysAgo ?? 0) * DAY).toISOString(),
       id,
     },
@@ -70,6 +101,22 @@ function run(id: string, agentKind: string, daysAgo: number): RemoteSessionListI
 const NO_FILTERS: HomeContentFilters = { lastActivity: 'all', projects: 'all', vendor: 'all' };
 
 describe('home content filters (desktop 筛选 parity)', () => {
+  // Regression: only the session's creation source identifies an automated run.
+  it('hides scheduler-created tasks while retaining manual follow-ups and pinned runs', () => {
+    const scheduled = run('nightly', 'codex', 1);
+    const manual = { ...item('follow-up'), title: '[Schedule] Nightly', scheduleInfo: scheduled.scheduleInfo };
+    const teammate = item('teammate-task');
+    const input = home({ pinned: [scheduled], projects: [project('p', [scheduled, manual, teammate])] });
+    const filters = { ...NO_FILTERS, hideAutomations: true };
+    const visible = applyHomeContentFilters(input, filters, NOW);
+    expect(visible.pinned).toEqual([scheduled]);
+    expect(visible.projects[0]).toMatchObject({ sessions: [manual, teammate], sessionCount: 2 });
+    const personal = applyHomeContentFilters(input, {
+      ...filters, teammates: 'none', teammateKey: row => row === teammate ? 'cindy' : undefined,
+    }, NOW);
+    expect(personal.projects[0]).toMatchObject({ sessions: [manual], sessionCount: 1 });
+  });
+
   const fixture = home({
     chats: [item('chat-cc'), item('chat-codex', { agentKind: 'codex' })],
     pinned: [item('pin-old', { daysAgo: 40 }), item('pin-codex', { agentKind: 'codex' })],
@@ -79,17 +126,141 @@ describe('home content filters (desktop 筛选 parity)', () => {
     ],
   });
 
+  it('filters by multiple teammate identities, preserves pinned rows and excludes unknown shared owners', () => {
+    const filters: HomeContentFilters = { ...NO_FILTERS, teammates: ['cindy', 'filo'],
+      teammateKey: row => row.session.id === 'chat-cc' ? 'cindy' : row.session.id === 'p2-pi' ? 'filo' : undefined };
+    const result = applyHomeContentFilters(fixture, filters, NOW);
+    expect(result.chats.map(row => row.session.id)).toEqual(['chat-cc']);
+    expect(result.projects.map(row => row.key)).toEqual(['p2']);
+    expect(result.pinned).toBe(fixture.pinned);
+    expect(activeContentFilterCount(filters)).toBe(1);
+    const hidden = applyHomeContentFilters(fixture, { ...filters, teammates: 'none' }, NOW);
+    expect(hidden.chats.map(row => row.session.id)).toEqual(fixture.chats.filter(row => row.session.id !== 'chat-cc').map(row => row.session.id));
+    expect(hidden.projects.map(row => row.key)).toEqual(['p1']);
+    expect(hidden.pinned).toBe(fixture.pinned);
+    expect(filterSharedHomeRows([{ id: 'unknown' }, { id: 'known', item: item('chat-cc') }], { ...filters, teammates: 'none' }, NOW).map(row => row.id)).toEqual(['unknown']);
+    expect(filterSharedHomeRows([{ id: 'unknown' }, { id: 'known', item: item('chat-cc') }], filters, NOW).map(row => row.id)).toEqual(['known']);
+  });
+
   it('returns the same presentation when nothing is filtered', () => {
     expect(applyHomeContentFilters(fixture, NO_FILTERS, NOW)).toBe(fixture);
     expect(activeContentFilterCount(NO_FILTERS)).toBe(0);
   });
 
-  it('narrows by harness outside the pinned section and drops emptied projects', () => {
-    const result = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: 'codex' }, NOW);
+  it('narrows by multi-select harness and specific plugin providerId outside pinned rows', () => {
+    const result = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex'] }, NOW);
     expect(result.chats.map((entry) => entry.session.id)).toEqual(['chat-codex']);
     // 与桌面一致:筛选不作用于置顶区。
     expect(result.pinned).toBe(fixture.pinned);
     expect(result.projects).toEqual([]);
+
+    // Multiple built-in harnesses union together.
+    const multi = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex', 'pi'] }, NOW);
+    expect(multi.chats.map((entry) => entry.session.id)).toEqual(['chat-codex']);
+    expect(multi.projects.map((entry) => entry.key)).toEqual(['p2']);
+
+    // Plugin harnesses distinguish by providerId; legacy 'acp' matches any plugin harness.
+    const withPlugins = home({
+      chats: [
+        item('chat-cc'),
+        item('chat-ag', { agentKind: 'acp', providerId: 'acp-plugin:antigravity:default' }),
+        item('chat-demo', { agentKind: 'acp', providerId: 'acp-plugin:demo:runner' }),
+      ],
+    });
+    expect(applyHomeContentFilters(withPlugins, { ...NO_FILTERS, vendor: ['cc'] }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-cc']);
+    expect(applyHomeContentFilters(withPlugins, { ...NO_FILTERS, vendor: ['acp-plugin:antigravity:default'] }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-ag']);
+    expect(applyHomeContentFilters(withPlugins, { ...NO_FILTERS, vendor: ['cc', 'acp-plugin:demo:runner'] }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-cc', 'chat-demo']);
+    expect(applyHomeContentFilters(withPlugins, { ...NO_FILTERS, vendor: ['acp'] }, NOW).chats.map((e) => e.session.id))
+      .toEqual(['chat-ag', 'chat-demo']);
+  });
+
+  // Unit: hideTaskCreated hides sessions created by another task while keeping pinned rows,
+  // and narrow vs hide filter counts stay separate for the Filter summary vs Hide summary.
+  it('hides tasks created by other tasks without hiding pinned rows and splits narrow/hide counts', () => {
+    const regular = item('regular');
+    const child = item('child', { createdBySession: { sessionId: 'regular', title: 'Parent' } });
+    const input = home({ pinned: [child], projects: [project('p', [regular, child])] });
+    const filters: HomeContentFilters = { ...NO_FILTERS, hideTaskCreated: true };
+    const filtered = applyHomeContentFilters(input, filters, NOW);
+    expect(filtered.pinned).toEqual([child]);
+    expect(filtered.projects[0]).toMatchObject({ sessions: [regular], sessionCount: 1 });
+    expect(activeNarrowFilterCount(filters)).toBe(0);
+    expect(activeHideCount(filters)).toBe(1);
+    expect(activeContentFilterCount(filters)).toBe(1);
+
+    const combined: HomeContentFilters = {
+      ...NO_FILTERS,
+      projects: ['p'],
+      teammates: 'none',
+      hideAutomations: true,
+      hideTaskCreated: true,
+    };
+    expect(activeNarrowFilterCount(combined)).toBe(1);
+    expect(activeHideCount(combined)).toBe(3);
+    expect(activeContentFilterCount(combined)).toBe(4);
+  });
+
+  it.each([
+    { vendor: ['codex'] },
+    { lastActivity: '7d' },
+  ] satisfies Partial<HomeContentFilters>[])('filters each task by its own fields with %j', (selection) => {
+    const source = item('source', { agentKind: 'cc', daysAgo: 14 });
+    const child = item('child', { agentKind: 'codex', createdBySession: { sessionId: 'source' } });
+    const dialogueChild = item('dialogue-child', { agentKind: 'codex', createdBySession: { sessionId: 'source' } });
+    const unloadedSourceChild = item('unloaded-source-child', {
+      agentKind: 'codex', createdBySession: { sessionId: 'unloaded-source' },
+    });
+    const unknownOrigin = item('unknown-origin', { agentKind: 'codex' });
+    const input = home({
+      chats: [dialogueChild, unloadedSourceChild, unknownOrigin],
+      projects: [project('p', [source, child])],
+    });
+    const sharedRows = [source, child, unknownOrigin].map(item => ({ item }));
+    const filters = { ...NO_FILTERS, ...selection };
+
+    const visible = applyHomeContentFilters(input, filters, NOW);
+    expect(visible.projects[0]?.sessions).toEqual([child]);
+    expect(visible.chats).toEqual([dialogueChild, unloadedSourceChild, unknownOrigin]);
+    expect(filterSharedHomeRows(sharedRows, filters, NOW).map(row => row.item)).toEqual([child, unknownOrigin]);
+
+    const hide = { ...filters, hideTaskCreated: true };
+    const hidden = applyHomeContentFilters(input, hide, NOW);
+    expect(hidden.projects).toEqual([]);
+    expect(hidden.chats).toEqual([unknownOrigin]);
+    expect(filterSharedHomeRows(sharedRows, hide, NOW).map(row => row.item)).toEqual([unknownOrigin]);
+  });
+
+  it('normalizes, serializes and toggles multi-select harness filters compatibly', () => {
+    expect(normalizeVendorFilter('all')).toBe('all');
+    expect(normalizeVendorFilter('codex')).toEqual(['codex']);
+    expect(normalizeVendorFilter('acp')).toEqual(['acp']);
+    expect(normalizeVendorFilter(['cc', 'acp-plugin:demo:e1', 'bogus'])).toEqual(['cc', 'acp-plugin:demo:e1']);
+    expect(normalizeVendorFilter('gemini')).toBe('all');
+    expect(normalizeVendorFilter([])).toBe('all');
+    expect(serializeVendorFilter('all')).toBeUndefined();
+    expect(serializeVendorFilter(['codex'])).toBe('codex');
+    expect(serializeVendorFilter(['cc', 'codex'])).toEqual(['cc', 'codex']);
+    expect(serializeVendorFilter(['acp-plugin:demo:e1'])).toEqual(['acp-plugin:demo:e1']);
+    expect(toggleVendorFilter('all', 'cc')).toEqual(['cc']);
+    expect(toggleVendorFilter(['cc'], 'codex')).toEqual(['cc', 'codex']);
+    expect(toggleVendorFilter(['cc', 'codex'], 'cc')).toEqual(['codex']);
+    expect(toggleVendorFilter(['codex'], 'codex')).toBe('all');
+  });
+
+  it('keeps plugin-engine (acp) tasks separate from Claude Code in harness filtering', () => {
+    const withAcp = home({
+      chats: [item('chat-cc'), item('chat-acp', { agentKind: 'acp' })],
+      projects: [project('p-acp', [item('p-acp-1', { agentKind: 'acp' })])],
+    });
+    const onlyAcp = applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: ['acp'] }, NOW);
+    expect(onlyAcp.chats.map((entry) => entry.session.id)).toEqual(['chat-acp']);
+    expect(onlyAcp.projects.map((entry) => entry.key)).toEqual(['p-acp']);
+    const onlyCc = applyHomeContentFilters(withAcp, { ...NO_FILTERS, vendor: ['cc'] }, NOW);
+    expect(onlyCc.chats.map((entry) => entry.session.id)).toEqual(['chat-cc']);
+    expect(onlyCc.projects).toEqual([]);
   });
 
   it('narrows by last activity and keeps project counts consistent', () => {
@@ -107,7 +278,45 @@ describe('home content filters (desktop 筛选 parity)', () => {
     const chatsOnly = applyHomeContentFilters(fixture, { ...NO_FILTERS, projects: ['dialogue'] }, NOW);
     expect(chatsOnly.projects).toEqual([]);
     expect(chatsOnly.chats).toHaveLength(2);
-    expect(activeContentFilterCount({ lastActivity: '1d', projects: ['p2'], vendor: 'pi' })).toBe(3);
+    expect(activeContentFilterCount({ lastActivity: '1d', projects: ['p2'], vendor: ['pi'] })).toBe(3);
+  });
+
+  // Unit, task-inbox.md: exercise real Home grouping before filtering. The fixtures above
+  // cannot catch a pinned task being removed before the inbox gets to classify it.
+  it('keeps both pins accessible while the inbox counts only pins matching its project filter', () => {
+    const sessions = ['A', 'B'].map(name => ({
+      ...item(name).session, title: name, workingDir: '/' + name, workspaceKind: 'project',
+      status: 'active', deviceLinkDeviceId: 'd', pinnedAt: new Date(NOW).toISOString(),
+    }));
+    const inbox = buildMobileHomePresentation({ sessions, now: NOW, statusFilter: 'all', inboxMode: true });
+    const filtered = applyHomeContentFilters(inbox, { ...NO_FILTERS, projects: ['device:d:/A'] }, NOW);
+    expect(filtered.pinned.map(item => item.session.id).sort()).toEqual(['A', 'B']);
+    const signals = { ...EMPTY_HOME_PRIORITY_CONTEXT, runningSessionIds: new Set(['A']) };
+    const sections = buildInboxHomeSections(filtered, new Set(), signals, NOW);
+    expect(sections.find(section => section.key === 'inbox-working')).toMatchObject({
+      count: 1, data: [{ item: { session: { id: 'A' } } }],
+    });
+    expect(sections.find(section => section.key === 'inbox-inbox')?.count).toBe(0);
+  });
+
+  // Tier: unit. Two source selections intersect activity and the actual Agent
+  // filter, and the ordinary default view still preserves its pinned entries.
+  it('unions selected plugin sources and composes them with activity and Agent filters', () => {
+    const createPage = (id: string, daysAgo = 0): RemoteSessionListItem => {
+      const row = item(id, { daysAgo });
+      return { ...row, session: { ...row.session, agentKind: '', source: 'plugin-page',
+        pluginSession: { instanceId: id, name: id } } };
+    };
+    const a = createPage('a'), b = createPage('b', 8), c = createPage('c');
+    const input = home({ chats: [a, b, c, item('ordinary')], pinned: [c] });
+    const plugins = [a.session.pluginSession!, b.session.pluginSession!];
+    const ids = (filters: typeof NO_FILTERS & { plugins?: typeof plugins | 'ordinary' | 'plugins' }) =>
+      applyHomeContentFilters(input, filters, NOW).chats.map(row => row.session.id);
+    expect(ids({ ...NO_FILTERS, plugins })).toEqual(['a', 'b']);
+    expect(ids({ ...NO_FILTERS, plugins, lastActivity: '7d' })).toEqual(['a']);
+    expect(ids({ ...NO_FILTERS, plugins, vendor: ['cc'] })).toEqual([]);
+    expect(ids({ ...NO_FILTERS, plugins: 'ordinary' })).toEqual(['ordinary']);
+    expect(applyHomeContentFilters(input, { ...NO_FILTERS, plugins }, NOW).pinned).toBe(input.pinned);
   });
 
   it('filters automation runs individually instead of trusting the group representative', () => {
@@ -118,15 +327,15 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(group.automationGroup?.items).toHaveLength(3);
     const fixture = home({ chats: [group] });
 
-    const codex = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: 'codex' }, NOW).chats;
+    const codex = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex'] }, NOW).chats;
     expect(codex).toHaveLength(1);
     expect(codex[0].automationGroup?.items.map((entry) => entry.session.id)).toEqual(['new-codex-1', 'new-codex-2']);
     expect(codex[0].automationGroup?.sessionCount).toBe(2);
     expect(codex[0].automationGroup?.key).toBe(group.automationGroup?.key);
 
-    const cc = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: 'cc' }, NOW).chats;
+    const cc = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['cc'] }, NOW).chats;
     expect(cc.map((entry) => [entry.session.id, !!entry.automationGroup])).toEqual([['old-cc', false]]);
-    expect(applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: 'pi' }, NOW).chats).toEqual([]);
+    expect(applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['pi'] }, NOW).chats).toEqual([]);
   });
 
   it('counts the runs of a filtered automation group in the project total', () => {
@@ -135,7 +344,7 @@ describe('home content filters (desktop 筛选 parity)', () => {
       NOW,
     );
     const fixture = home({ projects: [project('p', [group, item('plain-cc'), item('plain-codex', { agentKind: 'codex' })])] });
-    const [filtered] = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: 'codex' }, NOW).projects;
+    const [filtered] = applyHomeContentFilters(fixture, { ...NO_FILTERS, vendor: ['codex'] }, NOW).projects;
     expect(filtered.sessions).toHaveLength(2);
     // 自动化组行剩 2 次运行 + 1 条普通任务。
     expect(filtered.sessionCount).toBe(3);
@@ -149,7 +358,7 @@ describe('home content filters (desktop 筛选 parity)', () => {
     ];
     expect(filterSharedHomeRows(rows, NO_FILTERS, NOW)).toBe(rows);
     expect(filterSharedHomeRows(rows, { ...NO_FILTERS, projects: ['p1'] }, NOW)).toBe(rows);
-    expect(filterSharedHomeRows(rows, { ...NO_FILTERS, vendor: 'codex' }, NOW).map((row) => row.key)).toEqual(['a', 'c']);
+    expect(filterSharedHomeRows(rows, { ...NO_FILTERS, vendor: ['codex'] }, NOW).map((row) => row.key)).toEqual(['a', 'c']);
   });
 
   it('toggles projects like the desktop: first pick narrows, last un-pick restores all', () => {
@@ -212,7 +421,7 @@ describe('task info and retained Home behavior', () => {
   it('counts each dialogue automation run in the actual display-menu input', () => {
     const projectFilterUniverse = { chats: [item('normal'), { ...item('automation'), automationGroup: { sessionCount: 4 } }], projects: [] };
     const options = surfaceValue('homeDisplayPullDownActions', { useMemo, projectFilterUniverse,
-      selectedDeviceId: null, displayMenuState: {}, t: (key: string) => key,
+      selectedDeviceId: null, teammateOptions: [], pluginSourceOptions: [], pluginHarnessOptions: [], displayMenuState: {}, t: (key: string) => key,
       buildHomeDisplayPullDownActions: (value: unknown) => value });
     expect(options.dialogueCount).toBe(5);
   });
@@ -224,12 +433,13 @@ describe('task info and retained Home behavior', () => {
 
   it('keeps real project candidates available despite nonmatching search and status', () => {
     const sessions = ['A', 'B'].map((name) => ({ ...item(name).session, title: name, workingDir: '/' + name,
-      workspaceKind: 'project', status: 'active', deviceLinkDeviceId: 'd', deviceLinkDeviceName: 'Computer' }));
+      workspaceKind: 'project', status: 'active', deviceLinkDeviceId: 'd', deviceLinkDeviceName: 'Computer',
+      pinnedAt: name === 'A' ? new Date(NOW).toISOString() : null }));
     // Keep the existing production-expression fixture complete when aliases become an optional Home input.
     const result = surfaceValue('projectFilterUniverse', { useMemo, buildMobileHomePresentation,
       deviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
       projectAliases: new Map([['device:d:/A', 'Customer Portal']]),
-      t: (key: string) => key, searchQuery: 'no match', statusFilter: 'running' });
+      t: (key: string) => key, searchQuery: 'no match', statusFilter: 'running', taskListMode: 'inbox' });
     expect(result.projects.map((project: { workingDir: string }) => project.workingDir).sort()).toEqual(['/A', '/B']);
     // #7026: the production initializer consumes host aliases; keep that input
     // in this unit fixture and verify its visible title without filtering candidates.
@@ -265,10 +475,11 @@ describe('task info and retained Home behavior', () => {
     let resume!: () => void;
     let foreground!: (state: string) => void;
     const remove = vi.fn(), stopResume = vi.fn(), clearInterval = vi.fn();
-    const refreshHomeSessionPr = vi.fn((_key: string, _load: () => unknown, _options: unknown) => 0);
+    const loadHomeSessionPr = vi.fn();
+    const refreshHomeSessionPr = vi.fn((_key: string, load: () => unknown, _options: unknown) => { load(); return 0; });
     const AppState = { currentState: 'active', addEventListener: (_event: string, callback: typeof foreground) => { foreground = callback; return { remove }; } };
-    const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true,
-      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, refreshKey: 'updated',
+    const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
+      isActive: () => visible, AppState, refreshHomeSessionPr, loadHomeSessionPr, link: {}, refreshKey: 'updated', scope: '0', userId: 'u1',
       PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval, clearTimeout: vi.fn(),
       setInterval: (fn: () => void) => { poll = fn; return 1; }, setTimeout: vi.fn(),
       onResume: (fn: () => void) => { resume = fn; return stopResume; } });
@@ -283,8 +494,39 @@ describe('task info and retained Home behavior', () => {
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
     AppState.currentState = 'active'; foreground('active');
     expect(refreshHomeSessionPr).toHaveBeenCalledTimes(3);
+    poll();
+    expect(loadHomeSessionPr.mock.calls.map(args => args.at(-1))).toEqual([false, false, false, true]);
     cleanup(); expect(clearInterval).toHaveBeenCalledWith(1);
     expect(remove).toHaveBeenCalledOnce(); expect(stopResume).toHaveBeenCalledOnce();
+  });
+
+  it('preserves eventful=false on delayed refreshKey retries so 60s PR status cache is not bypassed', () => {
+    const file = ts.createSourceFile('meta.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSessionInfoMeta.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const hook = file.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'useHomeSessionPr');
+    let callback: ts.Expression | undefined;
+    function visit(node: ts.Node) {
+      if (ts.isCallExpression(node) && node.expression.getText(file) === 'useEffect') callback = node.arguments[0];
+      ts.forEachChild(node, visit);
+    }
+    if (!hook) throw new Error('Missing PR hook');
+    visit(hook);
+    if (!callback) throw new Error('Missing PR lifecycle effect');
+    let scheduledRetry: (() => void) | undefined;
+    const refreshHomeSessionPr = vi.fn((_key: string, _load: () => unknown, _options: unknown) => 5_000);
+    const AppState = { currentState: 'active', addEventListener: () => ({ remove: vi.fn() }) };
+    const effect = evaluate(callback, file, { key: 'cache', deviceId: 'd', sessionId: 's', online: true, foreground: false, includeRelated: false,
+      isActive: () => true, AppState, refreshHomeSessionPr, loadHomeSessionPr: vi.fn(), link: {}, refreshKey: 'updated', scope: '0', userId: 'u1',
+      PR_STATUS_REFRESH_INTERVAL_MS: 90_000, Date, clearInterval: vi.fn(), clearTimeout: vi.fn(),
+      setInterval: () => 1, setTimeout: (fn: () => void) => { scheduledRetry = fn; return 2; },
+      onResume: () => vi.fn() });
+    const cleanup = effect();
+    expect(refreshHomeSessionPr).toHaveBeenCalledTimes(1);
+    expect(refreshHomeSessionPr.mock.calls[0]?.[2]).toMatchObject({ eventful: false });
+    refreshHomeSessionPr.mockReturnValueOnce(0);
+    scheduledRetry?.();
+    expect(refreshHomeSessionPr).toHaveBeenCalledTimes(2);
+    expect(refreshHomeSessionPr.mock.calls[1]?.[2]).toMatchObject({ eventful: false });
+    cleanup();
   });
 });
 
@@ -371,6 +613,227 @@ describe('home PR cache', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
+  // Unit regression for #10106: after a details-page edit, a menu reopened
+  // 1ms after its last read must replace the old associations. Existing cache
+  // tests only covered timed refreshes, not explicit menu invalidation.
+  it('reloads edited menu associations immediately and rejects pre-edit reads', async () => {
+    vi.useFakeTimers();
+    try {
+      const key = homeSessionPrCacheKey('0', 'd', 's', true);
+      const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
+      let refs: HomeSessionPrInfo['ref'][] = [ref];
+      const invoke = vi.fn(async (_device: string, channel: string) => channel.endsWith(':list') ? refs : []);
+      const load = vi.fn((previous: HomeSessionPrInfo | null) => loadHomeSessionPr(invoke as never, 'd', 's', previous, true));
+      refreshHomeSessionPr(key, load, { now: 1_000 });
+      await vi.runAllTimersAsync();
+      expect(readHomeSessionPr(key)?.ref.prNumber).toBe(7);
+
+      refs = [{ ...ref, id: '2', prNumber: 8, pinned: true }];
+      refreshHomeSessionPr(key, load, { now: 1_001 });
+      expect(load).toHaveBeenCalledTimes(1); // Ordinary reopen would keep the old PR.
+      expireHomeSessionPr(key);
+      expect(readHomeSessionPr(key)?.ref.prNumber).toBe(7); // No blank flash while loading.
+      refreshHomeSessionPr(key, load, { now: 1_001 });
+      await vi.runAllTimersAsync();
+      expect(readHomeSessionPr(key)?.ref.prNumber).toBe(8);
+
+      const stale = readHomeSessionPr(key);
+      let finishOld!: (value: HomeSessionPrInfo | null) => void;
+      refreshHomeSessionPr(key, () => new Promise(resolve => { finishOld = resolve; }), { now: 92_000 });
+      refs = [];
+      expireHomeSessionPr(key);
+      refreshHomeSessionPr(key, load, { now: 92_001 });
+      await vi.runAllTimersAsync();
+      expect(readHomeSessionPr(key)).toBeNull();
+      finishOld(stale);
+      await vi.runAllTimersAsync();
+      expect(readHomeSessionPr(key)).toBeNull(); // Removed PR cannot be restored by an old read.
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit: review 4546412059 reproduced obsolete ref-list reads dispatching status
+  // RPCs after a menu reopen. Use the production four-slot read gate and store;
+  // three pending list replies must produce status work only for the latest one.
+  it('stops superseded menu loads before they consume status RPC slots', async () => {
+    vi.useFakeTimers();
+    try {
+      const key = homeSessionPrCacheKey('0', 'd', 's', true);
+      const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
+      const gate = createLowPriorityReadGate();
+      const replies: ((refs: typeof ref[]) => void)[] = [];
+      const sent: string[] = [];
+      const invoke = vi.fn((_device: string, channel: string, args: unknown[]) => gate.run(JSON.stringify([channel, args]), async () => {
+        sent.push(channel);
+        if (channel.endsWith(':list')) return new Promise<typeof ref[]>(resolve => replies.push(resolve));
+        return [];
+      }));
+      for (let open = 0; open < 3; open++) {
+        if (open) expireHomeSessionPr(key);
+        refreshHomeSessionPr(key, previous => loadHomeSessionPr(invoke as never, 'd', 's', previous, true), { now: open });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(replies).toHaveLength(3);
+      replies[0]([ref]);
+      replies[1]([ref]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual(Array(3).fill('git-context:pr-refs:list'));
+      replies[2]([{ ...ref, id: '2', prNumber: 8 }]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent.filter(channel => channel === 'git-context:pr-status')).toHaveLength(1);
+      expect(readHomeSessionPr(key)?.ref.prNumber).toBe(8);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not continue a cancelled PR status read into the GitLab status RPC', async () => {
+    const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
+    let finishGithub!: () => void;
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel.endsWith(':list')) return [ref, { ...ref, id: 'mr', provider: 'gitlab', host: 'git.example.com' }];
+      if (channel === 'git-context:pr-status') return new Promise<never[]>(resolve => { finishGithub = () => resolve([]); });
+      return [];
+    });
+    const load = loadHomeSessionPr(invoke as never, 'd', 's', null, true);
+    await Promise.resolve();
+    expect(finishGithub).toBeTypeOf('function');
+    load.cancel();
+    finishGithub();
+    await load;
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+  });
+
+  // Regression (unit): refreshKey is the task's updatedAt, so a running task re-read PR status
+  // every 10 s per visible row (logs: up to 29 status reads a minute from one phone) although
+  // the computer answers from a 60 s cache. Task updates must still re-read references (a new
+  // PR appears), but only read statuses for unchanged references after that cache window.
+  it('re-reads references on task updates but skips status reads inside the computer cache window', async () => {
+    const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
+    let refs = [ref];
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === 'git-context:pr-refs:list') return refs;
+      const { queries } = args[0] as { queries: Array<{ prNumber: number }> };
+      return queries.map(q => ({ owner: 'a', repo: 'r', prNumber: q.prNumber, ok: true, status: 'open' }));
+    });
+    const key = homeSessionPrCacheKey('reuse', 'd', 's');
+    const listener = vi.fn();
+    subscribeHomeSessionPr(key, listener);
+    const channels = () => invoke.mock.calls.map(([, channel]) => channel);
+    const refresh = async (now: number, refreshKey: string, eventful?: boolean) => {
+      const settled = listener.mock.calls.length;
+      refreshHomeSessionPr(key, (previous, load) => loadHomeSessionPr(invoke as never, 'd', 's', previous, false, load?.reuseStatuses), { now, refreshKey, eventful });
+      await vi.waitFor(() => expect(listener.mock.calls.length).toBe(settled + 1));
+    };
+    await refresh(0, 'a');
+    expect(channels()).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    invoke.mockClear();
+    // Task update 15 s later: references only.
+    await refresh(15_000, 'b');
+    expect(channels()).toEqual(['git-context:pr-refs:list']);
+    expect(readHomeSessionPr(key)?.status).toMatchObject({ ok: true, status: 'open' });
+    invoke.mockClear();
+    // A newly mentioned PR is still read at once.
+    refs = [ref, { ...ref, id: '2', prNumber: 8, lastSeenAt: 2 }];
+    await refresh(30_000, 'c');
+    expect(channels()).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    expect(readHomeSessionPr(key)?.ref.prNumber).toBe(8);
+    invoke.mockClear();
+    // Returning to the app always reads statuses again.
+    await refresh(45_000, 'c', true);
+    expect(channels()).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    invoke.mockClear();
+    // After the cache window a task update reads statuses again.
+    await refresh(106_000, 'd');
+    expect(channels()).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+  });
+
+  // Unit: swiping back to Home from a task fires `onResume` on every visible row.
+  // Unchanged rows inside the computer's 60 s PrStatusService cache must not fire PR RPCs,
+  // while returning from another app or expired/edited rows still refresh promptly.
+  it('skips PR RPCs for unchanged rows on in-app Home resume inside the 60 s status cache window', async () => {
+    const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === 'git-context:pr-refs:list') return [ref];
+      const { queries } = args[0] as { queries: Array<{ prNumber: number }> };
+      return queries.map(q => ({ owner: 'a', repo: 'r', prNumber: q.prNumber, ok: true, status: 'open' }));
+    });
+    const key = homeSessionPrCacheKey('home-resume', 'd', 's');
+    const listener = vi.fn();
+    subscribeHomeSessionPr(key, listener);
+    const runRefresh = (now: number, refreshKey: string, extra: { eventful?: boolean; reuseRecentStatuses?: boolean } = {}) =>
+      refreshHomeSessionPr(
+        key,
+        (previous, load) => loadHomeSessionPr(invoke as never, 'd', 's', previous, false, load?.reuseStatuses),
+        { now, refreshKey, ...extra },
+      );
+
+    expect(runRefresh(0, 'v1')).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
+    invoke.mockClear();
+
+    // In-app Home return 15 s later on an unchanged task: no RPCs and no delayed retry storm.
+    expect(runRefresh(15_000, 'v1', { eventful: true, reuseRecentStatuses: true })).toBe(0);
+    expect(invoke).not.toHaveBeenCalled();
+
+    // Still inside 60 s, returning from another app (`reuseRecentStatuses` omitted) refreshes both.
+    expect(runRefresh(25_000, 'v1', { eventful: true })).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    invoke.mockClear();
+
+    // After 60 s since last fetch, in-app Home return refreshes both refs and statuses.
+    expect(runRefresh(86_000, 'v1', { eventful: true, reuseRecentStatuses: true })).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(3));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+    invoke.mockClear();
+
+    expect(runRefresh(136_000, 'v2')).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(4));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list']);
+    invoke.mockClear();
+
+    expect(runRefresh(151_000, 'v2', { eventful: true, reuseRecentStatuses: true })).toBe(0);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(5));
+    expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+  });
+
+  // Unit: the interval reuses confirmed merges only, including in mixed-provider menus.
+  it('keeps merged rows while polling closed, open, draft, failed and new references', async () => {
+    const states = ['merged', 'merged', 'closed', 'open', 'draft', 'failure'];
+    const refs = states.map((_, i) => ({
+      id: String(i), sessionId: 's', owner: 'a', repo: 'r', prNumber: i + 1,
+      url: '', firstSeenAt: 1, lastSeenAt: i, provider: i === 1 ? 'gitlab' : 'github',
+    }));
+    let selected = refs.slice(0, 3);
+    const requested: number[] = [];
+    const invoke = vi.fn(async (_: string, channel: string, args: unknown[]) => {
+      if (channel === 'git-context:pr-refs:list') return selected;
+      const { queries } = args[0] as { queries: typeof refs };
+      return queries.map(q => {
+        requested.push(q.prNumber);
+        return { ...q, ok: states[q.prNumber - 1] !== 'failure', status: states[q.prNumber - 1] };
+      });
+    });
+    let previous: HomeSessionPrInfo | null = null;
+    const read = async (periodic: boolean) => {
+      requested.length = 0;
+      previous = await loadHomeSessionPr(invoke as never, 'd', 's', previous, true, false, periodic);
+      return [...requested].sort();
+    };
+    expect(await read(false)).toEqual([1, 2, 3]);
+    expect(await read(true)).toEqual([3]);
+    selected = refs.slice(0, 2);
+    expect(await read(true)).toEqual([]);
+    states[0] = 'failure';
+    expect(await read(false)).toEqual([1, 2]);
+    expect(await read(true)).toEqual([1]);
+    selected = refs.slice(3);
+    expect(await read(true)).toEqual([4, 5, 6]);
+    expect(await read(true)).toEqual([4, 5, 6]);
+  });
+
   it('keeps the last known status of the same PR when the status lookup fails', async () => {
     const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
     const merged = { owner: 'a', repo: 'r', prNumber: 7, ok: true, status: 'merged' };
@@ -384,4 +847,79 @@ describe('home PR cache', () => {
     const other = { ref: { ...ref, prNumber: 8 }, status: { ...merged, prNumber: 8 } } as never;
     await expect(loadHomeSessionPr(invoke, 'd', 's', other)).resolves.toEqual({ ref, status: null });
   });
+
+  describe('after the app is reopened', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      storage.clear();
+    });
+
+    // App 被系统回收后重开:内存缓存为空,PR 号和状态要先显示上次的,不等连上电脑重查。
+    it('shows the last saved PR before refreshing it, per account, and forgets it on sign-out', async () => {
+      vi.useFakeTimers();
+      const ref = { id: '1', sessionId: 's', owner: 'a', repo: 'r', prNumber: 7, url: '', firstSeenAt: 1, lastSeenAt: 1 };
+      const merged = { owner: 'a', repo: 'r', prNumber: 7, ok: true, status: 'merged' } as never;
+      const persist = { deviceId: 'd', related: false, scope: '0', sessionId: 's', userId: 'u1' };
+      refreshHomeSessionPr(homeSessionPrCacheKey('0', 'd', 's'), async () => ({ ref, status: merged }), { now: 1_000, persist });
+      await vi.advanceTimersByTimeAsync(1_200);
+      await vi.waitFor(() => expect(storage.size).toBe(1));
+
+      prStoreTesting.reset();
+      const key = homeSessionPrCacheKey('1', 'd', 's');
+      const listener = vi.fn();
+      subscribeHomeSessionPr(key, listener);
+      await hydrateHomeSessionPr('1', 'u1');
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(readHomeSessionPr(key)).toEqual({ ref, status: merged });
+      // 读回的结果按已过期处理:首次挂载照常在后台重查,并拿上次状态做沿用依据。
+      const load = vi.fn(async () => ({ ref, status: merged }));
+      expect(refreshHomeSessionPr(key, load, { now: 2_000, persist: { ...persist, scope: '1' } })).toBe(0);
+      expect(load).toHaveBeenCalledWith({ ref, status: merged }, { reuseStatuses: false });
+
+      // 冷启动已在线:首查在读回之前就开始,状态查询失败也不能把读回的状态覆盖成空。
+      prStoreTesting.reset();
+      const raced = homeSessionPrCacheKey('4', 'd', 's');
+      const hydrating = hydrateHomeSessionPr('4', 'u1');
+      refreshHomeSessionPr(raced, async () => { await hydrating; return { ref, status: null }; }, { now: 3_000, persist: { ...persist, scope: '4' } });
+      await vi.waitFor(() => expect(readHomeSessionPr(raced)).toEqual({ ref, status: merged }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      // 首查整体失败(连引用都没取到)后读回:空值不是「确认没有 PR」,读回的结果要补上。
+      prStoreTesting.reset();
+      const failed = homeSessionPrCacheKey('5', 'd', 's');
+      refreshHomeSessionPr(failed, async () => { throw new Error('offline'); }, { now: 4_000, persist: { ...persist, scope: '5' } });
+      await vi.advanceTimersByTimeAsync(0);
+      await hydrateHomeSessionPr('5', 'u1');
+      expect(readHomeSessionPr(failed)).toEqual({ ref, status: merged });
+
+      // 另一个账号读不到。
+      prStoreTesting.reset();
+      await hydrateHomeSessionPr('2', 'u2');
+      expect(readHomeSessionPr(homeSessionPrCacheKey('2', 'd', 's'))).toBeNull();
+
+      await clearHomeSessionPrCache();
+      await hydrateHomeSessionPr('3', 'u1');
+      expect(readHomeSessionPr(homeSessionPrCacheKey('3', 'd', 's'))).toBeNull();
+      expect(storage.size).toBe(0);
+    });
+  });
+});
+
+
+// Glance needs multiple associated PRs; the existing Home row keeps its one-PR contract.
+it('loads the bounded PR list for glance and retains each known title through lookup failure', async () => {
+  const refs = [1, 2, 3, 4].map(n => ({ id: String(n), sessionId: 's', owner: 'example', repo: 'app', prNumber: n, lastSeenAt: n }));
+  const invoke = vi.fn(async (_device: string, channel: string) => channel.endsWith('list') ? refs :
+    refs.map(ref => ({ ...ref, ok: true, status: 'merged', title: `Actual PR ${ref.prNumber}` }))) as any;
+  const result = await loadHomeSessionPr(invoke, 'd', 's', null, true);
+  expect([result, ...result!.additional!].map(row => row!.ref.prNumber)).toEqual([4, 3, 2]);
+  expect(result!.status).toMatchObject({ title: 'Actual PR 4' });
+  // Unit regression: a newer mention must not evict the explicitly pinned PR
+  // from the task menu's bounded list. The single-PR home row keeps recency.
+  Object.assign(refs[0], { pinned: true });
+  const pinned = await loadHomeSessionPr(invoke, 'd', 's', null, true);
+  expect([pinned, ...pinned!.additional!].map(row => row!.ref.prNumber)).toEqual([1, 4, 3]);
+  expect((await loadHomeSessionPr(invoke, 'd', 's'))!.ref.prNumber).toBe(4);
+  invoke.mockImplementation(async (_device: string, channel: string) => { if (channel.endsWith('list')) return refs; throw new Error('offline'); });
+  expect(await loadHomeSessionPr(invoke, 'd', 's', pinned, true)).toEqual(pinned);
 });

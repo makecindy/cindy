@@ -1,6 +1,6 @@
-import type { Session } from '@cindy/maker-core';
+import type { AgentEvent, Session } from '@cindy/maker-core';
 import { createChannelTurnObserver } from './channelTurnSignal';
-import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../shared/llamaCpp.js';
+import { isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { ensureManagedOllamaReadyForSession } from '../local-model-runtime/preflight.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -10,9 +10,13 @@ import { verdictForModelRoute } from '../maker-host/model-route-guard-live.js';
 import { describeModelRouteRejection } from '../maker-host/model-route-guard.js';
 import { SilentStopTurnLeaseGate, SessionTurnLeaseTracker } from './sessionTurnLease.js';
 import { prepareBotPermissionDispatch } from './botPermissionDispatch.js';
+import { assertTaskAcceptsInput } from '../task-migration/moveFence.js';
 
 export interface InstallSessionTurnObserverDeps {
+  readonly onLocalTurnTerminal?: (session: Session, generation: number, event: AgentEvent) => void;
+  readonly onProviderInitiatedTurn?: (session: Session, generation: number) => void;
   readonly beforeLocalProviderStart?: (session: Session) => Promise<void>;
+  readonly healStaleExplicitProviderRoute?: (sessionId: string, model: string, providerId: string) => Promise<boolean>;
   readonly silentStopTurnLeaseGate: Pick<
     SilentStopTurnLeaseGate,
     'supersede' | 'schedule' | 'supersedeOwnedBy'
@@ -25,20 +29,29 @@ export interface InstallSessionTurnObserverDeps {
   readonly log: Pick<ReturnType<typeof createLogger>, 'debug'>;
 }
 
-export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps, session: Session) {
+export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps, session: Session,
+  usage?: { reserve(generation: number): (dispatched: boolean) => void; dispatch(generation: number): void }) {
   let assertPermissionDispatch: (() => void) | undefined;
   const channelTurn = createChannelTurnObserver(session);
   session.setTurnLifecycleObserver({
+    onTurnReserved: (generation) => {
+      channelTurn.onTurnReserved();
+      return usage?.reserve(generation);
+    },
     onDispatching: () => {
       assertPermissionDispatch?.();
       channelTurn.onDispatching();
+      usage?.dispatch(session.getTurnGeneration());
     },
-    beforeProviderStart: async (turnGeneration) => {
+    beforeProviderStart: async (turnGeneration, signal) => {
       assertPermissionDispatch = undefined;
       if (session.remoteHostId) {
         await channelTurn.beforeProviderStart();
         return;
       }
+      // Backstop for every local turn (IM, hooks, scheduler, Orca, recovery): a task that is
+      // moving to or already continues on another computer never starts a turn here.
+      assertTaskAcceptsInput(session.id);
       assertPermissionDispatch = await prepareBotPermissionDispatch(session);
       await deps.beforeLocalProviderStart?.(session);
       // 每条本地 Session.send 都经过这一个 Main-owned 边界，包括 renderer、IM、
@@ -53,12 +66,28 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
       // 同一账号付费，门禁照常执行。
       const chargedToShareHost = isProviderShareAgentDeviceId(session.agentDeviceId);
       const model = session.model;
-      if (model) {
-        const verdict = await verdictForModelRoute(
-          session.agentKind,
+      // 插件引擎(ACP)用它自己的模型与凭证,不是 Cindy 目录里的路由:没有付费 / 来源裁决可做
+      // (docs/plans/acp-plugin-bridge.md,与建任务时 admitLocalRoute 跳过同口径)。
+      const routeAgentKind = session.agentKind;
+      if (model && routeAgentKind !== 'acp') {
+        let verdict = await verdictForModelRoute(
+          routeAgentKind,
           model,
           getSessionProvider(session.id),
         );
+        // 陈旧内置 provider 绑定（如 minimax + hy4-flash-free）会让 Pi 在下一轮发送时
+        // 直接拒绝。 Session.send 已进入内部，必须在同一个门禁里安全写回可用来源。
+        if (
+          !chargedToShareHost
+          && !providerOnOtherDevice
+          && verdict.kind === 'reroute'
+          && verdict.reason === 'stale-explicit-provider'
+        ) {
+          const healed = await deps.healStaleExplicitProviderRoute?.(session.id, model, verdict.providerId) ?? false;
+          verdict = healed
+            ? await verdictForModelRoute(routeAgentKind, model, getSessionProvider(session.id))
+            : { kind: 'reject', reason: 'explicit-source-unavailable' };
+        }
         // beforeProviderStart 已经进入 Session 内部，无法再安全重建跨凭证形态的
         // runtime。付费 reroute 不能当作 pass，否则 null-provider 仍会落到已锁定
         // 的 XD 默认来源。普通停用/能力/独占 reroute 属于既有 best-effort 轴，
@@ -81,19 +110,36 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
           throwIpcError('PERMISSION_DENIED', `model "${model}" requires paid access`);
         }
         if (
+          !chargedToShareHost
+          && verdict.kind === 'reject'
+          && verdict.reason === 'upstream-application-required'
+        ) {
+          throwIpcError(
+            'PERMISSION_DENIED',
+            describeModelRouteRejection(verdict.reason, model, getSessionProvider(session.id)),
+          );
+        }
+        if (
           verdict.kind === 'reject'
           && verdict.reason === 'explicit-source-unavailable'
           && !providerOnOtherDevice
         ) {
-          throwIpcError('INVALID_PARAMS', describeModelRouteRejection(verdict.reason, model, getSessionProvider(session.id)));
+          throwIpcError('INVALID_PARAMS', describeModelRouteRejection('explicit-source-unavailable', model, getSessionProvider(session.id)));
         }
       }
-      // Existing tasks must restore the managed service after a manual stop too.
-      // Reuse the common send boundary so IM/Goal/Scheduler get the same behavior.
+      // 既有任务在手动停止托管 sidecar（llama.cpp / Ollama）后也要恢复服务。
+      // 复用公共发送边界，IM/Goal/Scheduler 与 renderer 拿到同一行为；新会话已由
+      // create-session 的 admitLocalRoute 做同一次就绪探测。托管 sidecar 是每台电脑
+      // 一份的本机服务，Agent 在另一台电脑上运行时不代远端启动（见上方注释）。
       const providerId = getSessionProvider(session.id);
-      if (!providerOnOtherDevice && providerId === MANAGED_LLAMACPP_PROVIDER_ID) {
-        await ensureManagedOllamaReadyForSession({ providerId, onlyIfStopped: true });
+      if (
+        !providerOnOtherDevice
+        && providerId !== null
+        && isManagedSidecarProviderId(providerId)
+      ) {
+        await ensureManagedOllamaReadyForSession({ providerId, onlyIfStopped: true, signal });
       }
+      signal?.throwIfAborted();
       deps.silentStopTurnLeaseGate.supersede(session.id);
       // Keep Review's exact-instance liveness listener lazy. PID-only turn
       // leases remain fail-closed until this process actually starts Review.
@@ -111,13 +157,15 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
         deps.providerTurnLeaseId(session.instanceId, turnGeneration),
       );
     },
-    onProviderInitiatedTurn: () => {
+    onProviderInitiatedTurn: (generation) => {
+      deps.onProviderInitiatedTurn?.(session, generation);
       // Harness wake-ups (Claude Code background task notifications) skip beforeProviderStart.
       // IM relay decides synchronously inside this call, before the first event fans out.
       channelTurn.onProviderInitiatedTurn();
     },
     onTerminal: ({ turnGeneration, event, isCurrentGeneration }) => {
       if (session.remoteHostId) return;
+      if (isCurrentGeneration && !session.agentDeviceId) deps.onLocalTurnTerminal?.(session, turnGeneration, event);
       const turnLeaseId = deps.providerTurnLeaseId(session.instanceId, turnGeneration);
       const isSilentStop =
         event.type === 'done' &&

@@ -240,7 +240,9 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     expect(clearMock).toHaveBeenCalledWith('s1', { intent: 'explicit' });
   });
 
-  it('未认领错误尾行时,user 行不打 IPC', async () => {
+  // L343 / unit: an older user row with notice metadata still goes through
+  // the real attention listener and cannot create a new error-tail unread dot.
+  it.each([undefined, { inputNotice: 'oversized-input-skipped' }])('未认领错误尾行时,user 行不打 IPC (%j)', async (agentMeta) => {
     interruptedPendingMock.mockResolvedValue([]);
     errorTailPendingMock.mockResolvedValue([]);
     renderHook(() => usePendingAlertAttention());
@@ -248,10 +250,11 @@ describe('usePendingAlertAttention (派生收敛)', () => {
 
     await refreshPendingAlerts();
     errorTailPendingMock.mockClear();
-    createdListeners[0]!({ sessionId: 's1', message: { role: 'user' } });
+    createdListeners[0]!({ sessionId: 's1', message: { role: 'user', agentMeta } });
     await Promise.resolve();
     await Promise.resolve();
     expect(errorTailPendingMock).not.toHaveBeenCalled();
+    expect(addMock).not.toHaveBeenCalled();
   });
 
   it('assistant 行不触发错误尾行重算', async () => {
@@ -348,6 +351,55 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     if (newError) expect(clearMock).not.toHaveBeenCalledWith('resumed', expect.anything());
     else expect(clearMock).toHaveBeenCalledWith('resumed', { intent: 'explicit' });
     expect(clearMock).not.toHaveBeenCalledWith('waiting', expect.anything());
+  });
+
+  // 2026-12-05 用户要求：重启后自动继续中的任务不显示红色，自动继续失败或放弃才变红
+  // (docs/product-rules/network-outage-auto-recovery.md)。生产入口 usePendingAlertAttention；
+  // 自动继续中的中断不进首拉结果，失败时 main 推送 interruptedTurnStartedAt 补丁。最小失败
+  // 输入为首拉为空 + 一次该补丁：修复前红点永远不会出现。unit，之后的 ack 照常清点。
+  it('自动继续放弃时按中断补丁补上红点，之后的续跑确认照常清点', async () => {
+    interruptedPendingMock.mockResolvedValue([]);
+    renderHook(() => usePendingAlertAttention());
+    await vi.waitFor(() => expect(interruptedPendingMock).toHaveBeenCalled());
+    await refreshPendingAlerts();
+    expect(addMock).not.toHaveBeenCalledWith('resuming', 'error');
+
+    patchedListeners[0]!({
+      sessionId: 'resuming',
+      patch: { interruptedTurnStartedAt: 1000, autoContinuePending: false },
+    });
+    expect(addMock).toHaveBeenCalledWith('resuming', 'error');
+
+    clearMock.mockClear();
+    patchedListeners[0]!({
+      sessionId: 'resuming',
+      patch: { interruptedTurnStartedAt: null, autoContinuePending: true },
+    });
+    expect(clearMock).toHaveBeenCalledWith('resuming', { intent: 'explicit' });
+
+    patchedListeners[0]!({
+      sessionId: 'resuming',
+      patch: { interruptedTurnStartedAt: 1000, autoContinuePending: false },
+    });
+    clearMock.mockClear();
+    patchedListeners[0]!({ sessionId: 'resuming', patch: { lastTurnEndedAt: Date.now() } });
+    expect(clearMock).toHaveBeenCalledWith('resuming', { intent: 'explicit' });
+  });
+
+  it('隐藏或归档时取消中断红点，旧首拉结果不会重新标记', async () => {
+    let finishInitial!: (ids: string[]) => void;
+    interruptedPendingMock.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishInitial = resolve; }));
+    renderHook(() => usePendingAlertAttention());
+    patchedListeners[0]!({ sessionId: 'archived', patch: { interruptedTurnStartedAt: 1000, autoContinuePending: false } });
+    expect(addMock).toHaveBeenCalledWith('archived', 'error');
+    patchedListeners[0]!({ sessionId: 'archived', patch: { status: 'archived' } });
+    patchedListeners[0]!({ sessionId: 'hidden', patch: { hiddenAt: new Date(1200).toISOString() } });
+    expect(clearMock).toHaveBeenCalledWith('archived', { intent: 'explicit' });
+    addMock.mockClear();
+    finishInitial(['archived', 'hidden', 'visible']);
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('visible', 'error'));
+    expect(addMock).not.toHaveBeenCalledWith('archived', 'error');
+    expect(addMock).not.toHaveBeenCalledWith('hidden', 'error');
   });
 
   // 同一回归的启动时序：旧首拉结果迟于续跑回执返回，不得把已经恢复的任务重新打红点。

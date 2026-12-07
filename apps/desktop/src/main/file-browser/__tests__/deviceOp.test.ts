@@ -8,15 +8,20 @@
  *   5. watch 订阅生命周期:onFsWatchSubscribed → 真实 fs 变更 → push 出口收到事件
  */
 
-import { mkdtemp, mkdir, realpath, rm, writeFile as fsWriteFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, readFile as fsReadFile, writeFile as fsWriteFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WorkdirWatchManager, type RemoteFileTreeEvent } from '@cindy/remote-file-service';
+import {
+  FileServiceRpcError,
+  WorkdirWatchManager,
+  type RemoteFileTreeEvent,
+} from '@cindy/remote-file-service';
 import { FILE_BROWSER_EVENT_CHANNEL } from '@cindy/device-link';
+import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import type { RemoteWorkingDirCheckResult } from '../../device-link/remote-workdir-guard.js';
 
 const pushSpy = vi.fn();
@@ -56,7 +61,7 @@ const uploadMock = vi.fn(async (p: string, _opts?: unknown) => ({
   size: 4,
   contentType: 'text/plain',
 }));
-vi.mock('../../device-link/mediaTransfer.js', () => ({
+vi.mock('../../device-link/mediaTransfer.desktop.js', () => ({
   uploadLocalFile: (p: string, opts: unknown) => uploadMock(p, opts),
 }));
 vi.mock('../../device-link/remote-workdir-guard.js', async (importOriginal) => {
@@ -69,7 +74,7 @@ vi.mock('../../device-link/remote-workdir-guard.js', async (importOriginal) => {
 vi.mock('../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: () => ownerStampState.current,
 }));
-vi.mock('../../device-link/dispatch.js', () => ({
+vi.mock('../../device-link/dispatch.desktop.js', () => ({
   pushToTopicSubscribers: (channel: string, payload: unknown, ownerStamp?: unknown) =>
     pushSpy(channel, payload, ownerStamp),
 }));
@@ -1236,6 +1241,13 @@ describe('file-browser device-op', () => {
       expect.anything(),
     );
     expect(startDirExportMock).toHaveBeenCalledTimes(2);
+
+    // 敏感系统目录(如 /etc / C:\Windows)必须被敏感路径黑名单拒绝,不得打包导出。
+    const blockedDir = process.platform === 'win32' ? (process.env.SystemRoot ?? 'C:\\Windows') : '/etc';
+    expect(
+      await asController(() => handleRemoteOp({ op: 'exportDirStart', workdir: blockedDir, relPath: '' })),
+    ).toMatchObject({ ok: false, message: expect.stringMatching(/FORBIDDEN/) });
+    expect(startDirExportMock).toHaveBeenCalledTimes(2);
   });
 
   it('exportDirStatus 幂等返回进度,未知 transfer 明确失败', async () => {
@@ -1348,6 +1360,15 @@ describe('file-browser device-op', () => {
     expect(res.code).toBe('OVERSIZE');
   });
 
+  // #10882: device-link must preserve the read/write target guard. Unit via
+  // real device-op and scanner; existing gzip tests only assert the content.
+  it('rejects a mismatched target on compressed device-link writes', async () => {
+    const result = await handleRemoteOp({ op: 'writeFile', workdir, relPath: 'src/a.ts',
+      contentGz: gzipSync(Buffer.from('lost')).toString('base64'), expectedResolvedPath: 'b/a.ts' });
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining('FILE_TARGET_CHANGED') });
+    expect(await fsReadFile(path.join(workdir, 'src/a.ts'), 'utf8')).toBe('export const a = 1;\n');
+  });
+
   it('nested SSH: contentGz is decoded before the two-hop forward (daemon sees plaintext)', async () => {
     const sshWorkdir = '/remote/home/user/proj';
     guardMock.mockResolvedValue({ allowed: false, reason: 'not-found' });
@@ -1360,12 +1381,46 @@ describe('file-browser device-op', () => {
       workdir: sshWorkdir,
       relPath: 'a.md',
       contentGz,
+      expectedResolvedPath: 'actual/a.md',
     })) as { ok: boolean };
     expect(res.ok).toBe(true);
     expect(sshRequestMock).toHaveBeenCalledWith('host-1', 'writeFile', {
       workdir: sshWorkdir,
       relPath: 'a.md',
       content: original,
+      expectedResolvedPath: 'actual/a.md',
+    });
+  });
+
+  // #10882, unit: the real device-op must return a
+  // save failure that FileBodyView can localize. Existing coverage only checks
+  // successful SSH forwarding and local rejection; the minimal missing input
+  // is the daemon's OPERATION_FAILED / FILE_TARGET_CHANGED response.
+  it('nested SSH: returns target-change failures without rejecting the device invocation', async () => {
+    guardMock.mockResolvedValue({ allowed: false, reason: 'not-found' });
+    dbRowsMock.mockReturnValue([{ remoteHostId: 'host-1' }]);
+    sshRequestMock.mockRejectedValueOnce(
+      new FileServiceRpcError(
+        'OPERATION_FAILED',
+        'FILE_TARGET_CHANGED: file target changed; reopen the file before saving',
+      ),
+    );
+
+    await expect(
+      handleRemoteOp({
+        op: 'writeFile',
+        workdir: '/remote/proj',
+        relPath: 'alias/a.md',
+        contentGz: gzipSync(Buffer.from('retained draft')).toString('base64'),
+        expectedResolvedPath: 'original/a.md',
+      }),
+    ).resolves.toEqual({ ok: false, message: 'FILE_TARGET_CHANGED' });
+    expect(sshRequestMock).toHaveBeenCalledTimes(1);
+    expect(sshRequestMock).toHaveBeenCalledWith('host-1', 'writeFile', {
+      workdir: '/remote/proj',
+      relPath: 'alias/a.md',
+      content: 'retained draft',
+      expectedResolvedPath: 'original/a.md',
     });
   });
 
@@ -1428,6 +1483,50 @@ describe('file-browser device-op', () => {
       expect(res.ok).toBe(false);
       expect(res.code).toBe('THUMB_UNSUPPORTED');
       expect(sshRequestMock).not.toHaveBeenCalled();
+    });
+  });
+
+  // Unit: when checkRemoteWorkingDir expands a ~/ workdir locally, remote-op and fs-watch must operate on the resolved path and check expanded SSH ambiguity.
+  describe('展开后的本机 ~/ workdir 透传与歧义保护', () => {
+    it('handleRemoteOp 使用 guard 返回的绝对 workingDir 执行本地操作，并在展开路径存在 SSH 归属时拒为歧义', async () => {
+      guardMock.mockResolvedValue({ allowed: true, source: 'filesystem', workingDir: workdir });
+      const entries = (await handleRemoteOp({ op: 'listDir', workdir: '~/repo' })) as Array<{
+        name: string;
+      }>;
+      expect(entries.map((e) => e.name)).toContain('src');
+      expect(dbWhereMock).toHaveBeenCalled();
+      expect(
+        hasDeepValue(dbWhereMock.mock.calls.at(-1)?.[0], normalizeWorkingDirForStorage(workdir)),
+      ).toBe(true);
+
+      dbRowsMock.mockReturnValueOnce([{ remoteHostId: 'host-a' }]);
+      await expect(
+        handleRemoteOp({ op: 'listDir', workdir: '~/repo' }),
+      ).rejects.toThrow(/ambiguous/i);
+    });
+
+    it('fs-watch 监听展开后的绝对目录、释放时按同一目录停止，并保留原订阅 workdir 路由事件', async () => {
+      guardMock.mockResolvedValue({ allowed: true, source: 'filesystem', workingDir: workdir });
+      const startSpy = vi.spyOn(WorkdirWatchManager.prototype, 'start');
+      const stopSpy = vi.spyOn(WorkdirWatchManager.prototype, 'stop');
+      try {
+        await onFsWatchSubscribed('~/repo');
+        expect(startSpy).toHaveBeenCalledWith(workdir, { hideMetaFiles: true });
+
+        await fsWriteFile(path.join(workdir, 'src', 'tilde-watch.txt'), 'hi');
+        await vi.waitFor(() => {
+          expect(pushSpy).toHaveBeenCalledWith(
+            FILE_BROWSER_EVENT_CHANNEL,
+            expect.objectContaining({ workdir: '~/repo' }),
+            ownerStampState.current,
+          );
+        });
+      } finally {
+        onFsWatchReleased('~/repo');
+        expect(stopSpy).toHaveBeenCalledWith(workdir);
+        startSpy.mockRestore();
+        stopSpy.mockRestore();
+      }
     });
   });
 });

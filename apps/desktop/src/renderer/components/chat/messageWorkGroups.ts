@@ -1,5 +1,6 @@
 /** Desktop item projection for the shared work-run grouping algorithm. No UI side effects. */
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
+import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import {
   deriveAgentTaskStatus,
   subagentSpawnReceiptName,
@@ -11,14 +12,23 @@ import {
   groupWorkRuns as groupSharedWorkRuns,
   isDeliveryProseText,
   isSteerUserRow,
+  type WorkProcessFoldState,
 } from '@cindy/maker-shared/message-render';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 import type { GeneratedFileRef } from '@/lib/generatedFiles';
 import type { TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 import type { TodoItem } from './TodoListCard';
 import type { ToolMediaItem } from './AgentActionRow';
+import type { BotStartedTask } from './BotStartedTasks';
 
-export type MessageRenderItem = { type: 'message'; key: string; message: ChatMessage };
+export type MessageRenderItem = {
+  type: 'message';
+  key: string;
+  message: ChatMessage;
+  pending?: true;
+  /** Hidden duplicates that still resolve to this row for history navigation. */
+  collapsedClientIds?: readonly string[];
+};
 type AgentPlanRenderItem = {
   type: 'agent_plan';
   key: string;
@@ -95,6 +105,7 @@ interface WorkGroupRenderItem {
    *  动作段展开后直接显示思考 / 工具行;外层展开后显示 assistant 文字和
    *  仍保持折叠的内层动作段。tool_media 不参与合并,继续留在组外可见。 */
   type: 'work_group';
+  teammateJournal?: boolean;
   key: string;
   children: WorkGroupChildItem[];
   deferred?: import('@cindy/maker-shared/message-window').DeferredHistoryWork;
@@ -105,6 +116,10 @@ interface WorkGroupRenderItem {
    *  (用户消息/上一句正文,可能早于段内首个活动),边界缺失时退回首个活动
    *  时间戳 —— 与 durationMs 的段起点同源(见 createWorkGroup)。 */
   startedAtMs?: number;
+  /** 未有最终答复的一轮(运行中或中途停下)把已完成阶段边跑边折成外层摘要时才有:
+   *  收起态仍露出的尾部子项数 —— 当前这句说明与正在跑(或停在)的动作组。
+   *  完成态摘要与普通动作组不带此字段。 */
+  openTail?: number;
 }
 
 export type RenderItem =
@@ -115,6 +130,12 @@ export type RenderItem =
   | ForkOriginRenderItem
   | TurnChangesRenderItem
   | GeneratedFilesRenderItem
+  | {
+      /** Teammate chat: the tasks a reply started or sent work to (BotStartedTasks). */
+      type: 'bot_started_tasks';
+      key: string;
+      tasks: BotStartedTask[];
+    }
   | {
       /** tool-result-media: 把 tool_result 里的 xdt_image_url(s) / xdt_video_urls
        *  提取出来作为独立视觉消息渲染,跳出 tool_segment 折叠卡片。统一容器,
@@ -162,6 +183,10 @@ export function isCompletedAssistantMessage(message: ChatMessage): boolean {
   if (message.failedSamplingAttempt) return false;
   return (
     message.turnCompleted === true ||
+    // Older scheduler final reports were persisted without a completion marker.
+    // Their reserved client id identifies the canonical answer, not stream prose.
+    (message.role === 'assistant' && message.turnCompleted !== false && !message.isStreaming &&
+      message.clientId.startsWith('schedule-result:')) ||
     (message.turnMoney?.amount ?? 0) > 0 ||
     (typeof message.turnCostUsd === 'number' && message.turnCostUsd > 0) ||
     // turnUsageDetails 也只在 turn 结束时 patch(算不出报价的轮次只落它),
@@ -406,10 +431,12 @@ export function messageTs(msg: ChatMessage): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-/** 边界项(用户消息 / assistant 正文)的时间戳;非 message 项(卡片等)返回 null,
- *  让下一段退回段内锚点,避免把已折叠段的时长重复计入。 */
+/** 边界项(用户消息 / assistant 正文)的时间戳;非 message 项(卡片等)及交互卡返回 null,
+ *  让下一段退回段内锚点,避免把已折叠段或等待人回答的时长重复计入。 */
 function boundaryTs(item: RenderItem | undefined): number | null {
-  return item && item.type === 'message' ? messageTs(item.message) : null;
+  if (!item || item.type !== 'message') return null;
+  if (item.message.role === 'ask_user' || item.message.role === 'plan_review') return null;
+  return messageTs(item.message);
 }
 
 /** run 首子项的起始时间戳。 */
@@ -467,8 +494,12 @@ function createWorkGroup(
     prevBoundaryTs !== null && (anchorTs === null || prevBoundaryTs <= anchorTs)
       ? prevBoundaryTs
       : anchorTs;
+  const nextIsHiddenAsyncAnswerBoundary =
+    nextItem?.type === 'message'
+    && nextItem.message.isSyntheticTrigger === true
+    && isAnsweredAsyncQuestionClientId(nextItem.message.clientId);
   const endTs =
-    nextItem && nextItem.type === 'message'
+    nextItem && nextItem.type === 'message' && !nextIsHiddenAsyncAnswerBoundary
       ? messageTs(nextItem.message)
       : workRunFallbackEndTs(run);
   const durationMs =
@@ -525,6 +556,27 @@ function createCompletedWorkGroup(
   };
 }
 
+/** 未答复一轮的外层摘要:子项是已建好的内层动作组与其间的说明文字。key 与完成态
+ *  摘要同源(首个活动),一轮收尾后展开记忆从运行中延续到完成态。 */
+function createProcessFold(
+  children: RenderItem[],
+  nextItem: RenderItem | undefined,
+  prevBoundaryTs: number | null,
+  state: WorkProcessFoldState,
+): WorkGroupRenderItem {
+  const groupChildren = children as WorkGroupChildItem[];
+  const flat = groupChildren.flatMap((child): WorkChildItem[] =>
+    child.type === 'work_group' ? (child.children as WorkChildItem[]) : [child]);
+  const outer = createWorkGroup(flat, nextItem, state.running, prevBoundaryTs);
+  return {
+    ...outer,
+    key: `work-summary-${workGroupClientId(flat)}`,
+    children: groupChildren,
+    isStreaming: state.running,
+    openTail: state.openTail,
+  };
+}
+
 /** Keep desktop card shapes and stable keys while sharing turn, gap and answer boundaries. */
 export function groupWorkRuns(items: RenderItem[], isSessionStreaming: boolean): RenderItem[] {
   return groupSharedWorkRuns<RenderItem, WorkChildItem>(items, isSessionStreaming, {
@@ -546,5 +598,6 @@ export function groupWorkRuns(items: RenderItem[], isSessionStreaming: boolean):
     userBoundaryEnd: (item, previousEnd) => renderItemEndMs(item) ?? previousEnd,
     createGroup: createWorkGroup,
     createCompletedGroup: createCompletedWorkGroup,
+    createProcessFold,
   });
 }

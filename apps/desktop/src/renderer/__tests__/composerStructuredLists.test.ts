@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { Editor, Node } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -13,6 +12,7 @@ import {
   ComposerBulletList,
   ComposerListItem,
   ComposerOrderedList,
+  handleComposerListEnter,
   handleStructuredListBackspace,
   handleStructuredListBreak,
   isTopLevelBlockSelection,
@@ -25,6 +25,7 @@ import {
 } from '@/components/new-chat/composerContentSerialization';
 import { parseChatQuoteSegments } from '@/lib/chatQuotes';
 import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
+import { normalizeComposerDocumentJSON, plainTextToComposerDocument } from '@/lib/composerListDocument';
 
 const TestMentionChip = Node.create({
   name: 'mentionChip',
@@ -181,7 +182,7 @@ describe('composer structured list input rules', () => {
     expect(editor.state.doc.firstChild?.textContent).toBe('  - ');
   });
 
-  it.each(['0. ', '0001. '])('keeps %s as plain text', (typed) => {
+  it.each(['0. ', '0001. ', '123、', '324325、'])('keeps %s as plain text', (typed) => {
     const editor = makeEditor();
 
     typeThroughInputRules(editor, typed);
@@ -211,29 +212,6 @@ describe('composer structured list input rules', () => {
     expect(editor.state.doc.firstChild?.childCount).toBe(1);
     expect(editor.state.doc.lastChild?.type.name).toBe('orderedList');
     expect(editor.state.doc.lastChild?.attrs.start).toBe(3);
-  });
-
-  it('reserves the full-width CJK marker separately from the ordinal digits', () => {
-    const editor = makeEditor();
-
-    typeThroughInputRules(editor, '2、');
-
-    const list = editor.view.dom.querySelector('ol');
-    expect(list?.getAttribute('data-marker')).toBe('、');
-    expect(list?.getAttribute('data-marker-digits')).toBe('1');
-
-    const css = readFileSync(resolve(__dirname, '..', 'styles', 'globals.css'), 'utf8');
-    const baseListRule = css.match(
-      /\[data-chat-input-root\]\s+\.ProseMirror\s+:is\(ul,\s*ol\)\s*\{([\s\S]*?)\r?\n\s*\}/,
-    )?.[1];
-    const cjkMarkerRule = css.match(
-      /\[data-chat-input-root\]\s+\.ProseMirror\s+ol\[data-marker='、'\]\s*\{([\s\S]*?)\r?\n\s*\}/,
-    )?.[1];
-    expect(baseListRule).toContain('--composer-list-marker-extra: 0em;');
-    expect(baseListRule).toContain(
-      'var(--composer-list-padding, 1.5em) + var(--composer-list-marker-extra, 0em)',
-    );
-    expect(cjkMarkerRule).toContain('--composer-list-marker-extra: 0.7em;');
   });
 
   it('reserves enough marker width for long ordered-list numbers', () => {
@@ -295,6 +273,92 @@ describe('composer structured list input rules', () => {
       ]);
     },
   );
+
+  // User report: typing a marker before a soft line break moved the following
+  // line into the list, so Shift+Enter on an empty third item added a fourth.
+  // Existing input-rule tests only type at the end. Unit: real input rules and
+  // newline handler, with one break after the line being converted.
+  it.each([
+    { afterIntro: false, existingItemText: '', followingText: '后面的正文' },
+    { afterIntro: true, existingItemText: '第一项', followingText: '后面的正文' },
+    { afterIntro: true, existingItemText: '', followingText: '' },
+  ])('keeps the following line outside a list (afterIntro=$afterIntro, text=$followingText)', ({
+    afterIntro,
+    existingItemText,
+    followingText,
+  }) => {
+    const intro = '说明';
+    const firstItem = '第一项';
+    const editor = makeEditor({
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [
+          ...(afterIntro ? [{ type: 'text', text: intro }, { type: 'hardBreak' }] : []),
+          ...(existingItemText ? [{ type: 'text', text: existingItemText }] : []),
+          { type: 'hardBreak' },
+          ...(followingText ? [{ type: 'text', text: followingText }] : []),
+        ],
+      }],
+    });
+    editor.commands.setTextSelection(afterIntro ? 2 + intro.length : 1);
+    typeThroughInputRules(editor, '1、');
+    if (existingItemText) {
+      editor.commands.setTextSelection(editor.state.selection.from + existingItemText.length);
+    } else {
+      typeThroughInputRules(editor, firstItem);
+    }
+    const newline = () => handleComposerListEnter(
+      editor.view,
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }),
+      'enter',
+    );
+    expect(newline()).toBe(true);
+    typeThroughInputRules(editor, '第二项');
+    expect(newline()).toBe(true);
+    expect(newline()).toBe(true);
+
+    const { doc, selection } = editor.state;
+    const listIndex = afterIntro ? 1 : 0;
+    expect(doc.child(listIndex).type.name).toBe('orderedList');
+    expect(doc.child(listIndex).childCount).toBe(2);
+    expect(doc.child(listIndex).firstChild?.textContent).toBe(firstItem);
+    expect(selection.$from.depth).toBe(1);
+    expect(selection.$from.parent.textContent).toBe('');
+    expect(doc.lastChild?.type.name).toBe('paragraph');
+    expect(doc.lastChild?.textContent).toBe(followingText);
+    expect(doc.childCount).toBe(listIndex + 3);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：handleComposerListEnter 在 smart 模式下，结构化列表（multiline=true）按 Enter 续写下一列表项，单行（multiline=false）不拦截 Enter。
+  // - Bug／规则依据：smart 模式进入列表后按 Enter 必须续写列表而非提前发送。
+  // - 现有覆盖缺口：此前仅测试 enter + Shift+Enter 与 modifier-enter，未覆盖 smart 模式的 multiline 参数分流。
+  // - 最小失败输入：单条 bulletList 文档传入 preference='smart' 与 multiline=true/false 并派发 plain Enter。
+  // - tier：unit/jsdom。
+  it('continues structured lists on plain Enter in smart mode when multiline is active', () => {
+    const editor = makeEditor({
+      type: 'doc',
+      content: [
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'first' }] }],
+            },
+          ],
+        },
+      ],
+    });
+    selectDocumentEnd(editor);
+
+    const enter = new KeyboardEvent('keydown', { key: 'Enter' });
+    expect(handleComposerListEnter(editor.view, enter, 'smart', false)).toBe(false);
+    expect(handleComposerListEnter(editor.view, enter, 'smart', true)).toBe(true);
+    expect(editor.state.doc.firstChild?.type.name).toBe('bulletList');
+    expect(editor.state.doc.firstChild?.childCount).toBe(2);
+  });
 
   it('turns a marker after an empty hard-break paragraph following a list into structure', () => {
     const editor = makeEditor({
@@ -775,7 +839,7 @@ describe('composer live plain-list promotion', () => {
     expect(editor.state.doc.lastChild?.type.name).toBe('paragraph');
   });
 
-  it('keeps optional CJK spacing during live promotion', () => {
+  it('leaves a CJK ordinal row literal when it lands outside input rules', () => {
     const editor = makeEditor({
       type: 'doc',
       content: [
@@ -787,8 +851,8 @@ describe('composer live plain-list promotion', () => {
     });
     selectDocumentEnd(editor);
 
-    expect(promoteTrailingPlainListParagraph(editor.view)).toBe(true);
-    expect(serializeEditorContent(editor).text).toBe('3、 项目');
+    expect(promoteTrailingPlainListParagraph(editor.view)).toBe(false);
+    expect(editor.state.doc.firstChild?.type.name).toBe('paragraph');
   });
 
   it('does not promote a multiline paragraph as one list item', () => {
@@ -1874,5 +1938,91 @@ describe('composer structured list serialization', () => {
       todoId: 'todo-7',
       title: '回 [MagicLizi] 的邮件',
     }]);
+  });
+});
+
+/*
+ * 测试价值（修复历史 → 性质）
+ * - 生产入口与可观察结果：plainTextToComposerDocument / normalizeComposerDocumentJSON 载入真实
+ *   tiptap 编辑器后由 serializeEditorContent 发出的文本；handleStructuredListBreak 与输入规则。
+ *   用户看到的是粘贴或恢复草稿后「发出去的文字」是否与原文逐字一致，以及 Enter / 手输序号的行为。
+ * - Bug 依据：2026-07-28 列表修复串（94921035513 编号与圆点、b3ab5d19566 有序分隔空白、
+ *   4cbf5db2f96 标记与代码块、e699a4218d0 列表格式与草稿、9044b4a2970 多行边界、
+ *   f9cf4eed623 / 374e37eee56 序列化与空项、d100d3ce86b 围栏），5ef716c3d73（零宽字符空项）、
+ *   ac5e077c683（三位以上数字加顿号不成列表）。
+ * - 现有覆盖缺口：上方用例每条钉一种标记／分隔符组合；这批修复一再是「另一种组合在
+ *   文本 → 结构 → 文本 往返里丢字或改字」，这里对标记、分隔符、序号、围栏与正文组合生成输入。
+ * - 最小失败输入：`1.\tx`、`• x`、`- ` 结尾空项、` ``` ` 后的 `- x`、`- \u200b` 后按 Enter。
+ * - tier：unit（jsdom，复用文件内同一编辑器 harness，单编辑器 setContent 循环）。
+ *   实测耗时：新增块约 1 秒，整文件约 4 秒（文件既有 ~3.7 秒）。
+ */
+describe('properties from fix history', () => {
+  const sep = fc.constantFrom(' ', '  ', '\t');
+  const body = fc.constantFrom('', 'a', '中文 x', 'b  c', '`x`', '[ ] task');
+  const line = fc.oneof(
+    fc.tuple(fc.constantFrom('-', '+', '*', '•'), sep, body).map(([m, s, b]) => `${m}${s}${b}`),
+    fc.tuple(fc.oneof(fc.integer({ min: 1, max: 12 }), fc.integer({ min: 1, max: 999_999_999 })), fc.constantFrom('.', ')'), sep, body)
+      .map(([n, m, s, b]) => `${n}${m}${s}${b}`),
+    fc.tuple(fc.integer({ min: 1, max: 300 }), fc.constantFrom('', ' ', '中文')).map(([n, b]) => `${n}、${b}`),
+    fc.constantFrom('', 'plain', '中文 段落', '```', '```ts', '~~~', '  - nested', '   1. nested', '1.5 is a number', '-x', '\u200b', '#1 item', '> quote'),
+  );
+  // Sending trims surrounding blank lines, except a trailing empty list item keeps its separator.
+  const sendable = (lines: string[]) => {
+    const text = lines.join('\n');
+    return text.trimStart() === text && (text.trimEnd() === text || /^(?:[-+*•]|[1-9]\d{0,8}[.)])[ \t]+$/.test(lines.at(-1)!));
+  };
+  const hardBreakDoc = (lines: string[]) => {
+    const content: Record<string, unknown>[] = [];
+    lines.forEach((l, i) => {
+      if (i > 0) content.push({ type: 'hardBreak' });
+      if (l) content.push({ type: 'text', text: l });
+    });
+    return { type: 'doc', content: [{ type: 'paragraph', ...(content.length ? { content } : {}) }] };
+  };
+
+  it('pasted or restored text round-trips byte-for-byte through the structured editor', () => {
+    const editor = makeEditor();
+    fc.assert(
+      fc.property(fc.array(line, { minLength: 1, maxLength: 6 }), fc.boolean(), (lines, asDraft) => {
+        fc.pre(sendable(lines));
+        const text = lines.join('\n');
+        editor.commands.setContent(asDraft ? normalizeComposerDocumentJSON(hardBreakDoc(lines)) : plainTextToComposerDocument(text));
+        expect(serializeEditorContent(editor).text).toBe(text);
+      }),
+      { seed: 0x3d01, numRuns: 250 },
+    );
+  });
+
+  // 5ef716c3d73: an item holding only invisible characters is empty, so Enter exits the list.
+  it('Enter on an item that renders nothing exits the list like an empty item', () => {
+    const editor = makeEditor();
+    const invisible = fc
+      .array(fc.constantFrom(' ', '\t', '\u00a0', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad'), { minLength: 1, maxLength: 4 })
+      .map((c) => c.join(''));
+    fc.assert(
+      fc.property(fc.constantFrom('bulletList', 'orderedList'), invisible, (listType, text) => {
+        editor.commands.setContent({
+          type: 'doc',
+          content: [{ type: listType, content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }] }],
+        });
+        selectDocumentEnd(editor);
+        expect(handleStructuredListBreak(editor.view)).toBe(true);
+        expect(editor.getJSON().content).toEqual([{ type: 'paragraph' }]);
+      }),
+      { seed: 0x3d02, numRuns: 60 },
+    );
+  });
+
+  // ac5e077c683: a typed ideographic-comma ordinal becomes a list only up to 99.
+  it('typing N、 builds a list exactly for ordinals 1–99', () => {
+    const editor = makeEditor();
+    fc.assert(
+      fc.property(fc.oneof(fc.integer({ min: 1, max: 120 }), fc.integer({ min: 1, max: 999_999_999 })), (n) => {
+        editor.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] });
+        typeThroughInputRules(editor, `${n}、`);
+        expect([n, editor.state.doc.firstChild?.type.name]).toEqual([n, n <= 99 ? 'orderedList' : 'paragraph']);
+      }),
+      { seed: 0x3d03, numRuns: 60 },
+    );
   });
 });

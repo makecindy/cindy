@@ -12,7 +12,7 @@
  *          passphrases; Cindy never decrypts private keys for this path.
  *   3. Identity file  (authMethod='key', identityFile=<private key>)
  *        → read the file, hand the bytes straight to ssh2. Bypasses the
- *          agent entirely; encrypted keys need a passphrase per connect.
+ *          agent entirely; encrypted keys are not supported by the current UI.
  *
  * On macOS / Linux: agent socket comes from $SSH_AUTH_SOCK.
  * On Windows: prefer OpenSSH agent's named pipe, fall back to Pageant.
@@ -23,7 +23,7 @@
  */
 
 import { promises as fs } from 'node:fs';
-import type { BaseAgent } from 'ssh2';
+import ssh2, { type BaseAgent } from 'ssh2';
 
 import { createFilteredAgentFromFingerprints } from './filteredAgent.js';
 import {
@@ -62,9 +62,34 @@ export interface ResolvedAuth {
   passphrase?: string;
   /** Human-readable label used in logs / errors so we don't leak the path. */
   label: string;
+  /**
+   * Identity files this attempt was actually limited to, in the order they
+   * restrict the agent (or the single private key for `authMethod='key'`).
+   * Empty for an unfiltered agent. Mirrors the branch taken above so a
+   * failure hint never names an IdentityFile that was not part of the pin
+   * (#4201): ssh_config entries only count when they produced
+   * `allowedAgentFingerprints`; otherwise only the explicit Cindy pin does.
+   */
+  pinnedIdentityFiles: string[];
+  /**
+   * For a filtered agent: what the agent did on the last attempt —
+   * `offeredCount` pinned identities held (null before enumeration or on
+   * enumeration failure), `signedCount` signatures the agent produced and
+   * `signFailureCount` local sign failures (agent locked, hardware key touch
+   * refused). Absent for unfiltered agents and key files. Kept as an accessor
+   * so RemoteHost never has to import the ssh2 agent classes (tests mock
+   * `ssh2` wholesale).
+   */
+  readAgentAuthOutcome?: () => AgentAuthOutcome;
 }
 
-export async function resolveAuth(host: HostConfig): Promise<ResolvedAuth> {
+export interface AgentAuthOutcome {
+  offeredCount: number | null;
+  signedCount: number;
+  signFailureCount: number;
+}
+
+export async function resolveAuth(host: HostConfig, readPassphrase?: () => Promise<string | null>): Promise<ResolvedAuth> {
   // Discovery may retain a host in the list while marking it unsupported so
   // the UI can explain why Cindy cannot faithfully reproduce the SSH config.
   // This guard must run before either auth branch; otherwise a marked key host
@@ -76,6 +101,21 @@ export async function resolveAuth(host: HostConfig): Promise<ResolvedAuth> {
 
   if (host.authMethod === 'agent') {
     let allowedFingerprints = host.sshAuthentication?.allowedAgentFingerprints;
+    // Only the configured files whose public key actually made it into the pin
+    // set count as "this attempt's identities": with `IdentitiesOnly yes` and
+    // no explicit IdentityFile, sshConfig lists every default path but only
+    // fingerprints the ones that exist (#4201 review). Public-key files only;
+    // private keys are never read here.
+    let pinnedIdentityFiles: string[] = [];
+    if (allowedFingerprints && allowedFingerprints.length > 0) {
+      const allowed = new Set(allowedFingerprints);
+      for (const identityFile of host.sshAuthentication?.configuredIdentityFiles ?? []) {
+        const resolved = await resolveIdentityFingerprints(identityFile);
+        if (resolved.fingerprints.some((fingerprint) => allowed.has(fingerprint))) {
+          pinnedIdentityFiles.push(identityFile);
+        }
+      }
+    }
 
     // A marker-authenticated agent host may carry an explicit Cindy pin even
     // when IdentitiesOnly is no. External IdentityFile metadata never enters
@@ -83,6 +123,7 @@ export async function resolveAuth(host: HostConfig): Promise<ResolvedAuth> {
     if (!allowedFingerprints && host.identityFile) {
       const resolved = await resolveIdentityFingerprints(host.identityFile);
       allowedFingerprints = resolved.fingerprints;
+      pinnedIdentityFiles = [host.identityFile];
       if (allowedFingerprints.length === 0) {
         const e = new Error(
           `agent + pinned key failed: ${host.identityFile} is not a readable public key `
@@ -119,12 +160,18 @@ export async function resolveAuth(host: HostConfig): Promise<ResolvedAuth> {
           label: allowedFingerprints.length === 1
             ? 'ssh-agent[filtered]'
             : `ssh-agent[filtered:${allowedFingerprints.length}]`,
+          pinnedIdentityFiles,
+          readAgentAuthOutcome: () => ({
+            offeredCount: filtered.lastOfferedCount,
+            signedCount: filtered.signedCount,
+            signFailureCount: filtered.signFailureCount,
+          }),
         };
       } catch (err) {
         throwUnsupported((err as Error).message);
       }
     }
-    return { agent: endpoint, label: 'ssh-agent' };
+    return { agent: endpoint, label: 'ssh-agent', pinnedIdentityFiles: [] };
   }
 
   if (host.authMethod === 'key') {
@@ -150,7 +197,22 @@ export async function resolveAuth(host: HostConfig): Promise<ResolvedAuth> {
       (e as { code?: string }).code = KEY_FILE_UNREADABLE_CODE;
       throw e;
     }
-    return { privateKey, label: `key:${baseName(host.identityFile)}` };
+    let passphrase: string | undefined;
+    if (readPassphrase) {
+      const parsed = ssh2.utils.parseKey(privateKey);
+      if (parsed instanceof Error && /encrypted.*passphrase/i.test(parsed.message)) {
+        passphrase = await readPassphrase() ?? undefined;
+        if (!passphrase) {
+          throw Object.assign(new Error('SSH private key passphrase was not supplied'), { code: 'SSH_PASSPHRASE_REQUIRED' });
+        }
+      }
+    }
+    return {
+      privateKey,
+      ...(passphrase === undefined ? {} : { passphrase }),
+      label: `key:${baseName(host.identityFile)}`,
+      pinnedIdentityFiles: [host.identityFile],
+    };
   }
 
   throw new Error(`unsupported authMethod: ${(host as { authMethod: string }).authMethod}`);

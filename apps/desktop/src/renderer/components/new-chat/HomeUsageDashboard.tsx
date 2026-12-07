@@ -1,3 +1,4 @@
+import { formatModelShort } from '@/lib/usageFormat';
 /**
  * HomeUsageDashboard — 首页 (新建对话界面) 的 Token 用量与费用仪表盘。
  *
@@ -21,6 +22,7 @@ import { ChevronDown, RefreshCw } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Tip } from '@/components/ui/tooltip';
 import {
   DAILY_SOFT_LIMIT_FACTOR,
@@ -36,6 +38,7 @@ import { UsageHeatmap } from './UsageHeatmap';
 import { USAGE_TOP_MODELS, usageModelKey } from './usagePalette';
 import {
   gatewayMoney,
+  type MoneyCurrency,
   type RegionalMoney,
   zeroUsageMoney,
 } from '../../../shared/regionalMoney';
@@ -52,6 +55,7 @@ const zeroMoney = () => zeroUsageMoney();
 
 type TokenDistributionInput = {
   model: string;
+  modelLabel?: string;
   tokens: number;
 };
 
@@ -59,14 +63,16 @@ export function buildTokenDistributionRows(
   rows: TokenDistributionInput[],
   limit: number = TOKEN_DISTRIBUTION_TOP_MODELS,
 ): TokenDistributionInput[] {
-  const byModel = new Map<string, number>();
+  const byModel = new Map<string, TokenDistributionInput>();
 
   for (const row of rows) {
     if (row.tokens <= 0) continue;
-    byModel.set(row.model, (byModel.get(row.model) ?? 0) + row.tokens);
+    const existing = byModel.get(row.model);
+    if (existing) existing.tokens += row.tokens;
+    else byModel.set(row.model, { ...row });
   }
 
-  return Array.from(byModel, ([model, tokens]) => ({ model, tokens }))
+  return [...byModel.values()]
     .sort((a, b) => b.tokens - a.tokens)
     .slice(0, limit);
 }
@@ -170,7 +176,8 @@ export function HomeUsageDashboard(): React.JSX.Element {
     createEmptyUsageHistoryPayload(),
   );
   // 收起态暂停消费推送订阅 (展开瞬间 hook 自动补拉一次) — 收起用户零后台刷新成本
-  const { history, refreshing: usageRefreshing } = useUsageHistory({ paused: collapsed, userId: user?.id });
+  const [currency, setCurrency] = useState<MoneyCurrency>();
+  const { history, refreshing: usageRefreshing } = useUsageHistory({ currency, paused: collapsed, userId: user?.id });
   const layoutHistory = history ?? emptyLayoutHistory;
   const hasHistoryData = history !== null;
   // 月度预算与右下角 chip 同源 (XD gateway key 的 LiteLLM spend, 与 vendor 无关)
@@ -192,7 +199,8 @@ export function HomeUsageDashboard(): React.JSX.Element {
       : null;
   const hasAccountTodaySpend = accountTodayMoney !== null;
 
-  const displayTodaySpend = accountTodayMoney ?? layoutHistory.totals.today;
+  const showAccount = accountTodayMoney && (!hasHistoryData || accountTodayMoney.currency === layoutHistory.totals.today.currency);
+  const displayTodaySpend = showAccount ? accountTodayMoney : layoutHistory.totals.today;
   const hasSpendValue = hasHistoryData || hasAccountTodaySpend;
   const showLocalSpendAnomaly =
     layoutHistory.anomaly.isAnomalous &&
@@ -205,7 +213,7 @@ export function HomeUsageDashboard(): React.JSX.Element {
       : gatewayMoney(softDailyLimit, claudeQuota.currency);
   const todayValue = !hasSpendValue
     ? UNKNOWN_VALUE
-    : softDailyLimitMoney
+    : softDailyLimitMoney?.currency === displayTodaySpend.currency
       ? `${formatMoney(displayTodaySpend)} / ${formatCompactMoney(softDailyLimitMoney)}`
       : formatMoney(displayTodaySpend);
   const anomalyTip = showLocalSpendAnomaly
@@ -223,7 +231,7 @@ export function HomeUsageDashboard(): React.JSX.Element {
       : `${UNKNOWN_VALUE} / ${UNKNOWN_VALUE}`;
   const tokenDistributionRows = hasHistoryData && hasTokens
     ? buildTokenDistributionRows(
-        layoutHistory.models.map((m) => ({ model: m.model, tokens: modelTokenTotal(m) })),
+        layoutHistory.models.map((m) => ({ model: m.model, modelLabel: m.modelLabel, tokens: modelTokenTotal(m) })),
       )
     : [];
   const tokenDistributionTip = tokenDistributionRows.length > 0
@@ -238,7 +246,7 @@ export function HomeUsageDashboard(): React.JSX.Element {
             {tokenDistributionRows.map((row) => (
               <div key={row.model} className="flex items-center justify-between gap-4">
                 <span className="min-w-0 truncate text-12 text-[var(--tooltip-text)]">
-                  {row.model}
+                  {row.modelLabel ?? formatModelShort(row.model)}
                 </span>
                 <span className="shrink-0 text-12 tabular-nums text-[var(--text-tertiary)]">
                   {t('usageDashboard.tokenDistributionRow', {
@@ -313,6 +321,10 @@ export function HomeUsageDashboard(): React.JSX.Element {
             </span>
           )}
         </span>
+        {!collapsed && history?.currencies && history.currencies.length > 1 && (
+          <SegmentedControl aria-label={t('menubar.ui.usageCurrency')} value={layoutHistory.totals.today.currency}
+            options={history.currencies.map(value => ({ value, label: value }))} onValueChange={setCurrency} />
+        )}
         {collapsed &&
           (showLocalSpendAnomaly && anomalyTip ? (
             <Tip text={anomalyTip}>{collapsedSummary}</Tip>
@@ -393,7 +405,7 @@ export function HomeUsageDashboard(): React.JSX.Element {
               modelDaily={layoutHistory.modelDaily}
               colorOrder={layoutHistory.models
                 .slice(0, USAGE_TOP_MODELS)
-                .map((m) => usageModelKey(m.agentKind, m.model))}
+                .map((m) => usageModelKey(m.agentKind, m.model, m.providerId))}
               todayKey={layoutHistory.todayKey}
             />
             {layoutHistory.models.length === 0 && (

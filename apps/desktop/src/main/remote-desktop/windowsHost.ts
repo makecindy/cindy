@@ -72,6 +72,7 @@ async function resolveArtifacts(
       'src/win.rs',
     ].map((file) => path.join('windows-host', file));
     sourceFiles.push(
+      path.join('.cargo', 'config.toml'),
       ...[
         'Cargo.toml',
         'Cargo.lock',
@@ -146,6 +147,8 @@ async function resolveArtifacts(
           '--locked',
           '--target',
           cargoTarget,
+          '--config',
+          path.join(nativeRoot, '.cargo', 'config.toml'),
           '--manifest-path',
           path.join(root, 'Cargo.toml'),
           '--target-dir',
@@ -305,5 +308,7 @@ export async function openWindowsDesktopConnection(
   const native = requireNative(addon) as {
     DesktopConnection: { open(binary: string, init: string): Promise<WindowsDesktopConnection> };
   };
-  return native.DesktopConnection.open(binary, JSON.stringify(init));
+  const options =
+    init.mode === 'capture' && init.cursorOverlay ? { ...init, cursorPng: true } : init;
+  return native.DesktopConnection.open(binary, JSON.stringify(options));
 }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBackgroundResults } from '../backgroundResults';
 import { setSilencedRunProbe } from '../../scheduler-host/silent-output';
+import { createTurnNotificationRegistry, stampTurnCompletionPolicy } from '../../maker-ipc/turnNotificationState';
 import type { HookContinuationWatchRequest, HookSessionRunner } from '../dispatcher';
 
 function fixture(key = 'telegram:dm:bot:user:g0') {
@@ -45,7 +46,8 @@ describe('IM session background results', () => {
     }) }));
   });
 
-  it.each(['x:post:1', 'discord:channel-1', 'arbitrary', 'dm:U1:invalid', 'T1:C1:invalid'])(
+  // 官方 Discord 未协商 session-result-v1(服务端丢弃 background 帧), 与未知渠道一样不观察。
+  it.each(['x:post:1', 'discord:dm:100000000000000001:200000000000000002:g0', 'matrix:channel-1', 'arbitrary', 'dm:U1:invalid', 'T1:C1:invalid'])(
     'does not observe unsupported lane %s', (key) => {
       const f = fixture(key);
       f.output.start('session', '/work', 'other-task');
@@ -148,6 +150,20 @@ describe('IM session background results', () => {
     f.watch().onSettling?.(origin('notified-run'));
     f.watch().onEnd(result);
     expect(f.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the terminal event after the project silence record is cleared', () => {
+    const f = fixture();
+    const registry = createTurnNotificationRegistry({ isProjectKeyMuted: () => true });
+    f.output.start('session', '/work');
+    registry.beginTurn('session', { mode: 'notify', projectKey: 'local:/work' });
+    const origin = { kind: 'scheduler' as const, scheduleId: 's', runId: 'ordinary-run' };
+    const completion = { type: 'done' as const, data: {}, turnOrigin: origin };
+    stampTurnCompletionPolicy(registry, 'session', completion);
+    registry.settleTurn('session', 'done');
+    f.watch().onSettling?.(origin, completion);
+    f.watch().onEnd(result);
+    expect(f.send).not.toHaveBeenCalled();
   });
 
   it('ignores empty output and admits the following turn during attachment collection', () => {

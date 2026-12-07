@@ -6,6 +6,7 @@
 
 import type { AgentMeta, Message, MessageRole } from '@/lib/ccAgent.types';
 import { ApiError } from '@/lib/httpClient';
+import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RegionalMoney } from '../../shared/regionalMoney';
 
@@ -31,7 +32,10 @@ export async function list(
 
 export async function estimatedSessionValue(
   sessionId: string,
+  options?: { includeBreakdown?: boolean; clientId?: string },
 ): Promise<{
+  costBreakdown?: import('@cindy/maker-shared/usage-cost-details').UsageCostRow[];
+  recordedTaskTokens?: number;
   totalValueMoney?: RegionalMoney | null;
   totalValueUsd?: number;
   entries: Array<{
@@ -41,7 +45,8 @@ export async function estimatedSessionValue(
     turnUsageDetails?: unknown;
   }>;
 }> {
-  return wrap(window.electronAPI.localDb.messages.estimatedSessionValue(sessionId));
+  return wrap(options ? window.electronAPI.localDb.messages.estimatedSessionValue(sessionId, options)
+    : window.electronAPI.localDb.messages.estimatedSessionValue(sessionId));
 }
 
 export async function around(
@@ -76,7 +81,12 @@ export async function create(
     agentMeta?: AgentMeta | null;
   },
 ): Promise<Message> {
-  return wrap(window.electronAPI.localDb.messages.create(sessionId, body));
+  invalidateLocalSessionReadFlight(sessionId);
+  try {
+    return await wrap(window.electronAPI.localDb.messages.create(sessionId, body));
+  } finally {
+    invalidateLocalSessionReadFlight(sessionId);
+  }
 }
 
 export async function updateContent(
@@ -84,13 +94,18 @@ export async function updateContent(
   clientId: string,
   content: unknown,
 ): Promise<Message> {
-  return wrap(
-    window.electronAPI.localDb.messages.updateContent(
-      sessionId,
-      clientId,
-      content,
-    ),
-  );
+  invalidateLocalSessionReadFlight(sessionId);
+  try {
+    return await wrap(
+      window.electronAPI.localDb.messages.updateContent(
+        sessionId,
+        clientId,
+        content,
+      ),
+    );
+  } finally {
+    invalidateLocalSessionReadFlight(sessionId);
+  }
 }
 
 /**
@@ -102,5 +117,10 @@ export async function dismissError(
   sessionId: string,
   clientId: string,
 ): Promise<Message> {
-  return wrap(window.electronAPI.localDb.messages.dismissError(sessionId, clientId));
+  invalidateLocalSessionReadFlight(sessionId);
+  try {
+    return await wrap(window.electronAPI.localDb.messages.dismissError(sessionId, clientId));
+  } finally {
+    invalidateLocalSessionReadFlight(sessionId);
+  }
 }

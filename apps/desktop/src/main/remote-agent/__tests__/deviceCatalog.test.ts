@@ -1,10 +1,22 @@
+import { remoteProviderDisableKey } from '@cindy/model-providers';
 /**
  * 运行 Agent 的另一台电脑的模型目录：经设备互联读取，只做最小校验。
  */
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2 } from '@cindy/device-link';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { parseDeviceProviderViews, readDeviceProviderViews } from '../controller/deviceCatalog';
+import {
+  readRemotePluginEngines,
+  readRemoteProviderRoute,
+  readRemoteVisibleProviders,
+} from '../controller/deviceCatalog.desktop.js';
+
+const disabled = vi.hoisted(() => ({ providers: {} as Record<string, boolean> }));
+vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({ disabledProviders: disabled.providers }) }));
+beforeEach(() => { disabled.providers = {}; });
+const deviceLink = vi.hoisted(() => ({ remoteBackgroundInvoke: vi.fn() }));
+vi.mock('../../device-link', () => deviceLink);
 
 const provider = (overrides: Record<string, unknown> = {}) => ({
   id: 'spark',
@@ -49,6 +61,45 @@ describe('parseDeviceProviderViews', () => {
 });
 
 describe('readDeviceProviderViews', () => {
+  // #11088: the recovery caller uses this existing production resolver. A null
+  // provider must select only a model route authorized by the target computer.
+  it('resolves an implicit Claude source from the target catalog and rejects an unknown route', async () => {
+    const model = 'claude-opus-5-5';
+    deviceLink.remoteBackgroundInvoke.mockResolvedValue({ ok: true, result: { providers: [
+      provider({ id: 'private-claude', remoteInvocationEnabled: false, models: { 'claude-code': [{ id: model }] } }),
+      provider({ id: 'target-account', remoteInvocationEnabled: true, auth: { method: 'oauth', native: 'claude' },
+        models: { 'claude-code': [{ id: model }] } }),
+    ] } });
+    await expect(readRemoteProviderRoute({ agentDeviceId: 'device-b', agentKind: 'claude-code', providerId: null, model }))
+      .resolves.toMatchObject({ provider: { id: 'target-account' } });
+    await expect(readRemoteProviderRoute({ agentDeviceId: 'device-b', agentKind: 'claude-code', providerId: null, model: 'missing' }))
+      .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+  });
+
+  // Unit, PR #11352 review: a listed BYOK model is usable even when its
+  // 200K catalog entry is a display fallback. The route must not enlarge a replay.
+  it.each([
+    { label: 'missing flag', contextWindowVerified: undefined, expected: null },
+    { label: 'inherited default', contextWindowVerified: false, expected: null },
+    { label: 'stale view', contextWindowVerified: true, stale: true, expected: null },
+    { label: 'shared group', contextWindowVerified: true, groupSize: 2, expected: null },
+    { label: 'confirmed destination', contextWindowVerified: true, expected: 200_000 },
+  ])('requires proof of the actual execution window ($label)', async ({ contextWindowVerified, stale, groupSize, expected }) => {
+    const model = 'spark/qwen';
+    deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({
+      ok: true, result: {
+        providers: [provider({
+          remoteInvocationEnabled: true, groupSize,
+          models: { pi: [{ id: model, contextWindow: 200_000, contextWindowVerified }] },
+        })],
+        ...(stale ? { providerContinuity: { stale: true, remainingMs: 1000 } } : {}),
+      },
+    });
+    const agentDeviceId = groupSize ? 'share:s1' : 'device-b';
+    await expect(readRemoteProviderRoute({ agentDeviceId, agentKind: 'pi', providerId: 'spark', model }))
+      .resolves.toMatchObject({ model: { contextWindow: 200_000 }, verifiedContextWindow: expected });
+  });
+
   it('asks the other computer for its provider list with the controller capabilities', async () => {
     const invoke = vi.fn(async () => ({ ok: true, result: { providers: [provider({ remoteInvocationEnabled: true })] } }));
     expect((await readDeviceProviderViews(invoke, 'device-b')).map((view) => view.id)).toEqual(['spark']);
@@ -70,4 +121,83 @@ describe('readDeviceProviderViews', () => {
     const invoke = vi.fn(async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } }));
     await expect(readDeviceProviderViews(invoke, 'device-b')).rejects.toMatchObject({ message: 'offline', code: 'DEVICE_OFFLINE' });
   });
+
+  // provider-sharing.md §5.1 / provider-groups.md §6 (2026-11-02): a directly chosen shared group is judged by the
+  // group, so Worker and plugin catalogs built on this read keep it. A guest's own group keeps the member's raw state
+  // because a group-assigned task runs on that computer directly and would fail on its signed-out copy.
+  it.each([
+    ['share:s1', {}, true],
+    ['share:s1', { groupMember: true }, false],
+    ['device-b', {}, false],
+  ] as const)('reads a signed-out group on %s %o (connected=%s)', async (deviceId, options, connected) => {
+    const invoke = vi.fn(async () => ({ ok: true, result: { providers: [
+      provider({ remoteInvocationEnabled: true, connected: false, groupSize: 3 }),
+    ] } }));
+    const [view] = await readDeviceProviderViews(invoke, deviceId, options);
+    expect(view).toMatchObject({ id: 'spark', connected });
+  });
+
+  it.each([
+    ['share:s1', { groupSize: 3 }, true],
+    ['share:s1', {}, false],
+    ['device-b', { groupSize: 3 }, false],
+  ] as const)('checks a signed-out route on %s %o (accepted=%s)', async (agentDeviceId, extra, accepted) => {
+    deviceLink.remoteBackgroundInvoke.mockResolvedValueOnce({ ok: true, result: { providers: [
+      provider({ remoteInvocationEnabled: true, connected: false, ...extra }),
+    ] } });
+    const route = readRemoteProviderRoute({ agentDeviceId, agentKind: 'pi', providerId: 'spark', model: 'spark/qwen' });
+    if (accepted) await expect(route).resolves.toMatchObject({ provider: { id: 'spark' }, model: { id: 'spark/qwen' } });
+    else await expect(route).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+  });
 });
+
+it('applies receiving-client stop to only that device and provider, retaining the original catalog', async () => {
+  disabled.providers[remoteProviderDisableKey('device-b', 'spark')] = true;
+  const offered = provider({ remoteInvocationEnabled: true });
+  const invoke = vi.fn(async () => ({ ok: true, result: { providers: [offered] } }));
+  expect((await readDeviceProviderViews(invoke, 'device-b'))[0].suspended).toBe(true);
+  expect((await readDeviceProviderViews(invoke, 'device-c'))[0].suspended).not.toBe(true);
+  expect(offered).not.toHaveProperty('suspended');
+  delete disabled.providers[remoteProviderDisableKey('device-b', 'spark')];
+  expect((await readDeviceProviderViews(invoke, 'device-b'))[0].suspended).not.toBe(true);
+});
+it('rejects an explicitly selected stopped remote route instead of falling back', async () => {
+  disabled.providers[remoteProviderDisableKey('device-b', 'spark')] = true;
+  deviceLink.remoteBackgroundInvoke.mockResolvedValue({ ok: true, result: { providers: [provider({ remoteInvocationEnabled: true })] } });
+  await expect(readRemoteProviderRoute({ agentDeviceId: 'device-b', agentKind: 'pi', providerId: 'spark', model: 'spark/qwen' })).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+});
+
+// 依据：PR #14634 第五轮复审 P2 回归（插件在等待远程设备/建链期间被停用时，内置与 ACP 目录请求不得发出）。
+// 覆盖缺口：此前 readRemoteVisibleProviders 与 readRemotePluginEngines 未将 preSend 传到 remoteBackgroundInvoke 发送边界。
+// 最小失败输入（unit）：可控等待期间撤销插件授权，再放行等待，断言 preSend 拦截且远端发包数为 0。
+it.each(['builtin', 'acp'] as const)(
+  'forwards preSend to remoteBackgroundInvoke and aborts %s catalog read before sending when revoked mid-wait',
+  async (kind) => {
+    let authorized = true;
+    const preSend = () => {
+      if (!authorized) throw new Error('PLUGIN_REVOKED');
+    };
+    const waitLinkReady = Promise.withResolvers<void>();
+    const wireSend = vi.fn();
+
+    deviceLink.remoteBackgroundInvoke.mockImplementationOnce(
+      async (_deviceId: string, _channel: string, _args: unknown[], options?: { preSend?: () => void }) => {
+        options?.preSend?.();
+        await waitLinkReady.promise;
+        options?.preSend?.();
+        wireSend();
+        return { ok: true, result: kind === 'builtin' ? { providers: [] } : { engines: [] } };
+      },
+    );
+
+    const pending = kind === 'builtin'
+      ? readRemoteVisibleProviders('device-b', { live: true, preSend })
+      : readRemotePluginEngines('device-b', { live: true, preSend });
+
+    authorized = false;
+    waitLinkReady.resolve();
+
+    await expect(pending).rejects.toThrow('PLUGIN_REVOKED');
+    expect(wireSend).not.toHaveBeenCalled();
+  },
+);

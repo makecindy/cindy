@@ -128,6 +128,60 @@ describe('advisory lock cancellation', () => {
 });
 
 describe('接管陈旧锁', () => {
+  // #9247: releasing the previous gate directory can race the next owner's
+  // publication. Both public lock tiers must absorb that transient ENOENT and
+  // remove their canonical owner record before returning.
+  it.each([
+    ['advisory', 'directory', withAdvisoryCrossProcessLock],
+    ['advisory', 'record', withAdvisoryCrossProcessLock],
+    ['strict', 'directory', withCrossProcessLock],
+    ['strict', 'record', withCrossProcessLock],
+  ] as const)('retries a transient reclaim %s %s failure', async (_tier, phase, withLock) => {
+    const lock = path.join(dir, 'lock');
+    const gateDir = `${lock}.reclaim.d`;
+    const originalMkdir = fsp.mkdir;
+    const originalOpen = fsp.open;
+    let gatePublicationAttempts = 0;
+    const mkdirSpy = vi.spyOn(fsp, 'mkdir').mockImplementation((async (
+      target: unknown,
+      options?: unknown,
+    ) => {
+      if (phase === 'directory' && target === gateDir) {
+        gatePublicationAttempts += 1;
+        if (gatePublicationAttempts === 1) {
+          throw Object.assign(new Error('reclaim directory disappeared'), { code: 'ENOENT' });
+        }
+      }
+      return (originalMkdir as (...args: unknown[]) => Promise<unknown>)(target, options);
+    }) as typeof fsp.mkdir);
+    const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+      const target = args[0];
+      if (
+        phase === 'record'
+        && typeof target === 'string'
+        && path.dirname(target) === gateDir
+        && args[1] === 'wx'
+      ) {
+        gatePublicationAttempts += 1;
+        if (gatePublicationAttempts === 1) {
+          throw Object.assign(new Error('reclaim directory disappeared'), { code: 'ENOENT' });
+        }
+      }
+      return originalOpen(...args);
+    }) as typeof fsp.open);
+
+    try {
+      await expect(
+        withLock(lock, { label: 'transient-reclaim-dir' }, async (status) => status),
+      ).resolves.toEqual({ held: true });
+      expect(gatePublicationAttempts).toBe(2);
+      expect(fs.existsSync(lock)).toBe(false);
+    } finally {
+      mkdirSpy.mockRestore();
+      openSpy.mockRestore();
+    }
+  });
+
   it('删得掉 → 接管成功,task 拿到 held=true', async () => {
     const lock = path.join(dir, 'lock');
     await writeStaleLock(lock);
@@ -1024,6 +1078,73 @@ describe('接管陈旧锁', () => {
     }
   });
 
+  // #5918: a temporary read failure must not strand this live process's own
+  // held record. Existing release-failure tests only cover write/rename errors.
+  // Exercise the public strict entry with real files and EACCES at the read
+  // boundary; recovery must still reject an unverifiable or successor record.
+  it.each(['publication', 'release'] as const)(
+    'recovers its own strict lock after a temporary %s read failure',
+    async (phase) => {
+      const lock = path.join(dir, 'lock');
+      const originalOpen = fsp.open;
+      let unreadable = phase === 'publication';
+      const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+        if (args[0] === lock && typeof args[1] === 'number' && unreadable) {
+          throw Object.assign(new Error('temporary read denied'), { code: 'EACCES' });
+        }
+        return originalOpen(...args);
+      }) as typeof fsp.open);
+      try {
+        const first = await withCrossProcessLock(lock, { label: 'read-recovery', waitMs: 0 }, async (status) => {
+          unreadable = true;
+          return status;
+        });
+        expect(first).toEqual(phase === 'publication' ? { held: false, reason: 'busy' } : { held: true });
+        expect(JSON.parse(await fsp.readFile(lock, 'utf8')).state).toBe('held');
+        unreadable = false;
+
+        await expect(withCrossProcessLock(lock, { label: 'read-recovery', waitMs: 0 }, async (status) => status))
+          .resolves.toEqual({ held: true });
+        expect(fs.existsSync(lock)).toBe(false);
+      } finally {
+        openSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each(['successor', 'malformed'] as const)(
+    'preserves a %s record when retrying an unreadable release',
+    async (replacement) => {
+      const lock = path.join(dir, 'lock');
+      const originalOpen = fsp.open;
+      let unreadable = false;
+      const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+        if (args[0] === lock && typeof args[1] === 'number' && unreadable) {
+          throw Object.assign(new Error('temporary read denied'), { code: 'EACCES' });
+        }
+        return originalOpen(...args);
+      }) as typeof fsp.open);
+      try {
+        await withCrossProcessLock(lock, { label: 'read-recovery', waitMs: 0 }, async (status) => {
+          expect(status).toEqual({ held: true });
+          unreadable = true;
+        });
+        const record = JSON.parse(await fsp.readFile(lock, 'utf8'));
+        const bytes = replacement === 'malformed'
+          ? '{'
+          : JSON.stringify({ ...record, nonce: '00000000-0000-4000-8000-000000000002' });
+        await fsp.writeFile(lock, bytes);
+        unreadable = false;
+
+        await expect(withCrossProcessLock(lock, { label: 'read-recovery', waitMs: 0 }, async (status) => status))
+          .resolves.toEqual({ held: false, reason: 'busy' });
+        expect(await fsp.readFile(lock, 'utf8')).toBe(bytes);
+      } finally {
+        openSpy.mockRestore();
+      }
+    },
+  );
+
   it('keeps strict acquisition available when current-process identity commands fail', async () => {
     const identity = await __testing.readProcessIdentity(
       process.pid,
@@ -1101,6 +1222,430 @@ describe('接管陈旧锁', () => {
     } finally {
       rmdirSpy.mockRestore();
       rmSpy.mockRestore();
+    }
+  });
+});
+
+describe('beforeAttempt admission guard during reclaim gate acquisition', () => {
+  it.each([
+    ['advisory', withAdvisoryCrossProcessLock, writeStaleLock],
+    ['strict', withCrossProcessLock, writeStaleStrictLock],
+  ] as const)('%s: removes the empty reclaim directory when admission changes during mkdir', async (_tier, withLock, seedStaleLock) => {
+    const lock = path.join(dir, 'reclaim-admission-lock');
+    const gateDirectory = `${lock}.reclaim.d`;
+    await seedStaleLock(lock);
+    const original = fs.readFileSync(lock, 'utf8');
+    let held = false;
+    const admissionError = new Error('profile held');
+    const mkdir = fsp.mkdir;
+    const mkdirSpy = vi.spyOn(fsp, 'mkdir').mockImplementation((async (...args: Parameters<typeof fsp.mkdir>) => {
+      const result = await mkdir(...args);
+      if (args[0] === gateDirectory) held = true;
+      return result;
+    }) as typeof fsp.mkdir);
+    const operation = vi.fn(async () => undefined);
+    try {
+      await expect(withLock(lock, {
+        label: 'reclaim-admission', waitMs: 500,
+        beforeAttempt: () => { if (held) throw admissionError; },
+      }, operation)).rejects.toBe(admissionError);
+      expect(operation).not.toHaveBeenCalled();
+      expect(fs.readFileSync(lock, 'utf8')).toBe(original);
+      expect(fs.existsSync(gateDirectory)).toBe(false);
+    } finally {
+      mkdirSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['advisory', withAdvisoryCrossProcessLock, writeStaleLock],
+    ['strict', withCrossProcessLock, writeStaleStrictLock],
+  ] as const)(
+    '%s: aborts with zero post-held mkdir/open/rename/link writes when held flips during legacyReclaimInProgress inside acquire gate',
+    async (_tier, withLock, seedStaleLock) => {
+      const lock = path.join(dir, 'guarded-lock');
+      const legacyGate = `${lock}.reclaim`;
+      await seedStaleLock(lock);
+      const beforeStat = fs.statSync(lock, { bigint: true });
+      const beforeContent = fs.readFileSync(lock, 'utf8');
+
+      let held = false;
+      let legacyStatCount = 0;
+      const postHeldOps = { mkdir: 0, openWrite: 0, rename: 0, link: 0 };
+
+      const originalStat = fsp.stat;
+      const originalMkdir = fsp.mkdir;
+      const originalOpen = fsp.open;
+      const originalRename = fsp.rename;
+      const originalLink = fsp.link;
+
+      const statSpy = vi.spyOn(fsp, 'stat').mockImplementation((async (
+        target: Parameters<typeof fsp.stat>[0],
+        options?: Parameters<typeof fsp.stat>[1],
+      ) => {
+        if (target === legacyGate) {
+          legacyStatCount += 1;
+          // 1st stat is top-of-loop reclaimInProgress; 2nd stat is inside
+          // acquireAdvisoryReclaimGate / acquireReclaimGate's legacyReclaimInProgress.
+          if (legacyStatCount === 2) {
+            held = true;
+          }
+        }
+        return (originalStat as (...args: unknown[]) => Promise<unknown>)(target, options);
+      }) as typeof fsp.stat);
+      const mkdirSpy = vi.spyOn(fsp, 'mkdir').mockImplementation((async (
+        target: Parameters<typeof fsp.mkdir>[0],
+        options?: Parameters<typeof fsp.mkdir>[1],
+      ) => {
+        if (held) postHeldOps.mkdir += 1;
+        return (originalMkdir as (...args: unknown[]) => Promise<unknown>)(target, options);
+      }) as typeof fsp.mkdir);
+      const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+        if (held && typeof args[1] === 'string' && (args[1].includes('w') || args[1].includes('a'))) {
+          postHeldOps.openWrite += 1;
+        }
+        return originalOpen(...args);
+      }) as typeof fsp.open);
+      const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation((async (...args: Parameters<typeof fsp.rename>) => {
+        if (held) postHeldOps.rename += 1;
+        return originalRename(...args);
+      }) as typeof fsp.rename);
+      const linkSpy = vi.spyOn(fsp, 'link').mockImplementation((async (...args: Parameters<typeof fsp.link>) => {
+        if (held) postHeldOps.link += 1;
+        return originalLink(...args);
+      }) as typeof fsp.link);
+
+      const task = vi.fn(async () => 'should-not-run');
+      try {
+        await expect(
+          withLock(
+            lock,
+            {
+              label: 'guard-mid-acquire-gate',
+              waitMs: 500,
+              beforeAttempt: () => {
+                if (held) {
+                  throw Object.assign(new Error('[PRECONDITION_FAILED] profile held'), {
+                    code: 'PRECONDITION_FAILED',
+                  });
+                }
+              },
+            },
+            task,
+          ),
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+        expect(task).not.toHaveBeenCalled();
+        expect(held).toBe(true);
+        expect(legacyStatCount).toBe(2);
+        expect(postHeldOps).toEqual({ mkdir: 0, openWrite: 0, rename: 0, link: 0 });
+        expect(fs.statSync(lock, { bigint: true }).ino).toBe(beforeStat.ino);
+        expect(fs.readFileSync(lock, 'utf8')).toBe(beforeContent);
+        expect(fs.readdirSync(dir)).toEqual(['guarded-lock']);
+      } finally {
+        statSpy.mockRestore();
+        mkdirSpy.mockRestore();
+        openSpy.mockRestore();
+        renameSpy.mockRestore();
+        linkSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ['advisory', withAdvisoryCrossProcessLock, writeStaleLock],
+    ['strict', withCrossProcessLock, writeStaleStrictLock],
+  ] as const)(
+    '%s: when held flips after gate acquisition and second stale-lock inspection, skips rename and releases own gate cleanly',
+    async (_tier, withLock, seedStaleLock) => {
+      const lock = path.join(dir, 'guarded-quarantine-lock');
+      const gateDir = `${lock}.reclaim.d`;
+      await seedStaleLock(lock);
+      const beforeStat = fs.statSync(lock, { bigint: true });
+      const beforeContent = fs.readFileSync(lock, 'utf8');
+
+      let held = false;
+      let checksWithOwnGate = 0;
+      let postHeldRenames = 0;
+
+      const originalRename = fsp.rename;
+      const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation((async (...args: Parameters<typeof fsp.rename>) => {
+        if (held) postHeldRenames += 1;
+        return originalRename(...args);
+      }) as typeof fsp.rename);
+
+      const task = vi.fn(async () => 'should-not-run');
+      try {
+        await expect(
+          withLock(
+            lock,
+            {
+              label: 'guard-after-second-inspect',
+              waitMs: 500,
+              beforeAttempt: () => {
+                if (
+                  fs.existsSync(gateDir)
+                  && fs.readdirSync(gateDir).some((entry) => entry.startsWith('gate-') && entry.endsWith('.json'))
+                ) {
+                  checksWithOwnGate += 1;
+                  // 1: after findActiveReclaimGate winner check
+                  // 2: before second stale-lock inspection inside quarantine
+                  // 3: right after second stale-lock inspection, before fsp.rename
+                  if (checksWithOwnGate >= 3) {
+                    held = true;
+                  }
+                }
+                if (held) {
+                  throw Object.assign(new Error('[PRECONDITION_FAILED] profile held'), {
+                    code: 'PRECONDITION_FAILED',
+                  });
+                }
+              },
+            },
+            task,
+          ),
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+        expect(task).not.toHaveBeenCalled();
+        expect(checksWithOwnGate).toBe(3);
+        expect(postHeldRenames).toBe(0);
+        expect(fs.statSync(lock, { bigint: true }).ino).toBe(beforeStat.ino);
+        expect(fs.readFileSync(lock, 'utf8')).toBe(beforeContent);
+        expect(fs.readdirSync(dir)).toEqual(['guarded-quarantine-lock']);
+      } finally {
+        renameSpy.mockRestore();
+      }
+    },
+  );
+
+  it('advisory gate & canonical publish: blocks handle.writeFile when held flips before open(wx) resolves', async () => {
+    // 1) Reclaim gate path (acquireAdvisoryReclaimGate)
+    const staleLock = path.join(dir, 'advisory-open-gate-lock');
+    const gateDir = `${staleLock}.reclaim.d`;
+    await writeStaleLock(staleLock);
+    const beforeStat = fs.statSync(staleLock, { bigint: true });
+    const beforeContent = fs.readFileSync(staleLock, 'utf8');
+
+    let held = false;
+    let postHeldWriteFiles = 0;
+    let postHeldRenames = 0;
+    const originalOpen = fsp.open;
+    const originalRename = fsp.rename;
+    const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+      const handle = await originalOpen(...args);
+      const target = args[0];
+      if (typeof target === 'string' && path.dirname(target) === gateDir && args[1] === 'wx') {
+        held = true;
+        const originalWriteFile = handle.writeFile.bind(handle);
+        handle.writeFile = (async (...wArgs: Parameters<typeof handle.writeFile>) => {
+          if (held) postHeldWriteFiles += 1;
+          return originalWriteFile(...wArgs);
+        }) as typeof handle.writeFile;
+      }
+      return handle;
+    }) as typeof fsp.open);
+    const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation((async (...args: Parameters<typeof fsp.rename>) => {
+      if (held) postHeldRenames += 1;
+      return originalRename(...args);
+    }) as typeof fsp.rename);
+
+    const task = vi.fn(async () => 'should-not-run');
+    try {
+      await expect(
+        withAdvisoryCrossProcessLock(
+          staleLock,
+          {
+            label: 'advisory-gate-open-held',
+            waitMs: 500,
+            beforeAttempt: () => {
+              if (held) {
+                throw Object.assign(new Error('[PRECONDITION_FAILED] held during open'), {
+                  code: 'PRECONDITION_FAILED',
+                });
+              }
+            },
+          },
+          task,
+        ),
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      expect(task).not.toHaveBeenCalled();
+      expect(held).toBe(true);
+      expect(postHeldWriteFiles).toBe(0);
+      expect(postHeldRenames).toBe(0);
+      expect(fs.statSync(staleLock, { bigint: true }).ino).toBe(beforeStat.ino);
+      expect(fs.readFileSync(staleLock, 'utf8')).toBe(beforeContent);
+      expect(fs.readdirSync(dir)).toEqual(['advisory-open-gate-lock']);
+    } finally {
+      openSpy.mockRestore();
+      renameSpy.mockRestore();
+    }
+
+    // 2) Canonical advisory publish path (publishAdvisoryLock)
+    const freshLock = path.join(dir, 'advisory-canonical-open-lock');
+    held = false;
+    postHeldWriteFiles = 0;
+    const openSpy2 = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+      const handle = await originalOpen(...args);
+      if (args[0] === freshLock && args[1] === 'wx') {
+        held = true;
+        const originalWriteFile = handle.writeFile.bind(handle);
+        handle.writeFile = (async (...wArgs: Parameters<typeof handle.writeFile>) => {
+          if (held) postHeldWriteFiles += 1;
+          return originalWriteFile(...wArgs);
+        }) as typeof handle.writeFile;
+      }
+      return handle;
+    }) as typeof fsp.open);
+
+    try {
+      await expect(
+        withAdvisoryCrossProcessLock(
+          freshLock,
+          {
+            label: 'advisory-canonical-open-held',
+            waitMs: 500,
+            beforeAttempt: () => {
+              if (held) {
+                throw Object.assign(new Error('[PRECONDITION_FAILED] held during canonical open'), {
+                  code: 'PRECONDITION_FAILED',
+                });
+              }
+            },
+          },
+          task,
+        ),
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      expect(task).not.toHaveBeenCalled();
+      expect(held).toBe(true);
+      expect(postHeldWriteFiles).toBe(0);
+      expect(fs.existsSync(freshLock)).toBe(false);
+    } finally {
+      openSpy2.mockRestore();
+    }
+  });
+
+  it('strict gate & canonical publishLockRecord: blocks link when held flips before candidate sync resolves and propagates refusal verbatim', async () => {
+    // 1) Reclaim gate path (acquireReclaimGate -> publishLockRecord)
+    const staleLock = path.join(dir, 'strict-sync-gate-lock');
+    const gateDir = `${staleLock}.reclaim.d`;
+    await writeStaleStrictLock(staleLock);
+    const beforeStat = fs.statSync(staleLock, { bigint: true });
+    const beforeContent = fs.readFileSync(staleLock, 'utf8');
+
+    let held = false;
+    let postHeldLinks = 0;
+    let postHeldRenames = 0;
+    const originalOpen = fsp.open;
+    const originalLink = fsp.link;
+    const originalRename = fsp.rename;
+
+    const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+      const handle = await originalOpen(...args);
+      const target = args[0];
+      if (typeof target === 'string' && path.dirname(target) === gateDir && args[1] === 'wx') {
+        const originalSync = handle.sync.bind(handle);
+        handle.sync = (async () => {
+          await originalSync();
+          held = true;
+        }) as typeof handle.sync;
+      }
+      return handle;
+    }) as typeof fsp.open);
+    const linkSpy = vi.spyOn(fsp, 'link').mockImplementation((async (...args: Parameters<typeof fsp.link>) => {
+      if (held) postHeldLinks += 1;
+      return originalLink(...args);
+    }) as typeof fsp.link);
+    const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation((async (...args: Parameters<typeof fsp.rename>) => {
+      if (held) postHeldRenames += 1;
+      return originalRename(...args);
+    }) as typeof fsp.rename);
+
+    const task = vi.fn(async () => 'should-not-run');
+    try {
+      await expect(
+        withCrossProcessLock(
+          staleLock,
+          {
+            label: 'strict-gate-sync-held',
+            waitMs: 500,
+            beforeAttempt: () => {
+              if (held) {
+                throw Object.assign(new Error('[PRECONDITION_FAILED] held during gate sync'), {
+                  code: 'PRECONDITION_FAILED',
+                });
+              }
+            },
+          },
+          task,
+        ),
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      expect(task).not.toHaveBeenCalled();
+      expect(held).toBe(true);
+      expect(postHeldLinks).toBe(0);
+      expect(postHeldRenames).toBe(0);
+      expect(fs.statSync(staleLock, { bigint: true }).ino).toBe(beforeStat.ino);
+      expect(fs.readFileSync(staleLock, 'utf8')).toBe(beforeContent);
+      expect(fs.readdirSync(dir)).toEqual(['strict-sync-gate-lock']);
+    } finally {
+      openSpy.mockRestore();
+      linkSpy.mockRestore();
+      renameSpy.mockRestore();
+    }
+
+    // 2) Canonical strict publish path (withSecurityBoundaryLock -> publishLockRecord)
+    const freshLock = path.join(dir, 'strict-canonical-sync-lock');
+    held = false;
+    postHeldLinks = 0;
+    const openSpy2 = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+      const handle = await originalOpen(...args);
+      const target = args[0];
+      if (
+        typeof target === 'string'
+        && target.startsWith(`${freshLock}.candidate-`)
+        && args[1] === 'wx'
+      ) {
+        const originalSync = handle.sync.bind(handle);
+        handle.sync = (async () => {
+          await originalSync();
+          held = true;
+        }) as typeof handle.sync;
+      }
+      return handle;
+    }) as typeof fsp.open);
+    const linkSpy2 = vi.spyOn(fsp, 'link').mockImplementation((async (...args: Parameters<typeof fsp.link>) => {
+      if (held) postHeldLinks += 1;
+      return originalLink(...args);
+    }) as typeof fsp.link);
+
+    try {
+      await expect(
+        withCrossProcessLock(
+          freshLock,
+          {
+            label: 'strict-canonical-sync-held',
+            waitMs: 500,
+            beforeAttempt: () => {
+              if (held) {
+                throw Object.assign(new Error('[PRECONDITION_FAILED] held during canonical sync'), {
+                  code: 'PRECONDITION_FAILED',
+                });
+              }
+            },
+          },
+          task,
+        ),
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      expect(task).not.toHaveBeenCalled();
+      expect(held).toBe(true);
+      expect(postHeldLinks).toBe(0);
+      expect(fs.readdirSync(dir)).toEqual(['strict-sync-gate-lock']);
+    } finally {
+      openSpy2.mockRestore();
+      linkSpy2.mockRestore();
     }
   });
 });

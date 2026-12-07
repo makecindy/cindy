@@ -15,7 +15,7 @@
  * 性能纪律 (plan 强制要求):
  *  - 全部异步 IO (transport 内部本来就 async)
  *  - readline 增量按行喂, 不 buffer 整个 stdout (在 transport 实现里)
- *  - JSON.parse 单行有 maxMessageSize 守卫, 超限 close session
+ *  - JSON.parse 单行有 maxLineBytes 守卫, 超限只处置这一条消息 (见 handleOversizedLine)
  *  - 主线程不被任何同步操作卡 — handler 全是 async fn
  */
 
@@ -31,15 +31,193 @@ import {
   type JsonRpcErrorObject,
   type JsonRpcId,
 } from './protocol.js';
+import { isCodexResponseTimingLine, parseCodexResponseTiming, type CodexResponseTiming } from './response-timing.js';
+import { normalizeRustTracingLine, parseRustTracingEvent, readRustTracingField, type RustTracingEvent } from './rust-tracing.js';
 import type { Transport } from './transport.js';
 
 /**
- * 单条 NDJSON line 的最大字节数 (UTF-16 字符近似)。
- * Codex 单 notification 正常 < 1MB; 设 16MB 给极端 reasoning text 留余量,
- * 超限直接 close session — 避免主线程在 JSON.parse 上卡几百 ms。
+ * 单条 NDJSON line 的上限, 按 JS 字符串长度 (UTF-16 code unit) 计, 不是字节。
+ * Codex 单 notification 正常 < 1MB; 设 16Mi 给极端 reasoning text 留余量。超限的行不做
+ * JSON.parse (避免主线程卡几百 ms), 只读开头的信封决定怎么处置这一条, 见 handleOversizedLine。
  */
 const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
+/** 识别超限行信封时, 行首和行尾各最多读这么多字符; diff / 文件内容这类大字段不在读取范围内。 */
+const OVERSIZED_ENVELOPE_PEEK_CHARS = 4_096;
 const MAX_STDERR_LOG_CHARS = 2_000;
+
+/** 响应超过单行上限被丢弃: 只有对应的这一个请求失败, 连接继续可用。 */
+export class AppServerMessageTooLargeError extends Error {
+  constructor(
+    public readonly method: string,
+    public readonly length: number,
+    public readonly limit: number,
+  ) {
+    super(`codex app-server ${method} response exceeds maxLineBytes (${length} > ${limit})`);
+    this.name = 'AppServerMessageTooLargeError';
+  }
+}
+
+/**
+ * 超限通知的信封, 正文已丢弃。字段从行首或行尾读取, 读不到时为空: turn/diff/updated 的
+ * threadId / turnId 排在 diff 之前, item/* 的排在 item 之后; itemId / itemType 是 item 里
+ * 排在大字段之前的标量。turn/completed 的 turnId 取 turn.id, turn 是 turn 在大字段 (items)
+ * 之后的成员 (status / error / 时间戳)。
+ */
+export interface OversizedNotification {
+  method: string;
+  threadId?: string;
+  turnId?: string;
+  itemId?: string;
+  itemType?: string;
+  itemStatus?: string;
+  turn?: Record<string, unknown>;
+  /** 原始行长度 (UTF-16 code unit)。 */
+  length: number;
+}
+
+interface OversizedEnvelope extends Partial<Omit<OversizedNotification, 'length'>> {
+  id?: JsonRpcId;
+}
+
+/** 信封读取只进入 message → params → params.item / params.turn 这几层。 */
+type EnvelopeScope = 'message' | 'params' | 'item' | 'turn';
+
+const ENVELOPE_MEMBER_RE = /\s*"((?:[^"\\]|\\.)*)"\s*:\s*/y;
+const ENVELOPE_SCALAR_RE = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+const ENVELOPE_SEPARATOR_RE = /\s*([,}])/y;
+
+function recordEnvelopeMember(
+  envelope: OversizedEnvelope,
+  scope: EnvelopeScope,
+  key: string,
+  raw: string,
+): void {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (scope === 'message') {
+    if (key === 'id' && (typeof value === 'number' || typeof value === 'string')) envelope.id = value;
+    else if (key === 'method' && typeof value === 'string') envelope.method = value;
+    return;
+  }
+  if (typeof value !== 'string') return;
+  if (scope === 'params') {
+    if (key === 'threadId') envelope.threadId ??= value;
+    else if (key === 'turnId') envelope.turnId ??= value;
+  } else if (scope === 'turn') {
+    if (key === 'id') envelope.turnId ??= value;
+  } else if (key === 'id') {
+    envelope.itemId = value;
+  } else if (key === 'type') {
+    envelope.itemType = value;
+  } else if (key === 'status') {
+    envelope.itemStatus = value;
+  }
+}
+
+/**
+ * 从 `{` 起顺序读标量成员; 遇到路径之外的对象、数组, 或读不完的长字符串 (大字段) 就停。
+ */
+function readEnvelopeMembers(text: string, envelope: OversizedEnvelope): void {
+  let pos = text.search(/\S/);
+  if (pos < 0 || text[pos] !== '{') return;
+  pos += 1;
+  const scopes: EnvelopeScope[] = ['message'];
+  for (;;) {
+    const current = scopes[scopes.length - 1]!;
+    ENVELOPE_MEMBER_RE.lastIndex = pos;
+    const member = ENVELOPE_MEMBER_RE.exec(text);
+    if (!member) return;
+    pos = ENVELOPE_MEMBER_RE.lastIndex;
+    const key = member[1]!;
+    const nested = current === 'message' && key === 'params'
+      ? 'params'
+      : current === 'params' && (key === 'item' || key === 'turn')
+        ? key
+        : null;
+    if (nested && text[pos] === '{') {
+      scopes.push(nested);
+      if (nested === 'turn') envelope.turn ??= {};
+      pos += 1;
+      continue;
+    }
+    ENVELOPE_SCALAR_RE.lastIndex = pos;
+    const scalar = ENVELOPE_SCALAR_RE.exec(text);
+    if (!scalar) return;
+    // 标量后面必须紧跟分隔符, 防止把截在读取边界上的半个数字当成完整值。
+    ENVELOPE_SEPARATOR_RE.lastIndex = ENVELOPE_SCALAR_RE.lastIndex;
+    let separator = ENVELOPE_SEPARATOR_RE.exec(text);
+    if (!separator) return;
+    pos = ENVELOPE_SEPARATOR_RE.lastIndex;
+    recordEnvelopeMember(envelope, current, key, scalar[0]);
+    // `}` 关闭当前对象, 回到外层继续读; 外层同样必须紧跟分隔符。
+    while (separator[1] === '}') {
+      scopes.pop();
+      if (scopes.length === 0) return;
+      ENVELOPE_SEPARATOR_RE.lastIndex = pos;
+      separator = ENVELOPE_SEPARATOR_RE.exec(text);
+      if (!separator) return;
+      pos = ENVELOPE_SEPARATOR_RE.lastIndex;
+    }
+  }
+}
+
+/**
+ * 从行尾读出某一层对象收尾处的成员 (可以含 turn.error 这样的嵌套对象), 不碰前面的大字段。
+ * `closers` 是这一层连同外层要关闭的右括号总数: params 为 2, params.turn 为 3。取能解析成
+ * JSON 的最长成员序列: 起点落在大字段内部或更深的嵌套里时, 剩余部分括号不配平, 解析不了。
+ */
+function readTrailingMembers(line: string, closers: number): Record<string, unknown> | null {
+  const tail = line.slice(-OVERSIZED_ENVELOPE_PEEK_CHARS);
+  const closing = new RegExp(String.raw`(?:\s*\}){${closers}}\s*$`).exec(tail);
+  if (!closing) return null;
+  const body = tail.slice(0, closing.index);
+  for (let pos = body.indexOf(',"'); pos !== -1; pos = body.indexOf(',"', pos + 1)) {
+    try {
+      const members: unknown = JSON.parse(`{${body.slice(pos + 1)}}`);
+      if (members && typeof members === 'object') return members as Record<string, unknown>;
+    } catch {
+      // 起点不在这一层的成员边界上, 换下一个。
+    }
+  }
+  return null;
+}
+
+/**
+ * 只读超限行两端, 不碰中间的大字段。app-server 由 serde 按结构体声明顺序输出:
+ *  - id / method 在最前;
+ *  - turn/diff/updated 的 threadId / turnId 在 diff 之前, 从行首读到;
+ *  - item/* 的 threadId / turnId 在 item 之后, 从行尾读到, item 自身的 type / id 在大字段之前;
+ *  - turn/completed 的 turn.id 在 items 之前, status / error 等在 items 之后, 分别从两端读到。
+ * 两端都读不到的字段留空, 由调用方按「认不出」保守处理。
+ */
+function peekOversizedEnvelope(line: string): OversizedEnvelope {
+  const envelope: OversizedEnvelope = {};
+  readEnvelopeMembers(line.slice(0, OVERSIZED_ENVELOPE_PEEK_CHARS), envelope);
+  if (envelope.turn) {
+    Object.assign(envelope.turn, readTrailingMembers(line, 3));
+  } else if (envelope.threadId === undefined || envelope.turnId === undefined) {
+    const params = readTrailingMembers(line, 2);
+    if (typeof params?.threadId === 'string') envelope.threadId ??= params.threadId;
+    if (typeof params?.turnId === 'string') envelope.turnId ??= params.turnId;
+  }
+  return envelope;
+}
+
+/** A correlated native error response, distinct from an unconfirmed transport failure. */
+export class AppServerResponseError extends Error {
+  readonly code: number;
+  readonly data: unknown;
+
+  constructor(method: string, error: JsonRpcErrorObject) {
+    super(`codex app-server ${method} error ${error.code}: ${error.message}`);
+    this.code = error.code;
+    this.data = error.data;
+  }
+}
 
 export class AppServerRequestTimeoutError extends Error {
   constructor(
@@ -61,6 +239,8 @@ export class AppServerRequestTimeoutError extends Error {
 export interface RequestProgressDeadline {
   /** 最近一次有进展的时间(Date.now 毫秒)；没有记录时为 null。 */
   lastProgressAt(): number | null;
+  /** Only a freshly renewed local user prompt can extend the absolute cap. */
+  lastApprovalAt?(): number | undefined;
   idleMs: number;
   maxMs: number;
   /** 超时时附在错误消息里的诊断。 */
@@ -72,18 +252,109 @@ export interface RequestProgressDeadline {
  * transport may already have handed bytes to the OS / websocket buffer.
  */
 const MAX_WRITE_FAILURE_TOMBSTONES = 128;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC 是 ANSI escape 序列的协议字节。
-const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
-
 function normalizeStderrLine(line: string): string {
   if (line.length <= MAX_STDERR_LOG_CHARS) return line;
   const omitted = line.length - MAX_STDERR_LOG_CHARS;
   return `${line.slice(0, MAX_STDERR_LOG_CHARS)}... [truncated ${omitted} chars]`;
 }
 
-function classifyStderrLine(line: string): 'debug' | 'warn' | 'error' {
-  const plain = line.replace(ANSI_ESCAPE_RE, '').trim();
+const NORMALIZE_ORPHAN_OUTPUT_RE =
+  /^Orphan (?:function call|custom tool call|tool search) output for call id:\s*\S+/;
+
+const DELETE_FAILURE_RE = /^fail to delete session(?::\s*|$)/i;
+const ALREADY_CLOSED_SESSION_RE =
+  /^(?:(?:unexpected server response:\s*)?(?:DELETE returned\s+)?(?:HTTP\s+)?404(?::?\s+(?:Not Found|Unknown session|Session not found))?|Unknown session|Session not found)$/i;
+const CLOSED_CONNECTION_RE = /^(?:connection refused|channel closed|broken pipe|connection reset(?: by peer)?)(?: \(os error \d+\))?$/i;
+const SERVICE_CLOSE_RE = /^(?:fail to close sink|failed to close session)(?::\s*|$)/i;
+const CLOSED_SERVICE_RE = /^(?:channel closed|broken pipe)(?: \(os error \d+\))?$/i;
+
+/**
+ * Benign stderr warnings/errors emitted by codex-rs or rmcp:
+ * 1. `codex_core::context_manager::normalize` strips orphaned `*_output` items left by
+ *    history truncation/compaction/interruption before calling Responses API, re-logging
+ *    `WARN` on every subsequent request of that thread.
+ * 2. `rmcp` / `codex_rmcp_client` teardown messages, gated by Rust module target, client
+ *    closing state (`closing === true`), and expected outcomes:
+ *    - During active runs (`closing === false`), only `Server does not support delete session`,
+ *      `fail to delete session:` with an expected already-closed `404` / `Unknown session`
+ *      from `codexHttpBridge.closeSessionInstance`, and intentional `ClientClosed` / `Cancelled`
+ *      worker exits are downgraded. Mid-run `TransportClosed`, transport fatal closes, and
+ *      `fail to delete session` with `401`/`403`/`5xx`/timeouts stay `warn` / `error`.
+ *    - During client shutdown (`closing === true`), transport/sink/session close races on
+ *      `rmcp` / `codex_rmcp_client` are also downgraded, while `401`/`403`/`5xx` delete
+ *      failures, protocol/handshake/startup errors, join panics, and non-close I/O fatals
+ *      still surface as `warn` / `error`.
+ */
+function isBenignCodexStderrNoise(event: RustTracingEvent, closing: boolean): boolean {
+  const { target, message } = event;
+  const details = [readRustTracingField(event, 'e'), readRustTracingField(event, 'error')]
+    .filter((value) => value !== undefined);
+  if (target === 'codex_core::context_manager::normalize') {
+    return details.length === 0 && NORMALIZE_ORPHAN_OUTPUT_RE.test(message);
+  }
+
+  if (target === 'rmcp::transport::streamable_http_client') {
+    const failure = DELETE_FAILURE_RE.exec(message);
+    if (failure) {
+      const inlineReason = message.slice(failure[0].length);
+      const reasons = inlineReason ? [inlineReason, ...details] : details;
+      return reasons.length > 0 && reasons.every((reason) =>
+        typeof reason === 'string' &&
+        (ALREADY_CLOSED_SESSION_RE.test(reason.trim()) || (closing && CLOSED_CONNECTION_RE.test(reason.trim()))),
+      );
+    }
+    return details.length === 0 && (
+      /^Server does not support delete session\b/i.test(message) ||
+      (closing && /^session cleanup timed out after\b/i.test(message))
+    );
+  }
+
+  if (closing && target === 'rmcp::service') {
+    const failure = SERVICE_CLOSE_RE.exec(message);
+    if (!failure) return false;
+    const inlineReason = message.slice(failure[0].length);
+    const reasons = inlineReason ? [inlineReason, ...details] : details;
+    return reasons.length > 0 && reasons.every((reason) =>
+      typeof reason === 'string' && CLOSED_SERVICE_RE.test(reason.trim()),
+    );
+  }
+
+  if (details.length > 0) return false;
+
+  if (target === 'rmcp::transport::worker') {
+    if (/^worker quit with reason:\s*(?:ClientClosed|Cancelled)\b/.test(message)) return true;
+    if (!closing) return false;
+    return (
+      /^worker quit with reason:\s*(?:TransportClosed|HandlerTerminated|StreamClosed)\b/.test(message) ||
+      /^worker quit with fatal:\s*(?:Transport (?:channel |\[[^\r\n\]]+\]\s*(?:channel )?)?(?:is )?closed|Channel closed)\b/i.test(
+        message,
+      )
+    );
+  }
+
+  return closing && (target === 'codex_rmcp_client' || target.startsWith('codex_rmcp_client::')) &&
+    /^Could not schedule remote MCP server process termination on drop\b/i.test(message);
+}
+
+export function classifyStderrLine(
+  line: string,
+  opts?: { closing?: boolean },
+): 'debug' | 'warn' | 'error' {
+  const plain = normalizeRustTracingLine(line);
+  return classifyStderrEvent(plain, parseRustTracingEvent(plain), opts?.closing === true);
+}
+
+function classifyStderrEvent(
+  plain: string,
+  event: RustTracingEvent | undefined,
+  closing: boolean,
+): 'debug' | 'warn' | 'error' {
   if (!plain) return 'debug';
+  if (event) {
+    if (isBenignCodexStderrNoise(event, closing)) return 'debug';
+    if (event.level === 'ERROR') return 'error';
+    if (event.level === 'WARN') return 'warn';
+  }
   if (/\b(warn|warning)\b/i.test(plain)) return 'warn';
   if (
     /\b(error|fatal|panic|panicked|exception|unhandled|aborted|stack backtrace)\b/i.test(plain) ||
@@ -193,8 +464,18 @@ export interface AppServerClientOptions {
    */
   createTransport: () => Transport;
   logger: Logger;
-  /** 单行 NDJSON 上限, 缺省 16MB。超限触发 onProtocolError 并 close。 */
+  /** 单行 NDJSON 上限 (UTF-16 code unit), 缺省 16Mi。超限的处置见 handleOversizedLine。 */
   maxLineBytes?: number;
+  /**
+   * 已注册 handler 的通知超过单行上限时调用, 正文已丢弃。返回 true 表示上层已安全降级;
+   * 返回 false 或未提供时沿用整连接退役 —— 只有上层知道丢掉哪种通知不会卡住任务。
+   */
+  onOversizedNotification?: (notification: OversizedNotification) => boolean;
+  /**
+   * Server-reported generation time of one response, read from Codex's timing trace
+   * line on stderr (see response-timing.ts). Display only; the line is not logged.
+   */
+  onResponseTiming?: (timing: CodexResponseTiming) => void;
   /**
    * Transport 异常退出 / IO 错误时调用; 上层 (CodexAgent) 用它 emit
    * `error` AgentEvent + end event queue。
@@ -235,6 +516,8 @@ interface PendingRequest {
 export class AppServerClient {
   private readonly logger: Logger;
   private readonly maxLineBytes: number;
+  private readonly onOversizedNotification?: AppServerClientOptions['onOversizedNotification'];
+  private readonly onResponseTiming?: AppServerClientOptions['onResponseTiming'];
   private readonly onTransportError?: (err: Error) => void;
   private readonly onAuthInvalidated?: AppServerClientOptions['onAuthInvalidated'];
   private readonly captureCredentialGeneration?: () => string | null;
@@ -271,6 +554,8 @@ export class AppServerClient {
     this.createTransport = opts.createTransport;
     this.logger = opts.logger.child('codex-app-server');
     this.maxLineBytes = opts.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
+    this.onOversizedNotification = opts.onOversizedNotification;
+    this.onResponseTiming = opts.onResponseTiming;
     this.onTransportError = opts.onTransportError;
     this.onAuthInvalidated = opts.onAuthInvalidated;
     this.captureCredentialGeneration = opts.captureCredentialGeneration;
@@ -327,6 +612,10 @@ export class AppServerClient {
       platformOs: response.platformOs,
     });
     return response;
+  }
+
+  async sampleResumeStack(): Promise<string[]> {
+    return await this.transport?.sampleResumeStack?.() ?? [];
   }
 
   /** Only local transports can prove this pre-protocol failure and process exit. */
@@ -425,16 +714,21 @@ export class AppServerClient {
           if (progress) {
             const now = Date.now();
             let last: number | null = null;
+            let approvalAt: number | undefined;
             try {
               last = progress.lastProgressAt();
+              approvalAt = progress.lastApprovalAt?.();
             } catch {
               last = null;
             }
             const idleLeft = last === null ? 0 : progress.idleMs - (now - last);
             const capLeft = progress.maxMs - (now - startedAt);
-            if (idleLeft > 0 && capLeft > 0) {
+            const approvalLeft = approvalAt !== undefined && approvalAt >= startedAt && approvalAt <= now
+              ? progress.idleMs - (now - approvalAt) : 0;
+            const remaining = Math.max(Math.min(idleLeft, capLeft), approvalLeft);
+            if (remaining > 0) {
               extended = true;
-              pending.timeoutId = setTimeout(expire, Math.min(idleLeft, capLeft));
+              pending.timeoutId = setTimeout(expire, remaining);
               pending.timeoutId.unref?.();
               return;
             }
@@ -484,11 +778,7 @@ export class AppServerClient {
   private handleLine(line: string): void {
     if (!line) return;
     if (line.length > this.maxLineBytes) {
-      const err = new Error(
-        `codex app-server NDJSON line exceeds maxLineBytes (${line.length} > ${this.maxLineBytes})`,
-      );
-      this.logger.error(err.message);
-      this.handleTransportFailure(err);
+      this.handleOversizedLine(line);
       return;
     }
 
@@ -501,6 +791,13 @@ export class AppServerClient {
         message: (e as Error).message,
         preview: line.slice(0, 200),
       });
+      return;
+    }
+
+    // JSON scalars and arrays are not RPC envelopes. Skip them without retiring
+    // the shared connection or logging their potentially sensitive contents.
+    if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) {
+      this.logger.warn('invalid incoming message envelope');
       return;
     }
 
@@ -528,9 +825,80 @@ export class AppServerClient {
     this.logger.warn('unrecognized incoming message', { preview: line.slice(0, 200) });
   }
 
+  /**
+   * 超限的一行只影响它自己。一个 host 由多个会话共享, 整连接退役会把挂在上面的全部在飞任务
+   * 一起打断, 所以按信封分别处置:
+   *  - 我们请求的响应: 只让对应请求失败;
+   *  - server 发来的请求: 回 JSON-RPC error, 免得 server 一直等;
+   *  - 没人订阅的通知: 本来就会被忽略, 直接丢;
+   *  - 已订阅的通知: 交给 onOversizedNotification, 它确认能安全降级才丢。
+   * 认不出信封, 或上层不能丢这条通知 (turn/completed 之类状态机消息, 丢了任务永远等不到终态)
+   * 时, 沿用整连接退役。
+   */
+  private handleOversizedLine(line: string): void {
+    const length = line.length;
+    const limit = this.maxLineBytes;
+    const { id, method, ...scope } = peekOversizedEnvelope(line);
+    if (id !== undefined && method !== undefined) {
+      this.logger.warn('oversized server request rejected', { method, id, length, limit });
+      this.sendErrorResponse(id, {
+        code: JSONRPC_ERROR_CODE.INVALID_REQUEST,
+        message: `${method} request exceeds client line limit (${length} > ${limit})`,
+      });
+      return;
+    }
+    if (id !== undefined) {
+      const pending = this.pending.get(id);
+      this.logger.warn('oversized response dropped', { id, method: pending?.method, length, limit });
+      this.writeFailureTombstones.delete(id);
+      if (!pending) return;
+      this.pending.delete(id);
+      if (pending.timeoutId) clearTimeout(pending.timeoutId);
+      pending.reject(new AppServerMessageTooLargeError(pending.method, length, limit));
+      return;
+    }
+    if (method !== undefined && this.dropOversizedNotification({ method, ...scope, length })) {
+      // 只记路由字段; turn 里的 error 文案等内容不进日志。
+      const { threadId, turnId, itemId, itemType } = scope;
+      this.logger.warn('oversized notification dropped', { method, threadId, turnId, itemId, itemType, length, limit });
+      return;
+    }
+    const err = new Error(`codex app-server NDJSON line exceeds maxLineBytes (${length} > ${limit})`);
+    this.logger.error(err.message, { method, length });
+    this.handleTransportFailure(err);
+  }
+
+  private dropOversizedNotification(notification: OversizedNotification): boolean {
+    if (!this.notificationHandlers.has(notification.method)) return true;
+    if (!this.onOversizedNotification) return false;
+    try {
+      return this.onOversizedNotification(notification) === true;
+    } catch (e) {
+      this.logger.error('onOversizedNotification handler threw', {
+        method: notification.method,
+        message: (e as Error).message,
+      });
+      return false;
+    }
+  }
+
   private handleStderrLine(line: string): void {
+    const plain = normalizeRustTracingLine(line);
+    const event = parseRustTracingEvent(plain);
+    // The timing trace carries thread and response ids: read it for the speed, never log it.
+    if (isCodexResponseTimingLine(plain, event)) {
+      const timing = event && parseCodexResponseTiming(event);
+      if (timing && this.onResponseTiming) {
+        try {
+          this.onResponseTiming(timing);
+        } catch {
+          this.logger.error('onResponseTiming handler threw');
+        }
+      }
+      return;
+    }
     const logLine = normalizeStderrLine(line);
-    const level = classifyStderrLine(line);
+    const level = classifyStderrEvent(plain, event, this.closed);
     this.logger[level]('stderr', { line: logLine });
   }
 
@@ -575,10 +943,7 @@ export class AppServerClient {
     if (pending.timeoutId) clearTimeout(pending.timeoutId);
     if (error) {
       this.notifyAuthInvalidated(error, pending.method, pending.credentialGeneration);
-      const err = new Error(`codex app-server ${pending.method} error ${error.code}: ${error.message}`);
-      // 把 code/data 挂上, 上层想区分 OVERLOADED 等可以判 (err as any).code。
-      Object.assign(err, { code: error.code, data: error.data });
-      pending.reject(err);
+      pending.reject(new AppServerResponseError(pending.method, error));
       return;
     }
     pending.resolve(result);

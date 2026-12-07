@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   buildMessageRenderItems,
@@ -54,6 +55,33 @@ function at(seconds: number): string {
 }
 
 describe('message render shared model', () => {
+  // Unit regression: a generated video appeared both as a tool artifact and a
+  // cindy-ui video. Existing URL dedupe covered only tools within one segment.
+  it('keeps rich-answer media once per turn without losing other artifacts or tool history', () => {
+    const url = 'cindy-media://blobs/video.mp4';
+    const body = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'v', kind: 'video', props: { src: url } }) + '\n```';
+    const tool = message({ kind: 'tool', source: source('video', {}, 1), media: [{ kind: 'video', url }, { kind: 'image', url: 'other.png' }] });
+    const answer = message({ kind: 'assistant', source: source('answer', body, 2), body, turnCompleted: true });
+    const artifacts = (rows: FixtureMessage[]) => buildMessageRenderItems(rows).flatMap(item => item.type === 'tool_media' ? item.tools.flatMap(t => t.media ?? []) : []);
+    expect(artifacts([tool, answer]).map(m => m.url)).toEqual(['other.png']);
+    expect(tool.media).toHaveLength(2);
+    expect(artifacts([tool, { ...answer, isStreaming: true }])).toHaveLength(2);
+    expect(artifacts([tool, message({ kind: 'user', source: { ...source('next', 'again', 2), role: 'user' } }), answer])).toHaveLength(2);
+    expect(artifacts([tool, { ...answer, body: '````markdown\n' + body + '\n````' }])).toHaveLength(2);
+    const removed = body.replace('\n```', '\n' + JSON.stringify({ seq: 2, op: 'remove', id: 'v' }) + '\n```');
+    expect(artifacts([tool, { ...answer, body: removed }])).toHaveLength(2);
+  });
+
+  it('still drops media the reply shows when the same tool result also carries a turn-end card', () => {
+    const url = 'cindy-media://blobs/video.mp4';
+    const body = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'v', kind: 'video', props: { src: url } }) + '\n```';
+    const tool = message({ kind: 'tool', source: source('video', {}, 1), media: [{ kind: 'video', url }, { kind: 'image', url: 'other.png' }],
+      cardIds: ['turn-end-card'], turnEndCardIds: ['turn-end-card'] });
+    const answer = message({ kind: 'assistant', source: source('answer', body, 2), body, turnCompleted: true });
+    const media = buildMessageRenderItems([tool, answer]).flatMap(item => item.type === 'tool_media' ? item.tools.flatMap(t => t.media ?? []) : []);
+    expect(media.map(m => m.url)).toEqual(['other.png']);
+  });
+
   it('keeps sealed work folded while subsequent work in the same turn remains active', () => {
     const messages = [
       message({ kind: 'user', source: source('u1', 'start', 1), body: 'start' }),
@@ -71,6 +99,89 @@ describe('message render shared model', () => {
     ], { isSessionStreaming: true });
     expect(continued.slice(0, completed.length)).toEqual(completed);
     expect(continued.at(-1)).toMatchObject({ key: 'work-next-think', isStreaming: true });
+  });
+
+  /**
+   * thinking 块在结束时才落库，所以一个跨过最终回答的块在消息数组里排在回答之后，尽管它
+   * 早已开始。它属于回答上方那段工作，不应当作回答之后的新一段，在回答下面多折出一个
+   * 「已工作 1s」。(实例：2026-10-30 定时巡检，10:00:39 回答之后紧跟 10:00:40 的 thinking)
+   */
+  function answeredTurnWithTailThinking(tailStart: string, answers = 1): FixtureMessage[] {
+    return [
+      message({ kind: 'user', source: source('u1', 'start', 1), body: 'start' }),
+      message({
+        kind: 'thinking',
+        source: source('think1', { text: 'Checking', durationMs: 3000 }, 2),
+        body: 'Checking',
+      }),
+      {
+        ...message({
+          kind: 'tool',
+          source: source('read1', { toolName: 'Read', input: { file_path: '/repo/a.ts' } }, 5),
+          body: 'Read(/repo/a.ts)',
+          label: 'Read',
+        }),
+        settledAt: '2026-01-01T00:00:08.000Z',
+      },
+      // 多段最终回答:前一段是交付正文(不折叠),后一段是短收尾。
+      message({
+        kind: 'assistant',
+        source: source('final1', answers > 1 ? '# Report\n详情' : 'Done', 9),
+        body: answers > 1 ? '# Report\n详情' : 'Done',
+        turnCompleted: true,
+      }),
+      ...(answers > 1
+        ? [message({ kind: 'assistant', source: source('final2', 'Also done', 10), body: 'Also done', turnCompleted: true })]
+        : []),
+      message({
+        kind: 'thinking',
+        source: {
+          id: 'think2',
+          clientId: 'think2',
+          content: { text: 'Signing off', durationMs: 1200 },
+          createdAt: tailStart,
+        },
+        body: 'Signing off',
+      }),
+    ];
+  }
+
+  it('folds a thinking block persisted after the final answer back into its run', () => {
+    const items = buildMessageRenderItems(answeredTurnWithTailThinking('2026-01-01T00:00:08.700Z'));
+
+    expect(items.map((item) => item.key)).toEqual(['message-u1', 'work-think1', 'message-final1']);
+    const group = expectType(items[1], 'work_group');
+    expect(group.durationMs).toBe(8000);
+    expect(group.children.map((child) => child.key)).toEqual([
+      'thinking-think1',
+      'tools-read1',
+      'thinking-think2',
+    ]);
+  });
+
+  it.each(['2026-01-01T00:00:08.700Z', '2026-01-01T00:00:09.500Z'])(
+    'keeps the fold target across consecutive final answers (tail at %s)',
+    (tailStart) => {
+      const items = buildMessageRenderItems(answeredTurnWithTailThinking(tailStart, 2));
+
+      expect(items.map((item) => item.key)).toEqual([
+        'message-u1',
+        'work-think1',
+        'message-final1',
+        'message-final2',
+      ]);
+    },
+  );
+
+  it('keeps work that starts after the final answer in its own segment', () => {
+    const items = buildMessageRenderItems(answeredTurnWithTailThinking('2026-01-01T00:00:10.000Z'));
+
+    expect(items.map((item) => item.key)).toEqual([
+      'message-u1',
+      'work-think1',
+      'message-final1',
+      'work-think2',
+    ]);
   });
 
   it('groups consecutive normalized tools before the final answer', () => {
@@ -399,6 +510,24 @@ describe('message render shared model', () => {
     expect(media.tools.map((tool) => tool.source.clientId)).toEqual(['gen-1', 'gen-2']);
   });
 
+  // The phone fetches a card's HTML only after the list is built, so the host's tool-result hint
+  // decides placement: a turn-end card (the PR question) follows the turn's reply, like desktop.
+  it('moves turn-end plugin cards after the reply, before the next user message', () => {
+    const turn = (id: string, at0: number) => [
+      message({ kind: 'user', source: source(`${id}-user`, 'go', at0), body: 'go', label: 'user' }),
+      message({ kind: 'tool', source: source(`${id}-pr`, { toolName: 'ghost_call', input: {} }, at0 + 1), label: 'ghost_call', body: '',
+        cardIds: [`${id}-card`, `${id}-other`], turnEndCardIds: [`${id}-card`] }),
+      message({ kind: 'assistant', source: source(`${id}-reply`, 'done', at0 + 2), body: 'done', label: 'assistant' }),
+    ];
+    const items = buildMessageRenderItems([...turn('a', 1), ...turn('b', 10)]);
+    const cards = (item: MessageRenderItem<FixtureMessage>) =>
+      item.type === 'tool_media' ? item.tools.flatMap((tool) => tool.cardIds ?? []) : [];
+    expect(items.map((item) => [item.type, ...cards(item)])).toEqual([
+      ['message'], ['work_group'], ['tool_media', 'a-other'], ['message'], ['tool_media', 'a-card'],
+      ['message'], ['work_group'], ['tool_media', 'b-other'], ['message'], ['tool_media', 'b-card'],
+    ]);
+  });
+
   it('does not emit tool_media when tools carry no media or only empty urls', () => {
     const items = buildMessageRenderItems([
       message({
@@ -609,7 +738,9 @@ describe('message render shared model', () => {
     expect(task.update?.usage?.totalTokens).toBe(500);
   });
 
-  it('keeps progress text visible between folded action segments, then nests those segments at completion', () => {
+  // P4-2: a running turn folds its finished phases as they finish instead of waiting for the
+  // answer. Before, every earlier group and its narration stayed flat until the turn ended.
+  it('folds finished phases while running, keeping the current narration and group open, then completes under the same key', () => {
     const messages = [
       message({ kind: 'user', source: source('user', 'start', 1), body: 'start', label: 'user' }),
       message({
@@ -641,17 +772,24 @@ describe('message render shared model', () => {
     ];
 
     const active = buildMessageRenderItems(messages, { isSessionStreaming: true });
-    expect(active.map((item) => item.type)).toEqual([
-      'message',
-      'work_group',
-      'message',
-      'work_group',
-      'message',
-      'work_group',
-    ]);
-    expect(expectType(active[1], 'work_group').isStreaming).toBe(false);
-    expect(expectType(active[3], 'work_group').isStreaming).toBe(false);
-    expect(expectType(active[5], 'work_group').isStreaming).toBe(true);
+    expect(active.map((item) => item.type)).toEqual(['message', 'work_group']);
+    const fold = expectType(active[1], 'work_group');
+    expect(fold).toMatchObject({ key: 'work-summary-thinking-1', isStreaming: true, openTail: 2, startedAtMs: Date.parse(at(1)) });
+    expect(fold.children.map((child) => child.type)).toEqual(['work_group', 'message', 'work_group', 'message', 'work_group']);
+    expect(fold.children.map((child) => child.type === 'work_group' && child.isStreaming)).toEqual([false, false, false, false, true]);
+
+    // A streaming reply after the last group is the answer candidate: every phase folds above it.
+    const answering = buildMessageRenderItems([
+      ...messages,
+      message({ kind: 'assistant', source: source('final', 'Done.', 9), body: 'Done.', label: 'assistant', isStreaming: true }),
+    ], { isSessionStreaming: true });
+    expect(answering.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
+    expect(expectType(answering[1], 'work_group')).toMatchObject({ key: fold.key, isStreaming: true, openTail: 0 });
+
+    // Stopped without an answer: the last narration and group stay out of the closed fold.
+    const stopped = buildMessageRenderItems(messages);
+    expect(stopped.map((item) => item.type)).toEqual(['message', 'work_group']);
+    expect(expectType(stopped[1], 'work_group')).toMatchObject({ key: fold.key, isStreaming: false, openTail: 2 });
 
     const completed = buildMessageRenderItems([
       ...messages,
@@ -659,7 +797,8 @@ describe('message render shared model', () => {
     ]);
     expect(completed.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
     const summary = expectType(completed[1], 'work_group');
-    expect(summary.key).toBe('work-summary-thinking-1');
+    expect(summary.key).toBe(fold.key);
+    expect(summary.openTail).toBeUndefined();
     expect(summary.children.map((child) => child.type)).toEqual([
       'work_group',
       'message',
@@ -668,6 +807,55 @@ describe('message render shared model', () => {
       'work_group',
     ]);
     expect(summary.children.filter((child) => child.type === 'work_group')).toHaveLength(3);
+  });
+
+  // P4-2 invariants: what never folds while a turn runs, and when no outer fold appears at all.
+  it.each([
+    {
+      name: 'a single phase keeps its own group',
+      rows: ['assistant:Looking.', 'tool:Bash'],
+      expected: ['message', 'message', 'work_group'],
+    },
+    {
+      name: 'delivery prose stays outside and splits the fold',
+      rows: ['tool:Read', `assistant:${'Report line. '.repeat(60)}`, 'tool:Grep', 'assistant:Next.', 'tool:Bash'],
+      expected: ['message', 'work_group', 'message', 'summary'],
+    },
+    {
+      name: 'a steer stays outside the fold',
+      rows: ['tool:Read', 'assistant:Found.', 'tool:Grep', 'steer:also check docs', 'assistant:Ok.', 'tool:Bash'],
+      expected: ['message', 'summary', 'message', 'message', 'work_group'],
+    },
+    {
+      name: 'tool media stays outside the fold',
+      rows: ['tool:Read', 'assistant:Found.', 'media:Draw', 'assistant:Now tests.', 'tool:Bash', 'assistant:Last.', 'tool:Grep'],
+      expected: ['message', 'summary', 'tool_media', 'summary'],
+    },
+  ])('$name', ({ rows, expected }) => {
+    const messages = [message({ kind: 'user', source: source('user', 'go', 1), body: 'go', label: 'user' })];
+    rows.forEach((row, index) => {
+      const [kind, text] = row.split(/:(.*)/s);
+      const id = `row-${index}`;
+      const seconds = index + 2;
+      if (kind === 'thinking') {
+        messages.push(message({ kind: 'thinking', source: source(id, { text }, seconds), body: text, label: 'thinking' }));
+      } else if (kind === 'assistant') {
+        messages.push(message({ kind: 'assistant', source: source(id, text, seconds), body: text, label: 'assistant' }));
+      } else if (kind === 'steer') {
+        messages.push(message({ kind: 'user', source: { ...source(id, text, seconds), role: 'user', delivery: 'steer' }, body: text, label: 'user' }));
+      } else {
+        messages.push(message({
+          kind: 'tool',
+          source: source(id, { toolName: text, input: {} }, seconds),
+          body: text,
+          label: text,
+          ...(kind === 'media' ? { media: [{ kind: 'image', url: `${id}.png` }] } : {}),
+        }));
+      }
+    });
+    const items = buildMessageRenderItems(messages, { isSessionStreaming: true });
+    expect(items.map((item) => item.type === 'work_group' && item.key.startsWith('work-summary-') ? 'summary' : item.type))
+      .toEqual(expected);
   });
 
   it('uses a compact system card as an idempotent activity boundary inside a running turn', () => {
@@ -1044,6 +1232,8 @@ describe('message render todo grouping', () => {
       // 历史两端分组分叉(review P2)。判据与本文件内部的子代理归属同一份。
       expect(isSubagentParentToolUseId('toolu_01ABCDEF')).toBe(true);
       expect(isSubagentParentToolUseId('call_abc123')).toBe(true);
+      expect(isSubagentParentToolUseId('chatcmpl-tool-a1b2c3d4e5f60718')).toBe(true);
+      expect(isSubagentParentToolUseId('chatcmpl-message-a1b2c3d4e5f60718')).toBe(false);
       expect(isSubagentParentToolUseId('4f1c9a7e-3b2d-4c8a-9e5f-1a2b3c4d5e6f')).toBe(false);
       expect(isSubagentParentToolUseId('preceding-user-uuid')).toBe(false);
       // 兼容模型(kimi 系)的真实 tool-use id:`名字_序号`,以及 resume 前转录
@@ -1223,7 +1413,10 @@ describe('message render todo grouping', () => {
       });
     });
 
-    it('ignores subagent plan calls for the top-level pinned panel', () => {
+    it.each([
+      { parentToolUseId: 'agent-task-1' },
+      { agentMeta: { parentUuid: 'chatcmpl-tool-a1b2c3d4e5f60718' } },
+    ])('ignores subagent plan calls for the top-level pinned panel (%j)', (parent) => {
       const mainPlan = tool('plan-main', 'update_plan', {
         plan: [
           { step: 'Main step', status: 'in_progress' },
@@ -1237,7 +1430,7 @@ describe('message render todo grouping', () => {
             { content: 'Subagent extra', status: 'pending' },
           ],
         }),
-        parentToolUseId: 'agent-task-1',
+        ...parent,
       };
 
       // 子代理自己的清单不得顶掉主线程计划。
@@ -1664,7 +1857,12 @@ describe('message render todo grouping', () => {
     ])).toBeNull();
   });
 
-  it('treats explicit empty TaskList snapshots as clearing the latest task plan', () => {
+  // The pretty-printed variant guards the plain-text shortcut in front of
+  // JSON.parse: JSON objects may start with insignificant whitespace.
+  it.each([
+    ['compact', JSON.stringify({ tasks: [] })],
+    ['pretty-printed', `\r\n\t ${JSON.stringify({ tasks: [] }, null, 2)}\n`],
+  ])('treats explicit empty TaskList snapshots (%s) as clearing the latest task plan', (_name, snapshot) => {
     const create = tool('task1', 'TaskCreate', { subject: 'Collect logs' }, 'create-1');
     const listEmpty = tool('task2', 'TaskList', {}, 'list-1');
 
@@ -1672,7 +1870,7 @@ describe('message render todo grouping', () => {
       create,
       result('create-1', 'Task #abc created successfully: Collect logs'),
       listEmpty,
-      result('list-1', JSON.stringify({ tasks: [] })),
+      result('list-1', snapshot),
     ])).toBeNull();
   });
 
@@ -1905,5 +2103,46 @@ describe('message render todo grouping', () => {
     const items = buildMessageRenderItems(messages, { isSessionStreaming: false });
 
     expect(items.map((item) => item.type)).toEqual(['message', 'todo', 'message']);
+  });
+});
+
+/*
+ * 测试价值（fix 历史 → 性质）
+ * - 生产入口与可观察结果：formatDuration 是 Desktop / Mobile 工作时长、思考时长、子任务耗时的共享文案。
+ * - Bug 依据：d2e3da04f29（长耗时停在「90m」，不升到小时 / 天；升档后分钟被吞掉）。
+ * - 现有覆盖缺口：相邻用例只钉几个样本；这里对任意毫秒数断言各分量不越界（秒/分 < 60、时 < 24）、
+ *   ≥1 小时时总带分钟、按显示精度反解回的秒数与输入一致、且随输入单调不减。
+ * - 最小失败输入（回退验证实测收缩结果）：d2e3da04f29 父版本 formatDuration(3_599_500) → "60m"（分钟越界）。
+ * - tier：unit（纯函数，固定 seed）；单文件实测约 0.5 秒。
+ */
+describe('properties from fix history: formatDuration', () => {
+  const parse = (label: string) => {
+    const match = /^(?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m)?(?: ?(\d+)s)?$/.exec(label);
+    expect(match, label).not.toBeNull();
+    const [, d, h, m, sec] = match!;
+    for (const [value, limit] of [[sec, 60], [m, 60], [h, 24]] as const) {
+      if (value !== undefined) expect(Number(value), label).toBeLessThan(limit);
+    }
+    if (d !== undefined || h !== undefined) expect(m, label).toBeDefined();
+    return Number(d ?? 0) * 86_400 + Number(h ?? 0) * 3_600 + Number(m ?? 0) * 60 + Number(sec ?? 0);
+  };
+  const ms = fc.oneof(
+    fc.integer({ min: 0, max: 40 * 86_400_000 }),
+    fc.integer({ min: 0, max: 7_300_000 }),
+    fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, -1),
+  );
+
+  it('every unit stays in range, hours always carry minutes, and the label round-trips', () => {
+    fc.assert(
+      fc.property(ms, ms, (a, b) => {
+        const total = Math.max(1, Math.round((Number.isFinite(a) ? a : 0) / 1000));
+        const shown = parse(formatDuration(a));
+        // ≥1 小时只显示到分钟，其余精确到秒。
+        expect(shown).toBe(total >= 3_600 ? total - (total % 60) : total);
+        const [lo, hi] = [a, b].map((v) => (Number.isFinite(v) ? v : 0)).sort((x, y) => x - y);
+        expect(parse(formatDuration(lo))).toBeLessThanOrEqual(parse(formatDuration(hi)));
+      }),
+      { seed: 20261240, numRuns: 500 },
+    );
   });
 });

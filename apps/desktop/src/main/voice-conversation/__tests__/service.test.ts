@@ -162,7 +162,7 @@ function fixture() {
     assertCompanion: vi.fn(async () => {}),
     models: vi.fn(() => [{ id: 'tts', name: 'Speech' }]),
     createProvider: vi.fn(async () => provider),
-    createAudioGate: vi.fn<() => AudioGate | undefined>(() => undefined),
+    createAudioGate: vi.fn<(onFiltered: () => void) => AudioGate | undefined>(() => undefined),
     connection: vi.fn<() => SpeechConnection>(() => ({
       baseUrl: 'https://gateway.test/v1',
       protocol: 'openai' as const,
@@ -649,9 +649,10 @@ describe('input-only mute', () => {
   // Real call service/input; a held gate callback models delayed inference.
   // Existing mute tests only delayed ASR, so they missed pre-ASR voiceprint work.
   // Unit, in-memory: a 200ms held voice must not revive a muted/ended/other-owner
-  // call, interrupt TTS, or reach the new microphone's ASR after unmute.
+  // call, interrupt TTS, or reach the new microphone's ASR after unmute. Its
+  // late "ignored another voice" notice is fenced the same way.
   it.each(['mute', 'end', 'owner'] as const)(
-    'fences delayed filtered audio on %s and rereads filter availability on unmute',
+    'fences delayed filtered audio and its notice on %s and rereads filter availability on unmute',
     async (action) => {
       const { service, deps, provider } = fixture();
       let release!: AudioGateEmit;
@@ -663,17 +664,27 @@ describe('input-only mute', () => {
         finish: vi.fn(async () => {}),
         abort: vi.fn(),
       };
-      deps.createAudioGate.mockReturnValueOnce(audioGate);
+      let filtered!: () => void;
+      deps.createAudioGate.mockImplementationOnce((onFiltered) => {
+        filtered = onFiltered;
+        return audioGate;
+      });
       await service.start(1, selection);
       await service.speak(1, selection.callId, 'reply', 'keep reading');
       const voice = new Int16Array(3_200).fill(2_000).buffer;
       service.audio(1, selection.callId, voice);
       expect(provider.appendAudio).not.toHaveBeenCalled();
+      filtered();
+      expect(deps.emit).toHaveBeenCalledWith(1, expect.objectContaining({
+        callId: selection.callId,
+        event: { type: 'speaker-filtered' },
+      }));
       if (action === 'mute') await service.setInputMuted(1, selection.callId, true);
       else if (action === 'end') await service.end(1, selection.callId);
       else deps.owner.mockReturnValue('owner-b');
       deps.emit.mockClear();
       release(voice);
+      filtered();
       expect(provider.appendAudio).not.toHaveBeenCalled();
       expect(deps.emit).not.toHaveBeenCalled();
       expect(audioGate.finish).not.toHaveBeenCalled();
@@ -810,3 +821,51 @@ it.each(['startPreview', 'start', 'startPlayback'] as const)(
     expect(hasVoiceConversationLease()).toBe(false);
   },
 );
+
+it('triggers opening greeting at most once per conversation call and respects setting, mute, speech, and playback-only bounds', async () => {
+  let defaultOpeningGreetingOverride: boolean | undefined;
+  const recorded: string[] = [];
+  const { deps, provider } = fixture();
+  const service = new VoiceConversationService({
+    ...deps,
+    getSettings: () => ({ defaultOpeningGreetingOverride }),
+    createDialogue: vi.fn(() => ({
+      start: vi.fn(async () => {}),
+      end: vi.fn(async () => {}),
+      openingGreetingText: () => 'Dash，我在，可以开始了。',
+      recordOpeningGreeting: (text: string) => {
+        recorded.push(text);
+        return true;
+      },
+    })) as never,
+  });
+  active.push(service);
+
+  // Speech conversation call: plays once, records in dialogue, idempotent on second call.
+  await service.start(1, selection);
+  expect(service.playOpeningGreeting(1, selection.callId)).toEqual({
+    played: true,
+    text: 'Dash，我在，可以开始了。',
+  });
+  expect(recorded).toEqual(['Dash，我在，可以开始了。']);
+  expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
+  await service.end(1);
+
+  // Disabled global setting suppresses opening greeting.
+  defaultOpeningGreetingOverride = false;
+  await service.start(1, selection);
+  expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
+  await service.end(1);
+
+  // User already started speaking -> suppresses opening greeting.
+  defaultOpeningGreetingOverride = undefined;
+  await service.start(1, selection);
+  provider.onSegment.mock.calls.at(-1)![0]({ id: 'seg-1', text: 'hi', final: false });
+  expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
+  await service.end(1);
+
+  // Explicit message playback-only lease never plays a call opening greeting.
+  await service.startPlayback(1, selection);
+  expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
+  await service.end(1);
+});

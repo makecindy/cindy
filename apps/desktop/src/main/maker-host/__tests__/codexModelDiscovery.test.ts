@@ -1,3 +1,5 @@
+import path from 'node:path';
+import os from 'node:os';
 /**
  * codex-model-discovery mapper 单测 —— 用真实 codex models_cache.json 的字段形状,
  * 验证筛选(visibility/supported_in_api)+ 规范化映射 + capability 字段。
@@ -10,10 +12,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // codex-model-discovery 顶层 import electron(readCodexDiscoveredModels 用 app.getPath);
 // 本套件只测纯 mapper,但按 main 侧测试惯例显式 mock,避免依赖 Node 下 electron 包的
 // 「名导出恰好是 undefined 不炸」这种脆弱行为。
-vi.mock('electron', () => ({ app: { getPath: () => '/tmp/xdt-codex-model-discovery-test' } }));
+// Catalog parsing exercises OAuth/cache reads; account binding is covered by
+// codexAuthBindingClaim/Invalidation, so keep this fixture explicitly authorized.
+vi.mock('../nativeProviderAuthBinding.js', () => ({ isNativeProviderAuthBound: () => true }));
+vi.mock('electron', () => ({ app: { getPath: () => path.join(os.tmpdir(), 'cindy-codex-model-discovery-test') } }));
+vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => path.join(os.tmpdir(), 'cindy-codex-model-discovery-test'), userDataPath: (...parts: string[]) => path.join(os.tmpdir(), 'cindy-codex-model-discovery-test', ...parts) }));
 vi.mock('node:fs/promises', () => ({ default: { readFile: vi.fn() } }));
 
 import {
+  isCodexModelsCacheStale,
+  isDesktopCodexModelsCacheStale,
   mapCodexModelsToCatalog,
   mapCodexAppServerModelsToCatalog,
   readCodexDiscoveredModels,
@@ -457,6 +465,31 @@ describe('readCodexDiscoveredModels', () => {
 
     await expect(readCodexDiscoveredModels()).resolves.toEqual([]);
     expect(fsp.readFile).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('isCodexModelsCacheStale', () => {
+  // 10 月写下的 cache 没有 gpt-6.2:很旧或由更旧 Codex 写的 cache 不能挡住启动补拉。
+  const now = Date.parse('2026-12-03T00:00:00Z');
+  const cache = (clientVersion: unknown, fetchedAt: unknown) => ({
+    client_version: clientVersion,
+    fetched_at: fetchedAt,
+    models: [],
+  });
+  it.each([
+    ['当前版本写的新 cache', cache('0.167.2', '2026-12-02T17:09:36Z'), false],
+    ['比当前版本更新的 cache', cache('0.168.0', '2026-12-02T17:09:36Z'), false],
+    ['旧版 Codex 写的 cache', cache('0.159.2', '2026-12-02T17:09:36Z'), true],
+    ['超过一天的 cache', cache('0.167.2', '2026-12-01T23:59:59Z'), true],
+    ['缺少版本', cache(undefined, '2026-12-02T17:09:36Z'), true],
+    ['缺少时间', cache('0.167.2', undefined), true],
+  ])('%s', (_name, raw, stale) => {
+    expect(isCodexModelsCacheStale(raw, '0.167.2', now)).toBe(stale);
+  });
+
+  it('读不到 Cindy 自管 cache 时按过期处理', async () => {
+    vi.mocked(fsp.readFile).mockReset().mockRejectedValueOnce(new Error('missing'));
+    await expect(isDesktopCodexModelsCacheStale('0.167.2')).resolves.toBe(true);
   });
 });
 

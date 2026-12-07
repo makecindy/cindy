@@ -1,6 +1,10 @@
-import type { ModelDisplayPricing } from '@cindy/model-providers';
+import type { ModelImageInputCatalogModel } from '../../shared/modelImageInputOverride.js';
+import { effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
+import { projectCurrentModelSources } from './model-source-snapshots.js';
+import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
+import type { ModelDisplayPricing, RealtimeVoiceDefaults } from '@cindy/model-providers';
 import {
-  projectProviderMediaModels,
+  projectProviderMediaModels, projectSelectionAliases,
   isCustomRoutedProvider,
   isOrganizationManagedProvider,
   stripCodexGatewayWirePrefix,
@@ -43,6 +47,7 @@ import {
  */
 
 import { isDeepStrictEqual } from 'node:util';
+import { compatibilityProtocol } from '@cindy/model-compat/protocol';
 
 import {
   BUNDLED_CATALOG,
@@ -55,7 +60,9 @@ import {
   defaultEffortForCapabilities,
   findModelRegistryRoute,
   resolveModelNativeApi,
+  resolveRecommendedAgent,
   projectXaiApiImageModels,
+  isClaudeSubscriptionProvider,
   isOpenAiSubscriptionProvider,
   providerCatalogId,
   type AgentKind,
@@ -71,8 +78,10 @@ import {
 } from '@cindy/model-providers';
 
 import { selectDefaultModels } from './model-default-selection.js';
+import { codexApiModelMetadata } from './codex-api-model-capabilities.js';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import { isCindyRealtimeAlias } from '../../shared/realtimeVoice.js';
 import {
   MANAGED_OLLAMA_PROVIDER_ID,
   ollamaModelRefsEqual,
@@ -125,12 +134,24 @@ let custom: Provider[] = [];
 let managed: Provider[] = [];
 /** 当前 owner 的原始配置；仅用于 Registry 热更新后的运行时重投影。 */
 let customConfigs: CustomProviderConfig[] | null = null;
+/** A provider Cindy created for subscription accounts (2026-11-13), as shown in the catalog. */
+export interface SubscriptionPoolProviderEntry {
+  id: string;
+  kind: 'openai' | 'anthropic';
+  name: string;
+}
+/** 当前 owner 为订阅账号新建的供应商；在合并目录末尾按同类内置订阅镜像出条目。 */
+let subscriptionPoolProviders: SubscriptionPoolProviderEntry[] = [];
 /**
  * codex cache 派生的规范化模型快照(原始 slug,不带 chatgpt/ 前缀)。先 augment 到
  * openai.codex,再从生效后的 codex 列表投影 openai.claude-code bridge,确保两边名称和排序同源。
  * **additions-only**:静态 id first-wins,cache 只补未来新增模型,不会覆盖目录的受控能力元数据。
  */
 let discoveredCodex: CatalogModel[] = [];
+/** API-route engine report; never mixed with OAuth membership or persisted user edits. */
+let codexApiModels: CatalogModel[] | null = null;
+const getDiscoveredModelMetadata: NonNullable<Parameters<typeof buildUserProvider>[1]>['getDiscoveredModelMetadata'] =
+  (agent, model, routing) => codexApiModelMetadata(codexApiModels, agent, model, routing);
 /** Mirrors credential presence only; secrets stay in the existing secret store. */
 let openAiImagesApiKeyConfigured = false;
 /**
@@ -189,6 +210,7 @@ export interface XdGatewayModelInfo {
   currency?: 'USD' | 'CNY';
   id: string;
   availability?: 'available' | 'requires_payment';
+  silentSwitch?: boolean;
   /** Gateway 原生 mode(issue #882,权威分类字段;缺省时下游按 id 正则兜底)。 */
   mode?: string;
   /** AIGateway 折扣比例(0..1),折后价 = 原价 × (1 - costDiscount)。 */
@@ -199,6 +221,13 @@ export interface XdGatewayModelInfo {
   /** AIGateway 缓存 token 单价(per token);参与「免费」判定与价格展示。 */
   cacheReadInputTokenCost?: number;
   cacheCreationInputTokenCost?: number;
+  /** AIGateway 实时语音音频 token / 时长单价，供 Settings → Voice 实时估算每分钟费用。 */
+  inputCostPerAudioToken?: number;
+  outputCostPerAudioToken?: number;
+  inputCostPerAudioPerSecond?: number;
+  outputCostPerAudioPerSecond?: number;
+  inputCostPerSecond?: number;
+  outputCostPerSecond?: number;
   /** 进哪些 runtime tab；v3 由服务端完整下发。 */
   agents?: AgentKind[];
   name?: string;
@@ -224,6 +253,13 @@ export interface XdGatewayModelInfo {
   perAgent?: Partial<Record<AgentKind, XdGatewayAgentOverride>>;
 }
 
+export function isXdGatewaySilentSwitchTarget(model: XdGatewayModelInfo, agent: AgentKind): boolean {
+  const runtime = model.perAgent?.[agent];
+  return model.silentSwitch === true && model.availability === 'available' && model.defaultEnabled !== false &&
+    model.agents?.length === 1 && model.agents[0] === agent &&
+    Boolean(runtime?.wireProtocol) && runtime?.defaultEnabled !== false;
+}
+
 /**
  * XD 网关(内置 xd 供应商)的**权威模型清单**(model-access-server GET /models:
  * AIGateway /model-groups 投影 + 服务端内置常量表富化;2026-07-17 定案:XD 模型
@@ -233,6 +269,8 @@ export interface XdGatewayModelInfo {
  * v3 必需字段在协议边界严格校验；这里不读取公共 Catalog，也不按模型 id 或固定常量补值。
  */
 let xdGatewayModels: XdGatewayModelInfo[] = [];
+/** 服务端 `/models` (V5 + `realtime_guides`) 下发的推荐实时语音两档默认目标；缺省或无权限时为 null。 */
+let xdRealtimeVoiceDefaults: RealtimeVoiceDefaults | null = null;
 /** 当前账号最近一次 `/models` 成功响应；false 时清单缺席不能作为模型不存在的 deny 证据。 */
 let xdGatewayModelsAuthoritative = false;
 /**
@@ -398,6 +436,14 @@ function resolveXdPiGatewayServerModelApi(
   )
     return null;
   const nativeApi = nativeApiForRoute('xd', model.id);
+  // Gemini Gateway can expose Responses even though Gemini's native API is Google.
+  // Honor that explicit execution route in every region before native metadata selects an
+  // unavailable /v1beta entry point (#9288). Keep the native identity for presentation;
+  // direct Google providers and Gateway routes without this declaration retain their policy.
+  if (
+    nativeApi === 'google-generative-ai' &&
+    model.perAgent?.pi?.wireProtocol === 'openai-responses'
+  ) return 'openai-responses';
   if (nativeApi) return nativeApi;
   const declared = piGatewayAuthorityCatalog
     ? resolveCatalogPiGatewayModelApi(piGatewayAuthorityCatalog, model.id)
@@ -440,7 +486,7 @@ function resolveXdPiGatewayHintModelApi(model: XdGatewayModelInfo): PiModelApi |
 }
 
 function resolveXdPiGatewayModelApi(model: XdGatewayModelInfo): PiModelApi | null {
-  // Source authority is deliberate and must not be inverted:
+  // Except for the explicit Gemini Responses route handled above, retain source authority:
   // Cindy Server downloaded Catalog > version-matched local Pi table > Cindy AI Gateway hint.
   const catalogApi = resolveXdPiGatewayServerModelApi(model);
   if (catalogApi !== undefined) return catalogApi;
@@ -460,7 +506,7 @@ function xdGatewayTargetAgents(model: XdGatewayModelInfo): AgentKind[] {
   return (model.agents ?? []).filter((agent) => agent !== 'pi' || !serverRetired);
 }
 
-/** Resolve Cindy's canonical policy for Pi, including local metadata for Server omissions.
+/** Resolve Pi's execution policy, including local metadata for Server omissions.
  * An explicit unknown keeps only an independently declared execution route.
  */
 export function resolveXdPiGatewayServerApi(modelId: string): PiModelApi | null | undefined {
@@ -526,45 +572,10 @@ function deriveXdCodexAnthropicBridgeModelIds(models: XdGatewayModelInfo[]): Set
 /** 当前 XD 模型是否由客户端投影给 Codex、并应走 Anthropic Messages bridge。 */
 export function isXdCodexAnthropicBridgeModel(modelId: string): boolean {
   // Codex 会把 1M 上下文选择编码成 wire model 后缀；目录身份仍是原始 model id。
-  // wire model 还可能带 `openai-codex/` / `codex/` 前缀（视觉桥按模型前缀选面时传给路由判定的形态）；
+  // wire model 还可能带 `openai-codex/` / `codex/` 前缀（运行时传给路由判定的形态）；
   // 剥到目录身份再查，否则投影特例不命中、误走 Responses 面。
   const normalized = stripCodexGatewayWirePrefix(modelId.replace(/\[1m\]$/, ''));
   return xdCodexAnthropicBridgeModelIds.has(normalized);
-}
-
-function nonNegativeFiniteOrUndefined(value: number | undefined): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
-}
-
-function effectiveGatewayModelCost(model: XdGatewayModelInfo): CatalogModel['cost'] | undefined {
-  const input = model.inputCostPerToken;
-  const output = model.outputCostPerToken;
-  if (
-    typeof input !== 'number' ||
-    !Number.isFinite(input) ||
-    input < 0 ||
-    typeof output !== 'number' ||
-    !Number.isFinite(output) ||
-    output < 0
-  ) {
-    return undefined;
-  }
-  const discount =
-    typeof model.costDiscount === 'number' &&
-    Number.isFinite(model.costDiscount) &&
-    model.costDiscount > 0 &&
-    model.costDiscount <= 1
-      ? model.costDiscount
-      : 0;
-  const multiplier = 1 - discount;
-  const cacheRead = nonNegativeFiniteOrUndefined(model.cacheReadInputTokenCost);
-  const cacheWrite = nonNegativeFiniteOrUndefined(model.cacheCreationInputTokenCost);
-  return {
-    input: input * 1_000_000 * multiplier,
-    output: output * 1_000_000 * multiplier,
-    ...(cacheRead !== undefined ? { cacheRead: cacheRead * 1_000_000 * multiplier } : {}),
-    ...(cacheWrite !== undefined ? { cacheWrite: cacheWrite * 1_000_000 * multiplier } : {}),
-  };
 }
 
 /** base + custom + discovered augment 的合并缓存;null = 待重算(惰性)。 */
@@ -580,12 +591,20 @@ let revision = 0;
 
 /** Electron 相关副作用由 desktop host 注入，本模块继续保持纯状态容器。 */
 let changedListener: ((nextRevision: number) => void) | null = null;
+const catalogListeners = new Set<(nextRevision: number) => void>();
 
 function markChanged(): void {
   merged = null;
   effectiveRegistryMetaIndex = null;
   revision += 1;
   changedListener?.(revision);
+  for (const listener of catalogListeners) {
+    try {
+      listener(revision);
+    } catch {
+      /* Observers must not break catalog publication. */
+    }
+  }
 }
 
 /** additions-only:静态同 id first-wins；Codex 投影可显式要求按 sortOrder 稳定重排。 */
@@ -931,26 +950,47 @@ function assembleRoot(
 
 /** Registry / local override 只能补账号已返回的条目，不能重新实体化账号没有的成员。 */
 function applyLayeredConsumer(
-  model: CatalogModel,
+  model: ModelImageInputCatalogModel,
   providerId: string,
   agent: RootAgentKind,
   plan: ModelPlaneRegistryPlan,
-): CatalogModel {
-  const overlaid = applyRegistryConsumerOverlay(model, providerId, agent, model.id, plan);
+): ModelImageInputCatalogModel {
   const registry = (base ?? BUNDLED_CATALOG).modelRegistry;
-  return (registry?.schemaVersion ?? 0) >= 4
-    ? applyModelMetadata(
-        overlaid,
-        resolveModelMetadata(
-          registry,
-          providerId,
-          model.id,
-          model.discoveredMetadata,
-          model.userModelConfig ? runtimeUserModelMetadata(model.userModelConfig) : undefined,
-          agent,
-        ),
-      )
-    : overlaid;
+  const applyConsumer = (source: CatalogModel): CatalogModel => {
+    const overlaid = applyRegistryConsumerOverlay(source, providerId, agent, source.id, plan);
+    return (registry?.schemaVersion ?? 0) >= 4
+      ? applyModelMetadata(
+          overlaid,
+          resolveModelMetadata(
+            registry,
+            providerId,
+            source.id,
+            source.discoveredMetadata,
+            source.userModelConfig ? runtimeUserModelMetadata(source.userModelConfig) : undefined,
+            agent,
+          ),
+        )
+      : overlaid;
+  };
+  return projectImageInputDefault(model, applyConsumer);
+}
+
+/** Keep the removable image flag's source in step with retained metadata layers. */
+function projectImageInputDefault(
+  model: ModelImageInputCatalogModel,
+  project: (source: CatalogModel) => CatalogModel,
+): ModelImageInputCatalogModel {
+  const result = project(model);
+  if (model.imageInputDefault === undefined) return result;
+  const inherited = project({
+    ...model,
+    supportsImageInput: model.imageInputDefault.supportsImageInput,
+    modalities: model.imageInputDefault.modalities,
+  });
+  return {
+    ...result,
+    imageInputDefault: { supportsImageInput: inherited.supportsImageInput, modalities: inherited.modalities },
+  };
 }
 
 function xaiCatalogModelById(
@@ -1164,6 +1204,9 @@ function projectXdGatewayMediaModels(
     }));
   const audioModels = gatewayModels
     .filter((model) =>
+      // Keep the dedicated voice aliases (including qualified variants) in the
+      // raw catalog for Settings → Voice, not in the provider's model list.
+      !isCindyRealtimeAlias(model.id.split(':', 1)[0]) &&
       ['audio_speech', 'audio_transcription', 'audio_generation', 'realtime'].includes(
         model.mode ?? '',
       ),
@@ -1178,8 +1221,16 @@ function projectXdGatewayMediaModels(
       ...(model.modalities ? { modalities: model.modalities } : {}),
       discoveredMetadata: pickModelMetadata(model),
     }));
+  const evaluationModels = gatewayModels
+    .filter(model => model.mode === 'evaluation' || model.mode === 'rerank')
+    .map(model => ({
+      ...pickModelMetadata(model), ...gatewayDisplayPricing(model),
+      id: model.id, name: model.name ?? model.id, mode: model.mode,
+      ...(model.availability ? { availability: model.availability } : {}),
+    }));
   const hasEmbeddingEntries = gatewayModels.some((model) => model.mode === 'embedding');
   const identity = { ...provider };
+  delete identity.evaluationModels;
   delete identity.imageModels;
   delete identity.imageDefaults;
   delete identity.videoModels;
@@ -1193,6 +1244,7 @@ function projectXdGatewayMediaModels(
     imageModels,
     videoModels,
     audioModels,
+    ...(evaluationModels.length ? { evaluationModels } : {}),
     ...(embeddingModels.length > 0 ? { embeddingModels } : {}),
     ...(imageModels[0] ? { imageDefaults: { standard: imageModels[0].id } } : {}),
     ...(videoModels[0] ? { videoDefaults: { standard: videoModels[0].id } } : {}),
@@ -1200,7 +1252,7 @@ function projectXdGatewayMediaModels(
   };
 }
 
-function computeMerged(): Catalog {
+function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, claudeModels?: readonly CatalogModel[]): Catalog {
   const source = base ?? BUNDLED_CATALOG;
   const b =
     baseCapabilityEvidence === 'current'
@@ -1248,7 +1300,7 @@ function computeMerged(): Catalog {
 
   // Codex root 消费其发现快照；Pi 后续独立补新型号，不继承 Codex 专属能力。
   const withCodexDiscovery = providers.map((p) =>
-    p.id === 'openai' ? augmentModels(p, 'codex', discoveredCodex, true) : p,
+    p.id === 'openai' ? augmentModels(p, 'codex', [...codexModels], true) : p,
   );
   if (withCodexDiscovery.some((p, index) => p !== providers[index])) {
     providers = withCodexDiscovery;
@@ -1327,7 +1379,7 @@ function computeMerged(): Catalog {
       const discoveredAccountCodex = discoveredByProvider.get(p.id)?.codex ?? [];
       const accountCodex =
         p.id === 'openai'
-          ? discoveredCodex
+          ? codexModels
           : discoveredAccountCodex.length > 0 || p.auth.native !== 'codex'
             ? discoveredAccountCodex
             : (p.models.codex ?? []);
@@ -1411,8 +1463,9 @@ function computeMerged(): Catalog {
     }
     if (providerCatalogId(p) === 'anthropic') {
       // Claude 订阅只供 Claude Code(内置 CLI 用它自己的登录),不向 Codex / Pi 投影。
-      const accountModels = p.id === 'anthropic' ? anthropicModels : [];
-      const seed = accountModels.length > 0 ? accountModels : (p.models['claude-code'] ?? []);
+      const accountModels = p.id === 'anthropic' ? claudeModels ?? anthropicModels : [];
+      const seed = (p.id === 'anthropic' && claudeModels !== undefined) || accountModels.length > 0
+        ? accountModels : (p.models['claude-code'] ?? []);
       // 成员只来自 Claude Code SDK 返回的清单;registry 不补 SDK 没返回的型号。
       const root = assembleRoot(
         'anthropic', 'claude-code', seed, plan, false, false, p.id, accountModels,
@@ -1565,8 +1618,9 @@ function computeMerged(): Catalog {
           efforts.length === 0
             ? null
             : ((clampEffortToSupported(intent, efforts) ?? null) as Effort | null);
-        // Canonical Registry API determines native versus compatibility defaults. Explicit
-        // per-harness policy remains an override; user visibility preferences are applied later.
+        // Cindy AI serves Messages and Responses for every model, so only a declared wire that
+        // needs Cindy's local conversion starts off. Explicit per-harness policy remains an
+        // override; user visibility preferences are applied later.
         const nativeApi = nativeApiForRoute('xd', gm.id);
         const piApi = agent === 'pi' ? resolveXdPiGatewayModelApi(gm) : undefined;
         const harnessApi =
@@ -1577,7 +1631,8 @@ function computeMerged(): Catalog {
               : piApi;
         const outboundApi = agent === 'pi' ? piApi : (ov.wireProtocol ?? harnessApi);
         const compatible = Boolean(
-          nativeApi && (harnessApi !== nativeApi || outboundApi !== nativeApi),
+          outboundApi && harnessApi &&
+            compatibilityProtocol(outboundApi) !== compatibilityProtocol(harnessApi),
         );
         const defaultEnabled = ov.defaultEnabled ?? (compatible ? false : gm.defaultEnabled);
         const cost = effectiveGatewayModelCost(gm);
@@ -1585,6 +1640,9 @@ function computeMerged(): Catalog {
         const merged: CatalogModel = {
           ...gatewayDisplayPricing(gm),
           id: gm.id,
+          ...(xdGatewayModelsAuthoritative && isXdGatewaySilentSwitchTarget(gm, agent)
+            ? { silentSwitch: true }
+            : {}),
           discoveredMetadata: { ...pickModelMetadata(gm), ...pickModelMetadata(ov) },
           ...(nativeApi !== undefined ? { nativeApi } : {}),
           ...(gm.availability ? { availability: gm.availability } : {}),
@@ -1747,19 +1805,19 @@ function computeMerged(): Catalog {
             (!isCustomRoutedProvider(provider) || !!provider.auth.native) &&
             (provider.id === 'xd' || agent === 'pi')
           ) {
-            next = applyModelMetadata(
-              model,
+            next = projectImageInputDefault(model, source => applyModelMetadata(
+              source,
               resolveModelMetadata(
                 b.modelRegistry,
                 metadataProviderId,
                 model.id,
-                agent === 'pi' ? model.discoveredMetadata : model.discoveredMetadata ?? catalogModelMetadata(model),
+                agent === 'pi' ? source.discoveredMetadata : source.discoveredMetadata ?? catalogModelMetadata(source),
                 model.userModelConfig ? runtimeUserModelMetadata(model.userModelConfig) : undefined,
                 agent,
                 undefined,
                 agent === 'pi' ? model.reasoningDefaultEffort : undefined,
               ),
-            );
+            ));
           }
           const identity =
             findModelRegistryRoute(
@@ -1778,9 +1836,9 @@ function computeMerged(): Catalog {
             findBaseModel(b.modelRegistry, model.id)?.id;
           const publicPatch = identity ? localOverrides.baseModels?.[identity] : undefined;
           if (publicPatch) {
-            next = applyModelMetadata(
-              next,
-              resolveModelMetadata(undefined, provider.id, model.id, catalogModelMetadata(next), {
+            next = projectImageInputDefault(next, source => applyModelMetadata(
+              source,
+              resolveModelMetadata(undefined, provider.id, model.id, catalogModelMetadata(source), {
                 ...publicPatch,
                 // Managed Ollama fields are generated import facts, not form edits.
                 ...(provider.source === 'user' &&
@@ -1789,7 +1847,7 @@ function computeMerged(): Catalog {
                   ? runtimeUserModelMetadata(model.userModelConfig)
                   : {}),
               }),
-            );
+            ));
           }
           return applyExistingModelLocalPatch(
             provider.id,
@@ -1856,12 +1914,10 @@ function computeMerged(): Catalog {
   );
   // Subscription image_generation is one hosted capability, not the Platform model list.
   // Keep the original ID so saved Art selections and visibility overrides still resolve.
-  providers = providers.map((provider) => {
-    if (!isOpenAiSubscriptionProvider(provider) ||
-        (provider.id === 'openai' && openAiImagesApiKeyConfigured) ||
-        provider.imageModels?.length === 0) return provider;
-    const id = `${provider.id}/gpt-image-2`;
-    const previous = provider.imageModels?.find((model) => model.id === id);
+  const projectSubscriptionImage = (
+    provider: Provider, previous?: ProviderMediaModel, hasDefault = false,
+  ): Provider => {
+    const id = subscriptionImageModelId(provider.id);
     const defaults: ProviderMediaModel = {
       id,
       name: 'GPT Image Gen',
@@ -1876,8 +1932,15 @@ function computeMerged(): Catalog {
         ...defaults,
         ...userMediaMetadata(provider, id, previous ?? defaults),
       }],
-      imageDefaults: provider.imageDefaults ? { standard: id } : undefined,
+      imageDefaults: hasDefault ? { standard: id } : undefined,
     };
+  };
+  providers = providers.map((provider) => {
+    if (!isOpenAiSubscriptionProvider(provider) ||
+        (provider.id === 'openai' && openAiImagesApiKeyConfigured) ||
+        provider.imageModels?.length === 0) return provider;
+    const previous = provider.imageModels?.find((model) => model.id === subscriptionImageModelId(provider.id));
+    return projectSubscriptionImage(provider, previous, !!provider.imageDefaults);
   });
   // Execution mappings are provider data, not a guess based on a model's name.
   // Gate after every overlay so a preference cannot claim a target absent from this account.
@@ -1901,11 +1964,13 @@ function computeMerged(): Catalog {
   });
   // One working-default projection after discovery, Registry, custom/organization
   // connections and local additions. Never persist it as discovery or a user edit.
+  const OPENAI_DEFAULT_CONTEXT_WINDOW = 272_000;
+  const CLAUDE_DEFAULT_CONTEXT_WINDOW = 400_000;
   providers = providers.map(provider => ({
     ...provider,
     models: Object.fromEntries(Object.entries(provider.models).map(([agent, models]) => [
       agent, models?.map(model => {
-        if (!(model.contextWindow > 272_000) ||
+        if (!(model.contextWindow > OPENAI_DEFAULT_CONTEXT_WINDOW) ||
             (model.mode && model.mode !== 'chat' && model.mode !== 'responses')) return model;
         const metadataProviderId = providerCatalogId(provider);
         const rootId = metadataProviderId === 'openai'
@@ -1916,29 +1981,46 @@ function computeMerged(): Catalog {
         );
         const identity = matched?.entry.modelRef ?? findBaseModel(b.modelRegistry, rootId)?.id;
         // Known public identities take precedence, including other vendors using
-        // GPT-like aliases. Only unresolved GPT/Codex/o-series IDs fall back to
+        // GPT/Claude-like aliases. Only unresolved family IDs fall back to
         // family names before the next catalog release; protocol alone never
         // identifies a vendor, and arbitrary private namespaces remain excluded.
         const openAiModel = identity !== undefined
           ? identity.startsWith('openai/')
           : /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?(?:gpt-|codex-|o\d+(?:[.-]|$))/.test(model.id);
-        if (!openAiModel || model.userModelConfig?.contextWindow !== undefined ||
+        const claudeModel = !openAiModel && (
+          identity !== undefined
+            ? identity.startsWith('anthropic/')
+            : /^(?:anthropic\/)?claude-/.test(model.id)
+        );
+        const defaultLimit = openAiModel
+          ? OPENAI_DEFAULT_CONTEXT_WINDOW
+          : claudeModel
+            ? CLAUDE_DEFAULT_CONTEXT_WINDOW
+            : undefined;
+        if (defaultLimit === undefined || !(model.contextWindow > defaultLimit) ||
+            model.userModelConfig?.contextWindow !== undefined ||
             (identity && localOverrides.baseModels?.[identity]?.contextWindow !== undefined) ||
             hasLocalContextWindowOverride(localOverrides, provider.id, rootId,
               agent as AgentKind, metadataProviderId) ||
             (rootId !== model.id && hasLocalContextWindowOverride(localOverrides,
               provider.id, model.id, agent as AgentKind, metadataProviderId))) return model;
         // Subscription working budgets are server-maintained per-agent defaults,
-        // separate from public model capacity. Other OpenAI connections retain
-        // the daily fallback. Pi follows the subscription Codex budget; route
-        // defaults and baseModels may contain capacity rather than a working budget.
-        const declaredWindow = isOpenAiSubscriptionProvider(provider)
+        // separate from public model capacity. Other connections retain the
+        // daily fallback (272K for OpenAI, 400K for Claude). Pi follows the
+        // native subscription harness budget; route defaults and baseModels
+        // may contain capacity rather than a working budget.
+        const declaredWindow = openAiModel && isOpenAiSubscriptionProvider(provider)
           ? matched?.entry.perAgent?.[agent === 'pi' ? 'codex' : agent as RootAgentKind]?.contextWindow
-          : undefined;
-        const contextWindow = Math.min(model.contextWindow, declaredWindow ?? 272_000);
+          : claudeModel && isClaudeSubscriptionProvider(provider)
+            ? matched?.entry.perAgent?.[agent === 'pi' ? 'claude-code' : agent as RootAgentKind]?.contextWindow
+            : undefined;
+        const contextWindow = Math.min(model.contextWindow, declaredWindow ?? defaultLimit);
         if (contextWindow === model.contextWindow) return model;
+        // A working fallback is not evidence of physical capacity. Preserve a
+        // declared maximum, or retain the original window only when verified.
         return { ...model, contextWindow,
-          contextWindowMax: model.contextWindowMax ?? model.contextWindow };
+          ...(model.contextWindowMax === undefined && model.contextWindowVerified === true
+            ? { contextWindowMax: model.contextWindow } : {}) };
       }),
     ])),
   }));
@@ -1949,6 +2031,47 @@ function computeMerged(): Catalog {
         ? { ...model, supportsUltrafastMode: false } : model),
     ]),
   ) }));
+  // One recommendation per source and model from the accepted Registry, applied after every
+  // overlay so all views agree. It is advice only: membership and visibility are unchanged.
+  providers = providers.map(provider => {
+    const catalogId = providerCatalogId(provider);
+    return { ...provider, models: Object.fromEntries(Object.entries(provider.models).map(([agent, models]) => [
+      agent, models?.map(model => {
+        // Preset connections are keyed by their catalog preset, built-ins by their catalog identity.
+        const recommended = resolveRecommendedAgent(modelRegistry, model.catalogPresetId ?? catalogId, model.id);
+        if (recommended === model.recommendedAgent) return model;
+        if (!recommended) { const { recommendedAgent: _stale, ...rest } = model; return rest; }
+        return { ...model, recommendedAgent: recommended };
+      }),
+    ])) };
+  });
+  providers = providers.map((provider) => projectSelectionAliases(provider, modelRegistry, {
+    hasUserMetadata: (agent, model) => {
+      const catalogId = providerCatalogId(provider);
+      const identity = findModelRegistryRoute(modelRegistry, catalogId, model.id)?.entry.modelRef ??
+        findBaseModel(modelRegistry, model.id)?.id;
+      const key = `${encodeURIComponent(provider.id)}:${model.id}`;
+      return !!(identity && localOverrides.baseModels?.[identity]) ||
+        !!localOverrides.additions[key] ||
+        !!(localOverrides.patches[key] && (!localOverrides.patches[key].agents ||
+          localOverrides.patches[key].agents?.includes(agent)));
+    },
+  }));
+  // Created providers mirror chat routes. Media belongs to the connection, not the parent.
+  const openAiDeclaration = providerSources.find((provider) => provider.id === 'openai');
+  for (const entry of subscriptionPoolProviders) {
+    const base = providers.find((provider) => provider.id === entry.kind);
+    if (!base || providers.some((provider) => provider.id === entry.id)) continue;
+    const provider: Provider = {
+      ...base, id: entry.id, name: entry.name, subscriptionPool: entry.kind,
+      imageModels: undefined, imageDefaults: undefined, videoModels: undefined, videoDefaults: undefined,
+      audioModels: undefined, embeddingModels: undefined, embeddingDefaults: undefined, evaluationModels: undefined,
+    };
+    providers = [...providers, entry.kind === 'openai' && isOpenAiSubscriptionProvider(provider)
+      && openAiDeclaration?.imageModels?.length !== 0
+      ? projectSubscriptionImage(provider, undefined, !!openAiDeclaration?.imageDefaults)
+      : provider];
+  }
   return { ...b, modelRegistry, providers };
 }
 
@@ -1983,8 +2106,76 @@ export function getActiveLocalModelCatalog() {
  * (安全兜底,绝不抛)。消费方(路由 / 标题 / 能力派生 / 注册表)统一走这里。
  */
 export function getActiveCatalog(): Catalog {
-  if (!merged) merged = computeMerged();
+  if (!merged) {
+    const catalog = computeMerged();
+    merged = { ...catalog, providers: catalog.providers.map(projectCurrentModelSources) };
+  }
   return merged;
+}
+
+/**
+ * 同步返回当前官方基础目录（服务端/OSS 下发快照或内置 `BUNDLED_CATALOG` 兜底），
+ * 严格排除用户自定义供应商、本地 override 与企业 BYOK，专供产品用量统计公开白名单使用。
+ */
+export function getBaseOfficialCatalog(): Catalog {
+  return base ?? BUNDLED_CATALOG;
+}
+
+/**
+ * 返回当前自定义连接中已通过 Magpie `magpie_label` 协议发现的模型映射（小写模型 ID → 去重小写 `owned_by`）。
+ * 仅在本地将 Magpie 不透明别名收敛为闭合公开模型家族枚举，绝不直接上报原始值。
+ */
+export function getMagpieDiscoveredProviderIds(
+  providerId?: string | null,
+): ReadonlyMap<string, readonly string[]> {
+  const byModel = new Map<string, Set<string>>();
+  for (const provider of custom) {
+    if (providerId && provider.id !== providerId) continue;
+    for (const list of Object.values(provider.models ?? {})) {
+      for (const model of list ?? []) {
+        if (model.discoveredSource?.kind !== 'magpie') continue;
+        const key = model.id.trim().toLowerCase();
+        const owner = model.discoveredSource.providerId.trim().toLowerCase();
+        if (!key || !owner) continue;
+        let owners = byModel.get(key);
+        if (!owners) {
+          owners = new Set<string>();
+          byModel.set(key, owners);
+        }
+        owners.add(owner);
+      }
+    }
+  }
+  const result = new Map<string, readonly string[]>();
+  for (const [key, owners] of byModel) result.set(key, [...owners]);
+  return result;
+}
+
+let pooledCodexProjection: { revision: number; catalogs: WeakMap<readonly CatalogModel[], Catalog> } | undefined;
+
+/** Reuse the normal metadata/bridge/override pipeline without mutating default-account discovery. */
+export function getActiveCatalogWithCodexModels(models: readonly CatalogModel[]): Catalog {
+  if (pooledCodexProjection?.revision !== revision)
+    pooledCodexProjection = { revision, catalogs: new WeakMap() };
+  const cached = pooledCodexProjection.catalogs.get(models);
+  if (cached) return cached;
+  const catalog = computeMerged(models);
+  const projected = { ...catalog, providers: catalog.providers.map(projectCurrentModelSources) };
+  pooledCodexProjection.catalogs.set(models, projected);
+  return projected;
+}
+
+let pooledClaudeProjection: { revision: number; catalogs: WeakMap<readonly CatalogModel[], Catalog> } | undefined;
+/** Apply the same Registry and user overrides to only this Claude account's membership. */
+export function getActiveCatalogWithClaudeModels(models: readonly CatalogModel[]): Catalog {
+  if (pooledClaudeProjection?.revision !== revision)
+    pooledClaudeProjection = { revision, catalogs: new WeakMap() };
+  const cached = pooledClaudeProjection.catalogs.get(models);
+  if (cached) return cached;
+  const catalog = computeMerged(undefined, models);
+  const projected = { ...catalog, providers: catalog.providers.map(projectCurrentModelSources) };
+  pooledClaudeProjection.catalogs.set(models, projected);
+  return projected;
 }
 
 /**
@@ -2040,7 +2231,7 @@ function installActiveCatalog(
   baseUnverifiedXdMediaKinds = nextUnverifiedXdMediaKinds;
   if (customConfigs) {
     custom = customConfigs.map((config) =>
-      buildUserProvider(config, { modelRegistry: projectionRegistry, presets: catalog.presets }),
+      buildUserProvider(config, { modelRegistry: projectionRegistry, presets: catalog.presets, getDiscoveredModelMetadata }),
     );
   }
   markChanged();
@@ -2128,6 +2319,7 @@ export function commitModelPlaneFromCatalog(
       buildUserProvider(config, {
         modelRegistry: trustedCustomProviderRegistry,
         presets: (base ?? BUNDLED_CATALOG).presets,
+        getDiscoveredModelMetadata,
       }),
     );
   }
@@ -2166,6 +2358,20 @@ export function setManagedProviders(providers: Provider[]): void {
 export function setCustomProviders(providers: Provider[]): void {
   customConfigs = null;
   custom = [...providers];
+  // The empty snapshot is also the owner-boundary/reset entry. Account-derived
+  // provider names belong to that same owner and must not survive a failed reload.
+  if (providers.length === 0) subscriptionPoolProviders = [];
+  markChanged();
+}
+
+/**
+ * Publish the current owner's created subscription providers (2026-11-13); each mirrors its
+ * built-in subscription in the merged catalog. Pass an empty list when the owner changes.
+ */
+export function setSubscriptionPoolProviders(entries: readonly SubscriptionPoolProviderEntry[]): void {
+  const next = entries.map(({ id, kind, name }) => ({ id, kind, name }));
+  if (JSON.stringify(next) === JSON.stringify(subscriptionPoolProviders)) return;
+  subscriptionPoolProviders = next;
   markChanged();
 }
 
@@ -2179,9 +2385,21 @@ export function setCustomProviderConfigs(configs: CustomProviderConfig[]): void 
     buildUserProvider(config, {
       modelRegistry: trustedCustomProviderRegistry,
       presets: (base ?? BUNDLED_CATALOG).presets,
+      getDiscoveredModelMetadata,
     }),
   );
   markChanged();
+}
+
+export function hasCodexApiModelCapabilities(): boolean {
+  return codexApiModels !== null;
+}
+
+/** Replace the complete API-route engine report and re-project current raw configs. */
+export function setCodexApiModelCapabilities(models: CatalogModel[] | null): void {
+  codexApiModels = models;
+  if (customConfigs) setCustomProviderConfigs(customConfigs);
+  else markChanged();
 }
 
 /**
@@ -2303,9 +2521,31 @@ export function setXdGatewayModels(
     authoritative?: boolean;
     preservePaymentRequiredRoutes?: boolean;
     suppressEmbeddingFallback?: boolean;
+    realtimeVoiceDefaults?: RealtimeVoiceDefaults | null;
   },
 ): void {
   xdGatewayModels = [...models];
+  if (options && 'realtimeVoiceDefaults' in options) {
+    xdRealtimeVoiceDefaults = options.realtimeVoiceDefaults
+      ? { ...options.realtimeVoiceDefaults }
+      : null;
+  } else if (models.length === 0) {
+    xdRealtimeVoiceDefaults = null;
+  } else if (xdRealtimeVoiceDefaults) {
+    const availableRealtime = new Set(
+      models
+        .filter((model) => model.mode === 'realtime' && model.availability === 'available')
+        .map((model) => model.id),
+    );
+    const pruned: RealtimeVoiceDefaults = {};
+    if (xdRealtimeVoiceDefaults.standard && availableRealtime.has(xdRealtimeVoiceDefaults.standard)) {
+      pruned.standard = xdRealtimeVoiceDefaults.standard;
+    }
+    if (xdRealtimeVoiceDefaults.pro && availableRealtime.has(xdRealtimeVoiceDefaults.pro)) {
+      pruned.pro = xdRealtimeVoiceDefaults.pro;
+    }
+    xdRealtimeVoiceDefaults = pruned.standard || pruned.pro ? pruned : null;
+  }
   if (options?.authoritative !== undefined) {
     xdGatewayModelsAuthoritative = options.authoritative;
   }
@@ -2332,6 +2572,11 @@ export function getXdGatewayModels(): readonly XdGatewayModelInfo[] {
   return xdGatewayModels;
 }
 
+/** 同步读取服务端下发的实时语音两档推荐目标（仅 V5 + `realtime_guides` 携带）。 */
+export function getXdRealtimeVoiceDefaults(): RealtimeVoiceDefaults | null {
+  return xdRealtimeVoiceDefaults;
+}
+
 /** Main 派发边界查询最近一次明确的付费拒绝；不用于 Renderer 营销展示。 */
 export function isXdGatewayPaymentRequiredRoute(modelId: string, agent: AgentKind): boolean {
   return xdGatewayPaymentRequiredRoutes.has(`${agent}\n${modelId}`);
@@ -2355,7 +2600,15 @@ export function getXdGatewayModelAccessSnapshot(): {
 
 /** 新一轮 `/models` 未完成或失败后撤销负向证明，但保留 LKG 供 UI 展示。 */
 export function markXdGatewayModelAccessUnknown(): void {
+  if (!xdGatewayModelsAuthoritative) return;
   xdGatewayModelsAuthoritative = false;
+  // Keep the last model list, but withdraw any preview the send path can no longer honor.
+  if (xdGatewayModels.some(model => {
+    const agent = model.agents?.[0];
+    return agent !== undefined && isXdGatewaySilentSwitchTarget(model, agent);
+  })) {
+    markChanged();
+  }
 }
 
 /** 返回当前 active catalog 的单调递增修订号。 */
@@ -2371,6 +2624,15 @@ export function setActiveCatalogChangedListener(
   listener: ((nextRevision: number) => void) | null,
 ): void {
   changedListener = listener;
+}
+
+export function onActiveCatalogChanged(
+  listener: (nextRevision: number) => void,
+): () => void {
+  catalogListeners.add(listener);
+  return () => {
+    catalogListeners.delete(listener);
+  };
 }
 
 /**

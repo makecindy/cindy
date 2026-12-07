@@ -3,18 +3,41 @@
  * Cindy 支持接手云端伙伴。只读能力探测，返回 `{ companionCloud: <版本> }`；老版本没有该 channel →
  * CHANNEL_NOT_ALLOWED，交出方据此拒绝目标（不把伙伴交给接不住它的电脑）。
  *
- * 版本：1 = 能接手伙伴；2 = 另外接受其他电脑发来的「换主力电脑」、合并 Cindy 与合并前同步的请求（下面几个 channel）。
+ * 版本：1 = 能接手伙伴；2 = 另外接受其他电脑发来的「换主力电脑」、合并 Cindy 与合并前同步的请求（下面几个 channel）；
+ * 3 = 另外能从伙伴大内容存储恢复资料，允许主力电脑交出超过偏好上限的值；
+ * 4 = 另外能运行伙伴 V2（伙伴 = 一个项目）：接手时带上项目规则、项目自动化与项目记忆。低于 4 的目标
+ *     标 `outdated`。新版桌面允许确认后按旧方式运行，项目规则和自动化不生效。
+ * 5 = 另外能原文恢复超过编辑器 64 KiB 正文限制的导入技能。
  */
 export const COMPANION_CLOUD_CAPS_CHANNEL = 'maker:companion-cloud:caps';
-export const COMPANION_CLOUD_VERSION = 2;
+export const COMPANION_CLOUD_VERSION = 5;
+/** 能原文恢复超出编辑器正文限制的技能的最低版本。 */
+export const COMPANION_CLOUD_SKILL_SOURCE_VERSION = 5;
+/** Shipped receivers before v5 applied the editor limit to the UTF-8 body of SKILL.md. */
+export const COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES = 64 * 1024;
 /** 能接手伙伴的最低版本。 */
 export const COMPANION_CLOUD_RECEIVE_VERSION = 1;
 /** 主力电脑接受其他电脑发起换主力电脑的最低版本。 */
 export const COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION = 2;
+/** 能从伙伴大内容存储恢复资料的最低版本。 */
+export const COMPANION_CLOUD_STORE_READ_VERSION = 3;
+/** 能完整运行伙伴 V2（项目伙伴）的最低版本。 */
+export const COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION = 4;
+
+/**
+ * 插件「查看伙伴」(agent.companions) 跨电脑读取（只读）：在伙伴的主力电脑上返回本机伙伴的同一份插件
+ * 视图，让其他电脑上的插件看到与本机一致的状态、工作阶段、当前步骤、等用户处理的请求与最新回复。
+ * 入参 `[{ version: 1, kind: 'list' }]` 或 `[{ version: 1, kind: 'reply', companionId }]`；
+ * 返回 `{ version: 1, companions, sessions, conversations }` 或 `{ version: 1, reply }`（见 desktop
+ * pluginCompanionHost）。老版本没有该 channel → CHANNEL_NOT_ALLOWED，查看端退回伙伴列表里的状态。
+ */
+export const COMPANION_LIVE_CHANNEL = 'maker:companion-live:read';
+export const COMPANION_LIVE_VERSION = 1;
 
 /**
  * 在主力电脑上读取伙伴可以换到的电脑（只读，主力电脑视角：发起方自己也在其中）。
- * 入参无；返回 `CompanionCloudRemoteTarget[]`。
+ * 入参 `[botId?]`；返回 `CompanionCloudRemoteTarget[]`。接不住 V2 项目的电脑带 `outdated: true`。
+ * 提供 botId 时，支持项目计划的云端选项可带确认提示标记。旧端可以忽略该入参和标记。
  */
 export const COMPANION_CLOUD_TARGETS_CHANNEL = 'maker:companion-cloud:targets';
 /**
@@ -44,23 +67,42 @@ export const COMPANION_CLOUD_FLUSH_CHANNEL = 'maker:companion-cloud:flush';
 
 export interface CompanionCloudCaps {
   companionCloud: number;
+  /** A receiver can restore this version without implementing remote hand-over or merge. */
+  companionCloudReceive?: number;
 }
 
 export interface CompanionCloudRemoteTarget {
   deviceId: string;
   name: string;
   online: boolean;
+  /** Selectable target where the companion's project rules and automations do not run. */
+  outdated?: boolean;
+  /** The V2 buddy has project schedules and this cloud target cannot send desktop notifications. */
+  projectAutomationNotice?: true;
+}
+
+export interface CompanionOversizedSkill {
+  slug: string;
+  bodyBytes: number;
 }
 
 export type CompanionCloudRemoteActionResult =
   | { ok: true }
-  | { ok: false; code: string; homeDeviceId?: string | null };
+  | { ok: false; code: string; homeDeviceId?: string | null; oversizedSkill?: CompanionOversizedSkill; handOverFailure?: 'HOME_NOT_READY' };
 
 /** Declared cloud-companion version, or 0 when the answer is not a caps record. */
 export function companionCloudCapsVersion(value: unknown): number {
   if (!value || typeof value !== 'object') return 0;
   const version = (value as { companionCloud?: unknown }).companionCloud;
   return typeof version === 'number' && Number.isFinite(version) ? version : 0;
+}
+
+/** Receive versions are additive; older Desktop replies contain the bidirectional version. */
+export function companionCloudReceiveVersion(value: unknown): number {
+  const legacy = companionCloudCapsVersion(value);
+  if (!value || typeof value !== 'object') return legacy;
+  const version = (value as { companionCloudReceive?: unknown }).companionCloudReceive;
+  return typeof version === 'number' && Number.isSafeInteger(version) && version >= 0 ? version : legacy;
 }
 
 /** True when the remote answer declares cloud-companion support. */
@@ -73,9 +115,11 @@ export function parseCompanionCloudRemoteTargets(value: unknown): CompanionCloud
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (!item || typeof item !== 'object') return [];
-    const { deviceId, name, online } = item as Record<string, unknown>;
+    const { deviceId, name, online, outdated, projectAutomationNotice } = item as Record<string, unknown>;
     if (typeof deviceId !== 'string' || !deviceId || deviceId.length > 200) return [];
-    return [{ deviceId, name: typeof name === 'string' ? name.slice(0, 200) : '', online: online === true }];
+    return [{ deviceId, name: typeof name === 'string' ? name.slice(0, 200) : '', online: online === true,
+      ...(outdated === true ? { outdated: true } : {}),
+      ...(projectAutomationNotice === true ? { projectAutomationNotice: true as const } : {}) }];
   });
 }
 
@@ -86,5 +130,16 @@ export function parseCompanionCloudRemoteActionResult(value: unknown): Companion
   if (record.ok === true) return { ok: true };
   const code = typeof record.code === 'string' && /^[A-Z_]{1,40}$/.test(record.code) ? record.code : 'FAILED';
   const homeDeviceId = typeof record.homeDeviceId === 'string' ? record.homeDeviceId : record.homeDeviceId === null ? null : undefined;
-  return { ok: false, code, ...(homeDeviceId !== undefined ? { homeDeviceId } : {}) };
+  const failure = { ok: false as const, code, ...(homeDeviceId !== undefined ? { homeDeviceId } : {}) };
+  if (record.ok === false && record.code === 'FAILED' && record.handOverFailure === 'HOME_NOT_READY') {
+    return { ...failure, handOverFailure: 'HOME_NOT_READY' };
+  }
+  if (code === 'SKILL_TARGET_OUTDATED' && record.oversizedSkill && typeof record.oversizedSkill === 'object') {
+    const { slug, bodyBytes } = record.oversizedSkill as Record<string, unknown>;
+    if (typeof slug === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(slug)
+      && typeof bodyBytes === 'number' && Number.isSafeInteger(bodyBytes) && bodyBytes > COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES) {
+      return { ...failure, oversizedSkill: { slug, bodyBytes } };
+    }
+  }
+  return failure;
 }

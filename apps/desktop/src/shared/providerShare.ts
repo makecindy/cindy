@@ -1,3 +1,4 @@
+import type { ProviderShareMemberBudget } from './providerShareBudget.js';
 /**
  * 供应商分享的 Renderer ↔ Main 契约(只在本机进程之间；服务端契约见
  * docs/provider-sharing-contract.md)。身份只有昵称与头像。
@@ -13,25 +14,68 @@ import type {
   ProviderShareRequestState,
 } from '@cindy/device-link';
 import type { DataOwnerPushStamp } from './dataOwnerPush';
-import type { ProviderShareInsights, ProviderShareQuotaAccount, ProviderShareVisibility } from './providerShareInsights';
+import type { ProviderShareInsights, ProviderShareQuotaAccountResult, ProviderShareVisibility } from './providerShareInsights';
 
-/** 本机收藏清理依据。未加载、断线和账号切换的空列表不能用于撤权清理。 */
+/** Explicit proxy scope refusal. The legacy unmarked sentence also meant a missing member model. */
+export const SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE =
+  '[SHARED_PROVIDER_SCOPE_DENIED] This request is outside the provider shared with you.';
+
+/** 本机目录及偏好清理依据。目录不可用可以立即停用，删除偏好需要单独的证据。 */
 export interface ProviderShareReceivedSnapshot {
+  /** Local notification sequence that identifies the published membership view. */
+  receivedChangeSequence?: number;
   ownerStamp: DataOwnerPushStamp;
-  /** 仅这些区域的名单完整，可据此清理已撤权收藏；其它区域不受影响。 */
+  /** 本次目录可以替换这些区域的显示结果。 */
   confirmedRegions: readonly ProviderShareReceived['owner']['region'][];
   received: readonly ProviderShareReceived[];
+  /** 当前账号在本机已成功退出、仍待收藏写入确认的成员。 */
+  leftMemberIds?: readonly string[];
+  leftMemberRevision?: number;
+  /** false = 分享运行时已停止/账号边界；empty + false 是权威清空，不是暂时投影。 */
+  active?: boolean;
+  /** Per-region remaining display budget measured by Main's wall and monotonic clocks. */
+  regionBudget?: Partial<Record<ProviderShareReceived['owner']['region'], ProviderShareRegionBudget>>;
+  /**
+   * Main -> renderer only. Maps shares whose authoritative directory bucket
+   * differs from `share.owner.region` (for example a peer-region Agent-Net
+   * share polled by the local received-list runtime). Omitted when every share
+   * uses its own owner region.
+   */
+  shareBudgetRegions?: Readonly<Record<string, ProviderShareReceived['owner']['region']>>;
+  unavailableShareIds?: readonly string[];
+}
+
+/**
+ * Main -> renderer only. id identifies the authoritative list request that
+ * produced this window, so repeated reads cannot restart it. remainingMs is
+ * calculated from both clocks in Main; generatedAt lets the IPC hop subtract
+ * the time spent crossing processes. This is a display-trust window, never an
+ * authorization or offline grant.
+ */
+export interface ProviderShareRegionBudget {
+  id: string;
+  /** Monotonic confirmation order assigned by Main; never a wall-clock comparison. */
+  order?: number;
+  remainingMs: number;
+  generatedAt: number;
 }
 
 /** 本机收藏作为重启后的查询线索，不作为授权或撤权依据。 */
 export interface ProviderShareFavoriteRecovery {
   ownerStamp: DataOwnerPushStamp;
   regions: readonly ProviderShareReceived['owner']['region'][];
+  /** 本机收藏已按这一版退出回执清理。 */
+  cleanedLeftMemberRevision?: number;
 }
 
 export const PROVIDER_SHARE_IPC = {
-  /** Renderer → Main：全部操作走同一个命令通道。 */
+  /** Renderer → Main：管理命令通道。 */
   COMMAND: 'provider-share:command',
+  READ_NOTES: 'provider-share:read-received-notes',
+  SET_NOTE: 'provider-share:set-received-note',
+  NOTES_CHANGED: 'provider-share:received-notes-changed',
+  /** 仅本机应用窗口可请求原生另存为；不进入远程管理通道。 */
+  EXPORT_ROSTER: 'provider-share:export-roster',
   /** 分享者：分享快照变化(管理页按当前时间段重新读取)。 */
   OWNED_CHANGED: 'provider-share:owned-changed',
   /** 受邀者：已收到的分享变化(模型列表)。payload: ProviderShareReceived[] */
@@ -163,6 +207,8 @@ export interface ProviderUsageHistoryView {
 export interface ProviderShareOwnerState {
   /** 分享服务可用(已登录、设备互联已连上本区域服务)。 */
   ready: boolean;
+  /** 显式未请求用量；members 的 lastUsedAt/models 未读取，不能当成零用量。旧端缺省。 */
+  includeUsage?: false;
   shares: ProviderShareOwnedView[];
   /** 本机分享里、链接由同账号另一台电脑生成的申请：由那台弹审批窗，本机只在管理页与提示点显示。 */
   quietRequestIds?: string[];
@@ -196,7 +242,7 @@ export type ProviderShareCommand =
   | { action: 'get-fast-policy'; providerId: string }
   | { action: 'set-fast-policy'; providerId: string; allowFast: boolean }
   | { action: 'get-model-access'; providerId: string; memberId?: string }
-  | { action: 'set-model-access'; providerId: string; memberId?: string; models: RemoteModelSelection }
+  | { action: 'set-model-access'; providerId: string; memberId?: string; models: RemoteModelSelection; memberBudget?: ProviderShareMemberBudget | null }
   | { action: 'get-visibility'; providerId: string }
   | { action: 'set-visibility'; providerId: string; visibility: Partial<ProviderShareVisibility> }
   | { action: 'quota-account'; providerId: string }
@@ -204,7 +250,9 @@ export type ProviderShareCommand =
   | { action: 'get-run-limits' }
   | { action: 'reset-run-limits' }
   | { action: 'set-run-limits'; limits: Partial<RemoteAgentLimits> }
-  | { action: 'owned'; range: ProviderShareUsageRange }
+  | { action: 'owned'; range: ProviderShareUsageRange; includeUsage?: boolean }
+  /** 设置页分区只读快照，不计算用量或延长快速拉取窗口。 */
+  | { action: 'shared-provider-ids' }
   /** 这个供应商按使用方的用量(本机与我的其他电脑)。不依赖分享服务。 */
   | { action: 'own-usage'; providerId: string; range: ProviderShareUsageRange }
   /** 这个供应商的用量按天明细(你自己、转来的与分享的人)，「用量」块据此按时间段、人与电脑筛选。 */
@@ -216,6 +264,7 @@ export type ProviderShareCommand =
   /** 转分享：同意或拒绝(拒绝已同意的 = 撤回)。 */
   | { action: 'reshare-decide'; id: string; decision: 'approve' | 'reject' }
   | { action: 'received' }
+  | { action: 'retry-model-catalog'; agentDeviceId: string }
   | { action: 'received-snapshot'; favoriteRecovery?: ProviderShareFavoriteRecovery }
   | { action: 'preview'; link: string }
   | { action: 'send-request'; link: string }
@@ -238,12 +287,13 @@ export interface ProviderShareCommandResult {
   'set-model-access': RemoteModelAccessView;
   'get-visibility': ProviderShareVisibility;
   'set-visibility': ProviderShareVisibility;
-  'quota-account': ProviderShareQuotaAccount;
+  'quota-account': ProviderShareQuotaAccountResult;
   insights: ProviderShareInsights;
   'get-run-limits': RemoteAgentLimitsView;
   'set-run-limits': RemoteAgentLimitsView;
   'reset-run-limits': RemoteAgentLimitsView;
   owned: ProviderShareOwnerState;
+  'shared-provider-ids': { ready: boolean; providerIds: string[] };
   'own-usage': ProviderOwnUsageView;
   'usage-history': ProviderUsageHistoryView;
   'create-link': ProviderShareLinkCreated;
@@ -253,6 +303,7 @@ export interface ProviderShareCommandResult {
   'set-member-note': { ok: true };
   'reshare-decide': { ok: true };
   received: ProviderShareReceived[];
+  'retry-model-catalog': { ok: true; receivedChangeSequence?: number };
   'received-snapshot': ProviderShareReceivedSnapshot;
   preview: ProviderShareLinkPreview;
   'send-request': ProviderShareRequestState;

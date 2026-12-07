@@ -1,3 +1,6 @@
+import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
+import { receiveTaskCard, type CardCaller } from '../im/feishu/taskCards.js';
+import { HOOK_FEATURE_FEISHU_BOUND_CARD, HOOK_FEATURE_FEISHU_CARDS, makeFeishuCardReceipt } from '@cindy/slack-hook-protocol';
 /**
  * hook-control/manager.ts
  * ---------------------------------------------------------------------------
@@ -26,7 +29,12 @@ import {
   HOOK_FEATURE_MULTI_TEAM,
   HOOK_FEATURE_SESSION_RESULT,
   HOOK_FEATURE_PROVIDER_BIND,
+  HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
+  HOOK_FEATURE_FEISHU_MULTI_APP,
+  type FeishuBotAppInfo,
   HOOK_FEATURE_PROVIDER_BEHAVIOR,
+  HOOK_FEATURE_PROVIDER_DISCORD,
+  HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_PROVIDER_X,
@@ -34,10 +42,15 @@ import {
   HOOK_FEATURE_SESSION_NEW,
   HOOK_FEATURE_SLACK_TOOLS,
   HOOK_FEATURE_TELEGRAM_CARD_OPS,
+  HOOK_FEATURE_TELEGRAM_QUESTION_OPS,
+  HOOK_FEATURE_IM_QUESTIONS,
   HOOK_FEATURE_TELEGRAM_COMMANDS,
+  HOOK_FEATURE_FEISHU_FINAL_OPS,
+  HOOK_FEATURE_FEISHU_PROGRESS_OPS,
   HOOK_FEATURE_TELEGRAM_FINAL_OPS,
   HOOK_FEATURE_TELEGRAM_PROGRESS_OPS,
   HOOK_FEATURE_TURN_DELIVERY,
+  HOOK_FEATURE_X_MEDIA_RELAY,
   makeBindRevoke,
   makeBindStart,
   makeHello,
@@ -46,6 +59,8 @@ import {
   makePrefsSet,
   makeProviderBindCancel,
   makeProviderBindRevoke,
+  makeProviderBindSelect,
+  PROVIDER_BIND_SELECT_TIMEOUT_MS,
   makeProviderBindStart,
   makeProviderBehaviorGet,
   makeProviderBehaviorSet,
@@ -97,10 +112,6 @@ import {
 import type { HookDispatcher } from './dispatcher.js';
 import { buildQueryResponse, type AgentModelSource } from './queryResponder.js';
 import {
-  autoRegisterTelegramSpeaker,
-  resetTelegramSpeakerRegistrationCache,
-} from '../im/telegram/contactsAutoRegister.js';
-import {
   groupLaneOf,
   recordGroupMessage,
   resetGroupContextCursors,
@@ -109,8 +120,20 @@ import {
 } from './groupWindow.js';
 import { parseTelegramConnectUrl } from './telegramDeepLink.js';
 import { parseXConnectUrl, xProfileUrlOrNull } from './xDeepLink.js';
-import type { HookTransport, HookTransportOpts, HookTransportStatus } from './transport.js';
-import { providerForExternalKey, providerForTaskDispatch } from './providerRouting.js';
+import { feishuBotUrlOrNull, parseFeishuConnectUrl } from './feishuDeepLink.js';
+import {
+  discordAddToServerUrlOrNull,
+  discordBotUrlOrNull,
+  isDiscordSnowflake,
+  parseDiscordConnectUrl,
+} from './discordDeepLink.js';
+import type { HookIdentityRejection, HookTransport, HookTransportOpts, HookTransportStatus } from './transport.js';
+import {
+  discordLaneIdentityOf,
+  feishuLaneIdentityOf,
+  providerForExternalKey,
+  providerForTaskDispatch,
+} from './providerRouting.js';
 export { providerForExternalKey, providerForTaskDispatch } from './providerRouting.js';
 
 /** dispatcher / bindings 的 connectionId 基础键；运行时追加账号与 provider。 */
@@ -140,15 +163,25 @@ export function telegramGroupMessageOwner(
 }
 
 export interface HookControlManagerDeps {
+  onSlackBindUpdate?(payload: BindUpdatePayload): void;
   store: SlackHookStore;
   /** Runtime capability gate; false stops the transport without changing user prefs/bindings. */
   isAvailable?: () => boolean;
   /** transport 工厂 —— 生产为 createHookTransport, 测试可注入假实现。 */
   createTransport: (opts: HookTransportOpts) => HookTransport;
+  onProviderIdentityRejected?(provider: NeutralHookProvider, failure: HookIdentityRejection): void;
   /** Telegram 平级服务端点；空字符串表示当前环境尚未部署该服务。 */
   getTelegramUrl: () => string;
   /** X (Twitter) 平级服务端点；空字符串表示当前环境尚未部署该服务。 */
   getXUrl: () => string;
+  /** 官方飞书 / Lark 平级服务端点；空字符串表示当前环境尚未部署该服务。 */
+  getFeishuUrl: () => string;
+  /** Headless CLI owns explicit authorization and the lifetime of an unbound Feishu lane. */
+  explicitFeishuBinding?: boolean;
+  /** 官方 Discord 服务端点(telegram-hook-server 的 /discord 路径)；空字符串表示尚未开放。 */
+  getDiscordUrl: () => string;
+  /** Headless CLI owns explicit authorization and the lifetime of an unbound Discord lane. */
+  explicitDiscordBinding?: boolean;
   /** 登录 accessToken 源(transport 每次建连实时取; null = 未登录)。 */
   getAuthToken: () => Promise<string | null>;
   /** upgrade 401 后强制刷新一次登录凭证；成功后 transport 立即重连。 */
@@ -172,11 +205,11 @@ export interface HookControlManagerDeps {
   notifyPrefs?: (view: HookPrefsView) => void;
   notifyProviderPrefs?: (view: ProviderPrefsView) => void;
   /**
-   * Slack / Telegram / X 进入「已连接 ∧ live 已绑定」时通知, 供本机偏好做一次
+   * Slack / Telegram / X / 飞书进入「已连接 ∧ live 已绑定」时通知, 供本机偏好做一次
    * 迁移导入并镜像到 /model 卡。只在权威绑定快照之后触发, 不用缓存身份在
    * welcome 时抢跑。可重入, 调用方自行去重。
    */
-  onHookReadyForPrefsMirror?: (provider: HookProvider) => void;
+  onHookReadyForPrefsMirror?: (provider: ClientHookProvider) => void;
   notifyTelegramBehavior?: (view: TelegramHookBehaviorState) => void;
   /** prefs 读写往返超时(默认 10s; 测试注短)。 */
   prefsTimeoutMs?: number;
@@ -198,6 +231,11 @@ export interface HookControlManagerDeps {
   listAgentModels?: () => AgentModelSource[] | Promise<AgentModelSource[]>;
   /** session-picker-v1 的 privacy-minimised 当前账号数据源。 */
   listRecentSessions?: () => QuerySessionEntry[] | Promise<QuerySessionEntry[]>;
+  /**
+   * 回答 query.request(workspaces) 之前先与侧栏项目对齐一次 —— IM 里敲 /project
+   * 看到的就是此刻的项目列表。不注入时直接读配置。实现不得 reject。
+   */
+  syncProjectWorkspaces?: () => Promise<void>;
   /** dispatcher/store 命名空间使用的当前 Cindy 账号不可逆指纹。 */
   getAccountFingerprint?: () => string | null;
   /** Production opens this only after the current account DB is ready. */
@@ -215,6 +253,10 @@ export interface HookControlManagerDeps {
   openTelegramUrl?: (url: string) => void | Promise<void>;
   /** X URL 的 main 安全边界(语义同 openTelegramUrl, 校验走 validateXExternalUrl)。 */
   openXUrl?: (url: string) => void | Promise<void>;
+  /** 飞书 / Lark URL 的 main 安全边界(语义同上, 校验走 validateFeishuExternalUrl)。 */
+  openFeishuUrl?: (url: string) => void | Promise<void>;
+  /** Discord URL 的 main 安全边界(语义同上, 校验走 validateDiscordExternalUrl)。 */
+  openDiscordUrl?: (url: string) => void | Promise<void>;
   log: { info(msg: string): void; warn(msg: string): void };
 }
 
@@ -298,14 +340,23 @@ export interface HookControlManager {
     teamId?: string | null,
   ): Promise<HookPrefsView>;
   setProviderEnabled(provider: HookProvider, enabled: boolean): void;
-  providerBindStart(provider: NeutralHookProvider): boolean;
+  /** A live, negotiated binding snapshot has superseded the presentation cache. */
+  providerBindingIsCurrent(provider: NeutralHookProvider): boolean;
+  providerBindStart(provider: NeutralHookProvider, scopeId?: string): boolean;
   providerBindCancel(provider: NeutralHookProvider): boolean;
-  providerBindRevoke(provider: NeutralHookProvider): boolean;
+  providerBindRevoke(provider: NeutralHookProvider, bindingId?: string): boolean;
+  providerBindSelect(provider: NeutralHookProvider, bindingId?: string): Promise<void>;
   /** 在本机安全打开 provider 的绑定链接 / bot 主页 / 加群链接(main 边界校验)。 */
   openProviderAction(
     provider: NeutralHookProvider,
     action: 'connect' | 'provider' | 'add-to-group',
+    scopeId?: string,
   ): Promise<boolean>;
+  /** The same link without opening it, for a controller that opens it on its own computer. */
+  providerActionUrl(
+    provider: NeutralHookProvider,
+    action: 'connect' | 'provider' | 'add-to-group',
+  ): string | null;
   getProviderWorkspacePrefs(provider: NeutralHookProvider): Promise<ProviderPrefsView>;
   setProviderWorkspacePrefs(
     provider: NeutralHookProvider,
@@ -373,7 +424,11 @@ export class HookNotConnectedError extends Error {
         ? 'telegram provider connection is not connected'
         : provider === 'x'
           ? 'x provider connection is not connected'
-          : provider === 'slack'
+          : provider === 'feishu'
+            ? 'feishu provider connection is not connected'
+            : provider === 'discord'
+            ? 'discord provider connection is not connected'
+            : provider === 'slack'
             ? 'slack hook connection is not connected'
             : 'hook connection is not connected',
     );
@@ -394,7 +449,11 @@ export function hookNotConnectedIpcMessage(provider: HookProvider | null): strin
     ? 'Telegram provider is not connected'
     : provider === 'x'
       ? 'X provider is not connected'
-      : provider === 'slack'
+      : provider === 'feishu'
+        ? 'Feishu provider is not connected'
+        : provider === 'discord'
+        ? 'Discord provider is not connected'
+        : provider === 'slack'
         ? 'slack hook is not connected'
         : 'hook is not connected';
 }
@@ -467,7 +526,8 @@ type ProviderBindRequest =
  * 从**客户端支持集**(IPC 契约的 ClientHookProvider)派生, 而不是协议全集:
  * 协议按 append-only 演进, 客户端尚未实现的 provider 不得漏进 renderer 可见
  * 类型。X 渠道已随 xConfig lane 与设置页落地(makecindy/cindy#691),
- * ClientHookProvider 已同步放宽为含 'x'。
+ * 官方飞书 / Lark 随 feishuConfig lane、官方 Discord 随 discordConfig lane 落地,
+ * ClientHookProvider 已同步放宽。
  */
 export type NeutralHookProvider = Exclude<ClientHookProvider, 'slack'>;
 
@@ -478,11 +538,16 @@ export type NeutralHookProvider = Exclude<ClientHookProvider, 'slack'>;
  * `hello.defaultWorkspace` 本身是 provider 无关字段, 每条 lane 各带自己那份。
  */
 function defaultWorkspaceOf(
-  config: Pick<SlackHookConfigState, 'telegramDefaultWorkspace' | 'xDefaultWorkspace'>,
+  config: Pick<
+    SlackHookConfigState,
+    'telegramDefaultWorkspace' | 'xDefaultWorkspace' | 'feishuDefaultWorkspace' | 'discordDefaultWorkspace'
+  >,
   provider: HookProvider | undefined,
 ): string | null {
   if (provider === 'telegram') return config.telegramDefaultWorkspace;
   if (provider === 'x') return config.xDefaultWorkspace;
+  if (provider === 'feishu') return config.feishuDefaultWorkspace;
+  if (provider === 'discord') return config.discordDefaultWorkspace;
   return null;
 }
 
@@ -521,8 +586,19 @@ interface NeutralProviderConfig {
    * failed + invalid-connect-url, 被拒的链接不进任何 renderer 可见快照)。
    */
   normalizePendingPayload: (payload: ProviderBindStatusPayload) => ProviderBindStatusPayload;
+  /**
+   * 可选: 任何状态的帧进入 renderer 可见快照前的归一(如飞书「打开机器人」链接只认
+   * AppLink 主机, 不合规就连同动作一起去掉)。不抛错。
+   */
+  normalizeBindingPayload?: (payload: ProviderBindStatusPayload) => ProviderBindStatusPayload;
   /** renderer 动作 → 待打开的 provider URL(null = 该动作当前不可用)。 */
   actionUrl: (action: ProviderOpenAction, binding: ProviderBindingView) => string | null;
+  /**
+   * 本机发起关联后是否自动打开 pending 的 connectUrl(缺省 true)。connectUrl 本身就能
+   * 完成关联的渠道(Telegram / X / 飞书)自动打开; 官方 Discord 的 connectUrl 只是
+   * 「添加应用」, 关联靠关联码, 自动弹浏览器会把用户从要复制的关联码前带走, 所以关掉。
+   */
+  autoOpenConnectUrl?: boolean;
   /** main 安全边界内打开 provider URL(未注入 = 不支持自动打开, 仅剩复制链接)。 */
   openUrl?: (url: string) => void | Promise<void>;
 }
@@ -532,18 +608,25 @@ interface NeutralProviderConfig {
  * 对应, 生命周期全部跟随本线 transport(Slack legacy 线不共享)。
  */
 interface NeutralProviderLane {
+  applications: FeishuBotAppInfo[];
   config: NeutralProviderConfig;
   transport: HookTransport | null;
   status: HookTransportStatus | null;
   lastError: string | null;
   /** Provider-neutral state; confirmed cache survives provider disable/restart. */
   binding: ProviderBindingView | null;
+  confirmedBindings: ProviderBindingView[];
+  bindingScopeId: string | null;
+  revokedBindingIds: Set<string>;
+  snapshotChanges: Map<string, ProviderBindingView>;
   /** Toggle-on waits for welcome + authoritative state before starting a new attempt. */
   autoBindIntent: boolean;
   /** Only a locally initiated attempt may automatically open the provider once. */
   openRequestId: string | null;
   /** Only the newest local mutation may consume a provider.bind.update reply. */
   bindRequest: ProviderBindRequest | null;
+  /** Host Feishu authorization confirmed by the reply to a local start. */
+  localFeishuAttemptId: string | null;
   /** The first state frame after each welcome may replace a persisted offline cache. */
   awaitingStateSnapshot: boolean;
   bindWatchdog: NodeJS.Timeout | null;
@@ -551,6 +634,8 @@ interface NeutralProviderLane {
   serverFeatures: string[];
   serverWelcomeReceived: boolean;
   /** 在途的 provider prefs 往返(requestId -> 挂起 promise; replyTo 配对)。 */
+  pendingSelection: { requestId: string; bindingId: string; scopeId: string | null;
+    resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> } | null;
   pendingPrefs: Map<
     string,
     {
@@ -573,12 +658,19 @@ interface NeutralProviderLane {
 }
 
 export function createHookControlManager(deps: HookControlManagerDeps): HookControlManager {
+  const cardReplies = createCardReplySender();
+  const cardRequests = createOfficialCardRequests();
   const {
     store,
     isAvailable = () => true,
     createTransport,
+    onProviderIdentityRejected,
     getTelegramUrl,
     getXUrl,
+    getFeishuUrl,
+    explicitFeishuBinding = false,
+    getDiscordUrl,
+    explicitDiscordBinding = false,
     getAuthToken,
     refreshAuthToken,
     deviceInfo,
@@ -596,11 +688,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     dispatcher,
     listAgentModels,
     listRecentSessions,
+    syncProjectWorkspaces,
     getAccountFingerprint,
     accountInitiallyActive,
     openExternalUrl,
     openTelegramUrl,
     openXUrl,
+    openFeishuUrl,
+    openDiscordUrl,
     log,
   } = deps;
   const id = SLACK_HOOK_CONNECTION_ID;
@@ -625,8 +720,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     .bindingsCache.map((e) => ({ ...e, displaced: false }));
   /** (multi-team)在途授权状态(添加/重绑 workspace 的 pending 与其终止态)。 */
   let pendingBind: HookPendingBindView | null = null;
+  /** Optimistic row removal is not a revoke acknowledgment; wait for bind.state. */
+  const pendingSlackUnlinks = new Set<string>();
 
-  // ── provider-neutral 连接线注册表(Telegram 与 X; 新 provider 在此追加) ────
+  // ── provider-neutral 连接线注册表(Telegram、X、飞书与 Discord; 新 provider 在此追加) ────
 
   // 服务端用客户端 hello.features 判定 provider 协商结果，因此客户端要求
   // 服务端具备的基础能力也必须全部自报；共用一份清单避免双向契约再次漂移。
@@ -658,6 +755,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       HOOK_FEATURE_TELEGRAM_PROGRESS_OPS,
       HOOK_FEATURE_TELEGRAM_FINAL_OPS,
       HOOK_FEATURE_TELEGRAM_CARD_OPS,
+      HOOK_FEATURE_TELEGRAM_QUESTION_OPS,
       HOOK_FEATURE_TELEGRAM_COMMANDS,
       HOOK_FEATURE_SESSION_NEW,
     ],
@@ -678,6 +776,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         scopeId: cached.scopeId,
         scopeName: cached.scopeName,
         connectUrl: null,
+        bindCode: null,
         expiresAt: null,
         reason: null,
         remediationUrl: `https://t.me/${cached.scopeName}`,
@@ -753,6 +852,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         scopeId: cached.scopeId,
         scopeName: cached.scopeName,
         connectUrl: null,
+        bindCode: null,
         expiresAt: null,
         reason: null,
         // scopeName 是 bot handle(如 '@CindyBot'); 形状不合法时容错为 null,
@@ -782,6 +882,186 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     ...(openXUrl !== undefined ? { openUrl: openXUrl } : {}),
   };
 
+  // 官方飞书 / Lark(同一 provider, 品牌跟随组织的应用, 不随 Cindy 版本区域)。
+  // 进度卡与不带附件的成功终稿由本端用个人飞书 bot 同一份排版经 msg.op 发布(服务端同时
+  // 宣告才启用, 见 dispatcher 的 feishuTurnCarrier); 交互卡、失败 / 取消 / 带附件的终稿
+  // 仍走 turn.end / interaction.request 由服务端排版。不声明任何 telegram-* 能力;
+  // 也没有群消息中继(群上下文随 task.dispatch 的 source.threadContext 下发)。
+  // 不声明 session-picker-v1: 飞书服务由多个组织的应用共用, query.request 不带收件身份,
+  // 不能凭它交出本机任务列表(飞书侧也不查)。
+  const feishuProviderFeatures = [
+    HOOK_FEATURE_PROVIDER_BIND,
+    HOOK_FEATURE_PROVIDER_PREFS,
+    HOOK_FEATURE_PROVIDER_FEISHU,
+  ] as const;
+
+  const feishuConfig: NeutralProviderConfig = {
+    provider: 'feishu',
+    label: 'Feishu',
+    getUrl: getFeishuUrl,
+    notConfiguredError: 'Feishu service endpoint is not configured',
+    requiredFeatures: feishuProviderFeatures,
+    // 与 Telegram 相同: 服务端按 hello.features 判定 provider 协商结果, 客户端
+    // 要求的基础能力必须全部自报。商店多账号与电脑排版均为可选增量。
+    helloFeatures: [
+      ...feishuProviderFeatures,
+      HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
+      HOOK_FEATURE_FEISHU_MULTI_APP,
+      HOOK_FEATURE_MESSAGE_OPS,
+      HOOK_FEATURE_FEISHU_PROGRESS_OPS,
+      HOOK_FEATURE_FEISHU_FINAL_OPS,
+      HOOK_FEATURE_FEISHU_CARDS,
+      FEISHU_CARD_REPLY_FEATURE,
+      HOOK_FEATURE_FEISHU_BOUND_CARD,
+      HOOK_FEATURE_IM_QUESTIONS,
+    ],
+
+    isEnabled: () => store.get().feishuEnabled,
+    setEnabled: (enabled) => {
+      store.setProviderEnabled('feishu', enabled);
+    },
+    restoreCachedBinding: () => {
+      const cached = store.get().feishuBindingCache;
+      if (cached === null) return null;
+      return {
+        provider: 'feishu',
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: cached.bindingId,
+        principalId: cached.principalId,
+        principalName: cached.principalName,
+        scopeId: cached.scopeId,
+        scopeName: cached.scopeName,
+        connectUrl: null,
+        bindCode: null,
+        expiresAt: null,
+        reason: null,
+        // 打开机器人的 AppLink 区分飞书 / Lark 两个域名, 缓存里没有品牌, 不猜:
+        // 离线展示只给解绑, 连上后由服务端快照带回 remediationUrl 与 open_provider。
+        remediationUrl: null,
+        actions: ['revoke'],
+      };
+    },
+    writeBindingCache: (entry) => {
+      store.setProviderBindingCache('feishu', entry);
+    },
+    normalizePendingPayload: (payload) => {
+      // connectUrl 是应用的网页授权页 —— 主机(飞书 / Lark)/path/参数集精确校验;
+      // 关联码只在 pending 时透传(协议已校验形状), 其余状态由协议保证为空。
+      // 多个组织共用服务；授权页的 client_id 必须属于本次宣告的应用。
+      const connectLink = parseFeishuConnectUrl(payload.connectUrl ?? '');
+      if (connectLink.appId !== payload.scopeId) throw new Error('Feishu binding app does not match the negotiated scope');
+      return { ...payload, connectUrl: connectLink.url };
+    },
+    normalizeBindingPayload: (payload) => {
+      // 「打开飞书机器人」在任何状态下(通常是 confirmed)都只认飞书 / Lark 的 AppLink, 且必须
+      // 指向这次绑定的应用(scopeId): 多个组织的应用共用同一个服务, 只看主机挡不住别家机器人。
+      // 不合规的链接连同 open_provider 动作一起去掉, 设置页不出现点了打不开或打错的按钮。
+      const remediationUrl = feishuBotUrlOrNull(payload.remediationUrl, payload.scopeId);
+      return {
+        ...payload,
+        remediationUrl,
+        actions: remediationUrl === null ? payload.actions.filter((action) => action !== 'open_provider') : payload.actions,
+      };
+    },
+    actionUrl: (action, bindingView) => {
+      if (action === 'connect' && bindingView.actions.includes('open_connect_url')) {
+        return bindingView.connectUrl;
+      }
+      if (action === 'provider' && bindingView.actions.includes('open_provider')) {
+        return feishuBotUrlOrNull(bindingView.remediationUrl, bindingView.scopeId);
+      }
+      return null; // 第一期不提供加群链接(群里 @ 机器人即可), add-to-group 恒不可用
+    },
+    ...(openFeishuUrl !== undefined ? { openUrl: openFeishuUrl } : {}),
+  };
+
+  // 官方 Discord(寄宿在 telegram-hook-server 的独立 /discord 路径, 与个人 Discord bot
+  // 无关)。关联靠一次性关联码: 用户私信给机器人或在 Discord 里执行 /bind, connectUrl
+  // 只是「添加应用」。进度、终稿、附件与交互按钮都由服务端按 turn.progress / turn.end /
+  // interaction.request 渲染, 不声明 msg-op / session-picker / session-result / telegram-*:
+  // 服务端在 /discord 只宣告这三项基础能力, 双方都有才启用。
+  // scopeId 是 Discord 应用 id(机器人的用户 id 与它相同), scopeName 恒为 null, 所以
+  // 「打开机器人」与「添加到服务器」的链接由本机按 scopeId 生成, 不取服务端的 URL。
+  const discordProviderFeatures = [
+    HOOK_FEATURE_PROVIDER_BIND,
+    HOOK_FEATURE_PROVIDER_PREFS,
+    HOOK_FEATURE_PROVIDER_DISCORD,
+  ] as const;
+
+  /** 动作里的链接都由 scopeId 生成: 不是合法的应用 id 就连同动作一起去掉。 */
+  function discordLinkActions(scopeId: string | null, actions: readonly string[]): string[] {
+    return isDiscordSnowflake(scopeId)
+      ? [...actions]
+      : actions.filter((action) => action !== 'open_provider' && action !== 'add_to_group');
+  }
+
+  const discordConfig: NeutralProviderConfig = {
+    provider: 'discord',
+    label: 'Discord',
+    getUrl: getDiscordUrl,
+    notConfiguredError: 'Discord service endpoint is not configured',
+    requiredFeatures: discordProviderFeatures,
+    // 与 Telegram / 飞书相同: 服务端按 hello.features 判定协商结果, 客户端要求的基础能力必须全部自报。
+    helloFeatures: discordProviderFeatures,
+    isEnabled: () => store.get().discordEnabled,
+    setEnabled: (enabled) => {
+      store.setProviderEnabled('discord', enabled);
+    },
+    restoreCachedBinding: () => {
+      const cached = store.get().discordBindingCache;
+      if (cached === null) return null;
+      return {
+        provider: 'discord',
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: cached.bindingId,
+        principalId: cached.principalId,
+        principalName: cached.principalName,
+        scopeId: cached.scopeId,
+        scopeName: cached.scopeName,
+        connectUrl: null,
+        bindCode: null,
+        expiresAt: null,
+        reason: null,
+        remediationUrl: null,
+        actions: discordLinkActions(cached.scopeId, ['revoke', 'open_provider', 'add_to_group']),
+      };
+    },
+    writeBindingCache: (entry) => {
+      store.setProviderBindingCache('discord', entry);
+    },
+    normalizePendingPayload: (payload) => {
+      // connectUrl 只能是本次宣告的应用的「添加应用」页(精确 host/path/参数); 关联码只在
+      // pending 时透传(协议已校验形状)。
+      const connectLink = parseDiscordConnectUrl(payload.connectUrl ?? '');
+      if (connectLink.applicationId !== payload.scopeId) {
+        throw new Error('Discord binding app does not match the negotiated scope');
+      }
+      return { ...payload, connectUrl: connectLink.url };
+    },
+    normalizeBindingPayload: (payload) => ({
+      ...payload,
+      // 服务端恒发 null; 本机不用它生成任何链接, 也不把网线上的 URL 放进快照。
+      remediationUrl: null,
+      actions: discordLinkActions(payload.scopeId, payload.actions),
+    }),
+    actionUrl: (action, bindingView) => {
+      if (action === 'connect' && bindingView.actions.includes('open_connect_url')) {
+        return bindingView.connectUrl;
+      }
+      if (action === 'provider' && bindingView.actions.includes('open_provider')) {
+        return discordBotUrlOrNull(bindingView.scopeId);
+      }
+      if (action === 'add-to-group' && bindingView.actions.includes('add_to_group')) {
+        return discordAddToServerUrlOrNull(bindingView.scopeId);
+      }
+      return null;
+    },
+    autoOpenConnectUrl: false,
+    ...(openDiscordUrl !== undefined ? { openUrl: openDiscordUrl } : {}),
+  };
+
   function createNeutralLane(config: NeutralProviderConfig): NeutralProviderLane {
     return {
       config,
@@ -789,22 +1069,32 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       status: null,
       lastError: null,
       binding: config.restoreCachedBinding(),
+      confirmedBindings: [],
+      applications: [],
+      bindingScopeId: null,
+      revokedBindingIds: new Set(),
+      snapshotChanges: new Map(),
       autoBindIntent: false,
       openRequestId: null,
       bindRequest: null,
+      localFeishuAttemptId: null,
       awaitingStateSnapshot: false,
       bindWatchdog: null,
       serverFeatures: [],
       serverWelcomeReceived: false,
       pendingPrefs: new Map(),
+      pendingSelection: null,
       pendingBehavior: new Map(),
     };
   }
 
   const telegramLane = createNeutralLane(telegramConfig);
   const xLane = createNeutralLane(xConfig);
+  const feishuLane = createNeutralLane(feishuConfig);
+  const discordLane = createNeutralLane(discordConfig);
+  restoreFeishuBindings();
   /** 全部 provider-neutral 线; 遍历顺序即启动 / hello 重发顺序。 */
-  const lanes: readonly NeutralProviderLane[] = [telegramLane, xLane];
+  const lanes: readonly NeutralProviderLane[] = [telegramLane, xLane, feishuLane, discordLane];
   // key 收窄到 NeutralHookProvider: 'slack' 走 legacy 线, 在编译期就挡在本表外
   const laneByProvider = new Map<NeutralHookProvider, NeutralProviderLane>(
     lanes.map((lane) => [lane.config.provider, lane]),
@@ -813,8 +1103,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
    * 协议全集的 provider → 客户端实际跑着的那条 lane。两类值在这里都归为 null,
    * 调用方按「没有这条线」处理:
    *   - 'slack': 走 legacy 专属帧, 本就不进本表;
-   *   - 协议按 append-only 先行加入、客户端尚未实现的 provider(当前是 'x',
-   *     见 makecindy/cindy#691) —— 没有 lane config, 也没有设置页入口。
+   *   - 协议按 append-only 先行加入、客户端尚未实现的 provider(历史上 'x'
+   *     与 'feishu' 都先于客户端进入协议) —— 没有 lane config, 也没有设置页入口。
    * 直接用 laneByProvider.get() 会因 key 已收窄而在这类入口处编译不过, 那正是
    * 本函数要收的边界: 收窄发生一次, 而不是在每个调用点各写一遍断言。
    */
@@ -900,6 +1190,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     return lane.config.requiredFeatures.every((f) => lane.serverFeatures.includes(f));
   }
 
+  function usesExplicitBinding(provider: NeutralHookProvider): boolean {
+    return (provider === 'feishu' && explicitFeishuBinding) || (provider === 'discord' && explicitDiscordBinding);
+  }
+
   function lifecycleAnnouncementEnabled(): boolean {
     return store.get().lifecycleAnnouncementOverride ?? DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT;
   }
@@ -909,17 +1203,30 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     return `${id}:${account}:${provider}`;
   }
 
+  const registerBoundTasks = () => registerOfficialBoundTasks(id =>
+    accountActive && !disposed && !!dispatcher?.hasBoundFeishuTask?.(dispatchId('feishu'), id));
+  if (accountActive) registerBoundTasks();
+
   function activateCurrentAccount(): void {
     if (accountActive || disposed) return;
     accountActive = true;
-    // 新账号的档位要重新拉 —— 沿用上一位主人的选择就是串台。
+    // 新账号的档位要重新拉 —— 沿用上一位用户的选择就是串台。
     resetTelegramEmojiReactions();
     // 群窗口生命周期兼容入口(永久保留模式下是 no-op)。仍纳入
     // pendingAccountOps，保证未来若恢复本地维护动作也受账号 DB 边界保护。
     trackAccountOp(sweepGroupWindowExpired());
     dispatcher?.activateAccount();
+    registerBoundTasks();
     multiBindings = store.get().bindingsCache.map((entry) => ({ ...entry, displaced: false }));
-    for (const lane of lanes) lane.binding = lane.config.restoreCachedBinding();
+    for (const lane of lanes) {
+      lane.binding = lane.config.restoreCachedBinding();
+      lane.confirmedBindings = [];
+      lane.applications = [];
+      lane.bindingScopeId = null;
+      lane.revokedBindingIds.clear();
+      lane.snapshotChanges.clear();
+    }
+    restoreFeishuBindings();
     startEnabledProviders();
     notifyStatus(toView());
   }
@@ -942,6 +1249,19 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     return multiBindings.some((row) =>
       !row.displaced || (communicationsSupported && row.communicationsEnabled !== undefined),
     );
+  }
+
+  /** Release only after unlink has completed, keeping other grants and authorization flows. */
+  function stopSlackIfUnlinked(): void {
+    if (
+      hasRetainedSlackConnection() || autoBindIntent || pendingSlackUnlinks.size > 0 ||
+      pendingBind?.state === 'pending' ||
+      (pendingBind?.state === 'failed' && pendingBind.reason === HOOK_BIND_REASON_NOT_INSTALLED)
+    ) return;
+    store.setEnabled(false);
+    openAuthorizeOnNextPending = false;
+    notifySlackToolProviderEnabledIfChanged();
+    stopSlack();
   }
 
   function communicationBindings(): HookTeamBindingView[] {
@@ -982,8 +1302,17 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     pendingPrefs.clear();
   }
 
-  /** 单线断线只 fail 本线的 provider prefs 请求, 不波及 Slack 或其它线。 */
-  function drainLanePendingPrefs(lane: NeutralProviderLane): void {
+  function rejectPendingSelection(lane: NeutralProviderLane, error: Error): void {
+    const pending = lane.pendingSelection;
+    if (pending === null) return;
+    lane.pendingSelection = null;
+    clearTimeout(pending.timer);
+    pending.reject(error);
+  }
+
+  /** 单线断线只 fail 本线在途请求, 不波及 Slack 或其它线。 */
+  function drainLanePendingRequests(lane: NeutralProviderLane): void {
+    rejectPendingSelection(lane, new HookNotConnectedError(lane.config.provider));
     for (const [, pending] of lane.pendingPrefs) {
       clearTimeout(pending.timer);
       pending.reject(new HookNotConnectedError(lane.config.provider));
@@ -1038,7 +1367,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     build: (requestId: string, bindingId: string) => HookMessage,
   ): Promise<ProviderPrefsView> {
     const t = lane.transport;
-    const bindingId = lane.binding?.state === 'confirmed' ? lane.binding.bindingId : null;
+    const bindingId = confirmedLaneBindings(lane)[0]?.bindingId ?? null;
     if (
       t === null ||
       lane.status !== 'connected' ||
@@ -1108,8 +1437,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
    * 缓存里那个档位是**谁的**。
    *
    * 档位是 per-binding 的用户设置。换绑(A → B)时如果只是重新拉一次而不先作废
-   * 旧值, B 的设置到达之前的每一次派发都会按 A 的选择发表情 —— 上一位主人关了
-   * 表情、新主人开着(或反过来)都会串号。
+   * 旧值, B 的设置到达之前的每一次派发都会按 A 的选择发表情 —— 上一位用户关了
+   * 表情、新用户开着(或反过来)都会串号。
    */
   let telegramEmojiReactionsBindingId: string | null = null;
 
@@ -1128,8 +1457,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   /**
    * 账号切换/停用时把档位打回**未知**, 而不是打回基线。
    *
-   * 档位是 per-binding 的用户设置 —— 换个账号还沿用上一位主人的选择就是串台;
-   * 而拿基线顶上同样不对: 新主人可能正是把表情关掉的那个, 在他的值到达前发
+   * 档位是 per-binding 的用户设置 —— 换个账号还沿用上一位用户的选择就是串台;
+   * 而拿基线顶上同样不对: 新用户可能正是把表情关掉的那个, 在他的值到达前发
    * 一轮 minimal 就是无视他的选择。未知期间一帧不发, 等 hydrate 落定。
    * 与 serverFeatures 的清理同理由: 留着比没有更糟。
    */
@@ -1229,10 +1558,44 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     };
   }
 
+  function multiAppReady(lane: NeutralProviderLane): boolean {
+    return lane.config.provider === 'feishu' && laneCapabilityReady(lane) && lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_MULTI_APP);
+  }
+
+  function storeMultiBindReady(lane: NeutralProviderLane): boolean {
+    return lane.config.provider === 'feishu' && laneCapabilityReady(lane)
+      && (multiAppReady(lane) || lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_STORE_MULTI_BIND));
+  }
+
+  function confirmedLaneBindings(lane: NeutralProviderLane): ProviderBindingView[] {
+    return storeMultiBindReady(lane) ? lane.confirmedBindings : lane.binding?.state === 'confirmed' ? [lane.binding] : [];
+  }
+
+  function restoreFeishuBindings(): void {
+    const base = feishuConfig.restoreCachedBinding();
+    const saved = store.get();
+    const rows = saved.feishuBindingsCache ?? (saved.feishuBindingCache ? [saved.feishuBindingCache] : []);
+    feishuLane.confirmedBindings = base === null ? [] : rows.map((row) => ({ ...base, ...row, state: 'confirmed' as const }));
+  }
+
+  function persistFeishuBindings(lane: NeutralProviderLane): void {
+    try {
+      store.setFeishuBindingsCache(lane.confirmedBindings.flatMap((row) =>
+        row.bindingId && row.principalId && row.scopeId ? [{
+          bindingId: row.bindingId, principalId: row.principalId, principalName: row.principalName,
+          scopeId: row.scopeId, scopeName: row.scopeName, tenantKey: row.tenantKey,
+        }] : []));
+    } catch (error) {
+      log.warn(`persist Feishu binding list failed (${error instanceof Error ? error.name : 'unknown'})`);
+    }
+  }
+
   /** 本线的 IPC 视图切片(形状与历史 SlackHookView.telegram 字段完全一致)。 */
   function laneView(lane: NeutralProviderLane): ProviderHookView {
     const enabled = lane.config.isEnabled();
     const url = lane.config.getUrl().trim();
+    const selectionReady = accountActive && !disposed && enabled && lane.status === 'connected'
+      && laneCapabilityReady(lane) && !lane.awaitingStateSnapshot && lane.bindRequest?.kind !== 'revoke';
     return {
       enabled,
       url,
@@ -1243,16 +1606,25 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           : enabled
             ? lane.lastError
             : null,
-      available: laneCapabilityReady(lane),
+      available: laneCapabilityReady(lane) && !(multiAppReady(lane) && !lane.awaitingStateSnapshot && lane.applications.length === 0),
+      ...(lane.config.provider === 'feishu' ? {
+        ...((lane.applications.length || (multiAppReady(lane) && !lane.awaitingStateSnapshot)) ? { applications: lane.applications.map((app) => ({ ...app })) } : {}),
+        bindings: lane.confirmedBindings.map((row) => ({ ...row, actions: row.actions.filter(
+          (action) => action !== 'select_device' || selectionReady) })),
+        multiBindAvailable: storeMultiBindReady(lane),
+      } : {}),
       capabilityPending: enabled && url.length > 0 && !lane.serverWelcomeReceived,
       behaviorAvailable:
         lane.config.provider === 'telegram' &&
         lane.serverFeatures.includes(HOOK_FEATURE_PROVIDER_BEHAVIOR),
       binding:
-        lane.binding === null ? null : { ...lane.binding, actions: [...lane.binding.actions] },
+        lane.binding === null ? null : { ...lane.binding, actions: lane.binding.actions.filter(
+          (action) => action !== 'select_device' || selectionReady) },
       // store 侧已保证读出来的别名仍然有效(目录删掉即归零), 这里直投。
       defaultWorkspace: defaultWorkspaceOf(store.get(), lane.config.provider),
-      ...(lane.config.provider === 'x' ? { companionBotId: store.get().xCompanionBotId ?? null } : {}),
+      companionBotId: lane.config.provider === 'x'
+        ? store.get().xCompanionBotId ?? null
+        : store.get().companionBotIds?.[lane.config.provider as 'telegram' | 'feishu' | 'discord'] ?? null,
     };
   }
 
@@ -1260,6 +1632,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     const config = store.get();
     return {
       enabled: config.enabled,
+      companionBotId: config.companionBotIds?.slack ?? null,
       lifecycleAnnouncement:
         config.lifecycleAnnouncementOverride ?? DEFAULT_SLACK_LIFECYCLE_ANNOUNCEMENT,
       url: store.effectiveUrl(),
@@ -1273,6 +1646,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       serverSlackCommunications: serverFeatures.includes('slack-communications'),
       telegram: laneView(telegramLane),
       x: laneView(xLane),
+      feishu: laneView(feishuLane),
+      discord: laneView(discordLane),
     };
   }
 
@@ -1342,10 +1717,12 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (lane.binding?.state !== 'pending' && lane.binding?.state !== 'awaiting_confirmation') {
         return;
       }
+      lane.localFeishuAttemptId = null;
       lane.binding = {
         ...lane.binding,
         state: 'expired',
         connectUrl: null,
+        bindCode: null,
         expiresAt: null,
         reason: 'expired',
         actions: ['retry'],
@@ -1367,14 +1744,19 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   ): ProviderBindingView {
     return {
       provider,
+      ...(payload.workingDevice === undefined ? {} : { workingDevice: { ...payload.workingDevice } }),
       state: payload.state,
       attemptId: payload.attemptId,
       bindingId: payload.bindingId,
       principalId: payload.principalId,
       principalName: payload.principalName,
+      ...(payload.tenantKey === undefined ? {} : { tenantKey: payload.tenantKey }),
+      ...(payload.appInfo?.tenantName === undefined ? {} : { tenantName: payload.appInfo.tenantName }),
       scopeId: payload.scopeId,
       scopeName: payload.scopeName,
       connectUrl: payload.connectUrl,
+      // 旧 server 不下发该可选字段; 协议已保证只在 pending 时非空。
+      bindCode: payload.bindCode ?? null,
       expiresAt: payload.expiresAt,
       reason: payload.reason,
       remediationUrl: payload.remediationUrl,
@@ -1385,10 +1767,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   function persistLaneBinding(lane: NeutralProviderLane, view: ProviderBindingView): void {
     // 档位是 per-binding 的: 绑定确认(首绑 / 改绑)之后才知道该读谁的设置, 而
     // 绑定确认往往发生在连接之后 —— 只在连接就绪时拉一次会漏掉这一路。撤销 /
-    // 换绑则回到基线, 不把上一位主人的选择留给下一个。
+    // 换绑则回到基线, 不把上一位用户的选择留给下一个。
     if (lane.config.provider === 'telegram') {
       if (view.state === 'confirmed') {
-        // 换绑: 先把旧主人的档位作废再拉新的。不作废的话, B 的设置到达之前
+        // 换绑: 先把旧用户的档位作废再拉新的。不作废的话, B 的设置到达之前
         // 每一次派发都按 A 的选择发表情 —— 配置串号。同一个 binding 的重复
         // confirmed 不清, 免得把已经就绪的档位打回未知、白白漏发一批。
         if ((view.bindingId ?? null) !== telegramEmojiReactionsBindingId) {
@@ -1400,8 +1782,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       } else if (view.state === 'revoked' || view.state === 'none' || view.state === 'superseded') {
         resetTelegramEmojiReactions();
       }
-    } else if (lane.config.provider === 'x' && view.state === 'confirmed') {
-      onHookReadyForPrefsMirror?.('x');
+    } else if (
+      (lane.config.provider === 'x' || lane.config.provider === 'feishu') &&
+      view.state === 'confirmed'
+    ) {
+      onHookReadyForPrefsMirror?.(lane.config.provider);
     }
     try {
       if (
@@ -1409,7 +1794,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         view.bindingId &&
         view.principalId &&
         view.scopeId &&
-        view.scopeName
+        // 官方 Discord 的 scope 是应用 id, 服务端不发机器人名(scopeName 恒 null),
+        // 链接都由 scopeId 生成, 缓存不需要名字。
+        (view.scopeName || lane.config.provider === 'discord')
       ) {
         lane.config.writeBindingCache({
           bindingId: view.bindingId,
@@ -1444,15 +1831,21 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
    * Bind replies are not globally ordered with the provider's own callbacks
    * (for example a user completing the bind inside the provider app). Keep the
    * local state monotonic by accepting only the newest request reply and only
-   * events that name the current attempt/binding. The first state snapshot
-   * after a welcome is the sole exception: it is authoritative and may clear
-   * an offline persisted cache, unless a newer local mutation already began.
+   * events that name the current attempt/binding. State snapshots are
+   * authoritative, including later unsolicited pushes. Their binding list is
+   * reconciled separately from an explicitly tracked
+   * authorization so that UI progress cannot retain removed traffic authority.
    */
   function shouldApplyProviderBindStatus(
     lane: NeutralProviderLane,
     payload: ProviderBindStatusPayload,
     isStateSnapshot: boolean,
   ): boolean {
+    // Revocation is durable authority, including before its confirmation arrives.
+    // It is independent of concurrent start/cancel/revoke request acknowledgments.
+    if (storeMultiBindReady(lane) && (payload.state === 'revoked' || payload.state === 'superseded')) {
+      return payload.bindingId !== null;
+    }
     if (payload.replyTo !== null) {
       const request = lane.bindRequest;
       if (request === null || request.requestId !== payload.replyTo) {
@@ -1477,17 +1870,35 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         return false;
       }
       return (
-        lane.binding?.bindingId === request.bindingId && payload.bindingId === request.bindingId
+        confirmedLaneBindings(lane).some((row) => row.bindingId === request.bindingId) && payload.bindingId === request.bindingId
       );
     }
 
-    if (isStateSnapshot && lane.awaitingStateSnapshot) {
+    if (isStateSnapshot && (lane.awaitingStateSnapshot || storeMultiBindReady(lane))) {
       lane.awaitingStateSnapshot = false;
-      lane.bindRequest = null;
+      if (!storeMultiBindReady(lane) || (!multiAppReady(lane) && lane.bindingScopeId !== payload.scopeId)) lane.bindRequest = null;
       return true;
     }
 
     const current = lane.binding;
+    if (lane.config.provider === 'discord' && explicitDiscordBinding &&
+        current?.state === 'failed' && current.reason === 'connection-changed' && current.attemptId !== null) {
+      // A replacement push can arrive after welcome, ahead of the binding snapshot.
+      // The retained ID only matches this notification; it grants no binding authority.
+      return payload.state === 'none' || (lane.awaitingStateSnapshot &&
+        payload.state === 'awaiting_confirmation' && payload.attemptId === current.attemptId);
+    }
+    if (storeMultiBindReady(lane)) {
+      if (payload.state === 'confirmed') {
+        const completesCurrentAttempt = current?.attemptId != null
+          && payload.completedAttemptId === current.attemptId;
+        // New authority comes from this live attempt or the connection snapshot.
+        // Delayed callbacks cannot restore an offline-unlinked identity. Uncertain
+        // authorizations can be retried by the user without server compensation.
+        return completesCurrentAttempt || (!lane.revokedBindingIds.has(payload.bindingId!) && !lane.awaitingStateSnapshot &&
+          lane.confirmedBindings.some((row) => row.bindingId === payload.bindingId));
+      }
+    }
     if (current === null) {
       return (
         payload.state === 'none' ||
@@ -1521,26 +1932,34 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     return false;
   }
 
-  function initiateProviderBind(lane: NeutralProviderLane): boolean {
+  function initiateProviderBind(lane: NeutralProviderLane, scopeId?: string): boolean {
     if (
       lane.transport === null ||
       lane.status !== 'connected' ||
       !laneCapabilityReady(lane) ||
-      !lane.config.isEnabled()
+      !lane.config.isEnabled() || (storeMultiBindReady(lane) && lane.awaitingStateSnapshot)
     ) {
       return false;
     }
     // Pending/awaiting flows deliberately allow an explicit retry so a stale
     // one-time link can be superseded. A durable confirmed binding must never
     // be replaced by a duplicate/stale renderer invocation.
-    if (lane.binding?.state === 'confirmed') return false;
+    if (lane.binding?.state === 'confirmed' && !storeMultiBindReady(lane)) return false;
+    const appId = multiAppReady(lane) ? scopeId ?? lane.binding?.scopeId ?? lane.bindingScopeId ?? lane.applications[0]?.appId : scopeId;
+    if (multiAppReady(lane)) {
+      const app = lane.applications.find((entry) => entry.appId === appId);
+      if (!app || (app.appType === 'self_built' && lane.confirmedBindings.some((row) => row.scopeId === app.appId))) return false;
+      if ((lane.binding?.state === 'pending' || lane.binding?.state === 'awaiting_confirmation') && lane.binding.scopeId !== appId) return false;
+    }
+
     const requestId = randomUUID();
     if (
-      !lane.transport.send(makeProviderBindStart({ requestId, provider: lane.config.provider }))
+      !lane.transport.send(makeProviderBindStart({ requestId, provider: lane.config.provider, ...(appId ? { scopeId: appId } : {}) }))
     ) {
       return false;
     }
     lane.awaitingStateSnapshot = false;
+    lane.localFeishuAttemptId = null;
     lane.bindRequest = { kind: 'start', requestId };
     lane.openRequestId = requestId;
     lane.binding = {
@@ -1550,9 +1969,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       bindingId: null,
       principalId: null,
       principalName: null,
-      scopeId: null,
+      scopeId: appId ?? null,
       scopeName: null,
       connectUrl: null,
+      bindCode: null,
       expiresAt: null,
       reason: null,
       remediationUrl: null,
@@ -1577,6 +1997,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       log.warn(`provider bind state dropped before ${label} capability negotiation`);
       return;
     }
+    if (storeMultiBindReady(lane)) {
+      if (isStateSnapshot && (multiAppReady(lane) ? payload.applications === undefined : payload.bindings === undefined)) return;
+      if (!isStateSnapshot && !lane.awaitingStateSnapshot && (multiAppReady(lane)
+        ? !lane.applications.some((app) => app.appId === payload.scopeId)
+        : lane.bindingScopeId !== null && payload.scopeId !== lane.bindingScopeId)) return;
+    }
+    const completesStartReply = !isStateSnapshot && lane.bindRequest?.kind === 'start'
+      && payload.replyTo === lane.bindRequest.requestId;
     if (!shouldApplyProviderBindStatus(lane, payload, isStateSnapshot)) {
       if (payload.replyTo !== null && payload.replyTo === lane.openRequestId) {
         lane.openRequestId = null;
@@ -1604,6 +2032,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           scopeId: payload.scopeId,
           scopeName: payload.scopeName,
           connectUrl: null,
+          bindCode: null,
           expiresAt: null,
           reason: 'invalid-connect-url',
           remediationUrl: null,
@@ -1614,25 +2043,121 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         return;
       }
     }
+    if (lane.config.normalizeBindingPayload !== undefined) {
+      acceptedPayload = lane.config.normalizeBindingPayload(acceptedPayload);
+    }
     // An update accepted after welcome is newer than the still-in-flight
     // initial snapshot; do not let that older snapshot roll it back.
-    if (!isStateSnapshot) lane.awaitingStateSnapshot = false;
+    if (!isStateSnapshot && !storeMultiBindReady(lane)) lane.awaitingStateSnapshot = false;
+    if (isStateSnapshot && lane.config.provider === 'feishu') {
+      lane.applications = multiAppReady(lane) ? acceptedPayload.applications!.map((entry) => ({ ...entry.app })) : [];
+      if (multiAppReady(lane)) acceptedPayload = { ...acceptedPayload, bindings: acceptedPayload.applications!.flatMap((entry) => entry.bindings) };
+    }
     const previousBindingId = lane.binding?.state === 'confirmed' ? lane.binding.bindingId : null;
     const view = providerBindingView(lane.config.provider, acceptedPayload);
-    lane.binding = view;
+    if (lane.config.provider === 'feishu') {
+      if (storeMultiBindReady(lane)) {
+        if (isStateSnapshot) {
+          lane.bindingScopeId = payload.scopeId;
+          // Absence withdraws current authority; it is not an explicit unlink.
+          // A later policy snapshot may restore the same durable binding ID.
+          lane.confirmedBindings = acceptedPayload.bindings!.filter((row) => !lane.revokedBindingIds.has(row.bindingId!)).map((row) =>
+            providerBindingView('feishu', lane.config.normalizeBindingPayload?.(row) ?? row));
+          for (const [id, change] of lane.snapshotChanges) {
+            lane.confirmedBindings = lane.confirmedBindings.filter((row) => row.bindingId !== id);
+            if (change.state === 'confirmed' && (multiAppReady(lane) ? lane.applications.some((app) => app.appId === change.scopeId) : change.scopeId === payload.scopeId) && !lane.revokedBindingIds.has(id)) lane.confirmedBindings.push(change);
+            else lane.revokedBindingIds.add(id);
+          }
+          lane.snapshotChanges.clear();
+          if (multiAppReady(lane)) {
+            // UI application order is independent of the server's legacy projection.
+            lane.confirmedBindings = [
+              ...lane.confirmedBindings.filter((row) => row.scopeId === payload.scopeId),
+              ...lane.confirmedBindings.filter((row) => row.scopeId !== payload.scopeId),
+            ];
+          }
+        } else if (view.state === 'confirmed' && view.bindingId) {
+          lane.revokedBindingIds.delete(view.bindingId);
+          const index = lane.confirmedBindings.findIndex((row) => row.bindingId === view.bindingId);
+          if (index < 0) lane.confirmedBindings.push(view);
+          else lane.confirmedBindings[index] = view;
+        } else if ((view.state === 'revoked' || view.state === 'superseded') && view.bindingId) {
+          lane.revokedBindingIds.add(view.bindingId);
+          lane.confirmedBindings = lane.confirmedBindings.filter((row) => row.bindingId !== view.bindingId);
+        }
+      } else {
+        lane.confirmedBindings = view.state === 'confirmed' ? [view] : [];
+      }
+    }
+    if (storeMultiBindReady(lane) && !isStateSnapshot && lane.awaitingStateSnapshot && view.bindingId) {
+      lane.snapshotChanges.set(view.bindingId, view);
+    }
+    if (storeMultiBindReady(lane)) {
+      const ids = new Set(lane.confirmedBindings.map((row) => row.bindingId));
+      for (const [id, pending] of lane.pendingPrefs) {
+        if (ids.has(pending.bindingId)) continue;
+        lane.pendingPrefs.delete(id);
+        clearTimeout(pending.timer);
+        pending.reject(new HookNotConnectedError(lane.config.provider));
+      }
+      if (lane.pendingSelection !== null && !ids.has(lane.pendingSelection.bindingId)) {
+        rejectPendingSelection(lane, new HookNotConnectedError(lane.config.provider));
+      }
+    }
+    const previous = lane.binding;
+    const awaitingStart = lane.bindRequest?.kind === 'start';
+    const activeAttempt = previous?.state === 'pending' || previous?.state === 'awaiting_confirmation';
+    const localFeishuAttempt = activeAttempt && lane.localFeishuAttemptId !== null
+      && previous.attemptId === lane.localFeishuAttemptId;
+    const preserveLegacyFeishuAttempt = localFeishuAttempt && isStateSnapshot && !storeMultiBindReady(lane)
+      && view.state === 'none' && view.scopeId === previous.scopeId;
+    const preserveAttempt = preserveLegacyFeishuAttempt || (storeMultiBindReady(lane) && !completesStartReply && (
+      isStateSnapshot
+        ? activeAttempt && (!localFeishuAttempt || acceptedPayload.completedAttemptId !== previous.attemptId)
+          && ((multiAppReady(lane) ? lane.applications.some((app) => app.appId === previous?.scopeId) : previous?.scopeId === payload.scopeId) || (awaitingStart && previous?.scopeId === null))
+        : (activeAttempt || awaitingStart)
+          && (view.state === 'confirmed' || view.state === 'revoked' || view.state === 'superseded')
+          && (awaitingStart || acceptedPayload.completedAttemptId !== previous?.attemptId)));
+    if (preserveAttempt) {
+      if (storeMultiBindReady(lane)) persistFeishuBindings(lane);
+      if (view.state === 'confirmed' || (isStateSnapshot && lane.confirmedBindings.length > 0)) onHookReadyForPrefsMirror?.('feishu');
+      if (previous?.expiresAt && activeAttempt) armLaneBindWatchdog(lane, previous.expiresAt);
+      notifyStatus(toView());
+      return;
+    }
+    if (isStateSnapshot && (activeAttempt || awaitingStart)) {
+      lane.bindRequest = null;
+      lane.openRequestId = null;
+    }
+    lane.binding = storeMultiBindReady(lane) && (view.state === 'revoked' || view.state === 'superseded')
+      ? lane.confirmedBindings[0] ?? view : view;
+    if (storeMultiBindReady(lane) && isStateSnapshot) {
+      lane.binding = lane.confirmedBindings[0] ?? { ...view, state: 'none', bindingId: null,
+        principalId: null, principalName: null, actions: [] };
+    }
+    if (lane.config.provider === 'feishu' && explicitFeishuBinding) {
+      const active = (view.state === 'pending' || view.state === 'awaiting_confirmation')
+        && lane.binding.attemptId === view.attemptId;
+      lane.localFeishuAttemptId = active && (completesStartReply ||
+        (localFeishuAttempt && previous.scopeId === view.scopeId && previous.attemptId === view.attemptId))
+        ? view.attemptId : null;
+    }
     const currentBindingId = view.state === 'confirmed' ? view.bindingId : null;
-    if (previousBindingId !== null && previousBindingId !== currentBindingId) {
+    if (!storeMultiBindReady(lane) && previousBindingId !== null && previousBindingId !== currentBindingId
+      && !confirmedLaneBindings(lane).some((row) => row.bindingId === previousBindingId)) {
       // Binding identity is the prefs isolation key. Fail every old request
       // immediately instead of leaving the editor pending until a stale reply
       // or the generic timeout happens to arrive.
-      drainLanePendingPrefs(lane);
+      drainLanePendingRequests(lane);
       drainLanePendingBehavior(lane);
       if (lane.config.provider === 'telegram') {
         resetGroupContextCursorsSafely();
-        resetTelegramSpeakerRegistrationCache();
       }
     }
-    persistLaneBinding(lane, view);
+    if (storeMultiBindReady(lane)) {
+      persistFeishuBindings(lane);
+      if (view.state === 'confirmed' || (isStateSnapshot && lane.confirmedBindings.length > 0)) onHookReadyForPrefsMirror?.('feishu');
+    } else persistLaneBinding(lane, view);
     if (
       (view.state === 'pending' || view.state === 'awaiting_confirmation') &&
       view.expiresAt !== null
@@ -1651,13 +2176,15 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       lane.openRequestId = null;
       // Auto-open is best-effort. The link remains in the view so
       // remote-control users can copy it when the local shell rejects.
-      void Promise.resolve()
-        .then(() => lane.config.openUrl?.(view.connectUrl!))
-        .catch((err: unknown) => {
-          log.warn(
-            `open ${label} binding URL failed (${err instanceof Error ? err.name : 'unknown'})`,
-          );
-        });
+      if (lane.config.autoOpenConnectUrl !== false) {
+        void Promise.resolve()
+          .then(() => lane.config.openUrl?.(view.connectUrl!))
+          .catch((err: unknown) => {
+            log.warn(
+              `open ${label} binding URL failed (${err instanceof Error ? err.name : 'unknown'})`,
+            );
+          });
+      }
     }
     if (view.state !== 'pending' && view.state !== 'none') lane.openRequestId = null;
     if (
@@ -1671,13 +2198,25 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     if (
       lane.autoBindIntent &&
       view.state === 'none' &&
-      lane.config.isEnabled() &&
-      initiateProviderBind(lane)
+      !(storeMultiBindReady(lane) && lane.confirmedBindings.length > 0) &&
+      lane.config.isEnabled() && !(multiAppReady(lane) && lane.applications.length > 1)
     ) {
-      lane.autoBindIntent = false;
+      if (initiateProviderBind(lane)) lane.autoBindIntent = false;
+      else notifyStatus(toView());
       return;
     }
     lane.autoBindIntent = false;
+    // Wait for authoritative truth, never close immediately after sending revoke.
+    // Persist the disabled intent so sync/restart cannot reopen an unlinked lane.
+    if (
+      (view.state === 'revoked' || view.state === 'superseded' || view.state === 'none')
+      && !usesExplicitBinding(lane.config.provider)
+      && !(multiAppReady(lane) && (lane.applications.length > 0 || view.state === 'none' || view.reason === 'app_changed'))
+      && !(storeMultiBindReady(lane) && (lane.confirmedBindings.length > 0 || lane.awaitingStateSnapshot))
+    ) {
+      lane.config.setEnabled(false);
+      stopLane(lane);
+    }
     notifyStatus(toView());
   }
 
@@ -1847,6 +2386,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   const SLACK_HELLO_FEATURES: readonly string[] = [
     HOOK_FEATURE_SESSION_RESULT,
     HOOK_FEATURE_MULTI_TEAM,
+    HOOK_FEATURE_IM_QUESTIONS,
     HOOK_FEATURE_SESSION_PICKER,
   ];
 
@@ -1874,7 +2414,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       ...(includeLifecycleAnnouncement
         ? { lifecycleAnnouncement: lifecycleAnnouncementEnabled() }
         : {}),
-      // 默认工作目录: X 与 Telegram 都有(Slack 的默认仍走它自己的卡)。
+      // 默认工作目录: X、Telegram 与飞书都有(Slack 的默认仍走它自己的卡)。
       // store 侧已保证读出来的别名仍在 workspaces 里(目录删掉即归零), 所以这里
       // 不再复核 —— 复核两遍反而会让"哪边是权威"变模糊。
       // 只算一次再复用: 判断与赋值必须是同一个值(将来这个函数变复杂也不会分叉)。
@@ -1975,6 +2515,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         }
         log.info('multi-team bind.start send failed mid-frame, keeping auto-bind intent');
       }
+      stopSlackIfUnlinked();
       notifyStatus(toView());
       return;
     }
@@ -2046,6 +2587,24 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     notifyStatus(toView());
   }
 
+  function feishuOutbound(lane: NeutralProviderLane, route: CardCaller['route']) {
+    const generation = accountGeneration;
+    const assertCurrent = () => {
+      if (!accountActive || generation !== accountGeneration || lane.status !== 'connected' ||
+          lane.awaitingStateSnapshot || !laneCapabilityReady(lane)) throw new Error('CARD_CONNECTION_UNAVAILABLE');
+      if (store.get().feishuCardGeneration !== route.companionGeneration || (store.get().companionBotIds?.feishu ?? null) !== route.companion ||
+          !confirmedLaneBindings(lane).some(b => b.scopeId === route.scopeId && b.bindingId === route.bindingId &&
+            b.principalId === route.respondent)) throw new Error('CARD_ROUTE_CHANGED');
+    };
+    const sendReply = (text: string, key: string, checkFeature?: () => void, beforeChunk?: () => Promise<void>) => cardReplies.send({ route }, text, key, frame => {
+      assertCurrent();
+      checkFeature?.();
+      if (!lane.serverFeatures.includes(FEISHU_CARD_REPLY_FEATURE)) throw new Error('CARD_UNSUPPORTED');
+      return lane.transport?.send(frame) ?? false;
+    }, beforeChunk);
+    return { assertCurrent, sendReply };
+  }
+
   /**
    * 业务帧处理(v2 帧 + 任务派发)。expectedProvider 来自物理 transport，而非
    * 不可信 payload；平台专属帧一旦走错服务立即丢弃。
@@ -2076,10 +2635,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     }
     const lane = neutralLaneFor(expectedProvider);
     const neutralOnly =
+      msg.type === 'provider.bind.selection' ||
       msg.type === 'provider.bind.update' ||
       msg.type === 'provider.bind.state' ||
       msg.type === 'provider.prefs.state' ||
       msg.type === 'provider.behavior.state';
+    if (expectedProvider === 'feishu' && msg.type === 'tool.response') {
+      // These card finals use the official outbound gateway, independently of Slack's pending tools.
+      cardReplies.result(msg.payload);
+      return;
+    }
     const slackOnly =
       msg.type === 'bind.state' ||
       msg.type === 'bind.update' ||
@@ -2130,6 +2695,45 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       // transportReady 已保证 lane 非空(neutral 帧不会带 null lane 走到这里)
       if (lane !== null) {
         handleProviderBindStatus(lane, msg.payload, msg.type === 'provider.bind.state');
+        if (expectedProvider === 'feishu') registerScheduledOfficial((sessionId, directory, link) => {
+          const connection = dispatchId('feishu');
+          const conversation = () => dispatcher?.boundFeishuConversation?.(connection, sessionId, directory, link);
+          const bound = conversation();
+          const key = bound?.key;
+          const identity = key && feishuLaneIdentityOf(key);
+          if (!key || !identity) return;
+          const binding = confirmedLaneBindings(lane).find(row =>
+            row.scopeId === identity.appId && row.principalId === identity.openId);
+          if (!binding?.bindingId) return;
+          const route = { channel: 'official' as const, scopeId: identity.appId, respondent: identity.openId,
+            bindingId: binding.bindingId, conversation: key, group: key.startsWith('feishu:topic:'),
+            companion: store.get().companionBotIds?.feishu ?? null, companionGeneration: store.get().feishuCardGeneration };
+          const outbound = feishuOutbound(lane, route);
+          const assertCurrent = () => {
+            outbound.assertCurrent();
+            const live = conversation();
+            if (live?.key !== key || live.generation !== bound.generation) throw new Error('CARD_ROUTE_CHANGED');
+          };
+          const transmit = (frame: HookMessage) => { assertCurrent(); return lane.transport?.send(frame) ?? false; };
+          return { route, assertCurrent, botName: binding.scopeName ?? undefined, bindingGeneration: bound.generation, caller: requestId => ({ route, requestId, assertCurrent, apply: (_row, req) => {
+            assertCurrent();
+            if (!lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_CARDS) ||
+                (req.op === 'create' && !lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_BOUND_CARD))) throw new Error('CARD_SCHEDULE_UNSUPPORTED');
+            return req.op === 'create' ? cardReplies.createBound(route, req, transmit) : cardRequests.send(req, transmit, true);
+          } }), sendText: (text, id, check) => outbound.sendReply(text, id, undefined, check) };
+        });
+        if (expectedProvider === 'feishu') registerOfficialCardRoute(row => {
+          const outbound = feishuOutbound(lane, row.route);
+          const checkCards = () => {
+            if (!lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_CARDS)) throw new Error('CARD_UNSUPPORTED');
+          };
+          const assertCurrent = () => { outbound.assertCurrent(); checkCards(); };
+          return { requestId: row.requestId, route: row.route, assertCurrent, sendReply(text, key) {
+            return outbound.sendReply(text, key, checkCards);
+          }, apply: (_state, req) => {
+            assertCurrent(); return cardRequests.send(req, frame => lane.transport?.send(frame) ?? false);
+          } };
+        });
       }
       return;
     }
@@ -2161,6 +2765,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       multiBindings = next;
       persistBindingsCache();
       notifySlackToolProviderEnabledIfChanged();
+      let unlinkAcknowledged = false;
+      for (const teamId of pendingSlackUnlinks) {
+        if (!snap.some((entry) => entry.teamId === teamId)) {
+          pendingSlackUnlinks.delete(teamId);
+          unlinkAcknowledged = true;
+        }
+      }
+      if (unlinkAcknowledged) stopSlackIfUnlinked();
       // 开关即绑定(首次 0 绑定): 快照为空且用户刚开 toggle → 延迟一小窗发起
       // 首绑。不立即发的原因: server 的 hello 同步可能紧跟一帧 pending 回放,
       // 先让它走「pending + 意图 → 重新发起」路径签新链接; 短窗内没有任何
@@ -2228,6 +2840,28 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       notifyPrefs?.(view);
       return;
     }
+    if (msg.type === 'provider.bind.selection') {
+      if (lane === null || msg.payload.provider !== lane.config.provider) return;
+      // Display-only updates may target existing bindings, even while another account authorizes.
+      // Never add a binding, complete an attempt, reload prefs or persist this transient state.
+      if (msg.payload.ok && msg.payload.workingDevice && !lane.awaitingStateSnapshot) {
+        const known = confirmedLaneBindings(lane).find((row) => row.bindingId === msg.payload.bindingId);
+        if (known) {
+          const workingDevice = { ...msg.payload.workingDevice };
+          lane.confirmedBindings = lane.confirmedBindings.map((row) => row.bindingId === known.bindingId ? { ...row, workingDevice } : row);
+          if (lane.binding?.state === 'confirmed' && lane.binding.bindingId === known.bindingId) lane.binding = { ...lane.binding, workingDevice };
+          notifyStatus(toView());
+        }
+      }
+      const pending = lane.pendingSelection;
+      if (pending === null || msg.payload.requestId !== pending.requestId || msg.payload.bindingId !== pending.bindingId) return;
+      lane.pendingSelection = null;
+      clearTimeout(pending.timer);
+      if (msg.payload.ok && confirmedLaneBindings(lane).some((row) => row.bindingId === pending.bindingId
+        && row.scopeId === pending.scopeId)) pending.resolve();
+      else pending.reject(new Error('Working computer selection failed'));
+      return;
+    }
     if (msg.type === 'provider.prefs.state') {
       // transportReady 已保证 lane 非空且能力协商完成; 这里只再校验帧的 provider
       // 归属, 两种丢帧原因分开记日志(同 handleProviderBindStatus)
@@ -2262,8 +2896,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           log.warn('provider prefs state bindingId mismatch, dropped');
           return;
         }
-        const currentBindingId =
-          lane.binding?.state === 'confirmed' ? lane.binding.bindingId : null;
+        const currentBindingId = confirmedLaneBindings(lane).find((row) => row.bindingId === pending.bindingId)?.bindingId ?? null;
         if (msg.payload.bindingId !== currentBindingId) {
           lane.pendingPrefs.delete(msg.payload.replyTo);
           clearTimeout(pending.timer);
@@ -2276,11 +2909,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         pending.resolve(view);
         return;
       }
-      const currentBindingId = lane.binding?.state === 'confirmed' ? lane.binding.bindingId : null;
+      const currentBindingId = confirmedLaneBindings(lane).find((row) => row.bindingId === msg.payload.bindingId)?.bindingId ?? null;
       if (msg.payload.bindingId !== currentBindingId) {
         log.warn('stale provider prefs push for a different binding, dropped');
         return;
       }
+      // One local defaults view represents the canonical account. Secondary IM
+      // overrides remain on that binding instead of replacing the shared desktop defaults.
+      if (storeMultiBindReady(lane) && confirmedLaneBindings(lane)[0]?.bindingId !== msg.payload.bindingId) return;
       deps.notifyProviderPrefs?.(view);
       return;
     }
@@ -2330,6 +2966,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (serverMultiTeam()) {
         // multi-team 双方能力齐备: 事件帧按 team 行级处理, 老状态机不参与
         handleMultiBindUpdate(msg.payload);
+        deps.onSlackBindUpdate?.(msg.payload);
         log.info(`bind.update(multi): ${msg.payload.state}`);
         return;
       }
@@ -2431,19 +3068,51 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       // 接收日志: /bind /model /effort 的实时问答帧。排查「server 到底有没有
       // 转发到本机」时这是唯一的客户端侧证据(低频帧, INFO 无性能顾虑)。
       log.info(`query.request received: kind=${msg.payload.kind} queryId=${msg.payload.queryId}`);
+      // 官方飞书服务由多个组织的应用共用: 查询须带收件身份, 且与这条连接上服务端确认过的绑定
+      // 一致才回答(同 task.dispatch 的绑定核对), 否则不交出本机的工作目录与模型清单。
+      if (expectedProvider === 'feishu') {
+        const recipient = msg.payload.recipient;
+        const binding = lane && recipient ? confirmedLaneBindings(lane).find((row) => row.scopeId === recipient.scopeId && row.principalId === recipient.principalId) : null;
+        if (
+          recipient === undefined ||
+          lane === null ||
+          lane.awaitingStateSnapshot ||
+          binding?.state !== 'confirmed' ||
+          binding.scopeId !== recipient.scopeId ||
+          binding.principalId !== recipient.principalId
+        ) {
+          log.warn(`query.request rejected: not for the confirmed Feishu binding (kind=${msg.payload.kind})`);
+          send(
+            makeQueryResponse({
+              queryId: msg.payload.queryId,
+              kind: msg.payload.kind,
+              ok: false,
+              error: 'query is not for the confirmed binding',
+            }),
+          );
+          return;
+        }
+      }
       // buildQueryResponse 现为异步(models 数据源要实时读 listProviders);
       // 内部已捕获数据源错误(回 ok:false), 这里不会 reject。
       const admittedGeneration = accountGeneration;
       trackAccountOp(
         buildQueryResponse(
           {
-            listWorkspaces: () => [
-              ...new Set([HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(store.get().workspaces)]),
-            ],
+            listWorkspaces: async () => {
+              await syncProjectWorkspaces?.();
+              return [
+                ...new Set([HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(store.get().workspaces)]),
+              ];
+            },
             listAgentModels: () => listAgentModels?.() ?? [],
+            // 双方都声明才算协商成功: 本机没声明的(如官方飞书), 服务端宣告了也不交出任务列表。
             listSessions: () =>
-              (lane !== null ? lane.serverFeatures : serverFeatures).includes(
-                HOOK_FEATURE_SESSION_PICKER,
+              (
+                lane !== null
+                  ? lane.config.helloFeatures.includes(HOOK_FEATURE_SESSION_PICKER) &&
+                    lane.serverFeatures.includes(HOOK_FEATURE_SESSION_PICKER)
+                  : serverFeatures.includes(HOOK_FEATURE_SESSION_PICKER)
               )
                 ? (listRecentSessions?.() ?? [])
                 : Promise.reject(new Error('session-picker-v1 was not negotiated')),
@@ -2465,6 +3134,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           send(makeQueryResponse(response));
         }),
       );
+      return;
+    }
+    if (msg.type === 'x.media.result') {
+      if (expectedProvider !== 'x' || lane?.serverFeatures.includes(HOOK_FEATURE_X_MEDIA_RELAY) !== true) {
+        log.warn('x.media.result ignored without negotiated X media relay capability');
+        return;
+      }
+      dispatcher?.handleXMediaResult(dispatchId('x'), msg.payload);
       return;
     }
     if (msg.type === 'turn.delivery') {
@@ -2519,6 +3196,25 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       }
       return;
     }
+    const cardsReady = () => expectedProvider === 'feishu' && lane?.status === 'connected' &&
+      laneCapabilityReady(lane) && !lane.awaitingStateSnapshot && lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_CARDS);
+    if (msg.type === 'feishu.card.result') {
+      if (cardsReady()) cardRequests.result(msg.payload);
+      return;
+    }
+    if (msg.type === 'feishu.card.submit') {
+      if (!cardsReady() || !lane) return;
+      const p = msg.payload;
+      void receiveTaskCard(p, row => cardsReady() && row.route.channel === 'official' && row.requestId === p.requestId &&
+        row.route.scopeId === p.scopeId && row.route.bindingId === p.bindingId &&
+        row.route.companionGeneration === store.get().feishuCardGeneration && row.route.companion === (store.get().companionBotIds?.feishu ?? null) &&
+        confirmedLaneBindings(lane).some(b => b.bindingId === p.bindingId && b.scopeId === p.scopeId && b.principalId === row.route.respondent))
+        .then(outcome => {
+          if (cardsReady()) send(makeFeishuCardReceipt({ cardId: p.cardId, revision: p.revision, requestId: p.requestId,
+            submissionId: p.submissionId, ...outcome }));
+        }).catch(() => { /* A transient host failure has no terminal receipt. */ });
+      return;
+    }
     if (msg.type === 'task.dispatch') {
       const provider = providerForTaskDispatch(msg.payload);
       const telegramGroupLane =
@@ -2527,6 +3223,30 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         telegramGroupLane !== null &&
         (lane?.binding?.state !== 'confirmed' ||
           lane.binding.principalId !== telegramGroupLane.principalId);
+      // 官方飞书服务由多个组织的应用共用: 只接这台电脑当前已确认绑定的应用与
+      // 飞书账号的派发。解绑、换绑或换应用之后迟到 / 重投的旧任务在这里被拒,
+      // 不进本地任务。冷启动时的绑定来自本地缓存(离线期间可能已解绑 / 换应用),
+      // 要等这条连接上服务端的绑定快照到了才作数。
+      const feishuLane =
+        provider === 'feishu' ? feishuLaneIdentityOf(msg.payload.externalKey) : null;
+      const feishuBindingMismatch =
+        provider === 'feishu' &&
+        (feishuLane === null ||
+          lane === null ||
+          lane.awaitingStateSnapshot ||
+          !confirmedLaneBindings(lane).some((row) => row.scopeId === feishuLane.appId && row.principalId === feishuLane.openId));
+      // 官方 Discord 同理: 只接本机当前已确认绑定的应用与 Discord 用户的派发, 冷启动的缓存
+      // 绑定要等这条连接上服务端的绑定快照到了才作数。解绑 / 换绑后迟到的旧任务在这里被拒。
+      const discordIdentity =
+        provider === 'discord' ? discordLaneIdentityOf(msg.payload.externalKey) : null;
+      const discordBindingMismatch =
+        provider === 'discord' &&
+        (discordIdentity === null ||
+          lane === null ||
+          lane.awaitingStateSnapshot ||
+          lane.binding?.state !== 'confirmed' ||
+          lane.binding.scopeId !== discordIdentity.appId ||
+          lane.binding.principalId !== discordIdentity.userId);
       // 接收日志: 复用已有会话的派发在 dispatcher 里是静默路径(只有新建才留
       // worktree 痕迹), 没有这条就无法区分「没收到」和「静默复用」。lane
       // key 含 IM 用户/聊天标识，不写日志。
@@ -2536,7 +3256,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (
         provider !== expectedProvider ||
         (lane !== null && !laneCapabilityReady(lane)) ||
-        telegramGroupPrincipalMismatch
+        telegramGroupPrincipalMismatch ||
+        feishuBindingMismatch ||
+        discordBindingMismatch
       ) {
         log.warn(
           `task.dispatch rejected for unsupported or mismatched provider: requestId=${msg.payload.requestId}`,
@@ -2553,7 +3275,26 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         return;
       }
       if (dispatcher) {
-        dispatcher.handleDispatch(dispatchId(provider), msg.payload, send);
+        let cardCaller: CardCaller | undefined;
+        let sendQuestionReply: ((text: string, key: string) => Promise<void>) | undefined;
+        if (provider === 'feishu' && feishuLane && lane) {
+          const identity = feishuLane;
+          const bound = confirmedLaneBindings(lane).find(b => b.scopeId === identity.appId && b.principalId === identity.openId);
+          if (bound?.bindingId) {
+            const companion = store.get().companionBotIds?.feishu ?? null;
+            const companionGeneration = store.get().feishuCardGeneration;
+            const route = { channel: 'official' as const, scopeId: identity.appId,
+              respondent: identity.openId, conversation: msg.payload.externalKey, bindingId: bound.bindingId,
+              group: msg.payload.externalKey.startsWith('feishu:topic:'), companion, companionGeneration };
+            const outbound = feishuOutbound(lane, route);
+            if (lane.serverFeatures.includes(FEISHU_CARD_REPLY_FEATURE)) sendQuestionReply = outbound.sendReply;
+            const assertCurrent = () => { outbound.assertCurrent(); if (!cardsReady()) throw new Error('CARD_UNSUPPORTED'); };
+            if (cardsReady()) cardCaller = { requestId: msg.payload.requestId, route, assertCurrent,
+              apply: (_row, req) => { assertCurrent(); return cardRequests.send(req, send); },
+            };
+          }
+        }
+        dispatcher.handleDispatch(dispatchId(provider), msg.payload, send, cardCaller, sendQuestionReply);
         return;
       }
       log.info(`dispatch received (requestId=${msg.payload.requestId}) — no dispatcher, rejecting`);
@@ -2591,25 +3332,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
             log.warn('group.message ignored: Telegram binding principal is unavailable');
             return;
           }
-          const inserted = await recordGroupMessage(msg.payload, ownerId);
-          if (
-            inserted &&
-            expectedProvider === 'telegram' &&
-            msg.payload.author.id !== undefined &&
-            msg.payload.author.isBot !== true
-          ) {
-            autoRegisterTelegramSpeaker(
-              {
-                id: msg.payload.author.id,
-                name: msg.payload.author.name,
-                ...(msg.payload.author.username !== undefined
-                  ? { username: msg.payload.author.username }
-                  : {}),
-                isOwner: msg.payload.author.id === ownerId,
-              },
-              { chatName: msg.payload.chatName },
-            );
-          }
+          await recordGroupMessage(msg.payload, ownerId);
         })().catch((err) => log.warn(`group window record failed: ${String(err)}`)),
       );
       return;
@@ -2623,6 +3346,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     clearBindWatchdog();
     clearInstallWatchdog();
     clearAutoBindDefer();
+    pendingSlackUnlinks.clear();
     if (transport === null) return;
     const t = transport;
     transport = null;
@@ -2634,10 +3358,35 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     t.dispose();
   }
 
-  function stopLane(lane: NeutralProviderLane): void {
-    clearLaneBindWatchdog(lane);
+  function invalidateLaneBindAttempt(lane: NeutralProviderLane, reconnecting = false): void {
     lane.openRequestId = null;
     lane.bindRequest = null;
+    const current = lane.binding;
+    if (reconnecting && lane.localFeishuAttemptId !== null && current?.attemptId === lane.localFeishuAttemptId
+        && (current.state === 'pending' || current.state === 'awaiting_confirmation')
+        && current.expiresAt !== null && current.expiresAt > Date.now()) {
+      // A Feishu snapshot lists confirmed bindings, not open authorizations.
+      // Keep only the live attempt identity for cancellation, with its original watchdog.
+      lane.binding = { ...current, connectUrl: null, bindCode: null, remediationUrl: null,
+        actions: current.actions.filter(action => action === 'cancel') };
+      return;
+    }
+    lane.localFeishuAttemptId = null;
+    clearLaneBindWatchdog(lane);
+    const explicitDiscord = lane.config.provider === 'discord' && explicitDiscordBinding;
+    if ((storeMultiBindReady(lane) || explicitDiscord || (lane.config.provider === 'feishu' && explicitFeishuBinding))
+        && current !== null && isProviderAttemptState(current.state)) {
+      const retainedId = reconnecting && explicitDiscord && (current.state === 'pending' || current.state === 'awaiting_confirmation' ||
+        current.reason === 'connection-changed') ? current.attemptId : null;
+      lane.binding = { ...current, state: 'failed', attemptId: retainedId, connectUrl: null,
+        bindCode: null, expiresAt: null, reason: 'connection-changed', actions: ['retry'] };
+    }
+  }
+
+  function stopLane(lane: NeutralProviderLane): void {
+    // Explicit rebuilds suppress the old transport's status callback, so end
+    // its authorization here before clearing negotiated capabilities.
+    invalidateLaneBindAttempt(lane);
     lane.awaitingStateSnapshot = false;
     const t = lane.transport;
     lane.transport = null;
@@ -2649,7 +3398,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     // can let a later enable act on stale rollout information.
     lane.serverFeatures = [];
     lane.serverWelcomeReceived = false;
-    drainLanePendingPrefs(lane);
+    drainLanePendingRequests(lane);
     drainLanePendingBehavior(lane);
     t?.dispose();
   }
@@ -2680,7 +3429,12 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       getAuthToken,
       refreshAuthToken,
       buildHello: () => buildHello(SLACK_HELLO_FEATURES, true),
-      onMessage: (msg, send) => handleBusinessMessage('slack', msg, send),
+      onMessage: (msg, send) => {
+        // Closed account ingress still returns its terminal disabled ack.
+        // Otherwise, frames belong exclusively to the current transport.
+        if (created === null || (transport !== created && accountActive && !disposed)) return;
+        handleBusinessMessage('slack', msg, send);
+      },
       onWelcome: (payload) => {
         if (created === null || transport !== created) return;
         // server 能力集以最新一次握手为准(重连可能落到另一版本实例)
@@ -2765,13 +3519,34 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       getAuthToken,
       refreshAuthToken,
       buildHello: () => buildHello(lane.config.helloFeatures, false, lane.config.provider),
-      onMessage: (msg, send) => handleBusinessMessage(provider, msg, send),
+      ...(onProviderIdentityRejected && {
+        onIdentityRejected(failure) {
+          if (created === null || lane.transport !== created) return;
+          if (provider === 'feishu' && explicitFeishuBinding) invalidateLaneBindAttempt(lane);
+          onProviderIdentityRejected(provider, failure);
+        },
+      }),
+      onMessage: (msg, send) => {
+        if (created === null || (lane.transport !== created && accountActive && !disposed)) return;
+        handleBusinessMessage(provider, msg, send);
+      },
       onWelcome: (payload) => {
         if (created === null || lane.transport !== created) return;
+        const hasRequiredFeatures = lane.config.requiredFeatures.every(feature => payload.features.includes(feature));
+        const lostFeishuMultiBind = storeMultiBindReady(lane) &&
+          ![HOOK_FEATURE_FEISHU_STORE_MULTI_BIND, HOOK_FEATURE_FEISHU_MULTI_APP].some(feature => payload.features.includes(feature));
+        const lostFeishuApplicationScope = lane.localFeishuAttemptId !== null && multiAppReady(lane)
+          && !payload.features.includes(HOOK_FEATURE_FEISHU_MULTI_APP);
+        if (((storeMultiBindReady(lane) || lane.localFeishuAttemptId !== null) && !hasRequiredFeatures)
+          || lostFeishuMultiBind || lostFeishuApplicationScope) {
+          invalidateLaneBindAttempt(lane);
+        }
+        if (!payload.features.includes(HOOK_FEATURE_FEISHU_MULTI_APP)) lane.applications = [];
         lane.serverFeatures = [...payload.features];
         lane.serverWelcomeReceived = true;
         const supported = laneCapabilityReady(lane);
         lane.awaitingStateSnapshot = supported;
+        lane.snapshotChanges.clear();
         if (!supported) {
           // A rolling deployment may briefly route this enabled client to an
           // older node. Preserve the user's explicit preference and keep the
@@ -2782,7 +3557,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           lane.openRequestId = null;
           lane.bindRequest = null;
           clearLaneBindWatchdog(lane);
-          drainLanePendingPrefs(lane);
+          drainLanePendingRequests(lane);
           drainLanePendingBehavior(lane);
           dispatcher?.onDisconnected(dispatchId(provider));
           log.warn(
@@ -2799,11 +3574,15 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || lane.transport !== created) return;
+        const explicitDiscord = provider === 'discord' && explicitDiscordBinding;
+        if (s !== 'connected' && (storeMultiBindReady(lane) || explicitDiscord || (provider === 'feishu' && explicitFeishuBinding))) {
+          invalidateLaneBindAttempt(lane, explicitDiscord || s === 'connecting' || s === 'error');
+        }
         lane.status = s;
         lane.lastError = err;
         if (s !== 'connected' || !laneCapabilityReady(lane)) {
           dispatcher?.onDisconnected(dispatchId(provider));
-          drainLanePendingPrefs(lane);
+          drainLanePendingRequests(lane);
           drainLanePendingBehavior(lane);
         }
         if (s === 'connected' && laneCapabilityReady(lane)) {
@@ -2918,6 +3697,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           multiBindings = multiBindings.filter((b) => b.teamId !== teamId || !b.displaced || b.slackUserId !== target.slackUserId);
           persistBindingsCache();
           notifySlackToolProviderEnabledIfChanged();
+          stopSlackIfUnlinked();
           notifyStatus(toView());
           return true;
         });
@@ -2926,11 +3706,13 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         // displaced 行: 服务端本就没有该绑定, 删除 = 仅清本地缓存(离线可用)
         multiBindings.splice(idx, 1);
         persistBindingsCache();
+        stopSlackIfUnlinked();
         notifyStatus(toView());
         return true;
       }
       if (!serverMultiTeam() || transport === null || status !== 'connected') return false;
       if (!transport.send(makeBindRevoke({ teamId }))) return false;
+      pendingSlackUnlinks.add(teamId);
       // 乐观移除: server 处理后还会补推 bind.state 快照对齐
       multiBindings.splice(idx, 1);
       persistBindingsCache();
@@ -3086,6 +3868,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       }
       const lane = neutralLaneFor(provider);
       if (lane === null) return;
+      const explicitBinding = usesExplicitBinding(provider);
       lane.config.setEnabled(enabled);
       if (!enabled) {
         lane.autoBindIntent = false;
@@ -3095,6 +3878,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         const attemptId = lane.binding?.attemptId;
         if (
           attemptId &&
+          !explicitBinding &&
           lane.transport !== null &&
           lane.status === 'connected' &&
           laneCapabilityReady(lane)
@@ -3111,23 +3895,27 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         notifyStatus(toView());
         return;
       }
-      // Cached state is presentation-only until the server's authoritative
-      // snapshot arrives. Always arm explicit enable; a confirmed snapshot
-      // clears the intent, while none/revoked starts a fresh one-time bind.
-      lane.autoBindIntent = true;
+      // The desktop toggle arms binding after the authoritative snapshot;
+      // the explicit CLI sends its own start and cancel frames.
+      lane.autoBindIntent = !explicitBinding;
       if (lane.transport === null) {
         startLane(lane);
-      } else if (lane.status === 'connected' && laneCapabilityReady(lane)) {
+      } else if (lane.autoBindIntent && lane.status === 'connected' && laneCapabilityReady(lane)) {
         if (lane.binding?.state === 'confirmed') lane.autoBindIntent = false;
         else if (initiateProviderBind(lane)) lane.autoBindIntent = false;
       }
       notifyStatus(toView());
     },
-    providerBindStart(provider) {
+    providerBindingIsCurrent(provider) {
+      const lane = laneByProvider.get(provider);
+      return accountActive && !disposed && lane?.status === 'connected' &&
+        lane.config.isEnabled() && laneCapabilityReady(lane) && !lane.awaitingStateSnapshot;
+    },
+    providerBindStart(provider, scopeId) {
       const lane = laneByProvider.get(provider);
       if (lane === undefined) return false;
       lane.autoBindIntent = false;
-      return initiateProviderBind(lane);
+      return initiateProviderBind(lane, scopeId);
     },
     providerBindCancel(provider) {
       const lane = laneByProvider.get(provider);
@@ -3150,12 +3938,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       );
       if (sent) {
         lane.bindRequest = { kind: 'cancel', requestId, attemptId };
+        lane.localFeishuAttemptId = null;
         clearLaneBindWatchdog(lane);
         lane.openRequestId = null;
         lane.binding = {
           ...current,
           state: 'failed',
           connectUrl: null,
+          bindCode: null,
           expiresAt: null,
           reason: 'cancelled',
           actions: ['retry'],
@@ -3164,13 +3954,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       }
       return sent;
     },
-    providerBindRevoke(provider) {
+    providerBindRevoke(provider, selectedBindingId) {
       const lane = laneByProvider.get(provider);
       if (lane === undefined) return false;
-      const bindingId = lane.binding?.state === 'confirmed' ? lane.binding.bindingId : null;
+      const selected = confirmedLaneBindings(lane).find((row) => selectedBindingId === undefined || row.bindingId === selectedBindingId);
+      const bindingId = selected?.bindingId ?? null;
       if (
         !bindingId ||
-        !lane.binding?.actions.includes('revoke') ||
+        !selected?.actions.includes('revoke') ||
         lane.transport === null ||
         lane.status !== 'connected' ||
         !laneCapabilityReady(lane)
@@ -3181,16 +3972,64 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       const sent = lane.transport.send(
         makeProviderBindRevoke({ requestId, provider: lane.config.provider, bindingId }),
       );
-      if (sent) lane.bindRequest = { kind: 'revoke', requestId, bindingId };
+      if (sent) {
+        if (!storeMultiBindReady(lane) || lane.pendingSelection?.bindingId === bindingId) {
+          rejectPendingSelection(lane, new Error('Working computer selection cancelled by unlink'));
+        }
+        if (!storeMultiBindReady(lane)) lane.bindRequest = { kind: 'revoke', requestId, bindingId };
+        notifyStatus(toView());
+      }
       return sent;
     },
-    async openProviderAction(provider, action) {
+    async providerBindSelect(provider, selectedBindingId) {
       const lane = laneByProvider.get(provider);
-      if (lane === undefined || !lane.config.openUrl || lane.binding === null) return false;
-      const url = lane.config.actionUrl(action, lane.binding);
+      const binding = lane ? confirmedLaneBindings(lane).find((row) => selectedBindingId === undefined || row.bindingId === selectedBindingId) : null;
+      if (provider !== 'feishu' || !lane || !accountActive || disposed || lane.status !== 'connected'
+        || !lane.config.isEnabled() || !laneCapabilityReady(lane) || lane.awaitingStateSnapshot || lane.bindRequest?.kind === 'revoke'
+        || lane.transport === null || binding?.state !== 'confirmed' || !binding.bindingId
+        || !binding.actions.includes('select_device')) throw new HookNotConnectedError(provider);
+      if (lane.pendingSelection !== null) throw new Error('Working computer selection is already pending');
+      const requestId = randomUUID();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          lane.pendingSelection = null;
+          reject(new Error('Working computer selection timed out'));
+        }, PROVIDER_BIND_SELECT_TIMEOUT_MS);
+        timer.unref?.();
+        lane.pendingSelection = { requestId, bindingId: binding.bindingId!, scopeId: binding.scopeId, resolve, reject, timer };
+        try {
+          if (!lane.transport!.send(makeProviderBindSelect({ requestId, provider, bindingId: binding.bindingId! }))) {
+            drainLanePendingRequests(lane);
+          }
+        } catch (error) {
+          clearTimeout(timer); lane.pendingSelection = null;
+          reject(error);
+        }
+      });
+    },
+    async openProviderAction(provider, action, scopeId) {
+      const lane = laneByProvider.get(provider);
+      if (lane === undefined || !lane.config.openUrl) return false;
+      if (provider === 'feishu' && scopeId && multiAppReady(lane)) {
+        const app = lane.applications.find((entry) => entry.appId === scopeId);
+        if (!app) return false;
+        if (action === 'provider') {
+          const url = feishuBotUrlOrNull(`https://applink.${app.brand === 'lark' ? 'larksuite.com' : 'feishu.cn'}/client/bot/open?appId=${encodeURIComponent(app.appId)}`, app.appId);
+          if (!url) return false; await lane.config.openUrl(url); return true;
+        }
+        if (action === 'connect' && lane.binding?.scopeId !== scopeId) return false;
+      }
+      const binding = action === 'connect' ? lane.binding : confirmedLaneBindings(lane).find((row) => scopeId === undefined || row.scopeId === scopeId) ?? lane.binding;
+      if (binding === null) return false;
+      const url = lane.config.actionUrl(action, binding);
       if (!url) return false;
       await lane.config.openUrl(url);
       return true;
+    },
+    providerActionUrl(provider, action) {
+      const lane = laneByProvider.get(provider);
+      if (lane === undefined || lane.binding === null) return null;
+      return lane.config.actionUrl(action, lane.binding) || null;
     },
     getProviderWorkspacePrefs(provider) {
       const lane = laneByProvider.get(provider);
@@ -3204,7 +4043,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         }),
       );
     },
-    setProviderWorkspacePrefs(provider, workspace, patch) {
+    async setProviderWorkspacePrefs(provider, workspace, patch) {
       const lane = laneByProvider.get(provider);
       if (lane === undefined) return Promise.reject(new HookNotConnectedError(provider));
       return sendLanePrefsRequest(lane, (requestId, bindingId) =>
@@ -3297,12 +4136,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         serverWelcomeReceived = false;
         for (const lane of lanes) {
           lane.binding = null;
+          lane.confirmedBindings = [];
+      lane.applications = [];
+          lane.bindingScopeId = null;
+          lane.revokedBindingIds.clear();
+          lane.snapshotChanges.clear();
           lane.serverFeatures = [];
           lane.serverWelcomeReceived = false;
         }
         // 普通账号边界只清内存热缓存；明确删除账号数据时才清官方群 durable cursor。
         await resetGroupContextCursors({ clearPersisted: false });
-        resetTelegramSpeakerRegistrationCache();
         notifySlackToolProviderEnabledIfChanged();
         notifyStatus(toView());
       })();

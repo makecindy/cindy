@@ -2,12 +2,22 @@
  * xAI 周用量快照:磁盘 hydrate 不得在本进程 record 之前交给 Renderer。
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   queryOne: vi.fn(),
   exec: vi.fn(async () => undefined),
   getCurrentDbClientUserId: vi.fn(() => 'user-1'),
+  capacityFile: '',
+}));
+
+vi.mock('../appSessionState.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../appSessionState.js')>()),
+  isAppSessionBoundaryPending: () => false,
+  ownerScopedUserDataPath: () => mocks.capacityFile,
 }));
 
 vi.mock('electron', () => ({
@@ -130,5 +140,33 @@ describe('xai subscription snapshot hydration', () => {
       creditUsagePercent: 0,
       updatedAt: 3,
     });
+  });
+
+  it('clears the previous built-in xAI account capacity on disk before observing the next account', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xai-capacity-clear-'));
+    mocks.capacityFile = path.join(dir, 'capacity.json');
+    try {
+      const broadcaster = await import('../usageBroadcaster');
+      const { getSubscriptionCapacityStore, observeXaiCapacityQuota } = await import('../usage/subscriptionCapacityQuota.js');
+      const { SubscriptionCapacityStore } = await import('../usage/subscriptionCapacityStore.js');
+      const store = getSubscriptionCapacityStore();
+      const now = Date.UTC(2026, 11, 4, 12);
+      const oldQuota = { updatedAt: now, creditUsagePercent: 10, resetsAt: Math.floor(now / 1000) + 604_800 };
+      observeXaiCapacityQuota('xai', oldQuota, now, store);
+      expect(store.recordTurn({ accountScopeKey: 'provider:xai', poolKey: 'weekly', usd: 15, tokens: 1_000,
+        cacheReadTokens: 0, atMs: now + 100 })).toBe(true);
+      observeXaiCapacityQuota('xai', { ...oldQuota, creditUsagePercent: 30, updatedAt: now + 200 }, now + 200, store);
+      store.flush();
+      expect(store.readEstimate('provider:xai', 'weekly', { nowMs: now + 200 })?.status).toBe('ready');
+
+      await broadcaster.clearXaiSubscriptionUsageSnapshot();
+      const reloaded = new SubscriptionCapacityStore(() => mocks.capacityFile, 0);
+      expect(reloaded.readPoolRecords('provider:xai')).toEqual([]);
+      observeXaiCapacityQuota('xai', { ...oldQuota, creditUsagePercent: 0, updatedAt: now + 300 }, now + 300, reloaded);
+      expect(reloaded.readEstimate('provider:xai', 'weekly', { nowMs: now + 300 })).toMatchObject({ status: 'warming', sampleCount: 0 });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      mocks.capacityFile = '';
+    }
   });
 });

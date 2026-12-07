@@ -1,9 +1,10 @@
 /**
  * 后台链路(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1)的控制端判据。
  *
- * 唯一判据:本机没有订阅对端任何 topic = 不在控制它。此时建的链路声明后台能力,新被控端
- * 不装 legacy `'*'`(横幅 / 全量推送 / 挡无人值守更新)。openRemoteLink 的所有入口(用户打开、
- * 订阅前建链、transport-timeout 重开、熔断恢复、后台读取)共用这一处判据。
+ * 唯一判据:本机没有订阅对端任何会话控制 topic(session:*，不含侧边栏列表同步的 sessions)
+ * = 不在控制它。此时建的链路声明后台能力,新被控端不装 legacy `'*'`(横幅 / 全量推送 /
+ * 挡无人值守更新)。openRemoteLink 的所有入口(用户打开、订阅前建链、transport-timeout 重开、
+ * 熔断恢复、后台读取)共用这一处判据。
  */
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,

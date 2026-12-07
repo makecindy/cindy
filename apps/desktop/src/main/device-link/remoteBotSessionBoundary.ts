@@ -1,4 +1,8 @@
-import { DL_HISTORY_QUERY_CHANNEL } from '@cindy/device-link';
+import { PROJECT_ARCHIVE_CHANNEL } from '../../shared/projectArchive.js';
+import { isPluginObserveTaskStatus, parseSessionStatusIds, SESSION_STATUS_PROJECTION } from '../../shared/pluginObserve.js';
+import { DL_HISTORY_QUERY_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
+import { isBotDeletionReceipt } from '../localDb/ipc/botRemoteSettingsResource.js';
+import { TEAMMATES_REMOTE_COLLECTION_ID } from '../localDb/ipc/botRemoteResourceProjection.js';
 import { currentDbRpcAdmissionClass, type DbRpcAdmissionClass } from '../localDb/client/rpcAdmission.js';
 
 /**
@@ -10,11 +14,13 @@ export type RemoteBotSessionAccess = 'ordinary' | 'visible' | 'hidden' | 'backgr
 
 /** 列表类 channel:插件后台隐藏任务不出现在这些结果里(与本机任务列表同口径)。 */
 const BACKGROUND_EXCLUDED_LIST_CHANNELS = new Set([
+  PROJECT_ARCHIVE_CHANNEL,
   'local-db:sessions:list',
   'maker:list-active',
 ]);
-type Lookup = (sessionId: string, kind?: 'session' | 'bot') => Promise<RemoteBotSessionAccess>;
-export type RemoteBotSessionBatchLookup = (ids: readonly string[], kind: 'session' | 'bot') => Promise<ReadonlyMap<string, RemoteBotSessionAccess>>;
+export type RemoteSessionLookupKind = 'session' | 'bot' | typeof SESSION_STATUS_PROJECTION;
+type Lookup = (sessionId: string, kind?: RemoteSessionLookupKind) => Promise<RemoteBotSessionAccess>;
+export type RemoteBotSessionBatchLookup = (ids: readonly string[], kind: RemoteSessionLookupKind) => Promise<ReadonlyMap<string, RemoteBotSessionAccess>>;
 let lookup: Lookup | null = null;
 let batchLookup: RemoteBotSessionBatchLookup | null = null;
 
@@ -42,17 +48,17 @@ interface PushAccessRound {
 const pendingPushAccess = new Map<DbRpcAdmissionClass, PushAccessRound>();
 
 function readSessionAccess(
-  single: Lookup, batch: RemoteBotSessionBatchLookup | null, ids: readonly string[],
+  single: Lookup, batch: RemoteBotSessionBatchLookup | null, ids: readonly string[], kind: RemoteSessionLookupKind = 'session',
 ): ReadonlyMap<string, Promise<RemoteBotSessionAccess>> {
   const access = new Map<string, Promise<RemoteBotSessionAccess>>();
   if (batch) {
-    const rows = batch(ids, 'session');
+    const rows = batch(ids, kind);
     for (const id of ids) access.set(id, rows.then((map) => map.get(id) ?? 'hidden'));
   } else {
     // Injected single-lookup consumers keep the previous one-at-a-time read shape.
     let previous: Promise<unknown> = Promise.resolve();
     for (const id of ids) {
-      const current = previous.then(() => single(id, 'session'));
+      const current = previous.then(() => single(id, kind));
       access.set(id, current);
       previous = current.catch(() => undefined);
     }
@@ -82,6 +88,22 @@ function readPushSessionAccess(single: Lookup, ids: readonly string[]): Promise<
   return round.result.then((access) => Promise.all(ids.map((id) => access.get(id) ?? 'hidden')));
 }
 
+function localOriginRefs(item: unknown): { sessionId: string; botId: string | null } | null {
+  const origin = record(record(item)?.createdBySession);
+  const sessionId = typeof origin?.sessionId === 'string' && origin.sessionId && !origin.sessionId.includes('::')
+    ? origin.sessionId : null;
+  if (!sessionId) return null;
+  const botId = typeof origin?.botId === 'string' && origin.botId ? origin.botId : null;
+  return { sessionId, botId };
+}
+
+function omitCreatedBySession(item: unknown): unknown {
+  const row = record(item);
+  if (!row || !('createdBySession' in row)) return item;
+  const { createdBySession: _omitted, ...rest } = row;
+  return rest;
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -96,7 +118,23 @@ function sessionIds(value: unknown): string[] {
 }
 
 /** Resolve channel-specific Bot IDs before checking generic Session references. */
-export async function assertRemoteBotInvocationAllowed(args: unknown[], channel = ''): Promise<void> {
+export async function assertRemoteBotInvocationAllowed(args: unknown[], channel = '', response?: unknown): Promise<void> {
+  if (channel === 'local-db:bots:dm-thread:list' || channel === 'local-db:bots:dm-thread:ensure') {
+    const body = record(args[0]);
+    const botId = body?.botId;
+    const rootSessionId = body?.rootSessionId;
+    const rootClientId = body?.rootClientId;
+    if (args.length !== 1 || typeof botId !== 'string' || !/^\S{1,128}$/.test(botId)
+      || typeof rootSessionId !== 'string' || !/^[^:\s]{1,128}$/.test(rootSessionId)
+      || (channel.endsWith(':ensure') && (typeof rootClientId !== 'string' || !/^\S{1,256}$/.test(rootClientId)))) {
+      throw new Error('[INVALID_PARAMS] Invalid private topic root');
+    }
+    if (!lookup) throw new Error('[HOST_NOT_READY] Topic visibility is not ready');
+    if (await lookup(botId, 'bot') !== 'visible' || await lookup(rootSessionId, 'session') === 'hidden') {
+      throw new Error('[NOT_FOUND] Topic does not exist');
+    }
+    return;
+  }
   if (channel === DL_HISTORY_QUERY_CHANNEL) {
     if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
     const ids = record(record(args[0])?.args)?.session_ids;
@@ -171,13 +209,16 @@ export async function assertRemoteBotInvocationAllowed(args: unknown[], channel 
   for (const arg of args) {
     const row = record(arg);
     const ref = record(row?.ref) ?? record(row?.resourceRef);
-    if (ref?.kind === 'bot' && typeof ref.id === 'string' && await lookup(ref.id, 'bot') === 'hidden') {
-      throw new Error('[NOT_FOUND] Resource does not exist');
-    }
+    if (ref?.kind !== 'bot' || typeof ref.id !== 'string') continue;
+    // An authorized deletion can hide its own target before the receipt is sent.
+    if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL && ref.collectionId === TEAMMATES_REMOTE_COLLECTION_ID
+      && isBotDeletionReceipt(response, ref.id)) continue;
+    if (await lookup(ref.id, 'bot') === 'hidden') throw new Error('[NOT_FOUND] Resource does not exist');
   }
 }
 
 export async function projectRemoteSessionResult(channel: string, value: unknown): Promise<unknown> {
+  if (channel === TASK_ACTIVITY_SNAPSHOT) return projectRemoteBotPush(value, channel);
   if (channel === 'local-db:conversations:search') {
     if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
     const row = record(value);
@@ -203,12 +244,24 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
     // Rechecked on normal, cached and queued delivery by the existing dispatch path.
     const row = record(value);
     if (!row || row.ok !== true) return value;
+    if (Array.isArray(row.teammates)) {
+      await assertHistoryReferences(row.teammates.map(item => record(item)?.id), 'bot');
+      return value;
+    }
+    if (Array.isArray(row.relationships)) {
+      await assertHistoryReferences([row.teammateId], 'bot');
+      await assertHistoryReferences(row.relationships.map(item => record(item)?.sessionId), 'session');
+      return value;
+    }
     const listing = Array.isArray(row.sessions);
     if (!listing && !Array.isArray(row.hits)) throw new Error('[INVALID_PARAMS] Invalid history result');
     const entries = (listing ? row.sessions : row.hits) as unknown[];
     const ids = [...new Set(entries.flatMap((item) => {
       const entry = record(item);
-      return [listing ? entry?.id : entry?.sessionId, ...(listing ? [entry?.parentSessionId] : [])]
+      const origin = record(entry?.createdBySession);
+      const originSessionId = typeof origin?.sessionId === 'string' && !origin.sessionId.includes('::')
+        ? origin.sessionId : undefined;
+      return [listing ? entry?.id : entry?.sessionId, ...(listing ? [entry?.parentSessionId, originSessionId] : [])]
         .filter((id): id is string => typeof id === 'string');
     }))];
     const access = new Map<string, RemoteBotSessionAccess>();
@@ -221,14 +274,21 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
       && (access.get(id) === 'ordinary' || access.get(id) === 'visible' || access.get(id) === 'background');
     // The page and its foreign references share one fresh, source-owned lookup.
     // Missing or hidden page members invalidate pagination; optional parents
-    // are simply omitted, including on cached/queued delivery after a hide.
+    // and originating task references are simply omitted, including on cached/queued delivery after a hide.
     if (entries.some((item) => !visible(listing ? record(item)?.id : record(item)?.sessionId))) {
       throw new Error('[NOT_FOUND] History page is no longer available');
     }
     if (Array.isArray(row.sessions)) {
       const sessions = row.sessions.map((item) => {
-        const { parentSessionId, ...session } = record(item)!;
-        return visible(parentSessionId) ? { ...session, parentSessionId } : session;
+        const { parentSessionId, createdBySession, ...session } = record(item)!;
+        const origin = record(createdBySession);
+        const originId = typeof origin?.sessionId === 'string' ? origin.sessionId : null;
+        const keepOrigin = originId !== null && (originId.includes('::') || visible(originId));
+        return {
+          ...session,
+          ...(visible(parentSessionId) ? { parentSessionId } : {}),
+          ...(keepOrigin ? { createdBySession } : {}),
+        };
       });
       return { ...row, sessions };
     }
@@ -239,8 +299,23 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
       pool_size: undefined,
     };
   }
+  // Status replies contain only the requested tasks. Recheck them on each delivery before
+  // the full-row projection, which also reads and authorizes originating sessions and bots.
+  const statusRows = channel === 'local-db:sessions:get-many' ? record(value)?.sessions : undefined;
+  if (Array.isArray(statusRows)) {
+    if (!lookup) throw new Error('[HOST_NOT_READY] Task visibility is not ready');
+    if (!statusRows.length) return { sessions: [] };
+    const rows = statusRows.map(row => ({ id: row?.id, status: row?.status }));
+    const ids = parseSessionStatusIds(rows.map(row => row.id));
+    if (!ids || rows.some(row => !isPluginObserveTaskStatus(row.status))) {
+      throw new Error('[INVALID_PARAMS] Invalid session status result');
+    }
+    const access = readSessionAccess(lookup, batchLookup, ids, SESSION_STATUS_PROJECTION);
+    const visibility = await Promise.all(rows.map(row => access.get(row.id)));
+    return { sessions: rows.filter((_, index) => visibility[index] === 'ordinary') };
+  }
   if (!lookup || ![
-      'local-db:task-tags:execute',
+      PROJECT_ARCHIVE_CHANNEL, 'local-db:task-tags:execute',
       'local-db:sessions:get', 'local-db:sessions:get-many', 'local-db:sessions:list', 'maker:list-active', 'local-db:sessions:interrupted-pending', 'local-db:bots:get', 'local-db:bots:list', 'maker:remote-resources:get', 'maker:remote-resources:list'].includes(channel)) return value;
   if (channel === 'local-db:task-tags:execute') {
     const row = record(value);
@@ -263,16 +338,45 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
     if (!row || typeof id !== 'string') return null;
     return { id, kind: ref?.kind === 'bot' || channel.startsWith('local-db:bots:') ? 'bot' as const : 'session' as const };
   };
+  const redactHiddenOrigin = (
+    item: unknown,
+    sessionAccess: ReadonlyMap<string, RemoteBotSessionAccess>,
+    botAccess: ReadonlyMap<string, RemoteBotSessionAccess>,
+  ): unknown => {
+    const refs = localOriginRefs(item);
+    if (!refs) return item;
+    const originSessionStatus = sessionAccess.get(refs.sessionId) ?? 'hidden';
+    if (excluded(originSessionStatus)) return omitCreatedBySession(item);
+    if (excludeBackground && refs.botId && (botAccess.get(refs.botId) ?? 'hidden') === 'hidden') {
+      return omitCreatedBySession(item);
+    }
+    return item;
+  };
   const project = async (item: unknown) => {
     const key = identity(item);
     if (!key) return item;
-    return excluded(await activeLookup(key.id, key.kind)) ? null : item;
+    if (excluded(await activeLookup(key.id, key.kind))) return null;
+    const refs = key.kind === 'session' ? localOriginRefs(item) : null;
+    if (!refs) return item;
+    if (excluded(await activeLookup(refs.sessionId, 'session'))) return omitCreatedBySession(item);
+    if (excludeBackground && refs.botId && await activeLookup(refs.botId, 'bot') === 'hidden') {
+      return omitCreatedBySession(item);
+    }
+    return item;
   };
   if (Array.isArray(value)) {
     const identities = value.map(identity);
     const accessByKind = new Map<'session' | 'bot', ReadonlyMap<string, RemoteBotSessionAccess>>();
     for (const kind of ['session', 'bot'] as const) {
-      const ids = [...new Set(identities.filter((key) => key?.kind === kind).map((key) => key!.id))];
+      const originIds = kind === 'session'
+        ? value.map(localOriginRefs).map((refs) => refs?.sessionId ?? null).filter((id): id is string => id !== null)
+        : excludeBackground
+          ? value.map(localOriginRefs).map((refs) => refs?.botId ?? null).filter((id): id is string => id !== null)
+          : [];
+      const ids = [...new Set([
+        ...identities.filter((key) => key?.kind === kind).map((key) => key!.id),
+        ...originIds,
+      ])];
       if (!ids.length) continue;
       if (activeBatchLookup) {
         accessByKind.set(kind, await activeBatchLookup(ids, kind));
@@ -283,10 +387,14 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
         accessByKind.set(kind, access);
       }
     }
-    return value.filter((item, index) => {
-      const key = identities[index];
-      return item !== null && (!key || !excluded(accessByKind.get(key.kind)?.get(key.id) ?? 'hidden'));
-    });
+    const sessionAccess = accessByKind.get('session') ?? new Map<string, RemoteBotSessionAccess>();
+    const botAccess = accessByKind.get('bot') ?? new Map<string, RemoteBotSessionAccess>();
+    return value
+      .filter((item, index) => {
+        const key = identities[index];
+        return item !== null && (!key || !excluded(accessByKind.get(key.kind)?.get(key.id) ?? 'hidden'));
+      })
+      .map((item) => redactHiddenOrigin(item, sessionAccess, botAccess));
   }
   const row = record(value);
   if (row && !row.id && Array.isArray(row.sessions)) return { ...row, sessions: await projectRemoteSessionResult(channel, row.sessions) };
@@ -299,20 +407,75 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
   return projected;
 }
 
+/** New history shapes keep the existing source-owned access rules on every delivery. */
+async function assertHistoryReferences(ids: unknown[], kind: 'session' | 'bot'): Promise<void> {
+  if (!lookup) throw new Error('[HOST_NOT_READY] History visibility is not ready');
+  if (ids.length > 1000 || ids.some(id => typeof id !== 'string' || !id || id.length > 512))
+    throw new Error('[INVALID_PARAMS] Invalid history result');
+  const unique = [...new Set(ids as string[])];
+  const access = batchLookup ? await batchLookup(unique, kind)
+    : new Map(await Promise.all(unique.map(async id => [id, await lookup!(id, kind)] as const)));
+  if (unique.some(id => kind === 'bot' ? access.get(id) !== 'visible'
+    : !['ordinary', 'visible', 'background'].includes(access.get(id) ?? 'hidden')))
+    throw new Error('[NOT_FOUND] History page is no longer available');
+}
+
 /**
  * Called at delivery, including buffered batches and offline replay. The read is
  * shared only with pushes reaching the wire boundary in the same pass (see
  * readPushSessionAccess); it is never reused once issued.
  */
 export async function projectRemoteBotPush(value: unknown, channel = ''): Promise<unknown | null> {
-  if (!lookup) return value;
+  if (channel === TASK_ACTIVITY_SNAPSHOT) {
+    const selected = record(record(value)?.selected);
+    if (!selected) return value;
+    if (!lookup || typeof selected.sessionId !== 'string') return { unavailable: true };
+    const [access] = await readPushSessionAccess(lookup, [selected.sessionId]);
+    return access === 'ordinary' || access === 'visible' || access === 'background' ? value : { unavailable: true };
+  }
+  const activeLookup = lookup;
+  if (!activeLookup) return value;
   const ids = sessionIds(value);
   const row = record(value);
   if (channel === 'local-db:sessions:created' && typeof row?.id === 'string') ids.push(row.id);
-  const unique = [...new Set(ids)];
-  if (!unique.length) return value;
-  for (const status of await readPushSessionAccess(lookup, unique)) {
+  const pushOriginTarget =
+    channel === 'local-db:sessions:created'
+      ? (record(row?.session) ? 'session' as const : 'root' as const)
+      : channel === 'local-db:sessions:patched' && record(row?.patch)
+        ? 'patch' as const
+        : null;
+  const pushOriginHolder =
+    pushOriginTarget === 'session' ? record(row?.session)
+      : pushOriginTarget === 'patch' ? record(row?.patch)
+        : pushOriginTarget === 'root' ? row
+          : null;
+  const pushOrigin = pushOriginHolder ? localOriginRefs(pushOriginHolder) : null;
+  const primaryIds = [...new Set(ids)];
+  const lookupIds = pushOrigin && !primaryIds.includes(pushOrigin.sessionId)
+    ? [...primaryIds, pushOrigin.sessionId]
+    : primaryIds;
+  if (!lookupIds.length) return value;
+  const statuses = await readPushSessionAccess(activeLookup, lookupIds);
+  const statusById = new Map(lookupIds.map((id, index) => [id, statuses[index] ?? 'hidden'] as const));
+  for (const id of primaryIds) {
+    const status = statusById.get(id) ?? 'hidden';
     if (status === 'hidden' || (status === 'missing' && row?.source === 'bot')) return null;
+  }
+  if (pushOrigin) {
+    const originStatus = statusById.get(pushOrigin.sessionId) ?? 'hidden';
+    let omitOrigin = originStatus === 'hidden' || originStatus === 'background';
+    if (!omitOrigin && pushOrigin.botId) {
+      omitOrigin = (await activeLookup(pushOrigin.botId, 'bot')) === 'hidden';
+    }
+    if (omitOrigin) {
+      if (pushOriginTarget === 'session' && row) {
+        return { ...row, session: omitCreatedBySession(row.session) };
+      }
+      if (pushOriginTarget === 'patch' && row) {
+        return { ...row, patch: omitCreatedBySession(row.patch) };
+      }
+      return omitCreatedBySession(value);
+    }
   }
   return value;
 }

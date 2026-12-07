@@ -13,8 +13,8 @@ vi.mock('../components/settings/LocalOllamaInstall', () => ({
   LocalOllamaInstall: () => null,
   offersManagedOllamaInstall: () => false,
 }));
-vi.mock('../components/settings/DownloadMeter', () => ({
-  DownloadMeter: ({ progress }: { progress: { percent?: number } }) => (
+vi.mock('../components/ui/download-meter', () => ({
+  DownloadMeter: ({ progress }: { progress: { percent: number | null } }) => (
     <div data-testid="progress">{progress.percent ?? 'starting'}</div>
   ),
 }));
@@ -184,5 +184,21 @@ describe('Ollama download snapshot ordering', () => {
     fireEvent.click(manual);
     expect(screen.getByTestId('progress').textContent).toBe('25');
     expect(pull).toHaveBeenCalledTimes(1);
+  });
+
+  // Regression (Linux parity): renderer must offer managed Ollama install on
+  // Linux (respecting main's canInstallRuntime=false opt-out) and display the
+  // Linux package size hint. Tier: unit (jsdom).
+  it('offers managed Ollama install on Linux with accurate archive size hint', async () => {
+    const actual = await vi.importActual<typeof import('../components/settings/LocalOllamaInstall')>(
+      '../components/settings/LocalOllamaInstall',
+    );
+    expect(actual.offersManagedOllamaInstall('linux')).toBe(true);
+    expect(actual.offersManagedOllamaInstall('linux', true)).toBe(true);
+    expect(actual.offersManagedOllamaInstall('linux', false)).toBe(false);
+    expect(actual.offersManagedOllamaInstall('freebsd')).toBe(false);
+    expect(actual.managedOllamaInstallSizeHint('linux')).toBe('1.7GB');
+    expect(actual.managedOllamaInstallSizeHint('win32')).toBe('1.4GB');
+    expect(actual.managedOllamaInstallSizeHint('darwin')).toBe('150MB');
   });
 });

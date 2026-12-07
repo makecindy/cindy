@@ -12,10 +12,30 @@ import {
   messageSourceIdEntries,
   sanitizeSourceName,
   type MessageSourceDevice,
+  type MessageSourceGroupRequest,
+  type MessageSourceGroupThread,
   type MessageSourceIdKind,
   type MessageSourcePlugin,
 } from "@cindy/maker-shared/message-source";
 import { i18n } from "@/i18n";
+import type { TFunction } from "i18next";
+import type { MessageSender } from "@cindy/maker-shared/message-sender";
+
+export function agentSenderName(sender: MessageSender, t: TFunction): string {
+  if (sender.kind === 'lead') return t('interaction.collab.sender.lead');
+  if (sender.kind === 'worker') return sender.role ?? t('interaction.collab.sender.worker');
+  if (sender.kind === 'workers') return t('interaction.collab.sender.workers', { count: sender.count });
+  return [sender.buddyName, sender.title].filter(Boolean).join(' · ') || t('interaction.collab.sender.task');
+}
+
+
+/** 系统合批只按数量命名；身份与状态保留在原始正文，不归到首个 Worker。 */
+export function orcaAutoBridgeBatchCount(origin: unknown): number | undefined {
+  const record = origin && typeof origin === 'object' ? origin as Record<string, unknown> : null;
+  return record?.kind === 'orca' && record.autoBridge === true
+    && Number.isSafeInteger(record.autoBridgeBatchCount) && (record.autoBridgeBatchCount as number) >= 2
+    ? record.autoBridgeBatchCount as number : undefined;
+}
 
 /** 与桌面 HookTaskCard 同一份平台集合；未知平台 fail closed，不渲染卡片。 */
 export const MOBILE_IM_PLATFORMS = [
@@ -28,6 +48,7 @@ export const MOBILE_IM_PLATFORMS = [
   "wechat",
   "wecom",
   "dingtalk",
+  "imessage",
 ] as const;
 
 export type MobileImPlatform = (typeof MOBILE_IM_PLATFORMS)[number];
@@ -111,6 +132,9 @@ export function isSourceDeviceRemoved(
 }
 
 export function sourcePluginLabel(plugin: MessageSourcePlugin): string {
+  if (plugin.pluginId.startsWith('local-app:')) {
+    return i18n.t('message.renderer.sourceLocalApp', { name: plugin.name ?? plugin.pluginId.slice(10) });
+  }
   if (plugin.pluginId.startsWith('mcp-app:')) {
     return i18n.t('mcpApps.messageSource', {
       name: plugin.name ?? plugin.pluginId.slice(8),
@@ -135,7 +159,19 @@ export function automationOriginLabel(origin: {
 export function sessionOriginLabel(origin: {
   senderBotName?: string;
   senderSessionTitle?: string;
+  groupRequest?: MessageSourceGroupRequest;
+  groupThread?: MessageSourceGroupThread;
 }): string {
+  const groupOrigin = origin.groupRequest ?? origin.groupThread;
+  if (groupOrigin) {
+    return i18n.t(
+      origin.groupRequest ? "message.renderer.groupRequestSent" : "message.renderer.groupThreadSent",
+      {
+        name: groupOrigin.speakerName ?? groupOrigin.speakerId,
+        group: groupOrigin.groupName ?? groupOrigin.groupId,
+      },
+    );
+  }
   return origin.senderBotName
     ? i18n.t("message.renderer.botOriginNamed", { name: origin.senderBotName })
     : origin.senderSessionTitle
@@ -152,7 +188,9 @@ export function sessionOriginLabel(origin: {
 export function orcaMessageTitle(
   source: "lead" | "worker",
   senderLabel?: string,
+  autoBridgeBatchCount?: number,
 ): string {
+  if (autoBridgeBatchCount) return i18n.t('interaction.collab.fromWorkerBatch', { count: autoBridgeBatchCount });
   if (source === "lead") return i18n.t("interaction.collab.fromLead");
   const role = sanitizeSourceName(senderLabel);
   return role && !/^(lead|worker)$/i.test(role)
@@ -163,6 +201,7 @@ export function orcaMessageTitle(
 const SOURCE_ID_I18N_KEYS: Record<MessageSourceIdKind, string> = {
   plugin: "message.renderer.sourcePluginId",
   mcpApp: "mcpApps.serverId",
+  localApp: "message.renderer.sourceLocalAppId",
   teammate: "message.renderer.sourceTeammateId",
   session: "message.renderer.sourceSessionId",
   automation: "message.renderer.sourceAutomationId",

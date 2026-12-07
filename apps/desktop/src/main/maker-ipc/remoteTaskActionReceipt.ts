@@ -1,5 +1,33 @@
 import { randomUUID } from 'node:crypto';
+import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 import { captureTaskActionDeliveryGuard } from './taskActionAuthorization.js';
+
+export class RemoteTaskActionSourceControlDisabled extends Error {}
+
+/** Keep the delivery guard's existing semantics after the initial check. */
+export async function verifyTaskActionReceiptRemotely(
+  invoke: () => Promise<InvokeResultPayload>,
+  release: boolean | undefined,
+  explainSourceControlDisabled = false,
+): Promise<boolean> {
+  let response: InvokeResultPayload;
+  try {
+    response = await invoke();
+  } catch (error) {
+    if (explainSourceControlDisabled && error instanceof DeviceLinkError && error.code === 'REMOTE_DISABLED') {
+      throw new RemoteTaskActionSourceControlDisabled();
+    }
+    throw error;
+  }
+  if (!response.ok) {
+    if (explainSourceControlDisabled && response.error.code === 'REMOTE_DISABLED') {
+      throw new RemoteTaskActionSourceControlDisabled();
+    }
+    return false;
+  }
+  const result = response.result as { valid?: unknown; released?: unknown } | null;
+  return result?.valid === true && (!release || result.released === true);
+}
 
 /** Ephemeral handoff receipts. A restart cannot resurrect a remote queued intervention. */
 const receipts = new Map<
@@ -7,8 +35,10 @@ const receipts = new Map<
   {
     deviceId: string;
     sessionId: string;
-    senderSessionId: string;
+    senderSessionId?: string;
+    senderPluginId?: string;
     message: string;
+    operation?: string;
     expiresAt: number;
     assertCurrent(): Promise<void>;
   }
@@ -16,7 +46,8 @@ const receipts = new Map<
 const RECEIPT_LIFETIME_MS = 60 * 60_000;
 
 export function issueRemoteTaskActionReceipt(
-  input: { deviceId: string; sessionId: string; senderSessionId: string; message: string },
+  input: { deviceId: string; sessionId: string; message: string; operation?: string } &
+    ({ senderSessionId: string; senderPluginId?: never } | { senderPluginId: string; senderSessionId?: never }),
   assertAccount: () => void,
 ): string {
   for (const [id, receipt] of receipts) if (receipt.expiresAt <= Date.now()) receipts.delete(id);
@@ -40,10 +71,12 @@ export async function validateRemoteTaskActionReceipt(
   deviceId: string,
   input: {
     receiptId: string;
-    sessionId: string;
+    sessionId?: string;
+    pluginId?: string;
     targetSessionId: string;
     message: string;
     release?: boolean;
+    operation?: string;
   },
 ): Promise<boolean> {
   const receipt = receipts.get(input.receiptId);
@@ -52,8 +85,10 @@ export async function validateRemoteTaskActionReceipt(
     receipt.expiresAt <= Date.now() ||
     receipt.deviceId !== deviceId ||
     receipt.senderSessionId !== input.sessionId ||
+    receipt.senderPluginId !== input.pluginId ||
     receipt.sessionId !== input.targetSessionId ||
-    receipt.message !== input.message
+    receipt.message !== input.message ||
+    receipt.operation !== input.operation
   )
     return false;
   try {

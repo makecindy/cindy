@@ -156,29 +156,96 @@ function compareOverlay(ref) {
   };
 }
 
-function overviewHtml(rows) {
+function overviewColumnsFor(row) {
+  const isCompare = row.compare ?? row.pairs.some((pair) => pair.length > 1);
+  if (isCompare) return { isCompare: true, cols: 2 };
+  if (row.overviewColumns) return { isCompare: false, cols: row.overviewColumns };
+  const count = row.pairs.flat().length;
+  if (count <= 1) return { isCompare: false, cols: 1 };
+  if (count === 2) return { isCompare: false, cols: 2 };
+  return { isCompare: false, cols: row.viewportWidth && row.viewportWidth <= 800 ? 3 : 2 };
+}
+
+/**
+ * Group variant rows into overview sheets by visual-row budget so multi-stage
+ * `--compare` runs never stack dozens of pairs into one unreadable strip.
+ */
+export function chunkOverviewRows(rows, maxVisualRows = OVERVIEW_ROWS) {
+  const chunks = [];
+  let current = [];
+  let used = 0;
+  for (const row of rows) {
+    const { isCompare, cols } = overviewColumnsFor(row);
+    const pairs = isCompare ? row.pairs : row.pairs.flat().map((image) => [image]);
+    const perLine = isCompare ? 1 : cols;
+    const perPage = maxVisualRows * perLine;
+    for (let start = 0; start < Math.max(1, pairs.length); start += perPage) {
+      const part = pairs.slice(start, start + perPage);
+      const cost = Math.max(1, Math.ceil(part.length / perLine));
+      if (used > 0 && used + cost > maxVisualRows) {
+        chunks.push(current);
+        current = [];
+        used = 0;
+      }
+      current.push(pairs.length <= perPage ? row : {
+        ...row, compare: isCompare, overviewColumns: cols, pairs: part,
+      });
+      used += cost;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+export function overviewHtml(rows) {
   const esc = (value) => String(value).replace(/[&<>"]/g, (char) => `&#${char.charCodeAt(0)};`);
+  const renderFigure = (image) =>
+    `<figure><figcaption>${esc(image.label)}</figcaption><img src="/__evidence/${esc(image.src)}"></figure>`;
   return `<!doctype html><meta charset="utf-8"><style>
-    body{margin:0;padding:16px;font:12px -apple-system,system-ui,sans-serif;background:#f4f4f5;color:#18181b}
-    .row{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;margin-bottom:20px}
-    .label{width:180px;flex-shrink:0;line-height:1.5}.failed{color:#b91c1c;font-weight:600}
-    figure{margin:0;background:#fff;border:1px solid #d4d4d8;border-radius:6px;padding:6px}
-    figcaption{margin-bottom:4px;color:#52525b}img{display:block;max-width:640px;max-height:440px}
+    *{box-sizing:border-box}
+    body{margin:0;padding:20px;font:12px -apple-system,system-ui,sans-serif;background:#f4f4f5;color:#18181b}
+    .row{display:flex;flex-direction:column;gap:10px;margin-bottom:28px}
+    .row:last-child{margin-bottom:0}
+    .label{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;line-height:1.4}
+    .title{font-size:14px;font-weight:600;color:#18181b}
+    .meta{color:#52525b}
+    .status{font-weight:500;color:#15803d}
+    .status.failed{color:#b91c1c;font-weight:600}
+    .pairs{display:flex;flex-direction:column;gap:12px}
+    .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+    .shots{display:grid;gap:12px;align-items:start}
+    figure{margin:0;background:#fff;border:1px solid #d4d4d8;border-radius:8px;padding:8px}
+    figcaption{margin-bottom:6px;font-size:12px;font-weight:500;color:#52525b}
+    img{display:block;max-width:100%;max-height:640px;width:auto;height:auto;margin:0 auto;border-radius:4px}
+    .empty{visibility:hidden}
   </style>${rows
-    .map(
-      (row) =>
-        `<div class="row"><div class="label"><b>${esc(row.title)}</b><br>${esc(row.subtitle)}<br><span class="${row.status === 'failed' ? 'failed' : ''}">${esc(row.status)}${row.warnings ? ` · ${row.warnings} warnings` : ''}</span></div>${row.images
-          .map(
-            (image) =>
-              `<figure><figcaption>${esc(image.label)}</figcaption><img src="/__evidence/${image.src}"></figure>`,
-          )
-          .join('')}</div>`,
-    )
+    .map((row) => {
+      const { isCompare, cols } = overviewColumnsFor(row);
+      const statusText = `${row.status}${row.warnings ? ` · ${row.warnings} warnings` : ''}`;
+      const header = `<div class="label"><span class="title">${esc(row.title)}</span><span class="meta">${esc(row.subtitle)}</span><span class="status${row.status === 'failed' ? ' failed' : ''}">${esc(statusText)}</span></div>`;
+      if (isCompare) {
+        const pairsHtml = row.pairs
+          .map((pair) => {
+            const cells =
+              pair.length >= 2
+                ? pair.slice(0, 2).map(renderFigure).join('')
+                : `<figure class="empty" aria-hidden="true"></figure>${pair[0] ? renderFigure(pair[0]) : ''}`;
+            return `<div class="pair">${cells}</div>`;
+          })
+          .join('');
+        return `<section class="row">${header}<div class="pairs">${pairsHtml}</div></section>`;
+      }
+      const shotsHtml = row.pairs.flat().map(renderFigure).join('');
+      return `<section class="row">${header}<div class="shots" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${shotsHtml}</div></section>`;
+    })
     .join('')}`;
 }
 
 const KEEP_RUNS = 20;
 const OVERVIEW_ROWS = 6;
+// Scenario-only buttons (finish, remount…) stay clickable but are not part of the product UI,
+// so captures leave them out without moving the layout.
+const HIDE_CONTROLS = '[data-ui-page-control]{visibility:hidden!important}';
 
 /** The default evidence folder keeps the most recent runs only. */
 async function pruneEvidence(outputRoot, current) {
@@ -197,8 +264,40 @@ async function pruneEvidence(outputRoot, current) {
   await Promise.all(stale.map((run) => rm(run.dir, { recursive: true, force: true })));
 }
 
+const SCRATCH_PREFIX = 'cindy-ui-check-';
+
+const processAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== 'ESRCH';
+  }
+};
+
 /**
- * Runs every variant of every selected page in one owned runtime, then exits.
+ * A runner that is killed outright cannot remove its scratch folder (profile and bundle).
+ * Each folder names its runner's PID; remove those whose runner is gone. A reused PID only
+ * keeps a folder for longer. Removal is best effort: a folder still in use stays.
+ */
+export async function sweepScratch(tmp = os.tmpdir()) {
+  const entries = await readdir(tmp, { withFileTypes: true }).catch(() => []);
+  await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory() && entry.name.startsWith(SCRATCH_PREFIX))
+      .map(async (entry) => {
+        const dir = path.join(tmp, entry.name);
+        const owner = /^(\d+)-/.exec(entry.name.slice(SCRATCH_PREFIX.length))?.[1];
+        // Legacy previews may remain open indefinitely; without an owner, leave them alone.
+        if (owner && !processAlive(Number(owner)))
+          await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      })
+      .map((removal) => removal.catch(() => {})),
+  );
+}
+
+/**
+ * Runs every variant with owned, isolated runtime state, then exits.
  * Preview mode keeps the single variant open and rebuilds on source changes.
  */
 export async function runPlan(plan, options, externalSignal) {
@@ -208,7 +307,8 @@ export async function runPlan(plan, options, externalSignal) {
   const label = plan.label ?? plan.pages.map((item) => item.definition.name).join('+');
   const evidence = await mkdtemp(path.join(outputRoot, `${label}-`));
   if (!options.output) await pruneEvidence(outputRoot, evidence);
-  const scratch = await mkdtemp(path.join(os.tmpdir(), 'cindy-ui-check-'));
+  await sweepScratch();
+  const scratch = await mkdtemp(path.join(os.tmpdir(), `${SCRATCH_PREFIX}${process.pid}-`));
   const summary = {
     status: 'failed',
     mode: options.mode,
@@ -233,12 +333,14 @@ export async function runPlan(plan, options, externalSignal) {
     // Not a git checkout; evidence still records digests.
   }
   const controller = new AbortController();
-  let browser, app, electronPage, stopping;
-  // Nothing to close yet (still launching): the finally block stops whatever launch returns.
+  let browser, app, electronPage, stopping, launching;
+  // A relaunch can outlive its variant. Keep ownership until it settles so cleanup
+  // cannot remove a live process's profile or leave a late runtime unclosed.
   const stopRuntime = () =>
-    !app && !browser
+    !app && !browser && !launching
       ? Promise.resolve()
       : (stopping ??= (async () => {
+          await launching?.catch(() => {});
           if (app) {
             const child = app.process();
             const force = setTimeout(() => {
@@ -271,7 +373,7 @@ export async function runPlan(plan, options, externalSignal) {
     }
   };
 
-  // The route handler serves whatever variant is current (Electron reuses one window).
+  // The Chromium route handler serves the current variant's in-memory bundle.
   const current = { bundle: null, context: null, blocked: [], overview: '' };
   const routePage = async (context) => {
     await context.route('**/*', (route) => {
@@ -341,7 +443,7 @@ export async function runPlan(plan, options, externalSignal) {
     }
     if (options.compare) summary.compare = { ref: options.compare };
 
-    await measure('launchMs', async () => {
+    const launchRuntime = (size) => measure('launchMs', async () => {
       if (options.engine === 'electron') {
         const env = Object.fromEntries(
           Object.entries(process.env).filter(([key]) =>
@@ -350,12 +452,11 @@ export async function runPlan(plan, options, externalSignal) {
             ),
           ),
         );
-        const first = plan.pages[0].variants[0].viewport;
         // Playwright's Electron launcher always installs signal handlers that exit(130) before
         // the CLI can write the summary and remove scratch data; the CLI owns interrupts instead.
         const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
         const ownListeners = new Map(signals.map((name) => [name, process.listeners(name)]));
-        app = await _electron.launch({
+        launching = _electron.launch({
           executablePath: require('electron'),
           args: [fileURLToPath(new URL('./electron.cjs', import.meta.url))],
           timeout: options.timeout,
@@ -364,14 +465,25 @@ export async function runPlan(plan, options, externalSignal) {
             CINDY_UI_PROFILE: path.join(scratch, 'profile'),
             CINDY_UI_BUNDLE_DIR: path.join(scratch, 'bundle'),
             CINDY_UI_EVIDENCE_DIR: evidence,
-            CINDY_UI_WIDTH: String(first.width),
-            CINDY_UI_HEIGHT: String(first.height),
+            CINDY_UI_WIDTH: String(size.width),
+            CINDY_UI_HEIGHT: String(size.height),
             CINDY_UI_PREVIEW: options.mode === 'preview' ? '1' : '0',
+            // electron.cjs quits on its own if this runner dies without closing it.
+            CINDY_UI_OWNER_PID: String(process.pid),
           },
+        }).then((runtime) => {
+          app = runtime;
+          summary.cleanup.runtimeClosed = false;
         });
-        for (const name of signals)
-          for (const listener of process.listeners(name))
-            if (!ownListeners.get(name).includes(listener)) process.off(name, listener);
+        try {
+          await launching;
+        } finally {
+          launching = undefined;
+          for (const name of signals)
+            for (const listener of process.listeners(name))
+              if (!ownListeners.get(name).includes(listener)) process.off(name, listener);
+        }
+        controller.signal.throwIfAborted();
         electronPage = await app.firstWindow({ timeout: options.timeout });
         // Electron serves the test origin itself (electron.cjs) and cancels any other request.
         electronPage.on('requestfailed', (request) => {
@@ -394,30 +506,51 @@ export async function runPlan(plan, options, externalSignal) {
         summary.versions = { chrome: browser.version(), executablePath };
       }
     });
+    await launchRuntime(plan.pages[0].variants[0].viewport);
+
+    let usedElectronWindow = false;
+    const freshElectronPage = async (size) => {
+      if (usedElectronWindow) {
+        // Electron windows share Playwright's browser context. Replacing only
+        // the window leaves context clocks/init scripts installed, including in
+        // later sandboxed iframes. A fresh runtime isolates every variant, even
+        // after a failed scenario; bundles and evidence stay available on disk.
+        await measure('closeMs', stopRuntime);
+        app = undefined;
+        electronPage = undefined;
+        stopping = undefined;
+        await launchRuntime(size);
+      }
+      usedElectronWindow = true;
+      // Windows may clamp a newly created native window to the display work area.
+      // Size it after creation, as for the first window; the renderer assertion
+      // below remains exact, including tall screenshot fixtures.
+      await app.evaluate(({ BrowserWindow }, viewport) => {
+        BrowserWindow.getAllWindows()[0].setContentSize(viewport.width, viewport.height);
+      }, size);
+      return electronPage;
+    };
 
     // Resources go into `opened` as soon as they exist, so a variant that fails to start is
     // still screenshotted, its listeners removed and its context closed by the caller.
     const openVariant = async (variant, bundle, definition, opened = {}) => {
       let page, context;
       if (app) {
-        page = electronPage;
-        await app.evaluate(({ BrowserWindow }, size) => {
-          BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height);
-        }, variant.viewport);
+        page = await freshElectronPage(variant.viewport);
       } else {
         context = await browser.newContext({
           viewport: variant.viewport,
           // Same density as a Retina Mac and as the Electron runner, so crops are comparable.
           deviceScaleFactor: 2,
           serviceWorkers: 'block',
-          reducedMotion: 'reduce',
+          reducedMotion: options.motion ? 'no-preference' : 'reduce',
           colorScheme: variant.theme,
           locale: variant.locale,
         });
         await routePage(context);
         page = await context.newPage();
       }
-      await page.emulateMedia({ colorScheme: variant.theme, reducedMotion: 'reduce' });
+      await page.emulateMedia({ colorScheme: variant.theme, reducedMotion: options.motion ? 'no-preference' : 'reduce' });
       const errors = [];
       const onError = (error) => errors.push(error.message);
       const onConsole = (message) => {
@@ -530,7 +663,12 @@ export async function runPlan(plan, options, externalSignal) {
           throw new Error(`variant stopped before capture ${name}`);
         const file = path.join(dir, `${name}.png`);
         const target = captureOptions.locator ?? opened.page;
-        await target.screenshot({ path: path.join(evidence, file), timeout: 5000, scale: 'css' });
+        await target.screenshot({
+          path: path.join(evidence, file),
+          timeout: 5000,
+          scale: 'css',
+          style: HIDE_CONTROLS,
+        });
         result.screenshots.push(file.split(path.sep).join('/'));
         if (options.focus && !captureOptions.locator) await captureFocus(name);
         if (audit) await auditPage();
@@ -558,6 +696,7 @@ export async function runPlan(plan, options, externalSignal) {
           clip,
           scale: 'device',
           timeout: 5000,
+          style: HIDE_CONTROLS,
         });
         const metrics = await element.evaluate((el) => {
           const style = getComputedStyle(el);
@@ -608,6 +747,8 @@ export async function runPlan(plan, options, externalSignal) {
             const checkStarted = performance.now();
             const ui = {
               ...variant,
+              // `before`/`after`: a check can skip assertions the old code cannot satisfy.
+              role,
               data: current.context.data,
               definition,
               page,
@@ -640,10 +781,12 @@ export async function runPlan(plan, options, externalSignal) {
           new Promise((_, reject) => {
             timer = setTimeout(() => {
               timedOut = true;
-              reject(new Error(`variant timed out after ${options.timeout}ms`));
+              const error = new Error(`variant timed out after ${options.timeout}ms`);
+              reject(error);
               // Unblock pending Playwright calls. Chromium: close this variant's context.
               // Electron: leave the page; only a hung renderer costs the shared window.
-              if (opened?.context) void opened.context.close().catch(() => {});
+              if (launching || (app && !electronPage)) controller.abort(error);
+              else if (opened?.context) void opened.context.close().catch(() => {});
               else if (app)
                 void Promise.race([
                   electronPage.goto('about:blank'),
@@ -693,9 +836,9 @@ export async function runPlan(plan, options, externalSignal) {
           ]);
           if (!settled)
             summary.strandedScenarios = [...(summary.strandedScenarios ?? []), variant.id];
-          // Electron shares one window between variants: a scenario that keeps running would act
-          // on the next variant's page, so stop the run instead of recording polluted results.
-          if (!settled && app && !interrupted) {
+          // A stranded scenario still owns callbacks into shared runner/report state.
+          // Stop rather than allow it to contaminate the following variants.
+          if (!settled && (app || launching) && !interrupted) {
             const error = new Error(
               `${variant.id} was still running after its timeout; stopped the run so it cannot affect later variants`,
             );
@@ -777,11 +920,13 @@ export async function runPlan(plan, options, externalSignal) {
             subtitle: `${variant.theme} · ${variant.locale} · ${variant.viewport.width}×${variant.viewport.height}`,
             status: after.status,
             warnings: after.warnings.length,
-            // Before/after of the same capture sit side by side.
-            images: (after.focus.length
+            compare: Boolean(before),
+            viewportWidth: variant.viewport.width,
+            // Before/after of the same capture sit side by side as a 2-column pair.
+            pairs: (after.focus.length
               ? after.focus.map((item) => item.file)
               : after.screenshots
-            ).flatMap((src) => {
+            ).map((src) => {
               const name = path.basename(src, '.png');
               const pair = (
                 before?.focus.length ? before.focus.map((item) => item.file) : before?.screenshots
@@ -797,20 +942,22 @@ export async function runPlan(plan, options, externalSignal) {
         }
       }
       await measure('overviewMs', async () => {
+        if (app) await freshElectronPage({ width: 1600, height: 900 });
         const context = app
           ? electronPage.context()
-          : await browser.newContext({ viewport: { width: 1600, height: 900 } });
+          : await browser.newContext({
+              viewport: { width: 1600, height: 900 },
+              deviceScaleFactor: 2,
+            });
         if (!app) await routePage(context);
         const page = app ? electronPage : await context.newPage();
-        if (app)
-          await app.evaluate(({ BrowserWindow }) =>
-            BrowserWindow.getAllWindows()[0].setContentSize(1600, 900),
-          );
-        // A few rows per image keeps each overview readable when opened at screen size.
+        // Keep each overview sheet within a readable visual-row budget (and safely under
+        // Chromium's max texture height even at 2x DPI).
         summary.overviews = [];
-        for (let start = 0; start < rows.length; start += OVERVIEW_ROWS) {
-          const suffix = start ? `-${start / OVERVIEW_ROWS + 1}` : '';
-          current.overview = overviewHtml(rows.slice(start, start + OVERVIEW_ROWS));
+        const chunks = chunkOverviewRows(rows);
+        for (let index = 0; index < chunks.length; index++) {
+          const suffix = index ? `-${index + 1}` : '';
+          current.overview = overviewHtml(chunks[index]);
           if (app) {
             await writeFile(
               path.join(scratch, 'bundle', `overview${suffix}.html`),
@@ -823,8 +970,13 @@ export async function runPlan(plan, options, externalSignal) {
               Array.from(document.images).map((img) => img.decode().catch(() => {})),
             );
           });
+          const screenshotScale = await page.evaluate(() =>
+            document.documentElement.scrollHeight * window.devicePixelRatio > 15000
+              ? 'css'
+              : 'device',
+          );
           const file = path.join(evidence, `overview${suffix}.png`);
-          await page.screenshot({ path: file, fullPage: true, scale: 'css' });
+          await page.screenshot({ path: file, fullPage: true, scale: screenshotScale });
           summary.overviews.push(file);
         }
         summary.overview = summary.overviews[0] ?? null;
@@ -850,7 +1002,7 @@ export async function runPlan(plan, options, externalSignal) {
       summary.cleanup.error = error.message;
     }
     if (!browser && !app) summary.cleanup.runtimeClosed = true;
-    summary.timings.closeMs = Math.round(performance.now() - closingAt);
+    summary.timings.closeMs = (summary.timings.closeMs ?? 0) + Math.round(performance.now() - closingAt);
     summary.timings.totalMs = Math.round(performance.now() - startedAt);
     summary.finishedAt = new Date().toISOString();
     await writeFile(path.join(evidence, 'summary.json'), JSON.stringify(summary, null, 2));

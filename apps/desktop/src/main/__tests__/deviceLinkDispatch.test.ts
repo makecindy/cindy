@@ -1,23 +1,41 @@
+// Media IO is a platform port; authorization tests use the real dispatcher and projections.
+vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async value => value) }));
+vi.mock('../device-link/providerShareAvailability.js', () => ({ prepareShareAvailability: vi.fn() }));
 /**
  * device-link 被控端 dispatch 单测:runInvoke 的双层校验(被控开关 + allowlist)
  * 与 invoke-registry 的 dispatchLocalInvoke。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { clearControllerPlatforms, setControllerPlatform } from '../device-link/controllerPlatform.js';
 
+// This dispatch suite runs without an Electron profile. The dedicated GLM
+// dispatch tests supply the per-provider permission and exercise both verdicts.
+vi.mock('../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => false }));
 let remoteControlEnabled = true;
 let revokedControllers: string[] = [];
-vi.mock('../device-link/settings-store', () => ({
+vi.mock('../device-link/settings-store.desktop', () => ({
   readDeviceLinkSettings: () => ({ remoteControlEnabled, revokedControllers }),
 }));
 const diagnosticLog = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock('../logger', () => ({ createLogger: () => diagnosticLog }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
-  app: { getVersion: () => '1.0.0' },
+  app: { getVersion: () => '1.0.0', getPath: () => '/tmp/cindy-dispatch-test' },
+  nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
+}));
+// Ordinary same-account dispatch has no delegated share lease. Keep the host account
+// boundary isolated; delegated guest admission is exercised in providerShareRuntime.test.ts.
+vi.mock('../device-link/providerShareDelegatedAccess.js', () => ({
+  delegatedProviderShareGuestAccess: () => null,
+  locallyProvenProviderShareDelegation: () => false,
+  delegatedProviderShareLeases: () => [], invalidateProviderShareDelegation: vi.fn(),
 }));
 // This suite exercises dispatch authorization, not authenticated ICE HTTP setup.
 vi.mock('../task-migration/service', () => ({ requestTaskMigration: vi.fn() }));
-vi.mock('../remote-desktop/iceConfig', () => ({ loadDesktopIceServers: vi.fn(async () => []) }));
+vi.mock('../remote-desktop/iceConfig', () => ({
+  loadDesktopIceServers: vi.fn(async () => []),
+  loadDesktopVideoIceConfig: vi.fn(async () => ({ kind: 'stun' })),
+}));
 // media:fetch 拦截走 mediaFetch.fetchLocalMediaToOss;mock 掉避免拉起 OSS/cache-store 真实依赖。
 const fetchLocalMediaToOssMock = vi.hoisted(() => vi.fn());
 vi.mock('../device-link/mediaFetch', () => ({ fetchLocalMediaToOss: fetchLocalMediaToOssMock }));
@@ -27,6 +45,13 @@ const adviseAndRecordVoiceInputDictionaryLearningMock = vi.hoisted(() => vi.fn()
 vi.mock('../voice-input/index.js', () => ({
   adviseAndRecordVoiceInputDictionaryLearning: adviseAndRecordVoiceInputDictionaryLearningMock,
 }));
+// Admission of file blocks only: a test may hold the file peer's answer open; every other test reaches the real one.
+const filePeerOverride = vi.hoisted(() => ({ request: null as null | ((...args: unknown[]) => Promise<unknown>) }));
+vi.mock('../device-link/filePeer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../device-link/filePeer')>();
+  return { ...actual, requestFilePeer: (...args: Parameters<typeof actual.requestFilePeer>) =>
+    (filePeerOverride.request ? filePeerOverride.request(...args) : actual.requestFilePeer(...args)) as ReturnType<typeof actual.requestFilePeer> };
+});
 
 import {
   markRemoteSettingPersistedInsideHandler,
@@ -39,7 +64,7 @@ import {
   handleControllerOffline,
   __testing as dispatchTesting,
   type ActiveController,
-} from '../device-link/dispatch';
+} from '../device-link/dispatch.desktop';
 import { __testing as registry, dispatchLocalInvoke } from '../device-link/invoke-registry';
 import {
   deviceLinkInvokeControllerSupports,
@@ -495,6 +520,7 @@ describe('dispatchLocalInvoke', () => {
 import {
   wireInboundDispatch,
   setControllersChangedListener,
+  setOrdinaryPeerLinkAcceptedListener,
   setRemoteInvokeBusyChangedListener,
   setSessionsSubscribedListener,
   setControllerDisplayName,
@@ -504,22 +530,33 @@ import {
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   dropAllControllers,
+  setRemoteAgentHandler,
+  setProviderGroupRemoteHandler,
+  publishHostTaskActivity,
   pushSessionActivityToController,
-} from '../device-link/dispatch';
+  remoteInvokeEpoch,
+} from '../device-link/dispatch.desktop';
 import {
   applyControllerDisplayNameDirectorySnapshot,
   applyControllerDisplayNamePresence,
   createControllerDisplayNameFreshnessTracker,
 } from '../device-link/controllerDisplayNameFreshness';
+import { setRemoteBotSessionLookup } from '../device-link/remoteBotSessionBoundary';
 import { hasBroadcastTapListener, tapWindowBroadcast } from '../device-link/broadcast-tap';
 import {
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
   DeviceLinkError,
+  PROVIDER_GROUP_REMOTE_CHANNEL,
+  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT,
   SESSION_ACTIVITY_CHANNEL,
   type Envelope,
 } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { MAKER_PUSH } from '../maker-ipc/channels';
+import { SESSION_INVOKE_REPLAY } from '@cindy/agent-net';
+import { createGroupContinuityExecutor } from '../provider-group/continuityExecutor';
+import { deviceAccessGeneration, isControllerAccessAllowed, remoteControlAccessGeneration,
+  syncRemoteControlAccessGeneration } from '../device-link/remoteControlAccess';
 
 /** 最小 fake client:捕获 onFrame handler,记录出站调用 */
 function makeFakeClient(initialStatus: 'stopped' | 'connecting' | 'online' = 'online') {
@@ -539,6 +576,7 @@ function makeFakeClient(initialStatus: 'stopped' | 'connecting' | 'online' = 'on
       frameHandler = cb;
       return () => {};
     },
+    onInboundPeerReleased: () => () => {},
     sendLinkAccept: (dst: string, requestId: string) => calls.linkAccept.push({ dst, requestId }),
     closeLink: (dst: string, reason: string) => calls.closed.push({ dst, reason }),
     sendPush: (dst: string, channel: string, payload: unknown) => {
@@ -570,6 +608,18 @@ function makeFakeClient(initialStatus: 'stopped' | 'connecting' | 'online' = 'on
 }
 
 describe('被控端控制链路生命周期', () => {
+  // Restart recovery must not turn the provider owner's explicit disconnect into
+  // an automatic reconnect. Exercise the production dropAll entry for each cause.
+  it.each(['user', 'toggle-off', 'shutdown'] as const)('passes the teardown intent to the Agent host: %s', reason => {
+    const { client } = makeFakeClient();
+    const abortAll = vi.fn();
+    setRemoteAgentHandler({ handle: vi.fn(), abortAll });
+    try {
+      dropAllControllers(client, reason);
+      expect(abortAll).toHaveBeenCalledExactlyOnceWith(reason === 'shutdown' ? 'app-quit' : 'navigation');
+    } finally { setRemoteAgentHandler(null); }
+  });
+
   beforeEach(() => {
     setControllersChangedListener(null);
     // 清掉可能残留的 controllers:dropAll 需要 client,改用重置 listener 后逐个 close
@@ -582,9 +632,15 @@ describe('被控端控制链路生命周期', () => {
     const { client, calls, feed } = makeFakeClient();
     wireInboundDispatch(client);
 
+    // #6572: inbound subscription recovery must observe a successfully sent
+    // accept, never merely receipt of an unverified link-open.
+    const onAccepted = vi.fn(() => expect(calls.linkAccept).toHaveLength(1));
+    setOrdinaryPeerLinkAcceptedListener(onAccepted);
+
     feed({ v: 1, kind: 'link-open', id: 'r1', src: 'ctrl-a', payload: { controllerName: 'MacBook', protocolVersion: 1, appVersion: '1.0.0' } });
 
     expect(calls.linkAccept).toHaveLength(1);
+    expect(onAccepted).toHaveBeenCalledExactlyOnceWith('ctrl-a');
     const ctrls = getActiveControllers();
     expect(ctrls).toEqual([{ deviceId: 'ctrl-a', name: 'MacBook' }]);
     expect(hasBroadcastTapListener()).toBe(true);
@@ -777,17 +833,23 @@ describe('被控端控制链路生命周期', () => {
     expect(getActiveControllers()).toEqual([{ deviceId, name: '12345678' }]);
   });
 
-  it('link-open(开关关)→ 不 accept、不记录', () => {
-    remoteControlEnabled = false;
+  it.each(['disabled', 'revoked'] as const)('link-open(%s)→ 不 accept、不触发订阅恢复', (reason) => {
+    remoteControlEnabled = reason !== 'disabled';
+    if (reason === 'revoked') revokedControllers = ['ctrl-b'];
+    const onAccepted = vi.fn();
+    setOrdinaryPeerLinkAcceptedListener(onAccepted);
     const { client, calls, feed } = makeFakeClient();
     wireInboundDispatch(client);
     feed({ v: 1, kind: 'link-open', id: 'r2', src: 'ctrl-b', payload: { controllerName: 'X', protocolVersion: 1, appVersion: '1' } });
     expect(calls.linkAccept).toHaveLength(0);
     expect(getActiveControllers()).toHaveLength(0);
+    expect(onAccepted).not.toHaveBeenCalled();
   });
 
   it('link-accept 发送失败时不提交幽灵控制端订阅', async () => {
     remoteControlEnabled = true;
+    const onAccepted = vi.fn();
+    setOrdinaryPeerLinkAcceptedListener(onAccepted);
     const { client, feed } = makeFakeClient();
     const mutableClient = client as unknown as {
       sendLinkAccept: (dst: string, requestId: string) => void;
@@ -813,6 +875,7 @@ describe('被控端控制链路生命周期', () => {
 
     expect(getActiveControllers()).toEqual([]);
     expect(hasBroadcastTapListener()).toBe(false);
+    expect(onAccepted).not.toHaveBeenCalled();
   });
 
   it('弱网下 link-close 写 socket 失败也会完成本地 dropAll 清理', () => {
@@ -858,6 +921,29 @@ describe('被控端控制链路生命周期', () => {
 
     expect(dispatchTesting.queuedPushesFor('ctrl-drop-queue')).toEqual([]);
     expect(hasBroadcastTapListener()).toBe(false);
+  });
+
+  // 2026-11-18 user decision (Dash): 「允许被远程调用」 is the only switch. Every own computer reads the same
+  // marks, and an old connection merged into a pool stays behind it, as in this computer's Settings.
+  it('gives every own computer the provider switches as they are, with merged connections behind their pool', async () => {
+    const { client, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    registry.register('maker:provider:list', () => ({
+      providers: [
+        { id: 'anthropic', name: 'Anthropic', agents: [], models: {}, remoteInvocationEnabled: false },
+        { id: 'openai', name: 'OpenAI', agents: [], models: {}, remoteInvocationEnabled: false },
+        { id: 'old-openai', name: 'Old OpenAI', agents: [], models: {}, remoteInvocationEnabled: true, subscriptionPoolAlias: true },
+      ],
+    }));
+    for (const src of ['ctrl-own-a', 'ctrl-own-b']) {
+      feed({ v: 1, kind: 'link-open', id: `open-${src}`, src, payload: { controllerName: src, protocolVersion: 1, appVersion: '2.0.0' } });
+      const listed = await runInvoke(src, { channel: 'maker:provider:list', args: [] }) as { result: { providers: Record<string, unknown>[] } };
+      expect(listed.result.providers).toEqual([
+        expect.objectContaining({ id: 'anthropic', remoteInvocationEnabled: false }),
+        expect.objectContaining({ id: 'openai', remoteInvocationEnabled: false }),
+        expect.objectContaining({ id: 'old-openai', subscriptionPoolAlias: true }),
+      ]);
+    }
   });
 
   it('link-open capability controls whether provider projection includes new logo kinds', async () => {
@@ -909,6 +995,13 @@ describe('被控端控制链路生命周期', () => {
       .not.toHaveProperty('logoKind');
   });
 
+  // Unit: host membership must survive the real projection; controllers cannot infer it.
+  it.each(['xd', 'cindy'] as const)('preserves the host Cindy AI identity: %s', async (logoKind) => {
+    registry.register('maker:provider:list', () => ({ providers: [{ id: 'xd', name: 'Cindy AI', logoKind, routing: {} }] }));
+    const result = await runInvoke('ctrl-list-only', { channel: 'maker:provider:list', args: [{ capabilities: ['provider-logo-kinds-v2'] }] });
+    expect(result).toMatchObject({ ok: true, result: { providers: [{ id: 'xd', logoKind }] } });
+  });
+
   it('listing-only invoke can negotiate new logo kinds without link-open', async () => {
     registry.register('maker:provider:list', () => ({
       providers: [{
@@ -952,6 +1045,51 @@ describe('被控端控制链路生命周期', () => {
       'ctrl-malformed-cap',
       'provider-logo-kinds-v2',
     )).toBe(false);
+  });
+
+  // 2026-11-17：Agent-Net 会话断了以后，控制端在重开的链路上比对这个标记再决定能不能用原请求号再发（agentNetSessionLinks.ts）。
+  // 普通断开（对方离线）时这里还记得它的请求，标记不变；永久关链、整体清空以后不记得了，标记必须变，否则再发会重复执行。
+  it('keeps the invoke memory marker across a disconnect and changes it once the memory is cleared', () => {
+    remoteControlEnabled = true;
+    const { client, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    feed(subFrame('ctrl-epoch', SUB, ['session:s1'], 'E'));
+    const before = remoteInvokeEpoch('ctrl-epoch');
+    handleControllerOffline('ctrl-epoch');
+    expect(remoteInvokeEpoch('ctrl-epoch')).toBe(before);
+    feed({ v: 1, kind: 'link-close', src: 'ctrl-epoch', payload: { reason: 'user' } });
+    const afterClose = remoteInvokeEpoch('ctrl-epoch');
+    expect(afterClose).not.toBe(before);
+    dropAllControllers(client, 'toggle-off');
+    expect(remoteInvokeEpoch('ctrl-epoch')).not.toBe(afterClose);
+  });
+
+  // A bounded reply cache may evict the original write during an ordinary network interruption.
+  it('responds to a replay after cache eviction without running the accepted write again', async () => {
+    remoteControlEnabled = true;
+    const handler = vi.fn(() => ({ accepted: true }));
+    registry.register('maker:send', handler);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    const observedClient = client as { sendInvokeResult: (...args: [string, string, unknown]) => void };
+    const send = observedClient.sendInvokeResult;
+    let onResult: () => void;
+    observedClient.sendInvokeResult = (...args) => { send(...args); onResult(); };
+    const request = (frame: Envelope) => new Promise<void>((resolve) => { onResult = resolve; feed(frame); });
+    const payload = { channel: 'maker:send', args: ['s1', 'hello'] };
+    const original: Envelope = { v: 1, kind: 'invoke', id: 'original', src: 'ctrl-a', payload };
+    await request(original);
+    const resume = { ...original, payload: { ...payload, [SESSION_INVOKE_REPLAY]: true } };
+    await request(resume);
+    expect(handler).toHaveBeenCalledTimes(1);
+    for (let index = 0; index < 128; index++) {
+      await request({ ...original, src: 'ctrl-b', id: 'other-' + index });
+    }
+    await request(resume);
+    expect(calls.invokeResult.at(-1)).toMatchObject({
+      requestId: 'original', payload: { ok: false, error: { code: 'INVOKE_TIMEOUT' } },
+    });
+    expect(handler).toHaveBeenCalledTimes(129);
   });
 
   it('link-close clears remembered routing and queued pushes', () => {
@@ -1245,16 +1383,319 @@ describe('被控端控制链路生命周期', () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke，验证 per-controller (16) 与 global (64)
+  //   执行队列打满时，加入已有 listing 单飞（maker:get-capabilities / maker:provider:list）的同 src 同参请求
+  //   不再被误拒 BACKPRESSURE，而不同 src、不同 args 或非合并请求仍受配额与跨控制端隔离约束。
+  // - Bug／规则依据：2026-11-30 供应商组多机并发击满 16/64 队列时，dispatch.ts 在 joiningExisting 分支前
+  //   先检查执行上限，导致本不新增执行的合并只读请求被无谓打回 BACKPRESSURE。
+  // - 现有覆盖缺口：此前仅测试未满队时 2 条请求合并与单飞 17 条超限，未覆盖满执行队列下的 joiningExisting。
+  // - 最小失败输入：15 条在途非合并调用 + 1 条 maker:get-capabilities 占满 per-controller 16 槽（或 4 控制端×16 占满全局 64 槽），
+  //   再发 1 条同 src 同参 maker:get-capabilities。
+  // - tier：unit（纯内存 fakeClient + registry，<20ms）。
+  it('满执行队列下（per-controller 16 与 global 64），加入已有 listing 单飞不再误拒 BACKPRESSURE 且严格按 src 隔离', async () => {
+    remoteControlEnabled = true;
+    const activeReleases: Array<() => void> = [];
+    const capReleases: Array<() => void> = [];
+    const listActive = vi.fn(() => new Promise<string[]>((resolve) => {
+      activeReleases.push(() => resolve([]));
+    }));
+    const getCaps = vi.fn((_event: unknown, agent: unknown) => new Promise<{ agent: string }>((resolve) => {
+      capReleases.push(() => resolve({ agent: String(agent) }));
+    }));
+    registry.register('maker:list-active', listActive);
+    registry.register('maker:get-capabilities', getCaps);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+
+    const perCtrl = dispatchTesting.remoteInvokeInFlightPerControllerLimit;
+    const globalLimit = dispatchTesting.remoteInvokeInFlightLimit;
+    const controllersToFill = Math.floor(globalLimit / perCtrl);
+
+    // Fill ctrl-0 with 1 maker:get-capabilities leader + (perCtrl - 1) non-coalescible executions (= perCtrl),
+    // and fill the remaining controllers to hit the exact global execution cap (64).
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl0-cap-leader', src: 'ctrl-0',
+      payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+    });
+    for (let i = 1; i < perCtrl; i += 1) {
+      feed({
+        v: 1, kind: 'invoke', id: `ctrl0-active-${i}`, src: 'ctrl-0',
+        payload: { channel: 'maker:list-active', args: [] },
+      });
+    }
+    for (let c = 1; c < controllersToFill; c += 1) {
+      for (let i = 0; i < perCtrl; i += 1) {
+        feed({
+          v: 1, kind: 'invoke', id: `ctrl${c}-active-${i}`, src: `ctrl-${c}`,
+          payload: { channel: 'maker:list-active', args: [] },
+        });
+      }
+    }
+    await vi.waitFor(() => {
+      expect(getCaps).toHaveBeenCalledTimes(1);
+      expect(listActive).toHaveBeenCalledTimes(globalLimit - 1);
+    });
+
+    // Both per-controller (16) and global (64) execution queues are now full.
+    // 1) Same src + same args joining the existing flight must succeed without adding a new execution.
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl0-cap-join-1', src: 'ctrl-0',
+      payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+    });
+    // 2) Same src + DIFFERENT args cannot join existing flight -> still rejected with BACKPRESSURE.
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl0-cap-other-arg', src: 'ctrl-0',
+      payload: { channel: 'maker:get-capabilities', args: ['codex'] },
+    });
+    // 3) DIFFERENT src + same args must NOT share ctrl-0's flight -> rejected by global cap.
+    feed({
+      v: 1, kind: 'invoke', id: 'ctrl-other-cap', src: 'ctrl-other',
+      payload: { channel: 'maker:get-capabilities', args: ['claude-code'] },
+    });
+
+    const busy = { ok: false, error: { code: 'BACKPRESSURE', message: 'remote invoke execution queue is full' } };
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-0', requestId: 'ctrl0-cap-other-arg', payload: busy });
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-other', requestId: 'ctrl-other-cap', payload: busy });
+    });
+    expect(calls.invokeResult.find((call) => call.requestId === 'ctrl0-cap-join-1')).toBeUndefined();
+    expect(getCaps).toHaveBeenCalledTimes(1);
+
+    capReleases.forEach((release) => release());
+    activeReleases.forEach((release) => release());
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-0',
+        requestId: 'ctrl0-cap-leader',
+        payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+      });
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-0',
+        requestId: 'ctrl0-cap-join-1',
+        payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+      });
+    });
+    expect(getCaps).toHaveBeenCalledTimes(1);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke，验证合并 waiter 仍受 per-controller (16) /
+  //   global (64) 防 DoS 上限约束，且 waiter 不挤占其它控制端的真实执行名额。
+  // - Bug／规则依据：将 joiningExisting 提前到执行队列检查前，必须确保 waiter 不能无限挂载或挤占执行槽位。
+  // - 现有覆盖缺口：此前无跨多 flight 的 per-controller waiter 上限、全局 waiter 上限及 waiter 不阻塞执行槽位测试。
+  // - 最小失败输入：单控制端跨 2 条单飞挂满 16 个 waiter 后第 17 个被拒；多控制端挂满 64 个全局 waiter 后第 65 个被拒，
+  //   同时新控制端发起非合并执行仍正常放行。
+  // - tier：unit（纯内存 fakeClient + registry，<20ms）。
+  it('合并 waiter 受 per-controller 与 global 防 DoS 上限约束，且不挤占其它控制端的执行槽位', async () => {
+    remoteControlEnabled = true;
+    const capReleases: Array<() => void> = [];
+    const providerReleases: Array<() => void> = [];
+    registry.register('maker:get-capabilities', vi.fn(() => new Promise((resolve) => {
+      capReleases.push(() => resolve({ ok: true }));
+    })));
+    registry.register('maker:provider:list', vi.fn(() => new Promise((resolve) => {
+      providerReleases.push(() => resolve({ providers: [] }));
+    })));
+    const listActive = vi.fn(() => Promise.resolve(['s-live']));
+    registry.register('maker:list-active', listActive);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+
+    const perCtrlWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerControllerLimit;
+    const globalWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersGlobalLimit;
+    const busy = { ok: false, error: { code: 'BACKPRESSURE', message: 'remote invoke execution queue is full' } };
+
+    // 1) Per-controller waiter cap across 2 distinct flights on ctrl-0 (10 + 6 = 16 waiters; 17th rejected).
+    feed({ v: 1, kind: 'invoke', id: 'c0-cap-leader', src: 'ctrl-0', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    feed({ v: 1, kind: 'invoke', id: 'c0-prov-leader', src: 'ctrl-0', payload: { channel: 'maker:provider:list', args: [] } });
+    const firstSplit = 10;
+    const secondSplit = perCtrlWaiterLimit - firstSplit;
+    for (let i = 0; i < firstSplit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `c0-cap-w-${i}`, src: 'ctrl-0', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    }
+    for (let i = 0; i < secondSplit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `c0-prov-w-${i}`, src: 'ctrl-0', payload: { channel: 'maker:provider:list', args: [] } });
+    }
+    feed({ v: 1, kind: 'invoke', id: 'c0-prov-w-over', src: 'ctrl-0', payload: { channel: 'maker:provider:list', args: [] } });
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-0', requestId: 'c0-prov-w-over', payload: busy });
+    });
+
+    // 2) Fill remaining global waiter budget across additional controllers (total 64 waiters), then 65th is rejected.
+    const extraControllers = Math.floor(globalWaiterLimit / perCtrlWaiterLimit) - 1;
+    for (let c = 1; c <= extraControllers; c += 1) {
+      const src = `ctrl-${c}`;
+      feed({ v: 1, kind: 'invoke', id: `c${c}-cap-leader`, src, payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+      feed({ v: 1, kind: 'invoke', id: `c${c}-prov-leader`, src, payload: { channel: 'maker:provider:list', args: [] } });
+      for (let i = 0; i < firstSplit; i += 1) {
+        feed({ v: 1, kind: 'invoke', id: `c${c}-cap-w-${i}`, src, payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+      }
+      for (let i = 0; i < secondSplit; i += 1) {
+        feed({ v: 1, kind: 'invoke', id: `c${c}-prov-w-${i}`, src, payload: { channel: 'maker:provider:list', args: [] } });
+      }
+    }
+    feed({ v: 1, kind: 'invoke', id: 'c-over-leader', src: 'ctrl-over', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    feed({ v: 1, kind: 'invoke', id: 'c-over-w-global', src: 'ctrl-over', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-over', requestId: 'c-over-w-global', payload: busy });
+    });
+
+    // 3) Even with 64 global coalesced waiters active, another controller's real execution is still admitted.
+    feed({ v: 1, kind: 'invoke', id: 'c-fresh-exec', src: 'ctrl-fresh', payload: { channel: 'maker:list-active', args: [] } });
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-fresh', requestId: 'c-fresh-exec', payload: { ok: true, result: ['s-live'] },
+      });
+    });
+    expect(listActive).toHaveBeenCalledTimes(1);
+
+    capReleases.forEach((release) => release());
+    providerReleases.forEach((release) => release());
+    await vi.waitFor(() => {
+      expect(calls.invokeResult.filter((call) => (call.payload as { ok?: boolean }).ok === true).length)
+        .toBeGreaterThanOrEqual(globalWaiterLimit + 2);
+    });
+
+    // 4) Revoking a controller mid-flight blocks result delivery for both leader and coalesced waiter.
+    let resolveRevoked!: (value: unknown) => void;
+    registry.register('maker:get-capabilities', vi.fn(() => new Promise((resolve) => { resolveRevoked = resolve; })));
+    feed({ v: 1, kind: 'invoke', id: 'rev-leader', src: 'ctrl-rev', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    feed({ v: 1, kind: 'invoke', id: 'rev-waiter', src: 'ctrl-rev', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    await vi.waitFor(() => expect(resolveRevoked).toBeTypeOf('function'));
+    revokedControllers = ['ctrl-rev'];
+    dispatchTesting.purgeRevokedController('ctrl-rev');
+    resolveRevoked({ availableModels: [{ id: 'secret' }] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls.invokeResult.filter((call) => call.dst === 'ctrl-rev')).toEqual([]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke -> sendAuthorizedInvokeResultSafe ->
+  //   enqueueRemoteInvokeResult / flushRemoteInvokeResultOutbox，验证控制端在 16 条普通执行与多条合并等待者同时
+  //   完成后遭遇本地发送背压时，所有已准入合并等待者的回包均能保留在独立的 coalesced-waiter outbox 配额内，
+  //   恢复后完整补发，且不会侵占普通执行配额或突破 per-controller / global 等待者回包上限。
+  // - Bug／规则依据：Greptile PR #14213 P1 指出，合并等待者不再占执行槽后，若回包仍与普通执行共用 16/64
+  //   outbox 条数上限，背压期间已完成的合并等待者回包会被丢弃并迫使控制端干等超时。
+  // - 现有覆盖缺口：此前仅测试了交互类请求在 outbox 满后的预留槽位，未覆盖合并等待者在满执行队列 + 发送背压下
+  //   的 outbox 保留、恢复补发与两池互相隔离。
+  // - 最小失败输入：单控制端 1 条 maker:get-capabilities leader + 15 条 maker:list-active 占满 16 执行槽，
+  //   另加 15 条同参合并等待者，在 sendInvokeResult 抛 BACKPRESSURE 时全部完成。
+  // - tier：unit（纯内存 fakeClient + registry，<20ms）。
+  it('发送背压期间，已准入的合并等待者回包拥有对称 outbox 槽位，恢复后完整补发且不挤占普通执行配额', async () => {
+    remoteControlEnabled = true;
+    const activeReleases: Array<() => void> = [];
+    const capReleases: Array<() => void> = [];
+    registry.register('maker:list-active', vi.fn(() => new Promise<string[]>((resolve) => {
+      activeReleases.push(() => resolve(['s-ok']));
+    })));
+    registry.register('maker:get-capabilities', vi.fn((_event: unknown, agent: unknown) => new Promise<{ agent: string }>((resolve) => {
+      capReleases.push(() => resolve({ agent: String(agent) }));
+    })));
+
+    const { client, calls, feed } = makeFakeClient();
+    const mutableClient = client as unknown as {
+      sendInvokeResult: (dst: string, requestId: string, payload: unknown) => void;
+    };
+    const sendInvokeResult = mutableClient.sendInvokeResult;
+    let blockedForCtrlA = true;
+    mutableClient.sendInvokeResult = (dst, requestId, payload) => {
+      if (dst === 'ctrl-a' && blockedForCtrlA) {
+        throw new DeviceLinkError('BACKPRESSURE', 'socket buffer full');
+      }
+      sendInvokeResult(dst, requestId, payload);
+    };
+    wireInboundDispatch(client);
+
+    const perCtrlExecLimit = dispatchTesting.remoteInvokeInFlightPerControllerLimit;
+    const perFlightWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerFlightLimit;
+    const perCtrlWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerControllerLimit;
+
+    // 1) Fill ctrl-a's 16 execution slots (1 leader + 15 non-coalescible) + 15 coalesced waiters.
+    feed({ v: 1, kind: 'invoke', id: 'cap-leader', src: 'ctrl-a', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    for (let i = 1; i < perCtrlExecLimit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `exec-${i}`, src: 'ctrl-a', payload: { channel: 'maker:list-active', args: [] } });
+    }
+    for (let i = 0; i < perFlightWaiterLimit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `waiter-${i}`, src: 'ctrl-a', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    }
+    await vi.waitFor(() => {
+      expect(capReleases).toHaveLength(1);
+      expect(activeReleases).toHaveLength(perCtrlExecLimit - 1);
+    });
+
+    // 2) Complete all 16 executions + 15 coalesced waiters while ctrl-a send path is backpressured.
+    activeReleases.forEach((release) => release());
+    capReleases.forEach((release) => release());
+    const expectedQueued = perCtrlExecLimit + perFlightWaiterLimit;
+    await vi.waitFor(() => {
+      expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(expectedQueued);
+    });
+    expect(calls.invokeResult.filter((call) => call.dst === 'ctrl-a')).toEqual([]);
+
+    // 3) Outbox pools remain strictly bounded and isolated:
+    //    - A 17th normal execution reply for ctrl-a is still rejected.
+    expect(dispatchTesting.sendInvokeResultSafe(
+      client, 'ctrl-a', 'exec-overflow', { ok: true, result: [] }, 'maker:list-active',
+    )).toBe(false);
+    //    - Filling the final (16th) coalesced-waiter outbox slot succeeds, and the 17th is rejected.
+    const remainingWaiterSlots = perCtrlWaiterLimit - perFlightWaiterLimit;
+    for (let i = 0; i < remainingWaiterSlots; i += 1) {
+      expect(dispatchTesting.sendInvokeResultSafe(
+        client, 'ctrl-a', `extra-waiter-${i}`, { ok: true, result: { agent: 'claude-code' } },
+        'maker:get-capabilities', ['claude-code'], undefined, true,
+      )).toBe(true);
+    }
+    expect(dispatchTesting.sendInvokeResultSafe(
+      client, 'ctrl-a', 'waiter-overflow', { ok: true, result: { agent: 'claude-code' } },
+      'maker:get-capabilities', ['claude-code'], undefined, true,
+    )).toBe(false);
+
+    // 4) Another controller's normal execution is unaffected while ctrl-a's outbox holds 16 exec + 16 waiters.
+    feed({ v: 1, kind: 'invoke', id: 'ctrl-b-exec', src: 'ctrl-b', payload: { channel: 'maker:list-active', args: [] } });
+    await vi.waitFor(() => expect(activeReleases).toHaveLength(perCtrlExecLimit));
+    activeReleases[perCtrlExecLimit - 1]!();
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-b', requestId: 'ctrl-b-exec', payload: { ok: true, result: ['s-ok'] },
+      });
+    });
+
+    // 5) Lift send backpressure and flush: every admitted execution and coalesced waiter reply is delivered.
+    blockedForCtrlA = false;
+    dispatchTesting.flushRemoteInvokeResultOutbox();
+    expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(0);
+    const ctrlAReplies = calls.invokeResult.filter((call) => call.dst === 'ctrl-a');
+    expect(ctrlAReplies).toHaveLength(perCtrlExecLimit + perCtrlWaiterLimit);
+    expect(ctrlAReplies).toContainEqual({
+      dst: 'ctrl-a',
+      requestId: 'cap-leader',
+      payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+    });
+    for (let i = 0; i < perFlightWaiterLimit; i += 1) {
+      expect(ctrlAReplies).toContainEqual({
+        dst: 'ctrl-a',
+        requestId: `waiter-${i}`,
+        payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+      });
+    }
+  });
+
   // 控制端把 16 个名额填满历史 / 列表读取后,用户正在等的发送以前会被 BACKPRESSURE 打回、
   // 再等 ≥2s 重试;交互类写入另有少量名额,读取仍按原上限拒绝。
-  it('交互类 invoke 在 per-controller 名额用满后仍被执行,读取照旧 BACKPRESSURE', async () => {
+  it.each([false, true])('交互类 invoke 在 per-controller 名额用满后仍被执行,读取照旧 BACKPRESSURE (remoteAgent=%s)', async remoteAgent => {
     remoteControlEnabled = true;
-    let resolveList: ((value: unknown[]) => void) | undefined;
+    const releaseLists: Array<() => void> = [];
     registry.register('local-db:sessions:list', vi.fn(() => new Promise<unknown[]>((resolve) => {
-      resolveList = resolve;
+      releaseLists.push(() => resolve([]));
     })));
-    const enqueue = vi.fn(() => ({ accepted: true }));
-    registry.register('maker:input:enqueue', enqueue);
+    const releaseControls: Array<() => void> = [];
+    const enqueue = vi.fn(() => new Promise(resolve => {
+      releaseControls.push(() => resolve({ accepted: true }));
+    }));
+    if (remoteAgent) setRemoteAgentHandler({ handle: enqueue, abortAll: vi.fn() });
+    else registry.register('maker:input:enqueue', enqueue);
     const { client, calls, feed } = makeFakeClient();
     wireInboundDispatch(client);
     const limit = dispatchTesting.remoteInvokeInFlightPerControllerLimit;
@@ -1266,7 +1707,9 @@ describe('被控端控制链路生命周期', () => {
     }
     for (let index = 0; index < extra + 1; index += 1) {
       feed({ v: 1, kind: 'invoke', id: `send-${index}`, src: 'ctrl-a', payload: {
-        channel: 'maker:input:enqueue', args: ['s1', { text: `hello ${index}` }],
+        ...(remoteAgent ? { channel: 'maker:remote-agent:v1', args: [{ op: 'call', runId: 'run',
+          callId: `stop-${index}`, method: 'abort', payload: { json: [] } }] }
+          : { channel: 'maker:input:enqueue', args: ['s1', { text: `hello ${index}` }] }),
       } });
     }
     await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(extra));
@@ -1276,12 +1719,38 @@ describe('被控端控制链路生命周期', () => {
       channel: 'local-db:sessions:list', args: [20, 'all', { fresh: true, index: 'late' }],
     } });
     await vi.waitFor(() => expect(calls.invokeResult).toContainEqual({ dst: 'ctrl-a', requestId: 'list-late', payload: busy }));
-    resolveList?.([]);
+    releaseLists.forEach(release => release());
+    releaseControls.forEach(release => release());
+    await vi.waitFor(() => expect(calls.invokeResult).toHaveLength(limit + extra + 2));
+    if (remoteAgent) setRemoteAgentHandler(null);
+  });
+
+  // 2026-11-17 review：经 Agent-Net 会话上传附件时一次在途 3 块、每块 1 MiB（base64 约 1.4 MB），第三块单独就超过每个控制端
+  // 4 MiB 的在途字节，整个上传因 BACKPRESSURE 失败。文件块另有一份字节额度；普通请求的字节上限不变。
+  it('会话上的文件块整窗在途时都被执行，不因每个控制端的字节上限被打回', async () => {
+    remoteControlEnabled = true;
+    const held: Array<() => void> = [];
+    filePeerOverride.request = () => new Promise((resolve) => { held.push(() => resolve('{"ok":true,"result":{}}')); });
+    try {
+      const { client, calls, feed } = makeFakeClient();
+      wireInboundDispatch(client);
+      const body = 'A'.repeat(Math.ceil((1024 * 1024) / 3) * 4); // one 1 MiB block as base64
+      for (let index = 0; index < 3; index += 1) {
+        feed({ v: 1, kind: 'invoke', id: `block-${index}`, src: 'ctrl-a', payload: { channel: 'device-link:file-peer',
+          args: [{ action: 'stream-rpc', connection: '00000000-0000-4000-8000-000000000000', payload: `{"offset":${index}}`, body }] } });
+      }
+      await vi.waitFor(() => expect(held).toHaveLength(3));
+      expect(calls.invokeResult.filter((call) => (call.payload as { ok?: boolean }).ok === false)).toEqual([]);
+      for (const release of held) release();
+      await vi.waitFor(() => expect(calls.invokeResult).toHaveLength(3));
+    } finally {
+      filePeerOverride.request = null;
+    }
   });
 
   it('sessions:list fresh 请求不并入已有 listing 单飞', async () => {
     remoteControlEnabled = true;
-    let resolvers: Array<(value: unknown[]) => void> = [];
+    const resolvers: Array<(value: unknown[]) => void> = [];
     const handler = vi.fn(() => new Promise<unknown[]>((resolve) => {
       resolvers.push(resolve);
     }));
@@ -1305,6 +1774,57 @@ describe('被控端控制链路生命周期', () => {
     expect(calls.invokeResult).toEqual(expect.arrayContaining([
       expect.objectContaining({ requestId: 'fresh-1', payload: { ok: true, result: [{ id: 'old' }] } }),
       expect.objectContaining({ requestId: 'fresh-2', payload: { ok: true, result: [{ id: 'new' }] } }),
+    ]));
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke('local-db:sessions:list')。
+  //   等价默认参数与携带 tagCatalog:1 的请求共享同一次本地 DB 单飞并各自按请求者的 tagCatalog 格式回包，不同 includePinned 保持独立查询。
+  // - Bug／规则依据：64 帧可靠窗口积压事故；engineering-conventions.md §8 客户端读取性能与参数语义隔离。
+  // - 现有覆盖缺口：旧测试仅覆盖完全相同 JSON 参数串的单飞，未覆盖默认参数规范化及 tagCatalog 异构回包。
+  // - 最小失败输入：[null,null,{tagCatalog:1}]、[20,'all',{includePinned:false}] 与 [20,'all',{includePinned:true}] 并发到达。
+  // - tier：unit（内存 fake client，<20ms）。
+  it('sessions:list 等价默认参数与 tagCatalog 共享被控端单飞，不同过滤参数保持隔离', async () => {
+    remoteControlEnabled = true;
+    const resolvers: Array<(value: unknown[]) => void> = [];
+    const handler = vi.fn(() => new Promise<unknown[]>((resolve) => {
+      resolvers.push(resolve);
+    }));
+    registry.register('local-db:sessions:list', handler);
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    feed({
+      v: 1,
+      kind: 'invoke',
+      id: 'eq-1',
+      src: 'ctrl-a',
+      payload: { channel: 'local-db:sessions:list', args: [null, null, { tagCatalog: 1 }] },
+    });
+    feed({
+      v: 1,
+      kind: 'invoke',
+      id: 'eq-2',
+      src: 'ctrl-a',
+      payload: { channel: 'local-db:sessions:list', args: [20, 'all', { includePinned: false }] },
+    });
+    feed({
+      v: 1,
+      kind: 'invoke',
+      id: 'distinct-pinned',
+      src: 'ctrl-a',
+      payload: { channel: 'local-db:sessions:list', args: [20, 'all', { includePinned: true }] },
+    });
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+    resolvers[0]?.([{ id: 'unpinned' }]);
+    resolvers[1]?.([{ id: 'pinned' }]);
+    await vi.waitFor(() => expect(calls.invokeResult).toHaveLength(3));
+    expect(calls.invokeResult).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        requestId: 'eq-1',
+        payload: { ok: true, result: { format: 'session-tag-catalog-v1', sessions: [{ id: 'unpinned' }], tags: [] } },
+      }),
+      expect.objectContaining({ requestId: 'eq-2', payload: { ok: true, result: [{ id: 'unpinned' }] } }),
+      expect.objectContaining({ requestId: 'distinct-pinned', payload: { ok: true, result: [{ id: 'pinned' }] } }),
     ]));
   });
 
@@ -1486,7 +2006,10 @@ describe('被控端控制链路生命周期', () => {
 
   // 准入给交互类请求多放了名额,它们的回包也得有位置:否则已生效的发送因回包入不了 outbox
   // 而让控制端超时、用户重试。
-  it('交互类 invoke 的结果在 per-controller outbox 用满后仍有预留位置,读取结果照旧被拒', () => {
+  it.each([
+    ['maker:input:enqueue', undefined],
+    ['maker:remote-agent:v1', [{ op: 'reply', runId: 'run', requestId: 'answer', payload: { json: { type: 'interaction', result: {} } } }]],
+  ] as const)('交互类 %s 的结果在 per-controller outbox 用满后仍有预留位置,读取结果照旧被拒', (channel, args) => {
     const client = {
       sendInvokeResult: () => {
         throw new DeviceLinkError('BACKPRESSURE', 'socket buffer full');
@@ -1504,11 +2027,11 @@ describe('被控端控制链路生命周期', () => {
     )).toBe(false);
     for (let index = 0; index < extra; index++) {
       expect(dispatchTesting.sendInvokeResultSafe(
-        client, 'ctrl-a', `invoke-reserve-send-${index}`, { ok: true, result: index }, 'maker:input:enqueue',
+        client, 'ctrl-a', `invoke-reserve-send-${index}`, { ok: true, result: index }, channel, args ? [...args] : undefined,
       )).toBe(true);
     }
     expect(dispatchTesting.sendInvokeResultSafe(
-      client, 'ctrl-a', 'invoke-reserve-send-over', { ok: true, result: 'x' }, 'maker:input:enqueue',
+      client, 'ctrl-a', 'invoke-reserve-send-over', { ok: true, result: 'x' }, channel, args ? [...args] : undefined,
     )).toBe(false);
   });
 
@@ -2301,6 +2824,35 @@ describe('被控端订阅 registry + topic 转发', () => {
       }
     });
 
+    // Unit: an opted-in iPhone receives the whole-host change through the real sessions
+    // delivery queue. Older subscriptions never receive it, and a now-hidden title is removed.
+    it('delivers authorized task summaries only to capable subscribers', async () => {
+      vi.useFakeTimers();
+      remoteControlEnabled = true;
+      const { client, calls, feed } = makeFakeClient();
+      wireInboundDispatch(client);
+      let hidden = false;
+      setRemoteBotSessionLookup(async () => hidden ? 'hidden' : 'ordinary');
+      try {
+        feed(subFrame('phone', SUB, ['sessions'], 'iPhone', [TASK_ACTIVITY_CAPABILITY]));
+        feed(subFrame('legacy', SUB, ['sessions'], 'Mac'));
+        const summary = { schemaVersion: 1, revision: 1, waitingCount: 1, runningCount: 0, unreadCount: 0,
+          selected: { sessionId: 'task', title: 'Task', status: 'attention' } } as const;
+        publishHostTaskActivity(() => summary);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(calls.push.filter(item => item.channel === TASK_ACTIVITY_SNAPSHOT)).toEqual([
+          { dst: 'phone', channel: TASK_ACTIVITY_SNAPSHOT, payload: summary },
+        ]);
+        hidden = true;
+        publishHostTaskActivity(() => summary, 'phone');
+        await vi.advanceTimersByTimeAsync(500);
+        expect(calls.push.at(-1)).toEqual({ dst: 'phone', channel: TASK_ACTIVITY_SNAPSHOT, payload: { unavailable: true } });
+      } finally {
+        setRemoteBotSessionLookup(null);
+        vi.useRealTimers();
+      }
+    });
+
     it('定向 replay 只投给目标控制端,不扇出给其它订阅者;未订阅目标为 no-op', () => {
       remoteControlEnabled = true;
       const { client, calls, feed } = makeFakeClient();
@@ -2734,6 +3286,60 @@ describe('被控端订阅 registry + topic 转发', () => {
     expect(JSON.stringify(calls.push[0].payload)).not.toContain(`${kind}-1`);
   });
 
+  // Basis: Same-account controllers must share one ghost-grant-* ID across request and dismissal; desktop/web receive bounded inline previews while mobile and unclassified controllers omit previewDataUrl thumbnails.
+  // Coverage gap: deviceLinkDispatch tests did not assert preview omission across desktop, web, mobile, and unclassified controllers alongside uniform dismissal IDs.
+  // Minimal failing input: tapWindowBroadcast(INTERACTION_REQUEST, { sessionId: 's1', request: { kind: 'ghost_grant_confirm', remoteConfirmSupported: true, requestId: 'ghost-grant-1', items: [{ previewDataUrl: 'data:image/png;base64,...' }] } }) with desktop, web, mobile, and unknown controllers subscribed.
+  // Tier: unit
+  it('device-link keeps uniform ghost_grant_confirm IDs and omits inline previews for mobile and unknown controllers', () => {
+    remoteControlEnabled = true;
+    clearControllerPlatforms();
+    setControllerPlatform('ctrl-desktop', 'darwin');
+    setControllerPlatform('ctrl-web', 'web');
+    setControllerPlatform('ctrl-mobile', 'ios');
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    feed(subFrame('ctrl-desktop', SUB, ['session:s1']));
+    feed(subFrame('ctrl-web', SUB, ['session:s1']));
+    feed(subFrame('ctrl-mobile', SUB, ['session:s1']));
+    feed(subFrame('ctrl-unknown', SUB, ['session:s1']));
+
+    const previewDataUrl = 'data:image/png;base64,AAAA';
+    const request = {
+      kind: 'ghost_grant_confirm',
+      remoteConfirmSupported: true,
+      requestId: 'ghost-grant-1',
+      ghostId: 'cindy-github',
+      ghostName: 'GitHub',
+      lane: 'attachments',
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, mimeType: 'image/png', previewDataUrl }],
+    };
+    const withoutPreviews = {
+      ...request,
+      items: [{ name: 'a.png', absPath: '/Users/me/a.png', size: 2048, mimeType: 'image/png' }],
+    };
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: 's1', request });
+
+    const byDst = new Map(calls.push.map((entry) => [entry.dst, entry.payload]));
+    expect(byDst.get('ctrl-desktop')).toEqual({ sessionId: 's1', request });
+    expect(byDst.get('ctrl-web')).toEqual({ sessionId: 's1', request });
+    expect(byDst.get('ctrl-mobile')).toEqual({ sessionId: 's1', request: withoutPreviews });
+    expect(byDst.get('ctrl-unknown')).toEqual({ sessionId: 's1', request: withoutPreviews });
+
+    // Every same-account controller receives the same live dismissal ID regardless of platform.
+    calls.push.length = 0;
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED, {
+      sessionId: 's1',
+      requestId: 'ghost-grant-1',
+      reason: 'resolved',
+      resolvedAs: 'allow',
+    });
+    const dismissedByDst = new Map(calls.push.map((entry) => [entry.dst, entry.payload]));
+    for (const peer of ['ctrl-desktop', 'ctrl-web', 'ctrl-mobile', 'ctrl-unknown']) {
+      expect(dismissedByDst.get(peer)).toMatchObject({ requestId: 'ghost-grant-1' });
+    }
+    clearControllerPlatforms();
+  });
+
   it('device-link dismisses a Desktop-only status with its opaque request id', () => {
     remoteControlEnabled = true;
     const { client, calls, feed } = makeFakeClient();
@@ -2930,6 +3536,234 @@ describe('远程 set-* 持久化回流', () => {
     expect(persist).not.toHaveBeenCalled();
   });
 
+  // Integration: exercise the real set-model handler's landing result through
+  // the allowed controller dispatch. A missing in-lock mark would write it
+  // through the ordinary Device Link settings fallback after the lock releases.
+  it('does not write back a deferred credential route after Device Link dispatch', async () => {
+    type SelectionPorts = import('../maker-ipc/sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+    const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
+    const { registerSessionSetModelHandler } = await import('../maker-ipc/sessionSetModelHandler.js');
+    const { createSharedTaskSettingGuard } = await import('../maker-ipc/sharedTaskSetting.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../localDb/client/current.js');
+    const { setSessionProvider, clearSessionProvider, getSessionProvider } =
+      await import('../maker-host/session-provider-store.js');
+    const { PendingCredentialSwitchService } = await import('../maker-ipc/pendingCredentialSwitch.js');
+    const id = 'sess-1';
+    const row = { status: 'active', agentKind: 'codex', model: 'old', providerId: 'old-source',
+      effort: 'low', fastMode: false, sdkSessionId: null, contextTokens: 0, contextWindow: 0 };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    const runtime = { id, model: row.model, agentKind: 'codex' as const, isTurnRunning: () => true };
+    const maker = { getSession: () => runtime, listActiveSessions: () => [runtime], closeSession: vi.fn(),
+      getSessionMeta: async () => ({ agentKind: 'codex' }) };
+    const pending = new PendingCredentialSwitchService({ maker });
+    const persistSessionFields = vi.fn();
+    const broadcastSessionPatched = vi.fn();
+    const writeBack = vi.fn();
+    const selector = createHandleSetModel(() => ({
+      maker, pendingCredentialSwitchHolder: pending, agentSwitchPending: new Map(), agentSwitchDeps: {},
+      assertReviewSettingsUnlocked: async () => {}, assertModelRouteUsable: async () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'codex', isSessionInTurn: () => true,
+      readStoredSessionContextWindowBudget: async () => null, resolveConfiguredContextWindow: () => undefined,
+      getCodexProxyAuthInjectionState: () => null, getPendingCredentialSwitchTarget: () => pending.get(id),
+      getDesktopProviderService: () => ({ listProviders: async () => [] }),
+      registerPendingCredentialSwitchForSession: async (_sessionId: string, target: import('../maker-ipc/pendingCredentialSwitch.js').PendingCredentialSwitchTarget) =>
+        pending.register(id, { ...target, agentKind: 'codex' }),
+      broadcastSessionPatched, broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      persistSessionFields, markRemoteSettingPersistedInsideHandler, log: diagnosticLog,
+    } as unknown as SelectionPorts));
+    setRemoteSettingsPersist(writeBack);
+    // This is the shared landing mode, after a task pick has already been staged.
+    const assertTrustedSender = vi.fn();
+    registerSessionSetModelHandler({ handle: registry.register }, {
+      isDeviceLinkInvoke, assertTrustedSender,
+      apply: (...args) => selector(...args, { source: 'user', applyingUserSelectionOnSend: true }),
+    });
+    try {
+      const result = await runInvoke('ctrl-a', { channel: 'maker:set-model', args: [id, 'next', 'next-source'] });
+      if (!result.ok) throw new Error(JSON.stringify(result.error));
+      expect(result.result).toMatchObject({ deferred: true });
+      expect(pending.get(id)).toMatchObject({ model: 'next', providerId: 'next-source' });
+      expect(assertTrustedSender).not.toHaveBeenCalled();
+      expect(writeBack).not.toHaveBeenCalled();
+      expect(persistSessionFields).not.toHaveBeenCalled();
+      expect(getSessionProvider(id)).toBe('old-source');
+      expect(broadcastSessionPatched).toHaveBeenCalledExactlyOnceWith(id, {
+        agentSwitchIntent: { targetAgentKind: 'codex', model: 'next', providerId: 'next-source', effort: 'low', fastMode: false },
+      });
+    } finally {
+      pending.clear(id); clearSessionProvider(id); clearCurrentDbClient();
+    }
+  });
+
+  // #11791 (unit): the existing dispatch cases do not cover a staged Pi pick
+  // whose send-time gate cannot verify either window or the task's usage.
+  it('lists all missing Pi window checks and stops the remote send before changing the model', async () => {
+    const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
+    const { createSelectSameAgentModel } = await import('../maker-ipc/sessionRuntimeSelectionLanding.js');
+    const { applyPendingAgentSwitchIfIdle } = await import('../maker-ipc/sessionAgentSwitchHandler.js');
+    const { registerSessionSetModelHandler } = await import('../maker-ipc/sessionSetModelHandler.js');
+    const { createSharedTaskSettingGuard } = await import('../maker-ipc/sharedTaskSetting.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../localDb/client/current.js');
+    const { setSessionProvider, clearSessionProvider, getSessionProvider } =
+      await import('../maker-host/session-provider-store.js');
+    type SelectionPorts = import('../maker-ipc/sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+    type SwitchDeps = import('../maker-ipc/sessionAgentSwitchHandler.js').MakerSessionAgentSwitchHandlerDeps;
+    const id = 'pi-window-task';
+    const row = { status: 'active', agentKind: 'pi', model: 'old', providerId: 'old-source',
+      effort: null, fastMode: false, sdkSessionId: 'pi-history', contextTokens: null };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const runtime = { id, model: row.model, agentKind: 'pi' as const, isTurnRunning: () => false,
+      previewModelSwitch: async () => ({ action: 'hot' }), getUsageSnapshot: () => ({}), setModel: vi.fn() };
+    const maker = { getSession: () => runtime, closeSession: vi.fn(), getSessionMeta: async () => row };
+    const pending = new Map();
+    const persistSessionFields = vi.fn();
+    const deliver = vi.fn();
+    const writeBack = vi.fn();
+    const selector = createHandleSetModel(() => ({
+      maker, agentSwitchPending: pending, agentSwitchDeps: {},
+      assertReviewSettingsUnlocked: async () => {}, assertModelRouteUsable: async () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false,
+      readStoredSessionContextWindowBudget: async () => null, resolveConfiguredContextWindow: () => null,
+      getDesktopProviderService: () => ({ listProviders: async () => [
+        { id: 'next-source', connected: true, models: { pi: [{ id: 'next', efforts: [] }] } },
+      ] }),
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      markRemoteSettingPersistedInsideHandler, persistSessionFields, log: diagnosticLog,
+    } as unknown as SelectionPorts));
+    const switchDeps = {
+      getLiveSession: maker.getSession, pendingSwitches: pending, log: diagnosticLog,
+      selectSameAgentModel: createSelectSameAgentModel({
+        applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+          selector(sessionId, model, providerId, undefined, selection, options),
+      }),
+    } as unknown as SwitchDeps;
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    setRemoteSettingsPersist(writeBack);
+    registerSessionSetModelHandler({ handle: registry.register }, {
+      isDeviceLinkInvoke, assertTrustedSender: vi.fn(),
+      apply: (...args) => selector(...args, { source: 'user' }),
+    });
+    registry.register('maker:send', async () => {
+      await applyPendingAgentSwitchIfIdle(switchDeps, id);
+      deliver();
+    });
+    try {
+      const pick = await runInvoke('ctrl-a', { channel: 'maker:set-model', args: [id, 'next', 'next-source'] });
+      expect(pick).toMatchObject({ ok: true, result: { pendingUntilSend: true } });
+      expect(pending.get(id)).toMatchObject({ deviceLinkModelSelectionOrigin: 'owner', model: 'next' });
+      const result = await runInvoke('ctrl-a', { channel: 'maker:send', args: [id, 'hello'] });
+      if (result.ok) throw new Error('Remote send unexpectedly succeeded');
+      expect(result.error).toMatchObject({ code: 'IPC_ERROR', message: expect.stringMatching(/^\[PRECONDITION_FAILED\]/) });
+      expect(result.error.message).toContain('the task has no context usage reading');
+      expect(result.error.message).toContain('the current context window could not be verified');
+      expect(result.error.message).toContain('target model next-source/next has no verified context window');
+      expect(result.error.message).toContain('Switch back to the previous model or switch models on the computer running this task.');
+      expect(deliver).not.toHaveBeenCalled();
+      expect(runtime.setModel).not.toHaveBeenCalled();
+      expect(maker.closeSession).not.toHaveBeenCalled();
+      expect(persistSessionFields).not.toHaveBeenCalled();
+      expect(writeBack).not.toHaveBeenCalled();
+      expect(getSessionProvider(id)).toBe(row.providerId);
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
+
+  // 2026-12-03 regression: staging a same-engine local pick while an un-restored
+  // scheduledModelBaseline projects a remote agentDeviceId must emit targetAgentDeviceId=null
+  // so the renderer switches its effective catalog/device back to the task computer.
+  // Production entry: createSelectSameAgentModel. Tier: unit.
+  it('marks same-engine local intent with explicit targetAgentDeviceId=null under a remote scheduled baseline', async () => {
+    const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
+    const { createSelectSameAgentModel } = await import('../maker-ipc/sessionRuntimeSelectionLanding.js');
+    const { createSharedTaskSettingGuard } = await import('../maker-ipc/sharedTaskSetting.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../localDb/client/current.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../maker-host/session-provider-store.js');
+    type SelectionPorts = import('../maker-ipc/sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+    const id = 'codex-under-remote-sched';
+    const remoteBaseline = JSON.stringify({
+      scopeId: 'sched-same',
+      agentKind: 'claude-code',
+      agentDeviceId: 'remote-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic',
+      effort: 'high',
+      fastMode: false,
+    });
+    const row = {
+      status: 'active',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      model: 'auto',
+      providerId: 'openai',
+      effort: 'medium',
+      fastMode: false,
+      sdkSessionId: 'codex-1',
+      contextTokens: null,
+      scheduledModelBaseline: remoteBaseline,
+    };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const maker = { getSession: () => null, closeSession: vi.fn(), getSessionMeta: async () => row };
+    const pending = new Map<string, Record<string, unknown>>();
+    const onPendingSwitchChanged = vi.fn();
+    const selector = createHandleSetModel(() => ({
+      maker,
+      agentSwitchPending: pending,
+      agentSwitchDeps: { onPendingSwitchChanged },
+      assertReviewSettingsUnlocked: async () => {},
+      assertModelRouteUsable: async () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'codex',
+      isSessionInTurn: () => false,
+      readStoredSessionContextWindowBudget: async () => null,
+      resolveConfiguredContextWindow: () => null,
+      getDesktopProviderService: () => ({
+        listProviders: async () => [
+          { id: 'openai', connected: true, models: { codex: [{ id: 'gpt-5.4', efforts: ['medium', 'high'] }] } },
+        ],
+      }),
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      markRemoteSettingPersistedInsideHandler,
+      persistSessionFields: vi.fn(),
+      log: diagnosticLog,
+    } as unknown as SelectionPorts));
+    const selectSameAgentModel = createSelectSameAgentModel({
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+        selector(sessionId, model, providerId, undefined, selection, options),
+    });
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    try {
+      const result = await selectSameAgentModel(id, {
+        targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'high', fastMode: false,
+      }, false);
+      expect(result).toMatchObject({ deferred: true, pendingUntilSend: true });
+      expect(pending.get(id)).toMatchObject({
+        sameAgentSelection: true,
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        targetAgentDeviceId: null,
+      });
+      expect(onPendingSwitchChanged).toHaveBeenCalledWith(id, expect.objectContaining({
+        targetAgentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        agentDeviceId: null,
+      }));
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
+    }
+  });
+
   it.each([['maker:set-permission-mode','ask'],['maker:set-plan-mode',true]])('%s commits inside the handler without a later duplicate write', async (channel,value) => {
     const persist = vi.fn();
     setRemoteSettingsPersist(persist);
@@ -3044,5 +3878,176 @@ describe('remote subscription data reads', () => {
     revokedControllers = ['ctrl'];
     await expect(runInvoke('ctrl', { channel, args: ['account-2'] })).resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
     expect(reader).not.toHaveBeenCalled();
+  });
+});
+
+// ─── F2-3: dispatch permission observation must end retained continuity ─────────
+
+type F23Grant = {
+  id: string; group: string; controller: string; providerId: string;
+  agentKind: 'codex'; model: string; fastPolicyRequired: boolean; remainingMs: number;
+};
+
+function f23Grant(id: string, controller: string): F23Grant {
+  return { id, group: 'openai', controller, providerId: 'openai', agentKind: 'codex',
+    model: 'model', fastPolicyRequired: false, remainingMs: 1_800_000 };
+}
+
+function f23Prepare(src: string, grant: F23Grant) {
+  return runInvoke(src, { channel: PROVIDER_GROUP_REMOTE_CHANNEL,
+    args: [{ action: 'continuity-prepare', grant }] });
+}
+
+function f23ContinuityRequest(
+  action: 'continuity-inspect' | 'continuity-admit', id: string, owner: string, sessionId: string,
+) {
+  return { channel: PROVIDER_GROUP_REMOTE_CHANNEL,
+    args: [{ action, id, ownerDeviceId: owner, sessionId }] };
+}
+
+/** Same capture binding as createGroupContinuityRuntime's executor: real helpers, no local map. */
+function f23Executor() {
+  return createGroupContinuityExecutor({
+    capture: (origin, controller) => {
+      const controlGeneration = remoteControlAccessGeneration();
+      const originAccess = deviceAccessGeneration(origin);
+      const controllerAccess = deviceAccessGeneration(controller);
+      return () => controlGeneration === remoteControlAccessGeneration()
+        && originAccess === deviceAccessGeneration(origin)
+        && controllerAccess === deviceAccessGeneration(controller)
+        && isControllerAccessAllowed(origin) && isControllerAccessAllowed(controller);
+    },
+    inspect: async () => ({ running: 0, fastPolicyRequired: false }),
+    bindFast: async () => undefined,
+    wall: Date.now,
+    mono: () => performance.now(),
+  });
+}
+
+function f23SetHandler(executor: ReturnType<typeof createGroupContinuityExecutor>) {
+  setProviderGroupRemoteHandler({
+    handle: (controller, raw) => executor.handle(controller, raw),
+    decorateProviderList: (result) => result,
+    sharedGroupSize: () => null,
+  });
+}
+
+// F2-3: real dispatch gate; an observed off/revoke ends continuity, and a later restore must not revive the old grant.
+// Tier: unit; real Main dispatch entry + real executor. Only settings and provider/load I/O are replaced.
+describe('F2-3 dispatch permission observation', () => {
+  beforeEach(() => {
+    remoteControlEnabled = true;
+    revokedControllers = [];
+    syncRemoteControlAccessGeneration();
+  });
+
+  it('fences a retained grant when the real invoke gate observes remote control off', async () => {
+    const executor = f23Executor();
+    f23SetHandler(executor);
+    const owner = 'f23-owner-off', controller = 'f23-ctrl-off';
+    const retainedId = 'f23-off-retained';
+    try {
+      await expect(f23Prepare(owner, f23Grant(retainedId, controller))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', retainedId, owner, 'before')))
+        .resolves.toMatchObject({ ok: true, result: { id: retainedId } });
+
+      remoteControlEnabled = false; // external instance write, owner poll has not run
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', retainedId, owner, 'while-off')))
+        .resolves.toMatchObject({ ok: false, error: { code: 'REMOTE_DISABLED' } });
+
+      remoteControlEnabled = true; // external restore, still before the owner poll
+      const replay = await runInvoke(controller,
+        f23ContinuityRequest('continuity-admit', retainedId, owner, 'after-restore'));
+      expect(replay.ok).toBe(false);
+      expect(replay).toMatchObject({ error: { message: expect.stringContaining('ACCESS_REVOKED') } });
+
+      const freshId = 'f23-off-fresh';
+      await expect(f23Prepare(owner, f23Grant(freshId, controller))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', freshId, owner, 'fresh')))
+        .resolves.toMatchObject({ ok: true, result: { id: freshId } });
+      const neighborId = 'f23-off-neighbor';
+      await expect(f23Prepare(owner, f23Grant(neighborId, 'f23-ctrl-off-neighbor'))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke('f23-ctrl-off-neighbor',
+        f23ContinuityRequest('continuity-admit', neighborId, owner, 'neighbor')))
+        .resolves.toMatchObject({ ok: true, result: { id: neighborId } });
+    } finally {
+      setProviderGroupRemoteHandler(null);
+    }
+  });
+
+  it('fences only the revoked controller observed by the wire admission gate', async () => {
+    const executor = f23Executor();
+    f23SetHandler(executor);
+    const owner = 'f23-owner-revoked', controller = 'f23-ctrl-revoked', neighbor = 'f23-ctrl-neighbor';
+    const retainedId = 'f23-revoked-retained', neighborId = 'f23-revoked-neighbor';
+    try {
+      await expect(f23Prepare(owner, f23Grant(retainedId, controller))).resolves.toMatchObject({ ok: true });
+      await expect(f23Prepare(owner, f23Grant(neighborId, neighbor))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', retainedId, owner, 'before')))
+        .resolves.toMatchObject({ ok: true, result: { id: retainedId } });
+      await expect(runInvoke(neighbor, f23ContinuityRequest('continuity-admit', neighborId, owner, 'before-neighbor')))
+        .resolves.toMatchObject({ ok: true, result: { id: neighborId } });
+
+      const generationBefore = deviceAccessGeneration(controller);
+      revokedControllers = [controller]; // external write, no poll/sync
+      const { client, calls, feed } = makeFakeClient();
+      wireInboundDispatch(client);
+      feed({ v: 1, kind: 'invoke', id: 'f23-revoked-denied-1', src: controller,
+        payload: f23ContinuityRequest('continuity-admit', retainedId, owner, 'while-revoked') });
+      await vi.waitFor(() => expect(calls.invokeResult).toContainEqual(expect.objectContaining({
+        dst: controller, requestId: 'f23-revoked-denied-1',
+        payload: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'ACCESS_REVOKED' }) }),
+      })));
+
+      feed({ v: 1, kind: 'invoke', id: 'f23-revoked-denied-2', src: controller,
+        payload: f23ContinuityRequest('continuity-admit', retainedId, owner, 'repeat-revoked') });
+      await vi.waitFor(() => expect(calls.invokeResult).toContainEqual(expect.objectContaining({
+        dst: controller, requestId: 'f23-revoked-denied-2',
+        payload: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'ACCESS_REVOKED' }) }),
+      })));
+
+      revokedControllers = []; // external restore, still before the owner poll
+      feed({ v: 1, kind: 'invoke', id: 'f23-revoked-replay', src: controller,
+        payload: f23ContinuityRequest('continuity-admit', retainedId, owner, 'after-restore') });
+      await vi.waitFor(() => expect(calls.invokeResult.some(row => row.requestId === 'f23-revoked-replay')).toBe(true));
+      const replayResult = calls.invokeResult.find(row => row.requestId === 'f23-revoked-replay')!;
+      expect(replayResult.payload).toMatchObject({ ok: false, error: {
+        message: expect.stringContaining('ACCESS_REVOKED') } });
+      expect(deviceAccessGeneration(controller)).toBe(generationBefore + 1);
+
+      await expect(runInvoke(neighbor, f23ContinuityRequest('continuity-admit', neighborId, owner, 'neighbor-after')))
+        .resolves.toMatchObject({ ok: true, result: { id: neighborId } });
+      const freshId = 'f23-revoked-fresh';
+      await expect(f23Prepare(owner, f23Grant(freshId, controller))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', freshId, owner, 'fresh')))
+        .resolves.toMatchObject({ ok: true, result: { id: freshId } });
+    } finally {
+      setProviderGroupRemoteHandler(null);
+    }
+  });
+
+  it('fences a retained grant when link-open observes remote control off before the poll', async () => {
+    const executor = f23Executor();
+    f23SetHandler(executor);
+    const owner = 'f23-owner-link', controller = 'f23-ctrl-link';
+    const retainedId = 'f23-link-retained';
+    try {
+      await expect(f23Prepare(owner, f23Grant(retainedId, controller))).resolves.toMatchObject({ ok: true });
+      await expect(runInvoke(controller, f23ContinuityRequest('continuity-admit', retainedId, owner, 'before')))
+        .resolves.toMatchObject({ ok: true, result: { id: retainedId } });
+      remoteControlEnabled = false;
+      const { client, calls, feed } = makeFakeClient();
+      wireInboundDispatch(client);
+      feed({ v: 1, kind: 'link-open', id: 'f23-link-open', src: controller,
+        payload: { controllerName: 'controller', protocolVersion: 1, appVersion: '1.0.0' } });
+      expect(calls.linkAccept).toHaveLength(0);
+      remoteControlEnabled = true;
+      const replay = await runInvoke(controller,
+        f23ContinuityRequest('continuity-admit', retainedId, owner, 'after-link-open'));
+      expect(replay.ok).toBe(false);
+      expect(replay).toMatchObject({ error: { message: expect.stringContaining('ACCESS_REVOKED') } });
+    } finally {
+      setProviderGroupRemoteHandler(null);
+    }
   });
 });

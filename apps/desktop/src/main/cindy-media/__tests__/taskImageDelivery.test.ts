@@ -4,7 +4,7 @@ import { mergeChatReplyAttachments } from '../../maker-ipc/chatServerReplyAttach
 import { prepareChatReplyImages } from '../../maker-ipc/chatServerReplyImages';
 import { createHookRequestLedger, HOOK_TERMINAL_DELIVERY_TTL_MS } from '../../hook-control/requestLedger';
 import type { TurnEndPayload } from '@cindy/slack-hook-protocol';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,18 +23,23 @@ import {
   restoreTaskImageRows,
   taskImageRoots,
 } from '../taskImageDelivery';
-import { resolveSafe } from '../blobStore';
+import { resolveSafe } from '../blobStore.desktop';
 import * as ledger from '../ledger';
 import { commitMessageMediaRefs } from '../chatAttachments';
 import { createHash } from 'node:crypto';
+import { dataOwnerStorageKey } from '../../dataOwnerPath';
 import { ingestMedia } from '../ingest';
-import { reconcileMediaRefCompensationsForOwner } from '../refCompensationJournal';
+import { reconcileMediaRefCompensationsForOwner } from '../refCompensationJournal.desktop';
 import { materializeLocalMarkdownImages } from '../../im/shared/localMarkdownImages';
+import { bindImRuntimeFixture } from '../../im/__tests__/bindImRuntimeFixture';
+import { resolveSafe as resolveCachedImage } from '../../imageCacheStore.desktop';
 import { collectOutboundAttachments } from '../../hook-control/outbound';
 import {
   materializeTaskImageMarkdown,
   rewriteTaskImageReferences,
   taskImageReferences,
+  isUnsafeLocalTaskImagePath,
+  localTaskImagePath,
 } from '../taskImageMarkdown';
 
 const state = vi.hoisted(() => ({
@@ -45,7 +50,7 @@ const state = vi.hoisted(() => ({
 vi.mock('electron', () => ({ app: { getPath: () => state.root } }));
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => (state.valid ? 'cloud:test-owner:1' : 'cloud:other-owner:2'),
-  dataOwnerStorageKey: (id: string) => (id === 'test-owner' ? 'a' : 'b').repeat(20),
+  dataOwnerStorageKey: (id: string) => dataOwnerStorageKey(id),
   getActiveAppSession: () => ({ dataOwnerId: state.valid ? 'test-owner' : 'other-owner' }),
   isAppSessionBoundaryPending: () => false,
 }));
@@ -66,6 +71,10 @@ const sdk = '11111111-1111-4111-8111-111111111111';
 let raw: Database.Database;
 let client: DbClient;
 let work: string;
+beforeAll(() => bindImRuntimeFixture({
+  materializeTaskImageText,
+  resolveImageUrl: url => (url.startsWith('cindy-media://') ? resolveSafe(url) : resolveCachedImage(url)).absPath,
+}));
 beforeEach(async () => {
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'task-image-'));
   work = path.join(state.root, 'work');
@@ -147,13 +156,25 @@ describe('task image delivery', () => {
     expect(images.text).not.toContain(source);
   });
 
+  // These cases protect realpath-based alias reconciliation and containment.
+  // Like the existing escape fixture below, Windows uses a real directory
+  // Junction: creating a file symlink requires privileges absent in local QA.
+  async function linkedImage(source: string, alias: string): Promise<string> {
+    if (process.platform !== 'win32') {
+      await fs.symlink(source, alias);
+      return alias;
+    }
+    const directory = alias + '-dir';
+    await fs.symlink(path.dirname(source), directory, 'junction');
+    return path.join(directory, path.basename(source));
+  }
+
   it.each(['inline', 'reference'])('reconciles accepted in-task symlink image/file targets (%s)', async mode => {
     const aliases: string[] = [];
     for (let i = 0; i < 11; i++) {
       const source = path.join(work, `source-${i}.png`), alias = path.join(work, `latest-${i}.png`);
       await fs.writeFile(source, Buffer.concat([PNG, Buffer.from([i])]));
-      await fs.symlink(source, alias);
-      aliases.push(alias);
+      aliases.push(await linkedImage(source, alias));
     }
     const body = mode === 'inline'
       ? aliases.map(alias => `![preview](<${alias}>) [download](<${alias}>)`).join(' ')
@@ -216,8 +237,7 @@ describe('task image delivery', () => {
     const source = path.join(work, 'linked.png');
     await fs.writeFile(source, PNG);
     await fs.link(source, path.join(state.root, 'outside.png'));
-    const alias = mode === 'symlink' ? path.join(work, 'latest.png') : source;
-    if (mode === 'symlink') await fs.symlink(source, alias);
+    const alias = mode === 'symlink' ? await linkedImage(source, path.join(work, 'latest.png')) : source;
     const files = await prepareChatReplyFiles(`![preview](<${alias}>) [download](<${alias}>)`, 's', () => {});
     const images = await prepareChatReplyImages(files.text, 's', () => {}, files.attachments);
     const attachments = mergeChatReplyAttachments(images.attachments, files.attachments);
@@ -228,9 +248,9 @@ describe('task image delivery', () => {
   it('retains file containment when an image symlink points into the image-only scratchpad root', async () => {
     const scratch = claudeScratchpadPath({ workingDir: work, sdkSessionId: sdk, agentKind: 'cc' })!;
     await fs.mkdir(scratch, { recursive: true });
-    const source = path.join(scratch, 'scratch.png'), alias = path.join(work, 'latest.png');
+    const source = path.join(scratch, 'scratch.png');
     await fs.writeFile(source, PNG);
-    await fs.symlink(source, alias);
+    const alias = await linkedImage(source, path.join(work, 'latest.png'));
     const files = await prepareChatReplyFiles(`![preview](<${alias}>) [download](<${alias}>)`, 's', () => {});
     const images = await prepareChatReplyImages(files.text, 's', () => {}, files.attachments);
     const attachments = mergeChatReplyAttachments(images.attachments, files.attachments);
@@ -435,7 +455,7 @@ describe('task image delivery', () => {
       const journalDir = path.join(
         state.root,
         'owners',
-        'a'.repeat(20),
+        dataOwnerStorageKey('test-owner'),
         'cindy-media',
         'ref-compensation-v1',
       );
@@ -448,7 +468,7 @@ describe('task image delivery', () => {
       expect(record.refIds).not.toContain((priorRefs[0] as { id: string }).id);
       expect(raw.prepare('SELECT count(*) AS n FROM media_refs').get()).toEqual({ n: 2 });
       for (const call of remove.mock.calls) expect(call[1]).toBe(client.drizzle);
-      await expect(fs.stat(path.join(state.root, 'owners', 'b'.repeat(20)))).rejects.toMatchObject({
+      await expect(fs.stat(path.join(state.root, 'owners', dataOwnerStorageKey('other-owner')))).rejects.toMatchObject({
         code: 'ENOENT',
       });
       remove.mockRestore();
@@ -492,6 +512,53 @@ describe('task image delivery', () => {
     expect(personal.text).toBe('shot');
     expect(personal.absPaths).toHaveLength(1);
     const [saved] = await restoreTaskImageRows(client, [insert(text)]);
+    await fs.rm(source);
+    const hook = await collectOutboundAttachments(JSON.parse(saved.content), [], {
+      resolveImageUrl: resolveSafe,
+      log: { warn: vi.fn() },
+    });
+    expect(hook.skipped).toBe(0);
+    expect(hook.attachments).toHaveLength(1);
+    expect(await fs.readFile(personal.absPaths[0])).toEqual(PNG);
+    expect(raw.prepare('SELECT count(*) AS n FROM media_refs').get()).toEqual({ n: 1 });
+  });
+
+  it('delivers bare-space local images even when the filename parses as emphasis', async () => {
+    // Media storage rules, §多端与远程: both channel collectors must deliver
+    // these references. A plain filename misses the split across AST nodes.
+    const folder = path.join(state.root, 'Application Support', 'generated images');
+    await fs.mkdir(folder, { recursive: true });
+    const source = path.join(folder, 'mockup _draft_.png');
+    await fs.writeFile(source, PNG);
+    const example = `\`![example](${source})\``;
+    const text = `Design:\n\n![Credits mockup](${source})\n\n${example}`;
+    const personal = await materializeLocalMarkdownImages({ text, workingDir: work, sessionId: 's' });
+    expect(personal.absPaths).toHaveLength(1);
+    expect(personal.text).toBe(`Design:\n\nCredits mockup\n\n${example}`);
+    const hook = await collectOutboundAttachments(await materializeTaskImageText('s', text), [], {
+      resolveImageUrl: resolveSafe,
+      log: { warn: vi.fn() },
+    });
+    expect(hook.skipped).toBe(0);
+    expect(hook.attachments).toHaveLength(1);
+    expect(hook.text).toContain(example);
+  });
+
+  // #8951: existing hostless coverage used an encoded URL without a literal %.
+  // Read/import the same native file through chat and IM, not a mock importer
+  // (unit tier; existing in-memory DB and per-test temporary directory).
+  it.each(['xdt-image', 'xdt-file'])('delivers a raw-percent hostless %s image through chat and IM', async (scheme) => {
+    const folder = path.join(work, '预览');
+    await fs.mkdir(folder);
+    const source = path.join(folder, 'shot (100%).png');
+    await fs.writeFile(source, PNG);
+    const url = pathToFileURL(source).href.replace(/^file:/, `${scheme}:`).replace(/%20/g, ' ').replace(/%25/g, '%');
+    const text = `![hostless](<${url}>)`;
+    const personal = await materializeLocalMarkdownImages({ text, workingDir: work, sessionId: 's' });
+    expect(personal.absPaths).toHaveLength(1);
+    expect(personal.text).toBe('hostless');
+    const [saved] = await restoreTaskImageRows(client, [insert(text)]);
+    expect(JSON.parse(saved.content)).toContain('cindy-media://');
     await fs.rm(source);
     const hook = await collectOutboundAttachments(JSON.parse(saved.content), [], {
       resolveImageUrl: resolveSafe,
@@ -658,6 +725,7 @@ describe('task image delivery', () => {
     'xdt-image:////attacker/share/a.png',
     'xdt-file:///%2Fattacker/share/a.png',
     'xdt-image:///%5C%5Cattacker%5Cshare%5Ca.png',
+    'xdt-file:///%2Fattacker/share/100%.png',
   ])('does not resolve network targets after Markdown URL decoding: %s', async (url) => {
     const realpath = vi.spyOn(fs, 'realpath').mockRejectedValue(new Error('unexpected filesystem access'));
     const text = `![network](<${url}>)`;
@@ -709,6 +777,14 @@ it.each([true, false])('removes shared private definitions in both channels (rea
 });
 
 describe('Markdown image contract', () => {
+  // #15390, unit: generated destinations are parsed again before import.
+  // A hidden directory and a literal entity must identify exactly the original file.
+  it('preserves a Windows filename through Markdown rewriting and parsing', () => {
+    const file = String.raw`C:\work\.cindy-worktrees\cat&amp;dog.png`;
+    const rewritten = rewriteTaskImageReferences('![cat](cat.png)', new Map([['cat.png', file]]));
+    expect(taskImageReferences(rewritten).map(image => image.url)).toEqual([file]);
+  });
+
   it('preserves code and HTML, and rewrites images in lists, tables and reference syntax', async () => {
     const source = path.join(path.sep, 'work', 'shot.png');
     const image = `![pic](${source})`;
@@ -724,6 +800,15 @@ describe('Markdown image contract', () => {
     expect(result.text).toContain('![ref](cindy-media://blobs/test.png)');
   });
 
+  // #14864 review (unit): a lone parenthesis in the resolved path used to truncate the attachment.
+  it.each([String.raw`C:\shots\)capture.png`, String.raw`C:\shots\capture(.png`])(
+    'preserves the complete rewritten image destination %s',
+    (absolute) => {
+      const text = rewriteTaskImageReferences('![shot](capture.png)', new Map([['capture.png', absolute]]));
+      expect(taskImageReferences(text)).toMatchObject([{ url: absolute, raw: text }]);
+    },
+  );
+
   it('removes unused image definitions and retargets shared links to the persisted image', () => {
     const source = '![image][p]\n\n[p]: /tmp/a.png';
     const replacements = new Map([['/tmp/a.png', 'cindy-media://blobs/test.png']]);
@@ -731,6 +816,52 @@ describe('Markdown image contract', () => {
     const shared = `[download][p]\n${source}`;
     expect(rewriteTaskImageReferences(shared, replacements)).toContain('[p]: <cindy-media://blobs/test.png>');
     expect(rewriteTaskImageReferences(shared, replacements)).not.toContain('/tmp/a.png');
+  });
+
+  it('rejects network and device paths before failure diagnostics can stat them', () => {
+    for (const url of [
+      'xdt-image:////attacker/share/100%.png',
+      'xdt-image:///%5C%5Cattacker%5Cshare%5C100%25.png',
+      'xdt-image:///%3F%3F/C:/secret.png',
+    ]) {
+      const resolved = localTaskImagePath(url);
+      expect(resolved).toBeTruthy();
+      expect(isUnsafeLocalTaskImagePath(resolved!)).toBe(true);
+    }
+  });
+
+  it('recovers bare-space local destinations only from plain text, with original offsets', () => {
+    const local = '/Users/me/Library/Application Support/shot (1).png';
+    const text = `**Before** ![a](${local} "cap") and ![b](C:\\Users\\me\\My Pictures\\b.JPG)`;
+    const refs = taskImageReferences(text);
+    expect(refs.map(ref => [ref.url, ref.title ?? null, text.slice(ref.start, ref.end) === ref.raw])).toEqual([
+      [local, 'cap', true],
+      ['C:\\Users\\me\\My Pictures\\b.JPG', null, true],
+    ]);
+    expect(rewriteTaskImageReferences(text, new Map([[local, 'cindy-media://blobs/test.png']]))).toBe(
+      `**Before** ![a](cindy-media://blobs/test.png "cap") and ![b](C:\\Users\\me\\My Pictures\\b.JPG)`,
+    );
+  });
+
+  it('keys bare-space recovery to the source: entities elsewhere do not hide it, escapes keep it literal', () => {
+    const local = '/tmp/my shot.png';
+    const withEntity = `Design &amp; preview: ![pic](${local})`;
+    const [entityRef] = taskImageReferences(withEntity);
+    expect(entityRef.url).toBe(local);
+    expect(withEntity.slice(entityRef.start, entityRef.end)).toBe(`![pic](${local})`);
+    expect(taskImageReferences(`\\![example](${local})`)).toEqual([]);
+    // An escaped backslash does not escape the image.
+    expect(taskImageReferences(`\\\\![pic](${local})`).map(ref => ref.url)).toEqual([local]);
+  });
+
+  it.each([
+    ['relative path', '![a](docs/my shot.png)'],
+    ['non-image file', '![a](/tmp/my report.pdf)'],
+    ['remote URL', '![a](https://example.com/my shot.png)'],
+    ['inline code', '`![a](/tmp/my shot.png)`'],
+    ['code block', '```\n![a](/tmp/my shot.png)\n```'],
+  ])('leaves a bare-space %s alone', (_case, text) => {
+    expect(taskImageReferences(text)).toEqual([]);
   });
 
   it('supports spaces, parentheses and duplicate destinations without changing surrounding text', () => {
@@ -752,7 +883,8 @@ it.each(['image/png', 'video/mp4'])('hook outbox manages %s through recovery and
     finalText: 'done', errorMessage: null, usage: { durationMs: 0 }, attachments };
   const store = createHookMediaStore();
   const media = await store.prepare(turn, () => {});
-  const { attachments: _, ...text } = turn;
+  const text = { ...turn };
+  delete text.attachments;
   const filePath = path.join(state.root, 'hook-ledger.json');
   const log = { warn: vi.fn() };
   const saved = { connectionId: 'x', requestId: 'r', ack: { requestId: 'r', result: 'accepted' as const,

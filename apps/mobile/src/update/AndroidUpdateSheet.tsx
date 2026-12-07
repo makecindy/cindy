@@ -1,11 +1,15 @@
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CircleAlert, CircleCheck, ShieldCheck } from 'lucide-react-native';
-import { Animated, Easing, Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
-import { APP_BINARY_VERSION } from '@/config/env';
+import {
+  APP_BINARY_VERSION,
+  DESKTOP_PACKAGE_VERSION,
+  ENDPOINT_MANIFEST_BASE_URL,
+} from '@/config/env';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { NativeSheetContext } from '@/session/NativeSheetContext';
 import { SheetModal } from '@/session/SheetModal';
@@ -16,13 +20,25 @@ import {
 import { androidInstaller } from './androidInstaller';
 import type { AndroidInstallState } from './androidInstallController';
 import { indeterminateSweepRange, presentAndroidUpdate, type AndroidUpdatePresentation } from './androidUpdatePresentation';
+import { androidUpdateSheetFrameWidth } from './androidUpdateSheetLayout';
+import { MobileNoticeBody } from './MobileNoticeBody';
+import { mobileReleaseNotesClient, type MobileReleaseNotes } from './mobileReleaseNotes';
+import { writePreviewedNoticeVersion } from './mobileReleaseNoticeStorage';
+import {
+  mobileUpdateNoticeStore,
+  registerAndroidUpdateSheetVisibilityReader,
+  type NoticeLoadStatus,
+} from './mobileUpdateNoticeStore';
+import { UpdateSheetHeader } from './UpdateSheetHeader';
 
-const APP_ICON = require('../../assets/update/app-icon.jpg');
-const APP_ICON_SIZE = 48;
-const NOTES_MAX_HEIGHT = 160;
 const INDETERMINATE_FRACTION = 0.36;
 /** Same side inset as SheetSurface, so this card lines up with the other bottom sheets. */
 const SHEET_HORIZONTAL_PADDING = 20;
+
+registerAndroidUpdateSheetVisibilityReader(() => {
+  const snap = androidInstaller.getSnapshot();
+  return snap.phase !== 'idle' && !snap.silent;
+});
 
 type Note = NonNullable<AndroidUpdatePresentation['note']>;
 type PrimaryLabel = NonNullable<AndroidUpdatePresentation['primary']>['label'];
@@ -50,6 +66,14 @@ export function AndroidUpdateSheet() {
   const visible = state.phase !== 'idle' && !state.silent;
   if (visible) lastShown.current = state;
   const shown = lastShown.current;
+
+  useEffect(() => {
+    if (visible) {
+      // Android 官网整包更新卡优先级高于自动公告：弹出时主动收起自动公告，避免双 Sheet 叠层。
+      mobileUpdateNoticeStore.dismissAutoNotice();
+    }
+  }, [visible]);
+
   return (
     <SheetModal
       nativePresentation
@@ -64,7 +88,7 @@ export function AndroidUpdateSheet() {
 }
 
 function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
@@ -74,10 +98,59 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
   const view = presentAndroidUpdate(state.phase, state.progress);
   const version = state.target?.version ?? '';
   const notes = state.target?.releaseNotes?.trim();
+  const noticeVersion = state.target?.noticeVersion?.trim();
   const versionLine = APP_BINARY_VERSION && APP_BINARY_VERSION !== version
     ? t('update.android.versionChange', { current: APP_BINARY_VERSION, version })
     : t('update.android.version', { version });
   const NoteIcon = view.note === 'error' ? CircleAlert : ShieldCheck;
+
+  const [structuredNotice, setStructuredNotice] = useState<MobileReleaseNotes | null>(null);
+  const [noticeStatus, setNoticeStatus] = useState<NoticeLoadStatus>('idle');
+
+  useEffect(() => {
+    if (!ENDPOINT_MANIFEST_BASE_URL || !version) {
+      setStructuredNotice(null);
+      setNoticeStatus('empty');
+      return;
+    }
+    let cancelled = false;
+    setNoticeStatus('loading');
+    void mobileReleaseNotesClient.fetchPreviewNoticeForUpdate(ENDPOINT_MANIFEST_BASE_URL, {
+      currentDesktopVersion: DESKTOP_PACKAGE_VERSION,
+      preferredNoticeVersion: noticeVersion,
+      locale: i18n.language || '',
+    }).then((result) => {
+      if (cancelled) return;
+      setStructuredNotice(result);
+      setNoticeStatus(result ? 'loaded' : 'empty');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [i18n.language, noticeVersion, version]);
+
+  const inProgressPhase = state.phase === 'downloading' || state.phase === 'installing';
+  const persistingPreviewRef = useRef(false);
+  const runAfterPersistingPreview = async (action: () => void | Promise<void>) => {
+    if (persistingPreviewRef.current) return;
+    persistingPreviewRef.current = true;
+    try {
+      if (noticeStatus === 'loaded' && structuredNotice?.version) {
+        // 先等待已预览标记落盘，避免立即拉起安装器/浏览器导致进程被切后台或替换前丢写。
+        await writePreviewedNoticeVersion(structuredNotice.version).catch(() => undefined);
+      }
+    } finally {
+      persistingPreviewRef.current = false;
+    }
+    await action();
+  };
+  const handlePrimaryPress = () => {
+    void runAfterPersistingPreview(() => androidInstaller.retry());
+  };
+  const handleBrowserPress = () => {
+    void runAfterPersistingPreview(() => androidInstaller.browser());
+  };
+
   return (
     <View
       style={[
@@ -89,26 +162,21 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
         { paddingBottom: nativeSheet ? spacing.lg : Math.max(insets.bottom, spacing.md) + spacing.sm },
         // Short windows (landscape, split screen): the details scroll and the actions stay reachable.
         { maxHeight: nativeSheet ? nativeSheet.height : viewport.height - insets.top },
+        { width: androidUpdateSheetFrameWidth(Boolean(nativeSheet), viewport.width) },
       ]}
       testID="update.android"
     >
       <ScrollView nestedScrollEnabled style={styles.body}>
-        <View style={styles.header}>
-          <Image accessibilityIgnoresInvertColors source={APP_ICON} style={styles.appIcon} />
-          <View style={styles.headerText}>
-            <Text accessibilityRole="header" numberOfLines={2} style={styles.title}>{t('update.newVersionTitle')}</Text>
-            <Text numberOfLines={1} style={styles.version}>{versionLine}</Text>
-          </View>
-        </View>
+        <UpdateSheetHeader subtitle={versionLine} title={t('update.newVersionTitle')} />
 
-        {notes ? (
-          <View style={styles.notes}>
-            <Text style={styles.notesSectionLabel}>{t('update.android.notesLabel')}</Text>
-            <ScrollView nestedScrollEnabled style={styles.notesScroll}>
-              <Text style={styles.notesBody}>{notes}</Text>
-            </ScrollView>
-          </View>
-        ) : null}
+        <MobileNoticeBody
+          collapsedByDefault={inProgressPhase}
+          collapsible
+          compactMaxHeight
+          fallbackNotes={notes}
+          notice={structuredNotice}
+          status={noticeStatus}
+        />
 
         <View accessibilityLiveRegion="polite">
           {view.note ? (
@@ -146,7 +214,7 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
         </View>
       </ScrollView>
 
-      <View style={styles.actions}>
+      <View style={styles.actions} testID="update.android.actions">
         <MainWindowActionButton
           grow
           numberOfLines={0}
@@ -166,7 +234,7 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
             action={{
               busy: view.primary.busy,
               label: t(PRIMARY_COPY[view.primary.label]),
-              onPress: androidInstaller.retry,
+              onPress: handlePrimaryPress,
               tone: 'primary',
               testID: 'update.android.retry',
             }}
@@ -179,7 +247,7 @@ function AndroidUpdateCard({ state }: { state: AndroidInstallState }) {
       {view.browser ? (
         <Pressable
           accessibilityRole="button"
-          onPress={() => { void androidInstaller.browser(); }}
+          onPress={handleBrowserPress}
           style={({ pressed }) => [styles.browser, pressed && styles.pressed]}
           testID="update.android.browser"
         >
@@ -233,7 +301,13 @@ function ProgressTrack({ value }: { value: number | null }) {
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  card: { paddingHorizontal: SHEET_HORIZONTAL_PADDING, paddingTop: spacing.sm },
+  // RNHostView measures this card by its contents. Stretch it explicitly so the
+  // loading row and the footer action use the full bottom-sheet width.
+  card: {
+    alignSelf: 'stretch',
+    paddingHorizontal: SHEET_HORIZONTAL_PADDING,
+    paddingTop: spacing.sm,
+  },
   // Foldable panes and floating windows use the compatibility shell, which has no Material container.
   cardCompatible: {
     backgroundColor: colors.surfaceElevated,
@@ -243,34 +317,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingTop: spacing.xl,
   },
-  body: { flexGrow: 0, flexShrink: 1 },
+  body: { alignSelf: 'stretch', flexGrow: 0, flexShrink: 1, width: '100%' },
   cardFloating: { borderRadius: radius.container },
-  header: { alignItems: 'center', flexDirection: 'row', gap: spacing.md },
-  appIcon: {
-    borderColor: colors.border,
-    borderRadius: radius.container,
-    borderWidth: StyleSheet.hairlineWidth,
-    height: APP_ICON_SIZE,
-    width: APP_ICON_SIZE,
-  },
-  headerText: { flex: 1 },
-  title: { color: colors.textPrimary, fontSize: typeScale.title, fontWeight: fontWeight.semibold, lineHeight: lineHeight.title },
-  version: {
-    color: colors.textTertiary,
-    fontSize: typeScale.caption,
-    fontVariant: ['tabular-nums'],
-    lineHeight: lineHeight.caption,
-  },
-  notes: { marginTop: spacing.lg },
-  notesSectionLabel: {
-    color: colors.textTertiary,
-    fontSize: typeScale.footnote,
-    fontWeight: fontWeight.semibold,
-    lineHeight: lineHeight.caption,
-    marginBottom: spacing.xs,
-  },
-  notesScroll: { maxHeight: NOTES_MAX_HEIGHT },
-  notesBody: { color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
   note: {
     borderColor: colors.border,
     borderRadius: radius.container,
@@ -297,7 +345,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   ready: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm, marginTop: spacing.lg },
   readyText: { color: colors.textSecondary, flex: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-  actions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xl },
+  actions: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.xl, width: '100%' },
   // Secondary actions in a paired row are filled chips without a stroke (same as CompanionCardButton).
   // Wrapped labels keep breathing room inside the pill and stay centered.
   actionButton: { paddingVertical: spacing.sm },

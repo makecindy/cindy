@@ -1,3 +1,4 @@
+import type { ViewInstance } from 'react-native';
 /**
  * Android 的「贴着触发控件弹出」菜单:与 iOS UIMenu 同一交互(点触发器在旁边弹出、点外面
  * 收起、选中项打勾、内联分组带标题、子菜单逐层进入、keepPresented 的项点完不收起),
@@ -30,6 +31,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Check, ChevronLeft, ChevronRight, Minus } from "lucide-react-native";
 import { Text } from "@/components/AppText";
+import { FilterReminderDot } from "@/components/FilterReminderDot";
 import { useReduceMotionEnabled } from "@/hooks/useReduceMotion";
 import type { NativePullDownAction } from "@/platform/chrome/NativePullDownMenu";
 import {
@@ -93,6 +95,7 @@ export function AnchoredPullDownMenu({
   accessibilityLabel,
   actions,
   children,
+  disabled = false,
   longPress = false,
   onAction,
   onPress,
@@ -104,6 +107,7 @@ export function AnchoredPullDownMenu({
   accessibilityLabel?: string;
   actions: readonly NativePullDownAction[];
   children: ReactNode;
+  disabled?: boolean;
   longPress?: boolean;
   onAction(id: string): void;
   /** longPress 时的短按动作：触发器接管整块触摸，子元素自己的点按收不到，由这里转发。 */
@@ -119,20 +123,21 @@ export function AnchoredPullDownMenu({
   onOpenChange?(open: boolean): void;
 }) {
   const styles = useThemedStyles(makeStyles);
-  const anchorRef = useRef<View>(null);
+  const anchorRef = useRef<ViewInstance>(null);
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [path, setPath] = useState<string[]>([]);
   const open = anchor !== null;
   const controlled = controlledOpen !== undefined;
 
   const show = useCallback(() => {
+    if (disabled) return;
     const node = anchorRef.current;
     if (!node) return;
     node.measureInWindow((x, y, width, height) => {
       setPath([]);
       setAnchor({ x, y, width, height });
     });
-  }, []);
+  }, [disabled]);
   const close = useCallback(() => {
     setAnchor(null);
     onOpenChange?.(false);
@@ -154,9 +159,10 @@ export function AnchoredPullDownMenu({
         accessibilityHint={child.accessibilityHint}
         accessibilityLabel={accessibilityLabel ?? child.accessibilityLabel}
         accessibilityRole="button"
-        accessibilityState={{ ...child.accessibilityState, expanded: open }}
+        accessibilityState={{ ...child.accessibilityState, ...(disabled ? { disabled: true } : {}), expanded: open }}
         accessibilityValue={child.accessibilityValue}
         collapsable={false}
+        disabled={disabled}
         onLongPress={longPress ? show : undefined}
         onPress={longPress ? onPress : show}
         style={({ pressed }) => [style, pressed && styles.triggerPressed]}
@@ -176,6 +182,7 @@ export function AnchoredPullDownMenu({
         <AnchoredMenuOverlay
           actions={actions}
           anchor={anchor}
+          disabled={disabled}
           onAction={onAction}
           onBack={() => setPath((current) => current.slice(0, -1))}
           onClose={close}
@@ -191,6 +198,7 @@ export function AnchoredPullDownMenu({
 function AnchoredMenuOverlay({
   actions,
   anchor,
+  disabled = false,
   onAction,
   onBack,
   onClose,
@@ -200,6 +208,7 @@ function AnchoredMenuOverlay({
 }: {
   actions: readonly NativePullDownAction[];
   anchor: Anchor;
+  disabled?: boolean;
   onAction(id: string): void;
   onBack(): void;
   onClose(): void;
@@ -263,7 +272,7 @@ function AnchoredMenuOverlay({
     : { bottom: window.height - anchor.y + MENU_GAP };
 
   const choose = (action: NativePullDownAction) => {
-    if (action.disabled) return;
+    if (disabled || action.disabled) return;
     if (action.subactions?.length && !action.displayInline) {
       onEnter(action.id);
       return;
@@ -434,6 +443,7 @@ function MenuRow({
           </Text>
         ) : null}
       </View>
+      {action.filterReminder ? <FilterReminderDot /> : null}
       {submenu ? (
         <ChevronRight
           color={colors.textTertiary}

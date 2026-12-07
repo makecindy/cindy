@@ -1,4 +1,3 @@
-import { ipcMain } from 'electron';
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 
 import { searchConversations } from '../conversationSearch.js';
@@ -10,16 +9,15 @@ import type {
   ConversationSearchSortBy,
   ConversationSearchStatusFilter,
 } from '../../../shared/conversationSearch.js';
-import { optionalEnum, requireObject, throwIpcError } from '../../utils/ipcValidate.js';
+import { optionalEnum, requireBoolean, requireObject, throwIpcError } from '../../utils/ipcValidate.js';
 
 const SORT_VALUES = ['relevance', 'activityDesc', 'activityAsc'] as const;
 const SEMANTIC_MODE_VALUES = ['hybrid', 'keyword'] as const;
 const STATUS_VALUES = ['active', 'archived', 'all'] as const;
-const AGENT_VALUES = ['all', 'cc', 'codex', 'pi'] as const;
+const AGENT_VALUES = ['all', 'cc', 'codex', 'pi', 'acp'] as const;
 const LAST_ACTIVITY_VALUES = ['all', '1d', '3d', '7d', '30d'] as const;
 
-export function registerSearchIpc(): void {
-  ipcMain.handle('local-db:conversations:search', async (_e, payload: unknown) => {
+export async function executeConversationSearch(payload: unknown) {
     const body = requireObject(payload, 'payload');
     const query = typeof body.query === 'string' ? body.query.trim() : '';
     if (!query) {
@@ -49,7 +47,6 @@ export function registerSearchIpc(): void {
     return isDeviceLinkInvoke()
       ? searchConversations(request, { remoteVisibleOnly: true })
       : searchConversations(request);
-  });
 }
 
 /** i18n 文案不可能有这么长;超限说明调用方拼错了,宁可报错也不静默截断(见下)。 */
@@ -94,9 +91,29 @@ function parseFilters(value: unknown): ConversationSearchFilters | undefined {
     | ConversationSearchLastActivityFilter
     | undefined;
 
+  const keys = body.pinnedProjectKeys;
+  if (body.projectTasksOnly !== undefined) {
+    filters.projectTasksOnly = requireBoolean(body.projectTasksOnly, 'filters.projectTasksOnly');
+  }
+  if (keys != null) {
+    if (!Array.isArray(keys) || !keys.every(key => typeof key === 'string' && key.trim())) {
+      throwIpcError('INVALID_PARAMS', 'filters.pinnedProjectKeys must be an array of project keys');
+    }
+    filters.pinnedProjectKeys = keys;
+  }
   if (status) filters.status = status;
   if (agentKind) filters.agentKind = agentKind;
   if (lastActivity) filters.lastActivity = lastActivity;
+  const pluginSource = body.pluginSource;
+  if (pluginSource === 'ordinary' || pluginSource === 'plugins') {
+    filters.pluginSource = pluginSource;
+  } else if (pluginSource !== undefined) {
+    if (!Array.isArray(pluginSource) || pluginSource.length > 100 ||
+        pluginSource.some(id => typeof id !== 'string' || id.length === 0 || id.length > 256)) {
+      throwIpcError('INVALID_PARAMS', 'filters.pluginSource must be ordinary, plugins, or a list of plugin instance IDs');
+    }
+    filters.pluginSource = pluginSource;
+  }
   if (body.sessionIds !== undefined && body.sessionIds !== null) {
     if (!Array.isArray(body.sessionIds)) {
       throwIpcError('INVALID_PARAMS', 'filters.sessionIds must be an array');

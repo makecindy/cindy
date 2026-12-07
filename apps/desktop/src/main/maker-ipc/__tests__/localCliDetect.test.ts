@@ -15,11 +15,13 @@ function depsWith(
   files: string[],
   claudeLogin = false,
   shared: (cli: string) => boolean = () => true,
+  codexHome = join(HOME, '.codex'),
 ): LocalCliScanDeps {
   const dirSet = new Set(dirs.map((d) => join(HOME, d)));
   const fileSet = new Set(files.map((f) => join(HOME, f)));
   return {
     homeDir: HOME,
+    codexHomeDir: codexHome,
     isDirectory: async (p) => dirSet.has(p),
     isFile: async (p) => fileSet.has(p),
     hasClaudeLogin: () => claudeLogin,
@@ -68,9 +70,26 @@ describe('scanLocalCliAuth', () => {
     expect(codex).toMatchObject({ installed: true, loggedIn: true });
   });
 
+  // #8258: CODEX_HOME 指向别处时,codex 的安装目录与登录态文件都在那里,
+  // 扫描不能只认 home 下的 `.codex`(否则设置页把 Codex 行藏起来,用户以为没装)。
+  it('codex 的探测跟随 CODEX_HOME 指定的主目录', async () => {
+    const custom = join('/tmp', 'cli-detect-codex-home');
+    const deps: LocalCliScanDeps = {
+      homeDir: HOME,
+      codexHomeDir: custom,
+      isDirectory: async (p) => p === custom,
+      isFile: async (p) => p === join(custom, 'auth.json'),
+      hasClaudeLogin: () => false,
+      isCredentialSharedWithCindy: () => true,
+    };
+    const codex = (await scanLocalCliAuth(deps)).find((d) => d.cli === 'codex-cli');
+    expect(codex).toMatchObject({ installed: true, loggedIn: true });
+  });
+
   it('文件探测抛错向上传播(生产 deps 在 stat 层吞错,handler 再降级空数组)', async () => {
     const deps: LocalCliScanDeps = {
       homeDir: HOME,
+      codexHomeDir: join(HOME, '.codex'),
       isDirectory: async () => true,
       isFile: async () => {
         throw new Error('EACCES');
@@ -107,7 +126,7 @@ describe('scanLocalCliAuth', () => {
     // 回归 PR #1076 review 第三轮：用户在 Cindy 里亲自完成 Claude.ai 授权后，token 写进
     // 与本机 CLI 相同的凭证库。共用存储只证明账号相同，证不出凭证先于 Cindy 存在 ——
     // 此时说「已沿用本机登录、无需额外授权」，而那次授权正是他刚做的。
-    // 生产判据在 createLocalCliScanDeps（isNativeProviderAuthSelfAuthorized）；这里断言
+    // 生产判据在 localCliCredentialShare（isLocalCliCredentialSharedWithCindy，两端共用）；这里断言
     // 纯函数如实透传 deps 的结论。
     const r = await scanLocalCliAuth(depsWith(['.claude'], [], true, () => false));
     expect(r.find((d) => d.cli === 'claude-cli')).toMatchObject({

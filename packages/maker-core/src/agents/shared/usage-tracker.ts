@@ -22,6 +22,7 @@
  *     (它属于 session lifecycle 不属于 usage)
  */
 
+import { randomUUID } from 'node:crypto';
 import type { UsageSnapshot } from '../../types/events.js';
 
 /**
@@ -36,8 +37,12 @@ export interface UsageSegment {
   id?: string;
   /** Actual model for this request when the provider exposes it. */
   model?: string;
+  /** True only when the model was observed in a uniquely matched response. */
+  modelConfirmed?: boolean;
   /** Request price variant. Fast maps to the gateway priority tariff. */
   priceVariant?: 'standard' | 'priority' | 'fast' | 'batch' | 'ultrafast';
+  /** Same-ID receipts contradict the SDK tariff and cannot be matched uniquely. */
+  ambiguousPriceVariant?: true;
   /** 输入 token (不含 cache) */
   inputTokens: number;
   outputTokens: number;
@@ -45,15 +50,47 @@ export interface UsageSegment {
   cacheReadTokens?: number;
   /** 写入缓存的 token (Anthropic cache_creation_input_tokens) */
   cacheCreateTokens?: number;
+  /**
+   * cacheCreateTokens 中按 1 小时 TTL 写入的部分 (Anthropic
+   * cache_creation.ephemeral_1h_input_tokens)。1h 写入单价高于 5m，计价需分开。
+   */
+  cacheCreate1hTokens?: number;
   /** Provider diagnostic subset; never add this to outputTokens again. */
   reasoningTokens?: number;
   /** Provider-reported request cost, used only on routes where that value is authoritative. */
   costUsd?: number;
+  /** Cumulative usage recovered without a reliable individual request boundary. */
+  requestBoundaryUnknown?: true;
   /** Upstream emitted a terminal request usage frame covering every token bucket. */
   complete?: boolean;
 }
 
+export class RequestUsageTracker {
+  private meteringEpoch = randomUUID();
+  private meteringModels = new Map<string, UsageSegment>();
+
+  /** Runtime-cumulative receipts. Independent of turn resets, context and display cost. */
+  snapshot() {
+    return { epoch: this.meteringEpoch, models: [...this.meteringModels.values()].map(row => ({ ...row })) };
+  }
+
+  ingest(usage: UsageSegment): void {
+    const model = usage.model ?? 'unknown';
+    const previous = this.meteringModels.get(model);
+    this.meteringModels.set(model, {
+      model,
+      inputTokens: (previous?.inputTokens ?? 0) + usage.inputTokens,
+      outputTokens: (previous?.outputTokens ?? 0) + usage.outputTokens,
+      cacheReadTokens: (previous?.cacheReadTokens ?? 0) + (usage.cacheReadTokens ?? 0),
+      cacheCreateTokens: (previous?.cacheCreateTokens ?? 0) + (usage.cacheCreateTokens ?? 0),
+    });
+  }
+
+}
+
 export class UsageTracker {
+  private requestMeter = new RequestUsageTracker();
+  getRequestMetering() { return this.requestMeter.snapshot(); }
   // ── turn 累计 ────────────────────────────────────────────────────────────
   // 每次 ingestApiCallUsage 累加, endTurn 后由 resetCurrentTurn 清零。
   // 老链路对标: agentManager.ts:2362-2365 currentTurn{Input,Output,CacheRead,CacheCreate}Tokens
@@ -102,6 +139,22 @@ export class UsageTracker {
   private sessionCache = { read: 0, create: 0, uncachedInput: 0, apiCalls: 0 };
 
   /**
+   * Record usage solely into runtime-cumulative request metering without altering
+   * the foreground turn bucket, context gauge (`lastApi`), or cache diagnostics.
+   * Used for independent child threads (e.g. Codex native subagents) and late
+   * post-terminal usage frames whose context window is separate from the current turn.
+   */
+  ingestRequestMeteringOnly(usage: UsageSegment): void {
+    this.requestMeter.ingest({
+      model: usage.model,
+      inputTokens: Math.max(0, usage.inputTokens),
+      outputTokens: Math.max(0, usage.outputTokens),
+      cacheReadTokens: Math.max(0, usage.cacheReadTokens ?? 0),
+      cacheCreateTokens: Math.max(0, usage.cacheCreateTokens ?? 0),
+    });
+  }
+
+  /**
    * SDK 报告一次 API call 的 usage 时调 (claude-code: message_delta;
    * codex: 在 turn.completed 或类似事件提取后映射)。
    * 同时累加 currentTurn + 覆盖 lastApi。
@@ -116,14 +169,19 @@ export class UsageTracker {
    * compatible endpoints repeat input/cache on both frames. Field-wise max
    * preserves the final request snapshot without double counting repeats.
    */
-  upsertApiCallUsage(segmentId: string, usage: UsageSegment): void {
+  upsertApiCallUsage(
+    segmentId: string,
+    usage: UsageSegment,
+    options?: { updateContext?: boolean },
+  ): void {
+    const updateContext = options?.updateContext !== false;
     if (!segmentId) {
-      this.appendUsageSegment(usage);
+      this.appendUsageSegment(usage, updateContext);
       return;
     }
     const existingIndex = this.currentTurnSegmentIndex.get(segmentId);
     if (existingIndex === undefined) {
-      this.appendUsageSegment({ ...usage, id: segmentId });
+      this.appendUsageSegment({ ...usage, id: segmentId }, updateContext);
       return;
     }
     const existing = this.currentTurnSegments[existingIndex]!;
@@ -140,6 +198,14 @@ export class UsageTracker {
       outputTokens: Math.max(existing.outputTokens, usage.outputTokens),
       cacheReadTokens: Math.max(existing.cacheReadTokens ?? 0, usage.cacheReadTokens ?? 0),
       cacheCreateTokens: Math.max(existing.cacheCreateTokens ?? 0, usage.cacheCreateTokens ?? 0),
+      ...(existing.cacheCreate1hTokens !== undefined || usage.cacheCreate1hTokens !== undefined
+        ? {
+            cacheCreate1hTokens: Math.max(
+              existing.cacheCreate1hTokens ?? 0,
+              usage.cacheCreate1hTokens ?? 0,
+            ),
+          }
+        : {}),
       reasoningTokens: Math.max(existing.reasoningTokens ?? 0, usage.reasoningTokens ?? 0),
       costUsd: Math.max(existing.costUsd ?? 0, usage.costUsd ?? 0),
       ...(existing.complete !== undefined || usage.complete !== undefined
@@ -147,6 +213,13 @@ export class UsageTracker {
         : {}),
     };
     this.currentTurnSegments[existingIndex] = merged;
+    this.requestMeter.ingest({
+      model: merged.model,
+      inputTokens: merged.inputTokens - existing.inputTokens,
+      outputTokens: merged.outputTokens - existing.outputTokens,
+      cacheReadTokens: (merged.cacheReadTokens ?? 0) - (existing.cacheReadTokens ?? 0),
+      cacheCreateTokens: (merged.cacheCreateTokens ?? 0) - (existing.cacheCreateTokens ?? 0),
+    });
     this.applyUsageDelta(
       {
         inputTokens: merged.inputTokens - existing.inputTokens,
@@ -155,11 +228,13 @@ export class UsageTracker {
         cacheCreateTokens: (merged.cacheCreateTokens ?? 0) - (existing.cacheCreateTokens ?? 0),
       },
       false,
+      updateContext,
     );
     if (
-      merged.inputTokens > 0 ||
-      (merged.cacheReadTokens ?? 0) > 0 ||
-      (merged.cacheCreateTokens ?? 0) > 0
+      updateContext &&
+      (merged.inputTokens > 0 ||
+        (merged.cacheReadTokens ?? 0) > 0 ||
+        (merged.cacheCreateTokens ?? 0) > 0)
     ) {
       this.lastApi = {
         input: merged.inputTokens,
@@ -169,7 +244,7 @@ export class UsageTracker {
     }
   }
 
-  private appendUsageSegment(usage: UsageSegment): void {
+  private appendUsageSegment(usage: UsageSegment, updateContext = true): void {
     const normalized: UsageSegment = {
       ...usage,
       inputTokens: Math.max(0, usage.inputTokens),
@@ -184,7 +259,8 @@ export class UsageTracker {
     if (normalized.id)
       this.currentTurnSegmentIndex.set(normalized.id, this.currentTurnSegments.length);
     this.currentTurnSegments.push(normalized);
-    this.applyUsageDelta(normalized, true);
+    this.applyUsageDelta(normalized, !normalized.requestBoundaryUnknown, updateContext);
+    this.requestMeter.ingest(normalized);
   }
 
   private applyUsageDelta(
@@ -193,12 +269,13 @@ export class UsageTracker {
       'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheCreateTokens'
     >,
     isNewApiCall: boolean,
+    updateContext = true,
   ): void {
     const cr = usage.cacheReadTokens ?? 0;
     const cc = usage.cacheCreateTokens ?? 0;
 
     // lastApi: 覆盖, 反映"最后一次 API call" (如果入参全 0 则不覆盖，防止被没有 input_tokens 的 delta 冲掉)
-    if (isNewApiCall && (usage.inputTokens > 0 || cr > 0 || cc > 0)) {
+    if (updateContext && isNewApiCall && (usage.inputTokens > 0 || cr > 0 || cc > 0)) {
       this.lastApi.input = usage.inputTokens;
       this.lastApi.cacheRead = cr;
       this.lastApi.cacheCreate = cc;
@@ -284,7 +361,14 @@ export class UsageTracker {
    * 窗口未知(0)时 no-op —— 与 setContextWindow / AutoCompactController.onUsageUpdate
    * 一致的"无估算"原则; 已 ≥ 窗口(上一轮真实值本就超了)时也不动, 保留真实读数。
    */
-  markContextOverflow(): void {
+  markContextOverflow(measured?: { promptTokens: number; contextWindow: number }): void {
+    if (measured) {
+      // Retain a smaller working window (e.g. Codex reserves headroom).
+      this.contextWindow = this.contextWindow > 0
+        ? Math.min(this.contextWindow, measured.contextWindow) : measured.contextWindow;
+      this.lastApi = { input: measured.promptTokens, cacheRead: 0, cacheCreate: 0 };
+      return;
+    }
     if (this.contextWindow <= 0) return;
     const current = this.lastApi.input + this.lastApi.cacheRead + this.lastApi.cacheCreate;
     if (current >= this.contextWindow) return;
@@ -333,6 +417,7 @@ export class UsageTracker {
     cacheReadTokens?: number;
     cacheCreateTokens?: number;
     costUsd?: number;
+    /** true replaces the prompt, false preserves it, omitted seeds an unknown prompt. */
     replaceLastApi?: boolean;
   }): UsageSnapshot {
     if (turnUsage) {
@@ -350,7 +435,7 @@ export class UsageTracker {
       // 单 API turn 时调用方可显式要求用 result aggregate 覆盖 lastApi，修正
       // message_start 只有 input_tokens、result 才有 cache tokens 的低估。
       if (
-        turnUsage.replaceLastApi ||
+        turnUsage.replaceLastApi ??
         (this.lastApi.input === 0 && this.lastApi.cacheRead === 0 && this.lastApi.cacheCreate === 0)
       ) {
         this.lastApi.input = turnUsage.inputTokens;

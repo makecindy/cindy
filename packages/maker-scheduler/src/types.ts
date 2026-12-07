@@ -1,9 +1,17 @@
+import type { ScheduleWebhookSource } from './webhook-formats.js';
+
 export type ScheduleKind = 'cron';
 export type AgentKind = 'claude-code' | 'codex' | 'pi';
+/**
+ * The engine a schedule runs on: a built-in Harness, or 'acp' = a plugin-provided engine on the
+ * automation host (docs/plans/acp-plugin-bridge.md). A plugin engine always comes with its
+ * `providerId` (`acp-plugin:<plugin>:<harness>`) and only runs as a new task each run on the host.
+ */
+export type ScheduleAgentKind = AgentKind | 'acp';
 export type ScheduleStatus = 'active' | 'paused' | 'expired';
 export type ScheduleWorkspaceKind = 'project' | 'dialogue';
 export type ScheduleExecutionMode = 'agent' | 'script';
-export type ScriptCapability = 'jira.read' | 'jira.comment' | 'sessions.dispatch' | 'feishu.read';
+export type ScriptCapability = 'github.read' | 'jira.read' | 'jira.comment' | 'sessions.dispatch' | 'feishu.read' | 'settings.read' | 'usage.read';
 
 /**
  * Host-owned session context key for the scheduler run currently dispatched
@@ -67,6 +75,19 @@ export interface SchedulerWaitingSchedule {
   waitingSince: number;
 }
 
+/** 连续顺延、尚未真正执行的任务（原因见 lastReason）。 */
+export interface SchedulerDeferredSchedule {
+  scheduleId: string;
+  scheduleName: string;
+  targetSessionId?: string;
+  /** 本轮连续被顺延的次数（>= 1）。 */
+  count: number;
+  /** 本轮连续顺延开始的时间戳（毫秒）。 */
+  firstAt: number;
+  /** 最近一次顺延原因（如 'session-running' / 'user-active' / 'queue-wait-timeout'）。 */
+  lastReason?: string;
+}
+
 /**
  * Scheduler 的瞬时运行快照。通过 IPC 查询并在变化时推送给 renderer；不写数据库。
  */
@@ -84,6 +105,8 @@ export interface SchedulerRuntimeSnapshot {
   maxConcurrentRuns: number;
   inFlightRuns: SchedulerInflightRun[];
   waitingSchedules: SchedulerWaitingSchedule[];
+  /** 当前处于连续顺延状态的调度列表；旧端快照可能省略。 */
+  deferredSchedules?: SchedulerDeferredSchedule[];
 }
 
 /**
@@ -101,10 +124,13 @@ export interface SchedulerInflightRunPolicy {
  * 都从这里枚举——host 侧新增能力时只改这一处,选择器自动出现新项。
  */
 export const SCRIPT_CAPABILITIES: readonly ScriptCapability[] = [
+  'github.read',
   'jira.read',
   'jira.comment',
   'sessions.dispatch',
   'feishu.read',
+  'settings.read',
+  'usage.read',
 ];
 
 /**
@@ -138,6 +164,109 @@ export interface ScheduleNotifyConfig {
   wecomGroup?: boolean;
 }
 
+export const SCHEDULE_GROUP_DELIVERY_SENDERS = ['assistant', 'bot'] as const;
+export type ScheduleGroupDeliverySender = (typeof SCHEDULE_GROUP_DELIVERY_SENDERS)[number];
+
+/**
+ * Cindy 群聊投递目标：自动化完成后以群内 @Cindy（assistant）或已入群伙伴（bot）身份发回指定群聊。
+ * 不借用人类用户账号；实际外发受宿主侧授权指纹门禁保护。
+ */
+export interface ScheduleGroupDelivery {
+  groupId: string;
+  threadRootId?: string;
+  sender: ScheduleGroupDeliverySender;
+  botId?: string;
+  groupName?: string;
+}
+
+const GROUP_DELIVERY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** 校验并归一化 Cindy 群聊投递目标；null = 清除，undefined = 未提供。 */
+export function normalizeScheduleGroupDelivery(value: unknown): ScheduleGroupDelivery | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid group delivery');
+  const { groupId, threadRootId, sender, botId, groupName } = value as Record<string, unknown>;
+  if (typeof groupId !== 'string' || !GROUP_DELIVERY_UUID_RE.test(groupId.trim())) {
+    throw new Error('Invalid group delivery groupId');
+  }
+  if (!(SCHEDULE_GROUP_DELIVERY_SENDERS as readonly unknown[]).includes(sender)) {
+    throw new Error('Invalid group delivery sender');
+  }
+  const normalizedThreadRootId =
+    threadRootId === undefined || threadRootId === null || threadRootId === ''
+      ? undefined
+      : typeof threadRootId === 'string' && GROUP_DELIVERY_UUID_RE.test(threadRootId.trim())
+        ? threadRootId.trim()
+        : (() => {
+            throw new Error('Invalid group delivery threadRootId');
+          })();
+  const normalizedBotId =
+    sender === 'bot'
+      ? typeof botId === 'string' && botId.trim().length > 0 && botId.trim().length <= 128
+        ? botId.trim()
+        : (() => {
+            throw new Error('Invalid group delivery botId');
+          })()
+      : undefined;
+  const normalizedGroupName =
+    typeof groupName === 'string' && groupName.trim().length > 0
+      ? groupName.trim().slice(0, 128)
+      : undefined;
+  return {
+    groupId: groupId.trim(),
+    ...(normalizedThreadRootId ? { threadRootId: normalizedThreadRootId } : {}),
+    sender: sender as ScheduleGroupDeliverySender,
+    ...(normalizedBotId ? { botId: normalizedBotId } : {}),
+    ...(normalizedGroupName ? { groupName: normalizedGroupName } : {}),
+  };
+}
+
+/**
+ * Webhook 触发条件。与定时条件独立：manual=false 时两者并存，manual=true 时只由事件触发。
+ * endpointId 只是接收地址的路由键，由引擎生成；签名密钥由宿主另存，不进任务记录。
+ */
+export interface ScheduleWebhookTrigger {
+  endpointId: string;
+  /** 只响应这些事件，每项为 `event` 或 `event.action`；缺省响应全部。 */
+  events?: string[];
+  /** 发送方：预设及是否签名，或自定义格式。缺省等于 GitHub 预设并签名。 */
+  source?: ScheduleWebhookSource;
+  /** 事件触发次数熔断上限（1–1000）。累计派发满该次数后自动暂停调度；缺省表示不限。 */
+  maxRuns?: number;
+}
+
+/** 写入时不接受 endpointId：新开启由引擎生成，已开启则沿用。maxRuns 省略保留，null 清除。 */
+export type ScheduleWebhookTriggerInput = Omit<ScheduleWebhookTrigger, 'endpointId' | 'maxRuns'> & {
+  endpointId?: string;
+  maxRuns?: number | null;
+};
+
+/** 只含路由所需的扁平元数据；请求正文不落盘，任务需要细节时自行查询。 */
+export interface ScheduleWebhookEvent {
+  deliveryId: string;
+  event: string;
+  action?: string;
+  repository?: string;
+  number?: number;
+  sender?: string;
+  headSha?: string;
+  conclusion?: string;
+  receivedAt: number;
+  /** 插件事件：宿主根据真实插件身份生成的来源 `plugin:<id>`；Webhook 事件没有。 */
+  source?: string;
+  /** 插件事件：上游发生时间（毫秒）。 */
+  occurredAt?: number;
+  /** 插件事件：插件提交的简短说明，不可信。 */
+  subject?: string;
+  /** 插件事件：插件提交的平坦字段（有界副本），不可信。 */
+  fields?: Record<string, string | number | boolean>;
+  /** 插件事件的字段超出保存预算、有部分被截掉或丢弃。 */
+  fieldsTruncated?: true;
+  /** 插件事件：因保存预算而未放入 fields 的字段名，避免重验条件时把已丢弃字段误判为缺失。 */
+  omittedFields?: string[];
+}
+
 /**
  * 前置检查脚本（Pre-run Hook）配置。任务触发时 runner 先执行该脚本再决定是否
  * 真正启动 agent（不启动 = 零 token 消耗）。协议对齐 Claude Code hooks：
@@ -155,19 +284,60 @@ export interface PreRunHookConfig {
   timeoutMs?: number;
 }
 
+/**
+ * 插件前置检查(2026-10-31)。任务触发时先询问用户选定的插件:插件只能放行、跳过本次或
+ * 停止,不能替用户批准需要确认的事。插件没回应、出错或已不可用时按 onFailure 处理,
+ * 这个选择属于用户,插件不能自报。与 preRunHook 可并存:先问插件,再跑脚本。
+ */
+export const PRE_RUN_PLUGIN_FAILURE_ACTIONS = ['allow', 'skip', 'block'] as const;
+export type PreRunPluginFailureAction = (typeof PRE_RUN_PLUGIN_FAILURE_ACTIONS)[number];
+
+export interface PreRunPluginConfig {
+  /** 插件实例 id(安装身份,不是显示名)。 */
+  pluginId: string;
+  /** 插件没回应、出错或不可用时:allow 照常运行 / skip 跳过本次 / block 停止并记为失败。 */
+  onFailure: PreRunPluginFailureAction;
+}
+
+/** 校验并归一化插件前置检查;null = 清除,undefined = 未提供。 */
+export function normalizePreRunPlugin(value: unknown): PreRunPluginConfig | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid pre-run plugin');
+  const { pluginId, onFailure } = value as Record<string, unknown>;
+  if (typeof pluginId !== 'string' || !pluginId.trim() || pluginId.length > 512) throw new Error('Invalid pre-run plugin id');
+  if (!(PRE_RUN_PLUGIN_FAILURE_ACTIONS as readonly unknown[]).includes(onFailure)) throw new Error('Invalid pre-run plugin failure action');
+  return { pluginId: pluginId.trim(), onFailure: onFailure as PreRunPluginFailureAction };
+}
+
 /** 前置检查一次执行的最终状态。 */
 export type PreRunHookRunStatus = 'passed' | 'skipped' | 'failed' | 'timed_out' | 'aborted';
 
 /** 前置检查对本轮任务的最终判定。 */
 export type PreRunHookDecision = 'run' | 'skip' | 'block';
 
+export interface PluginAutomationHostCheck {
+  reason: 'HOST_VERIFIED' | 'HOST_NOT_SELECTED' | 'HOST_MISMATCH' | 'HOST_UNAVAILABLE' | 'HOST_LEASE_DENIED'
+    | 'HOST_EXECUTION_TARGET_INVALID' | 'HOST_CONTEXT_CHANGED';
+  attemptedDeviceId?: string;
+  selectedDeviceName?: string | null;
+  /** This check ran without a hook script. */
+  hostOnly?: true;
+}
+
 /**
  * 单轮前置检查的结构化结果。它独立于 agent 的 resultText：检查可能在创建 session
  * 之前就失败，也可能通过后继续得到正常的 agent 结果。
  */
 export interface PreRunHookRunResult {
+  /** Structured details from this run's plugin automation host check. */
+  automationHost?: PluginAutomationHostCheck;
   /** Explicit successful check, including a healthy no-work skip. Optional for old hooks. */
   checkSucceeded?: true;
+  /** Transient auto-retrying precheck failure suppressed within its grace window (born read, no notify/bump). */
+  transientQuiet?: true;
+  /** Optional structured PR check output, annotated on the executing host. */
+  prCheckDiagnosis?: unknown;
   status: PreRunHookRunStatus;
   decision: PreRunHookDecision;
   exitCode: number | null;
@@ -182,6 +352,21 @@ export interface PreRunHookRunResult {
   spawnError?: string;
   /** spawn 失败或未形成有效退出结果时的诊断信息。 */
   error?: string;
+  /** 检查失败时，脚本所属的插件未安装或未启用（插件技能目录随之撤下）。 */
+  missingPlugin?: PreRunHookMissingPlugin;
+}
+
+/** 检查脚本放在插件技能目录里，而该插件当前不可用。界面据此提示安装或启用。 */
+export interface PreRunHookMissingPlugin {
+  ghostId: string;
+  /** 企业插件的 orgSlug；公共插件为 null 或缺省。 */
+  namespace?: string | null;
+  /** 曾从市场安装时的 pluginId，用于打开市场详情；拿不到时缺省。 */
+  pluginId?: string;
+  /** 插件显示名；拿不到时缺省，界面用通用说法。 */
+  name?: string;
+  /** true = 插件仍已安装，只是未启用。 */
+  installed?: boolean;
 }
 
 export interface Schedule {
@@ -214,9 +399,11 @@ export interface Schedule {
    * 兼容/显式切回 Cron 时的表达式，但 UI 回显与引擎执行都必须以 intervalMs 为准。
    */
   intervalMs?: number;
-  agentKind: AgentKind;
+  agentKind: ScheduleAgentKind;
   /** Explicit model-picker Harness. Absent on legacy schedules: bound tasks keep their live Harness. */
-  modelAgentKind?: AgentKind;
+  modelAgentKind?: ScheduleAgentKind;
+  /** Agent location for an explicit model choice: absent = inherit the bound task; '' = task host. */
+  modelAgentDeviceId?: string;
   model?: string;
   /**
    * 显式选定的供应商(来源)id。undefined / 空 → 回落该 agent 原生默认来源
@@ -232,6 +419,12 @@ export interface Schedule {
   agentDeviceId?: string;
   effort?: string;
   /**
+   * 模型组(模式)id，model-groups.json 里的路线。设了时每次新建任务按模式的规则选一个来源(发到已有任务时按那个任务自己的模式)
+   * (额度与时段按新建那一刻算，model-groups.md §6.3)，这次新建的任务用选出的来源；上面的具体模型字段是
+   * 选不出来时沿用的模型(模式已删除、里面都用不了)。没设时与原来一致。
+   */
+  modelGroup?: string;
+  /**
    * Fast 模式：仅 Codex 有意义（agent capability `hasFastMode` 为 true）。
    * true → runner fire 时透传给 codex agent，落到 app-server 的 ServiceTier.Fast，
    * 输出更快。Claude agent 忽略此字段。undefined/false → 标准 tier。
@@ -239,13 +432,15 @@ export interface Schedule {
   fastMode?: boolean | 'ultrafast';
   /**
    * New-session workspace semantics.
-   * - project: workingDir is a user-selected project directory.
+   * - project: workingDir selects the execution directory; membership is resolved separately.
    * - dialogue: runner allocates an app-managed dialogue cwd per fire.
    *
    * Heartbeat schedules ignore this and use the target session's existing cwd.
    */
   workspaceKind: ScheduleWorkspaceKind;
   workingDir?: string;
+  /** Project inherited from the creating local task; independent of execution cwd. */
+  inheritedProjectDir?: string;
   useWorktree: boolean;
   /** Script mode: lifecycle owner and sole dispatch target; no agent turn is started by the runner. */
   targetSessionId?: string;
@@ -276,19 +471,73 @@ export interface Schedule {
    * 前置检查脚本。undefined = 未配置，完全走原有流程（零行为变化）。
    * 详见 PreRunHookConfig。
    */
+  /** null disables earlier command-based detection; absence preserves older schedules. */
+  prTrigger?: import('./pr-trigger.js').SchedulePrTrigger | null;
   preRunHook?: PreRunHookConfig;
+  /** 外部事件触发条件；undefined = 未开启。详见 ScheduleWebhookTrigger。 */
+  webhookTrigger?: ScheduleWebhookTrigger;
+  /** 插件前置检查;undefined = 未配置。详见 PreRunPluginConfig。 */
+  /** Account-scoped assignment for schedules created by a plugin. */
+  primaryHostKey?: string;
+  preRunPlugin?: PreRunPluginConfig;
+  /** Cindy 群聊投递目标；undefined = 未显式配置（绑定群会话时仍可隐式识别）。 */
+  groupDelivery?: ScheduleGroupDelivery;
   notify: ScheduleNotifyConfig;
   status: ScheduleStatus;
   createdAt: number;
   updatedAt: number;
   lastFiredAt?: number;
+  /** Persistent generation of the schedule used to distinguish replan receipts across instances. */
+  scheduleRevision?: number;
   /** 上一次终态完成（success/failed/aborted）的时间戳。从未跑完过 = undefined。 */
   lastFinishedAt?: number;
   nextFireAt?: number;
   expireAt?: number;
 }
 
+/** Complete persisted definition captured when a host approval is shown.
+ *
+ * `effectiveWorkingDir` is runtime-only metadata for a bound pre-run hook. It
+ * is intentionally excluded from the persisted schedule comparison, but is
+ * carried to the runner so the target session directory is checked again at
+ * the execution boundary.
+ */
+export type ScheduleMutationGuard = Readonly<Schedule> & {
+  effectiveWorkingDir?: string;
+};
+
+/**
+ * An early run started by host code instead of the cron or a user. `kind: 'watch'`: something the
+ * schedule watches changed (`source` names the watcher, `detail` the watched object, such as a PR URL).
+ */
+export interface ScheduleRunTrigger {
+  kind: 'watch';
+  source: string;
+  detail?: string;
+  /** Distinguishes a speculative overflow/reconnect check from a verified change or explicit doorbell. */
+  reason?: 'reconcile';
+}
+
+/** Safe facts returned to the originating task when its own automation ends. */
+export interface ScheduleClosureFailure {
+  firedAt: number;
+  errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED';
+  laterRunSucceeded: boolean;
+}
+
+/** Verified MR facts at dispatch. Only a successful execution acknowledges them. */
+export interface MrRunObservation {
+  url: string;
+  signature: string;
+}
+
 export interface ScheduleRun {
+  /** Desktop-projected delivery annotation; older clients read the accompanying result text. */
+  feishuNeedsConfirmation?: boolean;
+  /** Desktop-projected Cindy group delivery confirmation hint. */
+  groupNeedsConfirmation?: boolean;
+  completionNotificationRequested?: boolean;
+  mrObservation?: MrRunObservation;
   id: string;
   scheduleId: string;
   sessionId?: string;
@@ -296,6 +545,8 @@ export interface ScheduleRun {
   finishedAt?: number;
   status: RunStatus;
   errorMsg?: string;
+  /** Read-only history projection. The original terminal status is retained. */
+  failureRecovered?: boolean;
   /** 本次 run 产生的真实 API 账单费用。 */
   costUsd?: number;
   /** 本次 run 的订阅 token 估算价值，不计入真实账单。 */
@@ -304,6 +555,7 @@ export interface ScheduleRun {
   costMoney?: ScheduleRunMoney;
   /** 新版区域订阅价值估算；不代表实际账单。 */
   estimatedValueMoney?: ScheduleRunMoney;
+  estimatedValueAmounts?: ScheduleRunMoney[];
   /** 本次 run 关联 assistant 消息的 Token 用量总和，供无法可靠计价时展示。 */
   totalTokens?: number;
   /**
@@ -320,6 +572,8 @@ export interface ScheduleRun {
   resultText?: string;
   /** 本轮实际执行过前置检查时的结构化结果。 */
   preRunHookResult?: PreRunHookRunResult;
+  /** 本轮由什么触发；缺省为定时或手动。 */
+  triggerSource?: 'webhook' | 'pr-status' | 'pr-check';
   /** 用户已读时间戳（毫秒）；NULL 表示未读。仅对终态 run 有意义。 */
   readAt?: number;
   /**
@@ -343,7 +597,8 @@ export interface ScheduleRunMoney {
 
 export interface CreateScheduleInput {
   name: string;
-  prompt: string;
+  /** Required for Agent execution. A script can omit it. */
+  prompt?: string;
   /** Release-compat tombstone（见 JobType 注释）。新建恒为 'prompt'，可省略。 */
   jobType?: JobType;
   /** Release-compat tombstone：老 issue-triage 的 JSON 配置；新代码不读不写。 */
@@ -356,9 +611,11 @@ export interface CreateScheduleInput {
   manual?: boolean;
   /** Interval 语义间隔（毫秒）。详见 Schedule.intervalMs。 */
   intervalMs?: number;
-  agentKind: AgentKind;
+  agentKind: ScheduleAgentKind;
   /** Explicit model-picker Harness. Absent on legacy schedules: bound tasks keep their live Harness. */
-  modelAgentKind?: AgentKind;
+  modelAgentKind?: ScheduleAgentKind;
+  /** Agent location for an explicit model choice: absent = inherit the bound task; '' = task host. */
+  modelAgentDeviceId?: string;
   model?: string;
   /**
    * 显式选定的供应商(来源)id。undefined / 空 → 回落该 agent 原生默认来源
@@ -369,11 +626,15 @@ export interface CreateScheduleInput {
   /** Agent 运行位置。详见 Schedule.agentDeviceId。 */
   agentDeviceId?: string;
   effort?: string;
+  /** 模型组(模式)id。详见 Schedule.modelGroup。 */
+  modelGroup?: string;
   /** Codex Fast 模式开关，仅 Codex 有意义。详见 Schedule.fastMode。 */
   fastMode?: boolean | 'ultrafast';
   /** Defaults to 'project' for backwards compatibility. */
   workspaceKind?: ScheduleWorkspaceKind;
   workingDir?: string;
+  /** Project inherited from the creating local task; independent of execution cwd. */
+  inheritedProjectDir?: string;
   useWorktree: boolean;
   targetSessionId?: string;
   /** 默认 false。详见 Schedule.persistentSession。 */
@@ -390,9 +651,18 @@ export interface CreateScheduleInput {
    * device-link——无法用“带 key 的 undefined”表达清列,null 是等价通道;
    * create 时 null 与 undefined 同义,引擎归一成 undefined）。
    */
+  prTrigger?: import('./pr-trigger.js').SchedulePrTrigger | null;
   preRunHook?: PreRunHookConfig | null;
+  /** Webhook 触发条件；null / 缺省 = 不开启。与定时的一次性任务互斥。 */
+  webhookTrigger?: ScheduleWebhookTriggerInput | null;
+  /** 插件前置检查;update 时 null = 清除,省略 = 保留(旧客户端不认识该字段)。 */
+  primaryHostKey?: string;
+  preRunPlugin?: PreRunPluginConfig | null;
+  /** Cindy 群聊投递目标；update 时 null = 清除，省略 = 保留。 */
+  groupDelivery?: ScheduleGroupDelivery | null;
   notify: ScheduleNotifyConfig;
-  expireAt?: number;
+  /** null explicitly clears the deadline across JSON transports. */
+  expireAt?: number | null;
 }
 
 export type UpdateScheduleInput = Partial<CreateScheduleInput>;
@@ -404,7 +674,7 @@ export interface ListFilter {
 export type SchedulerEvent =
   | { type: 'fired'; scheduleId: string; runId: string; silent?: boolean }
   | { type: 'completed'; scheduleId: string; runId: string; sessionId: string; silenced?: boolean }
-  | { type: 'failed'; scheduleId: string; runId: string; error: string; sessionId?: string }
+  | { type: 'failed'; scheduleId: string; runId: string; error: string; sessionId?: string; silenced?: boolean }
   /**
    * In-flight run 已被标记静默。该事件早于后续 agent done/completed 收口,
    * 消费方用它抑制普通 session completion attention；completed.silenced
@@ -422,20 +692,29 @@ export type SchedulerEvent =
    * ephemeral runningById)需要据此清掉"运行中"态,否则 chip 会卡在 running 直到下一次
    * 真 run 完成。携带 runId 让消费方精确匹配它当初因 'fired' 记下的那一条。
    */
-  | { type: 'deferred'; scheduleId: string; runId: string }
+  | { type: 'deferred'; scheduleId: string; runId: string; deferReason?: string; consecutiveDeferrals?: number }
   /**
    * 本次 fire 被前置检查脚本（preRunHook exit 2）拦截跳过：未启动 agent、零 token。
    * 与 'deferred' 的区别：run 记录**保留**（status='skipped'，生而已读），照常按
    * recurring 语义重排下一次触发（不是短延重试）。消费方需像 'deferred' 一样清掉
    * ephemeral running 态；不发通知、不亮红点。sessionId 为跳过留痕会话（可为空串）。
    */
-  | { type: 'skipped'; scheduleId: string; runId: string; sessionId: string }
+  | {
+      type: 'skipped';
+      scheduleId: string;
+      runId: string;
+      sessionId: string;
+      lastFiredAt?: number;
+      lastFinishedAt?: number;
+      nextFireAt?: number;
+      preRunCheckSucceeded?: boolean;
+    }
   /**
    * Runner 在 fire() 内部拿到 sessionId 时主动上报（在 'completed' / 'failed' 之前）。
    * 让 UI 能在 run 还在 running 状态时就拿到 sessionId，"Open session" 按钮即时可用。
    */
   | { type: 'session-bound'; scheduleId: string; runId: string; sessionId: string }
-  | { type: 'changed'; scheduleId: string }
+  | { type: 'changed'; scheduleId: string; projectTeammateIds?: string[] | null }
   /** in-flight 数量或并发闸门等待队列发生变化。 */
   | { type: 'runtime-state'; snapshot: SchedulerRuntimeSnapshot }
   /** 主进程在标记某个 schedule 下的已完成 run 为已读后广播，让 sidebar 未读 badge 重新拉数。 */

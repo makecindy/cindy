@@ -133,11 +133,13 @@ describe('resolveSessionGitDir', () => {
   function deps(opts: {
     contents: string[];
     gitDirs: Record<string, string>; // dir → branch(返回 head);不在表里 = 非 git(null)
+    linkedWorktrees?: string[];
   }): ResolveSessionGitDirDeps {
     return {
       recentToolUseContents: async () => opts.contents,
       probeGitDir: async (dir) =>
         opts.gitDirs[dir] !== undefined ? branchHead(opts.gitDirs[dir]) : null,
+      isLinkedWorktree: async (dir) => opts.linkedWorktrees?.includes(dir) ?? false,
     };
   }
 
@@ -150,6 +152,78 @@ describe('resolveSessionGitDir', () => {
       }),
     );
     expect(res).toMatchObject({ workdir: path.resolve('/Users/x/wt-a'), source: 'telemetry', head: branchHead('integration') });
+  });
+
+  it('uses the newly selected worktree instead of a valid but stale tool directory', async () => {
+    const res = await resolveSessionGitDir(
+      { sessionId: 's', fallbackWorktreePath: null, fallbackWorkingDir: '/Users/x/wt-b' },
+      deps({
+        contents: [toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-a' })],
+        gitDirs: { '/Users/x/wt-a': 'fix/old', '/Users/x/wt-b': 'fix/new' },
+        linkedWorktrees: ['/Users/x/wt-b'],
+      }),
+    );
+    expect(res).toEqual({
+      workdir: path.resolve('/Users/x/wt-b'),
+      head: branchHead('fix/new'),
+      source: 'worktree',
+    });
+  });
+
+  it('trusts the selected linked worktree before any tool reports a directory', async () => {
+    const res = await resolveSessionGitDir(
+      { sessionId: 's', fallbackWorktreePath: null, fallbackWorkingDir: '/Users/x/wt-b' },
+      deps({
+        contents: [toolUse('Bash', { command: 'git status' })],
+        gitDirs: { '/Users/x/wt-b': 'fix/new' },
+        linkedWorktrees: ['/Users/x/wt-b'],
+      }),
+    );
+    expect(res).toEqual({
+      workdir: path.resolve('/Users/x/wt-b'),
+      head: branchHead('fix/new'),
+      source: 'worktree',
+    });
+  });
+
+  it('keeps the app-managed worktree binding when earlier tool-use still points to another checkout', async () => {
+    const res = await resolveSessionGitDir(
+      { sessionId: 's', fallbackWorktreePath: '/Users/x/app-wt', fallbackWorkingDir: '/Users/x/main' },
+      deps({
+        contents: [toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-a' })],
+        gitDirs: { '/Users/x/wt-a': 'fix/old', '/Users/x/app-wt': 'fix/current' },
+        linkedWorktrees: ['/Users/x/app-wt'],
+      }),
+    );
+    expect(res).toEqual({
+      workdir: path.resolve('/Users/x/app-wt'),
+      head: branchHead('fix/current'),
+      source: 'worktree',
+    });
+  });
+
+  it('ignores a recycled worktree path even when Git can read an ancestor HEAD', async () => {
+    const res = await resolveSessionGitDir(
+      { sessionId: 's', fallbackWorktreePath: '/Users/x/recycled', fallbackWorkingDir: '/Users/x/main' },
+      deps({
+        contents: [toolUse('exec', { command: 'git status', cwd: '/Users/x/current' })],
+        gitDirs: { '/Users/x/recycled': 'main', '/Users/x/current': 'fix/current' },
+        linkedWorktrees: [],
+      }),
+    );
+    expect(res).toMatchObject({ workdir: path.resolve('/Users/x/current'), source: 'telemetry' });
+  });
+
+  it('keeps telemetry first for Worker inheritance after the lead enters another checkout', async () => {
+    const res = await resolveSessionGitDir(
+      { sessionId: 's', fallbackWorktreePath: null, fallbackWorkingDir: '/Users/x/wt-a', preferSelectedWorktree: false },
+      deps({
+        contents: [toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-b' })],
+        gitDirs: { '/Users/x/wt-a': 'fix/recorded', '/Users/x/wt-b': 'fix/current' },
+        linkedWorktrees: ['/Users/x/wt-a'],
+      }),
+    );
+    expect(res).toMatchObject({ workdir: path.resolve('/Users/x/wt-b'), source: 'telemetry' });
   });
 
   it('遥测命中:最近一条候选目录是 git → source=telemetry', async () => {
@@ -195,6 +269,7 @@ describe('resolveSessionGitDir', () => {
           toolUse('exec', { command: 'x', cwd: '/Users/x/main' }), // 更早的主 checkout 不该被翻出来
         ],
         gitDirs: { '/Users/x/main': 'main', '/Users/x/app-wt': 'feat/app' },
+        linkedWorktrees: ['/Users/x/app-wt'],
       }),
     );
     expect(res).toEqual({
@@ -210,6 +285,7 @@ describe('resolveSessionGitDir', () => {
       deps({
         contents: [toolUse('Read', { file_path: '/Users/x/wt-a/z.ts' })],
         gitDirs: { '/Users/x/app-wt': 'feat/app', '/Users/x/main': 'main' },
+        linkedWorktrees: ['/Users/x/app-wt'],
       }),
     );
     expect(res.source).toBe('worktree');
@@ -271,6 +347,26 @@ describe('findLiveLinkedWorktree', () => {
     });
   });
 
+  it('refuses a canonical root that sits outside the authorized account', async () => {
+    const probed: string[] = [];
+    const res = await findLiveLinkedWorktree('s', {
+      recentToolUseContents: async () => [
+        toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-outside' }),
+        toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-a' }),
+      ],
+      authorizeDir: async (dir) => dir !== path.resolve('/Users/x/wt-outside'),
+      resolveLinkedWorktreeRoot: async (dir) => dir,
+      probeGitDir: async (dir) => {
+        probed.push(dir);
+        return branchHead('feat/a');
+      },
+    });
+    // Resolving can expand a nested candidate to a repository root; that root is what the caller
+    // would receive, so the account boundary is applied to it and to nothing else.
+    expect(res).toEqual({ workdir: path.resolve('/Users/x/wt-a'), branch: 'feat/a' });
+    expect(probed).toEqual([path.resolve('/Users/x/wt-a')]);
+  });
+
   it('looks past many recent checkout dirs to find an older live worktree', async () => {
     const recent = Array.from({ length: 21 }, (_, i) =>
       toolUse('exec', { command: 'git status', cwd: `/Users/x/main/pkg-${i}` }),
@@ -289,6 +385,30 @@ describe('findLiveLinkedWorktree', () => {
       workdir: path.resolve('/Users/x/wt-a'),
       branch: 'feat/a',
     });
+  });
+
+  it('stops walking candidates once the caller cancels', async () => {
+    const controller = new AbortController();
+    const visited: string[] = [];
+    await expect(findLiveLinkedWorktree('s', {
+      recentToolUseContents: async () => [
+        toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-a' }),
+        toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-b' }),
+        toolUse('exec', { command: 'git status', cwd: '/Users/x/wt-c' }),
+      ],
+      resolveLinkedWorktreeRoot: async (dir) => {
+        visited.push(dir);
+        controller.abort();
+        return null;
+      },
+      probeGitDir: async (dir) => {
+        visited.push(dir);
+        return null;
+      },
+      signal: controller.signal,
+    })).rejects.toThrow();
+    // The queued worktree:get-for-session RPC is cancelled mid-scan: no later candidate is probed.
+    expect(visited).toEqual([path.resolve('/Users/x/wt-a')]);
   });
 
   it('clears the candidate when every telemetry worktree is gone', async () => {
@@ -349,6 +469,21 @@ describe('collectTouchedDirs', () => {
 describe('Worker same-repository inheritance', () => {
   const recorded = {directory: '/repo', realDirectory: '/repo', checkoutRoot: '/repo', baseRepo: '/repo', commonDir: '/repo/.git',
     branch: 'main', exists: true, dirty: false, isWorktree: false};
+  it('passes telemetry-first mode when the lead has moved from its selected checkout', async () => {
+    const infer = vi.fn((input: Parameters<typeof resolveSessionGitDir>[0]) => resolveSessionGitDir(input,
+      {
+        recentToolUseContents: async () => [toolUse('exec', {command: 'git status', cwd: '/checkout-b'})],
+        probeGitDir: async dir => dir === '/checkout-a' || dir === '/checkout-b' ? branchHead('feature') : null,
+        isLinkedWorktree: async dir => dir === '/checkout-a',
+      }));
+    const result = await resolveWorkerInheritedDirectory({id: 'lead', workingDir: '/checkout-a'}, {
+      infer,
+      probe: async dir => ({...recorded, directory: dir, realDirectory: dir, checkoutRoot: dir,
+        commonDir: '/repo/.git', exists: true, isWorktree: true}),
+    });
+    expect(infer).toHaveBeenCalledWith(expect.objectContaining({preferSelectedWorktree: false}));
+    expect(result.directory).toBe(path.resolve('/checkout-b'));
+  });
   it.each([
     ['linked checkout', '/repo/.git', true, '/checkout'],
     ['independent clone', '/clone/.git', true, '/repo'],

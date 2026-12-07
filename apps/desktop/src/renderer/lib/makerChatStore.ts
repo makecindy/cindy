@@ -1,15 +1,30 @@
+import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
+import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
+import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
+import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
+import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
+import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
+import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
+import { sharedTaskRecoveryReason } from '../../shared/sharedTaskRecovery';
 import { readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
-import { asyncQuestionNeedsSupplement, formatAsyncQuestionSupplement } from '@cindy/maker-shared/interaction';
-import { isComposerTypingRecently } from './composerTypingActivity';
-import { readTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
+import {
+  asyncQuestionNeedsSupplement, asyncQuestionReplyDisplayText, formatAsyncQuestionReplyDisplay,
+  formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId,
+  normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
+  type AskQuestionResponder,
+} from '@cindy/maker-shared/interaction';
+import { clearComposerTypingActivity, isComposerTypingRecently } from './composerTypingActivity';
+import { findErrorTailMessage } from './errorTailMessage';
+import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { remotePluginSetupErrorCode, type PluginSetupCommandError } from './pluginSetupCommandError';
 export type { PluginSetupCommandError } from './pluginSetupCommandError';
 import { emitTaskTagCatalog } from '@/features/task-tags/taskTagEvents';
 import { normalizeTaskTags } from '@cindy/maker-shared';
-import type { ImMessageSource } from '../../shared/imMessageSource';
+import { createPluginRelayImSource, type ImMessageSource } from '../../shared/imMessageSource';
+import { splitPluginMessage } from '../../shared/pluginMessage';
 import { sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
 import { readBotAuthorizationCard } from '../../shared/botAuthorization';
 import { readBotStarterOptions } from '../../shared/botStarterOptions';
@@ -18,6 +33,7 @@ import { confirmRemoteUsers, reserveRemoteUser } from './remoteUserHandoff';
 import { readRemoteHistoryCache, remoteHistoryCacheWriter } from './remoteHistoryCache';
 import { encodeRemoteHistory, fitsRemoteHistoryCache } from '../../shared/remoteHistoryCache';
 import { createPluginSecretPresentation, createPluginConnectionPresentation } from '../../shared/pluginOauth';
+import { TOOL_RESULT_PERSIST_CONTENT_LIMIT } from '../../shared/toolResultPersistCap';
 import { parsePluginConnectionInput, type InputHandoffSnapshot } from '@cindy/device-link';
 /**
  * makerChatStore — Module-level store for Maker chat (Claude / Codex), sharded by sessionId.
@@ -42,12 +58,14 @@ import { parsePluginConnectionInput, type InputHandoffSnapshot } from '@cindy/de
  * - User-initiated stopSession (NOT called on session switch anymore)
  */
 
-import { HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
-import { SESSION_SYNC_CHANNEL } from '@cindy/device-link';
+import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
+import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
-import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
+import { mergeTruncatedToolPresentation, parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -55,13 +73,19 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush';
+import { isPluginInstanceKey } from '../../shared/pluginIdentity';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion';
+import { isPluginEngineKind, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
 import {
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isCindyGatewayProviderId,
   isGatewayProxyTokenInvalidError,
+  isProviderSafetyRefusalError,
+  PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   parseAgentErrorCode,
+  localizeSubscriptionAccountError,
+  localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
 import {
   formatRemoteError,
@@ -77,9 +101,13 @@ import {
 } from '@cindy/maker-shared/message-render';
 import {
   normalizeAgentTaskTerminalStatus,
+  normalizeSubagentLastToolSummary,
+  normalizeSubagentRecentActivities,
   normalizeWorkflowProgressEntries,
   type AgentTaskTerminalStatus,
+  type SubagentRecentActivity,
   type WorkflowProgressEntry,
+  reportedSubagentActivity, type ReportedSubagentActivity,
 } from '@cindy/maker-shared/agent-task';
 import {
   isProductTurnDoneEvent,
@@ -90,8 +118,14 @@ import { parseToolLoopErrorDetails } from '@cindy/maker-shared/tool-loop-error';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { AgentMeta, MessageRole, Message, MessageAutomationOrigin } from '@/lib/ccAgent.types';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
+import { cancelPendingGhostCardTaskAutoArchive } from '@/cindy-brain/ghostCardTaskArchive';
+import {
+  clearSilentTurnArchivePending,
+  markSilentTurnArchivePending,
+} from '@/lib/silencedSessionDoneStore';
 import {
   readMessageSourceDevice,
+  readMessageDispatchRoute,
   readMessageSourceGroup,
   readMessageSourcePlugin,
   type MessageSourceDevice,
@@ -106,6 +140,7 @@ import {
 import type {
   AgentInputCreateOpts,
   AgentInputProjection,
+  ReconnectHandoff,
   AgentInputQueuedMessage,
   AgentInputRecovery,
   AgentInputSessionRef,
@@ -118,7 +153,9 @@ import { readBotCollaborationMeta } from '../../shared/botCollaboration';
 import { readBotDirectMessageMeta } from '../../shared/botDirectMessage';
 import {
   deriveAutoTitleSeed,
+  extractSessionRefDevices,
   reconcileSessionRefsForText,
+  selectSessionRefsForHydration,
   type AutoTitleFallbackLabels,
   type AutoTitleSeed,
 } from '../../shared/agentInputQueue';
@@ -162,7 +199,7 @@ import {
   requestRemoteReseed,
 } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
-import { isInputHandoffAwaitingOwner, parsePendingInputHandoff } from '@/features/input-handoff/inputHandoffModel';
+import { inputHandoffDialogHasContent, isInputHandoffAwaitingOwner, parsePendingInputHandoff } from '@/features/input-handoff/inputHandoffModel';
 import { clearCachedMessages, readCachedMessages, persistListMessage, sessionCacheInvalidationToken } from '@/features/device-link/mirrorCacheClient';
 import {
   noteRemoteSessionSyncCompleted,
@@ -177,7 +214,7 @@ import { setMirrorEffort, setMirrorFast } from '@/state/deviceLinkModelMirror';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort } from '@/lib/userPreferences.types';
 import { emitAutoTitlePreview, emitAutoTitlePreviewCleared, emitPatch } from '@/lib/sessionsBus';
-import { clearSessionStarting, markSessionStarting } from '@/lib/sessionStartingStore';
+import { clearSessionStarting, markSessionStarting, noteStartingTerminal } from '@/lib/sessionStartingStore';
 import { createLogger } from '@/lib/logger';
 import {
   traceRemoteSendAccepted,
@@ -190,13 +227,14 @@ import {
   markSessionAutomaticHistoryLoadCompleted,
   readSessionScroll,
   resetSessionAutomaticHistoryLoadCompletion,
+  sessionScrollKey,
 } from '@/lib/sessionScrollStore';
 import {
   isInsideMainContiguousRun,
   mainContiguousRunStartIndex,
   type LoadedWindowIsland,
 } from '@/lib/searchJumpTargeting';
-import { extractIpcError } from '@/utils/ipcError';
+import { extractIpcError, extractRemoteOptionalReadMiss, hostProfileHoldI18nKey } from '@/utils/ipcError';
 import { tryBeginAgentSendDispatch } from '@/lib/agentSwitchCoordinator';
 import { getUserPrompt } from '@/lib/userPromptStore';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
@@ -204,7 +242,10 @@ import {
   isRemoteDataOwnerPushCurrent,
   resetRemoteDataOwnerPushFence,
 } from '@/lib/remoteDataOwnerPushFence';
-import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
+import {
+  buildUserMessageAttachmentPayload,
+  type RenderImageAttachment,
+} from '@/lib/messageAttachmentPayload';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
   parseIssueEnvHarness,
@@ -235,7 +276,16 @@ import {
   extractUsageLimitRecoveryHint,
   type UsageLimitRecoveryHint,
 } from '@/lib/usageLimitRecovery';
+import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
 import { parseReconnectAttemptMessage } from '@/utils/networkError';
+import { isOverloadErrorMessage, matchesOverloadRetryError, parseOverloadRetryProgress } from '@/utils/overloadError';
+import { parseTerminalRateLimitRetryProgress, TERMINAL_RATE_LIMIT_RETRY_REASON } from '@/utils/rateLimitRetry';
+import {
+  collectInlineMessageReferenceKeys,
+  modelRetryCounts,
+  readModelRecoveryAction,
+  readModelRequestRetry,
+} from '@cindy/maker-shared/agent-input-projection';
 
 import {
   isAnnotationBurnInError,
@@ -365,23 +415,43 @@ function resolveEstimatedTurnCostUsd(
 /** Translation candidate only; callers must check their active i18n resources.
  * Unknown-code fallback text is diagnostic content, not curated guidance. */
 export function remoteErrorI18nKey(msg: string): string | undefined {
+  const held = hostProfileHoldI18nKey(msg, 'send');
+  if (held) return held;
+  const recovery = sharedTaskRecoveryReason(msg);
+  if (recovery) return `sharedTaskRecovery.reason.${recovery}`;
   const limitKey = remoteAgentLimitErrorKey(msg);
   if (limitKey) return limitKey;
   const parsed = parseAgentErrorCode(msg);
-  return parsed ? `chat.remoteError.${parsed.code}` : undefined;
+  return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null) : undefined;
 }
 
 export function decodeRemoteErrorMessage(msg: string): string {
+  const held = hostProfileHoldI18nKey(msg, 'send');
+  if (held) return i18n.t(held);
+  const routeGuidance = localizeUnavailableModelGroup(msg, i18n.t);
+  if (routeGuidance) return routeGuidance;
+  const subscriptionGuidance = localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language);
+  if (subscriptionGuidance) return subscriptionGuidance;
+  const recovery = sharedTaskRecoveryReason(msg);
+  if (recovery) return i18n.t(`sharedTaskRecovery.reason.${recovery}`);
   const limitKey = remoteAgentLimitErrorKey(msg);
   if (limitKey) return i18n.t(limitKey);
   const parsed = parseAgentErrorCode(msg);
   return parsed
-    ? i18n.t(`chat.remoteError.${parsed.code}`, { defaultValue: parsed.fallback })
+    ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null)!, { defaultValue: parsed.fallback })
     : msg;
 }
 
 /** Keep known codes for the banner's active locale; retain unknown-code fallback behavior. */
-export function remoteErrorMessageForBanner(msg: string): string {
+export function remoteErrorMessageForBanner(error: unknown): string {
+  const msg = error instanceof Error ? error.message : String(error);
+  // A Host refusal while a Cindy desktop app uses its data: the banner reads no key from it, so
+  // say why and what to do here, in the window's language (the Host's own sentence is not shown).
+  const held = hostProfileHoldI18nKey(msg, 'send');
+  if (held) return i18n.t(held);
+  // Subscription guidance has its own keys and reset metadata. Keep the raw
+  // error so live/tail banners can translate it after locale changes.
+  if (localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return msg;
   const key = remoteErrorI18nKey(msg);
   return key && i18n.exists(key) ? msg : decodeRemoteErrorMessage(msg);
 }
@@ -392,14 +462,25 @@ export function remoteErrorMessageForBanner(msg: string): string {
  * key('empty-response' / 'turn-failed'), message 仅作非 renderer 消费方(IM/orca)的兜底。
  */
 function liveErrorBannerText(message: string, reason: string | undefined): string {
+  // The banner localizes its summary and decides which details are safe to show inline.
+  if (hasProviderErrorDetails(message)) return message;
+  // Preserve raw upstream safety refusal copy (e.g. plain-text Claude refusal) for
+  // ErrorBanner detection and collapsed details even if an older host sent turn-failed.
+  if (reason === PROVIDER_SAFETY_REFUSAL_REASON || isProviderSafetyRefusalError(message, reason)) {
+    return message;
+  }
+  if (reason === 'unexecuted-tool-markup') return i18n.t('logic.errors.unexecutedToolMarkup');
+  // The banner localizes this stable reason. Keep the host's bounded cause in
+  // the raw detail/diagnosis path instead of replacing it with summary copy.
+  if (reason === 'silent-stop-exhausted') return message;
   return reason === 'empty-response'
     ? i18n.t('logic.errors.emptyResponse')
     : reason === 'turn-failed'
       ? i18n.t('logic.errors.turnFailed')
-      : reason === 'silent-stop-exhausted'
-        ? i18n.t('logic.errors.silentStopExhausted')
-        : reason === 'codex-auto-review-unavailable'
-          ? i18n.t('logic.errors.codexAutoReviewUnavailable')
+      : reason === 'codex-auto-review-unavailable'
+        ? i18n.t('logic.errors.codexAutoReviewUnavailable')
+        : reason === 'malformed-tool-markup'
+          ? i18n.t('logic.errors.malformedToolMarkup')
           : remoteErrorMessageForBanner(message);
 }
 // 专门给"出现在用户面前的红色 ErrorBanner"打日志,scope 以 `maker/` 开头
@@ -438,13 +519,23 @@ import {
 
 // Mirror: also defined in main/agentManager.ts
 export interface AskUserQuestionItem {
+  id?: string;
   question: string;
   header?: string;
-  options?: Array<{ label: string; description?: string }>;
+  options?: Array<{ label: string; description?: string; preview?: string }>;
   multiSelect?: boolean;
+  answerConstraints?: import('@cindy/maker-shared').AskAnswerConstraints;
+}
+
+function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandoff | undefined {
+  return reason === 'codex_reconnect_stalled' && (value === 'disabled' || value === 'exhausted')
+    ? value : undefined;
 }
 
 export interface ChatMessage {
+  acp?: AcpToolPresentation;
+  /** Presentation-only timestamp for placing a retained row in the message stream. */
+  unsentInputReceivedAt?: number;
   /** Local durable-push order, retained by the display cache. */
   cacheReceipt?: HistoryCacheReceipt;
   /** Private Bot reply provenance, projected from persisted/live agent metadata. */
@@ -455,6 +546,8 @@ export interface ChatMessage {
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
   botTaskResults?: import('@cindy/maker-shared/botCollaboration').BotCollaborationMeta[];
+  /** Teammate chat, display only: the tasks this reply's turn started or handed work to (BotStartedTasks). */
+  botStartedTasks?: { sessionId: string; title: string | null; created: boolean }[];
   clientId: string;
   /** Server message id when this row came from history; used as a pagination cursor. */
   id?: string;
@@ -484,8 +577,15 @@ export interface ChatMessage {
    * tool_result 消息时,即便插在末尾或重新从 DB 加载乱序,也能正确配对。
    */
   toolUseId?: string;
+  mcpToolName?: string;
   toolName?: string;
   toolInput?: unknown;
+  /**
+   * True when an older completed, persisted tool_use / tool_result row had its heavy
+   * in-memory payload slimmed during a long single turn (P0-3). Full payload stays in
+   * SQLite and is rehydrated on demand when expanded or opened.
+   */
+  payloadCompacted?: true;
   /** Durable Agent/Task terminal state restored from the tool_use row. */
   agentTaskStatus?: AgentTaskTerminalStatus;
   /**
@@ -526,6 +626,7 @@ export interface ChatMessage {
   isPendingPersist?: boolean;
   /** Renderer-only position; DB acknowledgement does not yet transfer ownership to history. */
   localSendPrecedingClientIds?: readonly string[];
+  awaitingPrecedingAssistantIds?: readonly string[];
   /**
    * 意识拦截(订阅槽①):本条用户消息被某意识钩子拦下(未入库、未起 turn)。
    * 气泡照常显示(未发出),其下渲一条 error 红条,内容 = 意识返回的文本
@@ -550,6 +651,7 @@ export interface ChatMessage {
   sharedAuthorMemberId?: string;
   /** 手机 / 另一台电脑远程发来时的发送设备(读自 agentMeta.sourceDevice)。 */
   sourceDevice?: MessageSourceDevice;
+  dispatchRoute?: import('@cindy/maker-shared/message-source').MessageDispatchRoute;
   /** 插件任务派发的消息来源(读自 agentMeta.sourcePlugin)。 */
   sourcePlugin?: MessageSourcePlugin;
   /** Group source of an explicitly sent private assistant message. */
@@ -561,20 +663,38 @@ export interface ChatMessage {
   /** Provider phase survives live deltas and durable history projection. */
   assistantPhase?: string;
   failedSamplingAttempt?: boolean;
+  /** 采样尚未确认(运行时关闭时遗留的未封口输出):属于工作过程,不是正式回复(#8655 review)。 */
+  samplingAttemptPending?: boolean;
+  /**
+   * 历史恢复时被过滤掉的隐藏 thinking 行(redacted / omitted 占位)留下的活动边界。
+   * 它已不在渲染序列里，但主进程 `canonicalReplyVisibility` 仍把 thinking 行算作
+   * 「后续活动」，所以边界挂在时间线上相邻的可见消息上：`hiddenThinkingBefore` 表示
+   * 本行之前有一段隐藏思考，`hiddenThinkingAfter` 表示本行之后还有(#8655 review)。
+   */
+  hiddenThinkingBefore?: boolean;
+  hiddenThinkingAfter?: boolean;
   /** user 消息投递方式:普通新 turn 或运行中 steer。 */
   delivery?: 'turn' | 'steer';
+  queuedBatchHeadClientId?: string;
   /** Hook 来源元数据(IM 平台 + 用户干净原文 + thread 上下文),UserMessage 据此渲染 Cindy 任务卡片。 */
   hookSource?: ImMessageSource;
   /** /goal 目标设定/更新标记:该 user 消息是目标文案,renderer 在气泡上方渲「目标 / 目标已更新」徽标。 */
   goalBadge?: { updated: boolean };
   /** F7.2: ask_user message fields */
   askUserStatus?: 'pending' | 'answered' | 'expired';
+  askUserWithdrawalReason?: string;
   askUserRequestId?: string;
   askUserReply?: string | null;
   /** All questions in this AskUserQuestion call */
   askUserQuestions?: AskUserQuestionItem[];
   /** All answers: questionText → reply */
   askUserAnswers?: Record<string, string>;
+  /** Explicit keys the user clicked Skip on (distinct from omitted/unanswered keys). */
+  askUserSkippedKeys?: string[];
+  /** Main-verified responder attribution in shared tasks. */
+  askUserAnsweredBy?: AskQuestionResponder;
+  /** Images submitted with an async ask_user_question answer */
+  askUserImages?: RenderImageAttachment[];
   // Legacy single-question fields (kept for history compat)
   askUserOptions?: Array<{ label: string; description?: string }>;
   askUserPageIndicator?: string;
@@ -586,6 +706,7 @@ export interface ChatMessage {
    * agentMeta.goalCompletion 派生(仿 fork divider 从 session 元数据派生),重开会话仍在。
    */
   systemCardType?:
+    | 'plugin-model-route'
     | 'voice-call'
     | 'voice-call-task'
     | 'cindy-make-doctor'
@@ -625,11 +746,16 @@ export interface ChatMessage {
     /** 代输入结束留痕:由隐藏续接行派生,只有步数、设备与域名,没有任何输入值。 */
     | 'input-handoff'
     | 'context-rebuild'
+    /** 任务导入的时间线标记：开头的来源说明与结尾的分隔。 */
+    | 'session-import'
+    /** 换电脑继续的分隔：「已从 A 移到 B」，两台电脑的对话里各一条。 */
+    | 'task-move'
     | 'mcp-app';
   mcpAppClientId?: string;
   systemCardData?: Record<string, unknown>;
   /** First input resumed after group quota recovery; its user bubble stays visible. */
   usageLimitAutoResumeInfo?: Record<string, unknown>;
+  inputNotice?: AgentMeta['inputNotice'];
   /** FP-3: plan_review message fields */
   planReviewStatus?: 'pending' | 'approved' | 'revised' | 'expired' | 'cancelled';
   planReviewRequestId?: string;
@@ -642,8 +768,10 @@ export interface ChatMessage {
    * 里的原始 message 文案。live 报错仍走 ErrorBanner(store.error),与本字段无关。
    */
   errorReason?: string;
+  reconnectHandoff?: ReconnectHandoff;
   /** Structured details for a tool-loop terminal error. */
   toolLoop?: ToolLoopErrorDetails;
+  outputLimit?: OutputLimitDetails;
   /**
    * 产生这条 error 行的 provider(错误发生时刻的快照,main 侧 onTurnErrorEvent
    * 从 session-provider-store 同步取值落进 content.providerId)。错误分类必须绑
@@ -727,7 +855,7 @@ export interface ChatMessage {
    * modelUsage 时挂到该轮收尾 assistant 上(agentMeta.modelMismatch 持久化 +
    * usage:message-model-mismatch 实时推送)。AssistantMessage 渲染降级提示行。
    */
-  modelMismatch?: { selected: string; actual: string };
+  modelMismatch?: { selected: string; actual: string; providerName?: string };
   /** 历史行由 device-link 压缩过;merge 时不能覆盖控制端已有的完整实时内容。 */
   remoteContentTruncated?: boolean;
   /** 历史页由 device-link 裁掉过部分行;分页状态需保持可继续加载。 */
@@ -743,7 +871,8 @@ export interface ChatMessage {
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 
 export interface AgentTaskUpdate {
-  provider: 'claude-code' | 'codex' | 'pi';
+  reportedActivity?: ReportedSubagentActivity;
+  provider: 'claude-code' | 'codex' | 'pi' | 'acp';
   taskId: string;
   parentToolUseId?: string;
   status: AgentTaskStatus;
@@ -757,7 +886,11 @@ export interface AgentTaskUpdate {
     durationMs?: number;
   };
   lastToolName?: string;
+  lastToolSummary?: string;
+  recentActivities?: SubagentRecentActivity[];
   taskType?: string;
+  /** 后台命令(local_bash)是会自己结束的工作还是长驻服务;main 按命令写法判断,缺省按 work。 */
+  backgroundCommandKind?: 'work' | 'service';
   workflowName?: string;
   /** `null` is an explicit live-update instruction to clear a stale model badge. */
   model?: string | null;
@@ -785,7 +918,16 @@ export interface AgentStatus {
   /** Model-picker metadata is replaceable until a runtime snapshot arrives. */
   contextWindowFromRuntime?: boolean;
   isRunning: boolean;
+  manualCompact?: boolean;
   startedAt: number | null;
+  /**
+   * Start clock of the turn that is current. Written to that turn's own
+   * `startedAt` every time a turn begins (stream start, continuation, reconnect
+   * recovery) and never copied forward from the previous turn. Unlike
+   * `startedAt`, it stays after the turn stops so a following needs-reply or
+   * error can still name this turn.
+   */
+  lastStartedAt?: number | null;
   /** Turn-cumulative output tokens for live TPS. */
   outputTokens?: number;
   /** Generation-only milliseconds including any open interval at emit time. */
@@ -815,17 +957,24 @@ export interface PendingPermission {
   description?: string;
   suggestions?: unknown[];
   autoReviewUnavailable?: boolean;
+  autoReviewQuotaExhausted?: boolean;
   autoReviewReason?: string;
   /** Renderer-only delivery state; never part of the permission decision. */
   submitting?: boolean;
   submissionFailed?: boolean;
 }
 
+export interface PendingAppPermission extends PendingPermission {
+  mcpApp: { clientId: string; serverId: string; title: string; scope: string };
+}
+
 /** F7.2: Pending ask-user-question data — holds ALL questions for the wizard. */
 export interface PendingAskUser {
   requestId: string;
+  withdrawalReason?: string;
   questions: AskUserQuestionItem[];
   delivery?: 'async';
+  isBlocking?: boolean;
   persistId?: string;
   resumeOnSubmit?: boolean;
 }
@@ -912,10 +1061,13 @@ export interface AskUserDraft {
   requestId: string;
   currentIndex: number;
   answers: Record<string, string>;
+  skippedKeys?: string[];
+  confirmedKeys?: string[];
   started?: boolean;
   customInput?: string;
   selectedLabels?: string[];
   showCustomInput?: boolean;
+  attachments?: AttachedFile[];
 }
 
 /** FP-3: Pending plan-review data for the Plan Viewer Card. */
@@ -932,6 +1084,7 @@ export interface PendingPlanReview {
  * 超时/会话清理由 main 兜底并广播 INTERACTION_DISMISSED 清卡。
  */
 export interface PendingIssueConfirm {
+  submitting?: boolean;
   requestId: string;
   draft: IssueConfirmDraft;
   /**
@@ -967,6 +1120,8 @@ export interface PendingIssueConfirm {
  */
 export interface PendingGhostGrantConfirm {
   requestId: string;
+  /** 远程提交等待宿主回执期间锁定按钮，避免丢失回执前过早移除卡片。 */
+  submitting?: boolean;
   ghostId: string;
   ghostName: string;
   /**
@@ -976,10 +1131,11 @@ export interface PendingGhostGrantConfirm {
    * 逐条确认档时逐次弹,同目录本会话批一次);workspace = 意识申请以该目录
    * 为工作区在侧边栏创建/复用会话入口(不过户字节);
    * forge_source = Forge 打包/骨架/安装的源码目录在工作目录外;
+   * handoff = 非媒体文件交给插件一份 7 天后自动删除的副本;
    * outside_workdir = 文档/电脑等内置工具读写工作目录外的路径。
    */
   lane:
-    | 'attachments' | 'dir' | 'save_dir' | 'reveal_path' | 'fs_write' | 'workspace' | 'forge_source' | 'outside_workdir';
+    | 'attachments' | 'handoff' | 'dir' | 'save_dir' | 'reveal_path' | 'fs_write' | 'workspace' | 'forge_source' | 'outside_workdir';
   sourceTool?: string;
   operation?: 'read' | 'write';
   items: Array<{
@@ -1064,7 +1220,14 @@ export interface QueuedMessage extends Omit<
   chatMessage: ChatMessage & { role: 'user' };
   /** device-link 控制端本地态：enqueue 尚未确认受理；不进入 wire / DB。 */
   isPendingEnqueue?: boolean;
+  remoteDelivery?: RemoteQueueDelivery | { state: 'waiting' };
 }
+
+export type RemoteQueueDelivery = {
+  state: 'failed' | 'unconfirmed';
+  refusal?: Exclude<ReturnType<typeof remoteInputRefusal>, undefined>;
+  checking?: boolean;
+};
 
 interface RemoteOptimisticSendRecord {
   queued: QueuedMessage;
@@ -1089,9 +1252,18 @@ interface RemoteOptimisticSendRecord {
   deliveryMode: MessageDeliveryMode;
   accepted: boolean;
   currentlyQueued: boolean;
+  /** Stable across consecutive snapshots reporting no queue, steer or dispatch ownership. */
+  absentFromHostQueue?: symbol;
   phase: 'preflight' | 'dispatching' | 'waiting-for-connection' | 'accepted';
   dispatching: boolean;
   attempt: number;
+  localDelivery?: RemoteQueueDelivery;
+  /** The original enqueue was prepared using a v1 projection. */
+  retrySafe?: boolean;
+  needsDeliveryProof?: boolean;
+  retryProofCurrent?: () => boolean;
+  /** Invalidates confirmation in progress when this device's link changes. */
+  receiptEpoch?: number;
   beforeEnqueue?: () => Promise<boolean>;
   preflightCompleted: boolean;
   /** 标注附件仍在本机烧录；完成前必须挡住本条及后续 FIFO 派发。 */
@@ -1123,40 +1295,6 @@ interface RemoteOptimisticSendScope {
 }
 
 let nextRemoteOptimisticRecoverySequence = 0;
-
-/** 各 session「正在识别图片中」toast id（duration 0 手动 dismiss），按 sessionId 隔离，
- *  避免不同会话/窗口的输出互相误 dismiss；agent 首个输出或失败收口时清理对应 session。 */
-const _visionBridgeToastIds = new Map<string, string>();
-
-/** 清理指定 session 的「正在识别图片中」toast（dismiss 找不到 id 时是 no-op，安全）。 */
-function dismissVisionBridgeToast(sessionId: string): void {
-  const id = _visionBridgeToastIds.get(sessionId);
-  if (id) {
-    toast.dismiss(id);
-    _visionBridgeToastIds.delete(sessionId);
-  }
-}
-
-/** 视觉桥用户提示事件 reason 枚举（识别中 / fallback / 不可用）。 */
-const VISION_BRIDGE_REASONS = new Set([
-  'vision-bridge-recognizing',
-  'vision-bridge-fallback',
-  'vision-bridge-unavailable',
-]);
-
-/**
- * 视觉桥提示事件判定：reason 命中枚举 且 source 是 main 合成的 'vision-bridge' 专用来源
- * 且 isTerminal === false。三重校验避免把普通 agent / 远程转发的 error（含伪造 reason）
- * 误当视觉桥提示弹 toast，或吞掉真实终态错误。
- */
-function isVisionBridgeReason(event: unknown): boolean {
-  if (!event || typeof event !== 'object') return false;
-  const { type, data, source } = event as { type?: string; data?: unknown; source?: unknown };
-  if (type !== 'error' || source !== 'vision-bridge') return false;
-  const reason = (data as { reason?: unknown } | null)?.reason;
-  if (typeof reason !== 'string' || !VISION_BRIDGE_REASONS.has(reason)) return false;
-  return (data as { isTerminal?: unknown } | null)?.isTerminal === false;
-}
 
 function captureRemoteOptimisticSendScope(
   sessionId: string,
@@ -1213,12 +1351,15 @@ type RemoteInputProjectionProbeState = {
   dataOwner: DataOwnerGeneration;
   clearGeneration: number;
   status: 'ready' | 'blocked';
+  inputDeliveryVersion?: 1;
   /** `undefined` is a successful legacy projection with no boundary field. */
   boundary: number | null | undefined;
   error?: unknown;
 };
 
 type RemoteInputProjectionRequest = {
+  restartHost?: string;
+  epoch: number;
   deviceId: string;
   dataOwner: DataOwnerGeneration;
   clearGeneration: number;
@@ -1593,6 +1734,25 @@ function collectRemoteOptimisticAttachmentUrls(
   return [...urls];
 }
 
+function collectAskUserDraftAttachmentUrls(): string[] {
+  const urls: string[] = [];
+  const collectDraft = (draft: AskUserDraft | null | undefined) => {
+    for (const att of draft?.attachments ?? []) {
+      if (att.url) urls.push(att.url);
+      if (att.annotationSourceUrl) urls.push(att.annotationSourceUrl);
+    }
+  };
+  for (const state of sessions.values()) {
+    collectDraft(state.askUserDraft);
+    collectDraft(state.protectedAskUser?.draft);
+    for (const draft of Object.values(state.askUserDrafts ?? {})) collectDraft(draft);
+    for (const parked of state.parkedProtectedAsks ?? []) collectDraft(parked.draft);
+  }
+  return urls;
+}
+
+let lastAskUserDraftAttachmentKey = '';
+
 function syncRemoteOptimisticAttachmentUrls(): void {
   const urls = new Set<string>();
   for (const recovery of remoteOptimisticMaterializationRecoveries.values()) {
@@ -1603,6 +1763,7 @@ function syncRemoteOptimisticAttachmentUrls(): void {
       for (const url of record.attachmentUrls) urls.add(url);
     }
   }
+  for (const url of collectAskUserDraftAttachmentUrls()) urls.add(url);
   setRemoteOptimisticAttachmentUrls([...urls]);
 }
 
@@ -2017,9 +2178,8 @@ function scheduleRemoteOptimisticSettlingRetirement(sessionId: string, clientId:
 /**
  * A projected queue item can disappear before the durable `messages:created`
  * push reaches the controller.  The settling timer is therefore only a
- * reconciliation trigger; it is never permission to delete an accepted
- * message.  Keep the record alive and retry against the pinned device until
- * the authoritative row is found (or another terminal boundary clears it).
+ * reconciliation trigger. Retire a provisional row only if the restored host
+ * no longer owns it and a subsequent history read confirms it is absent.
  */
 async function reconcileRemoteOptimisticSettling(
   sessionId: string,
@@ -2028,6 +2188,7 @@ async function reconcileRemoteOptimisticSettling(
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (!record || !record.accepted || !isDataOwnerGenerationCurrent(record.dataOwner)) return;
 
+  const absentAtStart = record.absentFromHostQueue;
   let settled = false;
   try {
     const rows = await aroundMessagesByClientIdForDevice(record.deviceId, sessionId, clientId, {
@@ -2036,43 +2197,19 @@ async function reconcileRemoteOptimisticSettling(
     if (!isRemoteOptimisticSendRegistered(sessionId, record)) return;
     const persisted = rows.find((message) => message.clientId === clientId);
     if (persisted) {
-      const [mapped] = mapServerMessages([persisted]);
-      // Do not resurrect a purged/LRU session merely to settle a late ACK.
-      if (mapped && sessions.has(sessionId)) {
-        setState(sessionId, (s) => {
-          const existing = s.messages.find((message) => message.clientId === clientId);
-          const messages = existing
-            ? s.messages.map((message) =>
-                message.clientId === clientId
-                  ? hydratePersistedMessage(message, mapped, {
-                      preserveExistingToolResultContent: true,
-                      preserveExistingCodexPlanContent: true,
-                    })
-                  : message,
-              )
-            : mergeMessages([mapped], s.messages, {
-                preserveExistingToolResultContent: true,
-                preserveExistingCodexPlanContent: true,
-              });
-          const pendingQueue = s.pendingQueue.filter((item) => item.clientId !== clientId);
-          if (messages === s.messages && pendingQueue.length === s.pendingQueue.length) return s;
-          return {
-            ...s,
-            messages,
-            pendingQueue,
-            isFirstMessage: mapped.role === 'user' ? false : s.isFirstMessage,
-          };
-        });
-      }
-      clearRemoteOptimisticSend(sessionId, clientId);
+      settleRemoteOptimisticHistory(sessionId, clientId, persisted);
       settled = true;
-      markSessionHasUserMessage(sessionId);
       void reconcileRemoteMessages(sessionId);
     }
   } catch (error) {
-    // NOT_FOUND is a conclusive negative for this attempt, not a terminal
-    // failure.  A delayed DB commit or a dropped push must remain recoverable.
-    if (!isRemoteAroundClientIdMiss(error)) {
+    if (extractIpcError(error)?.code === 'NOT_FOUND') {
+      if (absentAtStart && record.absentFromHostQueue === absentAtStart && isRemoteOptimisticSendRegistered(sessionId, record)) {
+        clearRemoteOptimisticSend(sessionId, clientId);
+        if (sessions.has(sessionId)) setState(sessionId, s => ({
+          ...s, messages: s.messages.filter(m => m.clientId !== clientId || !m.isPendingPersist),
+        }));
+      }
+    } else if (!isRemoteAroundClientIdMiss(error)) {
       log.warn('remote optimistic settling reconciliation failed:', error);
     }
   } finally {
@@ -2081,6 +2218,40 @@ async function reconcileRemoteOptimisticSettling(
       scheduleRemoteOptimisticSettlingRetirement(sessionId, clientId);
     }
   }
+}
+
+function settleRemoteOptimisticHistory(sessionId: string, clientId: string, persisted: Message): void {
+  const [mapped] = mapServerMessages([persisted]);
+  // Do not resurrect a purged/LRU session merely to settle a late ACK.
+  if (mapped && sessions.has(sessionId)) {
+    setState(sessionId, (s) => {
+      const existing = s.messages.find((message) => message.clientId === clientId);
+      const messages = existing
+        ? s.messages.map((message) =>
+            message.clientId === clientId
+              ? hydratePersistedMessage(message, mapped, {
+                  preserveExistingToolResultContent: true,
+                  preserveExistingCodexPlanContent: true,
+                })
+              : message,
+          )
+        : mergeMessages([mapped], s.messages, {
+            preserveExistingToolResultContent: true,
+            preserveExistingCodexPlanContent: true,
+          });
+      const pendingQueue = s.pendingQueue.filter((item) => item.clientId !== clientId);
+      if (messages === s.messages && pendingQueue.length === s.pendingQueue.length) return s;
+      return {
+        ...s,
+        messages,
+        pendingQueue,
+        isFirstMessage: mapped.role === 'user' ? false : s.isFirstMessage,
+      };
+    });
+  }
+  clearRemoteOptimisticSend(sessionId, clientId);
+  markSessionHasUserMessage(sessionId);
+  pumpRemoteOptimisticSendsAfterCurrent(sessionId);
 }
 
 function cancelRemoteOptimisticSettlingRetirement(sessionId: string, clientId: string): void {
@@ -2280,6 +2451,7 @@ function hasActiveTurnStateForOwnerBoundary(state: SessionChatState): boolean {
     state.pendingIssueConfirm !== null ||
     state.pendingRenameSessionsConfirm !== null ||
     state.pendingGhostGrantConfirm !== null ||
+    state.pendingGhostGrantConfirmQueue.length > 0 ||
     state.pendingRemoteDesktopConfirmation !== null ||
     state.pendingRemoteDesktopConfirmationQueue.length > 0 ||
     state.queueAbortPending ||
@@ -2302,6 +2474,9 @@ function hasActiveTurnStateForOwnerBoundary(state: SessionChatState): boolean {
 export function invalidateLiveIngressForDataOwnerBoundary(): void {
   clearTextDeltaFlushTimer();
   pendingTextDeltaBatches.clear();
+  pendingThinkingDeltaBatches.clear();
+  clearAllRemoteMessageRepairTimers();
+  remoteHistoryPrefetchedAt.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   remotePresenceOnlineByDevice.clear();
@@ -2508,6 +2683,7 @@ function cancelRemoteOptimisticSendsForRemoteClear(
         queueInteractionLocks: [],
         queueEditLocks: [],
         protectedAskUser: opts.historicalHydration ? state.protectedAskUser : undefined,
+        parkedProtectedAsks: opts.historicalHydration ? state.parkedProtectedAsks : undefined,
       };
     });
   }
@@ -2532,7 +2708,13 @@ export type MessageDeliveryMode = 'queue' | 'steer';
 
 /** 仅影响 selector/chip 的乐观展示；agentKind 始终保留真实 reducer 路由。 */
 export interface AgentSwitchIntentRecord {
-  target: 'claude-code' | 'codex' | 'pi';
+  preparation?: 'preparing' | 'failed';
+  preparationError?: string;
+  /**
+   * 'acp' = 切到插件引擎(docs/plans/acp-plugin-bridge.md)，providerId 是 acp-plugin:<插件>:<引擎>。
+   * 内置引擎的展示与切换链路只读 builtinAgentSwitchIntent()，插件引擎由选择器单独呈现。
+   */
+  target: 'claude-code' | 'codex' | 'pi' | 'acp';
   model: string;
   providerId: string | null;
   effort?: string;
@@ -2544,9 +2726,36 @@ export interface AgentSwitchIntentRecord {
   agentDeviceId?: string | null;
 }
 
+/** 切到内置引擎的意图。 */
+export type BuiltinAgentSwitchIntentRecord = AgentSwitchIntentRecord & { target: 'claude-code' | 'codex' | 'pi' };
+
+/** 内置引擎那一套展示与切换只看内置意图；待切到插件引擎时按「没有内置意图」处理。 */
+export function builtinAgentSwitchIntent(
+  intent: AgentSwitchIntentRecord | null | undefined,
+): BuiltinAgentSwitchIntentRecord | null {
+  return intent && intent.target !== 'acp' ? (intent as BuiltinAgentSwitchIntentRecord) : null;
+}
+
+/** Same-engine Claude/Codex previews are applied only by the task's host. */
+export function isSameEngineNonPiModelIntent(
+  intent: BuiltinAgentSwitchIntentRecord | null,
+  agentKind: AgentSwitchIntentRecord['target'],
+): boolean {
+  return !!intent && (agentKind === 'claude-code' || agentKind === 'codex') &&
+    intent.target === agentKind && intent.agentDeviceId === undefined;
+}
+
+/** 待切到插件引擎的意图(下一条消息发送时生效)。 */
+export function pluginEngineAgentSwitchIntent(
+  intent: AgentSwitchIntentRecord | null | undefined,
+): AgentSwitchIntentRecord | null {
+  return intent?.target === 'acp' ? intent : null;
+}
+
 export type ContinuationInFlightProjectionCapability = 'unknown' | 'supported' | 'legacy';
 
 export interface SessionChatState {
+  remoteQueueSnapshot?: AgentInputProjection['queueSnapshot'];
   /**
    * 该 session 用哪个 agent (Claude / Codex)。 sendMessage 据此走 maker.send 时
    * 透传 agentKind, maker:event 收到事件时按 agentKind 决定走 Claude reducer 还是
@@ -2604,6 +2813,8 @@ export interface SessionChatState {
   /** A task with an explicit product title must not be auto-renamed from its first message. */
   autoTitleDisabled?: boolean;
   error: string | null;
+  /** Renderer-only acknowledgement survives route unmounts with this task slice. */
+  sharedTaskRecoveryAcknowledged?: string;
   /** 当前 terminal error 是否为可恢复的账号用量限制，以及可识别的重置时刻。 */
   usageLimitRecovery?: UsageLimitRecoveryHint | null;
   /**
@@ -2612,8 +2823,10 @@ export interface SessionChatState {
    * 仅在 error 非空时有意义,error 被清/被无 reason 的错误覆盖时同步清。
    */
   errorReason?: string | null;
+  reconnectHandoff?: ReconnectHandoff;
   /** Structured details for a tool-loop terminal error; null when no such error is active. */
   toolLoop?: ToolLoopErrorDetails | null;
+  outputLimit?: OutputLimitDetails | null;
   recoverableError: string | null;
   /**
    * 输入投影自带的 recovery 镜像（main 的 retry 权威状态）。renderer 侧人工
@@ -2667,6 +2880,7 @@ export interface SessionChatState {
    * 只在 error 仍在时有值;老被控端缺省 = null。
    */
   usageLimitWait: { resumeAt: number } | null;
+  networkRecoveryWait: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /**
    * Main coordinator 中已经离开 pendingQueue、但仍占有 dispatch/turn 边界的
    * Continue clientId。用于让中断横幅在「离队 → running/session patch」窗口
@@ -2719,12 +2933,18 @@ export interface SessionChatState {
   oldestMessageId: string | null;
   /** Guard so we only do the initial history fetch once per session slice. */
   historyLoaded: boolean;
+  /** Which source last provided history. An outline mirror is not a successful raw read. */
+  historyReadSource?: HistoryReadSource;
   /** SDK-internal session id; null until the first `init` message of a turn lands. */
   sdkSessionId: string | null;
   /** F-PERM-2: Currently pending permission request; null when none. */
   pendingPermission: PendingPermission | null;
+  pendingAppPermissions?: PendingAppPermission[];
   /** F7.2: Currently pending ask-user-question; null when none. */
   pendingAskUser: PendingAskUser | null;
+  /** All live questions, including the selected one, in arrival order. */
+  pendingAskUserQueue?: PendingAskUser[];
+  askUserDrafts?: Record<string, AskUserDraft>;
   /** Host-owned plugin setup snapshot; updates replace by monotonic revision. */
   pendingPluginSetup: PendingPluginSetup | null;
   /**
@@ -2755,6 +2975,8 @@ export interface SessionChatState {
   askUserDraft: AskUserDraft | null;
   /** Local editing survives provider dismissal; it is not a pending Host interaction. */
   protectedAskUser?: { pending: PendingAskUser; draft: AskUserDraft };
+  /** Withdrawn questions whose unsent supplement was displaced; restored when no other question is shown. */
+  parkedProtectedAsks?: Array<{ pending: PendingAskUser; draft: AskUserDraft }>;
   /** FP-3: Currently pending plan-review; null when none. */
   pendingPlanReview: PendingPlanReview | null;
   /** issue_confirm: 提交 GitHub issue 前的确认卡片; null when none. */
@@ -2768,6 +2990,8 @@ export interface SessionChatState {
   pendingRenameSessionsConfirm: PendingRenameSessionsConfirm | null;
   /** ghost_grant_confirm: ghost_call 过户 workdir 外文件的确认卡片; null when none. */
   pendingGhostGrantConfirm: PendingGhostGrantConfirm | null;
+  /** 同一会话内其余待确认的 ghost_grant_confirm，按首次收到顺序等待展示。 */
+  pendingGhostGrantConfirmQueue: PendingGhostGrantConfirm[];
   /** Device Link 控制端上的 Desktop-only 只读确认提示; null when none. */
   pendingRemoteDesktopConfirmation: PendingRemoteDesktopConfirmation | null;
   /** 同一会话内其余 Desktop-only 只读确认，按首次收到顺序等待展示。 */
@@ -2792,6 +3016,7 @@ export interface SessionChatState {
    * it.
    */
   pendingQueue: QueuedMessage[];
+  unsentInputs?: AgentInputProjection['unsentInputs'];
   /**
    * Messages currently being delivered as same-turn 插话.
    *
@@ -2804,6 +3029,11 @@ export interface SessionChatState {
    * optimistic user bubble and preserve the original queued snapshot.
    */
   steeringQueueClientIds: string[];
+  /**
+   * The host reports this task's engine cannot take input into its running turn
+   * (projection `steerUnsupported`): no steer action, input waits for the next turn.
+   */
+  steerUnsupported: boolean;
   /** Queue is paused by an explicit Stop and resumes only via the queue Continue button. */
   queuePaused: boolean;
   /**
@@ -2867,6 +3097,10 @@ export interface SessionChatState {
   lastStopWasIm?: boolean;
   /** The last turn ran in a hidden Bot group lane; the group chat owns its alerts. */
   lastStopWasGroupLane?: boolean;
+  /** The last turn completed under unified turn silence (no alerts, no unread dot, no inbox bump). */
+  lastStopWasSilentCompletion?: boolean;
+  incompleteGroupInput?: string;
+  lastGroupTaskReply?: { clientId: string; content: string; answerId: string };
   /**
    * 后台 subagent「唤醒桥接」标记(claude-code 专用)。
    *
@@ -2957,7 +3191,9 @@ export type SessionChatLightState = Pick<
   | 'error'
   | 'usageLimitRecovery'
   | 'errorReason'
+  | 'reconnectHandoff'
   | 'toolLoop'
+  | 'outputLimit'
   | 'recoverableError'
   | 'errorRetryText'
   | 'errorCanContinue'
@@ -2965,6 +3201,7 @@ export type SessionChatLightState = Pick<
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
   | 'usageLimitWait'
+  | 'networkRecoveryWait'
   | 'continuationInFlightClientId'
   | 'continuationTurnClientId'
   | 'continuationInFlightProjectionCapability'
@@ -2974,6 +3211,7 @@ export type SessionChatLightState = Pick<
   | 'historyLoaded'
   | 'pendingPermission'
   | 'pendingAskUser'
+  | 'pendingAskUserQueue'
   | 'pendingPluginSetup'
   | 'pluginSetupViewerState'
   | 'pluginSetupCommandInFlight'
@@ -2989,8 +3227,13 @@ export type SessionChatLightState = Pick<
   | 'planViewerState'
   | 'lastExpandedPlanViewerState'
   | 'pendingQueue'
+  | 'unsentInputs'
   | 'steeringQueueClientIds'
+  | 'steerUnsupported'
   | 'queuePaused'
+  | 'queueEditLocks'
+  | 'queueInteractionLocks'
+  | 'queueAbortPending'
   | 'queueExpanded'
   | 'fastMode'
   | 'planModeEnabled'
@@ -3001,6 +3244,7 @@ export type SessionChatLightState = Pick<
 > & {
   /** 窗口是否掺进过孤岛(由 historyWindowIslands 派生,给 UI / 判定用)。 */
   historyWindowHasIsland: boolean;
+  queueHeadRetry: boolean;
 };
 
 /** 没有孤岛的空模型(共享只读实例,避免无谓分配)。 */
@@ -3023,11 +3267,14 @@ function createInitialState(): SessionChatState {
       contextWindow: 0,
       isRunning: false,
       startedAt: null,
+      lastStartedAt: null,
     },
     error: null,
     usageLimitRecovery: null,
     errorReason: null,
+    reconnectHandoff: undefined,
     toolLoop: null,
+    outputLimit: null,
     recoverableError: null,
     inputRecovery: null,
     activeTurnRetryText: null,
@@ -3036,6 +3283,7 @@ function createInitialState(): SessionChatState {
     disposedErrorPersistId: null,
     credentialSwitchWait: null,
     usageLimitWait: null,
+    networkRecoveryWait: null,
     continuationInFlightClientId: null,
     continuationTurnClientId: null,
     continuationInFlightProjectionCapability: 'unknown',
@@ -3047,6 +3295,8 @@ function createInitialState(): SessionChatState {
     streamingText: '',
     pendingPermission: null,
     pendingAskUser: null,
+    pendingAskUserQueue: [],
+    askUserDrafts: {},
     pendingPluginSetup: null,
     pendingPluginSetupQueue: [],
     pluginSetupViewerState: 'expanded',
@@ -3059,6 +3309,7 @@ function createInitialState(): SessionChatState {
     pendingInputHandoff: null,
     pendingRenameSessionsConfirm: null,
     pendingGhostGrantConfirm: null,
+    pendingGhostGrantConfirmQueue: [],
     pendingRemoteDesktopConfirmation: null,
     pendingRemoteDesktopConfirmationQueue: [],
     planViewerState: 'expanded',
@@ -3068,6 +3319,7 @@ function createInitialState(): SessionChatState {
     sdkSessionId: null,
     pendingQueue: [],
     steeringQueueClientIds: [],
+    steerUnsupported: false,
     queuePaused: false,
     queueInteractionLocks: [],
     queueEditLocks: [],
@@ -3079,6 +3331,7 @@ function createInitialState(): SessionChatState {
     lastStopWasSideTask: false,
     lastStopWasPrivateReply: false,
     lastStopWasGroupLane: false,
+    lastStopWasSilentCompletion: false,
     pendingTaskWake: 0,
     pendingTaskWakeDuringTurn: 0,
     pendingTaskWakeStarted: false,
@@ -3106,11 +3359,14 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
     contextWindow: 0,
     isRunning: false,
     startedAt: null,
+    lastStartedAt: null,
   },
   error: null,
   usageLimitRecovery: null,
   errorReason: null,
+  reconnectHandoff: undefined,
   toolLoop: null,
+  outputLimit: null,
   recoverableError: null,
   inputRecovery: null,
   activeTurnRetryText: null,
@@ -3119,6 +3375,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
+  networkRecoveryWait: null,
   continuationInFlightClientId: null,
   continuationTurnClientId: null,
   continuationInFlightProjectionCapability: 'unknown',
@@ -3133,6 +3390,8 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   sdkSessionId: null,
   pendingPermission: null,
   pendingAskUser: null,
+  pendingAskUserQueue: [],
+  askUserDrafts: {},
   pendingPluginSetup: null,
   pendingPluginSetupQueue: [],
   pluginSetupViewerState: 'expanded',
@@ -3145,12 +3404,14 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   pendingInputHandoff: null,
   pendingRenameSessionsConfirm: null,
   pendingGhostGrantConfirm: null,
+  pendingGhostGrantConfirmQueue: [],
   pendingRemoteDesktopConfirmation: null,
   pendingRemoteDesktopConfirmationQueue: [],
   planViewerState: 'expanded',
   lastExpandedPlanViewerState: 'expanded',
   pendingQueue: [],
   steeringQueueClientIds: [],
+  steerUnsupported: false,
   queuePaused: false,
   queueInteractionLocks: [],
   queueEditLocks: [],
@@ -3173,6 +3434,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
 export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   ...EMPTY_SESSION_STATE,
   historyWindowHasIsland: false,
+  queueHeadRetry: false,
 });
 
 // ---------------------------------------------------------------------------
@@ -3187,6 +3449,8 @@ const sessions = new Map<string, SessionChatState>();
 let nextSessionIncarnation = 1;
 const sessionIncarnations = new Map<string, number>();
 const listeners = new Map<string, Set<() => void>>();
+type MessageRemovalListener = (clientIds: Iterable<string>) => void;
+const messageRemovalListeners = new Map<string, Set<MessageRemovalListener>>();
 const lightSnapshotCache = new Map<string, SessionChatLightState>();
 
 /**
@@ -3301,7 +3565,44 @@ const HIGH_FREQUENCY_NOTIFY_INTERVAL_MS = 32;
 const TYPING_PRIORITY_NOTIFY_INTERVAL_MS = 250;
 const HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK = 8;
 const pendingDeferredStateNotifications = new Set<string>();
+const pendingDeferredGlobalSessions = new Set<string>();
 let deferredStateNotificationTimer: ReturnType<typeof setTimeout> | null = null;
+
+function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatState): boolean {
+  return (
+    prev.agentStatus !== next.agentStatus ||
+    prev.isStreaming !== next.isStreaming ||
+    prev.error !== next.error ||
+    prev.recoverableError !== next.recoverableError ||
+    prev.lastStopWasSideTask !== next.lastStopWasSideTask ||
+    prev.turnStoppedByUser !== next.turnStoppedByUser ||
+    prev.pendingAskUser !== next.pendingAskUser ||
+    prev.protectedAskUser !== next.protectedAskUser ||
+    prev.parkedProtectedAsks !== next.parkedProtectedAsks ||
+    prev.pendingPermission !== next.pendingPermission ||
+    prev.pendingPlanReview !== next.pendingPlanReview ||
+    prev.pendingPluginSetup !== next.pendingPluginSetup ||
+    prev.pendingPluginSetupQueue !== next.pendingPluginSetupQueue ||
+    prev.pendingInputHandoff !== next.pendingInputHandoff ||
+    prev.pendingIssueConfirm !== next.pendingIssueConfirm ||
+    prev.pendingRenameSessionsConfirm !== next.pendingRenameSessionsConfirm ||
+    prev.pendingGhostGrantConfirm !== next.pendingGhostGrantConfirm ||
+    prev.pendingGhostGrantConfirmQueue !== next.pendingGhostGrantConfirmQueue ||
+    prev.pendingRemoteDesktopConfirmation !== next.pendingRemoteDesktopConfirmation ||
+    prev.pendingRemoteDesktopConfirmationQueue !== next.pendingRemoteDesktopConfirmationQueue ||
+    prev.pendingAppPermissions !== next.pendingAppPermissions ||
+    prev.pendingQueue !== next.pendingQueue ||
+    prev.steeringQueueClientIds !== next.steeringQueueClientIds ||
+    prev.queuePaused !== next.queuePaused ||
+    prev.queueInteractionLocks !== next.queueInteractionLocks ||
+    prev.queueAbortPending !== next.queueAbortPending ||
+    prev.credentialSwitchWait !== next.credentialSwitchWait ||
+    prev._authRetryInFlight !== next._authRetryInFlight ||
+    prev.pendingTaskWake !== next.pendingTaskWake ||
+    prev.taskUpdates !== next.taskUpdates ||
+    prev.remoteHostId !== next.remoteHostId
+  );
+}
 
 function hasDeferredStateWork(): boolean {
   return pendingDeferredStateNotifications.size > 0;
@@ -3335,14 +3636,23 @@ function flushDeferredStateNotifications(): void {
     0,
     HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK,
   );
-  let stateChanged = false;
+  let shouldNotifyGlobal = false;
   for (const sessionId of sessionIds) {
     if (pendingDeferredStateNotifications.delete(sessionId)) {
-      stateChanged = true;
+      if (pendingDeferredGlobalSessions.delete(sessionId)) {
+        shouldNotifyGlobal = true;
+      }
+      // 把同一 session 已攒批的 text / thinking delta 先合入 state，避免同拍
+      // textDeltaFlushTimer 再触发第二次订阅通知。
+      flushPendingTextDelta(sessionId, true);
+      pendingDeferredStateNotifications.delete(sessionId);
+      if (pendingDeferredGlobalSessions.delete(sessionId)) {
+        shouldNotifyGlobal = true;
+      }
       emitStateNotifications(sessionId);
     }
   }
-  if (stateChanged) {
+  if (shouldNotifyGlobal) {
     globalListeners.forEach((cb) => {
       cb();
     });
@@ -3350,14 +3660,18 @@ function flushDeferredStateNotifications(): void {
   if (hasDeferredStateWork()) scheduleDeferredStateNotifications();
 }
 
-function queueDeferredStateNotification(sessionId: string): void {
+function queueDeferredStateNotification(sessionId: string, globalStatusChanged = true): void {
   pendingDeferredStateNotifications.add(sessionId);
+  if (globalStatusChanged) pendingDeferredGlobalSessions.add(sessionId);
   scheduleDeferredStateNotifications();
 }
 
 function discardDeferredStateWork(sessionId: string): void {
   pendingDeferredStateNotifications.delete(sessionId);
-  if (!hasDeferredStateWork()) clearDeferredStateNotificationTimer();
+  pendingDeferredGlobalSessions.delete(sessionId);
+  if (!hasDeferredStateWork()) {
+    clearDeferredStateNotificationTimer();
+  }
 }
 
 /**
@@ -3538,6 +3852,7 @@ function noteRemoteInputProjectionSuccess(
     clearGeneration,
     status: 'ready',
     boundary,
+    inputDeliveryVersion: projection.inputDeliveryVersion,
   });
 }
 
@@ -3646,8 +3961,6 @@ function isBeforeOrAtRendererClearBoundary(sessionId: string, createdAt: string)
  * explicitly free a specific session.
  */
 function _purgeSession(sessionId: string): void {
-  // session 删除/归档/驱逐：清掉该 session 的「正在识别图片中」toast，防残留。
-  dismissVisionBridgeToast(sessionId);
   discardPendingTextDelta(sessionId);
   discardDeferredStateWork(sessionId);
   clearIssueConfirmDraftsForSession(sessionId);
@@ -3669,7 +3982,10 @@ function _purgeSession(sessionId: string): void {
   cancelRemoteOptimisticSendsForSessionPurge(sessionId);
   clearWakeBridgeReconcileTimer(sessionId);
   cancelIdlePlanDiscovery(sessionId);
+  cancelRemoteMessageRepair(sessionId);
   sessions.delete(sessionId);
+  syncAskUserDraftAttachmentUrls();
+  _locallyEngagedSessions.delete(sessionId);
   localSentUserMessageIds.delete(sessionId);
   pendingLocalRetryIntents.delete(sessionId);
   // 状态快照同步失效:该会话若有 running / pending / 待投递 transition 条目,
@@ -3687,6 +4003,7 @@ function _purgeSession(sessionId: string): void {
   // 冷缓存 hydrate 的两个守卫随会话一起收掉(会话都没了,守卫留着只是无用条目)。
   _cacheHydrateStarted.delete(sessionId);
   _cacheHydrateSuppressed.delete(sessionId);
+  _viewedSessions.delete(sessionId);
   _lastViewedAt.delete(sessionId);
   _lastInboundEventAt.delete(sessionId);
   _pendingErrorClearOnLeave.delete(sessionId);
@@ -3702,9 +4019,10 @@ function _purgeSession(sessionId: string): void {
  * Sessions that are currently streaming or running are skipped — we never evict
  * an in-flight session.
  */
-function _evictLruIfNeeded(): void {
+function _evictLruIfNeeded(protectSessionId?: string): void {
   while (sessions.size > MAX_CACHED_SESSIONS) {
     const candidate = _accessOrder.find((id) => {
+      if (id === protectSessionId) return false;
       const s = sessions.get(id);
       // 与 _trimMessagesIfNeeded / _softEvictIdleSessions 对齐:绝不回收仍被 mounted view
       // 看着的 session(多窗/分屏副屏钉的 idle 会话),否则 _purgeSession 删 listeners
@@ -3750,12 +4068,14 @@ function _isSessionBusy(sessionId: string, s: SessionChatState): boolean {
     s.pendingPermission ||
     s.pendingAskUser ||
     s.protectedAskUser ||
+    s.parkedProtectedAsks?.length ||
     hasPendingPluginSetupInteraction(s.pendingPluginSetup, s.pendingPluginSetupQueue) ||
     s.pendingPlanReview ||
     s.pendingIssueConfirm ||
     s.pendingInputHandoff ||
     s.pendingRenameSessionsConfirm ||
     s.pendingGhostGrantConfirm ||
+    s.pendingGhostGrantConfirmQueue.length > 0 ||
     s.pendingRemoteDesktopConfirmation ||
     s.pendingRemoteDesktopConfirmationQueue.length > 0
   );
@@ -4024,7 +4344,7 @@ function _trimMessagesIfNeeded(): void {
   for (const [id] of recent) {
     if (retained.size >= WARM_READING_WINDOWS) break;
     const state = sessions.get(id);
-    const scroll = readSessionScroll(id);
+    const scroll = readSessionScroll(sessionScrollKey(id, getStickySessionDeviceId(id)));
     if (!state?.historyLoaded || _activeViewSessions.has(id) || _isSessionBusy(id, state) ||
       scroll?.isNearBottom !== false ||
       state.messages.length <= TRIM_THRESHOLD || state.messages.length > WARM_READING_MAX_MESSAGES) continue;
@@ -4042,11 +4362,382 @@ function _trimMessagesIfNeeded(): void {
   }
 }
 
+const LONG_TURN_RECENT_WINDOW = 60;
+const LONG_TURN_COMPACT_PAYLOAD_CHARS = 4 * 1024;
+const LONG_TURN_COMPACT_SESSION_CHARACTERS = 4 * 1024 * 1024;
+const LONG_TURN_COMPACT_RESULT_PREFIX_CHARS = 512;
+const LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS = 256;
+const LONG_TURN_COMPACT_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
+  'update_plan',
+  'TodoWrite',
+  'TaskCreate',
+  'TaskUpdate',
+  'Task',
+  'Agent',
+  'Subagent',
+  'AskUserQuestion',
+  'ExitPlanMode',
+  'request_input_handoff',
+  'spawn_agent',
+  'wait_agent',
+  'send_input',
+  'close_agent',
+  'resume_agent',
+]);
+
+function isLongTurnCompactExemptTool(toolName: string): boolean {
+  return LONG_TURN_COMPACT_EXEMPT_TOOLS.has(toolName) || toolName.startsWith('collab:');
+}
+
+/**
+ * Slim a persisted historical tool_use input to lightweight display metadata so the collapsed
+ * row keeps its verb, file chip, and summary without retaining multi-MB file/diff strings in
+ * V8 heap during hours-long single turns. Full input is rehydrated from SQLite on expand/click.
+ */
+function compactToolInputForMemory(input: unknown, toolName: string, acp?: AcpToolPresentation): unknown {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const obj = input as Record<string, unknown>;
+  const slim: Record<string, unknown> = acp ? compactAcpToolInput(toolName, input, acp) : {};
+  // ACP target selection (including omission beyond the budget) belongs to compactAcpToolInput.
+  const acpTarget = acp?.kind === 'read' || acp?.kind === 'edit' || acp?.kind === 'search';
+  for (const key of [
+    ...(acpTarget ? [] : ['file_path', 'path']),
+    'filePath',
+    'pattern',
+    'url',
+    'description',
+    'ghost_id',
+    'namespace',
+    'tool',
+    'name',
+    'action',
+    'subagent_type',
+  ] as const) {
+    const value = obj[key];
+    if (typeof value === 'string' && value.length <= 512) {
+      slim[key] = value;
+    } else if (value === null && key === 'namespace') {
+      slim[key] = null;
+    }
+  }
+  if (!acp && typeof obj.command === 'string') {
+    slim.command =
+      obj.command.length > LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS
+        ? obj.command.slice(0, LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS)
+        : obj.command;
+  }
+  if (Array.isArray(obj.changes)) {
+    slim.changes = obj.changes.slice(0, 32).map((entry) => {
+      if (!entry || typeof entry !== 'object') return entry;
+      const change = entry as Record<string, unknown>;
+      return {
+        ...(typeof change.path === 'string' ? { path: change.path } : {}),
+        ...(typeof change.movePath === 'string' ? { movePath: change.movePath } : {}),
+        ...(typeof change.kind === 'string' ? { kind: change.kind } : {}),
+      };
+    });
+  }
+  return Object.keys(slim).length > 0 ? slim : undefined;
+}
+
+function canCompactToolResultContent(content: string): boolean {
+  if (content.length <= LONG_TURN_COMPACT_PAYLOAD_CHARS) return false;
+  // SQLite persists tool_result capped at TOOL_RESULT_PERSIST_CONTENT_LIMIT (8KB).
+  // Only compact rows whose full text can be losslessly rehydrated from SQLite so
+  // expanding an older live >8KB output during the active turn never silently truncates it.
+  if (content.length > TOOL_RESULT_PERSIST_CONTENT_LIMIT) return false;
+  if (hasVisibleHistoryResult(content)) return false;
+  if (
+    content.includes('cindy-media://') ||
+    content.includes('xdt_image_urls') ||
+    content.includes('cindy-process-media')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * During a long single autonomous turn, `_trimSessionMessages` cannot drop messages before
+ * `turnStart` without breaking turn-level UI state. Slim heavy payloads (`toolInput` / large
+ * `tool_result` text) on completed, persisted rows far older than the recent window so V8
+ * heap stays bounded; clicking/expanding rehydrates the full row on demand from SQLite.
+ */
+function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number): void {
+  const state = sessions.get(sessionId);
+  if (!state) return;
+  const recentLimit = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  const compactableEnd =
+    maxCompactEnd === undefined ? recentLimit : Math.min(recentLimit, maxCompactEnd);
+  if (compactableEnd <= 0) return;
+  if (state.messages.length <= TRIM_THRESHOLD) {
+    let prefixCharacters = 0;
+    for (let i = 0; i < compactableEnd; i += 1) {
+      prefixCharacters += _messageCharacters(state.messages[i]);
+      if (prefixCharacters >= LONG_TURN_COMPACT_SESSION_CHARACTERS) break;
+    }
+    if (prefixCharacters < LONG_TURN_COMPACT_SESSION_CHARACTERS) return;
+  }
+  if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
+
+  const completedToolUseIds = new Set<string>();
+  for (const row of state.messages) {
+    if (row.role === 'tool_result' && row.toolUseId) {
+      completedToolUseIds.add(row.toolUseId);
+    }
+  }
+
+  let changed = false;
+  const nextMessages = state.messages.slice();
+  for (let i = 0; i < compactableEnd; i += 1) {
+    const row = state.messages[i];
+    if (!row || row.payloadCompacted === true) continue;
+    if (
+      row.isStreaming === true ||
+      row.isPendingPersist === true ||
+      row.clientId === state.streamingClientId ||
+      row.systemCardType !== undefined
+    ) {
+      continue;
+    }
+    const persisted = durableToolRows.has(row) || Boolean(row.id);
+    if (!persisted) continue;
+
+    if (row.role === 'tool_use') {
+      const toolName = row.toolName ?? '';
+      if (!row.toolUseId || !completedToolUseIds.has(row.toolUseId)) continue;
+      if (isLongTurnCompactExemptTool(toolName)) continue;
+      if (_valueCharacters(row.toolInput) <= LONG_TURN_COMPACT_PAYLOAD_CHARS) continue;
+      const compacted: ChatMessage = {
+        ...row,
+        toolInput: compactToolInputForMemory(row.toolInput, toolName, row.acp),
+        payloadCompacted: true,
+      };
+      nextMessages[i] = compacted;
+      changed = true;
+    } else if (row.role === 'tool_result') {
+      if (typeof row.content !== 'string' || !canCompactToolResultContent(row.content)) continue;
+      const compacted: ChatMessage = {
+        ...row,
+        content: row.content.slice(0, LONG_TURN_COMPACT_RESULT_PREFIX_CHARS),
+        payloadCompacted: true,
+      };
+      nextMessages[i] = compacted;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  setState(
+    sessionId,
+    (s) => (s === state ? { ...s, messages: nextMessages } : s),
+    { deferNotification: true },
+  );
+}
+
+function hasCompactedToolPayload(
+  sessionId: string,
+  clientId: string,
+  toolUseId?: string,
+): boolean {
+  const state = sessions.get(sessionId);
+  if (!state) return false;
+  for (const row of state.messages) {
+    if (row.payloadCompacted !== true) continue;
+    if (row.clientId === clientId) return true;
+    if (toolUseId && row.role === 'tool_result' && row.toolUseId === toolUseId) return true;
+  }
+  return false;
+}
+
+/**
+ * Rehydrate a compacted tool_use / tool_result pair on demand from SQLite when the user
+ * expands or opens its details. Returns the freshly hydrated rows (if available).
+ */
+async function hydrateCompactedMessage(
+  sessionId: string,
+  clientId: string,
+  toolUseId?: string,
+): Promise<{ toolUse?: ChatMessage; toolResult?: ChatMessage }> {
+  const state = sessions.get(sessionId);
+  if (!state) return {};
+  const existingToolUse = state.messages.find((m) => m.clientId === clientId);
+  const existingToolResult = toolUseId
+    ? state.messages.find((m) => m.role === 'tool_result' && m.toolUseId === toolUseId)
+    : undefined;
+  const needsToolUse = existingToolUse?.payloadCompacted === true;
+  const needsToolResult = existingToolResult?.payloadCompacted === true;
+  if (!needsToolUse && !needsToolResult) {
+    return { toolUse: existingToolUse, toolResult: existingToolResult };
+  }
+  const incarnation = sessionIncarnations.get(sessionId);
+  try {
+    const fetchedRows: Message[] = [];
+    if (needsToolUse) {
+      const rows = await aroundMessagesByClientIdFor(sessionId, clientId, { radius: 2 });
+      if (sessionIncarnations.get(sessionId) !== incarnation || !sessions.has(sessionId)) {
+        return {};
+      }
+      fetchedRows.push(...rows);
+    }
+    // Parallel tool calls can place more than radius=2 rows between tool_use and its
+    // tool_result. Fetch the compacted tool_result by its own clientId whenever the first
+    // window missed it (or when only tool_result was compacted).
+    if (
+      needsToolResult &&
+      existingToolResult &&
+      existingToolResult.clientId !== clientId &&
+      !fetchedRows.some((r) => r.clientId === existingToolResult.clientId)
+    ) {
+      const resultRows = await aroundMessagesByClientIdFor(
+        sessionId,
+        existingToolResult.clientId,
+        { radius: 0 },
+      );
+      if (sessionIncarnations.get(sessionId) !== incarnation || !sessions.has(sessionId)) {
+        return {};
+      }
+      fetchedRows.push(...resultRows);
+    }
+    const mapped = mapServerMessages(fetchedRows);
+    const mappedByClientId = new Map(mapped.map((m) => [m.clientId, m]));
+    const mappedResultByToolUseId = new Map(
+      mapped
+        .filter((m) => m.role === 'tool_result' && m.toolUseId)
+        .map((m) => [m.toolUseId!, m]),
+    );
+
+    let hydratedToolUse: ChatMessage | undefined;
+    let hydratedToolResult: ChatMessage | undefined;
+    setState(sessionId, (s) => {
+      let updated = false;
+      const next = s.messages.map((row) => {
+        const isRequested = row.clientId === clientId;
+        if (!isRequested && !(toolUseId && row.role === 'tool_result' && row.toolUseId === toolUseId)) return row;
+        const fresh = mappedByClientId.get(row.clientId)
+          ?? (!isRequested && toolUseId ? mappedResultByToolUseId.get(toolUseId) : undefined);
+        let merged = row;
+        if (fresh && row.payloadCompacted) {
+          merged = hydratePersistedMessage(row, fresh, { explicitDetail: true, preserveExistingCodexPlanContent: true });
+          durableToolRows.add(merged);
+          updated = true;
+        }
+        if (isRequested) hydratedToolUse = merged;
+        else hydratedToolResult = merged;
+        return merged;
+      });
+      return updated ? { ...s, messages: next } : s;
+    });
+    return { toolUse: hydratedToolUse, toolResult: hydratedToolResult };
+  } catch (err) {
+    log.warn('hydrateCompactedMessage failed', {
+      sessionId,
+      clientId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return {};
+  }
+}
+
 function _trimSessionMessages(sessionId: string): void {
   const state = sessions.get(sessionId);
-  if (!state || state.messages.length <= TRIM_THRESHOLD) return;
-  if (_isSessionBusy(sessionId, state)) return;
-  if (_activeViewSessions.has(sessionId)) return;
+  if (!state) return;
+  if (state.messages.length <= TRIM_THRESHOLD) {
+    if (state.messages.length > LONG_TURN_RECENT_WINDOW) {
+      const activeViewCount = _activeViewSessions.get(sessionId) ?? 0;
+      if (activeViewCount === 0) {
+        _compactLongTurnToolPayloads(sessionId);
+      } else {
+        const scroll = readSessionScroll(sessionId);
+        // Only compact rows provably outside EVERY mounted view's rendered window.
+        // Consulting per-view render floors (renderFloorsByView) instead of
+        // session-global isNearBottom prevents a tail view saving true from
+        // compacting an older row still visible in another mounted view.
+        const floorIds = scroll?.renderFloorsByView
+          ? Object.values(scroll.renderFloorsByView)
+          : activeViewCount === 1 && scroll?.windowFloorClientId
+            ? [scroll.windowFloorClientId]
+            : [];
+        if (floorIds.length >= activeViewCount) {
+          const floorIdxs = floorIds
+            .map((id) => messageIndexByClientId(state.messages, id))
+            .filter((idx) => idx >= 0);
+          if (floorIdxs.length === floorIds.length && floorIdxs.length > 0) {
+            const deepestFloorIdx = Math.min(...floorIdxs);
+            if (deepestFloorIdx > 0) {
+              _compactLongTurnToolPayloads(sessionId, deepestFloorIdx);
+            }
+          }
+        }
+      }
+    }
+    return;
+  }
+  // 裁剪地板集合:所有约束解析成功才允许裁,start 取 min(len - TRIM_TARGET, 各地板)。
+  const floors: number[] = [];
+  // 正在被看：读者视口必须在窗口尾部（贴底）。但渲染窗口会折叠工具过程、隐藏子代理
+  // 内部行 —— 贴底不代表原始前缀已离屏（一轮提问+300 条折叠工具行+回答可以同屏），
+  // 所以还必须按「渲染窗口覆盖地板」裁：窗口外的原始行没有 DOM，裁掉才可证不可见；
+  // 上翻阅读中不裁；快照缺地板（旧快照/窗口未建立）时无法证明前缀不可见，同样不裁。
+  if (_activeViewSessions.has(sessionId)) {
+    const scroll = readSessionScroll(sessionScrollKey(sessionId, getStickySessionDeviceId(sessionId)));
+    // 聚合所有挂载视图的地板：同会话双面板（如 Orca worker 面板 + 侧栏）各自记录，
+    // 旧快照/未带 viewId 的写入回退到单槽 windowFloorClientId。
+    const floorIds = scroll?.renderFloorsByView
+      ? Object.values(scroll.renderFloorsByView)
+      : scroll?.windowFloorClientId
+        ? [scroll.windowFloorClientId]
+        : [];
+    const floorIdxs = floorIds
+      .map((id) => messageIndexByClientId(state.messages, id))
+      .filter((idx) => idx >= 0);
+    // 没有任何可解析地板（旧快照/窗口未建立）时无法证明前缀不可见，不裁。
+    if (floorIdxs.length === 0) {
+      if (_isSessionBusy(sessionId, state)) _compactLongTurnToolPayloads(sessionId);
+      return;
+    }
+    const deepestFloorIdx = Math.min(...floorIdxs);
+    // isNearBottom 只在手动滚动时刷新：程序化钉底与窗口推进地板同步都不改它。
+    // 读过历史的挂载面板会留下残留 false，再叠加窗口推进同步进来的尾部地板，
+    // 豁免就变成永久 —— live push 无界堆积成刻度墙。豁免只保护「真的在看历史」：
+    // 任一视图的渲染窗口地板距尾超过暖读上限才算深读；所有地板都在尾部附近时，
+    // 各视图的读者窗口就是各自地板到结尾，裁掉更老的前缀不动任何视图。
+    if (
+      scroll?.isNearBottom === false &&
+      state.messages.length - deepestFloorIdx > WARM_READING_MAX_MESSAGES
+    ) {
+      return;
+    }
+    floors.push(...floorIdxs);
+  }
+  // 正在忙：不再整窗豁免，改为以「在途轮起始行」为地板 —— 完成轮照裁，运行轮整体
+  // 保留（pending 交互、running 快照、远端乐观气泡都住在当前轮里）。轮起点是最后
+  // 一条非插话 user 行（delivery: 'steer' 的插话不打断轮，与 MessageStream 的轮
+  // 边界判定同源）；找不到时无法定位轮边界，维持原豁免。此前 busy + 挂载双豁免
+  // 叠加时窗口只增不减：长协作（Orca worker 连续派活）攒出几千行，切任务迟滞、
+  // 提问导航条堆成刻度墙。
+  if (_isSessionBusy(sessionId, state)) {
+    let turnStart = -1;
+    for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+      const m = state.messages[i];
+      if (m.role === 'user' && m.delivery !== 'steer') {
+        turnStart = i;
+        break;
+      }
+    }
+    if (turnStart < 0) {
+      _compactLongTurnToolPayloads(sessionId);
+      return;
+    }
+    floors.push(turnStart);
+  }
+  const start = Math.min(
+    state.messages.length - TRIM_TARGET,
+    ...floors,
+  );
+  if (start <= 0) {
+    _compactLongTurnToolPayloads(sessionId);
+    return;
+  }
 
   // 裁剪等于一次代际重置:它砍掉窗口中段。in-flight 的翻页 / 跳转补齐若仍按 pre-trim
   // 游标提交,就会把更老的一页直接接到保留的尾部上 —— 中间被裁掉的区间成了新的空洞,
@@ -4060,7 +4751,14 @@ function _trimSessionMessages(sessionId: string): void {
     if (s.messages.length <= TRIM_THRESHOLD) {
       return s.isLoadingMore ? { ...s, isLoadingMore: false } : s;
     }
-    const retained = s.messages.slice(-TRIM_TARGET);
+    // 各地板与外层守卫同源（setState 同步拿到同一份 state，见上）。任一地板下
+    // 保留行数可以超过 TRIM_TARGET —— 那是还在跑的整轮/仍被渲染窗口覆盖的行，
+    // 砍它才出问题。
+    const windowStart = Math.min(
+      s.messages.length - TRIM_TARGET,
+      ...floors,
+    );
+    const retained = windowStart > 0 ? s.messages.slice(windowStart) : s.messages;
     // 连续尾段被裁短、孤岛已不在保留窗口里:游标清成 null,loadOlderMessages 走
     // beforeTs(messages[0]),从新的窗口下沿接着往更早翻。
     // 保留窗口里还夹着孤岛(最新连续尾段不足 200 行):必须留下「最新连续段最老一行」
@@ -4104,7 +4802,30 @@ const SOFT_EVICTION_CHECK_INTERVAL_MS = 30_000;
 const REMOTE_TASK_SELF_HEAL_IDLE_MS = 5 * 60_000;
 
 const _lastViewedAt = new Map<string, number>();
+// MEM-OPT-3：记录本窗口真正打开过（enterView）的会话，与 _lastViewedAt 解耦。
+// listMessage / prefetch 也会写入 _lastViewedAt 以便超预算软淘汰，但这些会话从未在
+// 本窗口打开过，仍应受 MEM-OPT-3 后台裁剪与 canRetireUnopenedRemote 约束。
+const _viewedSessions = new Set<string>();
+
+/** Retained raw rows can render but cannot confirm a new visit. */
+export type HistoryReadSource = 'outline' | 'raw' | { readonly kind: 'retained' };
+
+function captureRawHistoryConfirmation(sessionId: string) {
+  const atStart = sessions.get(sessionId)?.historyReadSource;
+  const inView = !isRemoteSession(sessionId) || _activeViewSessions.has(sessionId);
+  return (current: HistoryReadSource | undefined): HistoryReadSource => {
+    // The retained marker belongs to one visit boundary. A late read from
+    // before that boundary may update rows, but cannot certify their freshness.
+    if (typeof current === 'object') return inView && current === atStart ? 'raw' : current;
+    return inView ? 'raw' : { kind: 'retained' };
+  };
+}
 let _softEvictionTimerHandle: ReturnType<typeof setInterval> | null = null;
+
+// MEM-OPT-3：用户在本窗口亲手碰过的会话（发过消息 / 主动 Stop）。
+// 这类会话即使没挂 view，也留着完整消息 —— 用户还在盯着它的 tool 行，
+// 压掉会直接改变他看到的界面。纯后台会话不在这里。
+const _locallyEngagedSessions = new Set<string>();
 
 // MEM-OPT-2 active-view set: 哪些 session 当前被 mounted view 看着。
 // 软淘汰 / trim 跳过 set 内的 session。Set 取代了原 _activeViewSessionId 单例，
@@ -4122,7 +4843,10 @@ const _activeViewSessions = new Map<string, number>();
 // reloaded history shows only the persisted ErrorMessageCard.
 const _pendingErrorClearOnLeave = new Set<string>();
 /** Deferred persist IPC in flight: live 横幅点关闭/重试时还没有 persistId,等它回来再 dismiss。 */
-const _deferredTurnErrorPersist = new Map<string, Promise<string | undefined>>();
+const _deferredTurnErrorPersist = new Map<string, {
+  epoch: number;
+  promise: Promise<string | undefined>;
+}>();
 /**
  * 当前 live 终态错误的代次。error 从有到无、从无到有、或换成另一条文案时 +1。
  * 迟到的 deferred IPC / 脏信号必须对上这一代,才能绑 persistId 或清 live 横幅。
@@ -4187,7 +4911,8 @@ function resolveGatewayRecoveryProviderId(
   if (createOpts && Object.prototype.hasOwnProperty.call(createOpts, 'providerId')) {
     return createOpts.providerId ?? null;
   }
-  if (session.agentSwitchIntent) return session.agentSwitchIntent.providerId;
+  const builtinIntent = builtinAgentSwitchIntent(session.agentSwitchIntent);
+  if (builtinIntent) return builtinIntent.providerId;
   return session.sessionProviderId;
 }
 
@@ -4199,6 +4924,7 @@ function enterView(sessionId: string): () => void {
   if (deviceId) view?.setNetworkAvailable(!isRemoteDeviceMarkedDisconnected(deviceId));
   const resumingHistory = view && !view.isActive();
   view?.setActive(true);
+  _viewedSessions.add(sessionId);
   _activeViewSessions.set(sessionId, (_activeViewSessions.get(sessionId) ?? 0) + 1);
   _lastViewedAt.delete(sessionId);
   _ensureSoftEvictionTimer();
@@ -4240,19 +4966,19 @@ function persistTurnErrorDeferredTracked(
         }
         bindLiveErrorPersistId(sessionId, id, epoch);
       }
-      if (_deferredTurnErrorPersist.get(sessionId) === pending) {
+      if (_deferredTurnErrorPersist.get(sessionId)?.promise === pending) {
         _deferredTurnErrorPersist.delete(sessionId);
       }
       return id;
     })
     .catch((err: unknown) => {
-      if (_deferredTurnErrorPersist.get(sessionId) === pending) {
+      if (_deferredTurnErrorPersist.get(sessionId)?.promise === pending) {
         _deferredTurnErrorPersist.delete(sessionId);
       }
       log.warn('deferred turn error persist failed', err);
       return undefined;
     });
-  _deferredTurnErrorPersist.set(sessionId, pending);
+  _deferredTurnErrorPersist.set(sessionId, { epoch, promise: pending });
 }
 
 function bindLiveErrorPersistId(sessionId: string, persistId: string, epoch?: number): void {
@@ -4320,9 +5046,15 @@ function leaveView(sessionId: string): void {
   _activeViewSessions.delete(sessionId);
   const entry = remoteHistoryViews.get(sessionId);
   if (entry) entry.mirrorPaused = true;
-  getRemoteHistoryView(sessionId)?.setActive(false);
+  const view = getRemoteHistoryView(sessionId);
+  view?.setActive(false);
   cancelIdlePlanDiscovery(sessionId);
+  cancelRemoteMessageRepair(sessionId);
   _lastViewedAt.set(sessionId, Date.now());
+  if (isRemoteSession(sessionId)) {
+    setState(sessionId, (s) => s.historyReadSource === 'outline' && view?.getSnapshot().ready ? s
+      : { ...s, historyReadSource: { kind: 'retained' } });
+  }
   if (_pendingErrorClearOnLeave.has(sessionId)) {
     _pendingErrorClearOnLeave.delete(sessionId);
     setState(sessionId, (s) => ({
@@ -4335,6 +5067,160 @@ function leaveView(sessionId: string): void {
   }
   _trimMessagesIfNeeded();
   _softEvictIdleSessions();
+}
+
+// ---------------------------------------------------------------------------
+// MEM-OPT-3: Cap the messages of sessions this window never opened.
+// ---------------------------------------------------------------------------
+
+/**
+ * 主进程把**每个**会话的消息行都广播给所有窗口（`local-db:messages:created`），
+ * 渲染器对没打开过的会话也会把行 materialize 进 chat state —— 而 tool 行带着完整的
+ * toolInput（Write 可能是一整个文件）。长跑 + 几十个后台任务时，这些从不显示的行会
+ * 把渲染器堆顶到几个 GiB（见 upstream #7569 / #7384）。
+ *
+ * 现有的两道闸都管不到它们：软淘汰（MEM-OPT-2）只回收「用户打开过」的会话，
+ * 逐会话裁剪（MEM-OPT-1）在 turn 结束才跑，而后台会话的 turn 可以很长 ——
+ * 峰值期间行数与字符数都不设上限。
+ *
+ * 打开过的会话走既有口径（分页游标、孤岛、翻页补齐都要保护）；从没打开过的会话没有
+ * 分页状态，它的行随时能从库里取回（打开时由 ensureInitialMessages 负责），所以只保留
+ * 最近的一小段。taskUpdates 等状态不动 —— 侧栏的运行中指示依赖它。
+ */
+const UNOPENED_SESSION_MESSAGE_CAP = 10;
+const UNOPENED_SESSION_CHARACTER_BUDGET = 128 * 1024;
+
+/**
+ * 有别的可见界面正在消费这个会话的行（例如群专线面板的 BotGroupProcessNotes
+ * 直接读某个隐藏 group-lane 会话的 messages）。这样的行不能被后台裁剪丢掉：
+ * 丢掉的是用户正在看的界面内容，而不是「打开时能重读」的历史。
+ */
+const _visibleSurfaceSessions = new Set<string>();
+
+/**
+ * 登记「有可见界面正在消费这个会话的行」。返回一个注销函数，组件卸载时调用。
+ */
+function pinVisibleSurfaceSession(sessionId: string): () => void {
+  _visibleSurfaceSessions.add(sessionId);
+  return () => {
+    _visibleSurfaceSessions.delete(sessionId);
+  };
+}
+
+/** 这个窗口从没打开、也没亲手碰过的会话：纯后台，可以只留一小段。 */
+function _isBackgroundOnlySession(sessionId: string): boolean {
+  if (_activeViewSessions.has(sessionId)) return false;
+  if (_viewedSessions.has(sessionId)) return false;
+  if (_visibleSurfaceSessions.has(sessionId)) return false;
+  if (_locallyEngagedSessions.has(sessionId)) return false;
+  return true;
+}
+
+/**
+ * 这个会话的行还能不能从别处取回？取不回的行不能丢。
+ *
+ * - 本地会话：行在本地库里，打开会话时能重读 → 可取回；
+ * - 远端会话：行在远端主机上。设备已断开、或远端视图不能再拉详情时取不回来，
+ *   此时裁掉的行就永远丢了（device-link 路径下远端任务可以在首次打开前就断连）。
+ */
+function isRemoteDeviceOnline(deviceId: string): boolean {
+  if (isRemoteDeviceMarkedDisconnected(deviceId)) return false;
+  return (
+    typeof remoteProjectsStore.getDeviceIds === 'function' &&
+    remoteProjectsStore.getDeviceIds().includes(deviceId)
+  );
+}
+
+function _rowsAreReloadable(
+  sessionId: string,
+  opts?: { allowUnopenedRemote?: boolean },
+): boolean {
+  const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
+  if (!deviceId) return true;
+  if (isRemoteDeviceMarkedDisconnected(deviceId)) return false;
+  const view = getRemoteHistoryView(sessionId);
+  if (view) return view.canReloadDetails();
+  // 未在本窗口打开过的远端会话尚未创建 remoteHistoryView；只有远端设备明确处于
+  // connected 态时，首次打开才可经 ensureInitialMessages 从远端主库拉取完整历史。
+  return opts?.allowUnopenedRemote === true && isRemoteDeviceOnline(deviceId);
+}
+
+function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState): void {
+  if (!_isBackgroundOnlySession(sessionId)) return;
+  // 历史已经取回过的会话走既有口径。
+  if (state.historyLoaded) return;
+  // 本地乐观行还没落库：库里取不回来，不能丢（与软淘汰同一条口径）。
+  if (state.messages.some((message) => message.isPendingPersist === true)) return;
+  // 远端行取不回来（设备断开 / 远端视图不能再拉详情）：不能丢。
+  if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
+  const hasStreamingRows =
+    state.streamingClientId !== null ||
+    state.messages.some((message) => message.isStreaming === true);
+  let characters = 0;
+  let nonStreamingKept = 0;
+  let nonStreamingBudgetFull = false;
+  const kept: ChatMessage[] = [];
+  for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+    const message = state.messages[index];
+    if (!message) continue;
+    // 正在流式生成的行还没落库：文本块落库前库里没有它，后续增量也会去替换那条行，
+    // 必须原样保留；但同会话里更早的已完成/落库行仍须受预算约束，防止长流式 turn
+    // 把几十个后台会话的 tool 行积压成 GiB 级 V8 堆。
+    const isLiveStreamingRow =
+      message.isStreaming === true ||
+      (state.streamingClientId !== null && message.clientId === state.streamingClientId);
+    if (isLiveStreamingRow) {
+      kept.push(message);
+      continue;
+    }
+    if (nonStreamingBudgetFull) {
+      if (!hasStreamingRows) break;
+      continue;
+    }
+    const size = _messageCharacters(message);
+    // 单行就超过预算：这一行正是内存大户（tool 行带完整 toolInput，Write 可能是一整个
+    // 文件），而内容随时能从库里取回 —— 跳过它。
+    if (size > UNOPENED_SESSION_CHARACTER_BUDGET) continue;
+    if (characters + size > UNOPENED_SESSION_CHARACTER_BUDGET) {
+      nonStreamingBudgetFull = true;
+      if (!hasStreamingRows) break;
+      continue;
+    }
+    characters += size;
+    nonStreamingKept += 1;
+    kept.push(message);
+    if (nonStreamingKept >= UNOPENED_SESSION_MESSAGE_CAP) {
+      nonStreamingBudgetFull = true;
+      if (!hasStreamingRows) break;
+    }
+  }
+  if (kept.length >= state.messages.length) return;
+  cancelIdlePlanDiscovery(sessionId);
+  // 与逐会话裁剪（MEM-OPT-1）同一规矩：裁剪等于代际重置，必须 bump epoch
+  // 作废 in-flight 的翻页 / 跳转补齐。
+  bumpMessagesEpoch(sessionId);
+  const retained = kept.reverse();
+  const inputIndex = state.messages.findLastIndex(row => row.role === 'user');
+  const inputId = state.messages[inputIndex]?.clientId;
+  const groupInput = isBotGroupInTaskClientId(inputId);
+  const retainedRows = groupInput ? new Set(retained) : undefined;
+  const omittedOutput = retainedRows && state.messages.slice(inputIndex + 1).some(row =>
+    row.role !== 'thinking' && !retainedRows.has(row));
+  setState(
+    sessionId,
+    (s) => (s === state ? {
+      ...s,
+      messages: retained,
+      incompleteGroupInput: omittedOutput ? inputId : s.incompleteGroupInput,
+      hasMoreMessages: true,
+      oldestMessageId: null,
+      isLoadingMore: false,
+      historyWindowIslands: EMPTY_WINDOW_ISLANDS,
+    } : s),
+    // 后台会话的行每来一条就裁一次：通知必须跟着批走，否则退化成逐行 React fan-out
+    // （这正是 #7384 事故现场要防的东西）。
+    { deferNotification: true },
+  );
 }
 
 function _isSoftEvictionCandidate(sessionId: string, state: SessionChatState): boolean {
@@ -4361,6 +5247,8 @@ function _needsRemoteTaskSelfHeal(sessionId: string, state: SessionChatState, no
 // keep the full input (a whole file for Write) in toolInput, plan_review rows
 // keep the plan in planReviewPlan, and new payload fields must not escape.
 const _messageCharacterEstimates = new WeakMap<ChatMessage, number>();
+// Exact immutable DB echoes only; a subsequent live replacement loses this proof.
+const durableToolRows = new WeakSet<ChatMessage>();
 
 // Walk with an explicit stack and a visited set: tool inputs are arbitrary
 // nested objects, so neither a depth cut-off nor recursion is safe here.
@@ -4388,7 +5276,51 @@ function _messageCharacters(message: ChatMessage): number {
   return size;
 }
 
+function isRetirableHistoryTool(name: string): boolean {
+  // Folding is not proof that other consumers no longer need a tool record.
+  // Only known read/search bodies are reclaimable. Commands, edits and unknown
+  // tools retain both call and result for task lists, review and other consumers.
+  return isHistoryDetailTool(name) && ['Read', 'read', 'Grep', 'grep', 'Glob', 'glob'].includes(name);
+}
+
+function retiredDurableToolPairs(messages: ChatMessage[], eligible: (row: ChatMessage, index: number) => boolean) {
+  const candidates = messages.filter((row, index) => eligible(row, index) && durableToolRows.has(row)
+    && !row.isStreaming && !row.isPendingPersist && !row.parentToolUseId && !row.systemCardType);
+  const calls = new Map(candidates.filter(row => row.role === 'tool_use' && row.toolUseId
+    && isRetirableHistoryTool(row.toolName ?? '')).map(row => [row.toolUseId, row]));
+  const retired = new Set<ChatMessage>();
+  for (const row of candidates) {
+    const call = row.toolUseId && calls.get(row.toolUseId);
+    if (row.role !== 'tool_result' || !call || hasVisibleHistoryResult(row.content)) continue;
+    retired.add(call); retired.add(row);
+  }
+  return retired;
+}
+
 function _softEvictIdleSessions(): void {
+  // 从没在这个窗口打开过的会话：先按 MEM-OPT-3 的口径把消息压到一小段，再走既有
+  // 的超预算软淘汰（它只认用户打开过的会话，没打开过的会话原来根本不在候选里，
+  // 于是这些行只进不出）。
+  for (const [sessionId, state] of [...sessions]) {
+    _capUnopenedSessionMessages(sessionId, state);
+  }
+  for (const [sessionId, state] of sessions) {
+    // Legacy raw-only readers require their contiguous window. A history view
+    // refreshes on return; never-opened sessions will read history on first open.
+    const view = getRemoteHistoryView(sessionId);
+    const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
+    const canRetireUnopenedRemote =
+      deviceId !== undefined && _isBackgroundOnlySession(sessionId) && isRemoteDeviceOnline(deviceId);
+    if (_activeViewSessions.has(sessionId)
+      || (deviceId && isRemoteDeviceMarkedDisconnected(deviceId))
+      || (view
+        ? !view.canReloadDetails()
+        : state.historyLoaded || (Boolean(deviceId) && !canRetireUnopenedRemote))) continue;
+    const retired = retiredDurableToolPairs(state.messages, () => true);
+    if (retired.size) setState(sessionId, current => ({ ...current,
+      messages: current.messages.filter(row => !retired.has(row)),
+    }));
+  }
   const now = Date.now();
   let messageCount = 0;
   let characters = 0;
@@ -4451,7 +5383,13 @@ function _softEvictSession(sessionId: string): void {
 
 function _ensureSoftEvictionTimer(): void {
   if (_softEvictionTimerHandle) return;
-  _softEvictionTimerHandle = setInterval(_softEvictIdleSessions, SOFT_EVICTION_CHECK_INTERVAL_MS);
+  // 30s 维护拍：软淘汰之外顺带跑一次窗口裁剪。trim 原本只有 leaveView 一个触发
+  // 点，持续挂载的 view（Orca worker 面板）和常驻 busy 的会话没有离开时机，窗口
+  // 只增不减 —— 在这里补上；贴底/地板规则见 _trimSessionMessages。
+  _softEvictionTimerHandle = setInterval(() => {
+    _trimMessagesIfNeeded();
+    _softEvictIdleSessions();
+  }, SOFT_EVICTION_CHECK_INTERVAL_MS);
 }
 
 function _stopSoftEvictionTimer(): void {
@@ -4468,7 +5406,7 @@ function getOrCreateState(sessionId: string): SessionChatState {
     sessionIncarnations.set(sessionId, nextSessionIncarnation++);
     sessions.set(sessionId, state);
     _touchSession(sessionId);
-    _evictLruIfNeeded();
+    _evictLruIfNeeded(sessionId);
   } else {
     _touchSession(sessionId);
   }
@@ -4480,7 +5418,8 @@ function setState(
   updater: (prev: SessionChatState) => SessionChatState,
   opts: { deferNotification?: boolean; fromInputProjection?: boolean } = {},
 ): void {
-  const prev = getOrCreateState(sessionId);
+  const existing = sessions.get(sessionId);
+  const prev = existing ?? createInitialState();
   let next = updater(prev);
   if (next === prev) return;
   // Only an input projection can confirm eligibility. Every other transition
@@ -4493,31 +5432,80 @@ function setState(
     next = { ...next, errorCanContinue: false };
   }
   if (prev.error !== next.error) {
+    // Live -> persisted tail remains the same episode; a new terminal error
+    // after retry must be offered again, including when its text is identical.
+    if (next.error) next = { ...next, sharedTaskRecoveryAcknowledged: undefined };
     _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
   }
+  let disposedTailOnHistoryLoad: string | null = null;
   if (_disposedLiveErrorIntents.size > 0) {
     invalidateDisposedLiveErrorIntentOnTransition(sessionId, prev, next);
+    if (!prev.historyLoaded && next.historyLoaded && !next.error) {
+      const intent = _disposedLiveErrorIntents.get(sessionId);
+      if (intent) {
+        const tail = findErrorTailMessage(next.messages, next.disposedErrorPersistId);
+        if (tail && isUndisposedErrorRowFor(tail, intent.text, next.disposedErrorPersistId)) {
+          _disposedLiveErrorIntents.delete(sessionId);
+          disposedTailOnHistoryLoad = tail.clientId;
+          next = {
+            ...next,
+            disposedErrorPersistId: tail.clientId,
+            messages: next.messages.map((m) =>
+              m.clientId === tail.clientId && m.role === 'error' ? { ...m, errorDismissed: true } : m,
+            ),
+          };
+        }
+      }
+    }
   }
   const previousIssueRequestId = prev.pendingIssueConfirm?.requestId;
   if (previousIssueRequestId && next.pendingIssueConfirm?.requestId !== previousIssueRequestId) {
     clearIssueConfirmDraft(sessionId, previousIssueRequestId);
   }
+  if (!existing) {
+    sessionIncarnations.set(sessionId, nextSessionIncarnation++);
+  }
   sessions.set(sessionId, next);
+  if (disposedTailOnHistoryLoad) {
+    void markLiveErrorRowDisposed(sessionId, disposedTailOnHistoryLoad);
+  }
+  _touchSession(sessionId);
+  if (!existing) {
+    _evictLruIfNeeded(sessionId);
+  }
+  if (
+    prev.askUserDraft !== next.askUserDraft ||
+    prev.askUserDrafts !== next.askUserDrafts ||
+    prev.protectedAskUser !== next.protectedAskUser ||
+    prev.parkedProtectedAsks !== next.parkedProtectedAsks
+  ) {
+    syncAskUserDraftAttachmentUrls();
+  }
   // running-status 快照缓存失效(getRunningSnapshot 纯 getter 契约:只有
-  // mutation 才允许让下一次读重算)。必须在 notify 之前置位。
-  markStatusSnapshotDirty();
+  // 全局状态相关字段 mutation 才允许让下一次读重算)。纯文本/思考增量不会改
+  // 变任何全局运行/待处理状态，跳过置脏与 globalListeners 广播，避免每帧唤醒
+  // 侧栏上百个 subscribeAll 订阅者。必须在 notify 之前置位。
+  const globalStatusChanged = !existing || didGlobalStatusFieldsChange(prev, next);
+  if (globalStatusChanged) {
+    markStatusSnapshotDirty();
+  }
   if (opts.deferNotification) {
-    queueDeferredStateNotification(sessionId);
+    queueDeferredStateNotification(sessionId, globalStatusChanged);
     return;
   }
   // 控制事件优先：当前通知已经包含此前同步写入的所有高频状态，撤掉迟到批次。
   pendingDeferredStateNotifications.delete(sessionId);
-  if (!hasDeferredStateWork()) clearDeferredStateNotificationTimer();
+  const hadDeferredGlobalForSession = pendingDeferredGlobalSessions.delete(sessionId);
+  if (!hasDeferredStateWork()) {
+    clearDeferredStateNotificationTimer();
+  }
   emitStateNotifications(sessionId);
-  // F-SB-7: notify global listeners so Sidebar can track all sessions
-  globalListeners.forEach((cb) => {
-    cb();
-  });
+  // F-SB-7: notify global listeners only when global/sidebar-visible status changed.
+  if (globalStatusChanged || hadDeferredGlobalForSession) {
+    globalListeners.forEach((cb) => {
+      cb();
+    });
+  }
 }
 
 /**
@@ -4580,8 +5568,7 @@ function shallowEqualRecord(
 }
 
 const AUTO_RESUME_PENDING_CLIENT_ID = '__auto_resume_pending__';
-/** Codex app-server 自带的 Reconnecting N/M 进行态行。与 Cindy 接管行分开，避免
- * 无关的 input projection 把仍在进行中的原生重连误删。 */
+/** Stable ID for engine retry progress, including older Codex reconnect rows. */
 const CODEX_RECONNECT_PENDING_CLIENT_ID = '__codex_reconnect_pending__';
 
 function removeCodexReconnectPendingCard(messages: ChatMessage[]): ChatMessage[] {
@@ -4668,6 +5655,7 @@ function isCodexUserActionableRetryError(data: unknown): boolean {
  * `isSubstantiveProgressEvent` 对齐。文本仍共用可见文本判据，避免空白 delta 误报恢复。
  */
 function isCodexReconnectRecoveryOutput(event: CCAgentStreamEvent): boolean {
+  if (event.turnScope === 'background') return false;
   if (event.type === 'text') {
     const text = (event.data as { text?: unknown } | null | undefined)?.text;
     return hasUserVisibleText(text);
@@ -4690,9 +5678,7 @@ function isCodexReconnectVisibleThinkingProgress(
   event: CCAgentStreamEvent,
 ): boolean {
   if (
-    event.type !== 'thinking' ||
-    event.turnScope === 'background' ||
-    (event.source !== 'codex' && event.source !== 'pi')
+    event.type !== 'thinking' || event.turnScope === 'background'
   ) {
     return false;
   }
@@ -4734,12 +5720,12 @@ function hasMatchingAutoResumePendingError(messages: ChatMessage[], data: unknow
   );
 }
 
-/** 进行中行是「供应商组正在换电脑」：这次失败先不呈现，不论哪种 Agent(provider-groups.md §6.1)。 */
-function hasProviderGroupSwitchPendingCard(messages: ChatMessage[]): boolean {
+/** The host owns this failure while a computer group or smart route is recovering it. */
+function hasRoutedRecoveryPendingCard(messages: ChatMessage[]): boolean {
   return messages.some(
     (item) =>
       item.clientId === AUTO_RESUME_PENDING_CLIENT_ID &&
-      Boolean(item.systemCardData?.groupSwitchPending),
+      Boolean(item.systemCardData?.groupSwitchPending || readModelRecoveryAction(item.systemCardData?.recoveryAction)),
   );
 }
 
@@ -4748,6 +5734,15 @@ function applyInputProjection(
   opts: { supersedeQueries?: boolean } = {},
 ): void {
   if (!projection.sessionId) return;
+  const snapshot = isRemoteSessionSticky(projection.sessionId) ? projection.queueSnapshot : undefined;
+  const previous = sessions.get(projection.sessionId)?.remoteQueueSnapshot;
+  if (snapshot && previous?.host === snapshot.host && previous.sequence >= snapshot.sequence) return;
+  if (snapshot && previous && previous.host !== snapshot.host && opts.supersedeQueries !== false) {
+    // A buffered push can come from either side of a restart. Only a fresh
+    // read from the pinned device may install a different coordinator lifetime.
+    void requestInputProjection(projection.sessionId, undefined, undefined, snapshot.host).catch(() => undefined);
+    return;
+  }
   const knownClearBoundary = remoteInputClearBoundaryBySession.get(projection.sessionId);
   if (typeof knownClearBoundary === 'number') {
     const hasBoundary = Object.prototype.hasOwnProperty.call(projection, 'clearBoundaryMs');
@@ -4802,6 +5797,14 @@ function applyInputProjection(
   // for optimistic settling/rollback semantics.
   const remoteProjection = isRemoteSessionSticky(projection.sessionId);
   const optimisticRecords = remoteOptimisticSendRecords(projection.sessionId);
+  const withdrawnIds = new Set(remoteProjection ? projection.withdrawnQueueClientIds : undefined);
+  const unsentClientIds = new Set(projection.unsentInputs?.map(({ item }) => item.clientId));
+  for (const clientId of unsentClientIds) {
+    if (optimisticRecords?.has(clientId)) clearRemoteOptimisticSend(projection.sessionId, clientId);
+  }
+  for (const clientId of withdrawnIds) {
+    if (optimisticRecords?.has(clientId)) clearRemoteOptimisticSend(projection.sessionId, clientId);
+  }
   const projectedQueue = projection.pendingQueue as QueuedMessage[];
   const projectedIds = new Set(projectedQueue.map((item) => item.clientId));
   for (const queued of projectedQueue) {
@@ -4811,6 +5814,14 @@ function applyInputProjection(
   if (optimisticRecords) {
     for (const record of optimisticRecords.values()) {
       record.currentlyQueued = projectedIds.has(record.queued.clientId);
+      const id = record.queued.clientId;
+      if (record.accepted && !record.currentlyQueued && snapshot?.dispatchClientId !== undefined
+        && snapshot.dispatchClientId !== id && !projection.steeringQueueClientIds.includes(id)
+        && !snapshot.pendingSteerClientIds?.includes(id)) {
+        record.absentFromHostQueue ??= Symbol();
+      } else {
+        record.absentFromHostQueue = undefined;
+      }
     }
   }
   let settlingClientIds: string[] = [];
@@ -4829,17 +5840,20 @@ function applyInputProjection(
       s.messages.filter((message) => !message.isPendingPersist).map((message) => message.clientId),
     );
     const authoritativeQueue = projectedQueue.filter(
-      (item) => !persistedMessageIds.has(item.clientId),
+      (item) => item.pendingBatchDispatch || !persistedMessageIds.has(item.clientId),
     );
     // 旧 projection 先到时保留仍在 enqueue RPC 在途中的本地 sending 行；
     // 一旦权威队列出现同 clientId，就由权威条目接管并移除本地标记。
     const authoritativeIds = new Set(authoritativeQueue.map((item) => item.clientId));
     const pendingQueue = [...authoritativeQueue];
     if (optimisticRecords) {
+      const head = firstUnacceptedRemoteOptimisticSend(projection.sessionId);
       for (const record of optimisticRecords.values()) {
-        if (record.accepted || authoritativeIds.has(record.queued.clientId)) continue;
-        if (s.messages.some((message) => message.clientId === record.queued.clientId)) continue;
-        pendingQueue.push({ ...record.queued, isPendingEnqueue: true });
+        const clientId = record.queued.clientId;
+        if (record.accepted || authoritativeIds.has(clientId) || persistedMessageIds.has(clientId)) continue;
+        const waiting = record.deliveryMode === 'queue' && head !== record;
+        if (!waiting && !record.localDelivery && s.messages.some((message) => message.clientId === clientId)) continue;
+        pendingQueue.push(remoteQueueEntry(record, waiting));
       }
     }
 
@@ -4847,6 +5861,8 @@ function applyInputProjection(
     const currentQueueIds = new Set(pendingQueue.map((item) => item.clientId));
     externalQueueDeparted = remoteProjection && s.pendingQueue.some(
       (item) => !optimisticRecords?.has(item.clientId)
+        && !withdrawnIds.has(item.clientId)
+        && !unsentClientIds.has(item.clientId)
         && !currentQueueIds.has(item.clientId)
         && !persistedMessageIds.has(item.clientId),
     );
@@ -4886,6 +5902,8 @@ function applyInputProjection(
     locallyDispatchedQueueItems = s.pendingQueue.filter(
       (item) =>
         item.isPendingEnqueue === true &&
+        !withdrawnIds.has(item.clientId) &&
+        !unsentClientIds.has(item.clientId) &&
         !currentQueueIds.has(item.clientId) &&
         !persistedMessageIds.has(item.clientId),
     );
@@ -4896,6 +5914,8 @@ function applyInputProjection(
     const authRetryProjectionError =
       s._authRetryPersistOnProjectionError &&
       projection.error &&
+      // A cold queue snapshot can describe a previous refusal without a new send.
+      !(projection.queuePaused && projection.error === '[REMOTE_COMPAT_MODE_UNSUPPORTED]') &&
       projection.pendingQueue.some(
         (q) => q.clientId === s._authRetryPersistOnProjectionError!.clientId,
       )
@@ -4915,6 +5935,8 @@ function applyInputProjection(
     // 气泡, 回落到队列态。真正被立即派发的那条 clientId 不在 pendingQueue 里, 气泡
     // 保留, 之后 localDb.messages.onCreated 广播按 clientId dedupe 不会重复。
     const queuedIds = new Set(pendingQueue.map((q) => q.clientId));
+    for (const clientId of withdrawnIds) queuedIds.add(clientId);
+    for (const clientId of unsentClientIds) queuedIds.add(clientId);
     const dedupedMessages =
       queuedIds.size > 0 && s.messages.some((m) => m.isPendingPersist && queuedIds.has(m.clientId))
         ? s.messages.filter((m) => !(m.isPendingPersist && queuedIds.has(m.clientId)))
@@ -4940,6 +5962,13 @@ function applyInputProjection(
     // 接管结束(补发已发出 / 放弃 / 用户自己接手)由同一处撤掉。红横幅只留给最终失败,
     // 所以这几秒里 projection.error 是 null,用户看到的就只有这条低调提示。
     const autoResumePending = !!projection.autoResumePending;
+    const nativeRetryTakenOver = !!s.recoverableError
+      && ((readModelRecoveryAction(projection.autoResumePending?.recoveryAction)
+          && (isOverloadErrorMessage(s.recoverableError, undefined, s.errorReason)
+            || parseTerminalRateLimitRetryProgress(s.recoverableError, s.errorReason)))
+        || matchesOverloadRetryError(s.recoverableError, s.errorReason, projection.autoResumePending?.error));
+    const recoverableError = projection.error || projection.credentialSwitchWait || nativeRetryTakenOver
+      ? null : s.recoverableError;
     const hasPendingCard = messagesBeforeAutoResume.some(
       (m) => m.clientId === AUTO_RESUME_PENDING_CLIENT_ID,
     );
@@ -4976,23 +6005,31 @@ function applyInputProjection(
     // 折叠:同一次中断事件里,ephemeral 进行中行与它前面那些已落库的重连行只显示最新
     // 一条(否则第 2 次重连时会看到「未成功」+「重新连接中 2/5」两行并存)。
     const messages = collapseConsecutiveAutoResumeRows(withPendingCard);
-    // main 可能重复投影同一条 error。相对时间（如 "Try again in 1h"）只能在错误首次出现
-    // 时锚定；每次都按新的 Date.now() 重算会让恢复时间持续后移，也会制造无意义的新对象。
-    const usageLimitRecovery = !projection.error
-      ? null
-      : projection.error === s.error
-        ? s.usageLimitRecovery
-        : extractUsageLimitRecoveryHint({ message: projection.error });
     const projectionErrorReason =
       projection.error && typeof projection.errorReason === 'string' && projection.errorReason.length > 0
         ? projection.errorReason
         : null;
+    // main 可能重复投影同一条 error。相对时间（如 "Try again in 1h"）只能在错误首次出现
+    // 时锚定；每次都按新的 Date.now() 重算会让恢复时间持续后移，也会制造无意义的新对象。
+    const usageLimitRecovery = !projection.error
+      ? null
+      : projection.error === s.error && projectionErrorReason === s.errorReason
+        ? s.usageLimitRecovery
+        : extractUsageLimitRecoveryHint({
+            message: projection.error,
+            ...(projectionErrorReason ? { reason: projectionErrorReason } : {}),
+          });
     const projectionToolLoop = parseToolLoopErrorDetails(projection.toolLoop) ?? null;
+    const projectionOutputLimit = parseOutputLimitDetails(projection.outputLimit) ?? null;
     return {
       ...s,
+      remoteQueueSnapshot: snapshot,
       messages,
       pendingQueue,
+      unsentInputs: projection.unsentInputs,
       steeringQueueClientIds: projection.steeringQueueClientIds,
+      // Older hosts omit it: steer stays available, as before.
+      steerUnsupported: projection.steerUnsupported === true,
       queuePaused: projection.queuePaused,
       queueExpanded: projection.queueExpanded,
       queueInteractionLocks: projection.queueInteractionLocks,
@@ -5003,22 +6040,44 @@ function applyInputProjection(
       // projection 覆盖 error(dispatch 失败等,无 reason 语义)→ reason 一并清,
       // 避免 silent-stop 的「继续」按钮挂在一条不相干的错误上。结构化字段同样
       // 只在 error 仍存在时保留，并经过 parser 进行远端边界校验。
-      errorReason: projectionErrorReason,
+      errorReason: recoverableError ? s.errorReason : projectionErrorReason,
+      reconnectHandoff: parseReconnectHandoff(projectionErrorReason, projection.reconnectHandoff),
       toolLoop: projectionToolLoop,
+      outputLimit: projectionOutputLimit,
       // 进入凭证切换等待态时同步清 stale recoverableError:等待中的消息永不 dispatch,
       // 没有 stream/turn-done 事件替它清 —— 残留会让视图的 error(=recoverableError
       // 回落)遮住等待横幅,复现"静默排队"(review P2 2026-07-04)。
-      recoverableError:
-        projection.error || projection.credentialSwitchWait ? null : s.recoverableError,
+      recoverableError,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
-      errorPersistId: projection.error ? s.errorPersistId : null,
+      // Snapshot-only restore does not replay the terminal event that originally
+      // supplied persistId. Prefer the Host identity; an old Host may omit it.
+      // The fallback only belongs to the same error, never a replacement error.
+      errorPersistId: !projection.error
+        ? null
+        : projection.errorPersistId !== undefined
+          ? (typeof projection.errorPersistId === 'string' && projection.errorPersistId.length > 0
+            ? projection.errorPersistId : null)
+          : s.error && liveErrorTextMatchesRow(s.error, projection.error, projectionErrorReason ?? undefined)
+            ? s.errorPersistId : null,
       credentialSwitchWait: projection.credentialSwitchWait ?? null,
       usageLimitWait:
         projection.error && projection.usageLimitWait
           ? s.usageLimitWait?.resumeAt === projection.usageLimitWait.resumeAt
             ? s.usageLimitWait
             : { resumeAt: projection.usageLimitWait.resumeAt }
+          : null,
+      networkRecoveryWait:
+        projection.error && projection.networkRecoveryWait
+          ? s.networkRecoveryWait?.expiresAt === projection.networkRecoveryWait.expiresAt &&
+            s.networkRecoveryWait?.reason === projection.networkRecoveryWait.reason
+            ? s.networkRecoveryWait
+            : {
+                expiresAt: projection.networkRecoveryWait.expiresAt,
+                ...(projection.networkRecoveryWait.reason
+                  ? { reason: projection.networkRecoveryWait.reason }
+                  : {}),
+              }
           : null,
       continuationInFlightClientId: projection.continuationInFlightClientId ?? null,
       continuationTurnClientId: projectedContinuationTurnClientId,
@@ -5079,6 +6138,8 @@ function markSessionHasUserMessage(sessionId: string): void {
 function requestInputProjection(
   sessionId: string,
   pinnedDeviceId?: string,
+  hostRecovery?: { isCurrent: () => boolean },
+  restartHost?: string,
 ): Promise<InputProjectionRequestResult | undefined> {
   if (!sessionId) return Promise.resolve(undefined);
   const origin = pinnedDeviceId ?? getStickySessionDeviceId(sessionId);
@@ -5088,6 +6149,7 @@ function requestInputProjection(
       existing &&
       !existing.settled &&
       existing.deviceId === origin &&
+      (!restartHost || (existing.restartHost === restartHost && existing.epoch === _inputProjectionEpoch.get(sessionId))) &&
       isDataOwnerGenerationCurrent(existing.dataOwner) &&
       (rendererClearGenerationBySession.get(sessionId) ?? 0) === existing.clearGeneration
     ) {
@@ -5107,7 +6169,8 @@ function requestInputProjection(
     promise = api.input.getProjection(sessionId).then(
       (projection) => {
         request.settled = true;
-        const current = isCurrentInputProjectionRequest(sessionId, origin, epoch, dataOwner);
+        const current = isCurrentInputProjectionRequest(sessionId, origin, epoch, dataOwner)
+          && (!hostRecovery || hostRecovery.isCurrent());
         if (origin && current) {
           noteRemoteInputProjectionSuccess(
             sessionId,
@@ -5118,6 +6181,24 @@ function requestInputProjection(
           );
         }
         if (current) {
+          // Only an explicit Host recovery may settle a missed terminal event.
+          // Apply this in the same synchronous commit as the guarded projection:
+          // a newer live projection must win over a slow recovery read.
+          if (hostRecovery && projection.turnInProgress === false) {
+            flushPendingTextDelta(sessionId);
+            setState(sessionId, forceFinalizeOnSessionClosed);
+          } else if (hostRecovery && projection.turnInProgress === true) {
+            setState(sessionId, s => ({
+              ...s, isStreaming: true,
+              agentStatus: {
+                ...s.agentStatus,
+                isRunning: true,
+                // 断连期间新起的一轮：这个窗口从没见过它开始，必须铸一个新时钟。
+                // 沿用上一轮的残留会让这一轮的失败看起来是重复告警，主进程按 id 直接吞掉。
+                ...turnClockForRunning(s.agentStatus),
+              },
+            }));
+          }
           applyInputProjection(projection, { supersedeQueries: false });
         }
         return { projection, current };
@@ -5133,6 +6214,7 @@ function requestInputProjection(
   } catch (error) {
     const rejected = Promise.reject<InputProjectionRequestResult>(error);
     request = {
+      restartHost, epoch,
       deviceId: origin ?? '',
       dataOwner,
       clearGeneration,
@@ -5146,6 +6228,7 @@ function requestInputProjection(
     return rejected;
   }
   request = {
+    restartHost, epoch,
     deviceId: origin ?? '',
     dataOwner,
     clearGeneration,
@@ -5204,6 +6287,7 @@ function replaceMessage(
 }
 
 type HydratePersistedMessageOptions = {
+  explicitDetail?: boolean;
   preserveExistingToolResultContent?: boolean;
   preserveExistingCodexPlanContent?: boolean;
 };
@@ -5224,7 +6308,7 @@ function hydratePersistedMessage(
   // Keeping a cached field here can falsely label a user message as a teammate,
   // even after the host has delivered a source-free row.
   for (const field of [
-    'automationOrigin', 'sourceDevice', 'sourcePlugin', 'sourceGroup',
+    'automationOrigin', 'sourceDevice', 'sourcePlugin', 'sourceGroup', 'dispatchRoute',
     'hookSource', 'sharedAuthorName', 'sharedAuthorMemberId',
   ] as const) {
     if (persisted[field] === undefined) delete hydrated[field];
@@ -5258,6 +6342,10 @@ function hydratePersistedMessage(
     hydrated.askUserStatus = existing.askUserStatus;
     hydrated.askUserReply = existing.askUserReply;
     hydrated.askUserAnswers = existing.askUserAnswers;
+    hydrated.askUserSkippedKeys = existing.askUserSkippedKeys;
+    hydrated.askUserAnsweredBy = existing.askUserAnsweredBy;
+    hydrated.askUserWithdrawalReason = existing.askUserWithdrawalReason;
+    hydrated.askUserImages = existing.askUserImages;
   }
   if (
     existing.role === 'plan_review' &&
@@ -5270,16 +6358,22 @@ function hydratePersistedMessage(
     hydrated.planReviewFilePath = existing.planReviewFilePath;
   }
   const preservedExistingContent = shouldPreserveExistingContent(existing, persisted, options);
-  if (preservedExistingContent) {
-    hydrated.content = existing.content;
-    if (
-      existing.role === 'tool_use' &&
-      persisted.role === 'tool_use' &&
-      persisted.remoteContentTruncated === true
-    ) {
-      hydrated.toolInput = existing.toolInput;
-      hydrated.toolName = existing.toolName;
-      hydrated.toolUseId = existing.toolUseId;
+  if (preservedExistingContent) hydrated.content = existing.content;
+  if (existing.role === 'tool_use' && persisted.role === 'tool_use') {
+    if (persisted.remoteContentTruncated) {
+      const keepCachedHints = preservedExistingContent || !existing.remoteContentTruncated;
+      const presentation = keepCachedHints ? mergeTruncatedToolPresentation(existing, persisted)
+        : mergeTruncatedToolPresentation(persisted, existing);
+      hydrated.acp = presentation.acp;
+      hydrated.mcpToolName = presentation.mcpToolName;
+      if (preservedExistingContent) {
+        hydrated.toolInput = existing.toolInput;
+        hydrated.toolName = existing.toolName;
+        hydrated.toolUseId = existing.toolUseId;
+      }
+    } else {
+      hydrated.acp = persisted.acp;
+      if (persisted.mcpToolName === undefined) delete hydrated.mcpToolName;
     }
   }
   if (
@@ -5290,6 +6384,7 @@ function hydratePersistedMessage(
   }
   if (persisted.remoteRowsTrimmed !== true) delete hydrated.remoteRowsTrimmed;
   delete hydrated.isPendingPersist;
+  if (persisted.payloadCompacted !== true && !preservedExistingContent) delete hydrated.payloadCompacted;
   return shallowEqualChatMessage(existing, hydrated) ? existing : hydrated;
 }
 
@@ -5298,6 +6393,13 @@ function shouldPreserveExistingContent(
   persisted: ChatMessage,
   options: HydratePersistedMessageOptions,
 ): boolean {
+  if (existing.payloadCompacted === true) {
+    // A locally compacted ACP row still owns its location and on-demand full input.
+    return existing.role === 'tool_use' && persisted.role === 'tool_use' &&
+      !!(existing.acp || existing.mcpToolName) && existing.remoteContentTruncated !== true &&
+      persisted.remoteContentTruncated === true &&
+      !(options.explicitDetail && valueReadableSize(persisted.toolInput) > valueReadableSize(existing.toolInput));
+  }
   if (existing.content === null || existing.content === undefined) return false;
   if (existing.role !== persisted.role) return false;
   if (persisted.remoteContentTruncated === true)
@@ -5449,7 +6551,7 @@ function normalizeAgentTaskUpdate(
       ? rawStatus
       : 'running';
   const provider =
-    raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi'
+    raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi' || raw.provider === 'acp'
       ? raw.provider
       : source === 'codex'
         ? 'codex'
@@ -5466,8 +6568,11 @@ function normalizeAgentTaskUpdate(
       }
     : undefined;
   const workflowProgress = normalizeWorkflowProgressEntries(raw.workflowProgress);
+  const lastToolSummary = normalizeSubagentLastToolSummary(raw.lastToolSummary);
+  const recentActivities = normalizeSubagentRecentActivities(raw.recentActivities);
   return {
     provider,
+    ...(provider === 'acp' ? { reportedActivity: reportedSubagentActivity(raw.reportedActivity) } : {}),
     taskId: taskId ?? parentToolUseId!,
     ...(parentToolUseId ? { parentToolUseId } : {}),
     status,
@@ -5481,7 +6586,12 @@ function normalizeAgentTaskUpdate(
     ...(typeof raw.lastToolName === 'string' && raw.lastToolName
       ? { lastToolName: raw.lastToolName }
       : {}),
+    ...(lastToolSummary ? { lastToolSummary } : {}),
+    ...(recentActivities ? { recentActivities } : {}),
     ...(typeof raw.taskType === 'string' && raw.taskType ? { taskType: raw.taskType } : {}),
+    ...(raw.backgroundCommandKind === 'work' || raw.backgroundCommandKind === 'service'
+      ? { backgroundCommandKind: raw.backgroundCommandKind }
+      : {}),
     ...(typeof raw.workflowName === 'string' && raw.workflowName
       ? { workflowName: raw.workflowName }
       : {}),
@@ -5511,6 +6621,12 @@ function mergeAgentTaskUpdate(
   next: AgentTaskUpdate,
 ): AgentTaskUpdate {
   if (!prev) return next;
+  const hasNewToolActivity = next.lastToolName !== undefined || next.recentActivities !== undefined;
+  const lastToolSummary = next.lastToolSummary !== undefined
+    ? next.lastToolSummary
+    : hasNewToolActivity
+      ? undefined
+      : prev.lastToolSummary;
   return {
     ...prev,
     ...next,
@@ -5520,6 +6636,8 @@ function mergeAgentTaskUpdate(
     summary: next.summary ?? prev.summary,
     outputFile: next.outputFile ?? prev.outputFile,
     lastToolName: next.lastToolName ?? prev.lastToolName,
+    lastToolSummary,
+    recentActivities: next.recentActivities ?? prev.recentActivities,
     // CLI 节流帧不带 workflowProgress(undefined = 沿用旧树),必须保留上一帧。
     workflowProgress: next.workflowProgress ?? prev.workflowProgress,
     createdAt: prev.createdAt ?? next.createdAt,
@@ -5720,30 +6838,46 @@ function isLegacyRedactedThinkingPlaceholder(m: Message, text: string): boolean 
 // F1-a: 所有 agent 消息(assistant/tool_use/tool_result/thinking/ask_user/plan_review)
 // 的落库已收口 main(messagePersistBroadcaster),handleStreamEvent 退化为纯 UI reducer、
 // 不再写库 → 不再需要 sessionId 形参(已从签名移除,各调用点同步去掉第三个实参)。
+/** Old execution hosts may still emit retired feature notices. Ignore them at
+ * ingress and in the reducer so a late notice cannot resurrect an idle turn.
+ * Remove once mixed-version hosts no longer send this source. */
+function isRetiredVisionNotice(event: { type: string; source?: unknown; data?: unknown }): boolean {
+  return event.type === 'error' && event.source === 'vision-bridge' &&
+    (event.data as { isTerminal?: unknown } | null)?.isTerminal === false;
+}
+
+function isBackgroundErrorNotice(event: { type: string; turnScope?: string; data?: unknown }): boolean {
+  return event.type === 'error' && event.turnScope === 'background' && !isTerminalErrorData(event.data);
+}
+
 export function handleStreamEvent(
   inputState: SessionChatState,
   event: CCAgentStreamEvent,
 ): SessionChatState {
-  const reconnectAttempt =
-    event.type === 'error'
-      ? parseReconnectAttemptMessage(
-          typeof (event.data as { message?: unknown } | null | undefined)?.message === 'string'
-            ? (event.data as { message: string }).message
-            : '',
-        )
-      : null;
-  const isCodexReconnectProgress =
-    event.type === 'error' &&
-    (event.source === 'codex' || event.source === 'pi') &&
-    !isTerminalErrorData(event.data) &&
-    reconnectAttempt !== null &&
-    !isCodexUserActionableRetryError(event.data);
+  if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return inputState;
+  const errorData = event.type === 'error' ? event.data as Record<string, unknown> | null : null;
+  const retryMessage = typeof errorData?.message === 'string' ? errorData.message : '';
+  const retryReason = typeof errorData?.reason === 'string' ? errorData.reason : undefined;
+  const nativeRetry = readModelRequestRetry(errorData);
+  const legacyReconnect = errorData && !isTerminalErrorData(errorData) ? parseReconnectAttemptMessage(retryMessage) : null;
+  const actionableReconnect = !!legacyReconnect && isCodexUserActionableRetryError(errorData);
+  const reconnectAttempt = legacyReconnect
+    && (nativeRetry || event.source === 'codex' || event.source === 'pi')
+    && !actionableReconnect ? legacyReconnect : null;
+  // Capacity and bounded rate-limit retries have their own localized provider status banner.
+  const status = typeof errorData?.errorStatus === 'number' ? errorData.errorStatus : undefined;
+  const counts = modelRetryCounts(nativeRetry?.attempt, nativeRetry?.maxAttempts);
+  const legacyRateLimit = parseTerminalRateLimitRetryProgress(retryMessage, retryReason);
+  const rateLimitRetry = nativeRetry && (legacyRateLimit || (retryReason === TERMINAL_RATE_LIMIT_RETRY_REASON && counts));
+  const overloadRetry = nativeRetry && isOverloadErrorMessage(retryMessage, status, retryReason);
+  const genericRetry = nativeRetry && !overloadRetry && !rateLimitRetry && !actionableReconnect;
+  const nativeRetryCard = reconnectAttempt ?? (genericRetry ? { recoveryAction: 'retry', ...nativeRetry } : null);
   const hasCodexReconnectRecoveryOutput = isCodexReconnectRecoveryOutput(event);
   const hasCodexReconnectVisibleProgress =
     hasCodexReconnectRecoveryOutput ||
     isCodexReconnectVisibleThinkingProgress(inputState.messages, event);
   const shouldClearCodexReconnectPendingCard =
-    event.type === 'error' ? !isCodexReconnectProgress : hasCodexReconnectVisibleProgress;
+    event.type === 'error' ? !nativeRetryCard : hasCodexReconnectVisibleProgress;
   const stateBeforeReconnectCleanup =
     !hasCodexReconnectRecoveryOutput || inputState.recoverableError == null
       ? inputState
@@ -5789,7 +6923,6 @@ export function handleStreamEvent(
   };
   switch (event.type) {
     case 'text': {
-      dismissVisionBridgeToast(event.sessionId);
       const { text, isFinal, isFullText } = event.data as {
         text: string;
         isFinal: boolean;
@@ -6235,11 +7368,11 @@ export function handleStreamEvent(
     }
 
     case 'tool_use': {
-      dismissVisionBridgeToast(event.sessionId);
-      const { toolUseId, toolName, input } = parseMessageToolUse({
+      const { toolUseId, toolName, input, acp } = parseMessageToolUse({
         role: 'tool_use', content: event.data,
       });
 
+      const { mcpToolName } = (event.data ?? {}) as { mcpToolName?: unknown };
       // F1-a: 在飞 assistant 文本 + tool_use 的落库都已收口 main(messagePersistBroadcaster
       // 在 tool_use 边界先 flushAssistantBlock 再落 tool_use),renderer 这里只做 UI:
       // finalize 在飞气泡 + 用 main 下发的 persistId 建 tool_use 气泡(onCreated 同 id dedup)。
@@ -6248,7 +7381,7 @@ export function handleStreamEvent(
       const clientId = event.persistId ?? crypto.randomUUID();
 
       const existingUpdatableToolIdx =
-        toolName === 'update_plan' || toolName === 'web_search'
+        toolName === 'update_plan' || toolName === 'web_search' || toolName === 'sleep'
           ? finalized.messages.findIndex(
               (m) => m.role === 'tool_use' && m.toolName === toolName && m.toolUseId === toolUseId,
             )
@@ -6259,6 +7392,7 @@ export function handleStreamEvent(
           ...messages[existingUpdatableToolIdx],
           content: formatToolUseSummary(toolName, input),
           toolInput: input,
+          ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
           ...(toolName === 'update_plan'
             ? { planUpdatedAtMs: Date.now(), terminalPlanSnapshot: false }
             : {}),
@@ -6279,7 +7413,10 @@ export function handleStreamEvent(
             content: formatToolUseSummary(toolName, input),
             toolUseId,
             toolName,
+            ...(typeof mcpToolName === 'string' ? { mcpToolName } : {}),
             toolInput: input,
+            acp,
+            ...(assistantMetaFields.replyToClientId ? { replyToClientId: assistantMetaFields.replyToClientId } : {}),
             ...(toolName === 'update_plan' ? { planUpdatedAtMs: Date.now() } : {}),
             isStreaming: false,
             createdAt: new Date().toISOString(),
@@ -6330,9 +7467,6 @@ export function handleStreamEvent(
     }
 
     case 'done': {
-      // turn 终态兜底清理：done 时清掉该 session 的「正在识别图片中」toast，
-      // 即使没有 text/tool_use 也不残留（视觉桥要么已结束要么被放弃）。
-      dismissVisionBridgeToast(event.sessionId);
       // silent-stop:上游空内容消息静默收尾,main 守卫 1.5s 后会自动续跑(或弹耗尽横幅)。
       // 保持 isRunning=true,避免 renderer 的 500ms 完成去抖触发假完成通知。守卫非续跑
       // 决策通过 exhausted terminal error 广播到达 renderer,那时才正确设 isRunning=false。
@@ -6352,7 +7486,7 @@ export function handleStreamEvent(
           agentStatus: {
             ...state.agentStatus,
             isRunning: true,
-            startedAt: state.agentStatus.startedAt ?? Date.now(),
+            ...turnClockForRunning(state.agentStatus),
           },
         };
       }
@@ -6363,6 +7497,7 @@ export function handleStreamEvent(
       // Keep its structured details for the live banner while the terminal
       // error remains visible; a clean done must still clear stale details.
       const preservedToolLoop = finalized.error !== null ? state.toolLoop : null;
+      const preservedOutputLimit = finalized.error !== null ? state.outputLimit : null;
 
       // Side-effect (titleUpdateCallbacks) is fired by the stream handler in
       // `initGlobalListeners`, not from inside this reducer — reducers stay pure.
@@ -6382,12 +7517,13 @@ export function handleStreamEvent(
       // Codex ask_user 同款:code-mode 可能在提问 RPC 未决时就 turn/completed。
       // 卡片必须跨 done 存活,等用户回答后走 detached continuation。
       const keepPlanReviewAcrossDone = state.agentKind === 'codex';
-      const keepAskUserAcrossDone = state.agentKind === 'codex';
+      const keepAskUserAcrossDone = state.agentKind === 'codex' || state.pendingAskUser?.delivery === 'async';
       const cleanedMessages = finalized.messages.map((m) => {
         let next = m;
         if (m.isStreaming) next = { ...next, isStreaming: false };
         if (
           !keepAskUserAcrossDone &&
+          !allPendingQuestions(state).some((q) => q.delivery === 'async' && q.requestId === m.askUserRequestId) &&
           m.role === 'ask_user' &&
           m.askUserStatus === 'pending'
         ) {
@@ -6426,6 +7562,21 @@ export function handleStreamEvent(
             ).messages
           : cleanedMessages;
 
+      // Only a whole, plain-text task result is covered by reading its group copy.
+      const accepted = incomingMeta?.replyToClientId;
+      const answer = doneMessages.at(-1);
+      let groupReply: SessionChatState['lastGroupTaskReply'];
+      if (!terminalCancelled && accepted !== state.incompleteGroupInput && typeof accepted === 'string' && isBotGroupInTaskClientId(accepted)
+        && answer?.role === 'assistant' && answer.replyToClientId === accepted && answer.content
+        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length
+        && !answer.botTaskResults?.length && !answer.botLearning?.length) {
+        const input = doneMessages.findLastIndex(row => row.role === 'user');
+        if (doneMessages[input]?.clientId === accepted
+          && doneMessages.slice(input + 1, -1).every(row => row.role === 'thinking')) {
+          groupReply = { clientId: accepted, content: answer.content, answerId: answer.clientId };
+        }
+      }
+
       // F1-a Option C: tool-result-image 孤儿 flush(turn 末残留 pendingFullText)已收口
       // main(messagePersistBroadcaster.flushOrphanToolResults),落库后经 onCreated append
       // 到 renderer。renderer done 不再自建 orphan、不再持有 toolUseId/pendingFullText 任何
@@ -6434,10 +7585,13 @@ export function handleStreamEvent(
       return {
         ...finalized,
         messages: [...doneMessages],
+        lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
         recoverableError: null,
+        reconnectHandoff: finalized.error ? state.reconnectHandoff : undefined,
         toolLoop: preservedToolLoop,
+        outputLimit: preservedOutputLimit,
         activeTurnRetryText: null,
         errorRetryText: finalized.error ? finalized.errorRetryText : null,
         pendingPermission: null,
@@ -6449,10 +7603,12 @@ export function handleStreamEvent(
         // F-AUQ-DRAFT: pending question gone → in-progress wizard draft is
         // meaningless, drop it so the next question starts clean.
         askUserDraft: keepAskUserAcrossDone ? state.askUserDraft : null,
+        ...(!keepAskUserAcrossDone ? retainAsyncQuestions(state) : {}),
         pendingPlanReview: keepPlanReviewAcrossDone ? state.pendingPlanReview : null,
         pendingIssueConfirm: null,
         pendingRenameSessionsConfirm: null,
         pendingGhostGrantConfirm: null,
+        pendingGhostGrantConfirmQueue: [],
         pendingRemoteDesktopConfirmation: null,
         pendingRemoteDesktopConfirmationQueue: [],
         lastStopWasPrivateReply: (incomingMeta ?? state.lastAgentMeta)?.botPrivateReply === true,
@@ -6460,6 +7616,7 @@ export function handleStreamEvent(
         // The next running transition resets this marker for a new App turn.
         lastStopWasIm: event.turnOrigin ? event.turnOrigin.surface === 'im' : state.lastStopWasIm,
         lastStopWasGroupLane: (incomingMeta ?? state.lastAgentMeta)?.botGroupLane === true,
+        lastStopWasSilentCompletion: (incomingMeta ?? state.lastAgentMeta)?.silentCompletion === true,
         // agent-meta: turn 结束清空，下一 turn 重新累积。
         lastAgentMeta: null,
         queueAbortPending: false,
@@ -6470,6 +7627,7 @@ export function handleStreamEvent(
           ...state.agentStatus,
           isRunning: false,
           startedAt: null,
+          ...stoppedTurnClock(state.agentStatus),
         },
       };
     }
@@ -6479,43 +7637,19 @@ export function handleStreamEvent(
         message: errMsgRaw,
         reason,
         errorStatus,
-        imageCount,
+        reconnectHandoff,
         toolLoop: toolLoopRaw,
+        outputLimit: outputLimitRaw,
       } = event.data as {
         message: string;
         reason?: string;
         errorStatus?: number | null;
-        imageCount?: number;
+        reconnectHandoff?: unknown;
         toolLoop?: unknown;
+        outputLimit?: unknown;
       };
       const toolLoop = parseToolLoopErrorDetails(toolLoopRaw);
-      // 视觉桥用户提示（正在识别 / fallback / 不可用）：toast 展示，完全不改 turn 状态
-      // （不设 recoverableError、不阻断开流），零阻断。用 isVisionBridgeReason 三重校验
-      // （source==='vision-bridge' + isTerminal:false + reason 枚举）——普通 agent / 远程
-      // 转发的同名 reason error 不通过校验，继续走普通 error 处理（不吞真实错误）。
-      if (isVisionBridgeReason(event)) {
-        if (reason === 'vision-bridge-recognizing') {
-          const count = typeof imageCount === 'number' && imageCount > 0 ? imageCount : 1;
-          // 先清旧 id 再存新：连续 recognizing（多图/多 turn）不残留上一张的 loading toast。
-          dismissVisionBridgeToast(event.sessionId);
-          _visionBridgeToastIds.set(
-            event.sessionId,
-            toast.info(i18n.t('chat.visionBridge.analyzing', { count }), { duration: 0 }),
-          );
-          return state;
-        }
-        // fallback / unavailable：识别结束（失败或降级），清掉对应 session 的 loading toast，
-        // 避免「正在识别中」与「已回退」同时挂着。
-        dismissVisionBridgeToast(event.sessionId);
-        if (reason === 'vision-bridge-fallback') {
-          toast.warning(i18n.t('chat.visionBridge.fallback'), { duration: 5000 });
-          return state;
-        }
-        if (reason === 'vision-bridge-unavailable') {
-          toast.warning(i18n.t('chat.visionBridge.unavailable'), { duration: 6000 });
-          return state;
-        }
-      }
+      const outputLimit = parseOutputLimitDetails(outputLimitRaw);
       const safeErrMsgRaw = redactSensitiveText(errMsgRaw);
       const safeErrMsg =
         typeof errorStatus === 'number' &&
@@ -6527,54 +7661,36 @@ export function handleStreamEvent(
           : safeErrMsgRaw;
       const errMsg = liveErrorBannerText(safeErrMsg, reason);
       const isTerminalError = isTerminalErrorData(event.data);
-      // 终态错误 = turn 收口（含失败）：清掉该 session 的「正在识别图片中」toast，
-      // 避免视觉桥未输出就终结时 loading toast 残留（done/abort/terminal error 兜底）。
-      if (isTerminalError) dismissVisionBridgeToast(event.sessionId);
       if (!isTerminalError) {
-        // Codex app-server 的有限重连进度是进行态，不是用户需要处理的错误。
-        // 复用 Cindy 自动接管活动行的视觉通道，固定 clientId 原地更新 N/M；
-        // host 接管成功后 projection 会先撤掉这条原生行并交棒给自己的 pending 行。
-        if (isCodexReconnectProgress) {
-          const hasAutoResumePendingCard = state.messages.some(
-            (message) => message.clientId === AUTO_RESUME_PENDING_CLIENT_ID,
-          );
-          // 终态错误之后跨 channel 到达的迟到 Reconnecting 不能复活运行态。
-          // 正常首个重连事件没有 error/retry token,仍按进行中的 turn 点亮 spinner；
-          // 已有 Cindy 接管卡时则保留当前 running 快照，交给 projection 的权威状态。
-          const terminalized = state.error !== null || state.errorRetryText !== null;
-          if (terminalized && !hasAutoResumePendingCard) {
-            return {
-              ...state,
-              messages: removeCodexReconnectPendingCard(state.messages),
-            };
-          }
+        // The host takes ownership during recovery and at final failure. A late native
+        // retry must not replace either state, even when its diagnostic wording differs.
+        const hostRecovering = state.messages.some(item => item.clientId === AUTO_RESUME_PENDING_CLIENT_ID);
+        const settled = state.turnStoppedByUser || state.error !== null || state.errorRetryText !== null;
+        if ((errorData?.willRetry === true || nativeRetryCard) && (hostRecovering || settled)) return state;
+        if (nativeRetryCard) {
           return {
             ...state,
-            messages: hasAutoResumePendingCard
-              ? state.messages
-              : upsertCodexReconnectPendingCard(state.messages, {
-                  attempt: reconnectAttempt.attempt,
-                  maxAttempts: reconnectAttempt.maxAttempts,
-                }),
+            messages: upsertCodexReconnectPendingCard(state.messages, { ...nativeRetryCard }),
             error: null,
             usageLimitRecovery: null,
             errorReason: null,
+            reconnectHandoff: undefined,
             toolLoop: null,
+            outputLimit: null,
             recoverableError: null,
             errorRetryText: null,
             errorPersistId: null,
-            isStreaming: hasAutoResumePendingCard ? state.isStreaming : true,
+            isStreaming: true,
             agentStatus: {
-              ...(hasAutoResumePendingCard
-                ? state.agentStatus
-                : {
-                    ...state.agentStatus,
-                    isRunning: true,
-                    startedAt: state.agentStatus.startedAt ?? Date.now(),
-                  }),
+              ...state.agentStatus,
+              isRunning: true,
+              ...turnClockForRunning(state.agentStatus),
             },
           };
         }
+        // Keep the specialized banners and their existing error identity matching.
+        const marker = rateLimitRetry && !legacyRateLimit ? 'rate-limit-retry'
+          : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
           ...state,
           error: null,
@@ -6584,15 +7700,17 @@ export function handleStreamEvent(
           // 重试进度, 而重投恰恰只在**非终止**态发生 —— 清掉就等于 UI 侧只能回退
           // 文案匹配。其它非终止 error 仍不带 reason, 行为不变。
           errorReason: reason ?? null,
+          reconnectHandoff: undefined,
           toolLoop: null,
-          recoverableError: errMsg,
+          outputLimit: null,
+          recoverableError: marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg,
           errorRetryText: null,
           errorPersistId: null,
           isStreaming: true,
           agentStatus: {
             ...state.agentStatus,
             isRunning: true,
-            startedAt: state.agentStatus.startedAt ?? Date.now(),
+            ...turnClockForRunning(state.agentStatus),
           },
         };
       }
@@ -6600,7 +7718,7 @@ export function handleStreamEvent(
       const derivedRetryText = deriveErrorRetryText(finalized);
       const suppressAutoResumeBroadcastError =
         ((event.source === 'codex' && !isCodexUserActionableRetryError(event.data)) ||
-          hasProviderGroupSwitchPendingCard(finalized.messages)) &&
+          hasRoutedRecoveryPendingCard(finalized.messages)) &&
         hasMatchingAutoResumePendingError(finalized.messages, event.data);
       // main coordinator 在终止型 error 时**先**同步 emit projection(errorRetryText
       // = projectionRetryText 的权威 retry token,active-turn 恢复恒非空)再 broadcast
@@ -6643,8 +7761,11 @@ export function handleStreamEvent(
             : extractUsageLimitRecoveryHint(event.data),
         errorReason:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (reason ?? null),
+        reconnectHandoff: suppressAutoResumeBroadcastError ? undefined : parseReconnectHandoff(reason, reconnectHandoff),
         toolLoop:
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (toolLoop ?? null),
+        outputLimit:
+          isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (outputLimit ?? null),
         recoverableError: null,
         errorRetryText: derivedRetryText ?? preservedRetryText,
         // persistId 只绑定即将落库的 error 行,不是重试依据。新事件带来非空 id
@@ -6664,15 +7785,12 @@ export function handleStreamEvent(
         // the 'done' path to consume — reset it explicitly on error so the
         // accumulated delta text doesn't linger in memory.
         pendingPermission: null,
-        pendingAskUser: null,
-        // F-AUQ-MIN-5: same reset as the 'done' path.
-        askUserViewerState: 'expanded',
-        // F-AUQ-DRAFT: same reset as the 'done' path.
-        askUserDraft: null,
+        ...retainAsyncQuestions(state),
         pendingPlanReview: null,
         pendingIssueConfirm: null,
         pendingRenameSessionsConfirm: null,
         pendingGhostGrantConfirm: null,
+        pendingGhostGrantConfirmQueue: [],
         pendingRemoteDesktopConfirmation: null,
         pendingRemoteDesktopConfirmationQueue: [],
         // 失败的群专线回合同样由群聊承接,终态 error 也要保留这份归属。
@@ -6685,6 +7803,7 @@ export function handleStreamEvent(
           ...state.agentStatus,
           isRunning: false,
           startedAt: null,
+          ...stoppedTurnClock(state.agentStatus),
         },
       };
     }
@@ -6700,6 +7819,7 @@ export function handleStreamEvent(
         description?: string;
         suggestions?: unknown[];
         autoReviewUnavailable?: boolean;
+        autoReviewQuotaExhausted?: boolean;
         autoReviewReason?: string;
       };
       return {
@@ -6714,6 +7834,7 @@ export function handleStreamEvent(
           sourceDescription: data.sourceDescription,
           suggestions: data.suggestions,
           autoReviewUnavailable: data.autoReviewUnavailable === true,
+          ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
           autoReviewReason: data.autoReviewReason,
           ...(state.pendingPermission?.requestId === data.requestId
             ? {
@@ -6730,7 +7851,7 @@ export function handleStreamEvent(
       // switched permissionMode mid-prompt, permission timed out, or session
       // closed). Drop the matching pending prompt so the input is no longer
       // gated and the UI cannot keep showing a stale interaction.
-      const data = event.data as { requestId: string; reason?: string; decision?: unknown };
+      const data = event.data as { requestId: string; reason?: string; decision?: unknown; withdrawalReason?: string };
       // reason==='resolved' 且带 decision:交互被某一端答了(本端乐观清 / 对端经此广播收敛)。
       // 据此把被点中的 ask/plan 卡片翻成「已回答」(与答题端、reload 后一致);其它 reason
       // (timeout / mode_changed / session_closed 等真·放弃)resolved 为 null,仍标 expired。
@@ -6738,6 +7859,9 @@ export function handleStreamEvent(
         data.reason === 'resolved' && data.decision && typeof data.decision === 'object'
           ? (data.decision as Record<string, unknown>)
           : null;
+      if (state.pendingAppPermissions?.some(p => p.requestId === data.requestId)) {
+        return { ...state, pendingAppPermissions: state.pendingAppPermissions.filter(p => p.requestId !== data.requestId) };
+      }
       if (state.pendingPermission?.requestId === data.requestId) {
         return { ...state, pendingPermission: null };
       }
@@ -6775,8 +7899,21 @@ export function handleStreamEvent(
         return { ...state, pendingRenameSessionsConfirm: null };
       }
       if (state.pendingGhostGrantConfirm?.requestId === data.requestId) {
-        // ghost 过户确认卡被 main 兜底关闭(超时/会话清理),ephemeral 无落库,直接清。
-        return { ...state, pendingGhostGrantConfirm: null };
+        // ghost 过户确认卡被 main 兜底关闭(超时/会话清理),ephemeral 无落库,按队列推进下一张。
+        const [next = null, ...remaining] = state.pendingGhostGrantConfirmQueue;
+        return {
+          ...state,
+          pendingGhostGrantConfirm: next,
+          pendingGhostGrantConfirmQueue: remaining,
+        };
+      }
+      if (state.pendingGhostGrantConfirmQueue.some((item) => item.requestId === data.requestId)) {
+        return {
+          ...state,
+          pendingGhostGrantConfirmQueue: state.pendingGhostGrantConfirmQueue.filter(
+            (item) => item.requestId !== data.requestId,
+          ),
+        };
       }
       if (state.pendingRemoteDesktopConfirmation?.requestId === data.requestId) {
         const [next = null, ...remaining] = state.pendingRemoteDesktopConfirmationQueue;
@@ -6800,7 +7937,7 @@ export function handleStreamEvent(
         };
       }
       if (
-        state.pendingAskUser?.requestId === data.requestId ||
+        allPendingQuestions(state).some((q) => q.requestId === data.requestId) ||
         state.protectedAskUser?.pending.requestId === data.requestId ||
         state.messages.some((m) => m.role === 'ask_user' && m.askUserRequestId === data.requestId)
       ) {
@@ -6808,29 +7945,46 @@ export function handleStreamEvent(
         // 卡片据此渲染 ✓ 选项);无答案关闭只将 pending 标 expired，保留已回答记录。
         // 多窗口输家可能已经乐观写成 answered；仍要用赢家决策覆盖，不能只认 pending。
         const answers = resolved?.answers as Record<string, string> | undefined;
+        const skippedKeys = normalizeAskSkippedKeys(resolved?.skippedKeys);
+        const answeredBy = normalizeAskQuestionResponder(resolved?.answeredBy);
+        const resolvedImages = parseAskUserImages(resolved?.images ?? resolved?.attachments);
         const dismissed = resolved?.dismissed === true;
-        const askUserReply = answers && !dismissed ? formatAskUserReply(answers) : '';
+        const hasSettledAnswerOrSkip = Boolean(
+          answers &&
+          !dismissed &&
+          (Object.keys(answers).length > 0 || (skippedKeys?.length ?? 0) > 0 || (resolvedImages?.length ?? 0) > 0),
+        );
+        const withdrawalReason = data.reason === 'question_withdrawn' ? data.withdrawalReason : undefined;
+        const askUserReply = hasSettledAnswerOrSkip && answers ? formatAskUserReply(answers) : '';
+        const releasesProtectedAsk = data.reason === 'resolved' && !dismissed &&
+          state.protectedAskUser?.pending.requestId === data.requestId;
         return {
           ...state,
-          protectedAskUser: data.reason === 'resolved' && !dismissed && state.protectedAskUser?.pending.requestId === data.requestId
-            ? undefined : state.protectedAskUser,
+          protectedAskUser: releasesProtectedAsk ? undefined : state.protectedAskUser,
           pendingAskUser:
             state.pendingAskUser?.requestId === data.requestId ? null : state.pendingAskUser,
           askUserViewerState:
-            state.pendingAskUser?.requestId === data.requestId ? 'expanded' : state.askUserViewerState,
+            state.pendingAskUser?.requestId === data.requestId || releasesProtectedAsk ? 'expanded' : state.askUserViewerState,
           askUserDraft:
             state.pendingAskUser?.requestId === data.requestId ? null : state.askUserDraft,
+          ...removePendingQuestion(state, data.requestId, data.reason === 'resolved' || data.reason === 'superseded' || data.reason === 'session_closed', withdrawalReason),
+          ...(withdrawalReason && state.protectedAskUser?.pending.requestId === data.requestId ? {
+            protectedAskUser: { ...state.protectedAskUser, pending: { ...state.protectedAskUser.pending, withdrawalReason } },
+          } : {}),
           messages: state.messages.map((m) =>
             m.role === 'ask_user' && m.askUserRequestId === data.requestId
-              ? answers && !dismissed
+              ? hasSettledAnswerOrSkip && answers
                 ? {
                     ...m,
                     askUserStatus: 'answered' as const,
                     askUserReply,
                     askUserAnswers: answers,
+                    ...(skippedKeys?.length ? { askUserSkippedKeys: skippedKeys } : { askUserSkippedKeys: undefined }),
+                    ...(answeredBy ? { askUserAnsweredBy: answeredBy } : {}),
+                    ...(resolvedImages ? { askUserImages: resolvedImages } : {}),
                   }
                 : m.askUserStatus === 'pending'
-                  ? { ...m, askUserStatus: 'expired' as const }
+                  ? { ...m, askUserStatus: 'expired' as const, ...(withdrawalReason ? { askUserWithdrawalReason: withdrawalReason } : {}) }
                   : m
               : m,
           ),
@@ -6879,26 +8033,30 @@ export function handleStreamEvent(
         requestId: string;
         questions: AskUserQuestionItem[];
         delivery?: 'async';
+        isBlocking?: boolean;
       };
       // Codex done reconciles pending interactions with fresh IPC objects. Keep
       // the same question's identity: AskUserQuestionPrompt restores selections
       // when questions changes, which would erase locally typed, unsubmitted text.
       // Compare fields rather than JSON object key order; changed questions must
       // still take the normal initialization path.
-      const previousAsk = state.pendingAskUser;
-      const keepAskProgress = previousAsk?.requestId === data.requestId &&
+      const previousAsk = allPendingQuestions(state).find((q) => q.requestId === data.requestId);
+      const keepAskIdentity = previousAsk?.requestId === data.requestId &&
         previousAsk.questions.length === data.questions.length &&
         previousAsk.questions.every((question, index) => {
           const next = data.questions[index];
-          return question.question === next.question &&
+          return question.id === next.id && question.question === next.question &&
             question.header === next.header &&
             question.multiSelect === next.multiSelect &&
+            JSON.stringify(question.answerConstraints) === JSON.stringify(next.answerConstraints) &&
             (question.options?.length ?? 0) === (next.options?.length ?? 0) &&
             (question.options ?? []).every((option, optionIndex) =>
               option.label === next.options?.[optionIndex]?.label &&
-              option.description === next.options?.[optionIndex]?.description,
+              option.description === next.options?.[optionIndex]?.description &&
+              option.preview === next.options?.[optionIndex]?.preview,
             );
         });
+      const keepAskProgress = keepAskIdentity;
       // F1-a: ask_user 消息的落库(+ 在飞 assistant flush)已收口 main
       // (messagePersistBroadcaster.onInteractionMessage,在 setInteractionListener 里),
       // renderer 只做 UI:finalize 在飞气泡 + 用 main 下发的 persistId 建 ask_user 气泡
@@ -6946,19 +8104,13 @@ export function handleStreamEvent(
 
       return {
         ...finalized,
-        pendingAskUser: keepAskProgress ? previousAsk : {
+        ...upsertPendingQuestion(state, keepAskProgress ? previousAsk! : {
           requestId: data.requestId,
           questions: data.questions,
           delivery: data.delivery,
+          isBlocking: data.isBlocking,
           persistId: event.persistId,
-        },
-        // F-AUQ-MIN-1: Every new pendingAskUser starts expanded — even if the
-        // previous question in this same session was minimized. Folding never
-        // carries across questions.
-        askUserViewerState: keepAskProgress ? state.askUserViewerState : 'expanded',
-        // Only an unchanged pending request may retain its draft. A new batch
-        // or changed question content starts clean, even with the same requestId.
-        askUserDraft: keepAskProgress ? state.askUserDraft : null,
+        }),
         messages: askMessages,
       };
     }
@@ -7112,6 +8264,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
   const stoppedTasks = stopRunningAgentTasks(state.taskUpdates, 'all');
   // 已经不在跑 + 没有 pending 也没有 streaming → no-op, 不要无谓地新建对象触发订阅
   if (
+    !state.pendingAppPermissions?.length &&
     !state.agentStatus.isRunning &&
     !state.agentStatus.startedAt &&
     !state.streamingClientId &&
@@ -7124,6 +8277,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     !state.pendingIssueConfirm &&
     !state.pendingRenameSessionsConfirm &&
     !state.pendingGhostGrantConfirm &&
+    state.pendingGhostGrantConfirmQueue.length === 0 &&
     !state.pendingRemoteDesktopConfirmation &&
     state.pendingRemoteDesktopConfirmationQueue.length === 0 &&
     !state.messages.some((m) => m.isStreaming) &&
@@ -7168,7 +8322,9 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     streamingText: '',
     isStreaming: false,
     recoverableError: null,
+    reconnectHandoff: undefined,
     toolLoop: null,
+    outputLimit: null,
     activeTurnRetryText: null,
     errorRetryText: null,
     errorPersistId: null,
@@ -7178,7 +8334,10 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     // boundary; user queued input remains available for the next owner.
     pendingQueue: finalized.pendingQueue.filter((item) => item.autoResume !== true),
     pendingPermission: null,
+    pendingAppPermissions: [],
     pendingAskUser: null,
+    pendingAskUserQueue: [],
+    askUserDrafts: {},
     pendingPluginSetup: null,
     pendingPluginSetupQueue: [],
     pluginSetupViewerState: 'expanded',
@@ -7191,6 +8350,7 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
     pendingInputHandoff: null,
     pendingRenameSessionsConfirm: null,
     pendingGhostGrantConfirm: null,
+    pendingGhostGrantConfirmQueue: [],
     pendingRemoteDesktopConfirmation: null,
     pendingRemoteDesktopConfirmationQueue: [],
     queueAbortPending: false,
@@ -7211,8 +8371,47 @@ function forceFinalizeOnSessionClosed(state: SessionChatState): SessionChatState
       ...finalized.agentStatus,
       isRunning: false,
       startedAt: null,
+      ...stoppedTurnClock(finalized.agentStatus),
     },
   };
+}
+
+/**
+ * Start clock for a turn that is only now beginning.
+ * `Date.now()` can land on the previous turn's stamp. Alert ids are built from
+ * this number, so an equal stamp would make the next failure look like one that
+ * was already notified.
+ */
+function freshTurnStartedAt(status: AgentStatus, now = Date.now()): number {
+  return status.lastStartedAt != null && now <= status.lastStartedAt
+    ? status.lastStartedAt + 1
+    : now;
+}
+
+/**
+ * `lastStartedAt` is the start clock of the turn that is current, not of the
+ * turn that happened to run most recently. A turn that is already running keeps
+ * its own clock (a late frame must not mint a second one). A turn that is only
+ * now starting gets a fresh clock: carrying the previous turn's value forward
+ * makes the next failure look like a repeat of the last one, and the desktop
+ * alert ledger then swallows it.
+ */
+function turnClockForRunning(
+  status: AgentStatus,
+  now = Date.now(),
+): { startedAt: number; lastStartedAt: number } {
+  const startedAt = status.startedAt ?? freshTurnStartedAt(status, now);
+  const lastStartedAt = status.startedAt != null
+    ? (status.lastStartedAt ?? status.startedAt)
+    : startedAt;
+  return { startedAt, lastStartedAt };
+}
+
+/** The turn stopped. Keep its start clock so a following alert can still name it. */
+function stoppedTurnClock(
+  status: AgentStatus,
+): { lastStartedAt: number | null | undefined } {
+  return { lastStartedAt: status.startedAt ?? status.lastStartedAt ?? null };
 }
 
 function mergeLiveGenerationStatus(
@@ -7226,7 +8425,7 @@ function mergeLiveGenerationStatus(
   // Speed belongs to the turn that produced it: a new turn drops the old value,
   // frames without the field keep the latest one (including the final average).
   // An unreliable frame without it means the host withdrew the speed (suspend).
-  const tokenSpeed = readTokenSpeedSnapshot(update.tokenSpeed)
+  const tokenSpeed = receiveTokenSpeedSnapshot(update.tokenSpeed, isTurnStart ? undefined : previous.tokenSpeed)
     ?? (isTurnStart || update.generationReliable === false ? undefined : previous.tokenSpeed);
   // Turn start drops leftover metrics from the previous turn, then keeps any
   // live fields carried by this same status. A reconnect-shaped first event
@@ -7322,7 +8521,19 @@ function handleStatusUpdate(
     // product turn running until its unclaimed terminal tail arrives.
     return state;
   }
-  const startedAt = update.isRunning ? (state.agentStatus.startedAt ?? Date.now()) : null;
+  const startedAt = update.isRunning
+    ? (state.agentStatus.startedAt ?? freshTurnStartedAt(state.agentStatus))
+    : null;
+  // A new product turn (not running → running) gets its own start clock. Keeping
+  // the previous turn's clock here made the next failure share that turn's alert
+  // id, so the desktop ledger treated it as a duplicate and dropped it. Once this
+  // turn is running, later frames reuse the clock already stamped on it; when it
+  // stops, the clock stays so a following needs-reply or error can still name it.
+  const lastStartedAt = update.isRunning
+    ? (state.agentStatus.startedAt != null
+      ? (state.agentStatus.lastStartedAt ?? state.agentStatus.startedAt)
+      : startedAt)
+    : (state.agentStatus.startedAt ?? state.agentStatus.lastStartedAt ?? null);
 
   // skipTurnReset: side-channel running 信号 (mivo MJ 按钮等不走 LLM 的后台任务)。
   // 只翻 isRunning + 接收新的 status 文案("Mivo …"), 不当 turn 起止处理 —
@@ -7340,6 +8551,7 @@ function handleStatusUpdate(
         status: update.status || state.agentStatus.status,
         isRunning: update.isRunning,
         startedAt,
+        lastStartedAt,
         sideTaskRunning: update.isRunning,
       },
       isStreaming: update.isRunning
@@ -7350,9 +8562,9 @@ function handleStatusUpdate(
     };
   }
 
-  // Turn-complete updates (Done + !isRunning) carry authoritative values from
-  // getContextUsage() when contextWindow is known. Interrupted compact can end
-  // with a placeholder 0/0 snapshot; do not let that erase the last real value.
+  // Completion and mid-turn compaction carry authoritative context snapshots.
+  // Startup and generation statuses can keep reporting unknown zero until
+  // message_end; only a confirmed snapshot may clear the last known value.
   const isTurnComplete = !update.isRunning && update.status === 'Done';
   // Detect new turn start: isRunning flips from false → true.
   const isTurnStart = update.isRunning && !state.agentStatus.isRunning;
@@ -7366,11 +8578,14 @@ function handleStatusUpdate(
       : state.agentStatus.tokenUsage;
   const hasContextSnapshot =
     typeof update.contextWindow === 'number' &&
+    Number.isFinite(update.contextWindow) &&
     update.contextWindow > 0 &&
     typeof update.contextTokens === 'number' &&
+    Number.isFinite(update.contextTokens) &&
     update.contextTokens >= 0;
   const ct =
-    (isTurnComplete && hasContextSnapshot) || (update.contextTokens && update.contextTokens > 0)
+    ((isTurnComplete || update.contextSnapshotAuthoritative === true) && hasContextSnapshot)
+      || (update.contextTokens && update.contextTokens > 0)
       ? update.contextTokens
       : state.agentStatus.contextTokens;
   const cw =
@@ -7383,15 +8598,17 @@ function handleStatusUpdate(
       ? update.costUsd
       : state.agentStatus.costUsd;
 
-  // Context values are pushed by agentManager after each turn complete via getContextUsage().
+  // Runtime status carries context usage without waiting for the turn to finish.
 
   return {
     ...state,
     // 真实 turn 的起/止都把 side-task 标记复位(它只描述「最近一次 stop」)。
     lastStopWasSideTask: false,
+    lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
     lastStopWasIm: update.isRunning ? false : state.lastStopWasIm,
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
+    lastStopWasSilentCompletion: update.isRunning ? false : state.lastStopWasSilentCompletion,
     // 唤醒桥接:仅在 wake turn 真正启动(isRunning:true)时消费一个计数,或 wake turn
     // 失败时消费——后者表现为 Done + !isRunning 且主 turn 已经结束
     // (state.agentStatus.isRunning 已为 false),此时 isTurnStart 永远不会
@@ -7429,7 +8646,9 @@ function handleStatusUpdate(
       contextWindow: cw,
       contextWindowFromRuntime: hasContextSnapshot || state.agentStatus.contextWindowFromRuntime,
       isRunning: update.isRunning,
+      ...(update.isRunning && update.manualCompact === true ? { manualCompact: true } : {}),
       startedAt,
+      lastStartedAt,
       ...mergeLiveGenerationStatus(isTurnStart, update, state.agentStatus),
     },
     activeTurnRetryText: isTurnComplete ? null : state.activeTurnRetryText,
@@ -7444,7 +8663,9 @@ function handleStatusUpdate(
     error: isTurnStart ? null : state.error,
     usageLimitRecovery: isTurnStart ? null : state.usageLimitRecovery,
     errorReason: isTurnStart ? null : state.errorReason,
+    reconnectHandoff: isTurnStart ? undefined : state.reconnectHandoff,
     toolLoop: isTurnStart ? null : state.toolLoop,
+    outputLimit: isTurnStart ? null : state.outputLimit,
     errorRetryText: isTurnStart || (isTurnComplete && !state.error) ? null : state.errorRetryText,
     errorPersistId: isTurnStart ? null : state.errorPersistId,
     recoverableError: isTurnComplete ? null : state.recoverableError,
@@ -7468,7 +8689,7 @@ let globalListenersInitialized = false;
  */
 const ipcUnsubscribers: Array<() => void> = [];
 
-const TEXT_DELTA_BATCH_INTERVAL_MS = 32;
+const TEXT_DELTA_BATCH_INTERVAL_MS = 16;
 // 多个后台 session 同时流式补文本时，单 tick 限流避免同步 store 提交挤占前台交互。
 const TEXT_DELTA_MAX_SESSIONS_PER_FLUSH_TICK = 8;
 
@@ -7477,7 +8698,7 @@ type MakerEventPayload = {
   event?: {
     type: string;
     data: unknown;
-    source?: 'claude-code' | 'codex' | 'pi' | 'vision-bridge';
+    source?: 'claude-code' | 'codex' | 'pi';
     agentMeta?: Record<string, unknown>;
     turnContinuationId?: number;
     turnScope?: 'turn' | 'background';
@@ -7529,12 +8750,26 @@ type PendingTextDeltaBatch = {
   text: string;
   dataOwner: DataOwnerGeneration;
   ingress: LiveIngressContext;
-  source?: 'claude-code' | 'codex' | 'pi' | 'vision-bridge';
+  source?: 'claude-code' | 'codex' | 'pi';
   persistId?: string;
   agentMeta?: Record<string, unknown>;
 };
 
+type PendingThinkingDeltaBatch = {
+  blockId: string;
+  text: string;
+  dataOwner: DataOwnerGeneration;
+  ingress: LiveIngressContext;
+  source?: 'claude-code' | 'codex' | 'pi';
+  persistId?: string;
+  agentMeta?: Record<string, unknown>;
+  turnContinuationId?: number;
+  turnScope?: 'turn' | 'background';
+  turnOrigin?: CCAgentStreamEvent['turnOrigin'];
+};
+
 const pendingTextDeltaBatches = new Map<string, PendingTextDeltaBatch>();
+const pendingThinkingDeltaBatches = new Map<string, PendingThinkingDeltaBatch>();
 let textDeltaFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 // ── 后台任务对账定时器(活动熄灭触发的 stale running 自愈)────────────────
@@ -7570,8 +8805,33 @@ const backgroundTaskReconcileEpoch = new Map<string, number>();
 const REMOTE_MESSAGE_REPAIR_DELAY_MS = 1_500;
 const remoteMessageRepairTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; noticedAt: number }>();
 
+function cancelRemoteMessageRepair(sessionId: string): void {
+  const pending = remoteMessageRepairTimers.get(sessionId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  remoteMessageRepairTimers.delete(sessionId);
+}
+
+function clearAllRemoteMessageRepairTimers(): void {
+  for (const repair of remoteMessageRepairTimers.values()) clearTimeout(repair.timer);
+  remoteMessageRepairTimers.clear();
+}
+
 function scheduleRemoteMessageRepair(sessionId: string): void {
   if (!sessionId) return;
+  if (!_activeViewSessions.has(sessionId)) {
+    const view = getRemoteHistoryView(sessionId);
+    if (view && !view.isActive()) return;
+    const state = sessions.get(sessionId);
+    if (
+      !view &&
+      _isBackgroundOnlySession(sessionId) &&
+      !state?.historyLoaded &&
+      !_historyFetchInFlight.has(sessionId)
+    ) {
+      return;
+    }
+  }
   const pending = remoteMessageRepairTimers.get(sessionId);
   if (pending) {
     // Debounce stays anchored to the first push, but a later push in the window
@@ -7727,6 +8987,19 @@ function isTextDeltaEvent(event: NonNullable<MakerEventPayload>['event']): boole
   return isRemoteTextDelta(event);
 }
 
+function isThinkingDeltaEvent(event: NonNullable<MakerEventPayload>['event']): boolean {
+  if (!event || event.type !== 'thinking') return false;
+  const data = event.data as { stage?: unknown; blockId?: unknown; text?: unknown } | null;
+  return (
+    !!data &&
+    typeof data === 'object' &&
+    data.stage === 'delta' &&
+    typeof data.blockId === 'string' &&
+    data.blockId.length > 0 &&
+    typeof data.text === 'string'
+  );
+}
+
 function isHighFrequencyStreamEvent(event: NonNullable<MakerEventPayload>['event']): boolean {
   return (
     !!event &&
@@ -7770,16 +9043,33 @@ function clearTextDeltaFlushTimer(): void {
   textDeltaFlushTimer = null;
 }
 
-function discardPendingTextDelta(sessionId: string): void {
-  pendingTextDeltaBatches.delete(sessionId);
-  if (pendingTextDeltaBatches.size === 0) clearTextDeltaFlushTimer();
+function clearTextDeltaFlushTimerIfIdle(): void {
+  if (pendingTextDeltaBatches.size === 0 && pendingThinkingDeltaBatches.size === 0) {
+    clearTextDeltaFlushTimer();
+  }
 }
 
-function flushPendingTextDelta(sessionId: string, deferNotification = false): void {
+function discardPendingTextDeltaOnly(sessionId: string): void {
+  pendingTextDeltaBatches.delete(sessionId);
+  clearTextDeltaFlushTimerIfIdle();
+}
+
+function discardPendingThinkingDeltaOnly(sessionId: string): void {
+  pendingThinkingDeltaBatches.delete(sessionId);
+  clearTextDeltaFlushTimerIfIdle();
+}
+
+function discardPendingTextDelta(sessionId: string): void {
+  pendingTextDeltaBatches.delete(sessionId);
+  pendingThinkingDeltaBatches.delete(sessionId);
+  clearTextDeltaFlushTimerIfIdle();
+}
+
+function flushPendingTextDeltaOnly(sessionId: string, deferNotification = false): void {
   const pending = pendingTextDeltaBatches.get(sessionId);
   if (!pending) return;
   pendingTextDeltaBatches.delete(sessionId);
-  if (pendingTextDeltaBatches.size === 0) clearTextDeltaFlushTimer();
+  clearTextDeltaFlushTimerIfIdle();
 
   if (!isDataOwnerGenerationCurrent(pending.dataOwner) || !isCurrentLiveIngress(pending.ingress)) {
     return;
@@ -7799,15 +9089,56 @@ function flushPendingTextDelta(sessionId: string, deferNotification = false): vo
   );
 }
 
+function flushPendingThinkingDeltaOnly(sessionId: string, deferNotification = false): void {
+  const pending = pendingThinkingDeltaBatches.get(sessionId);
+  if (!pending) return;
+  pendingThinkingDeltaBatches.delete(sessionId);
+  clearTextDeltaFlushTimerIfIdle();
+
+  if (!isDataOwnerGenerationCurrent(pending.dataOwner) || !isCurrentLiveIngress(pending.ingress)) {
+    return;
+  }
+
+  dispatchStreamEventPayload(
+    sessionId,
+    {
+      type: 'thinking',
+      source: pending.source,
+      data: { stage: 'delta', blockId: pending.blockId, text: pending.text },
+      ...(pending.agentMeta ? { agentMeta: pending.agentMeta } : {}),
+      ...(pending.turnContinuationId !== undefined
+        ? { turnContinuationId: pending.turnContinuationId }
+        : {}),
+      ...(pending.turnScope !== undefined ? { turnScope: pending.turnScope } : {}),
+      ...(pending.turnOrigin !== undefined ? { turnOrigin: pending.turnOrigin } : {}),
+    },
+    pending.persistId,
+    undefined,
+    deferNotification,
+  );
+}
+
+function flushPendingTextDelta(sessionId: string, deferNotification = false): void {
+  // 任一时刻每会话至多存在 text 或 thinking 其中一种待刷批次（入队互斥前置 flush）。
+  flushPendingThinkingDeltaOnly(sessionId, deferNotification);
+  flushPendingTextDeltaOnly(sessionId, deferNotification);
+}
+
 function flushAllPendingTextDeltas(): void {
   textDeltaFlushTimer = null;
   let flushedCount = 0;
-  for (const sessionId of [...pendingTextDeltaBatches.keys()]) {
+  const sessionIds = new Set<string>([
+    ...pendingThinkingDeltaBatches.keys(),
+    ...pendingTextDeltaBatches.keys(),
+  ]);
+  for (const sessionId of sessionIds) {
     flushPendingTextDelta(sessionId);
     flushedCount += 1;
     if (flushedCount >= TEXT_DELTA_MAX_SESSIONS_PER_FLUSH_TICK) break;
   }
-  if (pendingTextDeltaBatches.size > 0) scheduleTextDeltaFlush();
+  if (pendingTextDeltaBatches.size > 0 || pendingThinkingDeltaBatches.size > 0) {
+    scheduleTextDeltaFlush();
+  }
 }
 
 function scheduleTextDeltaFlush(): void {
@@ -7828,6 +9159,8 @@ function enqueueTextDeltaPayload(
   ingress: LiveIngressContext = {},
 ): void {
   if (!event) return;
+  // 保序：若前序有尚未落定的 thinking delta，先刷入再累积 text delta。
+  flushPendingThinkingDeltaOnly(sessionId, true);
   const data = event.data as { text?: unknown; phase?: unknown; runtimeRecovery?: boolean };
   const phase = data.runtimeRecovery === true ? 'commentary' : typeof data.phase === 'string' ? data.phase : undefined;
   const text = typeof data.text === 'string' ? data.text : '';
@@ -7838,11 +9171,11 @@ function enqueueTextDeltaPayload(
     (!isDataOwnerGenerationCurrent(existing.dataOwner) ||
       !sameLiveIngressScope(existing.ingress, ingress))
   ) {
-    discardPendingTextDelta(sessionId);
+    discardPendingTextDeltaOnly(sessionId);
     existing = undefined;
   }
   if (existing?.persistId && persistId && existing.persistId !== persistId) {
-    flushPendingTextDelta(sessionId);
+    flushPendingTextDeltaOnly(sessionId);
     existing = undefined;
   }
   if (existing) {
@@ -7859,6 +9192,60 @@ function enqueueTextDeltaPayload(
       source: event.source,
       persistId,
       agentMeta: { ...event.agentMeta, ...(phase ? { assistantPhase: phase } : {}) },
+    });
+  }
+  scheduleTextDeltaFlush();
+}
+
+function enqueueThinkingDeltaPayload(
+  sessionId: string,
+  event: NonNullable<MakerEventPayload>['event'],
+  persistId?: string,
+  ingress: LiveIngressContext = {},
+): void {
+  if (!event) return;
+  // 保序：若前序有尚未落定的 text delta，先刷入再累积 thinking delta。
+  flushPendingTextDeltaOnly(sessionId, true);
+  const data = event.data as { blockId: string; text: string };
+  const dataOwner = getDataOwnerGeneration();
+  let existing = pendingThinkingDeltaBatches.get(sessionId);
+  if (
+    existing &&
+    (!isDataOwnerGenerationCurrent(existing.dataOwner) ||
+      !sameLiveIngressScope(existing.ingress, ingress))
+  ) {
+    discardPendingThinkingDeltaOnly(sessionId);
+    existing = undefined;
+  }
+  if (
+    existing &&
+    (existing.blockId !== data.blockId ||
+      (existing.persistId && persistId && existing.persistId !== persistId) ||
+      existing.turnScope !== event.turnScope ||
+      existing.turnContinuationId !== event.turnContinuationId)
+  ) {
+    flushPendingThinkingDeltaOnly(sessionId);
+    existing = undefined;
+  }
+  if (existing) {
+    existing.text += data.text;
+    if (!existing.persistId && persistId) existing.persistId = persistId;
+    if (event.source) existing.source = event.source;
+    if (event.agentMeta) existing.agentMeta = { ...existing.agentMeta, ...event.agentMeta };
+  } else {
+    pendingThinkingDeltaBatches.set(sessionId, {
+      blockId: data.blockId,
+      text: data.text,
+      dataOwner,
+      ingress,
+      source: event.source,
+      persistId,
+      ...(event.agentMeta ? { agentMeta: { ...event.agentMeta } } : {}),
+      ...(event.turnContinuationId !== undefined
+        ? { turnContinuationId: event.turnContinuationId }
+        : {}),
+      ...(event.turnScope !== undefined ? { turnScope: event.turnScope } : {}),
+      ...(event.turnOrigin !== undefined ? { turnOrigin: event.turnOrigin } : {}),
     });
   }
   scheduleTextDeltaFlush();
@@ -8119,18 +9506,16 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     const payload = raw as MakerEventPayload;
     if (!payload?.sessionId || !payload.event) return;
     const { sessionId, event } = payload;
+    if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return;
     const persistId = payload.persistId;
     const resolvedContent = payload.resolvedContent;
 
-    // 视觉桥提示只信本机 main 直发：远端（device-link 转发）入站的 source:'vision-bridge'
-    // 事件一律丢弃——source 是 main 合成标记不是防伪签名，已配对远端可伪造；不转发远端
-    // 视觉桥提示（它属于发起会话所在设备的本地 UI 反馈）。
-    if (ingress.remoteDeviceId && isVisionBridgeReason(event)) {
-      return;
-    }
-
     if (isTextDeltaEvent(event)) {
       enqueueTextDeltaPayload(sessionId, event, persistId, ingress);
+      return;
+    }
+    if (isThinkingDeltaEvent(event)) {
+      enqueueThinkingDeltaPayload(sessionId, event, persistId, ingress);
       return;
     }
     const deferNotification = isHighFrequencyStreamEvent(event);
@@ -8199,6 +9584,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         { deferNotification: isLiveStatusRefreshFrame },
       );
       scheduleWakeBridgeReconciliation(sessionId);
+      // Status labels are not turn completion: Claude emits Done before a
+      // silent-stop done, Pi after it. Only the stream done/error below settles
+      // remote preparation, using the same rule for every agent source.
       return;
     }
 
@@ -8427,12 +9815,49 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
 
     dispatchStreamEventPayload(sessionId, event, persistId, resolvedContent, deferNotification);
+    if (
+      _isBackgroundOnlySession(sessionId) &&
+      (event.type === 'tool_use' ||
+        event.type === 'tool_result' ||
+        event.type === 'tool_result_full' ||
+        isProductTurnDoneEvent(event))
+    ) {
+      const latestState = sessions.get(sessionId);
+      if (latestState) {
+        _ensureSoftEvictionTimer();
+        _capUnopenedSessionMessages(sessionId, latestState);
+      }
+    }
     if (persistDeferredAfterDispatch) {
       persistTurnErrorDeferredTracked(
         sessionId,
         event.data as Record<string, unknown> | null,
         event.agentMeta ?? null,
       );
+    }
+
+    if ((isProductTurnDoneEvent(event) || event.type === 'error') && event.turnScope !== 'background') {
+      if ((event.data as { silentStop?: boolean } | null)?.silentStop !== true
+        && (event.type !== 'error' || isTerminalErrorData(event.data))) {
+        noteStartingTerminal(sessionId, event.agentMeta?.replyToClientId);
+      }
+      const state = sessions.get(sessionId);
+      const successful = isProductTurnDoneEvent(event) && event.turnOrigin?.kind === 'user'
+        && event.turnOrigin.surface !== 'im' && state
+        && !state.turnStoppedByUser && !state.lastStopWasSideTask
+        && !state.lastStopWasPrivateReply && !state.lastStopWasGroupLane
+        && !state.lastStopWasSilentCompletion
+        && !hasGithubStarBlockingWork();
+      if (isProductTurnDoneEvent(event) && event.agentMeta?.quietArchivePending === true) {
+        markSilentTurnArchivePending(sessionId);
+      } else if (event.type === 'error' && isTerminalErrorData(event.data)) {
+        clearSilentTurnArchivePending(sessionId);
+      }
+      // Main stamps the accepted input before releasing the turn/draining the queue.
+      // Never infer ownership from the last bubble: it may be a newer queued/steered input.
+      const completedClientId = successful && typeof event.agentMeta?.replyToClientId === 'string'
+        ? event.agentMeta.replyToClientId : null;
+      recordGithubStarPromptCompletion(sessionId, completedClientId, dataOwnerAtIngress);
     }
 
     // done / error 副作用 (从老 stream listener 搬过来)
@@ -8457,13 +9882,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       // MEM-OPT-1: trim non-active sessions after turn completes
       queueMicrotask(_trimMessagesIfNeeded);
     }
-    // 视觉桥用户提示事件（source==='vision-bridge' + reason 枚举 + isTerminal:false）：
-    // 已在 dispatchStreamEventPayload 的 case 'error' 分流为 toast，不进 error-banner /
-    // recoverableError 链路（否则会被误渲染成「SDK error surfaced」错误横幅）。三重校验
-    // 保证不吞真实终态错误、不把普通 agent/远程 error 误当视觉桥提示。
-    if (event.type === 'error' && isVisionBridgeReason(event)) {
-      return;
-    }
+
     if (event.type === 'error') {
       const errData = (event.data as { message?: string; sdkError?: string }) ?? {};
       const errMsg = redactSensitiveText(errData.message ?? '');
@@ -8603,7 +10022,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       (ingress.remoteDeviceId || remoteSnapshotDeviceId) &&
       (kind === 'issue_confirm' ||
         kind === 'rename_sessions_confirm' ||
-        kind === 'ghost_grant_confirm')
+        kind === 'ghost_grant_confirm') &&
+      remoteInteractionHandling({ request }) === 'desktop-only'
     ) {
       setState(sessionId, (s) => {
         const confirmation: PendingRemoteDesktopConfirmation = {
@@ -8612,11 +10032,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         };
         const current = s.pendingRemoteDesktopConfirmation;
         if (!current) {
+          const withoutSameGrant = removePendingGhostGrantConfirm(s, request.requestId);
           return {
-            ...s,
-            pendingIssueConfirm: null,
+            ...withoutSameGrant,
+            pendingIssueConfirm: s.pendingIssueConfirm?.requestId === request.requestId ? null : s.pendingIssueConfirm,
             pendingRenameSessionsConfirm: null,
-            pendingGhostGrantConfirm: null,
             pendingRemoteDesktopConfirmation: confirmation,
           };
         }
@@ -8643,18 +10063,33 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
 
     if (request.kind === 'input_handoff') {
-      const parsed = parsePendingInputHandoff(request);
-      if (!parsed) return;
-      setState(sessionId, (s) => {
-        const current = s.pendingInputHandoff;
-        if (current?.requestId === parsed.requestId && parsed.revision < current.revision) return s;
-        return { ...s, pendingInputHandoff: parsed };
-      });
+      applyInputHandoffInteractionRequest(sessionId, request);
       return;
     }
 
     if (request.kind === 'permission') {
       const metadata = request.metadata as Record<string, unknown> | undefined;
+      const app = metadata?.mcpApp as Record<string, unknown> | undefined;
+      if (app && typeof app.clientId === 'string' && typeof app.serverId === 'string' && typeof app.title === 'string') {
+        const permission: PendingAppPermission = {
+          requestId: request.requestId as string, toolName: request.toolName as string,
+          input: (request.input as Record<string, unknown>) ?? {},
+          title: typeof request.title === 'string' ? request.title : undefined,
+          description: typeof request.description === 'string' ? request.description : undefined,
+          autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
+          ...(metadata?.autoReviewUnavailable === true && metadata?.autoReviewUnavailableReason === 'quota_exhausted' ? { autoReviewQuotaExhausted: true } : {}),
+          autoReviewReason: typeof metadata?.autoReviewReason === 'string' ? metadata.autoReviewReason : undefined,
+          suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
+          mcpApp: { clientId: app.clientId, serverId: app.serverId, title: app.title, scope: app.scope === 'session' ? 'session' : 'once' },
+        };
+        setState(sessionId, s => {
+          const previous = s.pendingAppPermissions ?? [];
+          // Snapshot reconciliation must not re-enable a submitted decision.
+          if (previous.some(p => p.requestId === permission.requestId)) return s;
+          return { ...s, pendingAppPermissions: [...previous, permission] };
+        });
+        return;
+      }
       const data: CCAgentPermissionRequestPayload = {
         sessionId,
         requestId: request.requestId,
@@ -8665,6 +10100,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         description: typeof request.description === 'string' ? request.description : undefined,
         suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
         autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
+        ...(metadata?.autoReviewUnavailable === true && metadata?.autoReviewUnavailableReason === 'quota_exhausted' ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: typeof metadata?.autoReviewReason === 'string' && metadata.autoReviewReason.trim()
           ? metadata.autoReviewReason.trim() : undefined,
         sourceDescription: typeof metadata?.imSourceDescription === 'string' ? metadata.imSourceDescription : undefined,
@@ -8676,11 +10112,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
 
     if (request.kind === 'ask_user_question') {
-      const data: CCAgentAskUserQuestionPayload & { delivery?: 'async' } = {
+      const data: CCAgentAskUserQuestionPayload & { delivery?: 'async'; isBlocking?: boolean } = {
         sessionId,
         requestId: request.requestId,
         questions: request.questions as CCAgentAskUserQuestionPayload['questions'],
         ...(request.delivery === 'async' ? { delivery: 'async' as const } : {}),
+        ...(request.isBlocking === false ? { isBlocking: false } : {}),
       };
       setState(sessionId, (s) =>
         handleStreamEvent(s, { sessionId, type: 'ask_user_question', data, persistId }),
@@ -8782,14 +10219,13 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         ...s,
         pendingIssueConfirm: {
           requestId: request.requestId,
+          submitting: s.pendingIssueConfirm?.requestId === request.requestId && s.pendingIssueConfirm.submitting,
           draft,
           env,
           submissionIdentity,
           githubUserIdentity,
           suggestedPublicName,
         },
-        pendingRemoteDesktopConfirmation: null,
-        pendingRemoteDesktopConfirmationQueue: [],
       }));
       return;
     }
@@ -8812,15 +10248,73 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     }
 
     if (request.kind === 'ghost_grant_confirm') {
-      // ephemeral 卡片(同 permission 语义,无 persistId 不落库),直接写 state。
+      // ephemeral 卡片(同 permission 语义,无 persistId 不落库),按首次收到顺序排队,不冲掉并存确认。
       const parsed = parseGhostGrantConfirmRequest(request);
       if (!parsed) return;
-      setState(sessionId, (s) => ({
-        ...s,
-        pendingGhostGrantConfirm: parsed,
-        pendingRemoteDesktopConfirmation: null,
-        pendingRemoteDesktopConfirmationQueue: [],
-      }));
+      setState(sessionId, (s) => {
+        // 如果离线补发曾把同一 requestId 先投影为只读占位，升级为可交互卡时清掉同 ID 占位，保留其它确认。
+        const nextRemoteQueue = s.pendingRemoteDesktopConfirmationQueue.filter(
+          (item) => item.requestId !== parsed.requestId,
+        );
+        const nextRemoteCurrent =
+          s.pendingRemoteDesktopConfirmation?.requestId === parsed.requestId
+            ? (nextRemoteQueue.shift() ?? null)
+            : s.pendingRemoteDesktopConfirmation;
+        const base =
+          nextRemoteCurrent !== s.pendingRemoteDesktopConfirmation ||
+          nextRemoteQueue.length !== s.pendingRemoteDesktopConfirmationQueue.length
+            ? {
+                ...s,
+                pendingRemoteDesktopConfirmation: nextRemoteCurrent,
+                pendingRemoteDesktopConfirmationQueue: nextRemoteQueue,
+              }
+            : s;
+        const mergeGrant = (
+          existing: PendingGhostGrantConfirm,
+          incoming: PendingGhostGrantConfirm,
+        ): PendingGhostGrantConfirm => {
+          const previewByKey = new Map<string, string>();
+          for (const item of existing.items) {
+            if (item.previewDataUrl) {
+              previewByKey.set(`${item.absPath}\0${item.name}\0${item.size}`, item.previewDataUrl);
+            }
+          }
+          return {
+            ...incoming,
+            submitting: existing.submitting,
+            items:
+              previewByKey.size === 0
+                ? incoming.items
+                : incoming.items.map((item) => {
+                    if (item.previewDataUrl) return item;
+                    const preserved = previewByKey.get(`${item.absPath}\0${item.name}\0${item.size}`);
+                    return preserved ? { ...item, previewDataUrl: preserved } : item;
+                  }),
+          };
+        };
+        const current = base.pendingGhostGrantConfirm;
+        if (!current) {
+          return { ...base, pendingGhostGrantConfirm: parsed };
+        }
+        if (current.requestId === parsed.requestId) {
+          return {
+            ...base,
+            pendingGhostGrantConfirm: mergeGrant(current, parsed),
+          };
+        }
+        const queuedIndex = base.pendingGhostGrantConfirmQueue.findIndex(
+          (queued) => queued.requestId === parsed.requestId,
+        );
+        if (queuedIndex >= 0) {
+          const nextQueue = base.pendingGhostGrantConfirmQueue.slice();
+          nextQueue[queuedIndex] = mergeGrant(nextQueue[queuedIndex], parsed);
+          return { ...base, pendingGhostGrantConfirmQueue: nextQueue };
+        }
+        return {
+          ...base,
+          pendingGhostGrantConfirmQueue: [...base.pendingGhostGrantConfirmQueue, parsed],
+        };
+      });
       return;
     }
   };
@@ -8869,6 +10363,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       reason?: string;
       resolvedAs?: 'allow' | 'deny';
       decision?: unknown;
+      withdrawalReason?: string;
     };
     // reason==='resolved' 时 main 会带上决策内容(ask 的 answers / plan 的 behavior+reason);
     // 透传给 permission_dismissed 处理,让被点中的 ask/plan 卡片翻成「已回答」而非 expired。
@@ -8878,6 +10373,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       reason: dismissPayload.reason ?? 'mode_changed_to_bypassPermissions',
       resolvedAs: dismissPayload.resolvedAs ?? 'deny',
       decision: dismissPayload.decision,
+      withdrawalReason: dismissPayload.withdrawalReason,
     };
     const sessionId = payload.sessionId;
     setState(sessionId, (s) =>
@@ -8913,8 +10409,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     if (isBeforeOrAtRendererClearBoundary(sessionId, message.createdAt)) return;
     const [mapped] = mapServerMessages([message]);
     if (!mapped) return;
+    if (mapped.role === 'tool_use' || mapped.role === 'tool_result') durableToolRows.add(mapped);
     traceRemoteSendEcho(mapped.clientId, mapped.role);
+    const ownedQueueInput = mapped.role === 'user' &&
+      remoteOptimisticSendRecords(sessionId)?.get(mapped.clientId)?.deliveryMode === 'queue';
     clearRemoteOptimisticSend(sessionId, mapped.clientId);
+    if (ownedQueueInput) pumpRemoteOptimisticSendsAfterCurrent(sessionId);
     const current = getOrCreateState(sessionId);
     const existing = current.messages.find((candidate) => candidate.clientId === mapped.clientId);
     if (existing?.cacheHydrated || existing?.cacheReceipt) {
@@ -8943,8 +10443,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       mapped.role === 'user' && isAwaitingHistoryView(sessionId, mapped.clientId);
     // Stop 会乐观置 Idle，但真正的 interrupt 可能还在 IPC 队列里；此时旧 turn 继续喷出的
     // live tool + DB echo 仍必须走批通知，否则按钮一按下就退化回事故中的逐行 React fan-out。
+    // 后台会话（这个窗口从没打开过）也走批通知：它的行随后还要过一遍 MEM-OPT-3 的裁剪，
+    // 裁剪本身也是一次状态写入 —— 若这里同步通知，裁剪再排一次延迟通知，
+    // 同一批落库广播就会让侧栏刷新两次（两次都在用户看不见的后台会话上）。
     const deferNotification =
-      current.agentStatus.isRunning || current.isStreaming || isLiveToolEcho;
+      current.agentStatus.isRunning || current.isStreaming || isLiveToolEcho
+      || _isBackgroundOnlySession(sessionId);
     setState(
       sessionId,
       (s) => {
@@ -8965,6 +10469,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           // 仅限 tool 行：thinking 的 persisted createdAt 会回填块开始时间，必须让
           // mergeMessages 重排；assistant 等其它角色也保留原有权威时间线语义。
           const hydrated = hydratePersistedMessage(existing, mapped, hydrateOptions);
+          if (hydrated.content === mapped.content && hydrated.toolInput === mapped.toolInput) durableToolRows.add(hydrated);
           if (hydrated === existing) return s;
           const nextMessages = s.messages.slice();
           nextMessages[existingIdx] = hydrated;
@@ -8978,7 +10483,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         const nextMessages = userAwaitsHistoryView
           ? reserveEchoedLocalUser(sessionId, s, merged, mapped.clientId)
           : merged;
-        const pendingQueue = s.pendingQueue.filter((item) => item.clientId !== mapped.clientId);
+        const pendingQueue = s.pendingQueue.filter(
+          (item) => item.pendingBatchDispatch || item.clientId !== mapped.clientId,
+        );
         if (nextMessages === s.messages && pendingQueue.length === s.pendingQueue.length) return s;
         return {
           ...s,
@@ -8989,6 +10496,14 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       },
       { deferNotification },
     );
+    // 这个窗口从没打开过的会话：只留最近一小段（MEM-OPT-3）。所有窗口都会收到
+    // 每个会话的消息广播，不压住的话几十个后台任务的 tool 行会把渲染器堆顶到几个 GiB。
+    // 放在合并之后：新行本身也要一起过预算（单行超预算的大 tool 行会被丢掉）。
+    const mergedState = sessions.get(sessionId);
+    if (mergedState) {
+      if (_isBackgroundOnlySession(sessionId)) _ensureSoftEvictionTimer();
+      _capUnopenedSessionMessages(sessionId, mergedState);
+    }
   }
 
   // 消息本地删除推送:本机多窗口与 device-link 控制端共用同一 reducer。
@@ -9102,7 +10617,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     const p = raw as {
       sessionId?: string;
       clientId?: string;
-      modelMismatch?: { selected?: unknown; actual?: unknown } | null;
+      modelMismatch?: { selected?: unknown; actual?: unknown; providerName?: unknown } | null;
     } | null;
     if (!p?.sessionId || !p.clientId) return;
     const mm = p.modelMismatch;
@@ -9115,7 +10630,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     )
       return;
     const { sessionId, clientId } = p;
-    const modelMismatch = { selected: mm.selected, actual: mm.actual };
+    const providerName =
+      typeof mm.providerName === 'string' && mm.providerName.trim()
+        ? mm.providerName.trim()
+        : undefined;
+    const modelMismatch = {
+      selected: mm.selected,
+      actual: mm.actual,
+      ...(providerName ? { providerName } : {}),
+    };
     setState(sessionId, (s) => {
       const idx = s.messages.findIndex((m) => m.clientId === clientId);
       if (idx < 0) return s;
@@ -9247,6 +10770,18 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
                 return;
               }
               if (!state.historyLoaded) {
+                // Purely background sessions never opened/prefetched in this window must
+                // not be promoted into full remote history reads (which would also create
+                // an active HistoryViewController that keeps refreshing on every push).
+                if (
+                  !_activeViewSessions.has(sessionId) &&
+                  _isBackgroundOnlySession(sessionId) &&
+                  !_historyFetchInFlight.has(sessionId) &&
+                  !_historyLoadOrigin.has(sessionId)
+                ) {
+                  bumpMessagesEpoch(sessionId);
+                  return;
+                }
                 // A first page captured before the repair must not clear its
                 // meaning. Existing invalidated-load settlement starts one new read.
                 bumpMessagesEpoch(sessionId);
@@ -9304,6 +10839,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             sessionId?: string;
             totalMoney?: unknown;
             totalCostUsd?: number;
+            totalCostUsdIsApproximate?: boolean;
           } | null;
           const totalMoney =
             normalizeRegionalMoney(p?.totalMoney) ??
@@ -9316,6 +10852,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
             remoteProjectsStore.applyPatch(push.deviceId, p.sessionId, {
               totalMoney,
               ...(typeof p.totalCostUsd === 'number' ? { totalCostUsd: p.totalCostUsd } : {}),
+              ...(p.totalCostUsdIsApproximate !== undefined && { totalCostUsdIsApproximate: p.totalCostUsdIsApproximate }),
             });
           }
           break;
@@ -9347,6 +10884,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           // 被控端会话元数据 / 设置变更 → 就地镜像到远程项目分片(取代乐观覆盖)。
           const p = push.payload as { sessionId?: string; patch?: Record<string, unknown> } | null;
           if (push.deviceId && p?.sessionId && p.patch) {
+            applySessionRebalancePreferencePatch(p.sessionId, p.patch, push.deviceId);
             const terminal = p.patch.status === 'deleted' || p.patch.status === 'archived';
             if (!terminal && isRemoteTerminalSessionTombstoned(p.sessionId, push.deviceId)) {
               if (p.patch.status === 'active') requestRemoteReseed(push.deviceId);
@@ -9370,7 +10908,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
               break;
             }
             // fast 开关读 chat in-memory,分片更新不灌它 → 这里把 fastMode 同步进来(以被控端为准)。
-            mirrorSessionFields(p.sessionId, p.patch);
+            // 仅同步本窗口已有 chat slice 的会话：未打开的远端会话已写入 remoteProjectsStore，
+            // 打开时由 ensureInitialMessages / sessions:get 水合，避免无关列表广播建壳挤爆 LRU。
+            if (sessions.has(p.sessionId)) {
+              mirrorSessionFields(p.sessionId, p.patch);
+            }
             // 会话在被控端被删除 / 归档 → 同步清掉活动镜像,避免孤儿状态点。
             if (terminal) {
               removeRemoteSessionActivityEntry(p.sessionId, push.deviceId);
@@ -9478,8 +11020,17 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       ) {
         return;
       }
-      const status = (raw as { status?: string } | null)?.status;
-      if (status !== 'online') return;
+      const change = raw as { status?: string; dataPathChangedDeviceId?: string } | null;
+      if (change?.status !== 'online' || change.dataPathChangedDeviceId) {
+        for (const records of remoteOptimisticSends.values()) {
+          for (const record of records.values()) {
+            if (!change?.dataPathChangedDeviceId || record.deviceId === change.dataPathChangedDeviceId) {
+              record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
+            }
+          }
+        }
+      }
+      if (change?.status !== 'online') return;
       const remoteOutboxSessionIds = new Set([
         ...remoteOptimisticSends.keys(),
         ...remoteClearFences.keys(),
@@ -9508,6 +11059,13 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       if (!presence?.deviceId) return;
       const wasOnline = remotePresenceOnlineByDevice.get(presence.deviceId);
       remotePresenceOnlineByDevice.set(presence.deviceId, presence.online === true);
+      if (wasOnline !== presence.online) {
+        for (const records of remoteOptimisticSends.values()) {
+          for (const record of records.values()) {
+            if (record.deviceId === presence.deviceId) record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
+          }
+        }
+      }
       if (presence.online !== true) return;
       // Only a real offline -> online edge may indicate that the controlled
       // process restarted and reset its local owner generation. Busy/name/
@@ -9789,17 +11347,22 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       if (!isCurrentLocalLiveIngress(ownerStamp)) return;
       if (isSidebarWindow() || isSecondaryWindow()) return;
       const p = raw as {
+        ghostId?: string;
         name?: string;
         iconDataUrl?: string;
         sessionId?: string;
         url?: string;
+        reuseExisting?: true;
       } | null;
       if (!p || typeof p.name !== 'string') return;
       if (typeof p.sessionId !== 'string' || typeof p.url !== 'string') return;
       // userInitiated:false —— 这是插件在后台干完活自己要求开的页,不是用户点的。
       // 标签照常落地、内容照常加载,但不得把侧边栏子窗口抢到前台打断用户
       // (detached 形态 + Windows 上 focus() 即抢前台)。
-      void openUrlInSidebarBrowser(p.sessionId, p.url, { userInitiated: false }).catch(() => {
+      const pluginPreview = isPluginInstanceKey(p.ghostId) && isDataOwnerPushStampCurrent(ownerStamp)
+        ? { instanceId: p.ghostId, ownerStamp, ...(p.reuseExisting === true ? { reuseExisting: true as const } : {}) }
+        : undefined;
+      void openUrlInSidebarBrowser(p.sessionId, p.url, { userInitiated: false, pluginPreview }).catch(() => {
         /* 标签落地失败(会话桶异常等)不致命,静默 */
       });
       toast.info(i18n.t('chat.ghostPreview.opened'), {
@@ -9812,15 +11375,21 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
 
   // ── 插件任务页开页(taskView 槽):main 已做资格审与落点解析,这里只在该任务的
   // 右侧栏打开 / 聚焦任务页页签。只由主窗口处理；显式 focus 才按用户导航打开。
-  bindIpc(
-    (cb: (data: unknown, ownerStamp?: unknown) => void) =>
-      window.electronAPI.ghosts?.onTaskViewOpen?.(cb),
+  bindOptionalIpc(
+    window.electronAPI.ghosts?.onTaskViewOpen,
+    window.electronAPI.ghosts,
     (raw: unknown, ownerStamp?: unknown) => {
       if (!isCurrentLocalLiveIngress(ownerStamp)) return;
       if (isSidebarWindow() || isSecondaryWindow()) return;
-      const p = raw as { instanceId?: unknown; sessionId?: unknown; focus?: unknown } | null;
+      const p = raw as {
+        instanceId?: unknown; sessionId?: unknown; focus?: unknown;
+        usageActivation?: import('../../shared/pluginUsage').PluginViewUsageActivation;
+      } | null;
       if (!p || typeof p.instanceId !== 'string' || typeof p.sessionId !== 'string') return;
-      void openPluginTaskTab(p.sessionId, p.instanceId, { userInitiated: p.focus === true }).catch(() => {
+      void openPluginTaskTab(p.sessionId, p.instanceId, {
+        userInitiated: p.focus === true,
+        ...(p.usageActivation ? { usageActivation: p.usageActivation } : {}),
+      }).catch(() => {
         /* 标签落地失败(任务桶异常等)不致命,静默 */
       });
     },
@@ -9873,10 +11442,12 @@ function __teardownGlobalListeners(): void {
   _stopSoftEvictionTimer();
   clearTextDeltaFlushTimer();
   pendingTextDeltaBatches.clear();
+  pendingThinkingDeltaBatches.clear();
   for (const timer of backgroundTaskReconcileTimers.values()) clearTimeout(timer);
   backgroundTaskReconcileTimers.clear();
-  for (const repair of remoteMessageRepairTimers.values()) clearTimeout(repair.timer);
-  remoteMessageRepairTimers.clear();
+  clearAllRemoteMessageRepairTimers();
+  remoteHistoryPrefetchedAt.clear();
+  _viewedSessions.clear();
   clearDeferredStateNotificationTimer();
   pendingDeferredStateNotifications.clear();
   _pendingErrorClearOnLeave.clear();
@@ -9935,6 +11506,121 @@ function subscribe(sessionId: string, cb: () => void): () => void {
   };
 }
 
+function subscribeToMessageRemovals(sessionId: string, listener: MessageRemovalListener): () => void {
+  let subscribers = messageRemovalListeners.get(sessionId);
+  if (!subscribers) {
+    subscribers = new Set();
+    messageRemovalListeners.set(sessionId, subscribers);
+  }
+  subscribers.add(listener);
+  return () => {
+    subscribers.delete(listener);
+    if (subscribers.size === 0) messageRemovalListeners.delete(sessionId);
+  };
+}
+
+function notifyMessageRemovals(sessionId: string, clientIds: Iterable<string>): void {
+  for (const listener of messageRemovalListeners.get(sessionId) ?? []) listener(clientIds);
+}
+
+// Only committed rewinds use this path. A cache reload alone is not evidence of removal.
+function notifyRewoundMessages(sessionId: string, clientId: string): void {
+  if (!messageRemovalListeners.has(sessionId)) return;
+  const messages = sessions.get(sessionId)?.messages ?? [];
+  const index = messages.findIndex((message) => message.clientId === clientId);
+  if (index >= 0) {
+    notifyMessageRemovals(sessionId, messages.slice(index).map((message) => message.clientId));
+  }
+}
+
+function allPendingQuestions(state: SessionChatState): PendingAskUser[] {
+  const queue = state.pendingAskUserQueue ?? [];
+  return state.pendingAskUser && !queue.some((q) => q.requestId === state.pendingAskUser!.requestId)
+    ? [state.pendingAskUser, ...queue] : queue;
+}
+
+function questionSelection(state: SessionChatState, queue: PendingAskUser[], selected: PendingAskUser | null): Partial<SessionChatState> {
+  const drafts = { ...state.askUserDrafts };
+  const draft = state.protectedAskUser?.draft ?? state.askUserDraft;
+  if (draft) drafts[draft.requestId] = draft;
+  const unchanged = selected === state.pendingAskUser;
+  // A withdrawn question is no longer in the queue; switching away must not lose its supplement draft.
+  const displaced = !unchanged && state.protectedAskUser &&
+    !queue.some((q) => q.requestId === state.protectedAskUser!.pending.requestId) ? state.protectedAskUser : undefined;
+  const parked = displaced
+    ? [...(state.parkedProtectedAsks ?? []).filter((p) => p.pending.requestId !== displaced.pending.requestId), displaced]
+    : state.parkedProtectedAsks;
+  return {
+    pendingAskUserQueue: queue, pendingAskUser: selected, askUserDrafts: drafts,
+    askUserDraft: unchanged ? state.askUserDraft : selected ? drafts[selected.requestId] ?? null : null,
+    protectedAskUser: unchanged ? state.protectedAskUser : undefined,
+    parkedProtectedAsks: parked,
+    askUserViewerState: unchanged ? state.askUserViewerState : 'expanded',
+  };
+}
+
+/** Bring back the oldest displaced supplement once nothing else needs the answer card. */
+function restoreParkedQuestion(patch: Partial<SessionChatState>): Partial<SessionChatState> {
+  const [next, ...rest] = patch.parkedProtectedAsks ?? [];
+  if (!next || patch.pendingAskUser || patch.protectedAskUser) return patch;
+  return { ...patch, protectedAskUser: next, parkedProtectedAsks: rest, askUserViewerState: 'expanded' };
+}
+
+function upsertPendingQuestion(state: SessionChatState, question: PendingAskUser): Partial<SessionChatState> {
+  const queue = allPendingQuestions(state);
+  const index = queue.findIndex((q) => q.requestId === question.requestId);
+  const next = index < 0 ? [...queue, question] : queue.map((q, i) => i === index ? question : q);
+  // A blocking question takes focus without destroying optional questions/drafts.
+  const selected = question.delivery !== 'async' || !state.pendingAskUser || state.pendingAskUser.requestId === question.requestId
+    ? question : state.pendingAskUser;
+  const patch = questionSelection(state, next, selected);
+  // Older executors can still expire a request mid-edit; keep that local fallback until submitted.
+  if (state.protectedAskUser && question.delivery === 'async' && !queue.some((q) => q.requestId === state.protectedAskUser!.pending.requestId)) {
+    patch.protectedAskUser = state.protectedAskUser;
+    patch.askUserViewerState = state.askUserViewerState;
+  }
+  if (index >= 0 && queue[index] !== question) {
+    delete patch.askUserDrafts![question.requestId];
+    if (selected === question) { patch.askUserDraft = null; patch.protectedAskUser = undefined; }
+  }
+  return patch;
+}
+
+function removePendingQuestion(
+  state: SessionChatState, requestId: string, releaseDraft: boolean, withdrawalReason?: PendingAskUser['withdrawalReason'],
+): Partial<SessionChatState> {
+  const all = allPendingQuestions(state);
+  const queue = all.filter((q) => q.requestId !== requestId);
+  const selected = state.pendingAskUser && state.pendingAskUser.requestId !== requestId ? state.pendingAskUser : queue[0] ?? null;
+  const patch = questionSelection(state, queue, selected);
+  const draft = patch.askUserDrafts![requestId];
+  const removed = all.find((q) => q.requestId === requestId);
+  delete patch.askUserDrafts![requestId];
+  patch.parkedProtectedAsks = (patch.parkedProtectedAsks ?? []).filter((p) => p.pending.requestId !== requestId);
+  if (state.protectedAskUser?.pending.requestId === requestId) patch.protectedAskUser = releaseDraft ? undefined : state.protectedAskUser;
+  else if (!releaseDraft && removed && draft?.started) {
+    // Withdrawn while another question was shown: keep the unsent supplement for later.
+    patch.parkedProtectedAsks = [...patch.parkedProtectedAsks, {
+      pending: withdrawalReason ? { ...removed, withdrawalReason } : removed, draft,
+    }];
+  }
+  return restoreParkedQuestion(patch);
+}
+
+function retainAsyncQuestions(state: SessionChatState): Partial<SessionChatState> {
+  const queue = allPendingQuestions(state).filter((q) => q.delivery === 'async');
+  return questionSelection(state, queue, queue.find((q) => q.requestId === state.pendingAskUser?.requestId) ?? queue[0] ?? null);
+}
+
+function selectAskUserQuestion(sessionId: string, requestId: string): void {
+  setState(sessionId, (state) => {
+    const queue = allPendingQuestions(state);
+    const selected = queue.find((q) => q.requestId === requestId);
+    if (!selected || state.pendingAskUser?.delivery !== 'async' || selected === state.pendingAskUser) return state;
+    return { ...state, ...questionSelection(state, queue, selected) };
+  });
+}
+
 const resumeQuestionPresentations = new WeakMap<PendingAskUser, PendingAskUser>();
 function visibleAskUser(state: SessionChatState): PendingAskUser | null {
   const pending = state.protectedAskUser?.pending;
@@ -9949,6 +11635,7 @@ function visibleAskUser(state: SessionChatState): PendingAskUser | null {
 }
 
 function selectLightState(state: SessionChatState): SessionChatLightState {
+  const queueHead = state.pendingQueue[0];
   return {
     agentSwitchIntent: state.agentSwitchIntent,
     agentStatus: state.agentStatus,
@@ -9956,14 +11643,20 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     error: state.error,
     usageLimitRecovery: state.usageLimitRecovery,
     errorReason: state.errorReason,
+    reconnectHandoff: state.reconnectHandoff,
     toolLoop: state.toolLoop,
+    outputLimit: state.outputLimit,
     recoverableError: state.recoverableError,
     errorRetryText: state.errorRetryText,
+    queueHeadRetry: state.inputRecovery?.kind === 'queue-head'
+      && queueHead?.clientId === state.inputRecovery.clientId
+      && !queueHead.origin && !queueHead.originalSyntheticTrigger && !queueHead.sourcePlugin,
     errorCanContinue: state.errorCanContinue,
     errorPersistId: state.errorPersistId,
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
     usageLimitWait: state.usageLimitWait,
+    networkRecoveryWait: state.networkRecoveryWait,
     continuationInFlightClientId: state.continuationInFlightClientId,
     continuationTurnClientId: state.continuationTurnClientId,
     continuationInFlightProjectionCapability: state.continuationInFlightProjectionCapability,
@@ -9973,15 +11666,16 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     historyWindowHasIsland: state.historyWindowIslands.length > 0,
     isFirstMessage: state.isFirstMessage,
     historyLoaded: state.historyLoaded,
-    pendingPermission: state.protectedAskUser ? null : state.pendingPermission,
+    pendingPermission: state.pendingPermission,
     pendingAskUser: visibleAskUser(state),
+    pendingAskUserQueue: state.pendingAskUserQueue,
     pendingPluginSetup: state.pendingPluginSetup,
     pluginSetupViewerState: state.pluginSetupViewerState,
     pluginSetupCommandInFlight: state.pluginSetupCommandInFlight,
     pluginSetupCommandError: state.pluginSetupCommandError,
     askUserViewerState: state.askUserViewerState,
     askUserDraft: state.protectedAskUser?.draft ?? state.askUserDraft,
-    pendingPlanReview: state.protectedAskUser ? null : state.pendingPlanReview,
+    pendingPlanReview: state.pendingPlanReview,
     pendingIssueConfirm: state.pendingIssueConfirm,
     pendingInputHandoff: state.pendingInputHandoff,
     pendingRenameSessionsConfirm: state.pendingRenameSessionsConfirm,
@@ -9990,8 +11684,13 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     planViewerState: state.planViewerState,
     lastExpandedPlanViewerState: state.lastExpandedPlanViewerState,
     pendingQueue: state.pendingQueue,
+    unsentInputs: state.unsentInputs,
     steeringQueueClientIds: state.steeringQueueClientIds,
+    steerUnsupported: state.steerUnsupported,
     queuePaused: state.queuePaused,
+    queueEditLocks: state.queueEditLocks,
+    queueInteractionLocks: state.queueInteractionLocks,
+    queueAbortPending: state.queueAbortPending,
     queueExpanded: state.queueExpanded,
     fastMode: state.fastMode,
     planModeEnabled: state.planModeEnabled,
@@ -10009,14 +11708,18 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.error === b.error &&
     a.usageLimitRecovery === b.usageLimitRecovery &&
     a.errorReason === b.errorReason &&
+    a.reconnectHandoff === b.reconnectHandoff &&
     a.toolLoop === b.toolLoop &&
+    a.outputLimit === b.outputLimit &&
     a.recoverableError === b.recoverableError &&
     a.errorRetryText === b.errorRetryText &&
+    a.queueHeadRetry === b.queueHeadRetry &&
     a.errorCanContinue === b.errorCanContinue &&
     a.errorPersistId === b.errorPersistId &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
     a.usageLimitWait === b.usageLimitWait &&
+    a.networkRecoveryWait === b.networkRecoveryWait &&
     a.continuationInFlightClientId === b.continuationInFlightClientId &&
     a.continuationTurnClientId === b.continuationTurnClientId &&
     a.continuationInFlightProjectionCapability === b.continuationInFlightProjectionCapability &&
@@ -10043,7 +11746,11 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.lastExpandedPlanViewerState === b.lastExpandedPlanViewerState &&
     a.pendingQueue === b.pendingQueue &&
     a.steeringQueueClientIds === b.steeringQueueClientIds &&
+    a.steerUnsupported === b.steerUnsupported &&
     a.queuePaused === b.queuePaused &&
+    a.queueEditLocks === b.queueEditLocks &&
+    a.queueInteractionLocks === b.queueInteractionLocks &&
+    a.queueAbortPending === b.queueAbortPending &&
     a.queueExpanded === b.queueExpanded &&
     a.fastMode === b.fastMode &&
     a.planModeEnabled === b.planModeEnabled &&
@@ -10088,6 +11795,26 @@ function hasPausedQueue(sessionId: string): boolean {
 }
 
 /**
+ * 会话级「还在等」的事实：队列里还有没派发的输入，且队列或执行未被暂停。
+ *
+ * 与气泡上的「排队中」标签同一份数据（都读这里的 pendingQueue）：会话不能显示
+ * 成空闲，否则「排队中」这条消息会不会被执行只能靠猜(#11299)。侧栏行与底部状态栏
+ * 共用队列判定。
+ *
+ * 与 `hasPausedQueue` 一样是 NON-creating read（sessions.get，不 getOrCreateState），
+ * 侧栏对每个列出的会话都会查一次。
+ */
+function hasQueuedInput(sessionId: string): boolean {
+  const state = sessions.get(sessionId);
+  if (!state) return false;
+  return hasUnpausedQueuedInput({
+    queuedCount: state.pendingQueue.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length,
+    queuePaused: state.queuePaused,
+    queueInteractionLocks: state.queueInteractionLocks,
+  });
+}
+
+/**
  * 输入框推荐提示词在全局 running→stopped 边沿后读取的终态资格快照。
  * 必须是 non-creating read：后台会话可能已被 demote / LRU，不能为了补推荐
  * materialize 空 state 并把 Stop / error 等守卫误读成默认值。
@@ -10116,8 +11843,18 @@ function getPromptRecommendationCompletionStatus(
     hasBackgroundAgentWork: hasBackgroundAgentWork(sessionId, state),
     // 与 useCCAgentChat.isAgentBusy 对齐：暂停队列允许当前完成轮展示推荐，
     // 自动续跑队列则等最终一轮结束后再生成。
-    hasAutoDrainingQueue: state.pendingQueue.length > 0 && !state.queuePaused,
+    hasAutoDrainingQueue: state.pendingQueue.length > 0 && !isQueueEffectivelyPaused(state),
   };
+}
+
+/** Non-creating read: optional invitations yield to all known work and unresolved errors. */
+function hasGithubStarBlockingWork(): boolean {
+  for (const [sessionId, state] of sessions) {
+    if (_isSessionBusy(sessionId, state) || state.error || state.recoverableError
+      || state.pendingQueue.length > 0 || state.steeringQueueClientIds.length > 0 || state.pendingAppPermissions?.length
+      || state.credentialSwitchWait || state._authRetryInFlight || state.queueAbortPending) return true;
+  }
+  return false;
 }
 
 /**
@@ -10149,8 +11886,18 @@ export interface SessionStatusInfo {
   hasPendingPermission: boolean;
   hasPendingPlanReview: boolean;
   hasPendingPluginSetup: boolean;
-  /** 代输入: owner input requested for an on-screen step (survives the turn). */
+  /** A nonterminal input-handoff card exists, including reading/working/finishing phases. */
   hasPendingInputHandoff?: boolean;
+  /** The current handoff step actually needs an owner action and may trigger a reminder. */
+  hasActionableInputHandoff?: boolean;
+  /** Stable identities for pending interactions; changes even when pending booleans stay true. */
+  pendingRequestKeys?: readonly string[];
+  /**
+   * The turn this snapshot belongs to. Started when the agent begins running and
+   * kept after it stops, so a later needs-reply or error can name that turn.
+   * Absent for a pending card that appeared without a running edge in this window.
+   */
+  turnStartedAt?: number | null;
 }
 
 /**
@@ -10203,6 +11950,40 @@ function scheduleStopTransitionClear(): void {
   }, 0);
 }
 
+function pendingRequestKeys(state: SessionChatState): string[] {
+  const keys: string[] = [];
+  if (state.pendingAskUser) keys.push(`ask:${state.pendingAskUser.requestId}`);
+  if (state.pendingPermission) keys.push(`permission:${state.pendingPermission.requestId}`);
+  if (state.pendingPlanReview) keys.push(`plan:${state.pendingPlanReview.requestId}`);
+  const visibleSetup = state.pendingPluginSetup && !state.pendingPluginSetup.terminal
+    ? state.pendingPluginSetup
+    : state.pendingPluginSetupQueue.find((setup) => !setup.terminal);
+  if (visibleSetup) keys.push(`plugin:${visibleSetup.requestId}`);
+  if (isInputHandoffAwaitingOwner(state.pendingInputHandoff)) {
+    const handoff = state.pendingInputHandoff!;
+    keys.push(`handoff:${handoff.requestId}:${handoff.stepNumber}`);
+  }
+  return keys.sort();
+}
+
+function applyInputHandoffInteractionRequest(sessionId: string, raw: unknown): void {
+  const parsed = parsePendingInputHandoff(raw);
+  if (!parsed) return;
+  setState(sessionId, (state) => {
+    const current = state.pendingInputHandoff;
+    if (current?.requestId === parsed.requestId && parsed.revision < current.revision) return state;
+    return { ...state, pendingInputHandoff: parsed };
+  });
+}
+
+function samePendingRequestKeys(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+): boolean {
+  if ((left?.length ?? 0) !== (right?.length ?? 0)) return false;
+  return !right?.some((key, index) => left?.[index] !== key);
+}
+
 function computeRunningSnapshot(): Map<string, SessionStatusInfo> {
   const next = new Map<string, SessionStatusInfo>();
   for (const [id, state] of sessions) {
@@ -10214,6 +11995,12 @@ function computeRunningSnapshot(): Map<string, SessionStatusInfo> {
       state.pendingPluginSetupQueue,
     );
     const hasPendingInputHandoff = isInputHandoffAwaitingOwner(state.pendingInputHandoff);
+    const hasActionableInputHandoff = !!state.pendingInputHandoff &&
+      inputHandoffDialogHasContent(state.pendingInputHandoff, false);
+    const requestKeys = pendingRequestKeys(state);
+    // Keep the turn clock after the agent stops. A needs-reply or error that
+    // follows this turn has to name the same turn, not "whatever is running now".
+    const turnStartedAt = state.agentStatus.startedAt ?? state.agentStatus.lastStartedAt ?? null;
 
     // 后台 subagent 折算:主 turn 已结束但 wake 型后台任务(local_agent /
     // local_workflow)还在跑,或正处于「任务终态 → wake turn 启动」的桥接空窗
@@ -10236,6 +12023,9 @@ function computeRunningSnapshot(): Map<string, SessionStatusInfo> {
         hasPendingPlanReview,
         hasPendingPluginSetup,
         hasPendingInputHandoff,
+        hasActionableInputHandoff,
+        pendingRequestKeys: requestKeys,
+        turnStartedAt,
       });
     } else if (
       hasPendingAskUser ||
@@ -10254,6 +12044,9 @@ function computeRunningSnapshot(): Map<string, SessionStatusInfo> {
         hasPendingPlanReview,
         hasPendingPluginSetup,
         hasPendingInputHandoff,
+        hasActionableInputHandoff,
+        pendingRequestKeys: requestKeys,
+        turnStartedAt,
       });
     }
   }
@@ -10278,6 +12071,10 @@ function computeRunningSnapshot(): Map<string, SessionStatusInfo> {
         state.pendingPluginSetupQueue,
       ),
       hasPendingInputHandoff: isInputHandoffAwaitingOwner(state.pendingInputHandoff),
+      hasActionableInputHandoff: !!state.pendingInputHandoff &&
+        inputHandoffDialogHasContent(state.pendingInputHandoff, false),
+      pendingRequestKeys: pendingRequestKeys(state),
+      turnStartedAt: state.agentStatus.startedAt ?? state.agentStatus.lastStartedAt ?? null,
     });
   }
 
@@ -10316,7 +12113,9 @@ function getRunningSnapshot(): ReadonlyMap<string, SessionStatusInfo> {
         prev.hasPendingPermission !== info.hasPendingPermission ||
         prev.hasPendingPlanReview !== info.hasPendingPlanReview ||
         prev.hasPendingPluginSetup !== info.hasPendingPluginSetup ||
-        !!prev.hasPendingInputHandoff !== !!info.hasPendingInputHandoff
+        !!prev.hasPendingInputHandoff !== !!info.hasPendingInputHandoff ||
+        !!prev.hasActionableInputHandoff !== !!info.hasActionableInputHandoff ||
+        !samePendingRequestKeys(prev.pendingRequestKeys, info.pendingRequestKeys)
       ) {
         same = false;
         break;
@@ -10369,7 +12168,7 @@ function hasSessionRecoveryPendingState(state: SessionChatState): boolean {
       message.clientId === AUTO_RESUME_PENDING_CLIENT_ID ||
       message.clientId === CODEX_RECONNECT_PENDING_CLIENT_ID,
     ) ||
-    (!state.queuePaused && state.pendingQueue.some((item) => item.autoResume === true)) ||
+    (!isQueueEffectivelyPaused(state) && state.pendingQueue.some((item) => item.autoResume === true)) ||
     (state.inputRecovery?.kind === 'active-turn' && state.inputRecovery.item.autoResume === true)
   );
 }
@@ -10380,7 +12179,7 @@ setRemoteTerminalErrorProbe(hasSessionTerminalError);
 
 interface ActiveSessionSnapshot {
   sessionId: string;
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   isTurnRunning: boolean;
 }
 
@@ -10430,7 +12229,10 @@ function isActiveSessionSnapshot(value: unknown): value is ActiveSessionSnapshot
   const item = value as Record<string, unknown>;
   return (
     typeof item.sessionId === 'string' &&
-    (item.agentKind === 'claude-code' || item.agentKind === 'codex' || item.agentKind === 'pi') &&
+    (item.agentKind === 'claude-code' ||
+      item.agentKind === 'codex' ||
+      item.agentKind === 'pi' ||
+      item.agentKind === 'acp') &&
     typeof item.isTurnRunning === 'boolean'
   );
 }
@@ -10523,7 +12325,10 @@ function syncActiveTurnsFromMain(): void {
       const active = items.filter(isActiveSessionSnapshot);
       for (const item of active) {
         setState(item.sessionId, (s) => {
-          const agentKindPatch = s.agentKind === item.agentKind ? null : item.agentKind;
+          // 插件引擎(acp)事件走 Claude Code 通用 reducer，与 mirrorSessionFields 保持一致。
+          const resolvedKind: SessionChatState['agentKind'] =
+            item.agentKind === 'acp' ? 'claude-code' : item.agentKind;
+          const agentKindPatch = s.agentKind === resolvedKind ? null : resolvedKind;
           if (!item.isTurnRunning) {
             return agentKindPatch ? { ...s, agentKind: agentKindPatch } : s;
           }
@@ -10534,7 +12339,9 @@ function syncActiveTurnsFromMain(): void {
             error: null,
             usageLimitRecovery: null,
             errorReason: null,
+            reconnectHandoff: undefined,
             toolLoop: null,
+            outputLimit: null,
             recoverableError: null,
             activeTurnRetryText: null,
             errorRetryText: null,
@@ -10542,7 +12349,10 @@ function syncActiveTurnsFromMain(): void {
               ...s.agentStatus,
               status: s.agentStatus.status || 'Running',
               isRunning: true,
-              startedAt: s.agentStatus.startedAt ?? Date.now(),
+              // Reload recovery of a turn this window never saw start. Stamp a
+              // fresh clock; the previous turn's leftover would make this
+              // recovered turn's failure look like a repeat alert.
+              ...turnClockForRunning(s.agentStatus),
             },
           };
         });
@@ -10626,6 +12436,8 @@ function reconcilePendingInteractions(
       const authoritativeQuestionIds = new Set<string>();
       const authoritativePlanIds = new Set<string>();
       const authoritativeRemoteDesktopConfirmationIds = new Set<string>();
+      const authoritativeIssueConfirmIds = new Set<string>();
+      const authoritativeGhostGrantConfirmIds = new Set<string>();
       const authoritativeInputHandoffIds = new Set<string>();
       for (const item of list) {
         const request = item?.request;
@@ -10655,16 +12467,26 @@ function reconcilePendingInteractions(
           typeof request.requestId === 'string' &&
           request.requestId.length > 0
         ) {
-          authoritativeRemoteDesktopConfirmationIds.add(request.requestId);
+          if (request.kind === 'issue_confirm' && remoteInteractionHandling({ request }) === 'resolvable') {
+            authoritativeIssueConfirmIds.add(request.requestId);
+          } else if (
+            request.kind === 'ghost_grant_confirm' &&
+            remoteInteractionHandling({ request }) === 'resolvable'
+          ) {
+            authoritativeGhostGrantConfirmIds.add(request.requestId);
+          } else {
+            authoritativeRemoteDesktopConfirmationIds.add(request.requestId);
+          }
         }
       }
       if (!isCurrentInteractionReconcile()) return 0;
       setState(sessionId, (state) => {
         // Missing dismissal pushes must not leave old questions blocking the
         // composer. Only a successful, current Host snapshot can retire them.
+        const survivingQuestions = allPendingQuestions(state).filter((q) => authoritativeQuestionIds.has(q.requestId));
         const nextAskUser = state.pendingAskUser &&
           authoritativeQuestionIds.has(state.pendingAskUser.requestId)
-          ? state.pendingAskUser : null;
+          ? state.pendingAskUser : survivingQuestions[0] ?? null;
         const nextPlanReview = state.pendingPlanReview &&
           authoritativePlanIds.has(state.pendingPlanReview.requestId)
           ? state.pendingPlanReview : null;
@@ -10682,6 +12504,8 @@ function reconcilePendingInteractions(
           }
           return message;
         });
+        const appPermissions = state.pendingAppPermissions?.filter(p => authoritativePermissionIds.has(p.requestId));
+        const appPermissionsChanged = appPermissions?.length !== state.pendingAppPermissions?.length;
         const nextPermission = state.pendingPermission &&
           authoritativePermissionIds.has(state.pendingPermission.requestId)
           ? state.pendingPermission : null;
@@ -10711,6 +12535,31 @@ function reconcilePendingInteractions(
           authoritativePluginSetupIds.has(state.pluginSetupCommandInFlight.requestId)
             ? state.pluginSetupCommandInFlight
             : null;
+        const nextIssueConfirm = (stickyDeviceAtStart || interactionOriginAtStart) &&
+          state.pendingIssueConfirm && !authoritativeIssueConfirmIds.has(state.pendingIssueConfirm.requestId)
+          ? null : state.pendingIssueConfirm;
+        const nextGhostGrantConfirm =
+          stickyDeviceAtStart || interactionOriginAtStart
+            ? state.pendingGhostGrantConfirm &&
+              authoritativeGhostGrantConfirmIds.has(state.pendingGhostGrantConfirm.requestId)
+              ? state.pendingGhostGrantConfirm
+              : null
+            : state.pendingGhostGrantConfirm;
+        const nextGhostGrantConfirmQueue =
+          stickyDeviceAtStart || interactionOriginAtStart
+            ? state.pendingGhostGrantConfirmQueue.filter((grant) =>
+                authoritativeGhostGrantConfirmIds.has(grant.requestId),
+              )
+            : state.pendingGhostGrantConfirmQueue;
+        const [promotedGhostGrantConfirm = null, ...remainingGhostGrantConfirms] =
+          nextGhostGrantConfirm
+            ? [nextGhostGrantConfirm, ...nextGhostGrantConfirmQueue]
+            : nextGhostGrantConfirmQueue;
+        const ghostGrantQueueChanged =
+          remainingGhostGrantConfirms.length !== state.pendingGhostGrantConfirmQueue.length ||
+          remainingGhostGrantConfirms.some(
+            (grant, index) => grant !== state.pendingGhostGrantConfirmQueue[index],
+          );
         const nextRemoteDesktopConfirmation =
           stickyDeviceAtStart || interactionOriginAtStart
             ? state.pendingRemoteDesktopConfirmation &&
@@ -10740,12 +12589,17 @@ function reconcilePendingInteractions(
 
         if (
           !currentChanged &&
+          !appPermissionsChanged &&
           !queueChanged &&
           !messagesChanged &&
+          survivingQuestions.length === allPendingQuestions(state).length &&
           nextAskUser === state.pendingAskUser &&
           nextPlanReview === state.pendingPlanReview &&
           nextPermission === state.pendingPermission &&
           nextInputHandoff === state.pendingInputHandoff &&
+          nextIssueConfirm === state.pendingIssueConfirm &&
+          promotedGhostGrantConfirm === state.pendingGhostGrantConfirm &&
+          !ghostGrantQueueChanged &&
           nextCommand === state.pluginSetupCommandInFlight &&
           promotedRemoteDesktopConfirmation === state.pendingRemoteDesktopConfirmation &&
           !remoteQueueChanged
@@ -10756,13 +12610,18 @@ function reconcilePendingInteractions(
           ...state,
           messages: messagesChanged ? messages : state.messages,
           pendingAskUser: nextAskUser,
-          askUserDraft: nextAskUser ? state.askUserDraft : null,
+          pendingAskUserQueue: survivingQuestions,
+          askUserDraft: nextAskUser?.requestId === state.pendingAskUser?.requestId ? state.askUserDraft : (nextAskUser && state.askUserDrafts?.[nextAskUser.requestId]) || null,
           askUserViewerState: nextAskUser ? state.askUserViewerState : 'expanded',
           pendingPlanReview: nextPlanReview,
           planViewerState: nextPlanReview ? state.planViewerState : 'expanded',
           lastExpandedPlanViewerState: nextPlanReview ? state.lastExpandedPlanViewerState : 'expanded',
           pendingPermission: nextPermission,
+          pendingAppPermissions: appPermissions,
           pendingInputHandoff: nextInputHandoff,
+          pendingIssueConfirm: nextIssueConfirm,
+          pendingGhostGrantConfirm: promotedGhostGrantConfirm,
+          pendingGhostGrantConfirmQueue: remainingGhostGrantConfirms,
           pendingPluginSetup: nextCurrent,
           pendingPluginSetupQueue: survivingQueue,
           pluginSetupViewerState: currentChanged ? 'expanded' : state.pluginSetupViewerState,
@@ -10986,6 +12845,14 @@ function applyInputProjectionOperationResponse(
     (_inputProjectionAuthorityEpoch.get(sessionId) ?? 0) !== operation.epoch
   ) {
     return false;
+  }
+  const previous = sessions.get(sessionId)?.remoteQueueSnapshot;
+  if (operation.origin && previous && projection.queueSnapshot) {
+    if (previous.host !== projection.queueSnapshot.host) {
+      void requestInputProjection(sessionId, operation.origin, undefined, projection.queueSnapshot.host).catch(() => undefined);
+      return false;
+    }
+    if (previous.sequence >= projection.queueSnapshot.sequence) return false;
   }
   // 直接操作响应会 supersede 早先的查询；apply 的默认路径负责推进查询 epoch。
   applyInputProjection(projection);
@@ -11251,6 +13118,151 @@ async function reconcileUncertainRemoteSteer(
   return { kind: 'deferred' };
 }
 
+function remoteQueueEntry(record: RemoteOptimisticSendRecord, waiting = false): QueuedMessage {
+  return {
+    ...record.queued,
+    isPendingEnqueue: true,
+    remoteDelivery: record.localDelivery ?? (waiting ? { state: 'waiting' } : undefined),
+  };
+}
+
+function showRemoteQueueDelivery(
+  sessionId: string, record: RemoteOptimisticSendRecord, delivery?: RemoteQueueDelivery,
+): void {
+  record.localDelivery = delivery;
+  const clientId = record.queued.clientId;
+  setState(sessionId, (state) => {
+    const entry = remoteQueueEntry(record);
+    const pendingQueue = state.pendingQueue.some((item) => item.clientId === clientId)
+      ? state.pendingQueue.map((item) => item.clientId === clientId ? entry : item)
+      : [entry, ...state.pendingQueue];
+    return { ...state, pendingQueue,
+      messages: state.messages.filter((message) => message.clientId !== clientId || !message.isPendingPersist) };
+  });
+}
+
+function beginRemoteQueueConfirmation(sessionId: string, record: RemoteOptimisticSendRecord) {
+  const operation = beginInputProjectionOperation(sessionId, record.deviceId);
+  const epoch = record.receiptEpoch;
+  const isCurrent = () => isRemoteOptimisticSendRegistered(sessionId, record)
+    && getStickySessionDeviceId(sessionId) === record.deviceId
+    && (_inputProjectionAuthorityEpoch.get(sessionId) ?? 0) === operation.epoch
+    && (rendererClearGenerationBySession.get(sessionId) ?? 0) === record.clearGeneration
+    && record.receiptEpoch === epoch
+    && !hasPendingRemoteClearFence(sessionId);
+  return { isCurrent };
+}
+
+async function confirmRemoteQueueDelivery(
+  sessionId: string,
+  record: RemoteOptimisticSendRecord,
+  confirmation: ReturnType<typeof beginRemoteQueueConfirmation>,
+  allowDurableRetry = false,
+): Promise<'accepted' | 'missing' | 'retry-safe' | 'unknown'> {
+  const clientId = record.queued.clientId;
+  const { isCurrent } = confirmation;
+  if (!isCurrent()) return 'unknown';
+  const readProjection = () => window.electronAPI.deviceLink.invoke(record.deviceId,
+    'maker:input:get-projection', [sessionId, { deliveryClientIds: [clientId] }]) as Promise<AgentInputProjection>;
+  const validProjection = (projection: AgentInputProjection | undefined): projection is AgentInputProjection => {
+    if (projection?.sessionId !== sessionId || !Array.isArray(projection.pendingQueue)
+        || !isAcceptedRemoteProjectionBoundary(sessionId, projection)) return false;
+    const previous = sessions.get(sessionId)?.remoteQueueSnapshot;
+    const snapshot = projection.queueSnapshot;
+    if (previous && snapshot && (previous.host !== snapshot.host || previous.sequence > snapshot.sequence)) return false;
+    if (record.expectedClearBoundaryMs === undefined) return typeof projection.clearBoundaryMs !== 'number';
+    return projection.clearBoundaryMs === undefined || record.expectedClearBoundaryMs === projection.clearBoundaryMs;
+  };
+  let projection: AgentInputProjection | undefined;
+  if (allowDurableRetry && record.retrySafe) {
+    projection = await readProjection();
+    if (!isCurrent()) return 'unknown';
+  }
+  let persisted: Message | undefined;
+  let exactMiss = false;
+  const matches = (row: Message) => row.role === 'user' && row.sessionId === sessionId && row.clientId === clientId;
+  try {
+    const rows = await aroundMessagesByClientIdForDevice(record.deviceId, sessionId, clientId, { radius: 0 }, true);
+    persisted = rows.find(matches);
+  } catch (error) {
+    const parsed = extractIpcError(error);
+    exactMiss = parsed?.code === 'NOT_FOUND' && !/no (?:local IPC )?handler|handler not registered/i.test(parsed.message);
+    if (isCurrent() && extractRemoteOptionalReadMiss(error, 'local-db:messages:around-client-id', { allowMissingHandler: false })) {
+      const page = await window.electronAPI.deviceLink.invoke(record.deviceId, 'local-db:messages:view',
+        [sessionId, { lazyDetails: true }]) as HistoryViewPage<Message> | null;
+      if (page?.version === HISTORY_VIEW_VERSION && Array.isArray(page.items)) {
+        for (const leaf of historyViewLeaves(page.items)) {
+          if (leaf.type !== 'messages') continue;
+          persisted = leaf.messages.find((row) => matches(row) && Number.isSafeInteger(row.rowid));
+          if (persisted) break;
+        }
+      }
+    }
+  }
+  if (!isCurrent()) return 'unknown';
+  if (persisted) {
+    settleRemoteOptimisticHistory(sessionId, clientId, persisted);
+    return 'accepted';
+  }
+  if (allowDurableRetry && record.retrySafe && validProjection(projection) && projection.inputDeliveryVersion === 1) {
+    const receipt = projection.deliveryReceipts?.find((entry) => entry.clientId === clientId);
+    // v1 enqueues deduplicate both coordinator IDs and persisted messages.
+    // They can accept the original ID even when the exact history read fails.
+    return receipt?.state === 'removed' || projection.withdrawnQueueClientIds?.includes(clientId)
+      ? 'unknown' : 'retry-safe';
+  }
+  if (!exactMiss) return 'unknown';
+  projection ??= await readProjection();
+  if (!isCurrent() || !validProjection(projection) || projectionContainsInput(projection, clientId)) return 'unknown';
+  record.retrySafe = projection.inputDeliveryVersion === 1;
+  return 'missing';
+}
+
+async function retryRemotePendingMessage(sessionId: string, clientId: string): Promise<void> {
+  const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
+  const delivery = record?.localDelivery;
+  if (!record || !delivery || delivery.checking || record.dispatching || record.accepted
+      || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
+  if (delivery.state === 'failed' && !record.needsDeliveryProof) {
+    showRemoteQueueDelivery(sessionId, record);
+    await pumpRemoteOptimisticSends(sessionId);
+    return;
+  }
+  const confirmation = beginRemoteQueueConfirmation(sessionId, record);
+  showRemoteQueueDelivery(sessionId, record, { ...delivery, checking: true });
+  const evidence = await confirmRemoteQueueDelivery(sessionId, record, confirmation, record.retrySafe)
+    .catch(() => 'unknown' as const);
+  if (!isRemoteOptimisticSendRegistered(sessionId, record) || record.accepted) return;
+  if (!confirmation.isCurrent() || (evidence !== 'missing' && evidence !== 'retry-safe')) {
+    showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+    return;
+  }
+  if (delivery.state === 'unconfirmed' && evidence === 'missing') {
+    showRemoteQueueDelivery(sessionId, record, { state: 'failed' });
+    return;
+  }
+  record.retryProofCurrent = confirmation.isCurrent;
+  showRemoteQueueDelivery(sessionId, record);
+  await pumpRemoteOptimisticSends(sessionId);
+}
+
+function discardRemotePendingMessage(
+  sessionId: string, clientId: string, delivery: RemoteQueueDelivery,
+): void {
+  const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
+  if (!record || record.localDelivery !== delivery || delivery.checking || record.dispatching
+      || record.accepted || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
+  // Retire only this controller's outbox entry. No remote cancellation, retry,
+  // or history mutation. A late persisted echo still goes through normal history.
+  clearRemoteOptimisticSend(sessionId, clientId);
+  setState(sessionId, state => ({
+    ...state,
+    pendingQueue: state.pendingQueue.filter(entry => entry.clientId !== clientId),
+  }));
+  if (!remoteOptimisticSendRecords(sessionId)?.size) clearSessionStarting(sessionId);
+  pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+}
+
 async function dispatchRemoteOptimisticSend(
   sessionId: string,
   record: RemoteOptimisticSendRecord,
@@ -11282,7 +13294,21 @@ async function dispatchRemoteOptimisticSend(
       void requestInputProjection(sessionId);
       return { kind: 'accepted' };
     }
-    const projection = await operation.api.input.enqueue(sessionId, record.queued, {
+    const retryProof = record.retryProofCurrent;
+    record.retryProofCurrent = undefined;
+    if (retryProof && !retryProof()) {
+      showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+      return { kind: 'deferred' };
+    }
+    if (getOrCreateState(sessionId).pendingQueue.some(item => item.clientId === record.queued.clientId && item.remoteDelivery)) {
+      showRemoteQueueDelivery(sessionId, record);
+    }
+    const probe = remoteInputProjectionProbeStateBySession.get(sessionId);
+    if (!retryProof && probe && isRemoteInputProjectionProbeStateCurrent(sessionId, probe, record.deviceId)) {
+      record.retrySafe = probe.inputDeliveryVersion === 1;
+    }
+    const projection = await operation.api.input.enqueue(sessionId,
+      record.retrySafe ? { ...record.queued, durableDelivery: true } : record.queued, {
       sendAtMs: Date.now(),
       ...(record.expectedClearBoundaryMs !== undefined
         ? { expectedClearBoundaryMs: record.expectedClearBoundaryMs }
@@ -11313,6 +13339,43 @@ async function dispatchRemoteOptimisticSend(
       // message is no longer safe to re-probe or enqueue; restore the draft
       // immediately without surfacing a user-facing error.
       return { kind: 'failed', error: undefined };
+    }
+    if (record.deliveryMode === 'queue') {
+      // The controller's attachment reader rejects before sending any frame.
+      if (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED' && !record.needsDeliveryProof) {
+        return { kind: 'failed', error };
+      }
+      const ipcError = extractIpcError(error);
+      const message = ipcError
+        ? ipcError.message.startsWith(`[${ipcError.code}]`) ? ipcError.message : `[${ipcError.code}] ${ipcError.message}`
+        : formatRemoteError(error).replace(/^Error invoking remote method .*?: Error: /, '');
+      const refusal = remoteInputRefusal(message.replace(/^\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\]/, '[CHANNEL_NOT_ALLOWED]'));
+      // A stable preflight refusal applies to this write. Retain uncertainty if
+      // an earlier attempt using this ID may still have been accepted.
+      if (refusal && !record.needsDeliveryProof) {
+        showRemoteQueueDelivery(sessionId, record, { state: 'failed', refusal });
+        if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
+        return { kind: 'deferred' };
+      }
+      if (isDefinitelyUndeliveredRemoteMutationError(error)) {
+        markRemoteOptimisticSendWaiting(sessionId, record.queued.clientId);
+        return { kind: 'deferred' };
+      }
+      record.needsDeliveryProof = true;
+      const confirmation = beginRemoteQueueConfirmation(sessionId, record);
+      const evidence = await confirmRemoteQueueDelivery(sessionId, record, confirmation,
+        record.retrySafe && record.attempt === 1).catch(() => 'unknown' as const);
+      if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+      if (record.accepted) return { kind: 'accepted' };
+      if (evidence === 'retry-safe' && confirmation.isCurrent()) {
+        record.retryProofCurrent = confirmation.isCurrent;
+        showRemoteQueueDelivery(sessionId, record);
+        return { kind: 'retry' };
+      }
+      const missing = evidence === 'missing' && confirmation.isCurrent();
+      showRemoteQueueDelivery(sessionId, record, { state: missing ? 'failed' : 'unconfirmed' });
+      if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
+      return { kind: 'deferred' };
     }
     if (isRemoteInputClearBoundaryError(error)) {
       // The clear token can advance between the click-time probe and dispatch.
@@ -11414,10 +13477,12 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
     ...(error !== undefined
       ? {
           // Keep the code so the banner can expose recovery guidance in its active locale.
-          error: remoteErrorMessageForBanner(error instanceof Error ? error.message : String(error)),
+          error: remoteErrorMessageForBanner(error),
           usageLimitRecovery: null,
           errorReason: null,
+          reconnectHandoff: undefined,
           toolLoop: null,
+          outputLimit: null,
           recoverableError: null,
           errorRetryText: null,
         }
@@ -11428,6 +13493,10 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
 async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   const existing = remoteOptimisticPumps.get(sessionId);
   if (existing) return existing;
+  // 若当前没有可派发的记录，直接返回，不要往 remoteOptimisticPumps 里挂一个已结束的
+  // Promise 等微任务 finally 清理；否则同拍内紧随其后的 sendMessage 会命中 existing 并漏排。
+  const initialRecord = firstUnacceptedRemoteOptimisticSend(sessionId);
+  if (!initialRecord || initialRecord.dispatching || initialRecord.localDelivery) return;
   // Self-reference is intentional: a detached clear/owner generation must not
   // keep draining after a newer pump replaces this Promise in the registry.
   let run!: Promise<void>;
@@ -11436,7 +13505,7 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   run = (async () => {
     while (true) {
       const record = firstUnacceptedRemoteOptimisticSend(sessionId);
-      if (!record || record.dispatching) return;
+      if (!record || record.dispatching || record.localDelivery) return;
       const prepared = await prepareRemoteOptimisticSend(sessionId, record);
       if (prepared.kind === 'deferred') return;
       if (prepared.kind === 'cancelled') {
@@ -11823,6 +13892,11 @@ function createRemoteHistoryView(sessionId: string) {
   const cached = deviceId ? readRemoteHistoryCache<HistoryChatMessage>(deviceId, sessionId) : Promise.resolve(null);
   let writeCache: ReturnType<typeof remoteHistoryCacheWriter> | undefined;
   let persistTimer: ReturnType<typeof setTimeout> | undefined;
+  // Only exact durable rows present before the latest read can retire. Summary
+  // endpoints/counts alone cannot prove that a newer live body has persisted.
+  const borrowedDetailRows = new WeakSet<ChatMessage>();
+  let latestReadRows = new WeakSet<ChatMessage>();
+  let latestReadEndMs = 0;
   const isCurrent = (): boolean => isDataOwnerGenerationCurrent(owner)
     && remoteProjectsStore.getSessionDeviceId(sessionId) === deviceId
     && remoteHistoryViews.get(sessionId)?.view === view;
@@ -11844,19 +13918,30 @@ function createRemoteHistoryView(sessionId: string) {
     diagnostic: (event) => log.debug('history view changed', {
       hostRef: deviceId?.slice(0, 8) ?? 'local', sessionRef: sessionId.slice(0, 8), ...event,
     }),
+    // 渲染死循环(React #185)被拦下时留证据:哪个范围、当时的读取状态。只有 id 与计数。
+    expansionLoop: (event) => log.warn('history expansion loop stopped', {
+      hostRef: deviceId?.slice(0, 8) ?? 'local', sessionRef: sessionId.slice(0, 8), ...event,
+    }),
     page: async (before) => {
       const writer = deviceId ? remoteHistoryCacheWriter(deviceId, sessionId) : undefined;
+      const readRows = new WeakSet(sessions.get(sessionId)?.messages ?? []);
       // Remote reads ask for Host-projected running lines; a local view already holds live rows.
       const page = await call<HistoryViewPage<Message>>('local-db:messages:view', [sessionId, { before, lazyDetails: true, ...(deviceId ? { workLines: true } : {}) }]);
       if (page == null) throw new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable');
       writeCache = writer;
+      if (!before) {
+        latestReadRows = readRows;
+        latestReadEndMs = historyViewEndMs(page);
+      }
       return { ...page, items: mapHistoryViewMessages(page.items, mapRows) };
     },
     details: async (ref, after) => {
       const writer = deviceId ? remoteHistoryCacheWriter(deviceId, sessionId) : undefined;
       const page = await call<HistoryDetailPage<Message>>('local-db:messages:work-details', [sessionId, ref, { after }]);
       writeCache = writer;
-      return { ...page, messages: mapRows(page.messages) };
+      const messages = mapRows(page.messages);
+      for (const row of messages) borrowedDetailRows.add(row);
+      return { ...page, messages };
     },
     expanded: async (refs) => {
       // Releasing an old view must still clear its original Host's interest.
@@ -11901,10 +13986,33 @@ function createRemoteHistoryView(sessionId: string) {
         ? state.messages.filter((message) => !message.cacheHydrated
           || historyCacheReceiptFollows(message.cacheReceipt, snapshot.readReceipt, snapshot.stale))
         : state.messages;
-      const messages = confirmRemoteUsers(
+      let messages = confirmRemoteUsers(
         mergeMessages(borrowed, rawMessages, { addOnly: true }),
         new Set(available.filter((message) => message.role === 'user').map((message) => message.clientId)),
+        new Set(available.map(message => message.clientId)),
       );
+      if (!snapshot.stale && !snapshot.error) {
+        const availableIds = new Set(available.map(row => row.clientId));
+        // A long turn need not finish before its completed tools can retire.
+        // Preserve the recent running tail and any body owned by visible details;
+        // old pairs are independently proven by DB echoes and a later page read.
+        const running = historyWorkSummaries(snapshot.items).some(summary => summary.isStreaming);
+        const retired = retiredDurableToolPairs(messages, (row, index) =>
+          latestReadRows.has(row) && !availableIds.has(row.clientId)
+          && Date.parse(row.createdAt ?? '') <= latestReadEndMs
+          && (!running || index < messages.length - 10));
+        const reclaimableToolIds = new Set(messages.filter(row => row.role === 'tool_use'
+          && row.toolUseId && isRetirableHistoryTool(row.toolName ?? '')).map(row => row.toolUseId));
+        for (const row of messages) {
+          if (borrowedDetailRows.has(row) && !availableIds.has(row.clientId)
+            && (row.role === 'thinking' || ((row.role === 'tool_use' || row.role === 'tool_result')
+              && !!row.toolUseId && reclaimableToolIds.has(row.toolUseId)))
+            && !row.isStreaming && !row.isPendingPersist) retired.add(row);
+        }
+        // History owns these folded bodies and can load them through workDetails.
+        // Leave prose, artifacts, live rows and all runtime/interaction state intact.
+        if (retired.size) messages = messages.filter(row => !retired.has(row));
+      }
       const isLoadingMore = view.isLoadingOlder();
       return state.historyLoaded && state.messages === messages
         && state.hasMoreMessages === snapshot.hasMore
@@ -11926,8 +14034,11 @@ function createRemoteHistoryView(sessionId: string) {
     const historyUnavailable = isHistoryViewUnavailable(snapshot.error);
     if (snapshot.ready || historyUnavailable) {
       const isLoadingMore = historyUnavailable ? false : view.isLoadingOlder();
-      setState(sessionId, (state) => state.isLoadingMore === isLoadingMore
-        ? state : { ...state, isLoadingMore });
+      setState(sessionId, (state) => {
+        const historyReadSource = snapshot.ready ? 'outline' : state.historyReadSource;
+        return state.isLoadingMore === isLoadingMore && state.historyReadSource === historyReadSource
+          ? state : { ...state, isLoadingMore, historyReadSource };
+      });
     }
     if (historyUnavailable) writeCache = undefined;
     else if (snapshot.ready && !snapshot.loading && !snapshot.error && writeCache) {
@@ -12051,6 +14162,7 @@ function ensureInitialMessages(sessionId: string): void {
   if (_historyFetchInFlight.has(sessionId)) return;
   const historyEpochAtStart = _messagesEpoch.get(sessionId) ?? 0;
   const historyOriginAtStart = remoteProjectsStore.getSessionDeviceId(sessionId);
+  const confirmRawHistory = captureRawHistoryConfirmation(sessionId);
   const historyFetchToken = ++_nextHistoryFetchToken;
   _historyFetchToken.set(sessionId, historyFetchToken);
   const isCurrentHistoryLoad = () =>
@@ -12061,6 +14173,7 @@ function ensureInitialMessages(sessionId: string): void {
   // Mark in-flight to prevent concurrent callers from double-fetching.
   // historyLoaded stays false until data actually arrives.
   _historyFetchInFlight.add(sessionId);
+  emitStateNotifications(sessionId);
   // 记录本次加载所依据的 origin(可能 undefined)。remote-projects 注入该会话来源后,
   // reconcileOpenSessionOrigins 比对此值发现漂移 → 重载(见上方说明)。
   _historyLoadOrigin.set(sessionId, historyOriginAtStart);
@@ -12232,6 +14345,7 @@ function ensureInitialMessages(sessionId: string): void {
             ? s.messages.filter((m) => m.cacheHydrated !== true)
             : s.messages,
           historyLoaded: true,
+          historyReadSource: confirmRawHistory(s.historyReadSource),
           hasMoreMessages: false,
         }));
         _historyFetchInFlight.delete(sessionId);
@@ -12277,6 +14391,7 @@ function ensureInitialMessages(sessionId: string): void {
         setState(sessionId, (s) => ({
           ...s,
           historyLoaded: true,
+          historyReadSource: confirmRawHistory(s.historyReadSource),
           hasMoreMessages: false,
         }));
         _historyFetchInFlight.delete(sessionId);
@@ -12426,6 +14541,7 @@ function ensureInitialMessages(sessionId: string): void {
         return {
           ...s,
           historyLoaded: true,
+          historyReadSource: confirmRawHistory(s.historyReadSource),
           messages,
           isFirstMessage: false,
           // 窗口里掺着跳转孤岛时,**本页的下沿**接管游标,不再取"两者中更老的那个"。
@@ -12570,7 +14686,11 @@ async function continuePlanResolutionAfterIdleDiscovery(sessionId: string): Prom
  * view automatically. Resets pagination cursors and isStreaming flags so the
  * slice looks like a clean session (re-)open.
  */
-function reloadMessages(sessionId: string, opts?: { allowCacheHydrate?: boolean }): void {
+function reloadMessages(
+  sessionId: string,
+  opts?: { allowCacheHydrate?: boolean; rewindFromClientId?: string },
+): void {
+  if (opts?.rewindFromClientId) notifyRewoundMessages(sessionId, opts.rewindFromClientId);
   discardPendingTextDelta(sessionId);
   if (!opts?.allowCacheHydrate) invalidateRemoteMessageCache(sessionId);
   // 代际递增:作废 in-flight 的 loadOlderMessages 追页窗口(见 _messagesEpoch 注释)。
@@ -12640,6 +14760,7 @@ function removeMessagesByClientIds(
 ): void {
   const deletedClientIds = new Set(clientIds.filter(Boolean));
   if (deletedClientIds.size === 0) return;
+  notifyMessageRemovals(sessionId, deletedClientIds);
   // 远程会话:删消息(菜单删除镜像 / 被控端 messages:deleted 推送)**不会**触发"最新页"
   // 重拉 —— 那是唯一的写缓存路径。盘上那份还带着刚被删掉的行,此刻退出 app,下次离线冷
   // 启动就把它 hydrate 回来(review: codex P1)。缓存是纯优化,清掉即可(下一次成功的
@@ -12649,7 +14770,11 @@ function removeMessagesByClientIds(
   // Retire only the deleted item's batch; keep unrelated text and its ingress fence.
   const pending = pendingTextDeltaBatches.get(sessionId);
   const pendingClientId = pending?.persistId ?? sessions.get(sessionId)?.streamingClientId;
-  if (!pendingClientId || deletedClientIds.has(pendingClientId)) discardPendingTextDelta(sessionId);
+  if (!pendingClientId || deletedClientIds.has(pendingClientId)) discardPendingTextDeltaOnly(sessionId);
+  const pendingThinking = pendingThinkingDeltaBatches.get(sessionId);
+  if (pendingThinking && deletedClientIds.has(pendingThinking.blockId)) {
+    discardPendingThinkingDeltaOnly(sessionId);
+  }
   // 作废删除提交前发起的历史分页，避免旧页响应把已经清除的行重新 merge 回来。
   if (options.invalidateHistory !== false) invalidateMessageHistoryWindow(sessionId);
   setState(sessionId, (s) => {
@@ -12721,6 +14846,7 @@ function removeMessageByClientId(sessionId: string, clientId: string): void {
  * selectRewindMessageIds(createdAt >= target)对齐。clientId 不在列表时 no-op。
  */
 function dropMessagesFromClientId(sessionId: string, clientId: string): void {
+  notifyRewoundMessages(sessionId, clientId);
   // edit-last 已经在权威侧提交了 rewind,而"重发"可能失败(受支持的失败路径)—— 那时不会有
   // 任何最新页拉取来刷新缓存,盘上仍是 rewind 之前的尾巴(review: codex P1)。
   invalidateRemoteMessageCache(sessionId);
@@ -12776,6 +14902,13 @@ function dropMessagesFromClientId(sessionId: string, clientId: string): void {
 function reconcileOpenSessionOrigins(): void {
   for (const sessionId of sessions.keys()) {
     const current = remoteProjectsStore.getSessionDeviceId(sessionId);
+    const hasHistoryOrigin = _historyLoadOrigin.has(sessionId);
+    const isActiveView = _activeViewSessions.has(sessionId);
+    const hasTrackedProjectionOrigin = _inputProjectionOrigin.has(sessionId);
+    // 未打开且从未加载历史/请求过 projection 的后台会话（仅因推送留在 sessions Map），
+    // 不参与来源漂移重载，避免 remoteProjectsStore 每次刷新都对后台远端会话发起 4 路首拉风暴。
+    if (!isActiveView && !hasHistoryOrigin && !hasTrackedProjectionOrigin) continue;
+
     // 即使当前来源暂时为空也要推进 projection 代际:否则 A→断连→A 的 ABA 会让
     // 最初按 A 发起的旧查询在来源恢复后重新通过检查,覆盖恢复后的权威投影。
     const originChange = noteInputProjectionOrigin(sessionId, current);
@@ -12784,17 +14917,26 @@ function reconcileOpenSessionOrigins(): void {
       bumpInteractionReconcileEpoch(sessionId);
       // 来源变更后旧设备的 owner / capability 都失效。在新来源 projection 回来前
       // fail closed，不能让 B 的历史沿用 A 的精确 owner 或 legacy 兜底。
-      setState(sessionId, (state) => ({
-        ...state,
-        continuationInFlightClientId: null,
-        continuationTurnClientId: null,
-        continuationInFlightProjectionCapability: 'unknown',
-      }));
+      setState(sessionId, (state) =>
+        state.continuationInFlightClientId === null &&
+        state.continuationTurnClientId === null &&
+        state.continuationInFlightProjectionCapability === 'unknown'
+          ? state
+          : {
+              ...state,
+              continuationInFlightClientId: null,
+              continuationTurnClientId: null,
+              continuationInFlightProjectionCapability: 'unknown',
+            },
+      );
     }
     if (current === undefined) continue;
+    // 从未发起过历史首拉的会话不属于「启动竞速 / 来源漂移需要重载的已打开会话」，
+    // 等用户真正打开时由 ensureInitialMessages 拉取。
+    if (!hasHistoryOrigin) continue;
     const loaded = _historyLoadOrigin.get(sessionId);
     if (current === loaded && !originChange.changed) {
-      if (_activeViewSessions.has(sessionId) && !sessions.get(sessionId)?.historyLoaded && !isRemoteDeviceMarkedDisconnected(current)) {
+      if (isActiveView && !sessions.get(sessionId)?.historyLoaded && !isRemoteDeviceMarkedDisconnected(current)) {
         ensureInitialMessages(sessionId);
       }
       continue;
@@ -12888,12 +15030,14 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
   if (deviceId && isRemoteDeviceMarkedDisconnected(deviceId)) return Promise.resolve(false);
   const view = getRemoteHistoryView(sessionId);
   if (view && (view.getSnapshot().ready || opts?.freshHistory || opts?.repair)) {
+    if (!view.isActive() && !opts?.activationRead) return Promise.resolve(false);
     const runHistoryView = (flight?: HistoryViewForceFlight) => {
       const syncToken = noteRemoteSessionSyncStarted(sessionId);
       // A post-notice read satisfies the "read after the signal" rule below by
       // construction: the signal is the push, and the read began after it. Same
       // millisecond is not "after": the read may have been issued first.
       const covered = opts?.coveredSince !== undefined && view.latestReadStartedAt() > opts.coveredSince;
+      flushPendingThinkingDeltaOnly(sessionId, true);
       const rowsAtStart = new Map((sessions.get(sessionId)?.messages ?? []).map((row) => [row.clientId, row]));
       const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
       const noteHydration = (before: readonly ChatMessage[], after: readonly ChatMessage[]) => {
@@ -12982,6 +15126,10 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
             .flatMap((item) => item.type === 'messages' ? item.messages : []))
             .filter((row) => !row.id.startsWith('history-live:')
               && !opts?.preserveClientIds?.has(row.clientId));
+          // Apply any thinking delta buffered during the async history read before
+          // comparing object identity against rowsAtStart, so newer live thinking deltas
+          // are never overwritten by a stale durable row.
+          flushPendingThinkingDeltaOnly(sessionId, true);
           setState(sessionId, (state) => {
             // The ordinary view subscriber is add-only. Explicit recovery must
             // hydrate stale live shells, or their handoff keeps masking sealed rows.
@@ -13005,6 +15153,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
       existing.latestOpts = opts;
       return existing.run;
     }
+    flushPendingThinkingDeltaOnly(sessionId, true);
     const entry: HistoryViewForceFlight = {
       run: Promise.resolve(false),
       rerun: false,
@@ -13027,6 +15176,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
         }
         if (entry.rerun && sessions.has(sessionId)) {
           _historyViewForceInFlight.delete(sessionId);
+          flushPendingThinkingDeltaOnly(sessionId, true);
           const preserveClientIds = new Set(entry.latestOpts.preserveClientIds);
           for (const row of sessions.get(sessionId)?.messages ?? []) {
             if (entry.rowsAtStart.has(row.clientId) && entry.rowsAtStart.get(row.clientId) !== row) {
@@ -13115,18 +15265,21 @@ function runRemoteReconcile(sessionId: string, opts?: {
   force?: boolean;
   repair?: boolean;
   preserveClientIds?: ReadonlySet<string>;
+  /** Loopback Host recovery also covers a view whose first read failed. */
+  hostRecovery?: { isCurrent: () => boolean };
 }, noteHydration?: (before: readonly ChatMessage[], after: readonly ChatMessage[]) => void): Promise<boolean> {
   // 挂起交互面板重建**无条件先行**,不受下方 isStreaming 守卫约束:turn 内弹出的
   // permission / ask / plan 正是 isStreaming=true 的常见态(pendingPermission 与
   // isRunning 共存),断连重连 / 聚焦时若被守卫吞掉,交互面板不重建、用户无法回应,
   // 会话会卡死。同时它并入下方同步代的完成语义(finally 处 await):needs-interaction
   // 未读的 passive 远程回执必须等提示真实重建后才放行。
-  const interactionsSync = reconcilePendingInteractions(sessionId);
+  const interactionsSync = reconcilePendingInteractions(sessionId, opts?.hostRecovery?.isCurrent);
+  flushPendingThinkingDeltaOnly(sessionId, true);
   const state = sessions.get(sessionId);
   // A repair without force started while streaming is deliberately additive: it may insert
   // durable rows whose push was lost, but it must never hydrate or replace the
   // live row that the stream is still producing.
-  if (!state || !state.historyLoaded || (state.isStreaming && !opts?.force && !opts?.repair)) {
+  if (!state || (!state.historyLoaded && !opts?.hostRecovery) || (state.isStreaming && !opts?.force && !opts?.repair)) {
     // 消息对账被守卫挡下,但交互重建照跑。为它单独开一代:turn 进行中的
     // needs-interaction 未读,其「内容」就是权限 / ask / plan 提示本身——提示真实
     // 重建(count>0)才算一代完成,挂起的 passive 回执随之放行,不必等 turn 结束。
@@ -13158,6 +15311,9 @@ function runRemoteReconcile(sessionId: string, opts?: {
   // 过期的 existingIds 覆盖新窗口,还会 bump 代际、把新一次跳转刚拿到的分页锁清掉
   // (那次跳转随即被作废,同时放开了另一个请求去抢游标)(#676 review codex P1)。
   const reconcileEpochAtStart = _messagesEpoch.get(sessionId) ?? 0;
+  const viewAtRead = getRemoteHistoryView(sessionId);
+  const confirmRawHistory = captureRawHistoryConfirmation(sessionId);
+  const readingRawHistory = !viewAtRead || isHistoryViewUnavailable(viewAtRead.getSnapshot().error);
   // 远程回执新鲜度括号:启动记代、成功完成上报(失败不报)。回执只被「入队之后
   // 才启动且成功完成」的对账放行,见 sessionAttentionStore 的门槛说明。
   const syncToken = noteRemoteSessionSyncStarted(sessionId);
@@ -13176,6 +15332,10 @@ function runRemoteReconcile(sessionId: string, opts?: {
       let reachedHistoryStart = false;
       for (let page = 0; page < MAX_PAGES; page++) {
         const rows = await listMessagesFor(sessionId, { limit: 50, before });
+        if (opts?.hostRecovery && !opts.hostRecovery.isCurrent()) {
+          windowApplied = false;
+          return;
+        }
         if (rows.length === 0) {
           reachedHistoryStart = true;
           break;
@@ -13216,7 +15376,18 @@ function runRemoteReconcile(sessionId: string, opts?: {
         windowApplied = false;
         return;
       }
-      if (collected.length === 0) return;
+      const currentView = getRemoteHistoryView(sessionId);
+      const confirmsRawHistory = readingRawHistory && (!currentView
+        || (currentView === viewAtRead && isHistoryViewUnavailable(currentView.getSnapshot().error)));
+      if (collected.length === 0) {
+        setState(sessionId, (s) => {
+          const historyLoaded = s.historyLoaded || !!opts?.hostRecovery;
+          const historyReadSource = confirmsRawHistory ? confirmRawHistory(s.historyReadSource) : s.historyReadSource;
+          return historyLoaded === s.historyLoaded && historyReadSource === s.historyReadSource ? s
+            : { ...s, historyLoaded, historyReadSource };
+        });
+        return;
+      }
       const mapped = mapServerMessages(collected).filter(
         (message) => !opts?.preserveClientIds?.has(message.clientId),
       );
@@ -13236,7 +15407,10 @@ function runRemoteReconcile(sessionId: string, opts?: {
       // 更新器里的 isStreaming 守卫可能否掉重建。也不能等 setState 通知完成后才 bump:
       // MessageStream 要在同一次通知里观察到窗口已失效、重置已挂载的自动补载预算。
       // updater 同步执行且下面所有早退都已经结束,在 return 新 state 前失效正好满足两边。
+      flushPendingThinkingDeltaOnly(sessionId, true);
       setState(sessionId, (s) => {
+        const historyReadSource = confirmsRawHistory ? confirmRawHistory(s.historyReadSource) : s.historyReadSource;
+        const historyLoaded = s.historyLoaded || !!opts?.hostRecovery;
         // promise 期间可能已开始新 turn(streaming)→ 放弃本次合并,turn 结束会再触发。
         // force 时(stall 看门狗已确认被控端 not-running)放行:此处 isStreaming 是卡死残留。
         // 丢弃合并 = 拉回的窗口没进 UI:置 windowApplied=false,本次不得上报同步完成
@@ -13246,8 +15420,8 @@ function runRemoteReconcile(sessionId: string, opts?: {
         // force signal was coalesced with an earlier repair.
         if (s.isStreaming && opts?.repair && !opts.force) {
           const repaired = mergeMessages(mapped, s.messages, { addOnly: true }, 'newest-first');
-          if (repaired === s.messages) return s;
-          return { ...s, messages: repaired };
+          if (repaired === s.messages && historyReadSource === s.historyReadSource) return s;
+          return { ...s, messages: repaired, historyReadSource };
         }
         if (s.isStreaming && !opts?.force) {
           windowApplied = false;
@@ -13280,8 +15454,10 @@ function runRemoteReconcile(sessionId: string, opts?: {
           : mergeAuthoritativeRemoteWindow(mapped, lateArrivals, 'newest-first');
         noteHydration?.(s.messages, messages);
         // 无缺失且无权威字段变化 → 不换引用(视同已应用)。
-        if (messages === s.messages) return s;
-        if (isContiguous) return { ...s, messages };
+        if (messages === s.messages && historyLoaded === s.historyLoaded) {
+          return historyReadSource === s.historyReadSource ? s : { ...s, historyReadSource };
+        }
+        if (isContiguous) return { ...s, messages, historyLoaded, historyReadSource };
         invalidateMessageHistoryWindow(sessionId);
         const oldestRow = oldestMessageRow(collected, 'newest-first');
         // 保留下来的晚到行是否**可证明**与新窗口连续:
@@ -13332,6 +15508,8 @@ function runRemoteReconcile(sessionId: string, opts?: {
         return {
           ...s,
           messages,
+          historyLoaded,
+          historyReadSource,
           oldestMessageId: oldestRow?.id ?? s.oldestMessageId,
           hasMoreMessages: !reachedHistoryStart,
           // 锁归本次重置释放(与 reloadMessages / clear / trim / demote 同规矩):被作废的
@@ -13360,6 +15538,40 @@ function runRemoteReconcile(sessionId: string, opts?: {
     (err) => log.warn('reconcileRemoteMessages failed', { sessionId, err: String(err) }),
   );
   return run.then(() => windowApplied);
+}
+
+/** Repair only loaded/visible/running local slices of an explicit Host client.
+ * Reuse the normal projection, interaction and history reducers. This function
+ * never dispatches a message, clears drafts or touches Device Link sessions.
+ */
+async function reconcileHostConnection(isCurrent: () => boolean): Promise<void> {
+  const owner = getDataOwnerGeneration();
+  const current = () => isCurrent() && isDataOwnerGenerationCurrent(owner);
+  const candidates = [...sessions].filter(([id, state]) =>
+    !isRemoteSessionSticky(id) && (_activeViewSessions.has(id) || state.historyLoaded
+      || state.isStreaming || state.agentStatus.isRunning),
+  ).map(([id]) => id);
+  // Bound parallel reads, and keep the rest of the UI usable during recovery.
+  const failures: unknown[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, async () => {
+    while (next < candidates.length && current()) {
+      const id = candidates[next++];
+      const sessionCurrent = () => current() && sessions.has(id) && !isRemoteSessionSticky(id);
+      try {
+        const runtimeAtRead = sessions.get(id)?.agentStatus;
+        await requestInputProjection(id, undefined, {
+          isCurrent: () => sessionCurrent() && sessions.get(id)?.agentStatus === runtimeAtRead,
+        });
+        if (!sessionCurrent()) continue;
+        const applied = await runRemoteReconcile(id, {
+          force: true, repair: true, hostRecovery: { isCurrent: sessionCurrent },
+        });
+        if (!applied && sessionCurrent()) throw new Error('Host history changed during recovery');
+      } catch (error) { failures.push(error); }
+    }
+  }));
+  if (current() && failures.length) throw failures[0];
 }
 
 /**
@@ -14156,7 +16368,12 @@ function buildQueuedMessage(
   const attachmentPayload = buildUserMessageAttachmentPayload(files);
   const { serializedFiles, imageAttachments, fileAttachments, persistImageRefs, persistFileRefs } =
     attachmentPayload;
-  const sessionRefs = extractSessionRefs(text);
+  const { sessionRefs, sessionRefDevices } = extractSessionReferenceState(
+    text,
+    undefined,
+    undefined,
+    opts?.agentReferences,
+  );
   const createOpts = buildCreateOptsForCurrentSession(
     sessionId,
     model,
@@ -14214,6 +16431,7 @@ function buildQueuedMessage(
     files: serializedFiles,
     mentions,
     ...(sessionRefs.length > 0 ? { sessionRefs } : {}),
+    ...(sessionRefDevices ? { sessionRefDevices } : {}),
     agentReferences: opts?.agentReferences,
     chatMessage,
     createOpts,
@@ -14258,7 +16476,7 @@ function completeRemoteOptimisticMaterialization(
     const pendingQueue = state.pendingQueue.map((item) => {
       if (item.clientId !== clientId || item.isPendingEnqueue !== true) return item;
       changed = true;
-      return { ...queued, isPendingEnqueue: true };
+      return { ...queued, isPendingEnqueue: true, remoteDelivery: item.remoteDelivery };
     });
     const messages = state.messages.map((message) => {
       if (message.clientId !== clientId || message.isPendingPersist !== true) return message;
@@ -14275,14 +16493,33 @@ function completeRemoteOptimisticMaterialization(
   return true;
 }
 
-function extractSessionRefs(
+function extractSessionReferenceState(
   text: string,
   previous?: readonly AgentInputSessionRef[],
-): NonNullable<AgentInputQueuedMessage['sessionRefs']> {
+  previousDevices?: Readonly<Record<string, string>>,
+  agentReferences?: readonly AgentInputReference[],
+): {
+  sessionRefs: NonNullable<AgentInputQueuedMessage['sessionRefs']>;
+  sessionRefDevices?: Record<string, string>;
+} {
   // 粘滞版归属解析(与 learn/goal/makerTransport 链路对齐):relay 瞬时重连
   // 会 clear sessionId→deviceId 注册表,裸查表在这个窗口把远程会话错判成
   // 本地 → 引用解析落到控制端空本地库,内容注入失败。
-  return reconcileSessionRefsForText(text, previous, getStickySessionDeviceId);
+  // 普通会话链接只传 sessionId（由模型按需读历史），已内联的消息芯片也已在正文携带原文；
+  // 仅对未内联的原始 `?message=` 锚点保留 side-channel 引用并受 8 条协议上限约束。
+  // 已知来源电脑通过 `sessionRefDevices` 保留，供投影层补齐 `deviceId::sessionId` / `?device=`。
+  const allRefs = reconcileSessionRefsForText(
+    text,
+    previous,
+    (id) => getStickySessionDeviceId(id) ?? previousDevices?.[id],
+  );
+  return {
+    sessionRefs: selectSessionRefsForHydration(
+      allRefs,
+      collectInlineMessageReferenceKeys(agentReferences),
+    ),
+    sessionRefDevices: extractSessionRefDevices(allRefs.filter((ref) => !ref.messageClientId)),
+  };
 }
 
 export function buildCreateOptsForCurrentSession(
@@ -14295,6 +16532,7 @@ export function buildCreateOptsForCurrentSession(
 ): AgentInputCreateOpts {
   const current = getOrCreateState(sessionId);
   const deviceLinkRemote = isRemoteSessionSticky(sessionId);
+  const intent = builtinAgentSwitchIntent(current.agentSwitchIntent);
   return {
     agentKind: current.agentKind,
     workingDir,
@@ -14314,8 +16552,9 @@ export function buildCreateOptsForCurrentSession(
     ...(current.remoteHostId ? { remoteHostId: current.remoteHostId } : {}),
     ...(opts?.vendorOptions ? { vendorOptions: opts.vendorOptions } : {}),
     ...(current.sdkSessionId ? { resumeSessionId: current.sdkSessionId } : {}),
-    ...(current.agentSwitchIntent
-      ? { providerId: current.agentSwitchIntent.providerId }
+    // Same-engine credential previews and plugin-engine intents keep the committed source in the send snapshot.
+    ...(intent && !isSameEngineNonPiModelIntent(intent, current.agentKind)
+      ? { providerId: intent.providerId }
       : current.sessionProviderId !== undefined
         ? { providerId: current.sessionProviderId }
         : {}),
@@ -14380,7 +16619,7 @@ function prewarmSession(
   void prewarmSessionFor(sessionId, createOpts).catch(() => undefined);
 }
 
-function touchSessionUserSend(sessionId: string, workingDir: string, wasFirst: boolean): void {
+function touchSessionUserSend(sessionId: string, workingDir: string, wasFirst: boolean, clientId: string): void {
   const sendAt = new Date();
   const userSendAtIso = sendAt.toISOString();
   // 真人发送保留旧时间字段的乐观投影；换手时间由 main 的 sessions:patched 下发。
@@ -14391,7 +16630,7 @@ function touchSessionUserSend(sessionId: string, workingDir: string, wasFirst: b
       : { userSendAt: userSendAtIso, updatedAt: userSendAtIso },
   );
   // 侧栏优先级在真实 isRunning 之前先把刚发送的任务当成 running,避免先沉底再跳顶。
-  markSessionStarting(sessionId);
+  markSessionStarting(sessionId, clientId);
 }
 
 /**
@@ -14421,7 +16660,7 @@ function resumeQueue(sessionId: string): void {
   // 回滚为 no-op，不会复活条目）。
   const preResumeState = sessions.get(sessionId);
   const preResumeHeadClientId =
-    preResumeState?.queuePaused === true
+    preResumeState && isQueueEffectivelyPaused(preResumeState)
       ? (preResumeState.pendingQueue[0]?.clientId ?? null)
       : null;
   if (preResumeHeadClientId) {
@@ -14429,14 +16668,14 @@ function resumeQueue(sessionId: string): void {
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   runAgentDispatchProjectionOperation(sessionId, (input) =>
-    boundaryOpts ? input.resume(sessionId, boundaryOpts) : input.resume(sessionId),
+    input.resume(sessionId, { ...boundaryOpts, resumeExecution: true }),
   )
     .then(({ projection }) => {
       if (
         preResumeHeadClientId &&
         !(
           sessions.has(sessionId) &&
-          projection.queuePaused === false &&
+          !isQueueEffectivelyPaused(projection) &&
           projection.pendingQueue.some((item) => item.clientId === preResumeHeadClientId)
         )
       ) {
@@ -14469,6 +16708,20 @@ function setQueueEditLock(sessionId: string, clientId: string, locked: boolean):
       ? input.setEditLock(sessionId, clientId, locked, boundaryOpts)
       : input.setEditLock(sessionId, clientId, locked),
   ).catch((err) => log.warn('setQueueEditLock failed:', err));
+}
+
+/**
+ * 设置/清除队列停点。clientId = 挂起那一条(它及之后不再自动派发),null = 恢复。
+ * 与其它队列编辑同口径:只靠 main 回填的 projection,本地不预改队列。
+ */
+function setQueueHold(sessionId: string, clientId: string | null): void {
+  if (!sessionId) return;
+  const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  runInputProjectionOperation(sessionId, (input) =>
+    boundaryOpts
+      ? input.setHold(sessionId, clientId, boundaryOpts)
+      : input.setHold(sessionId, clientId),
+  ).catch((err) => log.warn('setQueueHold failed:', err));
 }
 
 function moveQueueItem(sessionId: string, clientId: string, targetIndex: number): void {
@@ -14504,6 +16757,13 @@ function removeFromQueue(sessionId: string, clientId: string): void {
     });
 }
 
+async function mutateUnsentInput(sessionId: string, unsentInput: UnsentInputMutation): Promise<void> {
+  await runInputProjectionOperation(sessionId, input => input.remove(sessionId, null, {
+    ...getRemoteInputClearBoundaryOpts(sessionId),
+    unsentInput,
+  }));
+}
+
 /**
  * F-QUEUE-DEFER: 编辑一条已入队但尚未派发的消息文本。仅替换 text/persistedContent/
  * chatMessage.content，附件、@mention、model、effort、permissionMode、workingDir
@@ -14517,21 +16777,23 @@ function updateQueueItem(sessionId: string, clientId: string, newText: string): 
   if (!trimmed) return;
   const queued = getOrCreateState(sessionId).pendingQueue.find((q) => q.clientId === clientId);
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  const refs = extractSessionReferenceState(newText, queued?.sessionRefs, queued?.sessionRefDevices);
+  const editOpts = refs.sessionRefDevices ? { ...boundaryOpts, sessionRefDevices: refs.sessionRefDevices } : boundaryOpts;
   runInputProjectionOperation(sessionId, (input) =>
-    boundaryOpts
+    editOpts
       ? input.updateText(
           sessionId,
           clientId,
           newText,
-          extractSessionRefs(newText, queued?.sessionRefs),
+          refs.sessionRefs,
           undefined,
-          boundaryOpts,
+          editOpts,
         )
       : input.updateText(
           sessionId,
           clientId,
           newText,
-          extractSessionRefs(newText, queued?.sessionRefs),
+          refs.sessionRefs,
         ),
   ).catch((err) => log.warn('updateQueueItem failed:', err));
 }
@@ -14797,7 +17059,12 @@ async function updateQueueItemContent(
       burnFailure: 'abort',
     })) ?? [];
 
-  const textUnchanged = content.text === queued.text;
+  // A supplementary answer keeps two copies: the model's native reply format in `text`, and the
+  // readable "question + answer" in `chatMessage.content` that the edit draft starts from. Saving
+  // that draft untouched must not turn the readable copy into what the model receives.
+  const keepsReplyModelText = isAsyncQuestionReplyClientId(queued.clientId)
+    && content.text === (queued.chatMessage.content ?? queued.text);
+  const textUnchanged = keepsReplyModelText || content.text === queued.text;
   const queuedAgentReferences =
     queued.chatMessage.agentReferences?.length
       ? queued.chatMessage.agentReferences
@@ -14840,9 +17107,21 @@ async function updateQueueItemContent(
       createdAt: queued.chatMessage.createdAt ?? new Date().toISOString(),
     },
   );
-  const replacementSessionRefs = extractSessionRefs(content.text, queued.sessionRefs);
+  if (keepsReplyModelText) replacement.text = queued.text;
+  const effectiveAgentReferences = textUnchanged ? queuedAgentReferences : content.agentReferences;
+  const {
+    sessionRefs: replacementSessionRefs,
+    sessionRefDevices: replacementSessionRefDevices,
+  } = extractSessionReferenceState(
+    content.text,
+    queued.sessionRefs,
+    queued.sessionRefDevices,
+    effectiveAgentReferences,
+  );
   if (replacementSessionRefs.length > 0) replacement.sessionRefs = replacementSessionRefs;
   else delete replacement.sessionRefs;
+  if (replacementSessionRefDevices) replacement.sessionRefDevices = replacementSessionRefDevices;
+  else delete replacement.sessionRefDevices;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   let projection: AgentInputProjection;
   let usedTextFallback = false;
@@ -14855,20 +17134,34 @@ async function updateQueueItemContent(
   } catch (error) {
     if (
       extractIpcError(error)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' &&
+      // The text-only channel would write the readable copy over the model's copy.
+      !keepsReplyModelText &&
       canFallbackQueueEditToText(queued, replacement, content, files)
     ) {
+      // update-text strips agentReferences, so any raw `?message=` link in the
+      // fallback text needs side-channel hydration even if it was an inline chip.
+      const fallbackRefs = extractSessionReferenceState(
+        content.text,
+        queued.sessionRefs,
+        queued.sessionRefDevices,
+      );
+      const fallbackRefsArg =
+        fallbackRefs.sessionRefs.length > 0 ? fallbackRefs.sessionRefs : undefined;
+      const fallbackOpts = fallbackRefs.sessionRefDevices
+        ? { ...boundaryOpts, sessionRefDevices: fallbackRefs.sessionRefDevices }
+        : boundaryOpts;
       try {
         ({ projection } = await runInputProjectionOperation(sessionId, (input) =>
-          boundaryOpts
+          fallbackOpts
             ? input.updateText(
                 sessionId,
                 clientId,
                 content.text,
-                replacement.sessionRefs,
+                fallbackRefsArg,
                 undefined,
-                boundaryOpts,
+                fallbackOpts,
               )
-            : input.updateText(sessionId, clientId, content.text, replacement.sessionRefs),
+            : input.updateText(sessionId, clientId, content.text, fallbackRefsArg),
         ));
         usedTextFallback = true;
       } catch (fallbackError) {
@@ -14923,7 +17216,7 @@ const autoNameSettled = new Set<string>();
  *
  * 用户在首次 `maker:auto-title` 返回前连着发两条文字时,两次都会通过 `autoNameSettled`
  * 检查、各起一次尝试。若**较早**那次失败,它的撤回不能动预览 —— 更晚的尝试仍在飞,
- * 预览还有主人,撤回会让标题白闪一次「未命名任务」(PR #1031 review P1)。
+ * 预览还有用户,撤回会让标题白闪一次「未命名任务」(PR #1031 review P1)。
  * 与 SessionMenuSheet 的 `renameSeqRef`、搜索框的 `requestSeqRef` 同款守卫。
  */
 const autoNameAttempts = new Map<string, number>();
@@ -15084,6 +17377,8 @@ function maybeAutoNameUnnamedSession(
  * 不能丢)。
  */
 type SendMessageOpts = {
+  /** Reuse the bubble already displayed during remote creation. */
+  firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
   /** 本条消息正文前缀含「选中引用」编码块,渲染侧据此启用胶囊化解析。 */
   quotesEncoded?: boolean;
@@ -15195,7 +17490,13 @@ function sendMessage(
   // Allow send if there is text OR files
   if ((!text.trim() && (!files || files.length === 0)) || !workingDir)
     return Promise.resolve(false);
+  // 提交瞬间解除 typing-first 限速，让首字流式增量立刻按 16ms/8ms 全速下发。
+  clearComposerTypingActivity();
+  // 用户在这个会话里发了消息：它是「用户亲手碰过」的会话，别按后台会话压行（MEM-OPT-3）。
+  _locallyEngagedSessions.add(sessionId);
   if (isRemoteDeletedSessionSendBlocked(sessionId)) return Promise.resolve(false);
+  // 用户在任务里发了消息:已经待生效的合并后自动归档本次不再进行(卡片上的提示随之消失)。
+  cancelPendingGhostCardTaskAutoArchive(sessionId);
   const formDelivery = pendingGhostCardFormDelivery(sessionId);
   if (formDelivery) {
     const beforeEnqueue = opts?.beforeEnqueue;
@@ -15239,10 +17540,12 @@ function sendMessage(
           opts,
           clearGenerationAtStart,
           remoteScopeAtStart,
+          undefined,
+          opts?.firstMessageIdentity,
         );
       }
       if (remoteScopeAtStart) {
-        const identity = {
+        const identity = opts?.firstMessageIdentity ?? {
           clientId: crypto.randomUUID(),
           createdAt: new Date().toISOString(),
         };
@@ -15367,6 +17670,7 @@ async function sendMessageCore(
   ) {
     return false;
   }
+  const starPromptOwner = getDataOwnerGeneration();
   const current = getOrCreateState(sessionId);
   const wasFirst = current.isFirstMessage;
 
@@ -15405,19 +17709,21 @@ async function sendMessageCore(
     : undefined;
   if (deviceLinkRemote && !remoteRecord) return false;
 
+  const waitingForPrevious = remoteRecord && firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
   // Busy sends must be visible before the main projection round-trip.  This is
   // especially important for local sessions: the coordinator can be waiting
   // for a delayed/stale turn boundary, so waiting for `input.enqueue()` to
   // resolve would make the user's message appear to disappear.  The
   // authoritative projection will replace the temporary marker (or remove it
   // on a pre-accept failure) once the IPC call settles.
-  if (isSendBusyForQueue(current)) {
+  if (isSendBusyForQueue(current) || waitingForPrevious) {
+    const entry = remoteRecord ? remoteQueueEntry(remoteRecord, waitingForPrevious) : { ...queued, isPendingEnqueue: true };
     setState(sessionId, (s) =>
       s.pendingQueue.some((item) => item.clientId === queued.clientId)
         ? s
-        : { ...s, pendingQueue: [...s.pendingQueue, { ...queued, isPendingEnqueue: true }] },
+        : { ...s, pendingQueue: [...s.pendingQueue, entry] },
     );
-  } else if (!isSendBusyForQueue(current)) {
+  } else {
     setState(sessionId, (s) =>
       s.messages.some((m) => m.clientId === queued.clientId)
         ? s
@@ -15471,7 +17777,7 @@ async function sendMessageCore(
 
   // Renderer 只做 UI 乐观排序；DB user_send_at 和队列事务都由 main coordinator
   // 在 enqueue intent 内处理。这里不再本地 mutate pendingQueue，也不再触发 drain。
-  touchSessionUserSend(sessionId, workingDir, wasFirst);
+  touchSessionUserSend(sessionId, workingDir, wasFirst, queued.clientId);
 
   // Auto-naming (F-CHAT-2) — only fires for the first message in the session,
   // and that is by definition not busy (queue would have been dispatched on a
@@ -15511,6 +17817,7 @@ async function sendMessageCore(
     // preflight/invoke so a weak link never holds the composer dispatch lock.
     remoteRecord.composerResolvedOptimistically = true;
     void pumpRemoteOptimisticSends(sessionId);
+    if (!opts?.authRetryPersistOnProjectionError) recordGithubStarPromptSend(sessionId, queued.clientId, starPromptOwner);
     return true;
   }
 
@@ -15539,12 +17846,14 @@ async function sendMessageCore(
       ) {
         clearSessionStarting(sessionId);
       }
+      if (!opts?.authRetryPersistOnProjectionError) recordGithubStarPromptSend(sessionId, queued.clientId, starPromptOwner);
       return true;
     })
     .catch((err) => {
       // 远端 lazy-create/startSession 抛的 [REMOTE_*] 不可恢复错误走 IPC reject 落这里
-      // (不经 stream error event reducer),同样要解码成 i18n 文案,别裸显 bracket code。
-      const message = decodeRemoteErrorMessage(err instanceof Error ? err.message : String(err));
+      // (不经 stream error event reducer)。保留已知 code 的 wrapper，让 ErrorBanner
+      // 选择可操作的 provider 指引；未知 code 仍由 helper 解码为通用本地化摘要。
+      const message = remoteErrorMessageForBanner(err);
       setState(sessionId, (s) => ({
         ...s,
         error: message,
@@ -15596,7 +17905,7 @@ function compactSession(
       // RPC 已执行成功时保留既有返回语义；origin 漂移只丢控制端镜像回写。
       .then(({ projection }) => projection.error === null)
       .catch((err) => {
-        const message = decodeRemoteErrorMessage(err instanceof Error ? err.message : String(err));
+        const message = remoteErrorMessageForBanner(err);
         setState(sessionId, (s) => ({
           ...s,
           error: message,
@@ -15803,6 +18112,7 @@ async function steerMessageCore(
   ) {
     return false;
   }
+  const starPromptOwner = getDataOwnerGeneration();
   const queued = buildQueuedMessage(
     sessionId,
     text,
@@ -15866,7 +18176,7 @@ async function steerMessageCore(
   // 插话被受理(远程 outbox 收下 / 主进程受理或物化进队列)才作废关闭错误的待补标意图:之后
   // 落库的错误属于这次插话,不再代关掉的那次错误补标。被拒的插话不作废,否则关掉的错误随后
   // 落库时补标不了。
-  touchSessionUserSend(sessionId, workingDir, false);
+  touchSessionUserSend(sessionId, workingDir, false, queued.clientId);
   // 补起名同样要覆盖 steer:首条是纯附件的会话标题此时是合成占位,而用户完全
   // 可能趁这一轮还在跑就用「插话」写下第一句话。只走普通发送的话,这句话不会
   // 改名,标题会一直停在附件名直到他再排队发一条(PR #510 review P1)。
@@ -15888,6 +18198,7 @@ async function steerMessageCore(
     remoteRecord.composerResolvedOptimistically = true;
     _disposedLiveErrorIntents.delete(sessionId);
     void pumpRemoteOptimisticSends(sessionId);
+    recordGithubStarPromptSend(sessionId, queued.clientId, starPromptOwner);
     return true;
   }
 
@@ -15899,6 +18210,7 @@ async function steerMessageCore(
         _disposedLiveErrorIntents.delete(sessionId);
         commitAutoTitle();
         requestInputProjection(sessionId);
+        recordGithubStarPromptSend(sessionId, queued.clientId, starPromptOwner);
         return true;
       }
       // steer 失败后拉一次权威 projection:投递结果不确定时 coordinator 会把这条
@@ -15919,6 +18231,7 @@ async function steerMessageCore(
           // (review P1)。是否真该改名仍由 main 权威判定。
           _disposedLiveErrorIntents.delete(sessionId);
           commitAutoTitle();
+          recordGithubStarPromptSend(sessionId, queued.clientId, starPromptOwner);
           return true;
         }
       } catch (err) {
@@ -15929,8 +18242,9 @@ async function steerMessageCore(
     })
     .catch((err) => {
       // 远端 lazy-create/startSession 抛的 [REMOTE_*] 不可恢复错误走 IPC reject 落这里
-      // (不经 stream error event reducer),同样要解码成 i18n 文案,别裸显 bracket code。
-      const message = decodeRemoteErrorMessage(err instanceof Error ? err.message : String(err));
+      // (不经 stream error event reducer)。保留已知 code 的 wrapper，让 ErrorBanner
+      // 选择可操作的 provider 指引；未知 code 仍由 helper 解码为通用本地化摘要。
+      const message = remoteErrorMessageForBanner(err);
       rollbackOptimisticSteer();
       setState(sessionId, (s) => ({
         ...s,
@@ -16057,6 +18371,16 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
     requestInputProjection(sessionId);
     return Promise.resolve(false);
   }
+  if (queued.held === true) {
+    // 这条是用户设的停点:先拦在发起侧,不白跑一次 IPC;宿主仍会按自己的队列再判一次,
+    // 因为投影可能还没收到别处设下的停点。
+    log.warn('steerQueuedMessage rejected: queued message is paused', {
+      sessionId,
+      clientId,
+    });
+    requestInputProjection(sessionId);
+    return Promise.resolve(false);
+  }
   return withAgentSendDispatch(
     sessionId,
     () => Promise.resolve(false),
@@ -16080,7 +18404,7 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
           unmarkLocalSentUserMessage(sessionId, clientId);
           // 远端 lazy-create/startSession 抛的 [REMOTE_*] 不可恢复错误走 IPC reject 落这里
           // (不经 stream error event reducer),同样要解码成 i18n 文案,别裸显 bracket code。
-          const message = decodeRemoteErrorMessage(
+          const message = remoteErrorMessageForBanner(
             err instanceof Error ? err.message : String(err),
           );
           setState(sessionId, (s) => ({
@@ -16116,9 +18440,8 @@ function stopSession(
   },
 ): void {
   if (!sessionId) return;
-  // Stop/abort 乐观终态：立即清掉该 session 的「正在识别图片中」toast，
-  // 否则 duration:0 的 loading toast 会残留到下一次同 session 输出才消失。
-  dismissVisionBridgeToast(sessionId);
+  // 用户主动 Stop：这个会话是他在盯的，行要留全（MEM-OPT-3 不按后台会话压它）。
+  _locallyEngagedSessions.add(sessionId);
   const remoteDeviceId = getStickySessionDeviceId(sessionId);
   // Stop 的乐观终态必须立即作废此前同源查询与旧操作；不能等响应回来，
   // 否则旧结果会在 abort 往返期间把刚清掉的 owner 重新写回。先推进再捕获，
@@ -16127,13 +18450,9 @@ function stopSession(
   supersedeInputProjectionRequests(sessionId, { supersedeOperations: true });
   const operation = beginInputProjectionOperation(sessionId, remoteDeviceId);
   const clearBoundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const stopOpts =
-    opts || clearBoundaryOpts
-      ? {
-          ...(opts ?? {}),
-          ...(clearBoundaryOpts ?? {}),
-        }
-      : undefined;
+  const stopRequestId = crypto.randomUUID().slice(0, 8);
+  const stopOpts = { ...opts, ...clearBoundaryOpts, stopRequestId };
+  log.info('explicit stop sent', { request: stopRequestId });
   operation.api.input
     .stop(sessionId, stopOpts)
     .then((projection) => {
@@ -16145,11 +18464,20 @@ function stopSession(
   flushPendingTextDelta(sessionId);
   setState(sessionId, (s) => {
     const id = s.streamingClientId;
-    // F7.6 / FP-3: expire any pending ask_user + plan_review messages on stop
+    const retainedAsync = retainAsyncQuestions(s);
+    const retainedAsyncIds = new Set(
+      (retainedAsync.pendingAskUserQueue ?? []).map((q) => q.requestId),
+    );
+    // F7.6 / FP-3: expire blocking pending ask_user + plan_review messages on stop,
+    // while keeping retained async questions pending so answering later still updates their bubble.
     const msgs = removeResumePendingCards(
       s.messages.map((m) => {
         if (id && m.clientId === id) return { ...m, isStreaming: false };
-        if (m.role === 'ask_user' && m.askUserStatus === 'pending') {
+        if (
+          m.role === 'ask_user' &&
+          m.askUserStatus === 'pending' &&
+          (!m.askUserRequestId || !retainedAsyncIds.has(m.askUserRequestId))
+        ) {
           return { ...m, askUserStatus: 'expired' as const };
         }
         if (m.role === 'plan_review' && m.planReviewStatus === 'pending') {
@@ -16170,11 +18498,7 @@ function stopSession(
       errorRetryText: null,
       pendingPermission: null,
       continuationTurnClientId: null,
-      pendingAskUser: null,
-      // F-AUQ-MIN-5: Stop session — pending question is gone, reset viewer.
-      askUserViewerState: 'expanded',
-      // F-AUQ-DRAFT: Stop wipes the question, draft is no longer meaningful.
-      askUserDraft: null,
+      ...retainedAsync,
       pendingPlanReview: null,
       // 用户主动 Stop:wake 型 running 任务标 stopped、唤醒桥接清零,让 running
       // 快照立即回落。只收 wake 型——后台 bash / codex 任务不因 interrupt 而死,
@@ -16194,6 +18518,7 @@ function stopSession(
         contextWindow: s.agentStatus.contextWindow,
         isRunning: false,
         startedAt: null,
+        ...stoppedTurnClock(s.agentStatus),
       },
     };
   });
@@ -16248,45 +18573,63 @@ function popQueueTail(sessionId: string): boolean {
  * 用户点了 live 横幅的重试或关闭:这次错误算已处置。尾部横幅跳过同一 persistId,
  * 并尽快把即将/已经落库的 error 行标 dismissed。离开视图不会走这里。
  */
-function disposeLiveErrorPersist(sessionId: string): void {
+function disposeLiveErrorPersist(sessionId: string): Promise<boolean> {
   const state = sessions.get(sessionId);
   const persistId = state?.errorPersistId;
   if (persistId) {
-    markLiveErrorRowDisposed(sessionId, persistId);
-    return;
+    return markLiveErrorRowDisposed(sessionId, persistId);
   }
-  const pending = _deferredTurnErrorPersist.get(sessionId);
+  const pending = currentPendingErrorRow(sessionId);
   if (pending) {
-    void pending.then((id) => {
-      if (id) markLiveErrorRowDisposed(sessionId, id);
-    });
-    return;
+    return pending.then((id) => (id ? markLiveErrorRowDisposed(sessionId, id) : false));
   }
-  if (!state?.error) return;
-  const tailRowId = persistedTailRowIdForLiveError(state);
-  if (tailRowId) markLiveErrorRowDisposed(sessionId, tailRowId);
+  if (!state?.error) return Promise.resolve(false);
+  const tailRowId = getLiveErrorMessageClientId(state);
+  const persistPromise = tailRowId ? markLiveErrorRowDisposed(sessionId, tailRowId) : Promise.resolve(false);
   _disposedLiveErrorIntents.set(sessionId, {
     text: state.error,
     queueIds: new Set(state.pendingQueue.map((item) => item.clientId)),
   });
+  return persistPromise;
 }
 
-function markLiveErrorRowDisposed(sessionId: string, clientId: string): void {
+function currentPendingErrorRow(sessionId: string): Promise<string | undefined> | undefined {
+  const pending = _deferredTurnErrorPersist.get(sessionId);
+  return pending && pending.epoch === (_liveErrorEpoch.get(sessionId) ?? 0) ? pending.promise : undefined;
+}
+
+function matchesRetriedInput(
+  head: AgentInputQueuedMessage | undefined,
+  recovery: AgentInputRecovery,
+  preRetryQueueIds: Set<string>,
+): boolean {
+  if (!head || !recovery) return false;
+  if (recovery.kind === 'queue-head') return head.clientId === recovery.clientId;
+  if (preRetryQueueIds.has(head.clientId) || head.autoResume) return false;
+  const failed = recovery.item;
+  if (head.supersedesUserClientId === failed.clientId) return true;
+  const sourceId = failed.retrySourceClientId ?? failed.supersedesUserClientId ?? failed.clientId;
+  return head.originalSyntheticTrigger === 'continue' && head.retrySourceClientId === sourceId;
+}
+
+function markLiveErrorRowDisposed(sessionId: string, clientId: string): Promise<boolean> {
   setState(sessionId, (s) =>
     s.disposedErrorPersistId === clientId ? s : { ...s, disposedErrorPersistId: clientId },
   );
-  void dismissErrorTailMessage(sessionId, clientId).then((persisted) => {
+  return dismissErrorTailMessage(sessionId, clientId).then((persisted) => {
     // 落库失败时 errorDismissed 已回滚;这里一并撤掉跳过标记,让尾部错误提示重新出现、
     // 用户可以再关一次。否则提示被藏着,重启后这一行又冒出来。
-    if (persisted || sessions.get(sessionId)?.disposedErrorPersistId !== clientId) return;
-    setState(sessionId, (s) =>
-      s.disposedErrorPersistId === clientId ? { ...s, disposedErrorPersistId: null } : s,
-    );
+    if (!persisted && sessions.get(sessionId)?.disposedErrorPersistId === clientId) {
+      setState(sessionId, (s) =>
+        s.disposedErrorPersistId === clientId ? { ...s, disposedErrorPersistId: null } : s,
+      );
+    }
+    return persisted;
   });
 }
 
 /**
- * live 横幅没有绑定落库行时，找出它对应的已落库尾部错误行。
+ * 返回 live 横幅拥有的精确落库行；旧 Host 没有绑定时才按尾部与文案安全认领。
  *
  * 错误落库后若用户没在看这个任务(或之后离开过)，live 横幅会交给历史错误卡，绑定一并清掉；
  * main 的输入投影仍带着这次错误，之后任何一次投影(打开任务、队列变化、协同派活等)都会把
@@ -16294,15 +18637,19 @@ function markLiveErrorRowDisposed(sessionId: string, clientId: string): void {
  * 保留绑定：后来的新错误(远程断线期间漏收的新一轮、scheduler 发送前失败直接换掉错误等)
  * 可能不经过新一轮启动就顶替旧错误，保留的绑定会被错用到新错误上，关闭标掉的是旧行。
  *
- * 改在关闭时按当前看到的内容认领：已加载历史的最后一条(与尾部错误卡同一判定)是未处置的
- * error 行，且文案与 live 横幅一致(liveErrorTextMatchesRow)，才认为是同一次错误。对不上
- * (历史未加载、尾部不是 error、文案不同)就什么都不标，不会标到无关行。
+ * 改在显示/关闭时按当前看到的内容认领：共享尾部选择器找到未处置的 error 行
+ * (跳过位置/模型/历史边界卡)，且文案与 live 横幅一致(liveErrorTextMatchesRow)，才认为
+ * 是同一次错误。历史未加载、已有真实进展或文案不同就不认领，不会标到无关行。
  * 关闭的错误可能还没落库：尾部仍是同文案的旧行时，这里会把旧行一起标掉(它不在尾部之后
  * 就不再显示，没有可见影响)，真正那一行由 claimDisposedLiveErrorRow 等它落库后补标。
  */
-function persistedTailRowIdForLiveError(state: SessionChatState): string | null {
-  if (!state.error || !state.historyLoaded) return null;
-  const tail = state.messages[state.messages.length - 1];
+export function getLiveErrorMessageClientId(
+  state: Pick<SessionChatState, 'error' | 'errorPersistId' | 'historyLoaded' | 'messages' | 'disposedErrorPersistId'>,
+): string | null {
+  if (!state.error) return null;
+  if (state.errorPersistId) return state.errorPersistId;
+  if (!state.historyLoaded) return null;
+  const tail = findErrorTailMessage(state.messages, state.disposedErrorPersistId);
   return tail && isUndisposedErrorRowFor(tail, state.error, state.disposedErrorPersistId)
     ? tail.clientId
     : null;
@@ -16424,9 +18771,9 @@ function cancelUsageLimitWait(sessionId: string): void {
  * Dismiss the error banner without retrying. Also disposes the bound persist row
  * so the same error does not reappear as a tail banner in this view.
  */
-function clearError(sessionId: string): void {
-  if (!sessionId) return;
-  disposeLiveErrorPersist(sessionId);
+function clearError(sessionId: string): Promise<boolean> {
+  if (!sessionId) return Promise.resolve(false);
+  const disposed = disposeLiveErrorPersist(sessionId);
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
   runInputProjectionOperation(sessionId, (input) =>
     boundaryOpts ? input.clearError(sessionId, boundaryOpts) : input.clearError(sessionId),
@@ -16446,17 +18793,23 @@ function clearError(sessionId: string): void {
       error: null,
       usageLimitRecovery: null,
       errorReason: null,
+      reconnectHandoff: undefined,
       toolLoop: null,
+      outputLimit: null,
       recoverableError: null,
       errorRetryText: null,
       errorPersistId: null,
     };
   });
+  return disposed;
 }
 
-function retryLastError(sessionId: string): Promise<void> {
+function retryLastError(
+  sessionId: string,
+  expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
+  opts?: { ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+): Promise<void> {
   if (!sessionId) return Promise.resolve();
-  disposeLiveErrorPersist(sessionId);
   // 续跑语义在 main:coordinator 判定失败 turn 已有 assistant 产出时,用共享英文
   // 常量 CONTINUE_AFTER_ERROR_PROMPT 替代重发原文(shared/interruptedTurn.ts),
   // renderer 不传文案、不做判定。
@@ -16474,14 +18827,22 @@ function retryLastError(sessionId: string): Promise<void> {
   // clientId、没有 supersedesUserClientId。以点击时刻镜像的 inputRecovery
   // （projection 线上自带字段）取权威 clientId；重载后内存标记丢失时，续跑
   // 落库的新行仍能识别为本端意图（Codex review P2）。
-  const preRetryRecovery = sessions.get(sessionId)?.inputRecovery ?? null;
+  const clickedState = sessions.get(sessionId);
+  const preRetryRecovery = clickedState?.inputRecovery ?? null;
+  // A projection can clear the banner or install a new error before the IPC settles.
+  // Keep only the clicked row (or its already pending persistence receipt).
+  const clickedErrorRow = clickedState?.error
+    ? clickedState.errorPersistId ?? currentPendingErrorRow(sessionId)
+      ?? getLiveErrorMessageClientId(clickedState)
+    : null;
+  const incarnation = sessionIncarnations.get(sessionId);
   const preRetryQueueHeadClientId =
     preRetryRecovery?.kind === 'queue-head' ? preRetryRecovery.clientId : null;
   // 点击时刻的队列快照：回执里只登记**新出现**的项。点击前就在队列里的外部
   // 入队项（例如被 main 按文本标记 originalSyntheticTrigger='continue' 的
   // 外部项）不属于本次点击的产物，不能误认（Greptile review P1）。
   const preRetryQueueIds = new Set(
-    (sessions.get(sessionId)?.pendingQueue ?? []).map((item) => item.clientId),
+    (clickedState?.pendingQueue ?? []).map((item) => item.clientId),
   );
   // active-turn 重试的产物 clientId 由 main 生成、点击时刻未知，而 main 的
   // scheduleDrain（queueMicrotask）可能抢在 IPC 回执前把产物行落库——但
@@ -16499,8 +18860,21 @@ function retryLastError(sessionId: string): Promise<void> {
     markLocalSentUserMessage(sessionId, preRetryQueueHeadClientId);
   }
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
+  const confirmedRecoveryClientId = opts?.ownerConfirmed === true
+    && typeof opts.confirmedRecoveryClientId === 'string'
+    && opts.confirmedRecoveryClientId.trim().length > 0
+    ? opts.confirmedRecoveryClientId.trim()
+    : undefined;
+  const ownerConfirmed = opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId);
+  const retryOpts = expected || ownerConfirmed
+    ? {
+        ...boundaryOpts,
+        ...expected,
+        ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+      }
+    : boundaryOpts;
   return runAgentDispatchProjectionOperation(sessionId, (input) =>
-    boundaryOpts ? input.retryLastError(sessionId, boundaryOpts) : input.retryLastError(sessionId),
+    retryOpts ? input.retryLastError(sessionId, retryOpts) : input.retryLastError(sessionId),
   ).then(
     ({ projection }) => {
       // 一次性意图的兜底清理：正常路径下 applyInputProjection 已凭意图认领
@@ -16520,6 +18894,15 @@ function retryLastError(sessionId: string): Promise<void> {
       // 项不得误认（Greptile review P1）。
       const retryTookEffect = projection.error === null && projection.recovery === null;
       if (retryTookEffect) {
+        // A concurrent clear can also return an empty error/recovery pair.
+        // Main snapshots the retried item at the head before drain can consume it.
+        if (clickedErrorRow && matchesRetriedInput(projection.pendingQueue[0], preRetryRecovery, preRetryQueueIds)) {
+          void Promise.resolve(clickedErrorRow).then((id) => {
+            if (id && sessionIncarnations.get(sessionId) === incarnation) {
+              markLiveErrorRowDisposed(sessionId, id);
+            }
+          });
+        }
         for (const item of projection.pendingQueue) {
           if (preRetryQueueIds.has(item.clientId)) continue;
           if (item.supersedesUserClientId) {
@@ -16582,7 +18965,9 @@ function continueAfterSilentStop(sessionId: string): void {
         error: null,
         usageLimitRecovery: null,
         errorReason: null,
+        reconnectHandoff: undefined,
         toolLoop: null,
+        outputLimit: null,
         errorRetryText: null,
         errorPersistId: null,
       }));
@@ -16659,8 +19044,6 @@ async function clearSessionAfterGuard(sessionId: string, clearedAt: string): Pro
 }
 
 async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string): Promise<void> {
-  // /clear 清空会话：清掉该 session 的「正在识别图片中」toast，防残留。
-  dismissVisionBridgeToast(sessionId);
   // Pin the clear lifecycle to the last known device before any await. The
   // mirror is intentionally cleared below, so live origin lookup is no longer
   // reliable for either clearSession or closeSession.
@@ -16794,12 +19177,17 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       error: null,
       usageLimitRecovery: null,
       errorReason: null,
+      reconnectHandoff: undefined,
       toolLoop: null,
+      outputLimit: null,
       recoverableError: null,
       activeTurnRetryText: null,
       errorRetryText: null,
       pendingPermission: null,
+      pendingAppPermissions: [],
       pendingAskUser: null,
+      pendingAskUserQueue: [],
+      askUserDrafts: {},
       pendingPluginSetup: null,
       pendingPluginSetupQueue: [],
       pluginSetupViewerState: 'expanded',
@@ -16810,8 +19198,11 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       // F-AUQ-DRAFT: Clear session also wipes any in-progress draft.
       askUserDraft: null,
       protectedAskUser: undefined,
+      parkedProtectedAsks: undefined,
       pendingPlanReview: null,
       pendingIssueConfirm: null,
+      pendingGhostGrantConfirm: null,
+      pendingGhostGrantConfirmQueue: [],
       pendingInputHandoff: null,
       pendingRemoteDesktopConfirmation: null,
       pendingRemoteDesktopConfirmationQueue: [],
@@ -16837,6 +19228,7 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
         contextWindow: 0,
         isRunning: false,
         startedAt: null,
+        lastStartedAt: null,
       },
     };
   });
@@ -16940,6 +19332,11 @@ function enqueueCindyMakeCardPersistence(
     })
     .catch((error) => {
       log.warn('Failed to persist Cindy Make card:', error);
+    })
+    .finally(() => {
+      if (cindyMakeCardQueues.get(key) === next) {
+        cindyMakeCardQueues.delete(key);
+      }
     });
   cindyMakeCardQueues.set(key, next);
 }
@@ -17030,6 +19427,8 @@ function submitQuestionDecision(
   requestId: string,
   decision: Record<string, unknown>,
   onAccepted: () => void,
+  targetDevice?: string,
+  onSettled?: () => void,
 ): void {
   const key = JSON.stringify([sessionId, requestId]);
   if (questionDecisionsInFlight.has(key)) return;
@@ -17038,16 +19437,18 @@ function submitQuestionDecision(
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const authority = _inputProjectionAuthorityEpoch.get(sessionId) ?? 0;
   const origin = remoteProjectsStore.getSessionDeviceId(sessionId);
-  const isCurrent = () => isDataOwnerGenerationCurrent(owner) &&
+  const isSameSession = () => isDataOwnerGenerationCurrent(owner) &&
     (_messagesEpoch.get(sessionId) ?? 0) === epoch &&
-    (_inputProjectionAuthorityEpoch.get(sessionId) ?? 0) === authority &&
-    remoteProjectsStore.getSessionDeviceId(sessionId) === origin;
+    (targetDevice
+      ? getStickySessionDeviceId(sessionId) === targetDevice && !isRemoteTerminalSessionTombstoned(sessionId, targetDevice)
+      : remoteProjectsStore.getSessionDeviceId(sessionId) === origin);
+  const isCurrent = () => isSameSession() && (_inputProjectionAuthorityEpoch.get(sessionId) ?? 0) === authority;
   bumpInteractionReconcileEpoch(sessionId);
   void (async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const receipt = await Promise.race([
-        makerApiFor(sessionId).resolveInteraction(requestId, decision),
+        (targetDevice ? makerApiForDevice(targetDevice) : makerApiFor(sessionId)).resolveInteraction(requestId, decision),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('Interaction receipt timeout')), 15_000);
         }),
@@ -17061,6 +19462,8 @@ function submitQuestionDecision(
       const state = sessions.get(sessionId);
       // A winning dismissal from another window/Stop remains authoritative.
       if (state?.pendingAskUser?.requestId !== requestId &&
+        state?.pendingIssueConfirm?.requestId !== requestId &&
+        state?.pendingGhostGrantConfirm?.requestId !== requestId &&
         state?.pendingPlanReview?.requestId !== requestId) return;
       log.warn('Question decision receipt unavailable', error);
       // A rejection may mean either an ended request or paused execution.
@@ -17080,55 +19483,305 @@ function submitQuestionDecision(
       if (!isCurrent()) return;
       const current = sessions.get(sessionId);
       if (current?.pendingAskUser?.requestId !== requestId &&
+        current?.pendingIssueConfirm?.requestId !== requestId &&
+        current?.pendingGhostGrantConfirm?.requestId !== requestId &&
         current?.pendingPlanReview?.requestId !== requestId) return;
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     } finally {
       if (timer) clearTimeout(timer);
       questionDecisionsInFlight.delete(key);
+      // A relay reset invalidates old receipts, but the same pending card must become retryable.
+      if (isSameSession()) onSettled?.();
     }
   })();
+}
+
+function parseAskUserImages(raw: unknown): RenderImageAttachment[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const images: RenderImageAttachment[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const mimeType = typeof item.mimeType === 'string' && item.mimeType ? item.mimeType : '';
+    if (!mimeType) continue;
+    const originalName = typeof item.originalName === 'string' && item.originalName
+      ? item.originalName
+      : typeof item.name === 'string' && item.name
+        ? item.name
+        : 'image';
+    if (typeof item.url === 'string' && item.url) {
+      const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
+        ? item.annotationSourceUrl
+        : undefined;
+      const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
+        ? (item.annotationStrokes as ImageRef['annotationStrokes'])
+        : undefined;
+      images.push({
+        url: item.url,
+        mimeType,
+        originalName,
+        ...(annotationSourceUrl && annotationStrokes ? { annotationSourceUrl, annotationStrokes } : {}),
+      });
+    } else if (typeof item.base64 === 'string' && item.base64) {
+      images.push({
+        base64: item.base64,
+        mimeType,
+        ...(originalName ? { originalName } : {}),
+      });
+    }
+  }
+  return images.length > 0 ? images : undefined;
+}
+
+function syncAskUserDraftAttachmentUrls(): void {
+  const key = [...new Set(collectAskUserDraftAttachmentUrls())].sort().join('\n');
+  if (key === lastAskUserDraftAttachmentKey) return;
+  lastAskUserDraftAttachmentKey = key;
+  syncRemoteOptimisticAttachmentUrls();
+}
+
+function serializeAskUserImageAttachments(files: readonly AttachedFile[]): Array<Record<string, unknown>> {
+  const payload = buildUserMessageAttachmentPayload(files);
+  const serialized = payload.serializedFiles ?? [];
+  return serialized.flatMap((file, index) => {
+    if (file.category !== 'image') return [];
+    const source = files[index];
+    return [{
+      ...file,
+      ...(source?.annotated && source.annotationSourceUrl && source.annotationStrokes?.length
+        ? {
+            annotationSourceUrl: source.annotationSourceUrl,
+            annotationStrokes: source.annotationStrokes,
+          }
+        : {}),
+    }];
+  });
 }
 
 function answerUserQuestion(
   sessionId: string,
   requestId: string,
   answers: Record<string, string>,
+  optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
 ): void {
   if (!sessionId) return;
   const state = getOrCreateState(sessionId);
+  const options = Array.isArray(optionsOrAttachments)
+    ? { attachments: optionsOrAttachments }
+    : (optionsOrAttachments ?? {});
+  const imageFiles = options.attachments?.filter((file) => file.category === 'image') ?? [];
+  const skippedKeys = normalizeAskSkippedKeys(options.skippedKeys);
+  const dismissed =
+    options.dismissed === true ||
+    (Object.keys(answers).length === 0 && !skippedKeys?.length && imageFiles.length === 0);
   if (state.protectedAskUser?.pending.requestId === requestId) {
-    void sendProtectedQuestionSupplement(sessionId, requestId, answers);
+    if (dismissed) {
+      setState(sessionId, (s) => (
+        s.protectedAskUser?.pending.requestId === requestId
+          ? { ...s, ...removePendingQuestion(s, requestId, true) }
+          : s
+      ));
+      syncAskUserDraftAttachmentUrls();
+      return;
+    }
+    void sendProtectedQuestionSupplement(sessionId, requestId, answers, imageFiles.length ? imageFiles : undefined);
     return;
   }
-  if (getOrCreateState(sessionId).pendingAskUser?.requestId !== requestId) return;
-  const submittedAnswers = { ...answers };
-  const replySummary = formatAskUserReply(submittedAnswers);
-  submitQuestionDecision(sessionId, requestId, {
-    kind: 'ask_user_question', answers: submittedAnswers,
-  }, () => setState(sessionId, (s) => ({
-    ...s,
-    protectedAskUser: s.protectedAskUser?.pending.requestId === requestId ? undefined : s.protectedAskUser,
-    pendingAskUser: s.pendingAskUser?.requestId === requestId ? null : s.pendingAskUser,
-    askUserViewerState: s.pendingAskUser?.requestId === requestId ? 'expanded' : s.askUserViewerState,
-    askUserDraft: s.pendingAskUser?.requestId === requestId ? null : s.askUserDraft,
-    messages: s.messages.map((m) =>
-      m.askUserRequestId === requestId && m.askUserStatus === 'pending'
-        ? { ...m, askUserStatus: 'answered' as const, askUserReply: replySummary, askUserAnswers: submittedAnswers }
-        : m,
-    ),
-  })));
+  if (!allPendingQuestions(getOrCreateState(sessionId)).some((q) => q.requestId === requestId)) return;
+  const submittedAnswers = dismissed ? {} : { ...answers };
+  const replySummary = dismissed ? '' : formatAskUserReply(submittedAnswers);
+  const applyAccepted = (answerImages?: RenderImageAttachment[]) => {
+    setState(sessionId, (s) => ({
+      ...s,
+      protectedAskUser: s.protectedAskUser?.pending.requestId === requestId ? undefined : s.protectedAskUser,
+      pendingAskUser: s.pendingAskUser?.requestId === requestId ? null : s.pendingAskUser,
+      askUserViewerState: s.pendingAskUser?.requestId === requestId ? 'expanded' : s.askUserViewerState,
+      askUserDraft: s.pendingAskUser?.requestId === requestId ? null : s.askUserDraft,
+      ...removePendingQuestion(s, requestId, true),
+      messages: s.messages.map((m) =>
+        m.askUserRequestId === requestId && m.askUserStatus === 'pending'
+          ? dismissed
+            ? { ...m, askUserStatus: 'expired' as const }
+            : {
+                ...m,
+                askUserStatus: 'answered' as const,
+                askUserReply: replySummary,
+                askUserAnswers: submittedAnswers,
+                ...(skippedKeys?.length ? { askUserSkippedKeys: skippedKeys } : {}),
+                ...(answerImages?.length ? { askUserImages: answerImages } : {}),
+              }
+          : m,
+      ),
+    }));
+    syncAskUserDraftAttachmentUrls();
+  };
+  if (dismissed || imageFiles.length === 0) {
+    submitQuestionDecision(
+      sessionId,
+      requestId,
+      {
+        kind: 'ask_user_question',
+        answers: submittedAnswers,
+        ...(dismissed ? { dismissed: true } : {}),
+        ...(!dismissed && skippedKeys?.length ? { skippedKeys } : {}),
+      },
+      () => applyAccepted(),
+    );
+    return;
+  }
+  const materializeKey = `${sessionId}:${requestId}:materialize`;
+  if (questionDecisionsInFlight.has(materializeKey)) return;
+  questionDecisionsInFlight.add(materializeKey);
+  const owner = getDataOwnerGeneration();
+  const epoch = _messagesEpoch.get(sessionId) ?? 0;
+  void (async () => {
+    try {
+      const materialized =
+        (await materializeAnnotatedAttachmentsForSend(imageFiles, sessionId, { burnFailure: 'abort' })) ?? imageFiles;
+      if (!isDataOwnerGenerationCurrent(owner) || (_messagesEpoch.get(sessionId) ?? 0) !== epoch) return;
+      const latestSession = sessions.get(sessionId);
+      if (!latestSession || !allPendingQuestions(latestSession).some((q) => q.requestId === requestId)) return;
+      const decisionAttachments = serializeAskUserImageAttachments(materialized);
+      const answerImages = buildUserMessageAttachmentPayload(materialized).imageAttachments;
+      submitQuestionDecision(
+        sessionId,
+        requestId,
+        {
+          kind: 'ask_user_question',
+          answers: submittedAnswers,
+          ...(skippedKeys?.length ? { skippedKeys } : {}),
+          ...(decisionAttachments.length ? { attachments: decisionAttachments } : {}),
+        },
+        () => applyAccepted(answerImages),
+      );
+    } catch (error) {
+      log.warn('Question image attachment preparation failed', error);
+      toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+    } finally {
+      questionDecisionsInFlight.delete(materializeKey);
+    }
+  })();
   // Persistence belongs exclusively to Main's onInteractionResolved, including
   // local sessions. A late renderer write must not overwrite a winning decision.
 }
 
+/**
+ * Send a delayed answer to an expired/partially-unanswered `ask_user` history card
+ * via the ordinary idempotent user-input path, carrying original question context.
+ * Strictly for `ask_user` questions: never replays permissions or plan approvals
+ * and never treats unanswered items as approved.
+ */
+async function followUpExpiredAskUser(
+  sessionId: string,
+  params: {
+    requestId?: string;
+    questions: AskUserQuestionItem[];
+    answers: Record<string, string>;
+  },
+): Promise<boolean> {
+  if (!sessionId || !params.questions.length) return false;
+  const state = getOrCreateState(sessionId);
+  // If this question is actually still live in the pending queue, focus it instead
+  // of sending a duplicate follow-up message.
+  if (params.requestId && allPendingQuestions(state).some((q) => q.requestId === params.requestId)) {
+    selectAskUserQuestion(sessionId, params.requestId);
+    setAskUserViewerState(sessionId, 'expanded');
+    return true;
+  }
+  const modelText = formatAsyncQuestionSupplement(params.questions, params.answers, { late: true });
+  const displayText = formatAsyncQuestionReplyDisplay(params.questions, params.answers);
+  if (!modelText || !displayText) return false;
+  const requestKey = params.requestId || 'history';
+  const inflightKey = `${sessionId}:${requestKey}:expired-followup`;
+  if (questionDecisionsInFlight.has(inflightKey)) return false;
+  questionDecisionsInFlight.add(inflightKey);
+  const owner = getDataOwnerGeneration();
+  const epoch = _messagesEpoch.get(sessionId) ?? 0;
+  const origin = getStickySessionDeviceId(sessionId);
+  const current = () =>
+    isDataOwnerGenerationCurrent(owner) &&
+    (_messagesEpoch.get(sessionId) ?? 0) === epoch &&
+    getStickySessionDeviceId(sessionId) === origin;
+  try {
+    const session = await getSessionFor(sessionId);
+    if (!current()) return false;
+    const answerText = formatAsyncQuestionSupplement(params.questions, params.answers);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(answerText));
+    const answerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    if (!current()) return false;
+    const queued = buildQueuedMessage(
+      sessionId,
+      displayText,
+      session.model,
+      session.effort,
+      session.permissionMode,
+      session.workingDir ?? '',
+      undefined,
+      undefined,
+      undefined,
+      { clientId: `question-reply:followup:${requestKey}:${answerId}`, createdAt: new Date().toISOString() },
+    );
+    queued.text = modelText;
+    queued.createOpts = {
+      ...queued.createOpts,
+      planMode: false,
+      agentKind: dbAgentKindToMakerKind(session.agentKind, state.agentKind),
+      ...(session.sdkSessionId ? { resumeSessionId: session.sdkSessionId } : {}),
+      ...(session.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
+    };
+    const operation = beginInputProjectionOperation(sessionId, origin);
+    const latestState = getOrCreateState(sessionId);
+    if (latestState.agentStatus.isRunning && !latestState.turnStoppedByUser) {
+      const steered = await operation.api.input.steer(sessionId, queued, {
+        touchUserSend: true,
+        ...getRemoteInputClearBoundaryOpts(sessionId),
+      });
+      if (steered === true) return true;
+      if (steered !== false) throw new Error('Follow-up receipt unavailable');
+    }
+    if (!current()) return false;
+    let projection = await operation.api.input.enqueue(sessionId, queued, {
+      sendAtMs: Date.now(),
+      ...getRemoteInputClearBoundaryOpts(sessionId),
+    });
+    if (!current()) return false;
+    if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)
+        && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+      projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
+    }
+    if (!current()) return false;
+    applyInputProjectionOperationResponse(sessionId, operation, projection);
+    return true;
+  } catch (error) {
+    if (current()) {
+      log.warn('Expired question follow-up was not confirmed', error);
+      toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+    }
+    return false;
+  } finally {
+    questionDecisionsInFlight.delete(inflightKey);
+  }
+}
+
 /** Expired async questions are submitted through the ordinary, idempotent user-input path. */
-async function sendProtectedQuestionSupplement(sessionId: string, requestId: string, answers: Record<string, string>): Promise<void> {
+async function sendProtectedQuestionSupplement(
+  sessionId: string,
+  requestId: string,
+  answers: Record<string, string>,
+  attachments?: AttachedFile[],
+): Promise<void> {
   const state = getOrCreateState(sessionId);
   const protectedQuestion = state.protectedAskUser;
   if (protectedQuestion?.pending.requestId !== requestId) return;
-  const text = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers);
-  const clear = () => setState(sessionId, (s) => s.protectedAskUser?.pending.requestId === requestId
-    ? { ...s, protectedAskUser: undefined } : s);
+  const rawImageFiles = attachments?.filter((file) => file.category === 'image') ?? [];
+  const hasAttachments = rawImageFiles.length > 0;
+  const text = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers,
+    { late: !state.agentStatus.isRunning || state.turnStoppedByUser, hasAttachments });
+  const clear = () => {
+    setState(sessionId, (s) => s.protectedAskUser?.pending.requestId === requestId
+      ? { ...s, ...removePendingQuestion(s, requestId, true) } : s);
+    syncAskUserDraftAttachmentUrls();
+  };
   const key = `${sessionId}:${requestId}:supplement`;
   if (questionDecisionsInFlight.has(key)) return;
   questionDecisionsInFlight.add(key);
@@ -17142,8 +19795,19 @@ async function sendProtectedQuestionSupplement(sessionId: string, requestId: str
     getStickySessionDeviceId(sessionId) === origin &&
     sessions.get(sessionId)?.protectedAskUser?.pending.requestId === requestId;
   try {
+    const materializedAttachments = hasAttachments
+      ? ((await materializeAnnotatedAttachmentsForSend(rawImageFiles, sessionId, { burnFailure: 'abort' })) ?? rawImageFiles)
+      : undefined;
+    if (!current()) return;
+    const decisionAttachments = materializedAttachments?.length
+      ? serializeAskUserImageAttachments(materializedAttachments)
+      : undefined;
     const needsSupplement = await asyncQuestionNeedsSupplement(
-      () => makerApiFor(sessionId).resolveInteraction(requestId, { kind: 'ask_user_question', answers }),
+      () => makerApiFor(sessionId).resolveInteraction(requestId, {
+        kind: 'ask_user_question',
+        answers,
+        ...(decisionAttachments?.length ? { attachments: decisionAttachments } : {}),
+      }),
       async () => {
         if (!current()) return undefined;
         const persistId = protectedQuestion.pending.persistId;
@@ -17156,21 +19820,27 @@ async function sendProtectedQuestionSupplement(sessionId: string, requestId: str
     );
     if (!current()) return;
     if (!needsSupplement) {
-      setState(sessionId, (s) => ({ ...s, protectedAskUser: undefined,
-        pendingAskUser: s.pendingAskUser?.requestId === requestId ? null : s.pendingAskUser,
-        askUserDraft: s.askUserDraft?.requestId === requestId ? null : s.askUserDraft,
-      }));
+      setState(sessionId, (s) => ({ ...s, ...removePendingQuestion(s, requestId, true) }));
+      syncAskUserDraftAttachmentUrls();
       return;
     }
-    if (!text) { clear(); return; }
+    if (!text && !materializedAttachments?.length) { clear(); return; }
     const session = await getSessionFor(sessionId);
     // Exact retries share an ID; an edited answer is a new supplemental input.
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    const answerText = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers, { hasAttachments });
+    const digestSource = materializedAttachments?.length
+      ? `${answerText}\0${JSON.stringify(materializedAttachments.map((file) => [file.url ?? '', file.path, file.name, file.size, file.mimeType, file.annotated === true]))}`
+      : answerText;
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(digestSource));
     const answerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
     if (!current()) return;
-    const queued = buildQueuedMessage(sessionId, text, session.model, session.effort,
-      session.permissionMode, session.workingDir ?? '', undefined, undefined, undefined,
+    // History and the queue show the question and the answer; only the model's copy
+    // carries the native reply format and the delayed-answer note.
+    const queued = buildQueuedMessage(sessionId,
+      formatAsyncQuestionReplyDisplay(protectedQuestion.pending.questions, answers, { hasAttachments }), session.model, session.effort,
+      session.permissionMode, session.workingDir ?? '', materializedAttachments, undefined, undefined,
       { clientId: `question-reply:${requestId}:${answerId}`, createdAt: new Date().toISOString() });
+    queued.text = text;
     queued.createOpts = { ...queued.createOpts, planMode: false,
       agentKind: dbAgentKindToMakerKind(session.agentKind, state.agentKind),
       ...(session.sdkSessionId ? { resumeSessionId: session.sdkSessionId } : {}),
@@ -17194,8 +19864,9 @@ async function sendProtectedQuestionSupplement(sessionId: string, requestId: str
       sendAtMs: Date.now(), ...getRemoteInputClearBoundaryOpts(sessionId),
     });
     if (!current()) return;
-    if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)) {
-      projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
+    if (projection.queuePaused && (state.turnStoppedByUser || state.queuePaused)
+        && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
+      projection = await operation.api.input.resume(sessionId, { ...getRemoteInputClearBoundaryOpts(sessionId), resumeExecution: false });
     }
     if (!current()) return;
     applyInputProjectionOperationResponse(sessionId, operation, projection);
@@ -17341,12 +20012,19 @@ function respondToPluginSetup(
 /**
  * Keep the card until the host acknowledges the decision (or dismisses it).
  */
-function respondToPermission(sessionId: string, result: CCAgentPermissionResult): void {
+function respondToPermission(sessionId: string, result: CCAgentPermissionResult, appRequestId?: string): void {
   if (!sessionId) return;
   const state = getOrCreateState(sessionId);
-  if (!state.pendingPermission || state.pendingPermission.submitting) return;
-
-  const { requestId } = state.pendingPermission;
+  const selected = (s: SessionChatState) => appRequestId
+    ? s.pendingAppPermissions?.find(p => p.requestId === appRequestId) : s.pendingPermission;
+  const permission = selected(state);
+  if (!permission || permission.submitting) return;
+  const { requestId } = permission;
+  const update = (patch: Partial<PendingPermission> | null) => setState(sessionId, s => {
+    if (appRequestId) return { ...s, pendingAppPermissions: s.pendingAppPermissions?.flatMap(p =>
+      p.requestId === requestId ? patch ? [{ ...p, ...patch }] : [] : [p]) };
+    return { ...s, pendingPermission: patch && s.pendingPermission ? { ...s.pendingPermission, ...patch } : null };
+  });
   const owner = getDataOwnerGeneration();
   const messagesEpoch = _messagesEpoch.get(sessionId) ?? 0;
   const authorityEpoch = _inputProjectionAuthorityEpoch.get(sessionId) ?? 0;
@@ -17359,13 +20037,10 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult)
     remoteProjectsStore.getSessionDeviceId(sessionId) === origin &&
     (!stickyDevice || !isRemoteTerminalSessionTombstoned(sessionId, stickyDevice));
   const hasCurrentCard = () => isCurrent() &&
-    sessions.get(sessionId)?.pendingPermission?.requestId === requestId;
+    !!sessions.get(sessionId) && selected(sessions.get(sessionId)!)?.requestId === requestId;
   bumpInteractionReconcileEpoch(sessionId);
 
-  setState(sessionId, (s) => ({
-    ...s,
-    pendingPermission: { ...s.pendingPermission!, submitting: true, submissionFailed: false },
-  }));
+  update({ submitting: true, submissionFailed: false });
 
   // Bound both local IPC and remote delivery; a lost reply must not disable the
   // card forever. Never resend an allow automatically after an uncertain reply.
@@ -17396,12 +20071,12 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult)
       if (!hasCurrentCard()) return;
       if (receipt?.accepted === true) {
         bumpInteractionReconcileEpoch(sessionId);
-        setState(sessionId, (s) => ({ ...s, pendingPermission: null }));
+        update(null);
         return;
       }
       if (receipt?.accepted === false) {
         bumpInteractionReconcileEpoch(sessionId);
-        setState(sessionId, (s) => ({ ...s, pendingPermission: null }));
+        update(null);
         toast.warning(i18n.t('newChat.permissionPrompt.requestEnded'));
         return;
       }
@@ -17416,10 +20091,7 @@ function respondToPermission(sessionId: string, result: CCAgentPermissionResult)
         // Leave the card retryable when the host cannot be reached at all.
       }
       if (!hasCurrentCard()) return;
-      setState(sessionId, (s) => ({
-        ...s,
-        pendingPermission: { ...s.pendingPermission!, submitting: false, submissionFailed: true },
-      }));
+      update({ submitting: false, submissionFailed: true });
     }
   })();
 }
@@ -17445,9 +20117,20 @@ function respondToIssueConfirm(
 ): void {
   if (!sessionId) return;
   const state = getOrCreateState(sessionId);
-  if (!state.pendingIssueConfirm) return;
+  if (!state.pendingIssueConfirm || state.pendingIssueConfirm.submitting) return;
 
   const { requestId } = state.pendingIssueConfirm;
+  const device = getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId);
+  if (device) {
+    const setSubmitting = (submitting: boolean) => setState(sessionId, (current) =>
+      current.pendingIssueConfirm?.requestId === requestId
+        ? { ...current, pendingIssueConfirm: { ...current.pendingIssueConfirm, submitting } } : current);
+    setSubmitting(true);
+    submitQuestionDecision(sessionId, requestId, { kind: 'issue_confirm', ...result }, () =>
+      setState(sessionId, (current) => current.pendingIssueConfirm?.requestId === requestId
+        ? { ...current, pendingIssueConfirm: null } : current), device, () => setSubmitting(false));
+    return;
+  }
   bumpInteractionReconcileEpoch(sessionId);
 
   // 先清 UI,再回包(同 respondToPermission 的时序)。
@@ -17510,6 +20193,7 @@ function parseGhostGrantConfirmRequest(request: {
   const lane = request.lane;
   if (
     lane !== 'attachments' &&
+    lane !== 'handoff' &&
     lane !== 'dir' &&
     lane !== 'save_dir' &&
     lane !== 'reveal_path' &&
@@ -17556,26 +20240,77 @@ function parseGhostGrantConfirmRequest(request: {
   };
 }
 
+function removePendingGhostGrantConfirm(
+  state: SessionChatState,
+  requestId: string,
+): SessionChatState {
+  if (state.pendingGhostGrantConfirm?.requestId === requestId) {
+    const [next = null, ...remaining] = state.pendingGhostGrantConfirmQueue;
+    return {
+      ...state,
+      pendingGhostGrantConfirm: next,
+      pendingGhostGrantConfirmQueue: remaining,
+    };
+  }
+  if (state.pendingGhostGrantConfirmQueue.some((item) => item.requestId === requestId)) {
+    return {
+      ...state,
+      pendingGhostGrantConfirmQueue: state.pendingGhostGrantConfirmQueue.filter(
+        (item) => item.requestId !== requestId,
+      ),
+    };
+  }
+  return state;
+}
+
 /**
- * ghost_grant_confirm: 把过户确认结果回给 main(GhostGrantConfirmBridge)并清
- * pendingGhostGrantConfirm。confirmed=true 表示用户允许本次过户(按本次请求
- * 的文件清单整批生效,不可部分勾选——与 attachments 整批语义一致)。
+ * ghost_grant_confirm: 把过户确认结果回给 main(GhostGrantConfirmBridge)并按队列
+ * 推进下一张卡片。远程会话走 submitQuestionDecision 等宿主回执，失败时对账不丢卡。
+ * confirmed=true 表示用户允许本次过户(按本次请求的文件清单整批生效,不可部分勾选——
+ * 与 attachments 整批语义一致)。
  */
 function respondToGhostGrantConfirm(
   sessionId: string,
+  requestId: string,
   result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
 ): void {
-  if (!sessionId) return;
+  if (!sessionId || !requestId) return;
   const state = getOrCreateState(sessionId);
-  if (!state.pendingGhostGrantConfirm) return;
+  if (
+    state.pendingGhostGrantConfirm?.requestId !== requestId ||
+    state.pendingGhostGrantConfirm.submitting
+  ) {
+    return;
+  }
 
-  const { requestId } = state.pendingGhostGrantConfirm;
+  const device = getStickySessionDeviceId(sessionId) ?? remoteProjectsStore.getSessionDeviceId(sessionId);
+  if (device) {
+    const setSubmitting = (submitting: boolean) =>
+      setState(sessionId, (current) =>
+        current.pendingGhostGrantConfirm?.requestId === requestId
+          ? {
+              ...current,
+              pendingGhostGrantConfirm: { ...current.pendingGhostGrantConfirm, submitting },
+            }
+          : current,
+      );
+    setSubmitting(true);
+    submitQuestionDecision(
+      sessionId,
+      requestId,
+      { kind: 'ghost_grant_confirm', ...result },
+      () => setState(sessionId, (current) => removePendingGhostGrantConfirm(current, requestId)),
+      device,
+      () => setSubmitting(false),
+    );
+    return;
+  }
+
   bumpInteractionReconcileEpoch(sessionId);
-
-  setState(sessionId, (s) => ({ ...s, pendingGhostGrantConfirm: null }));
+  setState(sessionId, (s) => removePendingGhostGrantConfirm(s, requestId));
 
   makerApiFor(sessionId)
-    .resolveInteraction(requestId, result)
+    .resolveInteraction(requestId, { kind: 'ghost_grant_confirm', ...result })
     .catch((err) => log.error('Failed to respond to ghost grant confirm:', err));
 }
 
@@ -17845,8 +20580,17 @@ function setPluginSetupViewerState(sessionId: string, next: PluginSetupViewerSta
  * after every keystroke / option click, but identical objects are deduped via
  * shallow comparison of (requestId, currentIndex, answers identity).
  */
+const snoozingQuestions = new WeakSet<PendingAskUser>();
+
 function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
   if (!sessionId) return;
+  const current = getOrCreateState(sessionId);
+  const question = current.protectedAskUser?.pending ?? current.pendingAskUser;
+  if (next?.started && question?.requestId === next.requestId && question.isBlocking === false && !snoozingQuestions.has(question)) {
+    snoozingQuestions.add(question);
+    void makerApiFor(sessionId).resolveInteraction(next.requestId, { kind: 'ask_user_question', answers: {}, inProgress: true })
+      .catch(() => { snoozingQuestions.delete(question); });
+  }
   setState(sessionId, (s) => {
     const prev = s.protectedAskUser?.draft ?? s.askUserDraft;
     if (prev === next) return s;
@@ -17858,6 +20602,7 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
       prev.answers === next.answers &&
       prev.started === next.started && prev.customInput === next.customInput &&
       prev.showCustomInput === next.showCustomInput &&
+      prev.attachments === next.attachments &&
       JSON.stringify(prev.selectedLabels) === JSON.stringify(next.selectedLabels)
     ) {
       return s;
@@ -17868,6 +20613,7 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
     }
     return { ...s, askUserDraft: next };
   });
+  syncAskUserDraftAttachmentUrls();
 }
 
 /**
@@ -17875,13 +20621,18 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
  * Called on session delete/archive. Does NOT clear in-memory chat state
  * (the caller navigates away or refreshes the session list).
  */
-function closeSessionQuery(sessionId: string): void {
+function closeSessionQuery(
+  sessionId: string,
+  origin?: string | null,
+  opts?: { onlyIfIdle?: boolean },
+): void {
   if (!sessionId) return;
-  // 会话关闭：清掉该 session 的「正在识别图片中」toast，防残留。
-  dismissVisionBridgeToast(sessionId);
-  makerApiFor(sessionId)
-    .closeSession(sessionId)
-    .catch((err) => log.warn('maker.closeSession failed:', err));
+  const maker = origin === undefined ? makerApiFor(sessionId)
+    : origin ? makerApiForDevice(origin) : window.electronAPI.maker;
+  const pending = opts?.onlyIfIdle
+    ? maker.closeSession(sessionId, { onlyIfIdle: true })
+    : maker.closeSession(sessionId);
+  pending.catch((err) => log.warn('maker.closeSession failed:', err));
 }
 
 /**
@@ -17948,16 +20699,12 @@ function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
   // session when the action started.
   const remoteDeviceId = getStickySessionDeviceId(sessionId);
   const triggerApi = remoteDeviceId ? makerApiForDevice(remoteDeviceId) : makerApiFor(sessionId);
-  const originalTail = state.messages[state.messages.length - 1];
   // Freeze the row the user acted on before session lookup / dispatch. A fast
   // continuation failure may append a new error before send resolves; that new
   // error must keep its retry banner.
-  const continuedErrorTailClientId =
-    syntheticTriggerKind(prompt) === 'continue' &&
-    originalTail?.role === 'error' &&
-    !originalTail.errorDismissed
-      ? originalTail.clientId
-      : null;
+  const continuedErrorTailClientId = syntheticTriggerKind(prompt) === 'continue'
+    ? findErrorTailMessage(state.messages, state.disposedErrorPersistId)?.clientId
+    : null;
   // device-link 远程会话:get/enqueue 都走传输层(getSessionFor 远程读被控 row,
   // makerApiFor(...) 远程隧道到被控端 coordinator)。
   return getSessionFor(sessionId)
@@ -18140,8 +20887,12 @@ function normalizeAgentSwitchIntent(value: unknown): AgentSwitchIntentRecord | n
     item.targetAgentKind !== 'claude-code'
     && item.targetAgentKind !== 'codex'
     && item.targetAgentKind !== 'pi'
+    && item.targetAgentKind !== 'acp'
   ) return null;
   if (typeof item.model !== 'string' || item.model.length === 0) return null;
+  // 插件引擎意图必须指出是哪一个引擎，否则按「无意图」处理。
+  if (item.targetAgentKind === 'acp'
+    && !pluginEngineKeyFromProviderId(typeof item.providerId === 'string' ? item.providerId : null)) return null;
   // providerId 缺失按 null(与 main projectPendingAgentSwitchIntent 的 `?? null` 对齐);
   // 只有出现非 string / 非空值的脏值才判非法,避免协议演进时静默丢掉合法意图。
   if (item.providerId != null && typeof item.providerId !== 'string') return null;
@@ -18154,6 +20905,8 @@ function normalizeAgentSwitchIntent(value: unknown): AgentSwitchIntentRecord | n
       : undefined;
   return {
     target: item.targetAgentKind,
+    ...(item.preparation === 'preparing' || item.preparation === 'failed' ? { preparation: item.preparation } : {}),
+    ...(typeof item.preparationError === 'string' ? { preparationError: item.preparationError.slice(0, 4000) } : {}),
     model: item.model,
     providerId: typeof item.providerId === 'string' ? item.providerId : null,
     ...(typeof item.effort === 'string' && item.effort.length > 0 ? { effort: item.effort } : {}),
@@ -18174,7 +20927,9 @@ function agentSwitchIntentEquals(
     a.providerId === b.providerId &&
     a.effort === b.effort &&
     a.fastMode === b.fastMode &&
-    a.agentDeviceId === b.agentDeviceId
+    a.agentDeviceId === b.agentDeviceId &&
+    a.preparation === b.preparation &&
+    a.preparationError === b.preparationError
   );
 }
 
@@ -18309,14 +21064,18 @@ function mirrorSessionFields(
   // 新引擎的事件会被旧引擎 reducer 错误处理(2026-07-20 审计实锤)。随引擎翻转
   // 同步清 sdkSessionId(旧引擎的原生会话 id 对新引擎无意义,与 noteAgentSwitched
   // 口径一致)。幂等:发起窗口已 noteAgentSwitched → 同值 no-op。
-  if (patch.agentKind === 'cc' || patch.agentKind === 'codex' || patch.agentKind === 'pi') {
-    const nextKind = dbToMakerAgentKind(patch.agentKind);
+  const pluginEngineFlip = isPluginEngineKind(patch.agentKind);
+  if (patch.agentKind === 'cc' || patch.agentKind === 'codex' || patch.agentKind === 'pi' || pluginEngineFlip) {
+    // 插件引擎任务的事件走 Claude Code 这套通用 reducer，与直接打开的插件引擎任务一致
+    // (dbAgentKindToMakerKind 对 'acp' 回落 'claude-code')。
+    const nextKind = pluginEngineFlip ? 'claude-code' : dbToMakerAgentKind(patch.agentKind as string);
+    const intentTarget = pluginEngineFlip ? 'acp' : nextKind;
     setState(sessionId, (s) => {
       // New hosts publish the full runtime snapshot before explicitly clearing
       // the consumed intent with CAS. An agent-kind match alone may belong to
       // an older switch to the same engine, not the user's latest model choice.
       const intentApplied = !('runtimeEffective' in patch) &&
-        !('agentSwitchIntent' in patch) && s.agentSwitchIntent?.target === nextKind;
+        !('agentSwitchIntent' in patch) && s.agentSwitchIntent?.target === intentTarget;
       if (s.agentKind === nextKind && !intentApplied) return s;
       return {
         ...s,
@@ -18364,13 +21123,28 @@ function mirrorSessionFields(
 }
 
 export const makerChatStore = {
+  isInitialHistoryLoading: (sessionId: string) => _historyFetchInFlight.has(sessionId),
   initGlobalListeners,
   subscribe,
+  subscribeToMessageRemovals,
   subscribeLight,
   getSnapshot,
+  hasClearedHistory: (sessionId: string) => rendererClearBoundaryBySession.has(sessionId),
+  acknowledgeSharedTaskRecovery(sessionId: string, episode: string) {
+    setState(sessionId, state => ({ ...state, sharedTaskRecoveryAcknowledged: episode }));
+  },
   getLightSnapshot,
   /** Non-creating read: session has a paused, non-empty pending queue (sidebar indicator). */
   hasPausedQueue,
+  /**
+   * Non-creating read: session still has undispatched queued input (not paused).
+   * The sidebar row and the session status bar share this fact so a queued
+   * message never renders as an idle session (#11299).
+   */
+  hasQueuedInput,
+  /** Read only the presence of an existing feedback request, without creating chat state. */
+  hasPendingIssueConfirm: (sessionId: string): boolean =>
+    sessions.get(sessionId)?.pendingIssueConfirm != null,
   /** 查询会话是否有正在运行的 wake 型后台任务 (local_agent / local_workflow)。 */
   hasRunningWakeTask: (sessionId: string): boolean => {
     const state = sessions.get(sessionId);
@@ -18398,7 +21172,16 @@ export const makerChatStore = {
   wasLastStopSideTask,
   wasLastStopQuietCompletion: (sessionId: string): boolean => {
     const state = sessions.get(sessionId);
-    return state?.lastStopWasPrivateReply === true || state?.lastStopWasIm === true;
+    return state?.lastStopWasPrivateReply === true
+      || state?.lastStopWasIm === true
+      || state?.lastStopWasSilentCompletion === true;
+  },
+  getLastGroupTaskReply: (sessionId: string) => {
+    const state = sessions.get(sessionId);
+    const source = state?.lastGroupTaskReply;
+    const latest = state?.messages.at(-1);
+    return source && latest?.clientId === source.answerId && latest.content === source.content
+      && !latest.files?.length && !latest.images?.length ? source : undefined;
   },
   wasLastStopGroupLane: (sessionId: string): boolean =>
     sessions.get(sessionId)?.lastStopWasGroupLane === true,
@@ -18406,6 +21189,7 @@ export const makerChatStore = {
   getPromptRecommendationRunStartedAt,
   /** 输入框推荐后台完成资格的 non-creating 终态快照。 */
   getPromptRecommendationCompletionStatus,
+  hasGithubStarBlockingWork,
   ensureInitialMessages,
   prefetchRemoteHistories,
   reloadMessages,
@@ -18418,7 +21202,11 @@ export const makerChatStore = {
   loadOlderMessages,
   loadAroundMessage,
   loadAroundMessageClientId,
+  hasCompactedToolPayload,
+  hydrateCompactedMessage,
   sendMessage,
+  retryRemotePendingMessage,
+  discardRemotePendingMessage,
   prewarmSession,
   /** #2194: MessageStream 强 pin 门控——区分本端发送与外部注入的 user 消息。 */
   isLocalSentUserMessage,
@@ -18444,6 +21232,8 @@ export const makerChatStore = {
   setQueueExpanded,
   /** Resume a paused queue and try dispatching the current head. */
   resumeQueue,
+  /** Set (clientId) or clear (null) the queue stop point; held rows never auto-send. */
+  setQueueHold,
   /** Move a queued row to a new insertion index. */
   moveQueueItem,
   /** Toggle a short-lived edit/drag lock that prevents auto-drain races. */
@@ -18452,6 +21242,7 @@ export const makerChatStore = {
   setQueueEditLock,
   /** F-QUEUE-DEFER: remove a single queued message by clientId (✕ button). */
   removeFromQueue,
+  mutateUnsentInput,
   /** F-QUEUE-DEFER: edit a single queued message's text (✏️ button). */
   updateQueueItem,
   updateQueueItemContent,
@@ -18493,6 +21284,8 @@ export const makerChatStore = {
   enterView,
   /** MEM-OPT-2: Mark a session view unmounted. */
   leaveView,
+  /** MEM-OPT-3: 有别的可见界面正在消费这个会话的行时登记它（返回注销函数）。 */
+  pinVisibleSurfaceSession,
   insertSystemCard,
   moveLearnCardToEnd,
   updateLastSystemCardData,
@@ -18502,6 +21295,7 @@ export const makerChatStore = {
   respondToRenameSessionsConfirm,
   respondToGhostGrantConfirm,
   answerUserQuestion,
+  followUpExpiredAskUser,
   respondToPluginSetup,
   respondToPlanReview,
   cancelPlanReview,
@@ -18516,8 +21310,10 @@ export const makerChatStore = {
   setPluginSetupViewerState,
   /** F-AUQ-DRAFT: persist in-progress wizard state across session switch. */
   setAskUserDraft,
+  selectAskUserQuestion,
   setTitleUpdateCallback,
   syncActiveTurnsFromMain,
+  reconcileHostConnection,
   /**
    * 当前 running 的 claude-code 后台任务 taskId 集合(按 taskId 归一,别名键去重)。
    * 用途:快照对账的候选集捕获 —— 必须在发起 listSessionBackgroundTasks **之前**
@@ -18588,6 +21384,7 @@ export const makerChatStore = {
       toolUseId?: string;
       title?: string;
       provider?: 'pi' | 'claude-code';
+      backgroundCommandKind?: 'work' | 'service';
     }>,
     opts?: {
       staleRunningCandidates?: ReadonlySet<string>;
@@ -18618,6 +21415,7 @@ export const makerChatStore = {
             ...(t.taskType ? { taskType: t.taskType } : {}),
             ...(t.toolUseId ? { parentToolUseId: t.toolUseId } : {}),
             ...(t.title ? { title: t.title } : {}),
+            ...(t.backgroundCommandKind ? { backgroundCommandKind: t.backgroundCommandKind } : {}),
           },
         } as CCAgentStreamEvent);
       }
@@ -18683,6 +21481,8 @@ export const makerChatStore = {
     setState(sessionId, (s) => handleStreamEvent(s, event));
     scheduleWakeBridgeReconciliation(sessionId);
   },
+  /** Exposed for tests only: use the same request path as the live interaction handler. */
+  __applyInputHandoffRequestForTest: applyInputHandoffInteractionRequest,
   /** Exposed for tests only: 把 status update 打进真实 store。 */
   __applyStatusUpdateForTest: (sessionId: string, update: CCAgentStatusUpdate): void => {
     if (!isTurnContinuationBoundaryEvent(update) && !update.skipTurnReset && !update.isRunning) {
@@ -18737,6 +21537,11 @@ export const makerChatStore = {
   __activeViewTest: {
     getActiveSessionIds: () => [..._activeViewSessions.keys()],
     getLastViewedAt: (sessionId: string) => _lastViewedAt.get(sessionId),
+    // 单测注入 busy 态（isStreaming）：trim 依赖 _isSessionBusy，生产入口是 IPC 流
+    // 事件链，测试里直接置位避免整条 mock；断言仍是可观察的窗口行数。
+    setStreamingForTest: (sessionId: string, isStreaming: boolean) => {
+      setState(sessionId, (s) => ({ ...s, isStreaming }));
+    },
     setSoftEvictionBudget: (budget: { messages: number; characters: number } | null) => {
       softEvictionBudget = budget ?? SOFT_EVICTION_DEFAULT_BUDGET;
     },
@@ -18938,9 +21743,12 @@ function oldestServerMessageIdForWindow(
 /**
  * 把一条窗口内消息换算回"落库那条时间线"上的可比对象(与原始 DB 行同口径)。
  *
- * 只有 thinking 需要换算:mapServerMessages 会把它的 createdAt 改写成 `finishedAt - durationMs`
- * (渲染层拿它当块的开始时刻算时长)。拿改写后的值去跟原始 DB 行比大小,就是在混两条时间线。
- * 换算不出来(没有 thinkingFinishedAtMs)时返回 null,调用方按"无法判定 ⇒ 保守判脱离"处理。
+ * thinking 的锚点是块的开始时刻(`finishedAt - durationMs`):mapServerMessages 按它改写
+ * createdAt,main 落库也按它写 createdAt,两条时间线已经重合。换算不出来(没有
+ * thinkingFinishedAtMs)时返回 null,调用方按"无法判定 ⇒ 保守判脱离"处理。
+ *
+ * 存量行(锚点仍是 finishedAt)用开始时刻比会偏早:只会多判一次脱离、多做一次补齐,
+ * 不会把有损通道造成的缺口当成连续。
  */
 function thinkingSafeTimelineRow(
   message: ChatMessage,
@@ -18948,10 +21756,7 @@ function thinkingSafeTimelineRow(
   if (message.role !== 'thinking') return message;
   if (typeof message.thinkingFinishedAtMs !== 'number') return null;
   if (!Number.isFinite(message.thinkingFinishedAtMs)) return null;
-  return {
-    createdAt: new Date(message.thinkingFinishedAtMs).toISOString(),
-    rowid: message.rowid,
-  };
+  return { createdAt: message.createdAt, rowid: message.rowid };
 }
 
 /**
@@ -19103,6 +21908,9 @@ function readInputHandoffEndRecord(m: Message) {
 
 function isSyntheticTriggerRow(m: Message): boolean {
   if (m.role !== 'user') return false;
+  // The question card already shows this answer: the row keeps its place in the timeline
+  // without a bubble, so it is no visible anchor for history paging either.
+  if (isAnsweredAsyncQuestionClientId(m.clientId)) return true;
   const c = m.content;
   if (typeof c === 'string') return c.startsWith(UI_ACTION_TRIGGER_PREFIX);
   if (c && typeof c === 'object') {
@@ -19188,7 +21996,7 @@ function historyToolName(m: Message): string | undefined {
   return typeof toolName === 'string' ? toolName : undefined;
 }
 
-function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
+export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   // Build per-clientId createdAt lookup so we can patch it onto every
   // mapped ChatMessage uniformly (each branch below builds a different
   // shape, easier to attach the timestamp once at the end).
@@ -19204,8 +22012,29 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   );
   const filtered = serverMsgs.filter((m) => !isHiddenThinkingRow(m));
   const ordered = filtered.sort(compareMessageTimeline);
+  // 被隐藏的 thinking 行(redacted / omitted 占位)仍是活动边界:主进程
+  // `canonicalReplyVisibility` 把 thinking 行算作「后续活动」,而这里它已经不在渲染
+  // 序列里。把边界挂到时间线上相邻的可见消息,供收尾回复判定使用(#8655 P2)。
+  const hiddenThinkingBefore = new Set<string>();
+  const hiddenThinkingAfter = new Set<string>();
+  {
+    const timeline = [...serverMsgs].sort(compareMessageTimeline);
+    timeline.forEach((row, index) => {
+      if (!isHiddenThinkingRow(row)) return;
+      const next = timeline.slice(index + 1).find((candidate) => !isHiddenThinkingRow(candidate));
+      if (next) {
+        hiddenThinkingBefore.add(next.clientId);
+        return;
+      }
+      const previous = [...timeline.slice(0, index)].reverse()
+        .find((candidate) => !isHiddenThinkingRow(candidate));
+      if (previous) hiddenThinkingAfter.add(previous.clientId);
+    });
+  }
   const legacyUserTurnCosts = projectLegacyUserTurnCosts(ordered);
   const mapped = ordered.map((m) => {
+    const replyToFields = typeof m.agentMeta?.replyToClientId === 'string' && m.agentMeta.replyToClientId
+      ? { replyToClientId: m.agentMeta.replyToClientId } : {};
     if (m.role === 'assistant' && m.agentMeta?.voiceCall?.version === 1) return {
       clientId: m.clientId, role: 'assistant' as const, content: '', isStreaming: false,
       systemCardType: 'voice-call' as const, systemCardData: { record: m.agentMeta.voiceCall },
@@ -19215,7 +22044,7 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     if (mcpApp) return {
       clientId: m.clientId, role: 'assistant' as const, content: '', isStreaming: false,
       systemCardType: 'mcp-app' as const,
-      systemCardData: { title: mcpApp.title, fallbackText: mcpApp.text },
+      systemCardData: { title: mcpApp.title, fallbackText: mcpApp.text, plugin: mcpApp.plugin, customMcp: mcpApp.customMcp, initialHeight: mcpApp.initialHeight },
       mcpAppClientId: m.clientId,
     };
     const persistedCindyCard =
@@ -19241,7 +22070,7 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     }
     if (m.role === 'tool_use' && m.content && typeof m.content === 'object') {
       const c = m.content as Record<string, unknown>;
-      const { toolName, input: toolInput, toolUseId } = parseMessageToolUse(m);
+      const { toolName, input: toolInput, toolUseId, acp } = parseMessageToolUse(m);
       const agentTaskStatus = normalizeAgentTaskTerminalStatus(m.agentMeta?.agentTaskStatus);
       // toolUseId 来源:DB 列(新数据) → fallback 旧数据存在 content.toolUseId 里
       return {
@@ -19250,7 +22079,10 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         content: formatToolUseSummary(toolName, toolInput),
         toolUseId,
         toolName,
+        ...(typeof c.mcpToolName === 'string' ? { mcpToolName: c.mcpToolName } : {}),
         toolInput,
+        acp,
+        ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
         ...(toolName === 'update_plan' && c.terminalPlanSnapshot === true
           ? {
@@ -19283,8 +22115,6 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     if (m.role === 'ask_user' && m.content && typeof m.content === 'object') {
       const c = m.content as Record<string, unknown>;
       const status = c.status as string | undefined;
-      // On restart, pending messages become expired (session is gone)
-      const resolvedStatus = status === 'answered' ? 'answered' : 'expired';
 
       // v2 format: questions[] + answers Record
       const questions = Array.isArray(c.questions)
@@ -19294,6 +22124,17 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         c.answers && typeof c.answers === 'object'
           ? (c.answers as Record<string, string>)
           : undefined;
+      const skippedKeys = normalizeAskSkippedKeys(c.skippedKeys);
+      const answeredBy = normalizeAskQuestionResponder(c.answeredBy);
+      const hasLegacyReply = typeof c.reply === 'string' && c.reply.trim().length > 0;
+      const hasAnswerOrSkip = Boolean(
+        (answers && Object.keys(answers).length > 0) ||
+        (skippedKeys && skippedKeys.length > 0) ||
+        hasLegacyReply,
+      );
+      // On restart, pending messages become expired (session is gone);
+      // empty answered rows with no keys and no skips also surface as unanswered/expired.
+      const resolvedStatus = status === 'answered' && hasAnswerOrSkip ? 'answered' : 'expired';
 
       // Build display content from questions or legacy question field
       const displayContent = questions
@@ -19309,16 +22150,22 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           ? c.reply
           : null;
 
+      const askUserImages = resolvedStatus === 'answered' ? parseAskUserImages(c.images) : undefined;
+
       return {
         clientId: m.clientId,
         role: m.role,
         content: displayContent,
         isStreaming: false,
         askUserStatus: resolvedStatus as 'answered' | 'expired',
+        askUserWithdrawalReason: typeof c.withdrawalReason === 'string' ? c.withdrawalReason : undefined,
         askUserRequestId: typeof c.requestId === 'string' ? c.requestId : undefined,
         askUserReply: replySummary,
         askUserQuestions: questions,
         askUserAnswers: answers,
+        askUserSkippedKeys: skippedKeys,
+        askUserAnsweredBy: answeredBy,
+        ...(askUserImages ? { askUserImages } : {}),
         // Legacy compat fields
         askUserOptions: c.options as Array<{ label: string; description?: string }> | undefined,
         askUserPageIndicator: typeof c.pageIndicator === 'string' ? c.pageIndicator : undefined,
@@ -19401,6 +22248,7 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           role: m.role,
           content: m.content,
           isStreaming: false,
+          ...replyToFields,
         };
       }
       const c = (m.content && typeof m.content === 'object' ? m.content : {}) as Record<
@@ -19409,7 +22257,9 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       >;
       const message = typeof c.message === 'string' ? c.message : '';
       const reason = typeof c.reason === 'string' ? c.reason : undefined;
+      const reconnectHandoff = parseReconnectHandoff(reason, c.reconnectHandoff);
       const toolLoop = parseToolLoopErrorDetails(c.toolLoop);
+      const outputLimit = parseOutputLimitDetails(c.outputLimit);
       const errorProviderId =
         typeof c.providerId === 'string' && c.providerId ? c.providerId : undefined;
       return {
@@ -19417,8 +22267,11 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         role: m.role,
         content: message,
         isStreaming: false,
+        ...replyToFields,
         ...(reason ? { errorReason: reason } : {}),
+        ...(reconnectHandoff ? { reconnectHandoff } : {}),
         ...(toolLoop ? { toolLoop } : {}),
+        ...(outputLimit ? { outputLimit } : {}),
         // 错误发生时的 provider 快照:恢复后的分类按它走,不用当前 session.providerId。
         ...(errorProviderId ? { errorProviderId } : {}),
         // interrupted-turn-resume:「忽略」的持久化标记(updateContent 写入)。
@@ -19431,13 +22284,35 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         systemCardType: 'agent-switch' as const, systemCardData: { ...m.agentMeta.modelChange },
       };
     }
-    // 同一引擎换干净原生会话：可见交接记录，展开看发给新窗口的摘要。
-    const contextRebuild =
+    const taskMove = m.role === 'assistant' ? m.agentMeta?.taskMove : undefined;
+    if (taskMove && typeof taskMove === 'object') {
+      return {
+        clientId: m.clientId,
+        role: 'assistant' as const,
+        content: '',
+        isStreaming: false,
+        systemCardType: 'task-move' as const,
+        systemCardData: { ...taskMove },
+      };
+    }
+    const sessionImport =
       m.role === 'assistant' && m.agentMeta && typeof m.agentMeta === 'object'
-        ? (m.agentMeta as { contextRebuild?: unknown }).contextRebuild
+        ? (m.agentMeta as { sessionImport?: unknown }).sessionImport
         : undefined;
+    if (sessionImport && typeof sessionImport === 'object') {
+      return {
+        clientId: m.clientId,
+        role: 'assistant' as const,
+        content: '',
+        isStreaming: false,
+        systemCardType: 'session-import' as const,
+        systemCardData: { ...(sessionImport as Record<string, unknown>) },
+      };
+    }
+    // 同一引擎换干净原生会话：展开查看发给新窗口的交接内容。
+    const contextRebuild = m.role === 'assistant' ? m.agentMeta?.contextRebuild : undefined;
     if (contextRebuild && typeof contextRebuild === 'object') {
-      const c = contextRebuild as Record<string, unknown>;
+      const c = contextRebuild;
       return {
         clientId: m.clientId,
         role: 'assistant' as const,
@@ -19447,6 +22322,8 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         systemCardData: {
           reason: typeof c.reason === 'string' ? c.reason : 'context-overflow',
           handoff: typeof c.handoff === 'string' ? c.handoff : '',
+          ...(c.handoffCoverage === 'complete' || c.handoffCoverage === 'condensed'
+            ? { handoffCoverage: c.handoffCoverage } : {}),
         },
       };
     }
@@ -19470,8 +22347,29 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           toAgentKind: typeof c.toAgentKind === 'string' ? c.toAgentKind : '',
           fromModel: typeof c.fromModel === 'string' ? c.fromModel : null,
           toModel: typeof c.toModel === 'string' ? c.toModel : null,
+          ...(c.fromProviderId === null || typeof c.fromProviderId === 'string'
+            ? { fromProviderId: c.fromProviderId } : {}),
+          ...(c.toProviderId === null || typeof c.toProviderId === 'string'
+            ? { toProviderId: c.toProviderId } : {}),
+          ...(typeof c.fromEngineName === 'string' ? { fromEngineName: c.fromEngineName } : {}),
+          ...(typeof c.toEngineName === 'string' ? { toEngineName: c.toEngineName } : {}),
+          ...(c.attribution && typeof c.attribution === 'object' && !Array.isArray(c.attribution)
+            ? { attribution: c.attribution } : {}),
           handoff: typeof c.handoff === 'string' ? c.handoff : '',
+          ...(c.handoffCoverage === 'complete' || c.handoffCoverage === 'condensed'
+            ? { handoffCoverage: c.handoffCoverage } : {}),
           resumed: c.resumed === true,
+          ...(c.nativeHistory === 'restored' || c.nativeHistory === 'fallback'
+            ? { nativeHistory: c.nativeHistory } : {}),
+          ...(c.fromAgentDeviceId === null || typeof c.fromAgentDeviceId === 'string'
+            ? { fromAgentDeviceId: c.fromAgentDeviceId } : {}),
+          ...(typeof c.fromAgentDeviceName === 'string'
+            ? { fromAgentDeviceName: c.fromAgentDeviceName } : {}),
+          ...(c.toAgentDeviceId === null || typeof c.toAgentDeviceId === 'string'
+            ? { toAgentDeviceId: c.toAgentDeviceId } : {}),
+          ...(typeof c.toAgentDeviceName === 'string'
+            ? { toAgentDeviceName: c.toAgentDeviceName } : {}),
+          ...(c.switchReason === 'quota-rebalance' ? { switchReason: c.switchReason } : {}),
         },
       };
     }
@@ -19585,19 +22483,28 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         };
       }
       const parsed = parseUserContent(m.content);
+      // Replies saved before the readable copy existed hold the text sent to the model.
+      if (isAsyncQuestionReplyClientId(m.clientId)) parsed.text = asyncQuestionReplyDisplayText(parsed.text);
       // scheduler / 工具 / Orca 注入的消息带 agentMeta.origin(历史加载与
       // messages:created 直推两条路径都经过这里),投影后透传给 UserMessage 渲染来源标签。
       const automationOrigin = toMessageAutomationOrigin(m.agentMeta?.origin);
       const delivery = m.agentMeta?.delivery;
       const goalObjective = m.agentMeta?.goalObjective;
-      // Both ingress paths share the Desktop card, but local IM must not opt
-      // older Mobile clients into legacy Hook/system-card semantics.
-      const hookSource = m.agentMeta?.imSource ?? m.agentMeta?.hookSource;
       // 发送设备 / 插件来源:宽容读取(平台未知等不完整数据不出标签)。
       const sourceDevice = readMessageSourceDevice(m.agentMeta);
       const sourcePlugin = readMessageSourcePlugin(m.agentMeta);
+      const dispatchRoute = readMessageDispatchRoute(m.agentMeta);
+      // Both ingress paths share the Desktop card, but local IM must not opt
+      // older Mobile clients into legacy Hook/system-card semantics.
+      // 插件转发的 IM 消息(sourcePlugin.relay)只在这里派生同一张卡片,不落库成 imSource;
+      // 插件来源标签照常显示在卡片上方。
+      const hookSource = m.agentMeta?.imSource ?? m.agentMeta?.hookSource
+        ?? (sourcePlugin?.relay
+          ? createPluginRelayImSource(sourcePlugin.relay, splitPluginMessage(parsed.text, parsed.pastedTextRanges))
+          : undefined);
       return {
         sharedAuthorName: sharedTaskAuthorName(m.agentMeta),
+        ...(dispatchRoute ? { dispatchRoute } : {}),
         sharedAuthorMemberId: sharedTaskAuthorMemberId(m.agentMeta),
         clientId: m.clientId,
         role: m.role,
@@ -19609,6 +22516,8 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(m.agentMeta?.autoResumeInfo?.reason === 'usage-limit-reset'
           ? { usageLimitAutoResumeInfo: { ...m.agentMeta.autoResumeInfo } }
           : {}),
+        ...(m.agentMeta?.inputNotice === 'oversized-input-skipped'
+          ? { inputNotice: m.agentMeta.inputNotice } : {}),
         ...(parsed.images.length > 0 && { images: parsed.images }),
         ...(parsed.files.length > 0 && { files: parsed.files }),
         ...(parsed.quotesEncoded === true && { quotesEncoded: true }),
@@ -19629,6 +22538,7 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),
+        ...(typeof m.agentMeta?.queuedBatchHeadClientId === 'string' ? { queuedBatchHeadClientId: m.agentMeta.queuedBatchHeadClientId } : {}),
         ...(goalObjective ? { goalBadge: goalObjective } : {}),
         ...(hookSource ? { hookSource } : {}),
         // 子代理内部的 user 行(SDK parent_tool_use_id):投影给计划归属判定,
@@ -19666,6 +22576,17 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         isStreaming: false,
         systemCardType: 'cindy-make-complete' as const,
         systemCardData: { ...m.agentMeta.cindyMakeCompletion },
+      };
+    }
+    // 新任务「让插件选」的结果 → 第一条消息下方的一行说明。
+    if (m.role === 'assistant' && m.agentMeta?.pluginModelRoute) {
+      return {
+        clientId: m.clientId,
+        role: m.role,
+        content: '',
+        isStreaming: false,
+        systemCardType: 'plugin-model-route' as const,
+        systemCardData: { ...m.agentMeta.pluginModelRoute },
       };
     }
     // /goal 提示记录(usageLimited 到点自动续跑)→ 'goal-resumed' system card,同上派生。
@@ -19752,6 +22673,14 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       ...(m.role === 'assistant' ? { sourceGroup: readMessageSourceGroup(m.agentMeta) } : {}),
       ...(m.role === 'assistant' && typeof m.agentMeta?.assistantPhase === 'string' ? { assistantPhase: m.agentMeta.assistantPhase } : {}),
       ...(m.role === 'assistant' && m.agentMeta?.failedSamplingAttempt ? { failedSamplingAttempt: true } : {}),
+      // 与主进程 canonicalReplyVisibility 同源的 pending 判据:运行时关闭后遗留的
+      // 未确认输出不能当成正式回复(#8655 review)。
+      // `false` 必须显式映射出来:确认广播只带 `samplingAttemptPending: false`,
+      // 若这里省略,`hydratePersistedMessage` 的 `{ ...existing, ...persisted }`
+      // 会让内存里旧的 `true` 永远残留,已接受的收尾回复一直藏在折叠里。
+      ...(m.role === 'assistant' && typeof m.agentMeta?.samplingAttemptPending !== 'undefined'
+        ? { samplingAttemptPending: m.agentMeta.samplingAttemptPending !== false }
+        : {}),
       ...(m.role === 'assistant' && m.agentMeta?.explicitDelivery === true ? { explicitDelivery: true } : {}),
       ...(botStarterOptions.length ? { botStarterOptions } : {}),
       ...(m.role === 'assistant' ? { botLearning: m.agentMeta?.botLearning } : {}),
@@ -19783,13 +22712,22 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             };
           })()
         : {}),
-      // assistant 上挂的模型降级标记(main turn 结束检测命中时 patch 进 agent_meta)
+      // assistant 上挂的模型改派标记(main turn 结束检测命中时 patch 进 agent_meta)
       ...(m.role === 'assistant' &&
       typeof m.agentMeta?.modelMismatch?.selected === 'string' &&
       m.agentMeta.modelMismatch.selected &&
       typeof m.agentMeta.modelMismatch.actual === 'string' &&
       m.agentMeta.modelMismatch.actual
-        ? { modelMismatch: m.agentMeta.modelMismatch }
+        ? {
+            modelMismatch: {
+              selected: m.agentMeta.modelMismatch.selected,
+              actual: m.agentMeta.modelMismatch.actual,
+              ...(typeof m.agentMeta.modelMismatch.providerName === 'string' &&
+              m.agentMeta.modelMismatch.providerName.trim()
+                ? { providerName: m.agentMeta.modelMismatch.providerName.trim() }
+                : {}),
+            },
+          }
         : {}),
       // subagent-model-chip: 历史重载时,纯文本子代理(全程不调工具)的子消息是
       // assistant/thinking 而非 tool_use,模型只在它们的 agentMeta 上。这里和
@@ -19815,18 +22753,24 @@ function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     const remoteContentTruncated = remoteContentTruncatedById.get(cm.clientId) === true;
     const remoteRowsTrimmed = remoteRowsTrimmedById.get(cm.clientId) === true;
     const legacyUserTurnCost = legacyUserTurnCosts.get(cm.clientId);
+    const hiddenBefore = hiddenThinkingBefore.has(cm.clientId);
+    const hiddenAfter = hiddenThinkingAfter.has(cm.clientId);
     if (
       !iso &&
       rowid === undefined &&
       !remoteContentTruncated &&
       !remoteRowsTrimmed &&
       !legacyUserTurnCost &&
-      !serverId
+      !serverId &&
+      !hiddenBefore &&
+      !hiddenAfter
     ) {
       return cm;
     }
     return {
       ...cm,
+      ...(hiddenBefore ? { hiddenThinkingBefore: true } : {}),
+      ...(hiddenAfter ? { hiddenThinkingAfter: true } : {}),
       ...(legacyUserTurnCost ?? {}),
       ...(iso ? { createdAt: iso } : {}),
       ...(typeof serverId === 'string' && serverId.length > 0 ? { id: serverId } : {}),

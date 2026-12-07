@@ -33,7 +33,7 @@ export class MessageReadAloudController {
   constructor(
     private readonly deps: {
       api: Pick<VoiceConversationApi, 'startPlayback' | 'speak' | 'readSpeech' | 'end' | 'onEvent'>;
-      botId: string;
+      botId?: string;
       sessionId: string;
       player(): SpeechPlayer;
     },
@@ -72,8 +72,7 @@ export class MessageReadAloudController {
     markdown: string,
     resolveSelection: () => Promise<VoiceConversationSelection | undefined>,
   ): Promise<void> {
-    const text = speechText(markdown);
-    if (!text) return;
+    if (!speechText(markdown)) return;
     const stopped = this.stop();
     let player: SpeechPlayer;
     try {
@@ -116,13 +115,16 @@ export class MessageReadAloudController {
         if (event.callId === run.id && event.event.type === 'ended') finish();
       });
       run.opened = true;
-      await this.deps.api.startPlayback({
+      const { replyText } = await this.deps.api.startPlayback({
+        messageId,
         ...selection,
         callId: run.id,
-        botId: this.deps.botId,
+        ...(this.deps.botId ? { botId: this.deps.botId } : {}),
         sessionId: this.deps.sessionId,
       });
       if (!isCurrent()) return;
+      const text = speechText(replyText ?? '');
+      if (!text) throw new Error('invalid_reply');
       log.info('message playback ready', { callId: run.id, characters: text.length });
       run.queue = new SpeechPlaybackQueue({
         api: this.deps.api,

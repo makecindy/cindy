@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react';
 
 import {
   beginPromptRecommendationPrediction,
+  isPromptRecommendationPredictionCurrent,
+  recoverPromptRecommendation,
   resolvePromptRecommendationPrediction,
   type PromptRecommendationSnapshot,
 } from '@/lib/promptRecommendationStore';
@@ -12,14 +14,20 @@ export function usePromptRecommendationPrediction({
   recommendation,
   canPredict,
   predict,
+  snapshotRevision,
 }: {
   sessionId: string | undefined;
   recommendation: PromptRecommendationSnapshot | undefined;
   canPredict: boolean;
-  predict: (revision: number) => Promise<string | null>;
+  snapshotRevision?: number;
+  predict: (revision: number, isCurrent: () => boolean) => Promise<string | null>;
 }): void {
   const predictRef = useRef(predict);
   predictRef.current = predict;
+
+  useEffect(() => {
+    if (sessionId && canPredict && snapshotRevision) recoverPromptRecommendation(sessionId, snapshotRevision);
+  }, [sessionId, canPredict, snapshotRevision]);
 
   useEffect(() => {
     if (!sessionId || !canPredict || recommendation?.phase !== 'candidate') return;
@@ -27,7 +35,9 @@ export function usePromptRecommendationPrediction({
     const requestSeq = beginPromptRecommendationPrediction(sessionId, revision);
     if (requestSeq == null) return;
     // 切换任务或暂时输入文字不取消在途请求；结果仍落到原 session，重新打开可复用。
-    void predictRef.current(revision).then(
+    void predictRef.current(revision, () =>
+      isPromptRecommendationPredictionCurrent(sessionId, revision, requestSeq),
+    ).then(
       (prompt) => resolvePromptRecommendationPrediction(sessionId, revision, requestSeq, prompt),
       () => resolvePromptRecommendationPrediction(sessionId, revision, requestSeq, null),
     );

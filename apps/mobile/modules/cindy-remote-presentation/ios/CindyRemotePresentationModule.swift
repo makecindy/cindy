@@ -1,13 +1,52 @@
 import ExpoModulesCore
 import UIKit
 import AVFoundation
+import AudioToolbox
 import UniformTypeIdentifiers
 import WebRTC
 
 public class CindyRemotePresentationModule: Module {
   private var previousAudio: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
+  private lazy var keyboardFeedback = RemoteKeyboardFeedback()
+  private lazy var agentNetRtc = AgentNetRtcBridge { [weak self] event in self?.sendEvent("onAgentNetRtc", event) }
   public func definition() -> ModuleDefinition {
     Name("CindyRemotePresentation")
+    Events("onAgentNetRtc")
+    AsyncFunction("rtcOffer") { (id: String, servers: [[String: Any]], promise: Promise) in
+      self.agentNetRtc.offer(id, servers) { sdp in
+        if let sdp { promise.resolve(sdp) } else { promise.reject("RTC_OFFER_FAILED", "RTC offer unavailable") }
+      }
+    }.runOnQueue(agentNetRtc.queue)
+    AsyncFunction("rtcAnswer") { (id: String, sdp: String, promise: Promise) in
+      self.agentNetRtc.answer(id, sdp) { ok in
+        if ok { promise.resolve() } else { promise.reject("RTC_ANSWER_FAILED", "RTC answer unavailable") }
+      }
+    }.runOnQueue(agentNetRtc.queue)
+    Function("rtcSend") { (id: String, frame: Data) -> Bool in
+      self.agentNetRtc.send(id, frame)
+    }
+    Function("rtcClose") { (id: String) in self.agentNetRtc.close(id) }
+    Function("rtcSuspend") { (scope: String) in self.agentNetRtc.suspend(scope) }
+    Function("thermalState") { () -> String in
+      switch ProcessInfo.processInfo.thermalState {
+      case .nominal: return "nominal"
+      case .fair: return "fair"
+      case .serious: return "serious"
+      case .critical: return "critical"
+      @unknown default: return "unknown"
+      }
+    }
+    OnAppEntersBackground { self.agentNetRtc.setBackground(true) }
+    OnAppEntersForeground { self.agentNetRtc.setBackground(false) }
+    OnDestroy { self.agentNetRtc.suspend() }
+    AsyncFunction("keyFeedback") {
+      guard UIApplication.shared.applicationState == .active else { return }
+      self.keyboardFeedback.play()
+    }.runOnQueue(.main)
+    AsyncFunction("keyFeedbackForSkin") { (skin: String, code: String) in
+      guard UIApplication.shared.applicationState == .active else { return }
+      self.keyboardFeedback.play(skin: skin, code: code)
+    }.runOnQueue(.main)
     AsyncFunction("clipboardVersion") { () -> String in
       try RemoteClipboard.foreground()
       return String(UIPasteboard.general.changeCount)
@@ -84,6 +123,50 @@ public class CindyRemotePresentationModule: Module {
         self.previousAudio = nil
       }
     }.runOnQueue(.main)
+  }
+}
+
+/** A short UI sound uses System Sound Services, never changing the shared
+ * AVAudioSession used by remote playback or voice capture. */
+private final class RemoteKeyboardFeedback {
+  private let impact = UIImpactFeedbackGenerator(style: .light)
+  private var sounds: [String: SystemSoundID] = [:]
+
+  init() {
+    let bundleURL = Bundle.main.url(forResource: "CindyRemoteFeedback", withExtension: "bundle")
+      ?? Bundle(for: CindyRemotePresentationModule.self)
+        .url(forResource: "CindyRemoteFeedback", withExtension: "bundle")
+    if let bundleURL, let bundle = Bundle(url: bundleURL) {
+      for name in ["macbook-key", "macbook-space", "classic-key", "macii-key", "powerbook-key", "thinkpad-key"] {
+        guard let url = bundle.url(forResource: name, withExtension: "wav") else { continue }
+        var sound: SystemSoundID = 0
+        if AudioServicesCreateSystemSoundID(url as CFURL, &sound) == noErr {
+          sounds[name] = sound
+        }
+      }
+    }
+    impact.prepare()
+  }
+
+  func play(skin: String = "modern", code: String = "") {
+    // Retro samples are style pairings, not recordings of these exact computers.
+    let name: String
+    switch skin {
+    case "classic", "compact", "edge": name = "classic-key"
+    case "macii": name = "macii-key"
+    case "powerbook": name = "powerbook-key"
+    case "thinkpad": name = "thinkpad-key"
+    default: name = code == "Space" ? "macbook-space" : "macbook-key"
+    }
+    if let sound = sounds[name] { AudioServicesPlaySystemSound(sound) }
+    // Use the light preset's full pulse; scaling it to 0.3 is barely perceptible
+    // when holding the unfolded phone by its edges.
+    impact.impactOccurred()
+    impact.prepare()
+  }
+
+  deinit {
+    for sound in sounds.values { AudioServicesDisposeSystemSoundID(sound) }
   }
 }
 

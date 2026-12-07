@@ -35,8 +35,8 @@
 
 import { PI_GLOBAL_CONTEXT_FILE_NAMES } from './global-context.js';
 
-/** 工具名 —— 与 `@cindy/maker-shared` 的 `PI_SUBAGENT_TOOL_NAME` 必须一致(卡片判据靠它)。 */
-export const CINDY_SUBAGENT_TOOL_NAME = 'subagent';
+/** Native dispatch name; messageNormalize projects it to the stable card identity. */
+export { PI_SUBAGENT_RUNTIME_TOOL_NAME as CINDY_SUBAGENT_TOOL_NAME } from '@cindy/maker-shared/agent-task';
 
 export const CINDY_SUBAGENT_EXTENSION_FILENAME = 'cindy-subagent.ts';
 export const CINDY_SUBAGENT_RUNNER_CONTROL_TITLE = 'cindy:pi-subagent-runner';
@@ -123,9 +123,9 @@ const CINDY_SUBAGENT_EXTENSION_BODY = String.raw`/**
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-const TOOL_NAME = 'subagent';
+const TOOL_NAME = 'cindy_subagent';
 const MARKER = '__cindySubagent';
 const BINARY_ENV = 'CINDY_PI_SUBAGENT_BINARY';
 const DEPTH_ENV = 'CINDY_PI_SUBAGENT_DEPTH';
@@ -580,7 +580,25 @@ function sleepSync(ms) {
 
 function writePrivateJson(file, value) {
   const tmp = file + '.tmp-' + process.pid + '-' + randomUUID();
-  writeFileSync(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
+  let fd = null;
+  try {
+    fd = openSync(tmp, 'w', 0o600);
+    writeFileSync(fd, JSON.stringify(value) + '\n', 'utf8');
+    try {
+      fsyncSync(fd);
+    } catch (syncErr) {
+      const code = syncErr && syncErr.code;
+      if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EROFS') throw syncErr;
+    }
+    closeSync(fd);
+    fd = null;
+  } catch (err) {
+    if (fd !== null) {
+      try { closeSync(fd); } catch (closeErr) { /* best effort */ }
+    }
+    try { rmSync(tmp, { force: true }); } catch (cleanupError) { /* best effort */ }
+    throw err;
+  }
   // Replacing status.json races the Host reading it; on Windows that surfaces as
   // a transient EPERM / EACCES / EBUSY sharing violation rather than a lost
   // write, so retry briefly before giving the failure to the caller.
@@ -1127,6 +1145,18 @@ async function launchDurableRun(binary, tasks, runtime, taskId, mode, context, d
     try { chmodSync(permissionFile, 0o600); } catch (err) { /* best effort on Windows */ }
     mkdirSync(childConfigHome, { recursive: true, mode: 0o700 });
     copyFileSync(join(configHome, 'models.json'), join(childConfigHome, 'models.json'));
+    // Keep the parent's native shell choices, never its managed/plugin settings.
+    const shellSettings = {};
+    try {
+      const settings = JSON.parse(readFileSync(join(configHome, 'settings.json'), 'utf8'));
+      for (const key of ['shellPath', 'shellCommandPrefix']) {
+        const value = settings && settings[key];
+        if (typeof value === 'string' && value.trim()) shellSettings[key] = value;
+      }
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') throw error;
+    }
+    writePrivateJson(join(childConfigHome, 'settings.json'), shellSettings);
     // Freeze the same learned rules as models.json for durable children.
     const childCacheRules = join(childConfigHome, 'pi-cache-compatibility.json');
     try {

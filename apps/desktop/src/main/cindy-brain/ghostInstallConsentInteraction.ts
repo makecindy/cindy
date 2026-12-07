@@ -13,11 +13,18 @@ import { randomUUID } from 'node:crypto';
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 
 import type { GhostPermissionItem } from '../../shared/ghost.js';
+import { permissionItemDetail } from '../../shared/ghostPermissionDetail.js';
+import { isPluginMarketSourceIdentity } from '../../shared/pluginMarket.js';
 import {
   GHOST_INSTALL_CONSENT_TOOL_NAME,
+  ghostInstallConsentOriginSourceText,
+  ghostInstallSourceChangedNoticeKey,
+  ghostInstallSourceNoticeKey,
+  validRunningEngineTurnCount,
   type GhostInstallConsentRequest,
 } from '../../shared/ghostInstallConsent.js';
-import { t as mainTranslate } from '../i18n.js';
+import { deviceName } from '../device-link/deviceName.js';
+import { t as mainTranslate } from '../i18n.desktop.js';
 import {
   trackGhostInstallConsentPrompt,
   type GhostInstallConsentPrompt,
@@ -27,10 +34,10 @@ export const GHOST_INSTALL_CONSENT_HOST_CONFIRMATION = 'plugin_install';
 
 type Translate = (key: string) => string;
 
-function interpolate(template: string, args: Record<string, string> | undefined): string {
+function interpolate(template: string, args: Record<string, unknown> | undefined): string {
   if (!args) return template;
   return template.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (match, name: string) =>
-    Object.prototype.hasOwnProperty.call(args, name) ? args[name]! : match,
+    Object.prototype.hasOwnProperty.call(args, name) ? String(args[name]) : match,
   );
 }
 
@@ -41,7 +48,8 @@ function consentText(translate: Translate, key: string, args?: Record<string, st
 export function ghostInstallTargetText(translate: Translate, target: GhostInstallConsentRequest['target']): string[] {
   if (!target) return [];
   return [
-    consentText(translate, 'targetIdentity', { name: target.namespace || consentText(translate, 'personalTarget') }),
+    consentText(translate, 'targetIdentity', { name: target.namespace === 'local' ? consentText(translate, 'localTarget') : target.namespace || consentText(translate, 'personalTarget') }),
+    ...(target.organizationIdentityUnavailable ? [consentText(translate, 'localOidcUnavailable')] : []),
     ...(target.sourceChanged ? [consentText(translate, 'sourceChanged')] : []),
     ...(target.otherCopies > 0 ? [consentText(translate, 'otherCopies', { count: String(target.otherCopies) })] : []),
   ];
@@ -50,9 +58,9 @@ export function ghostInstallTargetText(translate: Translate, target: GhostInstal
 /** 来源说明：包从哪里来，Agent 发起时再标明发起方。桌面确认框与任务卡共用。 */
 export function ghostInstallConsentSourceText(
   translate: Translate,
-  request: Pick<GhostInstallConsentRequest, 'initiator' | 'origin' | 'originLabel'>,
+  request: Pick<GhostInstallConsentRequest, 'initiator' | 'origin' | 'originLabel' | 'originSource'>,
 ): string {
-  const origin =
+  const market =
     request.origin === 'market'
       ? consentText(translate, 'originMarket')
       : request.origin === 'custom-market'
@@ -62,6 +70,9 @@ export function ghostInstallConsentSourceText(
         : request.origin === 'local-file'
           ? consentText(translate, 'originLocalFile')
           : consentText(translate, 'originForge');
+  // 自定义市场再写明包来自哪个仓库（Main 生成的去敏身份），任务卡与 IM 卡共用。
+  const repository = ghostInstallConsentOriginSourceText(request, (key, args) => consentText(translate, key, args));
+  const origin = repository ? `${market} · ${repository}` : market;
   return request.initiator === 'agent'
     ? consentText(translate, 'initiatedByAgent', { origin })
     : origin;
@@ -73,7 +84,7 @@ function permissionLine(translate: Translate, item: GhostPermissionItem): string
   ];
   if (item.detailKey) {
     lines.push(
-      `  ${interpolate(translate(`settings.ghosts.perm.${item.detailKey}`), item.detailArgs)}`,
+      `  ${permissionItemDetail(item, (key, args) => interpolate(translate(key), args))}`,
     );
   }
   if (item.detail) {
@@ -93,10 +104,19 @@ export function renderGhostInstallConsentText(
   const source = ghostInstallConsentSourceText(translate, request);
   const lines: string[] = [];
   const targetLines = ghostInstallTargetText(translate, request.target);
+  const runningEngineTurnCount = validRunningEngineTurnCount(request.runningEngineTurnCount);
   if (facts.kind === 'install') {
     lines.push(consentText(translate, 'installMeta', { version: facts.version, source }));
     lines.push(...targetLines);
+    if (runningEngineTurnCount > 0) {
+      lines.push(consentText(translate, 'runningEngineTasksWarning', { count: String(runningEngineTurnCount) }));
+    }
+    // 换源确认按首装展示（契约 V2.4b）：完整权限之前先说明来源变了、旧账号与数据隔离。
+    const sourceChangedNotice = ghostInstallSourceChangedNoticeKey(request);
+    if (sourceChangedNotice) lines.push(translate(sourceChangedNotice));
     lines.push(consentText(translate, 'installDescription'));
+    const sourceNotice = ghostInstallSourceNoticeKey(request.origin, request.communityMarket);
+    if (sourceNotice) lines.push(translate(sourceNotice));
     if (facts.permissions.length === 0) {
       lines.push(consentText(translate, 'noPermissions'));
     } else {
@@ -112,6 +132,11 @@ export function renderGhostInstallConsentText(
     consentText(translate, 'updateMeta', { from: facts.previousVersion, to: facts.version, source }),
   );
   lines.push(...targetLines);
+  if (runningEngineTurnCount > 0) {
+    lines.push(consentText(translate, 'runningEngineTasksWarning', { count: String(runningEngineTurnCount) }));
+  }
+  const sourceChangedNotice = ghostInstallSourceChangedNoticeKey(request);
+  if (sourceChangedNotice) lines.push(translate(sourceChangedNotice));
   lines.push(consentText(translate, 'updateDescription'));
   if (facts.builtinOauthClientChanged) lines.push(consentText(translate, 'oauthClientChanged'));
   if (facts.added.length > 0) {
@@ -136,15 +161,34 @@ export function buildGhostInstallConsentInteraction(
   requestId: string,
   request: Omit<GhostInstallConsentRequest, 'requestId'>,
   translate: Translate = mainTranslate,
+  publisher?: string | null,
+  targetDevice?: string,
 ): Extract<InteractionRequest, { kind: 'permission' }> {
   const text = renderGhostInstallConsentText(request, translate);
   return {
     kind: 'permission',
     requestId,
     toolName: GHOST_INSTALL_CONSENT_TOOL_NAME,
-    input: { ghost_id: request.facts.ghostId, version: request.facts.version },
+    // 结构化来源（契约第 2 版 V2.4 第 3 处）：控制端据此显示仓库，缺身份的自定义市场卡不在控制端批准；
+    // originSourceChanged 见契约 V2.4b。
+    // 卡输入不进模型上下文（宿主交互不是 Agent 的工具调用）；IM 卡把它当参数显示，其中 sourceId 是
+    // 本机密钥生成的不透明标识，仓库名本来就在说明文字里。
+    input: {
+      ghost_id: request.facts.ghostId,
+      version: request.facts.version,
+      operation: request.facts.kind,
+      origin: request.origin,
+      ...(request.origin === 'custom-market' && isPluginMarketSourceIdentity(request.originSource)
+        ? { source: request.originSource }
+        : {}),
+      // 自定义市场的实际来源与已装的不同（确认后旧账号与数据隔离保存）：控制端据此在卡片收起时也能提示。换源确认按
+      // 首装展示完整权限，所以这里的 operation 是 'install'（契约 V2.4b）。
+      ...(ghostInstallSourceChangedNoticeKey(request)
+        ? { originSourceChanged: true }
+        : {}),
+    },
     title: text.title,
-    description: text.description,
+    description: [targetDevice?.replace(/[\r\n]+/g, ' ') ?? deviceName(), publisher?.replace(/[\r\n]+/g, ' '), text.description].filter(Boolean).join(' · '),
     metadata: { hostOwnedConfirmation: GHOST_INSTALL_CONSENT_HOST_CONFIRMATION },
   };
 }
@@ -171,8 +215,11 @@ const INSTALL_CONSENT_UNDELIVERED_REASONS = new Set([
 export function createTaskInstallConsentPrompt(
   task: { sessionId: string; sessionInstanceId: string } | null,
   requestHostPermission: HostPermissionRequester | undefined,
+  publisher?: string | null,
+  targetDevice?: string,
+  signal?: AbortSignal,
 ): GhostInstallConsentPrompt {
-  return async (request) => {
+  const prompt: GhostInstallConsentPrompt = async (request) => {
     if (!task || !requestHostPermission) {
       throw new Error('Plugin install confirmation requires the calling task');
     }
@@ -182,8 +229,8 @@ export function createTaskInstallConsentPrompt(
       const decision = await requestHostPermission(
         task.sessionId,
         task.sessionInstanceId,
-        buildGhostInstallConsentInteraction(randomUUID(), request),
-        controller.signal,
+        buildGhostInstallConsentInteraction(randomUUID(), request, mainTranslate, publisher, targetDevice),
+        signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       );
       if (!decision || decision.kind !== 'permission') {
         throw new Error('The calling task is no longer active');
@@ -197,4 +244,5 @@ export function createTaskInstallConsentPrompt(
       untrack();
     }
   };
+  return prompt;
 }

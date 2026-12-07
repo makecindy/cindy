@@ -17,6 +17,7 @@ export type RealProfileErrorCode =
   | 'HEADLESS_FORBIDDEN'
   | 'COPY_FAILED'
   | 'STOP_FAILED'
+  | 'FOREIGN_AGENT_BROWSER'
   | 'REAL_PROFILE_READ_DENIED'
   | 'APP_BOUND_ENCRYPTION_UNSUPPORTED';
 
@@ -46,6 +47,7 @@ export interface SnapshotResult {
   sourceProfile: string;
   filesCopied: string[];
   warnings?: BrowserProfileCopyWarning[];
+  discard?: () => void;
 }
 
 export interface RealProfileStatusHint {

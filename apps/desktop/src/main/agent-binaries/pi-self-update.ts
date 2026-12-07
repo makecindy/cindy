@@ -3,10 +3,12 @@ import type { PiBinaryUpdateFailureStage } from '@cindy/maker-core';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { download } from '../downloader/index.js';
+import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
+import type { DownloadProgress } from '../../shared/downloadProgress.js';
 import { extractMakeToolArchive } from '../cindy-make/toolArchive.js';
 import { isBinaryVersionNotOlder, probeBinaryVersion } from './binary-version-probe.js';
+import { renameWithTransientRetry } from './pi-publish-rename.js';
 import { createLogger } from '../logger.js';
 import { getSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
 
@@ -101,31 +103,6 @@ export async function installPiBinaryUpdate(
 
 export type PiBinaryRelease = ReturnType<typeof parsePiRelease>;
 
-/** Windows security software can briefly hold handles on a freshly extracted and
- * just-executed pi.exe, so the publish rename fails with a transient code (#5204). */
-const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
-/** Bounded (~9.75s) and still inside the install AbortSignal; aligned with #5026. */
-export const PI_PUBLISH_RENAME_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 3000, 3000];
-
-export async function renameWithTransientRetry(
-  from: string, to: string, options: { platform: string; signal: AbortSignal; delaysMs?: readonly number[] },
-): Promise<void> {
-  // Elsewhere EPERM/EACCES are real permission failures; retrying only delays the error.
-  const delays = options.platform === 'win32' ? options.delaysMs ?? PI_PUBLISH_RENAME_RETRY_DELAYS_MS : [];
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await fs.rename(from, to);
-      if (attempt > 0) log.info('Pi publish rename succeeded after transient retry', { attempts: attempt + 1 });
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (attempt >= delays.length || !code || !TRANSIENT_RENAME_CODES.has(code)) throw error;
-      log.warn('Pi publish rename hit transient error; retrying', { code, attempt: attempt + 1, delayMs: delays[attempt] });
-      await delay(delays[attempt], undefined, { signal: options.signal });
-    }
-  }
-}
-
 function logCleanupFailure(target: 'staging' | 'unpublished-destination') {
   // Target label and code only: the path carries the user's profile directory.
   return (error: unknown): void => log.warn('Pi install cleanup failed; leftover directory', {
@@ -139,6 +116,8 @@ export async function installPiBinaryRelease(
   deps: Pick<PiBinaryUpdateDeps, 'download' | 'extract' | 'probe'> = piBinaryUpdateDefaults,
   platform = process.platform, signal: AbortSignal = AbortSignal.timeout(180_000),
   onPhase?: (phase: 'download' | 'verify' | 'activate') => void,
+  /** Standard download progress (bytes, retries, speed, time left) for the settings row. */
+  onDownloadProgress?: (progress: DownloadProgress) => void,
 ): Promise<{ binaryPath: string; version: string }> {
   let failureStage: PiBinaryUpdateFailureStage = 'prepare';
   try {
@@ -153,7 +132,16 @@ export async function installPiBinaryRelease(
       await fs.mkdir(unpacked);
       failureStage = 'download';
       onPhase?.('download');
-      await deps.download({ url: release.url, sha256: release.sha256, targetPath: archive, signal });
+      const reporter = onDownloadProgress
+        ? createDownloadProgressReporter({ initialPhase: 'downloading', emit: onDownloadProgress })
+        : null;
+      await deps.download({
+        url: release.url,
+        sha256: release.sha256,
+        targetPath: archive,
+        signal,
+        ...(reporter?.callbacks ?? {}),
+      });
       failureStage = 'extract';
       await deps.extract(archive, unpacked, release, signal);
       const nested = path.join(unpacked, 'pi', release.executable);
