@@ -1112,7 +1112,7 @@ describe('transfer', () => {
   });
 
   // #16234: exercise the persistent restore ledger and both production upload filters.
-  it.each(['background', 'handover'] as const)('uploads an edited retired review through %s', async mode => {
+  it.each(['background', 'handover', 'revision-change', 'different-source', 'readback-mismatch', 'already-uploaded', 'remote-only'] as const)('settles a retired review through %s', async mode => {
     const config = botProjectMemoryReview({ botId: 'bot_mia', displayName: 'Mia', title: '{{name}} · Review memory',
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     const key = `companion.automation.v1:${config.id}`;
@@ -1121,20 +1121,24 @@ describe('transfer', () => {
     let local: 'absent' | 'default' | 'edited' = 'absent';
     let server = source;
     let revision = 2;
+    let editedReads = 0;
+    let race = true;
+    const other = { ...replacement, config: { ...replacement.config, prompt: 'Later edit on the other device' } };
     const t = setup({ home: 'desk', devices: [device('laptop')],
       homeLink: { version: async () => COMPANION_CLOUD_VERSION, targets: async () => [], handOver: async () => ({ ok: true }) },
       readValues: async () => [{ key: 'companion.profile.v1', value: MIA }, ...(local === 'absent' ? [] : [{
         key, value: local === 'edited' ? replacement : { ...source, paused: true }, customReview: local === 'edited',
       }])],
       handler: (route, method, data) => {
-        if (route === '/preferences' && method === 'GET') return [
-          { key: 'companion.profile.v1', value: MIA, revision: 1 }, { key, value: server, revision },
-        ];
+        if (route === '/preferences' && method === 'GET') {
+          if (local === 'edited' && race && mode === 'revision-change' && ++editedReads === 2) revision++;
+          return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }, { key, value: server, revision }];
+        }
         if (route === '/preferences') {
           const body = data as { key: string; value: typeof source; expectedRevision: number };
           expect(body.key).toBe(key);
           expect(body.expectedRevision).toBe(revision);
-          server = body.value;
+          server = mode === 'readback-mismatch' && race ? other : body.value;
           return { revision: ++revision };
         }
         if (route === '/conversations') return { id: ROOM };
@@ -1156,11 +1160,31 @@ describe('transfer', () => {
     local = 'default';
     await t.runtime.syncNow();
     expect(revision).toBe(2);
+    if (mode === 'remote-only') {
+      expect(await t.runtime.switchHome('bot_mia', 'laptop')).toEqual({ ok: true });
+      expect(server).toEqual(source);
+      return;
+    }
     local = 'edited';
-    if (mode === 'handover') expect(await t.runtime.switchHome('bot_mia', 'laptop')).toEqual({ ok: true });
-    else await t.runtime.syncNow();
+    if (mode === 'different-source') server = other;
+    if (mode === 'already-uploaded') server = replacement;
+    if (mode === 'background') await t.runtime.syncNow();
+    else {
+      if (mode === 'revision-change' || mode === 'different-source' || mode === 'readback-mismatch') {
+        expect(await t.runtime.switchHome('bot_mia', 'laptop')).toEqual({ ok: false, code: 'FAILED' });
+        expect(t.actors[0]!.homeDeviceId).toBe('desk');
+        expect(t.state.isDemoted('bot_mia')).toBe(false);
+        expect(t.state.bot('bot_mia')?.restoreBlockedKeys).toContain(key);
+        expect(server).toEqual(mode === 'revision-change' ? source : other);
+        // Another explicit attempt can complete once the cloud source stabilizes.
+        race = false;
+        server = source;
+        revision++;
+      }
+      expect(await t.runtime.switchHome('bot_mia', 'laptop')).toEqual({ ok: true });
+    }
     expect(server).toEqual(replacement);
-    expect(revision).toBe(3);
+    if (mode === 'already-uploaded') expect(revision).toBe(2);
     expect(t.state.bot('bot_mia')?.restoreBlockedKeys ?? []).not.toContain(key);
   });
 

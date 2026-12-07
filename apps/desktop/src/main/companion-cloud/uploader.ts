@@ -237,6 +237,9 @@ export function createCompanionUploader(deps: {
     const reason = entry?.automationRestoreIssues?.[reviewKey];
     const reviewSource = customReview && (reason === 'retired-review' || reason === 'configuration')
       ? await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, reviewKey, options.requireAll === true) : undefined;
+    // A blocked cloud-only definition can stay behind. A local customization
+    // must reach the receiver before this home can give up ownership.
+    let reviewPending = reviewSource !== undefined;
     const sourceConfig = (reviewSource?.source?.value as { config?: { id: string } } | null)?.config;
     const alreadyUploaded = customReview && reviewSource?.source
       && valueHash(reviewSource.source.value) === valueHash(customReview.value);
@@ -348,6 +351,7 @@ export function createCompanionUploader(deps: {
             state.restoreBlockedKeys = state.restoreBlockedKeys?.filter(blockedKey => blockedKey !== key);
             delete state.automationRestoreIssues?.[key];
           });
+          reviewPending = false;
         }
         continue;
       }
@@ -427,6 +431,7 @@ export function createCompanionUploader(deps: {
       }
     }
     if (skipped > 0 && options.requireAll) throw new Error(COMPANION_VALUE_TOO_LARGE);
+    if (reviewPending && options.requireAll) throw new Error('COMPANION_STILL_CHANGING');
     return writes;
   }
 
