@@ -75,16 +75,24 @@ async function fixture(t: TestContext) {
     parent.db.close();
   }
   const opened = await open();
-  let atQueryConstruction: (() => void) | undefined;
+  let beforeWriteAdmission: (() => void) | undefined;
+  function reachWriteAdmission() {
+    const callback = beforeWriteAdmission;
+    beforeWriteAdmission = undefined;
+    callback?.();
+  }
   const native = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
   const client: DbClient = {
     ...native,
     get drizzle() {
-      const callback = atQueryConstruction;
-      atQueryConstruction = undefined;
-      callback?.();
+      reachWriteAdmission();
       return native.drizzle;
     },
+    tx: <Result>(name: string, args: unknown, transferList?: unknown[], preSend?: () => void) =>
+      native.tx<Result>(name, args, transferList, () => {
+        reachWriteAdmission();
+        preSend?.();
+      }),
   };
   setCurrentDbClient(client, ownerId);
   const otherSqlite = new Database(':memory:');
@@ -200,7 +208,7 @@ async function fixture(t: TestContext) {
     row: () => opened.db.prepare('SELECT session_id, content, agent_meta FROM messages WHERE id = ?').get('row'),
     projectCount: () => opened.db.prepare('SELECT COUNT(*) FROM recent_workdirs').pluck().get(),
     changes: () => opened.db.prepare('SELECT total_changes()').pluck().get(),
-    atBuild: (callback: () => void) => { atQueryConstruction = callback; },
+    atWriteAdmission: (callback: () => void) => { beforeWriteAdmission = callback; },
     atReply: (callback: () => Promise<void>) => { beforeReply = callback; },
     replaceDb: () => { setCurrentDbClient(otherClient, ownerId); },
     advanceOwnerGeneration: () => { owner = { ...owner, ownerGeneration: owner.ownerGeneration + 1 }; },
@@ -305,7 +313,7 @@ for (const channel of [metadata, remove]) {
   }
 }
 
-test('a full hold cycle at query construction prevents both local DB writes', { timeout: 60_000 }, async t => {
+test('a full hold cycle before commit admission prevents both local DB writes', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   const changes = h.changes();
   const original = h.row();
@@ -315,7 +323,7 @@ test('a full hold cycle at query construction prevents both local DB writes', { 
     assert.equal(held.status, 409);
     assert.equal((await held.json()).error.code, 'PRECONDITION_FAILED');
     h.hold(false);
-    h.atBuild(() => { h.hold(true); h.hold(false); });
+    h.atWriteAdmission(() => { h.hold(true); h.hold(false); });
     const reply = await h.post(channel as string, ...args);
     assert.equal(reply.status, 409);
     assert.equal((await reply.json()).error.code, 'PRECONDITION_FAILED');
@@ -329,7 +337,7 @@ test('a full hold cycle at query construction prevents both local DB writes', { 
 test('a replacement DB between ingress and statement does not receive writes', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   const changes = h.changes();
-  h.atBuild(h.replaceDb);
+  h.atWriteAdmission(h.replaceDb);
   const reply = await h.post(remove, { path: h.project });
   assert.equal(reply.status, 409);
   assert.equal((await reply.json()).error.code, 'owner_scope_changed');
