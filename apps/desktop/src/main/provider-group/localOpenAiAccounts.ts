@@ -3,7 +3,7 @@ import { safeStorage } from 'electron';
 import { findCatalogModel, getModel, type AgentKind, type CatalogModel, type Provider } from '@cindy/model-providers';
 import { readProviderBillingCode, type ProviderBillingCode } from '@cindy/maker-shared/error-redaction';
 import { isOpenAiApiEndpoint, openAiAccountGroupKind, type OpenAiGroupAccount, type OpenAiGroupApiAgent, type OpenAiGroupProbeResult } from '../../shared/openAiAccountGroup.js';
-import { isProviderGroupProviderId } from '../../shared/providerGroup.js';
+import { isProviderGroupProviderId, type LocalProviderKeyChecks } from '../../shared/providerGroup.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -105,7 +105,7 @@ function makeScope(id: string, agent: AgentKind) {
 
 type CredentialScope = ReturnType<typeof makeScope>;
 
-function matchingHolds(scope: CredentialScope, health: Health): [string, Hold][] {
+function matchingHolds(scope: CredentialScope, health: Health, requireVerifiedCredential = false): [string, Hold][] {
   return agents.flatMap<[string, Hold]>(agent => {
     const key = `${scope.id}:${agent}`;
     const hold = health.blocked[key];
@@ -115,7 +115,7 @@ function matchingHolds(scope: CredentialScope, health: Health): [string, Hold][]
         return safeStorage.decryptString(Buffer.from(hold.credential, 'base64')) === scope.fingerprint ? [[key, hold]] : [];
       } catch { /* Same-slot hold remains in effect if the encrypted identity cannot be read. */ }
     }
-    return scope.keys.includes(key) ? [[key, hold]] : [];
+    return !requireVerifiedCredential && scope.keys.includes(key) ? [[key, hold]] : [];
   });
 }
 
@@ -160,6 +160,31 @@ export function openAiGroupAccountResult(row: Provider): Pick<OpenAiGroupAccount
     checks.push({ agent, ...(hold ? { blocked: true } : {}), ...(result ? { result } : {}) });
   }
   return { checks };
+}
+
+// The local Settings list is already refreshed when a hold changes. Look up only
+// connections with a saved hold; an unblocked credential scope stays in the summary.
+export function localOpenAiKeyChecks(): LocalProviderKeyChecks[] {
+  const health = readHealth();
+  const ids = new Set(Object.keys(health.blocked).map(key => key.split(':')[0]!));
+  if (!ids.size) return [];
+  return getActiveCatalog().providers.flatMap(row => {
+    if (!ids.has(row.id) || openAiAccountGroupKind(row) !== 'apiKey') return [];
+    const active = row.agents.filter(agent => !row.routing[agent]?.disabled);
+    if (active.some(agent => agent !== 'codex' && agent !== 'pi')) return [];
+    const checks = agents.filter(agent => active.includes(agent)).map(agent => {
+      const scope = makeScope(row.id, agent);
+      // An unconfigured slot or a runtime also serving a different endpoint
+      // cannot prove the whole connection is blocked by OpenAI.
+      const route = row.routing[agent];
+      if (!scope.fingerprint || !scope.isCurrent() || route?.authStrategy !== 'api-key-header'
+        || !isOpenAiApiEndpoint(route.upstream)
+        || row.models[agent]?.some(model => model.route && !isOpenAiApiEndpoint(model.route.baseUrl))) return { agent };
+      const hold = effectiveHold(matchingHolds(scope, health, true));
+      return hold ? { agent, hold: hold.code } : { agent };
+    });
+    return checks.some(check => check.hold) ? [{ providerId: row.id, checks }] : [];
+  });
 }
 
 function accountHasApiModel(account: Provider, modelId: string, agent: AgentKind): boolean {

@@ -40,6 +40,16 @@ import {
 import type { UtilityTextAttemptReason, UtilityTextFailure } from '../../../../shared/utilityTextResult';
 import { useFeishuBot } from '@/hooks/useFeishuBot';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
+import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
+import type { SelectableDevice } from '@/hooks/useControllableDevices';
+import { DeviceSwitcherPill } from '@/components/new-chat/DeviceSwitcherPill';
+import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
+import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
+import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import {
+  getWebhookReceiverOnDevice,
+  upsertProjectAutomationOnDevice,
+} from '../lib/schedulerTransport';
 import { useWecomGroupNotificationSettings } from '@/hooks/useWecomGroupNotificationSettings';
 import type { Schedule, CreateScheduleInput, ScheduleTemplate, UpdateScheduleInput } from '@cindy/maker-scheduler';
 import { applyTemplateParams } from '@cindy/maker-scheduler/template-engine';
@@ -77,7 +87,12 @@ import {
 } from '../lib/scheduleFormLogic';
 import type { RunMode, ScheduleFormState } from '../hooks/useScheduleForm';
 import { BoundSessionCard } from './BoundSessionCard';
-import { requestPluginEnginesRefresh, useDevicesPluginEngines, usePluginEngines } from '@/hooks/usePluginEngines';
+import {
+  requestPluginEnginesRefresh,
+  useDevicesPluginEngines,
+  usePluginEngines,
+  useRemotePluginEngines,
+} from '@/hooks/usePluginEngines';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { deviceDisplayName } from '@/lib/deviceName';
 import {
@@ -150,11 +165,25 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initial: Schedule | null;
+  /** 本次新建/编辑的目标执行设备；null/undefined = 本机。 */
+  targetDeviceId?: string | null;
+  /** 目标远程设备名称（用于展示与项目选择器）。 */
+  targetDeviceName?: string | null;
+  /** 可选远程可控设备列表（仅新建且非锁定时允许在表单顶部切换）。 */
+  selectableDevices?: readonly SelectableDevice[];
+  /** true = 锁定目标设备不可切换（如从某项目分组 + 入口或插件新建进入）。 */
+  lockTargetDevice?: boolean;
+  /** 新建弹窗内用户切换目标设备时的同步回调。 */
+  onTargetDeviceChange?: (deviceId: string | null) => void;
   /** 从外部推荐卡片进入新建弹窗时，直接把对应模板应用到表单。 */
   initialTemplate?: ScheduleTemplate | null;
   /** 外部快捷入口的新建表单覆写；只负责预填，仍须用户主动提交。 */
   initialValues?: Partial<ScheduleFormState> | null;
-  onSubmit: (input: CreateScheduleInput | UpdateScheduleInput, isEdit: boolean) => Promise<void>;
+  onSubmit: (
+    input: CreateScheduleInput | UpdateScheduleInput,
+    isEdit: boolean,
+    targetDeviceId?: string | null,
+  ) => Promise<void>;
   /** 项目分组里"+"按钮的便捷入口：仅预填 workingDir，等同于普通新建（用户级 schedule，
    *  不写 schedules.json，可继续选模板、改项目）。 */
   initialWorkingDir?: string | null;
@@ -175,6 +204,11 @@ export function ScheduleFormDialog({
   open,
   onOpenChange,
   initial,
+  targetDeviceId = null,
+  targetDeviceName = null,
+  selectableDevices = [],
+  lockTargetDevice = false,
+  onTargetDeviceChange,
   initialTemplate = null,
   initialValues = null,
   onSubmit,
@@ -183,22 +217,52 @@ export function ScheduleFormDialog({
   requestedByGhostName = null,
 }: Props) {
   const { t, i18n } = useTranslation();
+  const [activeTargetDeviceId, setActiveTargetDeviceId] = useState<string | null>(
+    targetDeviceId ?? null,
+  );
+  const [deviceSwitcherOpen, setDeviceSwitcherOpen] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setActiveTargetDeviceId(targetDeviceId ?? null);
+      setDeviceSwitcherOpen(false);
+    }
+  }, [open, targetDeviceId, initial?.id]);
+  const isRemoteHost = Boolean(activeTargetDeviceId);
+  const activeRemoteDeviceMeta = useMemo(
+    () =>
+      activeTargetDeviceId
+        ? selectableDevices.find((d) => d.deviceId === activeTargetDeviceId) ?? null
+        : null,
+    [activeTargetDeviceId, selectableDevices],
+  );
+  const activeTargetDeviceName = activeTargetDeviceId
+    ? (activeRemoteDeviceMeta?.name ?? targetDeviceName ?? activeTargetDeviceId)
+    : null;
+  const isTargetHostOffline = Boolean(
+    activeTargetDeviceId && activeRemoteDeviceMeta && !activeRemoteDeviceMeta.online,
+  );
   const formApi = useScheduleForm(initial);
   // 能否接收 Webhook 由任务所在电脑决定：没有 Cindy 账号时不显示开关。
   const [webhookReceiverReady, setWebhookReceiverReady] = useState(false);
   useEffect(() => {
+    if (!open || isTargetHostOffline) {
+      setWebhookReceiverReady(false);
+      return;
+    }
     let current = true;
-    window.electronAPI.maker.schedule.webhookReceiver().then(
+    getWebhookReceiverOnDevice(activeTargetDeviceId).then(
       (receiver) => { if (current) setWebhookReceiverReady(receiver === 'cloud' || receiver === 'local'); },
       () => { if (current) setWebhookReceiverReady(false); },
     );
     return () => { current = false; };
-  }, []);
+  }, [activeTargetDeviceId, isTargetHostOffline, open]);
   // 插件事件只在本机交接，不需要账号；未登录时「事件」优先提供插件事件，否则提供指定 PR。
-  const pluginEventCandidates = usePluginEventSources();
-  const pluginEventsAvailable = (pluginEventCandidates?.length ?? 0) > 0;
+  const pluginEventCandidates = usePluginEventSources(!isRemoteHost);
+  const pluginEventsAvailable = !isRemoteHost && (pluginEventCandidates?.length ?? 0) > 0;
   // The official GitLab plugin can be GitLab's connection: it polls with its own account, no Webhook address needed.
-  const gitlabPluginCandidate = pluginEventCandidates?.find((candidate) => isGitlabPluginId(candidate.plugin)) ?? null;
+  const gitlabPluginCandidate = !isRemoteHost
+    ? (pluginEventCandidates?.find((candidate) => isGitlabPluginId(candidate.plugin)) ?? null)
+    : null;
   const { form, setField, selectModelConfiguration, selectPluginEngine, selectModelGroup, setDestination, setRunMode, selectBoundSession, applyTemplateAgentFields, reset, toInput, validate } = formApi;
   // "运行会话"三态(fresh / persistent / bound)与心跳形态派生值。
   // hasRealBinding = targetSessionId 为真实会话 id(B 已绑 / C 已选 / MCP 手绑),
@@ -209,7 +273,7 @@ export function ScheduleFormDialog({
     () => (isBound ? [form.targetSessionId] : []),
     [isBound, form.targetSessionId],
   );
-  const boundSessionReferences = useSessionReferences(boundSessionIds);
+  const boundSessionReferences = useSessionReferences(boundSessionIds, activeTargetDeviceId);
   const boundSessionReference = isBound
     ? boundSessionReferences.get(form.targetSessionId)
     : undefined;
@@ -218,15 +282,17 @@ export function ScheduleFormDialog({
   const selectedAgentDeviceId = form.modelAgentDeviceId !== undefined
     ? form.modelAgentDeviceId || null
     : isBound ? boundAgentDeviceId : form.agentDeviceId || null;
-  const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(selectedAgentDeviceId);
+  // 远程宿主任务默认从该远程宿主自身目录拉取可用 Agent 与模型供应商。
+  const catalogDeviceId = isRemoteHost ? activeTargetDeviceId : selectedAgentDeviceId;
+  const { availableVendors, loaded: agentsLoaded, loading: agentsLoading } = useAvailableAgents(catalogDeviceId);
   const modelVisibilityVersion = useModelVisibilityVersion();
-  const caps = useAgentCapabilities(form.agentKind, selectedAgentDeviceId ?? undefined);
+  const caps = useAgentCapabilities(form.agentKind, catalogDeviceId ?? undefined);
   const localProviders = useProviders();
-  const deviceProviders = useDeviceProviders(selectedAgentDeviceId ?? undefined);
-  const { providers, loading: providersLoading } = selectedAgentDeviceId ? deviceProviders : localProviders;
+  const deviceProviders = useDeviceProviders(catalogDeviceId ?? undefined);
+  const { providers, loading: providersLoading } = catalogDeviceId ? deviceProviders : localProviders;
   // Old peers explicitly lacking provider:list still expose their model capabilities.
   // An ordinary lookup error or an empty modern catalog must not take this fallback.
-  const legacyRemoteCatalog = !!selectedAgentDeviceId && deviceProviders.unsupported;
+  const legacyRemoteCatalog = !!catalogDeviceId && deviceProviders.unsupported;
   // Do not calibrate saved choices against a provisional local or loading snapshot.
   const modelCatalogReady = (!isBound || form.modelAgentDeviceId !== undefined || !!boundSessionReference) && !caps.loading && !providersLoading;
   const hideWorkspaceFields = runMode === 'bound' || isBound;
@@ -364,8 +430,19 @@ export function ScheduleFormDialog({
   });
   // 插件引擎(docs/plans/acp-plugin-bridge.md)支持本机与同账号其他电脑及分享开放的插件引擎，
   // 可用于新建任务、持续会话、绑定非 SSH 任务、伙伴例行任务与项目自动化；仅脚本执行不可用。
+  // 当表单目标宿主为远程电脑（isRemoteHost）时，改为读取该远程宿主的插件引擎目录，避免拿本机目录
+  // 误判远程电脑本地安装的插件引擎为“不可用”。
   const pluginEnginesAllowed = !isScriptMode;
-  const pluginEngineList = usePluginEngines(pluginEnginesAllowed || !!form.pluginEngine);
+  const pluginEngineList = usePluginEngines(!isRemoteHost && (pluginEnginesAllowed || !!form.pluginEngine));
+  const remoteHostPluginActive = open && isRemoteHost && !isTargetHostOffline && (pluginEnginesAllowed || !!form.pluginEngine);
+  const remoteHostPluginCatalogue = useRemotePluginEngines(
+    isRemoteHost && !isTargetHostOffline ? (activeTargetDeviceId ?? undefined) : undefined,
+    remoteHostPluginActive ? 'once' : false,
+    remoteHostPluginActive,
+  );
+  const hostPluginEngineList = isRemoteHost
+    ? (remoteHostPluginCatalogue.engines ?? [])
+    : pluginEngineList;
   const pluginEngineChoice = pluginEnginesAllowed ? form.pluginEngine ?? null : null;
   const pluginRouteDevices = useModelRouteDevices({
     controlledDeviceId: null,
@@ -377,9 +454,9 @@ export function ScheduleFormDialog({
   const {
     pluginEngineDevices: sharedPluginEngineDevices,
     nameFor: providerShareDeviceName,
-  } = useProviderShareAgentDevices(pluginEnginesAllowed ? [rememberedPluginEngineDeviceId] : []);
+  } = useProviderShareAgentDevices(pluginEnginesAllowed && !isRemoteHost ? [rememberedPluginEngineDeviceId] : []);
   const remotePluginSources = useMemo<readonly PluginEngineSource[]>(() => {
-    if (!open || !pluginEnginesAllowed || form.primaryHostKey) return [];
+    if (!open || !pluginEnginesAllowed || form.primaryHostKey || isRemoteHost) return [];
     const sources: PluginEngineSource[] = (pluginRouteDevices.devices ?? [])
       .filter(({ deviceId }) => !isProviderShareAgentDeviceId(deviceId))
       .map(({ deviceId, name }) => ({ deviceId, name }));
@@ -394,6 +471,7 @@ export function ScheduleFormDialog({
     open,
     pluginEnginesAllowed,
     form.primaryHostKey,
+    isRemoteHost,
     pluginRouteDevices.devices,
     sharedPluginEngineDevices,
     rememberedPluginEngineDeviceId,
@@ -414,25 +492,34 @@ export function ScheduleFormDialog({
   }, [open, activeRemotePluginDeviceListed, activeRemotePluginDeviceId, readRemotePluginCatalogues]);
   const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
+    if (isRemoteHost) return hostPluginEngineList;
     const remote = remotePluginEngineChoices(
       remotePluginSources,
       remotePluginCatalogues,
       deviceDisplayName,
-      pluginEngineList,
+      hostPluginEngineList,
       remoteDisable,
     );
-    return remote.length ? [...pluginEngineList, ...remote] : pluginEngineList;
-  }, [pluginEngineList, remotePluginSources, remotePluginCatalogues, remoteDisable]);
+    return remote.length ? [...hostPluginEngineList, ...remote] : hostPluginEngineList;
+  }, [isRemoteHost, hostPluginEngineList, remotePluginSources, remotePluginCatalogues, remoteDisable]);
   const hasLocalPluginEnginesRef = useRef(false);
   hasLocalPluginEnginesRef.current = pluginEngineList.length > 0;
   const readPluginEngineCatalogues = useCallback(() => {
+    if (isRemoteHost) {
+      remoteHostPluginCatalogue.refresh();
+      return;
+    }
     if (hasLocalPluginEnginesRef.current) requestPluginEnginesRefresh();
     readRemotePluginCatalogues();
-  }, [readRemotePluginCatalogues]);
-  // 远程电脑列表尚未读回(null)时不误报不可用，保存时由主进程实时准入裁决。
+  }, [isRemoteHost, remoteHostPluginCatalogue, readRemotePluginCatalogues]);
+  // 远程宿主或远程电脑目录尚未读回(null/未 settle)时不误报不可用，保存时由目标主进程实时准入裁决。
+  const hostPluginCatalogueUnknown = isRemoteHost
+    && !activeRemotePluginDeviceId
+    && (remoteHostPluginCatalogue.engines === null || !remoteHostPluginCatalogue.settled);
   const remotePluginCatalogueUnknown = !!activeRemotePluginDeviceId
     && (remotePluginCatalogues.get(activeRemotePluginDeviceId) ?? null) === null;
   const pluginEngineUnavailable = !!pluginEngineChoice
+    && !hostPluginCatalogueUnknown
     && !remotePluginCatalogueUnknown
     && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice);
   const schedulePluginEngines = useMemo(
@@ -816,6 +903,25 @@ export function ScheduleFormDialog({
   const navigate = useNavigate();
   const openReferencedSession = useCallback(
     async (sessionId: string) => {
+      if (activeTargetDeviceId) {
+        if (isTargetHostOffline) {
+          toast.info(t('scheduler.devicePicker.offlineActionHint'));
+          return;
+        }
+        try {
+          const remoteSession = await confirmSessionOrigin(
+            sessionId,
+            activeTargetDeviceId,
+            () => true,
+          );
+          const route = await resolveSessionRoute(sessionId, remoteSession, { remote: true });
+          onOpenChange(false);
+          navigate(route);
+        } catch {
+          toast.error(t('scheduler.runs.sessionUnavailable'));
+        }
+        return;
+      }
       try {
         const [reference] = await sessionService.resolveReferences([sessionId]);
         if (reference?.state !== 'available') {
@@ -828,7 +934,7 @@ export function ScheduleFormDialog({
         toast.error(t('scheduler.runs.sessionUnavailable'));
       }
     },
-    [navigate, onOpenChange, t],
+    [activeTargetDeviceId, isTargetHostOffline, navigate, onOpenChange, t],
   );
   const goConfigFeishuBot = () => {
     onOpenChange(false);
@@ -841,6 +947,60 @@ export function ScheduleFormDialog({
   };
 
   const projectOptions = useProjectPickerOptions();
+  const remoteProjects = useDeviceLinkProjects(
+    activeTargetDeviceId,
+    activeTargetDeviceName,
+    open && isRemoteHost && !isTargetHostOffline,
+  );
+  const effectiveProjectOptions = isRemoteHost ? remoteProjects.projects : projectOptions;
+  const remoteProjectScope = useMemo(
+    () =>
+      activeTargetDeviceId
+        ? {
+            deviceId: activeTargetDeviceId,
+            deviceName: activeTargetDeviceName ?? activeTargetDeviceId,
+            status:
+              remoteProjects.status === 'idle' ? ('loading' as const) : remoteProjects.status,
+            error: remoteProjects.error,
+            retry: remoteProjects.retry,
+          }
+        : undefined,
+    [
+      activeTargetDeviceId,
+      activeTargetDeviceName,
+      remoteProjects.error,
+      remoteProjects.retry,
+      remoteProjects.status,
+    ],
+  );
+
+  // 新建模式下切换目标设备：保留与机器无关的草稿（标题、Prompt、周期、通知），
+  // 重置强绑原机上下文的字段（目录、绑定会话、模型路线、插件钩子），避免串机误提交。
+  const handleSwitchTargetDevice = useCallback(
+    (nextDeviceId: string | null) => {
+      if (nextDeviceId === activeTargetDeviceId) return;
+      setActiveTargetDeviceId(nextDeviceId);
+      onTargetDeviceChange?.(nextDeviceId);
+      setField('workingDir', '');
+      setField('useWorktree', false);
+      setField('targetSessionId', '');
+      setField('model', '');
+      setField('providerId', '');
+      setField('effort', '');
+      setField('modelAgentKind', undefined);
+      setField('agentDeviceId', '');
+      setField('modelAgentDeviceId', undefined);
+      setField('modelGroup', undefined);
+      setField('preRunPluginId', '');
+      if (nextDeviceId && (form.webhookPreset === 'plugin' || form.webhookPreset === 'gitlab-plugin')) {
+        setField('webhookEnabled', false);
+      }
+      setHookGenOpen(false);
+      setHookTestResult(null);
+      setSubmitError(null);
+    },
+    [activeTargetDeviceId, form.webhookPreset, onTargetDeviceChange, setField],
+  );
 
   const currentModel = useMemo(() => {
     const list = caps.capabilities?.availableModels ?? [];
@@ -862,7 +1022,8 @@ export function ScheduleFormDialog({
   // switching the form back and forth just to discover the next Agent's models.
   const resolvesImplicitDefault = open && !isEdit && !editProjectSchedule && !isScriptMode
     && !form.modelAgentKind && !initialTemplatePending && !selectedTemplate?.model?.trim()
-    && !initialValues?.model && !form.targetSessionId.trim() && !selectedAgentDeviceId;
+    && !initialValues?.model && !form.targetSessionId.trim() && !selectedAgentDeviceId
+    && !isTargetHostOffline;
   const requiredDefaultAgent = initialValues?.agentKind
     ?? (selectedTemplate?.providerId?.trim() ? selectedTemplate.agentKind : undefined);
   const preferredDefaultAgent = selectedTemplate?.agentKind ?? form.agentKind;
@@ -870,12 +1031,21 @@ export function ScheduleFormDialog({
     : [preferredDefaultAgent, ...(['claude-code', 'codex', 'pi'] as const).filter((agent) => agent !== preferredDefaultAgent)])
     .filter((agent) => !agentsLoaded || availableVendors.has(agent === 'claude-code' ? 'cc' : agent)),
   [requiredDefaultAgent, preferredDefaultAgent, agentsLoaded, availableVendors]);
-  const claudeDefaultCaps = useAgentCapabilities(resolvesImplicitDefault && form.agentKind !== 'claude-code'
-    && defaultAgents.includes('claude-code') ? 'claude-code' : null);
-  const codexDefaultCaps = useAgentCapabilities(resolvesImplicitDefault && form.agentKind !== 'codex'
-    && defaultAgents.includes('codex') ? 'codex' : null);
-  const piDefaultCaps = useAgentCapabilities(resolvesImplicitDefault && form.agentKind !== 'pi'
-    && defaultAgents.includes('pi') ? 'pi' : null);
+  const claudeDefaultCaps = useAgentCapabilities(
+    resolvesImplicitDefault && form.agentKind !== 'claude-code'
+      && defaultAgents.includes('claude-code') ? 'claude-code' : null,
+    catalogDeviceId ?? undefined,
+  );
+  const codexDefaultCaps = useAgentCapabilities(
+    resolvesImplicitDefault && form.agentKind !== 'codex'
+      && defaultAgents.includes('codex') ? 'codex' : null,
+    catalogDeviceId ?? undefined,
+  );
+  const piDefaultCaps = useAgentCapabilities(
+    resolvesImplicitDefault && form.agentKind !== 'pi'
+      && defaultAgents.includes('pi') ? 'pi' : null,
+    catalogDeviceId ?? undefined,
+  );
   const defaultCapabilitiesLoading = resolvesImplicitDefault && (caps.loading
     || claudeDefaultCaps.loading || codexDefaultCaps.loading || piDefaultCaps.loading);
 
@@ -1015,12 +1185,17 @@ export function ScheduleFormDialog({
       toast.warning(t('scheduler.editor.validation.pluginEngineUnavailable'));
       return;
     }
+    if (isTargetHostOffline) {
+      submittingRef.current = false;
+      toast.info(t('scheduler.devicePicker.offlineActionHint'));
+      return;
+    }
     if (isProjectAutomationMode && projectWorkingDir) {
       const id = initial?.projectConfigId ?? generateProjectScheduleId();
       const config = formToProjectConfig(effectiveForm, id);
       setSubmitting(true);
       try {
-        await window.electronAPI.maker.projectAutomation.upsertSchedule({
+        await upsertProjectAutomationOnDevice(activeTargetDeviceId, {
           workingDir: projectWorkingDir,
           config,
         });
@@ -1065,8 +1240,12 @@ export function ScheduleFormDialog({
     }
     setSubmitting(true);
     try {
-      await onSubmit(input, isEdit);
-      if (!isEdit) rememberScheduleFormPrefs(effectiveForm);
+      if (activeTargetDeviceId) {
+        await onSubmit(input, isEdit, activeTargetDeviceId);
+      } else {
+        await onSubmit(input, isEdit);
+      }
+      if (!isEdit && !isRemoteHost) rememberScheduleFormPrefs(effectiveForm);
       onOpenChange(false);
     } catch (e) {
       showSubmitError(e);
@@ -1188,13 +1367,24 @@ export function ScheduleFormDialog({
               inert={promptExpanded || undefined}
               className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] px-6 pt-[18px] pb-5"
             >
-              <TemplateGallery onSelect={applyTemplateToForm} selectedId={selectedTemplate?.id} />
+              <TemplateGallery
+                onSelect={applyTemplateToForm}
+                selectedId={selectedTemplate?.id}
+                deviceId={activeTargetDeviceId}
+              />
             </div>
           ) : (
             <div ref={formScrollRef} onScroll={releaseUnusedScrollSpace}
               inert={promptExpanded || undefined}
               className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
               <div ref={formContentRef} className="flex flex-col gap-3 px-6 py-3">
+                {isTargetHostOffline && activeTargetDeviceName && (
+                  <ErrorNotice
+                    message={t('scheduler.editor.deviceOfflineWarning', {
+                      device: activeTargetDeviceName,
+                    })}
+                  />
+                )}
                 {modelUnavailable && (
                   <ErrorNotice
                     message={t('scheduler.editor.validation.modelUnavailable', {
@@ -1210,6 +1400,45 @@ export function ScheduleFormDialog({
                   />
                 )}
                   <div data-schedule-form-fields className="flex flex-col gap-4">
+                    {(selectableDevices.length > 0 || isRemoteHost) && (
+                      <div className="flex items-center gap-2.5">
+                        <span className={FIELD_LABEL}>
+                          {t('scheduler.editor.fields.device')}
+                        </span>
+                        {!isEdit && !lockTargetDevice && !isProjectAutomationMode && selectableDevices.length > 0 ? (
+                          <DeviceSwitcherPill
+                            devices={selectableDevices}
+                            value={activeTargetDeviceId}
+                            onChange={(nextId) => handleSwitchTargetDevice(nextId)}
+                            open={deviceSwitcherOpen}
+                            onOpenChange={setDeviceSwitcherOpen}
+                            disabled={submitBusy}
+                          />
+                        ) : (
+                          <span
+                            className={cn(
+                              'inline-flex h-8 max-w-full items-center gap-2 rounded-full border border-[var(--border-default)]',
+                              'bg-[var(--surface-chip)] px-3 text-xs font-medium text-[var(--text-primary)]',
+                            )}
+                          >
+                            <DeviceIcon
+                              deviceId={activeTargetDeviceId}
+                              platform={activeRemoteDeviceMeta?.platform ?? null}
+                              name={activeTargetDeviceName}
+                              size={13}
+                            />
+                            <span className="truncate">
+                              {activeTargetDeviceName ?? t('scheduler.devicePicker.thisComputer')}
+                            </span>
+                            {isTargetHostOffline && (
+                              <span className="shrink-0 text-11 font-normal text-[var(--text-tertiary)]">
+                                {t('scheduler.devicePicker.offline')}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <div className="flex flex-col gap-2">
                       <label className="text-xs leading-[1.33] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
                         {t('scheduler.editor.fields.title')}
@@ -1298,8 +1527,10 @@ export function ScheduleFormDialog({
                                       setField('workspaceKind', v);
                                       if (v === 'dialogue') setField('useWorktree', false);
                                     }}
-                                    projectOptions={projectOptions}
-                                    disabled={isProjectAutomationMode}
+                                    projectOptions={effectiveProjectOptions}
+                                    deviceScope={remoteProjectScope}
+                                    onRemoveRemoteProject={isRemoteHost ? remoteProjects.removeProject : undefined}
+                                    disabled={isProjectAutomationMode || isTargetHostOffline}
                                     onChangeDestination={setDestination}
                                   />
                                 )}
@@ -1315,7 +1546,7 @@ export function ScheduleFormDialog({
                                 )}
                                 <div className="min-w-0 flex-1" />
                                 <ModelEffortChip
-                                  disabled={maybeTeammateSchedule && !teammateModelReady}
+                                  disabled={(maybeTeammateSchedule && !teammateModelReady) || isTargetHostOffline}
                                   followModel={isTeammateSchedule ? {
                                     active: form.followTeammateModel === true && !form.model.trim(),
                                     label: t('scheduler.chips.model.followTeammate'),
@@ -1324,7 +1555,8 @@ export function ScheduleFormDialog({
                                       setField('followTeammateModel', true);
                                     },
                                   } : undefined}
-                                  hostOnly={!!form.primaryHostKey}
+                                  hostOnly={isRemoteHost || !!form.primaryHostKey}
+                                  hostDeviceId={activeTargetDeviceId}
                                   onSelect={({
                                     engine,
                                     modelId,
@@ -1339,7 +1571,7 @@ export function ScheduleFormDialog({
                                       providerId,
                                       effort: (effort ?? '') as typeof form.effort,
                                       fastMode: fast,
-                                      modelAgentDeviceId: agentDevice?.deviceId ?? '',
+                                      modelAgentDeviceId: isRemoteHost ? '' : (agentDevice?.deviceId ?? ''),
                                     })
                                   }
                                   onFollowSession={() =>
@@ -1353,7 +1585,7 @@ export function ScheduleFormDialog({
                                     )
                                   }
                                   agentKind={form.agentKind}
-                                  agentDeviceId={selectedAgentDeviceId ?? undefined}
+                                  agentDeviceId={isRemoteHost ? undefined : (selectedAgentDeviceId ?? undefined)}
                                   modelValue={form.model}
                                   onChangeModel={(v) => { setField('model', v); setField('followTeammateModel', false); setField('modelGroup', undefined); }}
                                   effortValue={form.effort}
@@ -1384,6 +1616,22 @@ export function ScheduleFormDialog({
                           <FieldVoiceInputNotice
                             {...promptVoice.noticeProps}
                           />
+                          {isRemoteHost && !hideWorkspaceFields && form.workspaceKind === 'project' && !isProjectAutomationMode && (
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={form.workingDir}
+                                onChange={(e) => setField('workingDir', e.target.value)}
+                                placeholder={t('scheduler.editor.remoteWorkingDirPlaceholder')}
+                                spellCheck={false}
+                                className={cn(
+                                  'h-9 min-w-0 flex-1 rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-3',
+                                  'font-mono text-xs text-[var(--settings-input-text)] placeholder-[var(--settings-input-placeholder)] outline-none',
+                                  'focus:border-[var(--confirm-btn-secondary-border)]',
+                                )}
+                              />
+                            </div>
+                          )}
                           {isBound && (form.model.trim() !== '' || !!pluginEngineChoice) && (
                             <p className="px-1 text-11 leading-[1.4] text-[var(--cmd-palette-item-meta)]">
                               {t('scheduler.editor.runSession.switchModelHint')}
@@ -1433,10 +1681,22 @@ export function ScheduleFormDialog({
                               onChange={(value) => setField('workingDir', value)}
                               onChangeWorkspaceKind={() => undefined}
                               projectOptions={projectOptions}
-                              disabled={isProjectAutomationMode}
+                              deviceScope={remoteProjectScope}
+                              onRemoveRemoteProject={isRemoteHost ? remoteProjects.removeProject : undefined}
+                              disabled={isProjectAutomationMode || isTargetHostOffline}
                               onChangeDestination={() => undefined}
                             />
                           </div>
+                          {isRemoteHost && !isProjectAutomationMode && (
+                            <input
+                              type="text"
+                              value={form.workingDir}
+                              onChange={(e) => setField('workingDir', e.target.value)}
+                              placeholder={t('scheduler.editor.remoteWorkingDirPlaceholder')}
+                              spellCheck={false}
+                              className="h-9 rounded-xl border border-[var(--settings-input-border)] bg-transparent px-3 font-mono text-xs text-[var(--settings-input-text)] placeholder-[var(--settings-input-placeholder)] outline-none"
+                            />
+                          )}
                           <label className="text-xs text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
                             {t('scheduler.editor.script.timeout')}
                           </label>
@@ -1454,6 +1714,7 @@ export function ScheduleFormDialog({
                           <ScriptCapabilityMultiSelect
                             value={form.scriptCapabilities ?? []}
                             onChange={(next) => setField('scriptCapabilities', next)}
+                            deviceId={activeTargetDeviceId}
                           />
                         </div>
                       )}
@@ -1496,6 +1757,7 @@ export function ScheduleFormDialog({
                               onSelect={selectBoundSession}
                               onOpen={(id) => void openReferencedSession(id)}
                               reference={boundSessionReference}
+                              deviceId={activeTargetDeviceId}
                             />
                           )}
                           {/* persistent 已绑(runner 回写):无选择器,用卡片展示绑定信息。
@@ -1940,11 +2202,13 @@ export function ScheduleFormDialog({
                                     setField('preRunHookCommand', e.target.value);
                                   }}
                                   onDragOver={(e) => {
+                                    if (isRemoteHost) return;
                                     e.preventDefault();
                                     setHookDragOver(true);
                                   }}
                                   onDragLeave={() => setHookDragOver(false)}
                                   onDrop={(e) => {
+                                    if (isRemoteHost) return;
                                     e.preventDefault();
                                     setHookDragOver(false);
                                     const file = e.dataTransfer.files[0];
@@ -1966,24 +2230,32 @@ export function ScheduleFormDialog({
                                       : 'border-[var(--settings-input-border)]',
                                   )}
                                 />
-                                <button
-                                  type="button"
-                                  onClick={() => void browseHookScript()}
-                                  title={t('scheduler.editor.preRunHook.browse')}
-                                  aria-label={t('scheduler.editor.preRunHook.browse')}
-                                  className={cn(
-                                    'inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full border border-[var(--settings-input-border)]',
-                                    'text-[var(--settings-btn-secondary-text)] transition-colors',
-                                    'hover:bg-[var(--surface-hover)] focus:outline-none',
-                                  )}
-                                >
-                                  <FolderOpen size={14} aria-hidden />
-                                </button>
+                                {!isRemoteHost && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void browseHookScript()}
+                                    title={t('scheduler.editor.preRunHook.browse')}
+                                    aria-label={t('scheduler.editor.preRunHook.browse')}
+                                    className={cn(
+                                      'inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full border border-[var(--settings-input-border)]',
+                                      'text-[var(--settings-btn-secondary-text)] transition-colors',
+                                      'hover:bg-[var(--surface-hover)] focus:outline-none',
+                                    )}
+                                  >
+                                    <FolderOpen size={14} aria-hidden />
+                                  </button>
+                                )}
                                 <Button
                                   variant={hookGenOpen ? 'primary' : 'secondary'}
                                   size="lg"
                                   compact
                                   type="button"
+                                  disabled={isRemoteHost}
+                                  title={
+                                    isRemoteHost
+                                      ? t('scheduler.editor.preRunHook.remoteTestDisabled')
+                                      : undefined
+                                  }
                                   onClick={() => {
                                     setHookGenOpen((v) => !v);
                                     setHookGenPath(null);
@@ -2002,13 +2274,23 @@ export function ScheduleFormDialog({
                                   loading={hookTesting}
                                   type="button"
                                   onClick={() => void runHookTest()}
-                                  disabled={hookTesting || !form.preRunHookCommand.trim()}
+                                  disabled={isRemoteHost || hookTesting || !form.preRunHookCommand.trim()}
+                                  title={
+                                    isRemoteHost
+                                      ? t('scheduler.editor.preRunHook.remoteTestDisabled')
+                                      : undefined
+                                  }
                                   className="shrink-0"
                                 >
                                   <Play size={12} aria-hidden />
                                   {t('scheduler.editor.preRunHook.test')}
                                 </Button>
                               </div>
+                              {isRemoteHost && (
+                                <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">
+                                  {t('scheduler.editor.preRunHook.remoteTestDisabled')}
+                                </p>
+                              )}
                               {/* AI 生成内联面板:描述想要的检查条件 → 生成脚本落盘 → 命令回填 */}
                               {hookGenOpen && (
                                 <div className="flex flex-col gap-2 rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] p-3">
@@ -2428,7 +2710,7 @@ export function ScheduleFormDialog({
                     : t('scheduler.editor.promptDialog.createAria')
                 }
                 onClick={() => void handleSubmit()}
-                disabled={submitBusy || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)}
+                disabled={submitBusy || isTargetHostOffline || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)}
                 className="min-w-[68px] shrink-0"
               >
                 {submitLabel}

@@ -17,7 +17,7 @@
  */
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
 import { isProviderGroupProviderId, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
 import { captureProviderManagementScope, withProviderGroupMutation } from './managementScope.js';
 import type { ProviderGroupBindingCleanup } from './store.js';
@@ -155,6 +155,9 @@ const remoteStore = createOverrideSettingsFile<BindingFile>({
   log,
   label: 'provider-group-remote-bindings',
   maxBytes: 2 * 1024 * 1024,
+  // 读入口会按文件身份重读（Host 与桌面共用这份文件）：读不了、解析失败或替换后暂时不可读时
+  // 一律保留原文件，按「无绑定」返回，权限恢复后自动读回；桌面显式远端写入仍可覆盖修复。
+  preserveUnreadableFile: 'until-write',
   logLoadedValue: false,
 });
 const releasedStore = createOverrideSettingsFile<ReleaseFile>({
@@ -213,11 +216,13 @@ async function finishPendingCleanups(assertCurrent: () => void, assertWritable?:
   const cleanups = listProviderGroupBindingCleanups();
   const local = readLocalFile().sessions[sessionId];
   if (local) return pendingRelease(local, cleanups) ? null : local;
+  remoteStore.invalidateIfChanged();
   return remoteStore.read().sessions[sessionId] ?? null;
 } function listProviderGroupBindings(): Record<string, ProviderGroupBinding> {
   const cleanups = listProviderGroupBindingCleanups();
   return Object.fromEntries(Object.entries(readLocalFile().sessions).filter(([, binding]) => !pendingRelease(binding, cleanups)));
 } function listRemoteProviderGroupBindings(): Record<string, ProviderGroupBinding> {
+  remoteStore.invalidateIfChanged();
   return remoteStore.read().sessions;
 }
 
@@ -253,12 +258,32 @@ async function writeIn(
   const normalized = binding ? normalizeBinding({ ...binding, at: now }, remote) : null;
   if (binding && !normalized) throw new Error('Invalid provider group binding');
   await withProviderGroupMutation(async () => {
+    const assertLocalBindingWritable = () => {
+      assertCurrent();
+      if (remoteStore.inspect().status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
+    };
+    if (remote) assertCurrent();
+    else assertLocalBindingWritable();
     // 先完成之前已提交的移出，避免新分配覆盖旧绑定后失去该任务的解除证据。
     await finishPendingCleanups(assertCurrent);
     assertCurrent();
-    await writeIn(remote ? remoteStore : store, sessionId, normalized, assertCurrent);
+    await writeIn(remote ? remoteStore : store, sessionId, normalized, remote ? assertCurrent : assertLocalBindingWritable);
     assertCurrent();
-    await writeIn(remote ? store : remoteStore, sessionId, null, assertCurrent);
+    if (remote) {
+      await writeIn(store, sessionId, null, assertCurrent);
+    } else {
+      try {
+        await remoteStore.commitAtomic((_current, { sessions }) => {
+          if (!sessions || typeof sessions !== 'object' || Array.isArray(sessions) || !Object.hasOwn(sessions, sessionId)) return {};
+          const remaining = { ...sessions };
+          delete remaining[sessionId];
+          return Object.keys(remaining).length ? { set: { sessions: remaining } } : { clear: ['sessions'] };
+        }, { assertCurrent, compactIfOversized: true });
+      } catch (error) {
+        assertCurrent();
+        throw new Error('The local binding update completed, but remote binding cleanup failed', { cause: error });
+      }
+    }
     assertCurrent();
     // 重新由同一个组分配(例如清空后当作新任务)：之前解除过的记录作废。
     const release = normalized ? releasedStore.read().sessions[sessionId] : undefined;

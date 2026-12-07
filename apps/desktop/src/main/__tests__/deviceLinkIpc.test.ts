@@ -61,6 +61,8 @@ vi.mock('./index', () => ({
   isDeviceLinkStandby: () => false,
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
+  getUntrustedTransportDeviceIds: () => [],
+  clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
   setRemotePowerControlEnabled: vi.fn(),
@@ -107,6 +109,8 @@ vi.mock('../device-link/index', () => ({
   isDeviceLinkStandby: () => false,
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
+  getUntrustedTransportDeviceIds: () => [],
+  clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
   setRemotePowerControlEnabled: vi.fn(),
@@ -320,6 +324,7 @@ describe('device-link IPC handlers', () => {
         revokedControllers: ['revoked-1'],
         disabledControlDeviceIds: ['disabled-1'],
         unresponsiveDeviceIds: ['unresponsive-1'],
+        untrustedTransportDeviceIds: ['untrusted-1'],
       }),
     });
 
@@ -334,6 +339,7 @@ describe('device-link IPC handlers', () => {
       revokedControllers: [],
       disabledControlDeviceIds: [],
       unresponsiveDeviceIds: [],
+      untrustedTransportDeviceIds: [],
     });
   });
 

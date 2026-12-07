@@ -448,6 +448,105 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
     expect(parseProviderShareInsights(envelope)).toEqual(envelope);
   });
 
+  it('preserves sanitized plugin window models and classifies Chinese cycle labels across v1 insights and group reads', async () => {
+    const now = Date.now();
+    state.pluginPool = [
+      {
+        usage: {
+          updatedAt: now,
+          windows: [
+            {
+              label: 'Gemini Models · 周限',
+              remainingPercent: 95,
+              resetsAt: now + 86_400_000,
+              models: [' gemini-3.1-pro ', 'gemini-3.1-pro', '', 'MODEL_PLACEHOLDER_M37'],
+            },
+            {
+              label: 'Claude and GPT models · 5 小时',
+              remainingPercent: 0,
+              resetsAt: now + 3_600_000,
+              models: ['claude-sonnet-4-6'],
+            },
+            {
+              label: 'Unused · weekly',
+              remainingPercent: 0,
+              resetsAt: now + 86_400_000,
+              windowMinutes: 10_080,
+              models: [],
+            },
+          ],
+        },
+      },
+    ];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota.accounts[0]?.windows).toEqual([
+      {
+        kind: 'week',
+        label: 'Gemini Models · 周限',
+        remainingPercent: 95,
+        resetsAt: now + 86_400_000,
+        windowMinutes: null,
+        models: ['gemini-3.1-pro', 'MODEL_PLACEHOLDER_M37'],
+      },
+      {
+        kind: 'session',
+        label: 'Claude and GPT models · 5 小时',
+        remainingPercent: 0,
+        resetsAt: now + 3_600_000,
+        windowMinutes: null,
+        models: ['claude-sonnet-4-6'],
+      },
+      {
+        kind: 'week',
+        label: 'Unused · weekly',
+        remainingPercent: 0,
+        resetsAt: now + 86_400_000,
+        windowMinutes: 10_080,
+        models: [],
+      },
+    ]);
+    const envelope = {
+      version: 1 as const,
+      capabilities: { quota: true, usage: false },
+      status: { quota: 'ready' as const, usage: 'disabled' as const },
+      quota,
+      usage: null,
+    };
+    expect(parseProviderShareInsights(envelope)).toEqual(envelope);
+
+    // Group remote read sanitization preserves `models` while stripping unknown fields.
+    state.owner++;
+    state.group = { members: [{ kind: 'device', agentDeviceId: 'peer-1', providerId: 'acp-plugin:antigravity:agy' }] };
+    remote.mockResolvedValue({
+      state: 'ready',
+      updatedAt: now,
+      balance: null,
+      windows: [
+        {
+          kind: 'week',
+          label: 'Gemini Models · weekly',
+          remainingPercent: 90,
+          resetsAt: now + 86_400_000,
+          windowMinutes: 10_080,
+          models: ['gemini-3.1-pro', 'gemini-3.1-pro'],
+          secret: 'strip-me',
+        },
+      ],
+    });
+    const groupQuota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(groupQuota.accounts[0]?.windows).toEqual([
+      {
+        kind: 'week',
+        label: 'Gemini Models · weekly',
+        remainingPercent: 90,
+        resetsAt: now + 86_400_000,
+        windowMinutes: 10_080,
+        models: ['gemini-3.1-pro'],
+      },
+    ]);
+    expect(JSON.stringify(groupQuota)).not.toContain('strip-me');
+  });
+
   it('marks non-usage plugin engines unsupported and suspended engines unavailable without reading plugin usage', async () => {
     state.pluginPool = 'unsupported';
     expect(await readProviderShareQuota('acp-plugin:plain:agent')).toMatchObject({

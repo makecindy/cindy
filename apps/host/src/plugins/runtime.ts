@@ -57,7 +57,7 @@ import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/reside
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
 import { ghostInstallApprovalToken, ghostRequiresCindyAccount, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
-import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
+import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, findInstalledGhostByIdentity, createPluginLogicalIdentity, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -229,8 +229,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   // reconciles the identity registry and may quarantine malformed bytes.
   // One scan serves every lookup of a display query, so they agree with each other.
   // `readFacts` runs the manager's registry readers (first-party facts) over the same projection.
-  const readOnlyRoster = () => {
-    const roster = current() ? options.manager.readOnlyRoster() : null;
+  const readOnlyRoster = (locale?: SupportedLocale) => {
+    const roster = current() ? options.manager.readOnlyRoster(locale) : null;
     return {
       lookup: (id: string): InstalledGhost | null => {
         if (!current() || !roster) return null;
@@ -1348,8 +1348,34 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (errors.length) throw new AggregateError(errors, 'Plugin runtime cleanup failed');
   }
   const stopGithubSetupOnOwnerChange = onAppSessionInvalidated(() => { void githubSetup.cancel(); });
+  const gitlabIdentity = createPluginLogicalIdentity(null, 'cindy-gitlab');
+  const gitlabConnection = 'gitlab_conn';
+  const readGitlabPlugin = () => {
+    if (!current()) return null;
+    const plugin = findInstalledGhostByIdentity(options.manager.listReadOnly(), gitlabIdentity);
+    if (!plugin?.enabled || plugin.approval?.state !== 'approved'
+      || suspended.has(installedGhostStoragePart(plugin))
+      || (!getAppCapabilities().canUseCindyAccountServices && ghostRequiresCindyAccount(plugin.manifest))
+      || !plugin.manifest.network?.connections?.some(declaration => declaration.key === gitlabConnection)) return null;
+    return plugin;
+  };
+  const captureGitlabCredentialReader = () => {
+    const plugin = readGitlabPlugin();
+    if (!plugin) return null;
+    const instance = installedGhostStoragePart(plugin);
+    const isTargetCurrent = () => current() && !suspended.has(instance)
+      && (getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(plugin.manifest))
+      && options.manager.isReadOnlyRosterTargetCurrent(plugin);
+    return (host: string) => {
+      if (!isTargetCurrent()) return null;
+      const credential = authorization.connections.captureTokenByHost(instance, gitlabConnection, host);
+      if (!credential) return null;
+      return { token: credential.token, isCurrent: () => isTargetCurrent() && credential.isCurrent() };
+    };
+  };
   return {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
+    captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
       assertCurrent();
       ghTokenSource.invalidate();

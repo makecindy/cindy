@@ -540,6 +540,27 @@ describe('native image delivery', () => {
     ]);
   });
 
+  // Unit, real journal and blob store with the transport at the boundary. Rule: recovery of one
+  // task is single-flight: a concurrent call joins the run in flight, the drain waits for that run
+  // without starting another, and a later call runs again. Gap: the Host's history-read test waits
+  // through this join, which nothing asserted. Minimal input: a remote-sourced task with nothing to
+  // recover, recovered twice at once; each run asks the source for its capabilities exactly once.
+  it('joins concurrent recoveries of one task into one run, which the drain waits for', async () => {
+    raw.exec("UPDATE sessions SET agent_device_id = 'source'");
+    const host = controller();
+    const capsCalls = () =>
+      host.invoke.mock.calls.filter((call) => (call[2][0] as { op?: string }).op === 'caps').length;
+    const first = host.recover('task');
+    const second = host.recover('task');
+    await host.drainRecoveries();
+    expect(capsCalls()).toBe(1);
+    await Promise.all([first, second]);
+    expect(capsCalls()).toBe(1);
+    await host.drainRecoveries();
+    await host.recover('task');
+    expect(capsCalls()).toBe(2);
+  });
+
   it('keeps paid bytes across a message-writer failure and retries the same artifact without source access', async () => {
     state.failResult = true;
     await expect(

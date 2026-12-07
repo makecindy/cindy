@@ -77,6 +77,7 @@ export function relayRouteLabel(relay: Pick<TopologyModel['relay'], 'protocol' |
 /** 一台设备「怎么连」的一句话:直连 / 经「X」中转 / 在线未建链 / 要处理原因 / 离线。 */
 export function pathLabel(node: TopologyNode, relayName: string, t: T): string {
   if (node.status === 'offline') return t('settings.remoteControl.v2.path.offline');
+  if (node.attention === 'identity-untrusted') return t('settings.remoteControl.v2.attention.identityUntrusted');
   if (node.attention === 'unresponsive') return t('settings.remoteControl.v2.attention.unresponsive');
   if (node.attention === 'peer-control-off') return t('settings.remoteControl.myDevices.peerControlOff');
   if (node.path === 'direct') return t('settings.remoteControl.v2.path.direct');

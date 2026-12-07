@@ -73,4 +73,22 @@ describe('rejoinRemovedDevice', () => {
     await expect(rejoinRemovedDevice(value)).rejects.toThrow('DEVICE_REJOIN_OFFICIAL_ONLY');
     expect(calls).toEqual([]);
   });
+
+  it('reports requires-approval when an unrevoked conflicting Agent-Net identity blocks rejoin', async () => {
+    const { value, calls } = ports({
+      rejoinAgentNet: vi.fn(async () => {
+        throw Object.assign(new Error('refused'), { status: 403, code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL' });
+      }),
+    });
+    await expect(rejoinRemovedDevice(value)).resolves.toEqual({ agentNet: 'requires-approval' });
+    expect(calls).toEqual(['device-link ' + DEVICE_REJOIN_PATH, 'restart']);
+
+    const { value: strictPorts } = ports({
+      rejoinAgentNet: vi.fn(async () => {
+        throw Object.assign(new Error('refused'), { status: 403, code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL' });
+      }),
+      agentNetRequired: () => true,
+    });
+    await expect(rejoinRemovedDevice(strictPorts)).rejects.toThrow('AGENT_NET_REJOIN_FAILED');
+  });
 });

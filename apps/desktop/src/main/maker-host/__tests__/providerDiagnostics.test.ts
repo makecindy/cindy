@@ -57,6 +57,7 @@ import {
   captureOpenAiGroupApiResponse,
   captureOpenAiGroupDirectRecovery,
   isOpenAiGroupAccountUnavailable,
+  localOpenAiKeyChecks,
   openAiGroupAccountResult,
   selectOpenAiGroupProbe,
   setOpenAiGroupAccountChangedListener,
@@ -744,6 +745,7 @@ it('keeps billing holds per key and uses Retry-After only for rate limits', asyn
   try {
     await captureOpenAiGroupApiResponse(accountTwo, 'codex')!({ ok: false, code: 'RATE_LIMITED' }, now + 5000);
     await captureOpenAiGroupApiResponse(accountTwo, 'codex')!({ ok: false, code: 'RATE_LIMITED' });
+    expect(localOpenAiKeyChecks().some(row => row.providerId === accountTwo)).toBe(false);
     expect(isOpenAiGroupAccountUnavailable(accountTwo, 'codex')).toBe(true);
     clock.mockReturnValue(now + 31 * 60_000);
     expect(isOpenAiGroupAccountUnavailable(accountTwo, 'codex')).toBe(false);
@@ -790,6 +792,18 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
     expect(isOpenAiGroupAccountUnavailable(otherId, 'codex')).toBe(false);
     expect(isOpenAiGroupAccountUnavailable(otherId, 'pi')).toBe(true);
     expect(openAiGroupAccountResult(connections[1]!)).toEqual({ checks: [{ agent: 'codex' }, { agent: 'pi', blocked: true, result: decline }] });
+    // The local Settings list exposes only the engine and the confirmed hold.
+    expect(localOpenAiKeyChecks()).toEqual(expect.arrayContaining([
+      { providerId: id, checks: [{ agent: 'codex', hold: decline.code }, { agent: 'pi', hold: decline.code }] },
+      { providerId: otherId, checks: [{ agent: 'codex' }, { agent: 'pi', hold: decline.code }] },
+    ]));
+    const unreadable = vi.spyOn(safeStorage, 'decryptString').mockImplementation(() => { throw new Error('unreadable'); });
+    try {
+      expect(localOpenAiKeyChecks().some(row => row.providerId === id)).toBe(false);
+      expect(unavailable('pi')).toBe(true);
+    } finally {
+      unreadable.mockRestore();
+    }
     const verifyOther = vi.fn<typeof fetch>(async (_url, init) => {
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer FAKE-independent-pi');
       return completed();

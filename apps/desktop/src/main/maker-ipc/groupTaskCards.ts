@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { BOT_GROUP_RENDERED_BROADCAST_LABELS, hasLeadingBotGroupMention, prependBotGroupMention } from '@cindy/maker-shared/botGroupMentions';
 import {
   botGroupLiveTaskReplyLine, buildBotGroupLiveTaskCard, buildBotGroupQuoteCard, isBotGroupNoReplyText,
   type BotGroupLiveTaskCardLabels, type BotGroupLiveTaskState, type BotGroupLiveTaskView, type BotGroupQuoteView,
@@ -31,6 +32,8 @@ export interface GroupTaskCardsDeps {
   /** Posts a group message as `actorId`; the operation makes a retry the same message. */
   post: (roomId: string, actorId: string, body: { operationId: string; content: unknown[]; mentions: string[]; threadRootId?: string }) =>
     Promise<{ id?: string; revision?: number } | undefined>;
+  /** Current display names of other members, needed only when the answer might already name the requester. */
+  competingMentionLabels: (roomId: string, requesterId: string) => Promise<readonly string[]>;
   /** Edits a message `actorId` posted, at the revision it was last seen. */
   edit: (roomId: string, messageId: string, actorId: string, body: { operationId: string; expectedRevision: number; content: unknown[] }) =>
     Promise<{ revision?: number } | undefined>;
@@ -198,7 +201,8 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     for (const [messageId] of answered) update(messageId, card => {
       const op = opOf('task-result', messageId, turn);
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
-        : { ...card, answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT), outbox: [...(card.outbox ?? []), { op, kind: 'result', text }] };
+        : { ...card, answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT),
+          outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true }] };
     });
     void sync(true);
   }
@@ -215,12 +219,31 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const result = item.kind === 'result';
       const names = result && !!card.requesterId;
       const threadRootId = result ? card.threadRootId : card.threadRootId ?? messageId;
+      let text = item.postText ?? item.text;
+      if (names && card.requesterName && item.postText === undefined) {
+        if (!item.deduplicateRequester) {
+          // Before deduplication, every result used this exact body. An unmarked entry may
+          // already have reached the server even without attempts (crash before the receipt).
+          text = `@${card.requesterName} ${item.text}`;
+        } else {
+          const needsRoster = item.text.trim().length > card.requesterName.trim().length + 1
+            && hasLeadingBotGroupMention(item.text, card.requesterName);
+          const labels = needsRoster ? [
+            ...BOT_GROUP_RENDERED_BROADCAST_LABELS,
+            ...await deps.competingMentionLabels(card.roomId, card.requesterId!).catch(() => []),
+          ] : [];
+          text = prependBotGroupMention(item.text, card.requesterName, labels);
+          if (!deps.current() || deps.store().read()[messageId]?.outbox?.[0]?.op !== item.op) return;
+          // Freeze every new named result, even without a roster read, before sending.
+          update(messageId, fresh => ({ ...fresh, outbox: fresh.outbox?.map(other => other.op === item.op ? { ...other, postText: text } : other) }));
+        }
+      }
       try {
         await deps.post(card.roomId, card.botId, {
           operationId: item.op, mentions: names ? [card.requesterId!] : [],
           ...(threadRootId ? { threadRootId } : {}),
           content: [...(result && card.quote ? [buildBotGroupQuoteCard(card.quote)] : []),
-            { type: 'text', text: names && card.requesterName ? `@${card.requesterName} ${item.text}` : item.text }],
+            { type: 'text', text }],
         });
         update(messageId, drop);
         deps.changed(card.roomId);

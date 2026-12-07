@@ -1336,7 +1336,7 @@ describe('ProvidersSection — 允许被远程调用与供应商组', () => {
       </MemoryRouter>
     );
     const view = render(page(0));
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'list' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'list', includeKeyChecks: true }));
     await waitFor(() => expect(window.electronAPI.deviceLink.getState).toHaveBeenCalled());
     // 等「允许远程控制」读完，只剩组设置没读到。
     await act(async () => {
@@ -1496,7 +1496,7 @@ describe('ProvidersSection — 分享来的供应商深链', () => {
     try {
       renderAt('?tab=providers&receivedShare=share-1');
       const detail = await screen.findByTestId('provider-share-received-detail');
-      await waitFor(() => expect(groupCommand).toHaveBeenCalledWith({ action: 'list' }));
+      await waitFor(() => expect(groupCommand).toHaveBeenCalledWith({ action: 'list', includeKeyChecks: true }));
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
       fireEvent.click(await within(detail).findByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' }));
       expect(within(await screen.findByRole('dialog')).getByText('Grouped share task')).toBeTruthy();

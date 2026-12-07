@@ -3,13 +3,19 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Archive, MessageSquare, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
+import {
+  deleteScheduleOnDevice,
+  getScheduleInflightCountOnDevice,
+  listScheduleRunsOnDevice,
+  listSchedulesOnDevice,
+  removeProjectAutomationOnDevice,
+} from '../lib/schedulerTransport';
 
 const RUNS_PER_DELETE_PREVIEW_LIMIT = 10000;
 
@@ -18,6 +24,8 @@ export type ScheduleGeneratedSessionDisposition = 'keep' | 'archive' | 'delete';
 export interface DeleteScheduleTarget {
   id: string;
   name: string;
+  /** null/undefined = 本机；非空 = 远程被控设备 ID。 */
+  deviceId?: string | null;
   source?: 'user' | 'project';
   workingDir?: string;
   projectConfigId?: string;
@@ -74,7 +82,7 @@ export function useDeleteScheduleWithSessions(options: UseDeleteScheduleWithSess
     void (async () => {
       const [sessionIds, inflight] = await Promise.all([
         collectGeneratedSessionIds(target),
-        window.electronAPI.maker.schedule.getInflightCount(target.id).catch(() => 0),
+        getScheduleInflightCountOnDevice(target.deviceId, target.id).catch(() => 0),
       ]);
       if (cancelled) return;
       setSessionCount(sessionIds.length);
@@ -91,7 +99,11 @@ export function useDeleteScheduleWithSessions(options: UseDeleteScheduleWithSess
     try {
       const sessionIds = await collectGeneratedSessionIds(target);
       await deleteScheduleRecord(target);
-      const failedSessionIds = await applyGeneratedSessionDisposition(sessionIds, disposition);
+      const failedSessionIds = await applyGeneratedSessionDisposition(
+        sessionIds,
+        disposition,
+        target.deviceId,
+      );
       const failed = new Set(failedSessionIds);
       const affectedSessionIds =
         disposition === 'keep' ? [] : sessionIds.filter((sessionId) => !failed.has(sessionId));
@@ -146,7 +158,7 @@ async function resolveBoundSessionId(target: DeleteScheduleTarget): Promise<stri
   // 保证手绑的用户既有会话一定从处置集合里排除(硬不变量)。
   if (target.targetSessionId !== undefined) return target.targetSessionId;
   try {
-    const list = (await window.electronAPI.maker.schedule.list()) as Schedule[] | undefined;
+    const list = await listSchedulesOnDevice(target.deviceId);
     return list?.find((s) => s?.id === target.id)?.targetSessionId;
   } catch {
     return undefined;
@@ -165,10 +177,11 @@ async function collectGeneratedSessionIds(target: DeleteScheduleTarget): Promise
   for (const id of target.knownSessionIds ?? []) {
     if (shouldKeep(id)) ids.add(id);
   }
-  const runs = (await window.electronAPI.maker.schedule.listRuns(
+  const runs = await listScheduleRunsOnDevice(
+    target.deviceId,
     target.id,
     RUNS_PER_DELETE_PREVIEW_LIMIT,
-  )) as ScheduleRun[];
+  );
   for (const run of runs) {
     if (shouldKeep(run.sessionId)) ids.add(run.sessionId);
   }
@@ -177,25 +190,32 @@ async function collectGeneratedSessionIds(target: DeleteScheduleTarget): Promise
 
 async function deleteScheduleRecord(target: DeleteScheduleTarget): Promise<void> {
   if (target.source === 'project' && target.workingDir && target.projectConfigId) {
-    await window.electronAPI.maker.projectAutomation.removeSchedule({
+    await removeProjectAutomationOnDevice(target.deviceId, {
       workingDir: target.workingDir,
       id: target.projectConfigId,
     });
     return;
   }
-  await window.electronAPI.maker.schedule.delete(target.id);
+  await deleteScheduleOnDevice(target.deviceId, target.id);
 }
 
 async function applyGeneratedSessionDisposition(
   sessionIds: readonly string[],
   disposition: ScheduleGeneratedSessionDisposition,
+  deviceId?: string | null,
 ): Promise<string[]> {
   if (disposition === 'keep') return [];
   const failed: string[] = [];
   for (const sessionId of sessionIds) {
     try {
       makerChatStore.closeSessionQuery(sessionId);
-      if (disposition === 'archive') {
+      if (deviceId) {
+        await sessionService.patchMeta(
+          sessionId,
+          disposition === 'archive' ? { status: 'archived', pinnedAt: null } : { status: 'deleted' },
+          { kind: 'device-link', deviceId },
+        );
+      } else if (disposition === 'archive') {
         await sessionService.update(sessionId, { status: 'archived', pinnedAt: null });
       } else {
         await sessionService.update(sessionId, { status: 'deleted' });

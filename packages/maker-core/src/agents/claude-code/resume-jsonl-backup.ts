@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { constants, promises as fs, type Stats } from 'node:fs';
 import path from 'node:path';
 
@@ -36,12 +36,16 @@ export async function ensureResumeJsonlBackup(file: string, source: string | Buf
   const dir = path.dirname(file);
   const snapshot = { digest: createHash('sha256').update(source).digest('hex'), size: Buffer.byteLength(source), mode };
   const version = snapshot.digest + '-' + mode.toString(8);
-  const base = file + '.bak.' + version;
+  // Bound both suffixes to the old timestamp budget. The compact key selects
+  // a candidate; matchesBackup still checks the full digest and file mode.
+  const key = createHash('sha256').update(version).digest('base64url').slice(0, 18);
+  const base = file + '.bak.' + key;
   // Preserve conflicting or damaged files. All concurrent writers of a free slot
   // have the same bytes and mode, including on filesystems without hard links.
   let target = base;
   for (let slot = 0; ; slot++) {
-    target = slot ? base + '-' + slot : base;
+    const suffix = slot ? '-' + slot : '';
+    target = file + '.bak.' + key.slice(0, key.length - suffix.length) + suffix;
     try {
       if (await matchesBackup(target, snapshot)) return target;
     } catch (err) {
@@ -50,7 +54,8 @@ export async function ensureResumeJsonlBackup(file: string, source: string | Buf
     }
   }
 
-  const pendingPrefix = path.basename(base) + '.pending-';
+  const oldPendingPrefix = version + '.pending-';
+  const stagePrefix = path.basename(file) + '.backup-';
   let pending: string | undefined;
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
     // A write/search-only directory can still hold a new backup.
@@ -58,9 +63,12 @@ export async function ensureResumeJsonlBackup(file: string, source: string | Buf
     throw err;
   });
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.startsWith(prefix)) continue;
-    const legacy = legacyTimestamp.test(entry.name.slice(prefix.length));
-    const stagedBackup = entry.name.startsWith(pendingPrefix) && stageId.test(entry.name.slice(pendingPrefix.length));
+    if (!entry.isFile()) continue;
+    const name = entry.name.startsWith(prefix) ? entry.name.slice(prefix.length) : '';
+    const legacy = legacyTimestamp.test(name) || name === version ||
+      (name.startsWith(version + '-') && /^\d+$/.test(name.slice(version.length + 1)));
+    const stagedBackup = (name.startsWith(oldPendingPrefix) && stageId.test(name.slice(oldPendingPrefix.length))) ||
+      (entry.name.startsWith(stagePrefix) && /^[\w-]{11}\.tmp$/.test(entry.name.slice(stagePrefix.length)));
     if (!legacy && !stagedBackup) continue;
     const candidate = path.join(dir, entry.name);
     try {
@@ -75,7 +83,7 @@ export async function ensureResumeJsonlBackup(file: string, source: string | Buf
     }
   }
 
-  const staged = pending ?? base + '.pending-' + randomUUID();
+  const staged = pending ?? path.join(dir, stagePrefix + randomBytes(8).toString('base64url') + '.tmp');
   const writer = pending ? undefined : await fs.open(staged, 'wx', mode);
   try {
     if (writer) {

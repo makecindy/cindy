@@ -19,10 +19,10 @@ import { Button } from '@/components/ui/button';
  */
 
 import { useTranslation } from 'react-i18next';
-import { RotateCw, Square } from 'lucide-react';
+import { RotateCw, Settings, Square } from 'lucide-react';
 
 interface Props {
-  status: 'reconnecting' | 'host-offline' | 'degraded' | 'suspect-stall';
+  status: 'reconnecting' | 'host-offline' | 'degraded' | 'suspect-stall' | 'identity-untrusted';
   /**
    * 本机到 relay 的连接问题(鉴权失效/被顶号/超限/版本不符)。仅 reconnecting 态消费:
    * 有明确原因时把笼统的「重连中」替换成具体原因文案,避免无限重连横幅无法行动。
@@ -31,24 +31,28 @@ interface Props {
   onResync: () => void;
   /** 仅 suspect-stall:用户手动收尾卡死的远程 turn。 */
   onFinalize?: () => void;
+  /** 仅 identity-untrusted:跳转至「设置 → 远程连接」处理。 */
+  onOpenSettings?: () => void;
 }
 
-export function RemoteSessionBanner({ status, issue, onResync, onFinalize }: Props) {
+export function RemoteSessionBanner({ status, issue, onResync, onFinalize, onOpenSettings }: Props) {
   const { t } = useTranslation();
   const activeIssue = status === 'reconnecting' ? (issue ?? null) : null;
   const dotColor =
-    status === 'host-offline' || activeIssue
+    status === 'host-offline' || status === 'identity-untrusted' || activeIssue
       ? 'var(--remote-status-disconnected)'
       : 'var(--remote-status-progress)';
   const label = activeIssue
     ? t(`ccAgent.remoteSession.issue.${activeIssue.kind}`)
     : status === 'reconnecting'
       ? t('ccAgent.remoteSession.reconnecting')
-      : status === 'host-offline'
-        ? t('ccAgent.remoteSession.hostOffline')
-        : status === 'degraded'
-          ? t('ccAgent.remoteSession.degraded')
-          : t('ccAgent.remoteSession.suspectStall');
+      : status === 'identity-untrusted'
+        ? t('ccAgent.remoteSession.identityUntrusted')
+        : status === 'host-offline'
+          ? t('ccAgent.remoteSession.hostOffline')
+          : status === 'degraded'
+            ? t('ccAgent.remoteSession.degraded')
+            : t('ccAgent.remoteSession.suspectStall');
   const pulse =
     !activeIssue &&
     (status === 'reconnecting' || status === 'degraded' || status === 'suspect-stall');
@@ -64,7 +68,21 @@ export function RemoteSessionBanner({ status, issue, onResync, onFinalize }: Pro
         style={{ backgroundColor: dotColor }}
         aria-hidden
       />
-      <span className="flex-1 truncate text-12 text-[var(--text-secondary)]">{label}</span>
+      <span className="flex-1 truncate text-12 text-[var(--text-secondary)]" title={label}>{label}</span>
+      {status === 'identity-untrusted' && onOpenSettings && (
+        <Button
+          variant="secondary"
+          size="sm"
+          tone="quiet"
+          compact
+          type="button"
+          onClick={onOpenSettings}
+          className="shrink-0"
+        >
+          <Settings size={12} />
+          {t('ccAgent.remoteSession.openRemoteSettings')}
+        </Button>
+      )}
       {status === 'suspect-stall' && onFinalize && (
         <Button
           variant="secondary"

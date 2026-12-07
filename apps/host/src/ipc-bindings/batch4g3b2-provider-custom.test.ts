@@ -21,6 +21,9 @@
  * - 三审修复：被 hold 停下的调用仍刷新目录并广播一次，但刷新只读投影（migrate:false），即使 hold 已结束，
  *   也不迁移其他连接的旧 header（行内 H1、槽位 H2 逐项不变）；包装层拒绝、更新提交后停止、删除提交后停止、
  *   Gemini 锁处停止各一例（用例 16、17），更新提交后停止只广播一次（用例 13、16）。
+ * - 与 4G-5c-2 串接：四条写在生产装配清单上登记回包末检（owner、owner 代次、同 owner 换库）。路由已答、
+ *   HTTP 尚未写出时切号、换代或换库一律 409，已提交的写保留且只到达 Host 一次；仅 hold 不拒绝回包（用例 22）。
+ *   去掉登记，三种边界变红；去掉库身份，换库变红。
  * - tier：进程内回环联调；临时资料、数据库与密钥，不启动 Electron、不碰钥匙串与真实资料。
  */
 import assert from 'node:assert/strict';
@@ -65,6 +68,7 @@ import { customProviderHeaderStorageKey, customProviderSecretStorageKey } from '
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { createHostReplyScopes } from '../assembly/manifest.ts';
 
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 
@@ -215,24 +219,38 @@ async function createFixture(t: TestContext) {
   // A restart builds new bindings.
   const createRoute = () => {
     state.writable = [];
+    const assembly = testAssemblyContext({
+      profileDir, assertWritable, providerCustom: { ...deps, providerSettingsQueues: createProviderSettingsQueues() },
+    });
     return createHostIpcRoute({
       instanceId: INSTANCE,
       readOwnerStamp: getActiveDataOwnerPushStamp,
       isOwnerBoundaryPending: () => false,
       assertWritable,
       // The family comes from the production assembly manifest, bound to the context main.ts builds.
-      bindings: createHostIpcBindings(deps as never, testAssemblyContext({
-        profileDir, assertWritable, providerCustom: { ...deps, providerSettingsQueues: createProviderSettingsQueues() },
-      })),
+      bindings: createHostIpcBindings(deps as never, assembly),
+      // As main.ts: the reply scopes the production manifest registers, checked right before the reply is written.
+      captureReplyScope: createHostReplyScopes(assembly),
       log: (event: { channel: string }) => state.routeLog.push(event),
     });
   };
   let route = createRoute();
+  /** Runs after the route has answered a request and before the server writes the reply. */
+  let afterRoute: ((channel: string) => void) | null = null;
+  const requests: string[] = [];
   const server = createHostServer({
     token: TOKEN, instanceId: INSTANCE,
     probe: () => ({ runtime: { state: 'ready' } }),
     isOwnerReady: () => true,
-    ipcRoute: { manifest: () => route.manifest(), handle: (request: Parameters<typeof route.handle>[0]) => route.handle(request) },
+    ipcRoute: {
+      manifest: () => route.manifest(),
+      handle: async (request: Parameters<typeof route.handle>[0]) => {
+        requests.push(request.channel);
+        const answered = await route.handle(request);
+        afterRoute?.(request.channel);
+        return answered;
+      },
+    },
     getAuthState: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -251,7 +269,10 @@ async function createFixture(t: TestContext) {
   const safeStorage = path.join(profileDir, 'safe-storage');
   const readSecret = (logical: string) => credentials.read(ownerKey(logical));
   return {
-    state, config, credentials, failNext, profileDir, groups, hold,
+    state, config, credentials, failNext, profileDir, groups, hold, requests,
+    setAfterRoute(fn: typeof afterRoute) { afterRoute = fn; },
+    /** The same owner opens its database again: a new database instance under an unchanged owner stamp. */
+    replaceDb: () => setCurrentDbClient(client, OWNER),
     invoke: (channel: string, ...args: unknown[]): Promise<any> => proxy.invoke(findHostIpcEntry(channel)!, args),
     restart: () => { route = createRoute(); },
     /** The desktop leaves the profile: credentials left without a connection row are swept. */
@@ -1014,3 +1035,67 @@ test('17. a Gemini image binding paused at its lock across a whole hold cycle is
   const after = f.stored('fx-legacy');
   assert.deepEqual(after, before, 'gemini: B keeps its row header and its H2 slot');
 });
+
+// Stacked with 4G-5c-2 (review-rebase item 3): the four writes register their reply scope on the production
+// assembly manifest. The route answers, then the account, its generation or the database under the same owner
+// changes before the server writes the reply: the receipt is refused with 409, the committed write stands and
+// is not sent again. A hold alone after the answer (same owner, generation and database) still delivers it.
+// Each write gets its own fixture: the fixture's provider config stays with the owner it was opened for.
+const BOUNDARIES = {
+  'owner switch': { refused: true, change: (f: Fixture) => configureHostOwner({ userDataDir: f.profileDir, ownerId: OTHER_OWNER }) },
+  'owner generation (A→B→A)': {
+    refused: true,
+    change: (f: Fixture) => {
+      configureHostOwner({ userDataDir: f.profileDir, ownerId: OTHER_OWNER });
+      configureHostOwner({ userDataDir: f.profileDir, ownerId: OWNER });
+    },
+  },
+  'database swap, same owner': { refused: true, change: (f: Fixture) => f.replaceDb() },
+  'hold alone': { refused: false, change: (f: Fixture) => f.hold() },
+} as const;
+const REPLY_WRITES: Array<{ channel: string; seeded: boolean; args: () => unknown[]; committed: (f: Fixture) => unknown[]; expected: unknown[] }> = [
+  {
+    channel: 'maker:provider:custom:create', seeded: false, args: () => [connection(), { codex: KEY_1 }],
+    committed: f => [f.connection('fixture-a').row, f.key()], expected: [connection().name, KEY_1],
+  },
+  {
+    channel: 'maker:provider:custom:update', seeded: true, args: () => [renamed('fixture-a'), { codex: KEY_2 }],
+    committed: f => [f.connection('fixture-a').row, f.key(), f.header()], expected: ['New', KEY_2, { 'X-Fixture-Auth': HEADER_2 }],
+  },
+  {
+    channel: 'maker:provider:custom:disconnect', seeded: true, args: () => ['fixture-a'],
+    committed: f => [f.connection('fixture-a').row, f.key()], expected: [connection().name, null],
+  },
+  {
+    channel: 'maker:provider:custom:delete', seeded: true, args: () => ['fixture-a'],
+    committed: f => [f.connection('fixture-a').row, f.key()], expected: [null, null],
+  },
+];
+for (const [boundary, { refused, change }] of Object.entries(BOUNDARIES)) {
+  test(`22. a ${boundary} after the answer, before the reply is written, ${refused ? 'refuses the receipt with 409' : 'still delivers it'}; the committed write stands, once`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    for (const { channel, seeded, args, committed, expected } of REPLY_WRITES) {
+      await t.test(channel, async st => {
+        const f = await createFixture(st);
+        if (seeded) await f.invoke('maker:provider:custom:create', connection(), { codex: KEY_1 });
+        const sent = f.requests.length;
+        let changed = 0;
+        f.setAfterRoute(answered => {
+          if (answered !== channel) return;
+          changed += 1;
+          change(f);
+        });
+        const outcome = await f.invoke(channel, ...args()).then(
+          () => 'delivered',
+          (error: { code?: string }) => error.code,
+        );
+        f.setAfterRoute(null);
+        assert.equal(changed, 1);
+        assert.equal(outcome, refused ? 'OWNER_CHANGED' : 'delivered');
+        // Read straight from the profile's database and the owner's encrypted store.
+        assert.deepEqual(committed(f), expected, 'the committed write stands');
+        assert.deepEqual(f.requests.slice(sent), [channel], 'the call reached the Host once');
+        f.assertNoSecretIn();
+      });
+    }
+  });
+}

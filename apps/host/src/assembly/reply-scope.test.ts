@@ -51,15 +51,43 @@ test('the registry answers each claimed channel with its own captured scope and 
     for (const channel of inline.replyChannels) assert.equal(typeof scopes(channel), 'function', channel);
   }
   assert.deepEqual(HOST_INLINE_REPLY_SCOPES.flatMap(c => c.replyChannels).sort(),
-    ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store']);
+    ['builtin-api-key-has', 'builtin-api-key-remove', 'builtin-api-key-store', 'maker:remote-ssh:install-agent',
+      'skillhub:delete-published', 'skillhub:set-published-visibility']);
+});
+
+test('the production manifest registers only the SSH install reply and tracks its runtime identity', () => {
+  let runtime = Object.create(null);
+  const ctx = testAssemblyContext({ remoteSsh: { getSshRuntime: () => runtime } });
+  const scopes = createHostReplyScopes(ctx);
+  const scope = scopes('maker:remote-ssh:install-agent');
+  assert.ok(scope);
+  assert.equal(scope(), true);
+  assert.equal(scopes('maker:remote-ssh:connect'), undefined);
+  runtime = Object.create(null);
+  assert.equal(scope(), false);
 });
 
 test('every git-github channel is registered with the GitHub family scope', () => {
   const github = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'git-github')!;
   assert.deepEqual([...github.replyChannels ?? []].sort(), HOST_IPC_FAMILIES['git-github'].map(entry => entry.channel).sort());
-  assert.equal(github.replyChannels?.length, 11);
   assert.deepEqual(HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels).map(entry => entry.family),
-    ['git-github', 'im-bindings']);
+    ['git-github', 'im-bindings', 'maker-auxiliary-models', 'maker-provider-auth', 'provider-custom']);
+});
+
+// The families of 4G-5c-2 and the custom provider writes register every channel they serve. Other
+// families may claim only some of theirs (see the registry test above); each channel any family
+// declares must still get its scope.
+const COMPLETE_REPLY_FAMILIES = ['maker-auxiliary-models', 'maker-provider-auth', 'provider-custom'];
+
+test('the auxiliary-model, Claude sign-in and custom provider families claim every one of their channels; every declared channel is scoped', () => {
+  const scopes = createHostReplyScopes(testAssemblyContext());
+  for (const family of COMPLETE_REPLY_FAMILIES) {
+    const entry = HOST_FAMILY_ASSEMBLY.find(item => item.family === family);
+    assert.deepEqual([...entry?.replyChannels ?? []].sort(), HOST_IPC_FAMILIES[family].map(item => item.channel).sort(), family);
+  }
+  for (const { replyChannels } of HOST_FAMILY_ASSEMBLY.filter(entry => entry.replyChannels)) {
+    for (const channel of replyChannels!) assert.equal(typeof scopes(channel), 'function', channel);
+  }
 });
 
 test('a channel claimed twice, outside its family, or a scope and channels not declared together stops startup', () => {

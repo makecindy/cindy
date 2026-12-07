@@ -19,7 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { flashThreadTarget } from './BotGroupThreadViews';
-import { useReadLocatedMention } from './groupMaskPresentation';
+import { useGroupMask, useReadLocatedMention } from './groupMaskPresentation';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { useAttachments } from '@/hooks/useAttachments';
@@ -34,7 +34,7 @@ import { canMentionAllInBotGroup, mergeBotGroupMessages, projectBotGroupExecutio
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
 import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
 import { focusBotGroupComposer } from './botGroupTextInput';
-import { BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
+import { BotGroupTimelineItem, BotGroupUnreadDivider, hasBotGroupReadMark } from './BotGroupTimelineItem';
 import { BOT_GROUP_BOT_BROADCAST_LABELS } from './BotGroupMentionCard';
 import {
   botGroupMemberDisplayName,
@@ -223,6 +223,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const pluginUi = usePluginUiMessageCandidates();
   const locale = i18n.language;
   const shareScope = `bot-group:${group.id}:thread:${rootId}`;
+  const mask = useGroupMask(group.id);
   const readLocatedMention = useReadLocatedMention(group.id);
   const sharing = useShareSelectionActive(shareScope);
   const readOnly = Boolean(group.archived || group.dissolvedAt);
@@ -773,7 +774,13 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     return () => observer.disconnect();
   }, [pinToBottom]);
 
-  const renderRow = (message: BotGroupTimelineMessage, continued: boolean, inlineDate = false, isRoot = false) => {
+  const renderRow = (
+    message: BotGroupTimelineMessage,
+    continued: boolean,
+    inlineDate = false,
+    isRoot = false,
+    readReceipt?: { messageId: string; read: boolean },
+  ) => {
     const isSelf = message.authorKind === 'user' && message.isSelf !== false;
     const member = (message.authorBotId ? memberById.get(message.authorBotId) : undefined)
       ?? (isSelf ? members.find(candidate => candidate.isSelf === true) : undefined);
@@ -812,6 +819,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         onRichSend={text => sendRichAnswer(text, message.id)}
         reactionGroupId={group.id}
         readersEnabled={group.supportsMessageReaders === true}
+        readReceiptMessageId={readReceipt?.messageId}
+        readReceiptRead={readReceipt?.read}
         reactionReads={reactionReads}
         reactionRevision={messageReactionRevision(group, message.id)}
         // A 话题 root may itself be a 引用回复; its original lives in the main timeline.
@@ -849,6 +858,28 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   }, [root]);
 
   const liveEntries = interleaveBotGroupWork(replyRows, sharing ? [] : speakers);
+  // Consecutive same-author replies within 5 minutes merge under one header (masked replies always start a new block).
+  // Keep a single inline read receipt in that header, bound to the latest read-marked message in the merged block.
+  const isEntryContinued = (index: number): boolean => {
+    const entry = liveEntries[index];
+    if (!entry || entry.kind !== 'message') return false;
+    const hasMask = Boolean(entry.value.maskAttribution || mask?.attributions[entry.value.id]);
+    return !hasMask
+      && liveEntries[index - 1]?.kind !== 'work'
+      && firstNewId !== entry.value.id
+      && (layout.get(entry.value.id)?.continued ?? false);
+  };
+  const mergedReadReceipts = new Map<string, { messageId: string; read: boolean }>();
+  for (let i = 0; i < liveEntries.length; i++) {
+    const entry = liveEntries[i]!;
+    if (entry.kind !== 'message' || isEntryContinued(i)) continue;
+    let latest: BotGroupTimelineMessage | null = hasBotGroupReadMark(entry.value) ? entry.value : null;
+    for (let j = i + 1; j < liveEntries.length && isEntryContinued(j); j++) {
+      const next = liveEntries[j]!;
+      if (next.kind === 'message' && hasBotGroupReadMark(next.value)) latest = next.value;
+    }
+    if (latest) mergedReadReceipts.set(entry.value.id, { messageId: latest.id, read: latest.readByOthers! });
+  }
   const executionSpeakers = liveEntries.flatMap(entry => entry.kind === 'work' && entry.value.activity !== 'planning' ? [entry.value] : []);
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
   const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
@@ -920,8 +951,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                 ) : null}
                 {renderRow(
                   message,
-                  liveEntries[index - 1]?.kind !== 'work' && firstNewId !== message.id && (layout.get(message.id)?.continued ?? false),
+                  isEntryContinued(index),
                   layout.get(message.id)?.inlineDate ?? false,
+                  false,
+                  mergedReadReceipts.get(message.id),
                 )}
               </Fragment>;
               }} />

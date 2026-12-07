@@ -34,6 +34,9 @@ export default {
   cases: {
     'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
     exhausted: { about: 'Combined subscription route with a spent weekly window and a ready account', data: { sourceStatus: true, exhausted: true }, viewport: { width: 1024, height: 1080 } },
+    'standalone-billing': { about: 'Billing hold on a local key with no pool membership', data: { sourceStatus: true, standalone: true }, viewport: { width: 1024, height: 1080 } },
+    'standalone-custom': { about: 'Standalone billing hold in a weighted custom route', data: { sourceStatus: true, standalone: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
+    'standalone-connection': { about: 'The same key on its provider details page', data: { sourceStatus: true, standalone: true, connectionDetail: true }, viewport: { width: 1024, height: 1080 } },
     'custom-billing': { about: 'A billing reason leaves all three weighted route model fields at their usual width', data: { sourceStatus: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
     billing: { about: 'Connected API key on billing hold for both Codex and Pi, alongside a disabled share', data: { sourceStatus: true }, viewport: { width: 1024, height: 1080 } },
     default: { about: 'One route by model and two that combine whole providers' },
@@ -47,6 +50,14 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.data.connectionDetail) {
+      const panel = page.getByTestId('openai-account-group');
+      const billing = await ui.t('openAiAccountGroup.billingPaused');
+      await panel.getByRole('status').filter({ hasText: billing }).first().waitFor();
+      assert.equal(await panel.getByRole('status').filter({ hasText: billing }).count(), 2);
+      await ui.capture('connection-detail');
+      return;
+    }
     if (ui.data.exhausted) {
       const spent = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'week@example.com' });
       await spent.waitFor();
@@ -102,10 +113,21 @@ export default {
       assert.ok(widths.every(width => width >= 200 && width === widths[0]), 'a source reason must not squeeze its model field');
       return;
     }
-    if (ui.case === 'billing') {
+    if (ui.case === 'billing' || ui.case === 'standalone-billing') {
       const key = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Demo API Key' });
       const billing = await ui.t('modelGroups.settings.billingRecovery');
       const off = await ui.t('modelGroups.why.off');
+      if (ui.data.standalone && ui.role === 'before') {
+        await key.waitFor();
+        assert.equal(await key.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '1');
+        await ui.capture('availability-map');
+        await page.locator('[data-model-group-node="route:auto:openai"]').click();
+        const row = page.locator('[data-source-route-provider="demo-key"]');
+        await row.waitFor();
+        assert.equal(await row.getByText(billing, { exact: true }).count(), 0);
+        await ui.capture('availability-detail');
+        return;
+      }
       await page.getByRole('button', { name: new RegExp(billing) }).first().waitFor();
       const keyLabel = await key.getAttribute('aria-label');
       assert.equal(await key.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '0.6');

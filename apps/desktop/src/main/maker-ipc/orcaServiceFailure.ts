@@ -62,6 +62,13 @@ export function throwOrcaServiceFailure(result: { ok: false; errorCode: string; 
       return throwIpcError('DEVICE_LINK_ACCESS_REVOKED', result.message);
     case 'BUSY':
       return throwIpcError('SESSION_RUNNING', result.message);
+    // The execution computer already distinguishes these directory failures.
+    // Preserve the existing IPC codes for both first and subsequent Workers.
+    case 'REMOTE_WORKDIR_NOT_FOUND':
+    case 'REMOTE_WORKDIR_NOT_DIRECTORY':
+    case 'REMOTE_WORKDIR_INVALID':
+    case 'REMOTE_WORKDIR_UNAVAILABLE':
+      return throwIpcError(result.errorCode, result.message);
     // 协同远端 Worker：运行设备不可达 / 版本过旧。device-link 控制端按既有规则降级。
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
       return throwIpcError('REMOTE_AGENT_DEVICE_UNREACHABLE', result.message);

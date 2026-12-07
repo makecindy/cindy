@@ -384,6 +384,28 @@ it('caps in-flight GitHub reads and fails queued reads fast on rate limit or inv
   expect(authFetcher).toHaveBeenCalledTimes(1);
 });
 
+it('removes a cancelled queued read and lets the same key queue again', async () => {
+  const release = Promise.withResolvers<Response>();
+  const paths: string[] = [];
+  const transport = new GithubReadTransport(async input => {
+    const path = new URL(String(input)).pathname;
+    paths.push(path);
+    if (path === '/first') return release.promise;
+    return Response.json({ path });
+  }, Date.now, 1);
+  const first = transport.read('account', 'fixture-token', '/first');
+  const controller = new AbortController();
+  const queued = transport.read('account', 'fixture-token', '/queued', { signal: controller.signal });
+  const cancelled = expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+  controller.abort();
+  await cancelled;
+  const next = transport.read('account', 'fixture-token', '/next');
+  const retry = transport.read('account', 'fixture-token', '/queued');
+  release.resolve(Response.json({ path: '/first' }));
+  await Promise.all([first, next, retry]);
+  expect(paths).toEqual(['/first', '/next', '/queued']);
+});
+
 // A paginated thread must be complete, while repeated consumers must not mutate cached GraphQL nodes.
 it('follows outer and nested review pagination without modifying shared cached responses', async () => {
   const { readGithubDetails } = await import('../githubPrDetails');

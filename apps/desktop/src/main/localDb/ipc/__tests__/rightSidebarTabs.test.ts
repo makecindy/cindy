@@ -11,6 +11,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { rightSidebarTabs, sessions } from '../../schema.js';
+import type { getDbClient } from '../../client/current.js';
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
@@ -36,6 +37,7 @@ vi.mock('../../client/current.js', () => ({
 }));
 
 import { registerRightSidebarTabsIpc } from '../rightSidebarTabs.desktop.js';
+import { createRightSidebarTabsService } from '../rightSidebarTabs.js';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 
 function createDb(): Database.Database {
@@ -91,6 +93,32 @@ describe('rightSidebarTabs IPC', () => {
     h.handlers.clear();
     createDb();
     registerRightSidebarTabsIpc();
+  });
+
+  it('requires trusted native context to close an active terminal tab', async () => {
+    const service = createRightSidebarTabsService({
+      getDb: () => h.db as unknown as ReturnType<typeof getDbClient>['drizzle'],
+      changed: () => {},
+    });
+    await service.upsert({ id: 'terminal-tab', sessionId: 's1', kind: 'terminal', position: 0,
+      state: { created: true, exited: null } });
+    await expect(service.close({ id: 'terminal-tab' }, { trustedNativeClient: false })).rejects.toThrow(/PERMISSION_DENIED/);
+    expect((await service.list({ sessionId: 's1' })).tabs).toHaveLength(1);
+    await expect(service.close({ id: 'terminal-tab' }, { trustedNativeClient: true })).resolves.toEqual({ ok: true });
+    expect((await service.list({ sessionId: 's1' })).tabs).toHaveLength(0);
+  });
+
+  it('rejects terminal close without trust regardless of legacy or renderer-supplied state', async () => {
+    const service = createRightSidebarTabsService({
+      getDb: () => h.db as unknown as ReturnType<typeof getDbClient>['drizzle'],
+      changed: () => {},
+    });
+    for (const [index, state] of [{ created: true }, { created: false }, { exited: {} }, 'not-json'].entries()) {
+      const id = 'terminal-' + index;
+      await service.upsert({ id, sessionId: 's1', kind: 'terminal', position: index, state });
+      await expect(service.close({ id }, { trustedNativeClient: false })).rejects.toThrow(/PERMISSION_DENIED/);
+      await expect(service.close({ id })).rejects.toThrow(/PERMISSION_DENIED/);
+    }
   });
 
   it('rejects every read and write handler before parsing untrusted payloads', async () => {

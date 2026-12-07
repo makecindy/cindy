@@ -113,17 +113,19 @@ it.skipIf(!existsSync(binary)).each(['valid', 'missing'] as const)(
   }, 30_000,
 );
 
-// #15368, E2E: an oversized catalog value can reach the Messages API on the
-// first turn after a model switch. Exercise the saved connection and real SDK.
-it.skipIf(!existsSync(binary))('respects the MiniMax-M4 Messages limit after switching models', async () => {
+// #15368 / #16442: capture the actual Pi process's HTTP body, including its
+// default, live effort changes and the first turn after switching or resuming.
+it.skipIf(!existsSync(binary)).each(['minimax-cn', 'minimax-global'])(
+  'sends MiniMax-M4 Messages efforts and limits through the %s preset', async presetId => {
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-minimax-output-'));
-  const seen: Array<{ model: string; maxTokens: number; path?: string }> = [];
+  const seen: Array<{ model: string; maxTokens: number; path?: string; thinking: unknown; effort?: string }> = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString());
-    seen.push({ model: body.model, maxTokens: body.max_tokens, path: req.url?.split('?')[0] });
-    if (body.model === 'MiniMax-M4' && body.max_tokens > 262_144) {
+    seen.push({ model: body.model, maxTokens: body.max_tokens, path: req.url?.split('?')[0],
+      thinking: body.thinking, effort: body.output_config?.effort });
+    if (presetId === 'minimax-cn' && body.model === 'MiniMax-M4' && body.max_tokens > 262_144) {
       res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
         type: 'error', error: { type: 'invalid_request_error', message: 'max tokens > 262144 (2013)' },
       }));
@@ -145,11 +147,14 @@ it.skipIf(!existsSync(binary))('respects the MiniMax-M4 Messages limit after swi
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const endpoint = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
-    const config = { id: 'minimax-cn-saved', name: 'MiniMax', runtimes: { pi: {
-      baseUrl: 'https://api.minimaxi.com/anthropic', wireProtocol: 'anthropic-messages' as const,
-      piCatalogProviderId: 'minimax-cn', models: ['MiniMax-M3', 'MiniMax-M4'].map(id => ({ id, name: id })),
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === presetId)!;
+    const runtime = preset.runtimes.pi!;
+    const config = { id: 'saved-minimax', name: preset.name, runtimes: { pi: {
+      ...runtime, catalogPresetId: preset.id,
+      models: runtime.models.filter(model => ['MiniMax-M3', 'MiniMax-M4'].includes(model.id))
+        .map(model => presetId === 'minimax-cn' ? model : { id: model.id, name: model.name }),
     } } };
-    const projected = buildUserProvider(config, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const projected = buildUserProvider(config, BUNDLED_CATALOG);
     for (const model of projected.models.pi!) {
       model.contextWindow = 1_048_576;
       model.maxOutput = 512_000;
@@ -159,25 +164,49 @@ it.skipIf(!existsSync(binary))('respects the MiniMax-M4 Messages limit after swi
     const provider = native.providers[0];
     expect(provider.models.map(model => model.contextWindow)).toEqual([1_048_576, 1_048_576]);
     provider.baseUrl = endpoint + '/anthropic';
-    handle = await new PiAgent({
+    const agent = new PiAgent({
       binaryPath: binary, logger, runtimeConfig: { endpoint },
       auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
         triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
       resolvePiAgentHome: () => path.join(root, 'agent'), resolvePiGlobalContextHome: () => root,
       resolvePiNativeProviders: async () => native,
-    }).startSession({ sessionId: 'minimax-switch', workingDir: root, providerId: provider.id, model: 'MiniMax-M3' });
-    for (const model of ['MiniMax-M3', 'MiniMax-M4']) {
-      if (model === 'MiniMax-M4') await handle.setModel!(model, { providerId: provider.id });
-      await handle.send({ type: 'user', content: 'Reply OK' });
-      const events: AgentEvent[] = [];
-      for await (const event of handle.events()) {
-        events.push(event);
-        if (event.type === 'done') break;
+    });
+    const m4 = projected.models.pi!.find(model => model.id === 'MiniMax-M4')!;
+    expect(m4.defaultEffort).toBe('max');
+    expect(m4.thinkingToggle).not.toBe(true);
+    handle = await agent.startSession({ sessionId: 'minimax-switch', workingDir: root, providerId: provider.id,
+      model: m4.id });
+    async function turn(session: AgentSessionHandle) {
+      const before = seen.length;
+      await session.send({ type: 'user', content: 'Reply OK' });
+      for await (const event of session.events()) {
+        if (event.type === 'done') {
+          expect(event.data).toMatchObject({ status: 'completed' });
+          break;
+        }
       }
-      expect(seen.at(-1)).toEqual({ path: '/anthropic/v1/messages', model,
-        maxTokens: model === 'MiniMax-M4' ? 262_144 : 512_000 });
-      expect(events.at(-1)?.data).toMatchObject({ status: 'completed' });
+      expect(seen).toHaveLength(before + 1);
+      return seen.at(-1)!;
     }
+    const expected = { path: '/anthropic/v1/messages', model: m4.id, thinking: { type: 'adaptive' },
+      maxTokens: presetId === 'minimax-cn' ? 262_144 : 512_000 };
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'max' });
+    await expect(handle.setThinkingEnabled!(false)).rejects.toThrow('requires thinking');
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      await handle.setEffort!(effort);
+      expect(await turn(handle)).toMatchObject({ ...expected, effort });
+    }
+    await handle.setModel!('MiniMax-M3', { providerId: provider.id, thinkingEnabled: false });
+    expect(await turn(handle)).toMatchObject({ model: 'MiniMax-M3', maxTokens: 512_000 });
+    await handle.setModel!(m4.id, { providerId: provider.id });
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'max' });
+    await handle.setModel!(m4.id, { providerId: provider.id, effort: 'xhigh' });
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'xhigh' });
+    const resumeSessionId = handle.id;
+    await handle.close();
+    handle = await agent.startSession({ sessionId: 'minimax-switch', workingDir: root, providerId: provider.id,
+      model: m4.id, resumeSessionId, effort: 'xhigh', thinkingEnabled: false });
+    expect(await turn(handle)).toMatchObject({ ...expected, effort: 'xhigh' });
   } finally {
     try { await handle?.close(); } finally {
       server.closeAllConnections();

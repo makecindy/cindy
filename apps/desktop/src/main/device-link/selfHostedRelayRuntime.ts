@@ -133,7 +133,7 @@ import { getClientEndpoint, getClientEndpointForRealm, loadClientEndpointsForRea
 import { hostJoinBaseUrl, suggestedRelayUrls as suggestedUrls } from './selfHostedRelayAddress.js';
 import { AgentNetClientError, submitJoin, pollJoin, submitTenantJoin, pollTenantJoin, type AgentNetClient } from '@cindy/agent-net-relay/client';
 import { startRelayGateway } from '@cindy/agent-net';
-import { agentNetClientForRelay, approveAgentNetMember, createAgentNetTenantRequest, isAgentNetActive, ensureOwnerAgentNetBootstrap, memberAgentNetIdentity, memberAgentNetSecrets, officialAgentNetRemoved, onAgentNetRemoved } from './agentNetRuntime.js';
+import { agentNetClientForRelay, agentNetIdentityRefusalReason, agentNetIdentityRefused, approveAgentNetMember, createAgentNetTenantRequest, isAgentNetActive, ensureOwnerAgentNetBootstrap, memberAgentNetIdentity, memberAgentNetSecrets, officialAgentNetRemoved, onAgentNetIdentityRefusedChange, onAgentNetRemoved } from './agentNetRuntime.js';
 import { readDeviceLinkSettings, updateDeviceLinkSetting, type DeviceLinkSettings } from './settings-store.desktop.js';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 
@@ -235,11 +235,22 @@ export function getState(): SelfHostedRelayState {
   if (joinLink && joinLink.expiresAt < Date.now()) joinLink = null;
   const bundled = bundledRelayVersion();
   const shared = relay ? config.active?.shared : undefined;
+  const settings = readDeviceLinkSettings();
+  const identityRefused = !relay && settings.agentNetEnabled === true && agentNetIdentityRefused();
+  const refusalCode = identityRefused ? agentNetIdentityRefusalReason() : null;
   return {
-    agentNetEnabled: readDeviceLinkSettings().agentNetEnabled === true,
-    agentNetOnlyEncrypted: readDeviceLinkSettings().agentNetOnlyEncrypted === true,
-    agentNetChangedBy: readDeviceLinkSettings().agentNetChangedBy ?? null,
-    agentNetRemoved: !relay && readDeviceLinkSettings().agentNetRemoved === true && readDeviceLinkSettings().agentNetEnabled !== true,
+    agentNetEnabled: settings.agentNetEnabled === true,
+    agentNetOnlyEncrypted: settings.agentNetOnlyEncrypted === true,
+    agentNetChangedBy: settings.agentNetChangedBy ?? null,
+    agentNetRemoved: !relay && settings.agentNetRemoved === true && settings.agentNetEnabled !== true,
+    ...(identityRefused
+      ? {
+          agentNetIdentityRefused: true,
+          agentNetIdentityRefusedReason: refusalCode === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
+            ? 'reenrollment-approval' as const
+            : 'refused' as const,
+        }
+      : {}),
     available: authManager.getAuthState().isAuthenticated && secureStorageAvailable(),
     mode: relay ? 'self-hosted' : 'official',
     relay: relay && origin
@@ -2128,6 +2139,9 @@ export function registerSelfHostedRelayIpc(): void {
     void turnOffAgentNetAfterRemoval().catch((error: unknown) => {
       if (!(error instanceof RelayOperationExpired)) log.warn('agent-net: could not turn off after removal', error);
     });
+  });
+  onAgentNetIdentityRefusedChange(() => {
+    emitChanged();
   });
   ipcMain.handle(SELF_HOSTED_RELAY_IPC.COMMAND, async (event, raw: unknown) => {
     // 账号级本机设置:只接受本机应用窗口,不经设备互联代理。

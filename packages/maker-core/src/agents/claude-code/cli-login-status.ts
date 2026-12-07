@@ -217,6 +217,11 @@ export interface ReadClaudeCliStatusOptions {
   timeoutMs: number;
   /** The account's long-lived token file (claudeLongLivedTokenFile); passed on as a descriptor. */
   oauthTokenFile?: string;
+  /**
+   * Runs in the same synchronous step as each CLI launch of this read (one read may launch the CLI
+   * up to four times). Throwing refuses that launch: the read fails, or keeps what it already read.
+   */
+  beforeLaunch?: () => void;
 }
 
 interface StatusLaunch {
@@ -307,6 +312,7 @@ function readStatusOutput(
   launch: StatusLaunch = {},
   acceptErrorOutput = false,
 ): Promise<string> {
+  options.beforeLaunch?.();
   if (launch.oauthTokenFile) {
     return readStatusOutputWithToken(options, args, launch.oauthTokenFile, acceptErrorOutput, launch.onTokenVersion);
   }

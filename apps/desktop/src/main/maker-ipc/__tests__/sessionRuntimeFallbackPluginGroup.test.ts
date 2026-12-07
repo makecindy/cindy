@@ -198,6 +198,89 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     expect(control().effectiveOverride).toMatchObject({ model: 'gpt', providerId: 'openai' });
   });
 
+  it('keeps the original offline device excluded after a different device refuses bootstrap for quota', async () => {
+    const sessionId = 'offline-device-then-quota';
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sessionId);
+    const offline: ModelGroupCandidate = { agentKind: 'codex', providerId: 'offline-primary', model: 'gpt', agentDeviceId: 'offline' };
+    const offlineBackup = { ...offline, providerId: 'offline-backup' };
+    const quota = { ...offline, providerId: 'quota-provider', agentDeviceId: 'online' };
+    const onlineBackup = { ...quota, providerId: 'online-backup' };
+    const candidates = [offline, offlineBackup, quota, onlineBackup];
+    const selection = { type: 'route', id: 'r1' } as const;
+    let pickedKey = modelGroupCandidateKey(offline);
+    const control = () => getSessionRuntimeControlSnapshot(sessionId);
+    const recorded: string[] = [];
+    const offerDeps = {
+      readBinding: () => ({ selection, pickedKey, at: 1 }),
+      readSession: async () => ({ ...offline, source: 'desktop' as const, remoteHostId: null, orcaRole: null }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => ({ routes: [{ id: 'r1', name: 'route', strategy: 'order' as const, candidates }] }),
+      candidateFacts: async () => candidates.map(({ providerId }) => ({
+        available: true, modelName: 'GPT', sourceName: providerId, windows: null,
+      })),
+      now: () => 1,
+    };
+    const switchAgent = vi.fn<typeof switchImplementation>(async (_deps, target) => ({
+      switched: true,
+      agentKind: 'codex',
+      model: 'gpt',
+      engineReady: target.providerId === onlineBackup.providerId,
+      ...(target.providerId === quota.providerId ? { bootstrapError: '[SUBSCRIPTION_ACCOUNT_LIMITED] exhausted' } : {}),
+    }));
+    const applyRuntimeSelection = vi.fn(async () => ({ deferred: false, superseded: false }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({
+        effective: { ...offline, agentKind: 'codex', agentDeviceId: 'offline', effort: null, fastMode: false }, control: control(),
+      }),
+      canApplyAutomaticRuntimeSelection: (_id, generation) => control().generation === generation,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async (_id, current, visited, recovery) => {
+        const picked = await computeModelGroupSwitchOffer(offerDeps, sessionId, {
+          ...recovery,
+          current: { ...current, agentKind: 'codex', providerId: current.providerId! },
+          visited: new Set(visited),
+          recordUnavailable: (candidate) => {
+            recorded.push(candidate.providerId);
+            recordFailedSessionRuntimeFallbackCandidate(sessionId, control().generation, {
+              ...candidate, agentKind: dbToMakerEngineKind(candidate.agentKind), agentDeviceId: candidate.agentDeviceId ?? null,
+            });
+          },
+        });
+        if (!picked) return { candidate: null };
+        return {
+          candidate: {
+            ...picked, agentKind: 'codex', agentDeviceId: picked.agentDeviceId ?? null, effort: null, fastMode: false,
+          },
+          bindCommittedRoute: () => { pickedKey = modelGroupCandidateKey(picked); },
+        };
+      },
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: applyRuntimeSelection,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: switchAgent,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const result = await fallback(sessionId, 1, 1, true, () => true, {
+      accountUnavailable: true, hasImages: false, locationUnavailable: true,
+    });
+    expect(result.outcome).toBe('switched');
+    expect(switchAgent.mock.calls.map(([, target]) => target.providerId)).toEqual([quota.providerId]);
+    expect(applyRuntimeSelection).toHaveBeenCalledExactlyOnceWith(
+      sessionId, onlineBackup.model, onlineBackup.providerId, expect.anything(), expect.anything(),
+    );
+    expect(recorded).toContain(offlineBackup.providerId);
+    expect(recorded).not.toContain(onlineBackup.providerId);
+  });
+
   it('switches a built-in model-group session onto a plugin engine candidate and updates group binding', async () => {
     const committed: FallbackRouteProfile[] = [];
     const performSessionAgentSwitch = vi.fn(async () => ({ switched: true, engineReady: true }));

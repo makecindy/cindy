@@ -13,6 +13,7 @@ import { appLabel, platformLabel, relativeTime } from '@/components/settings/dev
 import { Tooltip } from '@/components/ui/tooltip';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import { DeviceCardHeading } from '@/features/remote-connection-v2/DeviceCardHeading';
 import { derivePeerNode } from '@/features/remote-connection-v2/topologyModel';
 import {
@@ -99,6 +100,10 @@ function DeviceInfoCard({
     unresponsiveDevicesStore.subscribe,
     unresponsiveDevicesStore.getSnapshot,
   );
+  const untrustedTransport = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+  );
   const node =
     device && snapshot.takenAt
       ? derivePeerNode(
@@ -107,6 +112,7 @@ function DeviceInfoCard({
           snapshot.agentNetRoutes?.find((route) => route.deviceId === deviceId),
           false,
           unresponsive.has(deviceId),
+          untrustedTransport.has(deviceId),
         )
       : null;
   const name = useDeviceInfoName(deviceId, fallbackName);
