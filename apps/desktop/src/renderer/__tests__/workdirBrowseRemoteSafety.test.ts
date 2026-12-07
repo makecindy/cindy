@@ -127,8 +127,18 @@ const sessionViewSource = readFileSync(
   'utf8',
 );
 
-const workerSelectionSource = readFileSync(
-  resolve(__dirname, '..', 'features', 'cc-agent', 'hooks', 'useOrcaWorkerSelection.ts'),
+const featureLayoutSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentFeatureLayout.tsx'),
+  'utf8',
+);
+
+const workerPanelSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'OrcaWorkerPanel.tsx'),
+  'utf8',
+);
+
+const workerAnnotationGuardSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'lib', 'orcaWorkerAnnotationGuard.ts'),
   'utf8',
 );
 
@@ -491,8 +501,17 @@ describe('workdir browse remote safety', () => {
     expect(handoffCardSource).toContain('useGuardedSessionNavigate()');
     expect(automationBadgeSource).toContain('useGuardedSessionNavigate()');
     expect(sessionViewSource).toContain('navigate: guardedNavigate,');
-    expect(workerSelectionSource).toContain(
-      'focusAnnotationPreviewForHost(workerSessionId)',
+  });
+
+  it('guards the previews in replaced Worker panes for both route and toolbar navigation', () => {
+    expect(featureLayoutSource).toContain(
+      'focusOrcaWorkerPreviewBeforeSelection(leadSessionId, workerIntent.workerSessionId)',
+    );
+    expect(workerPanelSource).toContain(
+      'focusOrcaWorkerPreviewBeforeSelection(leadSessionId, target?.sessionId ?? null)',
+    );
+    expect(workerAnnotationGuardSource).toContain(
+      'focusAnnotationPreviewForHosts(replacedHosts)',
     );
   });
 

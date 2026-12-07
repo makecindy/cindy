@@ -353,6 +353,11 @@ describe('CloudCompanionOfflineView', () => {
   const imageAttachment = { id: 'media-1', name: 'cat.png', category: 'image', mimeType: 'image/png',
     size: 3, url: 'xdt-file://local/?path=%2Ftmp%2Fcat.png', path: null };
   const restagedImage = { ...imageAttachment, url: 'xdt-file://local/?path=%2Ftmp%2Frestaged%2Fcat.png' };
+  const pressGalleryArrow = (key: 'ArrowLeft' | 'ArrowRight') => {
+    const preview = screen.getByRole('dialog');
+    preview.focus();
+    fireEvent.keyDown(preview, { key });
+  };
   const showImageMessage = (attachment = imageAttachment, withSession = false) => {
     h.realAttachments = true;
     maker.getCompanionTranscript.mockResolvedValue({ messages: [
@@ -491,7 +496,7 @@ describe('CloudCompanionOfflineView', () => {
       fireEvent.load(thumbnail);
       fireEvent.click(thumbnail);
       fireEvent.load(await previewImage(first.url));
-      fireEvent.keyDown(document, { key: 'ArrowRight' });
+      pressGalleryArrow('ArrowRight');
       const preview = await previewImage(second.url);
       fireEvent.load(preview);
       expect(statPath).toHaveBeenCalledExactlyOnceWith(firstPath);
@@ -557,7 +562,7 @@ describe('CloudCompanionOfflineView', () => {
         statPath.mockReset().mockResolvedValue({ kind: 'missing' });
         maker.getCompanionAttachment.mockReset().mockReturnValue(pending.promise);
 
-        fireEvent.keyDown(document, { key: 'ArrowRight' });
+        pressGalleryArrow('ArrowRight');
         expectPreview(second.url);
         fireEvent.error(getPreview()!);
         const retry = screen.getByRole('button', { name: 'attachmentPreview.retry' });
@@ -567,8 +572,14 @@ describe('CloudCompanionOfflineView', () => {
         await waitFor(() => expect(maker.getCompanionAttachment).toHaveBeenCalledExactlyOnceWith('mia', second.id));
         expect(statPath).toHaveBeenCalledExactlyOnceWith('/tmp/dog.png');
 
-        if (outcome === 'paged' || outcome === 'paged back') fireEvent.keyDown(document, { key: 'ArrowLeft' });
-        if (outcome === 'paged back') fireEvent.keyDown(document, { key: 'ArrowRight' });
+        if (outcome === 'paged' || outcome === 'paged back') {
+          pressGalleryArrow('ArrowLeft');
+          expectPreview(first.url);
+        }
+        if (outcome === 'paged back') {
+          pressGalleryArrow('ArrowRight');
+          expectPreview(second.url);
+        }
         if (outcome === 'unmounted') view.unmount();
         if (outcome === 'owner changed') setDataOwnerGeneration(getDataOwnerGeneration().dataOwnerId);
         await act(async () => {
