@@ -8,11 +8,6 @@ import { compareCindyMakeSource } from './CindyMakeSourceDetails';
 
 const key = 'cindyMake.summary';
 
-/**
- * The personal version in plain words: which official version it is based on, how
- * many of the user's changes it carries, and whether it has the latest official
- * release. Hashes, branches and local main stay in the technical details.
- */
 export function CindyMakeVersionSummary({
   source,
   latestVersion,
@@ -21,9 +16,7 @@ export function CindyMakeVersionSummary({
 }: {
   source: MakeSourcePreparation;
   latestVersion?: MakeSourceLatestVersion;
-  /** Changes from this computer's history that are part of the personal version. */
   changes?: number;
-  /** Progress may replace the comparison while the version facts remain visible. */
   showComparison?: boolean;
 }) {
   const { t } = useTranslation();
@@ -32,8 +25,6 @@ export function CindyMakeVersionSummary({
     latestVersion,
   );
   const channel = latestVersion?.channel ?? source.channel;
-  // A base that is the latest release (for example taken in from another computer) is named
-  // by that release; otherwise by the official version it was last updated to.
   const ref =
     latestVersion?.status === 'ready' &&
     latestVersion.channel !== 'dev' &&
@@ -75,7 +66,6 @@ export function CindyMakeVersionSummary({
       <dd className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-[var(--text-primary)]">{latest}</span>
         {showComparison && (
-          // The single live status region; the collapsed technical comparison stays silent.
           <span role="status" className={`inline-flex items-center gap-1.5 ${statusColor}`}>
             <StatusIcon size={14} className="shrink-0" aria-hidden />
             {t(`${key}.included.${personalStatus}`)}

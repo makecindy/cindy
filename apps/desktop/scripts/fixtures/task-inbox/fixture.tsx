@@ -76,8 +76,6 @@ const priorityContext = {
 declare global {
   interface Window { __replyToReady?: () => void }
 }
-// The reply case has more pending tasks, so Working starts below the fold.
-// The cleared case starts with one pending task, so its Done empties Pending.
 const replySessions = ctx.case === 'reply'
   ? [...sessions, ...[1, 2, 3, 4, 5].map((n) => ({ ...sessions[0], id: `note-${n}`, title: `待看的结果 ${n}` }))]
   : ctx.case === 'cleared'
@@ -86,7 +84,6 @@ const replySessions = ctx.case === 'reply'
 function Specimen() {
   const [items, setItems] = useState(replySessions);
   const [selected, setSelected] = useState<string>();
-  // The open task gets a reply: it starts running and its result is read.
   const [replied, setReplied] = useState(false);
   window.__replyToReady = () => setReplied(true);
   const running = replied ? new Set([...runningSessionIds, 'ready']) : runningSessionIds;
@@ -94,7 +91,6 @@ function Specimen() {
     ? { ...priorityContext, runningSessionIds: running, attentionSessionIds: new Set(['waiting']) }
     : priorityContext;
   return (
-    // The reply case scrolls inside a short sidebar, so a scroll after the moved row would show.
     <div
       data-inbox-scroller=""
       className={ctx.case === 'reply' ? 'h-[260px] overflow-y-auto bg-sidebar text-foreground p-2' : 'min-h-screen bg-sidebar text-foreground p-2'}
@@ -129,7 +125,6 @@ function Specimen() {
     </div>
   );
 }
-/** Offline remote computer tasks support queueing Done, Snooze, and Undo locally. */
 function OfflineSpecimen() {
   useOfflineInboxIntentsRevision();
   const [selected, setSelected] = useState<string>();
@@ -188,7 +183,6 @@ function OfflineSpecimen() {
   );
 }
 
-/** The first switch into the inbox on this computer opens the introduction. */
 function IntroSpecimen() {
   return (
     <div className="min-h-screen w-[280px] bg-sidebar text-foreground">
@@ -223,7 +217,6 @@ function StructureSpecimen() {
   const [projectCollapsed, setProjectCollapsed] = useState(true);
   return (
     <div className="min-h-screen w-[320px] bg-sidebar text-foreground p-2">
-      {/* Same placement as the sidebar's top chrome row (back / forward), right end. */}
       <div data-fixture-top-row="" className="flex h-[46px] items-center justify-end pr-2">
         <TaskListModeToggle hasUnread={hasUnread} />
       </div>
@@ -270,7 +263,6 @@ function StructureSpecimen() {
     </div>
   );
 }
-/** Pinned items in inbox mode follow inbox display rules, without Snooze or Done buttons. */
 function PinnedInboxSpecimen() {
   const pinnedProjectTask: Session = {
     ...sessions[0],
@@ -369,7 +361,6 @@ function PinnedInboxSpecimen() {
     </div>
   );
 }
-/** Environment health strip at top of Inbox: single-alert card and multi-alert collapsible aggregation. */
 function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'automation-quota' }) {
   const { i18n } = useTranslation();
   const fixtureNow = 1_796_165_000_000;
@@ -546,7 +537,6 @@ void mountPage({
         list: async () => [
           { id: 'follow-pr', name: 'PR 跟进', status: 'active', targetSessionId: 'following', cronExpr: '*/5 * * * *', manual: false,
             preRunHook: { command: 'node pr-heartbeat-gate.mjs https://github.com/example/app/pull/42' } },
-          // A routine automation bound to a task does not make it working.
           { id: 'routine', name: '例行巡检', status: 'active', targetSessionId: 'ready', cronExpr: '0 * * * *', manual: false },
         ],
         onEvent: subscription('schedules'),

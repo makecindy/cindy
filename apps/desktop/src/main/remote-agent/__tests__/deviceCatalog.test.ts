@@ -1,7 +1,4 @@
 import { remoteProviderDisableKey } from '@cindy/model-providers';
-/**
- * 运行 Agent 的另一台电脑的模型目录：经设备互联读取，只做最小校验。
- */
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2 } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -61,8 +58,6 @@ describe('parseDeviceProviderViews', () => {
 });
 
 describe('readDeviceProviderViews', () => {
-  // #11088: the recovery caller uses this existing production resolver. A null
-  // provider must select only a model route authorized by the target computer.
   it('resolves an implicit Claude source from the target catalog and rejects an unknown route', async () => {
     const model = 'claude-opus-5-5';
     deviceLink.remoteBackgroundInvoke.mockResolvedValue({ ok: true, result: { providers: [
@@ -76,8 +71,6 @@ describe('readDeviceProviderViews', () => {
       .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
   });
 
-  // Unit, PR #11352 review: a listed BYOK model is usable even when its
-  // 200K catalog entry is a display fallback. The route must not enlarge a replay.
   it.each([
     { label: 'missing flag', contextWindowVerified: undefined, expected: null },
     { label: 'inherited default', contextWindowVerified: false, expected: null },
@@ -122,9 +115,6 @@ describe('readDeviceProviderViews', () => {
     await expect(readDeviceProviderViews(invoke, 'device-b')).rejects.toMatchObject({ message: 'offline', code: 'DEVICE_OFFLINE' });
   });
 
-  // provider-sharing.md §5.1 / provider-groups.md §6 (2026-11-02): a directly chosen shared group is judged by the
-  // group, so Worker and plugin catalogs built on this read keep it. A guest's own group keeps the member's raw state
-  // because a group-assigned task runs on that computer directly and would fail on its signed-out copy.
   it.each([
     ['share:s1', {}, true],
     ['share:s1', { groupMember: true }, false],
@@ -167,9 +157,6 @@ it('rejects an explicitly selected stopped remote route instead of falling back'
   await expect(readRemoteProviderRoute({ agentDeviceId: 'device-b', agentKind: 'pi', providerId: 'spark', model: 'spark/qwen' })).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
 });
 
-// 依据：PR #14634 第五轮复审 P2 回归（插件在等待远程设备/建链期间被停用时，内置与 ACP 目录请求不得发出）。
-// 覆盖缺口：此前 readRemoteVisibleProviders 与 readRemotePluginEngines 未将 preSend 传到 remoteBackgroundInvoke 发送边界。
-// 最小失败输入（unit）：可控等待期间撤销插件授权，再放行等待，断言 preSend 拦截且远端发包数为 0。
 it.each(['builtin', 'acp'] as const)(
   'forwards preSend to remoteBackgroundInvoke and aborts %s catalog read before sending when revoked mid-wait',
   async (kind) => {

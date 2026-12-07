@@ -23,7 +23,6 @@ import { CompanionVoiceToolbar } from './CompanionVoiceToolbar';
 import type { VoiceTaskFailure } from './VoiceReplyTracker';
 import type { VoiceQuestionBridge } from '@/components/new-chat/voiceQuestionSelection';
 
-/** One rendered frame, including the frame retained during the exit transition. */
 export type VoicePresentation = {
   state: VoiceSnapshot;
   loading: boolean;
@@ -31,7 +30,6 @@ export type VoicePresentation = {
   configurationError: boolean;
   questionPending: boolean;
 };
-/** Operations other windows forward to the window that owns capture and playback. */
 export type VoiceCallControls = {
   resume(): void;
   mute(): void;
@@ -54,19 +52,15 @@ type Props = {
   onConfigure(): void;
   onCallIdChange?(callId: string | null): void;
   onOpenTask?(clientId: string): void;
-  /** Toolbar settings shortcut. Unlike onConfigure, it leaves the call running. */
   onOpenSettings?(): void;
-  /** Shown while the call's task page is not the surface it renders on. */
   onOpenConversation?(): void;
   questionElsewhere?: boolean;
-  /** The element to render into; null keeps the call running without a toolbar. */
   surface?: HTMLElement | null;
   controlsRef?: RefObject<VoiceCallControls | null>;
   onPresentation?(presentation: VoicePresentation): void;
   onSend(text: string, onCreated: (id: string) => void, isCurrent: () => boolean): Promise<boolean>;
 };
 
-/** Owns the call's capture and playback; the surface it renders on can change freely. */
 export function CompanionVoicePanel(props: Props) {
   const latest = useRef(props);
   latest.current = props;
@@ -162,11 +156,7 @@ export function CompanionVoicePanel(props: Props) {
     titleRef.current?.focus();
     void start();
     return () => {
-      // Closing retains only the visual surface for its exit transition. Release
-      // capture/playback now, and invalidate late loads before visual unmount.
       ++launchVersion.current;
-      // Effect cleanup can also come from navigation or dev hot reload. Do not
-      // diagnose these as an explicit End click from the shared default reason.
       controller.end(latest.current.open ? 'view_cleanup' : 'view_closed');
     };
   }, [controller, start, props.open]);
@@ -209,8 +199,6 @@ export function CompanionVoicePanel(props: Props) {
       removePower();
     };
   }, [controller, props.open]);
-  // end() resets the live controller immediately. Keep its last visible frame
-  // while fading out so idle/Resume does not flash during the exit animation.
   const questionPending = (props.questionPending ?? false) && ownsQuestion();
   const liveFrame = useMemo<VoicePresentation>(
     () => ({ state, loading, blocked: props.blocked, configurationError, questionPending }),

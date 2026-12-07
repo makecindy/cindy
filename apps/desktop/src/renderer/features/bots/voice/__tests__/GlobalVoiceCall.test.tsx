@@ -102,7 +102,6 @@ beforeEach(() => {
     queuePaused: false,
     steeringQueueClientIds: [],
   };
-  // Main arbitrates starts and hands the accepted one to the host window.
   coordinator = new VoiceCallCoordinator();
   coordinator.configure({
     hostSender: () => 1,
@@ -146,7 +145,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** The main window: a host beside a route that can swap task pages. */
 function MainWindow() {
   const [page, setPage] = useState<string | null>('a');
   return (
@@ -180,9 +178,6 @@ const begin = async (sessionId = 'a') => {
 };
 const phase = () => screen.getByRole('status').textContent;
 
-// User requirement 2026-11-01: a call is independent of the task page, and only
-// one exists at a time. The old panel lived in the page, so route unmount ended
-// it. jsdom with the real host, panel and controller; fake audio and IPC.
 it('keeps capture running while task pages unmount and draws the bar where it can', async () => {
   render(<MainWindow />);
   expect(await begin()).toBe(true);
@@ -197,7 +192,6 @@ it('keeps capture running while task pages unmount and draws the bar where it ca
   expect(
     document.querySelector('.companion-voice-floating-slot .companion-voice-toolbar'),
   ).toBeTruthy();
-  // Open-conversation and settings stay tucked inside the expanded disclosure so the collapsed bar stays minimal.
   expect(screen.queryByRole('button', { name: 'bots.voiceMode.openConversation' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
   expect(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' })).toBeTruthy();
@@ -212,7 +206,6 @@ it('keeps capture running while task pages unmount and draws the bar where it ca
   expect(end).not.toHaveBeenCalled();
 });
 
-// Review finding: both starts used to be acknowledged before the host rendered.
 it('gives the line to one of two starts sent in the same tick', async () => {
   render(<MainWindow />);
   let results: boolean[] = [];
@@ -228,7 +221,6 @@ it('gives the line to one of two starts sent in the same tick', async () => {
   expect(screen.getByTestId('page-a').querySelector('.companion-voice-toolbar')).toBeTruthy();
 });
 
-// Review finding: a page-local pause was a one-shot command that Resume could undo.
 it('keeps Resume unavailable while the page still holds the call paused', async () => {
   function Page({ blocked }: { blocked: boolean }) {
     return (
@@ -261,8 +253,6 @@ it('keeps Resume unavailable while the page still holds the call paused', async 
   expect(resume.disabled).toBe(true);
 });
 
-// Review finding: the pause reason lived only in the page's slot, so leaving the
-// task dropped it and enabled Resume while the operation was still running.
 it('keeps the call paused after the page holding the pause unmounts', async () => {
   function Shell({ show }: { show: boolean }) {
     return (
@@ -285,7 +275,6 @@ it('keeps the call paused after the page holding the pause unmounts', async () =
   expect(resume.disabled).toBe(true);
 });
 
-// Review finding: a settings drawer covering the card must not take spoken answers.
 it('treats a question card without a bridge as off screen', async () => {
   function Page() {
     return <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />;
@@ -327,8 +316,6 @@ it('refuses a second call and ends the first only when asked', async () => {
   expect(start).toHaveBeenCalledTimes(2);
 });
 
-// With the page gone nothing else would release the microphone for a pending
-// approval: the host has to read that from the store.
 it('pauses for a permission prompt of a task that is not on screen', async () => {
   render(<MainWindow />);
   await begin();
@@ -355,7 +342,6 @@ it('routes speech normally while the question card is off screen', async () => {
   expect(audio.stop).not.toHaveBeenCalled();
 });
 
-// A secondary window has no capture: its controls must reach the main window.
 it('forwards operations from a window that only shows the call', async () => {
   let receive: (update: unknown) => void = () => {};
   window.electronAPI.voiceConversation.onCallStatus = (callback) => {
@@ -431,7 +417,6 @@ it('highlights reconnecting and disconnected error states with distinct status, 
     questionElsewhere: false,
   };
 
-  // Reconnecting state shows warning bar state and reconnecting status.
   await act(async () => {
     receive({
       status: {
@@ -457,7 +442,6 @@ it('highlights reconnecting and disconnected error states with distinct status, 
   );
   expect(phase()).toBe('bots.voiceMode.status.reconnecting');
 
-  // Exhausted error state highlights error bar, renders alert banner, and offers Reconnect button.
   await act(async () => {
     receive({
       status: {
@@ -590,7 +574,6 @@ it('floats out-of-flow with route avoidance when entering Settings and never shi
     expect(await begin('a')).toBe(true);
     expect(document.querySelector('.companion-voice-floating-slot')).toBeNull();
 
-    // Moving to another chat mounts the floating slot outside <main> at top-center below the 46px header.
     fireEvent.click(screen.getByText('go-chat-b'));
     await act(async () => {});
     const slot = document.querySelector('.companion-voice-floating-slot') as HTMLElement;
@@ -600,7 +583,6 @@ it('floats out-of-flow with route avoidance when entering Settings and never shi
     expect(slot.hasAttribute('data-no-drag')).toBe(true);
     expect(parseTranslate3d(slot.style.transform)).toEqual({ x: 380, y: 54 });
 
-    // Entering Settings moves the un-dragged overlay to bottom-right, leaving Settings layout and top-left back button untouched.
     fireEvent.click(screen.getByText('go-settings'));
     await act(async () => {});
     expect(screen.getByTestId('routed-content').textContent).toBe('/settings');
@@ -609,7 +591,6 @@ it('floats out-of-flow with route avoidance when entering Settings and never shi
     expect(settingsPos.x).toBeGreaterThan(260);
     expect(settingsPos.y).toBeGreaterThan(400);
 
-    // Popover opens upward when the floating bar sits in the lower half on Settings.
     fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
     expect(screen.getByRole('dialog').getAttribute('data-side')).toBe('top');
   } finally {
@@ -633,11 +614,9 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     const detailsTrigger = screen.getByRole('button', { name: 'bots.voiceMode.showDetails' });
     const initial = parseTranslate3d(slot.style.transform);
 
-    // Open transcript popover first; starting a drag must automatically collapse it.
     fireEvent.click(detailsTrigger);
     expect(screen.getByRole('dialog')).toBeTruthy();
 
-    // Drag via grip handle toward top-left past the titlebar: must clamp to x>=12, y>=54.
     fireEvent.pointerDown(handle, { button: 0, clientX: 800, clientY: 740, pointerId: 1 });
     fireEvent.pointerMove(window, { clientX: -100, clientY: -200, pointerId: 1 });
     expect(slot.getAttribute('data-dragging')).toBe('true');
@@ -647,7 +626,6 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     fireEvent.pointerUp(window, { clientX: -100, clientY: -200, pointerId: 1 });
     expect(slot.getAttribute('data-dragging')).toBeNull();
 
-    // Dragging from the identity area past 6px moves the bar and suppresses the trailing click so details do not pop open.
     fireEvent.pointerDown(detailsTrigger, { button: 0, clientX: 100, clientY: 80, pointerId: 2 });
     fireEvent.pointerMove(window, { clientX: 220, clientY: 160, pointerId: 2 });
     fireEvent.pointerUp(window, { clientX: 220, clientY: 160, pointerId: 2 });
@@ -655,7 +633,6 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     expect(parseTranslate3d(slot.style.transform)).toEqual({ x: 132, y: 134 });
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    // Action buttons (e.g. Mute) must never initiate drag and still toggle mute normally.
     const muteBtn = screen.getByRole('button', { name: 'bots.voiceMode.mute' });
     const posBeforeMute = parseTranslate3d(slot.style.transform);
     fireEvent.pointerDown(muteBtn, { button: 0, clientX: 400, clientY: 150, pointerId: 3 });
@@ -663,7 +640,6 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     fireEvent.pointerUp(window, { clientX: 500, clientY: 250, pointerId: 3 });
     expect(parseTranslate3d(slot.style.transform)).toEqual(posBeforeMute);
 
-    // Keyboard nudge and window resize clamping.
     fireEvent.keyDown(handle, { key: 'ArrowRight', shiftKey: true });
     expect(parseTranslate3d(slot.style.transform)).toEqual({
       x: posBeforeMute.x + 48,
@@ -677,7 +653,6 @@ it('supports dragging, safe viewport clamping, popover collapse on drag, click-v
     restoreNarrow();
     fireEvent(window, new Event('resize'));
 
-    // Double-clicking the grip handle resets cleanly back to Settings' bottom-right default.
     fireEvent.doubleClick(handle);
     expect(slot.getAttribute('data-floating-anchor')).toBe('bottom-right');
     expect(parseTranslate3d(slot.style.transform)).toEqual(initial);

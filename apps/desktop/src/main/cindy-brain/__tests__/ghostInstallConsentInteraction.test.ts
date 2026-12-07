@@ -59,8 +59,6 @@ const INSTALL: Omit<GhostInstallConsentRequest, 'requestId'> = {
 };
 
 describe('plugin install confirmation card', () => {
-  // #9496: task/IM installation confirmation uses a separate text presenter.
-  // Unit: one Host capability must be readable without changing its projection.
   it('renders host permissions as readable text in task installation confirmation', () => {
     const permission: GhostPermissionItem = { key: 'ui:host:capability:draft', kind: 'panel', labelKey: 'uiHost',
       detailKey: 'uiHostAccess', detailArgs: { subject: 'capability:draft', access: 'draft' } };
@@ -79,9 +77,6 @@ describe('plugin install confirmation card', () => {
     });
   });
 
-  // PR #12684 maintainer review (2026-11-25): task and IM cards name the repository a custom-market
-  // package comes from. Before this change the line only had the market name. A malformed identity
-  // never prints partial values; the line falls back to the market name.
   it.each([
     [{ kind: 'git', repository: 'github.com/acme/plugins', sourceId: SOURCE_ID }, 'From custom market Acme · Repository github.com/acme/plugins'],
     [{ kind: 'git', repository: 'github.com/acme/plugins', ref: 'main', sourceId: SOURCE_ID }, 'From custom market Acme · Repository github.com/acme/plugins (main)'],
@@ -134,8 +129,6 @@ describe('plugin install confirmation card', () => {
     ]);
   });
 
-  // PR #12731 maintainer review (06:33, item 2): an update whose actual source changed is confirmed
-  // explicitly; the task / IM card says so even when no permission was added.
   it('says the source changed on a custom-market update confirmed for a source switch', () => {
     const text = renderGhostInstallConsentText({
       initiator: 'user', origin: 'custom-market', originLabel: 'Acme', originSourceChanged: true,
@@ -193,16 +186,11 @@ describe('plugin install confirmation card', () => {
     expect(request.suggestions).toBeUndefined();
   });
 
-  // PR #12684 maintainer review (2026-11-25, item 2): an Agent-started custom-market install reaches the
-  // phone as this task card; its input must carry the Host's structured source identity so the controller
-  // can show the repository and refuse approval when it is missing. Before this change the input held only
-  // ghost_id / version / operation.
   it('carries the origin and the custom-market source identity in the task card input', () => {
     const source = { kind: 'git' as const, repository: 'github.com/acme/plugins', ref: 'main', sourceId: SOURCE_ID };
     const custom = buildGhostInstallConsentInteraction('req-2',
       { ...INSTALL, origin: 'custom-market', originLabel: 'Acme', originSource: source }, translate);
     expect(custom.input).toEqual({ ghost_id: 'weather-chip', version: '1.0.0', operation: 'install', origin: 'custom-market', source });
-    // Without a verifiable identity the card says so by omission; a malformed one never passes through.
     const missing = buildGhostInstallConsentInteraction('req-3', { ...INSTALL, origin: 'custom-market', originLabel: 'Acme' }, translate);
     expect(missing.input).toEqual({ ghost_id: 'weather-chip', version: '1.0.0', operation: 'install', origin: 'custom-market' });
     const malformed = buildGhostInstallConsentInteraction('req-4', { ...INSTALL, origin: 'custom-market',
@@ -210,11 +198,6 @@ describe('plugin install confirmation card', () => {
     expect(malformed.input).not.toHaveProperty('source');
   });
 
-  // Phone request relayed for PR #12731: a collapsed task card shows only the first description line, so the
-  // controller needs the source change as a field to show it without scrolling. Only a custom-market update
-  // confirmed for a source change carries it; everything else omits it.
-  // The phone uses this exact sample (byte for byte) in its own test of how it shows a Host-built card.
-  // A source switch is confirmed like a first install (full permissions, contract V2.4b), hence operation 'install'.
   const SOURCE_SWITCH_CARD_INPUT_SAMPLE = {
     ghost_id: 'weather-chip',
     version: '2.0.0',
@@ -238,14 +221,10 @@ describe('plugin install confirmation card', () => {
     const sameSource = buildGhostInstallConsentInteraction('req-6', { initiator: 'agent', origin: 'custom-market',
       originLabel: 'Acme', originSource: source, facts: update }, translate);
     expect(sameSource.input).not.toHaveProperty('originSourceChanged');
-    // A replacement with the Cindy market version (review 6055952481) carries it too, with wording that names no
-    // repository; other origins never do.
     const marketReplacement = buildGhostInstallConsentInteraction('req-7', { initiator: 'agent', origin: 'market',
       originSourceChanged: true, facts: switched }, translate);
     expect(marketReplacement.input).toMatchObject({ operation: 'install', origin: 'market', originSourceChanged: true });
     expect(marketReplacement.description).toContain(translate('settings.ghosts.installConsent.marketSourceChanged'));
-    // Review 6057084746: a local-folder market (or a missing identity) shows no repository, so the card text must
-    // not ask to trust one; the input still flags the switch.
     for (const originSource of [{ kind: 'local' as const, sourceId: SOURCE_ID }, undefined]) {
       const card = buildGhostInstallConsentInteraction('req-9', { initiator: 'agent', origin: 'custom-market',
         originLabel: 'Acme', ...(originSource ? { originSource } : {}), originSourceChanged: true, facts: switched }, translate);
@@ -258,10 +237,6 @@ describe('plugin install confirmation card', () => {
     expect(otherOrigin.input).not.toHaveProperty('originSourceChanged');
   });
 
-  // 生产入口与可观察结果：renderGhostInstallConsentText 在带 runningEngineTurnCount 的更新确认中输出运行中任务警告。
-  // Bug／规则依据：2026-12-02 实机故障（任务确认卡与远端通道需与桌面弹窗同步提示活跃引擎任务会被中断）。
-  // 现有覆盖缺口：既有测试未覆盖 runningEngineTurnCount 字段的文本渲染。
-  // 最小失败输入与 tier：unit，带 runningEngineTurnCount: 2 的更新请求。
   it('includes the running-engine-tasks warning in task card text when active turns exist', () => {
     const text = renderGhostInstallConsentText(
       {

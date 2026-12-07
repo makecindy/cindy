@@ -14,7 +14,6 @@ export interface SessionActionSheetFrameProps {
   children: ReactNode;
 }
 
-/** Compatibility presentation; Android resolves the Compose implementation. */
 export function SessionActionSheetFrame({
   visible,
   onClose,
@@ -25,7 +24,6 @@ export function SessionActionSheetFrame({
   const insets = useSafeAreaInsets();
   const [mounted, setMounted] = useState(visible);
   const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
-  // Unknown system preference must also avoid motion on the first frame.
   const animate = useReduceMotionEnabled() === false;
 
   useEffect(() => {
@@ -58,8 +56,6 @@ export function SessionActionSheetFrame({
     }
   }, [animate, visible, progress]);
 
-  // onClosed 等 Modal 真正从树上卸载后再触发(同 DeviceMenuModal:动画回调里同步挂
-  // 第二个 Modal 会和本 Modal 的卸载挤进同一个 commit,iOS 可能吞掉新弹窗)。
   const onClosedRef = useRef(onClosed);
   onClosedRef.current = onClosed;
   const wasMountedRef = useRef(mounted);

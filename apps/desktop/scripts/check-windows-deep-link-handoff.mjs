@@ -1,17 +1,3 @@
-/**
- * Windows integration: elevated receiver + ordinary sender, using the production
- * native pipe and handoff controller with disposable permission fixtures. No Cindy
- * install/profile/protocol registration is touched. Run from an elevated dev
- * terminal with --addon=<built cindy-windows-taskbar.node or .dll>.
- * Regressions: browser deep links disappeared after Program Files updates;
- * an argument-free taskbar relaunch could not wake an elevated window (#12098).
- * Minimal relaunch fixture: the ordinary sender has only its exe in argv;
- * forwardWindowsLaunchActivation must deliver one focus-only intent to the
- * elevated receiver and return false when there is no receiver in its scope.
- * PR #15463 adds a different-image taskbar broker: the installed image cannot send
- * directly; only the personal-image helper can deliver a focus and acknowledge it.
- * Integration tier: units cannot exercise Windows tokens, ACLs, or real delivery.
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -23,9 +9,6 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-// Electron restricts queries of an elevated browser-process token. The Node
-// matrix alone cannot reproduce that boundary; --electron runs the SAME test
-// and production transport with real Electron processes on both sides.
 if (process.argv.includes('--electron') && !process.versions.electron) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -98,8 +81,6 @@ try {
   });
   handoff.start();
   assert.deepEqual(failures, []);
-  // Simulate Electron arriving first for one launch; the real fallback must not
-  // repeat its effect. The next user click still gets delivered independently.
   handoff.dispatch('cindy://focus/integration', { cindyDeepLinkRequest: firstId }, 'second-instance');
 
   const clientFile = path.join(fixture, 'client.cjs');
@@ -125,9 +106,6 @@ assert.equal(native.launchPersonalTaskbarActivation(${JSON.stringify(process.exe
 app.exit(0);
 `);
   }
-  // The fixture verifies the sender's user/session against this receiver.
-  // Prepare the malformed-frame endpoint before the sender's bounded run;
-  // a cold PowerShell startup is not part of the production pipe operation.
   const identityCommand = '[pscustomobject]@{sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;session=[Diagnostics.Process]::GetCurrentProcess().SessionId}|ConvertTo-Json -Compress';
   const identity = JSON.parse(execFileSync(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(identityCommand, 'utf16le').toString('base64')], { encoding: 'utf8', windowsHide: true, timeout: 10_000 }));
   const scope = createHash('sha256').update(path.win32.resolve(fixture).toLowerCase()).digest('hex');
@@ -176,9 +154,6 @@ fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ elevated, first, s
 })().catch(error => { fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ error: String(error) })); process.exitCode = 1; }).finally(() => { if (process.versions.electron) require('electron').app.exit(process.exitCode || 0); });
 `);
 
-  // Compile a disposable permission fixture for the ordinary sender. Its child
-  // starts the same Node executable as the receiver, retaining the original
-  // fixture caller's environment/cwd, and uses only synthetic URLs.
   const project = path.join(fixture, 'launcher');
   await fs.mkdir(path.join(project, 'src'), { recursive: true });
   await fs.writeFile(path.join(project, 'Cargo.toml'), `[package]
@@ -216,7 +191,6 @@ fn main() {
 `);
   const cargo = path.join(os.homedir(), '.cargo/bin/cargo.exe');
   const env = { ...process.env };
-  // Keep this probe independent of shell startup and overlong inherited PATHs.
   for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
   env.Path = [path.dirname(cargo), path.dirname(process.execPath), path.join(process.env.SystemRoot, 'System32'), process.env.SystemRoot].join(';');
   execFileSync(cargo, ['build', '--manifest-path', path.join(project, 'Cargo.toml')], {
@@ -233,7 +207,6 @@ fn main() {
     try {
       result ??= JSON.parse(await fs.readFile(receipt, 'utf8'));
       exit = await fs.readFile(senderExit, 'utf8');
-      // The native ACK only queues the JS callback; wait for the receiver too.
       if (exit && (result.activated !== true || deliveries.filter(({ url }) => url === 'cindy://focus').length >= focusCount)) break;
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -259,7 +232,6 @@ fn main() {
   throw error;
 } finally {
   handoff?.close();
-  // The limited-token probe may still be exiting after writing its receipt.
   await fs.rm(fixture, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   electronApp?.exit(process.exitCode || 0);
 }

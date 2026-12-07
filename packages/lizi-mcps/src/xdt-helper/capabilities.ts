@@ -1,22 +1,3 @@
-/**
- * xdt-helper/capabilities.ts
- * ---------------------------------------------------------------------------
- * Cindy 用户视角能力清单的"单一事实源"。
- *
- * 编辑规则:
- *  - one-liner 给模型用,要让模型一眼判断要不要拉 detail。控制在 ~50 字。
- *  - detail 是模型回答用户时的事实素材,不是写给用户读的。3-6 句,讲清:能做什么、
- *    用户怎么触达、当前限制(如有)。模型自己组织语言转述。
- *  - 半成品 / 未启用功能不要进这个清单(用户问的是"现在能做什么")。
- *  - 新增 bucket 时 key 用英文短 slug,与 router 路径 / IPC channel 名近似但不强绑定。
- *
- * Bucket 分类原则:
- *  - "用户产品功能" 一类一个 bucket(ai-chat / session-management / scheduler 等)
- *  - "外部数据源 / 服务接入" 各自独立 bucket(jira / google / ai-art);大多已迁为插件,经 ghost_* 调用
- *  - 飞书较特殊:"基础接入(机器人/通知/xd-feishu 插件)" 与 "IM 接管桌面任务" 拆两个 bucket,
- *    因为后者是 Cindy 最差异化的能力,值得独立索引项让模型一眼能查到。
- */
-
 import { RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
@@ -310,6 +291,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     detail: [
       '入口:主界面侧边栏「插件」(与「技能」同一管理界面),可安装、启用 / 停用、卸载,在插件详情页连接账号;也可在设置 →「插件」管理。停用后工具与面板休眠,插件仍保留。',
       'Agent 侧（cindy 网关）：ghost_list 看已装插件、ghost_info 查实时工具、ghost_call 执行。ghost_market_search 查市场，ghost_market_install 安装，ghost_market_update 更新一个已装实例。ghost_plugin_settings 查询和操作插件声明的设置，ghost_automation_host 查询和切换插件的自动化主机。跨电脑指定 list_machines 返回的 device；运行验证继续用原定时任务。账号连接用 connect_account({kind:"plugin", id})。',
+      '用户要求卸载时，用 ghost_plugin_uninstall 并等待宿主确认。传 ghost_id；遇到同名安装，按返回的候选补 namespace 或 instance_id。内置包请由用户在插件页管理。跨电脑结果未知时，先用原 device 和 operation_id 调 ghost_plugin_operation 查回执，再决定是否重试。',
       '常见内置插件:cindy-github / cindy-gitlab(代码托管)、google-gmail / google-drive / google-calendar / google-sheets(部分组织为合并的 filo-google)、企业档 xd-atlassian(Jira / Confluence)、cindy-web-search(网页搜索)、企业档 xd-feishu(飞书数据)。实际可用以 ghost_list 为准,未启用返回 GHOST_ASLEEP,在当前工作目录被停用返回 GHOST_DISABLED_IN_WORKDIR。',
       '用户想自己做插件:ghost_forge_guide / ghost_forge_scaffold / ghost_forge_pack / ghost_forge_install / ghost_forge_publish 提供编写、打包、安装与发布流程。',
     ].join(' '),

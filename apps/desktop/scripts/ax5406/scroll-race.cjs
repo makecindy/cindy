@@ -1,4 +1,3 @@
-// Minimal browser-only diagnostic: no React, virtualizer, or application state.
 const fs = require('node:fs');
 const path = require('node:path');
 module.exports = async (win, output) => {

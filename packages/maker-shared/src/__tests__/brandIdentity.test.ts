@@ -14,19 +14,12 @@ import {
   resolveCindyRegion,
 } from '../brandIdentity.js';
 
-/**
- * brand-identity 是标识符层单点,消费方(forge / main 常量 / release 脚本)
- * 对格式有硬约束。这里锁住形状与不变量,防止改名/改值时把非法字符或自相
- * 矛盾的配置带上线——这类错误 typecheck 拦不住,只有到 OS 注册/更新链路
- * 运行时才爆炸。
- */
 describe('BRAND_IDENTITY invariants', () => {
   it('displayName 与 branding.ts 的 BRAND_NAME 同源', () => {
     expect(BRAND_IDENTITY.displayName).toBe(BRAND_NAME);
   });
 
   it('cdnPrefix / dbFilePrefix / updaterName 是安全的小写文件名段', () => {
-    // 要进 OSS key(大小写敏感)与文件路径,统一小写规避平台差异。
     const fileSafe = /^[a-z0-9][a-z0-9-]*$/;
     expect(BRAND_IDENTITY.cdnPrefix).toMatch(fileSafe);
     expect(BRAND_IDENTITY.dbFilePrefix).toMatch(fileSafe);
@@ -37,10 +30,6 @@ describe('BRAND_IDENTITY invariants', () => {
   });
 
   it('executableName / userDataDirName 是安全的文件名段(允许首字母大写)', () => {
-    // executableName 首字母大写是产品决策(Cindy.exe,同 Discord/Slack 惯例):
-    // Windows 进程匹配大小写不敏感,mac Mach-O 名对用户不可见;OSS key 等大小写
-    // 敏感场景一律走小写的 cdnPrefix,不用本字段。userDataDirName 同理
-    // (Electron productName 惯例)。区域值不含空格(owner 决策,双装路径安全)。
     const dirSafe = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
     expect(BRAND_IDENTITY.executableName).toMatch(dirSafe);
     expect(BRAND_IDENTITY.userDataDirName).toMatch(dirSafe);
@@ -54,11 +43,6 @@ describe('BRAND_IDENTITY invariants', () => {
   });
 
   it('系统身份与数据目录两区互不相同;exe 名两区同值(显示名统一决策)', () => {
-    // userData 目录 / appId 撞名会让两区共库、共系统身份,必须保持分离。
-    // exe 名(安装目录 / .app / 快捷方式)2026-07-26 起 cn/global 同值
-    // 'Cindy':owner 决策显示名统一,放弃文件层双装隔离(见
-    // executableNameByRegion doc)。cdnPrefix 两区共用是 owner 决策:
-    // 发布渠道靠不同 OSS bucket 区分,不靠路径前缀。
     expect(BRAND_IDENTITY.executableNameByRegion.cn)
       .toBe(BRAND_IDENTITY.executableNameByRegion.global);
     expect(BRAND_IDENTITY.userDataDirNameByRegion.cn)
@@ -144,7 +128,6 @@ describe('区域解析与派生', () => {
 
   it('brandExecutableName / brandUserDataDirName 按区域取值,默认 global', () => {
     expect(brandExecutableName()).toBe('Cindy');
-    // global 与 cn 同值(2026-07-26 显示名统一决策);dev 仍独立。
     expect(brandExecutableName('global')).toBe('Cindy');
     expect(brandExecutableName('dev')).toBe('CindyDev');
     expect(brandUserDataDirName()).toBe('CindyGlobal');
@@ -161,8 +144,6 @@ describe('派生 helper', () => {
   it('allUserDataDirNames 本区域目录名恒为首位 + 全部历史值,且不含另一区域', () => {
     expect(allUserDataDirNames()).toEqual(['CindyGlobal']);
     expect(allUserDataDirNames('cn')).toEqual(['Cindy', 'xdt-maker']);
-    // global 的匹配集不含 cn 的 Cindy / xdt-maker：orphan-reaper 按路径认领
-    // 进程，跨区域匹配会误杀另一个安装的进程。
     expect(allUserDataDirNames('global')).toEqual(['CindyGlobal']);
   });
 

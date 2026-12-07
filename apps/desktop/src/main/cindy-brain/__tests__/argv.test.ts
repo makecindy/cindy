@@ -29,13 +29,6 @@ describe('findCindyFileInArgv · 双击 .cindy 的启动参数识别', () => {
     expect(findCindyFileInArgv(['app.exe', 'a.cindy', 'b.cindy'])).toBe('b.cindy');
   });
 
-  // Production entry: findCindyFileInArgv called by bootstrap-electron cold-start and second-instance handlers.
-  // Basis: Linux .desktop Exec=... %U passes local file:// URIs (often percent-encoded) on double-click.
-  // Gap: existing tests only passed raw filesystem paths; file:///home/.../foo.cindy failed fs.stat in handleIncomingCindyFile.
-  // Minimal failing input: ['cindy', 'file:///home/user/my%20plugin.cindy'].
-  // Tier: unit.
-  // POSIX file:// URIs only come from Linux .desktop launches; on Windows they
-  // have no drive letter and fileURLToPath rejects them by design.
   it.runIf(process.platform !== 'win32').each([
     {
       label: 'local file:/// URI with percent-encoded spaces',

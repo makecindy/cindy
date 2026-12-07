@@ -1,9 +1,3 @@
-/**
- * 授权闸与上报目标的锁（需求 §4.3 / §4.4 / §6）。
- *
- * 「未配置目标时不去读用户授权状态」「读取失败是 unknown 而不是 denied」这两条容易被后人
- * 顺手改掉，所以各有一条独立用例钉住。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { evaluateGate, isManualUploadAvailable, type ConsentGateDeps } from '../consentGate';
@@ -35,7 +29,6 @@ describe('evaluateGate', () => {
     const readConsent = vi.fn(() => true);
     const deps = gate({ isTargetConfigured: () => false, readPrivacyConsentAccepted: readConsent });
     expect(evaluateGate(deps, 'manual')).toEqual({ kind: 'denied', reason: 'not-configured' });
-    // 功能整体关闭时不该去碰用户的持久状态。
     expect(readConsent).not.toHaveBeenCalled();
   });
 
@@ -84,13 +77,6 @@ describe('evaluateGate', () => {
     expect(evaluateGate(deps, 'manual')).toEqual({ kind: 'unknown' });
   });
 
-  /**
-   * 2026-08-04 review P2 的回归锁：真实依赖（两个 `createOverrideSettingsFile` store）读到坏
-   * JSON 时会**吞掉异常返回默认值**，于是「文件损坏」与「用户明确没同意 / 明确关掉开关」在
-   * 返回值上无法区分。闸把前者判成 denied 的后果是 `runUpload` 清空待补传标记——一次设置文件
-   * 读取故障就永久丢掉崩溃现场。接线层（`index.ts` 的 `gateDeps`）因此必须在探到「文件在但
-   * 解析不出来」时抛出；这里锁住「抛出 ⇒ unknown ⇒ 标记保留」这条链的前半段。
-   */
   it.each([
     ['同意记录不可读', { readPrivacyConsentAccepted: () => { throw new Error('unreadable'); } }],
     ['崩溃开关记录不可读', { readCrashAutoUploadEnabled: () => { throw new Error('unreadable'); } }],
@@ -100,12 +86,6 @@ describe('evaluateGate', () => {
     expect(verdict.kind).not.toBe('denied');
   });
 
-  /**
-   * 上一条的反面（2026-08-04 review P2）：把「读不出来 ⇒ unknown」做进闸之后，手动上传
-   * 也会被崩溃开关的读取故障牵连——`unknown` 在 IPC 层映射成 PRIVACY_CONSENT_REQUIRED，
-   * 于是「崩溃自动上传偏好文件损坏」把用户主动点的上传一并堵掉，恰好是最需要交日志的时候。
-   * 手动路径的放行条件里本来就没有这个开关，所以**连读都不该读**。
-   */
   it('⚠️ 手动路径不读崩溃开关：开关记录不可读也照样放行', () => {
     const read = vi.fn<() => boolean>(() => {
       throw new Error('unreadable');
@@ -154,13 +134,6 @@ describe('isTargetConfigured', () => {
   });
 });
 
-/**
- * 构建期注入的解析与区域交叉校验。
- *
- * 注入是文本替换（`vite.main.config.ts` 的 define），链路上任何一环出错的表现都是**静默**的
- * ——包发出去、功能悄悄关掉，或者更糟：往另一个区域的 logstore 写。所以这一层的每种坏形态都
- * 必须落在「返回 null」而不是「照用」。
- */
 describe('resolveLogUploadTarget（构建期注入）', () => {
   const raw = JSON.stringify({
     region: 'cn',
@@ -222,8 +195,6 @@ describe('resolveLogUploadTarget（构建期注入）', () => {
     ['带协议', 'https://cn-shanghai.log.aliyuncs.com'],
     ['带路径', 'cn-shanghai.log.aliyuncs.com/logstores'],
     ['带 project 前缀', 'cindy-sh-prod.cn-shanghai.log.aliyuncs.com'],
-    // ⚠️ 2026-08-04 review P1:合法形状的**任意域名**必须也判 null,否则绕过 loadLogUploadTargets
-    // 的注入(dev .env / 异常打包)能把日志改投他人域(buildTrackUrl → https://<project>.<域>/)。
     ['任意域名 evil.com', 'evil.com'],
     ['SLS 域名后缀攻击', 'cn-shanghai.log.aliyuncs.com.evil.com'],
     ['近似域名', 'cn-shanghai.log.aliyuncs.net'],
@@ -250,9 +221,6 @@ describe('resolveLogUploadTarget（构建期注入）', () => {
     }
   });
 
-  // ⚠️ 2026-08-06 review P1:project / logstore 也必须钉死在 SLS 名字集内。project 拼在
-  // buildTrackUrl 的**子域**位置(https://<project>.<endpointHost>/...),含 `.`/`/` 的 project
-  // 能把 host 顶成任意域,endpointHost 校验通过也照样改投他人域;logstore 含 `/` 能改写请求路径。
   it.each([
     ['project 改投域名 evil.com/p', 'evil.com/p', 'l'],
     ['project 含点', 'evil.com', 'l'],

@@ -8,11 +8,9 @@ import { BotsFeatureLayout } from '../BotsFeatureLayout';
 import { BotsListView } from '../BotsListView';
 import { refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
 
-// React Router uses Node's Request, so its signal must come from the same realm.
 const NativeAbortController = transferableAbortController().constructor;
 
 vi.mock('../botStore', () => ({ useBotProfiles: () => [] }));
-// The layout registers the shared task sidebar (with the teammates section); not under test here.
 vi.mock('../../cc-agent/useRegisterCCAgentSidebar', () => ({ useRegisterCCAgentSidebar: vi.fn() }));
 vi.mock('../BotSettingsDrawer', () => ({ BotSettingsDrawer: () => null }));
 vi.mock('../BotGroupSettingsDrawer', () => ({ BotGroupSettingsDrawer: () => null }));
@@ -64,7 +62,6 @@ it.each(['/bots/groups/room', '/bots/groups/room?groupSettings=1'])(
     expect(router.state.location.search).toBe('');
     expect(screen.queryByTestId('group-content')).toBeNull();
     expect(screen.queryByTestId('private-chat')).toBeNull();
-    // Back must not reopen the group just removed from the selection.
     await act(async () => { await router.navigate(-1); });
     expect(router.state.location.pathname).toBe('/bots/one');
   },

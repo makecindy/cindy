@@ -77,7 +77,6 @@ export default {
         return first.left >= left - 1 && last.right <= left + root.scrollWidth + 1;
       });
       assert(allVisible, 'export includes both ends of the scrollable strip');
-      // Match the chat stream's scrolling pane; the application shell locks window scrolling.
       const stream = page.locator('[data-ui-page-subject]');
       await stream.evaluate(el => { el.style.height = '420px'; el.style.overflowY = 'auto'; });
       await crowded.scrollIntoViewIfNeeded();

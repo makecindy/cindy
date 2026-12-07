@@ -1,10 +1,3 @@
-/**
- * 测试价值：生产 handoff 把普通权限启动的深链和无参点击交给提权实例；同一次深链不会重复处理。
- * 依据：Windows 邀请与 OAuth 唤起失败，以及 #12098 的任务栏恢复场景。
- * deepLink 测试只覆盖进程内分发。最小输入：同一个启动 ID 双投递；普通权限进程仅带 exe 路径启动。
- * tier: unit；原生传输用内存替身，真实 Windows 权限交接另作 integration 验证。
- * 实测耗时：单独 vitest run 本文件 1.78 s（Windows，15 项用例）。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEEP_LINK_URL_PREFIX, matchDeepLinkPrefix } from '../../shared/deepLinkSchemes';
 import { createWindowsDeepLinkHandoff, deepLinkRequestData, forwardWindowsLaunchActivation } from '../windowsDeepLinkHandoff';

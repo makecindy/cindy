@@ -1,7 +1,3 @@
-/**
- * Tests for SubscriptionCapacityStore (owner-scoped atomic persistence) and
- * subscriptionCapacityRuntime (multi-pool plugin extraction & end-to-end calibration).
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +11,6 @@ import { pluginEngineProviderId } from '../../plugin-engine-accounts/ids.js';
 
 const readCodexUsage = vi.hoisted(() => vi.fn());
 vi.mock('../../subscription-accounts/runtime.js', () => ({ readCachedSubscriptionPoolUsage: readCodexUsage }));
-// Task bindings (`kind|task:<id>` → account) and accounts placed in another provider.
 const accounts = vi.hoisted(() => ({ bindings: new Map<string, string>(), placed: new Map<string, string>() }));
 vi.mock('../../subscription-accounts/store.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -137,7 +132,6 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       atMs: t0 + 240_000,
     });
 
-    // Reload from disk in a fresh store instance.
     const reloaded = new SubscriptionCapacityStore(fileFor, 0);
     const estimate = reloaded.readEstimate('anthropic:default', CAPACITY_WEEKLY_POOL_KEY, {
       remainingPercent: 80,
@@ -147,11 +141,9 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(estimate?.fullUsd).toBeCloseTo(227.5, 2);
     expect(estimate?.remainingUsd).toBeCloseTo(227.5 * 0.8, 2);
 
-    // Owner B cannot see Owner A's persisted samples.
     activeOwner = 'owner-b';
     expect(reloaded.readEstimate('anthropic:default', CAPACITY_WEEKLY_POOL_KEY)).toBeNull();
 
-    // Verify stored JSON contains no emails/tokens keys.
     const rawText = fs.readFileSync(path.join(tmpDir, 'owner-a', 'subscription-capacity-samples.json'), 'utf8');
     expect(rawText).not.toContain('email');
     expect(rawText).not.toContain('accessToken');
@@ -194,7 +186,6 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
 
     observePluginEngineCapacityQuota('antigravity:agy', 'default', usage, now, store);
 
-    // Spend only on Claude & GPT pool (+20% in one heavy session -> ready!).
     store.recordTurn({
       accountScopeKey: 'plugin:antigravity:agy:default',
       poolKey: capacityGroupPoolKey('Claude & GPT'),
@@ -302,12 +293,10 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
 
     observeXaiCapacityQuota(providerId, snapshot, now, store);
     markLocalCapacityTurnInFlight(sessionId, providerId, null, 'pi', false, 1);
-    // The turn's own consumption reaches the quota endpoint before its usage settles.
     observeXaiCapacityQuota(providerId, usedPercentAt(6, now + 1_000), now + 1_000, store);
     expect(active()?.baselineUsedPercent).toBe(0);
     expect(store.readPoolRecords(xaiCapacityAccountKey(providerId))[0]?.samples).toHaveLength(0);
 
-    // The turn ends and its usage is recorded afterwards; the next reading pairs with it.
     settleLocalCapacityTurn(sessionId, 1);
     const finishBooking = beginLocalCapacityBooking(sessionId, true, 1);
     expect(recordSubscriptionCapacityTurn({
@@ -320,12 +309,10 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(store.readPoolRecords(xaiCapacityAccountKey(providerId))[0]?.samples)
       .toMatchObject([{ deltaPercent: 8, usd: 40, fullUsd: 500 }]);
 
-    // The next turn is running: the rise keeps holding instead of moving the baseline.
     markLocalCapacityTurnInFlight(sessionId, providerId, null, 'pi', false, 2);
     observeXaiCapacityQuota(providerId, usedPercentAt(11, now + 4_000), now + 4_000, store);
     expect(active()?.baselineUsedPercent).toBe(8);
 
-    // Closing the task drops its marker at once.
     clearLocalCapacityTurnInFlight(sessionId);
     observeXaiCapacityQuota(providerId, usedPercentAt(12, now + 5_000), now + 5_000, store);
     expect(active()?.baselineUsedPercent).toBe(12);
@@ -360,9 +347,6 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
   });
 
   it('holds an ended turn on its own account until the turn is recorded', () => {
-    // Turn usage is recorded after async price lookups. A quota reading in that gap booked the
-    // turn's own Δp as external use and left its spend for the next segment; meanwhile a turn on
-    // one account held the baseline of every other account of the same kind.
     const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'settling-turn.json'), 0);
     const now = Date.UTC(2026, 11, 4, 9);
     vi.useFakeTimers({ now });
@@ -375,7 +359,6 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     observeClaudeCapacityQuota('work', claudeAt(20), now, store);
 
     markLocalCapacityTurnInFlight('on-work', 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
-    // Another device spends the default account meanwhile: that baseline moves on.
     observeClaudeCapacityQuota('default', claudeAt(14), now + 1_000, store);
     expect(active('default')?.active?.baselineUsedPercent).toBe(14);
 
@@ -393,7 +376,6 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     observeClaudeCapacityQuota('work', claudeAt(26), now + 4_000, store);
     expect(active('work')?.samples).toMatchObject([{ deltaPercent: 6, usd: 30, fullUsd: 500 }]);
 
-    // An ended turn that never records holds only for a bounded time.
     markLocalCapacityTurnInFlight('unrecorded', 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
     settleLocalCapacityTurn('unrecorded', 1);
     observeClaudeCapacityQuota('work', claudeAt(30), now + 5_000, store);
@@ -404,9 +386,6 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
   });
 
   it('books a Codex turn to an account placed in another provider while the built-in route is off', () => {
-    // A task on a created provider's account runs on the built-in 'openai' route; reading the
-    // account's quota through that route found nothing once it was disconnected, and the turn
-    // was dropped.
     const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'placed-codex.json'), 0);
     const now = Date.UTC(2026, 11, 4, 12);
     const generic = {
@@ -574,8 +553,6 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
   });
 
   it('dates a cached plugin reading by when its source was checked', () => {
-    // A reading taken during a turn but delivered after the turn was recorded was stamped with the
-    // delivery time and paired the turn's spend with only part of its quota use.
     const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'cached-plugin-reading.json'), 0);
     const now = Date.UTC(2026, 11, 4, 12);
     const window = { label: 'Gemini Models · Weekly', remainingPercent: 60, resetsAt: now + 6 * 86_400_000 };

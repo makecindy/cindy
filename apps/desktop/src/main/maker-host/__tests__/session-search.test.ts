@@ -55,7 +55,6 @@ describe('searchSessionsFn', () => {
       },
     ]);
     const hits = await searchSessionsFn('登录', { sessionId: 's1', role: 'user', limit: 3 });
-    // 原文真实空格保留、只高亮命中词；不再走 SQLite snippet()。
     expect(hits).toEqual([
       {
         messageId: 'm1',
@@ -89,7 +88,6 @@ describe('searchSessionsFn', () => {
       },
     ]);
     const hits = await searchSessionsFn('foo登录bar login');
-    // 原文无空格处不得出现假空格；原文真实空格原样保留。
     expect(hits[0]!.snippet).toBe('<mark>foo登录bar</mark>后 <mark>login</mark> 失败');
   });
 });

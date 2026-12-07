@@ -13,34 +13,15 @@ import {
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
 
-/*
- * agy (Antigravity CLI) puts every tool of the MCP servers it receives over ACP `session/new`
- * into one eager budget shared by all servers (measured at about 16 KB of the per-tool JSON it
- * writes under ~/.gemini/antigravity-cli/mcp/<server>/: name, description and parameters).
- * When the budget is full it drops the largest tools entirely: they are neither declared to
- * the model nor reachable otherwise (https://github.com/google-antigravity/antigravity-cli/issues/1530).
- * Cindy's full catalog is about ten times that, so plugin, scheduler and Orca entry points
- * silently disappeared.
- *
- * For agy only, each server's tools/list is projected to its share of a total that stays well
- * under that budget. Tools are shortened to a one-line summary with parameter types; the full
- * usage comes from `describe_tool`. Tools that do not fit are called through `run_tool`, which
- * the transport turns back into the original tools/call before the server sees it, so the
- * normal registration, argument validation and authorization run unchanged.
- */
-
 const ANTIGRAVITY_CLIENT_NAME = ANTIGRAVITY_MCP_CLIENT_NAME;
-/** Bytes of tool JSON all Cindy servers may declare to one agy session together. */
 export const ANTIGRAVITY_TOTAL_DECLARATION_BYTES = 12_000;
 const DESCRIBE_TOOL = 'describe_tool';
 const RUN_TOOL = 'run_tool';
 const SUMMARY_MAX_BYTES = 100;
 const DETAILS_HINT = ' See describe_tool.';
 
-/** Servers carrying more than one entry the model must see directly get a larger share. */
 const SHARE_WEIGHT: Record<string, number> = { cindy: 3, cindy_orca: 3.5, cindy_helper: 2, orca_worker_bridge: 1.5 };
 
-/** Tools kept directly declared first, in order, with an optional fixed summary. */
 const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
   cindy: [
     ['ghost_info', 'Inspect a Cindy plugin and its tools.'],
@@ -61,8 +42,8 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
   orca_worker_bridge: [['send_to_lead', 'Report to the Lead.'], ['read_lead'], ['lead_status']],
   cindy_helper: [
     ['list_tools', 'Find Cindy controls and capabilities; returns the next call.'],
-    ['call_tool', 'Call a tool that list_tools returned.'],
     ['ask_user_question_async'],
+    ['call_tool', 'Call a tool that list_tools returned.'],
     ['request_input_handoff'],
   ],
   cindy_feishu_bot: [['list_tools'], ['call_tool'], ['send_text'], ['send_markdown']],
@@ -71,12 +52,10 @@ const GATEWAY_NAME = /(^|_)(list_tools|call_tool)$/;
 
 type Definition = Pick<Tool, 'name' | 'description' | 'inputSchema'>;
 
-/** Size of a tool as agy counts it: the JSON file it writes for the tool. */
 function declarationBytes(tool: Tool): number {
   return Buffer.byteLength(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.inputSchema }));
 }
 
-/** First sentence, cut to SUMMARY_MAX_BYTES (CJK text costs three bytes per character). */
 function summarize(description: string | undefined): string {
   const first = (description ?? '').trim().split(/\n|(?<=[。！？])|(?<=[.!?])\s/u)[0]?.trim() ?? '';
   if (Buffer.byteLength(first) <= SUMMARY_MAX_BYTES) return first;
@@ -120,11 +99,9 @@ const runDeclaration: Tool = {
 
 export interface CatalogProjection {
   tools: Tool[];
-  /** Tools not declared directly; reachable through run_tool. */
   hidden: string[];
 }
 
-/** Project one server's tools/list for agy into at most `budgetBytes` of declarations. */
 export function projectAntigravityCatalog(serverName: string, tools: Tool[], budgetBytes: number): CatalogProjection {
   const own = tools.filter(tool => tool.name !== DESCRIBE_TOOL && tool.name !== RUN_TOOL);
   if (own.reduce((sum, tool) => sum + declarationBytes(tool), 0) <= budgetBytes) return { tools: own, hidden: [] };
@@ -133,7 +110,6 @@ export function projectAntigravityCatalog(serverName: string, tools: Tool[], bud
   const summaries = new Map(preferred.map(([name, summary]) => [name, summary]));
   const sum = (list: Tool[]) => list.reduce((total, tool) => total + declarationBytes(tool), 0);
 
-  // A gateway server's own list_tools already explains its tools, so it needs no describe_tool.
   if (own.every(tool => GATEWAY_NAME.test(tool.name))) {
     const gateways = own.map(tool => compact(tool, summaries.get(tool.name), ''));
     if (sum(gateways) <= budgetBytes) return { tools: gateways, hidden: [] };
@@ -143,7 +119,6 @@ export function projectAntigravityCatalog(serverName: string, tools: Tool[], bud
     return { tools: [...compacted, describeDeclaration], hidden: [] };
   }
 
-  // Over budget: only the preferred entries and the gateway tools may stay declared, in that order.
   const rank = (name: string) => {
     const index = preferred.findIndex(([preferredName]) => preferredName === name);
     return index >= 0 ? index : GATEWAY_NAME.test(name) ? preferred.length : Number.POSITIVE_INFINITY;
@@ -164,7 +139,6 @@ export function projectAntigravityCatalog(serverName: string, tools: Tool[], bud
   };
 }
 
-/** This server's share of the total, weighted across every server the bridge offers. */
 export function antigravityServerBudget(serverName: string, serverNames: readonly string[]): number {
   const weight = (name: string) => SHARE_WEIGHT[name] ?? 1;
   const total = serverNames.reduce((sum, name) => sum + weight(name), 0) || 1;
@@ -217,7 +191,6 @@ function extractMcpToolResponse(
         const serialized = JSON.stringify(result.structuredContent);
         if (serialized) parts.push(serialized);
       } catch {
-        // ignore unserializable structuredContent
       }
     }
     return {
@@ -235,11 +208,6 @@ function extractMcpToolResponse(
   return null;
 }
 
-/**
- * Observes `tools/call` JSON-RPC requests and emits their final text response synchronously
- * before the HTTP bytes are sent back to the client, so ACP engines that omit `content`/
- * `rawOutput` on `tool_call_update` always find the receipt already recorded.
- */
 class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTransport {
   private readonly inFlightToolCalls = new Map<RequestId, { toolName: string; input: unknown }>();
 
@@ -299,16 +267,10 @@ class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTranspor
   }
 }
 
-/**
- * describe_tool and run_tool exist only in this transport: the McpServer is never touched, so
- * servers that install their own tools/list and tools/call handlers (MCP App and companion
- * connection proxies) keep their discovery and execution unchanged.
- */
 class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport {
   private readonly listing = new AsyncLocalStorage<RequestId>();
   private readonly definitions = new Map<string, Definition>();
   private hidden = new Set<string>();
-  /** Whether the latest listing declared describe_tool / run_tool. */
   private helpers = false;
 
   constructor(
@@ -324,7 +286,6 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
     return textResult(`No tool named ${String(name)} on this server. Call describe_tool without name to list them.`, true);
   }
 
-  /** The reply to a describe_tool call, or to a run_tool call that cannot be forwarded. */
   private localResult(name: unknown, args: Record<string, unknown>) {
     if (name === DESCRIBE_TOOL) {
       if (args.name === undefined) {
@@ -341,8 +302,6 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
     return undefined;
   }
 
-  // SDK handlers may run concurrently, including requests in the same JSON-RPC batch.
-  // Bind the projection to the individual tools/list handler, never to tools/call output.
   override set onmessage(handler: Transport['onmessage']) {
     super.onmessage = handler && ((message, extra) => {
       if (!isJSONRPCRequest(message)) return handler(message, extra);
@@ -357,7 +316,6 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
         void this.send({ jsonrpc: '2.0', id: message.id, result: local }).catch(error => this.onerror?.(error as Error));
         return;
       }
-      // run_tool → the tools/call it stands for; the server validates and authorizes it as usual.
       const forwarded = args.arguments && typeof args.arguments === 'object' ? args.arguments : {};
       return handler({ ...message, params: { ...params, name: args.name, arguments: forwarded } }, extra);
     });
@@ -370,7 +328,6 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
       const original = message.result.tools as Tool[];
       this.definitions.clear();
       for (const { name, description, inputSchema } of original) this.definitions.set(name, { name, description, inputSchema });
-      // A server with its own describe_tool or run_tool keeps its catalog; never shadow its tools.
       const projection = original.some(tool => tool.name === DESCRIBE_TOOL || tool.name === RUN_TOOL)
         ? { tools: original, hidden: [] }
         : projectAntigravityCatalog(this.serverName, original, this.budgetBytes);

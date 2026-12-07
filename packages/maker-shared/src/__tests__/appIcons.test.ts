@@ -1,7 +1,3 @@
-// Unit: the icon names exchanged with iOS (setAlternateIconName / alternateIconName).
-// Rule: the built-in icon is `null` on the wire, and a name from an icon removed in a
-// later version must fall back to it rather than leave the setting without a selection.
-// Gap: new module. Minimal failing input: a stored name that is no longer in the list.
 import { expect, it } from "vitest";
 import { APP_ICONS, appIconAlternateName, appIconFromAlternateName, isAppIcon } from "../appIcons";
 

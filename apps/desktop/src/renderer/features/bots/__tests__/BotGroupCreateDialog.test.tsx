@@ -106,7 +106,6 @@ describe('BotGroupCreateDialog', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox'));
     expect(screen.queryByRole('checkbox', { name: /Bot gone/ })).toBeNull();
     expect(checkbox('Bot paused').disabled).toBe(true);
-    // No × close control on a form dialog (DESIGN.md §4).
     expect(screen.queryByRole('button', { name: 'bots.close' })).toBeNull();
   });
 
@@ -158,8 +157,6 @@ describe('BotGroupCreateDialog', () => {
 });
 
 
-// Unit, reviewed desktop creation design: a cloud create with a nonempty owned roster
-// uses the name-only form and an empty member payload. The legacy local minimum is covered above.
 it('creates a cloud group by name without waiting for or showing its owned buddies', async () => {
   mocks.status.mockResolvedValue({ enabled: true });
   mocks.ownedBots.mockResolvedValue({ ok: true, bots: [{ actorId: 'actor-linux', botId: 'linux', name: 'Linux' }] });

@@ -16,13 +16,6 @@ import {
   type LoginHandoffState,
 } from '../loginHandoff';
 
-/**
- * PR4b 移动 handoff 状态表逐条测试(Step 5b WHAT2「状态表冻结并逐条测试」;
- * SC-7 slice pr4b handoff 行)。状态机核 = 纯 reducer 直测;Provider/reporter/
- * 动画接线与 unmount 清理走读源码断言(mobile 为 node-env vitest,无 RN renderer,
- * v6.3 预设降级双门禁,PR Description 声明)。
- */
-
 function apply(actions: LoginHandoffAction[], from?: LoginHandoffState): LoginHandoffState {
   return actions.reduce(reduceLoginHandoff, from ?? INITIAL_LOGIN_HANDOFF_STATE);
 }
@@ -38,12 +31,10 @@ describe('loginHandoff 状态表(冻结逐条)', () => {
     state = reduceLoginHandoff(state, { type: 'endpoint', status: 'error' });
     expect(state.endpoint).toBe('error');
     expect(loginHandoffReadiness(state)).toBe(false);
-    // retry:gate 重跑上报 pending → ready
     state = reduceLoginHandoff(state, { type: 'endpoint', status: 'pending' });
     expect(state.endpoint).toBe('pending');
     state = reduceLoginHandoff(state, { type: 'endpoint', status: 'ready' });
     expect(state.endpoint).toBe('ready');
-    // 其余闸未就绪,readiness 仍不推进
     expect(loginHandoffReadiness(state)).toBe(false);
   });
 
@@ -81,7 +72,6 @@ describe('loginHandoff 状态表(冻结逐条)', () => {
     expect(loginHandoffReadiness(gatesOnly)).toBe(false);
     const withPanel = reduceLoginHandoff(gatesOnly, { type: 'panel-mounted' });
     expect(loginHandoffReadiness(withPanel)).toBe(true);
-    // 播放链:splash → handoff → done
     const playing = reduceLoginHandoff(withPanel, { type: 'handoff-start' });
     expect(playing.phase).toBe('handoff');
     expect(reduceLoginHandoff(playing, { type: 'handoff-done' }).phase).toBe('done');
@@ -106,8 +96,6 @@ describe('loginHandoff 状态表(冻结逐条)', () => {
   });
 
   it('config-missing(login 面板闸门态):panel-mounted 照常上报,readiness 语义不变', () => {
-    // config 面板与登录面板同宿主同挂载链(login.tsx renderConfigIssues),
-    // 状态机不特判——面板挂载即满足 panel 锚
     const state = apply([
       { type: 'endpoint', status: 'ready' },
       { type: 'ota-ready' },
@@ -151,7 +139,6 @@ describe('loginHandoff 时序契约(demo splashHandoff 逐值冻结)', () => {
   });
 
   it('手机横屏回退竖排衔接变体:随竖排规则(mode=phone,同 650ms 位移段)', () => {
-    // 手机横屏落 phone 构图(§3.6 条4),衔接时序与竖排完全一致
     expect(loginHandoffMoveMs('phone')).toBe(LOGIN_HANDOFF_TIMING.brandMoveMs);
     expect(loginHandoffTotalMs('phone')).toBe(1610);
   });
@@ -161,7 +148,6 @@ describe('loginHandoff 时序契约(demo splashHandoff 逐值冻结)', () => {
     expect(loginHandoffPanelDelayMs('pad-landscape')).toBe(300);
     expect(loginHandoffSloganDelayMs('pad-landscape')).toBe(400);
     expect(loginHandoffTotalMs('pad-landscape')).toBe(300 + 0 + 100 + 500 + 60);
-    // iPad 竖屏仍有位移段
     expect(loginHandoffMoveMs('pad-portrait')).toBe(650);
   });
 });
@@ -181,11 +167,8 @@ describe('loginHandoff 接线(Provider/reporter 拓扑 + 清理,读源码断言)
     expect(layoutSource).toContain("dispatch({ type: 'auth-init', authenticated: auth.isAuthenticated })");
     expect(loginSource).toContain("handoffDispatch?.({ type: 'panel-mounted' })");
     expect(stageSource).toContain("handoff?.dispatch({ type: 'assets-ready' })");
-    // endpoint→OTA→auth 既有挂载顺序不变:OTA 上报在 RootAfterEndpoints、auth 桥在 AuthProvider 内
     const otaIndex = layoutSource.indexOf('useStartupOtaGate(');
     const authBridgeIndex = layoutSource.indexOf('<AuthHandoffBridge />');
-    // 两处都必须真实存在(indexOf >= 0),否则顺序比较会因 -1 而空转;
-    // 再断言 OTA 调用先于 auth 桥挂载(与上文注释的既有顺序一致)。
     expect(otaIndex).toBeGreaterThanOrEqual(0);
     expect(authBridgeIndex).toBeGreaterThanOrEqual(0);
     expect(otaIndex).toBeLessThan(authBridgeIndex);
@@ -204,7 +187,6 @@ describe('loginHandoff 接线(Provider/reporter 拓扑 + 清理,读源码断言)
     expect(stageSource).toContain("phase !== 'done' ? (");
     expect(stageSource).toContain('brandProgress');
     expect(stageSource).toContain('sloganOpacity');
-    // 面板入场在登录页(自下而上 20px + 渐显 420ms)
     expect(loginSource).toContain('usePanelEntrance');
     expect(loginSource).toContain('LOGIN_HANDOFF_TIMING.panelInMs');
     expect(loginSource).toContain('LOGIN_HANDOFF_TIMING.panelInOffsetPx');
@@ -212,8 +194,6 @@ describe('loginHandoff 接线(Provider/reporter 拓扑 + 清理,读源码断言)
 
   it('gate 屏内容层退化:endpoint error 层可交互 retry(错误层文案 key 化不变)', () => {
     expect(layoutSource).toContain('<MobileLoginHandoffStage staticBrand>');
-    // 内容层的动作 prop 已从 retry 专用改为通用 action(端点重试 / 强更去更新共用同一层),
-    // 端点错误屏的接线与文案 key 化契约不变。
     expect(layoutSource).toContain('? endpointGate.resetToDev');
     expect(layoutSource).toContain(': endpointGate.retry');
     expect(layoutSource).toContain("loginText('endpointGateTitle')");
@@ -226,8 +206,6 @@ describe('loginHandoff 接线(Provider/reporter 拓扑 + 清理,读源码断言)
   });
 });
 
-// guard: credentials-and-local-storage and engineering-conventions section 3.2.
-// Captcha must gate every auth request; scenario credentials must remain excluded from production.
 describe("loginScenarioHarness authentication call-site boundary", () => {
 const authContextSource = readFileSync(
   resolve(process.cwd(), 'src/auth/AuthContext.tsx'),
@@ -261,8 +239,6 @@ describe('AuthContext 注入点(静态源码断言)', () => {
 });
 });
 
-// guard: credentials-and-local-storage and engineering-conventions section 3.2.
-// Captcha must gate every auth request; scenario credentials must remain excluded from production.
 describe("loginCaptcha authentication call-site boundary", () => {
 describe('AuthContext captcha 闸接线(静态源码断言)', () => {
   const authContextSource = readFileSync(

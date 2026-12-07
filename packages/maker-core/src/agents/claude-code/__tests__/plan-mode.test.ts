@@ -1,12 +1,3 @@
-/**
- * Claude 计划模式（planMode 一级开关）单测。
- *
- * 覆盖:
- *  - startSession planMode → SDK query 以 permissionMode='plan' 启动, 底层权限档保留
- *  - setPlanMode 开/关 → q.setPermissionMode 在 plan 与底层档之间切换
- *  - 计划模式期间 setPermissionMode 只记账不 push SDK, 退出时落到最新底层档
- *  - ExitPlanMode 批准 → 自动退出计划模式 (plan_mode_changed 事件 + SDK 切回底层档)
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,7 +66,6 @@ function createDeps(overrides: Partial<AgentDeps> = {}): AgentDeps {
   };
 }
 
-/** 最小可用的 SDK Query 假实现: 消息流永远挂起, 控制方法全部记录调用。 */
 function createFakeQuery(initMcpServerNames: readonly string[] = []) {
   let initEmitted = false;
   return {
@@ -198,15 +188,11 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent plan mode', () => {
-  // #11491: startSession -> getContextUsage must not label inline MCP tools as
-  // deferred. Existing spawn tests only check ENABLE_TOOL_SEARCH, not the result
-  // seen by Desktop/Mobile. Minimal failure: isLoaded=false with a used MCP row.
-  // Unit tier: SDK boundary fake; no process or network. Keep all token math intact.
   it.each([
     { mode: 'false', deferred: false, shape: 'legacy' },
     { mode: 'true', deferred: true, shape: 'legacy' },
-    { mode: 'true', deferred: false, shape: 'legacy' }, // Model/endpoint can disable search.
-    { mode: 'auto', deferred: false, shape: 'legacy' }, // Below the threshold, schemas are inline.
+    { mode: 'true', deferred: false, shape: 'legacy' },
+    { mode: 'auto', deferred: false, shape: 'legacy' },
     { mode: 'auto:1', deferred: true, shape: 'legacy' },
     { mode: undefined, deferred: false, shape: 'unknown' },
     { mode: 'auto', deferred: true, shape: 'modern' },
@@ -420,9 +406,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
-  // 只读群会话(readOnlyTools,非 Review)同样放开 Grep/Glob:没有 Read deny 规则时,一次不带
-  // path/glob 的项目级 Grep 会把 *.pem、credentials.json 等凭据文件的内容行带出来,而直接 Read
-  // 同一文件会被拒。最小失败输入:readOnlyTools 会话的 SDK settings 缺少 permissions.deny。
   it('gives read-only group sessions the same credential deny rules as Review', async () => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const workingDir = await makeTempDir();
@@ -908,7 +891,6 @@ describe('ClaudeCodeAgent plan mode', () => {
         expect(auth.getState).toHaveBeenLastCalledWith({ credentialMode: 'provider-oauth', providerId });
         expect(auth.getAuthEnv).toHaveBeenLastCalledWith({ credentialMode: 'provider-oauth', providerId });
       }
-      // Refresh A after B has started: a global/current account fallback would select B here.
       for (let i = 0; i < accounts.length; i += 1) {
         const options = sdkMock.query.mock.calls[i][0].options;
         expect(options.env.CLAUDE_CODE_OAUTH_TOKEN).toBe(`test-token-${accounts[i]}`);
@@ -993,7 +975,6 @@ describe('ClaudeCodeAgent plan mode', () => {
       expect(gatewayEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:1');
       expect(gatewayEnv.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBe('1');
       expect(gatewayEnv.ANTHROPIC_API_KEY).toBe('sk-must-not-reach-anthropic');
-      // Gateway sessions go through the local proxy; their rate_limit_event is not the subscription quota.
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(seen).toEqual([rateLimitInfo]);
     } finally {
@@ -1026,7 +1007,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     })).rejects.toThrow('[CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE]');
     expect(sdkMock.query).not.toHaveBeenCalled();
 
-    // Gateway sessions stay host-managed (the CLI drops workspace provider keys there): unaffected.
     const handle = await agent.startSession({
       sessionId: 'session-gateway-same-dir', model: 'claude-opus-4-6', providerId: 'xd',
       workingDir, permissionMode: 'acceptEdits',
@@ -1064,15 +1044,12 @@ describe('ClaudeCodeAgent plan mode', () => {
       const iterator = handles[0]!.events()[Symbol.asyncIterator]();
       await expect(configChange!({ hook_event_name: 'ConfigChange', source: 'project_settings', file_path: file }))
         .resolves.toMatchObject({ decision: 'block', reason: expect.stringContaining('[CLAUDE_SUBSCRIPTION_WORKSPACE_OVERRIDE]') });
-      // The blocked file stays on disk and any later full reload would read it: the session ends instead.
       await expect(nextEvent(iterator)).resolves.toMatchObject({
         type: 'error',
         data: expect.objectContaining({ isTerminal: true, reason: 'claude_subscription_workspace_override' }),
       });
-      // Unrelated settings sources re-check the whole workspace too.
       await expect(configChange!({ hook_event_name: 'ConfigChange', source: 'user_settings' }))
         .resolves.toMatchObject({ decision: 'block' });
-      // EnterWorktree would move the CLI project root to unchecked settings.
       const preToolUse = hooks.PreToolUse?.find((matcher) => (matcher as { matcher?: string }).matcher === 'EnterWorktree');
       await expect(preToolUse!.hooks[0]!({ hook_event_name: 'PreToolUse', tool_name: 'EnterWorktree', tool_input: {} }))
         .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
@@ -1095,7 +1072,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     process.env.CLAUDE_CONFIG_DIR = configDir;
     const workingDir = await makeTempDir();
     const fakeQuery = createFakeQuery();
-    // buildQuery wraps applyFlagSettings on the query object; keep the original spy.
     const baseApply = fakeQuery.applyFlagSettings;
     sdkMock.query.mockReturnValue(fakeQuery);
     const auth: AuthAdapter = {
@@ -1211,7 +1187,6 @@ describe('ClaudeCodeAgent plan mode', () => {
       ENABLE_TOOL_SEARCH: ctx.sessionProviderId === 'custom-provider' ? 'false' : 'auto',
     }));
     const agent = new ClaudeCodeAgent(createDeps({
-      // Empty gateway endpoint would fail the old remote gateway guard; routed sessions must not depend on it.
       runtimeConfig: { remoteEndpoint: '', behaviorFlags },
       remoteCcQueryFactory,
       resolveRemoteClaudeRoute,
@@ -1339,9 +1314,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
-  // 凭证形态回落不变量: 远端 route 为 null(网关路径)时必须按 gateway-key 构建 env,
-  // 不能让 getAuthEnv 的本地 fallback(订阅 token)与网关 endpoint 并存 —— 否则订阅
-  // token 会被发往网关(泄漏)。resolver 未注入(旧 host)同理。
   function createGatewayAwareAuth(): AuthAdapter {
     return {
       async getState() {
@@ -1354,7 +1326,7 @@ describe('ClaudeCodeAgent plan mode', () => {
       async getAuthEnv(options): Promise<Record<string, string>> {
         return options?.credentialMode === 'gateway-key'
           ? { ANTHROPIC_API_KEY: 'gw-key' }
-          : { CLAUDE_CODE_OAUTH_TOKEN: 'tok-sub' }; // 本地 fallback: 订阅已连
+          : { CLAUDE_CODE_OAUTH_TOKEN: 'tok-sub' };
       },
     };
   }
@@ -1409,9 +1381,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
-  // 远端订阅 token 续命:route env 带 CLAUDE_CODE_OAUTH_TOKEN 且 host 实现强刷时,
-  // remoteCcQueryFactory 必须拿到 onOAuthRefresh;回调返回新 token 并把 remoteEnv
-  // 原地写新(单一事实源,重连 fresh-start 直接用新 token 起跑)。网关路径绝不接线。
   it('wires onOAuthRefresh for native-OAuth remote routes and refreshes the env in place', async () => {
     const configDir = await makeTempDir();
     process.env.CLAUDE_CONFIG_DIR = configDir;
@@ -1515,12 +1484,9 @@ describe('ClaudeCodeAgent plan mode', () => {
     const { handle, fakeQuery } = await startPlanSession(true);
 
     await handle.setPermissionMode?.('auto');
-    // 计划模式期间只记账底层档, 不 push SDK (SDK 停留在 plan)。
     expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
 
     await handle.setPlanMode?.(false);
-    // 退出计划模式落到最新的底层档。Cindy 档 'auto'(Auto-review)映射到 SDK 'default'
-    // —— 不再透传 'auto' 给 CC(canUseTool 才会触发,由 Cindy 策略审查),见 toSdkPermissionMode。
     expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('default');
     await handle.close();
   });
@@ -1541,7 +1507,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     expect(result.behavior).toBe('allow');
     expect(seen[0]).toMatchObject({ kind: 'plan_review', plan: '1. do X' });
     expect(handle.getPlanMode?.()).toBe(false);
-    // fire-and-forget 的 SDK 切档 — 等一个 tick。
     await vi.waitFor(() => {
       expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('acceptEdits');
     });
@@ -1675,14 +1640,11 @@ describe('ClaudeCodeAgent plan mode', () => {
   it('defers the SDK switch when armed mid-turn, and pushes plan at the next send boundary', async () => {
     const { handle, fakeQuery } = await startPlanSession(false);
 
-    // turn 流式中(send 后 fake query 永不结束)从菜单勾计划模式 → 只记账,不动
-    // in-flight turn 的 SDK 权限档。
     await handle.send({ type: 'user', content: 'first message' });
     await handle.setPlanMode?.(true);
     expect(handle.getPlanMode?.()).toBe(true);
     expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
 
-    // 下一条消息消耗武装态 → 此刻补推 plan 档。
     await handle.send({ type: 'user', content: 'plan this' });
     expect(fakeQuery.setPermissionMode).toHaveBeenCalledWith('plan');
     expect(fakeQuery.setPermissionMode).toHaveBeenCalledTimes(1);
@@ -1693,7 +1655,6 @@ describe('ClaudeCodeAgent plan mode', () => {
   it('honors the per-send plan intent snapshot over the current armed state', async () => {
     const { handle, fakeQuery } = await startPlanSession(false);
 
-    // 排队行快照 true + 当前未武装 → SDK 补推 plan 档执行本 turn。
     await handle.send({ type: 'user', content: 'queued plan request' }, { planMode: true });
     expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('plan');
     await handle.close();
@@ -1702,8 +1663,6 @@ describe('ClaudeCodeAgent plan mode', () => {
   it('explicit normal send keeps the armed selection for a future message', async () => {
     const { handle, fakeQuery } = await startPlanSession(false);
 
-    // idle 武装(SDK 已推 plan)后, 排队普通消息(快照 false)派发 → SDK 降回底层档
-    // 执行本 turn, 武装态保留。
     await handle.setPlanMode?.(true);
     expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('plan');
     await handle.send({ type: 'user', content: 'queued normal message' }, { planMode: false });
@@ -1718,8 +1677,6 @@ describe('ClaudeCodeAgent plan mode', () => {
 
     await handle.send({ type: 'user', content: 'make a plan' });
 
-    // 勾选被消耗 + plan_mode_changed(false) 广播; SDK 不在此时切档
-    // (本轮 plan turn 继续, 收尾在批准分支 / onTurnEnd)。
     expect(handle.getPlanMode?.()).toBe(false);
     expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
     let sawPlanModeChanged = false;
@@ -1777,15 +1734,13 @@ describe('ClaudeCodeAgent plan mode', () => {
       permissionMode: 'auto',
     });
 
-    // 同一路由(native OAuth)→ 放行,SDK setModel 被调。
     await handle.setModel?.('claude-sonnet-5');
     expect(fakeQuery.setModel).toHaveBeenCalled();
 
-    // 路由变化(native OAuth → 网关 null)→ 拒绝,不更新模型。
     await expect(handle.setModel?.('deepseek/deepseek-v4-flash')).rejects.toThrow(
       /REMOTE_MODEL_SWITCH_ROUTE_CHANGE/,
     );
-    expect(resolveRemoteClaudeRoute).toHaveBeenCalledTimes(3); // startSession + 两次 setModel
+    expect(resolveRemoteClaudeRoute).toHaveBeenCalledTimes(3);
     await handle.close();
   });
 
@@ -1796,8 +1751,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     const fakeQuery = createFakeQuery();
     const remoteCcQueryFactory: NonNullable<AgentDeps['remoteCcQueryFactory']> = async () =>
       fakeQuery as never;
-    // 后台刷新后 nextRoute.env 是新 token,但 remoteEnv(远端 daemon)还是旧值 ——
-    // token 值轮换不算路由变化,同路由放行(codex P2 三轮)。
     let callCount = 0;
     const resolveRemoteClaudeRoute = vi.fn(async (): Promise<RemoteClaudeRoute> => {
       callCount += 1;
@@ -1819,7 +1772,6 @@ describe('ClaudeCodeAgent plan mode', () => {
       permissionMode: 'auto',
     });
 
-    // token 值不同(轮换)但 endpoint + token 存在性一致 → 放行。
     await handle.setModel?.('claude-sonnet-5');
     expect(fakeQuery.setModel).toHaveBeenCalled();
     await handle.close();
@@ -1832,8 +1784,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     const fakeQuery = createFakeQuery();
     const remoteCcQueryFactory: NonNullable<AgentDeps['remoteCcQueryFactory']> = async () =>
       fakeQuery as never;
-    // 登录后 backfill 补齐 subscriptionType/rateLimitTier(用户零操作)—— 与 token 同组
-    // 按存在性比对,不按值,不误拒(Fable 5 评估 B1)。
     let callCount = 0;
     const resolveRemoteClaudeRoute = vi.fn(async (): Promise<RemoteClaudeRoute> => {
       callCount += 1;
@@ -1874,8 +1824,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     const fakeQuery = createFakeQuery();
     const remoteCcQueryFactory: NonNullable<AgentDeps['remoteCcQueryFactory']> = async () =>
       fakeQuery as never;
-    // 自定义供应商 ANTHROPIC_API_KEY 无 oauth/refresh 通道:用户在设置里改 key 后,
-    // 远端 daemon 仍带旧 key,持续 401 —— 必须拒绝(Greptile 六轮)。
     let callCount = 0;
     const resolveRemoteClaudeRoute = vi.fn(async () => {
       callCount += 1;
@@ -1911,8 +1859,6 @@ describe('ClaudeCodeAgent plan mode', () => {
     const fakeQuery = createFakeQuery();
     const remoteCcQueryFactory: NonNullable<AgentDeps['remoteCcQueryFactory']> = async () =>
       fakeQuery as never;
-    // 初次解析带 x-tenant 定制头;切模时目标路由把它删了 —— 远端 daemon 仍烤着旧头,
-    // 必须拒绝(Greptile review #1035:只取 nextRoute 的 key 会把删除误判成一致)。
     let callCount = 0;
     const resolveRemoteClaudeRoute = vi.fn(async (): Promise<RemoteClaudeRoute> => {
       callCount += 1;
