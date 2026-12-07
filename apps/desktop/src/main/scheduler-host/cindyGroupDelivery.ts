@@ -87,7 +87,6 @@ function confirmationToken(fingerprint: string): string {
     .digest('hex');
 }
 
-/** Persistent group and thread lanes are delivery targets. Plan, talk and digest lanes are not. */
 export function parseBotGroupRouteKey(routeKey: string | null | undefined): { groupId: string; threadRootId: string | null } | null {
   if (!routeKey) return null;
   const thread = parseBotGroupThreadRouteKey(routeKey);
@@ -96,11 +95,6 @@ export function parseBotGroupRouteKey(routeKey: string | null | undefined): { gr
   return match && UUID_RE.test(match[1]!) ? { groupId: match[1]!, threadRootId: null } : null;
 }
 
-/**
- * Resolves the Cindy group route for a schedule:
- * 1) Explicit `schedule.groupDelivery` (works for companion DMs, ordinary tasks, and bound sessions).
- * 2) Implicit bound group session (`targetSessionId` mapped to a group `@Cindy` task or companion group lane).
- */
 export async function resolveScheduledCindyGroupRoute(
   schedule: Schedule,
   getService: GroupServiceGetter,
@@ -126,8 +120,6 @@ export async function resolveScheduledCindyGroupRoute(
       throw new Error('GROUP_ACCOUNT_CHANGED');
     }
   };
-  // Do not interpret an unopened actor-scoped binding store as an unbound task.
-  // An unavailable Chat Server must not prevent the local companion fallback.
   const assistantBinding = await getService()?.resolveScheduledAssistantBinding(targetId).catch(() => undefined);
   assertCurrent();
   if (assistantBinding) {
@@ -251,10 +243,6 @@ export async function confirmCindyGroupDelivery(
   await writeGroupScheduleGrant(schedule.id, fingerprint, account.check, canonicalRoute, { assertWritable });
 }
 
-/**
- * Invoked only around an explicit local desktop UI mutation or a verified owner-authored MCP turn.
- * Engine bookkeeping and untrusted group/guest turns never grant group delivery.
- */
 export async function authorizeSavedCindyGroupSchedule(
   schedule: Schedule,
   actor: CindyGroupPlanActor,
@@ -306,11 +294,6 @@ export interface CindyGroupOwnerCaptureDeps {
   isCurrent?: () => boolean;
 }
 
-/**
- * Captures verified owner authority before an explicit MCP `schedule_create` / `schedule_update`.
- * Only owner-authored turns (live owner group turn or owner-authored local/DM turn) may auto-grant
- * Cindy group delivery; untrusted group members, shared guests, and unattended scheduler runs cannot.
- */
 export function captureCindyGroupPlanOwner(
   context: { sessionId?: string; sessionInstanceId?: string },
   deps: CindyGroupOwnerCaptureDeps,
@@ -321,7 +304,6 @@ export function captureCindyGroupPlanOwner(
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot || isAppSessionBoundaryPending()) return undefined;
 
-  // Case 1: live owner-mode group turn (@Cindy or companion group lane where owner spoke directly).
   const liveGroupSource = deps.readLiveGroupSource?.(sessionId);
   if (liveGroupSource) {
     const actor: CindyGroupPlanActor = {
@@ -336,7 +318,6 @@ export function captureCindyGroupPlanOwner(
     return (plan: Schedule) => authorizeSavedCindyGroupSchedule(plan, actor, deps.getService);
   }
 
-  // Case 2: owner-authored local / companion DM turn.
   const initialInput = deps.getInputState?.(sessionId);
   if (!initialInput?.ownerInput) return undefined;
   const initialBoundary = initialInput.boundary;

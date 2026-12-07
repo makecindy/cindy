@@ -1,12 +1,5 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
-/**
- * Git context and Worktree state reads.
- *
- * The window reads Git and worktree state through the Host. Recorded worktree recovery
- * is the only write in this family; it uses the same local audience and an explicit write contract.
- */
-
 const text = { type: 'string' } as const;
 const number = { type: 'number' } as const;
 const boolean = { type: 'boolean' } as const;

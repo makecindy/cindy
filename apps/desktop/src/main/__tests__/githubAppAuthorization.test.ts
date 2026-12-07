@@ -1,4 +1,3 @@
-// tier: unit. OAuth rotation/account boundaries; production store entry with encrypted IO ports.
 import { describe, expect, it, vi } from 'vitest';
 import { createGithubAppAuthorization, type GithubRefreshCredential, type GithubUserGrant } from '../git-context/githubAppAuthorization';
 

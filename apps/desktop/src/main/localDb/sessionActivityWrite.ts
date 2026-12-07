@@ -1,9 +1,3 @@
-/**
- * The task list's activity write, shared by the desktop (localDb/ipc/sessions.ts touchSessionActivityInDb)
- * and the Node Host. Moved verbatim from touchSessionActivityInDb: it only ever moves the task's
- * last_activity_at and updated_at forward to `atMs`, and with `skipActiveGoal` leaves a task with an active
- * goal alone. The caller keeps the ended-write suppression, the owner scope, the broadcast and the error log.
- */
 import { and, eq, sql } from 'drizzle-orm';
 
 import type { DbClient } from './client/DbClient';

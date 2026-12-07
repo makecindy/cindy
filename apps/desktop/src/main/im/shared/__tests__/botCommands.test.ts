@@ -20,18 +20,6 @@ import {
   tokenizeBotCommand,
 } from '../botCommands';
 
-/**
- * 服务端 `telegram-hook-server/src/telegram/i18n.ts` 的 `TELEGRAM_COMMANDS` 全集,
- * 抄写于本 PR 提交时。
- *
- * 它挡的是**同仓内**的漂移: 有人改了注册表却没同步这份清单, 断言先红, 于是
- * 「客户端镜像与服务端对齐」这件事至少有一个显式的落点。
- *
- * 它**挡不住服务端单方面加减命令** —— 那边一改, 这边两份都不动, 测试照样绿。
- * 真要防住跨仓漂移得有一份可消费的共享契约(把 `TELEGRAM_COMMANDS` 放进
- * 两仓本地协议 package，两侧分别生成），或者在服务端加反向校验；两条路都要跨仓
- * 改动与一次协议版本推进, 另立 PR。这里不宣称自己做到了那件事。
- */
 const OFFICIAL_SERVER_COMMANDS = [
   'project',
   'ctr',
@@ -90,8 +78,6 @@ describe('bot command registry', () => {
       ['exctr', false, ['exitctr']],
     ]);
 
-    // 菜单是用户唯一能看见的产物 —— 硬写期望值(而不是从表里再算一遍), 这样
-    // 表结构怎么重构都拦得住渲染结果的漂移。
     expect(buildPersonalBotCommandMenu((key) => `translated:${key}`)).toEqual([
       { command: 'start', description: 'translated:settings.telegramBot.commandMenu.start' },
       { command: 'new', description: 'translated:settings.telegramBot.commandMenu.new' },
@@ -130,8 +116,6 @@ describe('bot command registry', () => {
   });
 
   it('官方的 /workspace 拼写在个人 bot 上归一到 /project', () => {
-    // 用户从官方 bot 沿用这个拼写过来不该撞「未知命令」—— parityNote 声称个人侧
-    // 用别名接住它, 这条钉住那句话是真的。
     expect(parsePersonalBotCommand('/workspace')).toMatchObject({
       definition: { command: 'project' },
       invocation: '/workspace',
@@ -139,8 +123,6 @@ describe('bot command registry', () => {
   });
 
   it('分词唯一入口: 未登记命令也返回同一份分词结果', () => {
-    // dispatcher 曾经自己 split 一遍、注册表内部再 split 一遍; 未登记命令走的是
-    // dispatcher 那份。合成单一入口后, 两条路径的 invocation/args 必须同源。
     expect(tokenizeBotCommand('/unknown  a   b')).toEqual({
       definition: null,
       invocation: '/unknown',
@@ -153,7 +135,6 @@ describe('bot command registry', () => {
   });
 
   it('单侧独有的命令必须写明为什么另一侧没有', () => {
-    // 这条是本表存在的理由: 两个 bot 的差异可以有, 但不能没人说得清。
     const undocumented = (BOT_COMMANDS as readonly BotCommandDefinition[])
       .filter(
         (definition) =>
@@ -164,7 +145,6 @@ describe('bot command registry', () => {
   });
 
   it('每条命令都有菜单文案 key(个人菜单与官方菜单都由 desktop 渲染)', () => {
-    // buildPersonalBotCommandMenu / buildOfficialBotCommandMenus 用了非空断言, 由这条守住。
     const missing = (BOT_COMMANDS as readonly BotCommandDefinition[])
       .filter((definition) => !definition.telegramMenuDescriptionKey)
       .map((definition) => definition.command);
@@ -214,13 +194,10 @@ describe('bot command registry', () => {
     const model = PERSONAL_BOT_COMMANDS.find((d) => d.command === 'model')!;
     const help = PERSONAL_BOT_COMMANDS.find((d) => d.command === 'help')!;
 
-    // 等价于 dispatcher 里被删掉的 `channel === 'wecom' && cmd === '/permission'`。
     expect(isBotCommandAvailableOnChannel(permission, 'wecom', false)).toBe(true);
     expect(isBotCommandAvailableOnChannel(permission, 'wechat', false)).toBe(false);
     expect(isBotCommandAvailableOnChannel(model, 'wecom', false)).toBe(false);
-    // 不需要富卡的命令在任何渠道都放行。
     expect(isBotCommandAvailableOnChannel(help, 'wechat', false)).toBe(true);
-    // 渠道支持富卡时一律放行。
     expect(isBotCommandAvailableOnChannel(model, 'telegram', true)).toBe(true);
   });
 });

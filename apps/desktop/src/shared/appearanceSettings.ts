@@ -4,13 +4,6 @@ import { normalizePluginAppearanceSettings, type PluginAppearanceSettingsFields 
 import type { AppearanceFontResource } from './pluginAppearance';
 import type { DownloadProgress } from './downloadProgress';
 
-/**
- * Desktop appearance preferences shared by main, preload and renderer.
- *
- * The persisted file contains only user overrides; callers normally consume
- * the effective snapshot returned by main.
- */
-
 export interface AppearanceOverrides extends PluginAppearanceSettingsFields {
   density?: number;
   motion?: number;
@@ -24,17 +17,13 @@ export interface AppearanceOverrides extends PluginAppearanceSettingsFields {
   windowZoom?: number;
   wallpaperId?: WallpaperId;
   wallpaperOverlay?: number;
-  /** null removes the explicit visibility override. */
   wallpaperVisibility?: number | null;
-  /** Explicit desktop transparency; absent/null means opaque, never inherit artwork. */
   desktopVisibility?: number | null;
-  /** Blur radius in CSS pixels; null removes the override (default: off). */
   wallpaperBlur?: number | null;
   wallpaperMotion?: WallpaperMotion;
   appIcon?: AppIcon;
 }
 
-/** macOS Dock icon choices; the list and artwork are shared with Mobile. */
 export { APP_ICONS, isAppIcon, type AppIcon };
 
 export type WallpaperMotion = 'static' | 'dynamic';
@@ -42,21 +31,16 @@ export type WallpaperMotion = 'static' | 'dynamic';
 export const WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL =
   'appearance-settings:wallpaper-download-progress';
 
-/** Local Desktop transfer telemetry; never persisted or sent through device-link. */
 export interface WallpaperDownloadProgress {
   wallpaperId: WallpaperId;
   kind: 'image' | 'video';
-  /** Raw bytes of the current attempt; the tile bar draws this. */
   loaded: number;
   total: number;
-  /** Standard phase (retrying and why, completed) for assistive text. */
   download?: DownloadProgress;
 }
 
 export interface AppearanceSettings extends PluginAppearanceSettingsFields {
-  /** Read-only projection from the Host override owner, never a writable field. */
   customizedKeys?: readonly string[];
-  /** Present during playlist playback; empty when no single custom file was saved. */
   singleWallpaperUrlDuringPlaylist?: string;
   density: number;
   motion: number;
@@ -70,19 +54,15 @@ export interface AppearanceSettings extends PluginAppearanceSettingsFields {
   windowZoom: number;
   wallpaperId: WallpaperId;
   wallpaperOverlay: number;
-  /** Absent for legacy/default preferences; derive visibility from the theme's old veil. */
   wallpaperVisibility?: number | null;
-  /** Explicit desktop transparency; absent/null means opaque, never inherit artwork. */
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion: WallpaperMotion;
   appIcon: AppIcon;
-  /** Read-only, host-owned media reference; never accepted by set-patch. */
   customWallpaperUrl?: string;
   customWallpaperFallbackUrl?: string;
 }
 
-/** Keep the terminal's existing platform fallbacks independent of code fonts. */
 export const DEFAULT_TERMINAL_FONT_FAMILY =
   '"SF Mono", Menlo, Monaco, "Cascadia Code", "Courier New", monospace';
 
@@ -113,7 +93,6 @@ export const APPEARANCE_LIMITS = {
   wallpaperBlur: { min: 0, max: 20, step: 1 },
 } as const;
 
-/** Current picker order; saved selections also accept the hidden compatibility IDs below. */
 export const SELECTABLE_WALLPAPER_IDS = [
   'none',
   'cindy-whisper',
@@ -132,7 +111,6 @@ export const SELECTABLE_WALLPAPER_IDS = [
   'custom',
 ] as const;
 
-/** Removed from the picker; saved selections keep working until the user switches away. */
 export const RETIRED_WALLPAPER_IDS = ['cindy-window', 'cindy-studio', 'cindy-dream'] as const;
 export const WALLPAPER_IDS = [...SELECTABLE_WALLPAPER_IDS, ...RETIRED_WALLPAPER_IDS] as const;
 export type WallpaperId = (typeof WALLPAPER_IDS)[number];
@@ -148,7 +126,6 @@ export function isCustomWallpaperVideo(value: unknown): boolean {
   return normalizeCustomWallpaperUrl(value).endsWith('.mp4');
 }
 
-/** Keep existing 0–60% preferences visually unchanged; extend to a fully opaque veil. */
 export function getWallpaperVeil(overlay: number, isDark: boolean): number {
   const strength = clampAppearanceWallpaperOverlay(overlay);
   const base = isDark ? 65 : 55;
@@ -170,7 +147,6 @@ export function clampAppearanceWallpaperBlur(value: number): number {
   );
 }
 
-/** Old settings retain their exact Light/Dark appearance until explicitly adjusted. */
 export function getWallpaperVisibility(
   settings: Pick<AppearanceSettings, 'wallpaperOverlay' | 'wallpaperVisibility'>,
   isDark: boolean,
@@ -181,7 +157,6 @@ export function getWallpaperVisibility(
     : (100 - getWallpaperVeil(settings.wallpaperOverlay, isDark)) / 100;
 }
 
-/** Reuse the control, but never interpret a legacy artwork preference as desktop opt-in. */
 export function getBackgroundVisibility(
   settings: Pick<AppearanceSettings, 'wallpaperId' | 'wallpaperOverlay' | 'wallpaperVisibility' | 'desktopVisibility'>,
   isDark: boolean,
@@ -210,7 +185,6 @@ export function clampAppearanceWallpaperOverlay(
 
 const MAX_APPEARANCE_FONT_FAMILY_LENGTH = 256;
 
-/** 持久 override 与 Host 工具共用严格边界；旧 UI 的夹取与取整仍由 normalize 负责。 */
 export function isValidAppearanceSetting(key: string, value: unknown): value is string | number | null {
   if (key === 'appIcon') return isAppIcon(value);
   if (key === 'desktopVisibility') {

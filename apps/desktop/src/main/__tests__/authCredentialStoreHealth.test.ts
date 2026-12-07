@@ -7,13 +7,6 @@ import {
   createCredentialStoreHealth,
 } from '../authCredentialStoreHealth';
 
-/**
- * #1687:持久凭证库故障升级状态机。
- *
- * 守护的契约:refresh token 文件仍在但连续读不出时,不能无限 transient(此前
- * 该路径失败 14+ 小时零提示),也不能立即清空登录态(会重新引入「钥匙串抖动
- * 强制登出」的历史问题)。连续 N 次失败才升级、任何一次成功读取立即复位。
- */
 describe('authCredentialStoreHealth', () => {
   it('startup read failure surfaces immediately and a later successful read clears it', () => {
     const health = createCredentialStoreHealth();
@@ -37,9 +30,8 @@ describe('authCredentialStoreHealth', () => {
     const health = createCredentialStoreHealth(3);
     expect(health.noteReadFailure()).toBe(false);
     expect(health.noteReadFailure()).toBe(false);
-    expect(health.noteReadFailure()).toBe(true); // 第 3 次:翻转
+    expect(health.noteReadFailure()).toBe(true);
     expect(health.unavailable).toBe(true);
-    // 继续失败不再返回 true,避免每 60s 重复广播
     expect(health.noteReadFailure()).toBe(false);
     expect(health.unavailable).toBe(true);
   });
@@ -49,7 +41,7 @@ describe('authCredentialStoreHealth', () => {
     for (let i = 0; i < 10; i++) {
       expect(health.noteReadFailure()).toBe(false);
       expect(health.noteReadFailure()).toBe(false);
-      expect(health.noteRecovered()).toBe(false); // 未升级时恢复不返回翻转信号
+      expect(health.noteRecovered()).toBe(false);
       expect(health.unavailable).toBe(false);
     }
   });
@@ -58,9 +50,9 @@ describe('authCredentialStoreHealth', () => {
     const health = createCredentialStoreHealth(2);
     health.noteReadFailure();
     expect(health.noteReadFailure()).toBe(true);
-    expect(health.noteRecovered()).toBe(true); // 恢复:翻转,广播一次
+    expect(health.noteRecovered()).toBe(true);
     expect(health.unavailable).toBe(false);
-    expect(health.noteRecovered()).toBe(false); // 已恢复,不重复广播
+    expect(health.noteRecovered()).toBe(false);
   });
 
   it('恢复后重新计数,再次连续失败可再次升级', () => {
@@ -68,8 +60,8 @@ describe('authCredentialStoreHealth', () => {
     health.noteReadFailure();
     health.noteReadFailure();
     health.noteRecovered();
-    expect(health.noteReadFailure()).toBe(false); // 计数已清零
-    expect(health.noteReadFailure()).toBe(true); // 再次连续跨过阈值
+    expect(health.noteReadFailure()).toBe(false);
+    expect(health.noteReadFailure()).toBe(true);
   });
 
   it('reset 无条件复位且不返回信号(登出整体清态用)', () => {
@@ -78,8 +70,7 @@ describe('authCredentialStoreHealth', () => {
     expect(health.unavailable).toBe(true);
     health.reset();
     expect(health.unavailable).toBe(false);
-    // reset 后计数也清零
-    expect(health.noteReadFailure()).toBe(true); // threshold=1,单次即翻转
+    expect(health.noteReadFailure()).toBe(true);
   });
 
   it('默认阈值 × 60s 重试间隔 ≈ 5 分钟持续失败才升级', () => {
@@ -87,10 +78,6 @@ describe('authCredentialStoreHealth', () => {
   });
 });
 
-/**
- * authManager 接线守卫(authManager 依赖 Electron 无法直接 import,沿用
- * authSessionExpiredDetection.test.ts 的源码守卫模式)。
- */
 describe('authManager credential-store escalation wiring', () => {
   const authSource = readFileSync(
     resolve(process.cwd(), 'src/main/authManager.ts'),

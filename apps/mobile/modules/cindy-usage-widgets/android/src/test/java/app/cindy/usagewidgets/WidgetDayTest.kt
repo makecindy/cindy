@@ -22,8 +22,6 @@ class WidgetDayTest {
     assertEquals("claude", widgetDisplayLogo("anthropic", "Claude", "claude"))
   }
 
-  // #13283, unit. Decode a stored Mac snapshot through the Android widget reader.
-  // A zero quote and a missing quote give the same total but need different labels.
   @Test
   fun readsAcpValueAndCoverageFromCurrentAndLegacySnapshots() {
     fun checkDay(

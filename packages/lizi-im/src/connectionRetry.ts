@@ -1,7 +1,6 @@
 export interface ConnectionBackoffOptions {
   baseMs?: number;
   maxMs?: number;
-  /** Downward jitter keeps maxMs a true cap. Use 1 for deterministic polling. */
   jitterMinRatio?: number;
   random?: () => number;
 }
@@ -19,7 +18,6 @@ export function connectionBackoffDelayMs(
   return Math.round(capped * (jitterMinRatio + random() * (1 - jitterMinRatio)));
 }
 
-/** Shared delay policy for timer-driven connections and abortable poll loops. */
 export class ConnectionBackoff {
   private attempt = 0;
 
@@ -34,7 +32,6 @@ export class ConnectionBackoff {
   }
 }
 
-/** One cancellable retry per connection; SDK-owned retries stay in their SDK. */
 export class ConnectionRetry {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly backoff: ConnectionBackoff;
@@ -49,7 +46,6 @@ export class ConnectionRetry {
   ): void {
     if (this.timer) return;
     const backoffDelay = this.backoff.nextDelay(options.minimumDelayMs);
-    // Conflict standby uses an exact interval, independent of jitter.
     const delay = options.fixedDelayMs ?? backoffDelay;
     this.timer = setTimeout(() => {
       this.timer = null;

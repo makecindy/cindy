@@ -41,9 +41,6 @@ function custom(
   );
 }
 
-// PR #6768 unit regression: speechModels must honor the wizard's saved deselection
-// and later Settings switches. Existing route tests only covered the disable gate.
-// Minimal input: two discovered TTS models, one unchecked, on two separate connections.
 it('lists only selected speech models and applies connection-scoped display overrides', () => {
   const models: ProviderRuntimeModelConfig[] = [
     { id: 'eleven_flash_v2_5', name: 'Flash', discoveredMetadata: { mode: 'audio_speech' } },
@@ -60,13 +57,11 @@ it('lists only selected speech models and applies connection-scoped display over
   expect(choices()).toEqual([['a', 'eleven_v3'], ['b', 'eleven_flash_v2_5']]);
   d.disabled = (provider, id) => provider === 'a' && id === 'eleven_v3';
   expect(choices()).toEqual([['b', 'eleven_flash_v2_5']]);
-  // Hiding remains a display preference, not a replacement for route admission.
   expect(resolveSpeechConnection(d, { providerId: 'a', agent: 'codex', modelId: 'eleven_flash_v2_5' }).protocol).toBe('elevenlabs');
   d.visibilityOverride = () => undefined;
   expect(choices()).toEqual([['a', 'eleven_flash_v2_5'], ['b', 'eleven_flash_v2_5']]);
 });
 
-// Protocol authority comes from the real endpoint, not the UI's override.
 it('rejects unsupported speed on an official binding before opening a call', () => {
   const d = deps([
     custom('eleven', 'https://api.elevenlabs.io/v1', [
@@ -93,8 +88,6 @@ it('rejects unsupported speed on an official binding before opening a call', () 
   );
 });
 
-// Unit regression: the real Gateway Qwen route rejects OpenAI's wider speed
-// range. Exercise admission and request serialization at the verified boundaries.
 it('uses Qwen Audio 3.1 Plus speed limits on the OpenAI-compatible Gateway', () => {
   const modelId = 'qwen/qwen-audio-3.1-tts-plus';
   const d = deps([{ id: 'xd', audioModels: [model(modelId)] }] as Catalog['providers']);
@@ -135,9 +128,6 @@ it('keeps Gateway entitlement and supported-protocol gates', () => {
   expect(speechModels({ ...d, gatewayAllowed: false })).toEqual([]);
 });
 
-// Unit: a new Gateway selection needs a usable reference default, while a saved
-// manual ID remains the request value. Qwen 3.1 Plus was advertised as audio_speech
-// but its chat-family rule excluded it; the earlier vendor cases missed this route.
 it.each([
   'elevenlabs/eleven_multilingual_v2',
   'minimax/speech-2.8-hd',
@@ -162,9 +152,6 @@ it.each([
   },
 );
 
-// Unit regression: both Registry layers must receive the discovered media mode.
-// Without it, a previously unknown Qwen TTS ID inherits the bundled chat prefix.
-// Exact declarations (including null) remain authoritative over the mode hint.
 it.each(['current', 'bundled'] as const)(
   'keeps Gateway speech mode when resolving %s Registry protocols',
   (layer) => {
@@ -183,9 +170,6 @@ it.each(['current', 'bundled'] as const)(
   },
 );
 
-// Unit regression: resolveSpeechConnection -> speechRequest must send Gateway TTS
-// to /v1/audio/speech. Live root endpoints returned 404; previous fixtures already
-// included /v1. Cover the root, existing API base and deployment prefix without I/O.
 it.each([
   ['https://gateway.test', 'https://gateway.test/v1/audio/speech'],
   ['https://gateway.test/', 'https://gateway.test/v1/audio/speech'],
@@ -210,7 +194,6 @@ it.each([
     response_format: 'pcm',
   });
   expect(connection.headers).toEqual({ authorization: 'Bearer gateway-key' });
-  // The shared server credential endpoint must remain unchanged for chat/media callers.
   expect(credentials).toEqual({ baseUrl, apiKey: 'gateway-key' });
 });
 
@@ -319,7 +302,6 @@ it.each([
 ] as const)(
   'keeps %s on its official %s contract even with a saved %s override',
   (baseUrl, protocol, savedProtocol) => {
-    // The host contract also wins over absent, unverified or incompatible catalog metadata.
     for (const nativeApi of [undefined, null, 'openai-audio-speech'] as const) {
       const d = deps([
         custom('official', baseUrl, [
@@ -446,8 +428,6 @@ it.each(['openai', 'elevenlabs', 'minimax'] as const)(
   },
 );
 
-// Unit tier, real catalog -> connection projection. HTTP protocol selection must
-// bind both documented model and official origin; a matching brand is insufficient.
 it.each([
   ['https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3-tts-flash', 'qwen-tts', 'Cherry'],
   [

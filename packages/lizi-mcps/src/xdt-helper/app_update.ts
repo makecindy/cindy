@@ -3,7 +3,6 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/** The bound task instance that issued the call; Host checks it, never the model. */
 export interface AppUpdateCaller {
   sessionId: string;
   sessionInstanceId: string;
@@ -14,9 +13,7 @@ type HostResult = Record<string, unknown>;
 export interface AppUpdateCallbacks {
   isCurrentSession(sessionId: string, sessionInstanceId: string): boolean;
   check(caller: AppUpdateCaller): Promise<{ status: string; currentVersion: string; targetVersion?: string; reason?: string }>;
-  /** Host shows the owner a confirmation card, then runs the built-in updater. */
   install?(caller: AppUpdateCaller): Promise<HostResult>;
-  /** Host confirmation card, then the Settings → About idle auto-install switch. */
   setAutoUpdate?(caller: AppUpdateCaller, enabled: boolean): Promise<HostResult>;
 }
 

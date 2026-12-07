@@ -1,10 +1,3 @@
-/**
- * Electron 无关的 SQLite migration runner。
- *
- * 生产入口负责解析 drizzle 目录与备份；这里只维护迁移回放语义，
- * 让 main 进程和测试共享同一套执行规则。
- */
-
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,11 +5,9 @@ import { createRequire } from 'node:module';
 import type Database from 'better-sqlite3';
 
 export interface MigrationFile {
-  /** 文件名前 4 位转数字。0000 → 0。 */
   seq: number;
   fileName: string;
   sqlPath: string;
-  /** drizzle/scripts/{NNNN_xxx}.ts 若存在则在事务内执行。 */
   tsScriptPath?: string;
 }
 
@@ -42,7 +33,6 @@ export interface MigrationRuntimeIdentity {
 
 export interface MigrationRuntimeManifest {
   version: 1;
-  /** 首次引入 sidecar 时由当前 primary 明确认领的 legacy schema 上界。 */
   legacyBaselineVersion: number;
   migrations: MigrationRuntimeIdentity[];
 }
@@ -50,11 +40,6 @@ export interface MigrationRuntimeManifest {
 export type MigrationRuntimeManifestErrorCode =
   | 'applied-migration-missing-from-application';
 
-/**
- * A stable, structured failure for callers that need to distinguish an older
- * application package from migration identity drift. Both cases remain
- * fail-closed: old code must never open a newer local schema.
- */
 export class MigrationRuntimeManifestError extends Error {
   readonly name = 'MigrationRuntimeManifestError';
 
@@ -106,21 +91,12 @@ export interface RunMigrationReplayOptions {
   onMigrationHistoryWriteFailed?: (failure: MigrationHistoryWriteFailure) => void;
 }
 
-/**
- * 计算 migration sql 文件指纹。normalize 行尾消除 Windows CRLF 与 Unix LF 差异。
- */
 export function hashMigrationFile(filePath: string): string {
   const raw = fs.readFileSync(filePath, 'utf-8');
   const normalized = raw.replace(/\r\n/g, '\n');
   return crypto.createHash('sha256').update(normalized).digest('hex');
 }
 
-/**
- * 生成 migration 实际执行面的完整指纹：SQL 与可选 companion TS 缺一不可。
- *
- * `migration_history` 是既有数据库契约，只记录 SQL hash；runtime manifest 作为
- * userData 内的并行启动旁路元数据补齐 TS 身份，无需篡改历史 migration 或 schema。
- */
 export function createMigrationRuntimeManifest(drizzleDir: string): MigrationRuntimeManifest {
   return {
     version: 1,
@@ -154,7 +130,6 @@ function writeMigrationRuntimeManifestFile(
     try {
       fs.unlinkSync(tempPath);
     } catch {
-      /* rename 成功或清理失败都不影响目标文件。 */
     }
   }
 }
@@ -171,10 +146,6 @@ function sameRuntimeIdentity(
   );
 }
 
-/**
- * 0062 的 companion 曾在已发布版本中只改动了一处注释，产生了短暂的错误指纹。
- * 这里只允许该错误指纹单向收敛回最初发布的 canonical 指纹；其它 identity 变化仍失败关闭。
- */
 function isKnownRuntimeIdentityRepair(
   applied: MigrationRuntimeIdentity,
   canonical: MigrationRuntimeIdentity,
@@ -232,15 +203,6 @@ function readMigrationRuntimeManifest(dbFilePath: string): MigrationRuntimeManif
   }
 }
 
-/**
- * primary 在执行 migration 前准备 runtime identity intent。
- *
- * 已经落入 `schema_version` 的 identity 永远不可被另一 checkout 覆盖；只有尚未执行的
- * pending 部分可以随当前 checkout 重写。sidecar 首次出现时，无法追溯旧版本 companion
- * TS 的历史 hash，因此由持有 writer lease 的 primary 一次性认领 legacy baseline，之后
- * 同一 seq 的身份永久冻结。intent 先于 DB 事务写入；若进程中途退出，下一次启动依据
- * 实际 schema_version 只冻结已提交部分，未执行部分仍可安全替换。
- */
 export function prepareMigrationRuntimeManifest(
   dbFilePath: string,
   drizzleDir: string,
@@ -338,14 +300,6 @@ export function listPendingMigrations(drizzleDir: string, currentVersion: number
   return listMigrations(drizzleDir).filter((migration) => migration.seq > currentVersion);
 }
 
-/**
- * 只读核对数据库 migration 状态是否与当前 checkout 完全一致。
- *
- * 该检查专门守住共享 userData 的 passive dev：它既不能把旧 primary 正在使用的库
- * 升级，也不能用旧代码打开已被新 checkout 升级过的库。除 schema_version 必须相等
- * 外，migration_history 的 seq / 文件名 / 内容 hash 也必须逐条完全匹配；任何不可读
- * 状态都 fail closed。函数不写数据库，调用方可在通过后直接跳过 migration。
- */
 export function checkMigrationCompatibility(
   db: Database.Database,
   drizzleDir: string,
@@ -462,28 +416,16 @@ export function checkMigrationCompatibility(
   };
 }
 
-// 0084 落地时违背了「ALTER TABLE ADD COLUMN 不能直接写进 migration SQL」的可重放
-// 惯例(SQLite 无 IF NOT EXISTS 列语义;正确形态见 0075/0076:SQL 置空 + companion
-// 用 PRAGMA table_info 守卫),而文件本体已随 main 永久冻结、不可回改。这里在
-// runner 侧补等效守卫:目标列已存在时按已生效处理,跳过 SQL 本体,schema_version
-// 与 migration history 照常推进。只允许命中登记在册的冻结缺陷,不为后续 migration
-// 提供任何通用容错——新迁移必须自带守卫。
 const FROZEN_REPLAY_DEFECT_GUARDS: Record<string, (db: Database.Database) => boolean> = {
   '0084_small_gwen_stacy.sql': (db) => {
     const columns = db
       .prepare(`PRAGMA table_info('schedules')`)
       .all() as Array<{ name: string }>;
-    // 表不存在(仅合成/残缺库;真实库自 0010 起必有)时裸 ALTER 必然报错,
-    // 与其中断整条迁移链不如按 no-op 跳过;列已存在则为重放,同样跳过。
     if (columns.length === 0) return true;
     return columns.some((column) => column.name === 'notify_wecom_group');
   },
 };
 
-// 0085 only reads messages to rebuild daily_spend. Scope its input to paid
-// turns inside the replay transaction. Legacy turnCost without kind still
-// participates, including approximate API prices. An already-applied 0085
-// has lost the previous daily amount, so replay cannot safely subtract from it.
 function runMigrationCompanion(
   db: Database.Database,
   migration: MigrationFile,
@@ -552,8 +494,6 @@ export function runMigrationReplay(
 }
 
 function loadScriptWithRequire(scriptPath: string): unknown {
-  // require 而非 import：生产 Electron 以 CommonJS 加载 raw TS 配套脚本。
-  // Node Host loads this runner as ESM; the companion itself remains CommonJS.
   return createRequire(import.meta.url)(scriptPath);
 }
 

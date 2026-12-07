@@ -1,4 +1,3 @@
-/** Universal host retirement page. No former plugin code, settings, or webview is mounted. */
 import { Info, CheckCircle2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';

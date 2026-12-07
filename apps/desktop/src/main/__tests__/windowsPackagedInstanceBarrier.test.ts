@@ -12,7 +12,6 @@ vi.mock('node:child_process', async () => {
     ...actual,
     spawn: (command: string, args: readonly string[], options: import('node:child_process').SpawnOptions) => {
       if (helperFault.occupiedPid) {
-        // Stand in for the Win32 probe on non-Windows CI; keep the real process and pipe lifecycle.
         return actual.spawn(process.execPath, ['-e', `
           process.stdout.write(JSON.stringify({ status: 'occupied', pid: ${helperFault.occupiedPid} }) + '\\n');
           if (process.env.CINDY_SINGLETON_CHECK_CLIENT === '1') process.stdin.resume();
@@ -67,8 +66,6 @@ describe('windowsPackagedInstanceBarrier', () => {
     expect(__testing.WINDOWS_PACKAGED_INSTANCE_BARRIER_SCRIPT).toContain(
       'CINDY_SINGLETON_WINDOW_TITLE',
     );
-    // Native probing must happen while holding the startup mutex, or a packaged
-    // process could appear between the scan and local-profile adoption.
     expect(
       __testing.WINDOWS_PACKAGED_INSTANCE_BARRIER_SCRIPT.indexOf('{"status":"locked"}'),
     ).toBeLessThan(
@@ -93,8 +90,6 @@ describe('windowsPackagedInstanceBarrier', () => {
       });
 
     await vi.waitFor(() => expect(child.kill).toHaveBeenCalledOnce(), {
-      // 20ms 的强制终止定时器在有负载的 runner 上可能晚触发；
-      // 只放宽观察窗口，不改变「exit 事件前不得 finish」的断言。
       timeout: 200,
       interval: 5,
     });
@@ -147,9 +142,6 @@ describe('windowsPackagedInstanceBarrier', () => {
   it.runIf(process.platform === 'win32')(
     'holds the packaged startup mutex until release and allows a later retry',
     async () => {
-      // CI's probe timed out after acquiring the mutex. Keep the real PowerShell,
-      // mutex and Win32 calls, but make compiler use fail immediately: the probe
-      // must not depend on starting a C# compiler under runner contention.
       helperFault.scriptPrefix = 'function Add-Type { throw "compiler unavailable during native probe" }';
       try {
         const programName = `CindyBarrierTest${process.pid}`;
@@ -192,10 +184,6 @@ describe('windowsPackagedInstanceBarrier', () => {
   it.runIf(process.platform === 'win32')(
     'holds the native mutex while exempting a verified client message window',
     async () => {
-      // The absent-window smoke cannot detect broken Unicode/handle/PID
-      // marshalling. This fixture creates an actual, invisible legacy singleton
-      // window; all observations below go through the production acquire API.
-      // It compiles only the fixture, once, outside the production helper.
       const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
       const fixtureDir = await fs.mkdtemp(path.join(os.tmpdir(), `CindyBarrierWindow${process.pid}-`));
       const programName = path.basename(fixtureDir);
@@ -260,8 +248,6 @@ public static class CindyBarrierWindowFixture {
       );
       let output = '';
       let errors = '';
-      // Bound fixture setup so even a hung compiler reaches our child cleanup.
-      // This does not change any production barrier or Vitest timeout.
       const setupSignal = AbortSignal.timeout(30_000);
       let stopWaitingForSetup = (): void => {};
       try {
@@ -283,10 +269,6 @@ public static class CindyBarrierWindowFixture {
         });
         stopWaitingForSetup();
         expect(ownerPid).toBe(fixture.pid);
-        // The occupied path must report the native PID without a general JSON
-        // serializer's first-use initialization inside the 15s probe budget.
-        // The absent-window smoke never reaches that dependency. Keep the real
-        // Unicode window, mutex and P/Invoke calls; fail only the serializer.
         helperFault.scriptPrefix = 'function ConvertTo-Json { throw "serializer unavailable during native probe" }';
         const options = { userDataDir, programName, timeoutMs: 1_000 };
         await expect(acquireWindowsPackagedInstanceBarrier(options)).rejects.toThrow(

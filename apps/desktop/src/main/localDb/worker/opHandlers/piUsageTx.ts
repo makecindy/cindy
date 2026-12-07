@@ -15,15 +15,12 @@ export interface PiUsageWrite {
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreateTokens: number;
-  /** null commits tokens without waiting for pricing; a later pass adds money once. */
   amount: number | null;
   approximate: boolean;
   actualCost: boolean;
-  /** Sanitized request facts and billing context, retained only until priced. */
   pricingPayload?: string;
 }
 
-/** Self-contained for the inline worker. Receipt and all aggregates commit together. */
 export function recordPiUsage(db: Database.Database, args: PiUsageWrite[], writeModel = writeModelUsage) {
   return db.transaction(() => {
     let changed = false;
@@ -37,7 +34,6 @@ export function recordPiUsage(db: Database.Database, args: PiUsageWrite[], write
       const inserted = db.prepare(`INSERT INTO pi_usage_receipts
         (session_id, settlement_id, receipt_id, recorded_at, pricing_payload) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT DO NOTHING`).run(r.sessionId, r.settlementId, r.receiptId, r.recordedAt, r.pricingPayload ?? null);
-      // A replay can also supply facts missing from an older unpriced receipt.
       if (r.pricingPayload) db.prepare(`UPDATE pi_usage_receipts SET pricing_payload = ?
         WHERE session_id = ? AND settlement_id = ? AND receipt_id = ? AND priced = 0 AND pricing_payload IS NULL`)
         .run(r.pricingPayload, r.sessionId, r.settlementId, r.receiptId);

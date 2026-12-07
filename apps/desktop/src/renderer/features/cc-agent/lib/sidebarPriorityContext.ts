@@ -26,14 +26,12 @@ export function remoteSidebarPriorityRank(
 ) {
   const rowKey = sessionRowKey(session);
   return liveTaskPriorityRank({
-    // Preserve a new send before its first host push; terminal evidence still ends the old turn.
     running: isRemoteTaskRunning(phase, starting.has(session.id)),
     waiting: phase === 'needs-interaction' || phase === 'error' || ctx.remoteWaitingRows?.has(rowKey) === true,
     unread: phase === 'completed' || ctx.remoteUnreadScheduleRows?.has(rowKey) === true,
   });
 }
 
-/** Click capture and list sorting must see the same local and remote activity. */
 export function sidebarPriorityContext(
   ctx: MainListPriorityContext,
   sessions: Iterable<Session>,

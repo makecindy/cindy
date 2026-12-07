@@ -1,22 +1,11 @@
 #!/usr/bin/env node
-/**
- * check-engineering-guards.mjs — Executable CI gate replacing prose-only rules from:
- *   - docs/dev-rules/architecture-invariants.md (§1, §2, §5)
- *   - docs/dev-rules/electron-security-and-process-boundaries.md (§2, §3, §4, §7)
- *   - docs/dev-rules/engineering-conventions.md (§1, §2, §3.4/§4, §7, §8.5)
- *   - docs/dev-rules/database-and-migrations.md (sync SQLite outside localDb)
- *
- * Usage:
- *   node scripts/check-engineering-guards.mjs            # Check (CI blocking)
- *   node scripts/check-engineering-guards.mjs --update   # Tighten baseline (ratchet only)
- *   node scripts/check-engineering-guards.mjs --init     # Initialize missing baseline
- */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { scanRepositoryComments } from './shared/comment-policy.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASELINE_REL = 'scripts/engineering-guards-baseline.json';
@@ -56,6 +45,7 @@ export const STRICT_RULES = [
   'noSvgDirectAnimation',
   'noOptionalChainingOnSecurityHooks',
   'noUnsafeInodeIsInteger',
+  'noOrdinaryComments',
 ];
 
 export const RATCHET_RULES = [
@@ -417,7 +407,6 @@ function inspectMemoCustomComparator(ts, sf, code, callExpr, topLevelFns, add) {
 
   function scanComparator(node) {
     if (isDynamic) return;
-    // Direct delegation or Object.keys(prev) / helper(prev, next)
     if (ts.isCallExpression(node)) {
       for (const arg of node.arguments) {
         if (ts.isIdentifier(arg) && cmpParamNames.has(arg.text)) {
@@ -426,17 +415,14 @@ function inspectMemoCustomComparator(ts, sf, code, callExpr, topLevelFns, add) {
         }
       }
     }
-    // Object spread { ...prev }
     if (ts.isSpreadAssignment(node) && ts.isIdentifier(node.expression) && cmpParamNames.has(node.expression.text)) {
       isDynamic = true;
       return;
     }
-    // for (const k in prev)
     if (ts.isForInStatement(node) && ts.isIdentifier(node.expression) && cmpParamNames.has(node.expression.text)) {
       isDynamic = true;
       return;
     }
-    // prev.propName
     if (
       ts.isPropertyAccessExpression(node) &&
       ts.isIdentifier(node.expression) &&
@@ -444,7 +430,6 @@ function inspectMemoCustomComparator(ts, sf, code, callExpr, topLevelFns, add) {
     ) {
       coveredProps.add(node.name.text);
     }
-    // prev['propName']
     if (
       ts.isElementAccessExpression(node) &&
       ts.isIdentifier(node.expression) &&
@@ -454,7 +439,6 @@ function inspectMemoCustomComparator(ts, sf, code, callExpr, topLevelFns, add) {
     ) {
       coveredProps.add(node.argumentExpression.text);
     }
-    // const { a, b } = prev
     if (
       ts.isVariableDeclaration(node) &&
       ts.isObjectBindingPattern(node.name) &&
@@ -498,10 +482,6 @@ function inspectMemoCustomComparator(ts, sf, code, callExpr, topLevelFns, add) {
   }
 }
 
-/**
- * Scan a single file's source text and return structured rule hits.
- * Exported for unit testing.
- */
 export function scanFileSource(relPath, code) {
   const rel = toPosix(relPath);
   const ts = loadTs();
@@ -524,7 +504,6 @@ export function scanFileSource(relPath, code) {
   const isTsxOrJsx = rel.endsWith('.tsx') || rel.endsWith('.jsx');
   const topLevelFns = isTsxOrJsx ? collectTopLevelFunctions(ts, sf) : null;
 
-  // Track .ino access vs non-bigint stat calls within file (production files)
   let fileReadsIno = false;
   const nonBigintStatLines = [];
 
@@ -547,7 +526,6 @@ export function scanFileSource(relPath, code) {
   }
 
   function visit(node) {
-    // 1. Static imports, re-exports, and `import x = require(...)`
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.importClause;
       const isTypeOnly = Boolean(clause?.isTypeOnly) || (
@@ -577,7 +555,6 @@ export function scanFileSource(relPath, code) {
       checkImportSpecifier(node.moduleReference.expression.text, Boolean(node.isTypeOnly), node);
     }
 
-    // 2. Dynamic import() and require()
     if (ts.isCallExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         if (inDesktopMain) {
@@ -596,7 +573,6 @@ export function scanFileSource(relPath, code) {
         }
       }
 
-      // Bare console.log(...)
       if (
         (inDesktopMain || inDesktopRenderer) &&
         !isLoggerFile &&
@@ -608,7 +584,6 @@ export function scanFileSource(relPath, code) {
         add('noBareConsoleLog', lineOf(sf, node), 'use unified logger instead of bare console.log');
       }
 
-      // Preload raw ipcRenderer exposure & sendSync
       if (inDesktopPreload && ts.isPropertyAccessExpression(node.expression)) {
         const obj = node.expression.expression.getText(sf);
         const prop = node.expression.name.text;
@@ -636,11 +611,9 @@ export function scanFileSource(relPath, code) {
             }
           }
         }
-        // ipcRenderer.on(channel, rawCallbackIdentifier) leaks IpcRendererEvent
         if (obj === 'ipcRenderer' && (prop === 'on' || prop === 'once' || prop === 'addListener')) {
           const listenerArg = node.arguments[1];
           if (listenerArg && ts.isIdentifier(listenerArg)) {
-            // Check whether it's an inline wrapper declared locally (heuristic: only flag direct callback forwarding if named callback/cb/listener/handler)
             if (/^(?:cb|callback|fn)$/i.test(listenerArg.text)) {
               add('preloadNoRawIpcRenderer', lineOf(sf, node), `wrap ipcRenderer.${prop} listener to strip IpcRendererEvent`);
             }
@@ -648,7 +621,6 @@ export function scanFileSource(relPath, code) {
         }
       }
 
-      // ipcRenderer.sendSync in renderer/preload
       if (
         (inDesktopRenderer || inDesktopPreload) &&
         ts.isPropertyAccessExpression(node.expression) &&
@@ -657,7 +629,6 @@ export function scanFileSource(relPath, code) {
         add('noNewSendSync', lineOf(sf, node), 'avoid synchronous ipcRenderer.sendSync on hot paths');
       }
 
-      // webRequest.onHeadersReceived outside main/security/csp.ts
       if (
         inDesktopMain &&
         rel !== 'apps/desktop/src/main/security/csp.ts' &&
@@ -667,7 +638,6 @@ export function scanFileSource(relPath, code) {
         add('singleCspHeadersListener', lineOf(sf, node), 'onHeadersReceived must only be registered in main/security/csp.ts');
       }
 
-      // Renderer manual [CODE] regex on error.message
       if (
         inDesktopRenderer &&
         ts.isPropertyAccessExpression(node.expression) &&
@@ -681,7 +651,6 @@ export function scanFileSource(relPath, code) {
         }
       }
 
-      // Sync better-sqlite3 .prepare(...) outside localDb/
       if (
         inDesktopMain &&
         !inLocalDb &&
@@ -696,7 +665,6 @@ export function scanFileSource(relPath, code) {
         }
       }
 
-      // stat/lstat/fstat calls for prodNonBigintInode
       let statName = null;
       if (ts.isIdentifier(node.expression) && STAT_FUNC_NAMES.has(node.expression.text)) {
         statName = node.expression.text;
@@ -707,7 +675,6 @@ export function scanFileSource(relPath, code) {
         nonBigintStatLines.push(lineOf(sf, node));
       }
 
-      // Optional chaining on Electron security hooks (post-ablation guard: silently skips security hooks)
       if (inDesktopMain && ts.isPropertyAccessExpression(node.expression)) {
         const methodName = node.expression.name.text;
         const isDirectSecHook = SECURITY_HOOK_METHOD_NAMES.has(methodName);
@@ -726,7 +693,6 @@ export function scanFileSource(relPath, code) {
         }
       }
 
-      // Unsafe Number(x.ino) narrowing (post-ablation guard: 64-bit NTFS/APFS inodes exceed MAX_SAFE_INTEGER)
       if (
         ts.isIdentifier(node.expression) &&
         node.expression.text === 'Number' &&
@@ -741,8 +707,6 @@ export function scanFileSource(relPath, code) {
         );
       }
 
-      // Custom React.memo(Component, comparator) prop coverage guard (post-ablation guard:
-      // catches silent stale-UI bugs when a new destructured prop is added without updating comparator)
       if (isTsxOrJsx && node.arguments.length >= 2) {
         const callee = node.expression;
         const isMemoCall =
@@ -756,7 +720,6 @@ export function scanFileSource(relPath, code) {
         }
       }
 
-      // Number.isInteger(ino) instead of Number.isSafeInteger(ino) (post-ablation guard)
       if (
         ts.isPropertyAccessExpression(node.expression) &&
         ts.isIdentifier(node.expression.expression) &&
@@ -777,12 +740,10 @@ export function scanFileSource(relPath, code) {
       }
     }
 
-    // 3. new BrowserWindow(...)
     if (inDesktopMain && ts.isNewExpression(node) && node.expression.getText(sf) === 'BrowserWindow') {
       inspectBrowserWindowExpr(ts, sf, node, add);
     }
 
-    // 4. `as IpcErrorCode` outside shared/ipc-errors.ts
     if (
       rel !== 'apps/desktop/src/shared/ipc-errors.ts' &&
       ts.isAsExpression(node) &&
@@ -791,7 +752,6 @@ export function scanFileSource(relPath, code) {
       add('noIpcErrorCodeCast', lineOf(sf, node), 'extend IpcErrorCode union instead of casting `as IpcErrorCode`');
     }
 
-    // 5. SVG / Lucide icon direct animation class & reduced-motion guard on loop animations
     if (inDesktopRenderer && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
       const tagName = node.tagName.getText(sf);
       for (const attr of node.attributes.properties) {
@@ -813,7 +773,6 @@ export function scanFileSource(relPath, code) {
       }
     }
 
-    // 6. Track `.ino` property access
     if (ts.isPropertyAccessExpression(node) && node.name.text === 'ino') {
       fileReadsIno = true;
     }
@@ -869,6 +828,7 @@ export function scanRepository(rootDir = ROOT) {
     }
     allHits.push(...scanFileSource(rel, code));
   }
+  allHits.push(...scanRepositoryComments(rootDir));
   return allHits;
 }
 
@@ -879,7 +839,6 @@ function buildRatchetCounts(hits) {
     if (!RATCHET_RULES.includes(h.rule)) continue;
     counts[h.rule][h.file] = (counts[h.rule][h.file] ?? 0) + 1;
   }
-  // Sort keys deterministically
   for (const rule of RATCHET_RULES) {
     const sorted = {};
     for (const k of Object.keys(counts[rule]).sort()) sorted[k] = counts[rule][k];

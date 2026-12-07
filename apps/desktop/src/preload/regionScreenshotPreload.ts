@@ -11,10 +11,6 @@ import {
 import { exposeScreenshotPageElectronApi, onPayload } from './screenshotPageBridge';
 import { REGION_CAPTURE_CHANNEL as LIVE, type RegionCaptureMode } from '../shared/regionCapture';
 
-/**
- * 框选浮层专用 preload: 只暴露 shared/regionScreenshot 的固定通道。每个调用都带
- * 会话 token, main 按 sender 与 token 双重核对, 迟到的调用对新会话无效。
- */
 exposeScreenshotPageElectronApi();
 
 contextBridge.exposeInMainWorld('regionScreenshot', {

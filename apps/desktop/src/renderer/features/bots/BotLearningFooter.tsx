@@ -5,10 +5,6 @@ import { botLearningRows } from '@cindy/maker-shared/bot-learning';
 import { CHAT_BUBBLE_COLUMN_CLASS } from '@/components/chat/ChatBubble';
 import { cn } from '@/lib/utils';
 
-/**
- * Only mounted below its own assistant content; uses the existing teammate settings drawer.
- * Several saves join into one row, so the footer takes the bubble column width and lets the row truncate.
- */
 export function BotLearningFooter({ receipts }: { receipts: unknown }) {
   const { t } = useTranslation();
   const [, setSearchParams] = useSearchParams();

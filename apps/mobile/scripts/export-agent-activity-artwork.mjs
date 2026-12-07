@@ -1,6 +1,3 @@
-// Regenerate the phone's artwork with the desktop's real renderer. Run on macOS:
-// node apps/mobile/scripts/export-agent-activity-artwork.mjs
-// Commit generated assets; EAS builds must not need a macOS GUI to render them.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -13,7 +10,6 @@ const desktop = path.resolve(mobile, '../desktop/native/agent-island');
 const helperSource = path.join(desktop, 'macos-agent-island-helper.swift');
 const widgetSource = path.join(desktop, 'live-activity/CindyAgentActivityWidget.swift');
 const palette = fs.readFileSync(widgetSource, 'utf8');
-// Mobile uses the owner's selected Cindy character from the desktop catalog.
 const skin = 'cindy';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const sourceHashes = Object.fromEntries([helperSource, widgetSource,

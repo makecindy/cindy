@@ -22,15 +22,6 @@ export interface SessionRouteParamsNavigation {
   replaceParams(params: SessionDrawerRouteTarget): void;
 }
 
-/**
- * 在当前 Session 原生 Screen 内切换任务。
- *
- * `router.replace('/sessions/[sessionId]')` 会派发 NativeStack REPLACE，Android 上既会
- * 创建新的 route key，也会触发原生 Screen 的替换生命周期；宽屏抽屉的真实崩溃/白屏
- * 都发生在这条路径上。SessionScreen 本身已经按 sessionId 做换代与异步结果隔离，因此
- * 这里只替换当前 route 的完整 params：不创建新 Screen，也不会把旧任务的 draft / goal /
- * focus 等一次性参数合并进目标任务。
- */
 export function switchDrawerSessionInPlace(
   navigation: SessionRouteParamsNavigation,
   target: SessionDrawerRouteTarget,
@@ -53,8 +44,6 @@ export function switchDrawerSessionInPlace(
   });
 }
 
-/** All task-list presentations resolve canonical hosts and search focus equally.
- * Lookup is injected so this policy does not own subscriptions or a store. */
 export function taskListSessionTarget(
   item: RemoteSessionListItem,
   findDevice: (sessionId: string) => string | null | undefined,
@@ -73,8 +62,6 @@ export function taskListSessionTarget(
   };
 }
 
-/** A drill-down keeps its source task and hands a portrait right swipe to Back.
- * List selection uses replaceParams instead, clearing this entry mode. */
 export function pushSessionDrillDown(
   router: Pick<ReturnType<typeof useRouter>, 'push'>,
   params: SessionDrawerRouteTarget & { focusRequestKey?: string; focusComposerRequestKey?: string },
@@ -85,8 +72,6 @@ export function pushSessionDrillDown(
   }, { dangerouslySingular: () => undefined });
 }
 
-/** The stack owns drill-down history, including routes pushed by embedded cards.
- * An in-place list selection explicitly ends that drill-down on this screen. */
 export function sessionSwipeReturnsToSource(
   state: { routes: readonly { key: string; name: string; params?: object }[] },
   routeKey: string,

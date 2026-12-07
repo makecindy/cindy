@@ -49,7 +49,6 @@ function boundProbe<T>(candidate: string, budget: ReadOnlyGitBudget, run: () => 
   return runBoundedWorkdirOperation(candidate, Symbol('restore-status'), Math.min(5000, remaining), run);
 }
 
-/** Read main or its backup in place. The returned snapshot serves selection and admission. */
 async function readRestoreRegistry(profile: string): Promise<WorktreeMeta[]> {
   for (const name of ['worktrees.json', 'worktrees.json.bak']) {
     const file = path.join(profile, name);
@@ -100,7 +99,6 @@ async function readJournal(profile: string, checkoutKey: string, sessionId: stri
       return data.toString('utf8');
     },
     async history() {
-      // A historical record may share this resource ID with a newer session's journal.
       if (currentOnly) return [];
       const history = path.join(journal, 'history');
       if (!(await directoryExists(history))) return [];
@@ -140,7 +138,6 @@ export async function readHostWorktreeRestorePlan(
     registry = await boundProbe(profile, budget, () => readRestoreRegistry(profile));
   } catch (error) {
     if (isIpcError(error)) throw error;
-    // Desktop treats an unreadable registry as an unavailable session binding.
     return { status: { state: 'no-worktree' } };
   }
   const registered = registry.find(meta => meta.sessionId === sessionId && ownsWorktreeMeta(meta, scope, owner)) ?? null;
@@ -173,7 +170,6 @@ export async function readHostWorktreeRestorePlan(
     const physicalParent = parentExists ? await realpath(parent) : parent;
     if (path.relative(repo, path.dirname(physicalParent)) !== '') denied();
     const exists = parentExists && await directoryExists(candidate);
-    // Match the writer's key, including a real-cased ancestor for a missing leaf.
     const checkout = await physicalWorktreeKey(candidate);
     if (!isWithinPhysicalRoot(checkout, physicalParent) || path.relative(path.dirname(checkout), physicalParent) !== '') denied();
     return { checkout, exists };
@@ -181,7 +177,6 @@ export async function readHostWorktreeRestorePlan(
   const mayReadCheckout = checkoutAdmission(registry);
   if (!(await mayReadCheckout(repo)) || !(await mayReadCheckout(checkout))) denied();
 
-  // Authorize the metadata before any Git child opens it. Linked checkouts must share this repo's common dir.
   async function inspectHead(directory: string, expectedCommon?: string) {
     let common: string | undefined;
     try {
@@ -209,7 +204,6 @@ export async function readHostWorktreeRestorePlan(
     return { head, common };
   }
 
-  // Git commands only read refs and stash from the already-admitted primary repository.
   const primary = await inspectHead(repo);
   const attached = exists ? await inspectHead(checkout, primary.common) : null;
   if (attached?.common && !primary.common) denied();

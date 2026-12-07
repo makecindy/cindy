@@ -1,18 +1,3 @@
-/**
- * Claude Code customization scanner —— 扫描 Claude Code 的本地 customization。
- *
- * 三种 kind:
- *   ~/.claude/skills/{name}/SKILL.md          → kind=skill,   scope=global
- *   ~/.claude/commands/{name}.md              → kind=command, scope=global
- *   ~/.claude/agents/{name}.md                → kind=agent,   scope=global
- *   {workingDir}/.claude/skills/{name}/...    → kind=skill,   scope=project
- *   {workingDir}/.claude/commands/{name}.md   → kind=command, scope=project
- *   {workingDir}/.claude/agents/{name}.md     → kind=agent,   scope=project
- *
- * 扫盘逻辑委托给 shared/customization-scanner，本模块只负责
- * 构建 Claude 特定的目录列表和排序规则。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,15 +34,6 @@ function buildClaudeSources(
 const SCOPE_ORDER: Record<Scope, number> = { global: 0, project: 1 };
 const KIND_ORDER: Record<Kind, number> = { skill: 0, command: 1, agent: 2 };
 
-/**
- * Claude Code customization scanner 入口。
- *
- * - workingDirs 空数组 / 不填 → 仅 global
- * - kinds 不填 → 三类全返回
- * - 单 source 失败收进 errors, 不抛
- *
- * 排序: scope (global 先) → kind (skill, command, agent) → name 字母序。
- */
 export async function scanClaudeCustomizations(
   opts: ListCustomizationsOptions,
 ): Promise<ListCustomizationsResult> {
@@ -87,12 +63,6 @@ function scanClaudeCustomizationsAtConfig(
   return result;
 }
 
-/** Native slash-command discovery walks to the nearest Git root (or filesystem root).
- * Keep this runtime view separate from SkillHub's explicitly owned project list.
- * Legacy commands and Skills share Claude's slash-command namespace, so callers
- * making authorization decisions must see both kinds.
- * Ancestors precede descendants so same-name winner selection keeps the closest source.
- */
 export async function scanClaudeRuntimeSkills(
   workingDir: string,
   configDir = path.join(os.homedir(), '.claude'),
