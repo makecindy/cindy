@@ -2,6 +2,7 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Info, Laptop, Monitor, Smartphone, Tablet } from 'lucide-react';
 import type { MenubarDevice, MenubarUsageBreakdown, MenubarUsageLens, MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
 import { CINDY_MARK_PATH, CINDY_MARK_TRANSFORM } from '@cindy/model-providers/branding';
+import { SparePie } from './quota-tray-tube';
 
 export function text(view: MenubarView, key: string, values: Record<string, string | number> = {}): string {
   const n = values.n;
@@ -151,18 +152,21 @@ export function Manage({ view }: { view: MenubarView }) {
  */
 const RING_START_MS = 250;
 
-export function Detail({ view, id }: { view: MenubarView; id: string }) {
+export function Detail({ view, id, initialGroupId }: { view: MenubarView; id: string; initialGroupId?: string }) {
   const detail = view.details[id];
   const [selectedBySource, setSelectedBySource] = useState<Record<string, string>>({});
   const [expandedFacts, setExpandedFacts] = useState<Record<string, boolean>>({});
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   if (!detail) return null;
   const groups = detail.groups && detail.groups.length >= 2 ? detail.groups : null;
-  const requestedId = selectedBySource[detail.id] ?? detail.defaultGroupId;
+  const selectionKey = `${detail.id}:${initialGroupId ?? ''}`;
+  const requestedId = selectedBySource[selectionKey] ?? initialGroupId ?? detail.defaultGroupId;
   const activeGroup = groups ? (groups.find(group => group.id === requestedId) ?? groups[0]) : null;
   const active = activeGroup ?? detail;
   const ringPadding = Math.min(54, 18 + active.rings.length * 10);
-  const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [detail.id]: groupId }));
+  // Set when this account is one to use freely: the sentence leads with the same pie as the Mac panel.
+  const sparePercent = active.expiringPercent;
+  const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [selectionKey]: groupId }));
   const onSegmentKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
     if (!groups) return;
     let next: number | null = null;
@@ -195,7 +199,9 @@ export function Detail({ view, id }: { view: MenubarView; id: string }) {
       <div style={{ padding: `${ringPadding}px` }}><b className="metric" style={{ color: active.bigColor ? `var(--${active.bigColor})` : undefined }}>{active.bigValue}<small>{active.bigUnit}</small></b><small>{active.bigCaption}</small></div>
     </div>
     <div className="legend">{active.legend.map((item, i) => <small key={i}><i style={{ background: `var(--${item.color})` }}/>{item.label}</small>)}</div>
-    <h2>{active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
+    <h2 data-spare={sparePercent === undefined ? undefined : true}>
+      {sparePercent !== undefined && <SparePie percent={sparePercent} size={10}/>}
+      {active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
     <div className="facts">{active.facts.map((fact, i) => {
       const factKey = `${activeGroup?.id ?? 'default'}:${i}:${fact.label}`;
       const isExpanded = Boolean(expandedFacts[factKey]);
@@ -286,10 +292,19 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
   </div>;
 }
 
-const deviceIcons = { computer: Monitor, laptop: Laptop, phone: Smartphone, tablet: Tablet } as const;
+const deviceKindIcons = { computer: Monitor, laptop: Laptop, phone: Smartphone, tablet: Tablet } as const;
+
+/** The icon Cindy shows for the device elsewhere (`MenubarView.deviceIcons`), else the kind's symbol. */
+function DeviceRowIcon({ view, device }: { view: MenubarView; device: MenubarDevice }) {
+  const source = device.icon ? view.deviceIcons?.[device.icon] : undefined;
+  if (source?.startsWith('data:image/png;base64,')) return <img className="device-image" src={source} alt=""/>;
+  if (source) return <Logo svg={source}/>;
+  const Icon = deviceKindIcons[device.kind];
+  return <Icon size={16}/>;
+}
 
 /** The devices page, as the Swift panel's `DevicesPage` lays it out: online, then offline folded away. */
-export function Devices({ view, now, onOpenSettings }: { view: MenubarView; now: number; onOpenSettings: () => void }) {
+export function Devices({ view, now, onOpenDeviceManagement }: { view: MenubarView; now: number; onOpenDeviceManagement: () => void }) {
   const s = view.strings;
   const [offlineShown, setOfflineShown] = useState(false);
   const devices = view.devices ?? [];
@@ -307,10 +322,9 @@ export function Devices({ view, now, onOpenSettings }: { view: MenubarView; now:
     return { text: [device.system, state].filter(Boolean).join(' · '), controlled: false };
   };
   const row = (device: MenubarDevice) => {
-    const Icon = deviceIcons[device.kind];
     const line = status(device);
     return <div className="device-row" key={device.id} data-online={device.online}>
-      <span className="device-icon" aria-hidden="true"><Icon size={16}/></span>
+      <span className="device-icon" aria-hidden="true"><DeviceRowIcon view={view} device={device}/></span>
       <span className="device-text">
         <span className="device-name"><strong title={device.name}>{device.name}</strong>
           {/* Hide personal information already names this computer "This computer". */}
@@ -328,6 +342,6 @@ export function Devices({ view, now, onOpenSettings }: { view: MenubarView; now:
       </button>
       {offlineShown && offline.map(row)}
     </>}
-    <button type="button" className="tile devices-settings" onClick={onOpenSettings}>{s.devicesRemoteSettings}<ArrowUpRight size={14} aria-hidden="true"/></button>
+    <button type="button" className="tile devices-settings" onClick={onOpenDeviceManagement}>{s.devicesManage}<ArrowUpRight size={14} aria-hidden="true"/></button>
   </div>;
 }

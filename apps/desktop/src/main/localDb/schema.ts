@@ -194,6 +194,12 @@ export const sessions = sqliteTable(
     snoozedAt: integer('snoozed_at'), // host time of the explicit snooze
     archivedAt: integer('archived_at'), // host time of the explicit archive (unix ms)
     /**
+     * Host time (unix ms) of the last inbox Done on a task that stays open (active automation or
+     * pin). Until the list activity clock passes it, the task stays out of Pending; reading alone
+     * never settles it. NULL = never handled since the task was created.
+     */
+    inboxHandledAt: integer('inbox_handled_at'),
+    /**
      * 后台隐藏时刻（unix ms）。非 NULL = 插件以 `agent.hiddenTasks` 声明创建或切换为
      * 隐藏的后台任务：不进入任务列表、搜索、未结束提示与新任务通知；用户仍可在插件
      * 详情页「后台任务」打开或显示到任务列表。NULL = 普通可见任务（存量行全部为 NULL）。
@@ -483,8 +489,9 @@ export const botSessionLinks = sqliteTable(
     /** ProfileVersion pinned when this Session became canonical/delegation-linked. */
     profileVersion: integer('profile_version').notNull().default(1),
     // TS-only enum (SQLite `text`, no CHECK): `channel` = 伙伴接管的个人 IM 群 / 话题专线；
-    // `thread` = 主人私聊里的话题（route_key = dm-thread:<根消息 Session>:<根消息 clientId>）。
-    role: text('role', { enum: ['canonical', 'history', 'delegation', 'group', 'channel', 'thread', 'routine'] }).notNull(),
+    // `thread` = 本人私聊里的话题（route_key = dm-thread:<根消息 Session>:<根消息 clientId>）；
+    // `collab` = 伙伴在 Orca 协同模式中以 Lead / Worker 身份上岗的会话。
+    role: text('role', { enum: ['canonical', 'history', 'delegation', 'group', 'channel', 'thread', 'routine', 'collab'] }).notNull(),
     routeKey: text('route_key'),
     createdAt: integer('created_at').notNull(),
     archivedAt: integer('archived_at'),
@@ -1632,6 +1639,8 @@ export const schedules = sqliteTable(
     primaryHostKey: text('primary_host_key'),
     /** 插件没回应 / 出错 / 不可用时的处理:allow | skip | block。仅 plugin id 非空时有意义。 */
     preRunPluginOnFailure: text('pre_run_plugin_on_failure'),
+    /** JSON ScheduleGroupDelivery; NULL = 未显式配置 Cindy 群聊投递目标。 */
+    groupDelivery: text('group_delivery'),
     /**
      * 跳过留痕承载会话 id(runner 管理)。前置检查拦截时合成的"已跳过"消息写进
      * 该会话;首次跳过创建、后续复用,避免高频任务每次跳过都新建会话。

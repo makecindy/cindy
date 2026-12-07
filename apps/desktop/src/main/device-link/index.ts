@@ -91,6 +91,8 @@ import {
   DeviceLinkError,
   resolveRemoteInvokeTimeoutMs,
   SSH_ACCESS_ANNOUNCE_CHANNEL,
+  readWolPeerLinkIdentity,
+  type WolPeerLinkIdentity,
 } from '@cindy/device-link';
 import { DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL } from '@cindy/maker-shared/device-link-contract';
 import {
@@ -307,7 +309,7 @@ import {
   onLinkedProviderShareSocketState, setLinkedShareControlTransport, waitLinkedProviderShareSocket, wakeLinkedProviderShares,
 } from './agentNetLinkedShares.js';
 import { createLinkedShareUpgradeController, type LinkedShareUpgradeController } from './linkedShareUpgrade.js';
-import { isAgentNetActive, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes,
+import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -580,6 +582,7 @@ async function runControllerDisplayNamesFromDirectory(
             deviceId,
             online,
             platform: device.platform ?? null,
+            appVersion: device.appVersion ?? null,
             remoteControlEnabled,
             remoteControlExplicitlyDisabled: resolveWolExplicitlyDisabledOnline({
               authoritative: true,
@@ -1729,11 +1732,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       warn: (...args) => log.warn(...args),
       error: (...args) => log.error(...args),
     },
-    // 弱网收紧:默认 20s ping × (2+1) tick 要 ~60s 才判死半开连接,期间所有请求黑洞。
-    // 15s ping 把判死缩到 ~45s;不动 pongMissLimit——高延迟链路(实测响应性可达 ~10s)
-    // 下更激进的宽限会把「慢但活着」误判成死链,造成重连循环(mobile 用 10s×1 是因为
-    // 手机端 TCP 半开假活远比桌面常见,桌面不照搬)。
-    timing: { pingIntervalMs: 15_000 },
+    // 维持 15s 心跳。单独给 pong 留足一个请求的 30s 超时预算；实测约 10s
+    // 的弱网仍可继续工作，持续慢 pong 的重连则由逐步拉长的在线门槛限制。
+    timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 },
     // peer ACK 耗尽时，幂等的 local-db 读请求交给 linkRecovery 快速重开并只重试一次；
     // 写请求与长执行请求保持原有 in-flight 语义，避免重复副作用。
     peerResetReadRetry: true,
@@ -1747,7 +1748,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     ...connectionOptions,
     transportAllowed: agentNetAllowsLegacy,
     directRuntime: desktopDirectRuntime,
-    transportCapabilities: () => isAgentNetActive() ? ['agent-net-node-v2'] : [],
+    transportCapabilities: agentNetTransportCapabilities,
     transportAttestation: agentNetTransportAttestation,
     verifyTransportAttestation: verifyAgentNetTransportAttestation,
     isPeerBusy: hasRemoteInvokeWorkForPeer,
@@ -2469,6 +2470,11 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const sharePeer = parseProviderSharePeer(env.src);
     const activeShareHost = sharePeer?.role === 'host' && getReceivedShares().some(share => share.shareId === sharePeer.shareId
       && share.hostDeviceId === sharePeer.deviceId && share.status === 'active');
+    const activeSameRegionCatalogPush = activeShareHost && p?.channel === 'maker:provider:changed';
+    if (activeSameRegionCatalogPush) {
+      // Clear standby catalog backoff before tapping/broadcasting so immediate re-reads see fresh state.
+      notifyReceivedShareCatalogChanged(`share:${sharePeer.shareId}`);
+    }
     // An active same-region share's catalog change reaches controllers that read it
     // through this computer, like an ordinary source; the minute-by-minute received
     // poll no longer stands in for it.
@@ -2478,7 +2484,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       if (!activeShareHost) return;
       const shareDeviceId = `share:${sharePeer.shareId}`;
       broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId: shareDeviceId, channel: p.channel, payload: {} });
-      notifyReceivedShareCatalogChanged(shareDeviceId);
       return;
     }
     const sourceEpoch = sharedHostStreams.get(env.src)?.epoch;
@@ -3838,6 +3843,15 @@ export async function openRemoteLink(
   } finally {
     waiters.delete(initialWaiter);
   }
+}
+
+/**
+ * WOL 记住「对端不认识 WOL 通道」时绑定的链路身份：承载这台对端的连接、它的连接代次和对端链路代次（会话层接管时是会话上的代次）。
+ * 交给独立 daemon 时本进程看不到出站链路代次，返回 null；WOL 仍记这条结论，只按 15 分钟上限和目录版本作废。
+ */
+export function readDesktopWolPeerLinkIdentity(deviceId: string): WolPeerLinkIdentity | null {
+  if (isDelegatedToLiveDaemon()) return null;
+  return readWolPeerLinkIdentity(client, deviceId);
 }
 
 /** 控制端:解除控制链路 */

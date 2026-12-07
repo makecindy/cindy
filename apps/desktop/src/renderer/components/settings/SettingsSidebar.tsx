@@ -9,18 +9,22 @@ export function SettingsSidebar({
   width = 260,
   onBack,
   disabled = false,
+  context,
   children,
 }: {
   title: string;
   width?: number;
   onBack(): void;
   disabled?: boolean;
+  /** Under the title, above search: what the page is set for (e.g. the remote computer being managed). */
+  context?: ReactNode;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
   return (
     <aside
-      className="flex h-full min-h-0 shrink-0 flex-col gap-2 overflow-y-auto pl-6 pr-4 pt-7"
+      // With a context, the title and context stay put in a short window and only the list below scrolls.
+      className={`flex h-full min-h-0 shrink-0 flex-col gap-2 pl-6 pr-4 pt-7${context ? '' : ' overflow-y-auto'}`}
       style={{ width }}
       aria-label={title}
     >
@@ -40,7 +44,15 @@ export function SettingsSidebar({
           {title}
         </h1>
       </div>
-      {children}
+      {context}
+      {context ? (
+        // The inset padding keeps focus rings inside the scroll box.
+        <div className="-mx-2 -mt-1 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-1">
+          {children}
+        </div>
+      ) : (
+        children
+      )}
     </aside>
   );
 }

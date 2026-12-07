@@ -9,9 +9,9 @@
  */
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
-import { isHookSchedulerOrigin, isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
-import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
-import { isOwnImSender, parseOrcaCommunicationContent, resolveUserDisplayText } from './userMessageDisplayText';
+import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
+import { isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine, parseOrcaCommunicationContent, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+export { NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine } from '@cindy/maker-shared/message-search';
 
 export interface NavRailEntry {
   /** user 消息的 clientId,同时是 data-message-client-id 锚点值。 */
@@ -73,9 +73,6 @@ export const NAV_RAIL_ACTIVE_FUDGE_PX = 40;
 
 /** 回答摘要的最大长度(预览卡 CSS 再做 3 行 clamp,这里只防超长字符串)。 */
 export const NAV_RAIL_EXCERPT_MAX_CHARS = 200;
-
-/** 本人提问的预览与刻度读屏文案使用同一长度预算。 */
-export const NAV_RAIL_PROMPT_MAX_CHARS = 160;
 
 /**
  * 空闲补页的目标提问数。导航条是"整段对话的地图",而老会话打开时只加载
@@ -200,11 +197,7 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
       // images/files 字段的附件名(store 入库时已把封装解到顶层,content 即
       // 可见正文,PR #830 review)。
       const orca = parseOrcaCommunicationContent(m.content);
-      const fromHookChannel = Boolean(m.hookSource) && isHookSchedulerOrigin(m.automationOrigin);
-      // 群请求 / 话题插话照聊天署名写发言人：队友点名 Cindy 时同样带 groupRequest
-      // （chatServer 只给主人原话加核实戳），渲染侧没有可靠的本人标记。
-      const isOwn = !orca && !m.sourcePlugin && !m.sharedAuthorName
-        && (!m.automationOrigin || fromHookChannel) && isOwnImSender(m.hookSource?.origin);
+      const isOwn = isOwnQuestion(m, orca);
       let preview = promptPreviewLine(resolveUserDisplayText(m, orca), isOwn);
       const attachmentNames = [
         ...(m.images ?? []).map((image) =>
@@ -257,24 +250,6 @@ function isSealedAssistantAnswer(message: ChatMessage): boolean {
   );
 }
 
-/**
- * 提问(可见正文)→ 单行预览。无条件剥引用标记行(不赌 quotesEncoded 旗标),
- * 优先取引用块之外用户自己的话;全引用消息退回引用文字本身。
- *
- * 输入按**已归一化的可见正文**处理,不再 parseUserContent:store 侧两条入库
- * 路径(发送存 text / 历史映射存 parsed.text)都已解掉附件封装,附件名在
- * ChatMessage 顶层 images/files。这里再解析一次,提问本身恰好是 JSON 字面量
- * 时(如只输入 `[1,2,3]`)会被误当成附件封装 / SDK content blocks,预览解空、
- * 真实提问丢刻度,出场门槛也被算小(PR #830 review)。
- */
-export function promptPreviewLine(visibleText: string, isOwn = false): string {
-  const lines = stripChatQuoteMarkerLines(visibleText).split('\n');
-  const ownLines = lines.filter((line) => line.trim() && !line.trimStart().startsWith('>'));
-  const own = isOwn ? ownLines.join(' ') : ownLines[0];
-  const anyLine = lines.find((line) => line.trim()) ?? '';
-  const preview = (own || anyLine).replace(/^\s*>\s?/, '').trim();
-  return isOwn ? preview.replace(/\s+/g, ' ').slice(0, NAV_RAIL_PROMPT_MAX_CHARS) : preview;
-}
 
 /**
  * 摘要净化:剥常见 Markdown 标记 → 压平空白成单行 → 截断到上限。

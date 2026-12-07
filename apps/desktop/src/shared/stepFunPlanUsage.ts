@@ -22,11 +22,15 @@ export function stepFunPlanUsageEndpoint(upstream: string): string | null {
     ? STEP_FUN_PLAN_USAGE_ENDPOINT : null;
 }
 
-export function isStepFunPlanProvider(provider: Provider | ProviderView | undefined | null, agent?: AgentKind): boolean {
+export function hasStepFunPlanRoute(provider: Provider | ProviderView | undefined | null, agent?: AgentKind): boolean {
   if (provider?.auth?.method !== 'apiKey') return false;
-  if ('connected' in provider && (!provider.connected || provider.suspended || provider.removed)) return false;
   const routes = agent ? [provider.routing?.[agent]] : Object.values(provider.routing ?? {});
   return routes.some(route => route && !route.disabled && stepFunPlanUsageEndpoint(route.upstream) !== null);
+}
+
+export function isStepFunPlanProvider(provider: Provider | ProviderView | undefined | null, agent?: AgentKind): boolean {
+  if (provider && 'connected' in provider && (!provider.connected || provider.suspended || provider.removed)) return false;
+  return hasStepFunPlanRoute(provider, agent);
 }
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);

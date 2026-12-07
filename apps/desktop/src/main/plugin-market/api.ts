@@ -39,6 +39,7 @@ import {
   type PluginRecommendationPublishers,
   type PluginResolveResponse,
   type PluginResolveTarget,
+  type PluginObjectUrlOptions,
   type PluginScope,
   type VisiblePluginSummary,
 } from '@cindy/plugin-protocol';
@@ -47,11 +48,9 @@ import {
   parsePluginMarketSortFields, parsePluginMarketSortValue, type PluginMarketItem, type PluginMarketSortFields,
   type PluginMarketUpdate,
 } from '../../shared/pluginMarket.js';
-import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
-import { serverApiFetch, type ApiFetchOptions } from '../serverApiClient.desktop.js';
+import type { ApiFetchOptions } from '../serverApiClient.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { pluginObjectUrlOptions } from './objectUrlPolicy.js';
 import {
   extractPluginMarketRateLimitInfo,
   getActivePluginMarketRateLimitHooks,
@@ -111,7 +110,7 @@ function httpStatus(error: unknown): number | null {
   return typeof status === 'number' ? status : null;
 }
 
-type Fetcher = <T>(
+export type Fetcher = <T>(
   apiPath: string,
   options: Omit<ApiFetchOptions, 'baseUrl'>,
 ) => Promise<T>;
@@ -133,18 +132,6 @@ type PluginCatalogRead = Omit<PluginCatalogPage, 'plugins'> & PluginMarketSortFi
   legacyQueryPlugins?: VisiblePluginSummary[];
 };
 
-const defaultFetcher: Fetcher = (apiPath, options) =>
-  serverApiFetch(apiPath, {
-    ...options,
-    baseUrl: () => getClientEndpoint('pluginApiBaseUrl'),
-    // 插件市场的 path 都带用户装的插件 ID(`/api/plugins/<pluginId>[/releases/<id>/download]`),
-    // 4xx/5xx 落进 serverApiClient 的日志会外泄第三方插件身份。redactErrorDetails 压掉响应
-    // 详情,logLabel 用不含 ID 的路由模板代替真实 path(2026-08-06 review)。
-    redactErrorDetails: true,
-    logLabel: '/api/plugins',
-    allowedRedactedErrorCodes: options.allowedRedactedErrorCodes ?? PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES,
-  });
-
 /** plugin-server 普通客户端 API；每个响应都经过共享 v2 parser fail-closed。 */
 export class PluginMarketApi {
   /** 按市场地址记住旧服务端，值为到期时间。 */
@@ -153,14 +140,20 @@ export class PluginMarketApi {
     key: string;
     expiresAt: number;
     pending: Promise<PluginUsageCapabilities | undefined>;
+    /** 共享探针自己的取消信号：调用方各自退出，最后一个离开才中止物理请求。 */
+    controller: AbortController;
+    waiters: Set<symbol>;
+    settled: boolean;
   };
 
   constructor(
-    private readonly fetcher: Fetcher = defaultFetcher,
+    private readonly fetcher: Fetcher,
     private readonly getClientVersion: () => string = () => '0.0.0',
-    private readonly getBaseUrl: () => string = () => getClientEndpoint('pluginApiBaseUrl'),
+    private readonly getBaseUrl: () => string = () => '',
     private readonly now: () => number = Date.now,
     private readonly rateLimitHooks?: PluginMarketRateLimitHooks,
+    /** Local Plugin object-URL policy of the hosting process (desktop dev HTTP origins only). */
+    private readonly objectUrlOptions: () => PluginObjectUrlOptions | undefined = () => undefined,
   ) {}
 
   private activeRateLimitHooks(): PluginMarketRateLimitHooks | undefined {
@@ -243,7 +236,7 @@ export class PluginMarketApi {
     const search = new URLSearchParams({ limit: '100', usage: 'none' });
     if (cursor) search.set('cursor', cursor);
     try {
-      return parsePluginReadPage(await this.fetchWithRateLimit<unknown>(`/api/plugins/defaults?${search}`, this.requestOptions()), pluginObjectUrlOptions());
+      return parsePluginReadPage(await this.fetchWithRateLimit<unknown>(`/api/plugins/defaults?${search}`, this.requestOptions()), this.objectUrlOptions());
     } catch (error) {
       const status = httpStatus(error);
       if (status === 404 || status === 405 || (status === 400 && cursor === null)) {
@@ -330,7 +323,7 @@ export class PluginMarketApi {
         allowedRedactedErrorCodes: [...PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES, 'INVALID_PARAMS'],
       } : {}),
     });
-    const page = parsePluginCatalogPage(response, pluginObjectUrlOptions());
+    const page = parsePluginCatalogPage(response, this.objectUrlOptions());
     if (page.filterApplied !== undefined && page.filterApplied !== options.filter)
       throw new PluginProtocolError('Catalog filter acknowledgement does not match the request');
     if (!options.sort) return page;
@@ -386,7 +379,7 @@ export class PluginMarketApi {
     try {
       const query = publishers === 'public' ? '?publishers=public&usage=none' : '?usage=none';
       const response = await this.fetchWithRateLimit<unknown>(`/api/plugins/recommendations${query}`, this.requestOptions());
-      return parsePluginRecommendations(response, { ...pluginObjectUrlOptions(), publishers });
+      return parsePluginRecommendations(response, { ...this.objectUrlOptions(), publishers });
     } catch (error) {
       if (await this.confirmLegacyServer(error, true)) throw new PluginMarketEndpointUnsupportedError();
       throw error;
@@ -399,7 +392,7 @@ export class PluginMarketApi {
     try {
       return parsePluginResolveResponse(await this.fetchWithRateLimit<unknown>('/api/plugins/resolve?usage=none', {
         ...this.requestOptions(), method: 'POST', body,
-      }), targets, pluginObjectUrlOptions());
+      }), targets, this.objectUrlOptions());
     } catch (error) {
       // 旧服务端没有 POST 路由；请求体由客户端 parser 生成，400 不能当成接口缺失。
       const status = httpStatus(error);
@@ -477,7 +470,7 @@ export class PluginMarketApi {
           `/api/plugins?${search.toString()}`,
           this.requestOptions(),
         ),
-        pluginObjectUrlOptions(),
+        this.objectUrlOptions(),
       );
       for (const plugin of response.plugins) {
         if (seen.has(plugin.id)) continue;
@@ -553,7 +546,7 @@ export class PluginMarketApi {
       `/api/plugins/${encodeURIComponent(pluginId)}${search.size ? `?${search}` : ''}`,
       this.requestOptions(),
     );
-    const { plugin } = parseGetPluginResponse(response, pluginObjectUrlOptions());
+    const { plugin } = parseGetPluginResponse(response, this.objectUrlOptions());
     if (!options?.includeUpdates) return plugin;
     const { updates } = response as { updates?: unknown };
     return { ...plugin, updates: parsePluginUpdates(updates) };
@@ -568,7 +561,7 @@ export class PluginMarketApi {
         `/api/plugins/${encodeURIComponent(pluginId)}/releases/${encodeURIComponent(releaseId)}/download`,
         this.requestOptions(),
       ),
-      pluginObjectUrlOptions(),
+      this.objectUrlOptions(),
     );
   }
 
@@ -594,18 +587,62 @@ export class PluginMarketApi {
     const key = JSON.stringify([context.ownerScope, context.serverRoot]);
     let probe = this.usageProbe;
     if (probe?.key !== key || probe.expiresAt <= this.now() || (refresh && probe.expiresAt !== Infinity)) {
-      const entry: NonNullable<PluginMarketApi['usageProbe']> = { key, expiresAt: Infinity, pending: this.fetchWithRateLimit<unknown>(
-        '/api/plugins/usage/capabilities', this.usageRequestOptions(context),
-      ).then(parsePluginUsageCapabilities).catch(error => {
-        if (httpStatus(error) === 404) return undefined;
-        if (this.usageProbe === entry) this.usageProbe = undefined;
-        throw error;
-      }).finally(() => { entry.expiresAt = this.now() + LEGACY_SERVER_MEMO_MS; }) };
+      const controller = new AbortController();
+      const entry: NonNullable<PluginMarketApi['usageProbe']> = {
+        key, expiresAt: Infinity, controller, waiters: new Set(), settled: false,
+        pending: this.fetchWithRateLimit<unknown>(
+          '/api/plugins/usage/capabilities', { ...this.usageRequestOptions(context), signal: controller.signal },
+        ).then(parsePluginUsageCapabilities).catch(error => {
+          if (httpStatus(error) === 404) return undefined;
+          if (this.usageProbe === entry) this.usageProbe = undefined;
+          throw error;
+        }).finally(() => {
+          entry.settled = true;
+          entry.expiresAt = this.now() + LEGACY_SERVER_MEMO_MS;
+        }),
+      };
+      // 每个等待者都可能先取消；共享探针的失败不能变成未处理的拒绝。
+      void entry.pending.catch(() => {});
       probe = this.usageProbe = entry;
     }
-    const result = await probe.pending;
+    const result = await this.awaitUsageProbe(probe, context.signal);
     context.assertCurrent();
     return result;
+  }
+
+  /**
+   * 等待共享的 capabilities 探针，同时让每个调用方独立放弃自己的请求。
+   * 取消不会互相传染：只有最后一个等待者离开时才中止物理请求。
+   */
+  private async awaitUsageProbe(
+    entry: NonNullable<PluginMarketApi['usageProbe']>,
+    signal?: AbortSignal,
+  ): Promise<PluginUsageCapabilities | undefined> {
+    const waiter = Symbol('usage-probe-waiter');
+    entry.waiters.add(waiter);
+    let onAbort: (() => void) | undefined;
+    const leave = () => {
+      const wasWaiting = entry.waiters.delete(waiter);
+      if (onAbort) {
+        signal?.removeEventListener('abort', onAbort);
+        onAbort = undefined;
+      }
+      if (wasWaiting && entry.waiters.size === 0 && !entry.settled) {
+        entry.controller.abort();
+        if (this.usageProbe === entry) this.usageProbe = undefined;
+      }
+    };
+    try {
+      if (signal?.aborted) throw signal.reason;
+      if (!signal) return await entry.pending;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => { leave(); reject(signal.reason); };
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      return await Promise.race([entry.pending, aborted]);
+    } finally {
+      leave();
+    }
   }
 
   async authorUsage(pluginId: string, context: UsageCapabilityContext) {

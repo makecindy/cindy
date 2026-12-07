@@ -211,6 +211,8 @@ const SLOW_REQUEST_WARN_MS = 1_000;
  * 正常由唤醒事件解除；睡眠被取消或平台没发唤醒事件时由它兜底恢复连接。
  */
 export const SYSTEM_SUSPEND_RECONNECT_HOLD_MS = 60_000;
+const SLOW_PONG_RECONNECT_BASE_ONLINE_MS = 30_000;
+const SLOW_PONG_STABLE_MS = 10 * 60_000;
 /**
  * 连接工厂报告的服务端重试期限最多遵守多久。期限照常生效；只防异常的 Retry-After
  * (远期日期、超长秒数)把连接永久挂起 —— 封顶后到点仍受限的话，服务端会再给一次期限。
@@ -539,6 +541,8 @@ export interface DeviceLinkTiming {
   pingIntervalMs: number;
   /** 连续无 pong 判定僵死的周期数；入站业务流量会把这组计数清零。 */
   pongMissLimit: number;
+  /** Optional deadline for a written ping, even while other frames arrive. */
+  pongTimeoutMs?: number;
   /** invoke / link-open 默认等待响应时长 */
   requestTimeoutMs: number;
   /**
@@ -947,6 +951,8 @@ interface PeerTransportState {
   reliable: boolean;
   /** 本机可靠 stream 是否已被对端确认可接收；只控制 local → remote 发送。 */
   sendPhase: ReliableSendPhase;
+  /** The V1 relay lost this device since its last authenticated link handshake. */
+  relayPeerWentOffline?: boolean;
   /** 本机是否已提交对端 stream 基线；只控制 remote → local 接收。 */
   receiveReady: boolean;
   /** 新版入站 accept 等待对端回显 request id；新 offer 会原子替换旧代。 */
@@ -1164,6 +1170,11 @@ export class DeviceLinkClient {
   private handshakeTimeoutStreak = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pongMisses = 0;
+  private slowPongTimer: ReturnType<typeof setTimeout> | null = null;
+  private slowPongDeadline: number | undefined;
+  private slowPongReconnectStreak = 0;
+  private relayOnlineAt = 0;
+  private lastSlowPongAt = 0;
   /** Measurement state belongs to one online relay socket. */
   private relayHeartbeat: RelayHeartbeatMeasurements | null = null;
   /** 最近一次收到任何有效 relay 帧的时刻；避免把有业务流量的 socket 误判为僵死。 */
@@ -1378,6 +1389,7 @@ export class DeviceLinkClient {
     if (!this.stopped) return;
     this.stopped = false;
     this.reconnectAttempt = 0;
+    this.slowPongReconnectStreak = 0;
     // 全新生命周期(登录/切号后 start):不背上一世代的拥塞冷却。
     this.congestionCloseStreak = 0;
     this.replacedCloseStreak = 0;
@@ -1427,6 +1439,7 @@ export class DeviceLinkClient {
     if (this.stopped) {
       // stopped → 等价 start():全新生命周期不背上一世代的拥塞冷却(review P1,
       // 与 start() 的清零语义对齐)。
+      this.slowPongReconnectStreak = 0;
       this.congestionCloseStreak = 0;
       this.replacedCloseStreak = 0;
     } else if (
@@ -1683,10 +1696,15 @@ export class DeviceLinkClient {
       stream.unackedNonPush = false;
     }
     this.delayedAckTimers.clear();
-    this.messageReuse.clear();
-    this.historyViewDelta.clear();
-    if (retainResultCache) this.invokeResultCache.fence();
-    else this.invokeResultCache.clear();
+    if (retainResultCache) {
+      this.messageReuse.fence();
+      this.historyViewDelta.fence();
+      this.invokeResultCache.fence();
+    } else {
+      this.messageReuse.clear();
+      this.historyViewDelta.clear();
+      this.invokeResultCache.clear();
+    }
     this.invokeDeltaBases.clear();
     this.inboundInvokeTransfer.clear();
     this.inboundInvokeChannels.clear();
@@ -1757,7 +1775,7 @@ export class DeviceLinkClient {
   /** Even unlinked reads queue behind a previously negotiated reliable link. */
   needsLinkRecovery(dst: string): boolean {
     const peer = this.peerTransport.get(dst);
-    return !!peer?.reliable && !this.isPeerSendReady(peer);
+    return !!peer?.reliable && (!this.isPeerSendReady(peer) || (peer.relayPeerWentOffline === true && !peer.outboundExplicitlyClosed));
   }
 
   /** Mirror admission uses the existing authorized path; reliable peers still need send readiness. */
@@ -3842,14 +3860,7 @@ export class DeviceLinkClient {
         this.log.warn(
           `heartbeat lost, forcing reconnect (misses=${this.pongMisses}, idleForMs=${now - this.lastInboundAt})`,
         );
-        const ws = this.ws;
-        this.ws = null;
-        this.connEpoch++;
-        // RN 的 WebSocket 没有 terminate:必须 fallback 到 close(),否则半开死
-        // socket 被原样遗留(handleDisconnect 只清 this.ws 引用),弱网反复
-        // 断连会累积泄漏 socket 与事件回调。
-        closeOrTerminate(ws);
-        this.handleDisconnect(1006, 'heartbeat lost');
+        this.dropRelayConnection('heartbeat lost');
         return;
       }
       try {
@@ -3871,6 +3882,56 @@ export class DeviceLinkClient {
     } finally {
       if (!written) measurement?.cancelPing(sentAt);
     }
+    this.updateSlowPongWatchdog();
+  }
+
+  private updateSlowPongWatchdog(now = this.monotonicNow(), answeredPingAt?: number): void {
+    const timeout = this.timing.pongTimeoutMs;
+    const heartbeat = this.relayHeartbeat;
+    if (!timeout || !Number.isFinite(timeout) || timeout < 0
+      || !heartbeat || !this.ws || this.systemSuspendHoldTimer) return;
+
+    const oldest = heartbeat.oldestPendingPingAt;
+    const slowSince = answeredPingAt ?? oldest;
+    if (slowSince !== undefined && now - slowSince >= timeout) {
+      this.lastSlowPongAt = now;
+    } else if (now - this.lastSlowPongAt >= SLOW_PONG_STABLE_MS) {
+      this.slowPongReconnectStreak = 0;
+    }
+
+    // Suppress further slow-pong reconnects while the new socket stays online.
+    // The actual reconnect still uses the ordinary disconnect/backoff path.
+    const streak = this.slowPongReconnectStreak;
+    const onlineMinimum = streak === 0 ? 0 : Math.min(
+      SLOW_PONG_RECONNECT_BASE_ONLINE_MS * 2 ** (streak - 1), SLOW_PONG_STABLE_MS,
+    );
+    const deadline = oldest === undefined ? undefined : Math.max(oldest + timeout, this.relayOnlineAt + onlineMinimum);
+    if (deadline === this.slowPongDeadline) return;
+    this.clearSlowPongWatchdog();
+    this.slowPongDeadline = deadline;
+    if (deadline === undefined || oldest === undefined) return;
+    const epoch = this.connEpoch;
+    this.slowPongTimer = setTimeout(() => {
+      if (this.connEpoch !== epoch || this.relayHeartbeat !== heartbeat) return;
+      this.clearSlowPongWatchdog();
+      const checkedAt = this.monotonicNow();
+      const oldestNow = heartbeat.oldestPendingPingAt;
+      if (checkedAt < deadline || oldestNow === undefined || checkedAt - oldestNow < timeout) {
+        this.updateSlowPongWatchdog(checkedAt);
+        return;
+      }
+      this.slowPongReconnectStreak++;
+      this.log.warn(
+        `heartbeat slow, forcing reconnect (oldestWaitMs=${Math.round(checkedAt - oldestNow)}, recentRttMs=[${heartbeat.recentRelayRttMs.join(',')}], epoch=${epoch})`,
+      );
+      this.dropRelayConnection('heartbeat slow');
+    }, Math.max(0, Math.ceil(deadline - now)));
+  }
+
+  private clearSlowPongWatchdog(): void {
+    if (this.slowPongTimer !== null) clearTimeout(this.slowPongTimer);
+    this.slowPongTimer = null;
+    this.slowPongDeadline = undefined;
   }
 
   private clearTimers(): void {
@@ -3995,7 +4056,11 @@ export class DeviceLinkClient {
     }
     if (validForHeartbeat) {
       this.lastInboundAt = this.monotonicNow();
-      if (env.kind === 'pong') this.relayHeartbeat?.receivedPong(this.lastInboundAt);
+      if (env.kind === 'pong' && this.relayHeartbeat) {
+        const oldest = this.relayHeartbeat.oldestPendingPingAt;
+        this.relayHeartbeat.receivedPong(this.lastInboundAt);
+        this.updateSlowPongWatchdog(this.lastInboundAt, oldest);
+      }
       if (env.src && ROUTED_KINDS.has(env.kind)) {
         this.lastPeerInboundAt = this.lastInboundAt;
         // 对端发来的任何路由帧都证明它在线，上线后第一笔调用不再等退避窗口。
@@ -4228,7 +4293,11 @@ export class DeviceLinkClient {
         if (snap.online === false) {
           if (!this.retainDirectPathOnSignalingLoss(snap.deviceId, true)) {
             this.detachDirectPath(snap.deviceId, 'peer-offline');
-            if (!isScopedPeer(snap.deviceId)) this.peerOfflineGate.markOffline(snap.deviceId);
+            if (!isScopedPeer(snap.deviceId)) {
+              this.peerOfflineGate.markOffline(snap.deviceId);
+              const peer = this.peerTransport.get(snap.deviceId);
+              if (peer?.reliable && !this.opts.reliablePeerTransport?.()) peer.relayPeerWentOffline = true;
+            }
           }
         } else {
           this.clearSameAccountDirectGrace(snap.deviceId);
@@ -8023,6 +8092,7 @@ export class DeviceLinkClient {
       clearTimeout(peer.pendingLinkConfirmation.timer);
     }
     peer.sendPhase = 'ready';
+    peer.relayPeerWentOffline = false;
     peer.pendingLinkConfirmation = null;
     this.emitPeerSendProgress(dst);
     // Defer until this handshake commits; negotiation never occupies the reliable FIFO.
@@ -8487,8 +8557,12 @@ export class DeviceLinkClient {
   private setStatus(s: DeviceLinkStatus): void {
     if (this.status === s) return;
     this.status = s;
+    this.clearSlowPongWatchdog();
     this.relayHeartbeat?.stop();
     this.relayHeartbeat = s === 'online' ? new RelayHeartbeatMeasurements(this.stallDiagnostics) : null;
+    if (s === 'online' && this.timing.pongTimeoutMs) {
+      this.relayOnlineAt = this.lastSlowPongAt = this.monotonicNow();
+    }
     for (const cb of this.statusHandlers) {
       try {
         cb(s);

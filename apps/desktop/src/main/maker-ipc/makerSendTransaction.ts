@@ -30,8 +30,18 @@ import {
   type SessionSendResult,
   type UserMessage,
 } from '@cindy/maker-core';
-import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, type AgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
-import { FEISHU_CARD_REPLY, type AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import {
+  CODEX_RESUME_NOT_READY_WIRE_MESSAGE,
+  buildLateSessionReferenceReadNote,
+  type AgentSendToSessionHint,
+  type AgentSessionReadHint,
+} from '@cindy/maker-shared/agent-input-projection';
+import {
+  FEISHU_CARD_REPLY,
+  appendNoteToMakerUserMessage,
+  type AgentInputMakerMessage,
+  type AgentInputQueuedMessage,
+} from '../../shared/agentInputQueue.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { readStartupReplayScope } from '../../shared/sharedTaskRecovery.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
@@ -304,6 +314,7 @@ export interface MakerSendTransactionSession {
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
   readonly sendToSessionHint?: AgentSendToSessionHint;
+  readonly sessionReadHint?: AgentSessionReadHint;
   hostStartupPreferences?: CreateOpts['hostStartupPreferences'];
   id: string;
   /** Exact in-memory incarnation; a reused session id must not inherit turn grants. */
@@ -800,6 +811,27 @@ function stoppedSubscriptionAdmission(error: unknown) {
   if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
   if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
   if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return 'subscription-account-unavailable';
+}
+
+function extractWireTextForSessionRefCheck(message: HandoffWireMessage): string {
+  if (typeof message === 'string') return message;
+  if (typeof message.content === 'string') return message.content;
+  if (!Array.isArray(message.content)) return '';
+  return message.content
+    .filter((block): block is { type: 'text'; text: string } => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n');
+}
+
+export function attachSessionReferenceReadNoteToWireMessage(
+  message: HandoffWireMessage,
+  opts: { sessionReadHint?: AgentSessionReadHint; disabled?: boolean },
+): HandoffWireMessage {
+  if (opts.disabled || !opts.sessionReadHint) return message;
+  const note = buildLateSessionReferenceReadNote(extractWireTextForSessionRefCheck(message), opts.sessionReadHint);
+  return note
+    ? appendNoteToMakerUserMessage(message as AgentInputMakerMessage, note) as HandoffWireMessage
+    : message;
 }
 
 export function createMakerSendTransaction(deps: MakerSendTransactionDeps): MakerSendTransaction {
@@ -1651,6 +1683,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let providerDispatchStarted = false;
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
+      let cancelQuestionReply: (() => void) | undefined;
       if (deps.materializeDirectSendOssAttachments) {
         const materialized = await deps.materializeDirectSendOssAttachments(
           sessionId,
@@ -1924,6 +1957,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (appContext?.text) {
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, appContext.text);
       }
+      outgoing = attachSessionReferenceReadNoteToWireMessage(
+        outgoing as HandoffWireMessage,
+        {
+          sessionReadHint: sess.sessionReadHint,
+          disabled: so.toolsDisabled === true,
+        },
+      );
       let runtimeContext = recovery?.runtimeContext;
       if (allowsEnvironmentNotes) {
         try {
@@ -2414,7 +2454,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               for (const row of additionalPersistRows) deps.onModelDispatched?.(sessionId, row.clientId);
             }
             if (startCardReply) cancelCardReply = startCardReply(sess);
-            activateTelegramQuestionReply(so[TELEGRAM_QUESTION_ORIGIN], sess);
+            cancelQuestionReply = activateTelegramQuestionReply(so[TELEGRAM_QUESTION_ORIGIN], sess, persistUserMessage?.clientId) || undefined;
             dispatchProductTurn?.();
             const desktopUser = mainOwnedSendContext?.origin.kind === 'desktop' ||
               (!!persistUserMessage?.clientId && !so.origin && !so.fromMobileClient);
@@ -2700,7 +2740,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
         }
       } finally {
-        if (!sendAccepted) cancelCardReply?.();
+        if (!sendAccepted) {
+          try { cancelCardReply?.(); } finally { cancelQuestionReply?.(); }
+        }
         disposeReconnect();
       }
 

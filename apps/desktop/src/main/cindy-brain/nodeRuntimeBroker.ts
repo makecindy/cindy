@@ -52,6 +52,7 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import {
   GHOST_HARNESS_ACCOUNT_DIR_ARG,
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
+  GHOST_HARNESS_HOST_TOOLS_ONLY_ARG,
   GHOST_HARNESS_HOST_MODEL_ID_ENV,
   GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV,
@@ -232,8 +233,10 @@ export interface GhostNodeRuntimeBrokerDeps {
    */
   resolveLocalHarnessExtraEnv?: ResolvePluginChildExtraEnv;
   sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
-  /** Optional host activity timestamp hook for idle-time update cooldowns. */
+  /** Optional host activity timestamp hook for interactive RPC calls. */
   onActivity?(ghostId: string): void;
+  /** Optional hook for plugin-initiated autonomous network/host-tool requests (falls back to onActivity). */
+  onAutonomousActivity?(ghostId: string): void;
   now?: () => number;
   /** 测试注入；生产诊断时钟与业务计时分离。 */
   diagnosticNow?: () => number;
@@ -1082,7 +1085,7 @@ export class GhostNodeRuntimeBroker {
       this.clearIdleTimer(entry);
       entry.networkRequests += 1;
       acquired = true;
-      this.deps.onActivity?.(ghostId);
+      (this.deps.onAutonomousActivity ?? this.deps.onActivity)?.(ghostId);
       const result = await this.deps.networkRequest(ghostId, { ...message.request, callId: undefined });
       if (!this.workerHostCurrent(entry)) throw new Error('NODE_HOST_UNAVAILABLE');
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result });
@@ -1091,7 +1094,7 @@ export class GhostNodeRuntimeBroker {
     } finally {
       if (acquired) {
         entry.networkRequests -= 1;
-        this.deps.onActivity?.(ghostId);
+        (this.deps.onAutonomousActivity ?? this.deps.onActivity)?.(ghostId);
         this.scheduleIdleStop(entry);
       }
     }
@@ -1108,7 +1111,7 @@ export class GhostNodeRuntimeBroker {
     };
     this.clearIdleTimer(entry);
     entry.hostToolRequests += 1;
-    this.deps.onActivity?.(id);
+    (this.deps.onAutonomousActivity ?? this.deps.onActivity)?.(id);
     try {
       const result = current() && this.deps.hostToolRequest ? await this.deps.hostToolRequest(id, forwarded, current) : denied;
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result: current() ? result : denied });
@@ -1116,7 +1119,7 @@ export class GhostNodeRuntimeBroker {
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result: denied });
     } finally {
       entry.hostToolRequests -= 1;
-      this.deps.onActivity?.(id);
+      (this.deps.onAutonomousActivity ?? this.deps.onActivity)?.(id);
       this.scheduleIdleStop(entry);
     }
   }
@@ -1613,6 +1616,7 @@ export class GhostNodeRuntimeBroker {
     options?: {
       remoteWorkspace?: boolean;
       guestWorkspace?: boolean;
+      hostToolsOnly?: boolean;
       accountDir?: string;
       hostModelProxy?: { url: string; token: string; protocol: GhostHarnessModelProtocol; modelId: string };
     },
@@ -1695,6 +1699,7 @@ export class GhostNodeRuntimeBroker {
             ? [GHOST_HARNESS_REMOTE_WORKSPACE_ARG]
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
+        ...(options?.hostToolsOnly ? [GHOST_HARNESS_HOST_TOOLS_ONLY_ARG] : []),
       ];
       const isLocalWorkspace = !options?.remoteWorkspace && !options?.guestWorkspace;
       const pendingProxy = isLocalWorkspace

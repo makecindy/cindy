@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { assertSameMediaDirectory } from './mediaDirectory.js';
 
 type FixedDirectoryFileSystem = Pick<typeof fs.promises, 'lstat' | 'mkdir'>;
 
@@ -26,7 +27,7 @@ export async function openOrCreateFixedDirectory(
   const fileSystem = options.fileSystem ?? fs.promises;
   const lstatIfExists = async () => {
     try {
-      return await fileSystem.lstat(rootDir);
+      return await fileSystem.lstat(rootDir, { bigint: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
       throw error;
@@ -57,51 +58,73 @@ export async function getFixedDirectoryStats(
   rootDir: string,
   fileSystem: FixedDirectoryStatsFileSystem = fs.promises,
 ): Promise<FixedDirectoryStats> {
-  try {
-    const rootStat = await fileSystem.lstat(rootDir);
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-      return { bytes: 0, fileCount: 0 };
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      return { bytes: 0, fileCount: 0 };
-    }
-    throw error;
-  }
+  const files = new Map<string, { size: number; links: bigint; entries: bigint }>();
 
-  const walk = async (directory: string): Promise<FixedDirectoryStats> => {
-    let entries: Array<{ name: string; isDirectory(): boolean }>;
-    try {
-      entries = (await fileSystem.readdir(directory, { withFileTypes: true })) as Array<{
-        name: string;
-        isDirectory(): boolean;
-      }>;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { bytes: 0, fileCount: 0 };
+  async function walk(directory: string): Promise<void> {
+    const before = await fileSystem.lstat(directory, { bigint: true }).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
-    }
-    let bytes = 0;
-    let fileCount = 0;
+    });
+    if (!before || before.isSymbolicLink() || !before.isDirectory()) return;
+    const entries = await fileSystem.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
       const child = path.join(directory, entry.name);
       if (entry.isDirectory()) {
-        const nested = await walk(child);
-        bytes += nested.bytes;
-        fileCount += nested.fileCount;
+        await walk(child);
         continue;
       }
       try {
-        const stat = await fileSystem.lstat(child);
-        if (stat.isFile()) {
-          bytes += stat.size;
-          fileCount += 1;
-        }
+        const stat = await fileSystem.lstat(child, { bigint: true });
+        if (!stat.isFile()) continue;
+        const identity = `${stat.dev}:${stat.ino}`;
+        const file = files.get(identity);
+        if (file) file.entries++;
+        else files.set(identity, { size: Number(stat.size), links: stat.nlink, entries: 1n });
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
       }
     }
-    return { bytes, fileCount };
-  };
+    assertSameMediaDirectory(before, await fileSystem.lstat(directory, { bigint: true }).catch(() => null));
+  }
 
-  return walk(rootDir);
+  await walk(rootDir);
+  let bytes = 0;
+  let fileCount = 0;
+  for (const file of files.values()) {
+    // If links also exist outside this cache, its bytes cannot be attributed to it.
+    if (file.entries !== file.links) continue;
+    bytes += file.size;
+    fileCount++;
+  }
+  return { bytes, fileCount };
+}
+
+/** Scope the fixed cache summary to the selected profile, including its intermediate directories. */
+export async function getProfileFixedDirectoryStats(
+  profileDir: string,
+  rootDir: string,
+): Promise<FixedDirectoryStats> {
+  const relative = path.relative(profileDir, rootDir);
+  const segments = relative.split(path.sep);
+  if (!relative || segments[0] === '..' || path.isAbsolute(relative)) {
+    throw new Error('Fixed directory is outside the profile');
+  }
+  const ancestors = new Map<string, fs.BigIntStats>();
+  let candidate = profileDir;
+  for (const segment of segments.slice(0, -1)) {
+    candidate = path.join(candidate, segment);
+    try {
+      const stat = await fs.promises.lstat(candidate, { bigint: true });
+      if (!stat.isDirectory()) return { bytes: 0, fileCount: 0 };
+      ancestors.set(candidate, stat);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { bytes: 0, fileCount: 0 };
+      throw error;
+    }
+  }
+  const result = await getFixedDirectoryStats(rootDir);
+  for (const [directory, before] of ancestors) {
+    assertSameMediaDirectory(before, await fs.promises.lstat(directory, { bigint: true }).catch(() => null));
+  }
+  return result;
 }

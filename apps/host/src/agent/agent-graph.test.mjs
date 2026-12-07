@@ -259,7 +259,9 @@ test('every engine the Host assembles gets the desktop runtime config: product p
   t = lifoCleanup(t);
   const { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT } = await import('@cindy/maker-shared/rich-answer-guide');
   const { DEFAULT_MODEL_COMPACTION_PCT } = await import('../../../desktop/src/shared/modelContextLimit.ts');
-  const { writeMemorySetting, readMemorySettings } = await import('../../../desktop/src/main/maker-host/memory-settings-store.ts');
+  const { writeMemorySetting } = await import('../../../desktop/src/main/maker-host/memory-settings-store.ts');
+  const { commitHostMemorySettings } = await import('./memory-settings.ts');
+  const { ownerScopedPath } = await import('../../../desktop/src/main/dataOwnerPath.ts');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-agent-graph-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profile, ownerId: 'agent-graph-runtime-config' });
@@ -316,12 +318,16 @@ test('every engine the Host assembles gets the desktop runtime config: product p
   assert.equal(pi.managedExecutablePaths.ripgrep, path.join(ripgrepDir, process.platform === 'win32' ? 'rg.exe' : 'rg'));
 
   // Memory settings are read on every access from the profile store, as on the desktop.
-  const before = readMemorySettings().maker;
-  assert.equal(claude.makerMemoryEnabled, before);
-  writeMemorySetting('maker', !before);
-  assert.equal(claude.makerMemoryEnabled, !before);
-  assert.equal(codex.makerMemoryEnabled, !before);
-  assert.equal(pi.makerMemoryEnabled, !before);
+  assert.equal(claude.makerMemoryEnabled, false);
+  await commitHostMemorySettings({
+    ownerRoot: ownerScopedPath(profile, 'agent-graph-runtime-config'), ownerId: 'agent-graph-runtime-config',
+    change: { kind: 'migrate', legacyValue: true }, assertWritable() {},
+    stillCurrent: () => true, canApplyRuntime: () => true,
+    captureCodexRuntimeAdmission: () => () => true, getRuntime: () => null,
+  });
+  assert.equal(claude.makerMemoryEnabled, true);
+  assert.equal(codex.makerMemoryEnabled, true);
+  assert.equal(pi.makerMemoryEnabled, true);
   writeMemorySetting('codex', false);
   assert.equal(codex.memoryEnabled, false);
 

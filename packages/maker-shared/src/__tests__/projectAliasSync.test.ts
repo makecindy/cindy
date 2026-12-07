@@ -567,6 +567,7 @@ describe('project notification mute protocol', () => {
       platform: 'win32',
       aliases: [],
       mutedProjects: ['local:C:\\Repo\\App', 'remote:ssh-a:/srv/app'],
+      settingsVersion: 9,
     });
     const scoped = projectAliasesForSessionList(parsed!, [
       { workingDir: 'C:/Repo/App' },
@@ -576,6 +577,7 @@ describe('project notification mute protocol', () => {
       platform: 'win32',
       aliases: [],
       mutedProjects: ['local:c:/repo/app', 'remote:ssh-a:/srv/app'],
+      settingsVersion: 9,
     });
     expect(resolveProjectNotificationsMuted(scoped, 'local:c:/repo/app')).toBe(true);
     expect(resolveProjectNotificationsMuted(scoped, 'local:c:/repo/app/.worktrees/t1')).toBe(true);
@@ -607,5 +609,49 @@ describe('project notification mute protocol', () => {
     await mirror.invalidate('host', async () => base);
     expect(resolveProjectNotificationsMuted(mirror.getSnapshot().get('host'), 'local:/repo')).toBe(false);
     expect(listener).toHaveBeenCalledTimes(3);
+  });
+
+  it('persists session-referenced icons and settingsVersion in cold cache without settingsSupported or ownerStamp', () => {
+    const blobIcon = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const parsed = parseHostProjectAliasesSnapshot({
+      platform: 'darwin',
+      aliases: [],
+      settingsSupported: true,
+      settingsVersion: 10,
+      ownerStamp: { dataOwnerId: 'owner-1', ownerGeneration: 2 },
+      icons: {
+        'local:/repo/alpha': 'symbol:Rocket:blue',
+        'local:/repo/beta': blobIcon,
+        'local:/repo/unused': '🚀',
+        'remote:ssh-a:/srv/app': 'text:AP:teal',
+        'device:other:/nope': '🚀',
+        'local:/repo/bad': 'not-an-icon-string',
+      },
+    });
+    expect(parsed).not.toBeNull();
+    const scoped = projectAliasesForSessionList(parsed!, [
+      { workingDir: '/repo/alpha/.cindy-worktrees/branch' },
+      { workingDir: '/repo/beta' },
+      { workingDir: '/srv/app', remoteHostId: 'ssh-a' },
+    ]);
+    expect(scoped).toEqual({
+      platform: 'darwin',
+      aliases: [],
+      icons: {
+        'local:/repo/alpha': 'symbol:Rocket:blue',
+        'local:/repo/beta': blobIcon,
+        'remote:ssh-a:/srv/app': 'text:AP:teal',
+      },
+      settingsVersion: 10,
+    });
+    expect(scoped).not.toHaveProperty('settingsSupported');
+    expect(scoped).not.toHaveProperty('ownerStamp');
+    expect(cachedProjectAliases(scoped)).toEqual(scoped);
+    expect(cachedProjectAliases({
+      platform: 'darwin',
+      aliases: [],
+      icons: { 'local:/repo/bad': 'not-valid', 'device:x:/y': '🚀' },
+      settingsVersion: 0,
+    })).toBeUndefined();
   });
 });

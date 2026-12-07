@@ -381,7 +381,7 @@ describe('ImDefaultSettingsSection Pi channel warning', () => {
 
   it('does not warn for Pi on conditional-policy channels (telegram / dingtalk)', async () => {
     // Telegram / 钉钉仅在群聊(event.speaker 存在)挂 turnPermissionPolicy,
-    // 主人私聊 Pi 可用;设置 UI 不区分群聊/私聊,不能整体警告。
+    // 本人私聊 Pi 可用;设置 UI 不区分群聊/私聊,不能整体警告。
     const first = render(<ImDefaultSettingsSection channel="telegram" />);
     await first.findByText('settings.imBot.defaults.modelLabel');
     expect(

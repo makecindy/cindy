@@ -219,7 +219,7 @@ describe('官方飞书 / Lark 轮次载体(msg.op)', () => {
     expect(h.sent).toHaveLength(0);
   });
 
-  it('群聊卡片在进度与末张终稿底部附加主人署名，私聊与裸 open_id 不加', async () => {
+  it('群聊卡片在进度与末张终稿底部附加所属用户署名，私聊与裸 open_id 不加', async () => {
     const group = harness({ directMessage: false, ownerName: '@Dash', locale: 'zh-CN' });
     group.carrier.update('处理中');
     await advance(THROTTLE_MS);

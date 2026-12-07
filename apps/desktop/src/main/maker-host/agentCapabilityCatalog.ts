@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
 import { getHarnessMcpCatalog } from './harnessMcpCatalog.js';
 import type {
   AgentMcpServerToolsReport,
@@ -82,7 +83,10 @@ export async function readAgentCapabilityCatalog(
     const candidate = config && typeof config === 'object' && 'instance' in config ? config.instance : undefined;
     if (!(candidate instanceof McpServer)) return await readHarnessCapability(declaration, readHarnessTools, query);
     instance = candidate;
-    client = new Client({ name: 'cindy-capability-catalog', version: '1.0.0' });
+    client = new Client(
+      { name: 'cindy-capability-catalog', version: '1.0.0' },
+      { jsonSchemaValidator: getSharedMcpJsonSchemaValidator() },
+    );
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await instance.connect(serverTransport);
     await client.connect(clientTransport);

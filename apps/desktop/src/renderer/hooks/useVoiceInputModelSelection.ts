@@ -21,6 +21,7 @@ type ModelSelectionPatch = Parameters<typeof window.electronAPI.voiceInput.setMo
 export function useVoiceInputModelSelection(): {
   ready: boolean;
   selection: ModelSelectionResult['selection'] | null;
+  defaultAsrProvider: ModelSelectionResult['defaultAsrProvider'];
   asrProfiles: ModelSelectionResult['asrProfiles'];
   refinerProfiles: ModelSelectionResult['refinerProfiles'];
   readiness: ModelSelectionResult['readiness'] | null;
@@ -145,6 +146,7 @@ export function useVoiceInputModelSelection(): {
   return {
     ready: result !== null,
     selection: result?.selection ?? null,
+    defaultAsrProvider: result?.defaultAsrProvider,
     asrProfiles: result?.asrProfiles ?? [],
     refinerProfiles: result?.refinerProfiles ?? [],
     readiness: result?.readiness ?? null,

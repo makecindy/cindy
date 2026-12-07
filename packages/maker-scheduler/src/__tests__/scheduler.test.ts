@@ -14,7 +14,7 @@ import type {
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
   isTransientPrecheckHookFailure,
@@ -795,6 +795,44 @@ describe('Scheduler', () => {
     h = makeHarness();
   });
 
+  it('persists a moved automation paused without arming it, and reuses it after restart', async () => {
+    const input = { ...baseInput, targetSessionId: 'moved-task', intervalMs: 1_000 };
+    const move = { id: 'task-move-paused', paused: true };
+    await h.scheduler.start();
+    const insert = vi.spyOn(h.storage, 'insert');
+    let saved: Schedule;
+    try {
+      saved = await h.scheduler.restoreMovedSchedule(input, move);
+      expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        id: move.id, status: 'paused', nextFireAt: undefined,
+      }));
+      h.clock.advance(2_000);
+      await h.scheduler.tick();
+      expect(h.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await h.scheduler.stop();
+    }
+
+    const reopened = makeHarness({ storage: h.storage, clock: h.clock });
+    await reopened.scheduler.start();
+    try {
+      expect(await reopened.scheduler.restoreMovedSchedule(input, move)).toEqual(saved);
+      expect(insert).toHaveBeenCalledOnce();
+      h.clock.advance(2_000);
+      await reopened.scheduler.tick();
+      expect(reopened.runner.fire).not.toHaveBeenCalled();
+    } finally {
+      await reopened.scheduler.stop();
+    }
+  });
+
+  it('does not accept a moved schedule ID or status from ordinary create input', async () => {
+    const input = { ...baseInput, id: 'task-move-attempt', status: 'paused' };
+    const created = await h.scheduler.create(input);
+    expect(created).toMatchObject({ id: 'id-1', status: 'active' });
+    expect(await h.scheduler.get(input.id)).toBeNull();
+  });
+
   // #11490: 预闸门 storage await 永不 settle 时,tick 必须放弃该阶段并继续
   // due-fire —— 事故里 DB 同步/清扫/补排卡死让并发闸门数小时不放行,六个空槽
   // 却无任何「调度器不能触发」的信号。race 1s 哨兵让旧代码干净地红在断言上,
@@ -984,7 +1022,7 @@ describe('Scheduler', () => {
   // Codex P1 on #11577:切账号 / 重启时宿主先 stop 调度器(apps/desktop 的
   // resetScheduler),挂死的过期写入随后才回来。stop() 已经清掉 activeSchedules,
   // 过期快照检查「查无新版」会判定它是最新版本,把上一段生命周期的结果写回缓存
-  // 并广播 changed —— 新主人会收到上一账号的时间线。
+  // 并广播 changed —— 新用户会收到上一账号的时间线。
   it('drops an expiry reply that arrives after stop', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 30 });
     const changed: string[] = [];
@@ -1065,8 +1103,8 @@ describe('Scheduler', () => {
 
   // Codex P1 on #11577:代次必须在**发起**过期写入时取,不能在超时之后才取。
   // 等待期间宿主 stop()(切账号 / 重启)会把代次推进;若超时后才取,拿到的是新
-  // 主人的代次,上一段生命周期发起的写入回来时混过校验,把上一账号的过期结果
-  // 写回缓存并广播给新主人。
+  // 用户的代次,上一段生命周期发起的写入回来时混过校验,把上一账号的过期结果
+  // 写回缓存并广播给新用户。
   it('drops an expiry reply that arrives after a stop during the expiry wait', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 200 });
     const changed: string[] = [];
@@ -1443,7 +1481,7 @@ describe('Scheduler', () => {
   // Codex P1 on #11577:预算内回来的过期写入同样要过代次栅栏。等待期间宿主
   // stop()(切账号 / 重启)把 lifecycleGeneration 推进了,这次 UPDATE 属于上一段生命
   // 周期;不走超时分支就不会经过 armExpireLateApply 的栅栏,它的 CAS 结果会被写回
-  // 缓存并广播 changed —— 新主人于是看到上一个账号的时间线。
+  // 缓存并广播 changed —— 新用户于是看到上一个账号的时间线。
   it('drops an in-budget expiry completion that lands after a stop', async () => {
     const local = makeHarness({ preGateStorageTimeoutMs: 5_000 });
     const changed: string[] = [];
@@ -4463,6 +4501,108 @@ describe('Scheduler', () => {
     release();
     await fire;
     expect(dispatched).toBe(change === 'cleared');
+  });
+
+  it.each(['failed', 'succeeded'] as const)('preserves a due one-shot when its target move %s', async (outcome) => {
+    let moving = true;
+    const source = makeHarness({ runnerImpl: async () => moving
+      ? { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000, deferReason: TASK_MOVING_DEFER_REASON }
+      : { sessionId: 'source-task' } });
+    const target = makeHarness({ clock: source.clock });
+    const input = { ...baseInput, recurring: false, intervalMs: 1_000 };
+    try {
+      await source.scheduler.start();
+      const schedule = await source.scheduler.create({ ...input, targetSessionId: 'source-task' });
+      source.clock.setTo(schedule.nextFireAt!);
+      await source.scheduler.tick();
+      const pending = await source.scheduler.get(schedule.id);
+      expect(pending).toMatchObject({ status: 'active', nextFireAt: source.clock.now() + 2_000 });
+      expect(pending?.lastFiredAt).toBeUndefined();
+      expect(await source.scheduler.listRuns(schedule.id)).toEqual([]);
+
+      if (outcome === 'succeeded') {
+        await target.scheduler.start();
+        source.clock.setTo(pending!.nextFireAt! + 1_000);
+        const restored = await target.scheduler.restoreMovedSchedule(
+          { ...input, targetSessionId: 'target-task' },
+          { id: 'moved-once', paused: false, pendingFireAt: pending!.nextFireAt },
+        );
+        expect(restored.nextFireAt).toBe(pending!.nextFireAt);
+        await source.scheduler.delete(schedule.id);
+        await source.scheduler.tick();
+        await target.scheduler.tick();
+        expect(source.fireCalls).toHaveLength(1);
+        expect(target.fireCalls).toHaveLength(1);
+        expect((await target.scheduler.get(restored.id))?.status).toBe('expired');
+      } else {
+        moving = false;
+        source.clock.setTo(pending!.nextFireAt!);
+        await source.scheduler.tick();
+        expect(source.fireCalls).toHaveLength(2);
+        expect(await source.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+        expect((await source.scheduler.get(schedule.id))?.status).toBe('expired');
+      }
+    } finally {
+      await source.scheduler.stop();
+      await target.scheduler.stop();
+    }
+  });
+
+  it.each(['future', 'paused', 'manual', 'deadline'] as const)(
+    'restores one-shot fire times without changing scheduler eligibility (%s)', async (scenario) => {
+      const local = makeHarness();
+      const now = local.clock.now();
+      const pendingFireAt = now + 10_000;
+      const restored = await local.scheduler.restoreMovedSchedule({
+        ...baseInput, recurring: false, manual: scenario === 'manual', targetSessionId: 'target-task',
+        ...(scenario === 'deadline' ? { expireAt: now } : {}),
+      }, { id: 'moved-once', paused: scenario === 'paused', pendingFireAt });
+
+      expect(restored.nextFireAt).toBe(scenario === 'future' ? pendingFireAt : undefined);
+      expect(restored.status).toBe(scenario === 'paused' ? 'paused' : scenario === 'deadline' ? 'expired' : 'active');
+    },
+  );
+
+  it.each([true, false])('does not change a one-shot timer when Run now is blocked by a move (manual=%s)', async (manual) => {
+    const local = makeHarness({ runnerImpl: async () => ({
+      sessionId: 'moving-task', deferred: true, deferRetryMs: 90_000, deferReason: TASK_MOVING_DEFER_REASON,
+    }) });
+    const schedule = await local.scheduler.create({ ...baseInput, manual, recurring: false });
+
+    expect(await local.scheduler.runNow(schedule.id)).toMatchObject({ deferred: true });
+    expect(await local.scheduler.get(schedule.id)).toMatchObject({ status: 'active' });
+    expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBe(schedule.nextFireAt);
+    expect((await local.scheduler.get(schedule.id))?.lastFiredAt).toBeUndefined();
+    expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+  });
+
+  it('postpones an already armed manual retry while its task is moving', async () => {
+    let moving = false;
+    const local = makeHarness({ runnerImpl: async () => local.fireCalls.length === 3
+      ? { sessionId: 'source-task' }
+      : { sessionId: 'source-task', deferred: true, deferRetryMs: 2_000,
+          ...(moving ? { deferReason: TASK_MOVING_DEFER_REASON } : {}) } });
+    try {
+      await local.scheduler.start();
+      const schedule = await local.scheduler.create({ ...baseInput, manual: true, recurring: false });
+      expect(schedule.nextFireAt).toBeUndefined();
+      await local.scheduler.runNow(schedule.id);
+      const firstRetry = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(firstRetry).toBe(local.clock.now() + 2_000);
+      moving = true;
+      local.clock.setTo(firstRetry!);
+      await local.scheduler.tick();
+      const postponed = (await local.scheduler.get(schedule.id))?.nextFireAt;
+      expect(postponed).toBeGreaterThan(local.clock.now());
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([]);
+      moving = false;
+      local.clock.setTo(postponed!);
+      await local.scheduler.tick();
+      expect(await local.scheduler.listRuns(schedule.id)).toEqual([expect.objectContaining({ status: 'success' })]);
+      expect((await local.scheduler.get(schedule.id))?.nextFireAt).toBeUndefined();
+    } finally {
+      await local.scheduler.stop();
+    }
   });
 
   it.each([false, true])('bounds a deferred retry by the deadline (manual=%s)', async (manual) => {
@@ -9848,8 +9988,20 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     ['generic stderr HTTP 503', { ...baseHook, stderr: 'gh: HTTP 503 Service Unavailable' }, true],
     ['bash syntax error with unexpected EOF', { ...baseHook, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
     ['network EOF', { ...baseHook, stderr: 'gh: unexpected EOF' }, true],
+    ['generic stderr no route to host', { ...baseHook, stderr: 'Get "https://api.github.com/repos/a/b/pulls/1": dial tcp 4.237.22.34:443: connect: no route to host' }, true],
+    ['generic stderr network is unreachable', { ...baseHook, stderr: 'Post "https://api.github.com/graphql": dial tcp 4.237.22.34:443: connect: network is unreachable' }, true],
+    ['generic stderr network is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: network is down' }, true],
+    ['generic stderr host is down', { ...baseHook, stderr: 'dial tcp 140.82.121.6:443: connect: host is down' }, true],
+    ['generic stderr connection refused', { ...baseHook, stderr: 'proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused' }, true],
+    ['generic stderr ERR_INTERNET_DISCONNECTED', { ...baseHook, stderr: 'net::ERR_INTERNET_DISCONNECTED' }, true],
     ['prCheck auth', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'rate limit mention' }, false],
+    ['prCheck auth with route error stderr', { ...baseHook, prCheckDiagnosis: { kind: 'auth', device: 'Mac', failures: 1, retryAt: 2000 }, stderr: 'dial tcp 4.237.22.34:443: connect: no route to host' }, false],
     ['prCheck unknown', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 } }, false],
+    ['prCheck unknown with no route to host', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: dial tcp 4.237.22.34:443: connect: no route to host; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with wrapped broken pipe network summary', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] Network error reaching GitHub: write tcp 192.168.1.2:55123->140.82.121.6:443: write: broken pipe; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with HTTP 502', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 502 Bad Gateway; PR snapshot failed 3 consecutive rounds.' }, true],
+    ['prCheck unknown with persistent HTTP 404', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: '[pr-heartbeat-gate] HTTP 404 Not Found' }, false],
+    ['prCheck unknown with shell syntax error', { ...baseHook, prCheckDiagnosis: { kind: 'unknown', device: 'Mac', failures: 3, retryAt: 2000 }, stderr: 'bash: -c: line 1: unexpected EOF while looking for matching quote' }, false],
     ['missingPlugin', { ...baseHook, stderr: 'API rate limit exceeded', missingPlugin: { ghostId: 'cindy-github' } }, false],
     ['aborted hook', { ...baseHook, status: 'aborted' as const, aborted: true, stderr: 'rate limit' }, false],
     ['ordinary precheck error', { ...baseHook, stderr: 'syntax error' }, false],
@@ -10053,6 +10205,63 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     h.clock.setTo(t0 + 240_000);
     await h.scheduler.runNow(sch.id);
     expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
+
+    await h.scheduler.stop();
+  });
+
+  it('normalizes, updates, and clears groupDelivery on create and update', async () => {
+    const h = makeHarness();
+    await h.scheduler.start();
+
+    const groupA = '20000000-0000-4000-8000-000000000001';
+    const groupB = '20000000-0000-4000-8000-000000000002';
+    const threadRoot = '30000000-0000-4000-8000-000000000009';
+
+    const created = await h.scheduler.create({
+      ...baseInput,
+      groupDelivery: {
+        groupId: `  ${groupA}  `,
+        threadRootId: ` ${threadRoot} `,
+        sender: 'bot',
+        botId: ' bot-alpha ',
+        groupName: ' Product Feedback ',
+      },
+    });
+    expect(created.groupDelivery).toEqual({
+      groupId: groupA,
+      threadRootId: threadRoot,
+      sender: 'bot',
+      botId: 'bot-alpha',
+      groupName: 'Product Feedback',
+    });
+
+    const updated = await h.scheduler.update(created.id, {
+      groupDelivery: {
+        groupId: groupB,
+        sender: 'assistant',
+      },
+    });
+    expect(updated.groupDelivery).toEqual({
+      groupId: groupB,
+      sender: 'assistant',
+    });
+
+    const cleared = await h.scheduler.update(created.id, { groupDelivery: null });
+    expect(cleared.groupDelivery).toBeUndefined();
+
+    await expect(
+      h.scheduler.create({
+        ...baseInput,
+        groupDelivery: { groupId: groupA, sender: 'bot' },
+      }),
+    ).rejects.toThrow(/botId/i);
+
+    await expect(
+      h.scheduler.create({
+        ...baseInput,
+        groupDelivery: { groupId: 'not-a-uuid', sender: 'assistant' },
+      }),
+    ).rejects.toThrow(/groupId/i);
 
     await h.scheduler.stop();
   });

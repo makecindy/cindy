@@ -20,6 +20,7 @@ import { nativeToolMediaFields } from '@cindy/maker-shared/tool-process-media';
  */
 
 import { randomUUID } from 'node:crypto';
+import { modelRetryCounts } from '@cindy/maker-shared/agent-input-projection';
 import { formatTerminalRateLimitRetryMessage, TERMINAL_RATE_LIMIT_RETRY_REASON } from '../codex/terminal-rate-limit-retry.js';
 import { PI_NATIVE_SUBAGENT_DISPLAY_NAME } from './session-tree.js';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
@@ -28,7 +29,9 @@ import type { Logger } from '../../interfaces/logger.js';
 import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME, subagentSpawnResultIndicatesRunning } from '@cindy/maker-shared/agent-task';
 import {
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
+  isSafetyRefusalStopReason,
   isTlsCertificateError,
   TLS_CERTIFICATE_ERROR_REASON,
   matchesDeterministicUsageExhaustionText,
@@ -54,6 +57,7 @@ import {
 import {
   CONTEXT_OVERFLOW_REASON,
   isContextOverflowErrorMessage,
+  llamaContextSizeRejection,
 } from '../shared/context-overflow-error.js';
 import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
@@ -112,6 +116,7 @@ interface PiPendingAssistantError {
   piCacheCompatibility?: import('./cache-compatibility.js').PiCacheCompatibility;
   errorStatus?: NonSecretErrorSignals['errorStatus'] | 400;
   usageLimit?: true;
+  refusalCategory?: string;
   reason?:
     | typeof UPSTREAM_OVERLOAD_REASON
     | typeof CONTEXT_OVERFLOW_REASON
@@ -831,13 +836,17 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
+  const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
   return {
     message: redactedError,
     sdkError: redactedError,
     ...(errorStatus !== undefined ? { errorStatus } : {}),
     ...(!isSafetyRefusal && signals.usageLimit ? { usageLimit: true } : {}),
     ...(isSafetyRefusal
-      ? { reason: PROVIDER_SAFETY_REFUSAL_REASON }
+      ? {
+          reason: PROVIDER_SAFETY_REFUSAL_REASON,
+          ...(refusalCategory ? { refusalCategory } : {}),
+        }
       : isContextOverflowErrorMessage(redactedError)
         ? { reason: CONTEXT_OVERFLOW_REASON }
         : isUnsupportedRequestOptionErrorMessage(redactedError)
@@ -846,6 +855,14 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
             ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
             : {}),
   };
+}
+
+function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string }): void {
+  if (error.reason !== CONTEXT_OVERFLOW_REASON) return;
+  const measured = llamaContextSizeRejection(error.message);
+  if (!measured) return;
+  ctx.contextTokens = measured.promptTokens;
+  ctx.contextWindow = measured.contextWindow;
 }
 
 function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
@@ -857,24 +874,6 @@ function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
     || isStreamInterruptedErrorMessage(errorMessage)
     || isPiAbortedRequest(errorMessage)
   );
-}
-
-function parsePiAutoRetryProgress(
-  event: PiRpcEvent,
-): { attempt: number; maxAttempts: number } | null {
-  const attempt = event.attempt;
-  const maxAttempts = event.maxAttempts;
-  if (
-    typeof attempt !== 'number'
-    || typeof maxAttempts !== 'number'
-    || !Number.isSafeInteger(attempt)
-    || !Number.isSafeInteger(maxAttempts)
-    || attempt < 1
-    || maxAttempts < attempt
-  ) {
-    return null;
-  }
-  return { attempt, maxAttempts };
 }
 
 function toolResultFullText(result: unknown): string {
@@ -1382,7 +1381,7 @@ function translatePiEventInternal(
         && ctx.finalAssistantStopReason === 'length';
       const safetyRefusalStopped = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
-        && (ctx.finalAssistantStopReason === 'refusal' || ctx.finalAssistantStopReason === 'content_filter');
+        && isSafetyRefusalStopReason(ctx.finalAssistantStopReason);
       const usage = {
         ...piTurnUsageOf(ctx),
         // durationMs is deliberately generation-only. Prefer the calibrated meter's
@@ -1407,11 +1406,12 @@ function translatePiEventInternal(
         // Consumers may settle on this error and ignore the paired done.
         result: ctx.finalAssistantText,
         usage,
-      } : safetyRefusalStopped && ctx.finalAssistantText.trim().length === 0 ? {
+      } : safetyRefusalStopped ? {
         message: 'The model provider blocked this response under its safety policy.',
         sdkError: `Pi response stopped with ${ctx.finalAssistantStopReason}`,
         reason: PROVIDER_SAFETY_REFUSAL_REASON,
-        result: '',
+        ...(ctx.finalAssistantStopReason ? { refusalCategory: ctx.finalAssistantStopReason.toLowerCase() } : {}),
+        result: ctx.finalAssistantText,
         usage,
       } : null);
       const outcome = terminalError || ctx.terminalAssistantErrorEmitted
@@ -1422,6 +1422,7 @@ function translatePiEventInternal(
       ctx.pendingAssistantError = null;
       clearPiHostAbortRequests(ctx);
       if (terminalError) {
+        applyRejectedContext(ctx, terminalError);
         queue.push({
           type: 'error',
           data: {
@@ -1483,56 +1484,32 @@ function translatePiEventInternal(
       // own tariff at message_start.
       ctx.pendingPriceVariants = [];
       if (isCurrentTurnHostAbortRequested(ctx)) return;
-      // `(auto-retry N/M)` 只给过载用：mobile / Telegram 把这个后缀当成「模型服务繁忙」。
-      // 网络类改走 `Reconnecting... N/M`，未分类 5xx / LiteLLM in-stream 仍静默。
-      const progress = parsePiAutoRetryProgress(event);
-      if (!progress) return;
-      const sdkError = typeof event.errorMessage === 'string'
-        ? redactSensitiveText(event.errorMessage)
-        : undefined;
-      const rawMessage = (sdkError && sdkError.trim())
-        || ctx.pendingAssistantError?.message
-        || '';
+      const progress = modelRetryCounts(event.attempt, event.maxAttempts);
+      const sdkError = typeof event.errorMessage === 'string' ? redactSensitiveText(event.errorMessage) : undefined;
+      const rawMessage = sdkError?.trim() || ctx.pendingAssistantError?.message || '';
       const signals = extractNonSecretErrorSignals(rawMessage);
       const errorStatus = ctx.pendingAssistantError?.errorStatus ?? signals.errorStatus;
-      const concurrencyLimited = isPiConcurrencyLimit(rawMessage);
-      if (concurrencyLimited || parseOverloadError(rawMessage, errorStatus) !== null) {
-        // Show concurrency limits immediately. Other capacity signals retain the debounce.
-        if (!concurrencyLimited && progress.attempt < 2) return;
-        queue.push({
-          type: 'error',
-          data: {
-            message: concurrencyLimited
-              ? formatTerminalRateLimitRetryMessage(rawMessage, progress.attempt, progress.maxAttempts)
-              : formatOverloadRetryMessage(rawMessage, progress.attempt, progress.maxAttempts),
-            isTerminal: false,
-            willRetry: true,
-            reason: concurrencyLimited ? TERMINAL_RATE_LIMIT_RETRY_REASON : UPSTREAM_OVERLOAD_REASON,
-            ...(sdkError ? { sdkError } : {}),
-            ...(errorStatus !== undefined ? { errorStatus } : {}),
-          },
-          source: 'pi',
-        });
-        return;
+      const concurrency = isPiConcurrencyLimit(rawMessage);
+      const overload = parseOverloadError(rawMessage, errorStatus) !== null;
+      const network = isNetworkishErrorMessage(rawMessage) || rawMessage === 'Stream ended without finish_reason';
+      let message = rawMessage || 'Retrying the model request…';
+      if (progress) {
+        if (concurrency) message = formatTerminalRateLimitRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
+        else if (overload) message = formatOverloadRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
+        else if (network) message = `Reconnecting... ${progress.attempt}/${progress.maxAttempts}`;
       }
-      // 网络 / 超时 / 半截流：复用 Desktop 已有的 Reconnecting N/M 进行态，
-      // 不要套 `(auto-retry N/M)`——那条跨端协议在手机上只表示过载。
-      // Chat Completions 的 EOF 文案只在原生重试事件内认领，保持终态和 Host 续跑判定。
-      if (isNetworkishErrorMessage(rawMessage) || sdkError?.trim() === 'Stream ended without finish_reason') {
-        queue.push({
-          type: 'error',
-          data: {
-            message: `Reconnecting... ${progress.attempt}/${progress.maxAttempts}`,
-            isTerminal: false,
-            willRetry: true,
-            ...(sdkError ? { sdkError } : {}),
-            ...(errorStatus !== undefined ? { errorStatus } : {}),
-          },
-          source: 'pi',
-        });
-        return;
-      }
-      // LiteLLM in-stream / 未分类 5xx：保持静默，避免误报「模型服务繁忙」。
+      queue.push({
+        type: 'error',
+        data: {
+          message, isTerminal: false, willRetry: true,
+          ...(overload && !concurrency && (!progress || progress.attempt === 1) ? { retryProgressOnly: true } : {}),
+          ...(concurrency ? { reason: TERMINAL_RATE_LIMIT_RETRY_REASON } : overload ? { reason: UPSTREAM_OVERLOAD_REASON } : {}),
+          ...(progress ? { retryAttempt: progress.attempt, maxRetries: progress.maxAttempts } : {}),
+          ...(sdkError ? { sdkError } : {}),
+          ...(errorStatus !== undefined ? { errorStatus } : {}),
+        },
+        source: 'pi',
+      });
       return;
     }
 
@@ -1572,6 +1549,7 @@ function translatePiEventInternal(
       // 没有 auto_retry_*，必须保持无 reason，好让 Host 按网络类接走。
       // auto_retry_end can omit finalError and fall back to the pending SSE
       // error. Never grant Host overload recovery on top of Pi's spent budget.
+      applyRejectedContext(ctx, finalError);
       if (finalError.reason === UPSTREAM_OVERLOAD_REASON) delete finalError.reason;
       if (!finalError.reason && isTlsCertificateError(finalError.message)) {
         finalError.reason = TLS_CERTIFICATE_ERROR_REASON;

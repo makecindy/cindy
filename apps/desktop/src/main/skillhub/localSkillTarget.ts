@@ -8,6 +8,12 @@ export interface LocalSkillTarget {
   linkOnly: boolean;
   identity: string;
   aliases: string[];
+  /**
+   * Discovered paths for this Skill whose link could not be inspected during the scan (for
+   * example EBUSY). They stay with the target so a later uninstall retries them, but they are
+   * never counted as verified aliases until that read succeeds.
+   */
+  pendingAliases?: string[];
 }
 
 const skillDiscoveryRoot = /(?:^|\/)(?:\.(?:claude|agents|codex|pi)\/skills|\.pi\/agent\/skills|(?:codex-home|pi-agent-home)\/skills)(?=\/|$)/i;
@@ -22,7 +28,7 @@ function standalonePathParts(value: string): { root: string; relative: string[] 
   return { root: normalized.slice(0, rootEnd), relative };
 }
 
-function isStandaloneSkillPath(value: string): boolean {
+export function isStandaloneSkillPath(value: string): boolean {
   return standalonePathParts(value) !== null;
 }
 
@@ -75,10 +81,20 @@ export function inspectLocalSkillTarget(source: string, discoveryPaths: readonly
     if (stat.isDirectory()) {
       if (!['SKILL.md', 'skill.md'].some((name) => fs.statSync(path.join(sourcePath, name), { throwIfNoEntry: false })?.isFile())) return null;
     } else if (!stat.isFile() || !sourcePath.toLowerCase().endsWith('.md')) return null;
-    const aliases = [...new Set(discoveryPaths.map((value) => path.resolve(value)))].filter((value) => {
-      try { return isStandaloneSkillPath(value) && fs.realpathSync.native(value) === sourcePath; }
-      catch { return false; }
-    });
+    const aliases: string[] = [];
+    const pendingAliases: string[] = [];
+    for (const value of [...new Set(discoveryPaths.map((item) => path.resolve(item)))]) {
+      if (!isStandaloneSkillPath(value)) continue;
+      try {
+        if (fs.realpathSync.native(value) === sourcePath) aliases.push(value);
+      } catch (error) {
+        // A discovered alias that is only temporarily unreadable must stay with the target:
+        // dropping it here would let the uninstall finish without it and leave a dangling link
+        // behind. It is not a verified alias; the destructive steps resolve it again and fail
+        // closed while the read still fails.
+        if ((error as NodeJS.ErrnoException)?.code === 'EBUSY') pendingAliases.push(value);
+      }
+    }
     let operationPath = sourcePath;
     let linkOnly = false;
     const hasDirectEntry = aliases.some(isDirectSkillEntry);
@@ -90,7 +106,8 @@ export function inspectLocalSkillTarget(source: string, discoveryPaths: readonly
       operationPath = externalLink;
       linkOnly = true;
     }
-    return { sourcePath, operationPath, linkOnly, identity: targetIdentity(operationPath), aliases };
+    return { sourcePath, operationPath, linkOnly, identity: targetIdentity(operationPath), aliases,
+      ...(pendingAliases.length ? { pendingAliases } : {}) };
   } catch { return null; }
 }
 

@@ -22,7 +22,10 @@
  * 与原生流程的差异：
  *   - 不能带 `--no-checkout`：带上后 multibox 直接退回普通 `git worktree add`，一份缓存
  *     都不复制。因此 Multibox 一次给出完整目录，跳过 Cindy 的分段检出与后台全量 checkout。
- *   - 删除带 `--wait`：multibox 默认在后台删除，回收流程需要在返回时确认目录已消失。
+ *   - 删除默认不带 `--wait`：multibox 在退出前会先把原目录原子 rename 到 `.multibox-trash-*`
+ *     并注销 Git worktree 记录，因此返回时原路径已不存在（`lstat` 为 `ENOENT`）；真正的大目录
+ *     unlink 交给后台 `__purge` 低优限流执行，避免前台满并发删文件阻塞回收队列或打满 APFS 锁。
+ *     仅当调用方需要同步收回磁盘块时才显式传 `{ wait: true }`。
  *   - 安全语义与 `git worktree remove` 一致：不带 `-f` 时拒绝删除有改动的工作区，
  *     另外编辑器打开着该工作区时也会拒绝。
  */
@@ -490,14 +493,30 @@ export async function deferCarriedMultiboxConfig(baseRepo: string, worktreePath:
   await fs.unlink(path.join(worktreePath, MULTIBOX_CONFIG_FILE));
 }
 
-/** `git multibox remove --wait [-f] <path>`：前台删除，返回时目录已不存在。 */
-export function buildMultiboxRemoveArgs(worktreePath: string, opts: { force?: boolean } = {}): string[] {
+export interface MultiboxRemoveArgsOptions {
+  force?: boolean;
+  /**
+   * Wait synchronously for `.multibox-trash-*` deletion before returning.
+   * Defaults to `false` so `git multibox remove` detaches `<worktree>` atomically
+   * and lets the detached `__purge` worker drain files at low CPU/disk priority.
+   */
+  wait?: boolean;
+}
+
+/**
+ * `git multibox remove [--wait] [-f] <path>`：默认原子移出原目录并由后台 `__purge`
+ * 低优清理，返回时原路径已不存在且 Git worktree 记录已清除。
+ */
+export function buildMultiboxRemoveArgs(
+  worktreePath: string,
+  opts: MultiboxRemoveArgsOptions = {},
+): string[] {
   return [
     '-c',
     'core.longpaths=true',
     'multibox',
     'remove',
-    '--wait',
+    ...(opts.wait ? ['--wait'] : []),
     ...(opts.force ? ['-f'] : []),
     worktreePath,
   ];
@@ -578,6 +597,32 @@ export interface MultiboxAddSummary {
   warnings: string[];
 }
 
+const MAX_MULTIBOX_WARNINGS = 10;
+const MAX_MULTIBOX_WARNING_LENGTH = 500;
+
+/**
+ * Trim, deduplicate, and bound Multibox CLI warnings so they can be safely persisted
+ * on `WorktreeMeta` and surfaced in UI toasts or MCP tool receipts.
+ */
+export function normalizeMultiboxWarnings(warnings: readonly unknown[]): string[] | undefined {
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const item of warnings) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const bounded =
+      trimmed.length > MAX_MULTIBOX_WARNING_LENGTH
+        ? `${trimmed.slice(0, MAX_MULTIBOX_WARNING_LENGTH - 1)}…`
+        : trimmed;
+    if (seen.has(bounded)) continue;
+    seen.add(bounded);
+    normalized.push(bounded);
+    if (normalized.length >= MAX_MULTIBOX_WARNINGS) break;
+  }
+  return normalized.length > 0 ? normalized : undefined;
+}
+
 /**
  * Parse the JSON summary emitted by `git multibox add --json`.
  * Returns null if stdout has no valid JSON summary line (never throws).
@@ -601,7 +646,7 @@ export function parseMultiboxAddResult(stdout: string): MultiboxAddSummary | nul
       }
     }
     const warnings = Array.isArray(raw.warnings)
-      ? raw.warnings.filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+      ? (normalizeMultiboxWarnings(raw.warnings) ?? [])
       : [];
     return {
       ...(typeof raw.method === 'string' ? { method: raw.method } : {}),

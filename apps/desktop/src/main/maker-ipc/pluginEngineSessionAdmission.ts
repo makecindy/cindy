@@ -27,6 +27,7 @@ import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineModelDisabled,
   isPluginEngineEffort,
+  isPureHostRoutedPluginEngine,
   parseOfferedPluginEngines,
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
@@ -114,7 +115,16 @@ export function admitPluginEngineSession(
     throw new SessionModelUnavailableError('提供这个引擎的插件已停用或卸载。请在新建任务时重新选择模型。');
   }
   const settings = settingsOf?.({ key });
-  if (settings?.suspended) throw new SessionModelUnavailableError(pluginEngineSuspendedMessage(harness.name));
+  const pureHostRouted = isPureHostRoutedPluginEngine({
+    hostModelRouting: harness.hostModelRouting,
+    hostModelRoutingDeclared: harness.hostModelRoutingDeclared,
+    standaloneProvider: harness.standaloneProvider,
+    models: modelsOf(harness),
+    accounts: harness.accounts,
+  });
+  if (!pureHostRouted && settings?.suspended) {
+    throw new SessionModelUnavailableError(pluginEngineSuspendedMessage(harness.name));
+  }
   if (harness.availability.state === 'unavailable') {
     const hint = harness.availability.message?.trim();
     throw new SessionModelUnavailableError(hint ? `${harness.name} 当前不可用：${hint}` : `${harness.name} 当前不可用。`);

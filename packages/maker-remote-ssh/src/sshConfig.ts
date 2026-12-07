@@ -61,6 +61,8 @@ export interface SshConfigDiagnostic {
 export interface ReadSshConfigOptions {
   /** Cindy-owned config file. Omit it to make every discovered host read-only. */
   managedConfigPath?: string;
+  /** Observe filesystem inputs before discovery reads them. */
+  observePath?: (value: string) => void;
 }
 
 export interface ReadSshConfigResult {
@@ -125,6 +127,7 @@ interface DirectiveRecord {
 
 interface WalkState {
   rootDir: string;
+  observePath?: ReadSshConfigOptions['observePath'];
   managedComparable: string | null;
   visited: Set<string>;
   files: string[];
@@ -263,11 +266,13 @@ export async function readSshConfigDetailed(
   options: ReadSshConfigOptions = {},
 ): Promise<ReadSshConfigResult> {
   const absoluteMainPath = path.resolve(filePath);
+  if (options.managedConfigPath) options.observePath?.(options.managedConfigPath);
   const managedComparable = options.managedConfigPath
     ? await comparablePath(options.managedConfigPath)
     : null;
   const state: WalkState = {
     rootDir: path.dirname(absoluteMainPath),
+    observePath: options.observePath,
     managedComparable,
     visited: new Set(),
     files: [],
@@ -331,6 +336,7 @@ async function walkFile(
 
   let physicalPath: string;
   try {
+    state.observePath?.(filePath);
     physicalPath = await comparablePath(filePath);
   } catch (error) {
     if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
@@ -340,6 +346,7 @@ async function walkFile(
 
   let rawBytes: Buffer;
   try {
+    state.observePath?.(physicalPath);
     rawBytes = await fs.readFile(physicalPath);
   } catch (error) {
     if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
@@ -441,7 +448,7 @@ async function walkFile(
         const absolutePattern = path.isAbsolute(expanded)
           ? expanded
           : path.resolve(state.rootDir, expanded);
-        for (const includedPath of await globPaths(absolutePattern)) {
+        for (const includedPath of await globPaths(absolutePattern, state.observePath)) {
           const includedComparable = await comparablePath(includedPath);
           const repeatedManagedGlob = hasGlob(expanded)
             && state.managedComparable !== null
@@ -683,6 +690,7 @@ async function buildHosts(
         configuredIdentityFiles,
         !identityFileDirectiveSeen,
         fingerprintCache,
+        state.observePath,
       );
       allowedAgentFingerprints = resolved.fingerprints;
       unsupportedReason = resolved.unsupportedReason;
@@ -721,11 +729,14 @@ async function resolveCompleteFingerprintSet(
   identityFiles: string[],
   usingDefaults: boolean,
   cache: Map<string, Promise<IdentityFingerprintResolution>>,
+  observePath?: ReadSshConfigOptions['observePath'],
 ): Promise<{ fingerprints?: string[]; unsupportedReason?: string }> {
   const fingerprints: string[] = [];
   for (const identityFile of identityFiles) {
     let pending = cache.get(identityFile);
     if (!pending) {
+      observePath?.(identityFile);
+      if (!identityFile.toLowerCase().endsWith('.pub')) observePath?.(`${identityFile}.pub`);
       pending = resolveIdentityFingerprints(identityFile);
       cache.set(identityFile, pending);
     }
@@ -1001,7 +1012,7 @@ function expandIdentityFile(
   };
 }
 
-async function globPaths(pattern: string): Promise<string[]> {
+async function globPaths(pattern: string, observePath?: ReadSshConfigOptions['observePath']): Promise<string[]> {
   const normalized = path.normalize(pattern);
   const root = path.parse(normalized).root;
   const segments = normalized.slice(root.length).split(path.sep).filter(Boolean);
@@ -1010,6 +1021,7 @@ async function globPaths(pattern: string): Promise<string[]> {
   const walk = async (directory: string, index: number): Promise<string[]> => {
     if (index >= segments.length) {
       try {
+        observePath?.(directory);
         const stat = await fs.stat(directory);
         return stat.isFile() ? [directory] : [];
       } catch (error) {
@@ -1024,6 +1036,7 @@ async function globPaths(pattern: string): Promise<string[]> {
 
     let entries: string[];
     try {
+      observePath?.(directory);
       entries = (await fs.readdir(directory)).sort((a, b) =>
         Buffer.compare(Buffer.from(a), Buffer.from(b)));
     } catch (error) {

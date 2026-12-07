@@ -8,6 +8,8 @@
  * 行首统一品牌箭头,vendor 视觉不再区分(用户拍板);协同(UsersRound)/状态(Archive/
  * RadioTower/running/attention/draft)glyph 不变。
  */
+import { BRAND_ARROW_PATH } from '@cindy/model-providers/branding';
+
 interface BrandArrowProps {
   size?: number;
   className?: string;
@@ -23,10 +25,7 @@ export function BrandArrow({ size = 12, className }: BrandArrowProps) {
       className={className}
       aria-hidden
     >
-      <path
-        d="M19 10.7224V13.2775L7 22V15.1088L11.2366 11.9974L7 8.8859V2L19 10.7224Z"
-        fill="currentColor"
-      />
+      <path d={BRAND_ARROW_PATH} fill="currentColor" />
     </svg>
   );
 }

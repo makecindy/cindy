@@ -2,14 +2,20 @@ import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ConnectionPool, FileHostKeyStore, hostKeyFingerprint } from '@cindy/maker-remote-ssh';
+import { ConnectionPool, hostKeyFingerprint, hostKeyId } from '@cindy/maker-remote-ssh';
+import { createProfileHostKeyStore } from '../../remote-ssh/profileHostKeyStore.js';
 
 // #8403: isolate only transport/auth; execute the real directory, pool,
 // verifier and persisted synthetic store. No real SSH endpoint or user data.
+const sshTransport = vi.hoisted(() => ({
+  presentedKey: Buffer.from('directory-synthetic-key'),
+  connectCount: 0,
+}));
 vi.mock('ssh2', async original => ({ ...await original<typeof import('ssh2')>(),
   Client: class extends EventEmitter {
     connect(config: { hostVerifier(key: Buffer, verify: (valid: boolean) => void): void }) {
-      config.hostVerifier(Buffer.from('directory-synthetic-key'), valid => {
+      sshTransport.connectCount += 1;
+      config.hostVerifier(sshTransport.presentedKey, valid => {
         this.emit(valid ? 'ready' : 'error', new Error('verification failed'));
       });
     }
@@ -158,8 +164,8 @@ describe('list_machines directory', () => {
 it.each(['known', 'unknown', 'deleted', 'mismatch'] as const)(
   'keeps automatic trust read-only through the production connection pool: %s', async mode => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-8403-directory-'));
-    const file = path.join(root, 'known-hosts.json');
-    const store = new FileHostKeyStore(file);
+    const file = path.join(root, 'remote-ssh', 'known-hosts.json');
+    const store = createProfileHostKeyStore(root);
     const key = 'synthetic.invalid:2222';
     const fingerprint = hostKeyFingerprint(Buffer.from('directory-synthetic-key'));
     if (mode !== 'unknown') await store.set(key, mode === 'known' ? fingerprint : 'SHA256:old');
@@ -184,5 +190,168 @@ it.each(['known', 'unknown', 'deleted', 'mismatch'] as const)(
       if (mode === 'unknown') expect(readSsh).not.toHaveBeenCalled();
       else expect(readSsh).toHaveBeenCalledExactlyOnceWith('probe', { allowFirstTrust: false });
     } finally { await pool.dispose(); await fs.rm(root, { recursive: true, force: true }); }
+  },
+);
+
+it.each(['known', 'unknown', 'address-only', 'deleted', 'mismatch'] as const)(
+  'verifies HostKeyAlias-pinned SSH hosts by alias without leaking hostKeyAlias on SshMachine: %s',
+  async mode => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hostkeyalias-directory-'));
+    const file = path.join(root, 'remote-ssh', 'known-hosts.json');
+    const store = createProfileHostKeyStore(root);
+    const alias = 'cindy-device-fixture01';
+    const addressKey = 'synthetic.invalid:2222';
+    const fingerprint = hostKeyFingerprint(Buffer.from('directory-synthetic-key'));
+    if (mode === 'known' || mode === 'deleted') await store.pin(alias, fingerprint, null);
+    if (mode === 'mismatch') await store.pin(alias, 'SHA256:old', null);
+    if (mode === 'address-only') await store.set(addressKey, fingerprint);
+    const pool = new ConnectionPool({ hostKeys: store, logger: { debug() {}, info() {}, warn() {}, error() {} } });
+    pool.add({
+      id: 'cindy-studio',
+      hostname: 'synthetic.invalid',
+      port: 2222,
+      user: 'fixture',
+      authMethod: 'agent',
+      source: 'ssh-config',
+      managedByCindy: true,
+      hostKeyAlias: alias,
+      strictHostKeyChecking: true,
+    });
+    const isSshKeyKnown = vi.fn(async (hostname: string, port: number, hostKeyAlias?: string) => {
+      store.reload();
+      return (await store.get(hostKeyId(hostname, port, hostKeyAlias))) !== null;
+    });
+    const readSsh = vi.fn(async (id: string, options: { allowFirstTrust: false }) => {
+      if (mode === 'deleted') await fs.rm(file);
+      try { await pool.connect(id, options); }
+      catch (error) { const { code, msg } = classifyConnectFailure(error); throwIpcError(code, msg); }
+      return 'os=Linux\narch=x86_64\ncores=4\nMemTotal: 1024 kB\nMemAvailable: 512 kB\nload=0.02\ndisk=100 40\n';
+    });
+    try {
+      const result = await listMachines({
+        ...deps([], async () => status),
+        probeTimeoutMs: 8000,
+        listSsh: async () => [{
+          kind: 'ssh',
+          id: 'cindy-studio',
+          hostname: 'synthetic.invalid',
+          port: 2222,
+          user: 'fixture',
+          connection: 'disconnected',
+          hostKeyAlias: alias,
+        }],
+        isSshKeyKnown,
+        readSsh,
+      });
+      const entry = result.ssh[0];
+      expect(isSshKeyKnown).toHaveBeenCalledExactlyOnceWith('synthetic.invalid', 2222, alias);
+      expect('hostKeyAlias' in entry).toBe(false);
+      expect(entry.availability).toBe(
+        mode === 'known' ? 'reachable' : mode === 'mismatch' ? 'host_key_changed' : 'unverified',
+      );
+      if (mode === 'unknown' || mode === 'address-only') {
+        expect(readSsh).not.toHaveBeenCalled();
+      } else {
+        expect(readSsh).toHaveBeenCalledExactlyOnceWith('cindy-studio', { allowFirstTrust: false });
+      }
+      if (mode === 'unknown' || mode === 'deleted') {
+        await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else if (mode === 'address-only') {
+        expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ [addressKey]: fingerprint });
+      } else {
+        expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({
+          [alias]: mode === 'known' ? fingerprint : 'SHA256:old',
+        });
+      }
+    } finally { await pool.dispose(); await fs.rm(root, { recursive: true, force: true }); }
+  },
+);
+
+it.each(['rekey-mismatch', 'rekey-match', 'pin-deleted-after-precheck'] as const)(
+  're-verifies an already-ready pinned HostKeyAlias pool connection when its pin changes: %s',
+  async mode => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hostkeyalias-ready-'));
+    const file = path.join(root, 'remote-ssh', 'known-hosts.json');
+    const store = createProfileHostKeyStore(root);
+    const alias = 'cindy-device-ready01';
+    const initialKey = Buffer.from('directory-synthetic-key');
+    const rotatedKey = Buffer.from('directory-synthetic-key-rotated');
+    const initialFp = hostKeyFingerprint(initialKey);
+    const rotatedFp = hostKeyFingerprint(rotatedKey);
+    sshTransport.presentedKey = initialKey;
+    await store.pin(alias, initialFp, null);
+
+    const pool = new ConnectionPool({ hostKeys: store, logger: { debug() {}, info() {}, warn() {}, error() {} } });
+    pool.add({
+      id: 'cindy-studio',
+      hostname: 'synthetic.invalid',
+      port: 2222,
+      user: 'fixture',
+      authMethod: 'agent',
+      source: 'ssh-config',
+      managedByCindy: true,
+      hostKeyAlias: alias,
+      strictHostKeyChecking: true,
+    });
+
+    try {
+      // Establish a real ready connection in the pool first (verifying initialKey against initialFp).
+      sshTransport.connectCount = 0;
+      await pool.connect('cindy-studio');
+      expect(pool.get('cindy-studio')?.getStatus()).toBe('ready');
+      expect(sshTransport.connectCount).toBe(1);
+
+      // Update the pinned fingerprint while the pool connection is still ready.
+      if (mode === 'rekey-mismatch') {
+        await store.pin(alias, rotatedFp, initialFp);
+      } else if (mode === 'rekey-match') {
+        await store.pin(alias, rotatedFp, initialFp);
+        sshTransport.presentedKey = rotatedKey;
+      }
+
+      const readSsh = vi.fn(async (id: string, options: { allowFirstTrust: false }) => {
+        if (mode === 'pin-deleted-after-precheck') await fs.rm(file);
+        try { await pool.connect(id, options); }
+        catch (error) { const { code, msg } = classifyConnectFailure(error); throwIpcError(code, msg); }
+        return 'os=Linux\narch=x86_64\ncores=4\nMemTotal: 1024 kB\nMemAvailable: 512 kB\nload=0.02\ndisk=100 40\n';
+      });
+
+      const result = await listMachines({
+        ...deps([], async () => status),
+        probeTimeoutMs: 8000,
+        listSsh: async () => pool.list().map(({ config, status: connStatus }) => ({
+          kind: 'ssh' as const,
+          id: config.id,
+          hostname: config.hostname,
+          port: config.port,
+          user: config.user,
+          connection: connStatus,
+          ...(config.hostKeyAlias ? { hostKeyAlias: config.hostKeyAlias } : {}),
+        })),
+        isSshKeyKnown: async (hostname, port, hostKeyAlias) => {
+          store.reload();
+          return (await store.get(hostKeyId(hostname, port, hostKeyAlias))) !== null;
+        },
+        readSsh,
+      });
+
+      const entry = result.ssh[0];
+      expect('hostKeyAlias' in entry).toBe(false);
+      expect(entry.connection).toBe('ready');
+      expect(readSsh).toHaveBeenCalledExactlyOnceWith('cindy-studio', { allowFirstTrust: false });
+      expect(sshTransport.connectCount).toBe(2);
+      expect(entry.availability).toBe(
+        mode === 'rekey-match' ? 'reachable' : mode === 'rekey-mismatch' ? 'host_key_changed' : 'unverified',
+      );
+      if (mode === 'pin-deleted-after-precheck') {
+        await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ [alias]: rotatedFp });
+      }
+    } finally {
+      sshTransport.presentedKey = initialKey;
+      await pool.dispose();
+      await fs.rm(root, { recursive: true, force: true });
+    }
   },
 );

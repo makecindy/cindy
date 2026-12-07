@@ -295,7 +295,7 @@ export interface GhostAgentNeeds {
    */
   observe?: boolean;
   /**
-   * companions = 只读查看伙伴(含主人其他电脑上的)名单、实时状态、工作阶段、待处理请求摘要与最新回复,
+   * companions = 只读查看伙伴(含用户其他电脑上的)名单、实时状态、工作阶段、待处理请求摘要与最新回复,
    * 并在主窗口打开伙伴的任务。不能替用户批准或回答;不依赖 tasks,需独立批准(companionsCapabilityApproved)。
    */
   companions?: boolean;
@@ -3803,10 +3803,27 @@ const GHOST_ICON_MIME_BY_EXT: Record<string, string> = {
 };
 
 /**
- * icon 字节上限。icon 会以 data URL 形态同步下发给 Renderer，因此安装、
- * 本地读取与 Forge overlay 必须共用同一硬顶，避免“能打包但不能安装”。
+ * 存量包与安装器可读的 icon 原始字节硬顶（保留 512 KiB 兼容存量 .cindy 包与老安装，
+ * 超出跨端预算时在读包和远端投影阶段自动压缩/缩放）。
  */
 export const GHOST_ICON_MAX_BYTES = 512 * 1024;
+
+/**
+ * 跨端（桌面 + 新旧手机端 + 公开市场审核）单张插件图标原始字节预算（180 KiB）。
+ * 180 KiB 转 base64 data URL 约 245,783 字符，安全落在已发行旧版手机端 256,000 字符硬限内。
+ */
+export const GHOST_ICON_PORTABLE_MAX_BYTES = 180 * 1024;
+
+/**
+ * 已发行旧版手机端（remoteResources / PluginInvocationHeader）对图标 data URL 的硬上限字符数。
+ * 桌面/宿主向手机投影或安装期压缩时必须收敛到该上限以内，确保旧版手机也能正常显示。
+ */
+export const GHOST_ICON_REMOTE_MAX_DATA_URL_CHARS = 256_000;
+
+/**
+ * receipt 与新版手机端允许的最大图标 data URL 字节/字符数（容纳 512 KiB 存量图标的 base64 膨胀）。
+ */
+export const GHOST_ICON_MAX_DATA_URL_BYTES = 768 * 1024;
 
 /** icon 路径 → mime;扩展名不在白名单返回 null(即校验不通过)。 */
 export function ghostIconMimeType(p: string): string | null {
@@ -8655,10 +8672,31 @@ export function ghostCardDeclaresModelSelect(html: string, actionId: string): bo
  * 卡内图标位:插件在 span / div 上标 `data-ghost-icon="<名字>"`,宿主换成 App 里同一个
  * Lucide 图标(跟随主题颜色),与 App 其它地方统一。不认识的宿主保留插件写在里面的兜底图形。
  */
-export const GHOST_CARD_ICONS = ['settings', 'copy', 'rotate-ccw'] as const;
+export const GHOST_CARD_ICONS = ['settings', 'copy', 'rotate-ccw', 'refresh-cw', 'bell', 'file-text', 'external-link'] as const;
 export type GhostCardIconName = (typeof GHOST_CARD_ICONS)[number];
 export function isGhostCardIconName(value: string): value is GhostCardIconName {
   return (GHOST_CARD_ICONS as readonly string[]).includes(value);
+}
+
+/**
+ * 卡内通用状态词(`data-ghost-status`、`data-ghost-progress` 的分段):运行、排队、成功、失败、
+ * 等人处理、取消、跳过。电脑端照常显示插件自己画的样子;手机按 App 的状态图标与状态色原生绘制。
+ * 任何插件都可以用,不绑定某一种业务。
+ */
+export const GHOST_CARD_STATUSES = ['running', 'queued', 'success', 'failure', 'waiting', 'cancelled', 'skipped'] as const;
+export type GhostCardStatus = (typeof GHOST_CARD_STATUSES)[number];
+export function isGhostCardStatus(value: string): value is GhostCardStatus {
+  return (GHOST_CARD_STATUSES as readonly string[]).includes(value);
+}
+
+/** 分段进度条最多几段;更多的项由插件自己合并。 */
+export const GHOST_CARD_PROGRESS_MAX_SEGMENTS = 60;
+
+/** `data-ghost-progress="success,running,queued"`:逗号分隔的状态词,1–60 段;不合格整串作废。 */
+export function parseGhostCardProgress(value: string): GhostCardStatus[] | null {
+  const segments = value.trim().split(',').map(segment => segment.trim());
+  if (!segments.length || segments.length > GHOST_CARD_PROGRESS_MAX_SEGMENTS) return null;
+  return segments.every(isGhostCardStatus) ? segments as GhostCardStatus[] : null;
 }
 
 /** 取衍生卡的根 callId(非衍生卡原样返回)。 */

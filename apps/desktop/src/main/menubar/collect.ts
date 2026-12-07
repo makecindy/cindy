@@ -1,7 +1,11 @@
+import { currentCopilotUsage } from '../../shared/copilotUsage.js';
 import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
+import { isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
+import { isDisplayOnlyQuota } from './snapshot.js';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
-import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../shared/stepFunPlanUsage.js';
-import { isZhipuCodingPlanRoute, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
+import { currentMimoTokenPlanSnapshot } from '../../shared/mimoTokenPlanUsage.js';
+import { currentStepFunPlanBuckets } from '../../shared/stepFunPlanUsage.js';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
 import { kimiUsageWindowMinutes } from '../../shared/kimiCodingUsage.js';
@@ -15,7 +19,7 @@ import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
  */
 
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
-import { type ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type {
@@ -24,12 +28,12 @@ import type {
 } from '@cindy/maker-shared/subscription-usage';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import { isSessionActivityRunning, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
-import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
+import { capacityPlanLabel, type SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 
 import type { MenubarColor, MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
 import { sessionProviderSource } from '../../shared/sessionProviderSource.js';
 import { isPluginEngineKind, pluginEngineKeyFromProviderId, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
-import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
+import { providerUsageReaderSource, routingPlanReaders } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
 import { isGeneratedSubscriptionProviderName } from '../../shared/subscriptionProviderName.js';
 import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
@@ -101,10 +105,11 @@ export interface MenubarCollectDeps {
   /** Null means the provider still uses the original single-account reader. */
   readSubscriptionPool?(providerId: string): Promise<SubscriptionPoolView | null>;
   readBailianPersonal?(providerId: string): Promise<ProviderAccountUsageResult>;
-  readKimi?(providerId: string): Promise<ProviderAccountUsageResult>;
-  readStepFunPlan?(providerId: string): Promise<ProviderAccountUsageResult>;
-  readOpenCodeGo?(providerId: string): Promise<ProviderAccountUsageResult>;
-  readZhipu?(providerId: string): Promise<ProviderAccountUsageResult>;
+  readBailianCoding?(providerId: string): Promise<ProviderAccountUsageResult>;
+  readKimi?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
+  readPlanUsage?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
+  readOpenCodeGo?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
+  readZhipu?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
   readCodex(providerId: string): Promise<CodexAccountUsagePayload | RateLimitSnapshot | null>;
   readClaude(providerId: string): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   readXai(providerId: string): Promise<XaiSubscriptionUsageSnapshot | null>;
@@ -170,6 +175,16 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   const modelNames = modelDisplayNames(providers, pluginEngines);
   const sources: MenubarSourceInput[] = [];
   const localPools: QuotaRoutingPoolSummary[] = [];
+  const localPlanReadings: MenubarSubscriptionInput[] = [];
+  const planReaders = [
+    ['stepfun-plan', deps.readPlanUsage, stepFunPlanSource],
+    ['mimo-token-plan', deps.readPlanUsage, mimoTokenPlanSource],
+    ['copilot', deps.readPlanUsage, copilotSource],
+    ['kimi', deps.readKimi, kimiSource],
+    ['opencode-go', deps.readOpenCodeGo, opencodeGoSource],
+    ['zhipu', deps.readZhipu, zhipuSource],
+    ['command-code', deps.readPlanUsage, commandCodeSource],
+  ] as const;
   if (balance) sources.push(balanceSource(balance));
   let hasBailianPersonalSource = false;
   const subscriptionReads = providers.map(async (provider): Promise<MenubarSourceInput | MenubarSourceInput[] | null> => {
@@ -195,17 +210,35 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
         return accounts;
       }
     }
-    if (isStepFunPlanProvider(provider)) {
-      const result = await safe(`stepfun-plan:${provider.id}`, async () => await deps.readStepFunPlan?.(provider.id) ?? null, null);
-      return stepFunPlanSource(provider, result, deps.nowMs);
+    const plans = await Promise.all(planReaders.flatMap(([family, read, project]) =>
+      PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => routingPlanReaders[family](provider, agent))
+        .map(async agent => {
+          const result = await safe([family, provider.id, agent].join(':'), async () => await read?.(provider.id, agent) ?? null, null);
+          const source = { ...project(provider, result, deps.nowMs), routingAgent: agent };
+          const copilot = family === 'copilot' && result?.status === 'ready' && !result.stale && result.snapshot.kind === 'copilot-quota'
+            ? currentCopilotUsage(result.snapshot, deps.nowMs) : null;
+          localPlanReadings.push(copilot?.state === 'shared' && copilot.hasQuota === false
+            ? { ...source, windows: [{ kind: 'period', label: 'plan_cycle', usedPercent: 100, resetsAtMs: copilot.resetsAt, windowMinutes: 0 }] }
+            : source);
+          return source;
+        }),
+    ));
+    const displayedPlan = plans.find(source => source.windows.length > 0) ?? plans[0];
+    if (displayedPlan?.family === 'stepfun-plan') return displayedPlan;
+    if (deps.readBailianCoding && provider.source === 'user' && provider.auth.method === 'apiKey'
+      && isDedicatedBailianCodingUsageConnection(Object.values(provider.routing))) {
+      const result = await safe(`bailian-coding:${provider.id}`, () => deps.readBailianCoding!(provider.id), null);
+      const source = bailianCodingSource(provider, result, deps.nowMs);
+      if (source) return source;
     }
     if (deps.readBailianPersonal && provider.source === 'user' && provider.auth.method === 'apiKey'
       && Object.values(provider.routing).some(isBailianPersonalUsageRoute)) {
-      if (hasBailianPersonalSource) return null;
+      if (hasBailianPersonalSource) return displayedPlan ?? null;
       hasBailianPersonalSource = true;
       const result = await safe('bailian-personal', () => deps.readBailianPersonal!(provider.id), null);
-      return bailianPersonalSource(provider, result, deps.nowMs);
+      return bailianPersonalSource(provider, result, deps.nowMs) ?? displayedPlan ?? null;
     }
+    if (displayedPlan) return displayedPlan;
     const kind = providerUsageReaderSource(provider);
     // A Codex account waiting to be reconnected stays in the list without numbers instead
     // of falling into the hidden pay-as-you-go group.
@@ -221,22 +254,9 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       const snapshot = await safe(`claude:${provider.id}`, () => deps.readClaude(provider.id), null);
       return claudeSource(provider, snapshot, deps.nowMs);
     }
-    if (kind === 'kimi') {
-      const result = await safe(`kimi:${provider.id}`, async () => await deps.readKimi?.(provider.id) ?? null, null);
-      return kimiSource(provider, result, deps.nowMs);
-    }
-    if (kind === 'opencode-go') {
-      const result = await safe(`opencode-go:${provider.id}`, async () => await deps.readOpenCodeGo?.(provider.id) ?? null, null);
-      return opencodeGoSource(provider, result, deps.nowMs);
-    }
     if (kind === 'xai') {
       const snapshot = await safe(`xai:${provider.id}`, () => deps.readXai(provider.id), null);
       return xaiSource(provider, snapshot, deps.nowMs);
-    }
-    if (deps.readZhipu && provider.auth?.method === 'apiKey'
-      && Object.values(provider.routing ?? {}).some(isZhipuCodingPlanRoute)) {
-      const result = await safe(`zhipu:${provider.id}`, () => deps.readZhipu!(provider.id), null);
-      return zhipuSource(provider, result);
     }
     return paygSource(provider);
   });
@@ -285,14 +305,16 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   const currentRemote = remote.map(source => source.family === 'zhipu'
     ? currentZhipuQuota(source, collectedAt) : source);
   for (const source of sources) {
-    // A GLM window may have reset while another provider or task was still loading.
-    if (source.kind === 'subscription' && source.family === 'zhipu') {
+    // A GLM or MiMo window may have reset while another provider or task was still loading.
+    if (source.kind === 'subscription' && (source.family === 'zhipu' || source.family === 'mimo-token-plan')) {
       Object.assign(source, currentZhipuQuota(source, collectedAt));
     }
-    if (consuming.has(source.id) && !(source.kind === 'subscription' && (source.pooled || source.family === 'bailian-personal'))) source.consuming = true;
+    if (consuming.has(source.id) && !(source.kind === 'subscription' && (source.pooled || isDisplayOnlyQuota(source.family)))) source.consuming = true;
   }
   const routingSubscriptions: MenubarSubscriptionInput[] = [
-    ...sources.filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription'),
+    ...sources.filter((source): source is MenubarSubscriptionInput =>
+      source.kind === 'subscription' && !source.routingAgent && source.family !== 'bailian-coding'),
+    ...localPlanReadings.map(source => (source.family === 'zhipu' || source.family === 'mimo-token-plan') ? currentZhipuQuota(source, collectedAt) : source),
     ...currentRemote.filter((source) => source.lastSeenAtMs == null),
   ];
   const distinct = distinctLocalSubscriptions(sources);
@@ -456,10 +478,16 @@ export function distinctRemoteSubscriptions(
   const ordered = [...remote]
     .filter((source) => source.windows.length > 0 || (source.balances?.length ?? 0) > 0)
     .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0));
+  const displayedConnections = new Set<string>();
   for (const source of ordered) {
+    // Keep the menu bar's connection-level card while routing uses every engine's reading.
+    const id = source.routingAgent && source.device ? ['remote', source.device.id, source.providerId].join(':') : source.id;
+    if (displayedConnections.has(id)) continue;
+    displayedConnections.add(id);
     if (kept.some((other) => sameSubscriptionAccount(source, other))) continue;
-    kept.push(source);
-    added.push(source);
+    const card = id === source.id ? source : { ...source, id };
+    kept.push(card);
+    added.push(card);
   }
   return added;
 }
@@ -697,6 +725,7 @@ export function subscriptionPoolSources(provider: ProviderView, pool: Subscripti
       plan: (source.family === 'claude'
         ? formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName)
         : formatCodexPlanLabel(account.planType ?? account.plan)) ?? source.plan,
+      capacityPlan: capacityPlanLabel(source.family, account) ?? source.capacityPlan,
       accountKeys: [...(source.accountKeys ?? []), ...(account.accountKey ? [`${source.family}:verified:${account.accountKey}`] : []), ...(identity ? [`${source.family}:identity:${identity.toLowerCase()}`] : [])],
       pooled: true,
       consuming: account.running > 0,
@@ -748,6 +777,7 @@ export function claudeSource(
     ...(customName ? { label: customName, providerName: customName } : {}),
     account: provider.id === 'anthropic' ? null : accountIdentity(provider),
     plan: formatClaudeSubscriptionPlanLabel(snapshot?.subscriptionType, snapshot?.planTier, snapshot?.planDisplayName),
+    capacityPlan: capacityPlanLabel('claude', { plan: snapshot?.subscriptionType, planTier: snapshot?.planTier, planDisplayName: snapshot?.planDisplayName }),
     windows,
     credits: null,
     creditsUnlimited: false,
@@ -1502,6 +1532,39 @@ export function bailianPersonalSource(provider: ProviderView, result: ProviderAc
   };
 }
 
+function bailianCodingSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput | null {
+  if (result?.status !== 'ready' || result.stale || result.snapshot.kind !== 'bailian-coding-quota') return null;
+  const quota = result.snapshot;
+  const windows: MenubarSubscriptionInput['windows'] = quota.windows
+    .filter(window => window.resetsAt === null || window.resetsAt > nowMs)
+    .map(window => ({
+      kind: window.id === 'per5Hour' ? 'session' : window.id === 'perWeek' ? 'week' : 'period',
+      label: window.id === 'perBillMonth' ? 'monthly' : undefined,
+      usedPercent: 100 * (1 - window.remaining / window.total),
+      resetsAtMs: window.resetsAt,
+      windowMinutes: window.id === 'per5Hour' ? 300 : window.id === 'perWeek' ? 10080 : 0,
+    }));
+  return windows.length ? {
+    kind: 'subscription', id: provider.id, providerId: provider.id, family: 'bailian-coding',
+    logoSvg: providerLogo('aliyun-bailian-coding', provider.name), brand: 'Bailian Coding Plan', account: null, plan: quota.level,
+    windows, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: quota.fetchedAt,
+  } : null;
+}
+
+function commandCodeSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
+  const snapshot = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'command-code-quota' ? result.snapshot : null;
+  return {
+    kind: 'subscription', id: provider.id, providerId: provider.id, family: 'command-code',
+    logoSvg: providerLogo(provider.id, provider.name, provider.routing), brand: provider.name, account: null, plan: snapshot?.planId ?? null,
+    windows: snapshot?.windows.filter(w => w.resetsAt === null || w.resetsAt > nowMs).map(w => ({
+      kind: w.id === 'fiveHour' ? 'session' : w.id === 'weekly' ? 'week' : 'period',
+      label: w.id, usedPercent: w.usedPercent, resetsAtMs: w.resetsAt,
+      windowMinutes: w.id === 'fiveHour' ? FIVE_HOUR_MINUTES : w.id === 'weekly' ? WEEK_MINUTES : 30 * 24 * 60,
+    })) ?? [],
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
+  };
+}
+
 export function stepFunPlanSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
   const snapshot = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'stepfun-plan-quota' ? result.snapshot : null;
   return {
@@ -1510,7 +1573,62 @@ export function stepFunPlanSource(provider: ProviderView, result: ProviderAccoun
     windows: currentStepFunPlanBuckets(snapshot, nowMs).map(bucket => ({
       kind: 'custom', label: 'Step Plan', usedPercent: bucket.usedPercent,
       resetsAtMs: bucket.resetsAt, windowMinutes: 0,
+      ...(bucket.resetsAt === null ? { expiresAtMs: bucket.expiresAt } : {}),
     })),
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
+  };
+}
+
+export function copilotSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
+  const raw = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'copilot-quota' ? result.snapshot : null;
+  const active = currentCopilotUsage(raw, nowMs);
+  return {
+    kind: 'subscription',
+    id: provider.id,
+    providerId: provider.id,
+    family: 'copilot',
+    logoSvg: providerLogo('github-copilot', 'GitHub Copilot', provider.routing),
+    brand: provider.name || 'GitHub Copilot',
+    account: null,
+    plan: raw?.plan.replace(/[_-]/g, ' ') ?? null,
+    windows: active?.percentRemaining == null ? [] : [{
+      kind: 'period',
+      label: 'plan_cycle',
+      usedPercent: 100 - active.percentRemaining,
+      resetsAtMs: active.resetsAt,
+      windowMinutes: 0,
+    }],
+    credits: null,
+    creditsUnlimited: false,
+    prepaidUsd: null,
+    updatedAtMs: active?.fetchedAt ?? null,
+  };
+}
+
+export function mimoTokenPlanSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {
+  const raw = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'mimo-token-plan-quota' ? result.snapshot : null;
+  const active = currentMimoTokenPlanSnapshot(raw, nowMs);
+  return {
+    kind: 'subscription',
+    id: provider.id,
+    providerId: provider.id,
+    family: 'mimo-token-plan',
+    logoSvg: providerLogo(provider.id, provider.name, provider.routing),
+    brand: provider.name || 'MiMo Token Plan',
+    account: null,
+    plan: active?.planCode ? active.planCode.toUpperCase() : null,
+    windows: active
+      ? [{
+          kind: 'period',
+          label: 'plan_cycle',
+          usedPercent: active.usedPercent,
+          resetsAtMs: active.resetsAt,
+          windowMinutes: 0,
+        }]
+      : [],
+    credits: null,
+    creditsUnlimited: false,
+    prepaidUsd: null,
+    updatedAtMs: active?.fetchedAt ?? null,
   };
 }

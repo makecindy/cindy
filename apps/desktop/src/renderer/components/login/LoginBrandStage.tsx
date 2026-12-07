@@ -3,6 +3,7 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { LOGIN_HANDOFF_TIMINGS, useLoginHandoff } from '@/contexts/LoginHandoffContext';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
+import { readInitialDesktopOrgSplash } from '@/lib/orgSplash';
 import {
   claimStartupSignatureWrite,
   ThemeSignature,
@@ -63,6 +64,23 @@ export function LoginBrandStage() {
   // 暗色画布用白字版字标/SLOGAN(figma 532:585 CINDY_Standard_White / SLOGAN #FBFBFB;
   // 深浅判定同 useBrandLogo:跟随 theme-service 挂的 dark class)。立绘两模式同资产。
   const isDark = useIsDarkMode();
+  // The status overlay exits first. Keep the original artwork and backing
+  // color while the brand layer itself is still fading out.
+  const showStartupArtwork = !handoff.startSignals?.splashExitCompleted || handoff.brandExiting;
+  const orgSplash = showStartupArtwork ? readInitialDesktopOrgSplash() : null;
+  const [customSplashError, setCustomSplashError] = useState(false);
+  const themedSplashSrc = isDark ? orgSplash?.darkSrc : orgSplash?.lightSrc;
+  const fallbackSplashSrc = isDark ? orgSplash?.lightSrc : orgSplash?.darkSrc;
+  const customSplashSrc =
+    orgSplash && !customSplashError && handoff.brandLayout === 'splash'
+      ? (themedSplashSrc ?? fallbackSplashSrc)
+      : null;
+  const customSplashBg =
+    orgSplash && customSplashSrc
+      ? ((isDark ? orgSplash.bgDark : orgSplash.bgLight)
+        ?? (!themedSplashSrc ? (isDark ? orgSplash.bgLight : orgSplash.bgDark) : null)
+        ?? LOGIN_COLORS.bgBase)
+      : LOGIN_COLORS.bgBase;
   const wordmarkSrc = isDark ? wordmarkDarkPng : wordmarkPng;
   const wordmarkSrcSet = isDark
     ? `${wordmarkDarkPng} 1x, ${wordmarkDarkPng2x} 2x`
@@ -100,6 +118,16 @@ export function LoginBrandStage() {
   useEffect(() => {
     if (signature) handleAssetSettled('wordmark');
   }, [signature, handleAssetSettled]);
+
+  const customAssetRef = useCallback(
+    (el: HTMLImageElement | null) => {
+      if (el && el.complete && !reportedRef.current) {
+        reportedRef.current = true;
+        handoff.reportBrandAssetsReady();
+      }
+    },
+    [handoff],
+  );
 
   if (!handoff.brandStageMounted) return null;
 
@@ -139,11 +167,35 @@ export function LoginBrandStage() {
         data-testid="login-brand-bg"
         className="absolute inset-0"
         style={{
-          backgroundColor: LOGIN_COLORS.bgBase,
+          backgroundColor: customSplashBg,
         }}
       />
-      {/* 可动画内容子层:立绘/字标/Slogan(1819×2098 画布居中等比缩放) */}
+      {/* 可动画内容子层:企业定制启动图(仅 splash 期)或 Cindy 默认立绘/字标/Slogan */}
       <div data-testid="login-brand-content" className="absolute inset-0" style={contentStyle}>
+        {customSplashSrc && orgSplash ? (
+          <img
+            alt=""
+            aria-hidden
+            draggable={false}
+            data-testid="org-splash-artwork"
+            ref={customAssetRef}
+            onLoad={() => {
+              if (!reportedRef.current) {
+                reportedRef.current = true;
+                handoff.reportBrandAssetsReady();
+              }
+            }}
+            onError={() => {
+              setCustomSplashError(true);
+            }}
+            className={
+              orgSplash.fitMode === 'contain'
+                ? 'pointer-events-none h-full w-full select-none object-contain p-16'
+                : 'pointer-events-none h-full w-full select-none object-cover'
+            }
+            src={customSplashSrc}
+          />
+        ) : (
         <div
           data-testid="login-brand-canvas"
           className="absolute left-1/2 top-1/2"
@@ -240,6 +292,7 @@ export function LoginBrandStage() {
             style={sloganStyle}
           />
         </div>
+        )}
       </div>
     </div>
   );

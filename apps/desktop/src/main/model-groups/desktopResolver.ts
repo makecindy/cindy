@@ -5,6 +5,7 @@
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import { isRoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
@@ -97,11 +98,12 @@ const autoUsageProfileStore = createAutoUsageProfileStore({
   readSamples: (sinceMs, nowMs) => readLocalAutoUsageSamples(sinceMs, nowMs),
 });
 
-function toModelGroupWindows(windows: readonly MenubarWindowInput[]): ModelGroupQuotaWindow[] {
+function toModelGroupWindows(windows: readonly MenubarWindowInput[], source?: Pick<MenubarSubscriptionInput, 'family' | 'routingAgent'>): ModelGroupQuotaWindow[] {
   return windows.map((window) => ({
     usedPercent: window.usedPercent,
     resetAtMs: window.resetsAtMs,
     windowMs: window.windowMinutes * 60_000,
+    ...(source && isRoutingQuotaPlan(source.family) ? { plan: source.family, agent: source.routingAgent } : {}),
     ...(window.models !== undefined ? { models: window.models } : {}),
     ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
   }));
@@ -356,7 +358,7 @@ async function quotaWindows(options?: {
   for (const source of sources) {
     // The authorized Bailian display account may not own the model API key.
     if (source.kind !== 'subscription' || source.family === 'bailian-personal' || (source.device && source.lastSeenAtMs != null)) continue;
-    const windows = toModelGroupWindows(source.windows);
+    const windows = toModelGroupWindows(source.windows, source);
     const location = source.shared ? source.id : source.device?.id;
     if (!location && source.pooled) {
       const prefix = `${source.providerId}:account:`;
@@ -375,7 +377,9 @@ async function quotaWindows(options?: {
       continue;
     }
     const key = modelGroupQuotaKey(location, source.providerId);
-    if (windows.length > 0 || !byProvider.has(key)) byProvider.set(key, windows);
+    if (source.routingAgent) {
+      if (windows.length > 0) byProvider.set(key, [...(byProvider.get(key) ?? []), ...windows]);
+    } else if (windows.length > 0 || !byProvider.has(key)) byProvider.set(key, windows);
   }
   // Local pool accounts also populate directly from routing.pools (covers deduplicated accounts)
   // and fall back to synchronous cached subscription usage when quota-overview is cold.
@@ -684,7 +688,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
 });
 
 // The quota panel draws merged providers; it asks for the catalog here because it cannot import this module.
-registerMenubarRouteCatalogRefresh(() => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({ waitRemote: false }));
+registerMenubarRouteCatalogRefresh(({ remoteMaxAgeMs }) => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({
+  waitRemote: false,
+  ...(remoteMaxAgeMs !== undefined ? { remoteMaxAgeMs } : {}),
+}));
 
 export const resolver = desktopModelGroupRuntime.resolver;
 export const localProviderView = desktopModelGroupRuntime.localProviderView;
