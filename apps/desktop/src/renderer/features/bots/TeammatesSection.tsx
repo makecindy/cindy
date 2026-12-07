@@ -713,7 +713,8 @@ export function TeammatesSection() {
         </DropdownMenuItem>}
         {position >= 0 && shownPins.length > 1 && ([[-1, ArrowUp, 'up'], [1, ArrowDown, 'down']] as const).map(([offset, Icon, label]) => (
           <DropdownMenuItem key={label} disabled={!shownPins[position + offset]}
-            onSelect={() => applyOrganization({ type: 'reorder', key, adjacent: shownPins[position + offset]!, legacy: legacyPins }, key, folderId)}>
+            onSelect={() => applyOrganization({ type: 'reorder', key, adjacent: shownPins[position + offset]!,
+              legacy: legacyPins, visiblePins: shownPins }, key, folderId)}>
             <Icon size={14} className="mr-2" />{t(label === 'up' ? 'bots.folders.pinUp' : 'bots.folders.pinDown')}
           </DropdownMenuItem>
         ))}

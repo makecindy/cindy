@@ -214,6 +214,31 @@ describe('teammate sidebar organization', () => {
     expect(load('owner-a')).toMatchObject({ membership: { [cloud]: 'old' }, pins: [], legacyUnpinned: [cloud] });
   });
 
+  it.each(['together', 'b-first', 'c-first', 'unpin'] as const)('preserves mixed-key visible pin order after verification (%s)', verification => {
+    const owner = getDataOwnerGeneration();
+    const b = '[null,"b"]';
+    const c = '[null,"c"]';
+    const [cloudA, cloudB, cloudC] = ['a', 'b', 'c'].map(id => JSON.stringify(['cloud', id, null]));
+    localStorage.setItem('sidebar.teammateOrganization.v1.owner.owner-a', JSON.stringify({
+      folders: [], membership: {}, pins: [cloudA, cloudB, cloudC], legacyUnpinned: [],
+    }));
+    const visiblePins = [cloudA!, b, c];
+    const swap = { type: 'reorder' as const, key: cloudA!, adjacent: b, legacy: [b, c], visiblePins };
+    expect(updateTeammateOrganization(owner, swap, new Map([['[null,"a"]', cloudA!]]))).toBe(true);
+    expect(load('owner-a').pins.filter(key => visiblePins.includes(key))).toEqual([b, cloudA, c]);
+    if (verification === 'unpin') {
+      expect(updateTeammateOrganization(owner, { type: 'pin', key: cloudB!, pinned: false, legacy: [] })).toBe(true);
+    } else if (verification === 'b-first' || verification === 'c-first') {
+      const firstAlias = verification === 'b-first' ? [b, cloudB!] : [c, cloudC!];
+      expect(updateTeammateOrganization(owner, null, new Map([firstAlias as [string, string]]))).toBe(true);
+    }
+    const aliases = new Map([[b, cloudB!], [c, cloudC!]]);
+    expect(updateTeammateOrganization(owner, null, aliases)).toBe(true);
+    expect(load('owner-a').pins).toEqual(verification === 'unpin' ? [cloudA, cloudC] : [cloudB, cloudA, cloudC]);
+    if (verification === 'unpin') expect(load('owner-a').legacyUnpinned).toContain(cloudB);
+    expect(updateTeammateOrganization(owner, null, aliases)).toBe(false);
+  });
+
   it.each(['reorder', 'unpin', 'newer-order'] as const)('reconciles canonical pin slots after device reorder (%s)', outcome => {
     const owner = getDataOwnerGeneration();
     const a = '[null,"a"]';

@@ -45,7 +45,10 @@ export function updateTeammateOrganization(
   const migrationAliases = aliasesForOrganization(previous, aliases, singletonCindyDeviceKey, editsDeviceKey);
   const migrated = migrateTeammateOrganizationKeys(previous, migrationAliases);
   const resolve = (key: string) => migrationAliases.get(key) ?? key;
-  const mapped = action?.type === 'reorder' ? { ...action, key: resolve(action.key), adjacent: resolve(action.adjacent), legacy: action.legacy.map(resolve) }
+  const mapped = action?.type === 'reorder' ? {
+    ...action, key: resolve(action.key), adjacent: resolve(action.adjacent), legacy: action.legacy.map(resolve),
+    visiblePins: action.visiblePins?.map(resolve),
+  }
     : action?.type === 'pin' ? { ...action, key: resolve(action.key), legacy: action.legacy.map(resolve) }
       : action?.type === 'move-buddy' ? { ...action, key: resolve(action.key) } : action;
   let next = mapped ? reduceTeammateOrganization(migrated, mapped) : migrated;

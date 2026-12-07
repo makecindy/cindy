@@ -37,7 +37,7 @@ export type TeammateOrganizationAction =
   | { type: 'reveal'; id: string }
   | { type: 'move-buddy'; key: string; folderId: string | null }
   | { type: 'pin'; key: string; pinned: boolean; legacy: readonly string[] }
-  | { type: 'reorder'; key: string; adjacent: string; legacy: readonly string[] };
+  | { type: 'reorder'; key: string; adjacent: string; legacy: readonly string[]; visiblePins?: readonly string[] };
 
 type OrganizationBuddy = { id: string; deviceId?: string; templateId?: string };
 export const LEGACY_CINDY_ORGANIZATION_KEY = JSON.stringify(['cindy']);
@@ -272,7 +272,14 @@ export function reduceTeammateOrganization(state: TeammateOrganization, action: 
     pins[from] = action.adjacent;
     pins[to] = action.key;
     const edit = nextOrganizationEdit(state);
-    return { ...state, pins, pinOrderEdits: { ...state.pinOrderEdits, [action.key]: edit, [action.adjacent]: edit } };
+    // Unverified device entries can still share slots with their stored cloud entries.
+    // Record the visible peers so verification can recover their relative order too.
+    const pinOrderEdits = { ...state.pinOrderEdits, [action.key]: edit, [action.adjacent]: edit };
+    const pinned = new Set(pins);
+    for (const key of action.visiblePins ?? []) {
+      if (pinned.has(key)) pinOrderEdits[key] = edit;
+    }
+    return { ...state, pins, pinOrderEdits };
   }
   if (action.type === 'create') {
     const { folder } = action;
