@@ -19,7 +19,22 @@ it('validates the author example and structural invalid variants in both readers
     connections: [{ key: 'service', label: 'Service', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
   } };
   const setup = { requires: [{ anyOf: ['connection:service', { kv: 'endpoint', label: 'Endpoint' }] }] };
+  // Both authoring and installation must reject extra keys inside the grant,
+  // while accepting the same harness when the grant only specifies its protocol.
+  const harness = {
+    id: 'fixture-engine', name: 'Fixture engine', protocol: 'acp', entry: 'engine.js',
+    byokModelRelay: { protocol: 'anthropic-messages' },
+  };
+  const relayManifest = {
+    ...example,
+    node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+    harnesses: [harness],
+  };
   const samples = [
+    [true, relayManifest],
+    [false, { ...relayManifest, harnesses: [{
+      ...harness, byokModelRelay: { ...harness.byokModelRelay, enabled: true },
+    }] }],
     [true, example],
     [true, dynamic],
     [true, { ...dynamic, network: { ...dynamic.network, hosts: [] } }],

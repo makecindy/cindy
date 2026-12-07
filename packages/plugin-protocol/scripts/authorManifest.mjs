@@ -194,6 +194,8 @@ for (const field of Object.values(schema.definitions.GhostCindyNeeds.properties)
 for (const name of ['GhostPanelDecl', 'GhostMainViewDecl', 'GhostTaskViewDecl']) {
   Object.assign(schema.definitions[name].properties.html, path);
 }
+// Match install-time validation: this grant accepts only its protocol.
+schema.definitions.GhostHarnessDecl.properties.byokModelRelay.additionalProperties = false;
 const locales = schema.definitions.GhostManifestLocales;
 locales.additionalProperties = false;
 for (const [field, suffix] of [['locales', '[jJ][sS][oO][nN]'], ['readme', '[mM][dD]']]) {
