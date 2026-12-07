@@ -1594,6 +1594,71 @@ describe('buildMenubarView routing tree', () => {
     for (const id of fallbackNodes['m:auto:antigravity'].childIds) {
       expect(fallbackNodes[id]).toMatchObject({ cell: { resetsAtMs: NOW + 3 * DAY }, detailGroupId: 'gemini models' });
     }
+
+    // When auto:antigravity has no child routes and an account has no live Gemini windows (only
+    // Claude & GPT survives), merged leaves fall back to the account's own reading—matching flat
+    // sources, widgets, and standalone Providers—while sameModelsOnly members stay strictly unread.
+    const claudeWeekReset = NOW + 5 * DAY;
+    const claudeOnlyLocal = pluginEngineSource({ key: 'agy', name: parent.name, providerId }, {
+      updatedAt: NOW - 60_000,
+      windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 95, resetsAt: NOW - 60_000, windowMinutes: 10080 },
+        { label: 'Claude and GPT models · weekly', models: [fable.id], remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10080 },
+      ],
+    }, NOW);
+    const claudeOnlyRemote = {
+      ...pluginEngineSource({ key: 'agy', name: parent.name, providerId }, {
+        updatedAt: NOW - 60_000,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW - 60_000, windowMinutes: 10080 },
+          { label: 'Claude and GPT models · weekly', models: [fable.id], remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10080 },
+        ],
+      }, NOW, 'mini'),
+      id: 'remote:mini:' + providerId,
+      device: { id: 'mini', name: 'Mac mini' },
+    };
+    const mergedFallbackView = routed([claudeOnlyLocal, claudeOnlyRemote], emptyCandidateRoutes);
+    expect(mergedFallbackView.sources.map((item) => ({ value: item.value, fill: item.fill }))).toEqual([
+      { value: '20', fill: 0.2 },
+      { value: '20', fill: 0.2 },
+    ]);
+    expect(buildUsageWidgetSnapshot(mergedFallbackView, NOW, () => null)?.sources.map((item) => ({
+      value: item.value,
+      fill: item.fill,
+    }))).toEqual([
+      { value: '20', fill: 0.2 },
+      { value: '20', fill: 0.2 },
+    ]);
+    const mergedFallbackNodes = mergedFallbackView.routing!.nodes;
+    const mergedFallback = mergedFallbackNodes['m:auto:antigravity'];
+    expect(mergedFallback.cell).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: claudeWeekReset });
+    expect(mergedFallback.childIds.map((id) => ({
+      value: mergedFallbackNodes[id].cell.value,
+      fill: mergedFallbackNodes[id].cell.fill,
+      resetsAtMs: mergedFallbackNodes[id].cell.resetsAtMs,
+    }))).toEqual([
+      { value: '20', fill: 0.2, resetsAtMs: claudeWeekReset },
+      { value: '20', fill: 0.2, resetsAtMs: claudeWeekReset },
+    ]);
+
+    // Mixed merged auto:antigravity: live Gemini account still reads Gemini (80%) while an expired-
+    // Gemini sibling falls back to its surviving pool (20%), instead of dropping to unreadable "—".
+    const mixedFallbackNodes = routed([claudeOnlyLocal, accounts[1]!], emptyCandidateRoutes).routing!.nodes;
+    expect(mixedFallbackNodes['m:auto:antigravity'].cell).toMatchObject({ value: '50', fill: 0.5 });
+    expect(mixedFallbackNodes['m:auto:antigravity'].childIds.map((id) => mixedFallbackNodes[id].cell.value)).toEqual(['20', '80']);
+
+    // A borrowed sameModelsOnly member in auto:antigravity with zero matching Google candidates must
+    // remain unread rather than falling back to its unrelated Claude/GPT quota.
+    const partialRoutes = menubarRouteInputs({
+      sourceRoutes: [{
+        ...parent,
+        sources: [{ providerId }, { providerId, agentDeviceId: 'mini', sameModelsOnly: true }],
+        strategy: 'expiring',
+      }],
+      routes: [],
+    }, { providers: [], pluginEngines: [], modelName: () => null });
+    const partialNodes = routed([accounts[0]!, claudeOnlyRemote], partialRoutes).routing!.nodes;
+    expect(partialNodes['m:auto:antigravity'].childIds.map((id) => partialNodes[id].cell.fill)).toEqual([0.04, null]);
   });
 
   // A legacy peer reports only labels. Once its Gemini window expires, the surviving pool

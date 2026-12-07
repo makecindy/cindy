@@ -8,7 +8,7 @@ import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { MENUBAR_HARNESS_LOGOS } from '../logos';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
-import type { MenubarRouteInput } from '../routing';
+import { menubarRouteInputs, type MenubarRouteInput } from '../routing';
 
 // Unit: the new visible-panel consumer must honor provider-sharing §7.5. Existing local
 // collection tests do not exercise share permission, multi-account selection or close/reopen races.
@@ -191,6 +191,82 @@ it('defaults shared Antigravity subscriptions to Gemini weekly quota while prese
   expect(fallbackView.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
   expect(fallbackView.routing?.nodes['a:' + claudeOnlySource!.id]?.cell).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
   expect(buildUsageWidgetSnapshot(fallbackView, now, () => null)?.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
+
+  // Merged auto:antigravity route (local plugin + received shared Antigravity, both with expired
+  // Gemini windows and live Claude & GPT weekly 20%) must match flat sources and widgets instead of
+  // rendering unread "—" cells on the merged leaves.
+  const localClaudeOnlyAgy: MenubarSubscriptionInput = {
+    id: agyShare.providerId,
+    kind: 'subscription',
+    family: 'plugin',
+    providerId: agyShare.providerId,
+    brand: 'Google Gemini',
+    providerName: 'Google Gemini',
+    account: null,
+    plan: null,
+    logoSvg: '',
+    credits: null,
+    creditsUnlimited: false,
+    prepaidUsd: null,
+    windows: [
+      { kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', usedPercent: 5, resetsAtMs: now - 60_000, windowMinutes: 10_080 },
+      { kind: 'week', label: 'Claude and GPT models · weekly', displayLabel: 'Claude and GPT models · weekly', usedPercent: 80, resetsAtMs: now + day + 10 * hour, windowMinutes: 10_080 },
+    ],
+    updatedAtMs: now - 60_000,
+  };
+  const mergedAgyRoutes = menubarRouteInputs({
+    sourceRoutes: [{
+      id: 'auto:antigravity',
+      name: 'Google Gemini',
+      strategy: 'expiring',
+      sources: [
+        { providerId: agyShare.providerId },
+        { providerId: agyShare.providerId, agentDeviceId: claudeOnlySource!.id },
+      ],
+    }],
+    routes: [],
+  }, { providers: [], pluginEngines: [], modelName: () => null });
+  const mergedFallbackView = buildMenubarView({
+    nowMs: now,
+    updatedAtMs: now,
+    locale: 'en',
+    moneySymbol: '$',
+    sources: [localClaudeOnlyAgy, claudeOnlySource!],
+    routes: mergedAgyRoutes,
+    tasks: [],
+    usage: {
+      days: [],
+      scopes: {
+        local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+      },
+    },
+    settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS,
+    uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  expect(mergedFallbackView.sources.map((item) => ({ value: item.value, fill: item.fill }))).toEqual([
+    { value: '20', fill: 0.2 },
+    { value: '20', fill: 0.2 },
+  ]);
+  expect(buildUsageWidgetSnapshot(mergedFallbackView, now, () => null)?.sources.map((item) => ({
+    value: item.value,
+    fill: item.fill,
+  }))).toEqual([
+    { value: '20', fill: 0.2 },
+    { value: '20', fill: 0.2 },
+  ]);
+  const mergedNode = mergedFallbackView.routing?.nodes['m:auto:antigravity'];
+  expect(mergedNode?.cell).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour });
+  expect(mergedNode?.childIds.map((id) => ({
+    value: mergedFallbackView.routing?.nodes[id]?.cell.value,
+    fill: mergedFallbackView.routing?.nodes[id]?.cell.fill,
+    resetsAtMs: mergedFallbackView.routing?.nodes[id]?.cell.resetsAtMs,
+  }))).toEqual([
+    { value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour },
+    { value: '20', fill: 0.2, resetsAtMs: now + day + 10 * hour },
+  ]);
 
   // Without other routes, an expired-Gemini shared Antigravity source should not spawn an empty routing tree either.
   const noRoutesFallback = buildMenubarView({

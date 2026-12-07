@@ -336,15 +336,16 @@ export function antigravityGeminiModels(
 }
 
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
-  const standaloneGeminiModels = new Map(host.visible.flatMap((source) => {
+  const liveAntigravityGeminiModels = new Map(host.visible.flatMap((source) => {
     if (source.kind !== 'subscription') return [];
     const models = antigravityGeminiModels(source);
     if (!models) return [];
-    // Only focus standalone tubes onto Gemini when live Gemini windows actually match;
-    // otherwise keep the account's fallback reading so Providers matches flat sources and widgets.
+    // Only focus Antigravity default tubes (standalone, pooled, and merged auto:antigravity
+    // leaves without explicit candidate models) onto Gemini when live Gemini windows actually
+    // match; otherwise fall back to the account's own reading so Providers matches flat sources and widgets.
     return host.read(source, models).cell.fill !== null ? [[source.id, models] as const] : [];
   }));
-  if (host.visible.length === 0 || (routes.length === 0 && standaloneGeminiModels.size === 0)) return undefined;
+  if (host.visible.length === 0 || (routes.length === 0 && liveAntigravityGeminiModels.size === 0)) return undefined;
   const { t, displayName } = host;
   const nodes: Record<string, MenubarRouteNode> = {};
   const builtById = new Map<string, Built>();
@@ -607,8 +608,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         matchedSources.push(source);
         const models = item.models?.length
           ? item.models
-          : options.geminiProvider && source.kind === 'subscription'
-            ? (antigravityGeminiModels(source) ?? item.models)
+          : options.geminiProvider && !item.partial && source.kind === 'subscription' && antigravityGeminiModels(source)
+            ? liveAntigravityGeminiModels.get(source.id)
             : item.models;
         accounts.push(leaf(`${prefix}/a:${source.id}`, source, models));
       }
@@ -709,7 +710,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const pools = new Map<string, MenubarSourceInput[]>();
   const loose: Built[] = [];
   const standaloneLeaves: { built: Built; providerLabel: string }[] = [];
-  const standaloneModels = (source: MenubarSourceInput) => standaloneGeminiModels.get(source.id);
+  const standaloneModels = (source: MenubarSourceInput) => liveAntigravityGeminiModels.get(source.id);
   const pushLooseLeaf = (source: MenubarSourceInput): void => {
     const built = leaf(`a:${source.id}`, source, standaloneModels(source));
     loose.push(built);
@@ -813,7 +814,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const top = [...mergedBuilt, ...loose].sort((a, b) => a.order - b.order);
     scopes.push(scope('merged', t('routing.scopeMerged'), top));
   }
-  if (routeBuilt.length > 0 || standaloneGeminiModels.size > 0) {
+  if (routeBuilt.length > 0 || liveAntigravityGeminiModels.size > 0) {
     if (scopes.length === 0) {
       // No merged provider: every standalone provider still sits in the Providers tab beside Smart routing.
       const top = [...loose].sort((a, b) => a.order - b.order);
