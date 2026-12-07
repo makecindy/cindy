@@ -179,7 +179,6 @@ import {
   PROVIDER_SHARE_RECEIVED_PARAM,
 } from '@/features/provider-share/providerShareNavigation';
 
-import { localCliDisplayName, type LocalCliDetection } from '../../../shared/localCliDetect';
 import { isBuiltinRefreshableProviderId } from '../../../shared/providerModelRefresh';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 import { LocalProviderImportButton } from './LocalProviderImportButton';
@@ -2669,57 +2668,6 @@ function ListRow({
   );
 }
 
-/** 检测建议行:本机 CLI 已安装且对应渠道未连接时出现;点击直达向导的授权步。 */
-function SuggestionRow({
-  detection,
-  provider,
-  onClick,
-}: {
-  detection: LocalCliDetection;
-  provider: ProviderView;
-  onClick: () => void;
-}) {
-  const { t } = useTranslation();
-  const cliName = localCliDisplayName(detection.cli);
-  const title = providerDisplayName(provider, t);
-  return (
-    <button data-provider-suggestion data-settings-search-action="Open the labeled provider setup or account action"
-      type="button"
-      onClick={onClick}
-      title={t(
-        detection.loggedIn
-          ? 'settings.providers.detect.hintLoggedIn'
-          : 'settings.providers.detect.hintInstalled',
-        { cli: cliName },
-      )}
-      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]"
-    >
-      <div
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg opacity-70"
-        style={{
-          backgroundColor: 'var(--settings-integration-avatar-bg)',
-          border: '1px solid var(--settings-integration-avatar-border)',
-          color: 'var(--settings-integration-avatar-icon)',
-        }}
-      >
-        {providerIcon(provider, 14)}
-      </div>
-      <span className="min-w-0 flex-1 truncate text-13" style={{ color: 'var(--text-secondary)' }}>
-        {title}
-      </span>
-      <span
-        className="flex h-[22px] shrink-0 items-center rounded-full border px-2.5 text-11 font-medium"
-        style={{
-          borderColor: 'var(--settings-btn-secondary-border)',
-          color: 'var(--text-secondary)',
-        }}
-      >
-        {t('settings.providers.detect.action')}
-      </span>
-    </button>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Section
 // ---------------------------------------------------------------------------
@@ -2914,7 +2862,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     [refetch, selectProvider],
   );
   const addProviderButtonRef = useRef<HTMLButtonElement>(null);
-  const [detections, setDetections] = useState<LocalCliDetection[]>([]);
   const [rediscovering, setRediscovering] = useState(false);
   const [refreshingProviderId, setRefreshingProviderId] = useState<string | null>(null);
   // React state 负责渲染反馈；ref 才是同一事件循环内立即生效的互斥锁，防止双击在
@@ -2946,21 +2893,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       .catch(() => undefined);
   }, []);
 
-  // 本机 CLI 扫描:挂载时一次(失败静默空数组;检测建议是增强,不是依赖)。
-  useEffect(() => {
-    if (!can('cliScan')) return;
-    let cancelled = false;
-    void pageApi.maker
-      .scanLocalCli()
-      .then((r) => {
-        if (!cancelled) setDetections(r.detections);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   // SortableJS drop 后先由 React 乐观铺左栏可见顺序，等 PROVIDER_CHANGED 回来的 main
   // 快照与目标一致再清掉覆盖；隐藏项是否有持久化槽位只由 Main 判定，Renderer 不猜。
   const pendingProviderOrderIds =
@@ -2977,7 +2909,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const geminiImageConnectionId = geminiImages?.geminiImageSettingsConnectionId;
 
   // 共享 provider 快照保持目录原序，避免显示偏好影响模型来源推导；只有设置页左栏
-  // 应用 Main 并列下发的 owner-scoped 显示顺序。Cindy 登录引导与检测建议是伪行，
+  // 应用 Main 并列下发的 owner-scoped 显示顺序。Cindy 登录引导是伪行，
   // 不进入持久化顺序。
   // 自己另一台电脑已登录并开放的内置供应商：本机没登录过也列出，按「运行于」那台显示为可用。
   const borrowableIds = useMemo(
@@ -3177,19 +3109,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     },
     [byId, listProviders, persistVisibleProviderOrder, t],
   );
-
-  // 检测建议:CLI 已安装 + 对应渠道存在于目录 + 未连接,且**未以任何形态占行**
-  // (OpenAI reconnect-required 已在主列表时,不再重复出建议行)。
-  const suggestions = useMemo(() => {
-    const listedIds = new Set(listProviders.map((p) => p.id));
-    return detections
-      .filter((d) => d.installed && !listedIds.has(d.providerId))
-      .map((d) => ({ detection: d, provider: byId.get(d.providerId) }))
-      .filter(
-        (s): s is { detection: LocalCliDetection; provider: ProviderView } =>
-          !!s.provider && !s.provider.connected && !s.provider.removed,
-      );
-  }, [detections, byId, listProviders]);
 
   /**
    * 深链定位(?connect=<id> / ?wizard=1 / ?import=<opaque-id>):providers
@@ -4205,11 +4124,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             <div
               data-testid="provider-list-scroll"
               className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
-              // 点左栏里的一个供应商时，右栏从智能路由回到供应商。展开/收起分组、行上的菜单、检测到的本机 CLI
-              // (它打开添加向导)不算选中供应商，留在智能路由。
+              // 点左栏里的一个供应商时，右栏从智能路由回到供应商。展开/收起分组、行上的菜单
+              // 不算选中供应商，留在智能路由。
               onClickCapture={(event) => {
                 if ((effectiveRouting || openOnRouting) && !(event.target as HTMLElement).closest(
-                  '[aria-expanded],[aria-haspopup],[data-provider-suggestion]',
+                  '[aria-expanded],[aria-haspopup]',
                 )) {
                   setOpenOnRouting(false);
                   onRoutingChange?.(false);
@@ -4270,26 +4189,6 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               {/* 不在模型选择器里出现的供应商收在列表末尾:先是只隐藏的,再是停用的。 */}
               {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
               {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines, suspendedRemoteEngines)}
-              {suggestions.length > 0 && (
-                <>
-                  <span
-                    className="px-2.5 pb-1 pt-3 text-11 font-medium uppercase"
-                    style={{ color: 'var(--text-tertiary)', letterSpacing: '0.5px' }}
-                  >
-                    {t('settings.providers.detect.groupLabel')}
-                  </span>
-                  {suggestions.map((s) => (
-                    <SuggestionRow
-                      key={s.detection.cli}
-                      detection={s.detection}
-                      provider={s.provider}
-                      onClick={() =>
-                        setWizard({ entry: { kind: 'builtin', providerId: s.provider.id } })
-                      }
-                    />
-                  ))}
-                </>
-              )}
             </div>
             <div id={providersSettings.addProvider.targetId}
               className="flex flex-col gap-2 border-t p-2"
