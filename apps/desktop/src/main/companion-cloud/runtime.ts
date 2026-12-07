@@ -1351,7 +1351,8 @@ export function startCompanionCloud(input: {
         const messages = await input.transcript(roomId, actor.id, !before);
         return transcriptPageOf(messages, before ? Number(before) : undefined);
       }
-      return transcripts.read(roomId, before, () => readAllRoomMessages(input.api, roomId, actor.id));
+      return transcripts.read(roomId, before, () => readAllRoomMessages(input.api, roomId, actor.id),
+        assertWritable && (() => input.api(`/conversations/${roomId}/messages?limit=1`)));
     },
 
 

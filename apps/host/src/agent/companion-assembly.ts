@@ -16,7 +16,7 @@ import type { createEventHub } from '../events.mjs';
 import type { createHostCompanionEntry } from './companion-entry.js';
 import { createHostCompanionLocal } from './companion-local.js';
 import { startHostCompanionRuntime, type HostCompanionReadSource } from './companion-runtime.js';
-import { createHostCompanionMedia } from './companion-media.js';
+import { createCompanionAttachmentStage, createHostCompanionMedia } from './companion-media.js';
 
 type InputQueue = ReturnType<typeof createInputQueue>;
 type LocalPorts = Parameters<typeof createHostCompanionLocal>[0];
@@ -70,6 +70,8 @@ export function createHostCompanionAssembly(ports: {
 }) {
   let bound: { scope: Scope; runtime: ReturnType<typeof startHostCompanionRuntime>; local: ReturnType<typeof createHostCompanionLocal> } | null = null;
   let heldReads: HostCompanionReadSource | null = null;
+  let attachmentStage = createCompanionAttachmentStage();
+  let readAuthority = { key: '', revision: 0 };
   let knownSnapshot: CurrentDbClientSnapshot | null = null;
   const knownSessions = new Map<string, string>();
 
@@ -88,12 +90,17 @@ export function createHostCompanionAssembly(ports: {
     heldReads = null;
     const previous = bound;
     bound = null;
-    previous?.runtime.dispose();
+    previous?.runtime.dispose(true);
   };
 
   const busy = (id: string) => ports.input.isTurnRunning(id) || ports.input.isTurnRecovering(id) || ports.input.hasPendingQueuedWork(id);
   return {
-    stop,
+    stop() {
+      stop();
+      attachmentStage.dispose();
+      attachmentStage = createCompanionAttachmentStage();
+      readAuthority = { key: '', revision: 0 };
+    },
     runtime: () => bound?.runtime ?? null,
     cloudReads: () => bound?.runtime ?? heldReads,
     hold() {
@@ -102,7 +109,10 @@ export function createHostCompanionAssembly(ports: {
       const readScopeCurrent = () => !!scope && ports.input.isHeldForDesktop() && isCurrent(scope, capture(true));
       const projection = scope && previous && isCurrent({ ...scope, holdGeneration: previous.scope.holdGeneration }, previous.scope)
         ? previous.runtime.captureHeldCloudReads(readScopeCurrent) : null;
-      stop();
+      if (previous) {
+        previous.runtime.dispose(true);
+        bound = null;
+      }
       heldReads = projection;
     },
     local: () => bound?.local ?? null,
@@ -171,7 +181,7 @@ export function createHostCompanionAssembly(ports: {
         log: ports.log,
       });
       const runtime = startHostCompanionRuntime({
-        entry: ports.entry, endpoint: scope.endpoint, selfDeviceId: scope.device, current,
+        entry: ports.entry, endpoint: scope.endpoint, selfDeviceId: scope.device, current, readAuthority,
         request: (...args) => ports.request(scope, ...args),
         token: ports.token, refreshToken: ports.refreshToken, openSocket: ports.openSocket,
         async readProfiles() {
@@ -183,7 +193,7 @@ export function createHostCompanionAssembly(ports: {
           return profiles;
         },
         host: local.host, deliverClaimed: local.deliverClaimed, syncProfile: local.syncProfile,
-        media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint)),
+        media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint, undefined, attachmentStage)),
         readDelivery: local.readDelivery,
         changed: ports.changed,
         async removeRetired(botId, assertRetired) {

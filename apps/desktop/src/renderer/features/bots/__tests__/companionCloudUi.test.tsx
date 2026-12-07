@@ -33,7 +33,7 @@ vi.mock('@/lib/toast', () => ({ toast: { info: h.toast, error: h.toast } }));
 
 import { CLOUD_ATTACHMENT_LOADS, CloudCompanionOfflineView } from '../CloudCompanionOfflineView';
 import { BotHomeComputerSetting, companionArrivedHere, useCompanionHomeSwitch } from '../BotHomeComputerSetting';
-import { resetCompanionCloudStoreForTests, useCompanionCloud } from '../companionCloudStore';
+import { refreshCompanionCloudSettled, resetCompanionCloudStoreForTests, useCompanionCloud } from '../companionCloudStore';
 import { cloudOnlyRemoteBots, cloudRemoteBots, isCloudCompanionRemote, withoutCloudCompanions, withoutShadowedBots } from '../companionCloudPresentation';
 import { BotConnectionStatus } from '../BotConnectionStatus';
 
@@ -634,11 +634,34 @@ describe('companionCloudStore', () => {
       return () => undefined;
     });
     const { result } = renderHook(() => useCompanionCloud());
-    await waitFor(() => expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(1));
+    await act(() => refreshCompanionCloudSettled());
+    expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(1);
     const next = Promise.withResolvers<CompanionCloudSnapshot>();
     maker.getCompanionCloudState.mockReturnValueOnce(next.promise);
     act(invalidate);
     await waitFor(() => expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(2));
+    expect(result.current.actors[0]?.homeDeviceId).toBe('desk');
+    await act(async () => next.resolve(snapshot('laptop')));
+    expect(result.current.actors[0]?.homeDeviceId).toBe('laptop');
+  });
+
+  it('coalesces eight invalidations during a roster read into exactly one follow-up', async () => {
+    const { renderHook } = await import('@testing-library/react');
+    resetCompanionCloudStoreForTests(snapshot('desk'));
+    let invalidate = () => {};
+    maker.onCompanionCloudChanged.mockImplementation(listener => {
+      invalidate = () => listener(null);
+      return () => undefined;
+    });
+    const first = Promise.withResolvers<CompanionCloudSnapshot>();
+    const next = Promise.withResolvers<CompanionCloudSnapshot>();
+    maker.getCompanionCloudState.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+    const { result } = renderHook(() => useCompanionCloud());
+    await waitFor(() => expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(1));
+    await act(async () => { for (let index = 0; index < 8; index++) invalidate(); });
+    expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(1);
+    await act(async () => first.resolve(snapshot('outdated')));
+    expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(2);
     expect(result.current.actors[0]?.homeDeviceId).toBe('desk');
     await act(async () => next.resolve(snapshot('laptop')));
     expect(result.current.actors[0]?.homeDeviceId).toBe('laptop');

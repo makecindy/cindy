@@ -98,11 +98,21 @@ export function transcriptPageOf(messages: readonly CompanionTranscriptMessage[]
 export function createCompanionTranscriptCache() {
   const entries = new Map<string, { at: number; messages: CompanionTranscriptMessage[] }>();
   return {
-    async read(roomId: string, before: string | undefined, load: () => Promise<CompanionTranscriptMessage[]>) {
+    async read(roomId: string, before: string | undefined, load: () => Promise<CompanionTranscriptMessage[]>, authorize?: () => Promise<unknown>) {
       const cached = entries.get(roomId);
-      const messages = before && cached && Date.now() - cached.at < 5 * 60_000 ? cached.messages : await load();
-      entries.set(roomId, { at: Date.now(), messages });
-      return transcriptPageOf(messages, before ? Number(before) : undefined);
+      try {
+        if (before && cached && Date.now() - cached.at < 5 * 60_000) {
+          await authorize?.();
+          if (entries.get(roomId) === cached) return transcriptPageOf(cached.messages, Number(before));
+        }
+        const messages = await load();
+        if (entries.get(roomId) === cached) entries.set(roomId, { at: Date.now(), messages });
+        return transcriptPageOf(messages, before ? Number(before) : undefined);
+      } catch (error) {
+        const status = (error as { status?: number } | null)?.status;
+        if (status === 403 || status === 404) entries.delete(roomId);
+        throw error;
+      }
     },
     invalidate(roomId: string) { entries.delete(roomId); },
   };

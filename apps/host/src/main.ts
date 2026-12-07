@@ -49,6 +49,7 @@ import { describeRelaunchTurns } from '../../desktop/src/main/relaunchTurnFacts.
 import { listActiveClaudeBackgroundActivitySessions } from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { hasActivePiSubagentRuns, hasActivePiSubagentRunsSync } from '@cindy/maker-core/pi-subagent-runs';
 import { createHostGroupEntry } from './agent/group-entry.js';
+import { readHostCompanionDirectory } from './agent/companion-directory.js';
 import { createHostGroupChatRequest } from './agent/group-chat-request.js';
 import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
 import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
@@ -5365,12 +5366,7 @@ function startDeviceLink(): void {
       receiveVersion: () => companionAssembly?.receiveVersion() ?? 0,
       active: access => companionAssembly?.runtime()?.control(access) ?? null,
       holdGeneration: inputQueue.profileHoldGeneration,
-      async directory() {
-        const response = await serverApi<{ devices?: DeviceView[] }>('/api/device-link/devices', {
-          baseUrl: endpoint, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true,
-        });
-        return Array.isArray(response?.devices) ? response.devices.filter(device => typeof device?.deviceId === 'string') : [];
-      },
+      directory: () => readHostCompanionDirectory(serverApi, endpoint),
     },
     sessionHandoff,
     telegram: {

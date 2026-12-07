@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createChatMediaCore } from '../../../desktop/src/main/maker-ipc/chatServerMediaCore.js';
+import { createChatMediaCore, type ChatMediaPorts } from '../../../desktop/src/main/maker-ipc/chatServerMediaCore.js';
 import { isTransientGetTransportReset } from '../../../desktop/src/main/maker-ipc/chatTransportRecovery.js';
 import { createPersistentImageCache } from '../../../desktop/src/main/device-link/persistentImageCacheCore.js';
 import { createIntegrationCache } from '../../../desktop/src/main/cindy-media/integrationCacheCore.js';
@@ -12,20 +12,11 @@ import { hostOutbound } from '../outbound.mjs';
 
 const mediaCache = createIntegrationCache({ blobStore: hostBlobStore, ingestMedia: hostMediaIngest.ingestMedia });
 
-export function createHostCompanionMedia(api: CompanionApi, current: () => boolean, endpoint: string, fetchImpl = hostOutbound.outboundFetch) {
-  const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
-  const persistent = createPersistentImageCache(mediaCache, () => check);
+export function createCompanionAttachmentStage() {
   let directory: string | undefined;
   const staged = new Map<string, { file: string; attachment: BotGroupAttachment }>();
   let stagedBytes = 0;
-  const core = createChatMediaCore({
-    fetch: (url, init) => { check(); return fetchImpl(url, init); },
-    readMedia: hostBlobStore.readFile,
-    supportedMime: hostBlobStore.supportedMime,
-    cacheGeneration: () => 0,
-    captureCacheValidity: () => check,
-    persistentImageCache: (base, room, id, valid) => persistent(['chat-server', base, room, id], undefined, valid),
-    isTransientGetTransportReset,
+  const ports: Required<Pick<ChatMediaPorts, 'findForegroundFile' | 'persistForegroundFile'>> = {
     findForegroundFile(roomId, mediaId, size) {
       const key = `${roomId}:${mediaId}`;
       const hit = staged.get(key);
@@ -69,11 +60,33 @@ export function createHostCompanionMedia(api: CompanionApi, current: () => boole
       stagedBytes += bytes.length;
       return attachment;
     },
-  }, api, current, endpoint);
+  };
   return {
-    ...core,
+    ...ports,
     dispose() {
-      if (directory) void fs.promises.rm(directory, { recursive: true, force: true }).catch(() => undefined);
+      const root = directory;
+      directory = undefined;
+      staged.clear();
+      stagedBytes = 0;
+      if (root) void fs.promises.rm(root, { recursive: true, force: true }).catch(() => undefined);
     },
   };
+}
+
+export function createHostCompanionMedia(api: CompanionApi, current: () => boolean, endpoint: string, fetchImpl = hostOutbound.outboundFetch,
+  stage = createCompanionAttachmentStage()) {
+  const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
+  const persistent = createPersistentImageCache(mediaCache, () => check);
+  const core = createChatMediaCore({
+    fetch: (url, init) => { check(); return fetchImpl(url, init); },
+    readMedia: hostBlobStore.readFile,
+    supportedMime: hostBlobStore.supportedMime,
+    cacheGeneration: () => 0,
+    captureCacheValidity: () => check,
+    persistentImageCache: (base, room, id, valid) => persistent(['chat-server', base, room, id], undefined, valid),
+    isTransientGetTransportReset,
+    findForegroundFile: stage.findForegroundFile,
+    persistForegroundFile: stage.persistForegroundFile,
+  }, api, current, endpoint);
+  return { ...core, dispose: stage.dispose };
 }

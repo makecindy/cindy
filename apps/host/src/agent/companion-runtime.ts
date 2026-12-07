@@ -68,7 +68,9 @@ export interface CompanionReadAdmission {
   assertWritable(): void;
 }
 
+type ReadAuthority = { key: string; revision: number };
 export interface HostCompanionReadSource {
+  replyAuthorization(): string;
   readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>): Promise<T>;
   readCloudState(): ReturnType<typeof companionCloudView>;
 }
@@ -76,6 +78,7 @@ export interface HostCompanionReadSource {
 export function startHostCompanionRuntime(ports: {
   entry: ReturnType<typeof createHostCompanionEntry>;
   endpoint: string;
+  readAuthority?: ReadAuthority;
   selfDeviceId: string;
   current(): boolean;
   request<T>(path: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
@@ -125,6 +128,16 @@ export function startHostCompanionRuntime(ports: {
     const action = actionAccess.getStore();
     if (action?.active) action.assertAccess();
   };
+  const authority = ports.readAuthority ?? { key: '', revision: 0 };
+  function publishReadAuthority(next: Registry | null) {
+    const key = next && JSON.stringify([ports.endpoint, ports.selfDeviceId, next.humanActorId, next.enabled,
+      next.companionStore, next.directRoomClaim, next.registeredActors.filter(actor => actor.kind === 'bot')
+        .map(actor => JSON.stringify([actor.externalId, actor.id, actor.homeDeviceId ?? null, !!actor.disabled])).sort()]);
+    if ((key ?? '') === authority.key) return;
+    authority.key = key ?? '';
+    authority.revision++;
+  }
+  const replyAuthorization = () => JSON.stringify([authority.key, authority.revision]);
   const gate = createWorkRequestGate(error => error as { status?: number; retryAt?: number });
   const api: CompanionApi = async <T>(path: string, method = 'GET', body?: unknown, actorId?: string) => {
     check();
@@ -369,6 +382,7 @@ export function startHostCompanionRuntime(ports: {
       if (!next.enabled) {
         runtime?.dispose(); runtime = null;
         registry = next;
+        publishReadAuthority(next);
         refreshed = true;
         publish();
         return;
@@ -379,6 +393,7 @@ export function startHostCompanionRuntime(ports: {
       next.assertCurrent();
       if (version !== revision) return;
       registry = next;
+      publishReadAuthority(next);
       profiles = localProfiles;
       runtime ??= startCompanionCloud({
         api, backgroundIdentity: { api, isDeferred: error => error instanceof WorkRequestDeferred },
@@ -468,6 +483,7 @@ export function startHostCompanionRuntime(ports: {
 
   function blockIdentity() {
     identityBlocked = true;
+    publishReadAuthority(null);
     revision += 1;
     registry = null;
     ports.entry.setIdentityBlocked(true);
@@ -628,14 +644,14 @@ export function startHostCompanionRuntime(ports: {
   };
 
   return {
-    captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy, replyAuthorization,
     async readCloud<T>(admission: CompanionReadAdmission, read: (active: CompanionReads, assertWritable: () => void) => Promise<T>) {
       admission.assertCurrent();
       const active = runtime;
-      const identity = registry;
+      const authorization = replyAuthorization();
       const assertCurrent = () => {
         admission.assertCurrent();
-        if (!current() || identityBlocked || registry !== identity || !identity?.isFresh())
+        if (!current() || identityBlocked || !registry?.isFresh() || replyAuthorization() !== authorization)
           throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
       };
       if (!active) throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
@@ -703,13 +719,19 @@ export function startHostCompanionRuntime(ports: {
           : [];
       }));
       const transcripts = createCompanionTranscriptCache();
-      const notices = new Map(snapshot.actors.map(actor => [actor.externalId, active.arrivalNotices(actor.externalId)]));
+      const heldAuthorization = replyAuthorization();
       const unavailable = () => throwIpcError('PRECONDITION_FAILED', 'Cloud companion data is not available while the profile is held');
       const check = () => { if (!isHeldScopeCurrent()) unavailable(); };
       return {
+        replyAuthorization: () => heldAuthorization,
         readCloudState() {
           check();
-          return companionCloudView(snapshot, ports.host.listDevices ?? (async () => []), id => notices.get(id) ?? []);
+          const disk = ports.host.openState(ports.endpoint, authority.humanActorId, isHeldScopeCurrent);
+          const actorIds = new Map(snapshot.actors.map(actor => [actor.externalId, actor.id]));
+          return companionCloudView(snapshot, ports.host.listDevices ?? (async () => []), id => {
+            const entry = disk.bot(id);
+            return entry?.actorId === actorIds.get(id) ? entry?.arrivalNotices ?? [] : [];
+          });
         },
         async readCloud(admission, read) {
           const assertCurrent = () => { admission.assertCurrent(); check(); };
@@ -729,7 +751,8 @@ export function startHostCompanionRuntime(ports: {
                   throw error;
                 }
               };
-              const result = await transcripts.read(room.roomId, before, () => readAllRoomMessages(api, room.roomId, room.actorId));
+              const result = await transcripts.read(room.roomId, before, () => readAllRoomMessages(api, room.roomId, room.actorId),
+                () => api(`/conversations/${room.roomId}/messages?limit=1`));
               assertCurrent();
               return result;
             },
@@ -784,7 +807,7 @@ export function startHostCompanionRuntime(ports: {
     },
     /** Only advertise take-over once the owner and execution adapter are active. */
     ready: () => current() && registryFresh() && registry?.enabled === true && runtime !== null,
-    dispose() {
+    dispose(keepAttachments = false) {
       shutdown.abort();
       const abort = refreshAbort;
       refreshAbort = undefined;
@@ -797,7 +820,7 @@ export function startHostCompanionRuntime(ports: {
       ws?.terminate();
       work.invalidate();
       runtime?.dispose();
-      media.dispose?.();
+      if (!keepAttachments) media.dispose?.();
       runtime = null; registry = null;
       ports.host.homes.reset();
     },

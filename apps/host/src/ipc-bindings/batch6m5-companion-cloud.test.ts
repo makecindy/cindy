@@ -22,7 +22,10 @@ import { createCompanionHomeRegistry } from '../../../desktop/src/main/companion
 import { createCompanionCloudState } from '../../../desktop/src/main/companion-cloud/state.js';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import type { DeviceLinkDeviceView } from '../../../desktop/src/shared/deviceLinkIpc.js';
-import { createHostCompanionMedia } from '../agent/companion-media.js';
+import { readHostCompanionDirectory } from '../agent/companion-directory.js';
+import { createHostServerApi } from '../server-api.js';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { createCompanionAttachmentStage, createHostCompanionMedia } from '../agent/companion-media.js';
 import { startHostCompanionRuntime } from '../agent/companion-runtime.js';
 import { holdError } from '../agent/profile-hold.js';
 import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
@@ -49,7 +52,7 @@ function latch(t: TestContext) {
   return { entered: entered.promise, release: release.resolve, async wait() { entered.resolve(); await release.promise; } };
 }
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, options: { empty?: boolean; directory?: boolean } = {}) {
   const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-read-test-'));
   const stateFile = path.join(profile, 'state.json');
@@ -62,6 +65,11 @@ async function fixture(context: TestContext) {
   let activeOwner = owner;
   let db = { client: {} as DbClient, clientEpoch: 1, userId: owner.dataOwnerId };
   let held = false;
+  let enabled = true;
+  let messageStatus = 200;
+  let deviceError: string | undefined;
+  let renewals = 0;
+  let invalidations = 0;
   let holdGeneration = 0;
   let pauseDispatch: (() => Promise<void>) | undefined;
   let pauseRoomReply: (() => Promise<void>) | undefined;
@@ -74,7 +82,10 @@ async function fixture(context: TestContext) {
     cloudTraffic.push(lane);
     let status = 200;
     let body: unknown;
-    if (req.method === 'POST' && req.url === '/conversations') {
+    if (req.url === '/api/device-link/devices') {
+      status = deviceError ? 401 : 200;
+      body = deviceError ? { error: { code: deviceError } } : { devices: [] };
+    } else if (req.method === 'POST' && req.url === '/conversations') {
       for await (const _chunk of req) { /* Drain the request. */ }
       roomCount++;
       const release = pauseRoomReply;
@@ -87,8 +98,9 @@ async function fixture(context: TestContext) {
     } else if (req.url === `/conversations/${knownRoom}/media/${media}`) {
       body = { url: 'https://fixture.invalid/signed-file', size: 10, type: 'text/plain', name: '../note.txt' };
     } else if (req.url?.includes('/messages?')) {
-      body = [{ id: 'message', seq: '1', authorId: known.id, createdAt: '2026-01-01T00:00:00Z',
-        content: [{ type: 'text', text: 'earlier message' }] }];
+      status = messageStatus;
+      body = status === 200 ? [{ id: 'message', seq: '1', authorId: known.id, createdAt: '2026-01-01T00:00:00Z',
+        content: [{ type: 'text', text: 'earlier message' }] }] : {};
     } else if (req.url?.startsWith('/preferences?')) {
       const key = new URL(req.url, 'http://127.0.0.1').searchParams.get('key');
       body = req.headers['x-chat-actor'] === known.id ? [{ key, value: { templateId: 'cindy' } }] : [];
@@ -103,14 +115,19 @@ async function fixture(context: TestContext) {
   t.after(() => { cloud.close(); cloud.closeAllConnections(); });
   const cloudBase = 'http://127.0.0.1:' + (cloud.address() as AddressInfo).port;
   const homes = createCompanionHomeRegistry();
+  configureUserDataDir(profile);
+  const serverApi = createHostServerApi({ token: () => token, locale: () => 'zh-CN',
+    refresh: async () => { renewals++; return false; }, invalidate: async () => { invalidations++; } });
+  const attachmentStage = createCompanionAttachmentStage();
+  t.after(attachmentStage.dispose);
   const devices = [{ deviceId: 'remote-home', name: 'Office', online: true, remoteControlEnabled: true }, {
     deviceId: 'local', name: 'Laptop', online: true, remoteControlEnabled: true, isSelf: true,
   }] as DeviceLinkDeviceView[];
   const runtime = startHostCompanionRuntime({
     entry: {
       async readRegistry() {
-        return { enabled: true, companionStore: false, directRoomClaim: false, humanActorId: 'human',
-          registeredActors: [known, cold], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => true };
+        return { enabled, companionStore: false, directRoomClaim: false, humanActorId: 'human',
+          registeredActors: enabled && !options.empty ? [known, cold] : [], actors: new Map(), assertCurrent() {}, ageMs: () => 0, isFresh: () => true };
       },
       invalidate() {}, setIdentityBlocked() {},
       collection: { id: 'teammates', resourceKind: 'bot', title: 'Teammates', placement: 'home-scope' },
@@ -138,7 +155,10 @@ async function fixture(context: TestContext) {
     token: () => null, refreshToken: async () => assert.fail('read refreshed authentication'),
     openSocket: async () => assert.fail('read opened a cloud socket'), readProfiles: async () => [],
     host: {
-      homes, openState: () => state, listDevices: async () => devices,
+      homes, openState: (_endpoint, _actor, current) => createCompanionCloudState({ filePath: stateFile, current, repairOnRead: false }),
+      listDevices: async () => options.directory
+        ? (await readHostCompanionDirectory(serverApi, cloudBase)).map(device => ({ ...device, controlEnabled: true }))
+        : devices,
       canonicalSession: async () => null, rowsAfter: async () => [], latestRows: async () => [],
       readValues: async () => [], deliverToCanonical: async () => assert.fail('read delivered a message'),
       homeLink: {
@@ -152,11 +172,11 @@ async function fixture(context: TestContext) {
     media: (api, current) => createHostCompanionMedia(api, current, cloudBase, (url, init) => {
       assert.equal(url, 'https://fixture.invalid/signed-file');
       return fetch(cloudBase + '/signed-file', init);
-    }),
+    }, attachmentStage),
     deliverClaimed: async () => assert.fail('read claimed room work'), readDelivery: async () => false,
     changed() {}, log: { warn() {} },
   });
-  t.after(runtime.dispose);
+  t.after(() => runtime.dispose());
   await runtime.refresh();
   let source: import('../agent/companion-runtime.js').HostCompanionReadSource | null = runtime;
   const assertWritable = () => { if (held) throw holdError('Fixture profile held'); };
@@ -209,8 +229,17 @@ async function fixture(context: TestContext) {
       held = true;
       const generation = ++holdGeneration;
       source = runtime.captureHeldCloudReads(() => held && holdGeneration === generation && activeOwner === owner);
-      runtime.dispose();
+      runtime.dispose(true);
     },
+    async disableCloud() { enabled = false; await runtime.refresh(); },
+    refresh: runtime.refresh,
+    setMessageStatus(status: number) { messageStatus = status; },
+    setDeviceError(code?: string) { deviceError = code; },
+    directoryEffects: () => [renewals, invalidations],
+    clearNotice() {
+      createCompanionCloudState({ filePath: stateFile }).update(known.externalId, known.id, entry => { delete entry.arrivalNotices; });
+    },
+    changeOwnerGeneration() { activeOwner = { ...owner, ownerGeneration: 2 }; },
     changeDb() { db = { ...db, clientEpoch: db.clientEpoch + 1 }; },
     changeOwner() { activeOwner = { dataOwnerId: 'fixture-other', ownerGeneration: 2 }; },
     roomCount: () => roomCount,
@@ -289,7 +318,7 @@ test('hold acquired after a committed room response stops the pending local stat
   assert.equal(f.bytes(), bytes);
 });
 
-for (const transition of ['changeOwner', 'changeDb', 'hold'] as const) {
+for (const transition of ['changeOwner', 'changeDb'] as const) {
   test(`finalizeReply drops a successful transcript crossing ${transition}`, async t => {
     const f = await fixture(t);
     const gate = f.beforeFinalReply();
@@ -362,4 +391,113 @@ test('companion invalidation reaches only a native subscription for the active o
   }
   assert.doesNotMatch(log, /companion-cloud:changed|fixture-owner/);
   assert.equal([...log.matchAll(/"type":"host_event_hidden"/g)].length, 2);
+});
+
+// Reproduces the reviewer probes at the production HTTP reply, not a fake return value.
+for (const [channel, ...args] of [
+  ['state'], ['home-choices', 'known'], ['cindy-copies'], ['transcript', 'known'], ['attachment', 'known', media],
+] as const) {
+  test(`late hold delivers a completed ${channel}`, { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    const prior = channel === 'attachment'
+      ? await f.request('attachment', 'known', media) as { path: string } : undefined;
+    let removal: Promise<void> | undefined;
+    if (prior) {
+      const rm = fs.promises.rm.bind(fs.promises);
+      t.mock.method(fs.promises, 'rm', (...options: Parameters<typeof rm>) => {
+        const result = rm(...options);
+        if (options[0] === path.dirname(prior.path)) removal = result;
+        return result;
+      });
+    }
+    const gate = f.beforeFinalReply();
+    const pending = f.request(channel, ...args);
+    await gate.entered;
+    f.holdAndDispose();
+    if (prior) {
+      await removal;
+      assert.equal(fs.readFileSync(prior.path, 'utf8'), 'cloud file');
+    }
+    gate.release();
+    const result = await pending;
+    assert.equal(f.replies.at(-1), 200);
+    if (prior) assert.equal(fs.readFileSync((result as { path: string }).path, 'utf8'), 'cloud file');
+  });
+}
+
+test('a capabilities-only state refuses an old success after disabling companion cloud', { timeout: 10_000 }, async t => {
+  const f = await fixture(t, { empty: true });
+  const gate = f.beforeFinalReply();
+  const pending = f.request('state');
+  const rejected = assert.rejects(pending, /OWNER_CHANGED/);
+  await gate.entered;
+  await f.disableCloud();
+  assert.equal((await f.request('state') as { enabled: boolean }).enabled, false);
+  gate.release();
+  await rejected;
+  assert.equal(f.replies.at(-1), 409);
+});
+
+test('ordinary registry refresh preserves an already completed state read', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const gate = f.beforeFinalReply();
+  const pending = f.request('state');
+  await gate.entered;
+  await f.refresh();
+  gate.release();
+  assert.equal((await pending as { enabled: boolean }).enabled, true);
+});
+
+test('a business error rechecks the same account owner generation at HTTP write', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.request('transcript', 'absent'), /PERMISSION_DENIED/);
+  const gate = f.beforeFinalReply();
+  const pending = f.request('transcript', 'absent');
+  const rejected = assert.rejects(pending, /OWNER_CHANGED/);
+  await gate.entered;
+  f.changeOwnerGeneration();
+  gate.release();
+  await rejected;
+  assert.equal(f.replies.at(-1), 409);
+});
+
+for (const held of [false, true]) {
+  test(`a denied room invalidates all older transcript pages (held=${held})`, async t => {
+    const f = await fixture(t);
+    if (held) f.holdAndDispose();
+    await f.request('transcript', 'known');
+    f.setMessageStatus(403);
+    await assert.rejects(f.request('transcript', 'known'), /PERMISSION_DENIED/);
+    await assert.rejects(f.request('transcript', 'known', '1'), /PERMISSION_DENIED/);
+    assert.equal(f.cloudTraffic.length, 3);
+    f.setMessageStatus(200);
+    await f.request('transcript', 'known', '1');
+    assert.equal(f.cloudTraffic.at(-1), `GET /conversations/${knownRoom}/messages?limit=100`,
+      'authorization restored after denial starts a fresh full scan');
+  });
+}
+
+test('held state reads the production device directory without renewing or invalidating login', async t => {
+  const f = await fixture(t, { directory: true });
+  f.holdAndDispose();
+  const fingerprint = f.fingerprint();
+  for (const code of [undefined, 'TOKEN_EXPIRED', 'ACCOUNT_UNAVAILABLE']) {
+    f.setDeviceError(code);
+    assert.equal((await f.request('state') as { enabled: boolean }).enabled, true);
+  }
+  assert.deepEqual(f.directoryEffects(), [0, 0]);
+  assert.equal(f.cloudTraffic.filter(call => call === 'GET /api/device-link/devices').length, 3);
+  assert.deepEqual(f.fingerprint(), fingerprint);
+});
+
+test('held state observes a notice cleared by a separate embedded profile writer', async t => {
+  const f = await fixture(t);
+  f.holdAndDispose();
+  const notices = async () => (await f.request('state') as { actors: Array<{ externalId: string; arrivalNotices?: string[] }> })
+    .actors.find(actor => actor.externalId === 'known')?.arrivalNotices;
+  assert.deepEqual(await notices(), ['permissions']);
+  f.clearNotice();
+  const bytes = f.fingerprint();
+  assert.equal(await notices(), undefined);
+  assert.deepEqual(f.fingerprint(), bytes);
 });

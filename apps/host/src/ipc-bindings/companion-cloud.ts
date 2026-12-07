@@ -1,5 +1,6 @@
 import type { CompanionCloudActor, CompanionCloudHomeDevice, CompanionCloudSnapshot, CompanionCindyCopy,
   CompanionHomeChoices, CompanionTransferTarget, CompanionTranscriptMessage, CompanionTranscriptPage } from '../../../desktop/src/shared/companionCloud.js';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupChat.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -27,8 +28,7 @@ export function createHostCompanionCloudReadPort(deps: CompanionCloudReadDeps) {
       owner, db, hold,
       ownerCurrent() {
         const now = deps.readOwner();
-        return owner !== null && now !== null && owner.dataOwnerId === now.dataOwnerId
-          && owner.ownerGeneration === now.ownerGeneration && readDb() === db;
+        return now !== null && matchesHostIpcOwnerStamp(owner, now) && readDb() === db;
       },
     };
   }
@@ -36,7 +36,8 @@ export function createHostCompanionCloudReadPort(deps: CompanionCloudReadDeps) {
   return {
     captureReplyScope() {
       const scope = capture();
-      return () => scope.ownerCurrent() && deps.holdGeneration() === scope.hold;
+      const authorization = deps.runtime()?.replyAuthorization();
+      return () => scope.ownerCurrent() && deps.runtime()?.replyAuthorization() === authorization;
     },
     async read<T>(ctx: HostIpcHandlerContext, read: (runtime: Active, access: {
       signal: AbortSignal; assertCurrent(): void; assertWritable(): void;
@@ -44,12 +45,7 @@ export function createHostCompanionCloudReadPort(deps: CompanionCloudReadDeps) {
       const scope = capture();
       const assertCurrent = () => {
         ctx.signal.throwIfAborted();
-        if (!scope.ownerCurrent() || !scope.owner || scope.owner.dataOwnerId !== ctx.owner.dataOwnerId
-          || scope.owner.ownerGeneration !== ctx.owner.ownerGeneration) throw new HostIpcOwnerScopeChangedError();
-        if (deps.holdGeneration() !== scope.hold) {
-          deps.assertWritable();
-          throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed; retry the companion read');
-        }
+        if (!scope.ownerCurrent() || !matchesHostIpcOwnerStamp(scope.owner, ctx.owner)) throw new HostIpcOwnerScopeChangedError();
       };
       assertCurrent();
       const runtime = deps.runtime();
@@ -57,7 +53,12 @@ export function createHostCompanionCloudReadPort(deps: CompanionCloudReadDeps) {
         deps.assertWritable();
         throwIpcError('PRECONDITION_FAILED', 'Cloud companions are not ready');
       }
-      const assertWritable = () => { assertCurrent(); deps.assertWritable(); };
+      const assertWritable = () => {
+        assertCurrent();
+        deps.assertWritable();
+        if (deps.holdGeneration() !== scope.hold)
+          throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed; retry the companion read');
+      };
       try {
         return await read(runtime, { signal: ctx.signal, assertCurrent, assertWritable });
       } catch (error) {

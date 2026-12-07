@@ -156,7 +156,7 @@ export function createHostIpcRoute(deps) {
       if (!signal.aborted && (!ownerIsCurrent(ctx.owner) || error instanceof HostIpcOwnerScopeChangedError)) {
         return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
       }
-      return handlerFailure(error, signal);
+      return { ...handlerFailure(error, signal), replyScopeIsCurrent: () => ownerIsCurrent(ctx.owner) };
     }
     if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
     // A call that straddled an account switch must never return data across accounts.
@@ -204,7 +204,7 @@ export function createHostIpcRoute(deps) {
       });
       // Scope-sensitive results must be rechecked after the HTTP server awaits
       // this route (including any wrappers), immediately before writing bytes.
-      return finalizeReply && response.body.ok ? { ...response, finalizeReply } : response;
+      return finalizeReply ? { ...response, finalizeReply } : response;
     },
   };
 }
