@@ -2,6 +2,7 @@
  * 智能路由运行时的桌面装配(architecture-invariants §2 & §5)：
  * 所有依赖顶层静态导入，所有端口调用期转发；纯 Node 核心逻辑在 runtimeCore.ts。
  */
+import { labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
@@ -56,6 +57,7 @@ import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
 import type { ModelGroupInnerQuota } from './pick.js';
 import {
+  filterAcpQuotaWindowsForModel,
   modelGroupQuotaKey,
   MODEL_GROUP_REMOTE_WAIT_MS,
   scopedWindowApplies,
@@ -99,26 +101,30 @@ const autoUsageProfileStore = createAutoUsageProfileStore({
 });
 
 function toModelGroupWindows(windows: readonly MenubarWindowInput[], source?: Pick<MenubarSubscriptionInput, 'family' | 'routingAgent'>): ModelGroupQuotaWindow[] {
-  return windows.map((window) => ({
-    usedPercent: window.usedPercent,
-    resetAtMs: window.resetsAtMs,
-    windowMs: window.windowMinutes * 60_000,
-    ...(source && isRoutingQuotaPlan(source.family) ? { plan: source.family, agent: source.routingAgent } : {}),
-    ...(window.models !== undefined ? { models: window.models } : {}),
-    ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
-  }));
+  return windows.map((window) => {
+    const label = window.displayLabel ?? window.label ?? null;
+    return {
+      usedPercent: window.usedPercent,
+      resetAtMs: window.resetsAtMs,
+      windowMs: window.windowMinutes * 60_000,
+      ...(source && isRoutingQuotaPlan(source.family) ? { plan: source.family, agent: source.routingAgent } : {}),
+      ...(label ? { label } : {}),
+      ...(window.models !== undefined ? { models: window.models } : {}),
+      ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
+    };
+  });
 }
 
 function filterPoolWindowsForModel(
   windows: readonly ModelGroupQuotaWindow[],
-  source: { model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  source: { providerId: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  now: number,
 ): ModelGroupTraceQuota[] {
+  if (source.agentKind === 'acp') {
+    return filterAcpQuotaWindowsForModel(windows, source, now);
+  }
   return windows
-    .filter((window) => source.agentKind === 'acp'
-      ? (window.models !== undefined
-          ? window.models.includes(source.model)
-          : !window.scopedTo || scopedWindowApplies(window.scopedTo, source.model, source.modelName))
-      : (!window.scopedTo || scopedWindowApplies(window.scopedTo, source.model, source.modelName)))
+    .filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, source.model, source.modelName))
     .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
 }
 
@@ -128,7 +134,7 @@ function subscriptionKindOf(view: ProviderView | undefined, providerId: string):
 
 function evaluatePoolQuota(
   accounts: readonly QuotaRoutingPoolAccount[],
-  source: { model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  source: { providerId: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
   now: number,
   statusFromSnapshot = false,
 ): ModelGroupPoolQuotaFact {
@@ -137,7 +143,7 @@ function evaluatePoolQuota(
   const normalizedModel = source.model.replace(/^chatgpt\//, '');
   const modelScope = coolingScope(normalizedModel);
   const evaluated = usable.map((account) => {
-    const applicable = filterPoolWindowsForModel(toModelGroupWindows(account.windows), source);
+    const applicable = filterPoolWindowsForModel(toModelGroupWindows(account.windows), source, now);
     const state = applicable.length > 0 ? quotaWindowsScheduleState(applicable, now) : null;
     const accountWideCool = account.coolingScopes?.[''];
     const modelCool = modelScope ? account.coolingScopes?.[modelScope] : undefined;
@@ -146,7 +152,7 @@ function evaluatePoolQuota(
       typeof modelCool === 'number' && modelCool > now ? modelCool : 0,
     );
     const hasAccountLimitDetails = (source.agentKind === 'acp' && accountWideCool !== undefined)
-      || account.windows.some((window) => window.kind !== 'scoped' && window.models === undefined && window.usedPercent >= 100);
+      || account.windows.some((window) => window.kind !== 'scoped' && window.models === undefined && !labelHasModelScope(window.displayLabel ?? window.label) && window.usedPercent >= 100);
     const statusLimited = account.status === 'limited' && !(statusFromSnapshot && hasAccountLimitDetails);
     const limited = statusLimited || coolingUntil > now || state?.limited === true;
     const resets = [

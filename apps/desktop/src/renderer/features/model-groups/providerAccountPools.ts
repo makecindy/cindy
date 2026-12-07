@@ -402,9 +402,12 @@ export function shareAccountQuotaWindows(
   if (account.state !== 'ready') return [];
   return account.windows.filter((window) => Number.isFinite(window.remainingPercent)
     && (window.resetsAt === null || window.resetsAt > nowMs)
+    && !(Array.isArray(window.models) && window.models.length === 0)
     && (models.length === 0
-      || (window.kind !== 'scoped' && !labelHasModelScope(window.label))
-      || models.some((model) => scopedLabelAppliesToModel(window.label, model))));
+      || (Array.isArray(window.models)
+        ? models.some((model) => Boolean(model.id && window.models!.includes(model.id)))
+        : (window.kind !== 'scoped' && !labelHasModelScope(window.label))
+          || models.some((model) => scopedLabelAppliesToModel(window.label, model)))));
 }
 
 export function shareAccountLeftPercent(

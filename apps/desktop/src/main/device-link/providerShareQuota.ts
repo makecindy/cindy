@@ -1,5 +1,6 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { MetadataContinuityReader } from '@cindy/device-link';
+import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS } from '../../shared/providerShareInsights.js';
 import type {
@@ -74,10 +75,27 @@ function validTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
 }
 
+const MAX_WINDOW_MODELS = 200;
+const MAX_WINDOW_MODEL_ID_CHARS = 256;
+
+function sanitizeWindowModels(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const models: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || trimmed.length > MAX_WINDOW_MODEL_ID_CHARS) continue;
+    if (!models.includes(trimmed)) models.push(trimmed);
+    if (models.length >= MAX_WINDOW_MODELS) break;
+  }
+  return models;
+}
+
 function pluginWindowKind(label: string, windowMinutes?: number): 'session' | 'week' | 'scoped' {
-  if (typeof windowMinutes === 'number' && Number.isFinite(windowMinutes) && windowMinutes > 0) {
-    if (windowMinutes >= WEEK_MINUTES) return 'week';
-    if (windowMinutes <= SESSION_MAX_MINUTES) return 'session';
+  const effectiveMinutes = effectivePluginWindowMinutes({ label, windowMinutes });
+  if (effectiveMinutes !== null) {
+    if (effectiveMinutes >= WEEK_MINUTES) return 'week';
+    if (effectiveMinutes <= SESSION_MAX_MINUTES) return 'session';
     return 'scoped';
   }
   if (/\b(?:week|weekly|7\s*d)\b/i.test(label)) return 'week';
@@ -98,16 +116,20 @@ function pluginEngineQuotaAccount(
         (row.resetsAt === undefined || (validTimestamp(row.resetsAt) && row.resetsAt > now)),
     )
     .slice(0, 32)
-    .map((row) => ({
-      kind: pluginWindowKind(row.label, row.windowMinutes),
-      label: typeof row.label === 'string' && row.label.trim() ? row.label.slice(0, 128) : null,
-      remainingPercent: Math.min(100, Math.max(0, row.remainingPercent)),
-      resetsAt: validTimestamp(row.resetsAt) ? row.resetsAt : null,
-      windowMinutes:
-        typeof row.windowMinutes === 'number' && Number.isFinite(row.windowMinutes)
-          ? row.windowMinutes
-          : null,
-    }));
+    .map((row) => {
+      const models = sanitizeWindowModels(row.models);
+      return {
+        kind: pluginWindowKind(row.label, row.windowMinutes),
+        label: typeof row.label === 'string' && row.label.trim() ? row.label.slice(0, 128) : null,
+        remainingPercent: Math.min(100, Math.max(0, row.remainingPercent)),
+        resetsAt: validTimestamp(row.resetsAt) ? row.resetsAt : null,
+        windowMinutes:
+          typeof row.windowMinutes === 'number' && Number.isFinite(row.windowMinutes)
+            ? row.windowMinutes
+            : null,
+        ...(models !== undefined ? { models } : {}),
+      };
+    });
   const balanceRow = (usage.balances ?? []).find(
     (row) => (row.currency === 'USD' || row.currency === 'CNY') && Number.isFinite(Number(row.amount)),
   );
@@ -418,13 +440,17 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
           ['session', 'week', 'scoped'].includes(window.kind) &&
           finite(window.remainingPercent),
       )
-      .map((window) => ({
-        kind: window.kind,
-        label: typeof window.label === 'string' ? window.label.slice(0, 128) : null,
-        remainingPercent: Math.min(100, Math.max(0, window.remainingPercent)),
-        resetsAt: finite(window.resetsAt) ? window.resetsAt : null,
-        windowMinutes: finite(window.windowMinutes) ? window.windowMinutes : null,
-      })),
+      .map((window) => {
+        const models = sanitizeWindowModels(window.models);
+        return {
+          kind: window.kind,
+          label: typeof window.label === 'string' ? window.label.slice(0, 128) : null,
+          remainingPercent: Math.min(100, Math.max(0, window.remainingPercent)),
+          resetsAt: finite(window.resetsAt) ? window.resetsAt : null,
+          windowMinutes: finite(window.windowMinutes) ? window.windowMinutes : null,
+          ...(models !== undefined ? { models } : {}),
+        };
+      }),
     balance:
       balance && finite(balance.remaining) && ['USD', 'CNY'].includes(balance.currency)
         ? {
