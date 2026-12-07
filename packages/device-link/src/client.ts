@@ -211,6 +211,14 @@ const SLOW_REQUEST_WARN_MS = 1_000;
  * 正常由唤醒事件解除；睡眠被取消或平台没发唤醒事件时由它兜底恢复连接。
  */
 export const SYSTEM_SUSPEND_RECONNECT_HOLD_MS = 60_000;
+const SLOW_PONG_RECONNECT_BASE_ONLINE_MS = 30_000;
+const SLOW_PONG_STABLE_MS = 10 * 60_000;
+/** High-RTT threshold (ms) above which heartbeat miss tolerance and optional weak-net timeouts widen adaptively. */
+const HEARTBEAT_HIGH_RTT_THRESHOLD_MS = 500;
+/** Severe high-RTT threshold (ms) warranting the full bounded adaptive heartbeat tolerance. */
+const HEARTBEAT_SEVERE_RTT_THRESHOLD_MS = 1_000;
+/** Default upper bound on extra heartbeat miss periods added for high RTT / active multi-segment streaming. */
+const HEARTBEAT_ADAPTIVE_MAX_EXTRA_MISSES = 2;
 /**
  * 连接工厂报告的服务端重试期限最多遵守多久。期限照常生效；只防异常的 Retry-After
  * (远期日期、超长秒数)把连接永久挂起 —— 封顶后到点仍受限的话，服务端会再给一次期限。
@@ -539,8 +547,20 @@ export interface DeviceLinkTiming {
   pingIntervalMs: number;
   /** 连续无 pong 判定僵死的周期数；入站业务流量会把这组计数清零。 */
   pongMissLimit: number;
+  /**
+   * 高 RTT（>500ms）或大包多片流式入站时允许自适应放宽到的最大 pong miss 上限。
+   * 缺省时按 `pongMissLimit + 2` 封顶，保证真正黑洞仍在有界时间内检出断链。
+   */
+  weakNetPongMissLimit?: number;
+  /** Optional deadline for a written ping, even while other frames arrive. */
+  pongTimeoutMs?: number;
   /** invoke / link-open 默认等待响应时长 */
   requestTimeoutMs: number;
+  /**
+   * 高 RTT（>500ms）或大包多片流式入站时，未显式传入逐通道超时的默认请求等待上限（ms）。
+   * 正常快速网络保持 `requestTimeoutMs`；移动端可借此在弱网下自动放宽至 30s。
+   */
+  weakNetRequestTimeoutMs?: number;
   /**
    * getToken 的等待上限。token 刷新可能走网络(移动端弱网下可能长时间无响应),
    * 不设上限时 connect 会卡在 connecting 且没有任何重连计时器兜底。
@@ -1062,6 +1082,7 @@ interface PendingInboundLinkOffer {
 interface ReceiveAssembly {
   /** Local monotonic time of the first fragment; diagnostics only. */
   receivedAt: number;
+  lastRelayProgressAt?: number;
   kind: Envelope['kind'];
   id?: string;
   src?: string;
@@ -1166,6 +1187,12 @@ export class DeviceLinkClient {
   private handshakeTimeoutStreak = 0;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pongMisses = 0;
+  private slowPongTimer: ReturnType<typeof setTimeout> | null = null;
+  private slowPongDeadline: number | undefined;
+  private slowPongBudget: { pingAt: number; timeoutMs: number } | undefined;
+  private slowPongReconnectStreak = 0;
+  private relayOnlineAt = 0;
+  private lastSlowPongAt = 0;
   /** Measurement state belongs to one online relay socket. */
   private relayHeartbeat: RelayHeartbeatMeasurements | null = null;
   /** 最近一次收到任何有效 relay 帧的时刻；避免把有业务流量的 socket 误判为僵死。 */
@@ -1380,6 +1407,7 @@ export class DeviceLinkClient {
     if (!this.stopped) return;
     this.stopped = false;
     this.reconnectAttempt = 0;
+    this.slowPongReconnectStreak = 0;
     // 全新生命周期(登录/切号后 start):不背上一世代的拥塞冷却。
     this.congestionCloseStreak = 0;
     this.replacedCloseStreak = 0;
@@ -1429,6 +1457,7 @@ export class DeviceLinkClient {
     if (this.stopped) {
       // stopped → 等价 start():全新生命周期不背上一世代的拥塞冷却(review P1,
       // 与 start() 的清零语义对齐)。
+      this.slowPongReconnectStreak = 0;
       this.congestionCloseStreak = 0;
       this.replacedCloseStreak = 0;
     } else if (
@@ -2495,7 +2524,7 @@ export class DeviceLinkClient {
     }
     this.admitPeerRequest(dst);
     const priority = resolveInvokePriority(payload.channel, options?.background, payload.args);
-    const effectiveTimeoutMs = timeoutMs ?? this.timing.requestTimeoutMs;
+    const effectiveTimeoutMs = timeoutMs ?? this.effectiveRequestTimeoutMs(dst);
     const queuedAt = this.monotonicNow();
     // 调度槽的上限，也是增量失败后重发可用的总预算。
     const slotBudgetMs = Math.min(effectiveTimeoutMs, 30_000);
@@ -2512,7 +2541,7 @@ export class DeviceLinkClient {
       },
     ): Promise<InvokeResultPayload> => {
       const requestId = createRequestId();
-      const effectiveSlotBudgetMs = Math.min(wireTimeoutMs ?? this.timing.requestTimeoutMs, 30_000);
+      const effectiveSlotBudgetMs = Math.min(wireTimeoutMs ?? this.effectiveRequestTimeoutMs(dst), 30_000);
       const admissionMs = Math.round(this.monotonicNow() - queuedAt);
       // Admission may wait: validate caller ownership/cancellation after dequeue,
       // before creating the request or retaining a transport frame.
@@ -2999,7 +3028,7 @@ export class DeviceLinkClient {
       return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'not connected to relay'));
     }
     const id = diagnostic?.id ?? env.id ?? createRequestId();
-    const timeout = timeoutMs ?? this.timing.requestTimeoutMs;
+    const timeout = timeoutMs ?? this.effectiveRequestTimeoutMs(env.dst);
     const startedAt = Date.now();
     const startedMonotonicAt = this.monotonicNow();
     let firstWriteAt: number | undefined;
@@ -3843,20 +3872,17 @@ export class DeviceLinkClient {
       this.pongMisses++;
       // Timer phase must not shorten the idle budget after a valid frame.
       // Keep the missed-ping gate too: a delayed JS timer alone is not evidence
-      // that multiple probes actually went unanswered.
-      const idleBudgetMs = this.timing.pingIntervalMs * (this.timing.pongMissLimit + 1);
-      if (this.pongMisses > this.timing.pongMissLimit && now - this.lastInboundAt >= idleBudgetMs) {
+      // that multiple probes actually went unanswered. Under observed high RTT
+      // or active multi-segment relay streaming, widen miss tolerance within a
+      // strict finite cap so weak links do not self-disconnect mid-transfer
+      // while genuine blackholes still reconnect deterministically.
+      const effectiveMissLimit = this.effectivePongMissLimit();
+      const idleBudgetMs = this.timing.pingIntervalMs * (effectiveMissLimit + 1);
+      if (this.pongMisses > effectiveMissLimit && now - this.lastInboundAt >= idleBudgetMs) {
         this.log.warn(
-          `heartbeat lost, forcing reconnect (misses=${this.pongMisses}, idleForMs=${now - this.lastInboundAt})`,
+          `heartbeat lost, forcing reconnect (misses=${this.pongMisses}, limit=${effectiveMissLimit}, idleForMs=${now - this.lastInboundAt})`,
         );
-        const ws = this.ws;
-        this.ws = null;
-        this.connEpoch++;
-        // RN 的 WebSocket 没有 terminate:必须 fallback 到 close(),否则半开死
-        // socket 被原样遗留(handleDisconnect 只清 this.ws 引用),弱网反复
-        // 断连会累积泄漏 socket 与事件回调。
-        closeOrTerminate(ws);
-        this.handleDisconnect(1006, 'heartbeat lost');
+        this.dropRelayConnection('heartbeat lost');
         return;
       }
       try {
@@ -3878,6 +3904,132 @@ export class DeviceLinkClient {
     } finally {
       if (!written) measurement?.cancelPing(sentAt);
     }
+    this.updateSlowPongWatchdog();
+  }
+
+  private hasActiveRelayReassembly(dst?: string): boolean {
+    const cutoff = this.monotonicNow() - 2 * this.timing.pingIntervalMs;
+    const peers = dst === undefined ? this.peerTransport.values() : [this.peerTransport.get(dst)];
+    for (const peer of peers) {
+      if (!peer) continue;
+      for (const stream of peer.receive.values()) {
+        for (const assembly of stream.assemblies.values()) {
+          if (assembly.lastRelayProgressAt !== undefined && assembly.lastRelayProgressAt > cutoff) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private effectivePongMissLimit(): number {
+    const base = this.timing.pongMissLimit;
+    const weakNetCap = typeof this.timing.weakNetPongMissLimit === 'number'
+      && Number.isFinite(this.timing.weakNetPongMissLimit)
+      ? Math.max(base, Math.floor(this.timing.weakNetPongMissLimit))
+      : base + HEARTBEAT_ADAPTIVE_MAX_EXTRA_MISSES;
+    const maxExtra = weakNetCap - base;
+    if (maxExtra <= 0) return base;
+    const rttMs = this.getRelayRttMs();
+    const streaming = this.hasActiveRelayReassembly();
+    if (rttMs !== null && rttMs > HEARTBEAT_SEVERE_RTT_THRESHOLD_MS) {
+      return base + maxExtra;
+    }
+    if (rttMs !== null && rttMs > HEARTBEAT_HIGH_RTT_THRESHOLD_MS) {
+      return streaming ? base + maxExtra : base + Math.max(1, maxExtra - 1);
+    }
+    if (streaming) {
+      return base + Math.min(maxExtra, 1);
+    }
+    return base;
+  }
+
+  private effectivePongTimeoutMs(): number | undefined {
+    const base = this.timing.pongTimeoutMs;
+    if (!base || !Number.isFinite(base) || base < 0) return undefined;
+    const socketRttMs = this.getRelayRttMs();
+    const streaming = this.hasActiveRelayReassembly();
+    let multiplier = 1;
+    if (socketRttMs !== null && socketRttMs > HEARTBEAT_SEVERE_RTT_THRESHOLD_MS) {
+      multiplier = 2;
+    } else if ((socketRttMs !== null && socketRttMs > HEARTBEAT_HIGH_RTT_THRESHOLD_MS) || streaming) {
+      multiplier = 1.5;
+    }
+    if (streaming && socketRttMs !== null && socketRttMs > HEARTBEAT_HIGH_RTT_THRESHOLD_MS) {
+      multiplier = 2;
+    }
+    return Math.round(base * multiplier);
+  }
+
+  private effectiveRequestTimeoutMs(dst: string | undefined): number {
+    const base = this.timing.requestTimeoutMs;
+    const weakNet = this.timing.weakNetRequestTimeoutMs;
+    if (typeof weakNet !== 'number' || !Number.isFinite(weakNet) || weakNet <= base) return base;
+    const peer = dst ? this.peerTransport.get(dst) : undefined;
+    if (dst && peer?.lastInboundPath === 'direct' && this.usableDirectPath(dst)) return base;
+    const rttMs = Math.max(this.getRelayRttMs() ?? 0, peer?.rtt.srttMs ?? 0);
+    if (rttMs > HEARTBEAT_HIGH_RTT_THRESHOLD_MS || (dst !== undefined && this.hasActiveRelayReassembly(dst))) {
+      return weakNet;
+    }
+    return base;
+  }
+
+  private updateSlowPongWatchdog(now = this.monotonicNow(), answeredPingAt?: number): void {
+    const timeout = this.effectivePongTimeoutMs();
+    const heartbeat = this.relayHeartbeat;
+    if (!timeout || !Number.isFinite(timeout) || timeout < 0
+      || !heartbeat || !this.ws || this.systemSuspendHoldTimer) return;
+
+    const oldest = heartbeat.oldestPendingPingAt;
+    const slowSince = answeredPingAt ?? oldest;
+    if (slowSince !== undefined && now - slowSince >= timeout) {
+      this.lastSlowPongAt = now;
+    } else if (now - this.lastSlowPongAt >= SLOW_PONG_STABLE_MS) {
+      this.slowPongReconnectStreak = 0;
+    }
+
+    // Suppress further slow-pong reconnects while the new socket stays online.
+    // The actual reconnect still uses the ordinary disconnect/backoff path.
+    const streak = this.slowPongReconnectStreak;
+    const onlineMinimum = streak === 0 ? 0 : Math.min(
+      SLOW_PONG_RECONNECT_BASE_ONLINE_MS * 2 ** (streak - 1), SLOW_PONG_STABLE_MS,
+    );
+    if (oldest === undefined) {
+      this.clearSlowPongWatchdog();
+      return;
+    }
+    const grantedTimeout = this.slowPongBudget?.pingAt === oldest
+      ? Math.max(timeout, this.slowPongBudget.timeoutMs)
+      : timeout;
+    this.slowPongBudget = { pingAt: oldest, timeoutMs: grantedTimeout };
+    const deadline = Math.max(oldest + grantedTimeout, this.relayOnlineAt + onlineMinimum);
+    if (deadline === this.slowPongDeadline && this.slowPongTimer !== null) return;
+    if (this.slowPongTimer !== null) clearTimeout(this.slowPongTimer);
+    this.slowPongDeadline = deadline;
+    const epoch = this.connEpoch;
+    this.slowPongTimer = setTimeout(() => {
+      if (this.connEpoch !== epoch || this.relayHeartbeat !== heartbeat) return;
+      this.slowPongTimer = null;
+      const checkedAt = this.monotonicNow();
+      const oldestNow = heartbeat.oldestPendingPingAt;
+      const currentTimeout = Math.max(this.effectivePongTimeoutMs() ?? timeout,
+        this.slowPongBudget?.pingAt === oldestNow ? this.slowPongBudget?.timeoutMs ?? 0 : 0);
+      if (checkedAt < deadline || oldestNow === undefined || checkedAt - oldestNow < currentTimeout) {
+        this.updateSlowPongWatchdog(checkedAt);
+        return;
+      }
+      this.slowPongReconnectStreak++;
+      this.log.warn(
+        `heartbeat slow, forcing reconnect (oldestWaitMs=${Math.round(checkedAt - oldestNow)}, recentRttMs=[${heartbeat.recentRelayRttMs.join(',')}], epoch=${epoch})`,
+      );
+      this.dropRelayConnection('heartbeat slow');
+    }, Math.max(0, Math.ceil(deadline - now)));
+  }
+
+  private clearSlowPongWatchdog(): void {
+    if (this.slowPongTimer !== null) clearTimeout(this.slowPongTimer);
+    this.slowPongTimer = null;
+    this.slowPongDeadline = undefined;
+    this.slowPongBudget = undefined;
   }
 
   private clearTimers(): void {
@@ -4002,7 +4154,11 @@ export class DeviceLinkClient {
     }
     if (validForHeartbeat) {
       this.lastInboundAt = this.monotonicNow();
-      if (env.kind === 'pong') this.relayHeartbeat?.receivedPong(this.lastInboundAt);
+      if (env.kind === 'pong' && this.relayHeartbeat) {
+        const oldest = this.relayHeartbeat.oldestPendingPingAt;
+        this.relayHeartbeat.receivedPong(this.lastInboundAt);
+        this.updateSlowPongWatchdog(this.lastInboundAt, oldest);
+      }
       if (env.src && ROUTED_KINDS.has(env.kind)) {
         this.lastPeerInboundAt = this.lastInboundAt;
         // 对端发来的任何路由帧都证明它在线，上线后第一笔调用不再等退避窗口。
@@ -4710,6 +4866,7 @@ export class DeviceLinkClient {
               : Math.max(assembly.readyDeadlineAt, frameDeadlineAt);
         }
       }
+      let relayProgress = false;
       if (!assembly.chunks.has(segment.index)) {
         const bytes = byteLength(parsed.data);
         const rejection = bytes > MAX_TRANSPORT_CHUNK_BYTES ? 'chunk_too_large'
@@ -4723,6 +4880,8 @@ export class DeviceLinkClient {
           return { handled: true };
         }
         assembly.chunks.set(segment.index, parsed.data);
+        relayProgress = path === 'relay' && bytes > 0;
+        if (relayProgress) assembly.lastRelayProgressAt = frameReceivedAt;
         assembly.bytes += bytes;
         stream.bufferedBytes += bytes;
         if (isBusinessTraffic(env)) peer.lastBusinessReceivedAt = this.monotonicNow();
@@ -4746,6 +4905,8 @@ export class DeviceLinkClient {
           readyAt: frameReceivedAt,
           ...(assembly.readyDeadlineAt !== undefined ? { readyDeadlineAt: assembly.readyDeadlineAt } : {}),
         });
+      } else if (relayProgress && this.timing.pongTimeoutMs) {
+        this.updateSlowPongWatchdog(frameReceivedAt);
       }
     }
 
@@ -7384,6 +7545,7 @@ export class DeviceLinkClient {
     const acknowledgedAt = this.monotonicNow();
     let deliveryStartedAt = acknowledgedAt;
     let deliveryBytes = 0;
+    let deliveryMaxAttempts = 0;
     let deliverySampleValid = true;
     for (const [seq, pending] of peer.pending) {
       if (seq > ackSeq) break;
@@ -7398,9 +7560,10 @@ export class DeviceLinkClient {
       if (!delayed && pending.firstSentAt !== undefined && pending.bytes <= RELIABLE_RETRY_BYTES_PER_INTERVAL) {
         rttSample = this.monotonicNow() - pending.firstSentAt;
       }
-      if (pending.firstSentAt !== undefined && pending.attempts === 1) {
+      if (pending.firstSentAt !== undefined && pending.attempts >= 1) {
         deliveryStartedAt = Math.min(deliveryStartedAt, pending.firstSentAt);
         deliveryBytes += pending.bytes;
+        deliveryMaxAttempts = Math.max(deliveryMaxAttempts, pending.attempts);
       } else {
         deliverySampleValid = false;
       }
@@ -7415,11 +7578,15 @@ export class DeviceLinkClient {
     }
     // A cumulative ACK measures the whole acknowledged burst. Sampling its
     // tail separately counts time spent delivering preceding messages as slowness.
-    // Retransmitted batches have ambiguous timing and cannot teach delivery pace.
-    if (deliverySampleValid && !delayed) {
-      updateDeliveryEstimate(peer.rtt, deliveryBytes, acknowledgedAt - deliveryStartedAt);
+    // Retransmitted batches (attempts > 1) are absorbed conservatively in
+    // updateDeliveryEstimate so slow links still learn real throughput instead of
+    // staying pinned to optimistic default pacing after their first retransmit.
+    if (deliverySampleValid && deliveryMaxAttempts >= 1 && !delayed) {
+      updateDeliveryEstimate(peer.rtt, deliveryBytes, acknowledgedAt - deliveryStartedAt, deliveryMaxAttempts);
     }
-    if (rttSample !== null) updateRetransmitEstimate(peer.rtt, rttSample);
+    if (rttSample !== null) {
+      updateRetransmitEstimate(peer.rtt, rttSample);
+    }
     if (peer.recoveryNeedsAck) {
       peer.confirmedGapRepair = null;
       peer.recoveryNeedsAck = false;
@@ -7769,17 +7936,38 @@ export class DeviceLinkClient {
     const budget = this.recoveryPassBudget();
     let framesSpent = 0;
     const head = peer.pending.values().next().value;
+    // On an ordered TCP/WS relay pipe, frames already sent behind a large head
+    // are queued behind it in FIFO order and cannot advance cumulative ACK before
+    // the head finishes. Suppress premature tail retransmits (attempt 1 -> 2, etc.)
+    // on the same ordered relay path while the large head is still inside its legal
+    // byte-paced wait; once the head itself becomes due (or is ACKed, or on direct /
+    // mixed paths, or during ignoreInterval link recovery), normal bounded retries
+    // resume without deadlock.
+    const headCoolingOnOrderedRelay = Boolean(
+      !opts.ignoreInterval
+      && head?.sent
+      && head.path === 'relay'
+      && !isTransportSkipPayload(head.envelope.payload)
+      && head.bytes > RELIABLE_RETRY_BYTES_PER_INTERVAL
+      && now - head.lastSentAt < this.reliableMessageRetryDelayMs(peer, head),
+    );
     for (const pending of peer.pending.values()) {
       // Expiry must precede retry exhaustion too: suspension is a request
       // timeout, not evidence that the peer's transport has failed.
       if (pending.envelope.kind === 'invoke' && pending.envelope.id
         && this.pending.get(pending.envelope.id)?.expireIfOverdue()) continue;
       if (opts.onlyUnsent && pending.sent) continue;
+      if (
+        headCoolingOnOrderedRelay
+        && pending !== head
+        && pending.sent
+        && pending.path === 'relay'
+      ) continue;
       // Cumulative ACK cannot confirm a tail while the stream head is still
-      // missing. Allow one early tail retry to fill the receiver's buffer, but
-      // do not burn its whole retry budget (and reset this healthy slow link)
-      // before the head has finished. ACK removal naturally releases this hold;
-      // genuine link recovery still replays immediately via ignoreInterval.
+      // missing. Allow at most one bounded tail retry once the head itself is due
+      // (or on non-relay/small-head paths), without burning its whole retry budget
+      // and resetting a healthy slow link before the head has finished. ACK removal
+      // naturally releases this hold; genuine link recovery replays via ignoreInterval.
       if (
         !opts.ignoreInterval
         && head
@@ -7793,26 +7981,8 @@ export class DeviceLinkClient {
       // took ~18s on Android's 256Kbit/s high-latency link; 2/4/8s backoff still
       // queued several full copies before its first ACK. Include a bounded byte
       // budget, retaining immediate replay when a new connection/link resumes.
-      const sizeIntervals = Math.min(
-        RELIABLE_RETRY_MAX_SIZE_INTERVALS,
-        Math.ceil(pending.bytes / RELIABLE_RETRY_BYTES_PER_INTERVAL),
-      );
-      // 直连无 ACK 时要及时换路：relay 的大消息字节退避可能长于调用方超时，
-      // 不能让单条大结果在失效直连上等满退避期才尝试健康的 relay。
-      const retryDelayMs = pending.path === 'direct'
-        ? retransmitBaseMs(peer.rtt, this.timing.transportRetryIntervalMs)
-        : reliableRetryDelayMs(
-          peer.rtt,
-          this.timing.transportRetryIntervalMs,
-          sizeIntervals,
-          pending.attempts,
-          pending.bytes,
-        );
+      const retryDelayMs = this.reliableMessageRetryDelayMs(peer, pending);
       if (pending.sent && !opts.ignoreInterval && now - pending.lastSentAt < retryDelayMs) {
-        // A large head frame may still be inside its byte-based cooldown while
-        // a later small request is already eligible. Cumulative ACK cannot
-        // advance past the head, but one early retry lets the receiver buffer
-        // the later frame without exhausting its budget behind that head.
         continue;
       }
       if (pending.path === 'direct' && pending.sent && !opts.ignoreInterval) {
@@ -7873,6 +8043,27 @@ export class DeviceLinkClient {
       }
       if (framesSpent >= budget) break;
     }
+  }
+
+  /**
+   * 计算单条待确认可靠消息的重发冷却间隔（直连走快 RTT 退避，中转走字节+吞吐估速）。
+   */
+  private reliableMessageRetryDelayMs(peer: PeerTransportState, pending: PendingReliableMessage): number {
+    const sizeIntervals = Math.min(
+      RELIABLE_RETRY_MAX_SIZE_INTERVALS,
+      Math.ceil(pending.bytes / RELIABLE_RETRY_BYTES_PER_INTERVAL),
+    );
+    // 直连无 ACK 时要及时换路：relay 的大消息字节退避可能长于调用方超时，
+    // 不能让单条大结果在失效直连上等满退避期才尝试健康的 relay。
+    return pending.path === 'direct'
+      ? retransmitBaseMs(peer.rtt, this.timing.transportRetryIntervalMs)
+      : reliableRetryDelayMs(
+        peer.rtt,
+        this.timing.transportRetryIntervalMs,
+        sizeIntervals,
+        pending.attempts,
+        pending.bytes,
+      );
   }
 
   /**
@@ -8499,8 +8690,12 @@ export class DeviceLinkClient {
   private setStatus(s: DeviceLinkStatus): void {
     if (this.status === s) return;
     this.status = s;
+    this.clearSlowPongWatchdog();
     this.relayHeartbeat?.stop();
     this.relayHeartbeat = s === 'online' ? new RelayHeartbeatMeasurements(this.stallDiagnostics) : null;
+    if (s === 'online' && this.timing.pongTimeoutMs) {
+      this.relayOnlineAt = this.lastSlowPongAt = this.monotonicNow();
+    }
     for (const cb of this.statusHandlers) {
       try {
         cb(s);

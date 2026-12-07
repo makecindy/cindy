@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { utils } from 'ssh2';
+import ssh2 from 'ssh2';
 
 import { sshFingerprint } from './filteredAgent.js';
 import type { HostConfig } from './types.js';
@@ -52,13 +52,13 @@ async function fingerprintPublicKeyFile(filePath: string): Promise<{
     const buffer = Buffer.alloc(stat.size);
     const { bytesRead } = await handle.read(buffer, 0, stat.size, 0);
     const text = buffer.subarray(0, bytesRead).toString('utf8').trim();
-    // utils.parseKey also accepts private keys. Admit only the one-line
+    // ssh2.utils.parseKey also accepts private keys. Admit only the one-line
     // OpenSSH public-key form so discovery never decrypts or interprets any
     // private-key serialization (OpenSSH, PEM, PuTTY, or otherwise).
     if (!/^(?:ssh-|ecdsa-|sk-)[^\s]+\s+[A-Za-z0-9+/=]+(?:\s|$)/.test(text)) {
       return { missing: false, invalid: true };
     }
-    const parsed = utils.parseKey(text);
+    const parsed = ssh2.utils.parseKey(text);
     if (parsed instanceof Error) return { missing: false, invalid: true };
     const key = Array.isArray(parsed) ? parsed[0] : parsed;
     if (!key) return { missing: false, invalid: true };

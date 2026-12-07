@@ -30,6 +30,7 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     '/api/auth/logout': 'exception: sign-out updates the shared account vault under its cross-process lock',
     '/logout': 'exception: same sign-out as /api/auth/logout',
     'startsWith:HOST_IPC_PATH_PREFIX': 'none: the bound IPC channels read only (ipc-bindings)',
+    NATIVE_SKILL_UNINSTALL_PATH: 'exception: only an already-executing native uninstall may settle through an owner drain or hold handoff (other phases 409; skillhub-ipc-route settlement exception)',
     '/chat': 'refused: a new task at the entry check before it is created; input to an existing task by the queue',
     '/control/remote': 'refused for enable and Agent-Net on/off; exception for disable and revoke; status reads',
     '/control/telegram': 'refused: every action, list included, refuses with the hold reason (telegram.ts control → assertCurrent → assertWritable)',

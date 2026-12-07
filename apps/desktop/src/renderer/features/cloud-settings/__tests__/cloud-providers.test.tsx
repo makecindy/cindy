@@ -200,6 +200,8 @@ function setup(
     listFails?: () => boolean;
     /** Organization connection status of the instance; the catalog lists `byok` with it. */
     byok?: () => Promise<unknown>;
+    /** A cloud instance unless given (e.g. a desktop managed over Device Link). */
+    deviceId?: string;
   } = {},
 ) {
   let visibility = {
@@ -320,7 +322,7 @@ function setup(
       online
       active
       name="Cloud one"
-      deviceId="cloud-device-000000000000000000000001"
+      deviceId={options.deviceId ?? 'cloud-device-000000000000000000000001'}
       management={options.management}
     />,
   );
@@ -653,6 +655,15 @@ describe('instance CLI suggestions', () => {
         expect.objectContaining({ operation: 'run', actionId: 'a0' }),
       ),
     );
+  });
+
+  // 2026-12-06 user report: a desktop managed over Device Link was labelled "Cloud Cindy".
+  it('names the managed desktop as this computer, not Cloud Cindy', async () => {
+    setup({ deviceId: 'desk-b' });
+    const suggestion = await screen.findByRole('button', { name: /cloudSettings\.cliDetect\.action/ });
+    expect(screen.getByText('cloudSettings.cliDetect.groupLabelDevice')).toBeTruthy();
+    expect(screen.queryByText('cloudSettings.cliDetect.groupLabel')).toBeNull();
+    expect(suggestion.title).toMatch(/^cloudSettings\.cliDetect\.hint(LoggedIn|Installed)Device/);
   });
 });
 

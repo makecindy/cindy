@@ -109,6 +109,34 @@ describe('useAvailableAgents roster cache', () => {
     second.unmount();
   });
 
+  it('does not read or subscribe to a disabled picker roster and resumes the same target when enabled', async () => {
+    const { api } = installDeviceLinkApi();
+    api.invoke.mockResolvedValue(['codex']);
+    const { useModelPickerAgents } = await import('../useAvailableAgents');
+    const view = renderHook(({ enabled }) => useModelPickerAgents('codex', 'device-1', enabled), {
+      initialProps: { enabled: false },
+    });
+    expect(view.result.current).toBeUndefined();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(api.invoke).not.toHaveBeenCalled();
+
+    view.rerender({ enabled: true });
+    await waitFor(() => expect(view.result.current).toEqual(['codex']));
+    expect(api.invoke).toHaveBeenCalledExactlyOnceWith('device-1', 'maker:list-available-agents', []);
+    view.rerender({ enabled: false });
+    api.invoke.mockClear();
+    // A normal enabled picker refreshes its roster on focus after the 15s freshness window.
+    const future = Date.now() + 16_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(future);
+    try {
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(view.result.current).toBeUndefined();
+      expect(api.invoke).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('ignores a pre-change roster response that resolves after the change push', async () => {
     const first = deferred<RuntimeAgentKind[]>();
     const second = deferred<RuntimeAgentKind[]>();

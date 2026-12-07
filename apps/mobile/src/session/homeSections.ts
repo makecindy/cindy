@@ -12,6 +12,7 @@ import {
   automationGroupKey,
   compareSessionListStrings,
   groupAutomationListItems,
+  belongsInImSidebarGroup,
   isImSidebarSession,
 } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
@@ -204,7 +205,7 @@ function buildMainRows(home: MobileHomePresentation, groupByProject: boolean, op
   const automationPartitioned = options.groupAutomation ? partitionAutomationItems(home) : null;
   let listHome = automationPartitioned?.home ?? home;
   const automations = automationPartitioned ? mergeAutomationItems(automationPartitioned.automations) : [];
-  const imPartitioned = options.groupIm ? partitionImItems(listHome) : null;
+  const imPartitioned = options.groupIm ? partitionImItems(listHome, groupByProject) : null;
   listHome = imPartitioned?.home ?? listHome;
   const imItems = imPartitioned?.im ?? [];
   // 跨项目合并会换代表运行;排序档位要按合并后的全部成员重新聚合。
@@ -376,7 +377,7 @@ export function withMergedAutomationPriority(
  * 按来源(外部 IM)把任务从项目和对话里抽出;只剩 IM 任务的项目随之消失,
  * 与自动化 / Cindy Make 目录同口径。Cindy Make 目录不参与。
  */
-export function partitionImItems(home: MobileHomePresentation): {
+export function partitionImItems(home: MobileHomePresentation, groupByProject: boolean): {
   home: MobileHomePresentation;
   im: RemoteSessionListItem[];
 } {
@@ -384,7 +385,7 @@ export function partitionImItems(home: MobileHomePresentation): {
   const projects = home.projects.flatMap((project) => {
     if (project.kind === 'cindy-make') return [project];
     const sessions = project.sessions.filter((item) => {
-      if (!isImSidebarSession(item.session)) return true;
+      if (!belongsInImSidebarGroup(item.session, groupByProject)) return true;
       im.push(item);
       return false;
     });

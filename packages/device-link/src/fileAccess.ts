@@ -25,6 +25,7 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
   /** Retained seekable reader over the file data channel, capability negotiated. */
   peerStream?(metadata: DeviceFileResult): Promise<T | null>;
   fallback(): Promise<DeviceFileResult>;
+  isFallbackPreview?(result: DeviceFileResult): boolean;
   /** Metadata-only preparation is opt-in; old hosts may still return bytes. */
   inline?(): Promise<DeviceFileResult>;
   /** Recheck the source after two-stage export before retaining a reusable copy. */
@@ -125,6 +126,7 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
   }
   const result = await options.fallback();
   if (!active()) return discardCancelled(result);
+  if (options.isFallbackPreview?.(result)) return result;
   if (!mediaStream && !result.version && validFileVersion(prepared.version) && options.revalidate) {
     try {
       const after = await options.revalidate();

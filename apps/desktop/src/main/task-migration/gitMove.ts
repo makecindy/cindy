@@ -63,6 +63,8 @@ export function portableRemoteUrl(raw: string): string | null {
       return null;
     }
     if (!url.hostname || !['https:', 'http:', 'ssh:', 'git:'].includes(url.protocol)) return null;
+    // Signed URLs and tokens also ride in the query; such a remote stays on this computer.
+    if (url.search || url.hash) return null;
     // An HTTP user name is often a token; SSH keeps its login name (`git@`).
     if (url.protocol === 'https:' || url.protocol === 'http:') url.username = '';
     url.password = '';
@@ -171,13 +173,39 @@ async function treeBytes(root: string, tree: string): Promise<number> {
 const listing = { maxBuffer: GIT_LISTING_MAX_BUFFER };
 
 /**
+ * What a changes-only move sends: the commits the remote lacks, and the files that differ from the
+ * newest commit it has (edits, new files, deletions).
+ */
+async function localChanges(
+  root: string,
+  remote: string,
+  check: () => void,
+): Promise<{ commits: number; changed: Set<string> }> {
+  const walk = lines(
+    (await gitExec(['rev-list', '--boundary', 'HEAD', '--not', `--remotes=${remote}`], root, listing))
+      .stdout,
+  );
+  const commits = walk.filter((line) => !line.startsWith('-')).length;
+  const base = commits ? walk.find((line) => line.startsWith('-'))?.slice(1) : 'HEAD';
+  check();
+  const changed = new Set(
+    [
+      // History the remote never had (no common commit) counts in full.
+      ...(await gitExec(base ? ['diff', '--name-only', '-z', base] : ['ls-files', '-z'], root, listing))
+        .stdout.split('\0'),
+      ...(await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], root, listing)).stdout
+        .split('\0'),
+    ].filter(Boolean),
+  );
+  return { commits, changed };
+}
+
+/**
  * The repository and remote a changes-only move would use, or null when this folder needs the
  * whole-folder copy: not a repository root, a shallow clone, submodules or nested repositories,
- * or no remote another computer can fetch from.
+ * no remote another computer can fetch from, or changed files Git stores through a filter.
  */
-async function changesOnlySource(
-  root: string,
-): Promise<{ root: string; remote: NonNullable<Awaited<ReturnType<typeof sourceRemote>>> } | null> {
+async function changesOnlySource(root: string, check: () => void = () => {}) {
   root = await fs.realpath(root);
   const probe = await gitExec(['rev-parse', '--show-toplevel', '--is-shallow-repository'], root, {
     extraEnv: { LC_ALL: 'C' },
@@ -197,7 +225,25 @@ async function changesOnlySource(
     root,
   );
   // Without remote-tracking branches there is nothing the target could already have.
-  return known.stdout.trim() ? { root, remote } : null;
+  if (!known.stdout.trim()) return null;
+  check();
+  const changes = await localChanges(root, remote.name, check);
+  if (await anyFiltered(root, changes.changed)) return null;
+  return { root, remote, ...changes };
+}
+
+/**
+ * Whether Git stores any of `paths` through a filter (Git LFS, git-crypt): a stand-in whose
+ * content stays on this computer.
+ */
+async function anyFiltered(root: string, paths: Iterable<string>): Promise<boolean> {
+  const input = [...paths].map((file) => file + '\0').join('');
+  if (!input) return false;
+  const { stdout } = await gitExec(['check-attr', '-z', '--stdin', 'filter'], root, { ...listing, input });
+  const fields = stdout.split('\0');
+  for (let value = 2; value < fields.length; value += 3)
+    if (!['unspecified', 'unset', 'set'].includes(fields[value])) return true;
+  return false;
 }
 
 /**
@@ -209,27 +255,10 @@ export async function estimateGitMove(
   folder: string,
   check: () => void,
 ): Promise<{ fileCount: number; bytes: number; commits: number } | null> {
-  const source = await changesOnlySource(folder);
+  const source = await changesOnlySource(folder, check);
   if (!source) return null;
   check();
-  const { root, remote } = source;
-  const walk = lines(
-    (
-      await gitExec(['rev-list', '--boundary', 'HEAD', '--not', `--remotes=${remote.name}`], root, listing)
-    ).stdout,
-  );
-  const commits = walk.filter((line) => !line.startsWith('-')).length;
-  const base = commits ? walk.find((line) => line.startsWith('-'))?.slice(1) : 'HEAD';
-  check();
-  const changed = new Set(
-    [
-      // History the remote never had (no common commit) counts in full.
-      ...(await gitExec(base ? ['diff', '--name-only', '-z', base] : ['ls-files', '-z'], root, listing))
-        .stdout.split('\0'),
-      ...(await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], root, listing)).stdout
-        .split('\0'),
-    ].filter(Boolean),
-  );
+  const { root, changed, commits } = source;
   let bytes = 0;
   for (const file of changed) {
     check();
@@ -266,6 +295,16 @@ export async function snapshotGitMove(
       throw error;
     });
     await gitExec(['bundle', 'create', bundle, ref, '--not', `--remotes=${remote.name}`], root);
+    // Everything the bundle carries, including staged versions, masked commits, and racing edits.
+    const sent = await gitExec(
+      [
+        'log', '--format=', '--name-only', '--no-renames', '--no-show-signature',
+        '--diff-merges=first-parent', '-z', ref, '--not', `--remotes=${remote.name}`,
+      ],
+      root,
+      listing,
+    );
+    if (await anyFiltered(root, new Set(sent.stdout.split('\0').filter(Boolean)))) return null;
     prerequisites = await bundlePrerequisites(bundle);
   } finally {
     // The bundle owns these objects now; never retain recovery commits in the source.

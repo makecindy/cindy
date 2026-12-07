@@ -54,7 +54,7 @@ export interface Room {
  * `othersRead`: per Thread, the highest read position among the other members, teammates included; only servers
  * that report message readers (`capabilities.messageReaders`) send it.
  */
-export interface Snapshot { assistantComputers?: Array<{ id: string; name: string }>; room: Room; members: Member[]; messages: Message[]; cursor: string; mentionReadIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; following?: boolean; muted?: boolean; notification_scope?: 'all' | 'mentions' | null }>; othersRead?: Array<{ thread_key: string; read_seq: string }> }
+export interface Snapshot { assistantComputers?: Array<{ id: string; name: string }>; room: Room; members: Member[]; messages: Message[]; cursor: string; mentionReadIds?: string[]; historicalMutationCursor?: string; historicalTailCursor?: string; deletedRootIds?: string[]; reads?: Array<{ thread_key: string; read_seq: string; following?: boolean; muted?: boolean; notification_scope?: 'all' | 'mentions' | null }>; othersRead?: Array<{ thread_key: string; read_seq: string }> }
 
 export type ChatRequest = <T>(route: string, method?: string, data?: unknown, actorId?: string) => Promise<T>;
 
@@ -157,6 +157,7 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
     supportsMemberMentionAll: caps?.groupMemberMentionAll === 1, supportsMentionAudiences: caps?.groupMentionAudiences === 1,
     supportsPersonalMentionHistory: caps?.personalMentionHistory === 1, independentReplies: caps?.independentReplies === 1,
     groupAssistant: groupAssistantId(me) !== null, supportsPublicAddress: caps?.groupPublicAddress === 1,
+    supportsGroupThreadIndex: caps?.groupThreadIndex === 1,
   };
 }
 
@@ -180,6 +181,7 @@ interface GroupCapabilities {
   independentReplies: boolean;
   groupAssistant: boolean;
   supportsPublicAddress: boolean;
+  supportsGroupThreadIndex?: boolean;
 }
 
 export function createChatGroupProjection(ports: {

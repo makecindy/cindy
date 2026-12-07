@@ -58,3 +58,69 @@ test('the Host fetches project icon websites through its own outbound transport'
   assert.ok(decision, 'the icon request went through the Host outbound transport');
   assert.equal(decision.upstream, 'https://203.0.113.9');
 });
+
+test('the Host delivers compact automatic project icons on opt-in while preserving manual PNG bytes', async t => {
+  t = lifoCleanup(t);
+  const { getSharp } = await import('../../desktop/src/main/utils/lazySharp.js');
+  const { readProjectIconImage } = await import('../../desktop/src/main/projectInfoCore.js');
+  const { setProjectIcon } = await import('../../desktop/src/main/projectIconStore.js');
+  const { importProjectIcon, clearProjectIconVariantCache } = await import('../../desktop/src/main/projectIconMedia.js');
+  const { ownerScopedUserDataPath } = await import('../../desktop/src/main/appSessionState.js');
+  const { projectAliases, mediaBlobs, mediaRefs } = await import('../../desktop/src/main/localDb/schema.ts');
+
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-icon-webp-profile-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-icon-webp-project-')));
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+  clearProjectIconVariantCache();
+  t.after(() => clearProjectIconVariantCache());
+
+  const sharp = getSharp();
+  const raw = Buffer.alloc(256 * 256 * 4);
+  for (let y = 0; y < 256; y++) {
+    for (let x = 0; x < 256; x++) {
+      const idx = (y * 256 + x) * 4;
+      raw[idx] = x;
+      raw[idx + 1] = y;
+      raw[idx + 2] = (x + y) >> 1;
+      raw[idx + 3] = 255;
+    }
+  }
+  const png256 = await sharp(raw, { raw: { width: 256, height: 256, channels: 4 } }).png().toBuffer();
+  fs.mkdirSync(path.join(project, 'public'), { recursive: true });
+  fs.writeFileSync(path.join(project, 'public', 'icon.png'), png256);
+
+  configureHostOwner({ userDataDir: profile, ownerId: 'icon-webp-owner' });
+  fs.mkdirSync(path.dirname(ownerScopedUserDataPath('project-auto-icons.json')), { recursive: true });
+  const sqlite = new Database(':memory:');
+  t.after(() => sqlite.close());
+  for (const table of [sessions, recentWorkdirs, projectAliases, mediaBlobs, mediaRefs]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+      .map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`).join(',')})`);
+  }
+  sqlite.prepare("INSERT INTO sessions(id,status,working_dir,created_at,updated_at) VALUES ('task','active',?,0,1)").run(project);
+  const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(client, 'icon-webp-owner');
+  t.after(() => clearCurrentDbClient(client));
+
+  bindHostProjectIconRuntime();
+  const projectKey = `local:${project}`;
+
+  // Auto icon: default PNG vs opt-in 96px WebP
+  const autoPng = await resolveAutomaticProjectIcon({ projectKey });
+  assert.ok(autoPng.image?.startsWith('data:image/png;base64,'), 'default auto-icon stays PNG');
+  const autoWebp = await resolveAutomaticProjectIcon({ projectKey, format: 'webp', maxSize: 96 });
+  assert.ok(autoWebp.image?.startsWith('data:image/webp;base64,'), 'opt-in auto-icon returns WebP');
+  const autoWebpBytes = Buffer.from(autoWebp.image.slice('data:image/webp;base64,'.length), 'base64');
+  const autoMeta = await sharp(autoWebpBytes).metadata();
+  assert.equal(autoMeta.format, 'webp');
+  assert.equal(autoMeta.width, 96);
+  assert.equal(autoMeta.height, 96);
+  assert.ok(autoWebp.image.length < autoPng.image.length, '96px WebP must be smaller than 256px PNG');
+
+  const blobUrl = await importProjectIcon(`data:image/png;base64,${png256.toString('base64')}`, projectKey, () => {});
+  await setProjectIcon(projectKey, blobUrl, () => {});
+  const manualPng = await readProjectIconImage({ projectKey });
+  assert.ok(manualPng?.startsWith('data:image/png;base64,'), 'default icon-image stays PNG');
+  assert.equal(await readProjectIconImage({ projectKey, format: 'webp', maxSize: 96 }), manualPng);
+});

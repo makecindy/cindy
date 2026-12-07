@@ -53,12 +53,13 @@ import {
   type ComponentProps,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Save, Table2 } from 'lucide-react';
+import { ListTree, Save, Table2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
 import { createFileTransferProgressValues } from '@/lib/fileTransferProgress';
 
 import { Button } from '@/components/ui/button';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
@@ -75,6 +76,7 @@ import { MermaidLightboxHost } from '@/components/markdown/MermaidLightboxHost';
 import { MermaidSourceEditorHost } from '@/components/markdown/MermaidSourceEditor';
 import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLightboxHost';
 import { SelectionQuoteButton } from '@/components/chat/SelectionQuoteButton';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { resolveLocalPath, toLocalFileUrl } from '@/lib/localPathResolver';
 import type { RemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
 import { detectRenderable } from '@/lib/textPreview';
@@ -103,6 +105,15 @@ import {
 import { parseDelimitedPreview } from './lib/csvParser';
 import { SpreadsheetTable } from './SpreadsheetTable';
 import { XlsxPreview } from './XlsxPreview';
+import { MarkdownOutlinePanel } from './MarkdownOutlinePanel';
+import {
+  AUTO_SHOW_OUTLINE_MIN_HEADINGS,
+  OUTLINE_RAIL_MIN_CONTAINER_WIDTH,
+  OUTLINE_TOGGLE_MIN_HEADINGS,
+  extractMarkdownHeadings,
+  findActiveHeadingLine,
+  type MarkdownHeading,
+} from './lib/markdownOutline';
 import { shouldConsumeStaleSearchJump } from './lib/fileSelectionParams';
 import {
   createMarkdownAutosave,
@@ -244,6 +255,13 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const [svgDraft, setSvgDraft] = useState<string | null>(null);
   const [csvSource, setCsvSource] = useState(false);
   const [csvDraft, setCsvDraft] = useState<string | null>(null);
+  const [markdownDraft, setMarkdownDraft] = useState<string | null>(null);
+  const markdownOutlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [outlineRailPref, setOutlineRailPref] = useState<'auto' | 'open' | 'closed'>('auto');
+  const [outlinePopoverOpen, setOutlinePopoverOpen] = useState(false);
+  const [activeHeadingLine, setActiveHeadingLine] = useState<number | null>(null);
+  const [bodyWidth, setBodyWidth] = useState(0);
+  const headingsRef = useRef<readonly MarkdownHeading[]>([]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -349,6 +367,13 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setSvgDraft(null);
     setCsvSource(false);
     setCsvDraft(null);
+    setMarkdownDraft(null);
+    if (markdownOutlineTimerRef.current !== null) {
+      clearTimeout(markdownOutlineTimerRef.current);
+      markdownOutlineTimerRef.current = null;
+    }
+    setOutlinePopoverOpen(false);
+    setActiveHeadingLine(null);
     setDirty(false);
     setSaving(false);
     setSaveError(null);
@@ -411,9 +436,64 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     relPath !== null && detectRenderable(relPath).kind === 'markdown';
   const alwaysEdit = canEdit;
 
+  const markdownOutlineSource =
+    isMarkdown && content.kind === 'text' ? (markdownDraft ?? content.content) : '';
+  const markdownHeadings = useMemo(
+    () => (markdownOutlineSource ? extractMarkdownHeadings(markdownOutlineSource) : []),
+    [markdownOutlineSource],
+  );
+  headingsRef.current = markdownHeadings;
+  const hasOutline = isMarkdown && markdownHeadings.length >= OUTLINE_TOGGLE_MIN_HEADINGS;
+  const isWideForOutline = bodyWidth >= OUTLINE_RAIL_MIN_CONTAINER_WIDTH;
+  const showOutlineRail =
+    hasOutline &&
+    isWideForOutline &&
+    (outlineRailPref === 'open' ||
+      (outlineRailPref === 'auto' && markdownHeadings.length >= AUTO_SHOW_OUTLINE_MIN_HEADINGS));
+  const showOutlineToggle = !barVisible && hasOutline && !showOutlineRail;
+  const showOutlinePopover =
+    visible && hasOutline && !isWideForOutline && outlinePopoverOpen && !barVisible;
+
+  useLayoutEffect(() => {
+    if (!hasOutline) {
+      setBodyWidth(0);
+      return;
+    }
+    if (!visible) return;
+    const el = bodyRootRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.round(el.clientWidth || el.getBoundingClientRect().width);
+      if (next > 0) {
+        setBodyWidth((prev) => (prev === next ? prev : next));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasOutline, visible, relPath, content.kind]);
+
+  useEffect(() => {
+    if (!visible || isWideForOutline || barVisible || !hasOutline) {
+      setOutlinePopoverOpen(false);
+    }
+  }, [visible, isWideForOutline, barVisible, hasOutline]);
+
+  const handleSelectOutlineHeading = useCallback((line: number) => {
+    editorRef.current?.scrollToLine(line);
+    setActiveHeadingLine(line);
+    setOutlinePopoverOpen(false);
+  }, []);
+
   useEffect(() => {
     return () => {
       autosave.cancel();
+      if (markdownOutlineTimerRef.current !== null) {
+        clearTimeout(markdownOutlineTimerRef.current);
+        markdownOutlineTimerRef.current = null;
+      }
     };
   }, [autosave]);
 
@@ -454,8 +534,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       return;
     }
     setBaseline(content.content, content.resolvedPath);
+    if (isMarkdown) setMarkdownDraft(null);
     editor.setValue(content.content);
-  }, [content, editMode, dirty, alwaysEdit, setBaseline]);
+  }, [content, editMode, dirty, alwaysEdit, isMarkdown, setBaseline]);
 
   // ── Auto-enter edit mode for non-markdown files ─────────────────────────
   // code/text 文件加载完成后自动进编辑态,免去用户额外进入编辑。
@@ -482,6 +563,10 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     (top: number, line: number | null, offset: number | null) => {
       if (!relPath) return;
       saveFileScroll(workdir, relPath, { top, line, offset });
+      if (headingsRef.current.length > 0) {
+        const nextActive = findActiveHeadingLine(headingsRef.current, line);
+        setActiveHeadingLine((prev) => (prev === nextActive ? prev : nextActive));
+      }
     },
     [workdir, relPath],
   );
@@ -1026,6 +1111,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   // scrolls the match into view.
   const hasSearchJump = Boolean(jumpQuery && jumpLine !== null);
   const scrollAnchor = relPath && !hasSearchJump ? loadFileScroll(workdir, relPath) : null;
+  const resolvedActiveHeadingLine =
+    markdownHeadings.length === 0
+      ? null
+      : activeHeadingLine !== null && markdownHeadings.some((h) => h.line === activeHeadingLine)
+        ? activeHeadingLine
+        : findActiveHeadingLine(markdownHeadings, scrollAnchor?.line ?? null);
 
   // 所有 text 文件都由 PlaintextEditor 承载:
   //   - code: CodeMirror 代码主题 + 行号 + 语法高亮。
@@ -1043,7 +1134,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const editContainerCls = 'w-full flex-1 min-h-0 flex flex-col';
 
   return (
-    <div ref={bodyRootRef} className="relative flex h-full w-full min-h-0 flex-col">
+    <div
+      ref={bodyRootRef}
+      data-outline-toggle={showOutlineToggle ? 'true' : undefined}
+      className="relative flex h-full w-full min-h-0 flex-row overflow-hidden"
+    >
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {/* chat-text-quote:文件正文里选中文字 → "添加到对话"浮动按钮,复用聊天
           流同款交互;引用携带当前文件相对路径(— source: 行),模型可据此
           Read 上下文 / 精准编辑。无会话上下文(独立场景)时不挂。 */}
@@ -1068,7 +1164,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           ImageLightbox on click. */}
       <MarkdownImageLightboxHost sessionId={sessionId} />
       {/* 右上角浮动操作区。
-          - markdown:没有切换按钮和未保存 chip,变更后静默自动保存。
+          - markdown:没有编辑切换按钮和未保存 chip,变更后静默自动保存;
+            有目录大纲且侧栏未停靠展开时提供紧凑目录切换按钮。
           - alwaysEdit (code/text):没有按钮,只在 dirty 时挂 amber "未保存" chip。
             保存通过 Ctrl+S 或右键菜单,UI 更干净。
           z-10 确保浮在内容上。 */}
@@ -1081,6 +1178,87 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         {!barVisible && canEdit && !isMarkdown && (alwaysEdit ? dirty || saving : editMode) && (
           <EditingChip dirty={dirty} compact={alwaysEdit} saving={saving} />
         )}
+        {showOutlineToggle &&
+          (isWideForOutline ? (
+            <Tip text={t('ccAgent.workdirBrowse.fileBody.outline.showTooltip')}>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                compact
+                aria-label={t('ccAgent.workdirBrowse.fileBody.outline.toggleAria')}
+                aria-expanded={false}
+                data-testid="markdown-outline-toggle"
+                onClick={() => setOutlineRailPref('open')}
+              >
+                <ListTree className="h-3.5 w-3.5" />
+              </Button>
+            </Tip>
+          ) : (
+            <Popover open={showOutlinePopover} onOpenChange={setOutlinePopoverOpen}>
+              <PopoverTrigger asChild>
+                <Tip
+                  text={t(
+                    showOutlinePopover
+                      ? 'ccAgent.workdirBrowse.fileBody.outline.hideTooltip'
+                      : 'ccAgent.workdirBrowse.fileBody.outline.showTooltip',
+                  )}
+                >
+                  <Button
+                    type="button"
+                    variant={showOutlinePopover ? 'primary' : 'secondary'}
+                    size="xs"
+                    compact
+                    aria-label={t('ccAgent.workdirBrowse.fileBody.outline.toggleAria')}
+                    data-testid="markdown-outline-toggle"
+                  >
+                    <ListTree className="h-3.5 w-3.5" />
+                  </Button>
+                </Tip>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                side="bottom"
+                sideOffset={6}
+                collisionPadding={8}
+                className="w-60 overflow-hidden border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-0"
+                onOpenAutoFocus={(event) => {
+                  const container = event.currentTarget as HTMLElement | null;
+                  const target =
+                    container?.querySelector<HTMLElement>('nav button[aria-current="location"]') ??
+                    container?.querySelector<HTMLElement>('nav button');
+                  if (!target) return;
+                  event.preventDefault();
+                  target.focus();
+                }}
+                onEscapeKeyDown={(event) => {
+                  const root = bodyRootRef.current;
+                  if (
+                    document.body.dataset.mermaidEditorOpen === '1' ||
+                    getTextPreviewHost() ||
+                    hasOpenLightboxLayer(root)
+                  ) {
+                    event.preventDefault();
+                    return;
+                  }
+                  const blockingOverlay = document.querySelector(
+                    '[role="dialog"][aria-modal="true"]:not([hidden]):not([aria-hidden="true"]), [role="alertdialog"]:not([hidden]):not([aria-hidden="true"]), [role="menu"]:not([hidden]):not([aria-hidden="true"]), [role="listbox"]:not([hidden]):not([aria-hidden="true"])',
+                  );
+                  if (blockingOverlay && (!root || !blockingOverlay.contains(root))) {
+                    event.preventDefault();
+                  }
+                }}
+              >
+                <MarkdownOutlinePanel
+                  headings={markdownHeadings}
+                  activeLine={resolvedActiveHeadingLine}
+                  variant="popover"
+                  onSelectHeading={handleSelectOutlineHeading}
+                  onClose={() => setOutlinePopoverOpen(false)}
+                />
+              </PopoverContent>
+            </Popover>
+          ))}
         {barVisible ? (
           <DocSearchBar
             ref={searchInputRef}
@@ -1276,6 +1454,18 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                         if (isMarkdown) {
                           if (hasChange) autosave.schedule();
                           else autosave.cancel();
+                          if (markdownOutlineTimerRef.current !== null) {
+                            clearTimeout(markdownOutlineTimerRef.current);
+                          }
+                          if (!hasChange) {
+                            markdownOutlineTimerRef.current = null;
+                            setMarkdownDraft(null);
+                          } else {
+                            markdownOutlineTimerRef.current = setTimeout(() => {
+                              markdownOutlineTimerRef.current = null;
+                              setMarkdownDraft(val);
+                            }, 150);
+                          }
                         }
                       }
                     : undefined
@@ -1285,6 +1475,17 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           </div>
         }
       </div>
+      </div>
+
+      {showOutlineRail && (
+        <MarkdownOutlinePanel
+          headings={markdownHeadings}
+          activeLine={resolvedActiveHeadingLine}
+          variant="rail"
+          onSelectHeading={handleSelectOutlineHeading}
+          onClose={() => setOutlineRailPref('closed')}
+        />
+      )}
 
       {/* 右键菜单(编辑态触发 → 直接锚到鼠标 client 坐标)。
           Markdown 文档只放插入类动作; 代码 / 普通文本保留保存入口。 */}

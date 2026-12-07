@@ -6,6 +6,7 @@ import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
 import { menubarRouteInputs, type MenubarRouteInput, type MenubarRouteMemberInput } from '../routing';
 import {
+  allModelsDiffer,
   buildMenubarView,
   isLowOnEverything,
   type MenubarBuildInput,
@@ -416,29 +417,74 @@ describe('buildMenubarView', () => {
     expect(view.headlineSecondary).toBeNull();
   });
 
-  it('shows immediately usable remaining (min of 5h and weekly) with weekly cycleFill upper layer when 5h is tighter', () => {
+  it('shows cycle remaining while 5h is healthy and omits dashed cycleFill until 5h hits 0%', () => {
     const idle = codex('alpha', 0, {
       windows: [
         { kind: 'session', usedPercent: 0, resetsAtMs: null, windowMinutes: 300 },
         { kind: 'week', usedPercent: 0, resetsAtMs: NOW + 4 * DAY + 22 * HOUR, windowMinutes: 10_080 },
       ],
     });
-    const burst = codex('beta', 0, {
+    const healthyTightShort = codex('beta', 0, {
       windows: [
         { kind: 'session', usedPercent: 95, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
         { kind: 'week', usedPercent: 40, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
       ],
     });
-    const view = buildMenubarView(input([idle, burst], { locale: 'zh-CN' }));
+    const healthyGeminiStyle = codex('gamma', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 7, resetsAtMs: NOW + 3 * HOUR + 8 * 60_000, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 2, resetsAtMs: NOW + 6 * DAY + 22 * HOUR, windowMinutes: 10_080 },
+      ],
+    });
+    const fractionalNearZeroShort = codex('delta', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 99.6, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 18 * HOUR, windowMinutes: 10_080 },
+      ],
+    });
+    const view = buildMenubarView(input([idle, healthyTightShort, healthyGeminiStyle, fractionalNearZeroShort], { locale: 'zh-CN' }));
     expect(view.sources.find((cell) => cell.id === 'alpha')).toMatchObject({ value: '100', when: '4天22时' });
     expect(view.sources.find((cell) => cell.id === 'alpha')?.cycleFill).toBeUndefined();
     expect(view.sources.find((cell) => cell.id === 'beta')).toMatchObject({
-      value: '5',
-      fill: 0.05,
-      cycleFill: 0.6,
-      when: '2时',
+      value: '60',
+      fill: 0.6,
+      when: '3天',
       whenLevel: 'normal',
     });
+    expect(view.sources.find((cell) => cell.id === 'beta')?.cycleFill).toBeUndefined();
+    expect(view.sources.find((cell) => cell.id === 'gamma')).toMatchObject({
+      value: '98',
+      fill: 0.98,
+      when: '6天22时',
+      whenLevel: 'normal',
+    });
+    expect(view.sources.find((cell) => cell.id === 'gamma')?.cycleFill).toBeUndefined();
+    // Fractional near-zero 5h (0.4% left) is not exhausted yet: stays on weekly 80% without cycleFill.
+    expect(view.sources.find((cell) => cell.id === 'delta')).toMatchObject({
+      value: '80',
+      fill: 0.8,
+      when: '18时',
+      whenLevel: 'warn',
+    });
+    expect(view.sources.find((cell) => cell.id === 'delta')?.cycleFill).toBeUndefined();
+    expect(view.details.delta).toMatchObject({ bigValue: '80' });
+  });
+
+  it.each([false, true])('prefers weekly exhaustion over another group 5h throttle regardless of group order on non-Antigravity plugins (reversed: %s)', (reversed) => {
+    const windows = [
+      { label: 'Alpha Models · weekly', remainingPercent: 90, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
+      { label: 'Alpha Models · 5h', remainingPercent: 0, resetsAt: NOW + HOUR, windowMinutes: 300 },
+      { label: 'Beta Models · weekly', remainingPercent: 0, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
+      { label: 'Beta Models · 5h', remainingPercent: 80, resetsAt: NOW + 2 * HOUR, windowMinutes: 300 },
+    ];
+    const source = pluginEngineSource(
+      { key: 'multi:tie', providerId: 'acp-plugin:multi:tie', name: 'MultiPool' },
+      { updatedAt: NOW, windows: reversed ? [...windows].reverse() : windows },
+      NOW,
+    );
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ value: '0', fill: 0, when: '5d', resetsAtMs: NOW + 5 * DAY });
+    expect(view.sources[0]?.cycleFill).toBeUndefined();
   });
 
   it('shows 0% usable with weekly cycleFill upper layer when 5h is exhausted and keeps reset action on detail', () => {
@@ -454,9 +500,9 @@ describe('buildMenubarView', () => {
     expect(view.details.alpha).toMatchObject({ bigValue: '0', action: { kind: 'open-settings' } });
   });
 
-  it('counts only a window of at most six hours as a throttle, and lets every other limit cap the hatched level', () => {
+  it('draws cycleFill only when a short (<=6h) window is exhausted at 0%, capped by remaining cycle limits', () => {
     const cell = (source: MenubarSubscriptionInput) => buildMenubarView(input([source])).sources[0];
-    // A monthly limit below the weekly one is the cycle itself: no recovery is promised 12 days out.
+    // A monthly limit below the weekly one is the cycle itself: no recovery waterline.
     const cappedByMonth = cell(codex('alpha', 0, {
       windows: [
         { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
@@ -465,20 +511,31 @@ describe('buildMenubarView', () => {
     }));
     expect(cappedByMonth).toMatchObject({ value: '20', fill: 0.2, when: '12d', whenLevel: 'normal' });
     expect(cappedByMonth.cycleFill).toBeUndefined();
-    // 5h on a monthly plan without a weekly window: the 5h reset opens up to what the month holds.
+    // 5h=0% on a monthly plan without a weekly window: the 5h reset opens up to what the month holds.
     expect(cell(codex('beta', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'period', usedPercent: 30, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200 },
+      ],
+    }))).toMatchObject({ value: '0', fill: 0, cycleFill: 0.7, when: '2h', whenLevel: 'normal' });
+    // Healthy 5h (10% left) on a monthly plan stays on monthly 70% with no hatched waterline.
+    const healthyShortMonthly = cell(codex('beta-healthy', 0, {
       windows: [
         { kind: 'session', usedPercent: 90, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
         { kind: 'period', usedPercent: 30, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200 },
       ],
-    }))).toMatchObject({ value: '10', fill: 0.1, cycleFill: 0.7, when: '2h', whenLevel: 'normal' });
-    // A weekly reset within the hour lifts the level only as far as the month still allows.
-    expect(cell(codex('gamma', 0, {
+    }));
+    expect(healthyShortMonthly).toMatchObject({ value: '70', fill: 0.7, when: '12d', whenLevel: 'normal' });
+    expect(healthyShortMonthly.cycleFill).toBeUndefined();
+    // A weekly reset within the hour is not a 5h throttle: no hatched waterline on the tube.
+    const imminentWeekly = cell(codex('gamma', 0, {
       windows: [
         { kind: 'week', usedPercent: 95, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
         { kind: 'period', usedPercent: 60, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200 },
       ],
-    }))).toMatchObject({ value: '5', cycleFill: 0.4, when: '1h' });
+    }));
+    expect(imminentWeekly).toMatchObject({ value: '5', when: '1h' });
+    expect(imminentWeekly.cycleFill).toBeUndefined();
   });
 
   it('names when a nearly empty source resets', () => {
@@ -643,7 +700,8 @@ it('projects OpenCode Go rolling and monthly windows under its own provider', ()
       { kind: 'period', label: 'monthly', usedPercent: 10, resetsAtMs: NOW + 20 * DAY, windowMinutes: 0 },
     ],
   })]));
-  expect(view.sources[0]).toMatchObject({ id: 'opencode', name: 'OpenCode Go', value: '70', valueUnit: '%' });
+  expect(view.sources[0]).toMatchObject({ id: 'opencode', name: 'OpenCode Go', value: '90', valueUnit: '%' });
+  expect(view.sources[0]?.cycleFill).toBeUndefined();
   expect(JSON.stringify(view.details.opencode)).toContain('Monthly Total');
 });
 
@@ -767,11 +825,12 @@ describe('plugin engine menubar and widget projection', () => {
     expect(widget?.sources[0]).toMatchObject({ id: source.id, kind: 'subscription', name: 'DeepSeek Harness', monogram: 'D', value: '40', unit: '%', fill: 0.4 });
   });
 
-  // 2026-12-05 unified dual-layer quota rule: agy-like plugins with both 5h and weekly windows
-  // report immediately usable remaining (40%) as primary fill/value, and expose weekly (80%) on cycleFill.
+  // 2026-12-06 unified dual-layer quota rule: agy-like plugins with both 5h and weekly windows
+  // stay on weekly (80%) without cycleFill while 5h is healthy (>0%), and switch to 0% + weekly
+  // cycleFill (0.8) only when 5h is exhausted at 0%.
   // End-to-end: pluginEngineSource -> buildMenubarView -> buildUsageWidgetSnapshot.
-  it('#14509: plugin headline reads immediately usable 5h window and exposes weekly cycleFill upper layer', () => {
-    const source = pluginEngineSource(
+  it('#14509: plugin headline reads weekly while 5h is healthy and switches to 0% + cycleFill only when 5h is exhausted', () => {
+    const healthy = pluginEngineSource(
       { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' },
       { updatedAt: NOW, windows: [
         { label: 'Gemini Models · 5h', remainingPercent: 40, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 },
@@ -779,11 +838,27 @@ describe('plugin engine menubar and widget projection', () => {
       ] },
       NOW,
     );
-    const view = buildMenubarView(input([source]));
-    expect(view.sources[0]).toMatchObject({ id: source.id, value: '40', valueUnit: '%', fill: 0.4, cycleFill: 0.8 });
-    expect(view.details[source.id]).toMatchObject({ bigValue: '40', bigUnit: '%' });
-    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
-    expect(widget?.sources[0]).toMatchObject({ value: '40', unit: '%', fill: 0.4 });
+    const healthyView = buildMenubarView(input([healthy]));
+    expect(healthyView.sources[0]).toMatchObject({ id: healthy.id, value: '80', valueUnit: '%', fill: 0.8 });
+    expect(healthyView.sources[0]?.cycleFill).toBeUndefined();
+    expect(healthyView.details[healthy.id]).toMatchObject({ bigValue: '80', bigUnit: '%' });
+    const healthyWidget = buildUsageWidgetSnapshot(healthyView, NOW, () => null);
+    expect(healthyWidget?.sources[0]).toMatchObject({ value: '80', unit: '%', fill: 0.8 });
+    expect(healthyWidget?.sources[0]?.cycleFill).toBeUndefined();
+
+    const blocked = pluginEngineSource(
+      { key: 'agy:blocked', providerId: 'acp-plugin:agy:blocked', name: 'Antigravity' },
+      { updatedAt: NOW, windows: [
+        { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: NOW + 3 * HOUR, windowMinutes: 300 },
+        { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY, windowMinutes: 10080 },
+      ] },
+      NOW,
+    );
+    const blockedView = buildMenubarView(input([blocked]));
+    expect(blockedView.sources[0]).toMatchObject({ id: blocked.id, value: '0', valueUnit: '%', fill: 0, cycleFill: 0.8 });
+    expect(blockedView.details[blocked.id]).toMatchObject({ bigValue: '0', bigUnit: '%' });
+    const blockedWidget = buildUsageWidgetSnapshot(blockedView, NOW, () => null);
+    expect(blockedWidget?.sources[0]).toMatchObject({ value: '0', unit: '%', fill: 0, cycleFill: 0.8 });
   });
 
   it('#14509: plugin windows without period info still fall back to the tightest window', () => {
@@ -841,10 +916,10 @@ describe('plugin engine menubar and widget projection', () => {
     );
     const multiView = buildMenubarView(input([multiPool]));
     expect(multiView.details[multiPool.id].groups?.map((g) => [g.label, g.value])).toEqual([
-      ['Gemini', '40%'],
+      ['Gemini', '80%'],
       ['Claude & GPT', '60%'],
     ]);
-    expect(multiView.details[multiPool.id].legend.map((item) => item.label)).toEqual([
+    expect(multiView.details[multiPool.id].groups?.find((g) => g.label === 'Gemini')?.legend.map((item) => item.label)).toEqual([
       'Weekly 80%', '5-hour 40%',
     ]);
   });
@@ -1008,6 +1083,143 @@ describe('plugin engine menubar and widget projection', () => {
     );
     const view = buildMenubarView(input([source]));
     expect(view.details[source.id].groups?.find((group) => group.label === 'Gemini')?.expiringPercent).toBe(75);
+  });
+
+  // Regression / unit: Antigravity (Google AI Ultra / Google Gemini) defaults its flat tube,
+  // widget snapshot, and grouped detail defaultGroupId to Gemini Models (aligned with #15939),
+  // across English and Chinese labels, local/remote/pooled sources, and even when focusModels
+  // points at Claude/GPT; detail.groups still keeps both Gemini and Claude & GPT.
+  it.each([
+    { locale: 'en' as const, fiveHour: '5h', weekly: 'weekly', expectedWhen: '5d 20h' },
+    { locale: 'zh-CN' as const, fiveHour: '5 小时', weekly: '周限', expectedWhen: '5天20时' },
+  ])('defaults Antigravity flat tube, widget and detail defaultGroupId to Gemini ($locale) while keeping both detail groups', ({ locale, fiveHour, weekly, expectedWhen }) => {
+    const gemini5hReset = NOW + 4 * HOUR + 25 * 60_000;
+    const geminiWeekReset = NOW + 5 * DAY + 20 * HOUR;
+    const claudeWeekReset = NOW + DAY + 10 * HOUR;
+    const antigravity: MenubarSubscriptionInput = {
+      ...pluginEngineSource(
+        { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
+        {
+          updatedAt: NOW - 60_000,
+          windows: [
+            { label: `Gemini Models · ${fiveHour}`, remainingPercent: 98, resetsAt: gemini5hReset, windowMinutes: 300 },
+            { label: `Gemini Models · ${weekly}`, remainingPercent: 95, resetsAt: geminiWeekReset, windowMinutes: 10_080 },
+            { label: `Claude and GPT models · ${fiveHour}`, remainingPercent: 100, windowMinutes: 300 },
+            { label: `Claude and GPT models · ${weekly}`, remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10_080 },
+          ],
+        },
+        NOW,
+      ),
+      plan: 'Google AI Ultra',
+      focusModels: [{ id: 'claude-opus-4-6' }],
+    };
+    const view = buildMenubarView(input([antigravity], { locale }));
+    expect(view.sources[0]).toMatchObject({
+      id: antigravity.id,
+      value: '95',
+      valueUnit: '%',
+      fill: 0.95,
+      level: 'normal',
+      when: expectedWhen,
+      resetsAtMs: geminiWeekReset,
+    });
+    expect(view.sources[0]?.cycleFill).toBeUndefined();
+    expect(view.sources[0]?.low).toBeUndefined();
+    expect(view.statusTextByMode.lowest).toBe('95%');
+    expect(isLowOnEverything(input([antigravity], { locale }))).toBe(false);
+
+    const detail = view.details[antigravity.id]!;
+    expect(detail.defaultGroupId).toBe('gemini models');
+    expect(detail.bigValue).toBe('95');
+    expect(detail.groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '95%'],
+      ['Claude & GPT', '20%'],
+    ]);
+
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0]).toMatchObject({
+      id: antigravity.id,
+      value: '95',
+      unit: '%',
+      fill: 0.95,
+      resetsAtMs: geminiWeekReset,
+      detail: expect.objectContaining({
+        plan: 'Google AI Ultra · Gemini',
+        bigValue: '95',
+      }),
+    });
+
+    // Gemini 5h=0% switches to 0% + 5h unlock countdown + weekly cycleFill waterline even when Claude & GPT weekly is 0%.
+    const throttledAgy = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
+      {
+        updatedAt: NOW - 60_000,
+        windows: [
+          { label: `Gemini Models · ${fiveHour}`, remainingPercent: 0, resetsAt: gemini5hReset, windowMinutes: 300 },
+          { label: `Gemini Models · ${weekly}`, remainingPercent: 95, resetsAt: geminiWeekReset, windowMinutes: 10_080 },
+          { label: `Claude and GPT models · ${weekly}`, remainingPercent: 0, resetsAt: claudeWeekReset, windowMinutes: 10_080 },
+          { label: `Claude and GPT models · ${fiveHour}`, remainingPercent: 100, windowMinutes: 300 },
+        ],
+      },
+      NOW,
+    );
+    const throttledView = buildMenubarView(input([throttledAgy], { locale }));
+    expect(throttledView.sources[0]).toMatchObject({
+      value: '0',
+      fill: 0,
+      cycleFill: 0.95,
+      resetsAtMs: gemini5hReset,
+    });
+    expect(throttledView.details[throttledAgy.id]?.defaultGroupId).toBe('gemini models');
+    expect(throttledView.details[throttledAgy.id]?.bigValue).toBe('0');
+
+    // Antigravity source without any Gemini windows gracefully falls back to surviving windows
+    // across flat sources, routing (Providers tab), and widget snapshots instead of blanking out.
+    const claudeOnlyAgy = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
+      {
+        updatedAt: NOW - 60_000,
+        windows: [
+          { label: `Gemini Models · ${weekly}`, remainingPercent: 95, resetsAt: NOW - 60_000, windowMinutes: 10_080 },
+          { label: `Claude and GPT models · ${fiveHour}`, remainingPercent: 100, windowMinutes: 300 },
+          { label: `Claude and GPT models · ${weekly}`, remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10_080 },
+        ],
+      },
+      NOW,
+    );
+    const otherRoute: MenubarRouteInput = {
+      kind: 'custom',
+      id: 'daily',
+      name: 'Daily',
+      sources: [{ model: { id: 'codex-1', name: 'Codex' }, name: 'Codex', logoSvg: familyLogo('codex'), members: [{ providerId: 'openai', name: 'Codex', logoSvg: familyLogo('codex') }] }],
+    };
+    const fallbackView = buildMenubarView({ ...input([claudeOnlyAgy, codex('openai', 30, { providerId: 'openai' })], { locale }), routes: [otherRoute] });
+    expect(fallbackView.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: claudeWeekReset });
+    expect(fallbackView.routing?.nodes['a:' + claudeOnlyAgy.id]?.cell).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: claudeWeekReset });
+    expect(buildUsageWidgetSnapshot(fallbackView, NOW, () => null)?.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: claudeWeekReset });
+
+    // Even when both pools' 5h windows have expired (leaving only 2 live weekly windows), detail
+    // still groups both pools independently and defaults to Gemini.
+    const twoWeeklyOnlyAgy = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
+      {
+        updatedAt: NOW - 60_000,
+        windows: [
+          { label: `Gemini Models · ${fiveHour}`, remainingPercent: 98, resetsAt: NOW - 60_000, windowMinutes: 300 },
+          { label: `Gemini Models · ${weekly}`, remainingPercent: 95, resetsAt: geminiWeekReset, windowMinutes: 10_080 },
+          { label: `Claude and GPT models · ${fiveHour}`, remainingPercent: 100, resetsAt: NOW - 60_000, windowMinutes: 300 },
+          { label: `Claude and GPT models · ${weekly}`, remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10_080 },
+        ],
+      },
+      NOW,
+    );
+    const twoWeeklyView = buildMenubarView(input([twoWeeklyOnlyAgy], { locale }));
+    expect(twoWeeklyView.sources[0]).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: geminiWeekReset });
+    expect(twoWeeklyView.details[twoWeeklyOnlyAgy.id]?.defaultGroupId).toBe('gemini models');
+    expect(twoWeeklyView.details[twoWeeklyOnlyAgy.id]?.groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '95%'],
+      ['Claude & GPT', '20%'],
+    ]);
   });
 
   // Regression / unit: when a 5h window throttles below an expiring weekly window (resets within
@@ -1246,7 +1458,7 @@ describe('buildMenubarView routing tree', () => {
     expect(view.routing!.nodes['m:auto:openai'].cell).toMatchObject({ value: '0', resetsAtMs: NOW + 4 * HOUR, cycleFill: 0.4 });
   });
 
-  it.each([[2, 1], [0, undefined]])('aligns the invitation with usable quota and its own reset waterline (%s)', (shortUsedHeadroom, projected) => {
+  it.each([2, 0])('invites use-freely only when runnable, without adding a dashed waterline (%s%% 5h left)', (shortUsedHeadroom) => {
     const session = { kind: 'session' as const, usedPercent: 100 - shortUsedHeadroom, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 };
     const week = { kind: 'week' as const, usedPercent: 25, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 10_080 };
     const source = codex('solo', 25, { windows: [session, week] });
@@ -1255,13 +1467,16 @@ describe('buildMenubarView routing tree', () => {
     ] }]);
     const flatItem = view.expiringItems?.[0];
     const routeItem = view.routing!.nodes['r:daily'].expiringItems?.[0];
-    if (projected === undefined) {
+    if (shortUsedHeadroom === 0) {
+      expect(view.sources[0]?.cycleFill).toBe(0.75);
       expect(flatItem).toBeUndefined();
       expect(routeItem).toBeUndefined();
     } else {
-      expect(view.sources[0]?.cycleFill).toBe(0.75);
-      expect(flatItem?.cell).toMatchObject({ resetsAtMs: week.resetsAtMs, cycleFill: projected });
-      expect(routeItem?.cell).toMatchObject({ resetsAtMs: week.resetsAtMs, cycleFill: projected });
+      expect(view.sources[0]?.cycleFill).toBeUndefined();
+      expect(flatItem?.cell).toMatchObject({ resetsAtMs: week.resetsAtMs, value: '75' });
+      expect(flatItem?.cell.cycleFill).toBeUndefined();
+      expect(routeItem?.cell).toMatchObject({ resetsAtMs: week.resetsAtMs, value: '75' });
+      expect(routeItem?.cell.cycleFill).toBeUndefined();
     }
   });
 
@@ -1369,6 +1584,81 @@ describe('buildMenubarView routing tree', () => {
         detailGroupId: 'gemini models',
       });
     }
+    // Even if auto:antigravity has no child model routes yet, Gemini members still default to Gemini.
+    const emptyCandidateRoutes = menubarRouteInputs({
+      sourceRoutes: [{ ...parent, sources, strategy: 'expiring' }],
+      routes: [],
+    }, { providers: [], pluginEngines: [], modelName: () => null });
+    const fallbackNodes = routed(accounts, emptyCandidateRoutes).routing!.nodes;
+    expect(fallbackNodes['m:auto:antigravity'].cell.value).toBe('42');
+    for (const id of fallbackNodes['m:auto:antigravity'].childIds) {
+      expect(fallbackNodes[id]).toMatchObject({ cell: { resetsAtMs: NOW + 3 * DAY }, detailGroupId: 'gemini models' });
+    }
+
+    // When auto:antigravity has no child routes and an account has no live Gemini windows (only
+    // Claude & GPT survives), merged leaves fall back to the account's own reading—matching flat
+    // sources, widgets, and standalone Providers—while sameModelsOnly members stay strictly unread.
+    const claudeWeekReset = NOW + 5 * DAY;
+    const claudeOnlyLocal = pluginEngineSource({ key: 'agy', name: parent.name, providerId }, {
+      updatedAt: NOW - 60_000,
+      windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 95, resetsAt: NOW - 60_000, windowMinutes: 10080 },
+        { label: 'Claude and GPT models · weekly', models: [fable.id], remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10080 },
+      ],
+    }, NOW);
+    const claudeOnlyRemote = {
+      ...pluginEngineSource({ key: 'agy', name: parent.name, providerId }, {
+        updatedAt: NOW - 60_000,
+        windows: [
+          { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW - 60_000, windowMinutes: 10080 },
+          { label: 'Claude and GPT models · weekly', models: [fable.id], remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10080 },
+        ],
+      }, NOW, 'mini'),
+      id: 'remote:mini:' + providerId,
+      device: { id: 'mini', name: 'Mac mini' },
+    };
+    const mergedFallbackView = routed([claudeOnlyLocal, claudeOnlyRemote], emptyCandidateRoutes);
+    expect(mergedFallbackView.sources.map((item) => ({ value: item.value, fill: item.fill }))).toEqual([
+      { value: '20', fill: 0.2 },
+      { value: '20', fill: 0.2 },
+    ]);
+    expect(buildUsageWidgetSnapshot(mergedFallbackView, NOW, () => null)?.sources.map((item) => ({
+      value: item.value,
+      fill: item.fill,
+    }))).toEqual([
+      { value: '20', fill: 0.2 },
+      { value: '20', fill: 0.2 },
+    ]);
+    const mergedFallbackNodes = mergedFallbackView.routing!.nodes;
+    const mergedFallback = mergedFallbackNodes['m:auto:antigravity'];
+    expect(mergedFallback.cell).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: claudeWeekReset });
+    expect(mergedFallback.childIds.map((id) => ({
+      value: mergedFallbackNodes[id].cell.value,
+      fill: mergedFallbackNodes[id].cell.fill,
+      resetsAtMs: mergedFallbackNodes[id].cell.resetsAtMs,
+    }))).toEqual([
+      { value: '20', fill: 0.2, resetsAtMs: claudeWeekReset },
+      { value: '20', fill: 0.2, resetsAtMs: claudeWeekReset },
+    ]);
+
+    // Mixed merged auto:antigravity: live Gemini account still reads Gemini (80%) while an expired-
+    // Gemini sibling falls back to its surviving pool (20%), instead of dropping to unreadable "—".
+    const mixedFallbackNodes = routed([claudeOnlyLocal, accounts[1]!], emptyCandidateRoutes).routing!.nodes;
+    expect(mixedFallbackNodes['m:auto:antigravity'].cell).toMatchObject({ value: '50', fill: 0.5 });
+    expect(mixedFallbackNodes['m:auto:antigravity'].childIds.map((id) => mixedFallbackNodes[id].cell.value)).toEqual(['20', '80']);
+
+    // A borrowed sameModelsOnly member in auto:antigravity with zero matching Google candidates must
+    // remain unread rather than falling back to its unrelated Claude/GPT quota.
+    const partialRoutes = menubarRouteInputs({
+      sourceRoutes: [{
+        ...parent,
+        sources: [{ providerId }, { providerId, agentDeviceId: 'mini', sameModelsOnly: true }],
+        strategy: 'expiring',
+      }],
+      routes: [],
+    }, { providers: [], pluginEngines: [], modelName: () => null });
+    const partialNodes = routed([accounts[0]!, claudeOnlyRemote], partialRoutes).routing!.nodes;
+    expect(partialNodes['m:auto:antigravity'].childIds.map((id) => partialNodes[id].cell.fill)).toEqual([0.04, null]);
   });
 
   // A legacy peer reports only labels. Once its Gemini window expires, the surviving pool
@@ -1413,8 +1703,8 @@ describe('buildMenubarView routing tree', () => {
     const provider = routing.nodes['m:auto:anthropic'];
     expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 22, resetsAtMs: NOW + 14 * HOUR });
     expect(provider.childIds.map((id) => [routing.nodes[id].cell.value, routing.nodes[id].cell.when])).toEqual([['50', '3d'], ['44', '14h']]);
-    expect(routing.nodes['a:' + providerId]).toMatchObject({ cell: { value: '44', when: '14h' } });
-    expect(routing.nodes['a:' + providerId].detailGroupId).toBeUndefined();
+    // Standalone Google Gemini tube still reads its Gemini pool beside Anthropic.
+    expect(routing.nodes['a:' + providerId]).toMatchObject({ cell: { value: '80', when: '4d' } });
     // Even though the engine appears in the merged provider and beside it, the expiring quota is counted once in the scope headline.
     expect(routing.scopes[0]).toMatchObject({
       headlineSecondary: '1 quota refills soon, so use it freely.',
@@ -1423,6 +1713,54 @@ describe('buildMenubarView routing tree', () => {
       headlineExpiringBadge: '1 to use freely',
     });
     expect(provider.headlineExpiringBadge).toBe('1 to use freely');
+
+    // When Antigravity has grouped pools (3+ windows), its standalone Google Gemini tube also sets
+    // detailGroupId so clicking into the account opens Gemini rather than Claude & GPT.
+    const groupedEngine: MenubarSubscriptionInput = { ...codex(providerId, 0), providerId, family: 'plugin', brand: 'Google Gemini', windows: [
+      { kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 2, resetsAtMs: NOW + 6 * DAY, windowMinutes: 10_080 },
+      { kind: 'session', label: 'Gemini Models · 5h', displayLabel: 'Gemini Models · 5h', models: ['gemini-4-neon'], usedPercent: 7, resetsAtMs: NOW + 3 * HOUR, windowMinutes: 300 },
+      { kind: 'week', label: 'Claude and GPT models · weekly', displayLabel: 'Claude and GPT models · weekly', models: [fable.id], usedPercent: 86, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080 },
+      { kind: 'session', label: 'Claude and GPT models · 5h', displayLabel: 'Claude and GPT models · 5h', models: [fable.id], usedPercent: 10, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+    ] };
+    const groupedRouting = routed([codex('anthropic', 50, { providerId: 'anthropic' }), groupedEngine], [{
+      kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic'), member(providerId, undefined, { models: [fable], partial: true })],
+    }]).routing!;
+    expect(groupedRouting.nodes['a:' + providerId]).toMatchObject({
+      cell: { value: '98', when: '6d' },
+      detailGroupId: 'gemini models',
+    });
+    expect(groupedRouting.nodes['a:' + providerId].cell.cycleFill).toBeUndefined();
+
+    // Standalone multi-account pooled Antigravity (p:...) also reads Gemini quota and sets detailGroupId on every child.
+    const pooledAgy: MenubarSubscriptionInput[] = [
+      { ...groupedEngine, id: providerId, pooled: true, account: 'one@example.test' },
+      { ...groupedEngine, id: `${providerId}:account:sub2`, pooled: true, account: 'two@example.test' },
+    ];
+    const pooledRouting = routed(pooledAgy, []).routing!;
+    const poolNode = pooledRouting.nodes['p:' + providerId];
+    expect(poolNode.cell).toMatchObject({ value: '98', when: '6d' });
+    expect(poolNode.childIds).toHaveLength(2);
+    for (const childId of poolNode.childIds) {
+      expect(pooledRouting.nodes[childId]).toMatchObject({
+        cell: { value: '98', when: '6d' },
+        detailGroupId: 'gemini models',
+      });
+    }
+
+    // A non-Antigravity lending engine keeps its default overall reading beside the merged provider.
+    const customId = 'acp-plugin:router:custom';
+    const customEngine: MenubarSubscriptionInput = { ...codex(customId, 0), providerId: customId, family: 'plugin', brand: 'Custom Router', windows: [
+      { kind: 'week', label: 'Pool A', models: ['alpha-1'], usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+      { kind: 'week', label: 'Pool B', models: [fable.id], usedPercent: 56, resetsAtMs: NOW + 14 * HOUR, windowMinutes: 10_080 },
+    ] };
+    const customRouting = routed([codex('anthropic', 50, { providerId: 'anthropic' }), customEngine], [{
+      kind: 'merged', id: 'auto:anthropic', name: 'Anthropic',
+      members: [member('anthropic'), member(customId, undefined, { models: [fable], partial: true })],
+    }]).routing!;
+    expect(customRouting.nodes['a:' + customId]).toMatchObject({ cell: { value: '44', when: '14h' } });
+    expect(customRouting.nodes['a:' + customId].detailGroupId).toBeUndefined();
+    expect(customRouting.scopes[0].headlineExpiringBadge).toBe('1 to use freely');
   });
 
   it('shows the earliest use-freely time with the model-picker pie, and the next reset time otherwise', () => {
@@ -1680,7 +2018,7 @@ describe('buildMenubarView routing tree', () => {
     expect(flat.headlineAlert).toBe(false);
   });
 
-  it('shows projected recovery level on cycleFill for weekly resets within 5 hours and omits it beyond 5 hours', () => {
+  it('omits cycleFill for non-throttled weekly resets regardless of reset distance', () => {
     const distantWeekly = [
       pooled('anthropic', 'anthropic', 100, {
         family: 'claude', brand: 'Claude', plan: 'Max 20×',
@@ -1713,21 +2051,20 @@ describe('buildMenubarView routing tree', () => {
     ];
     const imminentRouting = routed(imminentWeekly, [anthropicRoute]).routing!;
     expect(imminentRouting.scopes[0]!.quotaAlert?.badge).toBe('Everything is used up');
-    // Within 5h (3h): Max 5× (20% share) refills -> pool previews recovery from 0% to 20%.
+    // Weekly resets (even within 5h) are not 5h rate-limits: keep bars clean without cycleFill.
     expect(imminentRouting.nodes['m:auto:anthropic'].cell).toMatchObject({
       value: '0',
       fill: 0,
-      cycleFill: 0.2,
       when: '3h',
       whenLevel: 'normal',
     });
-    // Single imminent weekly-exhausted child previews recovery to 100%, while 5d sibling stays clean.
+    expect(imminentRouting.nodes['m:auto:anthropic'].cell.cycleFill).toBeUndefined();
     expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[1]!].cell).toMatchObject({
       value: '0',
       fill: 0,
-      cycleFill: 1,
       when: '3h',
     });
+    expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[1]!].cell.cycleFill).toBeUndefined();
     expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[0]!].cell.cycleFill).toBeUndefined();
   });
 });
@@ -1784,7 +2121,7 @@ describe('buildMenubarView All models tab', () => {
     expect(pool.routing!.allModels).toEqual({ label: 'All models' });
   });
 
-  it.each([0, 30])('compares actual Antigravity resets when percentage and countdown labels match (%s minutes apart)', (resetMinutes) => {
+  it.each([0, 30])('aligns standalone Antigravity flat and routed resets on Gemini, and allModelsDiffer still catches 30-minute reset differences (%s minutes apart)', (resetMinutes) => {
     const providerId = 'acp-plugin:antigravity:agy';
     const geminiReset = NOW + 3 * DAY;
     const claudeReset = geminiReset + resetMinutes * 60_000;
@@ -1796,9 +2133,11 @@ describe('buildMenubarView All models tab', () => {
       ],
     });
     const view = buildMenubarView(input([engine]));
-    expect(view.sources[0]).toMatchObject({ value: '23', when: '3d', resetsAtMs: claudeReset });
+    expect(view.sources[0]).toMatchObject({ value: '23', when: '3d', resetsAtMs: geminiReset });
     expect(view.routing!.nodes['a:' + providerId].cell).toMatchObject({ value: '23', when: '3d', resetsAtMs: geminiReset });
-    expect(view.routing!.allModels).toEqual(resetMinutes ? { label: 'All models' } : undefined);
+    expect(view.routing!.allModels).toBeUndefined();
+    const driftedSources = [{ ...view.sources[0]!, resetsAtMs: claudeReset }];
+    expect(allModelsDiffer(view.routing!, driftedSources)).toBe(resetMinutes > 0);
   });
 
   // Rule: same document, verdict line (2026-12-02 design): low and used-up accounts are named or
@@ -1854,7 +2193,7 @@ describe('buildMenubarView All models tab', () => {
     ]);
   });
 
-  it('previews only the first recovery on the single bar for an eleven-account provider', () => {
+  it('previews the first 5h unlock on a collapsed bar only when every member is blocked at 0%', () => {
     const throttled = (id: string, usedPercent: number, resetHours: number, credits: number | null = null) => codex(id, usedPercent, {
       credits,
       windows: [
@@ -1862,12 +2201,22 @@ describe('buildMenubarView All models tab', () => {
         { kind: 'week', usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
       ],
     });
+    // When any member is still healthy, the collapsed bar stays clean (no cycleFill).
     const healthy = Array.from({ length: 7 }, (_, index) => codex(`healthy-${index}`, 50));
-    const group = tabbed([
+    const partialGroup = tabbed([
       throttled('reserve', 10, 0.5, 500), throttled('next-a', 20, 1),
       throttled('next-b', 40, 1), throttled('later', 10, 2), ...healthy,
     ]).sourceGroups?.[0];
-    expect(group).toMatchObject({ fill: expect.closeTo(3.5 / 11, 6), cycleFill: expect.closeTo(4.9 / 11, 6) });
+    expect(partialGroup).toMatchObject({ fill: expect.closeTo(3.5 / 11, 6) });
+    expect(partialGroup?.cycleFill).toBeUndefined();
+
+    // When all eleven members are 5h-blocked at 0%, preview the earliest unlock wave.
+    const allBlockedLater = Array.from({ length: 8 }, (_, index) => throttled(`later-${index}`, 10, 2));
+    const allBlockedGroup = tabbed([
+      throttled('reserve', 10, 0.5, 500), throttled('next-a', 20, 1),
+      throttled('next-b', 40, 1), ...allBlockedLater,
+    ]).sourceGroups?.[0];
+    expect(allBlockedGroup).toMatchObject({ fill: 0, cycleFill: expect.closeTo(1.4 / 11, 6) });
 
     const distant = tabbed(Array.from({ length: 11 }, (_, index) => codex(`distant-${index}`, 50))).sourceGroups?.[0];
     expect(distant).toMatchObject({ fill: 0.5 });

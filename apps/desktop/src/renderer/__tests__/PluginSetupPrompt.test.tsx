@@ -716,6 +716,7 @@ describe('local interactive-page enable prompt', () => {
     const api = { uiPrompts: vi.fn(async () => [{ id: 'demo', name: 'Demo', version: '1' }]),
       onChanged: vi.fn(() => () => {}),
       requestUiApproval: vi.fn(async () => ({ granted })),
+      onUiPromptsChanged: vi.fn((_refresh: () => void) => () => {}),
       deferUiPrompt: vi.fn(async () => {}) };
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { ghosts: api } });
     return api;
@@ -733,6 +734,14 @@ describe('local interactive-page enable prompt', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: i18n.t('newChat.pluginUi.enable') })).toBeNull());
     expect(api.deferUiPrompt).toHaveBeenCalledWith('demo', '1');
     expect(api.requestUiApproval).not.toHaveBeenCalled();
+  });
+  it('refreshes the prompt when another window in this desktop process defers it', async () => {
+    const api = host();
+    render(<PluginUiEnablePrompt />);
+    await screen.findByRole('button', { name: i18n.t('newChat.pluginUi.later') });
+    api.uiPrompts.mockResolvedValue([]);
+    api.onUiPromptsChanged.mock.calls[0][0]();
+    await waitFor(() => expect(screen.queryByRole('button', { name: i18n.t('newChat.pluginUi.later') })).toBeNull());
   });
   it('does not claim activation when consent was declined', async () => {
     host(false); render(<PluginUiEnablePrompt />);

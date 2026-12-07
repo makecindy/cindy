@@ -32,6 +32,7 @@ import { hasCommittedOwner, ownerScopedPath } from '../ownerContext.js';
 import { userDataPath } from '../userDataPath.js';
 
 import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './settings-inspection.js';
+import { inspectSettingsJson } from './inspect-settings-json.js';
 
 const log = desktopMakerLogger.child('memory-settings-store');
 
@@ -58,6 +59,27 @@ const DEFAULTS: MemorySettings = {
   pi: true,
 };
 
+export const MEMORY_SETTINGS_KEYS = ['maker', 'claudeCode', 'codex', 'pi'] as const;
+export const LEGACY_MAKER_MIGRATION_KEY = 'legacyMakerMigrationOwner';
+type MemorySettingsFile = MemorySettings & { [LEGACY_MAKER_MIGRATION_KEY]?: string };
+
+export function inspectMemorySettingsForHost(ownerRoot: string) {
+  return inspectSettingsJson(settingsFilePath(ownerRoot), (raw) => {
+    validateAdditionalSettingsOverrides('memory', raw);
+    return memorySettingsPublicState({
+      value: normalize(raw),
+      defaults: { ...DEFAULTS },
+      customizedKeys: Object.keys(raw),
+      isCustomized: false,
+    });
+  }, 64 * 1024);
+}
+
+export function memorySettingsPublicState(state: OverrideSettingsState<MemorySettings>): OverrideSettingsState<MemorySettings> {
+  const customizedKeys = state.customizedKeys.filter(key => Object.hasOwn(DEFAULTS, key));
+  return { value: state.value, defaults: state.defaults, customizedKeys, isCustomized: customizedKeys.length > 0 };
+}
+
 function settingsFilePath(rootPath?: string): string {
   return rootPath ? path.join(rootPath, 'memory-settings.json') : userDataPath('memory-settings.json');
 }
@@ -73,16 +95,15 @@ function normalize(raw: unknown): MemorySettings {
   };
 }
 
-const stores = new Map<string, ReturnType<typeof createOverrideSettingsFile<MemorySettings>>>();
+const stores = new Map<string, ReturnType<typeof createOverrideSettingsFile<MemorySettingsFile>>>();
 
 function currentStore(rootPath?: string) {
   const ownerRoot = rootPath ?? (hasCommittedOwner() ? ownerScopedPath() : null);
   const key = ownerRoot ?? '<global>';
   let current = stores.get(key);
   if (!current) {
-    current = createOverrideSettingsFile<MemorySettings>({
-  // Cloud settings reads only; ordinary writes are unchanged.
-  validateOverrides: raw => validateAdditionalSettingsOverrides('memory', raw),
+    current = createOverrideSettingsFile<MemorySettingsFile>({
+      validateOverrides: raw => validateAdditionalSettingsOverrides('memory', raw),
       filePath: () => settingsFilePath(ownerRoot ?? undefined),
       defaults: DEFAULTS,
       normalize,
@@ -103,7 +124,7 @@ export function readMemorySettings(options?: { rootPath?: string }): MemorySetti
 }
 
 export function readMemorySettingsState(): OverrideSettingsState<MemorySettings> {
-  return currentStore().readState();
+  return memorySettingsPublicState(currentStore().readState());
 }
 
 /**
@@ -118,7 +139,7 @@ export function writeMemorySetting<K extends keyof MemorySettings>(
     preserveDefaults: options?.preserveDefault === true,
   });
   log.info('memory setting written', { key, value });
-  return currentStore().readState();
+  return readMemorySettingsState();
 }
 
 /**
@@ -153,4 +174,4 @@ export function resetMemorySettings(): MemorySettings {
 /** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 export const memoryPortableSettings = portableOverrideSettings(() => currentStore());
 /** Internal Host settings adapter; no new IPC or persistence location. */
-export function getMemorySettingsStore() { return currentStore(); }
+export function getMemorySettingsStore(ownerRoot?: string) { return currentStore(ownerRoot); }

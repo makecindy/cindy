@@ -26,14 +26,18 @@ export interface ThreadMessage {
 }
 
 /**
- * Concurrent reads per fill (a refresh fills previews and share sources separately); the rest
- * wait for a slot rather than fan out. Reads are deduplicated per item while in flight, and a
- * fill only covers the open page, so this bounds a refresh without a projection-wide queue.
+ * Shared concurrent read limit across previews, share sources and 话题 summary hydration.
+ * Keeps background reads polite to the Chat Server rate limiter instead of fanning out
+ * parallel 6+6 bursts when opening a cold group's thread index.
  */
-const READ_CONCURRENCY = 6;
+const READ_CONCURRENCY = 4;
+/** Flush incremental progress after the first wave so newest threads appear immediately. */
+const PROGRESS_FLUSH_COUNT = 4;
 /** A failed read backs off from this delay, doubling, and retries on its own a few times. */
 const RETRY_MS = 30_000;
 const RETRY_ATTEMPTS = 5;
+/** Maximum automatic post-429 cooldown wakeups per room without forward progress. */
+const RATE_LIMIT_WAKEUP_ATTEMPTS = 3;
 /** Deleted replies still occupy a page, so read a little more than the preview needs. */
 const FALLBACK_PAGE = 6;
 /** A thread whose newest replies are mostly deleted reads back at most this far. */
@@ -42,11 +46,12 @@ const SNAPSHOT_WINDOW = 100;
 const SUMMARY_PAGE_LIMIT = 100;
 const SUMMARY_PAGE_CACHE_LIMIT = 120;
 
-async function eachLimited<T>(items: readonly T[], run: (item: T) => Promise<void>) {
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, items.length) }, async () => {
-    while (next < items.length) await run(items[next++]!);
-  }));
+function rateLimitedRetryAt(error: unknown): number | null {
+  if (!error || typeof error !== 'object') return null;
+  const e = error as { status?: unknown; code?: unknown; retryAt?: unknown };
+  if (e.status !== 429 && e.code !== 'RATE_LIMITED') return null;
+  const serverAt = typeof e.retryAt === 'number' && Number.isFinite(e.retryAt) ? e.retryAt : 0;
+  return Math.max(serverAt, Date.now() + RETRY_MS);
 }
 
 /**
@@ -74,6 +79,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
   const inFlight = new Set<string>();
   const settling = new Set<Promise<void>>();
   const failures = new Map<string, number>();
+  const roomRateLimitWakeups = new Map<string, number>();
   // One wake-up per room, aimed at the earliest pending retry; after firing it re-arms for
   // the next one, so a quiet room still recovers every read that failed.
   const pendingRetries = new Map<string, Map<string, number>>();
@@ -96,15 +102,29 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
     timer.unref?.();
     retryTimers.set(roomId, { at, timer });
   }
-  function scheduleRetry(roomId: string, cacheKey: string) {
+  function scheduleRetry(roomId: string, cacheKey: string, opts?: { minAt?: number; keepCooldownAfterGiveUp?: boolean }) {
     const attempt = (failures.get(cacheKey) ?? 0) + 1;
     failures.set(cacheKey, attempt);
     // After the last automatic attempt the next push or reopening retries at once.
-    if (attempt > RETRY_ATTEMPTS) { retryAt.delete(cacheKey); return; }
-    const at = Date.now() + RETRY_MS * 2 ** (attempt - 1);
+    // Callers that notify on batch failure keep a short cooldown so the settle refresh cannot re-enter a tight loop.
+    if (attempt > RETRY_ATTEMPTS) {
+      if (opts?.keepCooldownAfterGiveUp) retryAt.set(cacheKey, Math.max(opts.minAt ?? 0, Date.now() + RETRY_MS));
+      else retryAt.delete(cacheKey);
+      return;
+    }
+    const at = Math.max(opts?.minAt ?? 0, Date.now() + RETRY_MS * 2 ** (attempt - 1));
     retryAt.set(cacheKey, at);
     const pending = pendingRetries.get(roomId) ?? new Map<string, number>();
     pending.set(cacheKey, at); pendingRetries.set(roomId, pending);
+    armRetry(roomId);
+  }
+  function scheduleCooldownWakeup(roomId: string, cacheKey: string, until: number) {
+    const prev = retryAt.get(cacheKey) ?? 0;
+    if (until > prev) retryAt.set(cacheKey, until);
+    if ((roomRateLimitWakeups.get(roomId) ?? 0) > RATE_LIMIT_WAKEUP_ATTEMPTS) return;
+    const pending = pendingRetries.get(roomId) ?? new Map<string, number>();
+    if ((pending.get(cacheKey) ?? 0) < until) pending.set(cacheKey, until);
+    pendingRetries.set(roomId, pending);
     armRetry(roomId);
   }
   function settledRetry(roomId: string, cacheKey: string) {
@@ -113,20 +133,39 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
   }
   function cancelRetries() {
     for (const { timer } of retryTimers.values()) clearTimeout(timer);
-    retryTimers.clear(); pendingRetries.clear(); failures.clear();
+    retryTimers.clear(); pendingRetries.clear(); failures.clear(); roomRateLimitWakeups.clear();
   }
 
   // A read that was in flight across reset() may carry stale data for any item. A per-message
   // invalidate() raises the room version and records that message id so only in-flight reads
   // touching that message are discarded — unrelated threads in an active group keep committing.
   let epoch = 0;
+  let rateLimitedUntil = 0;
+  let activeReads = 0;
+  const slotWaiters: Array<() => void> = [];
+  const acquireSlot = (): Promise<void> | null => {
+    if (activeReads < READ_CONCURRENCY) { activeReads += 1; return null; }
+    return new Promise<void>(resolve => { slotWaiters.push(resolve); });
+  };
+  const releaseSlot = () => {
+    const next = slotWaiters.shift();
+    if (next) next();
+    else activeReads = Math.max(0, activeReads - 1);
+  };
   const INVALIDATED_IDS_PER_ROOM = 500;
   const roomGenerations = new Map<string, number>();
   const roomEpochs = new Map<string, number>();
   const invalidatedIds = new Map<string, Map<string, number>>();
   const generation = (roomId: string) => epoch + (roomGenerations.get(roomId) ?? 0);
   const key = (roomId: string, id: string) => `${roomId}:${id}`;
-  const waiting = (cacheKey: string) => inFlight.has(cacheKey) || (retryAt.get(cacheKey) ?? 0) > Date.now();
+  const waiting = (roomId: string, cacheKey: string) => {
+    if (inFlight.has(cacheKey) || (retryAt.get(cacheKey) ?? 0) > Date.now()) return true;
+    if (rateLimitedUntil > Date.now()) {
+      scheduleCooldownWakeup(roomId, cacheKey, rateLimitedUntil);
+      return true;
+    }
+    return false;
+  };
   const isStale = (roomId: string, startedEpoch: number, startedRoomEpoch: number, startedGen: number, touchedIds: readonly string[]) => {
     if (epoch !== startedEpoch || (roomEpochs.get(roomId) ?? 0) !== startedRoomEpoch) return true;
     if (generation(roomId) === startedGen) return false;
@@ -139,6 +178,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
     roomId: string,
     items: Array<{ cacheKey: string; item: T }>,
     read: (item: T) => Promise<{ commit: () => void; touchedIds: readonly string[] } | null>,
+    options?: { notifyOnFail?: boolean; progressiveFlush?: boolean },
   ) {
     if (!items.length) return;
     for (const { cacheKey } of items) inFlight.add(cacheKey);
@@ -146,22 +186,100 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
     const startedRoomEpoch = roomEpochs.get(roomId) ?? 0;
     const started = generation(roomId);
     const task = (async () => {
-      let wrote = false;
-      await eachLimited(items, async ({ cacheKey, item }) => {
-        // A read that outlived a reset or a targeted invalidation of its own message(s) is
-        // dropped, and the reader is asked to read again. Unrelated edits in the same room
-        // (such as bots streaming status cards in main chat) do not discard unaffected threads.
-        try {
-          const outcome = await read(item);
-          settledRetry(roomId, cacheKey);
-          if (outcome) {
-            if (!isStale(roomId, startedEpoch, startedRoomEpoch, started, outcome.touchedIds)) outcome.commit();
-            wrote = true;
+      let wroteSinceFlush = false;
+      let committed = 0;
+      let flushedProgress = false;
+      let failed = false;
+      let rateLimitDeadline = 0;
+      let nextIndex = 0;
+      const rateLimitedKeys: string[] = [];
+      const skippedDueToRateLimit: string[] = [];
+      const workers = Math.min(READ_CONCURRENCY, items.length);
+      await Promise.all(Array.from({ length: workers }, async () => {
+        while (nextIndex < items.length) {
+          if (rateLimitDeadline > 0 || rateLimitedUntil > Date.now()) break;
+          const currentItem = items[nextIndex++]!;
+          const { cacheKey, item } = currentItem;
+          const waitSlot = acquireSlot();
+          if (waitSlot) await waitSlot;
+          try {
+            if (rateLimitDeadline > 0 || rateLimitedUntil > Date.now()) {
+              skippedDueToRateLimit.push(cacheKey);
+              continue;
+            }
+            // A read that outlived a reset or a targeted invalidation of its own message(s) is
+            // dropped, and the reader is asked to read again. Unrelated edits in the same room
+            // (such as bots streaming status cards in main chat) do not discard unaffected threads.
+            const outcome = await read(item);
+            settledRetry(roomId, cacheKey);
+            if (outcome) {
+              if (!isStale(roomId, startedEpoch, startedRoomEpoch, started, outcome.touchedIds)) {
+                outcome.commit();
+                roomRateLimitWakeups.delete(roomId);
+              }
+              wroteSinceFlush = true;
+              committed += 1;
+              if (options?.progressiveFlush && !flushedProgress && items.length > PROGRESS_FLUSH_COUNT && committed >= PROGRESS_FLUSH_COUNT) {
+                flushedProgress = true;
+                wroteSinceFlush = false;
+                io.filled(roomId);
+              }
+            }
+          } catch (error) {
+            const rl = rateLimitedRetryAt(error);
+            if (rl !== null) {
+              rateLimitDeadline = Math.max(rateLimitDeadline, rl);
+              rateLimitedUntil = Math.max(rateLimitedUntil, rl);
+              if (generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch) {
+                rateLimitedKeys.push(cacheKey);
+                failed = true;
+              } else {
+                wroteSinceFlush = true;
+              }
+            } else if (generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch) {
+              scheduleRetry(roomId, cacheKey, { keepCooldownAfterGiveUp: options?.notifyOnFail });
+              failed = true;
+            } else {
+              wroteSinceFlush = true;
+            }
+          } finally {
+            releaseSlot();
+            inFlight.delete(cacheKey);
           }
-        } catch { if (generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch) scheduleRetry(roomId, cacheKey); else wrote = true; }
-        finally { inFlight.delete(cacheKey); }
-      });
-      if (wrote) io.filled(roomId);
+        }
+      }));
+      while (nextIndex < items.length) skippedDueToRateLimit.push(items[nextIndex++]!.cacheKey);
+      if (rateLimitedKeys.length || skippedDueToRateLimit.length) {
+        const until = Math.max(rateLimitDeadline, rateLimitedUntil, Date.now() + RETRY_MS);
+        const stillCurrent = generation(roomId) === started && (roomEpochs.get(roomId) ?? 0) === startedRoomEpoch;
+        let allowWakeup = false;
+        if (stillCurrent) {
+          if (rateLimitedKeys.length) {
+            const attempts = (committed > 0 ? 0 : (roomRateLimitWakeups.get(roomId) ?? 0)) + 1;
+            roomRateLimitWakeups.set(roomId, attempts);
+            allowWakeup = attempts <= RATE_LIMIT_WAKEUP_ATTEMPTS;
+          } else {
+            allowWakeup = (roomRateLimitWakeups.get(roomId) ?? 0) <= RATE_LIMIT_WAKEUP_ATTEMPTS;
+          }
+        }
+        for (const cacheKey of rateLimitedKeys) {
+          if (stillCurrent) {
+            const prev = retryAt.get(cacheKey) ?? 0;
+            if (until > prev) retryAt.set(cacheKey, until);
+            if (allowWakeup) scheduleCooldownWakeup(roomId, cacheKey, until);
+          }
+        }
+        for (const cacheKey of skippedDueToRateLimit) {
+          inFlight.delete(cacheKey);
+          if (stillCurrent) {
+            const prev = retryAt.get(cacheKey) ?? 0;
+            if (until > prev) retryAt.set(cacheKey, until);
+            if (allowWakeup) scheduleCooldownWakeup(roomId, cacheKey, until);
+            failed = true;
+          }
+        }
+      }
+      if (wroteSinceFlush || (options?.notifyOnFail && failed)) io.filled(roomId);
     })();
     settling.add(task);
     void task.finally(() => settling.delete(task));
@@ -171,9 +289,12 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
     /**
      * Newest replies of every root in `page` that are known now, chronological. `snapshot`
      * is the server's newest-first window across the main chat and all threads.
+     * Callers that filter hidden notices out of `snapshot` must pass `completeSnapshot`
+     * derived from the raw server snapshot length so a 100-message window is not mistaken
+     * for a short room.
      */
-    previews(roomId: string, page: readonly M[], snapshot: readonly M[]): Map<string, { replies: M[]; responders: M[] }> {
-      const complete = snapshot.length < SNAPSHOT_WINDOW;
+    previews(roomId: string, page: readonly M[], snapshot: readonly M[], completeSnapshot = snapshot.length < SNAPSHOT_WINDOW): Map<string, { replies: M[]; responders: M[] }> {
+      const complete = completeSnapshot;
       const inWindow = new Map<string, M[]>();
       for (const message of snapshot) {
         if (!message.threadRootId || message.deleted) continue;
@@ -195,7 +316,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
         // comes first, and the cached page only fills in below it.
         else if (cached?.replyCount === count) result.set(root.id, [...found,
           ...cached.replies.filter(reply => windowStart === null || BigInt(reply.seq) < windowStart)]);
-        else if (!waiting(cacheKey)) missing.push({ cacheKey, item: root });
+        else if (!waiting(roomId, cacheKey)) missing.push({ cacheKey, item: root });
       }
       fill(roomId, missing, async root => {
         const wanted = Math.min(root.replyCount ?? 0, BOT_GROUP_THREAD_PREVIEW_REPLIES);
@@ -234,7 +355,12 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       return this.sources(roomId, page.flatMap(message => readBotGroupThreadShareCard(message)?.messageId ?? []), known);
     },
     /** The same lookup by reply ID, for shares the reader already has on screen. */
-    sources(roomId: string, messageIds: readonly string[], known: readonly M[]): Map<string, M | null> {
+    sources(
+      roomId: string,
+      messageIds: readonly string[],
+      known: readonly M[],
+      options?: { notifyOnFail?: boolean; progressiveFlush?: boolean },
+    ): Map<string, M | null> {
       const fresh = new Map(known.map(message => [message.id, message]));
       const result = new Map<string, M | null>();
       const missing = new Map<string, { cacheKey: string; item: string }>();
@@ -243,7 +369,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
         const cacheKey = key(roomId, messageId);
         if (fresh.has(messageId)) result.set(messageId, fresh.get(messageId)!);
         else if (sources.has(cacheKey)) result.set(messageId, sources.get(cacheKey)!);
-        else if (!waiting(cacheKey)) missing.set(messageId, { cacheKey, item: messageId });
+        else if (!waiting(roomId, cacheKey)) missing.set(messageId, { cacheKey, item: messageId });
       }
       fill(roomId, [...missing.values()], async messageId => {
         const value = await io.message(roomId, messageId);
@@ -251,7 +377,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
           touchedIds: [messageId],
           commit: () => sources.set(key(roomId, messageId), value),
         };
-      });
+      }, options);
       return result;
     },
     /**
@@ -278,7 +404,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
           summaryPages.delete(cacheKey);
           summaryPages.set(cacheKey, cached);
           result.set(rootId, cached.replies);
-        } else if (!waiting(cacheKey)) {
+        } else if (!waiting(roomId, cacheKey)) {
           missing.push({ cacheKey, item: { rootId, target } });
         }
       }
@@ -300,7 +426,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
             }
           },
         };
-      });
+      }, { notifyOnFail: true, progressiveFlush: true });
       return result;
     },
     /** True while any background source/reply hydration for this room is still in flight. */
@@ -326,6 +452,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       }
       sources.delete(key(roomId, messageId));
       summaryPages.delete(`${roomId}:summary:${messageId}`);
+      roomRateLimitWakeups.delete(roomId);
       // Failed preview pages have no cached replies to identify their root. Invalidate
       // their backoff with this room generation too; other rooms keep their deadlines.
       for (const cacheKey of failures.keys()) if (cacheKey.startsWith(`${roomId}:`)) settledRetry(roomId, cacheKey);
@@ -340,6 +467,7 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       roomEpochs.set(roomId, (roomEpochs.get(roomId) ?? 0) + 1);
       roomGenerations.set(roomId, (roomGenerations.get(roomId) ?? 0) + 1);
       invalidatedIds.delete(roomId);
+      roomRateLimitWakeups.delete(roomId);
       const armed = retryTimers.get(roomId);
       if (armed) { clearTimeout(armed.timer); retryTimers.delete(roomId); }
       pendingRetries.delete(roomId);
@@ -350,9 +478,9 @@ export function createThreadProjection<M extends ThreadMessage>(io: {
       for (const cacheKey of failures.keys()) if (cacheKey.startsWith(prefix)) failures.delete(cacheKey);
     },
     /** Pushes may have been missed while disconnected. */
-    reset() { epoch += 1; previews.clear(); summaryPages.clear(); sources.clear(); invalidatedIds.clear(); roomEpochs.clear(); retryAt.clear(); cancelRetries(); },
+    reset() { epoch += 1; rateLimitedUntil = 0; previews.clear(); summaryPages.clear(); sources.clear(); invalidatedIds.clear(); roomEpochs.clear(); retryAt.clear(); cancelRetries(); },
     /** The adapter is gone (account switch or quit): no wake-up may outlive it. */
-    dispose() { epoch += 1; invalidatedIds.clear(); roomEpochs.clear(); cancelRetries(); },
+    dispose() { epoch += 1; rateLimitedUntil = 0; invalidatedIds.clear(); roomEpochs.clear(); cancelRetries(); },
     /** Raised by every reset and by invalidations in this room; views checked at an older one may be stale. */
     version(roomId: string) { return generation(roomId); },
     /** Tests: wait for background fills started so far. */
