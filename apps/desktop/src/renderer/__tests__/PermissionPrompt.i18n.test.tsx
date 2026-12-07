@@ -121,6 +121,27 @@ describe('PermissionPrompt i18n', () => {
     expect(onRespond).toHaveBeenCalledExactlyOnceWith({ behavior: 'allow' });
   });
 
+  it('shows localized quota guidance without repeating the raw English reviewer cause', () => {
+    const reason = 'The automatic review model gateway quota is exhausted. '
+      + 'Check usage or billing, then confirm this action.';
+    render(
+      <PermissionPrompt
+        permission={{
+          requestId: 'permission-review-quota',
+          toolName: 'exec',
+          input: { command: 'npx tsc --noEmit' },
+          autoReviewUnavailable: true,
+          autoReviewReason: reason,
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('自动审批模型网关配额已耗尽，暂时无法自动判断。请检查用量或计费，再确认这次操作。')).toBeTruthy();
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(screen.queryByText(`自动审批需要你决定：${reason}`)).toBeNull();
+  });
+
   it('keeps the session boundary explicit in the English approval label', async () => {
     await i18n.changeLanguage('en');
 
