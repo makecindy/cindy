@@ -1,15 +1,3 @@
-/**
- * memory/search.ts — memory_search tool
- *
- * SQLite FTS5 全文检索 (Hermes 风格)。召回分三层: 短语 MATCH → 整串 LIKE →
- * 前两层都为空时按空白拆词 OR (escapeFtsQuery 仍把 MATCH 收成 phrase, 不支持
- * AND/OR/NOT advanced 语法), 保证已有短语命中的结果集不变; 拆词臂按覆盖率过滤
- * 并按覆盖词数排序。
- *
- * 适用场景: LLM 知道想找的内容大概是什么 (关键词), 但不知道哪个文件; 用 search
- * 拿候选 + snippet, 再走 memory_read 拿全文。
- */
-
 import { z } from 'zod';
 
 import { withStore } from './_shared.js';
@@ -59,8 +47,6 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
         }
         catch { return { hits, count: hits.length }; }
         if (!provided.length) return { hits, count: hits.length };
-        // Preserve each source's own ordering; scores from different indexes are
-        // not comparable. Cindy and providers alternate within the caller's limit.
         const merged: Array<(typeof hits)[number] | MemoryProviderHit> = [];
         const max = limit ?? 10;
         for (let i = 0; merged.length < max && (i < hits.length || i < provided.length); i++) {

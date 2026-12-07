@@ -1,10 +1,3 @@
-/**
- * powerWakeDiagnostics.test.ts
- * ---------------------------------------------------------------------------
- * 睡醒白屏取证埋点(电源事件 + 窗口失响应)的行为测试。
- * 通过注入假 emitter / 假时钟驱动,不依赖 Electron。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -66,7 +59,7 @@ describe('installPowerEventDiagnostics', () => {
     pm.emit('resume');
     logger.info.mockClear();
     nowMs += 5_000;
-    pm.emit('resume'); // 第二次 resume,suspend 起点已消费
+    pm.emit('resume');
     expect(logger.info).toHaveBeenCalledWith('system resume', {});
   });
 

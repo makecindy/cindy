@@ -66,9 +66,7 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
     };
     const changed = (sessionId: unknown) => {
       if (!current() || closed || sessionId !== process.sessionId) return;
-      // Keep one read in flight; changes during it become one trailing read.
       if (reading) { refreshPending = true; return; }
-      // A persisted tool batch can contain several records. Read once after it settles.
       clearTimeout(timer);
       timer = setTimeout(refresh, 50);
     };
@@ -82,12 +80,8 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
       : window.electronAPI.localDb.messages.onCreated(({ sessionId }, stamp) => {
         if (isDataOwnerPushCurrent(stamp)) changed(sessionId);
       });
-    // Replayed subscriptions restore future pushes, not records whose push was
-    // lost during a disconnect. Reconcile this bounded turn on peer recovery.
     const recover = () => {
       if (!current() || closed) return;
-      // Failed first subscriptions leave Main no topic to replay. Share an
-      // existing ACK or reacquire it before recovering the bounded snapshot.
       void subscription?.subscribe({ reuse: true }).then(() => {
         if (current() && !closed) setSubscriptionFailed(false);
         changed(process.sessionId);
@@ -118,7 +112,6 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
         if (p.status === 'online' || p.directDataDeviceIds?.includes(deviceId)) recover();
       }),
     ] : [];
-    // A readable snapshot does not prove that subsequent pushes are subscribed.
     void subscription?.subscribe().then(() => {
       if (current() && !closed) peerAvailable ??= true;
     }).catch(() => {
@@ -132,7 +125,6 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
   }, [process.sessionId, process.clientId, deviceId, attempt]);
   const projection = projectBotGroupProcess(result?.messages ?? [], false);
   const failed = result?.failed || subscriptionFailed;
-  // Resolve availability before advertising a disclosure, just like private chat.
   if (!result) return null;
   return <WorkGroupBlock pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} blockId={`group-process:${process.executionId}`} journal durationMs={process.durationMs ?? projection.durationMs}
     childItems={[{ kind: 'rendered', key: process.executionId, renderNode: () => <>
@@ -147,7 +139,6 @@ function BotGroupProcessHistory({ process, deviceId }: { process: BotGroupProces
     </> }]} />;
 }
 
-/** The same segment component as private chat; records never enter group messages. */
 export function BotGroupProcessEntries({ messages, id, running = false }: { messages: readonly BotGroupProcessMessage[]; id: string; running?: boolean }) {
   const projection = projectBotGroupProcess(messages, running);
   return <div data-testid="bot-group-process-notes" className="flex min-w-0 flex-col gap-3">

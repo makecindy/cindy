@@ -13,13 +13,6 @@ export type DesktopLaunchAction =
   | { type: 'share-file'; filePath: string }
   | { type: 'cindy-file'; filePath: string };
 
-/**
- * Resolve a single launch intent from OS argv (cold start or Electron second-instance).
- * Priority stays mutually exclusive and matches historical semantics:
- *   deep-link URL > --open-folder > .cshare/.xdtshare file > .cindy package.
- * When `workingDirectory` is supplied (from second-instance), a relative `.cindy`
- * path is resolved against the invoking process's working directory.
- */
 export function resolveDesktopLaunchAction(
   argv: readonly string[],
   workingDirectory?: string,

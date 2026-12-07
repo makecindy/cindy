@@ -1,20 +1,3 @@
-/**
- * Smart-routing view of the quota panel: merged providers and custom routes as a tree of tubes
- * (owner request, 2026-12-03; rules in docs/design-rules/macos-menu-bar-quota.md「Routing tree」).
- *
- * Two halves, both pure:
- *   - `menubarRouteInputs` turns the effective model-groups config into the few facts the panel
- *     needs (who is in which route, for which model), resolving names from the provider list.
- *   - `buildMenubarRouting` matches those members to the sources the panel already reads and
- *     decides every number and sentence, the way `snapshot.ts` does for the flat view.
- *
- * A node's number aggregates its live subscription accounts via capacity-weighted pool math
- * (`computeWeightedQuotaPool`, shared with the routing map and model selector): multi-account
- * pools stay on weighted cycle capacity while any account is runnable, switch to dual-layer 5h
- * mode only when every active account is 5h-blocked, and report expiring quota as % of full pool
- * capacity (`summarizePoolExpiring`).
- */
-
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { averageRemainingPercent, earliestExpiringPerAccount } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
@@ -52,26 +35,18 @@ export interface MenubarRouteModelRef {
   name: string;
 }
 
-/** One member of a route: a provider connection (or one of its accounts) on some computer. */
 export interface MenubarRouteMemberInput {
   providerId: string;
-  /** Another computer's device id, or `share:<id>`; absent = this computer. */
   agentDeviceId?: string;
-  /** One account of a local pool; absent = every account of the connection. */
   accountId?: string;
-  /** Shown when the panel reads no source for this member. */
   name: string;
   logoSvg: string;
-  /** Only these models count toward its balance (an engine lending its same-named models). */
   models?: MenubarRouteModelRef[];
-  /** It keeps its own tube beside the route: lent models only, not merged whole. */
   partial?: boolean;
 }
 
-/** One row of a custom route: a model on a provider, or on a merged provider. */
 export interface MenubarRouteSourceInput {
   model: MenubarRouteModelRef;
-  /** Provider or merged provider the row names. */
   name: string;
   logoSvg: string;
   members: MenubarRouteMemberInput[];
@@ -81,19 +56,12 @@ export type MenubarRouteInput =
   | { kind: 'merged'; id: string; name: string; members: MenubarRouteMemberInput[] }
   | { kind: 'custom'; id: string; name: string; sources: MenubarRouteSourceInput[] };
 
-// ── Config → inputs ─────────────────────────────────────────────────────────────
-
 export interface MenubarRouteCatalog {
   providers: readonly ProviderView[];
   pluginEngines: readonly PluginEngineView[];
-  /** Display name of a model id ("Fable 5.2"); null when the catalog does not know it. */
   modelName(id: string): string | null;
 }
 
-/**
- * Routes the panel draws, in the order Settings lists them. Hidden routes and members switched
- * off inside a route are left out: the panel shows what a new task can actually draw on.
- */
 export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRouteCatalog): MenubarRouteInput[] {
   const providerNames = new Map(catalog.providers.map((provider) => [provider.id, provider]));
   const engines = new Map(catalog.pluginEngines.map((engine) => [engine.providerId, engine]));
@@ -123,7 +91,6 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
     mergedNames.set(route.id, route.name);
     if (route.hidden) continue;
     const children = expanded.filter((child) => child.parent?.id === route.id);
-    // Antigravity also serves Claude and GPT. Its own merged provider displays Gemini quota.
     const geminiProvider = route.id === 'auto:antigravity';
     const members = route.sources.filter((source) => !source.off).map((source) => {
       if (!source.sameModelsOnly && !geminiProvider) return member(source);
@@ -150,7 +117,6 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
       if (!candidate.merged) {
         return { model, name: nameOf(candidate.providerId), logoSvg: logoOf(candidate.providerId), members: [member(candidate, { models: [model] })] };
       }
-      // A row that points at a merged provider's model: its members are whoever serves that model there.
       const merged = candidate.merged;
       const child = mergedNames.has(merged.id)
         ? expanded.find((item) => item.parent?.id === merged.id && (item.parent.model ?? item.id) === merged.model)
@@ -167,21 +133,12 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
   return routes;
 }
 
-// ── Inputs → view ───────────────────────────────────────────────────────────────
-
-/** What the routing view borrows from the flat view, so both describe a source the same way. */
 export interface MenubarRoutingHost {
   nowMs: number;
   t: MenubarTranslate;
   settings: MenubarSettings;
-  /** Visible sources in the user's order. */
   visible: readonly MenubarSourceInput[];
-  /**
-   * Sources a custom route's row may name: `visible` plus pay-as-you-go connections, which have
-   * no tube of their own by default but are still what that row runs on.
-   */
   routable: readonly MenubarSourceInput[];
-  /** `backed`: used up yet still running, because credits or the account's own balance pay for it. */
   read(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): {
     cell: MenubarSourceCell;
     remaining: number | null;
@@ -190,70 +147,46 @@ export interface MenubarRoutingHost {
     poolMember?: QuotaPoolMemberInput;
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
   };
-  /** Short countdown duration ("20h", "6时50分") matching the flat tubes. */
   shortDuration(ms: number): string;
   displayName(name: string): string;
-  /** Provider-level name for an unmerged standalone subscription on the top row of Providers. */
   providerName?(source: MenubarSourceInput): string | null;
-  /** Title, optional model/pool subtitle and detail pool id for an expiring account leaf. */
   expiringMeta?(source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): {
     title: string;
     subtitle?: string;
     detailGroupId?: string;
   };
-  /** Headline of the flat view; scopes fall back to it when no subscription has headroom left. */
   flat: { primary: string; secondary: string | null; alert: boolean };
-  /** What needs the user among one layer of tubes, judged the same way as the flat row. */
   quotaAlert?(tubes: readonly MenubarAlertTube[]): MenubarQuotaAlert | undefined;
-  /** Mark for a custom route, which belongs to no single provider. */
   routeLogo: string;
 }
 
-/** A tube on screen, as the quota alert reads it. */
 export interface MenubarAlertTube {
   cell: MenubarSourceCell;
-  /** Name the alert sentence uses ("Codex · own", "Anthropic"). */
   title: string;
   shortWindowBlocked?: boolean;
-  /** The account behind a leaf; a merged provider or a route has none. */
   source?: MenubarSourceInput;
 }
 
 interface ExpiringLeaf {
-  /** Account identity key so one account reached through several branches only counts once. */
   key: string;
-  /** The pool member this invitation was read from; that member's capacity share weighs it. */
   poolKey: string;
-  /** Display name for fallback matching in `summarizePoolExpiring`. */
   name: string;
-  /** Remaining percent (0–100) of the expiring quota. */
   remaining: number;
-  /** Reset timestamp in ms. */
   resetsAt: number;
-  /** Clickable item rendered inside the expiring focus layer. */
   item: MenubarExpiringItem;
 }
 
 interface Built {
   node: MenubarRouteNode;
-  /** Percent the parent averages when capacity pool inputs are absent; null leaves it out. */
   value: number | null;
-  /** Credits or an account's own balance keep it running once its quota is used up; any tube below it counts. */
   backed: boolean;
   shortWindowBlocked?: boolean;
-  /** Unique measured subscription source ids behind this node (for volume width and `×N`). */
   accountIds: ReadonlySet<string>;
-  /** Unified capacity-weighted pool members behind this node (live measured subscriptions). */
   poolMembers: readonly QuotaPoolMemberInput[];
-  /** Own (non-shared) pool members behind this node, used for pool-total expiring % denominators. */
   ownPoolMembers: readonly QuotaPoolMemberInput[];
-  /** Expiring-unused quotas among this node's descendants (or this leaf itself). */
   expiring: readonly ExpiringLeaf[];
-  /** Earliest upcoming reset/replenish timestamp (ms) among descendants (or this leaf). */
   nextResetAtMs: number | null;
-  /** Position among the visible sources, for ordering against stand-alone accounts. */
   order: number;
-  /** The account a leaf reads. */
   source?: MenubarSourceInput;
 }
 
@@ -261,7 +194,6 @@ function optionalAlert(alert: MenubarQuotaAlert | undefined): { quotaAlert?: Men
   return alert ? { quotaAlert: alert } : {};
 }
 
-/** Shared computer name when every source of a connection lives on the same remote machine. */
 function remoteDeviceName(sources: readonly MenubarSourceInput[]): string | null {
   let device: string | null = null;
   for (const source of sources) {
@@ -278,7 +210,6 @@ function levelOf(remaining: number): MenubarLevel {
   return level === 'crit' ? 'error' : level;
 }
 
-/** Account id inside a local pool, read off the source id the collector gave it. */
 function poolAccountId(source: MenubarSourceInput): string | null {
   if (source.kind !== 'subscription' || !source.pooled) return null;
   const local = source.device ? source.id.slice(`remote:${source.device.id}:`.length) : source.id;
@@ -286,7 +217,6 @@ function poolAccountId(source: MenubarSourceInput): string | null {
   return marker < 0 ? 'default' : local.slice(marker + ':account:'.length);
 }
 
-/** Same placement the route resolver uses for quota: a share is its own location. */
 function locationOf(source: MenubarSourceInput): string | undefined {
   if (source.kind !== 'subscription') return undefined;
   return source.shared ? source.id : source.device?.id;
@@ -296,11 +226,6 @@ function accountKeyOf(source: MenubarSourceInput): string {
   return source.kind === 'subscription' ? source.accountKeys?.[0] ?? source.id : source.id;
 }
 
-/**
- * The "use freely" entries of one layer: each account once, by whichever of its quotas refills
- * soonest (its detail page invites to every model pool on its own). The list, its badge count and
- * its pool percent all read this one set, so the pie never counts quota the list does not show.
- */
 function invitationsOf(leaves: readonly ExpiringLeaf[]): ExpiringLeaf[] {
   return earliestExpiringPerAccount(leaves).sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
 }
@@ -308,17 +233,12 @@ function invitationsOf(leaves: readonly ExpiringLeaf[]): ExpiringLeaf[] {
 function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): boolean {
   if (source.kind === 'balance') return false;
   if (locationOf(source) !== member.agentDeviceId) return false;
-  // A received share is addressed by its location alone; the provider id is the sharer's.
   if (source.kind === 'subscription' && source.shared) return true;
   if (source.providerId !== member.providerId) return false;
   if (!member.accountId) return true;
   return (poolAccountId(source) ?? 'default') === member.accountId;
 }
 
-/**
- * Gemini model refs used as the default quota focus for an Antigravity (Google Gemini) account.
- * Shared by routing trees (#15939) and flat tubes/widgets so both read the same Gemini pool.
- */
 export function antigravityGeminiModels(
   source: Pick<MenubarSubscriptionInput, 'family' | 'providerId' | 'brand' | 'windows'>,
 ): MenubarRouteModelRef[] | null {
@@ -336,16 +256,12 @@ export function antigravityGeminiModels(
 }
 
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
-  // Qianfan stays in the Providers view but never matches a route member.
   const routable = new Set(host.routable);
   const visibleRoutable = host.visible.filter(source => routable.has(source));
   const liveAntigravityGeminiModels = new Map(host.visible.flatMap((source) => {
     if (source.kind !== 'subscription') return [];
     const models = antigravityGeminiModels(source);
     if (!models) return [];
-    // Only focus Antigravity default tubes (standalone, pooled, and merged auto:antigravity
-    // leaves without explicit candidate models) onto Gemini when live Gemini windows actually
-    // match; otherwise fall back to the account's own reading so Providers matches flat sources and widgets.
     return host.read(source, models).cell.fill !== null ? [[source.id, models] as const] : [];
   }));
   if (host.visible.length === 0 || (routes.length === 0 && liveAntigravityGeminiModels.size === 0)) return undefined;
@@ -370,14 +286,11 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     })));
   const expiringBadge = (count: number): string => t('routing.expiringBadge', { count, n: count });
 
-  /** A single account, optionally read for particular models. */
   const leaf = (id: string, source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): Built => {
     const { cell: baseCell, remaining: value, backed, shortWindowBlocked, poolMember, cycleExpiring } = host.read(source, models);
     const liveReset = !baseCell.stale && typeof baseCell.resetsAtMs === 'number' && baseCell.resetsAtMs > host.nowMs
       ? baseCell.resetsAtMs
       : null;
-    // "Use freely" is the shared invitation: a long window resets within a day with quota still unused
-    // at the current pace. Received shares belong to someone else and never trigger it.
     const isShared = source.kind === 'subscription' && Boolean(source.shared);
     const cellShowsExpiring = !isShared && baseCell.unusedAtReset === true && baseCell.whenLevel !== 'normal'
       && value !== null && liveReset !== null;
@@ -438,7 +351,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     return keep({ node, value, backed, ...(shortWindowBlocked ? { shortWindowBlocked: true } : {}), accountIds, poolMembers, ownPoolMembers, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
   };
 
-  /** A member the panel has no source for: listed so the route's make-up stays complete. */
   const unread = (id: string, name: string, logoSvg: string): Built => {
     const node: MenubarRouteNode = {
       id,
@@ -452,11 +364,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     return keep({ node, value: null, backed: false, accountIds: new Set<string>(), poolMembers: [], ownPoolMembers: [], expiring: [], nextResetAtMs: null, order: Number.MAX_SAFE_INTEGER });
   };
 
-  /**
-   * Several tubes read as one: capacity-weighted via `computeWeightedQuotaPool` (Decision 2A),
-   * staying on weighted cycle capacity while any account is runnable and entering dual-layer
-   * 5h-throttled mode only when every active account is 5h-blocked, with pool-total expiring %.
-   */
   const group = (
     id: string,
     name: string,
@@ -481,8 +388,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       ? Math.min(...uniqueExpiring.map((item) => item.resetsAt))
       : null;
     const nextUnlockAtMs = shortThrottled ? (pool?.recovery.nextWave?.atMs ?? null) : null;
-    // Non-throttled pools display weighted cycle capacity, so their bottom countdown follows
-    // cycle recovery/resets (never leaking an unrelated child's 5h reset time).
     const cycleResetTimes = pool
       ? pool.members
           .map((m) => m.mainWindow?.resetsAtMs ?? null)
@@ -537,18 +442,11 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         }
       : {
           id, kind: 'subscription', logoSvg, name, value: String(value), valueUnit: '%', valueLabel: null,
-          // The weighted pool number carries the color; one empty member behind a healthy pool does not.
-          // The reserve hatch and credits stay on the account's own tube one layer down.
           level: levelOf(value), fill: value / 100,
           ...(cycleFill !== undefined ? { cycleFill } : {}),
           reserve: false, emphasized: false,
-          // Running low as a whole: a smart route falls back across its accounts on its own, and
-          // onto credits or a balance that keep one of them running, as that account's tube is judged.
           ...(levelOf(value) !== 'normal' && !backed ? { low: true } : {}),
           active: children.some((child) => child.node.cell.active === true),
-          // Show the 5h unlock countdown in neutral ink when the whole pool is 5h-throttled;
-          // else show the earliest "use freely" countdown in teal with the pool-total pie, or next reset.
-          // `whenLevel` stays 'warn' on the wire (older widgets and helpers read it); renderers paint it teal.
           when,
           whenLevel: showExpiringOnCell ? 'warn' : 'normal',
           resetsAtMs,
@@ -571,9 +469,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         headlineExpiringBadge: expiringBadge(uniqueExpiring.length),
         expiringItems,
       } : {}),
-      // Drilled-in layers already display `< Providers > Name 0%` in the breadcrumb alongside the
-      // child tubes, so repeating the red `Everything is used up` pill crowds and truncates the
-      // breadcrumb on narrow panels (owner approval, 2026-12-05). Top-level scopes & flat view keep it.
       childIds: children.map((child) => child.node.id),
     };
     return keep({
@@ -590,10 +485,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     });
   };
 
-  /**
-   * A member's accounts under `prefix`; one account stands for the member itself. Null when the
-   * panel reads nothing for it and `listUnread` is off.
-   */
   const memberNode = (
     prefix: string,
     members: readonly MenubarRouteMemberInput[],
@@ -619,7 +510,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     }
     if (accounts.length === 0) return options.listUnread ? unread(prefix, name, logoSvg) : null;
     if (accounts.length === 1) {
-      // One account is the member: keep the account's own tube and detail under the member's id.
       const only = accounts[0]!;
       delete nodes[only.node.id];
       builtById.delete(only.node.id);
@@ -629,9 +519,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const device = remoteDeviceName(matchedSources);
     const groupName = device && !name.toLowerCase().includes(device.toLowerCase()) ? `${name} · ${device}` : name;
     const built = group(prefix, groupName, accounts[0]!.node.cell.logoSvg || logoSvg, accounts, 'routing.accounts');
-    // Inside a merged provider of the same brand ("Anthropic"), the tube already carries the brand
-    // logo under the brand's breadcrumb, so naming a remote connection by its computer ("Mac mini")
-    // avoids truncating "Anthropic · Mac..." while keeping the full title in the headline/path.
     if (device && options.parentName && options.parentName.toLowerCase() === name.toLowerCase()) {
       built.node = { ...built.node, cell: { ...built.node.cell, name: device } };
       keep(built);
@@ -645,16 +532,12 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   for (const route of routes) {
     const routeName = displayName(route.name);
     if (route.kind === 'merged') {
-      // One tube per connection (a provider on one computer); a local pool's accounts sit below it.
-      // Keyed by what the connection is, so its node id survives members being switched off around it.
       const byConnection = new Map<string, MenubarRouteMemberInput[]>();
       for (const item of route.members) {
         const key = `${item.agentDeviceId ? `${item.agentDeviceId}:` : ''}${item.providerId}`;
         byConnection.set(key, [...(byConnection.get(key) ?? []), item]);
       }
       const id = `m:${route.id}`;
-      // A member the panel reads nothing for is left out rather than listed as unreadable: an
-      // account signed in on two computers is one source here, and its second member is not missing.
       const connections = [...byConnection].flatMap(([key, members]) =>
         memberNode(`${id}/s:${key}`, members, displayName(members[0]!.name), members[0]!.logoSvg, {
           sources: visibleRoutable,
@@ -664,7 +547,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         }) ?? []);
       if (connections.length === 0) continue;
       if (connections.length === 1 && connections[0]!.node.childIds.length === 0) {
-        // One account is all there is to read: it keeps its own tube instead of a merged tube of one.
         delete nodes[connections[0]!.node.id];
         builtById.delete(connections[0]!.node.id);
         continue;
@@ -674,7 +556,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         for (const source of visibleRoutable) if (matches(source, item)) covered.add(source.id);
       }
       connections.sort((a, b) => a.order - b.order);
-      // A single connection with several accounts: the route's next layer is those accounts.
       const only = connections.length === 1 ? connections[0]! : null;
       if (only && only.node.childIds.length > 0) {
         const lifted = only.node.childIds.map((childId) => builtById.get(childId)!);
@@ -689,10 +570,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       const id = `r:${route.id}`;
       const rows = route.sources.map((source, index) => {
         const title = t('routing.modelSource', { model: source.model.name, name: displayName(source.name) });
-        // Every row the user put in the route is listed, readable or not: the route is their own list.
         const built = memberNode(`${id}/c:${index}`, source.members, title, source.logoSvg, { sources: host.routable, listUnread: true })!;
         const resolvedTitle = built.node.childIds.length > 0 ? built.node.title : title;
-        // The row is a model first: its tube and path carry the model's name.
         const node: MenubarRouteNode = {
           ...built.node,
           title: resolvedTitle,
@@ -707,9 +586,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     }
   }
 
-  // Accounts no merged provider took whole keep their own tube; a pool of them reads as one. A
-  // pool's node id names its provider and computer: the native panel keeps the open layer by id, so
-  // a pool that goes away must not hand its id to the next one.
   const pools = new Map<string, MenubarSourceInput[]>();
   const loose: Built[] = [];
   const standaloneLeaves: { built: Built; providerLabel: string }[] = [];
@@ -741,9 +617,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source, standaloneModels(source))), 'routing.accounts'));
   }
 
-  // On the top row of Providers, a standalone single-account subscription reads by its provider
-  // name ("Grok", "Codex") whenever that name is unique on the row, rather than an email handle;
-  // colliding siblings keep their account handle so the user can tell them apart.
   const topNameCounts = new Map<string, number>();
   const countTopName = (name: string) => {
     const key = name.trim().toLowerCase();
@@ -790,7 +663,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       });
     });
     const scopePool = scopeMembers.length > 0 ? computeWeightedQuotaPool(scopeMembers, host.nowMs) : null;
-    // The members above are keyed by account outside the routes scope, and by quota bucket inside it.
     const scopeExpiring = id === 'routes'
       ? uniqueExpiring
       : uniqueExpiring.map(({ key, name, remaining }) => ({ key, name, remaining }));
@@ -819,7 +691,6 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   }
   if (routeBuilt.length > 0 || liveAntigravityGeminiModels.size > 0) {
     if (scopes.length === 0) {
-      // No merged provider: every standalone provider still sits in the Providers tab beside Smart routing.
       const top = [...loose].sort((a, b) => a.order - b.order);
       scopes.push(scope('accounts', t('routing.scopeMerged'), top));
     }

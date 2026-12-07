@@ -22,7 +22,6 @@ describe('Ghost account-boundary teardown ordering', () => {
     expect(end).toBeGreaterThan(start);
     const body = bootstrap.slice(start, end);
 
-    // Match complete awaited calls, allowing formatter-only whitespace/trailing commas.
     const interrupt = body.search(
       /await\s+run\(\s*'interruptGhostCallsForAccountBoundary'\s*,\s*\(\s*\)\s*=>\s*withAuthBoundaryTimeout\(\s*'interrupt Ghost calls'\s*,\s*interruptGhostCallsForAccountBoundary\s*,?\s*\)\s*,?\s*\)\s*;/,
     );
@@ -38,8 +37,6 @@ describe('Ghost account-boundary teardown ordering', () => {
     expect(wait).toBeLessThan(suspend);
   });
 
-  // Cross-file security wiring: virtual-server/Electron tests exercise this
-  // revoker; keep both account boundary hooks attached before owner leases drain.
   it.each(['interruptGhostCallsForAccountBoundary', 'suspendAllGhosts'])('awaits plugin page teardown in %s', name => {
     const start = ghostIndex.indexOf(`export async function ${name}(): Promise<void> {`);
     const end = ghostIndex.indexOf('\n}', start);

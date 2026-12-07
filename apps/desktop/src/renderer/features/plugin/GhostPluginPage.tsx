@@ -18,15 +18,6 @@ import { PLUGIN_PAGE_SIZE, type PluginMarketRowMetric } from './PluginCatalogBro
 import { usePluginCatalogMemory, pluginCatalogOwnerKey, pluginInstalledGrid, readLocalPluginSnapshot, readPluginRecommendations, usePluginCatalogState } from './lib/pluginCatalogMemory';
 import { selectPluginRecommendationBatch, type PluginRecommendationDeck } from './lib/PluginRecommendationSlots';
 import { marketDetailAccessRejected, marketDetailCacheFor, retainMarketDetailIcon, marketItemSummary } from './lib/marketDetailCache';
-/**
- * Plugin catalog and detail coordinator backed by the latest Ghost host APIs.
- *
- * Inputs: installed Ghost snapshots and user actions. `embedded` mounts the same
- * catalog inside Settings; `onSelectCatalogTab` keeps Plugins / Skills in-panel.
- * Outputs: the Plugin list/detail UI, recommendation-aware return navigation, and Plugin action flows.
- * Publishing preparation starts in the shared dialog; submission stays in-place until confirmed.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
 
 import {
   useCallback,
@@ -107,9 +98,12 @@ import {
   findInstalledGhostByIdentity,
   findInstalledGhostByInstanceId,
   installedGhostStoragePart,
+  pluginStoragePart,
 } from '../../../shared/pluginIdentity';
+import { isPluginMarketInstallEntry } from '../../../shared/pluginMarket';
 import type {
   PluginMarketDetail,
+  PluginMarketInstallEntry,
   PluginMarketInstallOptions,
   PluginMarketItem,
 } from '../../../shared/pluginMarket';
@@ -221,9 +215,7 @@ function subscribeCatalogOnline(notify: () => void) {
 type PresentedGhostPluginItem = GhostPluginListItem & {
   marketItem: PluginMarketItem | null;
   author: string | null;
-  /** 市场存在更新时的市场记录;列表卡片据此显示更新徽标与直达入口。 */
   marketUpdate: PluginMarketItem | null;
-  /** 本地插件从 GitHub Release 检查到的新版本;与 marketUpdate 互斥,市场优先。 */
   githubUpdate: GithubReleaseUpdate | null;
 };
 
@@ -234,8 +226,6 @@ function findInstalledRetirementReplacement(
 ): InstalledGhost | undefined {
   if (!target) return undefined;
   const marketItem = marketItems.find((item) => item.pluginId === target.marketId);
-  // IDs may change before all installations update. Reuse either ID in the
-  // market row's namespace; without a row the existing root-only fallback stays.
   for (const ghostId of [target.ghostId, ...(target.previousGhostIds ?? [])]) {
     const installed = marketItem
       ? ghosts.find((ghost) => marketItemMatchesInstalledGhost({ ...marketItem, ghostId }, ghost))
@@ -245,7 +235,6 @@ function findInstalledRetirementReplacement(
   return undefined;
 }
 
-/** 推荐区来源过滤:本地装的必然在已安装区,不设「本地」档(设计定稿)。 */
 const RECOMMENDED_FILTERS: readonly PluginPresentationFilter[] = [
   'all',
   'public',
@@ -253,12 +242,9 @@ const RECOMMENDED_FILTERS: readonly PluginPresentationFilter[] = [
   'custom',
 ];
 
-/** 已安装首批展示 10 个，继续滚动时按相同批次追加。 */
 const MAX_VISIBLE_INSTALLED_PLUGINS = PLUGIN_PAGE_SIZE;
-/** 折叠入口只预览前三个隐藏插件，避免头像堆叠反过来抢占操作文案。 */
 const MAX_COLLAPSED_INSTALLED_PLUGIN_PREVIEWS = 3;
 
-/** Keeps the installed-section disclosure rule deterministic and directly testable. */
 function visibleInstalledPluginItems<T>(items: readonly T[]): T[] {
   return items.slice(0, MAX_VISIBLE_INSTALLED_PLUGINS);
 }
@@ -356,7 +342,6 @@ function InstalledPluginDisclosure({
   );
 }
 
-/** Test-only access to the installed-section layout contract. */
 export const __installedPluginLayoutForTests = {
   MAX_VISIBLE_INSTALLED_PLUGINS,
   MAX_COLLAPSED_INSTALLED_PLUGIN_PREVIEWS,
@@ -365,7 +350,6 @@ export const __installedPluginLayoutForTests = {
   InstalledPluginDisclosure,
 };
 
-/** 市场首装成功后打开已装详情；更新或来源替换继续停留在当前页面。 */
 export function shouldOpenInstalledDetailAfterMarketSuccess(isUpdate: boolean): boolean {
   return !isUpdate;
 }
@@ -381,7 +365,6 @@ function installedGhostMarketKeyFor(ghosts: readonly InstalledGhost[]): string {
     .join('\0');
 }
 
-/** 读「忽略本轮更新」的持久值(键按数据归属分桶,见 ignoredRoundStorageKey)。 */
 function readIgnoredRound(storageKey: string): string {
   try {
     return window.localStorage.getItem(storageKey) ?? '';
@@ -390,13 +373,6 @@ function readIgnoredRound(storageKey: string): string {
   }
 }
 
-/**
- * Ghost-backed Plugin page.
- *
- * This is the first bridge from the existing Plugin product surface to the
- * real Ghost runtime. The page deliberately keeps the previous list/detail
- * interaction shape, while every displayed field comes from InstalledGhost.
- */
 export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void } = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const snapshotId = searchParams.get('share');
@@ -413,7 +389,6 @@ export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; o
     : <LocalPluginCatalogSource deviceControl={deviceControl} {...props} />}</CatalogDeviceScope>;
 }
 
-// Component previews can use a declarative router; production uses the data router.
 function PluginDetailHistoryBack({ onBack, active }: { onBack: () => void; active: boolean }) {
   const router = useContext(UNSAFE_DataRouterContext);
   return router && active ? <PluginDetailHistoryBlocker onBack={onBack} /> : null;
@@ -421,8 +396,6 @@ function PluginDetailHistoryBack({ onBack, active }: { onBack: () => void; activ
 
 function PluginDetailHistoryBlocker({ onBack }: { onBack: () => void }) {
   const location = useLocation();
-  // Hash history has already moved when the blocker runs. Retain the index of
-  // the displayed route so POP toward a newer entry remains normal forward.
   const displayedIndex = useRef<unknown>(window.history.state?.idx);
   useLayoutEffect(() => {
     displayedIndex.current = window.history.state?.idx;
@@ -442,7 +415,6 @@ function PluginDetailHistoryBlocker({ onBack }: { onBack: () => void }) {
     if (blocker.state !== 'blocked') { handled.current = false; return; }
     if (handled.current) return;
     handled.current = true;
-    // Keep the catalog route mounted, then use its existing detail return stack.
     blocker.reset();
     onBack();
   }, [blocker, onBack]);
@@ -469,7 +441,6 @@ function LocalPluginCatalogSource({
 
   const showPluginMarketActionError = useCallback(
     async (error: unknown) => {
-      // 用户在安装确认框里取消不是失败，不弹错误提示。
       if (extractIpcError(error)?.code === 'MUTATION_CANCELLED') return;
       toast.error(t(pluginMarketErrorKey(error)));
     },
@@ -525,11 +496,7 @@ function LocalPluginCatalogSource({
       )
         return false;
       const early = getPendingPluginSuggestion();
-      // Another plugin being installed or enabled while this request is open must not touch its project state.
       if (!early || early.nonce !== nonce || !pendingSuggestionIsForGhost(early, ghostId)) return false;
-      // A plugin Skill is only usable in the task's project if the plugin is not disabled there: a
-      // project-level "off" outlives an uninstall, so a fresh install would still not offer the Skill.
-      // Do this before the request leaves the setup phase, so a failure here leaves it resumable.
       if (early.skillName && early.workingDir) {
         try {
           const dir = early.workingDir;
@@ -544,7 +511,6 @@ function LocalPluginCatalogSource({
       const ready = readyPendingPluginSuggestion(nonce, dataOwnerId, ghostId);
       const pending = getPendingPluginSuggestion();
       if (!ready || !pending) return false;
-      // Back to where the user asked: the new-task draft or the task they were in.
       navigate(pendingPluginSuggestionReturnPath(pending), {
         state: { pluginSuggestionNonce: ready },
         flushSync: true,
@@ -616,13 +582,11 @@ function LocalPluginCatalogSource({
   const [marketSnapshot, setMarketSnapshot] = usePluginCatalogState(catalogMemory, 'snapshot');
   const [openPanelId, setOpenPanelId] = useState<string | null>(null);
   const [panelActivation, setPanelActivation] = useState<ReturnType<typeof capturePluginViewIntent>>();
-  // 数据归属键:面板宿主按它失效(定义要早于消费点)。
   const panelOwnerKey = ghostWebviewOwnerKey(mode, dataOwnerId);
   const relatedCache = relatedPluginCatalogCache(JSON.stringify([panelOwnerKey, dataOwnerGeneration]));
   const installedGridCache = pluginInstalledGrid(catalogMemory, query);
   const ignoredRoundKey = ignoredRoundStorageKey(mode, dataOwnerId);
   const [ignoredRound, setIgnoredRound] = useState(() => readIgnoredRound(ignoredRoundKey));
-  // 账号 / 本地云模式切换:换桶重读,不把上一个身份的「忽略本轮」带进来。
   useEffect(() => {
     setIgnoredRound(readIgnoredRound(ignoredRoundKey));
   }, [ignoredRoundKey]);
@@ -631,11 +595,18 @@ function LocalPluginCatalogSource({
   const [marketDetail, setMarketDetail] = useState<PluginMarketItem | PluginMarketDetail | null>(null);
   const [marketDetailError, setMarketDetailError] = useState<string | null>(null);
   const [marketDetailRefreshing, setMarketDetailRefreshing] = useState(false);
-  const relatedMarketTrail = useRef<{ owner: string; items: Array<PluginMarketItem | { installedId: string }> }>({ owner: catalogOwnerKey, items: [] });
+  const marketDetailEntry = useRef<{ owner: string; pluginId: string; source: PluginMarketInstallEntry } | undefined>(undefined);
+  const relatedMarketTrail = useRef<{
+    owner: string;
+    items: Array<{ item: PluginMarketItem; source: PluginMarketInstallEntry } | { installedId: string }>;
+  }>({ owner: catalogOwnerKey, items: [] });
   if (relatedMarketTrail.current.owner !== catalogOwnerKey) relatedMarketTrail.current = { owner: catalogOwnerKey, items: [] };
   useEffect(() => {
-    if (!marketDetail && !selectedId) relatedMarketTrail.current.items.length = 0;
-  }, [marketDetail, selectedId]);
+    if (!marketDetail && !selectedId && !marketDetailRefreshing) {
+      relatedMarketTrail.current.items.length = 0;
+      marketDetailEntry.current = undefined;
+    }
+  }, [marketDetail, marketDetailRefreshing, selectedId]);
   const detailCache = marketDetailCacheFor(catalogOwnerKey);
   const activeDetailCacheRef = useRef(detailCache);
   const foregroundDetailRefresh = useRef<(() => Promise<void>) | null>(null);
@@ -660,7 +631,6 @@ function LocalPluginCatalogSource({
   const contributionView = useRef({ key: contributionViewKey, token: {} });
   if (contributionView.current.key !== contributionViewKey)
     contributionView.current = { key: contributionViewKey, token: {} };
-  // 列表与详情是互斥分支;列表节点会卸载,返回时需显式恢复进入前的滚动位置。
   const pluginCatalogVisible = marketDetail === null && selectedId === null && !searchParams.has('myPlugins') && !searchParams.has('share');
   const {
     listRef: pluginCatalogListRef,
@@ -675,9 +645,6 @@ function LocalPluginCatalogSource({
   const [marketBusy, setMarketBusy] = useState<{ pluginId: string; intent: 'detail' | 'install' } | null>(null);
   const marketBusyId = marketBusy?.pluginId ?? null;
   const marketInstallBusyId = marketBusy?.intent === 'install' ? marketBusy.pluginId : null;
-  // 市场操作的同步互斥锁。React state 在提交前有窗口期,快速连点会让多个回调
-  // 都读到 null;ref 先到先得,state 只驱动按钮禁用等 UI 展示。每次占锁都返回
-  // 唯一 lease,避免账号/模式切换后的旧异步流程误释放新流程持有的同 pluginId 锁。
   const marketBusyLockRef = useRef<{ pluginId: string } | null>(null);
   const acquireMarketBusy = useCallback((pluginId: string, intent: 'detail' | 'install' = 'install') => {
     if (marketBusyLockRef.current !== null) return null;
@@ -715,10 +682,7 @@ function LocalPluginCatalogSource({
       if (!current()) return;
       setMarketSnapshot(snapshot);
       lastMarketRefreshAtRef.current = Date.now();
-      // The icon renewal caller already refreshes catalog pages with fresh URLs.
       if (!renewIcons && current()) await memory.browser.current.refresh?.();
-      // Publish successful sources before reporting an official outage to the
-      // existing icon-renewal retry hook. Failed sources retain their old data.
       if (preserveOnError && snapshot.unavailableReason !== null) {
         throw new Error(snapshot.unavailableReason);
       }
@@ -734,23 +698,16 @@ function LocalPluginCatalogSource({
               unavailableCustomSourceNames: [],
             },
       );
-      // Background icon renewal keeps the current snapshot visible, but must still report
-      // failure to the renewal hook so it can schedule a bounded retry.
       if (preserveOnError) throw error;
     }
   }, []);
-  // 失败原因已经用提示告诉过用户;离开插件页后不再留着失败标记。
   useEffect(() => clearFailedPluginInstallProgress, []);
   useEffect(() => {
     setMarketDetail(null);
     marketBusyLockRef.current = null;
     setMarketBusy(null);
-    // The page stays mounted across account and mode switches: rings started by the previous
-    // owner go now. A running batch of the current owner is untouched.
     dropStalePluginInstallProgress();
     marketDetailRequestRef.current += 1;
-    // The retained bucket may have missed installation changes off-route.
-    // Show it immediately, but revalidate once through the existing reader.
     void refreshMarket();
   }, [clearPluginCatalogScrollRestore, refreshMarket, mode, dataOwnerId, dataOwnerGeneration]);
   const refreshMarketOnForeground = useCallback(async () => {
@@ -769,8 +726,6 @@ function LocalPluginCatalogSource({
     ) {
       return;
     }
-    // 已装集合或版本变化(装/卸/后台更新)时刷新市场;排序是反应式的。
-    // 安装广播早于市场账本提交；等待事务收尾，由成功刷新消费，失败/取消后补刷。
     void refreshMarket(true).catch(() => undefined);
   }, [installedGhostMarketKey, marketBusyId, refreshMarket]);
   const activeSessionWorkingDir = useSyncExternalStore(
@@ -830,7 +785,6 @@ function LocalPluginCatalogSource({
             scopeKeyRef.current = policy.workdirKey;
             setProjectDisabled(new Set(policy.disabled));
           } catch {
-            // Keep the current project snapshot if another window races the read.
           }
         }
       }),
@@ -866,8 +820,6 @@ function LocalPluginCatalogSource({
         }
       });
   }, [dataOwnerId, installedGhostLocationsKey, mode]);
-  // /plugins?ghost=<id> 深链:直接打开该插件详情(配置就绪弹窗等入口复用;
-  // 读后即清参数,避免从详情返回列表后又被同一参数拉回详情)。
   useEffect(() => {
     const target = searchParams.get('ghost');
     if (!target) return;
@@ -876,9 +828,6 @@ function LocalPluginCatalogSource({
     next.delete('ghost');
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
-  // /plugins?panel=<id> 深链:打开该插件的页签面板(装入流程「立即开启并
-  // 打开面板」从其它视图跳转进来)。合法性由 openPanelGhost 统一裁决:
-  // 非 tab 形态或未启用的目标会被下方失效 effect 自动清掉。
   useEffect(() => {
     const target = searchParams.get('panel');
     if (!target) return;
@@ -888,7 +837,6 @@ function LocalPluginCatalogSource({
     next.delete('panel');
     setSearchParams(next, { replace: true });
   }, [location.state, searchParams, setSearchParams]);
-  // 引用稳定:批次对账 effect 以它为依赖,裸 `?? []` 每次渲染都是新数组会空转。
   const marketItems = useMemo(() => marketSnapshot?.items ?? [], [marketSnapshot]);
   const publicPublishersByPluginId = useMemo(() => {
     const publishers = new Map<string, PluginMarketItem['publisherKind']>();
@@ -920,8 +868,6 @@ function LocalPluginCatalogSource({
   const allInstalledItems = useMemo<PresentedGhostPluginItem[]>(
     () =>
       ghosts
-        // cindy-mivo was renamed to xd-mivo. Older user data can still
-        // contain both ids; keep the canonical entry from rendering twice.
         .filter(
           (ghost) =>
             ghost.manifest.id !== 'cindy-mivo' ||
@@ -940,15 +886,12 @@ function LocalPluginCatalogSource({
             origin: marketItem ? pluginPresentationOrigin(marketItem) : listItem.origin,
             publisherKind: recordedPublisher ?? listItem.publisherKind,
             marketItem,
-            // 服务端的空署名代表匿名；公域来源缺少可信投影时也不回退包内作者。
             author: presentation
               ? presentation.author
               : ghost.publishingSource?.kind === 'public-market' ||
                   (marketItem?.sourceType === 'server' && marketItem.scope === 'public')
                 ? null
                 : ghost.manifest.author ?? null,
-            // 同版本展示刷新由 main 标成 installed;legacy-unresolved 仍保留
-            // update-available,以便用户用市场包替换未验证的本地字节。
             marketUpdate,
             githubUpdate: marketUpdate
               ? null
@@ -993,8 +936,6 @@ function LocalPluginCatalogSource({
     plugins: teamPublishableInstalledItems,
     onStart: startTeamPublish,
   } : undefined, [showEnterprise, user?.orgName, user?.orgSlug, teamPublishableInstalledItems, startTeamPublish]);
-  // The detail's 「发布插件」 marks team plugins under review or with a version already submitted, like
-  // the 「发布插件」 page: one read per opening, kept through the dialog's exit animation.
   const detailTeamPlugins = useTeamPlugins(Boolean(teamPublishing) && publicationDialog?.owner === contributionOwner,
     contributionOwner, publicationDialog?.id ?? 0);
   const searchedInstalledItems = useMemo(
@@ -1008,12 +949,6 @@ function LocalPluginCatalogSource({
         ? 'all'
         : originFilter;
 
-  // ── 已安装区排序:未读通知(新→旧) → 最近使用 → 基础序,实时计算 ──
-  // 反应式而非冻结快照:排序信号变化即重排。安全边界——`markUsed` 只在对话里
-  // 触发(ChatInput),插件页自身不打点,所以「最近使用」的变化只发生在离开本页
-  // 之后,回到页面即已重排,不会在用户眼皮下洗牌;后台到达的未读通知冒头则正是
-  // 目的所在。切账号/模式时 recentGhostIds 与未读表都会随 owner 快照整体作废。
-  // marketUpdate 刻意不作排序键——更新已有统一横幅兜底,可被折叠。
   const unreadEntries = useGhostUnreadEntries();
   const unreadAtById = useMemo(
     () => new Map(unreadEntries.map((entry) => [entry.ghostId, entry.at])),
@@ -1045,7 +980,6 @@ function LocalPluginCatalogSource({
     return () => observer.disconnect();
   }, [catalogTab, query, pluginCatalogVisible, installedLimit, displayInstalledItems.length, pluginCatalogListRef]);
 
-  // ── 更新横幅与批量更新：作为自动更新失败／忙碌跳过后的手动重试入口 ──
   const updatableInstalledItems = useMemo(
     () => installedItems.filter((item) => item.marketUpdate !== null || item.githubUpdate !== null),
     [installedItems],
@@ -1063,25 +997,17 @@ function LocalPluginCatalogSource({
     try {
       window.localStorage.setItem(ignoredRoundKey, currentRoundKey);
     } catch {
-      // localStorage 不可用时仅本次会话内生效。
     }
     setIgnoredRound(currentRoundKey);
   }, [currentRoundKey, ignoredRoundKey]);
 
-  // 批次状态住在模块级控制器里(生命周期长于本页:关弹窗离开 /plugins
-  // 后批次继续跑),页面只订阅快照。真实包校验与落位由统一安装事务负责。
   const updateBatch = useSyncExternalStore(subscribeUpdateAllBatch, getUpdateAllBatchState);
   const updateRows = updateBatch.rows;
   const batchRunning = updateBatch.running;
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
-  // 与外部事实对账:已装清单或市场快照变化(单项更新/文件更新/卸载)收束
-  // 对应批量行——完成判据取市场快照的 installState(目标 release 是否落账),
-  // 不用版本号;账号或模式切换作废整批,旧账号的批次绝不落到新账号数据上。
   useEffect(() => {
     reconcileUpdateAllBatch(marketItems);
   }, [ghosts, marketItems, mode, dataOwnerId]);
-  // 有未完结批次时横幅必须在场:它是重开批量进度弹窗的唯一入口,
-  // 「忽略本轮」不得顺带藏掉正在执行的批次。
   const hasUnfinishedBatch = updateRows !== null && !isBatchFinished(updateRows);
   const bannerVisible =
     hasUnfinishedBatch ||
@@ -1130,8 +1056,6 @@ function LocalPluginCatalogSource({
     }, mode, () => current, fields).catch(() => undefined);
     void (async () => {
       let result = await load(cached && cached.releaseId !== notesReleaseId ? 'background' : 'open');
-      // A refreshed snapshot can join the previous release's in-flight read.
-      // If that read cannot satisfy the new snapshot, make one fresh request.
       if (current && historyPluginId && !requested && result?.releaseId !== notesReleaseId) {
         result = await load('background');
       }
@@ -1143,7 +1067,6 @@ function LocalPluginCatalogSource({
     ? readMainViewSidebarVisible(dataOwnerId, selectedDetail.id)
     : true;
 
-  // ── 面板收束:页面独占的插件面板宿主;停用/卸载/换形态自动失效 ──
   const openPanelGhost = useMemo(() => {
     if (!openPanelId) return null;
     const ghost = findInstalledGhostByInstanceId(ghosts, openPanelId) ?? null;
@@ -1155,19 +1078,6 @@ function LocalPluginCatalogSource({
   useEffect(() => {
     if (openPanelId && !openPanelGhost) setOpenPanelId(null);
   }, [openPanelGhost, openPanelId]);
-  // 「打开面板 = 已读」不在这里清:三个 setOpenPanelId 调用点(卡片主动作 /
-  // 详情页「使用」/ ?panel= 深链)只是"想开",而面板还有停靠态与独立窗口两种
-  // 宿主。清零统一收在面板体 GhostChipPanelBody 挂载处——那才是"内容确实在
-  // 用户眼前"的唯一判据,三个宿主自然对称。
-  /**
-   * 账号 / 本地云模式切换必须关掉在开的面板。
-   *
-   * 光靠上面那条「解析不到就关」不够:两个账号装了**同 id、同版本、同入口**的
-   * 插件时,openPanelGhost 在新身份下照样解析得到,面板宿主不会重挂载,于是
-   * 账号 A 的 webview DOM、内存态与交互(表单、登录态、已加载数据)原样留在
-   * 账号 B 面前。这里按 owner 键显式清空;首帧不清,免得把 ?panel= 深链刚设上的
-   * 目标一并抹掉(那条 effect 排在本条之前)。
-   */
   const panelOwnerKeyRef = useRef(panelOwnerKey);
   useEffect(() => {
     const previous = panelOwnerKeyRef.current;
@@ -1176,11 +1086,9 @@ function LocalPluginCatalogSource({
     setOpenPanelId((current) => nextOpenPanelIdForOwner(previous, panelOwnerKey, current));
   }, [panelOwnerKey]);
 
-  // 停靠形态的面板现在以右侧栏全局页签承载:状态只分「在右侧栏中」与「已从右侧栏关闭」。
   const globalTabs = useGlobalTabs();
   const panelStatus = useMemo(() => {
     if (!selectedDetail || selectedDetail.panelMinWidth === null) return null;
-    // 页签形态(面板收束):由插件页承载,没有停靠状态可言。
     if (selectedDetail.tabPanel) return t('settings.ghosts.detail.panelPageHosted');
     const inSidebar = globalTabs.some(
       (tab) => (tab.state as { instanceId?: string } | null)?.instanceId === selectedDetail.id,
@@ -1217,7 +1125,6 @@ function LocalPluginCatalogSource({
     [continueRecommendation, t],
   );
 
-  /** Main 在同一次 install IPC 事务内校验真实包与市场声明的能力上限。 */
   const installMarketPackage = useCallback(
     async (input: {
       pluginId: string;
@@ -1234,7 +1141,6 @@ function LocalPluginCatalogSource({
     [],
   );
 
-  // 目录详情用于发现与能力展示；点击更新后由 Main 下载并校验真实包后直接落位。
   const handleMarketUpdate = useCallback(
     async (instanceId: string) => {
       const installedGhost = findInstalledGhostByInstanceId(ghosts, instanceId) ?? null;
@@ -1252,10 +1158,8 @@ function LocalPluginCatalogSource({
         await refreshMarket();
         return;
       }
-      // 列表每张卡都有直达入口,同步互斥防止并发更新互相覆盖忙碌状态。
       const marketBusyLease = acquireMarketBusy(marketItem.pluginId);
       if (!marketBusyLease) return;
-      // 点下去立刻显示「正在准备」,后续步骤由 Main 的进度推送填入。
       beginPluginInstallProgress(marketItem.pluginId);
       try {
         const next = await window.electronAPI.pluginMarket.detail(marketItem.pluginId);
@@ -1289,11 +1193,9 @@ function LocalPluginCatalogSource({
                 version: ghost.manifest.version,
               }),
         );
-        // 列表/详情共用此路径:成功后不切页面,方便连续点其它插件的更新。
         await refreshMarket();
       } catch (error) {
         if (isMarketBusyLeaseActive(marketBusyLease)) {
-          // 用户在确认框里取消不是失败,不留失败标记。
           if (extractIpcError(error)?.code !== 'MUTATION_CANCELLED') {
             failPluginInstallProgress(marketItem.pluginId, t(pluginMarketErrorKey(error)));
           }
@@ -1326,11 +1228,6 @@ function LocalPluginCatalogSource({
     await pickAndUpdateGhost(selectedDetail.id, { t });
   }, [handleMarketUpdate, selectedDetail, selectedMarketUpdate, t]);
 
-  /**
-   * 安装验证记录缺失或损坏时，用户主动选择重新落位同一来源的真实包。
-   * 市场包重装当前 release；本地包重新选择 `.cindy`。两条路都只恢复
-   * 完整安装记录，不新增能力确认。
-   */
   const handleRecoverInstall = useCallback(
     async (instanceId: string) => {
       const installedGhost = findInstalledGhostByInstanceId(ghosts, instanceId) ?? null;
@@ -1352,7 +1249,6 @@ function LocalPluginCatalogSource({
     await pickAndUpdateGhost(selectedDetail.id, { t });
   }, [selectedDetail, t]);
 
-  // 控制器在挂载期借用本页的市场刷新。
   useEffect(
     () =>
       setUpdateAllBatchHooks({
@@ -1362,13 +1258,10 @@ function LocalPluginCatalogSource({
   );
   const handleUpdateAll = useCallback(() => {
     const current = getUpdateAllBatchState();
-    // 运行中或还有未完成项的批次:重开弹窗查看进度,不重建批次。
     if (current.running || (current.rows !== null && !isBatchFinished(current.rows))) {
       setUpdateDialogOpen(true);
       return;
     }
-    // 单项更新持有 market lease 期间不许开新批次:此刻的市场快照还把那个
-    // 插件标成 update-available,批次会把它一并收进去重复装一遍。
     if (marketBusyLockRef.current !== null) return;
     startUpdateAllBatch(
       updatableInstalledItems.flatMap((item) => (item.marketUpdate ? [item.marketUpdate] : [])),
@@ -1377,8 +1270,6 @@ function LocalPluginCatalogSource({
     setUpdateDialogOpen(true);
   }, [githubBannerUpdates, updatableInstalledItems]);
 
-  // GitHub Release 单项更新：借用市场操作的同一把互斥锁（键为 github:<实例>），
-  // 与市场单项更新、批量更新互斥；下载与校验仍在 Main 内按最新检查完成。
   const handleGithubUpdate = useCallback(
     async (update: GithubReleaseUpdate) => {
       if (getUpdateAllBatchState().running) return;
@@ -1425,7 +1316,6 @@ function LocalPluginCatalogSource({
     await importCindyFile(picked.filePath, {
       t,
       openThemes: () => navigate('/settings?tab=appearance'),
-      // 已在插件页:tab 型插件安装后原地打开面板。
       openPluginPanel: (instanceId) => {
         setSelectedId(null);
         setPanelActivation(capturePluginViewIntent(instanceId, 'panel', 'automatic'));
@@ -1460,8 +1350,6 @@ function LocalPluginCatalogSource({
 
   const handleCreateWithCindy = useCallback(async () => {
     const agentKind = dbToMakerAgentKind(normalizeDbAgentKind(getWorkspaceDraft().vendor));
-    // Creation starts locally without a project. Use Main-attested identity: a
-    // same-named user Skill must never own this entry, including Claude aliases.
     const commands = await loadAllCommands(agentKind, null);
     const creator = commands.find((command) => (
       command.kind === 'agent-skill'
@@ -1485,8 +1373,6 @@ function LocalPluginCatalogSource({
     navigate('/cc-agent/new');
   }, [navigate, t]);
 
-  // 打开插件详情并滚到「配置」区(就绪弹窗的「去配置」动作)。详情视图
-  // 可能尚未挂载,滚动排到渲染之后的下一帧;减弱动效时改即时定位。
   const openGhostConfiguration = useCallback((id: string) => {
     clearPluginReviewLocation(location, navigate);
     marketDetailRequestRef.current += 1;
@@ -1511,9 +1397,6 @@ function LocalPluginCatalogSource({
       const view = contributionView.current.token;
       const stillHere = () => contributionMounted.current && contributionOwnerRef.current === owner &&
         contributionView.current.token === view;
-      // 使用前置门:点击时现查配置就绪度(main 侧确定性判定),未就绪先
-      // 弹窗引导去配置。查询失败不拦——运行期 networkSlot 仍会兜底报错,
-      // 这里拦不住只是少了一次前置提醒,不能因此把能用的插件挡在门外。
       let setupStatus: GhostSetupStatus | null = null;
       try {
         setupStatus = await window.electronAPI.ghosts.setupStatus(id);
@@ -1527,7 +1410,6 @@ function LocalPluginCatalogSource({
           description: formatSetupGateDescription(setupStatus, t),
           confirmText: t('settings.ghosts.setupGate.configure'),
           cancelText: t('settings.ghosts.setupGate.cancel'),
-          // 主操作「去配置」非破坏性,默认焦点落主按钮(弹窗契约的适用场景)。
           autoFocusConfirm: true,
         });
         if (goConfigure && stillHere()) openGhostConfiguration(id);
@@ -1548,7 +1430,6 @@ function LocalPluginCatalogSource({
     [confirm, ghosts, navigate, openGhostConfiguration, t],
   );
 
-  /** 卡片胶囊/详情主动作分发:面板型开页面内面板,指令/Host 能力起对话。 */
   const handlePrimaryAction = useCallback(
     (item: Pick<GhostPluginListItem, 'id' | 'name' | 'tabPanel' | 'canUse'>) => {
       const action = ghostPrimaryAction(item);
@@ -1588,8 +1469,6 @@ function LocalPluginCatalogSource({
     }
   }, [handlePrimaryAction, selectedDetail, selectedGhost]);
 
-  // 导出当前插件的 .cindy 包:main 侧打包安装目录 → 系统保存对话框落盘。
-  // 取消选择静默返回;成功/失败都如实 toast。
   const handleExport = useCallback(async () => {
     if (!selectedDetail) return;
     try {
@@ -1608,15 +1487,48 @@ function LocalPluginCatalogSource({
     }
   };
 
+  const marketCatalogEntry = query.trim() ? 'market_search' : 'market_list';
+  const entryMarker = location.state?.pluginInstallEntry;
+  const navigationEntry = entryMarker?.dataOwnerId === dataOwnerId &&
+    entryMarker?.dataOwnerGeneration === dataOwnerGeneration &&
+    isPluginMarketInstallEntry(entryMarker?.source) ? entryMarker : undefined;
+  const navigationEntryFor = useCallback((item: PluginMarketItem): PluginMarketInstallEntry | undefined => {
+    if (navigationEntry && (navigationEntry.pluginId === item.pluginId ||
+        (!navigationEntry.pluginId && navigationEntry.ghostId === item.ghostId &&
+          (navigationEntry.namespace === undefined || navigationEntry.namespace === (item.namespace ?? null)))))
+      return navigationEntry.source;
+  }, [navigationEntry]);
+  const consumeNavigationEntry = useCallback((item: PluginMarketItem) => {
+    if (!navigationEntryFor(item)) return;
+    const state = { ...location.state };
+    delete state.pluginInstallEntry;
+    void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state });
+  }, [location, navigate, navigationEntryFor]);
+  const guidedEntry = useCallback((item: PluginMarketItem): PluginMarketInstallEntry | undefined => {
+    const source = navigationEntryFor(item);
+    if (source) return source;
+    if (!recommendation || !pendingSuggestionIsForGhost(recommendation,
+      pluginStoragePart({ ghostId: item.ghostId, namespace: item.namespace ?? null }))) return undefined;
+    return recommendation.skillName ? 'composer_skill_setup' : 'composer_plugin_suggestion';
+  }, [navigationEntryFor, recommendation]);
+  const visibleMarketEntry = (pluginId: string): PluginMarketInstallEntry => {
+    const entry = marketDetailEntry.current;
+    return entry?.owner === catalogOwnerKey && entry.pluginId === pluginId ? entry.source : 'market_detail';
+  };
   const handleSelectMarket = useCallback(
-    async (item: PluginMarketItem | string, preferInstalled = false, navigation: 'catalog' | 'detail' | 'back' = 'catalog') => {
+    async (
+      item: PluginMarketItem | string, source: PluginMarketInstallEntry,
+      preferInstalled = false, navigation: 'catalog' | 'detail' | 'back' = 'catalog',
+    ) => {
       if (navigation !== 'back' && marketBusyLockRef.current) return;
       const pluginId = typeof item === 'string' ? item : item.pluginId;
       if (navigation === 'catalog') {
         relatedMarketTrail.current.items.length = 0;
         capturePluginCatalogScroll(pluginId);
+        if (typeof item !== 'string') consumeNavigationEntry(item);
       }
       const requestId = ++marketDetailRequestRef.current;
+      marketDetailEntry.current = { owner: catalogOwnerKey, pluginId, source };
       const owner = contributionOwnerRef.current;
       const current = () => contributionMounted.current && requestId === marketDetailRequestRef.current && contributionOwnerRef.current === owner && activeDetailCacheRef.current === detailCache;
       let cached = detailCache.peek(pluginId);
@@ -1627,8 +1539,6 @@ function LocalPluginCatalogSource({
       }
       setMarketDetailError(null);
       setMarketDetailRefreshing(!detailCache.isFresh(pluginId));
-      // A list item has no authority to provide permissions or enable installation.
-      // Drop any extra fields supplied by a catalog fixture/older host.
       const summary = marketItemSummary((preview ?? {}) as Partial<PluginMarketDetail>);
       if (cached) setMarketDetail(cached);
       else if (preview) setMarketDetail(summary as PluginMarketItem);
@@ -1650,8 +1560,6 @@ function LocalPluginCatalogSource({
       } catch (error) {
         if (current()) {
           if (extractIpcError(error)?.code === 'NOT_FOUND') removeUnavailableRelatedPlugin(relatedCache, pluginId);
-          // A transient background failure must not hide usable content. A Main
-          // refusal revokes the cached permissions and install action immediately.
           if (cached && !marketDetailAccessRejected(error)) {
             setMarketDetailError(t(pluginMarketErrorKey(error)));
             return;
@@ -1666,29 +1574,29 @@ function LocalPluginCatalogSource({
         if (current()) setMarketDetailRefreshing(false);
       }
     },
-    [capturePluginCatalogScroll, detailCache, ghosts, marketItems, relatedCache, t],
+    [capturePluginCatalogScroll, catalogOwnerKey, consumeNavigationEntry, detailCache, ghosts, marketItems, relatedCache, t],
   );
   const handleMarketBack = useCallback(() => {
     const previous = relatedMarketTrail.current.items.pop();
     if (previous) {
       if ('installedId' in previous) {
         marketDetailRequestRef.current += 1;
+        marketDetailEntry.current = undefined;
         setMarketDetail(null);
         setSelectedId(previous.installedId);
       } else {
-        void handleSelectMarket(previous, false, 'back');
+        void handleSelectMarket(previous.item, previous.source, false, 'back');
       }
       return;
     }
     cancelPendingPluginSuggestion(recommendationNonce ?? undefined);
     requestPluginCatalogScrollRestore();
     marketDetailRequestRef.current += 1;
+    marketDetailEntry.current = undefined;
     setMarketDetail(null);
   }, [handleSelectMarket, recommendationNonce, requestPluginCatalogScrollRestore]);
 
   const refreshVisibleMarketDetail = useCallback(async (pluginId: string, background = false) => {
-    // A background icon renewal may observe navigation, but must never invalidate a
-    // user-initiated detail request by advancing its request generation.
     const requestId = marketDetailRequestRef.current;
     const owner = contributionOwnerRef.current;
     const current = () => contributionMounted.current && requestId === marketDetailRequestRef.current && contributionOwnerRef.current === owner && activeDetailCacheRef.current === detailCache;
@@ -1701,7 +1609,6 @@ function LocalPluginCatalogSource({
       setMarketDetailError(null);
       setMarketDetail((current) => (current?.pluginId === pluginId ? detail : current));
     } catch (error) {
-      // A background URL renewal must not close an otherwise usable detail page.
       if (current()) {
         if (extractIpcError(error)?.code === 'NOT_FOUND') removeUnavailableRelatedPlugin(relatedCache, pluginId);
         if (marketDetailAccessRejected(error)) {
@@ -1723,8 +1630,9 @@ function LocalPluginCatalogSource({
     const next = new URLSearchParams(searchParams);
     next.delete('market');
     setSearchParams(next, { replace: true });
-    void handleSelectMarket(pluginId, true);
-  }, [handleSelectMarket, marketBusyId, searchParams, setSearchParams]);
+    const source = navigationEntry?.pluginId === pluginId ? navigationEntry.source : 'market_detail';
+    void handleSelectMarket(pluginId, source, true);
+  }, [handleSelectMarket, marketBusyId, navigationEntry, searchParams, setSearchParams]);
   usePluginMarketLocaleRefresh(
     marketLocale,
     async () => {
@@ -1732,8 +1640,6 @@ function LocalPluginCatalogSource({
       await window.electronAPI.setApplicationMenuLocale(marketLocale);
       if (catalogMemoryRef.current !== memory) return;
       if (!memory.localeReady) {
-        // A cold page may have started its snapshot before Main acknowledged the
-        // UI language. Finish that read, then refresh once in the correct bucket.
         await memory.snapshotFlight?.catch(() => undefined);
         if (catalogMemoryRef.current !== memory) return;
         memory.snapshotAt = 0;
@@ -1782,19 +1688,14 @@ function LocalPluginCatalogSource({
   };
 
   const runMarketInstallFlow = useCallback(
-    async (marketDetailArg: PluginMarketDetail) => {
+    async (marketDetailArg: PluginMarketDetail, installSource: PluginMarketInstallEntry) => {
       const pendingNonce = getPendingPluginSuggestion()?.nonce;
       const marketDetail = marketDetailArg;
-      // 确认框等待期间也持有 lease。账号/模式切换会清除当前 lease,
-      // 旧确认回调恢复后必须先验权,不能在新会话里继续安装。
       const marketBusyLease = acquireMarketBusy(marketDetail.pluginId);
       if (!marketBusyLease) return;
-      // 市场更新与用户显式选择的同 id 替换都走原位更新，
-      // 保留生效状态和按 ghostId 存储的用户数据。
       const isUpdate =
         marketDetail.installState === 'update-available' ||
         marketDetail.installState === 'conflict';
-      // 详情页与市场卡片原位显示圆环;后续步骤由 Main 的进度推送填入。
       beginPluginInstallProgress(marketDetail.pluginId, isUpdate ? 'update' : 'install');
       try {
         let installedGhost =
@@ -1806,7 +1707,6 @@ function LocalPluginCatalogSource({
                 .listSync()
                 .ghosts.find((ghost) => marketItemMatchesInstalledGhost(marketDetail, ghost)) ?? null;
           } catch {
-            // bridge 不可用或状态切换时保持 null；下面按状态变化安全终止。
           }
         }
         if (isUpdate && !installedGhost) {
@@ -1824,8 +1724,8 @@ function LocalPluginCatalogSource({
           ...(isUpdate && installedGhost
             ? { expectedInstalledApproval: ghostInstallApprovalToken(installedGhost.approval) }
             : {}),
-          // 来源隔离(#2043):仅用户显式选择的冲突替换允许切换来源;更新与原位安装不切换。
           allowSourceReplacement: marketDetail.installState === 'conflict',
+          installSource,
         };
         const installResult = await installMarketPackage({
           pluginId: marketDetail.pluginId,
@@ -1845,8 +1745,6 @@ function LocalPluginCatalogSource({
           return;
         }
         if (await continueRecommendation(pendingNonce, installedGhostStoragePart(ghost))) return;
-        // 市场首装装完即开(2026-07-26 定案),toast 用"已安装";更新路径如实
-        // 用"已更新"(生效状态未被改变),并留在当前页方便连续更新多个插件。
         toast.success(
           isUpdate
             ? t('settings.ghosts.toast.updated', {
@@ -1858,15 +1756,10 @@ function LocalPluginCatalogSource({
               }),
         );
         if (shouldOpenInstalledDetailAfterMarketSuccess(isUpdate)) {
-          // The IPC receipt can precede namespace/source hydration. Use the same
-          // Host instance projection as the selected detail, keeping the exact
-          // namespace/version match rather than inventing missing identity.
           const installedGhost = findInstalledGhostByInstanceId(readInstalledGhostsSnapshot(), installedGhostStoragePart(ghost)) ?? ghost;
           if (marketItemMatchesInstalledGhost(marketDetail, installedGhost) && marketDetail.version === installedGhost.manifest.version) {
             const summary = marketItemSummary(marketDetail);
             const installed: PluginMarketItem = { ...summary, installState: 'installed', enabled: ghost.enabled };
-            // Display-only receipt projection, before selecting configuration.
-            // The normal snapshot refresh replaces it through the existing flow.
             setMarketSnapshot(current => ({ ...(current ?? { unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] }),
               items: [...(current?.items.filter(item => item.pluginId !== installed.pluginId) ?? []), installed] }));
           }
@@ -1880,7 +1773,6 @@ function LocalPluginCatalogSource({
         await refreshMarket();
       } catch (error) {
         if (isMarketBusyLeaseActive(marketBusyLease)) {
-          // 用户在确认框里取消不是失败,不留失败标记。
           if (extractIpcError(error)?.code !== 'MUTATION_CANCELLED') {
             failPluginInstallProgress(marketDetail.pluginId, t(pluginMarketErrorKey(error)));
           }
@@ -1907,18 +1799,19 @@ function LocalPluginCatalogSource({
   );
   const handleInstallFromMarket = useCallback(async () => {
     if (!marketDetail || !('manifest' in marketDetail) || marketDetailError || marketDetailRefreshing) return;
+    const entry = marketDetailEntry.current;
+    const source = entry?.owner === catalogOwnerKey && entry.pluginId === marketDetail.pluginId
+      ? entry.source : 'market_detail';
     const requestId = marketDetailRequestRef.current;
     const owner = contributionOwnerRef.current;
     const view = contributionView.current.token;
     const current = () => contributionMounted.current && contributionView.current.token === view && requestId === marketDetailRequestRef.current && contributionOwnerRef.current === owner && activeDetailCacheRef.current === detailCache;
     setMarketDetailRefreshing(true);
     try {
-      // load joins an existing foreground read before consulting its fresh cache.
-      // Installation must consume that result, never this render's old manifest.
       const detail = await detailCache.load(marketDetail.pluginId, () => window.electronAPI.pluginMarket.detail(marketDetail.pluginId));
       if (!current()) return;
       setMarketDetail(detail);
-      await runMarketInstallFlow(detail);
+      await runMarketInstallFlow(detail, source === 'market_detail' ? guidedEntry(detail) ?? source : source);
     } catch (error) {
       if (current()) {
         if (marketDetailAccessRejected(error)) {
@@ -1930,13 +1823,13 @@ function LocalPluginCatalogSource({
     } finally {
       if (current()) setMarketDetailRefreshing(false);
     }
-  }, [detailCache, marketDetail, marketDetailError, marketDetailRefreshing, runMarketInstallFlow, t]);
-  /** 推荐卡片上的直接「安装」:先取详情,再走与详情页相同的确认+安装流。 */
+  }, [catalogOwnerKey, detailCache, guidedEntry, marketDetail, marketDetailError, marketDetailRefreshing, runMarketInstallFlow, t]);
   const handleInstallMarketItem = useCallback(
-    async (pluginId: string) => {
+    async (item: PluginMarketItem | string, installSource: PluginMarketInstallEntry) => {
+      const pluginId = typeof item === 'string' ? item : item.pluginId;
       const marketBusyLease = acquireMarketBusy(pluginId);
       if (!marketBusyLease) return;
-      // 点下去立刻显示「正在准备」;取到详情后安装流程按首装或替换重新起步。
+      if (typeof item !== 'string') consumeNavigationEntry(item);
       beginPluginInstallProgress(pluginId, 'install');
       let detail: PluginMarketDetail;
       try {
@@ -1957,20 +1850,18 @@ function LocalPluginCatalogSource({
       }
       releaseMarketBusy(marketBusyLease);
       try {
-        await runMarketInstallFlow(detail);
+        await runMarketInstallFlow(detail, installSource);
       } finally {
-        // 安装流程未能开始(例如另一项操作抢先)时,不留下停在「准备」的圆环。
         endPluginInstallProgress(pluginId);
       }
     },
-    [acquireMarketBusy, isMarketBusyLeaseActive, releaseMarketBusy, runMarketInstallFlow, t],
+    [acquireMarketBusy, consumeNavigationEntry, isMarketBusyLeaseActive, releaseMarketBusy, runMarketInstallFlow, t],
   );
 
   useEffect(() => {
     const id = searchParams.get('retired');
     if (!id) return;
     if (ghosts.some((ghost) => ghost.manifest.id === id && ghost.retirement)) {
-      // The detached sidebar can navigate here while market details are still open/loading.
       marketDetailRequestRef.current += 1;
       setMarketDetail(null);
       setSelectedId(id);
@@ -1981,7 +1872,6 @@ function LocalPluginCatalogSource({
   }, [ghosts, searchParams, setSearchParams]);
 
   useEffect(() => {
-    // Market details render first; selecting a hidden notice does not make it read.
     if (marketDetail || !selectedGhost?.retirement?.unread) return;
     void window.electronAPI.ghosts
       .acknowledgeRetirement(installedGhostStoragePart(selectedGhost))
@@ -2022,7 +1912,7 @@ function LocalPluginCatalogSource({
       }
       return;
     }
-    await handleInstallMarketItem(target.marketId);
+    await handleInstallMarketItem(target.marketId, 'retired_feature_replacement');
   };
 
   const showMyPlugins = searchParams.has('myPlugins');
@@ -2088,8 +1978,6 @@ function LocalPluginCatalogSource({
       if (contributionOwnerRef.current !== owner) return false;
       let result = await window.electronAPI.pluginContributions.submit(prepared.preparedId);
       preparedId = undefined;
-      // Keep upload bookkeeping inside this submit action. Only a confirmed
-      // server submission belongs in My Plugins; HTTP 202 is still submitting.
       while (result.stage !== 'complete') {
         if (!contributionMounted.current || contributionOwnerRef.current !== owner) return false;
         await new Promise(resolve => window.setTimeout(resolve, 1000));
@@ -2126,7 +2014,6 @@ function LocalPluginCatalogSource({
     if (!target) return;
     const matches = ghosts.filter((ghost) => matchesContributionIntent(target, ghost));
     if (matches.length === 1) {
-      // Login returns to the exact local detail so the actual package summary is read first.
       next.delete('myPlugins'); next.delete('contribution'); next.delete('contributionChild');
       setSelectedId(installedGhostStoragePart(matches[0]));
       setMarketDetail(null);
@@ -2159,11 +2046,7 @@ function LocalPluginCatalogSource({
     />
   ) : null;
 
-  // 面板收束:aside 只挂在插件页语境里(列表/详情/市场详情共用),
-  // 路由离开本页组件整体卸载 → webview 一并回收,绝不残留到别的界面。
   const panelAside = openPanelGhost ? (
-    // key 纳入 owner 代际:双保险。即便将来某条路径漏了上面的清空,换身份也会
-    // 强制卸载重建宿主(webview 连同它的 DOM/内存态一起丢),不会跨账号复用。
     <GhostPagePanelHost
       key={`${panelOwnerKey}:${installedGhostStoragePart(openPanelGhost)}`}
       ghost={openPanelGhost}
@@ -2215,9 +2098,6 @@ function LocalPluginCatalogSource({
 
 
   if (marketDetail) {
-    // Only an authoritative server detail and the matching approved local
-    // package can supply controls. Unmatched or conflicting installs keep the
-    // original market actions; remote catalogs never call these local handlers.
     const boundGhost = !marketDetailError && marketDetail.sourceType === 'server' && 'manifest' in marketDetail &&
       (marketDetail.installState === 'installed' || marketDetail.installState === 'update-available')
       ? ghosts.find(ghost => marketItemMatchesInstalledGhost(marketDetail, ghost)) : undefined;
@@ -2246,7 +2126,7 @@ function LocalPluginCatalogSource({
         installedControls,
         error: marketDetailError,
         refreshing: marketDetailRefreshing,
-        onRetry: () => void handleSelectMarket(marketDetail, false, 'detail'),
+        onRetry: () => void handleSelectMarket(marketDetail, visibleMarketEntry(marketDetail.pluginId), false, 'detail'),
         onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
         busy: marketBusyId === marketDetail.pluginId,
         showInstallProgress: true,
@@ -2255,8 +2135,8 @@ function LocalPluginCatalogSource({
         relatedCatalog,
         onOpenRelated: item => {
           if (marketBusyLockRef.current) return;
-          relatedMarketTrail.current.items.push(marketItemSummary(marketDetail));
-          void handleSelectMarket(item, false, 'detail');
+          relatedMarketTrail.current.items.push({ item: marketItemSummary(marketDetail), source: visibleMarketEntry(marketDetail.pluginId) });
+          void handleSelectMarket(item, 'market_detail_related', false, 'detail');
         },
         onInstall: canOfferMarketInstall(mode, marketDetail.ghostId) ? handleInstallFromMarket : undefined,
         onIconLoadError: handleMarketIconLoadError,
@@ -2304,7 +2184,7 @@ function LocalPluginCatalogSource({
         if (marketBusyLockRef.current) return;
         relatedMarketTrail.current.items.push({ installedId: selectedDetail.id });
         setSelectedId(null);
-        void handleSelectMarket(item, false, 'detail');
+        void handleSelectMarket(item, 'market_detail_related', false, 'detail');
       },
       onToggle: enabled => void handleToggle(selectedDetail.id, enabled, selectedDetail.name),
       onUse: handleUse,
@@ -2415,9 +2295,9 @@ function LocalPluginCatalogSource({
           trackInstallProgress: true,
           renderItem: (item, featured, deck) => <MarketPluginCard compact featured={featured} item={item}
             recommendationDeck={deck} busy={marketBusyId !== null} pending={marketInstallBusyId === item.pluginId} showInstallProgress
-            onSelect={() => void handleSelectMarket(item)}
+            onSelect={() => void handleSelectMarket(item, guidedEntry(item) ?? 'market_home_recommendation')}
             onPrefetch={isCurrent => prefetchMarketDetail(item, isCurrent)}
-            onInstall={canOfferMarketInstall(mode, item.ghostId) ? () => void handleInstallMarketItem(item.pluginId) : undefined}
+            onInstall={canOfferMarketInstall(mode, item.ghostId) ? () => void handleInstallMarketItem(item, guidedEntry(item) ?? 'market_home_recommendation') : undefined}
             onIconLoadError={handleCardIconLoadError} />,
         } : undefined,
         scopeNotice: scopeDir ? (
@@ -2481,7 +2361,6 @@ function LocalPluginCatalogSource({
               >
                 {t('settings.ghosts.page.ignoreRound')}
                 </Button>
-                {/* 单项更新在飞时禁用:与 handleUpdateAll 的守卫同因,按钮如实变灰。 */}
                 <Button
                   variant="cta"
                   size="sm"
@@ -2560,7 +2439,7 @@ function LocalPluginCatalogSource({
           visible: active && (!!query.trim() || catalogTab === 'market'),
           loadPage: window.electronAPI.pluginMarket.query,
           online: catalogOnline,
-          renderRevision: marketBusyId,
+          renderRevision: JSON.stringify([marketBusyId, marketCatalogEntry, recommendation?.nonce, navigationEntry && location.key]),
           onCounts: counts => { if (!query.trim()) setMarketTotal(counts?.all ?? null); },
           total: marketTotal,
           renderPublicPreview: showInstalledEmpty ? publicItems => {
@@ -2592,10 +2471,10 @@ function LocalPluginCatalogSource({
           } : undefined,
           renderItem: (item, metric) => <MarketPluginCard key={item.pluginId} item={item} metric={metric}
             busy={marketBusyId !== null} pending={marketInstallBusyId === item.pluginId} showInstallProgress
-            onSelect={() => void handleSelectMarket(item)}
+            onSelect={() => void handleSelectMarket(item, guidedEntry(item) ?? marketCatalogEntry)}
             onPrefetch={isCurrent => prefetchMarketDetail(item, isCurrent)}
             onInstall={canOfferMarketInstall(mode, item.ghostId) && item.installState !== 'installed' && item.installState !== 'update-available'
-              ? () => void handleInstallMarketItem(item.pluginId) : undefined}
+              ? () => void handleInstallMarketItem(item, guidedEntry(item) ?? marketCatalogEntry) : undefined}
             onIconLoadError={handleCardIconLoadError} />,
         },
       }}
@@ -2686,8 +2565,6 @@ function MarketRecommendationFace({
   </div>;
 }
 
-// A virtual row can remount before the visibility observer runs. Reuse icons
-// that painted successfully while their current catalog metadata stays alive.
 const loadedMarketRowIcons = new WeakMap<NonNullable<PluginMarketItem['icon']>, string>();
 
 export function MarketPluginCard({
@@ -2710,16 +2587,10 @@ export function MarketPluginCard({
   recommendationDeck?: PluginRecommendationDeck;
   metric?: PluginMarketRowMetric | null;
   busy: boolean;
-  /** 本卡正在安装:主按钮换成 Spinner。 */
   pending?: boolean;
-  /**
-   * 本窗口发起的安装在卡片上原位显示圆环进度。只有本机插件页开启;远程设备页的卡片
-   * 与本机的安装无关,保持按钮运行态。
-   */
   showInstallProgress?: boolean;
   onSelect: () => void;
   onPrefetch?: (isCurrent: () => boolean) => void;
-  /** 卡片直接安装；卡片正文、右侧空白与右上角箭头都进入详情。 */
   onInstall?: () => void;
   onIconLoadError(item: PluginMarketItem): void;
 }) {
@@ -2740,9 +2611,7 @@ export function MarketPluginCard({
   const installFailed = installProgress?.download.phase === 'failed';
   const installed = item.installState === 'installed' || item.installState === 'update-available';
   const installOffered = Boolean(onInstall) && !installed;
-  // 失败的圆环只陪着还在的安装按钮出现,按钮此时变「重试」。
   const installRing = (compact || !installed) && installProgress && (!installFailed || installOffered) ? installProgress : null;
-  // 安装圆环与操作按钮占同一格,卡片宽度不变。
   const installRingCovers = installRing !== null && !installFailed;
   const installLabel = t('settings.ghosts.page.installAria', { name: item.name });
   const replacementDescriptionId = useId();
@@ -2852,7 +2721,6 @@ export function MarketPluginCard({
           onIconLoadError={() => {
             if (rowIcon) loadedMarketRowIcons.delete(rowIcon);
             if (loadedIconUrl && loadedIconUrl !== rowIcon?.thumbnailUrl) {
-              // This is already the full icon, so refresh it as a full-source failure.
               onIconLoadError(item);
             } else {
               marketIcon.onIconLoadError(() => onIconLoadError(item));
@@ -2964,15 +2832,6 @@ export function MarketPluginCard({
   );
 }
 
-/**
- * 已安装插件卡片(设计定稿):
- * - 整卡可点 = 进详情(与滑杆管理入口同目标);
- * - 主动作留在右下角胶囊(面板「使用」/ 指令或能力「对话」/ 工具型无按钮);
- * - 无启用开关(收进详情页);滑杆图标 = 管理入口;
- * - 有新版本时显示「更新」按钮，目标版本保留在悬停提示和读屏标签中。
- *   更新进行中胶囊原位换成 DownloadRing 圆环 + 步骤文字;失败时圆环停在原处写失败原因,
- *   旁边换成带提示的重试图标按钮,宽度不超过原胶囊。
- */
 export function GhostPluginCard({
   item,
   readOnly = false,
@@ -2998,15 +2857,12 @@ export function GhostPluginCard({
   showLocalUnread?: boolean;
   marketItem?: PluginMarketItem | null;
   author?: string | null;
-  /** 市场存在新版本时的目标版本;与 onUpdate 同时提供。 */
   updateVersion?: string;
   updateScheduled?: boolean;
   updateBusy?: boolean;
   updatePending?: boolean;
-  /** 不走市场的更新（GitHub Release）用自己的进度键；缺省按市场 pluginId。 */
   updateProgressKey?: string;
   onUpdate?: () => void;
-  /** 本机列表提供恢复入口，远程列表沿用原有状态和操作。 */
   onReapprove?: () => void;
   effectiveEnabled?: boolean;
   onPrimary: () => void;
@@ -3040,7 +2896,6 @@ export function GhostPluginCard({
     needsReapproval ? 'settings.ghosts.reapproval.badge' : null,
     item.oauthAuthorizationExpired ? 'settings.ghosts.page.oauthAuthorizationExpired' : null,
   ] as const).filter(key => key !== null);
-  // 远程列表不投影本机同名插件的未读状态。
   const localUnread = useGhostUnread(item.id);
   const localUnreadSummary = useGhostUnreadSummary(item.id);
   const unread = showLocalUnread && localUnread;
@@ -3048,14 +2903,12 @@ export function GhostPluginCard({
   const description = item.retirement
     ? t('settings.ghosts.retirement.cardNotice')
     : unreadSummary || item.description || item.id;
-  // 更新进度按市场 pluginId 订阅在卡片内:进度变化只重绘这一张卡,不带动整页。
   const updateProgress = usePluginInstallProgress(
     readOnly || needsReapproval ? null : updateProgressKey ?? marketItem?.pluginId,
   );
   const onUpdate = needsReapproval ? undefined : onPluginUpdate;
   const updateFailed = updateProgress?.download.phase === 'failed';
   const updateOffered = Boolean(updateVersion && onUpdate);
-  // 失败的圆环只陪着还在的更新按钮出现;更新入口没了就不留一个孤零零的失败标记。
   const updateRing = updateProgress && (!updateFailed || updateOffered) ? updateProgress : null;
   const showUpdate = updateOffered || updateRing !== null;
   const updateLabel = updateScheduled
@@ -3223,7 +3076,6 @@ export function GhostPluginCard({
       >
         {description}
       </span>
-      {/* 仅真实控件拦截冒泡，右列空白仍可进入详情。 */}
       {!readOnly ? (
         <span className="plugin-installed-row-hover-actions plugin-installed-row-actions flex items-center justify-end gap-1">
           <Tip text={t('settings.ghosts.page.manageAction')}>
@@ -3244,7 +3096,6 @@ export function GhostPluginCard({
       ) : null}
       {showUpdate || primaryControl || showDisabledStatus ? (
         <span className="plugin-installed-row-fixed-actions plugin-installed-row-actions flex items-center justify-end gap-1">
-          {/* 更新进行中圆环与隐形的按钮叠在同一格,右列宽度不变,简介不会跟着换行;失败时两者并排。 */}
           {showUpdate ? <span className={cn('min-h-7 items-center justify-items-end gap-1.5', updateFailed ? 'flex' : 'grid')}>
             {updateRing ? (
               <PluginInstallRing
@@ -3291,10 +3142,6 @@ export function GhostPluginCard({
   );
 }
 
-/**
- * Retry beside a failed ring on a plugin card. A square icon button with a tooltip keeps the
- * failed state no wider than the button it replaced, so the card's title is never squeezed out.
- */
 function CardRetryButton({
   size,
   label,

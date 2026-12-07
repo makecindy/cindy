@@ -3,7 +3,6 @@ import { ArrowLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Tip } from '@/components/ui/tooltip';
 
-/** The same settings frame for local and cloud controllers; the caller names the page. */
 export function SettingsSidebar({
   title,
   width = 260,
@@ -16,14 +15,12 @@ export function SettingsSidebar({
   width?: number;
   onBack(): void;
   disabled?: boolean;
-  /** Under the title, above search: what the page is set for (e.g. the remote computer being managed). */
   context?: ReactNode;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
   return (
     <aside
-      // With a context, the title and context stay put in a short window and only the list below scrolls.
       className={`flex h-full min-h-0 shrink-0 flex-col gap-2 pl-6 pr-4 pt-7${context ? '' : ' overflow-y-auto'}`}
       style={{ width }}
       aria-label={title}
@@ -46,7 +43,6 @@ export function SettingsSidebar({
       </div>
       {context}
       {context ? (
-        // The inset padding keeps focus rings inside the scroll box.
         <div className="-mx-2 -mt-1 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-1">
           {children}
         </div>

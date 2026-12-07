@@ -15,9 +15,6 @@ export function readOrcaRoleFromVendorOptions(
   return role === 'lead' || role === 'worker' ? role : null;
 }
 
-// Direct CREATE_SESSION reuse of an existing Orca session id must pass
-// orcaRole/vendorOptions.orcaRole; otherwise this cache will skip the later DB
-// lookup. Current normal entrypoints do pass the role and are covered by tests.
 export function markKnownNonOrcaIfApplicable(sessionId: string, o: OrcaRoleCreateOpts): void {
   if (o.vendorOptions?.orcaRemoteWorker === true) return;
   const role = readOrcaRoleFromVendorOptions(o.vendorOptions);

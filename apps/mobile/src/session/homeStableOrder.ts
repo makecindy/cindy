@@ -8,7 +8,6 @@ const isDeviceSection = (section: HomeSection) => section.key.startsWith('device
 const hasStableRows = (section: HomeSection) => section.key === HOME_MAIN_SECTION_KEY || isDeviceSection(section);
 const sectionOrderKey = (section: HomeSection) => 'section:' + section.key;
 
-/** Unknown keys share the last rank so newly arrived siblings keep their candidate order. */
 function inDisplayOrder<T>(items: T[], key: (item: T) => string, ranks: ReadonlyMap<string, number>): T[] {
   const rank = (item: T) => ranks.get(key(item)) ?? Number.MAX_SAFE_INTEGER;
   for (let i = 1; i < items.length; i++) {
@@ -17,7 +16,6 @@ function inDisplayOrder<T>(items: T[], key: (item: T) => string, ranks: Readonly
   return items;
 }
 
-/** Keep existing device sections and their rows in place, always using their latest content. */
 export function stabilizeHomeSections(sections: HomeSection[], previous: HomeDisplayOrder | null, scope: string): HomeSection[] {
   if (!previous || previous.scope !== scope) return sections;
   const ranks = new Map(previous.keys.map((key, index) => [key, index]));
@@ -49,8 +47,6 @@ export function useStableHomeSections(input: {
   } | null>(null);
   const previous = committed.current?.session === input.session ? committed.current : null;
   const returning = previous && !previous.visible && input.visible;
-  // A remounted drawer is a new visit too. Only a genuinely cold view session
-  // restores the disk seed; the retained order marks that a visit already rendered.
   const reset = previous
     ? previous.revision !== input.revision || returning
     : input.session.has('displayOrder');
@@ -65,8 +61,6 @@ export function useStableHomeSections(input: {
       const rows = section.data.map(row => row.key);
       return isDeviceSection(section) ? [sectionOrderKey(section), ...rows] : rows;
     });
-    // Local cache and identity reads settle independently. An empty projection before
-    // the first network result must not erase the restored order.
     if (keys.length === 0 && !input.settled) {
       committed.current = {
         session: input.session,
@@ -88,7 +82,6 @@ export function useStableHomeSections(input: {
     input.session.write('displayOrder', order);
     input.onCommit(order);
   });
-  // Folding a header changes visibility only. Commit the full stabilized order above.
   return useMemo(() => {
     if (!input.collapsedGroups?.length) return sections;
     const collapsed = new Set(input.collapsedGroups);

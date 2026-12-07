@@ -126,8 +126,6 @@ describe('bot group remote resources', () => {
 
   afterEach(() => h.sqlite?.close());
 
-  // Unit: old phones can still send all. Reject it even if a cached detail grants legacy admin rights.
-  // The resource route must preserve new ownership metadata and forward only the default action.
   it('preserves ownership support and refuses legacy all before dispatch', async () => {
     expect(botGroupRemoteChatData(detail()).supportsScopedStop).toBe(false);
     const group = detail({ serverBacked: true, singleSpeaker: true, canStopAll: true, supportsOwnedStop: true });
@@ -160,7 +158,6 @@ describe('bot group remote resources', () => {
     expect(botGroupRemoteChatData(detail({ serverBacked: true, revision: 3 })).supportsSettingsManagement).toBe(true);
   });
 
-  // #13127 (unit): even a modified controller must use the current group's manager and revision.
   it('forwards a group assistant change only for a supported group and its manager', async () => {
     const group = detail({ serverBacked: true, supportsGroupAssistant: true, assistantEnabled: true, revision: 5 });
     const change = () => remoteResourceRegistry.invoke(context, { client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
@@ -301,8 +298,6 @@ describe('bot group remote resources', () => {
     expect(botGroupRemotePreview(summary())).toMatchObject({ translations: { 'zh-CN': '阿布：写好了' } });
   });
 
-  // Unit: server-backed groups proxied to mobile must not emit `generation` or running plan
-  // previews when only another user's Cindy or companion is active.
   it('omits remote running state for own and peer executions in a server group', () => {
     const members = [
       { botId: 'cindy', actorKind: 'bot' as const, assistant: true, isOwned: false, name: 'Cindy', avatar: '', avatarColor: 'violet', status: 'active' as const },
@@ -368,8 +363,6 @@ describe('bot group remote resources', () => {
     expect(share({ authorKind: 'user', isSelf: true })).toMatchObject({ fallback: 'You shared a thread reply', translations: { 'zh-CN': '你贴回了一条话题回复' } });
   });
 
-  // Rule: bot-group-chat.md「群里显示什么」第 2 条. Before 2026-12-01 a phone reading through this computer
-  // saw another person's message and its own with no speaker at all, and a task card as a bare title.
   it('always names who spoke for the phone, and reads a task card as 「[任务] 标题」', () => {
     const line = (lastMessage: Record<string, unknown>) => botGroupRemotePreview(summary({ openPlan: null,
       lastMessage: { createdAt: 50, preview: '周五前能合吗', ...lastMessage } as never }));
@@ -471,7 +464,6 @@ describe('bot group remote resources', () => {
       actionId: 'assistantDevice', resourceRef: ref('g1'), input: { deviceId: 'second' } });
     expect(service.chatServer.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'assistantDevice', deviceId: 'second' } });
 
-    // The phone's card may only end a request this computer listed as the account's own wait for a computer.
     const waiting = detail({ serverBacked: true, assistantComputers: [{ id: 'second', name: 'Windows' }],
       assistantDeviceWaits: [{ executionId: 'e1', sourceMessageId: 'm1', requestText: 'Weekly report' }] });
     service.getGroup.mockResolvedValueOnce({ ok: true, group: waiting });
@@ -494,7 +486,6 @@ describe('bot group remote resources', () => {
       input: { planId: 'p1' },
     });
     expect(service.continuePlan).toHaveBeenCalledWith({ groupId: 'g1', planId: 'p1' });
-    // The phone must forward the displayed attempt, not only the current position.
     await remoteResourceRegistry.invoke(context, {
       client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'plan-edit', resourceRef: ref('g1'),
       input: { planId: 'p1', position: 0, action: 'skip', executionId: 'displayed-attempt' },
@@ -510,9 +501,6 @@ describe('bot group remote resources', () => {
     })).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'PLAN_CLOSED' });
   });
 
-  // Unit: the authenticated production provider changes the originating computer's
-  // local setting, not shared server configuration. Previously no remote write
-  // existed. The minimal valid input needs one manageable open local work plan.
   it('projects and changes the computer handoff preference only for its manageable open work plan', async () => {
     const group = detail({ serverBacked: true, singleSpeaker: true,
       openPlan: { id: 'p1', kind: 'work', status: 'proposed', currentStep: null, stepCount: 1, currentBotName: null, currentStepStatus: null } });
@@ -655,7 +643,6 @@ describe('bot group remote resources', () => {
   });
 
   it('writes nothing once the computer has switched accounts during the checks', async () => {
-    // The first owner check runs after the visibility reads; by then the account has changed.
     h.ownerCurrent = () => false;
     await expect(remoteResourceRegistry.invoke(context, {
       client: client(), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'create',
@@ -711,7 +698,6 @@ describe('bot group remote resources', () => {
     expect(service.deleteGroup).not.toHaveBeenCalled();
   });
 
-  // Basis: bot-group-chat.md §5; emit tone='external' badge and bump revision when group.external changes (unit tier).
   it('emits an external badge on remote list items only when group.external is true', () => {
     const internalItem = botGroupRemoteItem(summary());
     const externalItem = botGroupRemoteItem(summary({ external: true, orgName: '星辰科技' }));

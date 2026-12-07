@@ -1,17 +1,5 @@
 import { isModelVisible, type ProviderView } from '@cindy/model-providers';
 
-/**
- * What an Agent reads from `list_model_providers`: providers first, one provider's models on request.
- *
- * 2026-11-28: the tool returned the settings page's whole catalog (every provider × three engines ×
- * every model with routing, pricing and interface metadata), 320 KB in one call. That spends the
- * caller's context on fields it never uses, and an Agent running on another computer could not read
- * it at all: its harness spilled the result into a file on that computer, while the Agent's file and
- * shell tools run on the task's computer.
- *
- * The provider list carries what the next call needs (exact ids, state, counts). Models are read one
- * provider at a time, filtered and paged, with only the fields the model tools take or decide on.
- */
 type CatalogState = {
   providers: ProviderView[];
   providerOrder: string[];
@@ -27,7 +15,6 @@ export interface ModelCatalogQuery {
 
 const DEFAULT_PAGE = 60;
 const MAX_PAGE = 200;
-/** A page ends early at about this many characters of rows, well below any harness's result limit. */
 const PAGE_CHAR_BUDGET = 24_000;
 const MEDIA_LISTS = [
   ['image', 'imageModels'], ['video', 'videoModels'], ['audio', 'audioModels'],
@@ -122,7 +109,6 @@ export function projectModelCatalog(state: CatalogState, query: ModelCatalogQuer
   };
 }
 
-/** The settings page's catalog as plugins have always received it, limited to one provider when asked. */
 export function fullModelCatalog<T extends CatalogState>(state: T, providerId: string | undefined): T {
   return { ...state, providers: providerId ? state.providers.filter(provider => provider.id === providerId) : state.providers };
 }

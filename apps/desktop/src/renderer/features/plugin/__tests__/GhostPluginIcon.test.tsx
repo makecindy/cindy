@@ -11,7 +11,6 @@ import { GhostPluginIcon } from '../GhostPluginIcon';
 import { LEGACY_SCAFFOLD_ICON_DATA_URL } from './fixtures/legacyScaffoldIcon';
 
 describe('GhostPluginIcon', () => {
-  // 旧脚手架 PNG 曾被当作有效图标；签名 URL 失败用例不覆盖此输入。Tier: unit。
   it('uses a functional symbol for the historical scaffold PNG and accepts an author replacement', () => {
     const onIconLoadError = vi.fn();
     const { container, rerender } = render(
@@ -26,7 +25,6 @@ describe('GhostPluginIcon', () => {
     expect(container.querySelector('svg')).not.toBeNull();
     expect(onIconLoadError).not.toHaveBeenCalled();
 
-    // A different solid PNG is still an author asset, not the known historical placeholder.
     const replacement =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
     rerender(
@@ -68,9 +66,6 @@ describe('GhostPluginIcon', () => {
   });
 });
 
-// Unit / #10875 CI investigation: the initial passive reset could overwrite an
-// image error delivered during layout. Existing tests only errored after effects.
-// Keep the real renderer/event path and require fallback before URL renewal.
 it('retains fallback when an image error arrives before initial passive effects', () => {
   const onIconLoadError = vi.fn();
   function EarlyError() {

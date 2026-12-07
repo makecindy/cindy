@@ -29,7 +29,6 @@ type ModelState = Pick<
 >;
 
 type SpeakerModelStoreOptions = {
-  /** Directory owned by this store; models are shared by every account. */
   dir: () => string;
   cdnBaseUrl: () => string;
   download?: (options: DownloadOptions) => Promise<DownloadResult>;
@@ -37,15 +36,6 @@ type SpeakerModelStoreOptions = {
   logger?: { info(message: string, meta?: unknown): void; warn(message: string, meta?: unknown): void };
 };
 
-/**
- * Downloads the speaker-gate models on demand and reports where they are.
- *
- * Files are fetched from the region CDN by content hash. Cached files must
- * also pass SHA-256 before use; size alone cannot detect local corruption.
- * Verification is reused while the file identity and timestamps are unchanged,
- * keeping status polls and audio chunks from repeatedly hashing the models.
- * One download runs at a time; asking again while it runs joins it.
- */
 export class SpeakerModelStore {
   private readonly download: (options: DownloadOptions) => Promise<DownloadResult>;
   private inflight: Promise<void> | null = null;
@@ -59,7 +49,6 @@ export class SpeakerModelStore {
     this.download = options.download ?? createDownloader();
   }
 
-  /** Model files ready to load, or null while any is missing. */
   getModelPaths(): SpeakerModelPaths | null {
     if (!SPEAKER_MODEL_ASSETS.every((asset) => this.isInstalled(asset))) return null;
     return {
@@ -88,7 +77,6 @@ export class SpeakerModelStore {
     };
   }
 
-  /** Starts (or joins) the download. Resolves when every model is in place. */
   ensureDownloaded(): Promise<void> {
     if (this.getModelPaths()) return Promise.resolve();
     if (this.inflight) return this.inflight;
@@ -96,7 +84,6 @@ export class SpeakerModelStore {
     this.abort = controller;
     this.lastError = undefined;
     this.progress = new Map();
-    // Throttled pushes to the renderer; the final state is sent on completion.
     this.reporter = createDownloadProgressReporter({
       initialPhase: 'preparing',
       total: SPEAKER_MODEL_TOTAL_BYTES,
@@ -128,7 +115,6 @@ export class SpeakerModelStore {
     const dir = this.options.dir();
     try {
       fs.mkdirSync(dir, { recursive: true });
-      // Counted here rather than via isInstalled(): no sync file checks per progress event.
       let finishedBytes = 0;
       for (const asset of SPEAKER_MODEL_ASSETS) {
         if (this.isInstalled(asset)) {
@@ -143,7 +129,6 @@ export class SpeakerModelStore {
           sha256: asset.sha256,
           expectedSize: asset.bytes,
           maxBytes: asset.bytes,
-          // CDN edges may redirect; content is pinned by SHA-256 either way.
           isUrlAllowed: (url) => /^https:\/\//i.test(url),
           signal,
           onProgress: (event) => {
@@ -198,12 +183,10 @@ export class SpeakerModelStore {
       if (checked?.file === file && checked.stamp === stamp) return checked.valid;
 
       const valid = createHash('sha256').update(fs.readFileSync(file)).digest('hex') === asset.sha256;
-      // Do not publish a result for a file replaced or written during the read.
       if (this.fileStamp(file, asset.bytes) !== stamp) {
         this.checkedFiles.delete(asset.sha256);
         return false;
       }
-      // Remember mismatches too, so polling a corrupt model does not rehash it.
       this.checkedFiles.set(asset.sha256, { file, stamp, valid });
       return valid;
     } catch {
@@ -215,11 +198,9 @@ export class SpeakerModelStore {
   private fileStamp(file: string, bytes: number): string | null {
     const stat = fs.statSync(file, { bigint: true });
     if (!stat.isFile() || stat.size !== BigInt(bytes)) return null;
-    // ctime and file identity catch replacements even when mtime is preserved.
     return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
   }
 
-  /** Drops files from older model versions; keeps partial downloads. */
   private removeStaleFiles(dir: string): void {
     const keep = new Set(SPEAKER_MODEL_ASSETS.map(speakerModelLocalName));
     for (const name of fs.readdirSync(dir)) {
@@ -227,7 +208,6 @@ export class SpeakerModelStore {
       try {
         fs.rmSync(path.join(dir, name), { force: true });
       } catch {
-        // A file still open elsewhere is retried on the next download.
       }
     }
   }
@@ -237,7 +217,6 @@ function classifyDownloadError(error: unknown): VoiceSpeakerFilterStatus['downlo
   if (!(error instanceof DownloadError)) return 'network';
   switch (error.code) {
     case 'ABORTED':
-      // User cancelled: back to "missing", no error to show.
       return undefined;
     case 'DISK':
     case 'EXISTS':

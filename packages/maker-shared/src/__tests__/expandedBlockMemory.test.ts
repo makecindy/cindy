@@ -18,7 +18,6 @@ describe('expandedBlockMemory — shared store core', () => {
     expect(store.isExpanded('tools-a')).toBe(true);
     expect(listener).toHaveBeenCalledTimes(1);
 
-    // No-op set (same value) must not notify — avoids render churn.
     store.setExpanded('tools-a', true);
     expect(listener).toHaveBeenCalledTimes(1);
 
@@ -68,6 +67,6 @@ describe('expandedBlockMemory — shared store core', () => {
     store.reset();
     expect(store.isExpanded('a')).toBe(false);
     store.setExpanded('b', true);
-    expect(listener).toHaveBeenCalledTimes(1); // only the pre-reset notification
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 });

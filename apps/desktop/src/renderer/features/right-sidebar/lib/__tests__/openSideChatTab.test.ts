@@ -61,9 +61,6 @@ import {
   watchSideChatTabs,
 } from '../openSideChatTab';
 
-// Unit: the user entry must not leave unreachable children or route a remote child locally.
-// Existing sidebar openers do not create task branches; minimal failures are a rejected tab write
-// and a controller restart with an existing child but an empty local tab bucket.
 describe('side chat task entry', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -104,8 +101,6 @@ describe('side chat task entry', () => {
     mocks.status.mockResolvedValue(undefined);
   });
 
-  // Unit: opening a side chat must reveal the tab and preserve the draft before
-  // host fork settles, then bind the resolved child onto the same tab.
   it('opens the parent sidebar immediately while forking in the background and binds the child', async () => {
     let finishFork!: (child: { id: string }) => void;
     mocks.create.mockReturnValueOnce(new Promise(resolve => { finishFork = resolve; }));
@@ -142,9 +137,6 @@ describe('side chat task entry', () => {
     expect(mocks.cache.mock.invocationCallOrder[0]).toBeLessThan(mocks.patchTab.mock.invocationCallOrder[0]);
   });
 
-  // Unit, #6529: /side used to clear the composer while dropping its files.
-  // Preserve image/file metadata without recycling shared parent files when
-  // tab persistence or background fork fails.
   it('transfers attachments and preserves them without consuming original files on failure', async () => {
     const attachments = [{ id: 'img', path: '/staged/image.png', category: 'image', annotated: true }] as any;
     expect(await openSideChatTab('parent', { prompt: 'question', attachments })).toBe(true);
@@ -176,8 +168,6 @@ describe('side chat task entry', () => {
     expect(mocks.reveal).not.toHaveBeenCalled();
   });
 
-  // Unit, #12799: a failed state write used to expose a ready child and could
-  // dispatch the queued send before the tab could be saved. Retry by child id.
   it('keeps the preview pending until binding saves and retries the same fork on failure', async () => {
     let failBinding!: (error: Error) => void;
     mocks.patchTab.mockReturnValueOnce(new Promise((_, reject) => { failBinding = reject; }));
@@ -196,8 +186,6 @@ describe('side chat task entry', () => {
     expect(mocks.create).toHaveBeenCalledOnce();
   });
 
-  // Unit, #12799: close can race the fork or the subsequent tab write. Either
-  // way the branch must be reclaimed before it can be used for a send.
   it.each(['fork', 'bind'])('deletes the child if the user closes the pending tab during %s', async phase => {
     let finishFork!: (child: { id: string }) => void;
     let finishBinding!: () => void;
@@ -222,8 +210,6 @@ describe('side chat task entry', () => {
     expect(getPendingSideChat('tab-0')).toBeUndefined();
   });
 
-  // Unit: background fork failure closes an empty pending tab automatically,
-  // but keeps the tab retryable when the user already has draft text or a queued send.
   it.each([false, true])('handles background fork failure with userContent=%s', async hasContent => {
     let failFork!: (err: Error) => void;
     mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFork = reject; }));
@@ -248,8 +234,6 @@ describe('side chat task entry', () => {
     }
   });
 
-  // Unit merge regression: menu placement must apply synchronously to the
-  // optimistic tab, and a concurrent creation push must not duplicate or steal it.
   it.each([false, true])('keeps menu placement when a duplicate restored tab exists=%s', async duplicateRestored => {
     let finishFork!: (child: { id: string }) => void;
     mocks.create.mockReturnValueOnce(new Promise(resolve => { finishFork = resolve; }));
@@ -288,10 +272,6 @@ describe('side chat task entry', () => {
     ));
   });
 
-  // Unit, #9136: the host denies maker:side-chat:v1 / list:v1 to shared-task
-  // guests and the UI fell back to the generic "try again" toast. Missed entry
-  // gates must answer locally with the real reason and send nothing. Recovery
-  // re-checks per read: a watcher can start before the guest origin resolves.
   it('answers shared-task guests locally without asking the host', async () => {
     mocks.device = sharedTaskGuestPeer('task', 'member', 'host');
     expect(await openSideChatTab('parent', { quote: 'selected answer' })).toBe(false);
@@ -301,9 +281,6 @@ describe('side chat task entry', () => {
     expect(mocks.list).not.toHaveBeenCalled();
   });
 
-  // Unit, #9136 review: /side shows this reason. An archived main task used to
-  // be told to "open from the main task"; a guest whose list snapshot lacks the
-  // origin must still be recognised from the caller's resolved device.
   it.each([
     [{ status: 'active' }, undefined, null],
     [{ status: 'active' }, sharedTaskGuestPeer('task', 'member', 'host'), 'chat.sideChat.sharedTaskUnavailable'],
@@ -324,8 +301,6 @@ describe('side chat task entry', () => {
     expect(mocks.add).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: restart reconciliation must distinguish a linked task omitted from the
-  // recovery list from a deleted task, and must respect a deliberately closed tab.
   it('keeps an open linked tab after hydration and does not restore a closed one', async () => {
     mocks.tabs = [{ id: 'linked-tab', kind: 'side-chat', state: { sessionId: 'child' } }];
     mocks.list.mockResolvedValue([]);
@@ -339,8 +314,6 @@ describe('side chat task entry', () => {
     expect(mocks.reveal).not.toHaveBeenCalled();
   });
 
-  // Unit: the ordinary page must reopen the same hosted child on its parent,
-  // even when no renderer-local tab survives from the first visit.
   it.each([null, 'execution-host'])('returns to the same parent and reuses the child on %s', async deviceId => {
     mocks.readBatch.mockResolvedValue([
       { sessionId: 'parent', value: { id: 'parent', status: 'active' } },
@@ -378,8 +351,6 @@ describe('side chat task entry', () => {
     expect(mocks.add).not.toHaveBeenCalled();
   });
 
-  // Regression: a phone-created child has no local sidebar row. Durable local
-  // tabs alone cannot discover it; restoring the parent must query the host.
   it('discovers a phone-created branch on the execution computer', async () => {
     await restoreSideChatTabs('parent');
     expect(mocks.list).toHaveBeenCalledWith('parent');
@@ -420,8 +391,6 @@ describe('side chat task entry', () => {
     expect(mocks.status).not.toHaveBeenCalled();
   });
 
-  // Renderer tier: the archived Lead is missing from the ordinary side-chat list.
-  // A previously saved tab is still available when it missed the archive push.
   it.each([null, 'execution-host'])('keeps a saved tab for an archived Lead on reload (%s)', async deviceId => {
     mocks.device = deviceId;
     mocks.tabs = [{ id: 'saved', kind: 'side-chat', state: { sessionId: 'child', deviceId } }];
@@ -498,8 +467,6 @@ describe('side chat task entry', () => {
     expect(mocks.close).not.toHaveBeenCalled();
   });
 
-  // Unit regression: detached broadcasts are intentionally ignored. The existing
-  // push tests never transferred the tab bucket back to the main window.
   it.each([null, 'execution-host'])('reconciles missed branches after the handoff bucket is hydrated (%s)', async device => {
     mocks.device = device;
     mocks.list.mockResolvedValue([]);
@@ -515,8 +482,6 @@ describe('side chat task entry', () => {
       await restoreSideChatTabs('parent');
       expect(mocks.list).toHaveBeenCalledTimes(1);
       mocks.getWindow.mockResolvedValue({ detached: false });
-      // MainLayout resets the cache then hydrates either the persisted tab list
-      // or the remote window's handed-off snapshot.
       mocks.tabs = [{ id: 'old-tab', kind: 'side-chat', state: { sessionId: 'deleted-child' } }];
       mocks.hydrated = true;
       mocks.bucketListeners.forEach(fn => fn('parent'));
@@ -530,11 +495,6 @@ describe('side chat task entry', () => {
     expect(mocks.bucketListeners.size).toBe(0);
   });
 
-  // 2026-11-27 regression: openSideChatTab previously rejected all plugin engine sessions up front
-  // with chat.sideChat.failed, and buildPreviewSideChatSession dropped agentDeviceId. Coverage gap:
-  // existing tests mocked sessionsStore.findById to null and never passed an acp parent session.
-  // Minimal failing input: active desktop acp parent session (local or with agentDeviceId 'studio').
-  // Tier: unit.
   it.each([null, 'studio'])('opens a side chat for a plugin engine parent session and preserves agentDeviceId (%s)', async (agentDeviceId) => {
     mocks.findSession.mockReturnValue({
       id: 'parent',
@@ -584,9 +544,6 @@ describe('side chat task entry', () => {
     ));
   });
 
-  // Unit: side-chat fork errors carrying [SHARED_TASK_RECOVERY_capacity|rate] must
-  // surface sharedTaskRecovery copy instead of single-host REMOTE_AGENT_BUSY, while
-  // plain REMOTE_AGENT_BUSY / DEVICE_LIMIT keeps single-host remote guidance.
   it.each([
     [
       '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',

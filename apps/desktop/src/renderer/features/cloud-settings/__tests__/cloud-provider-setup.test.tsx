@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// The cloud providers page uses the local add-provider wizard and connection form against the
-// instance: secret-free steps go over the private channel, keys only in the setup ticket.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
@@ -224,10 +222,8 @@ function setup({
       values?: Record<string, string>;
       operationId?: string;
     }) => {
-      // Every list issues fresh single-use tickets, as the instance does.
       if (request.operation === 'list') {
         lists += 1;
-        // The page's first ticket list is still on its way.
         if (holdFirstList && lists === 1) await heldList;
         const ticket = {
           ...setupItem.actions[0]!,
@@ -237,7 +233,6 @@ function setup({
       }
       if (request.operation === 'run') {
         runs.push(request.values!);
-        // The instance is still working on the first ticket operation.
         if (holdFirstRun && runs.length === 1) await held;
       }
       return { kind: 'operation', operationId: request.operationId, phase: 'succeeded' };
@@ -260,13 +255,11 @@ describe('cloud provider setup with the local wizard', () => {
     const { invoke, stages, runs } = setup();
     fireEvent.click(await screen.findByRole('button', { name: /settings.providers.addProvider/ }));
     const dialog = await screen.findByRole('dialog');
-    // The local wizard's catalog and steps, read from the instance.
     expect(within(dialog).getByRole('button', { name: 'settings.providers.wizard.customAction' })).toBeTruthy();
     fireEvent.click(await within(dialog).findByRole('button', { name: /DeepSeek/ }));
     expect(within(dialog).getByText('settings.providers.wizard.stepModels')).toBeTruthy();
     fireEvent.change(within(dialog).getByPlaceholderText('sk-…'), { target: { value: KEY } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.wizard.next' }));
-    // Step 3 lists the models the instance discovered with the key.
     fireEvent.click(await within(dialog).findByRole('checkbox', { name: /DeepSeek Reasoner/ }));
     fireEvent.click(
       within(dialog).getByRole('button', { name: 'settings.providers.wizard.finish' }),
@@ -286,7 +279,6 @@ describe('cloud provider setup with the local wizard', () => {
       ['deepseek-chat', undefined],
       ['deepseek-reasoner', undefined],
     ]);
-    // The key travels only in the setup ticket, never over DeviceLink.
     expect(JSON.stringify(invoke.mock.calls)).not.toContain(KEY);
     expect(runs.map((values) => JSON.parse(values.secrets!))).toEqual([
       { apiKey: KEY },
@@ -328,8 +320,6 @@ describe('adding before the ticket list is read', () => {
 });
 
 describe('cloud provider setup while a keyed detection is running', () => {
-  // The page polls the instance until it is idle; the clock follows real time so the dialog still
-  // renders, and the test advances it to let that poll observe the running detection.
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -355,7 +345,6 @@ describe('cloud provider setup while a keyed detection is running', () => {
       within(dialog).getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'),
       { target: { value: KEY } },
     );
-    // The form detects the provider with the key; that ticket operation is still running.
     await waitFor(() => expect(runs).toHaveLength(1));
     fireEvent.click(
       within(dialog).getByRole('button', { name: 'settings.providers.connection.manualAdd' }),
@@ -369,11 +358,9 @@ describe('cloud provider setup while a keyed detection is running', () => {
     fireEvent.click(
       within(dialog).getByRole('button', { name: 'settings.providers.connection.saveProvider' }),
     );
-    // The save reaches the instance while the detection still holds it.
     await waitFor(() => expect(stages.map((stage) => stage.kind)).toContain('custom-create'), {
       timeout: 3000,
     });
-    // Its ticket run waits while the instance is still running the detection.
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(runs).toHaveLength(1);
     release();

@@ -559,12 +559,6 @@ describe('WorktreePool safety', () => {
     expect(createWorktreeMock).toHaveBeenCalledWith(req);
   });
 
-  // Invariant: releaseWorktree is idempotent. Session close fires again on /clear,
-  // reconnect or a CLI crash, and recoverPool re-pools an archived run's worktree at
-  // startup before its close side effects run, so releasing the worktree already in the
-  // pool must leave it pooled, registered and on disk. Before the fix the second call took
-  // its own pool entry for a foreign one, recycled the directory, dropped the store
-  // registration and re-pooled the removed path (next acquire fell back to a full create).
   it('keeps the pooled worktree when the same session is released twice', async () => {
     const meta = makeMeta(baseRepo, 'previous', '2026-05-26T00:00:00.000Z');
     fsSync.mkdirSync(meta.path, { recursive: true });
@@ -579,17 +573,6 @@ describe('WorktreePool safety', () => {
     expect(result).toMatchObject({ ok: true, meta: { path: meta.path, sessionId: 'next' } });
   });
 
-  /*
-   * Model-based property (fast-check, bounded): drives the real pool with arbitrary
-   * sequences of acquire / close-release / archive / dirty / restart-recover over two
-   * repos. After every step it checks the pool's unstated contract:
-   *  - a release that answers 'pooled' leaves that worktree on disk and registered;
-   *  - acquire only reuses a registered, on-disk, clean worktree that no live task uses;
-   *  - nothing dirty or live is ever recycled;
-   *  - per repo at most one released-and-pooled worktree is idle (capacity 1; extras drain).
-   * Shrinking the original failure gave exactly the double-release case above.
-   * tier: unit (in-process fakes, tmp dirs only), ~0.5s for 60 runs.
-   */
   it('keeps pool, store and disk consistent under arbitrary lifecycle sequences', async () => {
     type Op =
       | { kind: 'acquire'; repo: number }
@@ -615,7 +598,6 @@ describe('WorktreePool safety', () => {
         pool.parkAll();
         const dirty = new Set<string>();
         const sessions: string[] = [];
-        // Worktrees whose last release answered 'pooled' and that were not reused since.
         const pooled = new Set<string>();
         let created = 0;
         createWorktreeMock.mockReset().mockImplementation(async (req: { sessionId: string; baseRepo: string; name: string }) => {
@@ -646,7 +628,6 @@ describe('WorktreePool safety', () => {
             expect(result.ok).toBe(true);
             if (!result.ok) return;
             if (createWorktreeMock.mock.calls.at(-1)?.[0]?.sessionId !== sessionId) {
-              // Reused from the pool: the handed-out worktree must have been a valid idle one.
               const previous = before.get(result.meta.path);
               expect(previous, 'reused an unregistered worktree').toBeDefined();
               expect(fsSync.existsSync(result.meta.path), 'reused a removed worktree').toBe(true);
@@ -675,7 +656,6 @@ describe('WorktreePool safety', () => {
             pool.parkAll();
             pooled.clear();
             await pool.recoverPool();
-            // Recovery may re-pool any surviving clean, unused registration (newest per repo).
             for (const meta of storeMap.values()) {
               if (fsSync.existsSync(meta.path) && !dirty.has(meta.path) && !isLive(meta.path)) pooled.add(meta.path);
             }
@@ -690,12 +670,6 @@ describe('WorktreePool safety', () => {
     );
   });
 
-  // Concurrent closes of different sessions of one repo (fast-check scheduler picks every
-  // interleaving of the awaited dirty checks and recycles). Pool capacity is 1: once all
-  // releases settle, exactly one of the released clean worktrees is left and it is the one
-  // the next acquire reuses; the rest were recycled, none is silently dropped from the pool
-  // while still on disk. Before the fix a release that resumed after draining the old entry
-  // overwrote an entry pooled meanwhile, stranding it until the 5-worktree eviction.
   it('leaves exactly one idle worktree per repo after concurrent releases', async () => {
     let runIndex = 0;
     await fc.assert(
@@ -710,7 +684,6 @@ describe('WorktreePool safety', () => {
           storeMap.set(meta.sessionId, meta);
         }
         isWorktreeDirtyMock.mockReset().mockImplementation(s.scheduleFunction(async function isWorktreeDirty() { return false; }));
-        // Scheduled leaves only: a scheduled task must not wait on another scheduled task.
         const removing = s.scheduleFunction(async function removing(_sessionId: string) {});
         recyclePoolMock.mockReset().mockImplementation(async (meta: WorktreeMeta, options: { canRemove: () => Promise<boolean> }) => {
           if (!(await options.canRemove())) return false;
@@ -721,7 +694,6 @@ describe('WorktreePool safety', () => {
         });
         let settled = false;
         const all = Promise.all(metas.map((meta) => pool.releaseWorktree(meta.sessionId))).finally(() => { settled = true; });
-        // Release scheduled steps one at a time; real fs work in between needs an I/O turn.
         while (!settled) {
           if (s.count() > 0) await s.waitOne();
           else await new Promise((resolve) => setImmediate(resolve));

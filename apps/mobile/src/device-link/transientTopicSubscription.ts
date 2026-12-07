@@ -3,13 +3,9 @@ import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 type RetryOperation = <T>(operation: () => Promise<T>) => Promise<T>;
 
 export interface TransientTopicSubscriptionRequest {
-  /** Same recovery scope shares one retry loop; a new connection/session gets a new identity. */
   identity: string;
-  /** Stops an old loop after route, connection epoch, or mounted-screen ownership changes. */
   isStale(): boolean;
-  /** Rebuild the peer link before retrying a subscription that already failed once. */
   reopenLink(): Promise<void>;
-  /** Register the local owner and wait for the remote subscription acknowledgement. */
   subscribe(): Promise<void>;
 }
 
@@ -17,14 +13,6 @@ export interface TransientTopicSubscriptionCoordinator {
   start(request: TransientTopicSubscriptionRequest): Promise<void>;
 }
 
-/**
- * Runs topic subscription recovery independently from snapshot reads.
- *
- * One recovery identity owns at most one physical retry loop. The first attempt
- * reuses the link already prepared by the caller; later attempts reopen the
- * peer link before subscribing again. Final failure is intentionally contained:
- * snapshots remain usable even when the live topic cannot be restored yet.
- */
 export function createTransientTopicSubscriptionCoordinator(
   retry: RetryOperation = withTransientRemoteRetry,
 ): TransientTopicSubscriptionCoordinator {

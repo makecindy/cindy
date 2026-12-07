@@ -5,15 +5,6 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
 import { requestRendererMicrophonePermission } from './startGuards';
 
-/**
- * Shared microphone permission recovery dialog used by every in-app voice
- * input entry (ChatInput, AskUserQuestionPrompt, and all field inputs).
- *
- * Calls `useConfirmDialog()` (which invokes `useContext` unconditionally before
- * throwing outside a provider) inside try/catch so bare renders without
- * `ConfirmDialogProvider` degrade safely AND legacy test mocks that only stub
- * `useConfirmDialog` keep working without modification.
- */
 export function useVoiceMicrophonePermissionPrompt(): () => Promise<void> {
   const { t } = useTranslation();
   let confirmDialog: ReturnType<typeof useConfirmDialog> | null = null;

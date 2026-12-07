@@ -1,11 +1,3 @@
-/**
- * loadCodexRewindNativeBoundary 的真实 SQLite 回归 (#4994 review P2)。
- *
- * rewind.test.ts 按队列喂查询结果,不会执行 /clear 截断与 context_rebuild
- * rewind_at 豁免。这里用 drizzle + better-sqlite3 跑同一条 SQL,确认旧线程
- * 边界不会漏进第一轮判定。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -16,13 +8,10 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/curr
 import { messages, sessions } from '../localDb/schema';
 import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind';
 
-// Keep the real local rewind SQL and history helpers without starting the
-// unrelated device-link host (same boundary as rewind.test.ts, #6563).
 vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: () => { throw new Error('unexpected remote invocation in local rewind'); },
 }));
 
-// Local SQL rewind reuses fork helpers without initializing the device-link host.
 vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: () => { throw new Error('unexpected remote invocation in local rewind'); },
 }));
@@ -272,9 +261,6 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
   });
 
-  // Orca batch 1d: the normal preceding user target must drop that user turn
-  // plus one native report turn, not one per DB row. Prior SQL tests only
-  // cover single user rows. Minimum: one ordinary user + two reports (unit).
   it.each([false, true])('counts an Orca report batch as one native turn when rewinding an earlier user message (head deleted=%s)', async headDeleted => {
     insertSession();
     insertMessage({ id: 'target', role: 'user', createdAt: 1000 });
@@ -286,7 +272,6 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     insertMessage({ id: 'report-b', role: 'user', createdAt: 3100,
       content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify({ ...marker, origin: { kind: 'orca', senderSessionId: 'worker-B', senderLabel: 'B' } }) });
     insertMessage({ id: 'report-result', role: 'assistant', createdAt: 4000 });
-    // Legacy controllers or direct tool actions cannot target a batch member.
     for (const id of headDeleted ? ['report-b'] : ['report-a', 'report-b']) {
       await expect(commitRewindAtMessage('sess-1', id)).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
     }
@@ -296,10 +281,6 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     expect(txMock).toHaveBeenCalledWith('rewind.commit', expect.objectContaining({ targetClientId: 'target' }));
   });
 
-  // Production rewind + real SQLite selection: three adapter types, two adjacent
-  // rows in one dispatch with head identity distinct from the chosen follower.
-  // Rule: next-turn batch, worker native rollback count and DB cutoff must agree.
-  // Minimal two rows + prior native turn; prior tests only covered one row/turn.
   it.each(['claude-code', 'codex', 'pi'] as const)(
     '%s: preview and commit either batch row at the shared native boundary', async agent => {
       fakeSession.agentKind = agent;
@@ -326,7 +307,6 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
           { clientId: 'head', content: 'first message' },
           { clientId: 'follower', content: 'second message' },
         ]);
-        // An old controller cannot acknowledge a group it never displayed.
         await expect(commitRewindAtMessage('sess-1', target)).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
         commitRewindFilesMock.mockClear();
         txMock.mockClear();
