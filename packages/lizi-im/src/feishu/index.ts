@@ -703,18 +703,27 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     const retry = new ConnectionRetry({ baseMs: 2_000, maxMs: 30_000 });
     let stopped = false;
     let running = false;
+    let requested = false;
     let attempts = 0;
     const drain = async () => {
       if (stopped || running || this.getStatus().kind !== 'connected') return;
       running = true;
+      requested = false;
       try {
         const pending = await outbound.recoverReplyFiles(async payload => !stopped &&
           this.getStatus().kind === 'connected' && await authorize(payload));
         if (pending && !stopped && ++attempts < 5) retry.schedule(() => { void drain(); });
       } catch { this.log.warn('Feishu attachment recovery blocked; pending receipts retained'); }
-      finally { running = false; }
+      finally {
+        running = false;
+        if (requested && !stopped) retry.schedule(() => { void drain(); });
+      }
     };
-    const kick = () => { attempts = 0; retry.schedule(() => { void drain(); }); };
+    const kick = () => {
+      requested = true;
+      attempts = 0;
+      if (!running) retry.schedule(() => { void drain(); });
+    };
     this.replyFileRecoveryKick = kick;
     const unsubscribe = this.onStatusChange(status => {
       retry.reset();

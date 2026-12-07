@@ -1267,15 +1267,8 @@ export async function recoverReplyFiles(authorize: (payload: FileDeliveryPayload
     assertCurrent();
     try {
       const payload = entry.payload!;
-      if (!payload || typeof payload.base64 !== 'string' || payload.base64.length > 42 * 1024 * 1024 ||
-          typeof payload.createdAt !== 'number' || Date.now() - payload.createdAt > 24 * 60 * 60 * 1000 ||
-          payload.identity !== replyFileIdentity() || !await authorize(payload)) continue;
+      if (!payload || payload.identity !== replyFileIdentity() || !await authorize(payload)) continue;
       assertCurrent();
-      const bytes = Buffer.from(payload.base64, 'base64');
-      if (createHash('sha256').update(bytes).digest('hex') !== payload.digest) {
-        getLog().warn('Feishu attachment snapshot invalid; receipt retained');
-        continue;
-      }
       if (entry.state === 'uncertain') {
         if (!entry.messageId) continue;
         const reconciled = await ledger.reconcile(entry.key, assertCurrent, async candidate => {
@@ -1286,6 +1279,13 @@ export async function recoverReplyFiles(authorize: (payload: FileDeliveryPayload
         if (reconciled.ok && reconciled.messageId && topic) {
           unknownTopicReceipts().removeVerifiedMessage(reconciled.messageId);
         }
+        continue;
+      }
+      if (typeof payload.base64 !== 'string' || payload.base64.length > 42 * 1024 * 1024 ||
+          typeof payload.createdAt !== 'number' || Date.now() - payload.createdAt > 24 * 60 * 60 * 1000) continue;
+      const bytes = Buffer.from(payload.base64, 'base64');
+      if (createHash('sha256').update(bytes).digest('hex') !== payload.digest) {
+        getLog().warn('Feishu attachment snapshot invalid; receipt retained');
         continue;
       }
       const receipt = await withSendTarget(payload.lane, undefined, async target => {

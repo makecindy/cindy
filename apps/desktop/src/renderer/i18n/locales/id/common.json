@@ -16130,6 +16130,7 @@
         },
         "agent": {
           "completedNoText": "✅ Selesai (Agent tidak bicara apa pun di giliran ini)",
+          "deliveryUnconfirmed": "Pengiriman ke Feishu belum dapat dikonfirmasi. Hasilnya tetap tersimpan dalam tugas ini. Periksa obrolan asal dan tanda terima pesan sebelum mengirim ulang.",
           "runtimeError": "⚠️ Agent mengalami masalah: {{error}}",
           "sendInternalError": "❌ Terjadi bug internal: {{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key belum diatur~\nSambungkan Cindy AI di Settings → Penyedia di desktop, lalu ping lagi ke sini",

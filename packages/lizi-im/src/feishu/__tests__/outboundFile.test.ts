@@ -248,7 +248,7 @@ describe('Feishu parent-chat file reuse', () => {
       });
     });
 
-  it('reconciles an accepted attachment after restart without uploading or sending it again', async () => {
+  it.each([false, true])('reconciles an accepted attachment after restart without resending (expired: %s)', async expired => {
     mocks.createFile.mockResolvedValue({ file_key: 'verification-key' });
     const secrets = new Map<string, string>();
     const host = { secrets: {
@@ -266,6 +266,15 @@ describe('Feishu parent-chat file reuse', () => {
       expect(await send()).toMatchObject({ ok: false, reason: 'DELIVERY_UNKNOWN' });
       expect(await send()).toMatchObject({ ok: false, reason: 'DELIVERY_UNKNOWN' });
     });
+    if (expired) {
+      for (const [key, raw] of secrets) {
+        const ledger = JSON.parse(raw);
+        for (const entry of ledger.entries ?? []) {
+          if (entry.payload) entry.payload.createdAt = Date.now() - 25 * 60 * 60 * 1000;
+        }
+        secrets.set(key, JSON.stringify(ledger));
+      }
+    }
     await enter(async () => {
       mocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [{
         message_id: 'om_sent', chat_id: 'oc_other', msg_type: 'file',
