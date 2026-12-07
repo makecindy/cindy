@@ -2,7 +2,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { SharedQuotaReader, sharedSubscription } from '../sharedSubscriptions';
 import type { ProviderShareInsights } from '../../../shared/providerShareInsights';
-import type { MenubarSubscriptionInput } from '../snapshot';
+import { buildMenubarView, type MenubarSubscriptionInput } from '../snapshot';
+import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
+import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
+import { MENUBAR_HARNESS_LOGOS } from '../logos';
+import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 
 // Unit: the new visible-panel consumer must honor provider-sharing §7.5. Existing local
 // collection tests do not exercise share permission, multi-account selection or close/reopen races.
@@ -72,6 +76,67 @@ it('ignores unavailable, expired and balance accounts even when their percentage
   expect(sharedSubscription(share, value, Date.now())?.windows[0]?.usedPercent).toBe(54);
   value.quota.accounts.pop();
   expect(sharedSubscription(share, value, Date.now())).toBeNull();
+});
+
+it('defaults shared Antigravity subscriptions to Gemini weekly quota while preserving both detail groups', () => {
+  const now = Date.UTC(2026, 9, 11, 12, 0, 0);
+  const hour = 3_600_000;
+  const day = 86_400_000;
+  const agyShare: ProviderShareReceived = {
+    ...share,
+    shareId: 'agy-share',
+    providerId: 'acp-plugin:antigravity:agy',
+    providerLabel: 'Google Gemini',
+  };
+  const insights: ProviderShareInsights = {
+    version: 1,
+    capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' },
+    usage: null,
+    quota: {
+      group: false,
+      partial: false,
+      accounts: [{
+        state: 'ready',
+        updatedAt: now - 60_000,
+        balance: null,
+        windows: [
+          { kind: 'session', remainingPercent: 98, resetsAt: now + 4 * hour, windowMinutes: 300, label: 'Gemini Models · 5h' },
+          { kind: 'week', remainingPercent: 95, resetsAt: now + 5 * day + 20 * hour, windowMinutes: 10_080, label: 'Gemini Models · weekly' },
+          { kind: 'session', remainingPercent: 100, resetsAt: null, windowMinutes: 300, label: 'Claude and GPT models · 5h' },
+          { kind: 'week', remainingPercent: 20, resetsAt: now + day + 10 * hour, windowMinutes: 10_080, label: 'Claude and GPT models · weekly' },
+        ],
+      }],
+    },
+  };
+  const source = sharedSubscription(agyShare, insights, now);
+  expect(source).not.toBeNull();
+  const raw = (key: string) => rawMainString(key, 'en');
+  const view = buildMenubarView({
+    nowMs: now,
+    updatedAtMs: now,
+    locale: 'en',
+    moneySymbol: '$',
+    sources: [source!],
+    tasks: [],
+    usage: {
+      days: [],
+      scopes: {
+        local: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+        all: { daily: [], models: { '7': [], '30': [], '90': [] }, devices: [] },
+      },
+    },
+    settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS,
+    uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  expect(view.sources[0]).toMatchObject({ value: '95', fill: 0.95, resetsAtMs: now + 5 * day + 20 * hour });
+  expect(view.details[source!.id]?.defaultGroupId).toBe('gemini models');
+  expect(view.details[source!.id]?.groups?.map((g) => [g.label, g.value])).toEqual([
+    ['Gemini', '95%'],
+    ['Claude & GPT', '20%'],
+  ]);
 });
 
 function harness() {

@@ -45,7 +45,7 @@ import {
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
 import { monogramLogo, providerLogo } from './logos.js';
-import type { MenubarSourceInput, MenubarTranslate } from './snapshot.js';
+import type { MenubarSourceInput, MenubarSubscriptionInput, MenubarTranslate } from './snapshot.js';
 
 export interface MenubarRouteModelRef {
   id: string;
@@ -315,12 +315,31 @@ function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): b
   return (poolAccountId(source) ?? 'default') === member.accountId;
 }
 
+/**
+ * Gemini model refs used as the default quota focus for an Antigravity (Google Gemini) account.
+ * Shared by routing trees (#15939) and flat tubes/widgets so both read the same Gemini pool.
+ */
+export function antigravityGeminiModels(
+  source: Pick<MenubarSubscriptionInput, 'family' | 'providerId' | 'brand' | 'windows'>,
+): MenubarRouteModelRef[] | null {
+  if (
+    (source.family !== 'plugin' && source.family !== 'shared')
+    || !isAntigravityProviderId(source.providerId, source.brand)
+  ) {
+    return null;
+  }
+  const ids = [...new Set(source.windows.flatMap((window) => window.models ?? []))];
+  const models = ids
+    .filter((id) => modelBrand({ id })?.key === 'google')
+    .map((id) => ({ id, name: formatModelShort(id) }));
+  return models.length ? models : [{ id: 'gemini', name: 'Gemini' }];
+}
+
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
   const standaloneGeminiModels = new Map(host.visible.flatMap((source) => {
-    if (source.kind !== 'subscription' || source.family !== 'plugin' || !isAntigravityProviderId(source.providerId, source.brand)) return [];
-    const ids = [...new Set(source.windows.flatMap((window) => window.models ?? []))];
-    const models = ids.filter((id) => modelBrand({ id })?.key === 'google').map((id) => ({ id, name: formatModelShort(id) }));
-    return [[source.id, models.length ? models : [{ id: 'gemini', name: 'Gemini' }]] as const];
+    if (source.kind !== 'subscription') return [];
+    const models = antigravityGeminiModels(source);
+    return models ? [[source.id, models] as const] : [];
   }));
   if (host.visible.length === 0 || (routes.length === 0 && standaloneGeminiModels.size === 0)) return undefined;
   const { t, displayName } = host;

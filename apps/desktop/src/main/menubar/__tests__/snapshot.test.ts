@@ -6,6 +6,7 @@ import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
 import { menubarRouteInputs, type MenubarRouteInput, type MenubarRouteMemberInput } from '../routing';
 import {
+  allModelsDiffer,
   buildMenubarView,
   isLowOnEverything,
   type MenubarBuildInput,
@@ -469,15 +470,15 @@ describe('buildMenubarView', () => {
     expect(view.details.delta).toMatchObject({ bigValue: '80' });
   });
 
-  it.each([false, true])('prefers weekly exhaustion over another group 5h throttle regardless of group order (reversed: %s)', (reversed) => {
+  it.each([false, true])('prefers weekly exhaustion over another group 5h throttle regardless of group order on non-Antigravity plugins (reversed: %s)', (reversed) => {
     const windows = [
-      { label: 'Gemini Models · weekly', remainingPercent: 90, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
-      { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: NOW + HOUR, windowMinutes: 300 },
-      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
-      { label: 'Claude and GPT models · 5h', remainingPercent: 80, resetsAt: NOW + 2 * HOUR, windowMinutes: 300 },
+      { label: 'Alpha Models · weekly', remainingPercent: 90, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
+      { label: 'Alpha Models · 5h', remainingPercent: 0, resetsAt: NOW + HOUR, windowMinutes: 300 },
+      { label: 'Beta Models · weekly', remainingPercent: 0, resetsAt: NOW + 5 * DAY, windowMinutes: 10_080 },
+      { label: 'Beta Models · 5h', remainingPercent: 80, resetsAt: NOW + 2 * HOUR, windowMinutes: 300 },
     ];
     const source = pluginEngineSource(
-      { key: 'agy:tie', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
+      { key: 'multi:tie', providerId: 'acp-plugin:multi:tie', name: 'MultiPool' },
       { updatedAt: NOW, windows: reversed ? [...windows].reverse() : windows },
       NOW,
     );
@@ -1082,6 +1083,110 @@ describe('plugin engine menubar and widget projection', () => {
     );
     const view = buildMenubarView(input([source]));
     expect(view.details[source.id].groups?.find((group) => group.label === 'Gemini')?.expiringPercent).toBe(75);
+  });
+
+  // Regression / unit: Antigravity (Google AI Ultra / Google Gemini) defaults its flat tube,
+  // widget snapshot, and grouped detail defaultGroupId to Gemini Models (aligned with #15939),
+  // across English and Chinese labels, local/remote/pooled sources, and even when focusModels
+  // points at Claude/GPT; detail.groups still keeps both Gemini and Claude & GPT.
+  it.each([
+    { locale: 'en' as const, fiveHour: '5h', weekly: 'weekly', expectedWhen: '5d 20h' },
+    { locale: 'zh-CN' as const, fiveHour: '5 小时', weekly: '周限', expectedWhen: '5天20时' },
+  ])('defaults Antigravity flat tube, widget and detail defaultGroupId to Gemini ($locale) while keeping both detail groups', ({ locale, fiveHour, weekly, expectedWhen }) => {
+    const gemini5hReset = NOW + 4 * HOUR + 25 * 60_000;
+    const geminiWeekReset = NOW + 5 * DAY + 20 * HOUR;
+    const claudeWeekReset = NOW + DAY + 10 * HOUR;
+    const antigravity: MenubarSubscriptionInput = {
+      ...pluginEngineSource(
+        { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
+        {
+          updatedAt: NOW - 60_000,
+          windows: [
+            { label: `Gemini Models · ${fiveHour}`, remainingPercent: 98, resetsAt: gemini5hReset, windowMinutes: 300 },
+            { label: `Gemini Models · ${weekly}`, remainingPercent: 95, resetsAt: geminiWeekReset, windowMinutes: 10_080 },
+            { label: `Claude and GPT models · ${fiveHour}`, remainingPercent: 100, windowMinutes: 300 },
+            { label: `Claude and GPT models · ${weekly}`, remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10_080 },
+          ],
+        },
+        NOW,
+      ),
+      plan: 'Google AI Ultra',
+      focusModels: [{ id: 'claude-opus-4-6' }],
+    };
+    const view = buildMenubarView(input([antigravity], { locale }));
+    expect(view.sources[0]).toMatchObject({
+      id: antigravity.id,
+      value: '95',
+      valueUnit: '%',
+      fill: 0.95,
+      level: 'normal',
+      when: expectedWhen,
+      resetsAtMs: geminiWeekReset,
+    });
+    expect(view.sources[0]?.cycleFill).toBeUndefined();
+    expect(view.sources[0]?.low).toBeUndefined();
+    expect(view.statusTextByMode.lowest).toBe('95%');
+    expect(isLowOnEverything(input([antigravity], { locale }))).toBe(false);
+
+    const detail = view.details[antigravity.id]!;
+    expect(detail.defaultGroupId).toBe('gemini models');
+    expect(detail.bigValue).toBe('95');
+    expect(detail.groups?.map((g) => [g.label, g.value])).toEqual([
+      ['Gemini', '95%'],
+      ['Claude & GPT', '20%'],
+    ]);
+
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0]).toMatchObject({
+      id: antigravity.id,
+      value: '95',
+      unit: '%',
+      fill: 0.95,
+      resetsAtMs: geminiWeekReset,
+      detail: expect.objectContaining({
+        plan: 'Google AI Ultra · Gemini',
+        bigValue: '95',
+      }),
+    });
+
+    // Gemini 5h=0% switches to 0% + 5h unlock countdown + weekly cycleFill waterline even when Claude & GPT weekly is 0%.
+    const throttledAgy = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
+      {
+        updatedAt: NOW - 60_000,
+        windows: [
+          { label: `Gemini Models · ${fiveHour}`, remainingPercent: 0, resetsAt: gemini5hReset, windowMinutes: 300 },
+          { label: `Gemini Models · ${weekly}`, remainingPercent: 95, resetsAt: geminiWeekReset, windowMinutes: 10_080 },
+          { label: `Claude and GPT models · ${weekly}`, remainingPercent: 0, resetsAt: claudeWeekReset, windowMinutes: 10_080 },
+          { label: `Claude and GPT models · ${fiveHour}`, remainingPercent: 100, windowMinutes: 300 },
+        ],
+      },
+      NOW,
+    );
+    const throttledView = buildMenubarView(input([throttledAgy], { locale }));
+    expect(throttledView.sources[0]).toMatchObject({
+      value: '0',
+      fill: 0,
+      cycleFill: 0.95,
+      resetsAtMs: gemini5hReset,
+    });
+    expect(throttledView.details[throttledAgy.id]?.defaultGroupId).toBe('gemini models');
+    expect(throttledView.details[throttledAgy.id]?.bigValue).toBe('0');
+
+    // Antigravity source without any Gemini windows gracefully falls back to surviving windows instead of blanking out.
+    const claudeOnlyAgy = pluginEngineSource(
+      { key: 'agy:agy', providerId: 'acp-plugin:antigravity:agy', name: 'Google Gemini' },
+      {
+        updatedAt: NOW - 60_000,
+        windows: [
+          { label: `Claude and GPT models · ${fiveHour}`, remainingPercent: 100, windowMinutes: 300 },
+          { label: `Claude and GPT models · ${weekly}`, remainingPercent: 20, resetsAt: claudeWeekReset, windowMinutes: 10_080 },
+        ],
+      },
+      NOW,
+    );
+    const fallbackView = buildMenubarView(input([claudeOnlyAgy], { locale }));
+    expect(fallbackView.sources[0]).toMatchObject({ value: '20', fill: 0.2, resetsAtMs: claudeWeekReset });
   });
 
   // Regression / unit: when a 5h window throttles below an expiring weekly window (resets within
@@ -1918,7 +2023,7 @@ describe('buildMenubarView All models tab', () => {
     expect(pool.routing!.allModels).toEqual({ label: 'All models' });
   });
 
-  it.each([0, 30])('compares actual Antigravity resets when percentage and countdown labels match (%s minutes apart)', (resetMinutes) => {
+  it.each([0, 30])('aligns standalone Antigravity flat and routed resets on Gemini, and allModelsDiffer still catches 30-minute reset differences (%s minutes apart)', (resetMinutes) => {
     const providerId = 'acp-plugin:antigravity:agy';
     const geminiReset = NOW + 3 * DAY;
     const claudeReset = geminiReset + resetMinutes * 60_000;
@@ -1930,9 +2035,11 @@ describe('buildMenubarView All models tab', () => {
       ],
     });
     const view = buildMenubarView(input([engine]));
-    expect(view.sources[0]).toMatchObject({ value: '23', when: '3d', resetsAtMs: claudeReset });
+    expect(view.sources[0]).toMatchObject({ value: '23', when: '3d', resetsAtMs: geminiReset });
     expect(view.routing!.nodes['a:' + providerId].cell).toMatchObject({ value: '23', when: '3d', resetsAtMs: geminiReset });
-    expect(view.routing!.allModels).toEqual(resetMinutes ? { label: 'All models' } : undefined);
+    expect(view.routing!.allModels).toBeUndefined();
+    const driftedSources = [{ ...view.sources[0]!, resetsAtMs: claudeReset }];
+    expect(allModelsDiffer(view.routing!, driftedSources)).toBe(resetMinutes > 0);
   });
 
   // Rule: same document, verdict line (2026-12-02 design): low and used-up accounts are named or
