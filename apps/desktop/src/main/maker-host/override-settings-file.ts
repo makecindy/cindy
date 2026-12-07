@@ -15,8 +15,12 @@ export interface OverrideSettingsMutation<T> {
   clear?: Array<keyof T>;
 }
 type OverrideSettingsPatchOptions = { preserveDefaults?: boolean; repairMalformedFile?: boolean };
+type LockedSettingsMutation<T> = OverrideSettingsMutation<T> & {
+  /** Reserve a runtime resource immediately before writing. Undo it if the write fails. */
+  prepareWrite?: () => (() => void) | undefined;
+};
 /** Internal locked writer context. Raw overrides never enter the public snapshot. */
-type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, overrides: Readonly<Partial<T> & Record<string, unknown>>) => OverrideSettingsMutation<T>;
+type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, overrides: Readonly<Partial<T> & Record<string, unknown>>) => LockedSettingsMutation<T>;
 
 export interface OverrideSettingsCommitOptions {
   expectedRevision?: string;
@@ -332,7 +336,7 @@ export function createOverrideSettingsFile<T>(options: {
         if (commitOptions.expectedRevision !== undefined && before.revision !== commitOptions.expectedRevision) {
           throw new OverrideSettingsError('CONFLICT');
         }
-        const change = typeof mutation === 'function' ? mutation(before, clone(cached!.overrides) as Partial<T> & Record<string, unknown>) : mutation;
+        const change: LockedSettingsMutation<T> = typeof mutation === 'function' ? mutation(before, clone(cached!.overrides) as Partial<T> & Record<string, unknown>) : mutation;
         if (!Object.keys(change.set ?? {}).length && !change.clear?.length) {
           checkWritable();
           commitOptions.assertCurrent?.();
@@ -348,7 +352,13 @@ export function createOverrideSettingsFile<T>(options: {
           revision: createHmac('sha256', revisionKey).update(stableStringify({ file, scope, defaults: before.defaults, overrides })).digest('base64url') };
         checkWritable();
         commitOptions.assertCurrent?.();
-        writeOverrides(overrides, prepared, maxBytes);
+        const undo = change.prepareWrite?.();
+        try {
+          writeOverrides(overrides, prepared, maxBytes);
+        } catch (error) {
+          undo?.();
+          throw error;
+        }
         return receipt;
       },
     );

@@ -21,7 +21,7 @@ export function registerGlobalAppShortcuts(
   const store = getAppShortcutStore();
   // Indexed by accelerator so the candidate and the previous key can both
   // remain reserved until the settings file has been atomically replaced.
-  const registered = new Map<string, AppShortcutId>();
+  const registered = new Map<string, () => void>();
 
   function release(accelerator: string): void {
     globalShortcut.unregister(accelerator);
@@ -31,9 +31,9 @@ export function registerGlobalAppShortcuts(
   function claim(id: AppShortcutId, accelerator: string, perform: () => void): boolean {
     try {
       if (globalShortcut.register(accelerator, () => {
-        if (!isAppShortcutRecordingActive()) perform();
+        if (!isAppShortcutRecordingActive()) registered.get(accelerator)?.();
       })) {
-        registered.set(accelerator, id);
+        registered.set(accelerator, perform);
         return true;
       }
       log.warn('global shortcut is unavailable', { id, accelerator });
@@ -44,23 +44,24 @@ export function registerGlobalAppShortcuts(
   }
 
   function sync(): void {
-    const desired = new Map<AppShortcutId, string>();
-    for (const [id] of actions) {
+    const desired = new Map<string, { id: AppShortcutId; perform: () => void }>();
+    for (const [id, perform] of actions) {
       const combo = store.getEffectiveCombos(id)[0];
       const accelerator = combo && comboToElectronAccelerator(combo, process.platform);
-      if (accelerator) desired.set(id, accelerator);
+      if (accelerator && !desired.has(accelerator)) desired.set(accelerator, { id, perform });
     }
-    // Release both old keys before attempting a swap from one settings snapshot.
-    for (const [accelerator, id] of registered) {
-      if (desired.get(id) === accelerator) continue;
-      release(accelerator);
+    // A batch can exchange two keys already owned by Cindy. Keep the OS reservations
+    // and switch their callbacks only when the new settings have been published.
+    for (const accelerator of registered.keys()) {
+      const action = desired.get(accelerator);
+      if (action) registered.set(accelerator, action.perform);
+      else release(accelerator);
     }
     if (isAppShortcutRecordingActive()) return;
 
     const failures: AppShortcutId[] = [];
-    for (const [id, perform] of actions) {
-      const accelerator = desired.get(id);
-      if (accelerator && !registered.has(accelerator) && !claim(id, accelerator, perform)) failures.push(id);
+    for (const [accelerator, { id, perform }] of desired) {
+      if (!registered.has(accelerator) && !claim(id, accelerator, perform)) failures.push(id);
     }
     setGlobalShortcutRegistrationFailures(failures);
   }
@@ -76,7 +77,7 @@ export function registerGlobalAppShortcuts(
   store.setShowShortcutReservation((combo) => {
     const accelerator = comboToElectronAccelerator(combo, process.platform);
     if (!accelerator) return false;
-    if (registered.get(accelerator) === 'show-main-window') return () => {};
+    if (registered.has(accelerator)) return () => {};
     if (!claim('show-main-window', accelerator, handlers.showMainWindow)) return false;
     return () => release(accelerator);
   });

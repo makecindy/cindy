@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppShortcutOverrides } from '../../../shared/appShortcuts';
+import { nativeShortcutSettings } from '../../host-settings/additionalShortcuts';
 import { getAppShortcutStore, registerAppShortcutIpc } from '../index';
 import { registerGlobalAppShortcuts } from '../registerGlobalAppShortcuts';
 
@@ -49,6 +50,20 @@ function disk() {
   return JSON.parse(fs.readFileSync(path.join(native.directory, 'app-shortcuts.v1.json'), 'utf8')).overrides;
 }
 
+function commitHostBinding(code: string) {
+  const before = nativeShortcutSettings.read();
+  if (before.status !== 'ready') throw new Error('Expected readable shortcut settings');
+  return nativeShortcutSettings.commit({
+    set: {
+      entries: [
+        { id: 'show-main-window', ...key(code) },
+        { id: 'region-screenshot', ...key('F18') },
+      ],
+    },
+    clear: [],
+  }, { expectedRevision: before.revision });
+}
+
 // Unit: exercise the same IPC mutations and reads as the recorder with a real
 // preference file. The fake OS holds one callback per key, like Electron.
 describe('desktop global shortcuts', () => {
@@ -93,8 +108,9 @@ describe('desktop global shortcuts', () => {
       ['show-main-window', 'region-screenshot'], {},
     );
     native.keys.get('F18')!();
-    native.keys.get('F17')!();
     expect(showMainWindow).toHaveBeenCalledTimes(2);
+    expect(captureRegion).not.toHaveBeenCalled();
+    native.keys.get('F17')!();
     expect(captureRegion).toHaveBeenCalledTimes(1);
     setOverride('show-main-window', null);
     expect([...native.keys.keys()]).toEqual(['F17']);
@@ -129,6 +145,35 @@ describe('desktop global shortcuts', () => {
     record(false);
     native.keys.get('F17')!();
     expect(showMainWindow).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a host commit to an externally owned key without changing either binding or the file', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    setOverride('show-main-window', 'F17');
+    const externalOwner = vi.fn();
+    native.keys.set('F20', externalOwner);
+    const file = path.join(native.directory, 'app-shortcuts.v1.json');
+    const original = fs.readFileSync(file, 'utf8');
+    await expect(commitHostBinding('F20')).rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
+    expect.soft(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect.soft(snapshot().overrides['show-main-window']).toEqual(key('F17'));
+    expect.soft(native.keys.get('F20')).toBe(externalOwner);
+    native.keys.get('F17')?.();
+    expect(showMainWindow).toHaveBeenCalledOnce();
+  });
+
+  it('releases the candidate on host write failure and allows a later retry', async () => {
+    stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
+    setOverride('show-main-window', 'F17');
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('disk full'); });
+    await expect(commitHostBinding('F19')).rejects.toThrow();
+    expect(disk()['show-main-window']).toEqual(key('F17'));
+    expect(native.keys.has('F19')).toBe(false);
+    native.keys.get('F17')!();
+    await commitHostBinding('F19');
+    expect(native.keys.has('F17')).toBe(false);
+    native.keys.get('F19')!();
+    expect(showMainWindow).toHaveBeenCalledTimes(2);
   });
 
   it('releases a tentative key on disk failure, then holds the successful key through recorder cleanup', () => {

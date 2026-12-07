@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { createLogger } from '../logger.js';
+import { HostSettingsError } from '../host-settings/operations.js';
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 import {
+  appShortcutCombosEqual,
   comboToElectronAccelerator,
   findAppShortcutConflict,
   getAppShortcutDefinition,
@@ -92,8 +94,18 @@ export class AppShortcutStore {
   inspectHost() { return this.hostFile().inspect(); }
 
   async commitHost(overrides: AppShortcutOverrides, editableIds: readonly AppShortcutId[], options: OverrideSettingsCommitOptions) {
-    const result = await this.hostFile().commitAtomic(state => {
-      const current = { ...((state.value.overrides ?? {}) as AppShortcutOverrides) };
+    const file = this.hostFile();
+    let applicationFailed = false;
+    // Publish before releasing the file lock so a later edit can't be overwritten by a stale snapshot.
+    file.onChanged(() => {
+      this.overrides = normalizeAppShortcutOverrides(file.read().overrides, this.options.platform);
+      const snapshot = { ...this.overrides };
+      try { this.options.onChanged?.(snapshot); } catch { applicationFailed = true; }
+      for (const listener of this.changeListeners) { try { listener(snapshot); } catch { applicationFailed = true; } }
+    });
+    const result = await file.commitAtomic(state => {
+      const previous = (state.value.overrides ?? {}) as AppShortcutOverrides;
+      const current = { ...previous };
       for (const id of editableIds) delete current[id];
       Object.assign(current, overrides);
       for (const [id, combo] of Object.entries(overrides)) {
@@ -101,14 +113,19 @@ export class AppShortcutStore {
         const reason = this.validateOverride(id, combo, current);
         if (reason) throw new Error(`Shortcut ${reason}`);
       }
-      return Object.keys(current).length ? { set: { version: 1, overrides: current } } : { clear: ['version', 'overrides'] };
+      if (!Object.keys(current).length) return { clear: ['version', 'overrides'] };
+      const candidate = current['show-main-window'];
+      const old = previous['show-main-window'];
+      return {
+        set: { version: 1, overrides: current },
+        prepareWrite: () => {
+          if (!candidate || (old && appShortcutCombosEqual(old, candidate))) return;
+          const undo = this.reserveShowShortcut?.(candidate);
+          if (undo === false) throw new HostSettingsError('APP_SHORTCUT_UNAVAILABLE');
+          return undo;
+        },
+      };
     }, options);
-    // Publishing and native menu/renderer refresh cannot turn a saved write into failure.
-    this.overrides = normalizeAppShortcutOverrides(result.value.overrides, this.options.platform);
-    const snapshot = { ...this.overrides };
-    let applicationFailed = false;
-    try { this.options.onChanged?.(snapshot); } catch { applicationFailed = true; }
-    for (const listener of this.changeListeners) { try { listener(snapshot); } catch { applicationFailed = true; } }
     return { ...result, applicationFailed };
   }
 
