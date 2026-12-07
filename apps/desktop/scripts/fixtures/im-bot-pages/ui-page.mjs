@@ -109,6 +109,12 @@ export default {
     if (ui.data.listOnly) return;
     await page.locator('[data-im-bot-row="personal"]').click();
     await page.getByText(await ui.t('settings.imBot.sections.connection'), { exact: true }).waitFor();
+    if (ui.data.open === 'wecom' && ui.data.wecomState) {
+      const groups = page.locator('[data-im-chat-card="wecom"]');
+      for (const tail of ['120456', '987654']) {
+        await groups.getByText(await ui.t('chat.userMessage.sourceIds.group', { id: `…${tail}` }), { exact: true }).waitFor();
+      }
+    }
     if (ui.data.deeper === 'chats') {
       const card = page.locator('[data-im-chat-card="telegram"]');
       await card.getByText('产品讨论组').waitFor();

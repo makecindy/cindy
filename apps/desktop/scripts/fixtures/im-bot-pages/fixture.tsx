@@ -54,7 +54,7 @@ void mountPage({
     const prefs = [{ workspace: 'demo-shop', agentKind: 'codex', model: 'gpt-6.1-sol', effort: 'high', permissionMode: 'auto' }];
     // 「群聊」总表: 一个跟随的群、一个单独选了项目并开放给群成员的群、一个群成员已暂停的群。
     const projectToken = 'a'.repeat(24);
-    const chat = (chatId: string, name: string, extra: Record<string, unknown> = {}) => ({
+    const chat = (chatId: string, name: string | null, extra: Record<string, unknown> = {}) => ({
       chatId, kind: 'group', name, avatarUrl: null, project: null, route: null, permissionMode: null,
       members: false, membersPaused: false, ...extra,
     });
@@ -71,8 +71,9 @@ void mountPage({
       chat('-1002', '周末徒步群', { members: true, membersPaused: true }),
       chat('-1003', '家里人'),
     ];
-    const chatList = () => ({
-      channel: 'telegram', connected: true, source: 'local', listError: null, chats,
+    const chatList = (channel: string) => ({
+      channel, connected: true, source: 'local', listError: null,
+      chats: channel === 'wecom' ? [chats[0], chat('wrk-fixture-120456', null), chat('wrk-fixture-987654', null)] : chats,
       projects: [{ token: projectToken, name: 'demo-shop', permissionMode: 'auto' }], channelProject: null,
     });
     return {
@@ -84,7 +85,7 @@ void mountPage({
       },
       maker: {
         imDefaultSettingsGet: async () => settings,
-        imChatSettingsList: async () => chatList(),
+        imChatSettingsList: async (channel: string) => chatList(channel),
         imChatSettingsSet: async (_channel: string, chatId: string, patch: Record<string, unknown>) => {
           chats = chats.map((item) => (item.chatId === chatId ? { ...item, ...('members' in patch ? { members: patch.members, membersPaused: false } : {}) } : item));
           return chats.find((item) => item.chatId === chatId);

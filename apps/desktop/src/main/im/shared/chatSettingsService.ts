@@ -121,7 +121,8 @@ function viewOf(
   return {
     chatId: chat.chatId,
     kind: dm ? 'dm' : chat.kind,
-    name: dm ? null : chat.name ?? stored?.name ?? null,
+    // Older WeCom settings could cache a generated task title as the group name.
+    name: dm ? null : chat.name ?? (channel === 'wecom' ? null : stored?.name ?? null),
     avatarUrl: chat.avatarUrl,
     project,
     route: stored?.route ?? null,
