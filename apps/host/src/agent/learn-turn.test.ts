@@ -287,6 +287,43 @@ test('Learn cancellation does not remove staging until its reserved session stop
   assert.equal(f.session.aborted, 1);
 });
 
+test('Learn cancellation propagates stop failure even if its terminal history is already durable', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  f.persist.resolve();
+  const id = await f.start();
+  await f.whileRunning(f.dispatch.promise, id);
+  const abort = f.session.abort;
+  const stopping = Promise.withResolvers<void>();
+  const rejectStop = Promise.withResolvers<void>();
+  f.session.abort = async () => {
+    stopping.resolve();
+    await rejectStop.promise;
+    throw new Error('fixture interrupt failed');
+  };
+  const cancel = f.controller.cancel(id);
+  const rejected = assert.rejects(cancel, /fixture interrupt failed/);
+  await stopping.promise;
+  f.emit('error', { isTerminal: true, message: 'watchdog reported an error before interrupt' });
+  f.session.running = true;
+  f.releaseEndMarker.resolve();
+  try {
+    await f.endMarker.promise;
+    assert.ok(fs.existsSync(path.join(f.root, id)));
+    rejectStop.resolve();
+    await rejected;
+    assert.equal(f.session.running, true);
+    assert.ok(fs.existsSync(path.join(f.root, id)));
+    assert.equal(f.scans(), 0);
+  } finally {
+    rejectStop.resolve();
+    f.session.abort = abort;
+  }
+  f.releaseStop.resolve();
+  await f.controller.cancel(id);
+  assert.equal(f.session.aborted, 1);
+  assert.equal(fs.existsSync(path.join(f.root, id)), false);
+});
+
 test('Learn preserves the timed-out turn for cancellation when the first stop rejects', { timeout: 10_000 }, async t => {
   const f = await fixture(t);
   f.deps.turnTimeoutMs = 5000;

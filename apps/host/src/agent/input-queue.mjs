@@ -819,7 +819,7 @@ export function createInputQueue(deps) {
           assertCurrent();
           assertAuthority();
         };
-        return dispatchExclusiveTurn({
+        const result = await dispatchExclusiveTurn({
           session, signal: routeSignal, check, dispatch,
           begin: () => executor.beginHostTurn(id, check, assertMarkerCurrent, kind),
           startBaseline: () => executor.startGitBaseline(id, routeSignal),
@@ -828,6 +828,8 @@ export function createInputQueue(deps) {
           onAbortError: error => log.warn(`Failed to stop ${kind} turn after persistence error`,
             { sessionId: id, error: errorText(error) }),
         });
+        if (kind === 'Learn' && result) executor.recheckLearnDrain(id, result);
+        return result;
       }, signal);
     }
     const api = {
@@ -838,8 +840,8 @@ export function createInputQueue(deps) {
         withExclusiveTurn(id, signal, assertAuthority, dispatch, 'Learn'),
       async drainLearnTurn(reservation) {
         assertCurrent();
-        const stopping = executor.abort(reservation.session.id, reservation, true);
-        await Promise.race([reservation.drained, stopping.then(() => reservation.drained)]);
+        await executor.abort(reservation.session.id, reservation, true);
+        await reservation.drained;
       },
       learnRevisionActive: (session, event) => executor.learnRevisionActive(session, event),
       learnRevisionSettled: (session, event) => executor.learnRevisionSettled(session, event),
