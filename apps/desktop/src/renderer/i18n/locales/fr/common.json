@@ -10906,27 +10906,7 @@
         "downloadExplanation": "Nombre cumulé de demandes d'URL de téléchargement. Chaque URL de paquet émise avec succès compte une fois, y compris pour les mises à jour, réinstallations et nouvelles tentatives qui demandent une nouvelle URL. Il ne s'agit pas du nombre d'installations réussies.",
         "downloadsValue": "{{value}} téléchargements",
         "usesValue": "{{value}} utilisations",
-        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée.",
-        "author": {
-          "title": "Appareils actifs",
-          "average": "Moyenne quotidienne sur 7 jours",
-          "caption": "Les dates sont en UTC. Un appareil peut figurer dans plusieurs catégories. Le total compte chaque appareil une seule fois par jour.",
-          "kind": "Catégorie",
-          "below_minimum": "Moins de 5",
-          "suppressed": "Masqué",
-          "unavailable": "Aucune donnée",
-          "kinds": {
-            "total": "Total",
-            "tool": "Appels d’outils",
-            "execution": "Exécutions",
-            "main-view": "Pages du plug-in",
-            "panel": "Panneaux latéraux",
-            "task-view": "Pages de tâche",
-            "card-action": "Actions sur les cartes",
-            "control-point": "Points de contrôle",
-            "engine-turn": "Tours du moteur"
-          }
-        }
+        "usesExplanation": "Nombre cumulé d'appels d'outils partagés, toutes versions confondues, au sein de l'audience autorisée."
       },
       "contribution": {
         "unreadReview": "Nouveau résultat du plugin",
@@ -13095,7 +13075,32 @@
       "back": "Retour",
       "progressSummary": "{{done}}/{{total}} Agents",
       "tokens": "{{value}} jetons",
-      "noProgress": "Aucun détail de progression"
+      "noProgress": "Aucun détail de progression",
+      "serviceRunning": "Service · en cours d'exécution",
+      "exitCode": "Code de sortie {{code}}",
+      "duration": "Durée {{duration}}",
+      "startedAt": "Début",
+      "endedAt": "Fin",
+      "lastOutput": "Dernière sortie",
+      "ago": "il y a {{time}}",
+      "outputSize": "Taille de la sortie",
+      "runsOn": "En cours d'exécution sur {{name}}",
+      "serviceUrlHint": "Adresse locale trouvée dans la sortie",
+      "openInSidebar": "Ouvrir dans la barre latérale",
+      "command": "Commande",
+      "output": "Sortie",
+      "outputUpdated": "mise à jour il y a {{time}}",
+      "finalOutput": "résultat final",
+      "wrap": "Retour à la ligne",
+      "revealOutput": "Afficher la sortie complète dans le dossier",
+      "truncated": "Seuls les derniers {{limit}} · sortie complète {{size}}",
+      "jumpToLatest": "Aller au plus récent",
+      "locateInChat": "Afficher dans la conversation",
+      "viewInChat": "Voir dans la conversation",
+      "hintWork": "Une fois terminé, {{appName}} poursuivra la tâche automatiquement",
+      "hintService": "Les services restent en cours d'exécution et ne s’arrêtent pas d’eux-mêmes",
+      "hintEnded": "{{appName}} a reçu ce résultat",
+      "outputUnavailableTitle": "Sortie indisponible"
     },
     "resourceUsage": {
       "sections": {
@@ -17161,6 +17166,9 @@
       }
     },
     "takeoverMask": {
+      "revokeUnavailable": "La reprise du contrôle est indisponible dans cette fenêtre.",
+      "desktopOnly": "La prise et la reprise de contrôle sont disponibles en mode bureau.",
+      "bindingUnavailable": "Le statut de la prise de contrôle est temporairement indisponible.",
       "remoteUser": "Utilisateur distant",
       "channels": {
         "feishu": "FeiShu"
@@ -18403,6 +18411,37 @@
       "bashWorkStatus_many": "Travail en arrière-plan en cours ({{count}} commandes)…",
       "bashServiceStatus_many": "{{count}} services en arrière-plan en cours d'exécution"
     },
+    "backgroundCommands": {
+      "title": "Commandes en arrière-plan",
+      "viewTooltip": "Voir les commandes en arrière-plan",
+      "workingCount_one": "{{count}} en cours",
+      "workingCount_other": "{{count}} en cours",
+      "workingCount_many": "{{count}} en cours",
+      "serviceCount_one": "{{count}} service",
+      "serviceCount_other": "{{count}} services",
+      "serviceCount_many": "{{count}} services",
+      "openInPanel": "Voir dans le panneau",
+      "groupWork": "En cours",
+      "groupService": "Services",
+      "service": "Service",
+      "outputAgo": "Sortie il y a {{time}}",
+      "stalled": "Aucune nouvelle sortie depuis {{time}}",
+      "expand": "Afficher les détails",
+      "collapse": "Masquer les détails",
+      "stop": "Arrêter cette commande",
+      "copyCommand": "Copier la commande",
+      "copyOutput": "Copier la sortie",
+      "copied": "Copié",
+      "openService": "Ouvrir {{url}} dans le navigateur latéral",
+      "serviceOnOtherComputer": "Cette adresse se trouve sur l’ordinateur où la commande est en cours d'exécution et ne peut pas être ouverte ici",
+      "footerWork": "Une fois la commande terminée, {{appName}} reprendra cette tâche automatiquement",
+      "footerMixed": "{{appName}} reprend automatiquement quand les commandes de travail se terminent ; les services restent en cours d'exécution jusqu’à ce que vous les arrêtiez",
+      "footerService": "La tâche est terminée, mais le service est toujours en cours d'exécution. Arrêtez-le quand vous n’en avez plus besoin pour libérer le port et les ressources",
+      "outputUnavailable": "Impossible de lire la sortie de cette commande pour le moment",
+      "outputUnavailableRemote": "La sortie de l’autre ordinateur n’est pas disponible. Son {{appName}} est peut-être obsolète ; mettez-le à jour pour la voir ici",
+      "outputUnavailableEnded": "La commande est terminée et sa sortie ne peut plus être lue",
+      "outputCleaned": "Le fichier de sortie a été supprimé"
+    },
     "interruptedBanner": {
       "text": "Cette tâche a été interrompue car l'application s'est fermée pendant son exécution.",
       "continueAction": "Continuer la tâche",
@@ -19000,13 +19039,6 @@
       "openInCurrentWindow": "Ouvrir dans la fenêtre actuelle",
       "locateProject": "Localiser le projet",
       "shiftClick": "Maj+clic"
-    },
-    "pluginRecommendation": {
-      "title": "Plugins recommandés",
-      "install": "Installer {{name}}",
-      "mute": "Ne plus recommander",
-      "muteNamed": "Ne plus recommander {{name}}",
-      "installed": "Installé"
     },
     "ghostSummon": {
       "directiveLabel": "Directive ajoutée pour le modèle",
@@ -24178,9 +24210,42 @@
         "emailSubject": "Demande de remboursement Cindy - {{orderId}}",
         "sendAction": "Envoyer la demande de remboursement",
         "gmailFallbackDescription": "Votre demande de remboursement contient les détails de la commande. Ouvrir Gmail partagera ces informations avec Google. Continuer ?",
-        "emailBody": "Bonjour, je souhaite demander le remboursement de la commande ci-dessous. Pourriez-vous m’aider à traiter cette demande ?\n\nID de commande : {{orderId}}\nIdentifiant de transaction du prestataire : {{providerTransactionId}}\nApplication : {{application}}\nMoyen de paiement : {{paymentMethod}}\nMontant payé : {{amount}}\n\nProblème rencontré :\n(Décrivez brièvement la situation)\n\nMerci.",
+        "emailBody": "Bonjour, je souhaite demander le remboursement de la commande ci-dessous. Pourriez-vous m’aider à traiter cette demande ?\n\nID de commande : {{orderId}}\nIdentifiant de transaction du prestataire : {{providerTransactionId}}\nApplication : {{application}}\nMoyen de paiement : {{paymentMethod}}\nMontant payé : {{amount}}\n\nProblème rencontré :\n{{reason}}\n\nMerci.",
         "fields": {
           "amount": "Montant payé"
+        }
+      },
+      "refundRequest": {
+        "title": "Demander un remboursement",
+        "progressTitle": "Suivi du remboursement",
+        "viewAction": "Voir le suivi",
+        "description": "Indiquez brièvement pourquoi vous souhaitez un remboursement. Une fois accepté, l'argent est reversé sur votre moyen de paiement d'origine et nous vous informons par e-mail.",
+        "reasonLabel": "Motif",
+        "reasonPlaceholder": "Par exemple : achat par erreur, paiement en double, ne correspond pas à mes attentes",
+        "submit": "Envoyer la demande",
+        "submitted": "Demande de remboursement envoyée",
+        "submitFailed": "Envoi impossible. Réessayez plus tard.",
+        "notAvailable": "Cette commande ne peut pas être remboursée pour le moment",
+        "cancelAction": "Retirer la demande",
+        "canceled": "Demande de remboursement retirée",
+        "cancelFailed": "Retrait impossible. Réessayez plus tard.",
+        "status": {
+          "SUBMITTED": "Remboursement en cours d'examen",
+          "WAITING_INVOICE_VOID": "Annulation de facture en attente",
+          "REFUNDING": "Remboursement en cours",
+          "REFUNDED": "Remboursée",
+          "REJECTED": "Remboursement refusé",
+          "ESCALATED": "Examen manuel",
+          "CANCELED": "Retirée"
+        },
+        "statusHint": {
+          "SUBMITTED": "Nous avons reçu votre demande et l'examinons. Nous vous enverrons le résultat par e-mail.",
+          "WAITING_INVOICE_VOID": "Une facture a été émise pour cette commande. Elle doit d'abord être annulée, puis le remboursement se fera automatiquement.",
+          "REFUNDING": "Le remboursement a été lancé et est en cours de traitement par le prestataire de paiement.",
+          "REFUNDED": "L'argent a été reversé sur votre moyen de paiement d'origine.",
+          "REJECTED": "Cette demande n'a pas été acceptée. En cas de question, vous pouvez refaire une demande avec plus de détails.",
+          "ESCALATED": "Un membre de l'équipe doit l'examiner de plus près. Nous vous enverrons le résultat par e-mail.",
+          "CANCELED": "Vous avez retiré cette demande."
         }
       },
       "invoice": {

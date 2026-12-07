@@ -47,6 +47,7 @@ export function pickRemoteBashTasks(
     title?: string;
     provider?: string;
     backgroundCommandKind?: string;
+    toolUseId?: string;
   }>,
 ): RunningBashTask[] {
   const out = new Map<string, RunningBashTask>();
@@ -58,6 +59,7 @@ export function pickRemoteBashTasks(
       ...(task.title ? { title: task.title } : {}),
       // 旧版被控端不带种类,按工作显示。
       ...(task.backgroundCommandKind === 'service' ? { service: true } : {}),
+      ...(task.toolUseId ? { toolUseId: task.toolUseId } : {}),
     });
   }
   return [...out.values()];
@@ -71,7 +73,8 @@ function sameState(a: RemoteBackgroundState, b: RemoteBackgroundState): boolean 
       (task, i) =>
         task.taskId === b.tasks[i].taskId &&
         task.title === b.tasks[i].title &&
-        task.service === b.tasks[i].service,
+        task.service === b.tasks[i].service &&
+        task.toolUseId === b.tasks[i].toolUseId,
     )
   );
 }

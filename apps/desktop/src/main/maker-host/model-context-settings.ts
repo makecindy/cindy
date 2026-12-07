@@ -114,6 +114,7 @@ export function contextWindowBudgetChangesEffectiveWindow(input: {
   modelId: string;
   previous: number | null;
   next: number | null;
+  settledElsewhere?: boolean;
 }): boolean {
   return desktopContextBudget.contextWindowBudgetChangesEffectiveWindow(input);
 }
