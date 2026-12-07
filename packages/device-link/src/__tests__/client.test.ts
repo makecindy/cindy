@@ -15341,7 +15341,7 @@ describe('bounded ordinary direct continuity', () => {
     kind: 'presence-changed', payload: { deviceId, online, remoteControlEnabled,
       deviceName: deviceId, platform: 'darwin', appVersion: '1', lastSeenAt: 0, busy: false } });
 
-  it.each(['healthy', 'confirm', 'down', 'permanent', 'idle', 'offline', 'closed', 'revoked', 'reconnect'] as const)(
+  it.each(['healthy', 'confirm', 'controller-only', 'down', 'permanent', 'idle', 'offline', 'closed', 'revoked', 'reconnect'] as const)(
     'bounds pending peer recovery through the public link lifecycle (%s)', async mode => {
       vi.useFakeTimers();
       const relay = new MemoryRelay();
@@ -15350,7 +15350,9 @@ describe('bounded ordinary direct continuity', () => {
         transportMaxRetryAttempts: 2, stalledLinkPendingMaxAgeMs: 2_500, requestTimeoutMs: 120_000 };
       const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
       const mac = makeRelayClient(relay, 'mac', settings, { logger: log });
-      const windows = makeRelayClient(relay, 'windows', settings);
+      const controllerOnly = mode === 'controller-only' || mode === 'revoked';
+      const windows = makeRelayClient(relay, 'windows', settings, { remoteControlEnabled: !controllerOnly });
+      const recoveringRead = mode === 'confirm' || mode === 'controller-only' || mode === 'down';
       const third = makeRelayClient(relay, 'third', settings);
       const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
       const advance = async (ms: number) => {
@@ -15372,7 +15374,7 @@ describe('bounded ordinary direct continuity', () => {
         // A bare result can normally finish the read before the link recovers.
         // Model that first delivery being lost, so the original caller must
         // either receive its retained reply or observe its documented failure.
-        if ((mode === 'confirm' || mode === 'down') && !allowConfirmation
+        if ((recoveringRead) && !allowConfirmation
           && src === 'mac' && env.dst === 'windows' && env.kind === 'invoke-result' && !parseTransportPayload(env.payload)) return;
         const request = parseTransportAck(env)?.linkRequestId;
         if (src === 'windows' && env.dst === 'mac' && request && !allowConfirmation) {
@@ -15391,7 +15393,7 @@ describe('bounded ordinary direct continuity', () => {
       });
       mac.onPeerTransportReset(() => {
         resets++;
-        if ((mode === 'confirm' || mode === 'down') && recovery().length) {
+        if ((recoveringRead) && recovery().length) {
           pendingAtRecovery = !firstReadSettled;
           allowConfirmation = true;
         }
@@ -15414,19 +15416,19 @@ describe('bounded ordinary direct continuity', () => {
       try {
         await pump();
         for (const { value: ws } of sockets.mock.results) {
-          for (const id of ['mac', 'windows', 'third']) if (ws.ownerId !== id) ws.push(presence(id, true));
+          for (const id of ['mac', 'windows', 'third']) if (ws.ownerId !== id) ws.push(presence(id, true, id !== 'windows' || !controllerOnly));
         }
         const initial = Promise.all([open(windows, 'mac'), open(windows, 'third')]);
         await pump(); await initial;
         let firstRead: Promise<unknown> | undefined;
         if (mode !== 'idle') {
           firstRead = read(windows, 'mac').catch(error => ({ code: error.code })).finally(() => { firstReadSettled = true; });
-          if (mode === 'confirm' || mode === 'down') {
+          if (recoveringRead) {
             void windows.invoke('mac', { channel: 'maker:send', args: ['synthetic'] }).catch(() => {});
           }
           await pump();
         }
-        if (mode === 'confirm' || mode === 'down') expect(firstReadSettled).toBe(false);
+        if (recoveringRead) expect(firstReadSettled).toBe(false);
         await advance(750);
         if (mode === 'offline') sockets.mock.results.find(({ value }) => value.ownerId === 'mac')!.value.push(presence('windows', false));
         if (mode === 'closed') mac.closeLink('windows', 'user');
@@ -15459,13 +15461,18 @@ describe('bounded ordinary direct continuity', () => {
           expect(resets).toBe(4);
           allowConfirmation = true;
           const finish = open(windows, 'mac'); await pump(); await finish;
-        } else if (mode === 'confirm' || mode === 'down') {
+        } else if (recoveringRead) {
           expect(pendingAtRecovery).toBe(true);
           await expect(firstRead).resolves.toEqual({ ok: true, result: 'mac' });
           expect(writes).toHaveLength(1);
           expect(resets).toBe(2);
           expect(recovery()).toHaveLength(1);
           expect(recovery()[0]).toContain(mode === 'down' ? 'phase=down' : 'phase=awaiting-confirm');
+          if (controllerOnly) {
+            await expect(open(mac, 'windows')).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
+            await expect(read(mac, 'windows')).rejects.toMatchObject({ code: 'REMOTE_DISABLED' });
+            expect(relay.deliveredTo.get('windows')?.some(env => env.kind === 'link-open' || env.kind === 'invoke')).toBe(false);
+          }
         } else {
           expect(recovery()).toHaveLength(0);
           expect(resets).toBe(mode === 'healthy' || mode === 'idle' ? 0 : 1);

@@ -4412,7 +4412,7 @@ export class DeviceLinkClient {
         }
         if (!isScopedPeer(snap.deviceId)) {
           const peer = this.peerTransport.get(snap.deviceId);
-          if (snap.online && snap.remoteControlEnabled !== false) {
+          if (snap.online) {
             this.recoveryPresence.set(snap.deviceId, true);
             if (peer?.sendPhase === 'down') this.scheduleStalledPeerRecovery(snap.deviceId, peer);
           } else {
@@ -4549,7 +4549,7 @@ export class DeviceLinkClient {
           && !isScopedPeer(routeDeviceId) && !stalePeerRouteError && this.retainDirectPathOnSignalingLoss(routeDeviceId, true);
         const terminalRouteFailure = payload.code === 'REMOTE_DISABLED'
           || (payload.code === 'DEVICE_OFFLINE' && !retainedDirectRoute);
-        if (terminalRouteFailure && routeDeviceId && !stalePeerRouteError && this.recoveryPresence.has(routeDeviceId)) {
+        if (payload.code === 'DEVICE_OFFLINE' && routeDeviceId && !stalePeerRouteError && this.recoveryPresence.has(routeDeviceId)) {
           this.recoveryPresence.set(routeDeviceId, false);
           const peer = this.peerTransport.get(routeDeviceId);
           if (peer) this.clearStalledPeerRecovery(peer);
@@ -8411,13 +8411,16 @@ export class DeviceLinkClient {
     if (this.stopped || this.status !== 'online' || this.recoveryPresence.get(dst) !== true
       || !peer.reliable || !peer.linkAcceptedInbound || !peer.supportsTransportTimeoutClose
       || peer.explicitlyClosed || peer.outboundExplicitlyClosed || this.peerOfflineGate.isGated(dst)
-      || this.remoteControlDisabled.has(dst) || this.opts.transportAllowed?.() === false) return false;
+      || this.opts.transportAllowed?.() === false) return false;
+    // An accepted controller may decline incoming control itself. Its pending
+    // results and subscription pushes still need the inbound link to recover.
+    const outboundAllowed = !this.remoteControlDisabled.has(dst);
     const now = this.monotonicNow();
     for (const pending of peer.pending.values()) {
-      if (!isTransportSkipPayload(pending.envelope.payload)
+      if ((outboundAllowed || pending.envelope.kind !== 'invoke') && !isTransportSkipPayload(pending.envelope.payload)
         && (pending.expiresAt === undefined || now < pending.expiresAt)) return true;
     }
-    return this.hasPendingRequestsTo(dst);
+    return outboundAllowed && this.hasPendingRequestsTo(dst);
   }
 
   private scheduleStalledPeerRecovery(dst: string, peer: PeerTransportState): void {
