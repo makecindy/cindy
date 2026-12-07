@@ -26,7 +26,6 @@ function selected(cwd, childEnv, ...args) {
   return [...result.stdout.matchAll(/^# FILE (.+)$/gm)].map(match => match[1]);
 }
 
-// Runner tier. Record the real Node worker paths before loading tests, so a whole production subtree cannot vanish.
 test('Host shards cover each file in the real unsharded suite exactly once', t => {
   const probe = join(fixture(t), 'inventory.cjs');
   writeFileSync(probe, `
@@ -45,7 +44,6 @@ test('Host shards cover each file in the real unsharded suite exactly once', t =
   assert.deepEqual(shards.sort(), full);
 });
 
-// Runner tier. A controlled timing sheet gives a different result from equal weights, including untimed files.
 test('Host shards use measured weights and assign new files deterministically', t => {
   const cwd = fixture(t);
   const entry = join(cwd, 'test-regressions.mts');
@@ -62,7 +60,6 @@ test('Host shards use measured weights and assign new files deterministically', 
     assert.deepEqual(plan(), files);
   }
 });
-// Runner tier. PID signals catch a lost child signal or an orphaned runner.
 test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
   skip: process.platform === 'win32', timeout: 10_000,
 }, async t => {
@@ -90,15 +87,13 @@ test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
         break;
       }
       assert.ok(runnerPid > 0);
-      t.after(() => { try { process.kill(runnerPid, 'SIGKILL'); } catch { /* already gone */ } });
+      t.after(() => { try { process.kill(runnerPid, 'SIGKILL'); } catch { } });
       process.kill(destination === 'wrapper' ? wrapper.pid : runnerPid, signal);
       assert.deepEqual(await exited, [null, signal], destination);
       assert.throws(() => process.kill(runnerPid, 0), { code: 'ESRCH' });
     }
   }
 });
-// Runner tier. Fire the production 12-minute timer with a synthetic clock.
-// A missing annotation or summary must fail even though the shard exits successfully.
 test('slow Host shards annotate CI without failing the test job', t => {
   const cwd = fixture(t);
   writeFileSync(join(cwd, 'src/fast.test.mjs'), '');

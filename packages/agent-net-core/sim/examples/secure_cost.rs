@@ -1,7 +1,3 @@
-//! 加密的代价：同一批模拟网络里明文和加密各跑一遍，比用时和线上流量；再用直连的内存循环比 CPU。
-//! 用法：cargo run --release -p agent-net-sim --example secure_cost [种子数] [MiB]
-//! 加密算法是测试用的 ring（AES-256-GCM、ChaCha20-Poly1305）和 x25519-dalek，产品里换成各平台的系统实现，
-//! CPU 数字只代表同等级的实现，测的时候机器上不要有别的负载。
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -18,7 +14,6 @@ fn secure(config: &Config, link: &LinkProfile, back: &LinkProfile, workload: &Wo
     run(a, b, link.clone(), back.clone(), workload, seed)
 }
 
-/// 直连循环里两种连接共用的操作。
 trait Endpoint {
     fn send(&mut self, now: u64, data: &[u8]) -> usize;
     fn recv(&mut self, now: u64, out: &mut [u8]) -> usize;
@@ -70,7 +65,6 @@ impl<C: Crypto> Endpoint for SecureConnection<C> {
     }
 }
 
-/// 两个端点直接互相喂包，虚拟时间每轮走 1 微秒、空闲时跳到下一次唤醒；返回传完 `total` 字节的真实耗时。
 fn pump<A: Endpoint, B: Endpoint>(a: &mut A, b: &mut B, total: usize) -> f64 {
     let started = Instant::now();
     let chunk = vec![0x5Au8; 65536];
@@ -183,7 +177,6 @@ fn main() {
     println!("握手后用时 加密/明文：平均 {:+.2}%，最好 {:+.2}%，最差 {:+.2}%", (mean(&data_ratios) - 1.0) * 100.0, (best(&data_ratios) - 1.0) * 100.0, (worst(&data_ratios) - 1.0) * 100.0);
     println!("线上流量 加密/明文：平均 {:+.2}%，最差 {:+.2}%", (mean(&overheads) - 1.0) * 100.0, (worst(&overheads) - 1.0) * 100.0);
 
-    // CPU：两个端点直接互相喂包，没有模拟器、链路模型和逐字节校验，测的是协议栈自己的开销。
     let total = 512usize << 20;
     let cpu_config = Config { send_window: 1024, recv_window: 1024, send_buffer_bytes: 8 << 20, ..Config::default() };
     let best = |label: &str, f: &dyn Fn() -> f64| {

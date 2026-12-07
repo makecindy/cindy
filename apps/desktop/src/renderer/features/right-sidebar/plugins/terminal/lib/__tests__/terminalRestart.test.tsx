@@ -257,9 +257,6 @@ it.each(['restart reply', 'first replay'])('recovers a replacement shell after l
   expect(create).not.toHaveBeenCalled();
 });
 
-// Unit, round-four review. The old page is valid when delivered, but its exit
-// must disappear when Restart accepts the new PTY. Exercise the real button,
-// pool and renderer subscriptions with a deferred bridge and no native PTY.
 it.each([
   { oldPageBeforeReply: true, currentExitSource: null },
   { oldPageBeforeReply: true, currentExitSource: 'live' },
@@ -327,8 +324,6 @@ it.each([
   expect(ctx.patchState).toHaveBeenLastCalledWith(expect.objectContaining({ shellDisplayName: 'G2', exited: expectedExit }));
 });
 
-// Unit, round-five review. Use the actual tab view, restart action, pool and
-// snapshot serializer. Only the native bridge and xterm DOM attachment are substituted.
 it.each(['running', 'exited', 'closed', 'unchanged', 'before-reply', 'live-exit', 'retained'] as const)(
   'reconciles a redisplayed terminal snapshot with the Host (%s)', async outcome => {
     const id = 'switch-task';
@@ -370,8 +365,6 @@ it.each(['running', 'exited', 'closed', 'unchanged', 'before-reply', 'live-exit'
     await act(async () => emitExit({ id, generation: 'G1', exit: oldExit }));
     if (outcome !== 'unchanged') fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.terminal.restart' }));
     await act(async () => { oldPage.resolve(page('G1', 'A', oldExit)); });
-    // Keep the entry alive in the retained case by remounting before xterm's
-    // queued serializer callback. Other cases await a compacted snapshot.
     first.unmount();
     if (outcome !== 'retained') await waitFor(() => expect(xtermSnapshots.has(id)).toBe(true));
     if (outcome !== 'unchanged' && outcome !== 'before-reply' && outcome !== 'retained') {
@@ -418,8 +411,6 @@ it.each(['running', 'exited', 'closed', 'unchanged', 'before-reply', 'live-exit'
 );
 
 
-// Unit, round-six review. Unmount invalidates the pending page after Host has
-// captured A. The detached view receives B before the stale page resolves.
 it('replays output in order after a live frame crosses an unmount during the first read', async () => {
   const id = 'running-same-generation';
   const reading = Promise.withResolvers<void>();

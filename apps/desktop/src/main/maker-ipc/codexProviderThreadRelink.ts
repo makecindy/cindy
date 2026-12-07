@@ -1,10 +1,4 @@
 import { landedModelChoiceFields, sessionChoiceCommitPredicate, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
-/**
- * Transfer a local Codex native writer before changing hosts.
- *
- * The caller selects the native fork route. The replacement thread id and the
- * complete target runtime route are then committed by one caller-provided CAS.
- */
 
 import { resolveAgentCredentialMode } from '@cindy/maker-core';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -22,9 +16,6 @@ export function codexThreadTransferSourcePredicate(source: CodexThreadTransferSn
     source.model === null ? isNull(sessions.model) : eq(sessions.model, source.model),
     source.providerId === null ? isNull(sessions.providerId) : eq(sessions.providerId, source.providerId),
     eq(sessions.effort, source.effort), eq(sessions.fastMode, source.fastMode),
-    // List activity, message persistence and title edits also advance updatedAt.
-    // They do not replace the writer. Fence the native source and its route/cwd;
-    // the caller retains the session selection lock and owner/revision guards.
     source.workingDir === null ? isNull(sessions.workingDir) : eq(sessions.workingDir, source.workingDir),
   );
 }

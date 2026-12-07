@@ -1,11 +1,3 @@
-/*
- * 测试价值
- * 生产入口是 Host 回环 HTTP 路由及 Git/Worktree 绑定。已有 6A 回归不覆盖导航、清理扫描及
- * 预配置读取。使用临时 Git 仓、外部链接检出、两账号注册项及 SQLite。用真实 LFS 和
- * split-index 复验 hold 下的仓库内容、文件集合及 profile 指纹，单列 Git 内部缓存。
- * 真实 Python clean 过滤器覆盖状态读取意外生成工作区字节码的路径。
- * tier: 来自真实进程的 Git 与回环 HTTP 联调，无窗口。预算用合成 Git 子进程验证。
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -254,7 +246,6 @@ function cleanupRequest(channel: typeof CLEANUP_READS[number], repo: string) {
 }
 
 function gitReadFingerprint(repo: string, splitIndex: boolean) {
-  // File set and contents always match. Only Git's shared-index mtime may move.
   return fingerprint(repo, true).map(entry =>
     splitIndex && /^\.git\/(?:worktrees\/[^/]+\/)?sharedindex\.[0-9a-f]+$/.test(entry.file)
       ? { ...entry, mtime: null } : entry);
@@ -285,7 +276,6 @@ for (const kind of ['lfs', 'split-index']) {
     if (kind === 'lfs') {
       fs.utimesSync(tracked, past, past);
       const before = gitReadFingerprint(repo, false);
-      // A fresh stat with identical LFS payload still compares raw bytes to the pointer.
       assert.deepEqual(await read('removal-preview', 'session-a'), { hasWorktree: true, dirty: true, state: 'dirty' });
       assert.deepEqual(gitReadFingerprint(repo, false), before);
       assert.deepEqual(fingerprint(profile, true), profileBefore);
@@ -293,7 +283,7 @@ for (const kind of ['lfs', 'split-index']) {
 
     for (const [i, channel] of CLEANUP_READS.entries()) {
       await t.test(channel, async () => {
-        const content = 'edited' + i; // Same size, different stat and content, unstaged.
+        const content = 'edited' + i;
         fs.writeFileSync(tracked, content);
         fs.utimesSync(tracked, past, past);
         for (const name of sharedIndexes) fs.utimesSync(path.join(gitDir, name), past, past);
@@ -360,7 +350,7 @@ test('Host status reads ignore a Python clean filter and leave the checkout and 
   inCheckout('config', '--worktree', 'filter.normalize.clean',
     `PYTHONPYCACHEPREFIX=.cache/pyc ${python} -c 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().replace(bytes((13, 10)), bytes((10,))))'`);
   inCheckout('config', '--worktree', 'filter.normalize.required', 'true');
-  fs.writeFileSync(tracked, 'edited!\n'); // Same size as the indexed file.
+  fs.writeFileSync(tracked, 'edited!\n');
   const past = new Date(Date.now() - 86_400_000);
   fs.utimesSync(tracked, past, past);
   const cache = path.join(linked, '.cache');
@@ -375,7 +365,6 @@ test('Host status reads ignore a Python clean filter and leave the checkout and 
         assert.deepEqual(fingerprint(root, true), before);
         assert.deepEqual(fingerprint(profile, true), profileBefore);
       } finally {
-        // In a mutation run each endpoint must detect its own new files.
         fs.rmSync(cache, { recursive: true, force: true });
       }
       if (channel === 'removal-preview') {
@@ -472,7 +461,6 @@ test('Host detect-cwd bounds linked checkout metadata and keeps normal results',
   for (const file of metadataPaths) {
     const original = fs.readFileSync(file);
     try {
-      // Keep a Git-readable first line. The Host must still enforce its input bound.
       replaceMetadata(file, Buffer.concat([original, Buffer.alloc(8192, 0x20)]));
       const response = await invoke('worktree:detect-cwd', [{ cwd: linked }]);
       assert.ok(response.status === 403 || (response.status === 200 && !response.body.result.currentBranch),

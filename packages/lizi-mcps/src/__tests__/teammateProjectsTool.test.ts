@@ -9,9 +9,6 @@ function parse(result: { content: Array<{ type: string; text?: string }> }) {
   return JSON.parse(block.text) as Record<string, unknown>;
 }
 
-// Restored links are independently discoverable, with the teammate derived from the caller session.
-// Moved from the V1 workbench tool tests when those tools were removed.
-// Minimal input: list + one project toggle with a caller session; an unbound call. Unit tool registry contract.
 it('exposes project discovery and changes using caller identity', async () => {
   const projects = vi.fn<TeammateProjectsCallback>(async () => ({ ok: true as const, projects: [{ project_id: 'a'.repeat(64), working_dir: '/project', linked: true }] }));
   const registry = new XdtHelperToolRegistry();

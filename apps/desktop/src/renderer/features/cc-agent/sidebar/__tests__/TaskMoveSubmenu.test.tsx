@@ -29,7 +29,6 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/toast', () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(() => 'notice'), dismiss: vi.fn() },
 }));
-// Remote tasks report their turn through the device's activity pushes, not this window's chats.
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: { getRunningSnapshot: () => new Map(), subscribeAll: () => () => {}, stopSession: vi.fn() },
 }));
@@ -157,8 +156,6 @@ it.each([true, false])('leaves idle remote lead eligibility to the source host (
     expect(h.merge).not.toHaveBeenCalled();
   }
 });
-// Unit, real menu and confirmation, fake clock for the wait. Before running-task moves the host
-// refused this pick with a generic error; now the user chooses, and nothing moves mid-turn.
 it('asks how to move a running remote task and moves it once the turn ends', async () => {
   applyRemoteSessionActivity('A', { sessionId: 'task', phase: 'running' });
   await mount();
@@ -184,8 +181,6 @@ it('asks how to move a running remote task and moves it once the turn ends', asy
   });
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith('taskMove.moved'));
 });
-// #7972: the current project must be disabled even when execution uses a checkout.
-// Real menu entry; old coverage used identical project/cwd, unit interaction tier.
 it('disables explicit membership rather than the execution directory', async () => {
   await mount({ ...session, projectDir: '/source/current', workingDir: '/tmp/checkout' });
   const current = screen.getByRole('menuitem', { name: /current\/source\/current/ });
@@ -207,7 +202,6 @@ it('opens the source folder picker and lists no other computers (they move throu
 });
 it('lists the other computers under Move and opens the move dialog for the one picked', async () => {
   await mount(session, h.elsewhere);
-  // The task is on A: the other computers, this one included; offline ones say so.
   await screen.findByRole('menuitem', { name: /to:B/ });
   expect(screen.queryByRole('menuitem', { name: /to:A/ })).toBeNull();
   expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
@@ -219,7 +213,6 @@ it('lists the other computers under Move and opens the move dialog for the one p
   expect(offline.textContent).toContain('taskMove.offline');
   fireEvent.click(screen.getByRole('menuitem', { name: /to:B/ }));
   expect(h.elsewhere).toHaveBeenCalledExactlyOnceWith('B');
-  // Picking a computer only opens the dialog; nothing moves yet.
   expect(h.request).not.toHaveBeenCalledWith('A', expect.objectContaining({ action: 'start' }));
 });
 

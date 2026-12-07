@@ -1,7 +1,3 @@
-/**
- * 「Agent 在另一台电脑运行」的 Maker 路由:任务仍是本机任务(本机存储、本机 Session),
- * 只把 Agent 的启动交给 startDeviceAgentSession;那台电脑记进任务记录,恢复时回到同一台。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { Maker } from './maker.js';
@@ -120,9 +116,7 @@ describe('Maker: agent on another computer', () => {
       options: expect.objectContaining({ sessionId: 'task-1', workingDir: '/repo', model: 'spark/qwen', providerId: 'spark' }),
     });
     expect(store.rows.get('task-1')?.agentDeviceId).toBe('dev-b');
-    // 发送边界据此判断供应商目录在对端，不能拿本机目录裁决。
     expect(session.agentDeviceId).toBe('dev-b');
-    // 那台的 Cindy 不能转发对话截断时不提供回退(文件按本机保存点回退，对话在那台截断)。
     expect(session.capabilities.rewind).toMatchObject({
       supported: false,
       message: expect.stringMatching(/Update Cindy on the computer running the agent/),
@@ -130,9 +124,6 @@ describe('Maker: agent on another computer', () => {
     await maker.shutdown();
   });
 
-  // 测试价值：引擎在另一台电脑时 Maker 经 startDeviceAgentSession 转发的 userPrompt，执行端插件引擎会把它作为
-  // ACP systemPrompt 发出。依据：#13564 审查 P1，隔离伙伴档案不过线，执行端无法排除，只能在这里决定。
-  // 缺口：此前只测执行端 AcpAgent。最小失败输入：acp + agentDeviceId + 隔离伙伴 + 冻结的用户个性化。unit tier。
   const isolated = { mode: 'allowlist' as const, configured: [], catalog: [] };
   it.each([
     { name: 'an ordinary task', extra: {}, expected: 'OWNER PERSONAL' },
@@ -167,10 +158,6 @@ describe('Maker: agent on another computer', () => {
     await maker.shutdown();
   });
 
-  // Cross-version remote capability alignment regression (unit): a remote
-  // Session must never advertise writableDirs/extraDirs/manualCompact/rewind
-  // when its backing handle lacks the corresponding method, and must reflect
-  // newly installed methods after a reconnect upgrades the handle.
   it('aligns remote session capabilities with live handle methods for built-in and ACP engines', async () => {
     const baseAgent = localAgent();
     const agent = {
@@ -203,7 +190,6 @@ describe('Maker: agent on another computer', () => {
     expect(builtInSession.capabilities.manualCompact?.supported).toBe(false);
     expect(builtInSession.capabilities.rewind.supported).toBe(false);
 
-    // Simulate reconnect upgrading the handle with the missing methods.
     remoteBuiltIn.setWritableDirs = vi.fn(async () => undefined);
     remoteBuiltIn.setExtraDirs = vi.fn(async () => undefined);
     remoteBuiltIn.compactSession = vi.fn(async () => ({}));
@@ -213,9 +199,6 @@ describe('Maker: agent on another computer', () => {
     expect(builtInSession.capabilities.manualCompact?.supported).toBe(true);
     expect(builtInSession.capabilities.rewind.supported).toBe(true);
 
-    // ACP remote handle whose negotiatedCapabilities claim writableDirs even
-    // though setWritableDirs is absent on the handle must also be gated in both
-    // session.capabilities and onCapabilitiesChange.
     const capListeners = new Set<(caps: Capabilities) => void>();
     const rawAcpCaps = {
       ...agent.capabilities,
@@ -249,8 +232,6 @@ describe('Maker: agent on another computer', () => {
     for (const listener of capListeners) listener(rawAcpCaps);
     expect(observed).toEqual([false]);
 
-    // Partial capabilities objects (e.g. older peer wire frames or minimal
-    // stubs without rewind/extraDirs) must not throw when inspected.
     const partialAcp = { ...handle('remote-partial'), agentKind: 'acp' as const, negotiatedCapabilities: {} as Capabilities } as unknown as AgentSessionHandle;
     const partialMaker = new Maker({ agents: {}, storage: storage(), logger, startDeviceAgentSession: async () => partialAcp });
     const partialSession = await partialMaker.createSession({
@@ -263,12 +244,6 @@ describe('Maker: agent on another computer', () => {
     await partialMaker.shutdown();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：Maker 远端 ACP 会话的权限列表与更新事件以执行端上报为准，拒绝未上报的 auto；
-  //   ask 仍可调用执行端的 default，控制端的权限快照保留调用方提交的档位。
-  // - 规则依据：PR #15535 审查发现旧端可能留在 plan，以及伙伴/自动化要求快照和落盘值一致。
-  // - 现有覆盖缺口：其它远端能力用例未验证档位列表、别名调用或运行态快照。
-  // - 最小失败输入与 tier：unit，远端 ACP 只上报 [default, plan, bypassPermissions]，调用 auto / ask。
   it('uses the remote ACP permission modes while preserving the requested mode in snapshots', async () => {
     const setPermissionMode = vi.fn(async () => {});
     const capListeners = new Set<(caps: Capabilities) => void>();
@@ -335,7 +310,6 @@ describe('Maker: agent on another computer', () => {
     const agent = localAgent();
     const startDeviceAgentSession = vi.fn(async () => handle('remote-sdk'));
     const maker = new Maker({ agents: { pi: agent }, storage: store, logger, startDeviceAgentSession });
-    // 宿主读取任务记录失败、按本机降级启动时不带 agentDeviceId；事后读回的记录仍写着那台电脑。
     const session = await maker.createSession({ id: 'task-d', agentKind: 'pi', workingDir: '/repo', model: 'm' });
     expect(startDeviceAgentSession).not.toHaveBeenCalled();
     expect(agent.startSession).toHaveBeenCalledTimes(1);
@@ -388,7 +362,6 @@ describe('Maker: agent on another computer', () => {
   });
 });
 
-// ── 远程 Claude Code：fork 出的新编号要等这一轮成功才写成持久编号 ──────────────────
 const SDK_A = '11111111-1111-4111-8111-111111111111';
 const SDK_B = '22222222-2222-4222-8222-222222222222';
 
@@ -408,7 +381,6 @@ function claudeAgent(): BaseAgent {
   } as unknown as BaseAgent;
 }
 
-/** 一个把事件交给测试的 Claude 句柄；`remote` 决定它走设备通道还是本机通道。 */
 async function openClaudeTask(input: { id: string; remote: boolean; persistedSdkSessionId?: string }) {
   const store = storage();
   await store.create({
@@ -456,7 +428,6 @@ async function openClaudeTask(input: { id: string; remote: boolean; persistedSdk
     ...(resumeSessionId ? { resumeSessionId } : {}),
     ...(input.remote ? { agentDeviceId: 'dev-b' } : {}),
   });
-  /** 让已推入的事件和它们排队的持久化都跑完。 */
   const settle = async () => {
     for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   };
@@ -482,10 +453,8 @@ describe('Maker: remote Claude keeps the last good sdkSessionId when a turn is l
     task.queues[0].push(connectionLostError);
     await task.settle();
 
-    // 修复前这里是 B：B 在对方电脑上没有对话记录，下一次 resume 会开出空会话。
     expect((await task.store.get('remote-lost'))?.sdkSessionId).toBe(SDK_A);
 
-    // 失败后重发走 lazy create-session：它读库里的编号去 resume，必须还是 A。
     task.queues[0].end();
     await task.settle();
     const persisted = (await task.maker.getSessionMeta('remote-lost'))?.sdkSessionId;
@@ -517,7 +486,6 @@ describe('Maker: remote Claude keeps the last good sdkSessionId when a turn is l
       data: { message: 'stream crashed', isTerminal: true },
       source: 'claude-code',
     });
-    // 崩溃收尾：终止错误之后还会补一条 done(reason: sdk_stream_crashed)，它不能把 B 提交掉。
     task.queues[0].push({ type: 'done', data: { reason: 'sdk_stream_crashed' }, source: 'claude-code' });
     await task.settle();
 
@@ -530,7 +498,6 @@ describe('Maker: remote Claude keeps the last good sdkSessionId when a turn is l
     await task.create(SDK_A);
 
     task.queues[0].push({ type: 'session_id', data: SDK_B, source: 'claude-code' });
-    // Stop 之后 Claude 已写下这一轮的记录，下一轮要接着 B 走。
     task.queues[0].push({ type: 'done', data: { reason: 'user_stop_unconfirmed_wake_tasks' }, source: 'claude-code' });
     await task.settle();
 

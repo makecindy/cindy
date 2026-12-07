@@ -12,7 +12,6 @@ interface SessionContext {
 }
 
 export interface GithubAuthRecoveryDeps extends GhostVisibilityDeps {
-  /** Null while signed out or crossing an owner boundary. */
   ownerKey(): string | null;
   sessionContext(sessionId: string): Promise<SessionContext | null>;
   isTrusted(ghost: InstalledGhost): boolean;
@@ -20,14 +19,11 @@ export interface GithubAuthRecoveryDeps extends GhostVisibilityDeps {
   connected(ghost: InstalledGhost, isCurrent: () => boolean): Promise<boolean>;
 }
 
-/** No operations are replayed and no credentials are returned to the requesting process. */
 export function createGithubAuthRecovery(deps: GithubAuthRecoveryDeps) {
   return async (request: AuthRecoveryRequest): Promise<string | null> => {
     if (request.asker.program !== 'git' || request.asker.gitOrigin !== 'https://github.com') return null;
     const url = request.prompt.match(/\bhttps?:\/\/[^\s'"]+/i)?.[0];
     try {
-      // Also check the prompt: a redirected authentication challenge must not
-      // inherit the initial GitHub transport's identity.
       if (!url || new URL(url).origin !== 'https://github.com') return null;
       const owner = deps.ownerKey();
       if (!owner) return null;
@@ -35,7 +31,6 @@ export function createGithubAuthRecovery(deps: GithubAuthRecoveryDeps) {
       if (!context?.workingDir || context.remoteHostId || deps.ownerKey() !== owner) return null;
       const targets: Array<{ ghost_id: string; namespace?: string | null }> = [];
       for (const candidate of deps.listGhosts()) {
-        // Snapshot the installation identity before any asynchronous connection probe.
         const ghost = structuredClone(candidate);
         const instanceId = installedGhostStoragePart(ghost);
         const isCurrent = () => {
@@ -61,8 +56,6 @@ export function createGithubAuthRecovery(deps: GithubAuthRecoveryDeps) {
         'CINDY_INPUT_HANDOFF_PREFER_TERMINAL=1 to use the existing terminal authentication flow. ' +
         'This guidance does not authorize an operation or supply credentials.';
     } catch {
-      // Discovery/probe trouble must not make native Git or the original input
-      // flow unusable, and must not leak a remote error body into the helper.
       return null;
     }
   };

@@ -57,12 +57,6 @@ describe('extractBrowserAvailability', () => {
   });
 });
 
-// Item 12 (B16): Linux external browser availability must identify Snap-packaged
-// binaries and Ubuntu transitional wrapper scripts so Settings guides users to
-// the sidebar browser or a native .deb browser instead of failing silently.
-// Gap: previous tests only checked path presence, not Snap confinement detection.
-// Minimal failing input: Linux path `/snap/bin/chromium` or a `/usr/bin/chromium-browser`
-// wrapper invoking `/snap/bin/chromium`. Tier: unit (temp dir, no browser launch).
 describe('Snap browser detection', () => {
   it('recognizes direct Snap executable paths', () => {
     expect(isSnapBrowserPath('/snap/bin/chromium')).toBe(true);
@@ -102,8 +96,6 @@ describe('Snap browser detection', () => {
     expect(await detectSnapBrowserExecutable(snapRunWrapper, { platform: 'linux' })).toBe(true);
     expect(await detectSnapBrowserExecutable(nativeWrapper, { platform: 'linux' })).toBe(false);
     expect(await detectSnapBrowserExecutable(elfPath, { platform: 'linux' })).toBe(false);
-    // Symlink-to-Snap resolution is verified via injected realpath so non-Developer-Mode
-    // Windows accounts never fail with EPERM on real filesystem symlink creation.
     expect(
       await detectSnapBrowserExecutable('/usr/local/bin/chromium', {
         platform: 'linux',
@@ -113,10 +105,6 @@ describe('Snap browser detection', () => {
     expect(await detectSnapBrowserExecutable('/snap/bin/chromium', { platform: 'darwin' })).toBe(false);
   });
 
-  // 依据：评审 #14385 (PRRT_kwDOTgdRUs697Kwr) 与 engineering-conventions.md §3.3 —
-  // 真实符号链接测试必须先做 capability probe，避免未开启 Developer Mode 的 Windows 账号报 EPERM。
-  // 覆盖缺口：上述主用例用注入 realpath 覆盖链接路径；此用例在宿主支持 symlink 时额外验证真实 fsRealpath 链路。
-  // 最小失败输入：指向 Snap wrapper 脚本的真实符号链接。tier: unit。
   it('resolves real filesystem symlinks to Snap wrapper scripts when host supports symlinks', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-snap-symlink-'));
     tempDirs.push(dir);
@@ -159,16 +147,10 @@ describe('Snap browser detection', () => {
     });
   });
 
-  // 依据：Codex P2 (#14385) — 开启「使用我的浏览器登录态」时，实际启动的可执行文件由
-  // browser-real-profile/source.ts 与 launch.ts 决定，未必等于 status.detectedExecutablePath。
-  // 覆盖缺口：已有单测只检查 status.detectedExecutablePath，未覆盖登录态模式下选中原生浏览器或反向选中 Snap 浏览器。
-  // 最小失败输入：status 探测到 /snap/bin/brave，而登录态模式选中原生 /usr/bin/microsoft-edge。
-  // tier: unit。
   it('evaluates snapPackaged against the browser real-profile mode will actually launch on Linux', async () => {
     const elfHead = async () => Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
     const identityPath = async (p: string) => p;
 
-    // Codex counterexample: status probes Snap Brave, but real-profile mode resolves native Edge.
     const nativeEdgeInRealProfile = await resolveBrowserAvailability(
       { detectedBrowser: 'brave', detectedExecutablePath: '/snap/bin/brave' },
       {
@@ -189,7 +171,6 @@ describe('Snap browser detection', () => {
       executablePath: '/usr/bin/microsoft-edge',
     });
 
-    // Reverse case: status probes native Chrome, but real-profile default browser resolves Snap Brave.
     const snapBraveInRealProfile = await resolveBrowserAvailability(
       { detectedBrowser: 'chrome', detectedExecutablePath: '/usr/bin/google-chrome' },
       {
@@ -211,7 +192,6 @@ describe('Snap browser detection', () => {
       snapPackaged: true,
     });
 
-    // Isolated mode (useRealProfile: false) keeps status.detectedExecutablePath without consulting real-profile source.
     let called = false;
     const isolatedSnap = await resolveBrowserAvailability(
       { detectedBrowser: 'brave', detectedExecutablePath: '/snap/bin/brave' },

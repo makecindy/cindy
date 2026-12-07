@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Unit: review #10636, duplicate manual-image downloads and stale account/device results.
-// Existing host tests do not mount icon consumers. Two simultaneous icons and one owner switch
-// are the minimal regression; only transport and native presentation are replaced.
 import { createHash } from "node:crypto";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";

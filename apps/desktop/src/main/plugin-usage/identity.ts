@@ -47,7 +47,6 @@ export function collectEnabledPluginUsageSample(
   return { identities, complete };
 }
 
-/** Distribution identity and trust labels are independent. Custom public scope stays custom. */
 export function pluginUsageIdentity(
   ghost: InstalledGhost,
   record: PluginMarketInstallationRecord | null,

@@ -18,17 +18,12 @@ import { isTemporaryProviderMetadataFailure } from './providerMetadataContinuity
 export const OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS = 24 * 60 * 60_000;
 const inflight = new Map<string, Promise<AgentNetClient>>();
 export function officialAgentNetBase(): string { return getClientEndpoint('agentNetApiBaseUrl').replace(/\/+$/, ''); }
-/** A stable namespace inside the existing account-scoped encrypted credential store. */
 export function officialAgentNetSlot(base = officialAgentNetBase()): string {
   const bytes = createHash('sha256').update(JSON.stringify(['cindy-agent-net/official-vault/2', getActiveAuthRealm(), base])).digest().subarray(0, 16);
   bytes[6] = (bytes[6] & 15) | 0x40; bytes[8] = (bytes[8] & 63) | 0x80;
   const hex = bytes.toString('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
-/**
- * Ignore enrollments issued to identities this computer gave up in an explicit conflict repair.
- * An unrelated mismatched certificate still fails identity validation below.
- */
 function currentEnrollment(secrets: RelaySecrets): RelaySecrets['agentNet'] {
   const stored = secrets.agentNet;
   return stored && getRetiredDeviceIds().includes(stored.certificate.deviceId) ? undefined : stored;
@@ -37,7 +32,6 @@ function identity(slot: string, secrets: RelaySecrets): Identity {
   const stored = currentEnrollment(secrets);
   if (!stored) {
     const deviceId = getDeviceId();
-    // A cloned profile may share the old seed. Keep the other device's keys distinct from the new identity.
     const context = getRetiredDeviceIds().length > 0 ? `${slot}/replacement/${deviceId}` : slot;
     return identityFromSeed(context, secrets.seed, deviceId);
   }
@@ -56,12 +50,6 @@ function client(base: string, secrets: RelaySecrets): AgentNetClient | null {
     fetch: outboundFetch, createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options),
   });
 }
-/**
- * This account's enrolled official identity, also after its certificate expired, or null. Only for the signed statement that this
- * device's Agent-Net is off (agentNetRuntime.ts `agentNetTransportAttestation`): the certificate is renewed only while Agent-Net is on,
- * and peers accept "off" from an expired, unrevoked certificate (agentNetTransportStatement.ts). Never enrolls; a device that never
- * joined has none (and no peer asks it for a statement).
- */
 export function officialAgentNetStatementIdentity(): Identity | null {
   if (isAppSessionBoundaryPending() || activeSelfHostedRelay() || !getCurrentUserId()) return null;
   const base = officialAgentNetBase(); if (!base) return null;
@@ -71,22 +59,11 @@ export function officialAgentNetStatementIdentity(): Identity | null {
 export function currentOfficialAgentNetClient(): AgentNetClient | null {
   return isAppSessionBoundaryPending() || activeSelfHostedRelay() ? null : outgoingOfficialAgentNetClient();
 }
-/** Account-handover close only: the boundary is pending but the outgoing owner
- * has not been replaced yet. The caller must verify the outgoing scope is still
- * current, match the result against the persisted route, and capture it
- * synchronously before the owner commit. Not gated on the selected relay: a
- * task hosted on the official service stays there after a relay switch. */
 export function outgoingOfficialAgentNetClient(): AgentNetClient | null {
   if (!getCurrentUserId()) return null;
   const base = officialAgentNetBase(); if (!base) return null;
   const stored = readRelaySecrets(officialAgentNetSlot(base)); return stored ? client(base, stored) : null;
 }
-/**
- * Enrollment uses the existing token-refreshing account client. Member traffic never carries its token.
- * `rejoin`: the user asked to bring this device back after it was removed from the account (「重新加入」). Its stored
- * certificate was revoked with the removal even if it has not expired, so this enrolls again whatever its expiry, and asks the
- * service to lift the removal (`rejoin: true`; without it the service keeps refusing a removed device).
- */
 export function ensureOfficialAgentNetClient(name: string, options: { rejoin?: boolean } = {}): Promise<AgentNetClient> {
   const rejoin = options.rejoin === true;
   const base = officialAgentNetBase(), scope = activeOwnerScopeKey(), subject = getCurrentUserId(), slot = officialAgentNetSlot(base);
@@ -103,7 +80,6 @@ export function ensureOfficialAgentNetClient(name: string, options: { rejoin?: b
   const key = rejoin ? rejoinKey : routineKey;
   const existing = inflight.get(rejoinKey) ?? (!rejoin ? inflight.get(routineKey) : undefined);
   if (existing) return existing;
-  // Finish any earlier write before restoring the membership. New callers use the restored identity.
   const pendingRenewal = rejoin ? inflight.get(routineKey) : undefined;
   const locked = async <T>(operation: () => Promise<T> | T): Promise<T> => {
     const lock = relayDataPath('secrets', slot + '.initialize.lock');
@@ -131,8 +107,6 @@ export function ensureOfficialAgentNetClient(name: string, options: { rejoin?: b
       allowedRedactedErrorCodes: ['DEVICE_REVOKED', 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL', 'ACCOUNT_AUTH_INVALID', 'ENROLLMENT_PROOF_INVALID'],
     }); } catch (error) {
       assertCurrent();
-      // Early renewal is optional while the original identity is still valid.
-      // The socket's existing renewal timer retries without extending expiry.
       if (ready && ready.certificate.expiresAt > Date.now() && isTemporaryProviderMetadataFailure(error)) return ready;
       throw error;
     }

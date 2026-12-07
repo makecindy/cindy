@@ -1,26 +1,3 @@
-/**
- * Every module the Host loads that opens network connections itself, and why its traffic to other machines goes
- * through the Host's outbound proxy resolver or does not need to (release table row 28).
- *
- * "Opens network connections itself": a value import of node:http, https, net, tls, http2 or dgram, of undici or
- * ws (or a require / dynamic import of them), references to global fetch, direct calls to a local fetch
- * parameter, or WebSocket construction. Counts cover fetch uses, WebSocket constructions and calls through
- * statically imported network APIs and static eval Worker source so adding a call in an already classified module also needs review.
- *
- * Guard: hostDesktopSourceContracts.guard.test.ts ("network modules the Host loads") collects them over the Host's
- * import graph (the entries of scripts/build.mjs and the acceptance scripts) and fails on a module missing here, an
- * entry whose module no longer does it, or a different `uses`: a new outbound call that bypasses the resolver
- * cannot land unnoticed.
- *
- * route:
- * - resolver: its requests to other machines take the resolver's verdict (hostOutbound, resolveHostOutboundProxy,
- *   or an agent built from them);
- * - injected: the transport is a port, and the Host passes hostOutbound (where says where);
- * - loopback: it talks to this machine only (a local server, a local control plane, the Host's own endpoint);
- * - no-connection: it imports the module for addresses or types and opens nothing;
- * - same-as-desktop: it goes to other machines without the resolver, as the desktop does too (recorded in the
- *   release table, row 28).
- */
 export type HostNetworkRoute = 'resolver' | 'injected' | 'loopback' | 'no-connection' | 'same-as-desktop';
 
 export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly string[]; route: HostNetworkRoute; reason: string }>> = {

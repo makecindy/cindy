@@ -30,10 +30,8 @@ import {
 } from './runningTaskMove';
 import { moveTaskNow } from './taskMoveDispatch';
 
-// Static (non-focusable) loading line laid out like a menu row.
 const LOADING_ROW_CLASS = 'flex h-8 select-none items-center gap-2 px-2 text-14 leading-[1.43]';
 
-/** Same source-host business operation for recent projects, dialogue, and the folder picker. */
 async function performRemoteTaskProjectMove(session: Session, workingDir: string | null) {
   const device = session.deviceLinkDeviceId;
   if (!device) throw new Error('MIGRATION_FAILED');
@@ -51,7 +49,6 @@ async function performRemoteTaskProjectMove(session: Session, workingDir: string
     });
   if (!isDataOwnerGenerationCurrent(owner)) return;
   if (result.projectMove?.sessionId !== session.id) throw new Error('MIGRATION_FAILED');
-  // Refresh through the existing remote projection, retaining its push-vs-read race guard.
   const valid = remoteProjectsStore.captureSessionRead(device, session.id);
   const row = (await window.electronAPI.deviceLink.invoke(device, 'local-db:sessions:get', [
     session.id,
@@ -65,11 +62,6 @@ async function performRemoteTaskProjectMove(session: Session, workingDir: string
   );
 }
 
-/**
- * Moves a task on another computer to one of that computer's projects (or to a chat), with the
- * same feedback from every entry. A running task first asks whether to wait for this turn or stop
- * it, as moves within this computer do.
- */
 export function moveRemoteTaskProject(session: Session, workingDir: string | null): Promise<void> {
   return moveTaskNow(session.id, session.deviceLinkDeviceId, () => performRemoteTaskProjectMove(session, workingDir));
 }
@@ -78,7 +70,6 @@ export async function moveRemoteTaskProjectWhenIdle(
   session: Session,
   workingDir: string | null,
   projects: readonly { path: string; name: string }[],
-  /** Absent where no confirmation can be shown (a bare render): the computer refuses a running task. */
   confirmThree: Parameters<typeof askRunningTaskMove>[0] | undefined,
   t: TFunction,
 ): Promise<void> {
@@ -112,10 +103,6 @@ export async function moveRemoteTaskProjectWhenIdle(
   await moveTaskNow(session.id, device, move).catch(reportFailure);
 }
 
-/**
- * Moves the task: to another project on the computer it is on, or (with `onContinueElsewhere`) to
- * another computer, where picking one opens TaskMoveDialog with that computer chosen.
- */
 export function TaskMoveSubmenu({
   session,
   disabled,
@@ -127,7 +114,6 @@ export function TaskMoveSubmenu({
   disabled: boolean;
   localProjects: ReactNode;
   onBrowseRemote(): void;
-  /** Set when the task can continue on another computer. */
   onContinueElsewhere?(deviceId: string): void;
 }) {
   const { t } = useTranslation();
@@ -150,7 +136,6 @@ export function TaskMoveSubmenu({
     setProjectError(false);
     setDevices(null);
     setDeviceError(false);
-    // The task's own computer is not a destination; phones never run tasks.
     const source = session.deviceLinkDeviceId;
     void Promise.allSettled([
       otherComputers
@@ -272,7 +257,6 @@ export function TaskMoveSubmenu({
                       size={14}
                     />
                   </span>
-                  {/* The dialog that follows says what moves along and how the task arrives. */}
                   <span className="min-w-0 flex-1 truncate">
                     {t('taskMove.toComputer', { name: device.name })}
                   </span>

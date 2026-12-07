@@ -8,13 +8,11 @@ import { formatByteSize } from './filePreview';
 import type { HtmlPreviewProgress } from './mobileHtmlPreview';
 import { formatTransferProgress } from './transferProgress';
 
-/** Percentages describe the named resource, not an unknowable whole-page total. */
 export function HtmlPreviewLoading({ progress }: { progress?: HtmlPreviewProgress }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const [waiting, setWaiting] = useState(false);
   useEffect(() => {
-    // Cached files normally finish before this; real transfers show their progress immediately.
     const timer = setTimeout(() => setWaiting(true), 200);
     return () => clearTimeout(timer);
   }, []);

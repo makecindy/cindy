@@ -22,11 +22,6 @@ export async function personalPluginContentHash(directory: string): Promise<stri
   return hashGhostContentFiles(directory, tree.files, tree.rootIdentity);
 }
 
-/** No first installs, namespace migrations, permission grants or data copies.
- * Called only after the developer supervisor has committed a healthy app.
- * Each package uses the ordinary durable installer; later failures stop the batch
- * and are reported as partial, never described as an all-or-nothing rollback.
- */
 export async function applyPersonalPluginUpdates(directory: string, deps: PersonalPluginUpdateDeps) {
   const results: Array<{ id: string; state: string; reason?: string; version?: string }> = [];
   if (!fs.existsSync(directory)) return { state: 'no-bundle', plugins: results };
@@ -36,7 +31,6 @@ export async function applyPersonalPluginUpdates(directory: string, deps: Person
   const bundle = z.object({ version: z.literal(1), plugins: z.array(entrySchema).max(100) }).parse(JSON.parse(await fs.promises.readFile(index, 'utf8')));
   if (new Set(bundle.plugins.map(p => p.id)).size !== bundle.plugins.length) throw new Error('Duplicate personal plugin id');
   const sources = new Map<string, string>();
-  // Validate the entire bundle before the first mutation.
   for (const entry of bundle.plugins) {
     const source = await resolveGhostContentPath(directory, entry.id, { expect: 'directory', label: 'personal plugin' });
     if (await personalPluginContentHash(source) !== entry.contentHash) throw new Error(`Personal plugin ${entry.id} changed after preparation`);

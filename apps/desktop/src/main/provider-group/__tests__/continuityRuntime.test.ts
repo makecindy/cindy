@@ -1,15 +1,8 @@
-/** Unit integration: real O preparation and M admission wiring; only local I/O is replaced.
- * Bug/rule: an old peer must never receive the new op, and C must not choose Fast policy.
- * Gap: pure routing tests cannot verify capability negotiation or Main permission epochs.
- * Minimal input: O prepares one route, then C starts one different task on M. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PROTOCOL_VERSION, PROVIDER_GROUP_REMOTE_CHANNEL, REMOTE_AGENT_CHANNEL, encodeReliableFrames, parseTransportPayload } from '@cindy/device-link';
 import { normalizeProviderGroupConfig } from '../../../shared/providerGroup.js';
 import type { GroupContinuityRequest } from '../../../shared/providerGroupContinuity.js';
 
-// The continuity path only uses protocol/transport/channel constants. Keep those
-// real SDK modules, but do not load the package root's unexecuted client/relay/
-// direct/transfer assembly in this unit test.
 vi.mock('@cindy/device-link', async () => import('./deviceLinkTestFacade.js'));
 
 type PrepareWire = Extract<GroupContinuityRequest, { action: 'continuity-prepare' }>;
@@ -136,7 +129,6 @@ describe('group continuity Main wiring', () => {
     await expect(executor.handle('C', { action: 'continuity-inspect', id: first!.id,
       ownerDeviceId: 'O', sessionId: 'before-restart' })).resolves.toMatchObject({ id: first!.id });
 
-    // M process restart: a new real executor has no in-memory entries.
     executor = makeMExecutor();
     const second = await f.prepare();
     expect(second).toBeDefined();
@@ -151,7 +143,6 @@ describe('group continuity Main wiring', () => {
       ownerDeviceId: 'O', sessionId: 'after-restart' })).resolves.toMatchObject({ id: second!.id });
   });
 
-  // Both an initial ACK and one with <10min left must retain the original M context.
   it.each([0, 20 * 60_000])('keeps a healthy ACK across a repeated O preparation after %ims', async elapsedMs => {
     const clock = { now: 0 };
     const date = vi.spyOn(Date, 'now').mockImplementation(() => clock.now);
@@ -243,14 +234,14 @@ describe('group continuity Main wiring', () => {
           clock.wall = clock.mono = 60_000;
         }
         if (channel === PROVIDER_GROUP_REMOTE_CHANNEL && (args[0] as { action?: unknown })?.action === 'continuity-prepare') {
-          clock.wall = clock.mono = 100_000; // scheduler admission wait
+          clock.wall = clock.mono = 100_000;
           options?.preSend?.();
-          clock.wall = clock.mono = 160_000; // link open/retry wait before the physical send
+          clock.wall = clock.mono = 160_000;
           options?.preSend?.();
           const wireArgs = JSON.parse(JSON.stringify(args)) as Array<{ grant: { remainingMs: number } }>;
           sentRemaining = wireArgs[0].grant.remainingMs;
           const reply = await normal(target, channel, args, options);
-          clock.wall = clock.mono = 170_000; // ack arrives after another 10s
+          clock.wall = clock.mono = 170_000;
           return reply;
         }
         return normal(target, channel, args, options);
@@ -317,7 +308,7 @@ describe('group continuity Main wiring', () => {
           firstRemaining = firstPayload.args[0].grant.remainingMs;
           const reply = { ok: true, result: await f.runtime.handle('O', firstPayload.args[0]) };
           clock.wall = clock.mono = 170_000;
-          const replayFrames = encodeReliableFrames(env, 'continuity-stream', 1, 1); // retry/size measurement re-encode
+          const replayFrames = encodeReliableFrames(env, 'continuity-stream', 1, 1);
           const replayPayload = parseTransportPayload(replayFrames[0].payload);
           if (!replayPayload) throw new Error('expected replay transport payload');
           const replayArgs = JSON.parse(replayPayload.data) as { args: PrepareWire[] };
@@ -349,7 +340,7 @@ describe('group continuity Main wiring', () => {
       io.invoke.mockImplementation(async (target: string, channel: string, args: unknown[], options?: { preSend?: () => void }) => {
         if (channel === PROVIDER_GROUP_REMOTE_CHANNEL && (args[0] as { action?: unknown })?.action === 'continuity-prepare') {
           const reply = await normal(target, channel, args, options);
-          clock.wall = clock.mono = 50_000; // delayed ack; its expiry timer has not run
+          clock.wall = clock.mono = 50_000;
           return reply;
         }
         return normal(target, channel, args, options);
@@ -448,19 +439,6 @@ describe('group continuity Main wiring', () => {
       mono.mockRestore();
     }
   });
-  // Test value
-  // - Production entry / observable: createGroupContinuityRuntime().prepare receives the
-  //   dispatch-shaped `[UNAVAILABLE] provider groups are not ready yet` reply from a peer
-  //   that is still starting; the previously acknowledged context must stay usable.
-  // - Rule: provider-groups.md short-outage section: a temporarily unavailable computer
-  //   must not erase a context already acknowledged by O and M.
-  // - Gap: existing near-expiry cases cover thrown NETWORK_ERROR/TIMEOUT and explicit
-  //   ACCESS_REVOKED/REMOTE_DISABLED results, but not dispatch's wrapped [UNAVAILABLE].
-  // - Minimal failing input: prepare once, pass the refresh threshold, then return
-  //   [UNAVAILABLE] for the prepare RPC.
-  // - Tier: unit (existing in-memory wiring fixture; only transport is mocked).
-  // - Measured: 3.7s for the whole file with `pnpm --dir apps/desktop exec vitest run
-  //   src/main/provider-group/__tests__/continuityRuntime.test.ts` on this machine.
   it('keeps a still-valid context when the executor group handler is not ready yet', async () => {
     const clock = { wall: 0, mono: 0 };
     const date = vi.spyOn(Date, 'now').mockImplementation(() => clock.wall);
@@ -585,11 +563,6 @@ describe('group continuity Main wiring', () => {
       mono.mockRestore();
     }
   });
-  // Unit integration: a real restarted M reports the old id missing. A timeout
-  // before that evidence may retain an ACK; after it, O must await a new M ACK.
-  // Gap: the former TIMEOUT case incorrectly expected a known-dead id back.
-  // Cover rejected/pending replacement and a missing reply arriving after the
-  // soft verification fallback; retry must keep the original two-clock budget.
   it.each(['TIMEOUT', 'PENDING', 'LATE_ZERO'] as const)(
     'does not redeliver a missing M context when replacement encounters %s', async failure => {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
@@ -700,7 +673,6 @@ describe('group continuity Main wiring', () => {
       await Promise.resolve();
       await Promise.resolve();
       expect(io.invoke.mock.calls.filter(call => call[2][0]?.action === 'continuity-prepare')).toHaveLength(prepares);
-      // A late superseded flight cannot replace the newer acknowledged row.
       await expect(f.prepare()).resolves.toMatchObject({ id: second!.id });
       expect(io.invoke.mock.calls.filter(call => call[2][0]?.action === 'continuity-prepare'))
         .toHaveLength(prepares);
@@ -785,8 +757,6 @@ describe('group continuity Main wiring', () => {
   it('revokes a still-open context dropped after a changed group config was only observed', async () => {
     const f = fixture(), first = await f.prepare();
     expect(first).toBeDefined();
-    // Another instance writes the shared group file; this process sees the new
-    // config on read but never receives onProviderGroupChanged.
     io.group = { ...(io.group as object), autoSwitch: false };
     const second = await f.prepare();
     expect(second).toBeDefined();
@@ -831,18 +801,6 @@ describe('group continuity Main wiring', () => {
       release(); io.slowInspect = false; vi.clearAllTimers(); vi.useRealTimers();
     }
   });
-  // 测试价值
-  // - 生产入口与可观察结果：真实 createGroupContinuityRuntime.handle 是 dispatch 的
-  //   provider-group handler；本机开关关闭再开启后，旧 continuity-admit/inspect 必须拒绝，
-  //   新的 O prepare 仍能成功。
-  // - Bug/规则依据：provider-groups.md 短暂失联节「明确关闭、停止、撤权…结束对应保留」；
-  //   关闭再开不能恢复已结束的旧 M continuity 窗口。
-  // - 现有覆盖缺口：既有用例覆盖组配置/供应商权限失效与 TTL，但没有覆盖本机控制开关
-  //   off→on 的旧 entry、迟到 prepare 和跨代 in-flight inspect/admit。
-  // - 最小失败输入：准备一个 grant，随后 setRemoteControl(false)→true，再用原 grant admit；
-  //   修复前返回 ack，修复后 ACCESS_REVOKED。
-  // - tier：unit（现有 Main wiring fixture；无真实设备/账号）。
-  // - 实测耗时：本文件约 3s（review/logs/50-f2-green-final2.log）。
   it('retires an old executor context when the local control switch closes and reopens', async () => {
     const f = fixture();
     const grant = await f.prepare();
@@ -853,7 +811,6 @@ describe('group continuity Main wiring', () => {
     setRemoteControl(true);
     await expect(f.runtime.handle('C', { action: 'continuity-admit', id: grant!.id,
       ownerDeviceId: 'O', sessionId: 'after-reopen' })).rejects.toThrow('ACCESS_REVOKED');
-    // A delayed replay of the old prepare must not recreate the retired entry.
     await expect(f.runtime.handle('O', oldWire)).rejects.toThrow('ACCESS_REVOKED');
     const fresh = await f.prepare();
     expect(fresh).toBeDefined();
@@ -894,10 +851,10 @@ describe('group continuity Main wiring', () => {
       const pending = f.runtime.handle('C', { action: 'continuity-inspect', id: grant!.id,
         ownerDeviceId: 'O', sessionId: 'external-change' });
       await started;
-      io.remoteControl = false; // no sync: the capture must observe the file itself
+      io.remoteControl = false;
       release();
       await expect(pending).rejects.toThrow('ACCESS_REVOKED');
-      io.remoteControl = true; // permission restored, still before the normal poll
+      io.remoteControl = true;
       await expect(f.runtime.handle('O', oldWire)).rejects.toThrow('ACCESS_REVOKED');
       syncRemoteControlAccessGeneration();
       await expect(f.runtime.handle('O', oldWire)).rejects.toThrow('ACCESS_REVOKED');
@@ -947,7 +904,7 @@ describe('group continuity Main wiring', () => {
   it('does not retire a controller context when a different device is revoked', async () => {
     const f = fixture();
     const grant = await f.prepare();
-    bumpDeviceAccessGeneration('M'); // the executor target, not this context's controller
+    bumpDeviceAccessGeneration('M');
     await expect(f.runtime.handle('C', { action: 'continuity-admit', id: grant!.id,
       ownerDeviceId: 'O', sessionId: 'unrelated-device' })).resolves.toMatchObject({ id: grant!.id });
   });
@@ -964,43 +921,31 @@ describe('group continuity Main wiring', () => {
   });
 });
 
-// F2-3: an explicit close observed by capture ends the old grant; a later external restore
-// is a new permission, so the owner poll must not retire a fresh grant created after it.
-// Gap: existing off->on cases call sync on both transitions, so they never model a capture-first
-// close followed by the owner poll applying the restore.
-// Minimal input: old prepare -> setting off (no sync) -> inspect -> setting on (no sync) ->
-// fresh prepare/admit -> sync -> admit again.
-// Tier: unit; real createGroupContinuityRuntime.handle, only settings/provider/load I/O replaced.
 describe('F2-3 restore poll boundary', () => {
   it('keeps a fresh grant when the owner poll observes a restore after an off denial', async () => {
     const f = fixture();
     const old = await f.prepare();
     expect(old).toBeDefined();
-    io.remoteControl = false; // external close, owner poll has not run
+    io.remoteControl = false;
     await expect(f.runtime.handle('C', { action: 'continuity-inspect', id: old!.id,
       ownerDeviceId: 'O', sessionId: 'off-observed' })).rejects.toThrow('ACCESS_REVOKED');
-    io.remoteControl = true; // external restore, still before the owner poll
+    io.remoteControl = true;
     const fresh = await f.prepare();
     expect(fresh).toBeDefined();
     await expect(f.runtime.handle('C', { action: 'continuity-admit', id: fresh!.id,
       ownerDeviceId: 'O', sessionId: 'fresh-before-poll' })).resolves.toMatchObject({ id: fresh!.id });
-    syncRemoteControlAccessGeneration(); // owner poll applies the restore
+    syncRemoteControlAccessGeneration();
     await expect(f.runtime.handle('C', { action: 'continuity-admit', id: fresh!.id,
       ownerDeviceId: 'O', sessionId: 'fresh-after-poll' })).resolves.toMatchObject({ id: fresh!.id });
   });
 });
 
-// F2-3: restoreController and the owner poll previously advanced the per-controller
-// generation, which retired a fresh grant prepared between the restore and the poll.
-// Gap: existing revoke/restore tests do not run the restore helper after a fresh grant.
-// Minimal input: revoke+bump -> restore -> fresh prepare/admit -> restore helper -> admit.
-// Tier: unit; real runtime handle, only settings/provider/load I/O replaced.
 describe('F2-3 controller restore helper', () => {
   it('keeps a fresh controller grant when restore clears the denial episode', async () => {
     const f = fixture();
     const old = await f.prepare();
     io.revokedControllers = ['C'];
-    bumpDeviceAccessGeneration('C'); // dispatch/revoke observation
+    bumpDeviceAccessGeneration('C');
     await expect(f.runtime.handle('C', { action: 'continuity-inspect', id: old!.id,
       ownerDeviceId: 'O', sessionId: 'revoked-observed' })).rejects.toThrow('ACCESS_REVOKED');
     io.revokedControllers = [];
@@ -1008,7 +953,7 @@ describe('F2-3 controller restore helper', () => {
     expect(fresh).toBeDefined();
     await expect(f.runtime.handle('C', { action: 'continuity-admit', id: fresh!.id,
       ownerDeviceId: 'O', sessionId: 'fresh-before-restore' })).resolves.toMatchObject({ id: fresh!.id });
-    noteControllerAccessAllowed('C'); // restoreController / owner poll restored
+    noteControllerAccessAllowed('C');
     await expect(f.runtime.handle('C', { action: 'continuity-admit', id: fresh!.id,
       ownerDeviceId: 'O', sessionId: 'fresh-after-restore' })).resolves.toMatchObject({ id: fresh!.id });
   });

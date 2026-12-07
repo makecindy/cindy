@@ -7,13 +7,11 @@ import { z } from 'zod';
 const state = vi.hoisted(() => ({ forbidden: vi.fn(() => { throw new Error('forbidden runtime access'); }), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('electron', () => ({ app: { getPath: state.forbidden }, ipcMain: { on: state.forbidden, handle: state.forbidden }, BrowserWindow: { getAllWindows: state.forbidden }, safeStorage: { isEncryptionAvailable: state.forbidden, decryptString: state.forbidden }, systemPreferences: { getMediaAccessStatus: state.forbidden } }));
 vi.mock('electron-store', () => ({ default: state.forbidden }));
-// Model presentation collections are read only on a managed cloud instance.
 const instance = vi.hoisted(() => ({ value: {} as object | null }));
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => instance.value }));
 vi.mock('../../logger.js', () => ({ createLogger: () => state.log }));
 vi.mock('../../maker-host/logger-adapter.js', () => ({ desktopMakerLogger: { child: () => state.log } }));
 vi.mock('../../appSessionState.js', () => ({ getActiveAppSession: state.forbidden, ownerScopedUserDataPath: state.forbidden, activeOwnerScopeKey: state.forbidden, getActiveDataOwnerPushStamp: state.forbidden, isAppSessionBoundaryPending: state.forbidden, dataOwnerStorageKey: (v: string) => v }));
-// The app keeps the ambient owner and profile root behind injected modules; readers get both explicitly.
 vi.mock('../../ownerContext.js', () => ({ configureOwnerContext: () => {}, ownerScopedPath: state.forbidden, activeDataOwnerId: state.forbidden, hasCommittedOwner: state.forbidden, isOwnerBoundaryPending: state.forbidden, ownerGeneration: state.forbidden }));
 vi.mock('../../userDataPath.js', () => ({ configureUserDataDir: () => {}, getUserDataDir: state.forbidden, userDataPath: state.forbidden }));
 vi.mock('../../ownerNamespaceMigration.js', () => ({ hasExclusiveSharedLegacyUserDataAccess: state.forbidden, hasLegacyOwnerNamespaceClaim: state.forbidden, isLegacyOwnerNamespaceClaimOwnedBy: state.forbidden, isLegacyOwnerNamespaceClaimedByOtherOwner: state.forbidden }));
@@ -250,7 +248,6 @@ describe('known persisted dynamic collections', () => {
     fs.mkdirSync(path.join(workspace, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(workspace, '.claude/settings.json'), JSON.stringify({ xdtMaker: { plugins: { ssh: { enabled: false } } }, arbitrary: { token: 'secret' } }));
     const result = noWrites(() => inspectDynamicSettingsCollections({ ...context(), knownWorkspaces: [workspace], knownWorkspacesComplete: true }).collections!);
-    // The three presentation axes live in the app window.
     for (const name of ['modelVisibility', 'modelEngines', 'modelFavorites'] as const) expect(result[name]).toEqual({ status: 'unavailable' });
     expect(result.builtinToolOverrides).toMatchObject({ total: 2, complete: true });
     expect(JSON.stringify(result.builtinToolOverrides)).not.toContain('arbitrary');

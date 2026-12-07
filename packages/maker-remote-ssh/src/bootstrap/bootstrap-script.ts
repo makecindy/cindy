@@ -1,53 +1,6 @@
-/**
- * bootstrap-script — the bash script we pipe over SSH stdin to set up
- * an agent CLI on the remote machine.
- *
- * Inlined as a TS string instead of a separate .sh file so the package
- * stays bundler-friendly (no fs.readFile of a sibling file at runtime —
- * Vite / Electron Forge bundling rules vary on that).
- *
- * Design: we DO NOT trust system Node. The remote could have no Node,
- * a broken Node, an ancient Node, or a Node hidden behind a shell init
- * file `bash -l` won't source. Instead we download a known-good Node
- * tarball into `~/.xdt-server/<ver>/node/` and use it for everything.
- * Mirrors the VSCode Remote-SSH approach (they bundle Node in their
- * server tarball). Costs ~30 MB per remote per schema version, paid once.
- *
- * Protocol (every line is one line of stdout, line-prefixed for parsing):
- *
- *   PROBE_START
- *   INSTALL_DIR <abs path>
- *   NODE_CACHED <version>       (bundled node already cached; skip download)
- *   NODE_INSTALL_START <ver>    (about to download)
- *   NODE_DOWNLOAD <url>         (downloading from this URL)
- *   NODE_EXTRACT <basename>     (extracting tarball)
- *   NODE_INSTALL_DONE <version> (bundled node ready, runnable)
- *   ALREADY_INSTALLED <version> (agent sentinel valid; skip install)
- *   INSTALL_START <package-or-installer>
- *                               (claude-code: npm package name;
- *                                codex: 'codex-package' — official curl install.sh)
- *   INSTALL_LOG <line>          (relayed npm / curl / install.sh line, may repeat)
- *   INSTALL_DONE
- *   READY <version>             (final terminal-success; binary verified)
- *   ERROR <message>             (terminal-failure; non-zero exit follows)
- *
- * Exit codes:
- *   0  = READY
- *   4  = AGENT_INSTALL_FAILED
- *          (claude-code: npm install failed;
- *           codex: awk preflight (mawk 不支持 {n} ERE) / curl install.sh fetch /
- *                  install.sh 内 SHA256 校验 / 解压等任一阶段失败)
- *   5  = AGENT_BINARY_NOT_RUNNABLE
- *   6  = UNSUPPORTED_PLATFORM_OR_ARCH
- *   7  = NODE_DOWNLOAD_FAILED
- *   10 = UNKNOWN_AGENT_KIND
- */
-
 export const REMOTE_SERVER_SCHEMA_VERSION = 'v1';
 export const REMOTE_INSTALL_ROOT = '$HOME/.xdt-server';
 
-// All three installers fetch HTTPS assets. GNU wget cannot route them through
-// a SOCKS proxy. Keep its fallback for HTTP proxies and unproxied downloads.
 export const SELECT_DOWNLOADER_SH = String.raw`if command -v curl >/dev/null 2>&1; then
   DL=curl
 else
@@ -81,14 +34,6 @@ else
   DL=wget
 fi`;
 
-/**
- * 独立 bundled node 安装脚本 —— 供不需要完整 agent 安装链的组件复用
- * (pi-manager 需要 node 跑 TS daemon, 轮 22:pi 独立化 —— node 不再依赖
- * CC/CX 安装链先装)。与 bootstrap-script 的 ensure_node() 同源语义:
- * 幂等(已装且可跑 → NODE_CACHED), 下载 nodejs.org 官方 tarball 到
- * ~/.xdt-server/<ver>/node/, 与 CC/CX 共享同一目录不重复下载。
- * stdout 每行带前缀(INSTALL_LOG 等), 失败退出码 6/7(与 bootstrap 对齐)。
- */
 export const BUNDLED_NODE_INSTALL_SH = String.raw`#!/usr/bin/env bash
 set -u
 SERVER_VER="${'$'}{1:-v1}"
@@ -135,7 +80,6 @@ V="$("$NODE_BIN" -p 'process.versions.node' 2>/dev/null || echo '?')"
 emit "NODE_INSTALL_DONE $V"
 `;
 
-/** Bash snippet (read-only) used by probe script — reports bundled state. */
 export const PROBE_BUNDLED_NODE_SH = String.raw`if [ -x "$NODE_BIN" ]; then
   V="$("$NODE_BIN" -p 'process.versions.node' 2>/dev/null || echo '')"
   if [ -n "$V" ]; then printf 'NODE_CACHED %s\n' "$V"; fi
@@ -144,27 +88,13 @@ else
 fi
 `;
 
-/**
- * Pinned Node version downloaded into `~/.xdt-server/<ver>/node/`.
- * Bump when LTS rolls. The tarball must exist at
- * https://nodejs.org/dist/v<VER>/node-v<VER>-{darwin,linux}-{arm64,x64}.tar.gz
- * for all four matrix entries (verify before bumping).
- */
 export const BUNDLED_NODE_VERSION = '22.13.0';
 
-/** Override via env var on the host side if user is behind a firewall / mirror. */
 export const NODE_DIST_BASE_URL_DEFAULT = 'https://nodejs.org/dist';
 
-/**
- * codex 官方安装器来源(TS 常量插值进下方 bash 模板,避免 URL 深埋脚本内):
- * pinned 版本用该 release 自带的 install.sh(GitHub Release);latest 用官方入口。
- */
 export const CODEX_RELEASE_INSTALLER_URL_BASE = 'https://github.com/openai/codex/releases/download';
 export const CODEX_LATEST_INSTALLER_URL = 'https://chatgpt.com/codex/install.sh';
 
-/** Shared by probe and bootstrap. Legacy standalone and incomplete packages
- * need an upgrade, even when --version runs. The official installer preserves
- * current/codex -> bin/codex for existing callers. */
 export const VERIFY_CODEX_LAYOUT_SH = String.raw`verify_codex_layout() {
   local root
   root="$(dirname "$BIN_PATH")"
@@ -179,8 +109,6 @@ export const VERIFY_CODEX_LAYOUT_SH = String.raw`verify_codex_layout() {
 }
 `;
 
-// Existing packages, including broken links and incomplete layouts, require a
-// separate upgrade. The probe and the create-only installer use the same check.
 export const CHECK_EXISTING_CODEX_SH = String.raw`if [ -e "$SENTINEL" ] || [ -L "$SENTINEL" ] ||
    [ -e "$CODEX_HOME_DIR/packages/standalone" ] || [ -L "$CODEX_HOME_DIR/packages/standalone" ]; then
   if [ -f "$SENTINEL" ] && [ -x "$BIN_PATH" ] && verify_codex_layout; then
@@ -194,20 +122,6 @@ export const CHECK_EXISTING_CODEX_SH = String.raw`if [ -e "$SENTINEL" ] || [ -L 
   exit 11
 fi`;
 
-/**
- * Bash script. Args:
- *   $1 = agentKind (claude-code | codex)
- *   $2 = serverVersion (matches REMOTE_SERVER_SCHEMA_VERSION; reserved for future bumps)
- *   $3 = bundled node version (BUNDLED_NODE_VERSION)
- *   $4 = node dist base URL (NODE_DIST_BASE_URL_DEFAULT)
- *   $5 = codex release version (tools/codex-package/latest.json pin; codex only)
- *   $6 = Claude Code version (tools/claude/latest.json pin; claude-code only)
- *   $7 = copy existing Codex login (default 1)
- *   $8 = require a missing managed Codex installation (default 0)
- *
- * The version + URL are passed as args (not hardcoded) so a host-side
- * config knob can later override them without changing this file.
- */
 export const BOOTSTRAP_SH = String.raw`#!/usr/bin/env bash
 set -u
 set -o pipefail

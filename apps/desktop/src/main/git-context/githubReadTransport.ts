@@ -24,7 +24,6 @@ export interface GithubRateLimitStatus {
 }
 
 export interface GithubReadTransportOptions {
-  /** Optional cross-process `.rate-limit.json` store; omit/null in unit tests to stay purely in-memory. */
   sharedRateLimit?: SharedGithubRateLimitStore | null;
 }
 
@@ -97,7 +96,6 @@ function isGraphqlRateLimitedPayload(data: unknown): boolean {
   });
 }
 
-/** Account-scoped conditional reads and backoff shared by badges, tools and scripts. */
 export class GithubReadTransport {
   private cache = new Map<string, { data: unknown; etag: string | null; observedAt: number }>();
   private pending = new Map<string, { shared: SharedRead; task: Promise<unknown> }>();
@@ -151,12 +149,10 @@ export class GithubReadTransport {
     for (const wake of waiters) wake(false);
   }
 
-  /** Refresh cross-process `.rate-limit.json` snapshot if its short cache (5s) has expired. */
   async refreshSharedRateLimit(force = false): Promise<void> {
     await this.sharedRateLimit?.refresh(this.now(), force);
   }
 
-  /** Wait for any pending best-effort shared rate-limit disk writes (primarily for tests). */
   async flushSharedRateLimitWrites(): Promise<void> {
     await this.sharedRateLimit?.flush();
   }
@@ -169,7 +165,6 @@ export class GithubReadTransport {
     if (!snapshot) return undefined;
     const entry = snapshot.buckets[bucket];
     if (!entry) return undefined;
-    // Ignore pre-invalidation external entries (including untimestamped legacy files) after an account/token switch.
     if (this.invalidatedAt > 0 && entry.updatedAt < this.invalidatedAt) {
       return undefined;
     }
@@ -209,7 +204,6 @@ export class GithubReadTransport {
     return { bucket, entry, pressureChanged: nextPressure !== prevPressure };
   }
 
-  /** Inspect live rate-limit pressure for adaptive background polling; auto-recovers once resetAt passes. */
   getRateLimitPressure(
     scope: string,
     bucket: GithubRateLimitBucket = 'rest',
@@ -304,8 +298,6 @@ export class GithubReadTransport {
       );
       this.retryAt.set(bucketKey, effectiveUntil);
     } else {
-      // Secondary rate limits still carry the hourly primary x-ratelimit-reset header
-      // even with remaining quota; back off only by retry-after (or the short default).
       const until = retryAfterMs ?? now + DEFAULT_RATE_LIMIT_BACKOFF_MS;
       effectiveUntil = Math.max(this.retryAt.get(scope) ?? 0, until);
       this.retryAt.set(scope, effectiveUntil);
@@ -448,8 +440,6 @@ export class GithubReadTransport {
         const data: unknown = await response.json();
         signal.throwIfAborted();
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
-        // GitHub GraphQL reports both primary and secondary rate limits with HTTP 200 and
-        // an errors array; arm backoff immediately and never cache or return the error body.
         if (bucket === 'graphql' && isGraphqlRateLimitedPayload(data)) {
           if (!httpRateLimited) {
             this.recordRateLimit(scope, effectiveBucket, response.headers, primaryExhausted, quotaUpdate?.entry);
@@ -468,8 +458,6 @@ export class GithubReadTransport {
         if (data && typeof data === 'object') this.observations.set(data, observedAt);
         const etag = response.headers.get('etag');
         const ttl = options.ttl ?? 60_000;
-        // Skip caching responses that can neither serve a TTL hit nor revalidate via If-None-Match
-        // (e.g. POST /graphql status reads with ttl: 0), so they do not evict reusable REST ETags.
         const reusable = ttl > 0 || (!options.body && Boolean(etag));
         if (!reusable || JSON.stringify(data).length > 2_000_000) {
           this.cache.delete(key);

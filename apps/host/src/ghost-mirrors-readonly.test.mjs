@@ -1,14 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：真实 createHostPluginRuntime + 已批准合成 .cindy，desktopEntered/pauseForDesktop
- *   后删除 plugin-instances.v2.json，再经生产 ghosts-ipc-service 跑 /api/ghosts/mirrors 与
- *   composer-list 的两条投影。
- * - Bug／规则依据：4B-4 复审 P1——两个 hold 可读入口经 availableGhosts() 触发 GhostManager.list()，
- *   会 sync 并重写实例登记表（pluginInstanceRegistryService.sync → store.write）。
- * - 现有覆盖缺口：ghost-mirrors-routes.test.mjs 用空数组替身，覆盖不到该写点。
- * - 最小失败输入：hold 中登记表缺失时各读一次两个入口；空投影替身会让登记表重新出现。
- * - tier：进程内联调（真实 Host 插件装配 + 临时 profile；无 Electron 窗口、无 Chromium）。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -145,8 +134,6 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
   held = true;
   runtime.pauseForDesktop(holdMessage);
 
-  // A built-in seed plus its uninstall tombstone makes `restorable` non-empty; that
-  // branch used to go through the repairing availability lookup.
   const seedDir = path.join(profile, 'builtin-ghosts', 'official', 'mirror-seed');
   await fs.mkdir(seedDir, { recursive: true });
   await fs.writeFile(path.join(seedDir, 'ghost.json'), JSON.stringify({
@@ -166,12 +153,7 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
     getAuxiliaryModelLabel: () => null,
   });
 
-  // The registry file exists after installation; remove it while the desktop holds the
-  // profile, exactly as the reviewer's reproduction did.
   const registryFile = path.join(manager.approvalStateRoot(), 'plugin-instances.v2.json');
-  // 4B-5 P1. Exercise the generic IPC bindings via loopback while the
-  // registry is valid, absent and malformed. Missing IDs must stay read-only
-  // too. Check each request independently so an earlier write cannot mask it.
   const ipcRoute = createHostIpcRoute({
     instanceId: 'held-ghosts',
     entries: HOST_IPC_FAMILIES.ghosts,
@@ -292,7 +274,6 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
   const mirrors = service.readMirrorsSnapshot();
   const composer = service.listComposerGhosts();
 
-  // Both projections still describe the installed plugin...
   assert.deepEqual(mirrors.recommendations.sources.map(source => source.ghostId), [instanceKey]);
   assert.deepEqual(composer.map(entry => entry.manifest.id), ['mirror-fixture']);
   assert.deepEqual(
@@ -301,18 +282,15 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
   );
   assert.deepEqual(mirrors.builtinStatus.restorable.map(ghost => ghost.id), ['mirror-seed'],
     'an uninstalled built-in stays restorable through the read-only roster');
-  // ...and neither read repaired the registry or wrote anything else.
   await assert.rejects(fs.access(registryFile), 'the mirror reads must not rebuild plugin-instances.v2.json');
   assert.deepEqual(await tree(profile), before, 'held reads leave the profile byte-identical');
 
-  // A corrupt registry must not be quarantined or rebuilt by a held read either.
   await fs.writeFile(registryFile, '{ not json', 'utf8');
   const beforeCorrupt = await tree(profile);
   const corruptMirrors = service.readMirrorsSnapshot();
   assert.deepEqual(corruptMirrors.builtinStatus.restorable.map(ghost => ghost.id), ['mirror-seed']);
   assert.deepEqual(await tree(profile), beforeCorrupt, 'a corrupt registry is left byte-identical');
 
-  // P1: a preference file that exists but cannot be read is not "nothing saved".
   const errandFile = ownerScopedUserDataPath('ghost-errand-prefs.json');
   const legacyFile = ownerScopedUserDataPath('ghost-cindy-prefs.json');
   const savedErrand = JSON.stringify({
@@ -339,7 +317,6 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
   assert.equal(recovered.errandPrefs.ready, true);
   assert.equal(recovered.errandPrefs.byGhostId['mirror-fixture'].model, 'kept-model');
 
-  // Either source failing keeps the whole slice non-authoritative, the legacy file too.
   await fs.writeFile(legacyFile, JSON.stringify({ inflightLimits: {}, overrides: {} }));
   assert.equal(service.readMirrorsSnapshot().errandPrefs.ready, true);
   await fs.rm(legacyFile);
@@ -353,18 +330,6 @@ test('held mirror and composer reads never rebuild the plugin instance registry'
   assert.equal(service.readMirrorsSnapshot().errandPrefs.ready, true);
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：真实 createHostPluginRuntime + 两个已安装的合成 OAuth 插件，经生产
- *   ghosts IPC 绑定与回环 HTTP 调用 ghosts:setup-status；观察返回值、profile 逐文件（集合、字节、mtime）
- *   与凭据库。
- * - Bug／规则依据：reviewer-2 横向抽查 4B-5 P1（cross-check-read-writes-dispatch.md）——复用账号的来源
- *   解析与 clientConfigured 走常规 getGhost，缓存答不上时进入 manager.list()，hold 中重建缺失的
- *   plugin-instances.v2.json，或把损坏文件改名 .corrupt-<UUID> 后重建。插件基座红线：结果须与改前一致。
- * - 现有覆盖缺口：上面的 hold 读用例只有无 OAuth 的插件，走不到复用分支。
- * - 最小失败输入：目标插件账号清单里一条复用记录指向已不存在的来源；hold 中登记表缺失或损坏时调用一次。
- * - tier：进程内联调（真实 Host 插件装配 + 临时 profile；无 Electron 窗口、无 Chromium、无网络）。
- */
 async function stamps(root) {
   const out = [];
   const walk = async (dir, prefix) => {
@@ -432,9 +397,6 @@ test('held setup-status resolves reused OAuth accounts without repairing the ins
     publish: () => {},
   });
   cleanup.after(() => runtime.close());
-  // One connected account on the source; the target keeps a reference to it and one to
-  // a source that no longer exists (the reviewer's minimal input). The missing source
-  // comes first: clientConfigured stops at the first reused row that resolves.
   runtime.secret.storeGhostSecret(sourceKey, 'login-accounts', JSON.stringify({
     defaultAccountId: 'source', accounts: [{ id: 'source', label: 'Fixture', status: 'connected' }] }));
   runtime.secret.storeGhostSecret(targetKey, 'login-accounts', JSON.stringify({ defaultAccountId: 'reused', accounts: [
@@ -466,14 +428,11 @@ test('held setup-status resolves reused OAuth accounts without repairing the ins
     return { status: response.status, body: await response.json() };
   };
 
-  // Normal profile. The plugin-base red line: the result must equal the one the
-  // repairing lookup gave before this change (recorded at af5822cdd870).
   const expected = { status: 200, body: { ok: true, result: { ready: true, missingGroups: [], reauth: [] } } };
   assert.deepEqual(await setupStatus(targetKey), expected, 'normal profile');
   const decl = { ...oauth };
   assert.deepEqual(runtime.authorization.oauth.listAccounts(targetKey, 'login', decl).map(a => [a.id, a.status]),
     [['gone', 'expired'], ['reused', 'connected']], 'fixture: one live reused account and one whose source is gone');
-  // On a healthy profile the read-only view answers exactly as the repairing manager.
   const view = runtime.authorization.oauthReadOnly(runtime.readOnlyRoster());
   for (const id of [targetKey, sourceKey]) {
     for (const withDecl of [undefined, decl]) {

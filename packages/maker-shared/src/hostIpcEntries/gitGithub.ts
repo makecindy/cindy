@@ -75,7 +75,6 @@ const queries = { type: 'array', items: json, maxItems: 100 } as const;
 const results = { type: 'array', items: json, maxItems: 10 } as const;
 const statusOptions = optional(object({ refresh: optional(boolean) }));
 
-/** Host-owned GitHub App/setup operations and PR/MR reads. All entries are local-api only. */
 export const GIT_GITHUB_IPC: readonly HostIpcEntry[] = [
   { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer', channel: 'git-context:github-app:access', params: [], result: appAccess, timeoutMs: 20_000 },
   { contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', channel: 'git-context:github-app:connect', params: [], result: opened, timeoutMs: 30_000, awaitsAcceptedWork: true },

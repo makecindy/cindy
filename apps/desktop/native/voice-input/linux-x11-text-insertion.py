@@ -39,7 +39,6 @@ from ctypes import (
 )
 from typing import Any, Sequence
 
-# X11 constants
 CLIENT_MESSAGE = 33
 SUBSTRUCTURE_NOTIFY_MASK = 1 << 19
 SUBSTRUCTURE_REDIRECT_MASK = 1 << 20
@@ -47,7 +46,6 @@ CURRENT_TIME = 0
 REVERT_TO_PARENT = 2
 ANY_PROPERTY_TYPE = 0
 
-# Keysyms for paste shortcuts
 XK_SHIFT_L = 0xFFE1
 XK_SHIFT_R = 0xFFE2
 XK_CONTROL_L = 0xFFE3
@@ -55,7 +53,6 @@ XK_CONTROL_R = 0xFFE4
 XK_V_UPPER = 0x0056
 XK_V_LOWER = 0x0076
 
-# Core X11 modifier masks (CapsLock=LockMask and NumLock=Mod2Mask are allowed)
 SHIFT_MASK = 1 << 0
 CONTROL_MASK = 1 << 2
 MOD1_MASK = 1 << 3
@@ -68,8 +65,6 @@ DISALLOWED_MODIFIER_MASK = (
 
 MODIFIER_WAIT_SECONDS = 0.25
 
-# Single source of truth for X11 terminal WM_CLASS (instance or class, lowercased)
-# that require Ctrl+Shift+V instead of Ctrl+V for clipboard paste.
 TERMINAL_WM_CLASSES: frozenset[str] = frozenset(
     {
         "gnome-terminal",
@@ -820,7 +815,6 @@ class X11Backend:
                 "commandIssued": False,
             }
 
-        # Wait briefly outside XGrabServer for shortcut modifiers to be released.
         mods_clear, _ = self.wait_for_modifiers_clear()
         if not mods_clear:
             cur_xid, cur_pid, cur_proc, _ = self.get_active_window()

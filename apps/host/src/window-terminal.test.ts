@@ -316,8 +316,6 @@ for (const transition of replyTransitions) {
   test(`HTTP rechecks terminal output before writing the reply: ${transition}`, t => assertTerminalReply(t, transition));
 }
 
-// Delay only the old request's realpath. Complete a second owner's start for
-// the same tab before letting the first request reach its final owner check.
 test('late old-owner start leaves the new generation of the same tab alive', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-terminal-late-start-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

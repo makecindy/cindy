@@ -1,14 +1,3 @@
-/**
- * 侧边栏升级兼容性契约(2026-08-12 用户裁决)
- * ---------------------------------------------------------------------------
- * 目标:老用户升级后左侧任务列表**尽量不变**;新用户才吃新默认。
- *   - 分组默认老新一致:按项目 + 按设备 + 对话归组(用户明确要求不分老新)。
- *   - 排序默认按时间;任务信息默认显示标签和时间。
- *   - **显示模式是唯一按安装新旧分叉的项**:新装 'list',老装 'text'。
- *     最难的一类是「从没动过显示模式的老用户」——localStorage 里没有 cardMode,
- *     与全新安装无法直接区分,靠 sidebarInstallVintage 的旧版使用痕迹识别。
- */
-
 import { loadSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -25,8 +14,6 @@ import {
   getSidebarInstallVintage,
   __testing as vintageTesting,
 } from '@/features/cc-agent/lib/sidebarInstallVintage';
-
-/* ------------ in-memory localStorage shim ------------ */
 
 function installMemoryLocalStorage(): Map<string, string> {
   const store = new Map<string, string>();
@@ -112,15 +99,10 @@ describe('sidebarInstallVintage:老安装识别', () => {
   });
 
   it('owner-scoped 后缀的痕迹同样命中(前缀匹配,格式对齐 sidebarOwnerStorageKey)', () => {
-    // 真实格式是 `<base>.owner.<encodeURIComponent(ownerId)>`(2026-08-13 修正:
-    // 此前实现与本测试都误用 `<base>:` 前缀,互相印证成"绿的死码")。
     localStorage.setItem('cc-agent.sidebar.collapsedProjects.owner.owner-1', '[]');
     expect(getSidebarInstallVintage()).toBe('legacy');
   });
 
-  // 2026-08-13 review P1:claim key 由 sidebarOwnerStorage 在任何首次 owner-scoped
-  // 读取时建账写入——全新安装首帧 useSidebarFilter(父组件)先跑,首次读显示模式
-  // (子组件)在后。按「存在即痕迹」判会把所有新装误判成老装。
   it('新装首帧建账写入的 claim key(捕获值全 null)不构成旧版痕迹', () => {
     localStorage.setItem(
       vintageTesting.OWNER_CLAIM_KEY,
@@ -155,8 +137,6 @@ describe('sidebarInstallVintage:老安装识别', () => {
   });
 
   it('bare v1 形态的 claim(未发布中间版本的占位,生产形态见 parseClaimState)= 老安装', () => {
-    // 生产 bare 形态是「v1 + ownerId、无 legacy 字段」的 JSON 对象,不是裸字符串
-    // (2026-08-13 复核修正:上一版实现与测试都拿裸字符串互相印证)。
     localStorage.setItem(
       vintageTesting.OWNER_CLAIM_KEY,
       JSON.stringify({ version: 1, ownerId: 'owner-1' }),
@@ -182,7 +162,6 @@ describe('sidebarInstallVintage:老安装识别', () => {
   it('判定固化后不再随新出现的痕迹翻转(避免默认值中途漂移)', () => {
     expect(getSidebarInstallVintage()).toBe('fresh');
     expect(localStorage.getItem(vintageTesting.INSTALL_VINTAGE_KEY)).toBe('fresh');
-    // 新用户用一阵后自然会写 lastChatView —— 不能因此变成「老用户」。
     localStorage.setItem('cc-agent.lastChatView.v1', '{"kind":"new"}');
     vintageTesting.resetMemo();
     expect(getSidebarInstallVintage()).toBe('fresh');

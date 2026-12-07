@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readHostCreateSessionOpts } from './create-session-request.ts';
 
-// A remote controller creating a task with no project sends no id and no
-// working directory; the Host must mint the id like the desktop handler does.
 test('a dialogue task without an id gets one and a private workspace', () => {
   const allocated = [];
   const opts = readHostCreateSessionOpts({ agentKind: 'claude-code', model: 'm', workspaceKind: 'dialogue' },

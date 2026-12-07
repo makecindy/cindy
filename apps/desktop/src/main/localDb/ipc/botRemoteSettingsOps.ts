@@ -32,7 +32,6 @@ export interface BotCapabilityCatalogEntry {
   joined: boolean;
 }
 
-/** Services the local settings IPC already uses; injected so the operations stay free of main singletons. */
 export interface BotSettingsOpsDeps {
   projectRepository?(botId: string, retry: boolean, assertCurrent: () => void): Promise<unknown>;
   readProfile(botId: string): Promise<unknown>;
@@ -41,9 +40,7 @@ export interface BotSettingsOpsDeps {
   retryInvitation(botId: string): Promise<unknown>;
   lifecycle(request: BotLifecycleActionRequest, guard: () => Promise<void>): Promise<unknown>;
   defaultModelChain(): Promise<BotModelRoute[]>;
-  /** This computer's smart routes, so a controller can pick one as the default buddy model (optional in the reply). */
   defaultModelGroups?(): ModelGroupsConfig;
-  /** Save this computer's default buddy model (a smart route is filled with its current source here). */
   setDefaultModelChain(chain: BotModelRoute[], assertCurrent: () => void): Promise<BotModelRoute[]>;
   memory: {
     list(botId: string, query?: string): Promise<unknown>;
@@ -51,11 +48,9 @@ export interface BotSettingsOpsDeps {
     update(input: BotMemoryUpdateInput): Promise<unknown>;
     delete(input: BotMemoryDeleteInput): Promise<void>;
   };
-  /** Canonical task of a visible teammate (null while it has none). */
   canonicalSessionId(botId: string): Promise<string | null>;
   capabilities(callerSessionId: string, kind: Kind): Promise<BotCapabilityCatalogEntry[]>;
   personalSkills(botId: string): Promise<BotSkillSummary[]>;
-  /** Core text and learned Skill actions (shared with the local capability page). */
   skills: {
     core(): BotCoreSkill;
     read(botId: string, slug: string): Promise<BotSkillDetail | null>;
@@ -64,10 +59,6 @@ export interface BotSettingsOpsDeps {
     delete(botId: string, slug: string): Promise<void>;
   };
   searchHistory(botId: string, query: string, limit: number): Promise<unknown>;
-  /**
-   * Messaging platforms. Credentials are entered and stored on this computer only: there is no
-   * operation that adds a connection from credentials, and no result carries one.
-   */
   channels: {
     im: {
       list(): Promise<BotImConnectionListPayload>;
@@ -93,7 +84,6 @@ export interface BotSettingsOpsDeps {
       setCompanion(botId: string | null, expectedBotId: string | null): Promise<unknown>;
     };
   };
-  /** Speech catalog and the per-teammate preference (the voice IPC's own services). */
   voice: {
     models(): unknown;
     voices(selection: unknown): Promise<unknown>;
@@ -103,7 +93,6 @@ export interface BotSettingsOpsDeps {
 }
 
 const fail = (message = 'Invalid settings arguments'): never => throwIpcError('INVALID_PARAMS', message);
-/** The settings view an older controller expects from `autonomy.get`, with follow-up off. */
 const FOLLOW_UP_OFF = { schedulerBotId: null, isCustomized: false, defaults: { schedulerBotId: null } } as const;
 const FOLLOW_UP_REMOVED = 'Follow-up is no longer available for buddies';
 const record = (value: unknown, name: string): Record<string, unknown> =>
@@ -115,7 +104,6 @@ const keysWithin = (value: Record<string, unknown>, allowed: readonly string[], 
 };
 const botOf = (call: BotSettingsCall): string => call.botId ?? fail('Buddy required');
 
-/** Strips what the controller must not receive: Home path, runtime snapshots, last-message content and hidden lanes. */
 export function projectBotSettingsProfile(raw: unknown): Record<string, unknown> {
   const { homeDir: _homeDir, lastMessagePreview: _preview, lastMessageAt: _at, lastMessageRole: _role, unreadCount: _unread, sessions, ...profile } =
     record(raw, 'profile') as Record<string, unknown> & { sessions?: unknown };
@@ -123,7 +111,6 @@ export function projectBotSettingsProfile(raw: unknown): Record<string, unknown>
     ...profile,
     sessions: (Array.isArray(sessions) ? sessions : []).flatMap(item => {
       const session = item as Record<string, unknown>;
-      // Group and IM lanes are not the teammate's own tasks and their records live in the group / IM.
       if (!session || typeof session.id !== 'string' || session.role === 'group' || session.role === 'channel') return [];
       return [{ id: session.id, title: session.title, kind: session.kind, updatedAt: session.updatedAt, status: session.status, role: session.role,
         ...(session.threadRoot ? { threadRoot: session.threadRoot } : {}) }];
@@ -131,13 +118,11 @@ export function projectBotSettingsProfile(raw: unknown): Record<string, unknown>
   };
 }
 
-/** Whitelist of what an autosave may write; raising permissions stays in the confirmed generic form. */
 export function readBotSettingsPatch(value: unknown, allowEmpty = false): Record<string, unknown> {
   const patch = record(value, 'patch');
   keysWithin(patch, BOT_SETTINGS_PATCH_FIELDS, 'patch');
   if (patch.capabilities !== undefined) {
     const capabilities = { ...record(patch.capabilities, 'capabilities') };
-    // An older controller's retired fields are ignored, so the rest of its save still applies.
     for (const field of BOT_SETTINGS_RETIRED_CAPABILITY_FIELDS) delete capabilities[field];
     if (Object.keys(capabilities).length) patch.capabilities = capabilities;
     else delete patch.capabilities;
@@ -156,7 +141,6 @@ export function readBotSettingsPatch(value: unknown, allowEmpty = false): Record
 const ACTIONS = new Set(['resume', 'restart', 'delete']);
 const LANE_SESSION_ID = /^[A-Za-z0-9_.:-]{1,200}$/;
 
-/** A connection page operation may touch only this teammate's own connections. */
 async function ownConnection(deps: BotSettingsOpsDeps, call: BotSettingsCall): Promise<string> {
   const id = text(call.args.id, 'id', 200);
   const own = (await deps.channels.im.list()).connections.some((connection) => connection.id === id && connection.botId === botOf(call));
@@ -166,13 +150,11 @@ const onlyThisTeammate = (deps: BotSettingsOpsDeps, payload: BotImConnectionList
   ({ connections: payload.connections.filter((connection) => connection.botId === botOf(call)
     && (connection.channel !== 'imessage' || (Array.isArray(call.args.supportedChannels) && call.args.supportedChannels.includes('imessage')))) });
 
-/** The path of the WeChat working folder belongs to the teammate's computer. */
 const wechatSettings = (settings: unknown) => ({ ...record(settings, 'settings'), workingDir: null });
 async function wechatOf(deps: BotSettingsOpsDeps) {
   return (await deps.channels.wechat()) ?? throwIpcError('PRECONDITION_FAILED', 'WeChat is unavailable');
 }
 
-/** The local voice IPC answers every failure with one message and logs no arguments; so does the remote page. */
 const voiceCall = async <T>(run: () => T | Promise<T>): Promise<T> => {
   try {
     return await run();
@@ -285,13 +267,9 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
       await deps.skills.delete(botOf(call), text(call.args.slug, 'slug', 128));
       return null;
     },
-    // Follow-up was removed from teammates. Older controllers still call these (they are not
-    // advertised in caps): reading answers "off", writing is refused with a stable code.
     'autonomy.get': async () => FOLLOW_UP_OFF,
     'autonomy.set': async () => throwIpcError('UNSUPPORTED_CAPABILITY', FOLLOW_UP_REMOVED),
     'autonomy.reset': async () => throwIpcError('UNSUPPORTED_CAPABILITY', FOLLOW_UP_REMOVED),
-    // Teammate routines were removed. Older controllers may still call these (they are not
-    // advertised in caps): every call is refused with a stable code.
     'routines.list': routinesRemoved,
     'routines.sources': routinesRemoved,
     'routines.history': routinesRemoved,
@@ -318,7 +296,6 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
       if (!isBotImGroupChatId(call.args.chatId)) fail('chatId is invalid');
       return deps.channels.im.setGroupActivation(id, call.args.chatId as string, call.args.mode === 'always' ? 'always' : 'mention');
     },
-    // 白名单只属于这位伙伴自己的连接（ownConnection 校验 botId 归属）；整份替换由主进程规整后落盘。
     'channels.im.listDiscordChannels': async call => deps.channels.im.listDiscordChannels(await ownConnection(deps, call)),
     'channels.im.setDiscordChannelAccess': async call => {
       const id = await ownConnection(deps, call);
@@ -344,7 +321,6 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
     'channels.wechat.setCompanion': async call => {
       const botId = botOf(call);
       const wechat = await wechatOf(deps);
-      // A teammate's page may assign WeChat to itself or release its own assignment, never another's.
       if (call.args.assign !== true && (wechat.getChannelSettings() as { companionBotId?: string | null }).companionBotId !== botId)
         throwIpcError('PRECONDITION_FAILED', 'WeChat is assigned to another buddy');
       return { channelSettings: wechatSettings(await wechat.setCompanion(call.args.assign === true ? botId : null)) };

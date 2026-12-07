@@ -1,9 +1,3 @@
-/**
- * codex-remote-mcp 远端 config.toml 管理段的纯函数测试:
- * renderManagedMcpBlock 的输出形态,mergeManagedMcpBlock 的幂等 / 替换 /
- * 追加语义(漂移检测是"内容一致则不重写、不重启 daemon"的前提)。
- */
-
 import { describe, expect, it, vi, afterAll } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import fs from 'node:fs';
@@ -24,8 +18,6 @@ import {
 } from '../codex-remote-mcp.js';
 import { killRemoteCodexDaemon } from '../agent-proxy.js';
 
-// safeStorage 在测试 stub 里 isEncryptionAvailable=false → token 真源恒 null;
-// 走完整 ensure 流程的用例需要固定 token。
 vi.mock('../../mcp-integrations/remoteMcpBridgeToken.js', () => ({
   getRemoteMcpBridgeToken: vi.fn(() => 'test-persistent-token'),
 }));
@@ -36,9 +28,6 @@ import { CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY } from '../../mcp-integrations/cod
 
 const SERVERS = ['cindy_orca', 'orca_worker_bridge'];
 
-// Keep this file's real prefs writes out of the shared Electron stub directory.
-// The mock registry survives the app-restart test's resetModules, so both module
-// generations observe one private profile instead of crossing worktree runs.
 const testProfile = vi.hoisted(() => ({ root: null as string | null }));
 vi.mock('electron', async (importOriginal) => {
   const actual = await importOriginal<typeof import('electron')>();
@@ -53,7 +42,6 @@ afterAll(() => {
   if (testProfile.root) fs.rmSync(testProfile.root, { recursive: true, force: true });
 });
 
-/** 走完整 ensure 流程的 fake host:读 config 返回给定内容, 其余命令一律成功。 */
 function fakeHost(hostId: string, configContent: string) {
   const execCmds: string[] = [];
   const inputs: string[] = [];
@@ -65,7 +53,6 @@ function fakeHost(hostId: string, configContent: string) {
       if (cmd.includes('cat "$CODEX_HOME/config.toml"')) {
         return { exitCode: 0, stdout: configContent, stderr: '' };
       }
-      // daemon version 探活 / write / bootstrap 一律成功。
       return { exitCode: 0, stdout: 'ok', stderr: '' };
     },
     ensureRemoteForward: async (spec: { localHost: string; localPort: number; preferredRemotePort?: number }) => ({
@@ -76,12 +63,6 @@ function fakeHost(hostId: string, configContent: string) {
   return { host, execCmds, inputs };
 }
 
-/**
- * 从 write 命令的 stdin input 解出写入的 config 内容。config base64 经
- * stdin 传入 (不进 argv, 见 codex-remote-mcp.ts writeConfigCmd 注释):纯
- * base64 形态的那条 input 即写入内容;bootstrap 的 KEY=value 块含下划线/
- * 换行, 形态不符自然跳过。下限 16 与旧版 (argv 提取) 同理由。
- */
 function decodeWrittenConfig(inputs: string[]): string | null {
   for (const input of inputs) {
     const t = input.trim();
@@ -91,7 +72,6 @@ function decodeWrittenConfig(inputs: string[]): string | null {
   return null;
 }
 
-/** 读 prefs 文件里某 host 的记录 (appliedFingerprint / 端口断言用)。 */
 function prefsOf(hostId: string): { remotePort?: number; appliedFingerprint?: string; bridgeLocalPort?: number } | null {
   const file = path.join(app.getPath('userData'), 'remote-mcp-forwards.json');
   if (!fs.existsSync(file)) return null;
@@ -120,8 +100,6 @@ describe('renderManagedMcpBlock', () => {
   });
 
   it('embeds the token fingerprint so token rotation counts as config drift', () => {
-    // review P1 回归:账号切换后 token 重生成, daemon env 还是旧 token;
-    // fingerprint 进受管段 → changed=true → bootstrap 重启 daemon。
     const oldBlock = renderManagedMcpBlock({ remotePort: 47921, serverNames: SERVERS, tokenFingerprint: 'fp-old' });
     const rotated = renderManagedMcpBlock({ remotePort: 47921, serverNames: SERVERS, tokenFingerprint: 'fp-new' });
     expect(oldBlock).toContain('# cindy-token-fingerprint: fp-old');
@@ -129,7 +107,6 @@ describe('renderManagedMcpBlock', () => {
     const { changed, next } = mergeManagedMcpBlock(existing, rotated);
     expect(changed).toBe(true);
     expect(next).toContain('# cindy-token-fingerprint: fp-new');
-    // fingerprint 不变时保持幂等 (不触发 daemon 重启)。
     const quiet = mergeManagedMcpBlock(existing, oldBlock);
     expect(quiet.changed).toBe(false);
   });
@@ -171,7 +148,6 @@ describe('mergeManagedMcpBlock', () => {
     expect(next).not.toContain('47921');
     expect(next).toContain('model = "gpt-5.5"');
     expect(next).toContain('[history]');
-    // 管理段仍恰好出现一次。
     expect(next.match(/# >>> cindy-remote-mcp/g)).toHaveLength(1);
   });
 
@@ -186,8 +162,6 @@ describe('mergeManagedMcpBlock', () => {
   });
 
   it('matches markers by whole line only (a comment mentioning the marker text survives)', () => {
-    // P1 回归:子串匹配会把用户注释里提到 marker 文本的内容误判成管理段起点,
-    // 把该用户的其余配置当管理段剥掉。行级精确匹配后注释行原样保留。
     const note = '# my note referencing # >>> cindy-remote-mcp (managed, do not edit) >>> inline';
     const existing = `${note}\nmodel = "gpt-5.5"\n`;
     const { next, changed, strippedUserServers } = mergeManagedMcpBlock(existing, block);
@@ -198,9 +172,6 @@ describe('mergeManagedMcpBlock', () => {
   });
 
   it('strips user-defined mcp_servers blocks for managed servers (invalid duplicate TOML)', () => {
-    // P1 回归:用户在 managed 段之外手写同名 server table 时,直接追加 managed
-    // 段会产生重复 table (非法 TOML, codex 起不来)。merge 必须剥离用户段并
-    // 报告名字。
     const existing = [
       'model = "gpt-5.5"',
       '',
@@ -221,12 +192,10 @@ describe('mergeManagedMcpBlock', () => {
     expect(changed).toBe(true);
     expect(strippedUserServers).toEqual(['cindy_orca']);
     expect(next).not.toContain('11111');
-    // 用户段与其子表都被剥掉, 其他 table 保留。
     expect(next).not.toContain('[mcp_servers.cindy_orca.advanced]');
     expect(next).not.toContain('flag = true');
     expect(next).toContain('[history]');
     expect(next).toContain('model = "gpt-5.5"');
-    // managed 段恰好一次。
     expect(next.match(/\[mcp_servers\.cindy_orca\]/g)).toHaveLength(1);
   });
 
@@ -245,9 +214,6 @@ describe('mergeManagedMcpBlock', () => {
   });
 
   it('strips TOML-variant user headers (trailing comment / quoted key / array-of-tables)', () => {
-    // P1 回归:`[mcp_servers.cindy_orca] # note`、`[mcp_servers."cindy_orca"]`、
-    // `[[mcp_servers.cindy_orca]]` 都是 TOML 合法形态, 漏剥会跟 managed 段
-    // 形成重复定义, codex config 解析失败。
     const variants = [
       '[mcp_servers.cindy_orca] # trailing note',
       '[mcp_servers."cindy_orca"]',
@@ -260,14 +226,11 @@ describe('mergeManagedMcpBlock', () => {
       });
       expect(strippedUserServers).toEqual(['cindy_orca']);
       expect(next).not.toContain('11111');
-      // managed 段的 table 恰好出现一次。
       expect(next.match(/\[mcp_servers\.cindy_orca\]/g)).toHaveLength(1);
     }
   });
 
   it('does not end a stripped user table on a multiline-string line that merely starts with [', () => {
-    // P1 回归:边界判定必须按 header 形态, 用户 table 的多行字符串内容里
-    // 以 `[` 开头但形态不符的行不得提前结束剥离。
     const existing = [
       '[mcp_servers.cindy_orca]',
       'instructions = """',
@@ -283,16 +246,12 @@ describe('mergeManagedMcpBlock', () => {
       serverNames: SERVERS,
     });
     expect(strippedUserServers).toEqual(['cindy_orca']);
-    // 字符串内容行与用户 key 都随 table 剥掉; [history] 保留。
     expect(next).not.toContain('not a header');
     expect(next).not.toContain('11111');
     expect(next).toContain('[history]');
   });
 
   it('an orphan managed begin strips only managed residue, never user config after it', () => {
-    // P1 回归:有 begin 无 end (写文件中断) 时, 旧实现会一路剥到 EOF, 把
-    // begin 之后的 [history] 等用户配置全删掉。自愈必须只剥连续的 managed
-    // 残留形态行, 遇到用户内容即停。
     const existing = [
       '# >>> cindy-remote-mcp (managed, do not edit) >>>',
       '[mcp_servers.cindy_orca]',
@@ -308,14 +267,11 @@ describe('mergeManagedMcpBlock', () => {
       serverNames: SERVERS,
     });
     expect(changed).toBe(true);
-    // managed 残留 (begin + 半截 table) 被剥, 用户配置完整保留。
     expect(next).toContain('[history]');
     expect(next).toContain('persistence = "save-all"');
     expect(next).toContain('model = "gpt-5.5"');
     expect(next.match(/# >>> cindy-remote-mcp/g)).toHaveLength(1);
-    // 残留 table 经 managed residue 路径剥除, 不按"用户段"上报。
     expect(strippedUserServers).toEqual([]);
-    // 自愈后幂等: 再 merge 不再变化。
     const second = mergeManagedMcpBlock(next, block, { serverNames: SERVERS });
     expect(second.changed).toBe(false);
   });
@@ -326,7 +282,6 @@ describe('mergeManagedMcpBlock helper-scalar residue (#4776)', () => {
   const block = renderManagedMcpBlock({ remotePort: 47921, serverNames: HELPER_SERVERS, tokenFingerprint: 'fp-new' });
   const BEGIN = '# >>> cindy-remote-mcp (managed, do not edit) >>>';
   const END = '# <<< cindy-remote-mcp <<<';
-  /** Everything that is not inside the managed markers. */
   const outsideManaged = (text: string): string => {
     const start = text.indexOf(BEGIN);
     const end = text.indexOf(END);
@@ -347,7 +302,6 @@ describe('mergeManagedMcpBlock helper-scalar residue (#4776)', () => {
     'persistence = "save-all"',
     '',
   ];
-  /** The pre-fix layout: the helper table was rendered without its disabled flag and timeouts, which sat behind the end marker instead. */
   const legacyManaged = (orphanCopies: number): string[] => [
     BEGIN,
     '# cindy-token-fingerprint: fp-old',
@@ -378,12 +332,6 @@ describe('mergeManagedMcpBlock helper-scalar residue (#4776)', () => {
     return parsed;
   };
 
-  /**
-   * The *actual* output of the old merge after N refreshes (#4946): it stopped stripping the
-   * managed table at `enabled`, kept that scalar group beneath whatever table preceded the
-   * managed block (here the project table) and appended the rebuilt block at EOF — so the
-   * orphan groups stack up *before* BEGIN, not after END.
-   */
   const legacyPrefixResidue = (orphanCopies: number): string[] => [
     'model = "gpt-5.5"',
     '',
@@ -414,7 +362,6 @@ describe('mergeManagedMcpBlock helper-scalar residue (#4776)', () => {
 
   it('recovers duplicated helper scalars the old merge left before the begin marker (#4946)', () => {
     const broken = legacyPrefixResidue(3).join('\n');
-    // Three old refreshes → three copies under the project table → duplicate keys, codex refuses to start.
     expect(() => parseToml(broken)).toThrow();
     let config = broken;
     for (let refresh = 0; refresh < 5; refresh += 1) {
@@ -424,7 +371,6 @@ describe('mergeManagedMcpBlock helper-scalar residue (#4776)', () => {
       const parsed = parseToml(next) as Record<string, any>;
       expect(parsed.model).toBe('gpt-5.5');
       expect(parsed.projects['/home/u/repo'].trust_level).toBe('trusted');
-      // The orphan groups never belonged to the project table; none of them may survive there.
       expect(parsed.projects['/home/u/repo'].enabled, `refresh ${refresh}`).toBeUndefined();
       expect(parsed.projects['/home/u/repo'].startup_timeout_sec, `refresh ${refresh}`).toBeUndefined();
       expect(parsed.mcp_servers.cindy_helper.enabled).toBe(false);
@@ -435,7 +381,6 @@ describe('mergeManagedMcpBlock helper-scalar residue (#4776)', () => {
   });
 
   it('keeps a single legitimate user scalar group that sits before the begin marker (#4946)', () => {
-    // A user-authored table right before the managed block: unique keys, valid TOML — must not be touched.
     const config = [
       'model = "gpt-5.5"',
       '',
@@ -470,13 +415,11 @@ describe('mergeManagedMcpBlock helper-scalar residue (#4776)', () => {
       expectUserConfigKept(next);
       config = next;
     }
-    // Once converged, a further refresh is a no-op.
     expect(mergeManagedMcpBlock(config, block, { serverNames: HELPER_SERVERS }).changed).toBe(false);
   });
 
   it('recovers a config already broken by duplicated orphan helper scalars', () => {
     const broken = [...USER_LINES, ...legacyManaged(2)].join('\n');
-    // Two orphan copies are what the user hits: duplicate keys, codex refuses to start.
     expect(() => parseToml(broken)).toThrow();
     const { next, changed, strippedUserServers } = mergeManagedMcpBlock(broken, block, { serverNames: HELPER_SERVERS });
     expect(changed).toBe(true);
@@ -488,8 +431,6 @@ describe('mergeManagedMcpBlock helper-scalar residue (#4776)', () => {
   });
 
   it('recovers orphan helper scalars left behind an orphan begin marker', () => {
-    // An interrupted write leaves begin without end; the helper flag must count as managed residue too,
-    // or it and the timeouts behind it survive as user content.
     const interrupted = [
       ...USER_LINES,
       BEGIN,
@@ -527,8 +468,6 @@ describe('mergeManagedMcpBlock helper-scalar residue (#4776)', () => {
 
 describe('ensureRemoteCodexMcpBridge per-host serialization', () => {
   it('serializes concurrent ensures for the same host (second runs after first settles)', async () => {
-    // P1 回归:并发 ensure 同一 host 会互相交错 forward arm 与 config 写入;
-    // per-host 串行锁保证后到的 ensure 在前一个完成后才执行。
     const order: string[] = [];
     let releaseFirst: (() => void) | null = null;
     let callIdx = 0;
@@ -543,14 +482,13 @@ describe('ensureRemoteCodexMcpBridge per-host serialization', () => {
           });
         }
         order.push(`end-${mine}`);
-        return null; // 早退 bridge-unavailable,无需走完整 ensure 流程
+        return null;
       },
     };
     const host = { id: 'host-serial-1' } as unknown as RemoteHost;
 
     const p1 = ensureRemoteCodexMcpBridge(host, deps);
     const p2 = ensureRemoteCodexMcpBridge(host, deps);
-    // 第二个调用在锁上排队,不会与第一个并发执行。
     await new Promise((r) => setTimeout(r, 10));
     expect(order).toEqual(['start-1']);
     releaseFirst!();
@@ -602,9 +540,6 @@ describe('ensureRemoteCodexMcpBridge live-turn defer', () => {
   };
 
   it('writes config but defers daemon restart while a live turn exists on the host', async () => {
-    // P1 回归:config 漂移生效必须重启 daemon, 重启会断同 host 的 live turn —
-    // 有 turn 时 config 照写 (daemon 运行中不读 config, 落盘无害) 但 bootstrap
-    // 推迟;driftUnapplied 是持久指纹事实, turn 结束后的 ensure 必然补刀。
     const { host, execCmds } = fakeHost('host-defer-live', '');
     const result = await ensureRemoteCodexMcpBridge(host, {
       ...bridgeDeps,
@@ -612,9 +547,9 @@ describe('ensureRemoteCodexMcpBridge live-turn defer', () => {
     });
     expect(result.ok).toBe(true);
     const joined = execCmds.join('\n');
-    expect(joined).toContain('config.toml'); // 仍读了 config (漂移检测)
-    expect(joined).toContain('base64 -d'); // config 照写 (落盘等新指纹)
-    expect(joined).not.toContain('bootstrap'); // 但不重启 daemon
+    expect(joined).toContain('config.toml');
+    expect(joined).toContain('base64 -d');
+    expect(joined).not.toContain('bootstrap');
   });
 
   it('writes config and rebootstraps once the host has no live turn', async () => {
@@ -627,14 +562,11 @@ describe('ensureRemoteCodexMcpBridge live-turn defer', () => {
     const joined = execCmds.join('\n');
     expect(joined).toContain('base64 -d');
     expect(joined).toContain('bootstrap');
-    // 原子写 (review P1 回归):decode 到 tmp 后 mv 就位, 不直接截断 config.toml。
     expect(joined).toContain('config.toml.tmp');
     expect(joined).toContain('mv ');
   });
 
   it('passes the bridge token to daemon bootstrap via stdin, never argv', async () => {
-    // sec 回归:token 内联在 bash -c argv 时远端 `ps` 可见;bootstrap 必须经
-    // stdin 的 KEY=value 块注入 (secrets only live in stdin)。
     const execCmds: string[] = [];
     const inputs: string[] = [];
     const host = {
@@ -658,17 +590,11 @@ describe('ensureRemoteCodexMcpBridge live-turn defer', () => {
       hasLiveTurnOnHost: () => false,
     });
     expect(result.ok).toBe(true);
-    // argv (任何一条 cmd) 都不含 token。
     expect(execCmds.join('\n')).not.toContain('test-persistent-token');
-    // bootstrap 的 stdin 是 KEY=value + 空行终止。
     expect(inputs).toContain('LIZI_MCP_TOKEN=test-persistent-token\n\n');
   });
 
   it('streams the config payload via stdin, never argv (secrets in user config stay out of ps)', async () => {
-    // sec 回归 (codex-connector R17 P1):用户 config.toml 可能已含 secret
-    // (其他 MCP server 的 bearer / provider token);合并后的整份 config 嵌进
-    // bash -c argv 时远端 `ps` / audit log 可回收 — 必须经 stdin 通道写入,
-    // 与 bootstrap token 同约束。
     const { host, execCmds, inputs } = fakeHost('host-write-stdin', 'model = "gpt-5.5"\n');
     const result = await ensureRemoteCodexMcpBridge(host, {
       ...bridgeDeps,
@@ -677,10 +603,8 @@ describe('ensureRemoteCodexMcpBridge live-turn defer', () => {
     expect(result.ok).toBe(true);
     const writeCmd = execCmds.find((c) => c.includes('base64 -d'));
     expect(writeCmd).toBeTruthy();
-    // argv 里不得出现 config 内容或其 base64 payload。
     expect(writeCmd).not.toContain('cindy-remote-mcp');
     expect(writeCmd!.match(/[A-Za-z0-9+/=]{40,}/g)).toBeNull();
-    // payload 确实经 stdin 送达且内容正确。
     const written = decodeWrittenConfig(inputs);
     expect(written).toContain('[mcp_servers.cindy_orca]');
   });
@@ -688,9 +612,6 @@ describe('ensureRemoteCodexMcpBridge live-turn defer', () => {
 
 describe('ensureRemoteCodexMcpBridge bootstrap retry', () => {
   it('retries bootstrap on next ensure after a failed bootstrap (config already written)', async () => {
-    // review P2 回归:首轮 config 写入成功但 bootstrap 超时/中断 → 下轮
-    // changed=false + daemonRunning=true, 若无 pending 标记会永远跳过
-    // bootstrap, daemon 持旧 env (无 token) 401 且不自愈。
     let bootstrapAttempts = 0;
     let configContent = '';
     const host = {
@@ -700,17 +621,16 @@ describe('ensureRemoteCodexMcpBridge bootstrap retry', () => {
           return { exitCode: 0, stdout: configContent, stderr: '' };
         }
         if (cmd.includes(`'version'`)) {
-          return { exitCode: 0, stdout: 'ok', stderr: '' }; // 旧 daemon 一直在跑
+          return { exitCode: 0, stdout: 'ok', stderr: '' };
         }
         if (cmd.includes('bootstrap')) {
           bootstrapAttempts += 1;
           if (bootstrapAttempts === 1) {
-            return { exitCode: 1, stdout: '', stderr: 'timed out' }; // 首轮失败
+            return { exitCode: 1, stdout: '', stderr: 'timed out' };
           }
           return { exitCode: 0, stdout: 'ok', stderr: '' };
         }
         if (cmd.includes('base64 -d')) {
-          // 模拟真实远端:stdin 写入的内容反映到后续读取。
           const written = decodeWrittenConfig(opts?.input ? [opts.input] : []);
           if (written !== null) configContent = written;
           return { exitCode: 0, stdout: 'ok', stderr: '' };
@@ -728,15 +648,13 @@ describe('ensureRemoteCodexMcpBridge bootstrap retry', () => {
       hasLiveTurnOnHost: () => false,
     };
     const first = await ensureRemoteCodexMcpBridge(host, deps);
-    expect(first.ok).toBe(false); // bootstrap 失败折叠为 ok:false
+    expect(first.ok).toBe(false);
     expect(bootstrapAttempts).toBe(1);
 
     const second = await ensureRemoteCodexMcpBridge(host, deps);
     expect(second.ok).toBe(true);
-    // config 已无漂移 + daemon 在跑, 仍强制重试了 bootstrap (pending 标记)。
     expect(bootstrapAttempts).toBe(2);
 
-    // 成功后标记清除:第三轮不再多 bootstrap。
     const third = await ensureRemoteCodexMcpBridge(host, deps);
     expect(third.ok).toBe(true);
     expect(bootstrapAttempts).toBe(2);
@@ -745,9 +663,6 @@ describe('ensureRemoteCodexMcpBridge bootstrap retry', () => {
 
 describe('ensureRemoteCodexMcpBridge server whitelist', () => {
   it('writes only collab whitelist servers into the remote managed block', async () => {
-    // review P1 回归:bridge 上还挂着 cindy_memory / cindy_ssh 等 in-process
-    // provider — 全量写进远端 daemon config 会让远端 session 获得本机 MCP
-    // 能力, 越出协同边界。远端只注入 cindy_orca / orca_worker_bridge。
     const { host, execCmds, inputs } = fakeHost('host-whitelist', '');
     const result = await ensureRemoteCodexMcpBridge(host, {
       ensureBridgeStarted: async () => ({
@@ -767,8 +682,6 @@ describe('ensureRemoteCodexMcpBridge server whitelist', () => {
   });
 
   it('adds cindy_memory to the managed block when Maker Memory is globally enabled', async () => {
-    // Maker Memory 开启时远端 daemon config 一并注入 cindy_memory (记忆读写
-    // 经 bridge 回本机 store);cindy_ssh 等其余 in-process server 仍不放行。
     const { host, inputs } = fakeHost('host-memory-on', '');
     const result = await ensureRemoteCodexMcpBridge(host, {
       ensureBridgeStarted: async () => ({
@@ -808,8 +721,6 @@ describe('ensureRemoteCodexMcpBridge server whitelist', () => {
   });
 
   it('is a no-op success when the bridge exposes no whitelist server and nothing was ever injected', async () => {
-    // collab plugin 禁用 → bridge 上没有 cindy_orca;远端 config 本来就没
-    // 注入过 → merge('') 无漂移:不写 config, 不重启 daemon。
     const { host, execCmds } = fakeHost('host-no-whitelist', '');
     const result = await ensureRemoteCodexMcpBridge(host, {
       ensureBridgeStarted: async () => ({ port: 38080, serverNames: ['cindy_memory'], bridgeInstanceId: 'bridge-1' }),
@@ -822,9 +733,6 @@ describe('ensureRemoteCodexMcpBridge server whitelist', () => {
   });
 
   it('clears a stale managed block and rebootstraps when collab gets disabled after a prior injection', async () => {
-    // review P2 回归:之前注入过的 host 上 collab 被禁用 (白名单为空) 时,
-    // 不能早退 — 旧受管段必须剥除并重启 daemon (清掉 token env 与死配置),
-    // 否则远端 session 继续调用已失效的 MCP endpoint。
     const stale = renderManagedMcpBlock({ remotePort: 47921, serverNames: SERVERS, tokenFingerprint: 'fp-old' });
     const existing = `model = "gpt-5.5"\n\n${stale}\n`;
     const { host, execCmds, inputs } = fakeHost('host-cleanup', existing);
@@ -834,18 +742,15 @@ describe('ensureRemoteCodexMcpBridge server whitelist', () => {
     });
     expect(result.ok).toBe(true);
     const joined = execCmds.join('\n');
-    expect(joined).toContain('base64 -d'); // 写了清理后的 config
-    expect(joined).toContain('bootstrap'); // 重启 daemon 清 env
+    expect(joined).toContain('base64 -d');
+    expect(joined).toContain('bootstrap');
     const written = decodeWrittenConfig(inputs);
     expect(written).not.toBeNull();
-    expect(written).not.toContain('cindy-remote-mcp'); // 受管段已剥除
-    expect(written).toContain('model = "gpt-5.5"'); // 用户配置保留
+    expect(written).not.toContain('cindy-remote-mcp');
+    expect(written).toContain('model = "gpt-5.5"');
   });
 
   it('rebootstraps when the bridge instance is recreated with the same token and port', async () => {
-    // review P2 回归:bridge 重建后旧 mcp-session-id 全失效, 但 token
-    // (persistent) 与端口 (per-host 固定) 不变 — 代际 id 必须进漂移指纹,
-    // 否则常驻 daemon 持旧 id 打新 bridge 全部 404。
     const { host: host1, inputs: inputs1 } = fakeHost('host-regen', '');
     const deps = (instanceId: string) => ({
       ensureBridgeStarted: async () => ({ port: 38080, serverNames: SERVERS, bridgeInstanceId: instanceId }),
@@ -856,15 +761,12 @@ describe('ensureRemoteCodexMcpBridge server whitelist', () => {
     const writtenFirst = decodeWrittenConfig(inputs1);
     expect(writtenFirst).toContain('# cindy-token-fingerprint:');
 
-    // 远端 config 已是 bridge-1 指纹;bridge 重建 (bridge-2) → 指纹漂移 →
-    // 重写 config 并再 bootstrap (daemon 仍存活, changed 是唯一触发)。
     const { host: host2, execCmds: execCmds2, inputs: inputs2 } = fakeHost('host-regen', writtenFirst ?? '');
     const second = await ensureRemoteCodexMcpBridge(host2, deps('bridge-2'));
     expect(second.ok).toBe(true);
     const joined2 = execCmds2.join('\n');
     expect(joined2).toContain('base64 -d');
     expect(joined2).toContain('bootstrap');
-    // 幂等对照:同代际重复 ensure 不触发重写/重启。
     const { host: host3, execCmds: execCmds3 } = fakeHost('host-regen', decodeWrittenConfig(inputs2) ?? '');
     const third = await ensureRemoteCodexMcpBridge(host3, deps('bridge-2'));
     expect(third.ok).toBe(true);
@@ -899,9 +801,6 @@ describe('ensureRemoteCodexMcpBridge drift self-heal (appliedFingerprint)', () =
   });
 
   it('bootstraps on the next ensure once the live turn settles (deferred drift stays persistent)', async () => {
-    // defer 语义回归:live turn 期间 config 照写但 bootstrap 推迟;漂移未生效
-    // 是持久指纹事实 — turn 结束 (hasLiveTurn=false) 后的 ensure 即使
-    // changed=false 也必然补刀 (turn-done 挂钩 / 下次 session start)。
     let configContent = '';
     const execCmds: string[] = [];
     const host = {
@@ -929,20 +828,16 @@ describe('ensureRemoteCodexMcpBridge drift self-heal (appliedFingerprint)', () =
 
     const first = await ensureRemoteCodexMcpBridge(host, deps(true));
     expect(first.ok).toBe(true);
-    expect(execCmds.join('\n')).not.toContain('bootstrap'); // live: 推迟重启
-    expect(prefsOf('host-defer-heal')?.appliedFingerprint).toBeUndefined(); // 未生效不落盘
+    expect(execCmds.join('\n')).not.toContain('bootstrap');
+    expect(prefsOf('host-defer-heal')?.appliedFingerprint).toBeUndefined();
 
     const second = await ensureRemoteCodexMcpBridge(host, deps(false));
     expect(second.ok).toBe(true);
-    expect(execCmds.join('\n')).toContain('bootstrap'); // idle: 持久漂移驱动补刀
-    expect(prefsOf('host-defer-heal')?.appliedFingerprint).toBeTruthy(); // 生效后落盘
+    expect(execCmds.join('\n')).toContain('bootstrap');
+    expect(prefsOf('host-defer-heal')?.appliedFingerprint).toBeTruthy();
   });
 
   it('retries bootstrap after an app restart even when config is unchanged (Greptile P1)', async () => {
-    // Greptile P1 回归:config 已写入 + bootstrap 失败 + app 重启 → 进程内
-    // pending 全丢, 但 appliedFingerprint 持久缺失 ⇒ driftUnapplied 仍成立,
-    // 下次 ensure (changed=false + 旧 daemon 在跑) 强制重试 bootstrap,
-    // daemon 不会永远持旧 token 401。
     let bootstrapAttempts = 0;
     let configContent = '';
     const makeHost = () =>
@@ -955,7 +850,7 @@ describe('ensureRemoteCodexMcpBridge drift self-heal (appliedFingerprint)', () =
           if (cmd.includes('bootstrap')) {
             bootstrapAttempts += 1;
             if (bootstrapAttempts === 1) {
-              return { exitCode: 1, stdout: '', stderr: 'timed out' }; // 首轮失败
+              return { exitCode: 1, stdout: '', stderr: 'timed out' };
             }
             return { exitCode: 0, stdout: 'ok', stderr: '' };
           }
@@ -976,21 +871,17 @@ describe('ensureRemoteCodexMcpBridge drift self-heal (appliedFingerprint)', () =
     };
 
     const first = await ensureRemoteCodexMcpBridge(makeHost(), deps);
-    expect(first.ok).toBe(false); // bootstrap 失败折叠
+    expect(first.ok).toBe(false);
     expect(bootstrapAttempts).toBe(1);
 
-    // 模拟 app 重启:模块状态 (串行锁 / prefs cache) 全清, prefs 文件保留。
     vi.resetModules();
     const fresh = await import('../codex-remote-mcp.js');
     const second = await fresh.ensureRemoteCodexMcpBridge(makeHost(), deps);
     expect(second.ok).toBe(true);
-    expect(bootstrapAttempts).toBe(2); // appliedFingerprint 缺失 ⇒ 强制重试
+    expect(bootstrapAttempts).toBe(2);
   });
 
   it('clears appliedFingerprint after the cleanup-path bootstrap so later ensures stay quiet', async () => {
-    // 清理路径:受管段剥除 + bootstrap (清 daemon env) 后 applied 记录摘除 —
-    // 否则 desiredFingerprint=null 与残留 applied 恒不等, 之后每次 ensure
-    // 都会无谓重启 daemon。
     const stale = renderManagedMcpBlock({ remotePort: 47925, serverNames: SERVERS, tokenFingerprint: 'fp-old' });
     const { host, execCmds } = fakeHost('host-cleanup-quiet', `model = "gpt-5.5"\n\n${stale}\n`);
     const result = await ensureRemoteCodexMcpBridge(host, {
@@ -1001,7 +892,6 @@ describe('ensureRemoteCodexMcpBridge drift self-heal (appliedFingerprint)', () =
     expect(execCmds.join('\n')).toContain('bootstrap');
     expect(prefsOf('host-cleanup-quiet')?.appliedFingerprint).toBeUndefined();
 
-    // 下轮 ensure:无受管段、无 applied、desired=null → 静默, 不再 bootstrap。
     const execCmds2: string[] = [];
     const host2 = {
       id: 'host-cleanup-quiet',
@@ -1024,10 +914,6 @@ describe('ensureRemoteCodexMcpBridge drift self-heal (appliedFingerprint)', () =
 });
 
 describe('daemon restarted outside MCP bootstrap', () => {
-  // Remote auth sync / agent-proxy reconcile stop the daemon via
-  // killRemoteCodexDaemon; the transport restarts it without LIZI_MCP_TOKEN.
-  // The next ensure must re-bootstrap with the token instead of trusting the
-  // applied fingerprint of the killed daemon (cindy_helper "token is not set").
   it('re-bootstraps with the MCP token after killRemoteCodexDaemon', async () => {
     let configContent = '';
     const execCmds: string[] = [];
@@ -1044,7 +930,6 @@ describe('daemon restarted outside MCP bootstrap', () => {
           const written = decodeWrittenConfig(opts?.input ? [opts.input] : []);
           if (written !== null) configContent = written;
         }
-        // daemon version probe always succeeds: the transport already restarted it.
         return { exitCode: 0, stdout: 'ok', stderr: '' };
       },
       ensureRemoteForward: async (spec: { localHost: string; localPort: number; preferredRemotePort?: number }) => ({
@@ -1063,7 +948,6 @@ describe('daemon restarted outside MCP bootstrap', () => {
     expect(await killRemoteCodexDaemon(host)).toEqual({ ok: true });
     const driftOpts = { collabEnabled: true, makerMemoryEnabled: false, bridgeInstanceId: 'bridge-1' };
     expect(hasPendingRemoteMcpDrift('host-killed-daemon', { ...driftOpts, token: 'test-persistent-token' })).toBe(true);
-    // Token lost later (locked keychain): cleanup evidence must survive the kill.
     expect(hasPendingRemoteMcpDrift('host-killed-daemon', { ...driftOpts, token: null })).toBe(true);
 
     inputs.length = 0;
@@ -1080,7 +964,6 @@ describe('daemon restarted outside MCP bootstrap', () => {
       exec: async (cmd: string) => {
         if (cmd.includes('bootstrap') && !killedDuringBootstrap) {
           killedDuringBootstrap = true;
-          // Auth sync kills the daemon while this ensure awaits its bootstrap.
           await killRemoteCodexDaemon(host);
         }
         return { exitCode: 0, stdout: cmd.includes('config.toml') ? '' : 'ok', stderr: '' };
@@ -1116,7 +999,6 @@ describe('daemon restarted outside MCP bootstrap', () => {
       exec: async (cmd: string) => {
         if (cmd.includes('pkill') && !killing) {
           killing = true;
-          // A session start runs a full ensure (bootstrap + fingerprint) before pkill lands.
           ensureDuringKill = ensureRemoteCodexMcpBridge(host, deps);
           await ensureDuringKill;
         }
@@ -1140,9 +1022,6 @@ describe('daemon restarted outside MCP bootstrap', () => {
 });
 
 describe('daemon kill recovery failure and lifecycle boundaries (#8781)', () => {
-  // #8781: these unit cases use the real ensure/kill paths and an in-memory
-  // RemoteHost. Existing drift cases never stop a successfully injected daemon.
-  // No SSH, account credentials or native processes are used.
   function lifecycleHost(id: string) {
     const state = { config: 'model = "gpt-5.5"\n', tokenPresent: false, bootstraps: 0 };
     const host = {
@@ -1201,9 +1080,6 @@ describe('daemon kill recovery failure and lifecycle boundaries (#8781)', () => 
     }
   });
 
-  // §8.5 / #8781 P1: existing kill regressions cover failures but not Main
-  // responsiveness. Unit: after one applied fingerprint, kill must persist its
-  // invalidation without entering any synchronous filesystem API.
   it.each(['warm', 'cold'] as const)('persists daemon invalidation without synchronous Main I/O (%s)', async (cache) => {
     const { host, deps } = lifecycleHost(`host-kill-async-io-${cache}`);
     expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(true);
@@ -1226,8 +1102,6 @@ describe('daemon kill recovery failure and lifecycle boundaries (#8781)', () => 
     expect(prefsOf(host.id)?.appliedFingerprint).toBe('daemon-env-invalidated');
   });
 
-  // The async write introduces a yield: another host's deletion must stay
-  // last on disk, while the in-memory invalidation is visible immediately.
   it('keeps invalidation immediate and serializes a slow write before host removal', async () => {
     const { host, state, deps } = lifecycleHost('host-kill-slow-write');
     const other = lifecycleHost('host-remove-during-write');
@@ -1247,12 +1121,10 @@ describe('daemon kill recovery failure and lifecycle boundaries (#8781)', () => 
     let removal: Promise<void> | undefined;
     try {
       kill = killRemoteCodexDaemon(host);
-      // This assertion happens before any file operation can finish.
       expect(hasPendingRemoteMcpDrift(host.id, { collabEnabled: true, makerMemoryEnabled: false, token: 'test-persistent-token', bridgeInstanceId: 'bridge-1' })).toBe(true);
       await started;
-      // Main can run this unrelated action while the first file write is held.
       removal = removeRemoteMcpForwardPref(other.host.id);
-      expect(state.tokenPresent).toBe(true); // kill waits for invalidation persistence
+      expect(state.tokenPresent).toBe(true);
       release();
       expect(await kill).toEqual({ ok: true });
       await removal;
@@ -1286,7 +1158,7 @@ describe('daemon kill recovery failure and lifecycle boundaries (#8781)', () => 
         expect(result).toEqual(outcome === 'success'
           ? { ok: true }
           : { ok: false, reason: 'pkill_failed', detail: outcome === 'exec-error' ? 'synthetic exec failure' : 'synthetic kill failure' });
-        expect(prefsOf(host.id)?.appliedFingerprint).toBe(fingerprint); // disk still describes the old daemon
+        expect(prefsOf(host.id)?.appliedFingerprint).toBe(fingerprint);
         expect(hasPendingRemoteMcpDrift(host.id, { collabEnabled: true, makerMemoryEnabled: false, token: 'test-persistent-token', bridgeInstanceId: 'bridge-1' })).toBe(true);
       } finally {
         rename.mockRestore();
@@ -1300,10 +1172,6 @@ describe('daemon kill recovery failure and lifecycle boundaries (#8781)', () => 
 
 describe('daemon bootstrap env parity (codex-connector R18 P1)', () => {
   it('sources the agent-proxy env marker in the MCP bootstrap wrapper', async () => {
-    // daemon 的两条启动路径 (transport bootstrap / 本模块 MCP bootstrap)
-    // 必须产出一致 env:bootstrap cmd 必须 source proxy marker — 否则本路径
-    // 重启的 daemon 丢 proxy env, 且 marker 内容未变时 proxy reconcile 走
-    // fast path 不再纠正, 远端流量永久旁路用户 proxy。
     const { host, execCmds } = fakeHost('host-proxy-env-parity', '');
     const result = await ensureRemoteCodexMcpBridge(host, {
       ensureBridgeStarted: async () => ({ port: 38080, serverNames: SERVERS, bridgeInstanceId: 'bridge-1' }),
@@ -1318,9 +1186,6 @@ describe('daemon bootstrap env parity (codex-connector R18 P1)', () => {
 
 describe('codex-connector R19 regressions', () => {
   it('retries bootstrap after a port rebind + failed bootstrap (applied fingerprint tracks remotePort)', async () => {
-    // R19 P1 回归:applied 指纹必须含 remotePort — 端口重绑 + bootstrap
-    // 失败后 config 已是新 URL (changed=false), 若指纹不含端口则
-    // driftUnapplied 漏判, daemon 永远拿旧 URL。
     let port = 47921;
     let bootstrapAttempts = 0;
     let configContent = '';
@@ -1333,7 +1198,7 @@ describe('codex-connector R19 regressions', () => {
         if (cmd.includes('bootstrap')) {
           bootstrapAttempts += 1;
           if (bootstrapAttempts === 2) {
-            return { exitCode: 1, stdout: '', stderr: 'timed out' }; // 重绑后那次失败
+            return { exitCode: 1, stdout: '', stderr: 'timed out' };
           }
           return { exitCode: 0, stdout: 'ok', stderr: '' };
         }
@@ -1351,15 +1216,14 @@ describe('codex-connector R19 regressions', () => {
     };
 
     expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(true);
-    expect(bootstrapAttempts).toBe(1); // 首轮 47921 注入成功
+    expect(bootstrapAttempts).toBe(1);
 
-    port = 47930; // 模拟重连重绑新端口
+    port = 47930;
     expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(false);
-    expect(bootstrapAttempts).toBe(2); // 重绑后 bootstrap 失败
+    expect(bootstrapAttempts).toBe(2);
 
-    // changed=false (config 已是 47930) 但 desired(含 47930) ≠ applied(含 47921)
     expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(true);
-    expect(bootstrapAttempts).toBe(3); // 指纹端口成分驱动强制重试
+    expect(bootstrapAttempts).toBe(3);
   });
 
   it('closes the stale forward when the bridge local port changes (R19 P2)', async () => {
@@ -1391,18 +1255,16 @@ describe('codex-connector R19 regressions', () => {
     });
 
     await ensureRemoteCodexMcpBridge(host, deps(38080, 'bridge-1'));
-    expect(closeCalls).toHaveLength(0); // 首次无旧目标可拆
-
-    await ensureRemoteCodexMcpBridge(host, deps(38081, 'bridge-2')); // bridge 重建换端口
-    expect(closeCalls).toEqual([{ addr: '127.0.0.1', port: 38080 }]); // 旧 forward 被拆
+    expect(closeCalls).toHaveLength(0);
 
     await ensureRemoteCodexMcpBridge(host, deps(38081, 'bridge-2'));
-    expect(closeCalls).toHaveLength(1); // 同端口不再误拆
+    expect(closeCalls).toEqual([{ addr: '127.0.0.1', port: 38080 }]);
+
+    await ensureRemoteCodexMcpBridge(host, deps(38081, 'bridge-2'));
+    expect(closeCalls).toHaveLength(1);
   });
 
   it('cleans the stale managed block when the token is lost after a prior injection (R19 P2)', async () => {
-    // token 不可用但注入过:旧 config/env 会让远端持续 401 — 按清理路径
-    // 剥段 + 清 env + 摘除 applied;token 恢复后可重新注入。
     const stale = renderManagedMcpBlock({ remotePort: 47921, serverNames: SERVERS, tokenFingerprint: 'fp-old' });
     let configContent = `model = "gpt-5.5"\n\n${stale}\n`;
     const execCmds: string[] = [];
@@ -1429,19 +1291,17 @@ describe('codex-connector R19 regressions', () => {
       hasLiveTurnOnHost: () => false,
     };
 
-    // 先成功注入 (appliedFingerprint 落盘)。
     expect((await ensureRemoteCodexMcpBridge(host, deps)).ok).toBe(true);
     expect(prefsOf('host-token-lost')?.appliedFingerprint).toBeTruthy();
 
-    // token 失效 (safeStorage 不可用 / 轮换重写失败)。
     const tokenMock = vi.mocked(getRemoteMcpBridgeToken);
     tokenMock.mockReturnValueOnce(null);
     const result = await ensureRemoteCodexMcpBridge(host, deps);
-    expect(result.ok).toBe(true); // 清理路径按成功收尾
+    expect(result.ok).toBe(true);
     const joined = execCmds.join('\n');
-    expect(joined).toContain('bootstrap'); // 清 env
-    expect(configContent).not.toContain('cindy-remote-mcp'); // 受管段已剥除
-    expect(prefsOf('host-token-lost')?.appliedFingerprint).toBeUndefined(); // applied 摘除
+    expect(joined).toContain('bootstrap');
+    expect(configContent).not.toContain('cindy-remote-mcp');
+    expect(prefsOf('host-token-lost')?.appliedFingerprint).toBeUndefined();
   });
 
   it('returns token-unavailable without cleanup when the host was never injected', async () => {
@@ -1454,14 +1314,12 @@ describe('codex-connector R19 regressions', () => {
     });
     expect(result.ok).toBe(false);
     expect(result.reason).toBe('token-unavailable');
-    expect(execCmds.join('\n')).not.toContain('bootstrap'); // 无清理对象不动作
+    expect(execCmds.join('\n')).not.toContain('bootstrap');
   });
 });
 
 describe('codex-connector R20 regressions', () => {
   it('cleanup path does not arm a forward, releases the stale one, and survives forward rejection (R20 P2)', async () => {
-    // 清理路径 (collab 禁用/token 失效) 剥 config + 清 env 都不经隧道:
-    // 不 arm 新 forward (forward 被拒不该阻断清理), 有旧 forward 则拆。
     const stale = renderManagedMcpBlock({ remotePort: 47921, serverNames: SERVERS, tokenFingerprint: 'fp-old' });
     let configContent = `model = "gpt-5.5"\n\n${stale}\n`;
     const execCmds: string[] = [];
@@ -1480,7 +1338,7 @@ describe('codex-connector R20 regressions', () => {
         return { exitCode: 0, stdout: 'ok', stderr: '' };
       },
       ensureRemoteForward: async () => {
-        throw new Error('forwardIn rejected: administratively prohibited'); // arm 被拒
+        throw new Error('forwardIn rejected: administratively prohibited');
       },
       closeRemoteForward: async (addr: string, port: number) => {
         closeCalls.push({ addr, port });
@@ -1491,7 +1349,6 @@ describe('codex-connector R20 regressions', () => {
       hasLiveTurnOnHost: () => false,
     };
 
-    // 先注入成功 (留下 bridgeLocalPort 记录) — 需要一个能 arm 的 fake。
     const hostForInject = {
       id: 'host-cleanup-noforward',
       exec: async (cmd: string, opts?: { input?: string }) => {
@@ -1515,12 +1372,11 @@ describe('codex-connector R20 regressions', () => {
     })).ok).toBe(true);
     expect(prefsOf('host-cleanup-noforward')?.bridgeLocalPort).toBe(38080);
 
-    // collab 禁用 (serverNames 空):forward 被拒也不阻断清理, 旧 forward 被拆。
     const result = await ensureRemoteCodexMcpBridge(host, deps);
     expect(result.ok).toBe(true);
-    expect(execCmds.join('\n')).toContain('bootstrap'); // 清 env 完成
-    expect(configContent).not.toContain('cindy-remote-mcp'); // 受管段剥除
-    expect(closeCalls).toEqual([{ addr: '127.0.0.1', port: 38080 }]); // 旧 forward 拆除
+    expect(execCmds.join('\n')).toContain('bootstrap');
+    expect(configContent).not.toContain('cindy-remote-mcp');
+    expect(closeCalls).toEqual([{ addr: '127.0.0.1', port: 38080 }]);
     expect(prefsOf('host-cleanup-noforward')?.bridgeLocalPort).toBeUndefined();
   });
 
@@ -1537,8 +1393,6 @@ describe('codex-connector R20 regressions', () => {
   });
 
   it('strips the managed block and rebootstraps when collab is globally disabled (R20 P2)', async () => {
-    // provider 层为工具面稳定在 collab 禁用时仍注册 cindy_orca — bridge
-    // 名单不反映开关, 远端注入必须以全局闸门为准: 禁用即清理。
     const stale = renderManagedMcpBlock({ remotePort: 47921, serverNames: SERVERS, tokenFingerprint: 'fp-old' });
     let configContent = `model = "gpt-5.5"\n\n${stale}\n`;
     const execCmds: string[] = [];
@@ -1565,20 +1419,17 @@ describe('codex-connector R20 regressions', () => {
     const result = await ensureRemoteCodexMcpBridge(host, {
       ensureBridgeStarted: async () => ({ port: 38080, serverNames: SERVERS, bridgeInstanceId: 'bridge-1' }),
       hasLiveTurnOnHost: () => false,
-      isCollabEnabled: () => false, // 全局禁用
+      isCollabEnabled: () => false,
     });
     expect(result.ok).toBe(true);
     expect(execCmds.join('\n')).toContain('bootstrap');
-    expect(configContent).not.toContain('cindy-remote-mcp'); // 剥段
-    expect(configContent).toContain('model = "gpt-5.5"'); // 用户配置保留
+    expect(configContent).not.toContain('cindy-remote-mcp');
+    expect(configContent).toContain('model = "gpt-5.5"');
   });
 });
 
 describe('codex-connector R21 regressions', () => {
   it('does not release the forward while a live turn defers cleanup; releases after the turn settles (R21 P2)', async () => {
-    // R20-1 把拆 forward 放进清理路径, 但拆在 live-turn defer 判定之前 —
-    // turn 中 daemon 内存 config 仍指该端口, 早拆 = connection refused。
-    // 修正:bootstrap (清理真正生效) 时才拆。
     const stale = renderManagedMcpBlock({ remotePort: 47921, serverNames: SERVERS, tokenFingerprint: 'fp-old' });
     let configContent = `model = "gpt-5.5"\n\n${stale}\n`;
     const closeCalls: Array<{ addr: string; port: number }> = [];
@@ -1607,7 +1458,6 @@ describe('codex-connector R21 regressions', () => {
       hasLiveTurnOnHost: () => live,
     });
 
-    // 先注入 (留下 bridgeLocalPort)。
     const hostForInject = {
       ...host,
       exec: async (cmd: string, opts?: { input?: string }) => {
@@ -1626,12 +1476,10 @@ describe('codex-connector R21 regressions', () => {
       hasLiveTurnOnHost: () => false,
     })).ok).toBe(true);
 
-    // live turn 中的清理:config 剥除但不 bootstrap、不拆 forward。
     const first = await ensureRemoteCodexMcpBridge(host, deps(true));
     expect(first.ok).toBe(true);
     expect(closeCalls).toHaveLength(0);
 
-    // turn 结束后:bootstrap 生效 + forward 拆除。
     const second = await ensureRemoteCodexMcpBridge(host, deps(false));
     expect(second.ok).toBe(true);
     expect(closeCalls).toEqual([{ addr: '127.0.0.1', port: 38080 }]);
@@ -1661,7 +1509,6 @@ describe('codex-connector R21 regressions', () => {
       closeRemoteForward: async () => {},
     } as unknown as RemoteHost;
 
-    // 先注入成功。
     expect((await ensureRemoteCodexMcpBridge(host, {
       ensureBridgeStarted: async () => ({ port: 38080, serverNames: SERVERS, bridgeInstanceId: 'bridge-1' }),
       hasLiveTurnOnHost: () => false,
@@ -1669,13 +1516,11 @@ describe('codex-connector R21 regressions', () => {
     expect(prefsOf('host-strip-shutdown')?.appliedFingerprint).toBeTruthy();
     execCmds.length = 0;
 
-    // live turn 中 strip:整体跳过 (不写不重启)。
     const liveStrip = await stripRemoteCodexMcpConfig(host, { hasLiveTurnOnHost: () => true });
     expect(liveStrip.daemonRebootstrapped).toBe(false);
     expect(execCmds.join('\n')).not.toContain('base64 -d');
     expect(execCmds.join('\n')).not.toContain('bootstrap');
 
-    // idle 后 strip:剥段 + bootstrap 清 env + applied 摘除。
     const idleStrip = await stripRemoteCodexMcpConfig(host, { hasLiveTurnOnHost: () => false });
     expect(idleStrip.daemonRebootstrapped).toBe(true);
     const joined = execCmds.join('\n');
@@ -1743,7 +1588,6 @@ describe('hasPendingRemoteMcpDrift (R23 P1 lightweight live-send gate)', () => {
 
   it('treats a Maker Memory toggle as drift (server set is part of the desired state)', async () => {
     const { host } = fakeHost('host-drift-memory', '');
-    // 注入时 memory 关 → applied 只含协同集合。
     await ensureRemoteCodexMcpBridge(host, {
       ensureBridgeStarted: async () => ({ port: 38080, serverNames: SERVERS, bridgeInstanceId: 'bridge-1' }),
       hasLiveTurnOnHost: () => false,
@@ -1754,17 +1598,13 @@ describe('hasPendingRemoteMcpDrift (R23 P1 lightweight live-send gate)', () => {
       bridgeInstanceId: 'bridge-1',
     };
     expect(hasPendingRemoteMcpDrift('host-drift-memory', { ...opts, makerMemoryEnabled: false })).toBe(false);
-    // 用户打开 Maker Memory → desired 集合多出 cindy_memory → 判 drift。
     expect(hasPendingRemoteMcpDrift('host-drift-memory', { ...opts, makerMemoryEnabled: true })).toBe(true);
   });
 });
 
 describe('codex-connector R24 regressions', () => {
   it('readConfigCmd only suppresses the missing-file case and propagates other read failures (R24 P2)', async () => {
-    // cat 失败 (权限 / 瞬时 IO) 不得被当「文件缺席」— 否则 merge/write 把
-    // 用户已有 config (含 secret) 整个替换成只剩受管段 (数据丢失类)。
     const { host, execCmds } = fakeHost('host-read-perm-fail', '');
-    // fake exec 对 read 返回权限错误 (exit!=0)。
     (host as { exec: (cmd: string, opts?: { input?: string }) => Promise<{ exitCode: number; stdout: string; stderr: string }> }).exec =
       async (cmd: string) => {
         execCmds.push(cmd);
@@ -1778,11 +1618,10 @@ describe('codex-connector R24 regressions', () => {
       ensureBridgeStarted: async () => ({ port: 38080, serverNames: SERVERS, bridgeInstanceId: 'bridge-1' }),
       hasLiveTurnOnHost: () => false,
     });
-    expect(result.ok).toBe(false); // 读失败折叠为失败, 不进入写路径
+    expect(result.ok).toBe(false);
     expect(result.reason).toContain('read remote config.toml failed');
-    expect(execCmds.join('\n')).not.toContain('base64 -d'); // 没写任何东西
+    expect(execCmds.join('\n')).not.toContain('base64 -d');
 
-    // cmd 形态:有 -f 存在性检查, 不再 2>/dev/null || true 吞错。
     const readCmd = execCmds.find((c) => c.includes('cat "$CODEX_HOME/config.toml"'));
     expect(readCmd).toContain('[ -f "$CODEX_HOME/config.toml" ]');
     expect(readCmd).not.toContain('|| true');
@@ -1853,7 +1692,6 @@ describe('remote helper transport', () => {
     collabEnabled: false, makerMemoryEnabled: false,
   };
 
-  // #8406: a plain SSH thread must enable its bound helper without a Bot policy.
   it('keeps the shared helper disabled and enables a bound ordinary thread with collab and memory off', async () => {
     const { host, inputs } = fakeHost('host-helper-only', '');
     const ensured = await ensureRemoteCodexMcpBridge(host, {
@@ -1898,8 +1736,6 @@ describe('remote helper transport', () => {
         bridge.serverNames = [...SERVERS, 'cindy_helper'];
         if (drift === 'token') vi.mocked(getRemoteMcpBridgeToken).mockReturnValue('test-rotated-token');
         if (drift === 'bridge') bridge.bridgeInstanceId = 'helper-bridge-next';
-        // Check both before and after ensure: a stale persisted fingerprint must
-        // not be accepted even before the next SSH configuration write.
         expect(buildRemoteCodexSessionMcpConfig(host.id, 'bot-instance', opts())).toEqual({});
         execCmds.length = 0;
         expect(await ensureRemoteCodexMcpBridge(host, deps(true)))

@@ -6,8 +6,6 @@ import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { i18n } from '@/i18n';
 
 describe('decodeRemoteErrorMessage', () => {
-  // #10796, unit: the enqueue boundary must keep the transport cause for live
-  // localization and diagnostics; reporting failure must not resend the input.
   it.each(['TIMEOUT', 'LINK_BUSY', 'UNRESPONSIVE'])('retains remote %s through an enqueue rejection without replay', async cause => {
     const code = `REMOTE_AGENT_${cause}`;
     const raw = `LAZY_CREATE_FAILED: [${code}] transport diagnostic`;
@@ -23,8 +21,6 @@ describe('decodeRemoteErrorMessage', () => {
       expect(enqueue).toHaveBeenCalledOnce();
     } finally { vi.unstubAllGlobals(); }
   });
-  // Unit: a real lazy-create rejection must retain the account code and reset
-  // metadata until the banner translates them in its active locale.
   it('preserves subscription guidance through the actual enqueue rejection', async () => {
     const raw = 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=1900000000000';
     const enqueue = vi.fn().mockRejectedValue(new Error(raw));
@@ -40,8 +36,6 @@ describe('decodeRemoteErrorMessage', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  // Unit: local task storage can run a shared provider through main. Its
-  // lazy-create rejection does not use the device-link optimistic outbox.
   it('preserves recovery reason and stage through the actual enqueue rejection', async () => {
     const error = sharedTaskRecoveryError('capability', 'unsupported');
     const enqueue = vi.fn().mockRejectedValue(error);
@@ -105,9 +99,6 @@ describe('decodeRemoteErrorMessage', () => {
     expect(decodeRemoteErrorMessage(raw)).not.toBe(raw);
   });
 
-  // #8963: first send may reject from the host lazy-create boundary. The
-  // wrapper must retain the known provider code so the live banner can show
-  // the actionable remote-host guidance instead of "reply failed".
   it('keeps actionable guidance for lazy-create remote provider failures', () => {
     const raw = 'LAZY_CREATE_FAILED: [REMOTE_COMPAT_MODE_UNSUPPORTED] local provider';
     expect(remoteErrorMessageForBanner(raw)).toBe(raw);
@@ -121,8 +112,6 @@ describe('decodeRemoteErrorMessage', () => {
     expect(remoteErrorMessageForBanner(raw)).toBe(raw);
   });
 
-  // #9855, unit: keep the metadata diagnostic marker through the real store's
-  // decoder so ErrorBanner can show recovery before raw details are expanded.
   it('preserves the Pi cloud-file startup diagnostic through lazy-create decoding', () => {
     const raw = 'LAZY_CREATE_FAILED: [PI_STARTUP_CLOUD_CONTEXT_FILE] Download ~/Desktop/AGENTS.md in Finder.\npi rpc timeout after 30000ms: set_thinking_level';
     expect(remoteErrorMessageForBanner(raw)).toBe(raw);
@@ -146,8 +135,6 @@ describe('remote session limit guidance', () => {
     expect(remoteErrorMessageForBanner(message)).toBe(message);
   });
 
-  // Unit: [REMOTE_AGENT_BUSY] with [SHARED_TASK_RECOVERY_capacity|rate] must not
-  // be misclassified by remoteAgentLimitErrorKey as single-host REMOTE_AGENT_BUSY.
   it.each(['capacity', 'rate'] as const)('does not hijack shared-task %s recovery errors as single-host REMOTE_AGENT_BUSY', reason => {
     const error = sharedTaskRecoveryError('allocation', reason);
     expect(remoteAgentLimitErrorKey(error)).toBeNull();
@@ -157,8 +144,6 @@ describe('remote session limit guidance', () => {
   });
 });
 
-// #10187: exercise the actual queue rejection projection. The old code kept
-// reporting a communication/update error and never offered shared-task recovery.
 it('preserves rejected shared history and exposes context handoff recovery', async () => {
   const raw = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
   const enqueue = vi.fn().mockRejectedValue(new Error(raw));
@@ -176,9 +161,6 @@ it('preserves rejected shared history and exposes context handoff recovery', asy
   } finally { vi.unstubAllGlobals(); }
 });
 
-// 并存方案 A 的 D（审核方 2026-11-17 定）：Host 因单独运行的桌面版占用数据而拒绝发送时，发送失败横幅说清
-// 原因与做法（窗口语言），不再显示 `Error invoking remote method…: [PRECONDITION_FAILED] …` 原文。走真实的
-// sendMessage 失败投影；不带这个标记的错误，横幅文本与之前逐字相同。
 describe('a send refused while a desktop app uses the Host data', () => {
   it.each([
     ['running', 'HOST_PROFILE_IN_USE_BY_DESKTOP: In use by the desktop app.', 'logic.errors.hostProfileInUseByDesktop'],

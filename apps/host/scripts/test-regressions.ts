@@ -19,7 +19,6 @@ const durations = new Map(readFileSync(new URL('./host-regression-durations.tsv'
     return [file, Number(ms)] as const;
   }));
 const byDuration = (file: string) => durations.get(file) ?? 1000;
-// Stable path order breaks equal-weight ties. Each next file goes to the lightest shard.
 const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0 }));
 for (const file of files.sort((a, b) => byDuration(b) - byDuration(a))) {
   const target = shards.reduce((lightest, candidate) => candidate.ms < lightest.ms ? candidate : lightest);

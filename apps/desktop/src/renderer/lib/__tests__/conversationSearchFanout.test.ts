@@ -51,8 +51,6 @@ function session(partial: Partial<Session> & Pick<Session, 'id' | 'title'>): Ses
   } as Session;
 }
 
-// Offline fallback uses the same query syntax as the host; quotes are not
-// literal punctuation in a title and AND must not become fuzzy OR (unit).
 it('matches quoted phrases and conjunctions in cached titles', () => {
   const sessions = [session({ id: 'exact', title: 'login error cache' }), session({ id: 'gap', title: 'login other error' })];
   for (const query of ['"login error"', 'login + cache']) {
@@ -105,8 +103,6 @@ const devices = [
   { deviceId: 'dev-b', deviceName: 'Laptop', connected: false },
 ];
 
-// Unit: a dialogue in the same directory used to take the cached page's only
-// slot before project membership was checked. Exercise the actual fanout path.
 it('applies pinned project membership before limiting offline mirror results', async () => {
   const cached = [
     session({ id: 'dialogue', title: 'needle', workspaceKind: 'dialogue' }),
@@ -122,8 +118,6 @@ it('applies pinned project membership before limiting offline mirror results', a
   expect(invokeRemote).not.toHaveBeenCalled();
 });
 
-// Unit: a full indexed directory page composed of ordinary dialogues cannot
-// establish that the pinned project has no later results.
 it('reports a bounded online pin page as incomplete after project membership filtering', async () => {
   const dialogues = Array.from({ length: 50 }, (_, index) =>
     result(`dialogue-${index}`, 100 - index, { workspaceKind: 'dialogue' }),
@@ -427,7 +421,6 @@ describe('ordinary search against a retained remote companion mirror', () => {
       remoteProjectsStore.pinSessionOrigin(deviceId, bot.id);
       remoteProjectsStore.mergeDeviceSessions(deviceId, 'MacBook', [bot, ordinary]);
       remoteProjectsStore.mergeDeviceSessions(deviceId, 'MacBook', [archivedBot], 'archived');
-      // An ordinary list excludes companions; their chat metadata survives its refresh.
       remoteProjectsStore.setDeviceSessions(deviceId, 'MacBook', [ordinary]);
       remoteProjectsStore.markDeviceDisconnected(deviceId);
       const snapshot = remoteProjectsStore.getDeviceSessions(deviceId);
@@ -870,8 +863,6 @@ describe('remoteIndexedSearchIgnoredWorkingDirs', () => {
   });
 });
 
-// Unit regression: offline/legacy title search discarded tags during projection;
-// the existing cached-search cases only supplied untagged tasks.
 it('keeps task labels in cached title search results', () => {
   const tags = [{ id: 'red', name: 'Important', color: 'red' as const, favoriteOrder: null, revision: 1 }];
   const page = searchCachedSessionsByTitle([session({ id: 'tagged', title: 'needle', tags })], { query: 'needle' });

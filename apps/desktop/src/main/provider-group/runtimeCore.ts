@@ -1,11 +1,3 @@
-/**
- * 供应商组的运行期：组内电脑目录与分配器，按账号各起一份(说明见 runtime.ts)。
- *
- * 这里只有与平台无关的部分。设备互联、订阅账号、本机供应商列表、组设置与绑定、冷却记录都经
- * ProviderGroupRuntimePorts 在调用时读取，不引入 Electron、设备互联运行时或任何 *.desktop 模块，
- * 桌面窗口(runtime.ts)与 Node Host 各自装配一份。
- */
-
 import { createLocalAgentLoadRegistry } from '../local-agent/load.js';
 import { REMOTE_AGENT_CHANNEL, parseRemoteAgentCaps } from '@cindy/device-link';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage.js';
@@ -34,11 +26,8 @@ type RemoteBackgroundInvoke = typeof import('../device-link/index.js').remoteBac
 type SubscriptionRuntime = typeof import('../subscription-accounts/runtime.js');
 type ReceivedShares = typeof import('../device-link/providerShareGuest.js');
 
-/** 运行期向平台要的东西：每次调用时读，装配时不取值。 */
 export interface ProviderGroupRuntimePorts {
-  /** 当前账号的作用域键；运行期按它分份。 */
   ownerKey(): string;
-  /** 正在换账号。 */
   isBoundaryPending(): boolean;
   onSubscriptionAccountsChanged: SubscriptionRuntime['onSubscriptionAccountsChanged'];
   onRemotePushChannel: typeof import('../device-link/index.js').onRemotePushChannel;
@@ -49,26 +38,19 @@ export interface ProviderGroupRuntimePorts {
   readSubscriptionPoolModelAvailability: SubscriptionRuntime['readSubscriptionPoolModelAvailability'];
   getReceivedShares: ReceivedShares['getReceivedShares'];
   providerShareAccessEpoch: ReceivedShares['providerShareAccessEpoch'];
-  /** 本机供应商列表(不触发副作用)。 */
   listLocalProviders(): Promise<ProviderView[]>;
   localDeviceName(): string;
   localAppVersion(): string;
   listDevices: ProviderGroupDirectoryDeps['listDevices'];
-  /** 设备互联服务地址；变了说明换了环境，候选列表作废。 */
   deviceLinkEndpoint(): string | undefined;
   prepareGroup: typeof import('../subscription-accounts/openAiPoolMerge.js').prepareLegacyOpenAiPool;
   readGroup(providerId: string): ProviderGroupConfig | null;
   listBindings(): Record<string, ProviderGroupBinding>;
   readCooling(): ProviderGroupPersistedCooling;
   writeCooling(value: ProviderGroupPersistedCooling): void;
-  /** 远端组视图里的分享恢复；不提供时只读不恢复。 */
   captureShareRecovery?(): (agentDeviceIds: readonly string[]) => Promise<void>;
 }
 
-/**
- * 一次分配用的当前账号运行期(不经按调用时账号转发的门面)：选电脑要等目录，等待期间换了账号时，记占用仍
- * 落在这次分配所属账号的那份里，不会记进新账号；`isCurrent()` 为 false 时调用方丢弃这次结果。
- */
 export interface ProviderGroupOwnerScope {
   router: ProviderGroupRouter;
   externalLoad: ProviderGroupExternalLoad;
@@ -76,7 +58,6 @@ export interface ProviderGroupOwnerScope {
 }
 
 export interface ProviderGroupRuntime {
-  /** 按调用时的账号转发的目录与分配器门面。 */
   directory: ProviderGroupDirectory;
   router: ProviderGroupRouter;
   ownerScope(): ProviderGroupOwnerScope;
@@ -88,9 +69,7 @@ export interface ProviderGroupRuntime {
   setShareQuotaReader(reader: ((shareId: string) => Promise<unknown>) | null): void;
   setCodexUsageReader(reader: ((providerId: string) => Promise<unknown>) | null,
     rateLimits?: ((providerId: string) => Promise<unknown>) | null): void;
-  /** 这台电脑上每个供应商正在运行一轮的任务数；还没装配或读不到时返回 null。 */
   readRunningTurnsByProvider(): Promise<ReadonlyMap<string, number> | null>;
-  /** 问其他电脑上的组(无状态，按调用时的账号经设备互联发出)。 */
   remoteClient(): ProviderGroupRemoteClient;
 }
 
@@ -151,8 +130,6 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       const identity = member.providerId ? poolProviders.get(deviceId ?? '')?.get(member.providerId)?.identity : undefined;
       return () => isCurrent() && identity?.valid !== false && (!deviceId || ports.getRemoteLinkCloseEpoch(deviceId) === epoch);
     };
-    // Use the owning computer's provider metadata: a named subscription may own a pool,
-    // while an unregistered legacy connection still uses its existing single-account reader.
     const poolProviders = new Map<string, Map<string, {
       pooled: boolean; family: SubscriptionProvider | null; identity: { valid: boolean };
     }>>();
@@ -233,7 +210,6 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         const raw = result.result;
         if (!raw || typeof raw !== 'object') return null;
         const echoedProvider = (raw as { providerId?: unknown }).providerId;
-        // Old peers may ignore account selection: never mistake their default account for a named one.
         if (echoedProvider !== undefined ? echoedProvider !== providerId : providerId !== 'anthropic') return null;
         return raw;
       },
@@ -256,7 +232,6 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       if (echoedProvider !== undefined ? echoedProvider !== providerId : providerId !== 'openai') return null;
       return raw;
     };
-    // Bound/cache each source separately so a slow native RPC cannot discard ready WHAM data (or vice versa).
     const codexUsage = createProviderGroupUsageReader({
       parseSnapshot: providerGroupCodexUsageSnapshot,
       cacheLocal: true,
@@ -282,8 +257,6 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       captureCurrent,
       now: () => Date.now(),
     });
-    // 分享来的电脑：只经该分享自己的授权读分享者开放的额度(与额度总览同一通道，不读用量历史)。每次取用都核对
-    // 分享关系与访问代次，一变在途与缓存的读数都作废；没开放、离线或旧版本时按读不到用量处理。
     const receivedShare = (shareId: string) => ports.getReceivedShares().find((share) => share.shareId === shareId);
     const shareQuota = createProviderGroupUsageReader({
       parseSnapshot: providerGroupShareQuotaSnapshot,
@@ -328,8 +301,6 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         await readDeviceProviderViews(ports.remoteBackgroundInvoke, agentDeviceId,
           { groupMember: true, live: options?.live, ownFreshness: true })),
       readDeviceProviderCatalog: async (agentDeviceId, options) => {
-        // The directory keeps its own 15s cache and its retirement decisions need the host's
-        // current answer, so it opts out of the shared fresh window (still gets continuity fallback).
         const catalog = await readDeviceProviderCatalog(ports.remoteBackgroundInvoke, agentDeviceId,
           { groupMember: true, live: options?.live, ownFreshness: true });
         rememberPools(agentDeviceId, catalog.views);
@@ -353,14 +324,11 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         const endpoint = ports.deviceLinkEndpoint();
         return () => isCurrent() && ports.deviceLinkEndpoint() === endpoint;
       },
-      // Own computers only: a received share is closed under the sharer's peer key, which this
-      // generation cannot see, so its list entry keeps a single read.
       captureLinkCloseEpoch: (agentDeviceId) => {
         if (isProviderShareAgentDeviceId(agentDeviceId)) return () => false;
         const epoch = ports.getRemoteLinkCloseEpoch(agentDeviceId);
         return () => ports.getRemoteLinkCloseEpoch(agentDeviceId) === epoch;
       },
-      // Only the short device id and the error code: messages may carry host details.
       onCandidateReadFailed: (agentDeviceId, error) => {
         const row = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : {};
         const code = typeof row.code === 'string' && row.code !== 'IPC_ERROR' ? row.code
@@ -408,8 +376,6 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
         return readPoolRequest(member.agentDeviceId ?? '', member.providerId, route, async () => {
           if (member.kind === 'local') return ports.readSubscriptionPoolScheduling(member.providerId, model, options);
           if (!member.agentDeviceId) return null;
-          // Reuse the existing quota read as the optional capability handshake.
-          // Old peers receive no extra per-pick probes and never imply extra accounts.
           if (poolScheduling.get(JSON.stringify([member.agentDeviceId, member.providerId]))?.() !== true) return null;
           const result = await ports.remoteBackgroundInvoke(member.agentDeviceId, 'maker:subscription-pool:quota',
             [member.providerId, model, { scheduling: 1, ownComputer: options.ownComputer === true,
@@ -433,7 +399,6 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
           });
           if (!isCurrent() || !result.ok) return null;
           const raw = result.result as { providerId?: unknown; model?: unknown; available?: unknown } | null;
-          // Old peers cannot prove availability for this exact model.
           return raw?.providerId === member.providerId && raw.model === model && typeof raw.available === 'boolean'
             ? raw.available : null;
         });
@@ -455,7 +420,6 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       externalResident: (providerId, memberKey) => externalLoad.idleRelays(providerId, memberKey),
       coolingStore: {
         read: () => ports.readCooling(),
-        // 换账号后旧账号那份还在路上的写入不落进新账号的文件。
         write: (value) => {
           if (ports.ownerKey() === owner) ports.writeCooling(value);
         },
@@ -468,7 +432,6 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
     const accountsChanged: OwnerRuntime['accountsChanged'] = (deviceId, providerId, change) => {
       const providerIds = providerId === undefined ? undefined : [providerId,
         ...[...poolProviders.get(deviceId) ?? []].filter(([, metadata]) => metadata.family === providerId).map(([id]) => id)];
-      // Load updates refresh runningTurns in the catalog without changing quota evidence.
       directory.invalidate(deviceId, { providerIds: change === 'load' && providerId ? [] : providerIds,
         preservePending: providerId !== undefined && (change === 'usage' || change === 'load') });
     };

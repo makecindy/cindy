@@ -73,14 +73,10 @@ describe('agentInputQueue', () => {
         title: 'Target',
       }],
     };
-    // Review and plugin-engine tasks are queued as built-in claude-code and reconciled only at start
-    // (PR #11894 review). The queued snapshot alone must never advertise a tool the engine lacks.
     expect(buildMakerUserMessage(queued)).toMatchObject({ content: expect.not.stringContaining('send_to_session') });
     const local = { agentKind: 'claude-code' as const, supportsRemote: false };
     expect(buildMakerUserMessage(queued, [], { sendToSession: local }))
       .toMatchObject({ content: expect.stringContaining('cindy_helper\'s call_tool') });
-    // message-source.md「发给模型的说明」: auto titles and Ghost hooks share this projection,
-    // so the send route must stay out of it.
     expect(getAgentFacingText(queued)).not.toContain('send_to_session');
     const remoteHref = 'cindy://session/target?device=studio';
     const remote = {
@@ -93,7 +89,6 @@ describe('agentInputQueue', () => {
       .toMatchObject({ content: expect.stringContaining('target_session_id="studio::target"') });
     expect(buildMakerUserMessage(remote, [], { sendToSession: local }))
       .toMatchObject({ content: expect.stringContaining('cannot send messages to it directly') });
-    // Separating sessionRead from sendToSession preserves bounded read guidance even when remote send is unavailable.
     const remoteReadOnly = buildMakerUserMessage(remote, [], {
       sendToSession: local,
       sessionRead: { agentKind: 'claude-code', supportsRemote: true, supportsTaskDigest: true },
@@ -107,7 +102,6 @@ describe('agentInputQueue', () => {
     expect(remoteReadOnly).toMatchObject({
       content: expect.stringContaining('limit=20'),
     });
-    // Plain text links receive one O(1) read-guidance note and qualify bare links using sessionRefDevices.
     const plainRemote = {
       ...queuedMessage([]),
       text: 'compare cindy://session/on-a and cindy://session/on-b',
@@ -126,7 +120,6 @@ describe('agentInputQueue', () => {
     expect(plainWire).toMatchObject({
       content: expect.not.stringContaining('send_to_session'),
     });
-    // More than 8 raw `?message=` anchors surface an explicit truncation notice on SESSION_REFERENCE_DATA_V1.
     const tenAnchors = Array.from({ length: 10 }, (_, i) => `cindy://session/s-${i}?message=m-${i}`).join(' ');
     const tenWire = buildMakerUserMessage(
       { ...queuedMessage([]), text: tenAnchors, persistedContent: tenAnchors },
@@ -189,11 +182,9 @@ describe('agentInputQueue', () => {
       ...queuedMessage([]), text, persistedContent: text, agentOmitsTriggerPrefix: true as const,
     };
     const restored = JSON.parse(JSON.stringify(sanitizeQueuedMessageForPersistence(queued)));
-    // 排队行遮蔽按 text 判定,text / 落库内容都保留前缀。
     expect(restored.text).toBe(text);
     expect(restored.persistedContent).toBe(text);
     expect(buildMakerUserMessage(restored)).toEqual({ type: 'user', content: body });
-    // 没有主机标记的合成指令(续跑)照旧带前缀发给模型。
     expect(buildMakerUserMessage({ ...queued, agentOmitsTriggerPrefix: undefined })).toEqual({ type: 'user', content: text });
   });
 
@@ -297,7 +288,6 @@ describe('agentInputQueue', () => {
       'Note: the red freehand marks on the attached image(s) are annotations drawn by the user ' +
         'to highlight the region(s) they are referring to; they are not part of the original image.',
     );
-    // 编号只在本条消息内有效,说明里必须讲清楚。
     expect(ANNOTATED_IMAGE_REGIONS_PREFIX).toBe(
       'Marked regions (normalized image coordinates, origin top-left; ' +
         'images numbered in their order within this message): ',
@@ -336,7 +326,6 @@ describe('agentInputQueue', () => {
             { x0: 0.7, y0: 0.55, x1: 0.9, y1: 0.61 },
           ],
         }),
-        // 标注图但区域缺失:只贡献固定说明,不出现在区域描述里。
         image('legacy', { annotated: true }),
       ]),
     );
@@ -424,7 +413,6 @@ describe('agentInputQueue', () => {
             url: 'xdt-image://session/shot.png',
           },
           {
-            // GIF 进 file block(不做视觉标注语义),即便误带 annotated 也不注入。
             id: 'gif-1',
             name: 'clip.gif',
             path: '/repo/clip.gif',
@@ -623,9 +611,6 @@ describe('agentInputQueue', () => {
       .toHaveProperty('text', 'process-local referenced body');
   });
 
-  // Unit contract (#6611, usage-limit-auto-continue.md): sanitizing either snapshot
-  // boundary must copy out a first-input marker without mutating the live send.
-  // Existing reference sanitization did not cover this metadata or hidden continuations.
   it.each([false, true])('sanitizes quota activity while preserving hidden continuation metadata (hidden=%s)', hidden => {
     const entry = queuedMessage(undefined);
     entry.autoResume = hidden;
@@ -683,8 +668,6 @@ describe('agentInputQueue', () => {
     ]);
   });
 
-  // 远程会话引用注入失败的回归:深链冻结的 `?device=` 必须在实时查表 miss
-  // (被控端离线 / relay 重连窗口注册表被 clear)时仍能把引用判定为远程。
   it('binds the device frozen into the link even when the live lookup misses', () => {
     expect(
       reconcileSessionRefsForText(
@@ -759,7 +742,6 @@ describe('agentInputQueue', () => {
     expect(getAgentFacingText(entry)).toBe(entry.text);
   });
 
-  // Unit through Maker input, where a pasted chip used to discard the only route to the colleague's task.
   it('keeps the copied guest link in model input when the composer presents it as a titled chip', () => {
     const entry = queuedMessage(undefined);
     const href = buildTaskDeepLink('task.1', sharedTaskHostPeer('shared', 'host (QA)'));
@@ -861,21 +843,6 @@ describe('agentInputQueue', () => {
   });
 });
 
-/*
- * 测试价值（properties from fix history）
- * - 生产入口与可观察结果：reconcileSessionRefsForText / sanitizeQueuedMessageForPersistence /
- *   updateQueuedMessageText / canEditQueuedMessage —— 排队消息编辑后发给 Agent 的引用坐标、
- *   崩溃快照落盘内容、队列行是否可编辑。
- * - Bug 依据：76b0532330b（深链冻结 ?device= 优先、重复参数取第一个有效值、坏参数视为缺省）；
- *   bf014352a55（未落库的用量重置自动继续标记不得进崩溃快照）；0f6b989e277（宿主专用前缀不得
- *   落盘、agentOmitsTriggerPrefix 行改写后仍隐藏）；789f417c70b（改写后 chatMessage 副本不得
- *   保留旧 agentReferences 偏移）；fefaf15272d（插件改写不得把隐藏宿主消息变成可编辑草稿）；
- *   2005fe4ba8a（远程后台唤醒的「系统指令」行不可编辑）。
- * - 现有覆盖缺口：上方用例各固定一个输入；没有覆盖多链接去重、参数顺序/重复/坏编码组合、
- *   引用三处副本（顶层 / chatMessage / persistedContent JSON）任意组合，以及二次清洗幂等。
- * - 最小失败输入：见各 fc.assert 注释（由回退到修复前版本时 fast-check 收缩得到）。
- * - tier：unit（纯函数，无 I/O）。实测耗时：单文件约 2.4s 墙钟（含 vitest 启动，本机）。
- */
 describe('properties from fix history', () => {
   const idArb = fc.stringMatching(/^[A-Za-z0-9_-]{1,6}$/);
   const proseArb = fc.constantFrom(' ', ' 看这个 ', '，然后 ', '\n', ' and ', '! ', '（', '）');
@@ -904,7 +871,6 @@ describe('properties from fix history', () => {
   };
 
   it('reconciles session refs exactly like a first-valid-parameter reference model (76b0532330b)', () => {
-    // 回退到 76b0532330b^ 的最小反例：'cindy://session/A?device=A' 未绑定冻结设备。
     fc.assert(
       fc.property(
         fc.array(fc.tuple(proseArb, linkArb), { maxLength: 5 }),
@@ -1006,7 +972,6 @@ describe('properties from fix history', () => {
       const parsed = JSON.parse(item.persistedContent) as { agentReferences?: unknown };
       if (Array.isArray(parsed?.agentReferences)) persisted = parsed.agentReferences;
     } catch {
-      // plain-text payload
     }
     return [...(item.agentReferences ?? []), ...(item.chatMessage.agentReferences ?? []), ...persisted];
   };
@@ -1020,8 +985,6 @@ describe('properties from fix history', () => {
   });
 
   it('crash-recovery snapshots drop every transient field, keep the rest, and are idempotent (bf014352a55, 0f6b989e277)', () => {
-    // 回退反例：bf014352a55^ → { autoResume: undefined, autoResumeInfo.reason: 'usage-limit-reset' } 被落盘；
-    // 0f6b989e277^ → HOST_ONLY_AGENT_PREFIX 随快照保留。
     fc.assert(
       fc.property(queuedArb, (entry) => {
         const before = JSON.stringify(entry);
@@ -1049,8 +1012,6 @@ describe('properties from fix history', () => {
   });
 
   it('a queue text rewrite leaves no stale offsets in any copy and re-derives refs from the new text (789f417c70b, fefaf15272d, 0f6b989e277)', () => {
-    // 回退反例：789f417c70b^ → chatMessage.agentReferences 保留旧偏移；fefaf15272d^ → toolsDisabled
-    // 隐藏行改写为 'a' 后丢掉 [UI_ACTION_TRIGGER] 前缀；0f6b989e277^ → agentOmitsTriggerPrefix 行同样丢前缀。
     const quoteLine = '> <!-- cindy-composer-quote -->';
     fc.assert(
       fc.property(
@@ -1124,7 +1085,6 @@ describe('properties from fix history', () => {
   });
 
   it('hidden pending-queue rows are never editable whatever follows their id prefix (2005fe4ba8a)', () => {
-    // 回退反例：2005fe4ba8a^ → clientId 'remote-exec-bg:' 的系统指令行可编辑。
     fc.assert(
       fc.property(
         fc.constantFrom(REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX),

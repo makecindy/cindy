@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-// 测试价值
-// - 生产入口与可观察结果：云设置页的「模型供应商」在任何构建里都挂新的远程供应商页，按设备号挂载，
-//   设备号变了整页重新挂载；原来的远程供应商页只由新页按对方能力退回时挂出。
-// - Bug 依据：新页的数据来源在页面生命周期内固定，换设备不重挂会把上一台的来源用在下一台上；正式构建
-//   若仍直接挂原来的页面，用户就用不上新页。
-// - 现有覆盖缺口：页面切换只在 CloudSettingsView 的挂载分支里，没有测试覆盖。
-// - 最小失败输入与 tier：同一设置页先后读到两台设备；非开发构建一次；unit。
-
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import React, { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -73,7 +65,6 @@ describe('cloud settings providers page', () => {
     renderProviders(device);
     await screen.findByText('remote device-a');
     device.current = 'device-b';
-    // Coming back to the window reads the instance again.
     await act(async () => {
       document.dispatchEvent(new Event('visibilitychange'));
     });

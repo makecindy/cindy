@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 const source = readFileSync(resolve(__dirname, '..', 'index.ts'), 'utf8');
 const start = source.indexOf('export async function ensureRemoteAgentInstalled(');
-const end = source.indexOf('\n/**', start);
+const end = source.indexOf('const inFlightInstall =', start);
+if (start < 0 || end <= start) throw new Error('ensureRemoteAgentInstalled not found');
 const js = transpileModule(source.slice(start, end).replace('export async', 'async'), {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;

@@ -4,7 +4,6 @@ import { PermissionSummary } from '../../../src/renderer/features/plugin/GhostPl
 import { ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../src/shared/ghost';
 import type { GhostInstallConsentRequest } from '../../../src/shared/ghostInstallConsent';
 
-// Synthetic permissions only. The production consent/summary components render them.
 const manifest: GhostManifest = { schemaVersion: 3, id: 'task-board', name: 'Task Board', version: '1.0.0', kind: 'chip', entry: 'main.js',
   agent: { hostTools: ['usage', 'github'] },
   tools: [{ name: 'filter_items', description: 'Synthetic item filter' }], mcpApps: { ui: { resources: [{ uri: 'ui://task-board/page', file: 'ui/page.html' }], tools: {} },

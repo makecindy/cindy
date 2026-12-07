@@ -6,8 +6,6 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../deskt
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { ghostSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
 
-/** Same encrypted records and same plugin rules as Desktop. Capturing the
- * generation prevents a queued old-account write from following a new owner. */
 export function createHostPluginSecrets(profileDir: string, ownerId: string, codec: {
   read(key: string): string | null;
   revision?(key: string): string | null;

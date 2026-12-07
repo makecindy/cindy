@@ -48,7 +48,6 @@ import { marketLocalCopies } from './lib/marketLocalCopies';
 
 type Detail = { localId?: string; market?: MarketSkill; showingMarket: boolean };
 
-/** The normal Skill pages, with a target-scoped store and fixed remote executors. */
 export function RemoteSkillsPage({
   device,
   online,
@@ -64,10 +63,6 @@ export function RemoteSkillsPage({
   active?: boolean;
   deviceControl?: CatalogDeviceControl;
   onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
-  /**
-   * Leaves the notice out while it only says which computer is managed, for a page fixed to that
-   * computer that already names it (cloud settings). Offline, loading and failures still show.
-   */
   hideManagingNotice?: boolean;
 }) {
   const { t } = useTranslation();
@@ -514,7 +509,6 @@ export function RemoteSkillsPage({
   );
 }
 
-/** Source switching and management use the same detail components as this computer. */
 function RemoteSkillDetail({
   detail,
   onChange,

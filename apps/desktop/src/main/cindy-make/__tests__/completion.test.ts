@@ -127,7 +127,6 @@ describe('cindy_make completion tracker', () => {
     expect(tracker.isPending('make-stopped')).toBe(false);
     expect(listenerCount()).toBe(0);
 
-    // A later successful turn must explicitly report its own completion.
     emit({ type: 'done', data: {} } as AgentEvent);
     await flush();
     expect(collectFacts).not.toHaveBeenCalled();

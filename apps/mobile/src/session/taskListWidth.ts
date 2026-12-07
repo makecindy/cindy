@@ -1,4 +1,3 @@
-/** Shared visible width for the floating task list and the side column. */
 export const TASK_LIST_WIDTH = { min: 300, max: 420, default: 400 } as const;
 
 export function taskListResizeBounds(available: number) {

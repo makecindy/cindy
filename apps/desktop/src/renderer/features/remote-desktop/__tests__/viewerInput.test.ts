@@ -259,8 +259,6 @@ it.each(['control', 'meta'])(
     const input = document.getElementById('keyboard-input')!;
     const modifiers = { ctrlKey: modifier === 'control', metaKey: modifier === 'meta' };
     const modifierCode = modifier === 'meta' ? 'MetaLeft' : 'ControlLeft';
-    // The other modifier is an ordinary chord on this computer (Ctrl+C in a macOS
-    // terminal, Win+V on Windows): no announcement, no waiting.
     const other = modifier === 'meta' ? 'ControlLeft' : 'MetaLeft';
     const otherFlags = { ctrlKey: modifier !== 'control', metaKey: modifier !== 'meta' };
     for (const code of ['KeyC', 'KeyV']) {
@@ -286,7 +284,6 @@ it.each(['control', 'meta'])(
         cancelable: true,
       });
       input.dispatchEvent(event);
-      // The local textarea must not copy or paste on its own.
       expect(event.defaultPrevented).toBe(true);
       input.dispatchEvent(
         new KeyboardEvent('keyup', { code, ...modifiers, bubbles: true, cancelable: true }),
@@ -295,9 +292,6 @@ it.each(['control', 'meta'])(
     }
     vi.advanceTimersByTime(34);
     expect(messages.some((message) => message.type === 'clipboard')).toBe(false);
-    // The shortcuts are only announced: copy so the controller pulls the computer's
-    // clipboard soon after, paste so it pushes the local one first. Until the
-    // controller releases the paste gate, the queued keys wait.
     expect(messages.filter((m) => m.type === 'clipboardIntent').map((m) => m.action)).toEqual([
       'copy',
       'paste',
@@ -314,8 +308,6 @@ it.each(['control', 'meta'])(
     );
   },
 );
-// 2026-12-07 regression: in a 代输入 window view Cmd+V pasted the controlled computer's old clipboard,
-// so a password copied here never arrived. There the computer pastes the pushed clipboard itself.
 it('orders host paste before later input and restores held modifiers across the injected chord', () => {
   viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, clipboardModifier: 'meta', pasteOnHost: true, macKeyboard: true });
   viewer.receive({ type: 'control', enabled: true });
@@ -340,8 +332,6 @@ it('orders host paste before later input and restores held modifiers across the 
   vi.advanceTimersByTime(2000);
   const paste = messages.find((m) => m.type === 'clipboardIntent')!;
   expect(paste).toMatchObject({ action: 'paste', pasteId: expect.any(Number) });
-  // The native paste releases all host keys. Neither Tab nor Cmd+A may
-  // arrive before it finishes, even when the ordinary sync deadline passed.
   expect(events().filter((event) => event.kind === 'key')).toEqual([
     { kind: 'key', code: 'MetaLeft', down: true },
   ]);
@@ -363,14 +353,14 @@ it('orders panel and shortcut paste intents with intervening input in the same q
   pointer('pointerdown');
   pointer('pointerup');
   const input = document.getElementById('keyboard-input')!;
-  input.blur(); // Opening the panel releases the held keys.
+  input.blur();
   vi.advanceTimersByTime(34);
   messages = [];
-  viewer.receive({ type: 'hostPaste' }); // Panel button.
+  viewer.receive({ type: 'hostPaste' });
   const first = messages.find(m => m.type === 'clipboardIntent')!;
   expect(first).toMatchObject({ action: 'paste', pasteId: expect.any(Number) });
   pointer('pointerdown');
-  pointer('pointerup'); // Dismiss the panel and return focus to the picture.
+  pointer('pointerup');
   const key = (type: 'keydown' | 'keyup', code: string, metaKey = false) =>
     input.dispatchEvent(new KeyboardEvent(type, { code, metaKey, bubbles: true, cancelable: true }));
   key('keydown', 'Tab');
@@ -379,7 +369,6 @@ it('orders panel and shortcut paste intents with intervening input in the same q
   key('keydown', 'KeyV', true);
   key('keyup', 'KeyV', true);
   key('keyup', 'MetaLeft');
-  // The hidden textarea forwards Enter through beforeinput, not keydown.
   input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', bubbles: true, cancelable: true }));
   vi.advanceTimersByTime(2000);
   expect(events()).toEqual([]);
@@ -390,7 +379,6 @@ it('orders panel and shortcut paste intents with intervening input in the same q
   expect(second).toMatchObject({ action: 'paste', pasteId: expect.any(Number) });
   expect(second.pasteId).not.toBe(first.pasteId);
   expect(events().filter(event => event.kind === 'key').map(event => event.code)).toEqual(['Tab', 'Tab', 'MetaLeft']);
-  // A late completion from the first paste cannot open the second barrier.
   viewer.receive({ type: 'hostPasteDone', pasteId: first.pasteId });
   vi.advanceTimersByTime(34);
   expect(events().some(event => event.code === 'Enter')).toBe(false);
@@ -452,7 +440,6 @@ it('a held paste is dropped, not sent late, when the window loses focus', () => 
   expect(events()).toEqual([]);
   window.dispatchEvent(new Event('blur'));
   vi.advanceTimersByTime(34);
-  // The release goes out at once; the queued Command and V never do.
   expect(events()).toEqual([{ kind: 'release' }]);
   vi.advanceTimersByTime(1300);
   expect(events()).toEqual([{ kind: 'release' }]);
@@ -464,7 +451,6 @@ it('re-arming the paste gate never ages the held batch into an input overflow', 
   chord('KeyV');
   vi.advanceTimersByTime(900);
   chord('KeyV');
-  // Older than the 2 s freshness budget, but held on purpose: no overflow, no reconnect.
   vi.advanceTimersByTime(300);
   expect(events()).toEqual([]);
   expect(messages.some((m) => m.type === 'inputOverflow')).toBe(false);
@@ -483,7 +469,6 @@ it('releases a paste that the controller never answers after 1.2s, and never hol
   expect(events().filter((event) => event.kind === 'key')).toHaveLength(4);
   vi.advanceTimersByTime(200);
   expect(events().filter((event) => event.kind === 'key')).toHaveLength(8);
-  // Auto-repeat of a held paste neither re-announces nor re-arms the gate.
   messages = [];
   input.dispatchEvent(
     new KeyboardEvent('keydown', { code: 'KeyV', metaKey: true, repeat: true, bubbles: true }),
@@ -492,9 +477,6 @@ it('releases a paste that the controller never answers after 1.2s, and never hol
   expect(messages.some((m) => m.type === 'clipboardIntent')).toBe(false);
   expect(events().filter((event) => event.kind === 'key')).toHaveLength(1);
 });
-// Invariant: a remote key is released only when its local keyup arrives, except
-// keys pressed while Command is held on a macOS controller (macOS swallows their
-// keyup); those alone are released together with Command.
 it.each([
   {
     name: 'macOS Cmd+C with swallowed C keyup releases C with Command',
@@ -521,9 +503,6 @@ it.each([
     remote: ['+MetaLeft', '+KeyC', '+KeyC', '-KeyC', '-MetaLeft'],
   },
   {
-    // Known boundary: at Command keyup a key pressed during Command may be released
-    // (keyup swallowed) or still held; it is released to avoid a stuck key, and the
-    // next auto-repeat presses it again so its real keyup still releases it.
     name: 'macOS key still held after Command is re-pressed by its next auto-repeat',
     macKeyboard: true,
     steps: ['+MetaLeft', '+ArrowUp', '-MetaLeft', '+ArrowUp', '-ArrowUp'],
@@ -690,9 +669,6 @@ it('carries sub-pixel wheel deltas instead of letting hosts truncate them away',
     { kind: 'scroll', dx: -1, dy: 2 },
   ]);
 });
-// Regression: desktop wheel bypassed the shared batching timer, sending a
-// message per trackpad event. Exercise DOM input, preserving distance/order;
-// existing wheel tests only covered individual deltas (unit, fake timers).
 it('coalesces a wheel burst on the input tick and flushes it before a button edge', () => {
   const wheel = (deltaY: number) =>
     stage.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
@@ -713,9 +689,6 @@ it('coalesces a wheel burst on the input tick and flushes it before a button edg
     { kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 },
   ]);
 });
-// The host retires only input-v1 if input/release fails. Exercise the real viewer's
-// transport selection: later input uses relay with its sequence intact, while
-// the video peer remains alive (unit, fake RTC transport).
 it('continues input over relay after the input channel closes without replacing video', async () => {
   const channel = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn() };
   const close = vi.fn();
@@ -942,7 +915,6 @@ it('continues edge panning when the first browser frame predates the pointer eve
 it('still releases host input when a local view-only switch abandons an in-flight batch', () => {
   viewer.dispose();
   messages = [];
-  // No automatic ACK: the first batch stays in flight.
   viewer = mountRemoteDesktopViewer(document, (message) => messages.push(message), {
     desktop: true,
     net: REMOTE_DESKTOP_NETWORK,
@@ -960,8 +932,6 @@ it('still releases host input when a local view-only switch abandons an in-fligh
   const after = messages.filter((m) => m.type === 'input');
   expect(after.length).toBe(before + 1);
   expect(after.at(-1)?.events).toEqual([{ kind: 'release' }]);
-  // Without the flag (the host revoked control) an in-flight batch still
-  // drops the queued release, as before.
   viewer.receive({ type: 'control', enabled: true });
   pointer('pointermove', 400, 300);
   vi.advanceTimersByTime(34);
@@ -981,7 +951,7 @@ it('sends device touches with every contact, an edge for system swipes and no lo
   messages = [];
   finger('pointerdown', 7, 500, 650);
   finger('pointerdown', 8, 250, 202);
-  finger('pointerdown', 9, 100, 100); // past the device's two contacts
+  finger('pointerdown', 9, 100, 100);
   finger('pointermove', 7, 500, 502);
   finger('pointerup', 7, 500, 502);
   finger('pointercancel', 8, 250, 202);
