@@ -508,11 +508,13 @@ export function finishSessionTerminalEvent(
     }
     // Pi 快照的轮终收敛:done 带 idless 计划载荷,按现有快照内容收敛(全完成才
     // seal,open 步骤保持 active 交下轮对账);terminal error 印记 interrupted,
-    // 失败轮的全完成收口提醒不丢(code review P2 Acy6K)。
-    if (!isContinuationBoundary && event.source === 'pi' && event.type !== 'done' && isTerminalTurnErrorEvent(event)) {
+    // 失败轮的全完成收口提醒不丢(code review P2 Acy6K)。后台轮终(子代理/
+    // 后台任务收尾)不碰前台计划的快照——否则 sealed 会被误翻回 interrupted,
+    // 完成说明重新逐轮注入(review P2)。
+    if (!isContinuationBoundary && event.turnScope !== 'background' && event.source === 'pi' && event.type !== 'done' && isTerminalTurnErrorEvent(event)) {
       persistSessionPlanOnTerminalError(session.id);
     }
-    if (!isContinuationBoundary && event.source === 'pi' && event.type === 'done') {
+    if (!isContinuationBoundary && event.turnScope !== 'background' && event.source === 'pi' && event.type === 'done') {
       persistSessionPlanOnDone(session.id, event.data);
     }
     if (!isContinuationBoundary) {

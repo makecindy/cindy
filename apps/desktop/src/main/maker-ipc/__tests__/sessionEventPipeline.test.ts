@@ -2226,6 +2226,24 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
+  // Pi 快照的轮终收敛只属于前台轮:后台轮(子代理/后台任务)收尾不碰前台计划快照,
+  // 否则 sealed 会被误翻回 interrupted,完成说明重新逐轮注入(review P2)。
+  it('skips session plan terminal convergence for background Pi turns', async () => {
+    const h = harness(undefined, 'pi');
+    h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+    effects.calls.length = 0;
+    h.emit(event('done', { status: 'completed' }, { source: 'pi', turnScope: 'background' }));
+    expect(effects.fn('persistSessionPlanOnDone')).not.toHaveBeenCalled();
+    h.emit(event('error', new Error('background failed'), { source: 'pi', turnScope: 'background' }));
+    expect(effects.fn('persistSessionPlanOnTerminalError')).not.toHaveBeenCalled();
+    h.emit(event('done', { status: 'completed' }, { source: 'pi' }));
+    expect(effects.fn('persistSessionPlanOnDone')).toHaveBeenCalledExactlyOnceWith(
+      'task',
+      { status: 'completed' },
+    );
+    await h.dispose();
+  });
+
   // 任务列表的「后台命令仍在工作」来自会话的权威后台任务快照:任务表变化与回合收尾各刷新一次
   // (收尾先刷新再记回合结束,换代清表不带事件)。SSH 远程任务的终态可能丢在断连窗口里,不参与。
   it.each([
