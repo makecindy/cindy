@@ -2,7 +2,7 @@ import { copilotModelsRequest, resolveCopilotAccountUrl } from './copilot-accoun
 import { issueModelSourceSnapshot, modelSourceRequestSignature } from './model-source-snapshots.js';
 import { collectModelDiscoveryPages } from './model-discovery-pages.js';
 import { openManagementAuthorization, presentManagementDeviceCode, attachManagementAuthorization, assertManagementAuthorizationCurrent } from '../host-settings/managementAuthorization.js';
-import { providerOAuthContract } from '@cindy/model-providers';
+import { githubCopilotDomain, providerOAuthContract } from '@cindy/model-providers';
 import { isOpenRouterModelsUrl, type DiscoveredModel } from '@cindy/model-providers';
 /**
  * generic-oauth —— 目录 `auth.oauth` 描述符驱动的通用 OAuth Runner。
@@ -295,13 +295,19 @@ function normalizeProviderToken(tok: TokenResponse, oauth: OAuthProviderDescript
   return { ...tok, expires_at: miniMaxExpiresAt((tok as TokenResponse & { expired_in?: unknown }).expired_in) };
 }
 
-async function copilotToken(githubToken: string, signal: AbortSignal): Promise<TokenResponse> {
-  const response = await io.fetchImpl('https://api.github.com/copilot_internal/v2/token', {
+/** github.com and GitHub Enterprise (`<tenant>.ghe.com`) both expose the exchange on `api.<host>`. */
+async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor, signal: AbortSignal): Promise<TokenResponse> {
+  const response = await io.fetchImpl(`https://api.${githubCopilotDomain(oauth) ?? 'github.com'}/copilot_internal/v2/token`, {
     headers: { accept: 'application/json', authorization: `Bearer ${githubToken}`,
       'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0',
       'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }, signal,
   });
   const body = await readJsonObject(response);
+  // GitHub signs in any account; only the exchange tells whether it has Copilot.
+  // A spent API rate limit is also a 403 and says nothing about the account.
+  if (response.status === 404 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') !== '0')) {
+    throw new Error('copilot_not_entitled');
+  }
   if (!response.ok || typeof body?.token !== 'string' || !body.token
     || typeof body.expires_at !== 'number' || !Number.isFinite(body.expires_at)) {
     throw new Error('copilot_token_exchange_failed');
@@ -316,7 +322,7 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   let res: Response;
   try {
     if (providerOAuthContract(oauth) === 'copilot') {
-      const tok = await copilotToken(refreshToken, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
+      const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
       if (readBlob(providerId) === fresh) writeBlob(providerId, blobFromTokenResponse(tok, fresh));
       return;
     }
@@ -758,7 +764,7 @@ async function runGenericOAuthLogin(
     let tok: TokenResponse;
     if (oauth.flow === 'device-code') {
       tok = normalizeProviderToken(await runDeviceCodeGrant(provider.id, oauth, abort, options), oauth);
-      if (providerOAuthContract(oauth) === 'copilot') tok = await copilotToken(tok.access_token, AbortSignal.any([abort.signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)]));
+      if (providerOAuthContract(oauth) === 'copilot') tok = await copilotToken(tok.access_token, oauth, AbortSignal.any([abort.signal, AbortSignal.timeout(TOKEN_EXCHANGE_TIMEOUT_MS)]));
     } else {
       const verifier = genVerifier();
       const challenge = genChallenge(verifier);

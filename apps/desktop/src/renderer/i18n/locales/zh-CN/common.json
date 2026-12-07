@@ -4957,6 +4957,13 @@
         "deviceOAuthDesc": "使用一次性设备码，在供应商验证页面完成授权",
         "authorizeInBrowser": "在浏览器中授权",
         "authorizeWithDeviceCode": "使用设备码",
+        "copilot": {
+          "hostLabel": "GitHub 账号类型",
+          "enterpriseDomain": "公司 GitHub Enterprise 域名",
+          "enterpriseDomainHint": "公司 GitHub 的地址，例如 company.ghe.com。",
+          "enterpriseDomainInvalid": "请输入 GitHub Enterprise 域名，例如 company.ghe.com。",
+          "notEntitled": "这个 GitHub 账号没有 Copilot。请先订阅 Copilot，或请组织为你分配席位。"
+        },
         "preparingDeviceCode": "正在生成设备码…",
         "deviceCodePrompt": "请在验证页面输入以下一次性设备码：",
         "deviceCodeWaiting": "完成授权前请保持此窗口开启。",

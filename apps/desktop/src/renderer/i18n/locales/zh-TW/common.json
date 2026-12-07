@@ -4957,6 +4957,13 @@
         "deviceOAuthDesc": "使用一次性裝置碼，在供應商驗證頁面完成授權",
         "authorizeInBrowser": "在瀏覽器中授權",
         "authorizeWithDeviceCode": "使用裝置碼",
+        "copilot": {
+          "hostLabel": "GitHub 帳號類型",
+          "enterpriseDomain": "公司 GitHub Enterprise 網域",
+          "enterpriseDomainHint": "公司 GitHub 的位址，例如 company.ghe.com。",
+          "enterpriseDomainInvalid": "請輸入 GitHub Enterprise 網域，例如 company.ghe.com。",
+          "notEntitled": "這個 GitHub 帳號沒有 Copilot。請先訂閱 Copilot，或請組織為你指派席位。"
+        },
         "preparingDeviceCode": "正在生成裝置碼…",
         "deviceCodePrompt": "請在驗證頁面輸入以下一次性裝置碼：",
         "deviceCodeWaiting": "完成授權前請保持此視窗開啟。",

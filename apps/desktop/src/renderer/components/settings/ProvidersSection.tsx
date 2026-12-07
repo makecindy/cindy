@@ -1672,6 +1672,8 @@ function GenericOAuthHeader({
         /* 用户取消,不弹错 */
       } else if (r.reason === 'claude_account_retired') {
         toast.info(t('settings.providers.claudeAccountRetired'), { duration: 8000 });
+      } else if (r.reason === 'copilot_not_entitled') {
+        toast.error(t('settings.providers.wizard.copilot.notEntitled'));
       } else {
         toast.error(
           t('settings.providers.genericOAuth.toast.loginFailed', { name: provider.name }),

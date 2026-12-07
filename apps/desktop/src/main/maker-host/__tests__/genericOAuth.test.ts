@@ -1,4 +1,4 @@
-import { providerPresetOAuth } from '@cindy/model-providers';
+import { githubCopilotOAuth, providerPresetOAuth } from '@cindy/model-providers';
 /**
  * generic-oauth Runner + oauth-token 路由分支 + active-catalog 发现模型泛化 merge 单测。
  *
@@ -32,6 +32,7 @@ import {
   discoverGenericOAuthModels,
   resetGenericOAuthMemoryCache,
   runGenericOAuthLogin,
+  readCopilotUsageCredential,
   type GenericOAuthStorage,
 } from '../generic-oauth.desktop.js';
 import {
@@ -1249,6 +1250,45 @@ describe('official preset OAuth contracts', () => {
     expect(fetchCalls[0]!.url).toBe('https://api.github.com/copilot_internal/v2/token');
     expect(fetchCalls[0]!.headers?.authorization).toBe('Bearer test-github');
     expect(readCachedGenericOAuthAccessToken('copilot-test', undefined)).toBe('test-copilot-inference');
+  });
+
+  it('Copilot on GitHub Enterprise signs in and exchanges on the company domain', async () => {
+    const oauth = githubCopilotOAuth('acme.ghe.com');
+    fetchResponder = url => url.endsWith('/login/device/code')
+      ? new Response(JSON.stringify({ device_code: 'test-device', user_code: 'TEST-CODE', verification_uri: 'https://acme.ghe.com/login/device', expires_in: 900, interval: 5 }))
+      : url.endsWith('/login/oauth/access_token')
+        ? new Response(JSON.stringify({ access_token: 'test-ghe-github' }))
+        : new Response(JSON.stringify({ token: 'test-ghe-inference', expires_at: nowMs / 1000 + 3600 }));
+    const result = await runGenericOAuthLogin({ id: 'copilot-ghe', name: 'Copilot' }, oauth);
+    expect(result.ok).toBe(true);
+    expect(fetchCalls.map(call => call.url)).toEqual([
+      'https://acme.ghe.com/login/device/code',
+      'https://acme.ghe.com/login/oauth/access_token',
+      'https://api.acme.ghe.com/copilot_internal/v2/token',
+    ]);
+    expect(readCachedGenericOAuthAccessToken('copilot-ghe', undefined)).toBe('test-ghe-inference');
+    expect(readCopilotUsageCredential('copilot-ghe', oauth)?.key).toBe('test-ghe-github');
+  });
+
+  it('Copilot reports an account without Copilot access instead of a generic failure', async () => {
+    fetchResponder = url => url.endsWith('/login/device/code')
+      ? new Response(JSON.stringify({ device_code: 'test-device', user_code: 'TEST-CODE', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }))
+      : url.endsWith('/login/oauth/access_token')
+        ? new Response(JSON.stringify({ access_token: 'test-github' }))
+        : new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+    const result = await runGenericOAuthLogin({ id: 'copilot-none', name: 'Copilot' }, providerPresetOAuth('github-copilot')!);
+    expect(result).toEqual({ ok: false, reason: 'copilot_not_entitled' });
+    expect(storage.map.has('copilot-none')).toBe(false);
+  });
+
+  it('Copilot does not mistake a spent GitHub rate limit for missing access', async () => {
+    fetchResponder = url => url.endsWith('/login/device/code')
+      ? new Response(JSON.stringify({ device_code: 'test-device', user_code: 'TEST-CODE', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }))
+      : url.endsWith('/login/oauth/access_token')
+        ? new Response(JSON.stringify({ access_token: 'test-github' }))
+        : new Response(JSON.stringify({ message: 'API rate limit exceeded' }), { status: 403, headers: { 'x-ratelimit-remaining': '0' } });
+    const result = await runGenericOAuthLogin({ id: 'copilot-limited', name: 'Copilot' }, providerPresetOAuth('github-copilot')!);
+    expect(result).toEqual({ ok: false, reason: 'copilot_token_exchange_failed' });
   });
 });
 

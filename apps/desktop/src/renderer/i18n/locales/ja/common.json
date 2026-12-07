@@ -4957,6 +4957,13 @@
         "deviceOAuthDesc": "ワンタイムデバイスコードを使い、プロバイダーの認証ページで認証します",
         "authorizeInBrowser": "ブラウザで認証",
         "authorizeWithDeviceCode": "デバイスコードを使用",
+        "copilot": {
+          "hostLabel": "GitHub アカウントの種類",
+          "enterpriseDomain": "会社の GitHub Enterprise ドメイン",
+          "enterpriseDomainHint": "会社の GitHub のアドレス（例: company.ghe.com）。",
+          "enterpriseDomainInvalid": "GitHub Enterprise のドメインを入力してください（例: company.ghe.com）。",
+          "notEntitled": "この GitHub アカウントでは Copilot を利用できません。Copilot を契約するか、組織にシートの割り当てを依頼してください。"
+        },
         "preparingDeviceCode": "デバイスコードを準備しています…",
         "deviceCodePrompt": "認証ページで、次のワンタイムデバイスコードを入力してください：",
         "deviceCodeWaiting": "認証が完了するまで、このウィンドウを開いたままにしてください。",
