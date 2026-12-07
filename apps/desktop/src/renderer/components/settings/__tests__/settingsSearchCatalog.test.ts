@@ -76,6 +76,33 @@ describe('settings discoverability regressions', () => {
       expect(result?.entry, query).toMatchObject({ tab: 'providers', targetId: 'settings-provider-local-import' });
     }
   });
+  // Test value
+  // - Production entry / result: buildSettingsSearchDocuments + searchSettings return the Windows tray-card switch (general / settings-search-tray-card) on win32 and omit it on darwin/linux.
+  // - Bug / coverage gap: #14483; current alias cases miss this Windows-only setting.
+  // - Minimum failing input / tier: "托盘弹窗" under zh-CN + win32; in-process unit search.
+  // - Measured file run: 3.93s Vitest duration (5.47s wall including pnpm startup).
+  it('finds the Windows tray-card switch by its label and reported search terms on win32 only (#14483)', () => {
+    const queries = [
+      searchI18n.t('settings.windowBehavior.trayCard.label'),
+      '托盘弹窗',
+      '悬停弹窗',
+      '托盘自动弹出',
+    ];
+    const winDocuments = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform: 'win32' });
+    for (const query of queries) {
+      const result = searchSettings(winDocuments, query).find(({ entry }) => entry.id === 'settings.windowBehavior.trayCard.label');
+      expect(result?.entry, query).toMatchObject({ tab: 'general', targetId: 'settings-search-tray-card' });
+    }
+    for (const platform of ['darwin', 'linux'] as const) {
+      const otherDocuments = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform });
+      for (const query of queries) {
+        expect(
+          searchSettings(otherDocuments, query).some(({ entry }) => entry.id === 'settings.windowBehavior.trayCard.label'),
+          `${platform}:${query}`,
+        ).toBe(false);
+      }
+    }
+  });
   // Unit regression (#8481): automatic mode renders no slot explanations.
   // Existing catalog tests did not query those hidden descriptions.
   it('does not advertise custom-only auxiliary slot explanations', () => {
