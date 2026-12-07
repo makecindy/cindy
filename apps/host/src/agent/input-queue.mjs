@@ -1,4 +1,4 @@
-import { assertSshPlainContent, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
+import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
@@ -35,7 +35,7 @@ import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledI
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
-import { normalizeAgentInputClearBoundaryMs } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
 import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.ts';
 import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
@@ -215,7 +215,7 @@ export function createInputQueue(deps) {
         attachmentLog.warn('attachment settlement deferred', { sessionId: id, error: errorText(error) });
       }); });
     }
-    async function prepareAttachments(id, item, admission) {
+    async function prepareAttachments(id, item, admission, sshEdit) {
       const check = () => {
         assertCurrent();
         if (closing || stateFor(id).closed || stateFor(id).admission !== admission) {
@@ -223,6 +223,7 @@ export function createInputQueue(deps) {
         }
       };
       check();
+      assertSshQueuedInput(sshEdit ? updateQueuedMessageContent(sshEdit.old, item) : item, sshEdit?.remoteHostId);
       const materialized = attachments ? await attachments.materialize(id, item, check) : { item };
       try { check(); }
       catch (error) { await materialized.cleanupBeforeAcceptance?.(); throw error; }
@@ -1509,9 +1510,6 @@ export function createInputQueue(deps) {
         const sessionRefDevices = sanitizeSessionRefDevices(opts?.sessionRefDevices);
         const boundary = parseControlBoundary(id, opts);
         return mutate(id, () => {
-          if (coordinator.hasQueuedItemWhere(id, queued => queued.clientId === clientId && Boolean(queued.createOpts.remoteHostId))) {
-            assertSshPlainContent({ text, sessionRefDevices });
-          }
           assertEditBoundary(id, boundary);
           return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
             remote ? updated => {
@@ -1534,9 +1532,10 @@ export function createInputQueue(deps) {
           assertEditAdmitted();
           const edited = { ...old, ...item, clientId,
             persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
-          if (stored.remoteHostId || old.createOpts.remoteHostId) assertSshPlainContent(edited);
+          const remoteHostId = stored.remoteHostId || old.createOpts.remoteHostId;
+          if (remoteHostId) assertSshInputFields(edited);
           const composed = composeInput(edited, stored);
-          const prepared = await prepareAttachments(id, composed, admission);
+          const prepared = await prepareAttachments(id, composed, admission, remoteHostId ? { old, remoteHostId } : undefined);
           let accepted = false;
           const pausedBeforeWrite = pauseForWrite(id);
           try {

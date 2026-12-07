@@ -52,6 +52,7 @@ import { holdError } from '../agent/profile-hold.ts';
 import { createHostRuntimeSession } from '../agent/create-runtime-session.ts';
 import { createHostServer } from '../server.mjs';
 import { createHostIpcLogger } from './remote-ssh.ts';
+import { registerSshQueueAdmissionCases } from './ssh-queue-admission-cases.ts';
 
 const TOKEN = 'synthetic-host-token';
 const INSTANCE = 'fixture-host';
@@ -257,7 +258,7 @@ async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, a
     }),
   });
   return {
-    clients, connects, pool, logs, port, taskOptions,
+    clients, connects, pool, logs, port, taskOptions, queue,
     legacyProxy: createHostClient({ baseUrl: 'http://' + url, token: TOKEN, instanceId: INSTANCE }),
     fingerprint, pin, knownHosts, profileDir, config, managedConfig, keyPath, sshCodex,
     hold: () => queue.holdForDesktop('Fixture Desktop holds profile'),
@@ -1956,6 +1957,7 @@ const TASK_DRAFT = {
 
 async function sshTaskFixture(t, {
   closedGate = false, beforeDirectory, physicalDirectory = SSH_PROJECT, afterReply, beforeDispatch, localEnqueue,
+  observeQueue, observeEvent,
 } = {}) {
   const events = [];
   const created = Promise.withResolvers();
@@ -1980,7 +1982,7 @@ async function sshTaskFixture(t, {
       }
     },
     taskFixture: {
-      publish: event => events.push(event),
+      publish(event) { events.push(event); observeEvent?.(event); },
       afterReply,
       async open(profileDir) {
         configureHostOwner({ userDataDir: profileDir, ownerId: OWNER.dataOwnerId });
@@ -1995,12 +1997,12 @@ async function sshTaskFixture(t, {
         const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
         return {
           db: db.db,
-          queue: {
+          queue: (observeQueue ?? (ports => ports))({
             getMaker: () => maker, readSession, persistQueueSnapshot: saveAgentInputQueueSnapshot,
             persistMessage: createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: event => events.push(event) }),
             admitLocalRoute: () => assert.fail('SSH input must not use a local model'),
             statDirectory: () => assert.fail('SSH input must not stat the local directory'),
-          },
+          }, profileDir),
           assemble(runtime, queue, hub) {
             const create = maker.createSession;
             maker.createSession = async opts => {
@@ -2040,7 +2042,7 @@ async function sshTaskFixture(t, {
               ...(closedGate ? {} : { sshTaskPort: createHostSshTaskPort({ runtime: () => localEnqueue ? null : runtime,
                 profileDir, enqueue: localEnqueue ?? enqueue, isProvisional: () => false, publishCreated: created.resolve }) }),
               createSession(input) { assertHostSshTaskUnsupported(input); assert.fail('unexpected local create'); },
-              input: { enqueue },
+              input: { enqueue, updateText: queue.updateText, updateContent: queue.updateContent, retryLastError: queue.retryLastError },
               getSession: (id, ordinaryOnly) => readHostSession(database.drizzle, id, ordinaryOnly),
               events: hub,
             };
@@ -2163,6 +2165,8 @@ test('Host SSH create/send: refuses attachments before queue acceptance', { time
   assert.equal(f.maker.sessions.size, 0);
   assert.equal(f.remote.calls.filter(call => call.method === 'turn/start').length, 0);
 });
+
+registerSshQueueAdmissionCases(sshTaskFixture);
 
 for (const boundary of ['stored alias', 'hold', 'owner']) {
   test('Host SSH create/send: ' + boundary + ' invalidates a queued turn before remote dispatch', { timeout: 25_000 }, async t => {

@@ -15,7 +15,7 @@ import type { TurnNotificationRegistry } from '../../../desktop/src/main/maker-i
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 import { explicitPorts } from './explicit-ports.ts';
 import { isScheduledDeviceAgentTask } from './send-preflight.ts';
-import { assertSshPlainContent } from '../ssh/task-dispatch.ts';
+import { assertSshQueuedInput } from '../ssh/task-dispatch.ts';
 
 type Deps = AgentInputCoordinatorDeps;
 type LiveSession = {
@@ -229,11 +229,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       if (!autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
     },
     resolveSessionReferences: deps.resolveSessionReferences,
+    assertQueuedInputAdmissible: assertSshQueuedInput,
     refreshAgentReferencesBeforeDispatch: async (item: AgentInputQueuedMessage) => {
-      if (item.createOpts.remoteHostId) {
-        assertSshPlainContent(item);
-        return;
-      }
+      if (item.createOpts.remoteHostId) return;
       const refreshed = await hydrateQueuedAgentReferences(item, {
         isSessionTurnRunning: target => deps.getMaker()?.getSession(target)?.isTurnRunning?.() ?? false,
       });

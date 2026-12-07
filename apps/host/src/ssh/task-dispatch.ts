@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { reconcileSessionRefsForText } from '../../../desktop/src/shared/agentInputQueue.js';
+import { reconcileSessionRefsForText, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { collectQueuedAttachmentRefs } from '../../../desktop/src/shared/queuedAttachmentRefs.js';
 
@@ -53,14 +53,26 @@ export function requireSshTaskDispatch(id: string, facts: {
 const SSH_NON_TEXT_FIELDS = ['files', 'attachments', 'mentions', 'sessionRefs', 'agentReferences', 'sessionRefDevices',
   'trustedSessionReferenceContexts'] as const;
 
-export function assertSshPlainContent(item: Partial<Record<(typeof SSH_NON_TEXT_FIELDS)[number] | 'text' | 'persistedContent', unknown>>) {
+type SshInputFields = Partial<Record<(typeof SSH_NON_TEXT_FIELDS)[number], unknown>>;
+const textOnlyError = () => createIpcError('UNSUPPORTED_CAPABILITY', 'SSH task input currently supports text only');
+
+export function assertSshInputFields(item: SshInputFields) {
   if (SSH_NON_TEXT_FIELDS.some(field => {
     const value = item[field];
     return value != null && (!Array.isArray(value) || value.length > 0);
-  }) || collectQueuedAttachmentRefs(item).size > 0
+  })) throw textOnlyError();
+}
+
+export function assertSshPlainContent(item: SshInputFields & { text?: unknown; persistedContent?: unknown }) {
+  assertSshInputFields(item);
+  if (collectQueuedAttachmentRefs(item).size > 0
     || [item.text, item.persistedContent].some(text => typeof text === 'string' && reconcileSessionRefsForText(text, undefined).length > 0)) {
-    throw createIpcError('UNSUPPORTED_CAPABILITY', 'SSH task input currently supports text only');
+    throw textOnlyError();
   }
+}
+
+export function assertSshQueuedInput(item: AgentInputQueuedMessage, remoteHostId = item.createOpts.remoteHostId) {
+  if (remoteHostId) assertSshPlainContent(item);
 }
 
 export function assertSshDispatchHost(hostId: string) {

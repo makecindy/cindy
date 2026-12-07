@@ -421,6 +421,7 @@ export interface AgentInputCoordinatorDeps {
   refreshAgentReferencesBeforeDispatch?: (
     item: AgentInputQueuedMessage,
   ) => Promise<void>;
+  assertQueuedInputAdmissible?: (item: AgentInputQueuedMessage) => void;
   emitProjection: (projection: AgentInputProjection) => void;
   screenUserMessage?: (
     sessionId: string,
@@ -3708,13 +3709,16 @@ export class AgentInputCoordinator {
       if (this.getState(sessionId).recovery !== recovery)
         return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
-    if (networkWait?.scheduledContinuation) {
-      const continuation = networkWait.scheduledContinuation;
+    const continuation = networkWait?.scheduledContinuation;
+    if (continuation) {
       if (!waitingQueueHead || state.pendingQueue[0]?.clientId !== continuation.clientId || usageWaitSuperseded()) {
         return { projection: this.getProjection(sessionId), outcome: 'superseded' };
       }
-      state.pendingQueue[0] = continuation;
     }
+    const admittedRetry = recovery.kind === 'active-turn' ? continueItem ?? retryItem
+      : continuation ?? state.pendingQueue.find(item => item.clientId === recovery.clientId);
+    if (admittedRetry) this.deps.assertQueuedInputAdmissible?.(admittedRetry);
+    if (continuation) state.pendingQueue[0] = continuation;
     if (automatic && (usageWait || networkWait) && recovery.kind === 'queue-head') {
       const schedulerHead = state.pendingQueue[0];
       const schedulerOrigin = schedulerHead?.origin ?? this.quotaScheduleOrigins.get(schedulerHead);
@@ -3970,6 +3974,7 @@ export class AgentInputCoordinator {
       return { ...this.getProjection(sessionId), inputDeliveryCancelled: true };
     }
 
+    this.deps.assertQueuedInputAdmissible?.(item);
     const lock = `unsent-retry:${entry.generation}`;
     state.queueInteractionLocks = toggleList(state.queueInteractionLocks, lock, true);
     this.cancelPreparedAutoResume(sessionId, state);
@@ -4092,9 +4097,11 @@ export class AgentInputCoordinator {
         delete updated.sessionReferencesRequireTrustedSnapshot;
         delete updated.trustedSessionReferenceContexts;
       }
-      return this.preserveRestoredQueueProvenance(entry, finalizeUpdatedMessage && newText !== entry.text
+      const replacement = finalizeUpdatedMessage && newText !== entry.text
         ? finalizeUpdatedMessage(updated)
-        : updated);
+        : updated;
+      this.deps.assertQueuedInputAdmissible?.(replacement);
+      return this.preserveRestoredQueueProvenance(entry, replacement);
     });
     this.emit(sessionId);
     return this.getProjection(sessionId);
@@ -6012,6 +6019,7 @@ export class AgentInputCoordinator {
             });
           }
         }
+        this.deps.assertQueuedInputAdmissible?.(item);
         if (this.deps.refreshAgentReferencesBeforeDispatch) {
           await this.deps.refreshAgentReferencesBeforeDispatch(item);
           if (!this.isActiveTurnCurrent(sessionId, active)) return;
