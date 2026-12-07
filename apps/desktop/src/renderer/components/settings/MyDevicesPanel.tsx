@@ -38,6 +38,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { useDeleteDeviceDialog } from './useDeleteDeviceDialog';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import { compareDevicesByName } from '@/features/device-link/deviceSort';
 import {
   DeviceUpdateDialog,
@@ -393,6 +394,11 @@ function MyDevicesPanelBody({
     revokedDevicesStore.subscribe,
     revokedDevicesStore.getSnapshot,
     revokedDevicesStore.getSnapshot,
+  );
+  const untrustedTransport = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+    untrustedTransportDevicesStore.getSnapshot,
   );
   const peerUpdateSnapshot = useSyncExternalStore(
     peerUpdateStore.subscribe,
@@ -754,6 +760,7 @@ function MyDevicesPanelBody({
   // One device card, shared by the other-devices list and the cloud instance list.
   function renderDevice(d: DeviceLinkDeviceView) {
             const peerRevoked = revokedByPeer.has(d.deviceId);
+            const identityUntrusted = d.online && untrustedTransport.has(d.deviceId);
             const control = controlToggleState(d);
             const inbound = inboundToggleState(s.enabled, revokedControllers.has(d.deviceId));
             const isControlling = controlling.has(d.deviceId);
@@ -800,13 +807,15 @@ function MyDevicesPanelBody({
                   <span
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${isControlling ? 'animate-pulse' : ''}`}
                     style={{
-                      backgroundColor: isControlling
-                        ? 'var(--status-bar-accent)'
-                        : cloudStatus?.progress
-                          ? 'var(--remote-status-progress)'
-                          : (cloudStatus ? cloudStatus.live : d.online)
-                            ? 'var(--remote-status-ready)'
-                            : 'var(--remote-status-disconnected)',
+                      backgroundColor: identityUntrusted
+                        ? 'var(--error-fg)'
+                        : isControlling
+                          ? 'var(--status-bar-accent)'
+                          : cloudStatus?.progress
+                            ? 'var(--remote-status-progress)'
+                            : (cloudStatus ? cloudStatus.live : d.online)
+                              ? 'var(--remote-status-ready)'
+                              : 'var(--remote-status-disconnected)',
                     }}
                     aria-hidden
                   />
@@ -866,8 +875,14 @@ function MyDevicesPanelBody({
                         {cloudStatus.action}
                       </span>
                     ) : (
-                      <span className="break-words text-11 text-[var(--text-tertiary)]">
-                        {deviceSubtitle(d, t, { isControlling, statusOverride: cloudStatus?.label, extraMeta })}
+                      <span className={cn('break-words text-11', identityUntrusted ? 'text-[var(--error-fg)]' : 'text-[var(--text-tertiary)]')}>
+                        {deviceSubtitle(d, t, {
+                          isControlling,
+                          statusOverride: identityUntrusted
+                            ? t('settings.remoteControl.v2.attention.identityUntrusted')
+                            : cloudStatus?.label,
+                          extraMeta,
+                        })}
                       </span>
                     )}
                   </div>
@@ -968,6 +983,12 @@ function MyDevicesPanelBody({
                     </div>
                   )}
                 </div>
+
+                {identityUntrusted ? (
+                  <p className="mt-2 text-12 leading-[1.5] text-[var(--error-fg)]">
+                    {t('settings.remoteControl.myDevices.identityUntrustedHint')}
+                  </p>
+                ) : null}
 
                 {cloud?.extras(d) ?? null}
 

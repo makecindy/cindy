@@ -5,13 +5,17 @@
  * 简明说明两种协议在端到端加密、直连优化与拓扑能力上的区别。
  */
 
-import { Info, Link2, ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
+import { CircleAlert, Info, Link2, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { toast } from '@/lib/toast';
 
+import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { remoteControlSettings } from '@/components/settings/RemoteControlSection.settings-search';
+import { extractIpcError } from '@/utils/ipcError';
 
 import type { useRemoteConnectionV2 } from './useRemoteConnectionV2';
 
@@ -19,7 +23,13 @@ type NetworkProtocolValue = 'agent-net' | 'device-link';
 type NetworkProtocolControlState = Pick<
   ReturnType<typeof useRemoteConnectionV2>,
   'enabled' | 'setEnabled' | 'changedBy' | 'removed'
->;
+> &
+  Partial<
+    Pick<
+      ReturnType<typeof useRemoteConnectionV2>,
+      'identityRefused' | 'identityRefusedReason'
+    >
+  >;
 
 function ProtocolInfoButton() {
   const { t } = useTranslation();
@@ -82,10 +92,73 @@ export function NetworkProtocolCard({
   settingId?: string;
 }) {
   const { t } = useTranslation();
+  const [rejoining, setRejoining] = useState(false);
   const value: NetworkProtocolValue = v2.enabled ? 'agent-net' : 'device-link';
+  const showIdentityRefused = v2.enabled && v2.identityRefused === true;
+
+  const handleRejoinAgentNet = async () => {
+    if (rejoining) return;
+    const rejoinApi = window.electronAPI?.deviceLink?.rejoin;
+    if (!rejoinApi) return;
+    setRejoining(true);
+    try {
+      const { agentNet } = await rejoinApi();
+      if (agentNet === 'rejoined') {
+        toast.success(t('settings.devices.rejoin.done'));
+      } else if (agentNet === 'requires-approval') {
+        toast.error(t('settings.remoteControl.v2.refusedRejoinRequiresRemoval'));
+      } else {
+        toast.error(t('settings.devices.rejoin.doneWithoutAgentNet'));
+      }
+    } catch (error) {
+      const code = extractIpcError(error)?.code;
+      toast.error(
+        t(
+          code === 'NOT_FOUND'
+            ? 'settings.devices.rejoin.unsupported'
+            : 'settings.devices.rejoin.failed',
+        ),
+      );
+    } finally {
+      setRejoining(false);
+    }
+  };
 
   const hint =
-    v2.removed && !v2.enabled ? (
+    showIdentityRefused ? (
+      <>
+        {t(remoteControlSettings.v2.descriptionKey)}
+        {/* 官方 Agent-Net 拒绝了本机身份：开关保持开启，写明原因并提供「重新加入 Agent-Net」入口 */}
+        <span className="mt-1.5 flex items-start gap-1.5 text-[var(--error-fg)]">
+          <CircleAlert size={13} className="mt-[2px] shrink-0" aria-hidden />
+          <span className="min-w-0 leading-[1.5]">
+            {t(
+              v2.identityRefusedReason === 'reenrollment-approval'
+                ? 'settings.remoteControl.v2.refusedNeedsApproval'
+                : 'settings.remoteControl.v2.refused',
+            )}
+          </span>
+        </span>
+        {typeof window.electronAPI?.deviceLink?.rejoin === 'function' ? (
+          <span className="mt-2 block">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              compact
+              disabled={rejoining}
+              onClick={() => void handleRejoinAgentNet()}
+            >
+              {t(
+                rejoining
+                  ? 'settings.remoteControl.v2.refusedRejoining'
+                  : 'settings.remoteControl.v2.refusedRejoin',
+              )}
+            </Button>
+          </span>
+        ) : null}
+      </>
+    ) : v2.removed && !v2.enabled ? (
       <>
         {t(remoteControlSettings.v2.descriptionKey)}
         {/* 被移除过而自动切回 Device Link：切回 Agent-Net 即可重新加入 */}

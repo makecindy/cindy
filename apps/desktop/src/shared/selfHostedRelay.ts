@@ -285,6 +285,10 @@ export interface SelfHostedRelayState {
   agentNetChangedBy?: { deviceId: string; deviceName: string; at: number; enabled: boolean } | null;
   /** 开关关着，是因为这台电脑在账号里被移除过而自动关掉的；重新打开即可重新加入。旧版主进程不提供。 */
   agentNetRemoved?: boolean;
+  /** 开关开着，但官方 Agent-Net 拒绝了本机身份，本次运行改走 Device Link（与手机端 #14098 对齐）。旧版主进程不提供。 */
+  agentNetIdentityRefused?: boolean;
+  /** 本机身份被官方 Agent-Net 拒绝的归类：密钥变更需先解除旧登记/批准，或其它身份拒绝。 */
+  agentNetIdentityRefusedReason?: 'reenrollment-approval' | 'refused';
   /** 已登录且系统安全存储可用。 */
   available: boolean;
   mode: 'official' | 'self-hosted';

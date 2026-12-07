@@ -7282,7 +7282,8 @@
         "allowInboundAria": "{{name}} に本機の操作を許可するか切り替え",
         "peerControlOff": "相手側が操作を許可していません",
         "masterOffHint": "先に上のメインスイッチをオンにしてください",
-        "controllingThisMac": "Cindy に接続中"
+        "controllingThisMac": "Cindy に接続中",
+        "identityUntrustedHint": "このデバイスは Agent-Net の本人確認に失敗したため、安全のため接続をブロックしています。対象デバイスの「リモート接続」で再参加してください。引き続き拒否される場合は、ここで削除してから再参加してください。"
       },
       "toast": {
         "revoked": "このデバイスのアクセス権を撤回しました",
@@ -7653,7 +7654,8 @@
           "offline": "オフライン"
         },
         "attention": {
-          "unresponsive": "応答なし、再試行中"
+          "unresponsive": "応答なし、再試行中",
+          "identityUntrusted": "Agent-Net 検証失敗"
         },
         "relay": {
           "official": "Cindy 中継"
@@ -7964,7 +7966,12 @@
           "agentNet": "エンドツーエンド暗号化（E2EE）と LAN/P2P 直接接続に対応し、低遅延で接続トポロジー・遅延・最近のアクティビティを確認できます。",
           "deviceLink": "常にリレーサーバー経由で転送します（リレー経路は E2EE 非対応）。特殊なネットワークの切り分けや旧バージョン向けで、トポロジーは表示されません。",
           "interopNote": "このコンピューターのみに影響します。双方のプロトコルが異なる場合は、共通で対応するプロトコルに自動で切り替わります。"
-        }
+        },
+        "refused": "このデバイスの Agent-Net ID が拒否されたため Device Link にフォールバックしました。Agent-Net を有効にしている他のデバイスからは接続できません。",
+        "refusedNeedsApproval": "このデバイスの Agent-Net ID がクラウド上の記録と一致しないため Device Link にフォールバックしました。下から再参加するか、他のデバイスの「マイデバイス」でこのデバイスを削除してから再参加してください。",
+        "refusedRejoin": "Agent-Net に再参加",
+        "refusedRejoining": "再参加中…",
+        "refusedRejoinRequiresRemoval": "このデバイスの古い Agent-Net ID がまだ有効です。先に他のデバイスの「マイデバイス」でこのデバイスを削除してから、ここで「Agent-Net に再参加」を押してください。"
       },
       "sshAccess": {
         "title": "自分の他のデバイスから SSH でこのコンピューターに接続することを許可",
@@ -19504,7 +19511,9 @@
         "version-mismatch": "サーバーとプロトコルバージョンが一致しません。アプリを更新してから再試行してください",
         "unstable": "このパソコンの接続が切断と再接続を繰り返しているため、リモート操作がタイムアウトし続ける可能性があります。ネットワークを確認するか、Cindy を再起動して再試行してください",
         "agent-net-relay-down": "このパソコンは Agent-Net の中継に接続できず、再接続しています。相手のパソコンと直接接続していない場合、リモート操作は失敗します"
-      }
+      },
+      "identityUntrusted": "このデバイスは Agent-Net の本人確認に失敗したため同期を一時停止しています。対象デバイスで Agent-Net に再参加してください",
+      "openRemoteSettings": "設定を開く"
     },
     "common": {
       "openFolderFailed": "フォルダを開けませんでした",
@@ -19694,7 +19703,8 @@
         "deselect": "選択を解除",
         "menuTrigger": "セッション範囲",
         "selectedCount_one": "{{count}} 台のデバイス",
-        "selectedCount_other": "{{count}} 台のデバイス"
+        "selectedCount_other": "{{count}} 台のデバイス",
+        "tasksIdentityUntrusted": "{{device}} は Agent-Net の本人確認に失敗したため接続を拒否しました。対象デバイスの「リモート接続」から Agent-Net に再参加してください。"
       },
       "pinned": "ピン留め",
       "pinnedToggleExpand": "ピン留めを展開",
