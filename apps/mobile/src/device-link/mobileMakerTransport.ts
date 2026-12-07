@@ -62,6 +62,8 @@ import {
   isSharedTaskPeer,
   readDeviceFile,
   FILE_PEER_MAX_BYTES,
+  FILE_PEER_PREVIEW_DEFAULT_WIDTH,
+  parseFilePeerPreview,
   createDeviceFileOperations,
   exportDeviceFile,
   assertFileReadActive,
@@ -1239,7 +1241,12 @@ export function createMobileMakerTransport({
     fallback?: () => Promise<MobileRemoteMediaFetchResult>,
     stream = opts?.stream ?? true,
   ) => {
-    const fetch = async (prepareOnly: boolean, metadataOnly = false) => {
+    const peerPreview = opts?.preview
+      ? parseFilePeerPreview(opts.preview)
+      : opts?.thumbnail
+        ? { maxWidth: FILE_PEER_PREVIEW_DEFAULT_WIDTH, format: "webp" as const }
+        : undefined;
+    const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = opts?.thumbnail) => {
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
       await opts?.beforeFetch?.();
       if (!fileIsCurrent() || opts?.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
@@ -1250,12 +1257,12 @@ export function createMobileMakerTransport({
           // Older shared hosts use a closed request-field allowlist.
           ...(metadataOnly && !isSharedTaskPeer(deviceId) ? { metadataOnly: true } : {}),
           ...(opts?.skipCache ? { skipCache: true } : {}),
-          ...(opts?.thumbnail ? { thumbnail: true } : {}),
+          ...(thumbnail ? { thumbnail: true } : {}),
         },
       ]);
     };
     const withDownload = (result: MobileRemoteMediaFetchResult): MobileRemoteMediaFetchResult => {
-      if (stream || opts?.thumbnail || !result.ossKey || !validFileVersion(result.version)) return result;
+      if (stream || opts?.thumbnail || peerPreview || !result.ossKey || !validFileVersion(result.version)) return result;
       return { ...result, cacheDownload: async (downloadUrl) => {
         const active = () => fileIsCurrent() && !opts?.signal?.aborted;
         if (!active()) throw new Error('FILE_PEER_CANCELLED');
@@ -1313,7 +1320,7 @@ export function createMobileMakerTransport({
       "result",
       () =>
         readDeviceFile({
-          cacheFirst: stream || opts?.revalidate || opts?.skipCache || opts?.thumbnail || isSharedTaskPeer(deviceId) ? undefined : {
+          cacheFirst: stream || opts?.revalidate || opts?.skipCache || opts?.thumbnail || peerPreview || isSharedTaskPeer(deviceId) ? undefined : {
             read: async () => (await getFileCache())?.readLatest(deviceId, url, () => fileIsCurrent() && !opts?.signal?.aborted) ?? null,
             retain: async (result) => { await opts?.retainBackground?.(withDownload(result), fileIsCurrent); },
           },
@@ -1323,8 +1330,11 @@ export function createMobileMakerTransport({
             return openPeerMediaStream(deviceId, url, metadata, fileIsCurrent, opts?.signal);
           } : undefined,
           inline: () => fetch(true),
-          revalidate: () => fetch(true, true),
-          inlineCache: opts?.thumbnail ? undefined : {
+          revalidate: () => fetch(true, true, false),
+          isFallbackPreview: opts?.thumbnail && !fallback ? (result) =>
+            !result.ossKey && result.version === undefined && result.mimeType === 'image/webp' &&
+            typeof result.inlineBase64 === 'string' : undefined,
+          inlineCache: opts?.thumbnail || peerPreview ? undefined : {
             read: async (metadata) => {
               const cache = await getFileCache();
               if (opts?.skipCache) {
@@ -1354,13 +1364,20 @@ export function createMobileMakerTransport({
           },
           signal: opts?.signal,
           prepare: () =>
-            stage("prepare", () => fetch(!opts?.thumbnail, !opts?.thumbnail), describeResult),
+            stage("prepare", () => fetch(!opts?.thumbnail || (!stream && !isSharedTaskPeer(deviceId)), !opts?.thumbnail), describeResult),
           peer: (metadata) =>
             !isSharedTaskPeer(deviceId) && metadata.size <= FILE_PEER_MAX_BYTES
               ? stage(
                   "direct",
-                  () => tryMobilePeerFile(deviceId, url, opts?.signal, trace || undefined,
-                    opts?.skipCache ? { ...metadata, skipCache: true } : metadata, opts?.onProgress),
+                  () => tryMobilePeerFile(
+                    deviceId,
+                    url,
+                    opts?.signal,
+                    trace || undefined,
+                    opts?.skipCache ? { ...metadata, skipCache: true } : metadata,
+                    opts?.onProgress,
+                    peerPreview,
+                  ),
                   (result) => ({ hit: result !== null }),
                 )
               : Promise.resolve(null),
