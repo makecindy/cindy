@@ -513,49 +513,64 @@ describe('feishu outbound lane routing', () => {
   });
 
   // Regression: message.get returns envelope + children; items[0] loses all content.
-  // Unit tier, through the production reply/history entry; nested/foreign/deleted
-  // children distinguish membership and resource-owner semantics, not source text.
-  it('expands only descendants of the requested merged forward and preserves image ownership', async () => {
+  // Feishu messageResource.get rejects cross-chat child message_ids with 400/230002
+  // ("Bot/User can NOT be out of the chat"), so all descendant attachments — including
+  // nested merge_forward, image, file, media, and post img nodes — must use the outer
+  // merge_forward message_id in the current chat as resource owner.
+  it('expands only descendants of the requested merged forward and binds attachments to outer envelope', async () => {
     larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [
       { message_id: 'om_foreign', chat_id: 'oc_other', msg_type: 'text', body: { content: '{"text":"private"}' } },
       { message_id: 'om_bundle', chat_id: 'oc_group1', msg_type: 'merge_forward', body: { content: 'Merged and Forwarded Message' } },
-      { message_id: 'om_text', upper_message_id: 'om_bundle', msg_type: 'text', body: { content: '{"text":"first"}' }, sender: { sender_type: 'user', sender_name: 'Alice' } },
-      { message_id: 'om_nested', upper_message_id: 'om_bundle', msg_type: 'merge_forward' },
-      { message_id: 'om_image', upper_message_id: 'om_nested', msg_type: 'image', body: { content: '{"image_key":"img_child"}' } },
+      { message_id: 'om_text', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'text', body: { content: '{"text":"first"}' }, sender: { sender_type: 'user', sender_name: 'Alice' } },
+      { message_id: 'om_nested', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'merge_forward' },
+      { message_id: 'om_image', upper_message_id: 'om_nested', chat_id: 'oc_third', msg_type: 'image', body: { content: '{"image_key":"img_child"}' } },
+      { message_id: 'om_post', upper_message_id: 'om_nested', chat_id: 'oc_third', msg_type: 'post', body: { content: JSON.stringify({ title: '', content: [[{ tag: 'img', image_key: 'img_post' }]] }) } },
+      { message_id: 'om_file', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'file', body: { content: JSON.stringify({ file_key: 'file_k', file_name: 'spec.pdf' }) } },
+      { message_id: 'om_media', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'media', body: { content: JSON.stringify({ file_key: 'vid_k', file_name: 'clip.mp4' }) } },
       { message_id: 'om_deleted', upper_message_id: 'om_bundle', deleted: true, msg_type: 'text', body: { content: '{"text":"deleted"}' } },
       { message_id: 'om_unrelated', upper_message_id: 'om_elsewhere', msg_type: 'text', body: { content: '{"text":"unrelated"}' } },
       { message_id: 'om_cross_chat', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'text', body: { content: '{"text":"cross-chat"}' } },
     ] } });
     const result = await outbound.resolveReplyMessage('om_bundle', 'oc_group1');
-    expect(result?.replyContext.text).toBe('[合并转发消息]\n[Alice] first\n[user] [合并转发消息]\n[user] [图片]\n[user] cross-chat');
-    expect(result?.attachments).toEqual([{ kind: 'image', imageKey: 'img_child', messageId: 'om_image' }]);
+    expect(result?.replyContext.text).toBe(
+      '[合并转发消息]\n[Alice] first\n[user] [合并转发消息]\n[user] [图片]\n[user] [图片]\n[user] [文件: spec.pdf]\n[user] [文件: clip.mp4]\n[user] cross-chat',
+    );
+    expect(result?.attachments).toEqual([
+      { kind: 'image', imageKey: 'img_child', messageId: 'om_bundle' },
+      { kind: 'image', imageKey: 'img_post', messageId: 'om_bundle' },
+      { kind: 'file', fileKey: 'file_k', fileName: 'spec.pdf', messageId: 'om_bundle' },
+      { kind: 'file', fileKey: 'vid_k', fileName: 'clip.mp4', video: true, messageId: 'om_bundle' },
+    ]);
   });
 
-  it('expands nested envelopes whose descendants require another read', async () => {
+  it('expands nested envelopes whose descendants require another read and keeps outer messageId', async () => {
     larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [
       { message_id: 'om_bundle', chat_id: 'oc_group1', msg_type: 'merge_forward' },
-      { message_id: 'om_nested', upper_message_id: 'om_bundle', msg_type: 'merge_forward' },
+      { message_id: 'om_nested', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'merge_forward' },
     ] } });
     larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [
-      { message_id: 'om_nested', msg_type: 'merge_forward' },
-      { message_id: 'om_child', upper_message_id: 'om_nested', msg_type: 'text', body: { content: '{"text":"nested content"}' } },
+      { message_id: 'om_nested', chat_id: 'oc_other', msg_type: 'merge_forward' },
+      { message_id: 'om_child', upper_message_id: 'om_nested', chat_id: 'oc_other', msg_type: 'text', body: { content: '{"text":"nested content"}' } },
+      { message_id: 'om_child_img', upper_message_id: 'om_nested', chat_id: 'oc_other', msg_type: 'image', body: { content: '{"image_key":"img_nested"}' } },
     ] } });
-    expect((await outbound.resolveReplyMessage('om_bundle', 'oc_group1'))?.replyContext.text).toContain('nested content');
+    const resolved = await outbound.resolveReplyMessage('om_bundle', 'oc_group1');
+    expect(resolved?.replyContext.text).toContain('nested content');
+    expect(resolved?.attachments).toEqual([{ kind: 'image', imageKey: 'img_nested', messageId: 'om_bundle' }]);
   });
 
-  it('includes merged-forward text and child resource ownership in group history', async () => {
+  it('includes merged-forward text and binds cross-chat child resources to outer envelope in group history', async () => {
     larkMocks.list.mockResolvedValueOnce({ code: 0, data: { items: [
       { message_id: 'om_history', chat_id: 'oc_group1', thread_id: '', msg_type: 'merge_forward', body: { content: 'Merged and Forwarded Message' } },
     ] } });
     larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [
       { message_id: 'om_history', chat_id: 'oc_group1', msg_type: 'merge_forward' },
-      { message_id: 'om_child', upper_message_id: 'om_history', msg_type: 'image', body: { content: '{"image_key":"img_history"}' } },
+      { message_id: 'om_child', upper_message_id: 'om_history', chat_id: 'oc_other', msg_type: 'image', body: { content: '{"image_key":"img_history"}' } },
     ] } });
     const page = await outbound.fetchChatHistoryPage({ chatId: 'oc_group1' });
     expect(page.messages).toHaveLength(1);
     expect(page.messages[0]).toMatchObject({
       messageId: 'om_history', text: '[合并转发消息]\n[user] [图片]',
-      attachments: [{ kind: 'image', imageKey: 'img_history', messageId: 'om_child' }],
+      attachments: [{ kind: 'image', imageKey: 'img_history', messageId: 'om_history' }],
     });
   });
 

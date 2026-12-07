@@ -1904,9 +1904,43 @@ function replaceFetchedMentions(
   return out;
 }
 
+type FeishuMessageItem = {
+  message_id?: string;
+  upper_message_id?: string;
+  chat_id?: string;
+  thread_id?: string;
+  deleted?: boolean;
+  msg_type?: string;
+  create_time?: string;
+  body?: { content?: string };
+  sender?: { sender_name?: string; sender_type?: string };
+  mentions?: Array<{ key: string; name?: unknown }>;
+};
+
+async function fetchNestedMergeForwardChildren(
+  items: FeishuMessageItem[],
+  parentId: string,
+  readBudget: { remaining: number },
+  fetchItems: (id: string) => Promise<FeishuMessageItem[]>,
+): Promise<FeishuMessageItem[]> {
+  if (readBudget.remaining <= 0) return [];
+  try {
+    readBudget.remaining--;
+    const extra = await fetchItems(parentId);
+    for (const child of extra) {
+      if (!items.some((known) => known.message_id === child.message_id)) items.push(child);
+    }
+    return items.filter((child) => child.upper_message_id === parentId);
+  } catch {
+    // Preserve a visible unreadable marker and all readable siblings.
+    return [];
+  }
+}
+
 /**
  * Fetch a quote (including merge-forward descendants) from the originating chat.
- * Keep resource ownership for the host to download after screening the text.
+ * Keep resource ownership on the outer envelope in the current chat so cross-chat
+ * merge_forward attachments pass Feishu's chat-membership check.
  */
 export async function resolveReplyMessage(
   messageId: string,
@@ -1936,15 +1970,16 @@ async function resolveReplyWithClient(
       log.warn(`[feishu/outbound] reply context fetch rejected: ${rejected}`);
       return null;
     }
-    const items = res.data?.items ?? [];
+    const items: FeishuMessageItem[] = [...(res.data?.items ?? [])];
     const root = items.find((item) => item.message_id === messageId);
-    if (!root || root.deleted || root.chat_id !== expectedChatId) return null;
-    const authorOf = (item: typeof root): string =>
+    if (!root || !root.message_id || root.deleted || root.chat_id !== expectedChatId) return null;
+    const rootMessageId = root.message_id;
+    const authorOf = (item: FeishuMessageItem): string =>
       (item.sender?.sender_name || (item.sender?.sender_type === 'app' ? 'bot' : 'user'))
         .replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 64);
     const attachments: AttachmentRef[] = [];
     const visited = new Set<string>();
-    const render = async (item: typeof root): Promise<string> => {
+    const render = async (item: FeishuMessageItem): Promise<string> => {
       if (!item.message_id || item.deleted || visited.has(item.message_id)) return '';
       // The envelope is checked against the triggering chat above. Forwarded
       // children belong through upper_message_id, even when their original chat differs.
@@ -1953,23 +1988,14 @@ async function resolveReplyWithClient(
         let children = items.filter((child) => child.upper_message_id === item.message_id);
         // Some responses include only the immediate level. Fetch deeper envelopes
         // with the same client; never follow arbitrary message IDs from body text.
-        if (!children.length && item !== root && readBudget.remaining > 0) {
-          try {
-            readBudget.remaining--;
+        if (!children.length && item !== root) {
+          children = await fetchNestedMergeForwardChildren(items, item.message_id, readBudget, async (id) => {
             const nested = await c.im.v1.message.get({
               params: { user_id_type: 'open_id', with_sender_name: true },
-              path: { message_id: item.message_id },
+              path: { message_id: id },
             });
-            if (!feishuBusinessRejectReason(nested)) {
-              const extra = nested.data?.items ?? [];
-              for (const child of extra) {
-                if (!items.some((known) => known.message_id === child.message_id)) items.push(child);
-              }
-              children = items.filter((child) => child.upper_message_id === item.message_id);
-            }
-          } catch {
-            // Preserve a visible unreadable marker and all readable siblings.
-          }
+            return feishuBusinessRejectReason(nested) ? [] : (nested.data?.items ?? []);
+          });
         }
         const lines: string[] = [];
         for (const child of children) {
@@ -1980,14 +2006,16 @@ async function resolveReplyWithClient(
           : readBudget.remaining <= 0 ? '[合并转发消息：读取预算已用完]' : '[合并转发消息：未能读取子消息]';
       }
       const parsed = parseIncoming(item.msg_type ?? '', item.body?.content ?? '');
-      attachments.push(...parsed.attachments.map((ref) => ({ ...ref, messageId: item.message_id })));
+      // Feishu authorizes messageResource.get against the top-level merge_forward
+      // message in the current chat; using a cross-chat child message_id fails with 400/230002.
+      attachments.push(...parsed.attachments.map((ref) => ({ ...ref, messageId: rootMessageId })));
       return replaceFetchedMentions(renderReplyMessageText(parsed), item.mentions);
     };
     const text = await render(root);
     if (!text) return null;
     return {
       replyContext: {
-        messageId: root.message_id,
+        messageId: rootMessageId,
         ...(root.create_time ? { sentAt: Number(root.create_time) } : {}),
         author: authorOf(root),
         text,
@@ -2168,6 +2196,25 @@ function toFeishuApiError(err: unknown): FeishuApiError {
   return new FeishuApiError({ msg: err instanceof Error ? err.message : String(err) });
 }
 
+const BINARY_CALL_API_ERROR =
+  'Binary or corrupted media response is not supported by call_api; use cindy_group_history.get_images or dedicated media tools instead.';
+
+/** Replacement char (U+FFFD) or binary C0 control bytes (excluding \t, \n, \v, \f, \r). */
+// eslint-disable-next-line no-control-regex
+const BINARY_MEDIA_TEXT_RE = /[\uFFFD\x00-\x08\x0E-\x1F]/;
+
+/** Reject binary or UTF-8-corrupted media responses while keeping JSON objects, arrays, scalars, plain text, and empty bodies intact. */
+function rejectBinaryApiResponse(res: unknown): Record<string, unknown> {
+  if (res === null || res === undefined || res === '') return {};
+  if (Buffer.isBuffer(res) || ArrayBuffer.isView(res) || res instanceof ArrayBuffer) {
+    throw new FeishuApiError({ httpStatus: 200, msg: BINARY_CALL_API_ERROR });
+  }
+  if (typeof res === 'string' && BINARY_MEDIA_TEXT_RE.test(res)) {
+    throw new FeishuApiError({ httpStatus: 200, msg: BINARY_CALL_API_ERROR });
+  }
+  return res as Record<string, unknown>;
+}
+
 /** 2xx 带非零业务码 → 抛 FeishuApiError; 否则原样返回响应体。 */
 function unwrapApiResponse<T extends { code?: number; msg?: string }>(res: T): T {
   if (typeof res?.code === 'number' && res.code !== 0) {
@@ -2182,7 +2229,7 @@ export type FeishuApiMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 /**
  * 以本连接 bot 的 tenant_access_token 调任意飞书 Open API。`path` 形如
  * `/open-apis/im/v1/chats/{chat_id}`(SDK 自动拼 Feishu / Lark 域名并带 token)。
- * 返回响应体(含 `code` / `msg` / `data`); HTTP 错误或业务码非零一律抛 FeishuApiError。
+ * 返回响应体(含 `code` / `msg` / `data`); HTTP 错误、业务码非零或二进制/损坏媒体响应一律抛 FeishuApiError。
  */
 export async function callApi(args: {
   method: FeishuApiMethod;
@@ -2193,13 +2240,14 @@ export async function callApi(args: {
   const c = ensureClient();
   const url = args.path.startsWith('/') ? args.path.slice(1) : args.path;
   try {
-    const res = await c.request<Record<string, unknown>>({
+    const res = await c.request<unknown>({
       method: args.method,
       url,
       ...(args.params ? { params: args.params } : {}),
       ...(args.data !== undefined ? { data: args.data } : {}),
     });
-    return unwrapApiResponse((res ?? {}) as { code?: number; msg?: string }) as Record<string, unknown>;
+    const checked = rejectBinaryApiResponse(res);
+    return unwrapApiResponse(checked as { code?: number; msg?: string }) as Record<string, unknown>;
   } catch (err) {
     throw toFeishuApiError(err);
   }
@@ -2250,7 +2298,93 @@ export async function listChatMembers(
 export async function getMessage(messageId: string): Promise<Record<string, unknown> | null> {
   const res = await callApi({ method: 'GET', path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}` });
   const items = (res.data as { items?: Array<Record<string, unknown>> } | undefined)?.items;
-  return items?.[0] ?? null;
+  return items?.find((item) => item.message_id === messageId) ?? items?.[0] ?? null;
+}
+
+/**
+ * Resolve attachment references for an on-demand history image lookup within a verified
+ * chat/topic. Expands merge_forward envelopes (including multi-level nested envelopes)
+ * in one pass and binds all descendant refs to the outer messageId.
+ */
+export async function resolveHistoryMessageAttachments(
+  messageId: string,
+  expectedChatId: string,
+  expectedThreadId: string,
+  opts?: {
+    filter?: (ref: AttachmentRef) => boolean;
+    maxCount?: number;
+  },
+): Promise<AttachmentRef[]> {
+  const match = opts?.filter ?? (() => true);
+  const maxCount = opts?.maxCount ?? Infinity;
+  if (maxCount <= 0) return [];
+  const epoch = S().accountEpoch;
+  const res = await callApi({ method: 'GET', path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}` });
+  if (S().accountEpoch !== epoch) return [];
+  const rawItems = (res.data as { items?: Array<Record<string, unknown>> } | undefined)?.items ?? [];
+  const items: FeishuMessageItem[] = [...(rawItems as FeishuMessageItem[])];
+  const root =
+    items.find((item) => item.message_id === messageId) ??
+    (items[0] && items[0].message_id === undefined ? items[0] : undefined);
+  if (
+    !root ||
+    root.deleted === true ||
+    root.chat_id !== expectedChatId ||
+    (root.thread_id ?? '') !== expectedThreadId
+  ) {
+    return [];
+  }
+  const rootMessageId = typeof root.message_id === 'string' && root.message_id ? root.message_id : messageId;
+  if (root.msg_type !== 'merge_forward') {
+    const content = root.body?.content;
+    if (typeof root.msg_type !== 'string' || typeof content !== 'string') return [];
+    const matched: AttachmentRef[] = [];
+    for (const ref of parseIncoming(root.msg_type, content).attachments) {
+      if (matched.length >= maxCount) break;
+      if (!match(ref)) continue;
+      matched.push({ ...ref, messageId: rootMessageId });
+    }
+    return matched;
+  }
+  const readBudget = { remaining: 20 };
+  const attachments: AttachmentRef[] = [];
+  const visited = new Set<string>();
+  const collect = async (item: FeishuMessageItem): Promise<void> => {
+    const itemId = item.message_id ?? (item === root ? rootMessageId : undefined);
+    if (attachments.length >= maxCount || !itemId || item.deleted || visited.has(itemId) || S().accountEpoch !== epoch) return;
+    visited.add(itemId);
+    if (item.msg_type === 'merge_forward') {
+      let children = items.filter((child) => child.upper_message_id === itemId);
+      if (!children.length && item !== root && attachments.length < maxCount && S().accountEpoch === epoch) {
+        children = await fetchNestedMergeForwardChildren(items, itemId, readBudget, async (id) => {
+          if (attachments.length >= maxCount || S().accountEpoch !== epoch) return [];
+          const nested = await callApi({
+            method: 'GET',
+            path: `/open-apis/im/v1/messages/${encodeURIComponent(id)}`,
+          });
+          return S().accountEpoch === epoch
+            ? (((nested.data as { items?: Array<Record<string, unknown>> } | undefined)?.items ??
+                []) as FeishuMessageItem[])
+            : [];
+        });
+      }
+      for (const child of children) {
+        if (attachments.length >= maxCount) break;
+        await collect(child);
+      }
+      return;
+    }
+    const content = item.body?.content;
+    if (typeof item.msg_type !== 'string' || typeof content !== 'string') return;
+    const parsed = parseIncoming(item.msg_type, content);
+    for (const ref of parsed.attachments) {
+      if (attachments.length >= maxCount) break;
+      if (!match(ref)) continue;
+      attachments.push({ ...ref, messageId: rootMessageId });
+    }
+  };
+  await collect(root);
+  return S().accountEpoch === epoch ? attachments : [];
 }
 
 /** 群内置顶 / 取消置顶一条消息(bot 需在群里且有「置顶消息」权限)。 */
