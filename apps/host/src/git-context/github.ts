@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { beginGithubConnect } from '../../../desktop/src/main/scheduler-host/webhook/githubConnect.js';
 import { checkGhBinary, createGithubSetup, type GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
-import { configureManagedGhRoot, exposeManagedGhOnPath } from '../../../desktop/src/main/git-context/ghBinary.js';
+import { configureManagedGhRoot, exposeInstalledManagedGh, exposeManagedGhOnPath } from '../../../desktop/src/main/git-context/ghBinary.js';
 import { getSharedGhCliTokenSource } from '../../../desktop/src/main/git-context/ghCliTokenSource.js';
 import { ghArtifact, GH_VERSION } from '../../../desktop/src/main/git-context/ghArtifact.js';
 import { createGithubStar } from '../../../desktop/src/main/git-context/githubStar.js';
@@ -89,7 +89,10 @@ export function createHostGithubService(deps: GithubHostDeps) {
     userDataDir: deps.profileDir,
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
   }).catch(error => { opening = undefined; throw error; }));
-  if (!deps.setup) configureManagedGhRoot(root);
+  if (!deps.setup) {
+    configureManagedGhRoot(root);
+    void exposeInstalledManagedGh().catch(() => undefined);
+  }
   let appAccessGeneration = 0;
   let setupOwner: Stamp | undefined;
   let pending: { close(): void } | undefined;
@@ -314,7 +317,7 @@ export function createHostGithubService(deps: GithubHostDeps) {
       const generation = appAccessGeneration;
       return githubInstallationAccess(op.readApp, op.fetchGithub, () => {
         try { op.check(); return generation === appAccessGeneration; } catch { return false; }
-      }, { maxPages: 2, maxInstallations: 100 });
+      }, { maxPages: 2, maxInstallations: 100, repositoryCountSignal: AbortSignal.timeout(16_000) });
     },
     async connection(ctx: Context) {
       const op = admit(ctx);

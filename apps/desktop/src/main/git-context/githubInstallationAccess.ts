@@ -13,16 +13,17 @@ export async function githubInstallationAccess(
   readToken: () => Promise<string | null>,
   fetch: typeof globalThis.fetch,
   isCurrent: () => boolean,
-  limits?: { maxPages: number; maxInstallations: number },
+  limits?: { maxPages: number; maxInstallations: number; repositoryCountSignal?: AbortSignal },
 ): Promise<GithubAppAccess> {
   try {
     const token = await readToken();
     if (!token) return { status: 'missing' };
-    const get = async (path: string) => {
+    const get = async (path: string, budget?: AbortSignal) => {
       if (!isCurrent()) throw new Error('Account changed');
+      const requestTimeout = AbortSignal.timeout(15_000);
       const response = await fetch('https://api.github.com' + path, {
         headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' },
-        signal: AbortSignal.timeout(15_000), redirect: 'error',
+        signal: budget ? AbortSignal.any([budget, requestTimeout]) : requestTimeout, redirect: 'error',
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -52,11 +53,13 @@ export async function githubInstallationAccess(
       if (data.installations.length < 100
         || (limits && Number.isSafeInteger(total) && installations.size === total)) break;
     }
+    const countBudget = limits?.repositoryCountSignal;
     for (const item of installations.values()) {
       if (!isCurrent()) return { status: 'unavailable' };
+      if (countBudget?.aborted) break;
       if (item.suspended) continue;
       // total_count is sufficient; never download or forward a repository inventory.
-      const count = await get('/user/installations/' + item.id + '/repositories?per_page=1')
+      const count = await get('/user/installations/' + item.id + '/repositories?per_page=1', countBudget)
         .then(data => data.total_count).catch(() => null);
       if (Number.isSafeInteger(count) && count >= 0) item.visibleRepositories = count;
     }

@@ -5,11 +5,15 @@ import { createServer, type RequestListener } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
+import { ghArtifact } from '../../../desktop/src/main/git-context/ghArtifact.js';
+import { githubInstallationAccess } from '../../../desktop/src/main/git-context/githubInstallationAccess.js';
 import { createOutboundTransport } from '../../../desktop/src/main/maker-host/outbound-fetch.js';
+import { toolInstallRecordPath } from '../../../desktop/src/main/managed-tools/installed.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createHostWriteAdmission } from '../agent/profile-hold.js';
 import { captureGithubReplyScope, gitGithubIpcBindings } from '../ipc-bindings/git-github.js';
@@ -44,11 +48,13 @@ async function fixture(t: TestContext, options: {
   upstream?: RequestListener;
   onServerToken?: () => void;
   beforeReply?: () => Promise<void>;
+  prepareProfile?: (profile: string) => Promise<void>;
   github?: Partial<GithubHostDeps>;
 } = {}) {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-github-'));
   configureUserDataDir(profile);
   t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  await options.prepareProfile?.(profile);
   let upstream = options.upstream ? await serve(t, createServer(options.upstream)) : null;
   let owner = ownerA;
   let hold = false;
@@ -112,6 +118,32 @@ async function fixture(t: TestContext, options: {
 }
 
 const channel = (suffix: string) => 'git-context:github-' + suffix;
+
+test('Host startup restores the installed gh directory after existing PATH entries', deadline, async t => {
+  const artifact = ghArtifact(process.platform, process.arch);
+  assert.ok(artifact);
+  const pathKey = Object.keys(process.env).find(name => name.toUpperCase() === 'PATH') ?? 'PATH';
+  const originalPath = process.env[pathKey];
+  t.after(() => {
+    if (originalPath === undefined) delete process.env[pathKey];
+    else process.env[pathKey] = originalPath;
+  });
+  let binaryDir = '';
+  await fixture(t, {
+    async prepareProfile(profile) {
+      const record = toolInstallRecordPath(path.join(profile, 'managed-tools'), artifact);
+      const generation = '00000000-0000-0000-0000-000000000001';
+      const binary = path.join(path.dirname(record), generation, ...artifact.executable.split('/'));
+      binaryDir = path.dirname(binary);
+      await fs.mkdir(binaryDir, { recursive: true });
+      await fs.writeFile(binary, 'fixture');
+      await fs.writeFile(record, JSON.stringify({ sha256: artifact.sha256, generation }));
+    },
+  });
+  const expected = [originalPath, binaryDir].filter(Boolean).join(path.delimiter);
+  while (process.env[pathKey] === originalPath) await delay(10, undefined, { signal: t.signal });
+  assert.equal(process.env[pathKey], expected);
+});
 
 test('star rechecks hold generation in the transport after reading its token', deadline, async t => {
   const enteredProxy = Promise.withResolvers<void>();
@@ -517,6 +549,25 @@ test('installation count accepts 99 and 100 and refuses 101 at the first page', 
     assert.equal(result.installations?.length, count <= 100 ? count : undefined);
   }
   assert.equal(requests, 3);
+});
+
+test('repository count budget preserves the installation list and completed counts', deadline, async () => {
+  const budget = new AbortController();
+  const requested: string[] = [];
+  const result = await githubInstallationAccess(async () => 'fixture-token', async (input, init) => {
+    const route = new URL(String(input)).pathname;
+    requested.push(route);
+    if (route === '/user/installations') {
+      return Response.json({ total_count: 3, installations: [0, 1, 2].map(index => ({ ...fixtureInstall(index), suspended_at: null })) });
+    }
+    if (route === '/user/installations/1/repositories') return Response.json({ total_count: 7 });
+    budget.abort();
+    init?.signal?.throwIfAborted();
+    return Response.json({ total_count: 9 });
+  }, () => true, { maxPages: 2, maxInstallations: 100, repositoryCountSignal: budget.signal });
+  assert.deepEqual(requested, ['/user/installations', '/user/installations/1/repositories', '/user/installations/2/repositories']);
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(result.installations.map(item => item.visibleRepositories), [7, null, null]);
 });
 
 test('unreadable App credential keeps its temporary error and still permits a fallback PAT', deadline, async t => {
