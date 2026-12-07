@@ -755,3 +755,48 @@ it.each(['close', 'owner', 'relationship', 'access'])('drops late responses afte
   if (kind !== 'close') expect(h.sources).toEqual([]);
   h.reader.setOpen(false);
 });
+
+it('preserves window.models from provider-share insights and recognizes Antigravity Gemini windows by model ID', () => {
+  const now = Date.UTC(2026, 9, 11, 12, 0, 0);
+  const day = 86_400_000;
+  const agyShare: ProviderShareReceived = {
+    ...share,
+    shareId: 'agy-models',
+    providerId: 'acp-plugin:antigravity:agy',
+    providerLabel: 'Google Gemini',
+  };
+  const insights: ProviderShareInsights = {
+    version: 1,
+    capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' },
+    usage: null,
+    quota: {
+      group: true,
+      partial: false,
+      accounts: [
+        {
+          state: 'ready',
+          updatedAt: now - 30_000,
+          balance: null,
+          windows: [
+            { kind: 'week', label: 'Weekly', remainingPercent: 95, resetsAt: now + 3 * day, windowMinutes: 10_080, models: ['claude-sonnet-4-6'] },
+          ],
+        },
+        {
+          state: 'ready',
+          updatedAt: now - 30_000,
+          balance: null,
+          windows: [
+            { kind: 'week', label: 'Weekly', remainingPercent: 60, resetsAt: now + 5 * day, windowMinutes: 10_080, models: ['gemini-3.1-pro'] },
+            { kind: 'week', label: 'Weekly', remainingPercent: 0, resetsAt: now + 2 * day, windowMinutes: 10_080, models: ['claude-sonnet-4-6'] },
+          ],
+        },
+      ],
+    },
+  };
+  const source = sharedSubscription(agyShare, insights, now);
+  expect(source?.windows).toEqual([
+    expect.objectContaining({ kind: 'week', usedPercent: 40, models: ['gemini-3.1-pro'] }),
+    expect.objectContaining({ kind: 'week', usedPercent: 100, models: ['claude-sonnet-4-6'] }),
+  ]);
+});
