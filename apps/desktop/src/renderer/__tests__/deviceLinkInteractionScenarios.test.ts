@@ -939,6 +939,7 @@ describe('device-link 远程交互往返 — permission', () => {
     await flush();
     expect(host.resolved.map((item) => item.requestId)).toEqual(['reconnect-guard-a']);
     expect(makerChatStore.getSnapshot(s).pendingPermission?.requestId).toBe('reconnect-guard-b');
+    expect(makerChatStore.getSnapshot(s).pendingPermission?.submitting).toBeFalsy();
 
     // After the window, B's real response is delivered.
     await vi.advanceTimersByTimeAsync(PERMISSION_GUARD_ADVANCE_MS);
