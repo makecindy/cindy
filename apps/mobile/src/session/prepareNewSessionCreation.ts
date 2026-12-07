@@ -165,7 +165,14 @@ export async function reserveNewSessionCreation(
       found = null;
     }
     if (!isCurrentOwner() || !ensureDeviceAlive()) return;
-    if (found) {
+    const deletedOriginalReplaced = Boolean(
+      found
+      && found.id === recovering.item.sessionId
+      && found.status === "deleted"
+      && recovering.creation?.cancelled
+      && sessionId !== recovering.item.sessionId,
+    );
+    if (found && !deletedOriginalReplaced) {
       if (found.id !== recovering.item.sessionId || found.status !== "active") {
         // Keep the input editable when the original ID names a non-active task.
         throw new Error(t("session.screen.firstMessageNotSent"));

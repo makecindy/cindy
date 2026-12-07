@@ -377,6 +377,8 @@
     "createFailedNotice": "A criação da sessão falhou: {{message}}",
     "backToEdit": "Voltar à edição",
     "retry": "Tentar novamente",
+    "changeModel": "Mudar de modelo",
+    "useProjectFolder": "Usar pasta do projeto",
     "firstMessageNotSent": "A primeira mensagem não foi enviada; o respetivo conteúdo foi reposto na caixa de texto.",
     "attachmentsNotCarriedBack": "Não foi possível recuperar {{count}} anexo(s) — adicione-os novamente.",
     "pendingAttachmentsNotCarriedBack": "Não foi possível recuperar os anexos que ainda estavam a ser selecionados ou carregados. Adicione-os novamente.",

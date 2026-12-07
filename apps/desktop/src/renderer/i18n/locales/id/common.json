@@ -23902,9 +23902,42 @@
         "emailSubject": "Permintaan pengembalian dana Cindy - {{orderId}}",
         "sendAction": "Kirim permintaan pengembalian dana",
         "gmailFallbackDescription": "Permintaan pengembalian dana memuat detail pesanan. Membuka Gmail akan membagikan informasi ini ke Google. Lanjutkan?",
-        "emailBody": "Halo, mohon bantuan untuk memproses pengembalian dana pesanan berikut.\n\nID pesanan: {{orderId}}\nID transaksi penyedia: {{providerTransactionId}}\nAplikasi: {{application}}\nMetode pembayaran: {{paymentMethod}}\nJumlah dibayar: {{amount}}\n\nKendala yang dialami:\n(Jelaskan singkat masalah yang terjadi)\n\nTerima kasih.",
+        "emailBody": "Halo, mohon bantuan untuk memproses pengembalian dana pesanan berikut.\n\nID pesanan: {{orderId}}\nID transaksi penyedia: {{providerTransactionId}}\nAplikasi: {{application}}\nMetode pembayaran: {{paymentMethod}}\nJumlah dibayar: {{amount}}\n\nKendala yang dialami:\n{{reason}}\n\nTerima kasih.",
         "fields": {
           "amount": "Jumlah dibayar"
+        }
+      },
+      "refundRequest": {
+        "title": "Ajukan pengembalian dana",
+        "progressTitle": "Status pengembalian dana",
+        "viewAction": "Lihat status",
+        "description": "Jelaskan singkat alasan pengajuan pengembalian dana. Setelah disetujui, dana dikembalikan ke metode pembayaran awal dan hasilnya dikirim lewat email.",
+        "reasonLabel": "Alasan",
+        "reasonPlaceholder": "Misalnya: salah beli, terpotong dua kali, atau tidak sesuai harapan",
+        "submit": "Kirim pengajuan",
+        "submitted": "Pengajuan pengembalian dana terkirim",
+        "submitFailed": "Gagal mengirim. Coba lagi nanti.",
+        "notAvailable": "Pesanan ini tidak dapat diajukan pengembalian dana saat ini",
+        "cancelAction": "Batalkan pengajuan",
+        "canceled": "Pengajuan pengembalian dana dibatalkan",
+        "cancelFailed": "Gagal membatalkan. Coba lagi nanti.",
+        "status": {
+          "SUBMITTED": "Sedang ditinjau",
+          "WAITING_INVOICE_VOID": "Menunggu pembatalan faktur",
+          "REFUNDING": "Dana sedang dikembalikan",
+          "REFUNDED": "Dana dikembalikan",
+          "REJECTED": "Pengajuan ditolak",
+          "ESCALATED": "Ditinjau manual",
+          "CANCELED": "Dibatalkan"
+        },
+        "statusHint": {
+          "SUBMITTED": "Pengajuanmu sudah diterima dan sedang ditinjau. Hasilnya akan dikirim lewat email.",
+          "WAITING_INVOICE_VOID": "Faktur sudah diterbitkan untuk pesanan ini. Faktur harus dibatalkan dulu, lalu pengembalian dana diproses otomatis.",
+          "REFUNDING": "Pengembalian dana sudah dikirim dan sedang diproses oleh penyedia pembayaran.",
+          "REFUNDED": "Dana sudah dikembalikan ke metode pembayaran awalmu.",
+          "REJECTED": "Pengajuan ini belum dapat disetujui. Jika ada pertanyaan, ajukan kembali dengan detail tambahan.",
+          "ESCALATED": "Tim kami perlu meninjau lebih lanjut. Hasilnya akan dikirim lewat email.",
+          "CANCELED": "Kamu membatalkan pengajuan ini."
         }
       },
       "invoice": {
