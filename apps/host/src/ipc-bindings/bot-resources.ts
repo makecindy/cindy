@@ -173,9 +173,12 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
     }
   }
 
-  async function listSkills(root: string, bot: Awaited<ReturnType<typeof readBot>>) {
+  async function listSkills(root: string, bot: Awaited<ReturnType<typeof readBot>>, requestedSlug?: string) {
     const { homes, pendingOwnerClaim } = await readLegacyBotSkillHomes(root, ports.profileDir, bot.botId);
-    if (pendingOwnerClaim) throwIpcError('PRECONDITION_FAILED', 'Legacy skills are awaiting owner confirmation and migration');
+    const requireKnownOwnership = () => {
+      if (pendingOwnerClaim) throwIpcError('PRECONDITION_FAILED', 'Legacy skills are awaiting owner confirmation and migration');
+    };
+    if (requestedSlug === undefined) requireKnownOwnership();
     const list = await listBotSkills(root, bot.botId, true, true, bot);
     const bySlug = new Map(list.map(item => [item.slug, item]));
     for (const legacy of homes) {
@@ -187,6 +190,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         }
       }
     }
+    if (requestedSlug !== undefined && !bySlug.has(requestedSlug)) requireKnownOwnership();
     return [...bySlug.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -208,7 +212,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       const name = (slug as string).trim();
       const current = await readBotSkill(root, bot.botId, name, bot);
       if (current) return botSkillSettingsDetail(current);
-      const legacy = (await listSkills(root, bot)).find(item => item.slug === name);
+      const legacy = (await listSkills(root, bot, name)).find(item => item.slug === name);
       if (!legacy) return null;
       const { body } = parseBotSkillFile(await readCompatibleBotSkillSource(legacy.filePath, name, false));
       return botSkillSettingsDetail({ ...legacy, body });

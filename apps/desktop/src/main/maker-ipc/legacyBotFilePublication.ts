@@ -2,12 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, copyFileSync, fstatSync, linkSync, lstatSync, openSync, readSync,
   renameSync, unlinkSync, type BigIntStats } from 'node:fs';
 import path from 'node:path';
+import { createLogger } from '../logger.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 type FileDigest = { size: number; sha256: string };
 type PublishIntent = FileDigest & { target: string; stage: string };
 
 const unsupportedLink = new Set(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EXDEV', 'EISDIR']);
+const log = createLogger('maker-ipc:legacy-file-publication');
 const fileStat = (file: string) => lstatSync(file, { bigint: true, throwIfNoEntry: false });
 const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 
@@ -37,7 +39,7 @@ function fingerprint(file: string) {
     if (!sameVersion(before, fstatSync(fd, { bigint: true })) || !sameVersion(before, fileStat(file))) {
       throw new Error('Legacy migration file changed during verification');
     }
-    return { size, sha256: hash.digest('hex'), stat: before };
+    return { size, sha256: hash.digest('hex') };
   } finally { closeSync(fd); }
 }
 
@@ -71,27 +73,24 @@ function clearIntent(file: string): void {
   unlinkIfPresent(file);
 }
 
-function recover(file: string, intent: PublishIntent, source: string, assertWritable: () => void): void {
+function recover(file: string, intent: PublishIntent, assertWritable: () => void): boolean {
   const entry = fileStat(intent.target);
-  if (entry?.isFile()) {
-    const current = fingerprint(intent.target);
-    if (!matches(current, intent)) {
-      if (!matches(fingerprint(source), intent)) throw new Error('Legacy source changed during an incomplete publication');
-      assertWritable();
-      if (!sameVersion(current.stat, fileStat(intent.target))) throw new Error('Legacy destination changed during recovery');
-      unlinkSync(intent.target);
-    }
-  }
+  const conflict = entry && (!entry.isFile() || !matches(fingerprint(intent.target), intent));
   assertWritable();
   unlinkIfPresent(path.join(path.dirname(intent.target), intent.stage));
-  clearIntent(file);
+  if (conflict) {
+    log.warn('Legacy publication conflict: retained destination, legacy source and recovery journal', {
+      publicationId: path.basename(file, '.json'),
+    });
+  } else clearIntent(file);
+  return entry !== undefined;
 }
 
 export function publishLegacyBotFile(source: string, target: string, assertWritable: () => void, intentRoot?: string): void {
   assertWritable();
   const intentFile = intentRoot && path.join(intentRoot, createHash('sha256').update(target).digest('hex') + '.json');
   const intent = intentFile ? readIntent(intentFile, target) : undefined;
-  if (intent && intentFile) recover(intentFile, intent, source, assertWritable);
+  if (intent && intentFile && recover(intentFile, intent, assertWritable)) return;
   if (fileStat(target) || !fileStat(source)?.isFile()) return;
 
   const stageName = '.cindy.migration-' + randomUUID();
@@ -115,8 +114,6 @@ export function publishLegacyBotFile(source: string, target: string, assertWrita
       renameSync(stage, target);
       return;
     }
-    // A shared target uses an exclusive copy: no overwrite and recoverable after interruption,
-    // but concurrent readers can observe a partial file. The private intent precedes publication.
     const publication = { target, stage: stageName, size, sha256 } satisfies PublishIntent;
     atomicWriteFileSync(intentFile, JSON.stringify(publication), { durable: true });
     assertWritable();

@@ -317,7 +317,7 @@ test('Host preserves a legacy workspace when its destination does not support ha
   }
 });
 
-test('Host resumes an interrupted exclusive workspace copy and preserves a late external file', { timeout: 60_000 }, async t => {
+test('Host preserves an ambiguous interrupted workspace copy and a late external file', { timeout: 60_000 }, async t => {
   const h = await fixture(t);
   await h.addBot(bot);
   const source = teammateWorkspaceDir(h.profile, bot);
@@ -377,11 +377,11 @@ test('Host resumes an interrupted exclusive workspace copy and preserves a late 
     interrupt = false;
     await h.reopen();
     await h.migrate();
-    assert.equal(await fsp.readFile(interrupted, 'utf8'), legacy);
+    assert.deepEqual(await fsp.readFile(interrupted), partial);
     assert.equal(await fsp.readFile(collision, 'utf8'), 'External file arrived at publication');
     assert.equal(await fsp.readFile(path.join(source, 'late.txt'), 'utf8'), 'Legacy external-collision file');
     assert.equal(fs.existsSync(interruptedStage), false);
-    assert.deepEqual(await fsp.readdir(intentRoot), []);
+    assert.deepEqual(await fsp.readdir(intentRoot), [createHash('sha256').update(interrupted).digest('hex') + '.json']);
     assert.ok(fs.existsSync(receipt));
     await h.reopen();
     const before = h.fingerprint();
@@ -394,6 +394,85 @@ test('Host resumes an interrupted exclusive workspace copy and preserves a late 
     linkMock.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+for (const interruption of ['missing', 'complete', 'created by user', 'edited by user'] as const) {
+  test('Host cold retry after interrupted publication: destination ' + interruption, { timeout: 60_000 }, async testContext => {
+    const host = await fixture(testContext);
+    await host.addBot(bot);
+    const source = path.join(teammateWorkspaceDir(host.profile, bot), 'notes.txt');
+    const target = path.join(teammateWorkspaceDir(host.root, bot), 'notes.txt');
+    const legacy = 'legacy contents';
+    const newer = 'independent newer document';
+    const conflict = interruption === 'created by user' || interruption === 'edited by user';
+    const intentRoot = path.join(host.root, '.cindy-legacy-file-publication-v1');
+    await fsp.mkdir(path.dirname(source), { recursive: true });
+    await fsp.writeFile(source, legacy);
+    const { linkSync, copyFileSync } = fs;
+    let interrupted = false;
+    const linkMock = testContext.mock.method(fs, 'linkSync', (from: string, to: string) => {
+      if (to === target) throw Object.assign(new Error('links unsupported'), { code: 'ENOTSUP' });
+      return linkSync(from, to);
+    });
+    const copyMock = testContext.mock.method(fs, 'copyFileSync', (from: string, to: string, mode?: number) => {
+      if (to !== target || interrupted) return copyFileSync(from, to, mode);
+      assert.equal(mode, fs.constants.COPYFILE_EXCL);
+      interrupted = true;
+      if (interruption === 'complete') copyFileSync(from, to, mode);
+      if (interruption === 'edited by user') fs.writeFileSync(to, 'partial', { flag: 'wx' });
+      throw Object.assign(new Error('interrupted copy'), { code: 'EIO' });
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(host.migrate(), (error: unknown) => error instanceof AggregateError && error.errors[0]?.code === 'EIO');
+      const [intent] = await fsp.readdir(intentRoot);
+      assert.ok(intent);
+      const publication = path.join(intentRoot, intent);
+      const evidence = await fsp.readFile(publication, 'utf8');
+      if (interruption === 'created by user') {
+        assert.equal(fs.existsSync(target), false);
+        await fsp.writeFile(target, newer, { flag: 'wx' });
+      }
+      if (interruption === 'edited by user') {
+        assert.equal(await fsp.readFile(target, 'utf8'), 'partial');
+        await fsp.writeFile(target, newer, { flag: 'r+' });
+      }
+      const before = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+      await host.reopen();
+      await host.migrate();
+      assert.equal(await fsp.readFile(target, 'utf8'), conflict ? newer : legacy);
+      assert.equal(await fsp.readFile(source, 'utf8'), legacy);
+      if (before) assert.equal((await fsp.stat(target, { bigint: true })).ino, before.ino);
+      if (conflict) assert.equal(await fsp.readFile(publication, 'utf8'), evidence);
+      else assert.deepEqual(await fsp.readdir(intentRoot), []);
+      await host.reopen();
+      const migrated = host.fingerprint();
+      await host.migrate();
+      assert.deepEqual(host.fingerprint(), migrated);
+    } finally {
+      copyMock.mock.restore();
+      linkMock.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+test('held cold skill read finds a scoped legacy skill beside an unclaimed global shelf', { timeout: 60_000 }, async testContext => {
+  const host = await fixture(testContext);
+  await host.addBot(bot);
+  for (const [root, slug, body] of [[host.root, 'known-owner-skill', 'Scoped skill'], [host.profile, 'unclaimed-skill', 'Unclaimed skill']]) {
+    const folder = path.join(root, 'bot-skills', bot, 'skills', slug);
+    await fsp.mkdir(folder, { recursive: true });
+    await fsp.writeFile(path.join(folder, 'SKILL.md'), '---\nname: Existing skill\ndescription: Recorded before upgrade\n---\n\n' + body + '\n');
+  }
+  host.hold(true);
+  await host.reopen();
+  const before = host.fingerprint();
+  assert.equal((await host.invoke<BotSkillDetail>('skills:read', bot, 'known-owner-skill')).body.trim(), 'Scoped skill');
+  const pending = { code: 'PRECONDITION_FAILED', message: /legacy skills.*awaiting.*migration/i };
+  await assert.rejects(host.invoke('skills:read', bot, 'unclaimed-skill'), pending);
+  await assert.rejects(host.invoke('skills:list', bot), pending);
+  assert.deepEqual(host.fingerprint(), before);
 });
 
 test('held cold skill reads distinguish an unclaimed shelf from an empty or foreign shelf', { timeout: 60_000 }, async t => {
