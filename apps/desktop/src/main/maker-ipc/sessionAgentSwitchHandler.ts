@@ -360,7 +360,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
    * 意图保留、下一条消息重试, 不把用户选择当成功消费。
    */
   onUserRouteSelectionLanded?(sessionId: string): void | Promise<void>;
-  /** Clear an automation baseline after a complete Agent-selected route lands. */
+  /** Retire an automation baseline after a complete Agent or config-staged route lands. */
   onAgentRouteSelectionLanded?(sessionId: string): void | Promise<void>;
   log: {
     info(message: string, fields?: Record<string, unknown>): void;
