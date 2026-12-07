@@ -87,6 +87,8 @@ setDefaultAutoSelectFamilyAttemptTimeout(2500);
 initLogger({
   isPackaged: app.isPackaged,
   userDataDir: app.getPath('userData'),
+  // A loopback client and its Host share the profile. Settings opens this logger's directory.
+  logDir: desktopRuntimeKind(process.env) === 'client' ? path.join(app.getPath('userData'), 'logs') : undefined,
   version: app.getVersion(),
 });
 configureGhostSnapshotProcess((parentDir) => utilityProcess.fork(

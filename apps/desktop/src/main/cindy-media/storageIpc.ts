@@ -329,11 +329,11 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
         const report = await recycler.reconcile(deps.db);
         // 全量清单进日志(人工处置的依据);IPC 只回样例与计数,避免大 payload。
         if (report.orphanFiles.length || report.missingFiles.length || report.strayPaths.length) {
-          log.warn('reconcile found inconsistencies', {
+          log.warn('reconcile found inconsistencies', JSON.stringify({
             orphans: report.orphanFiles.map((o) => o.absPath),
             missing: report.missingFiles.map((m) => `${m.hash}${m.ext}`),
             stray: report.strayPaths,
-          });
+          }));
         }
         return summarizeReconciliation(report, orphan => orphan.absPath);
       } catch (err) {

@@ -128,13 +128,23 @@ export async function reconcileHostMedia(profileDir: string, ownerId: string, db
     : [];
   const unresolved = referenced === null || report.orphanFiles.some(file => file.hardlinked && !referenced.has(hashOf(file)));
   const summary = summarizeReconciliation({ ...report, orphanFiles });
-  const missingSamples = report.missingFiles.flatMap(({ hash, ext }) => {
+  const missing = report.missingFiles.flatMap(({ hash, ext }) => {
     try {
       // The blob store accepts only a content hash and a known media extension.
       if (typeof hash !== 'string' || !/^\.[a-z0-9]+$/.test(ext)) return [];
       hostBlobStore.resolveHashRef(hash, ext);
       return [hash + ext];
     } catch { return []; }
-  }).slice(0, 5);
-  return { ...summary, missingSamples, ...(unresolved && { orphanScanIncomplete: true }) };
+  });
+  return {
+    result: { ...summary, missingSamples: missing.slice(0, 5), ...(unresolved && { orphanScanIncomplete: true }) },
+    diagnostics: {
+      orphans: orphanFiles.map(file => file.absPath),
+      missing,
+      // Stray names have no ledger owner and may contain arbitrary user text.
+      strayCount: summary.strayCount,
+      missingCount: summary.missingCount,
+      orphanScanIncomplete: unresolved,
+    },
+  };
 }

@@ -19,6 +19,8 @@ import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath } from '@cindy/maker-s
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.ts';
+import { collectLogsFromDisk } from '../../../desktop/src/main/log-upload/collectRuntime.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../../../desktop/src/main/cindy-media/profileCachePaths.ts';
 import type { StorageReconcileResult, StorageStatsResult } from '../../../desktop/src/main/cindy-media/storageReadCore.ts';
@@ -37,6 +39,18 @@ const ownerId = 'fixture-owner-a';
 const diskOnlyHash = 'ab'.repeat(32);
 const ledgerOnlyHash = 'cd'.repeat(32);
 const linkedHash = 'ef'.repeat(32);
+
+let logDir: string;
+test.before(() => {
+  logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-media-log-'));
+  initLogger({ logDir, isPackaged: true, level: 'info' });
+  flushMainLogSync({ enterSyncMode: true });
+});
+test.after(() => fs.rmSync(logDir, { recursive: true, force: true }));
+
+function localLog() {
+  return fs.readFileSync(getCurrentMainLogPath(), 'utf8');
+}
 
 function put(file: string, bytes: string, mtime?: Date) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -234,12 +248,14 @@ test('a replaced DB snapshot or a switched account rejects the in-flight media r
     await assert.rejects(read, { code: 'OWNER_CHANGED' });
   }
 
+  const logBeforeSwitch = localLog();
   await whileReading(() => setCurrentDbClient(client, ownerId));
   assert.equal(replies.at(-1)!.status, 409);
   assert.equal(replies.at(-1)!.body.error.code, 'OWNER_CHANGED');
   await whileReading(switchOwner);
   assert.equal(replies.at(-1)!.status, 409);
   assert.equal(replies.at(-1)!.body.error.code, 'owner_scope_changed');
+  assert.ok(!localLog().slice(logBeforeSwitch.length).includes('reconcile found inconsistencies'));
 });
 
 function assertOrphans(report: StorageReconcileResult, count: number, bytes: number, incomplete = false) {
@@ -509,7 +525,17 @@ test('inactive ledger lookups exclude blob and reference matches across candidat
   }
   for (const hash of candidateHashes) putBlob(f.profile, hash, 'disk');
   const before = ledgerFingerprint(peer.filename);
+  const logOffset = localLog().length;
   assertOrphans(await f.call(reconcile), 255, 1020);
+  const logEntry = localLog().slice(logOffset);
+  for (const hash of candidateHashes.slice(1, -1)) {
+    assert.ok(logEntry.includes(JSON.stringify(path.join(f.profile, 'cindy-media', 'blobs', '00', hash + '.png'))));
+  }
+  assert.ok(!logEntry.includes(candidateHashes[0]));
+  assert.ok(!logEntry.includes(candidateHashes[256]));
+  const upload = await collectLogsFromDisk({ reason: 'manual', anchors: [] });
+  assert.ok(upload.stats.droppedBySource > 0);
+  assert.ok(!JSON.stringify(upload.records).includes(candidateHashes[255]));
   assert.deepEqual(ledgerFingerprint(peer.filename), before);
 });
 
