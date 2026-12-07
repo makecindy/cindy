@@ -2117,6 +2117,11 @@ function invalidateControlledLocationsForResume(controlledDeviceId: string): voi
     (controlledLocationsInvalidationGen.get(controlledDeviceId) ?? 0) + 1,
   );
   controlledLocationsReadAt.delete(controlledDeviceId);
+  // 回前台是一次新的读取意图：后台前那次失败排下的重试冷却（最长 60s）会让这次补读直接
+  // 读缓存返回，代次虽然前进了却没人再触发，后台期间新加的分享要等到用户重开选择器
+  // （#14511 审查 P2）。代次一并对齐，在飞的那条失败也不再按旧代次记冷却。
+  controlledLocationsFailureBackoff.delete(controlledDeviceId);
+  bumpEpochMap(controlledLocationsBackoffEpoch, controlledDeviceId);
   if (controlledLocationsInFlight.has(controlledDeviceId)) {
     controlledLocationsRereadAfterInFlight.add(controlledDeviceId);
   }

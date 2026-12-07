@@ -130,6 +130,48 @@ describe('resuming with only a locations read in flight', () => {
     view.unmount();
   });
 
+  // 回前台前那次位置读取以可重试错误失败时，后台前记下的重试冷却（最长 60s）不能把这次
+  // 补读一并吞掉：代次已经前进，冷却期内读缓存返回后没人再触发，后台期间新加的分享会一直
+  // 缺席到用户重开选择器（#14511 审查 P2）。
+  it('re-reads after a transient failure recorded right before the background stay', async () => {
+    let locationsStarted = 0;
+    const invoke = vi.fn((...args: unknown[]) => {
+      const [, , payload] = args as [string, string, Array<{ op?: string }>];
+      if (payload?.[0]?.op === 'locations') {
+        locationsStarted += 1;
+        if (locationsStarted === 1) {
+          return Promise.reject(Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' }));
+        }
+        return Promise.resolve({ locations: [{ agentDeviceId: 'studio', name: 'Studio Mac' }] });
+      }
+      return Promise.resolve([]);
+    }) as unknown as LocationsInvoke;
+
+    const view = renderHook(() => useControlledRemotePluginEngines({
+      controlledDeviceId: HOST,
+      enabled: true,
+      pushRefreshActive: true,
+      discoverAll: true,
+      invoke,
+      connectionEpoch: 0,
+    }));
+
+    // 首次读取失败并记下冷却：不推进 `retryAfter` 就不会再发请求。
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); });
+    const locationsCalls = () => invoke.mock.calls.filter((args) => isLocationsCall(args)).length;
+    expect(locationsCalls()).toBe(1);
+
+    await act(async () => { setMobileAppForegroundForPluginEngines(false); });
+    await act(async () => {
+      setMobileAppForegroundForPluginEngines(true, { resumedFromBackground: true });
+      await vi.advanceTimersByTimeAsync(MOBILE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 10);
+    });
+
+    expect(locationsCalls()).toBe(2);
+    view.unmount();
+  });
+
   // 回前台后才发起的那次位置读取，在途期间连接代次又前进：hook 只是搭车上一条请求，它失败
   // 时也必须有补读，否则后台期间新加的分享仍旧读不回来。
   it('retries a post-resume locations read that the epoch change joined and lost', async () => {
