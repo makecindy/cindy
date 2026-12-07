@@ -705,7 +705,6 @@ export class ResidentSupervisor {
       if (inst.stopping) {
         executor.sendStop('release');
       }
-      if (inst.restartCount > 0) executor.appendRestartMarker(`重启 #${inst.restartCount}`);
       executor.start();
       inst.pid = executor.pid;
       inst.startedAt = executor.startedAt;

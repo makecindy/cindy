@@ -271,6 +271,7 @@ describe('ResidentSupervisor', () => {
   it('records a restart boundary in the log tail and shifts it as old lines are evicted', async () => {
     const leaseStore = new MemoryLeaseStore();
     let executorCount = 0;
+    const separators: string[] = [];
     const supervisor = new ResidentSupervisor({
       leaseStore,
       callCapability: async () => null,
@@ -278,7 +279,12 @@ describe('ResidentSupervisor', () => {
         executorCount += 1;
         const fake = fakeExecutor({ onOptions: () => {}, exitOnStop: true });
         fake.setOptions(options);
-        const executor = fake.executor as unknown as { stderrTail: string; stderrEvictedCount: number };
+        const executor = fake.executor as unknown as {
+          stderrTail: string;
+          stderrEvictedCount: number;
+          appendRestartMarker: (label: string) => void;
+        };
+        executor.appendRestartMarker = (label: string) => separators.push(label);
         executor.stderrTail = executorCount === 1 ? 'boot\nboom' : 'boom\nagain';
         executor.stderrEvictedCount = executorCount === 2 ? 1 : 0;
         return fake.executor;
@@ -297,6 +303,8 @@ describe('ResidentSupervisor', () => {
       lines: ['boom', 'again'],
       restartMarkers: [{ afterLine: 1, count: 1 }],
     });
+    // 分界只由 markers 表达；再往 stderr 里写一行分隔会让界面画出两次「重启 #N」。
+    expect(separators).toEqual([]);
   });
 
   it('reports unknown for schedules it has never supervised', () => {
