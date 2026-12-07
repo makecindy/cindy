@@ -85,7 +85,7 @@ async function withEnvironment(
         transportRetryIntervalMs: shaper.scaledRetryIntervalMs(),
         reconnectBaseMs: 50,
         reconnectMaxMs: 250,
-        requestTimeoutMs: 45_000,
+        requestTimeoutMs: Math.max(45_000, Math.ceil(240_000 * shaper.timeScale)),
       }
     : undefined;
   const relay = await startBaselineRelay(HOST_ID, PROFILES.map((p) => ({ deviceId: p.deviceId, deviceName: p.deviceName, platform: p.platform })));
@@ -265,6 +265,10 @@ function selfChecks(report: BaselineReport): SelfCheck[] {
     for (const stage of [...STAGES, ...EXTRA_STAGES, ...repeat, ...V4_STAGES, ...V5_WEAK_NET_STAGES].filter(ran)) {
       const messages = profile.stages[stage].totals.host_to_controller.messages;
       check(`${stage} has traffic`, messages > 0, `${messages} messages`);
+      if (report.harness.network === 'inflight-weak') {
+        const shaped = profile.stages[stage].network?.profile;
+        check(`${stage} has weak-net metrics`, shaped === 'inflight-weak', shaped ?? 'missing');
+      }
     }
     atLeast('expand details', 'expand_work_groups', 'result', 'local-db:messages:work-details', 2);
     if (ran('live_turn_tool_results')) {

@@ -146,7 +146,7 @@ export function buildReport(results: ProfileResult[], source: BaselineReport['so
       frames: 'WebSocket text frames',
       messages: 'logical messages (reassembled reliable messages / single frames)',
       tcpBytes: 'raw TCP bytes on the controller socket (cross-check; includes HTTP upgrade)',
-      simulatedDurationMs: 'unscaled virtual-clock span from stage start to last shaped frame delivery on the stage NetworkProfile',
+      simulatedDurationMs: 'scheduled stage span projected to 1×; includes real pre-delivery gaps scaled by 1/timeScale, excludes trailing idle, and is not comparable across time scales',
     },
     profiles: {},
   };
@@ -238,7 +238,10 @@ export function renderMarkdown(report: BaselineReport): string {
     lines.push(`WebSocket extensions: ${value.extensions.join(', ') || 'none'}. With permessage-deflate negotiated, frame wire bytes are pre-deflate and the TCP columns are the real wire.`, '');
     const switched = Object.entries(value.switches ?? {}).filter(([, names]) => names.length).map(([key, names]) => `${key}=${names.join(',')}`);
     lines.push(`Declared: link-open \`${(value.declared?.linkOpen ?? []).join(', ')}\`; hello \`${(value.declared?.hello ?? []).join(', ')}\`. Switches: ${switched.join('; ') || 'none'}.`, '');
-    lines.push('| Stage | ↑ wire | ↑ TCP | ↑ msgs/frames | ↓ wire | ↓ TCP | ↓ decoded | ↓ msgs/frames | ↓ retrans | ↓ gzip / 304 | sim / wall | maker events | reads (view/304, details/304), work patches |');
+    if (Object.values(value.stages).some((stage) => stage.network)) {
+      lines.push('Projected timing scales the scheduled stage span, including real gaps between frames; do not compare it across time scales.', '');
+    }
+    lines.push('| Stage | ↑ wire | ↑ TCP | ↑ msgs/frames | ↓ wire | ↓ TCP | ↓ decoded | ↓ msgs/frames | ↓ retrans | ↓ gzip / 304 | projected / wall | maker events | reads (view/304, details/304), work patches |');
     lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
     for (const [stage, data] of Object.entries(value.stages)) {
       const up = data.totals.controller_to_host;
@@ -254,7 +257,7 @@ export function renderMarkdown(report: BaselineReport): string {
     for (const [stage, data] of Object.entries(value.stages)) {
       if (SETUP_STAGES.includes(stage)) continue;
       const netMeta = data.network
-        ? ` · ${data.network.profile} (${data.network.rttMs}ms RTT, ${data.network.bandwidthBytesPerSec ? `${(data.network.bandwidthBytesPerSec / 1024).toFixed(0)} KiB/s` : 'unlimited'}, sim ${durationText(data.network.simulatedDurationMs)}, wall ${durationText(data.network.wallDurationMs)})`
+        ? ` · ${data.network.profile} (${data.network.rttMs}ms RTT, ${data.network.bandwidthBytesPerSec ? `${(data.network.bandwidthBytesPerSec / 1024).toFixed(0)} KiB/s` : 'unlimited'}, projected ${durationText(data.network.simulatedDurationMs)}, wall ${durationText(data.network.wallDurationMs)})`
         : '';
       lines.push(`<details><summary>${profile} · ${stage} by channel${netMeta}</summary>`, '');
       lines.push('| Dir | Kind | Channel | Wire | Decoded | Msgs | Frames | Retrans | Decoded by content |');

@@ -38,7 +38,8 @@ TRANSFER_BASELINE_EXTRA_CAPS_PHONE=<能力名> TRANSFER_BASELINE_DROP_TRANSFER=d
 
 `linkShaper.ts`（`LinkShaper`）包在控制端 WebSocket 上且位于 `WireMeter.tap` **之后**：
 - **计量真实性**：入站帧先被 `WireMeter` 记录再进入整形/丢帧管道，因此弱网重传触发的重复帧会真实计入对应通道的 `retransmitFrames` 与 `wireBytes`。
-- **快速执行 + 精确虚拟时钟**：真实等待时长按 `timeScale` 压缩（默认 `0.02`，即 20 ms 墙钟对应 1000 ms 模拟 RTT、1400 KiB/s 墙钟对应 28 KiB/s 模拟带宽），可靠层重传间隔按 `scaledRetryIntervalMs()` 同步收紧（下限 400 ms 以避开 200 ms 延迟 ACK 窗口误触发）；每阶段报告中的 `network.simulatedDurationMs` 按虚拟时钟计算（不含阶段末 `settle()` 静默等待），不受机器快慢或 `timeScale` 波动影响。
+- **加速执行与耗时口径**：链路等待按 `timeScale` 压缩（默认 `0.02`，即 20 ms 墙钟对应 1000 ms 模拟 RTT）；重传间隔同步收紧，但保留 400 ms 下限以避开 200 ms 延迟 ACK。报告中的 `network.simulatedDurationMs` 是阶段开始至最后一帧排定交付时间按倍率换算的估算值，不含末尾静默等待，但会放大处理与重传等真实间隔，不能跨倍率比较。未换算的排定交付时间见 `network.wallDurationMs`。
+- **实时运行**：基准请求预算随倍率放宽；图标和资源读各自串行、两组并行，避免大响应把未发出的后台请求堵过客户端的排队上限。实时基准可能耗时数分钟。
 
 ## 场景阶段（v1–v5）
 

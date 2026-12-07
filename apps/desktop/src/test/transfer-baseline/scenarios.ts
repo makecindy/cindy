@@ -690,65 +690,65 @@ async function reconnectDesktop(env: ScenarioEnv, controller: BaselineController
 export async function runProfile(env: ScenarioEnv, profile: ControllerProfile, options: { v1Only?: boolean } = {}): Promise<void> {
   liveRow = 0;
   liveClock = FIXTURE_EPOCH + 60_000;
-  env.meter.setStage('connect');
+  setStage(env, 'connect');
   let controller = await connect(env, profile);
 
-  env.meter.setStage('open_long_task');
+  setStage(env, 'open_long_task');
   const task = profile.id === 'phone'
     ? await openPhoneTask(controller, LONG_SESSION_ID)
     : await openDesktopTask(controller, LONG_SESSION_ID);
   await settle(env, controller);
 
-  env.meter.setStage('live_turn');
+  setStage(env, 'live_turn');
   const largeResultAt = await runHostTurn(env.host, LONG_SESSION_ID, 900, LIVE_TURN, { step: () => settle(env, controller) });
   if (largeResultAt === null) throw new Error('live turn did not publish its large result');
   await settle(env, controller);
 
-  env.meter.setStage('reconnect');
+  setStage(env, 'reconnect');
   if (profile.id === 'phone') await reconnectPhone(env, controller, task, LONG_SESSION_ID);
   else await reconnectDesktop(env, controller, task, LONG_SESSION_ID);
   await settle(env, controller);
 
   // A new controller process: empty invoke cache, no known message bodies, no disk snapshot.
-  env.meter.setStage('teardown');
+  setStage(env, 'teardown');
   task.off();
   controller.close();
   await settle(env, null);
 
 
-  env.meter.setStage('connect_cold');
+  setStage(env, 'connect_cold');
   controller = await connect(env, profile);
-  env.meter.setStage('sidebar_refresh');
+  setStage(env, 'sidebar_refresh');
   await refreshSidebar(controller, {});
   await settle(env, controller);
   if (options.v1Only) {
     // Debug scope (TRANSFER_BASELINE_SCOPE=v1): stop after the v1 stages.
-    env.meter.setStage('teardown');
+    setStage(env, 'teardown');
     controller.close();
     await settle(env, null);
     return;
   }
 
   // ── scenario v2 stages: same controller, task opened again (setup is reported separately) ──
-  env.meter.setStage('extra_open');
+  setStage(env, 'extra_open');
   const extra = profile.id === 'phone'
     ? await openPhoneTask(controller, LONG_SESSION_ID)
     : await openDesktopTask(controller, LONG_SESSION_ID);
   await settle(env, controller);
 
-  env.meter.setStage('live_turn_tool_results');
+  setStage(env, 'live_turn_tool_results');
   await runToolResultsTurn(env.host, LONG_SESSION_ID, 903, () => settle(env, controller));
   await settle(env, controller);
 
-  env.meter.setStage('expand_work_groups');
+  setStage(env, 'expand_work_groups');
   await expandWorkGroups(extra, largeResultAt);
   await settle(env, controller);
 
-  env.meter.setStage('live_turn_with_expanded');
+  setStage(env, 'live_turn_with_expanded');
   await runHostTurn(env.host, LONG_SESSION_ID, 904, EXPANDED_TURN, { step: () => settle(env, controller) });
   await settle(env, controller);
 
-  env.meter.setStage('teardown');
+  setStage(env, 'teardown');
   extra.off();
   controller.close();
   await settle(env, null);
@@ -806,31 +806,31 @@ async function desktopReconcileTick(controller: BaselineController): Promise<voi
 export async function runListRepeat(env: ScenarioEnv, profile: ControllerProfile, suffix = ''): Promise<void> {
   const at = FIXTURE_EPOCH + 3_600_000;
   const prefetched = new Map<string, string>();
-  env.meter.setStage(`v3_connect${suffix}`);
+  setStage(env, `v3_connect${suffix}`);
   const controller = await connect(env, profile);
-  env.meter.setStage(`v3_list_first${suffix}`);
+  setStage(env, `v3_list_first${suffix}`);
   await refreshSidebar(controller, { prefetched });
   await settle(env, controller);
   if (profile.id === 'phone') {
-    env.meter.setStage(`foreground_list_unchanged${suffix}`);
+    setStage(env, `foreground_list_unchanged${suffix}`);
     await phoneBackgroundForeground(env, controller, prefetched, null);
     await settle(env, controller);
-    env.meter.setStage(`foreground_list_changed${suffix}`);
+    setStage(env, `foreground_list_changed${suffix}`);
     await phoneBackgroundForeground(env, controller, prefetched, () => touchSession(env.host, CHANGED_SESSION_ID, at, 905));
     await settle(env, controller);
   } else {
-    env.meter.setStage(`v3_tick_first${suffix}`);
+    setStage(env, `v3_tick_first${suffix}`);
     await desktopReconcileTick(controller);
     await settle(env, controller);
-    env.meter.setStage(`reconcile_list_unchanged${suffix}`);
+    setStage(env, `reconcile_list_unchanged${suffix}`);
     await desktopReconcileTick(controller);
     await settle(env, controller);
-    env.meter.setStage(`reconcile_list_changed${suffix}`);
+    setStage(env, `reconcile_list_changed${suffix}`);
     await touchSession(env.host, CHANGED_SESSION_ID, at, 905);
     await desktopReconcileTick(controller);
     await settle(env, controller);
   }
-  env.meter.setStage('teardown');
+  setStage(env, 'teardown');
   controller.close();
   await settle(env, null);
 }
@@ -861,38 +861,38 @@ export async function runV4(env: ScenarioEnv, profile: ControllerProfile): Promi
   liveRow = 500;
   liveClock = FIXTURE_EPOCH + 7_200_000;
   const prefetched = new Map<string, string>();
-  env.meter.setStage('v4_connect');
+  setStage(env, 'v4_connect');
   const controller = await connect(env, profile);
   // The App starts on Home: list + read-ahead, then the user opens the long task.
-  env.meter.setStage('v4_home');
+  setStage(env, 'v4_home');
   await refreshSidebar(controller, { prefetched });
   await settle(env, controller);
-  env.meter.setStage('v4_open');
+  setStage(env, 'v4_open');
   const task = profile.id === 'phone'
     ? await openPhoneTask(controller, LONG_SESSION_ID)
     : await openDesktopTask(controller, LONG_SESSION_ID);
   await settle(env, controller);
   const reconnect = profile.id === 'phone' ? reconnectPhone : reconnectDesktop;
 
-  env.meter.setStage('reconnect_after_prefetch');
+  setStage(env, 'reconnect_after_prefetch');
   await reconnect(env, controller, task, LONG_SESSION_ID, {
     offlineWork: () => runHostTurn(env.host, LONG_SESSION_ID, 911, CATCH_UP_TURN), prefetched, requireReseed: true,
   });
   await settle(env, controller);
 
-  env.meter.setStage('reconnect_after_prefetch_noskip');
+  setStage(env, 'reconnect_after_prefetch_noskip');
   await reconnect(env, controller, task, LONG_SESSION_ID, {
     offlineWork: () => runHostTurn(env.host, LONG_SESSION_ID, 912, CATCH_UP_TURN), requireReseed: true,
   });
   await settle(env, controller);
 
-  env.meter.setStage('reconnect_after_long_turn');
+  setStage(env, 'reconnect_after_long_turn');
   await reconnect(env, controller, task, LONG_SESSION_ID, {
     offlineWork: () => runToolResultsTurn(env.host, LONG_SESSION_ID, 913), prefetched, requireReseed: true,
   });
   await settle(env, controller);
 
-  env.meter.setStage('live_turn_expanded_running');
+  setStage(env, 'live_turn_expanded_running');
   await runHostTurn(env.host, LONG_SESSION_ID, 914, EXPANDED_RUNNING_TURN, {
     resolvedContent: true,
     beforeLargeResult: () => expandRunningGroup(env, task),
@@ -900,7 +900,7 @@ export async function runV4(env: ScenarioEnv, profile: ControllerProfile): Promi
   });
   await settle(env, controller);
 
-  env.meter.setStage('teardown');
+  setStage(env, 'teardown');
   task.off();
   controller.close();
   await settle(env, null);
@@ -959,20 +959,14 @@ async function readModelCatalogBurst(controller: BaselineController): Promise<vo
 }
 
 async function readRemoteResourceCollections(controller: BaselineController): Promise<void> {
-  await Promise.all(
-    WEAK_NET_RESOURCE_COLLECTIONS.map((collectionId) =>
-      controller.invoke(REMOTE_RESOURCE_LIST_CHANNEL, [
-        { client: WEAK_NET_RESOURCE_CLIENT, collectionId },
-      ]),
-    ),
-  );
+  for (const collectionId of WEAK_NET_RESOURCE_COLLECTIONS) {
+    await controller.invoke(REMOTE_RESOURCE_LIST_CHANNEL, [{ client: WEAK_NET_RESOURCE_CLIENT, collectionId }]);
+  }
 }
 
 async function readProjectAutoIcons(controller: BaselineController, keys: readonly string[]): Promise<void> {
-  const results = await Promise.all(
-    keys.map((projectKey) => controller.invoke<unknown>(PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }])),
-  );
-  for (const raw of results) {
+  for (const projectKey of keys) {
+    const raw = await controller.invoke<unknown>(PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]);
     const parsed = parseAutomaticProjectIcon(raw);
     if (!parsed || !parsed.image) throw new Error('expected valid non-empty AutomaticProjectIcon from weak-net fixture');
   }

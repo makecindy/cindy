@@ -8,8 +8,8 @@
  *    directional pipes modeled by `NetworkProfile` (propagation delay + deterministic
  *    jitter + bottleneck bandwidth serialization);
  *  - Wall-clock delays are compressed by `timeScale` (`0 < timeScale <= 1`) so loopback
- *    benchmarks finish in seconds, while virtual-clock `simulatedDurationMs` records the
- *    exact unscaled transfer span (excluding post-stage `settle()` idle waits).
+ *    benchmarks finish in seconds. `simulatedDurationMs` projects the scheduled wall span
+ *    back to 1×, including real gaps before frames are queued but not trailing idle.
  */
 import type WebSocket from 'ws';
 import { byteLength, parseTransportPayload, type Envelope } from '@cindy/device-link';
@@ -28,9 +28,9 @@ export interface StageNetworkSummary {
   rttMs: number;
   bandwidthBytesPerSec: number | null;
   timeScale: number;
-  /** Elapsed wall-clock time from stage start to the last shaped frame delivery (ms). */
+  /** Wall-clock time from stage start to the last scheduled frame delivery (ms). */
   wallDurationMs: number;
-  /** Unscaled virtual-clock time from stage start to the last shaped frame delivery (ms). */
+  /** Stage span to the last scheduled frame, projected by 1/timeScale; not a network-only latency. */
   simulatedDurationMs: number;
   shapedFrames: ShaperDirectionCounts;
   shapedBytes: ShaperDirectionCounts;
@@ -217,9 +217,7 @@ export class LinkShaper {
   }
 
   /**
-   * Schedule one frame on `direction` and return `{ deliverDelayWallMs, deliverSimMs, dropped }`.
-   * Pure scheduling math uses the virtual clock so `simulatedDurationMs` stays accurate regardless
-   * of `timeScale`.
+   * Schedule a frame on the link timeline anchored to the frame's real arrival time.
    */
   private scheduleFrame(direction: Direction, text: string, masked: boolean): {
     delayWallMs: number;

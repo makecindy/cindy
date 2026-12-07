@@ -5,7 +5,7 @@
  *      `createGhostComposerListHandlerCore`、`RemoteResourceRegistry`、`RemoteDesktopController`、
  *      `createControlledModelCatalogReader`、`runningLiveScreens`/`taskLiveScreens`）联合校验；
  *   2) `INFLIGHT_WEAK_NETWORK` + `LinkShaper` + `WireMeter` + `createDropOnceReliableResultRule` 在
- *      `vi.useFakeTimers()` 下的确定性时序、虚拟时钟缩放不变性、重传归因与断链清理；
+ *      `vi.useFakeTimers()` 下的确定性时序、耗时换算、重传归因与断链清理；
  *   3) `readHarnessSwitches` / `resolveNetworkProfile` 的参数解析与非法输入拒绝。
  * - Bug / 规则依据：2026-12-07 航班弱网日志暴露基准对 6 条高流量通道长期使用空 stub、缺少弱网链路整形与
  *   重传观测；本单测把确定性 fixture 形态、压缩熵特征、iconRefs 复用对比及 LinkShaper 虚拟时钟/丢帧重传语义
@@ -13,7 +13,7 @@
  * - 现有覆盖缺口：此前 `apps/desktop/src/test/transfer-baseline/` 仅在手工 bench 跑完后做聚合检查，unit tier
  *   对弱网 fixture 生成器、网络 profile 与 LinkShaper 零覆盖。
  * - 最小失败输入：PNG 熵退化导致 gzip 折叠、任一通道结构偏离生产解析器、`LinkShaper` 丢帧早于 `WireMeter`
- *   导致重传漏计、或 `timeScale` 改变导致 `simulatedDurationMs` 漂移。
+ *   导致重传漏计、或报告耗时未按倍率换算真实间隔。
  * - tier：desktop unit（纯进程内 + `vi.useFakeTimers()`，无真实等待，单文件 < 1s）。
  */
 import { EventEmitter } from 'node:events';
@@ -218,7 +218,7 @@ describe('network profiles, switches, and deterministic LinkShaper', () => {
     expect(() => readHarnessSwitches({ TRANSFER_BASELINE_NETWORK_TIME_SCALE: '2' })).toThrow(/must be in \(0, 1\]/);
   });
 
-  it('paces frames in FIFO order with timeScale-invariant virtual duration and cancels timers on close', () => {
+  it('paces simultaneous frames in FIFO order and cancels timers on close', () => {
     vi.useFakeTimers();
     const runWithScale = (timeScale: number) => {
       vi.setSystemTime(1_000_000);
@@ -254,6 +254,7 @@ describe('network profiles, switches, and deterministic LinkShaper', () => {
       expect(sentOrder).toEqual([payloadA, payloadB]);
       expect(recvOrder).toEqual([payloadA, payloadB]);
       expect(shaper.pendingCount()).toBe(0);
+      shaper.setStage('cancelled');
 
       // Queue another frame and close the socket immediately: timer must be canceled.
       rawSocket.send(payloadA);
@@ -269,10 +270,30 @@ describe('network profiles, switches, and deterministic LinkShaper', () => {
     const realTime = runWithScale(1);
     const compressed = runWithScale(0.04);
 
-    // Virtual simulated duration stays invariant across 25x wall-clock compression (within rounding).
-    expect(Math.abs(realTime.simulatedDurationMs - compressed.simulatedDurationMs)).toBeLessThanOrEqual(50);
+    expect(compressed.simulatedDurationMs).toBe(realTime.simulatedDurationMs);
     expect(compressed.wallDurationMs).toBeLessThan(realTime.wallDurationMs / 10);
     expect(compressed.peakQueueBytes.host_to_controller).toBeGreaterThan(40 * 1024);
+  });
+
+  it.each([1, 0.02])('projects a real processing gap at scale %s without counting trailing idle', (timeScale) => {
+    vi.useFakeTimers();
+    const rawSocket = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn() });
+    const shaper = new LinkShaper(
+      { ...INFLIGHT_WEAK_NETWORK, bandwidthBytesPerSec: null, jitterMs: 0 },
+      { timeScale },
+    );
+    const socket = shaper.wrap(rawSocket as unknown as WebSocket);
+    shaper.setStage('processing_gap');
+    socket.send('request');
+    vi.advanceTimersByTime(500 * timeScale);
+    vi.advanceTimersByTime(400);
+    rawSocket.emit('message', Buffer.from('response'), false);
+    vi.advanceTimersByTime(500 * timeScale + 2_000);
+    expect(shaper.finish()).toMatchObject([{
+      stage: 'processing_gap',
+      simulatedDurationMs: 1_000 + 400 / timeScale,
+      wallDurationMs: 1_000 * timeScale + 400,
+    }]);
   });
 
   it('drops one inbound reliable result segment after WireMeter so retransmits are attributed accurately', () => {
