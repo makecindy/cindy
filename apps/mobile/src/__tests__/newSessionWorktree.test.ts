@@ -22,6 +22,7 @@ import {
   isWorktreeChannelNotAllowedError,
   normalizeSuggestedWorktreeName,
   parseWorktreeCreateResult,
+  probeExactRemoteSessionClaim,
   resolveWorktreeEligibility,
   seedWorktreeEnabled,
   shouldBlockNewSessionCreateForWorktree,
@@ -220,6 +221,12 @@ describe('worktreeSourceBranchFromPreference', () => {
 });
 
 describe('isExactRemoteSessionClaimed', () => {
+  it.each(['active', 'archived', 'deleted'] as const)('distinguishes %s from absence without allowing ID reuse', async (status) => {
+    const getSession = async () => ({ id: 'session-1', status });
+    await expect(probeExactRemoteSessionClaim('session-1', getSession))
+      .resolves.toBe(status === 'deleted' ? 'deleted' : 'claimed');
+    await expect(isExactRemoteSessionClaimed('session-1', getSession)).resolves.toBe(true);
+  });
   it('accepts only the exact pre-generated id', async () => {
     await expect(isExactRemoteSessionClaimed(
       'session-1',

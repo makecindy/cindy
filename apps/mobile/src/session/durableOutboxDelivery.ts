@@ -1,4 +1,5 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
+import { cancelledCreationDraft } from "./cancelledCreationDraft";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
 import {
@@ -202,6 +203,13 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       attempts.delete(id(record));
       requireProjection.delete(id(record));
     };
+    const retireDeletedSession = async () => {
+      const unsent = isDurableOutboxUnsent(record);
+      if (record.cancelRequested || !hasUncreatedHostSession(record) || !unsent || record.sendAtMs !== undefined
+        || record.chat || record.resourceRef) return await finish(unsent);
+      const { state, suspended, creation } = cancelledCreationDraft(record, record.creation?.draft.workingDir);
+      await update({ state, suspended, creation: { ...creation, needsHostCreation: undefined, editReady: true } });
+    };
     const settleRetained = async (projection: DeliveryProjection) => {
       const retained = projection.unsentInputs?.find(({ item }) => item.clientId === record.item.clientId);
       if (!retained || !current(record)) return false;
@@ -332,7 +340,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         } else if (found?.id !== record.item.sessionId) {
           return;
         } else if (found.status === 'deleted') {
-          return await finish(true);
+          return await retireDeletedSession();
         } else {
           deps.onHostSessionReady?.(record, found);
         }
@@ -471,7 +479,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           if (session?.id === record.item.sessionId && session.status === "deleted") {
             // Local preparation is not a send. Older prepared rows remain
             // uncertain; only an explicit pre-enqueue record proves ownership.
-            return await finish(isDurableOutboxUnsent(record));
+            return await retireDeletedSession();
           }
         }
         throw error;

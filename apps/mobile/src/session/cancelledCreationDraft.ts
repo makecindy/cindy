@@ -1,16 +1,19 @@
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { DurableOutboxRecord } from './durableOutbox';
 
-/** Called only after the host has fenced this session ID and acknowledged cleanup. */
-export function cancelledCreationDraft(record: DurableOutboxRecord): DurableOutboxRecord {
+export function cancelledCreationDraft(
+  record: DurableOutboxRecord,
+  fallbackWorkingDir = '',
+): DurableOutboxRecord & { creation: NonNullable<DurableOutboxRecord['creation']> } {
   if (!record.creation || record.prepared || record.enqueueStarted || record.sendAtMs !== undefined) {
     throw new Error('OUTBOX_CREATION_OWNERSHIP_UNRESOLVED');
   }
   const creation = record.creation;
   // Pre-field records used Cindy's managed worktree layout. Never restore its deleted directory.
   const originalWorkingDir = creation.originalWorkingDir
-    ?? managedWorktreeBaseRepo(creation.draft.workingDir)
-    ?? '';
+    ?? creation.worktree?.workingDir
+    ?? managedWorktreeBaseRepo(creation.draft.workingDir ?? '')
+    ?? fallbackWorkingDir;
   return {
     ...record, suspended: true, state: 'failed',
     creation: {

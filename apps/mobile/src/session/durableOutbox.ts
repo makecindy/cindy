@@ -176,7 +176,8 @@ export function hasUncreatedHostSession(record: DurableOutboxRecord): boolean {
 
 export function canDiscardUncreatedSession(record: DurableOutboxRecord): boolean {
   return hasUncreatedHostSession(record)
-    && !record.creation?.hostCreateStarted && !record.creation?.worktree?.createStarted;
+    && !record.creation?.hostCreateStarted
+    && !record.creation?.worktree?.createStarted && !record.creation?.worktree?.createdPath;
 }
 
 export function isReturningOutboxCreationToEdit(record: DurableOutboxRecord): boolean {

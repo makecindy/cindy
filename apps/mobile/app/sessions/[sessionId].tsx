@@ -227,7 +227,7 @@ import {
   runSessionProjectionSnapshotSingleFlight,
 } from '@/device-link/sessionSnapshotSingleFlight';
 import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
-import { isExactRemoteSessionClaimed, isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
+import { isExplicitRemoteNotFoundError, probeExactRemoteSessionClaim } from '@/session/newSessionWorktree';
 import { shouldClearOperationErrorAfterSync, type SessionOperationError } from '@/session/sessionSyncErrorRecovery';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
@@ -12417,25 +12417,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setPendingCreationModelPickerOpen(false);
     }
   }, [failedCreationRecord, pendingCreationModelPickerOpen]);
-  const canEditFailedOutboxCreation = useCallback(async (record: DurableOutboxRecord, probeWorktree = false) => {
+  const probeFailedOutboxCreationForEdit = useCallback(async (record: DurableOutboxRecord, probeWorktree = false) => {
     const owner = getMobileAuthOwner();
     const current = () => isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId
       && getCurrentMobileOutboxRecords().includes(record) && !record.cancelRequested
       && !isDurableOutboxCreationHeld(sessionId);
-    if (!current()) return false;
+    if (!current()) return null;
     if (record.creation?.hostCreateStarted || (probeWorktree && !canDiscardUncreatedSession(record))) {
-      const claimed = await isExactRemoteSessionClaimed(sessionId, maker.getSession);
-      if (!current()) return false;
-      if (claimed) {
+      const claim = await probeExactRemoteSessionClaim(sessionId, maker.getSession);
+      if (!current()) return null;
+      if (claim === 'claimed') {
         if (isReturningOutboxCreationToEdit(record)) {
           await mobileDurableOutbox.update(record, { state: 'queued', suspended: false, error: undefined });
         } else {
           retryStoredOutboxItem(record.item.clientId);
         }
-        return false;
+        return null;
       }
+      return claim;
     }
-    return true;
+    return 'absent';
   }, [maker, retryStoredOutboxItem, sessionId]);
   const applyPendingCreationModelUpdate = useCallback(async (
     buildPatch: (record: DurableOutboxRecord) => {
@@ -12455,7 +12456,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return false;
     }
     try {
-      if (isReturningOutboxCreationToEdit(target) || !await canEditFailedOutboxCreation(target) || isDurableOutboxCreationHeld(sessionId)) return false;
+      if (isReturningOutboxCreationToEdit(target) || !await probeFailedOutboxCreationForEdit(target) || isDurableOutboxCreationHeld(sessionId)) return false;
       const { draft: nextDraft, modelRoute, permissionModeAtSend, sessionPatch } = buildPatch(target);
       await mobileDurableOutbox.update(target, {
         state: 'queued',
@@ -12488,15 +12489,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return false;
     }
-  }, [canEditFailedOutboxCreation, deviceId, sessionId]);
+  }, [probeFailedOutboxCreationForEdit, deviceId, sessionId]);
   const pickPendingCreationModelGroup = useCallback(async (
     id: string,
     isSourceRoute: boolean,
     overrides?: { effort?: string; fast?: boolean | 'ultrafast' },
   ): Promise<boolean> => applyPendingCreationModelUpdate((record) => {
-    const baseDraft = record.creation!.draft;
+    const previousDraft = record.creation!.draft;
+    const baseDraft = applyPluginEnginePick(previousDraft, null);
+    const permissionMode = previousDraft.pluginEngine
+      ? resolvePermissionModeForNewSessionAgent(baseDraft.agentKind, previousDraft.pluginEngine.permissionMode)
+      : baseDraft.permissionMode;
     const nextDraft: NewSessionDraft = {
       ...baseDraft,
+      permissionMode,
       ...(overrides?.effort !== undefined ? { effort: overrides.effort } : {}),
       ...(overrides?.fast !== undefined ? { fastMode: overrides.fast } : {}),
     };
@@ -12505,13 +12511,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       modelRoute: {
         routeId: id,
         isSourceRoute,
-        keptModelName: baseDraft.pluginEngine?.model ?? baseDraft.model,
+        keptModelName: baseDraft.model,
         ...(!isSourceRoute && overrides?.effort ? { taskEffort: overrides.effort } : {}),
         resolved: false,
       },
+      permissionModeAtSend: permissionMode,
       sessionPatch: {
-        ...(overrides?.effort !== undefined ? { effort: overrides.effort } : {}),
-        ...(overrides?.fast !== undefined ? { fastMode: overrides.fast } : {}),
+        agentKind: nextDraft.agentKind === 'claude-code' ? 'cc' : nextDraft.agentKind,
+        model: nextDraft.model,
+        providerId: nextDraft.providerId ?? null,
+        agentDeviceId: nextDraft.agentDeviceId ?? undefined,
+        effort: nextDraft.effort,
+        fastMode: nextDraft.fastMode,
+        permissionMode,
       },
     };
   }), [applyPendingCreationModelUpdate]);
@@ -12538,7 +12550,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!target?.creation?.worktree) return;
     const baseDir = target.creation.worktree.workingDir;
     try {
-      if (isReturningOutboxCreationToEdit(target) || !await canEditFailedOutboxCreation(target) || isDurableOutboxCreationHeld(sessionId)) return;
+      if (isReturningOutboxCreationToEdit(target) || !await probeFailedOutboxCreationForEdit(target) || isDurableOutboxCreationHeld(sessionId)) return;
       await mobileDurableOutbox.update(target, {
         state: 'queued',
         suspended: false,
@@ -12563,7 +12575,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setError(formatRemoteError(err));
       }
     }
-  }, [canEditFailedOutboxCreation, deviceId, sessionId]);
+  }, [probeFailedOutboxCreationForEdit, deviceId, sessionId]);
   const returnFailedOutboxCreationToEdit = useCallback(async () => {
     const owner = getMobileAuthOwner();
     const target = getCurrentMobileOutboxRecords().find(
@@ -12573,11 +12585,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!target?.creation) return;
     let release: (() => void) | undefined;
     try {
-      if (!await canEditFailedOutboxCreation(target, true) || isDurableOutboxCreationHeld(sessionId)) return;
+      const claim = await probeFailedOutboxCreationForEdit(target, true);
+      if (!claim || isDurableOutboxCreationHeld(sessionId)) return;
       release = holdDurableOutboxCreation(sessionId);
       const worktree = target.creation.worktree;
       let current = target;
-      if (worktree && (worktree.createStarted || worktree.createdPath)) {
+      if (claim !== 'deleted' && worktree && (worktree.createStarted || worktree.createdPath)) {
         if (!target.suspended) {
           current = await mobileDurableOutbox.update(target, {
             suspended: true,
@@ -12587,6 +12600,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (!isMobileAuthOwnerCurrent(owner)) return;
         const ack = await maker.worktree.discardPrecreated({ sessionId, recoveryKey: worktree.recoveryKey });
         if (!parseDiscardPrecreatedAck(ack)) throw new Error(t('session.new.worktreeCleanupPending'));
+      }
+      if (worktree?.worktreeAccountId) {
+        await forgetPendingPrecreatedWorktree(worktree.worktreeAccountId, {
+          sessionId,
+          recoveryKey: worktree.recoveryKey,
+          ...(worktree.createdAt !== undefined ? { createdAt: worktree.createdAt } : {}),
+        });
       }
       if (!isMobileAuthOwnerCurrent(owner)) return;
       const restoredWorkingDir = worktree?.workingDir ?? target.creation.originalWorkingDir ?? target.creation.draft.workingDir;
@@ -12605,15 +12625,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           hostCreateStarted: undefined,
           failureKind: undefined,
           editReady: true,
+          ...(claim === 'deleted' ? { cancelled: true } : {}),
         },
       });
-      if (worktree?.worktreeAccountId) {
-        await forgetPendingPrecreatedWorktree(worktree.worktreeAccountId, {
-          sessionId,
-          recoveryKey: worktree.recoveryKey,
-          ...(worktree.createdAt !== undefined ? { createdAt: worktree.createdAt } : {}),
-        }).catch(() => undefined);
-      }
       if (!isMobileAuthOwnerCurrent(owner)) return;
       await mergeNewSessionEditFollowUps(sessionId, deviceId, auth.getAccessToken);
       if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
@@ -12636,7 +12650,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       release?.();
     }
-  }, [auth.getAccessToken, canEditFailedOutboxCreation, deviceId, deviceName, maker, router, sessionId, t]);
+  }, [auth.getAccessToken, probeFailedOutboxCreationForEdit, deviceId, deviceName, maker, router, sessionId, t]);
 
   const forkAtMessage = useCallback((clientId: string, draft?: MobileMessageDraft) => {
     if (!deviceId || messageActionBusy) return;
@@ -14496,9 +14510,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 );
                 const message = humanizeOutboxFailureError(failedCreationRecord.error, deviceName)
                   || t('session.screen.createFailedDefault');
+                const deleteAction = <ErrorNoticeAction
+                  label={t('session.common.delete')}
+                  onPress={() => removeOutboxItem(failedCreationRecord.item.clientId)}
+                  testID="session.creationFailure.delete"
+                />;
                 if (failedCreationRecord.cancelRequested || isReturningOutboxCreationToEdit(failedCreationRecord)) {
                   const returningToEdit = !failedCreationRecord.cancelRequested;
-                  return <ErrorNotice message={message} testID="session.creationFailureNotice" actions={
+                  return <ErrorNotice message={message} testID="session.creationFailureNotice" actions={<>
                     <ErrorNoticeAction
                       primary
                       label={t(returningToEdit ? 'session.screen.backToEdit' : 'session.screen.retry')}
@@ -14506,7 +14525,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                         : () => retryStoredOutboxItem(failedCreationRecord.item.clientId)}
                       testID="session.creationFailure.retry"
                     />
-                  } />;
+                    {returningToEdit && deleteAction}
+                  </>} />;
                 }
                 return (
                   <ErrorNotice
@@ -14548,11 +14568,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           testID="session.creationFailure.changeModel"
                         />
                       ) : null}
-                      <ErrorNoticeAction
-                        label={t('session.common.delete')}
-                        onPress={() => removeOutboxItem(failedCreationRecord.item.clientId)}
-                        testID="session.creationFailure.delete"
-                      />
+                      {deleteAction}
                     </>}
                   />
                 );

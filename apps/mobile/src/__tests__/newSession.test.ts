@@ -2635,6 +2635,25 @@ describe('new session worktree wiring (source locks)', () => {
     expect(newSource).not.toContain('return false;\n            }\n          },\n          shouldDefer:');
   });
 
+  it('keeps delete available when back-to-edit cleanup fails', () => {
+    const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const actionsStart = sessionSource.indexOf('const deleteAction = <ErrorNoticeAction');
+    const actionsEnd = sessionSource.indexOf('return (', actionsStart);
+    const interruptedEditActions = sessionSource.slice(actionsStart, actionsEnd);
+    expect(interruptedEditActions).toContain('removeOutboxItem(failedCreationRecord.item.clientId)');
+    expect(interruptedEditActions).toContain('{returningToEdit && deleteAction}');
+  });
+
+  it('picks a model group against the built-in draft instead of keeping the failed plugin', () => {
+    const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const groupPick = sessionSource.slice(sessionSource.indexOf('const pickPendingCreationModelGroup'),
+      sessionSource.indexOf('const pendingCreationModelGroupExtra'));
+    expect(groupPick).toContain('const baseDraft = applyPluginEnginePick(previousDraft, null);');
+    expect(groupPick).toContain('...baseDraft,');
+    expect(groupPick).toContain('keptModelName: baseDraft.model');
+    expect(groupPick).toContain('permissionModeAtSend: permissionMode');
+  });
+
   it('applies the protocol timeout override map to mobile invokes (worktree:create needs 300s)', async () => {
     // 2026-07-29 与 main 合并后,移动端逐通道超时统一走 invokeTimeouts 的
     // resolveMobileInvokeTimeoutMs(mobile 专属表 → 协议契约表 INVOKE_TIMEOUT_OVERRIDES_MS

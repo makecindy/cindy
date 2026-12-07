@@ -254,7 +254,17 @@ it.each(['missing', 'existing', 'archived', 'deleted'] as const)('resumes an int
   expect(onHostSessionReady).toHaveBeenCalledTimes(state === 'existing' || state === 'archived' ? 1 : 0);
   if (state === 'deleted') {
     expect(deps.enqueue).not.toHaveBeenCalled();
-    expect(cold.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    const restarted = createDurableOutbox(storage);
+    await restarted.activate('alice');
+    const saved = restarted.getSnapshot()[0]!;
+    expect(saved).toMatchObject({
+      item: record.item, state: 'failed', suspended: true,
+      creation: { cancelled: true, editReady: true },
+    });
+    expect(outboxCreationRetryIdentity(saved, () => 'fresh-session')).toEqual({
+      sessionId: 'fresh-session', storageSessionId: record.item.sessionId,
+    });
   } else if (state === 'archived') {
     expect(deps.enqueue).not.toHaveBeenCalled();
     expect(cold.getSnapshot()[0]).toMatchObject({ state: 'failed', item: record.item, creation: { hostCreated: true } });
@@ -287,6 +297,23 @@ it('recovers an interrupted project creation as an editable draft after restart'
     state: 'failed', suspended: true,
     creation: { editReady: true, draft: { firstMessage: record.item.text } },
   });
+  expect(deps.enqueue).not.toHaveBeenCalled();
+});
+
+it('keeps an unsent project draft when the tombstone is discovered during projection', async () => {
+  const { store, deps, runner } = await setup();
+  const record = message();
+  await store.add({ ...record, creation: {
+    draft: { workingDir: '/project' } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+    deviceName: 'PC', planModeArm: false, restorePermissionMode: null, originalWorkingDir: '/project',
+  } });
+  deps.projection.mockRejectedValue(new Error('[NOT_FOUND] Session 不存在'));
+  deps.session.mockResolvedValue({ id: record.item.sessionId, status: 'deleted' });
+  await runner.run();
+  expect(deps.projection).toHaveBeenCalled();
+  expect(store.getSnapshot()[0]).toMatchObject({ item: record.item, state: 'failed', suspended: true,
+    creation: { cancelled: true, editReady: true, draft: { workingDir: '/project' } } });
+  expect(deps.cleanup).not.toHaveBeenCalled();
   expect(deps.enqueue).not.toHaveBeenCalled();
 });
 

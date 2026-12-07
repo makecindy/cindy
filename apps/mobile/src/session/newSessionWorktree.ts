@@ -167,6 +167,13 @@ export async function isExactRemoteSessionClaimed(
   sessionId: string,
   getSession: (sessionId: string) => Promise<unknown>,
 ): Promise<boolean> {
+  return await probeExactRemoteSessionClaim(sessionId, getSession) !== 'absent';
+}
+
+export async function probeExactRemoteSessionClaim(
+  sessionId: string,
+  getSession: (sessionId: string) => Promise<unknown>,
+): Promise<'absent' | 'claimed' | 'deleted'> {
   try {
     const session = await getSession(sessionId);
     if (
@@ -177,9 +184,9 @@ export async function isExactRemoteSessionClaimed(
     ) {
       throw new Error('Invalid remote session ownership response');
     }
-    return true;
+    return (session as { status?: unknown }).status === 'deleted' ? 'deleted' : 'claimed';
   } catch (error) {
-    if (isExplicitRemoteNotFoundError(error)) return false;
+    if (isExplicitRemoteNotFoundError(error)) return 'absent';
     throw error;
   }
 }
