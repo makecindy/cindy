@@ -198,7 +198,12 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       } else if (editing) {
         // clearToken=true：只有在 token 已加载（hasToken=true）且字段被清空时才撤销鉴权；
         // 若 token 字段为空但 hasToken=false（async 回填尚未完成），则保留已存 token。
-        const clearToken = transport === 'stdio' || (hasToken && !token.trim());
+        // 例外：本来是本机 stdio 条目（打开时不回填 token）再改回远程时，密钥可能因为
+        // 上一次改 stdio 时 safeStorageRemove 失败而残留（审查 P2），这种残留不能跟着新端点
+        // 被 attach 上去——没输入新 token 就显式清掉。
+        const clearToken = transport === 'stdio'
+          || (!token.trim() && initial?.transport === 'stdio')
+          || (hasToken && !token.trim());
         await updateCustomMcpServer(config, transport === 'stdio' ? '' : token, clearToken);
         toast.success(t('settings.mcp.toast.updated'));
       } else {

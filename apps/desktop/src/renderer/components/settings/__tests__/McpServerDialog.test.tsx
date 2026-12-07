@@ -127,6 +127,31 @@ it('retains existing token when saved before hydration and clears only after a l
   await waitFor(() => expect(api.update).toHaveBeenLastCalledWith(initial, '', true));
 });
 
+// 审查 P2：stdio 条目打开时不回填 token，用户的 token 框是空的；改回远程时若上一次改
+// stdio 的 safeStorageRemove 失败过，密钥会残留在本机，可能被 attach 到新端点上。
+it('clears a leftover secret when a local entry is switched back to a remote endpoint', async () => {
+  const local = {
+    id: 'custom_local',
+    name: 'Local',
+    transport: 'stdio' as const,
+    url: '',
+    headers: {},
+    stdio: { command: 'npx', args: ['-y', 'example-mcp'], env: {} },
+  };
+  // 打开时不回填 token：残留密钥读不出来，hasToken 始终是 false。
+  api.read.mockResolvedValue(null);
+  render(<McpServerDialog initial={local} onSaved={vi.fn()} onClose={vi.fn()} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'http' }));
+  change('url', 'https://example.test/new-mcp');
+  fireEvent.click(save());
+  await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+  expect(api.update).toHaveBeenLastCalledWith(
+    expect.objectContaining({ transport: 'http', url: 'https://example.test/new-mcp' }),
+    '',
+    true,
+  );
+});
+
 it('keeps header IDs through row deletion and restores the opening control focus on close', async () => {
   const user = userEvent.setup();
   const trigger = document.createElement('button');
