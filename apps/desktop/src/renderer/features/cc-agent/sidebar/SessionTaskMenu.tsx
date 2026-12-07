@@ -34,7 +34,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isEmptyDraftSession } from '../lib/sessionDisplayTitle';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
-import { TaskMoveSubmenu, moveRemoteTaskProjectWhenIdle } from './TaskMoveSubmenu';
+import { TaskMoveSubmenu, moveRemoteTaskProject, moveRemoteTaskProjectWhenIdle } from './TaskMoveSubmenu';
+import { isTaskTurnRunning } from './runningTaskMove';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
 import { TaskMoveDialog } from './TaskMoveDialog';
@@ -535,7 +536,10 @@ function ActiveSessionTaskMenu({
           onProjectAdded={async (target) => {
             if (target.kind !== 'device-link' || target.deviceId !== session.deviceLinkDeviceId)
               throw new Error('MIGRATION_ACCESS_REVOKED');
-            await moveRemoteTaskProjectWhenIdle(session, target.path, [], confirmThree, t, true);
+            // A running task asks how to move, then moves after the dialog has closed.
+            if (confirmThree && isTaskTurnRunning([session.id], session.deviceLinkDeviceId))
+              await moveRemoteTaskProjectWhenIdle(session, target.path, [], confirmThree, t);
+            else await moveRemoteTaskProject(session, target.path);
           }}
         />
       )}

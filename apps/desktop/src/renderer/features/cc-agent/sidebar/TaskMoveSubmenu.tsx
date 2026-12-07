@@ -24,9 +24,8 @@ import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import {
   askRunningTaskMove,
-  isRemoteTaskMoveRunning,
+  isTaskTurnRunning,
   moveTaskAfterTurn,
-  remoteTaskMoveWorkers,
   taskMoveTargetName,
 } from './runningTaskMove';
 import { moveTaskNow } from './taskMoveDispatch';
@@ -82,7 +81,6 @@ export async function moveRemoteTaskProjectWhenIdle(
   /** Absent where no confirmation can be shown (a bare render): the computer refuses a running task. */
   confirmThree: Parameters<typeof askRunningTaskMove>[0] | undefined,
   t: TFunction,
-  propagateImmediateError = false,
 ): Promise<void> {
   const owner = getDataOwnerGeneration();
   const move = async () => {
@@ -95,33 +93,23 @@ export async function moveRemoteTaskProjectWhenIdle(
     toast.error(t(`taskMigration.errors.${code}`, { defaultValue: t('taskMove.failed') }));
   };
   const device = session.deviceLinkDeviceId;
-  try {
-    if (device && confirmThree) {
-      const workers = await remoteTaskMoveWorkers(session, device);
-      if (!isDataOwnerGenerationCurrent(owner)) return;
-      if (isRemoteTaskMoveRunning(session.id, device, workers)) {
-        const name = taskMoveTargetName(t, workingDir, projects);
-        const choice = await askRunningTaskMove(confirmThree, t, name);
-        if (!choice || !isDataOwnerGenerationCurrent(owner)) return;
-        moveTaskAfterTurn({
-          sessionId: session.id,
-          deviceId: device,
-          memberIds: [session.id],
-          remoteWorkers: workers,
-          choice,
-          name,
-          t,
-          move,
-          onFailed: reportFailure,
-        });
-        return;
-      }
-    }
-    await moveTaskNow(session.id, device, move);
-  } catch (error) {
-    if (propagateImmediateError) throw error;
-    reportFailure(error);
+  if (device && confirmThree && isTaskTurnRunning([session.id], device)) {
+    const name = taskMoveTargetName(t, workingDir, projects);
+    const choice = await askRunningTaskMove(confirmThree, t, name);
+    if (!choice || !isDataOwnerGenerationCurrent(owner)) return;
+    moveTaskAfterTurn({
+      sessionId: session.id,
+      deviceId: device,
+      memberIds: [session.id],
+      choice,
+      name,
+      t,
+      move,
+      onFailed: reportFailure,
+    });
+    return;
   }
+  await moveTaskNow(session.id, device, move).catch(reportFailure);
 }
 
 /**

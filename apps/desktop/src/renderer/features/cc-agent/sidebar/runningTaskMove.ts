@@ -15,9 +15,7 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { orcaWorkflowsForDevice, subscribeOrcaWorkerChanged } from '@/lib/makerTransport';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
-import { createRemoteSessionSubscription } from '@/lib/remoteSessionSubscription';
 import { toast } from '@/lib/toast';
 import { basename } from '@/lib/utils';
 import {
@@ -50,27 +48,6 @@ export function isTaskTurnRunning(
     (id) =>
       running.get(id)?.isRunning === true ||
       (!!deviceId && isRemoteSessionActivityActive(getRemoteSessionActivity(id, deviceId))),
-  );
-}
-
-type RemoteMoveWorker = Pick<OrcaWorkerRecord, 'sessionId' | 'status'>;
-
-export async function remoteTaskMoveWorkers(
-  task: Pick<Session, 'id' | 'orcaRole'>,
-  deviceId: string,
-): Promise<readonly RemoteMoveWorker[] | undefined> {
-  if (!isOrcaLeadSession(task)) return undefined;
-  return orcaWorkflowsForDevice(deviceId).listWorkersByLead(task.id);
-}
-
-export function isRemoteTaskMoveRunning(
-  sessionId: string,
-  deviceId: string,
-  workers: readonly RemoteMoveWorker[] | undefined,
-): boolean {
-  return isTaskTurnRunning([sessionId], deviceId) || !!workers?.some(
-    (worker) => isTaskTurnRunning([worker.sessionId], deviceId) ||
-      (worker.status === 'running' && !getRemoteSessionActivity(worker.sessionId, deviceId)),
   );
 }
 
@@ -126,7 +103,6 @@ export function moveTaskAfterTurn({
   deviceId,
   memberIds,
   localTask,
-  remoteWorkers,
   choice,
   name,
   t,
@@ -137,7 +113,6 @@ export function moveTaskAfterTurn({
   deviceId?: string | null;
   memberIds: readonly string[];
   localTask?: Pick<Session, 'id' | 'orcaRole'>;
-  remoteWorkers?: readonly RemoteMoveWorker[];
   choice: RunningTaskMoveChoice;
   name: string;
   t: TFunction;
@@ -149,17 +124,8 @@ export function moveTaskAfterTurn({
   pendingTaskMoves.get(key)?.();
   const owner = getDataOwnerGeneration();
   const leadSessionId = localTask && isOrcaLeadSession(localTask) ? localTask.id : undefined;
-  let members = remoteWorkers ? [sessionId, ...remoteWorkers.map((worker) => worker.sessionId)] : memberIds;
-  let remoteRunningWorkers = new Set(remoteWorkers?.filter((worker) => worker.status === 'running').map((worker) => worker.sessionId));
-  const observedRemoteWorkers = new Set(remoteWorkers?.filter((worker) =>
-    getRemoteSessionActivity(worker.sessionId, deviceId),
-  ).map((worker) => worker.sessionId));
-  let remoteWorkersChanged = false;
-  const remoteTeamDevice = remoteWorkers ? deviceId : undefined;
-  let remoteTeamReady = !remoteTeamDevice;
-  const memberBusy = (id: string) => isTaskTurnRunning([id], deviceId) ||
-    (remoteRunningWorkers.has(id) && !observedRemoteWorkers.has(id));
-  const busy = () => members.some(memberBusy);
+  let members = memberIds;
+  const busy = () => isTaskTurnRunning(members, deviceId);
   let disposed = false;
   let moving = false;
   let stopping = false;
@@ -201,11 +167,9 @@ export function moveTaskAfterTurn({
     try {
       for (const id of members) {
         if (disposed) break;
-        if (stopRequested.has(id) || !memberBusy(id)) continue;
+        if (stopRequested.has(id) || !isTaskTurnRunning([id], deviceId)) continue;
         stopRequested.add(id);
-        const options = { keepQueue: true, pauseQueue: true };
-        if (deviceId) makerChatStore.stopSession(id, options, deviceId);
-        else makerChatStore.stopSession(id, options);
+        makerChatStore.stopSession(id, { keepQueue: true, pauseQueue: true });
         sent = true;
       }
     } finally {
@@ -215,49 +179,28 @@ export function moveTaskAfterTurn({
   }
   function check() {
     if (disposed || moving || stopping) return;
-    if (!remoteTeamReady) {
-      showNotice();
-      return;
-    }
-    const sentStop = !remoteWorkersChanged && stopRunningMembers();
+    const sentStop = stopRunningMembers();
     if (disposed) return;
     const stillBusy = busy();
-    if (sentStop || (stillBusy && !remoteWorkersChanged)) {
+    if (sentStop || stillBusy) {
       clearTimeout(timer);
       timer = undefined;
       retries = 0;
     }
-    if (choice === 'wait' || stillBusy || remoteWorkersChanged) showNotice();
-    if ((!stillBusy || remoteWorkersChanged) && timer === undefined) {
+    if (choice === 'wait' || stillBusy) showNotice();
+    if (!stillBusy && timer === undefined) {
       schedule(SETTLE_MS);
     }
   }
   async function attempt() {
     timer = undefined;
     if (disposed) return;
-    if (busy() && !remoteWorkersChanged) return check();
+    if (busy()) return check();
     moving = true;
     try {
       await dispatchTaskMove(key, async () => {
-        if (disposed) return;
-        if (remoteTeamDevice) {
-          remoteWorkersChanged = false;
-          const workers = await orcaWorkflowsForDevice(remoteTeamDevice).listWorkersByLead(sessionId).catch((error) => {
-            if (!disposed) {
-              dispose();
-              onFailed(error);
-            }
-            return undefined;
-          });
-          if (!workers || disposed || remoteWorkersChanged) return;
-          members = [sessionId, ...workers.map((worker) => worker.sessionId)];
-          remoteRunningWorkers = new Set(workers.filter((worker) => worker.status === 'running').map((worker) => worker.sessionId));
-          for (const worker of workers) {
-            if (getRemoteSessionActivity(worker.sessionId, remoteTeamDevice)) observedRemoteWorkers.add(worker.sessionId);
-          }
-        } else if (busy()) {
-          return;
-        } else if (leadSessionId) {
+        if (disposed || busy()) return;
+        if (leadSessionId) {
           const result = await revalidateWorkersProjection(leadSessionId).catch(() => null);
           if (result?.status === 'applied') {
             members = [sessionId, ...result.workers.map((worker) => worker.sessionId)];
@@ -295,31 +238,7 @@ export function moveTaskAfterTurn({
       if (!isDataOwnerGenerationCurrent(owner)) dispose();
     }),
   );
-  if (deviceId) unsubscribe.push(subscribeRemoteSessionActivity((changedDevice, changedSession) => {
-    if (changedDevice && changedDevice !== deviceId) return;
-    if (changedSession && !members.includes(changedSession)) return;
-    if (remoteTeamDevice && changedDevice === deviceId && changedSession && changedSession !== sessionId) {
-      observedRemoteWorkers.add(changedSession);
-    }
-    check();
-  }));
-  if (remoteTeamDevice) {
-    const subscription = createRemoteSessionSubscription(remoteTeamDevice, sessionId);
-    const refreshTeam = () => {
-      remoteWorkersChanged = true;
-      check();
-    };
-    unsubscribe.push(subscription.release, subscribeOrcaWorkerChanged(sessionId, refreshTeam, undefined, remoteTeamDevice));
-    void subscription.subscribe({ reuse: true }).then(() => {
-      if (disposed) return;
-      remoteTeamReady = true;
-      refreshTeam();
-    }).catch((error) => {
-      if (disposed) return;
-      dispose();
-      onFailed(error);
-    });
-  }
+  if (deviceId) unsubscribe.push(subscribeRemoteSessionActivity(check));
   if (leadSessionId) {
     const updateMembers = () => {
       const snapshot = getWorkerProjectionSnapshot(leadSessionId);
