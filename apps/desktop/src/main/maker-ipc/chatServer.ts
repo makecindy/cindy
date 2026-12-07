@@ -2759,7 +2759,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       // The group's Cindy: the server hands this computer only its own account's requests to it, and
       // naming it in the availability probe is how this computer says it can take them.
       ...(boundAssistantDevice && assistantActorId && selfId ? [assistantActorId] : []),
-    ].map(executionCore.workStatus),
+    ].map(id => ({ ...executionCore.workStatus(id), probeWhileBusy: id === assistantActorId })),
     canProbe: () => workAvailability,
     longIdle: () => workNotifications && connected,
     probe: async ids => {
@@ -2779,6 +2779,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     },
     claim: executionCore.claim,
     scan: actorId => executionCore.scan(actorId, () => current() && Date.now() >= workGate.until),
+    // The group's Cindy takes no hint from room streams, so a lost work.available left its other groups
+    // unread until its turn ended (#10454). Read once each followed room whose Cindy runs here or is unknown.
+    unnoticed: actorId => {
+      for (const roomId of rooms.keys()) {
+        const s = history()?.committedSnapshot<Snapshot>(roomId);
+        if (!s || (!!selfDeviceId && s.room.assistant_device_id === selfDeviceId)) executionCore.noteRoomWork(actorId, roomId);
+      }
+    },
     accept: executionCore.acceptClaim,
     empty: executionCore.clearWorkHints,
     disabled: actorId => { actorsStale = true; disabledUntilRead.add(actorId); },

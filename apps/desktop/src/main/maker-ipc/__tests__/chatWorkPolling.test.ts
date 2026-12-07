@@ -19,12 +19,12 @@ function fixture(count = 2) {
   const claim = vi.fn(async (_id: string): Promise<Execution | null> => null);
   const scan = vi.fn(async (_id: string) => {});
   const accept = vi.fn((execution: Execution) => { actors.find(actor => actor.id === execution.actor)!.busy = true; });
-  const empty = vi.fn(), disabled = vi.fn(), failed = vi.fn();
+  const empty = vi.fn(), disabled = vi.fn(), failed = vi.fn(), unnoticed = vi.fn();
   const poller = createChatWorkPolling({ current: () => active, actors: () => actors, gate, errorInfo,
-    canProbe: () => probeEnabled, longIdle: () => longIdle, probe, claim, scan, accept, empty, disabled, failed });
+    canProbe: () => probeEnabled, longIdle: () => longIdle, probe, claim, scan, unnoticed, accept, empty, disabled, failed });
   const timer = setInterval(poller.tick, 2000);
   cleanups.push(() => { clearInterval(timer); poller.dispose(); });
-  return { actors, gate, probe, claim, scan, accept, empty, failed, poller,
+  return { actors, gate, probe, claim, scan, unnoticed, accept, empty, failed, poller,
     stop: () => { active = false; }, legacy: () => { probeEnabled = false; poller.reset(); },
     disconnect: () => { longIdle = false; poller.shortenIdle(); } };
 }
@@ -68,6 +68,24 @@ it('accepts a healthy actor result while another claim and another busy scan rem
   claim.resolve({ actor: 'actor-1' }); scan.resolve();
   await vi.advanceTimersByTimeAsync(2);
   expect(f.accept).toHaveBeenCalledWith({ actor: 'actor-1' });
+});
+
+// #10454: a busy actor takes only named work, so work whose notice was lost waited until it went idle.
+// One that asks for it is probed beside its scans at most every 30 s, reporting pending work instead of
+// claiming the oldest; other busy actors are not probed.
+it('probes a busy actor that asks for it at most every 30 s and reports pending work without a broad claim', async () => {
+  const f = fixture(2);
+  f.actors.forEach(actor => { actor.busy = true; });
+  f.actors[0]!.probeWhileBusy = true;
+  f.probe.mockImplementation(async ids => ids.map(botId => ({ botId, pending: true, enabled: true })));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.probe.mock.calls).toEqual([[['actor-0']], [['actor-0']]]);
+  expect(f.unnoticed.mock.calls).toEqual([['actor-0'], ['actor-0']]);
+  expect(f.claim).not.toHaveBeenCalled();
+  f.probe.mockImplementation(async ids => ids.map(botId => ({ botId, pending: false, enabled: true })));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(f.probe).toHaveBeenCalledTimes(3);
+  expect(f.unnoticed).toHaveBeenCalledTimes(2);
 });
 
 it('does not let a stale empty probe erase newer hints even after the intervening claim returned empty', async () => {
