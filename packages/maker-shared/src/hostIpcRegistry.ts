@@ -39,6 +39,7 @@ import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
+export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
 import { GIT_WORKTREE_IPC } from './hostIpcEntries/gitWorktree.js';
 import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';

@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import { isOwnerLocationChooser } from '@cindy/maker-shared/host-ipc-registry';
 import path from 'node:path';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -6,31 +8,27 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { OverrideSettingsError } from '../../../desktop/src/main/maker-host/override-settings-file.js';
 import {
   BUDDY_WORKSPACE_SETTINGS_FILE, DIALOGUE_WORKSPACE_SETTINGS_FILE, PROJECTS_ROOT_SETTINGS_FILE,
-  createProjectsRootStore, createWorkspaceDirectoryStore, resetWorkspaceDirectory,
+  commitWorkspaceDirectory, createProjectsRootStore, createWorkspaceDirectoryStore, resetWorkspaceDirectory,
 } from '../../../desktop/src/main/ownerDirectorySettingsCore.js';
+import { isAbsoluteDirectorySetting } from '../../../desktop/src/main/ownerDirectoryReadCore.js';
+import { inside } from '../../../desktop/src/main/workspace-migration/tree.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import {
-  OWNER_LOCATION_RESULT_FIELDS, ownerLocationIpcBindings, type OwnerLocationReadsDeps,
+  createOwnerLocationReaders, OWNER_LOCATION_RESULT_FIELDS, type OwnerLocationReadsDeps,
 } from '../ipc-bindings/owner-location-reads.js';
 import type { HostFamilyAssembly } from './context.js';
+import { captureReplyIdentity } from './reply-scope.js';
 
 const channels = {
-  'buddy-workspace:reset': { read: 'buddy-workspace:get', file: BUDDY_WORKSPACE_SETTINGS_FILE, kind: 'buddy' },
-  'dialogue-workspace:reset': { read: 'dialogue-workspace:get', file: DIALOGUE_WORKSPACE_SETTINGS_FILE, kind: 'dialogue' },
-  'projects-root:reset': { read: 'projects-root:get', file: PROJECTS_ROOT_SETTINGS_FILE, kind: null },
+  'buddy-workspace:reset': { file: BUDDY_WORKSPACE_SETTINGS_FILE, kind: 'buddy' },
+  'dialogue-workspace:reset': { file: DIALOGUE_WORKSPACE_SETTINGS_FILE, kind: 'dialogue' },
+  'projects-root:reset': { file: PROJECTS_ROOT_SETTINGS_FILE, kind: null },
 } as const;
 const log = createLogger('owner-location-resets');
 
 export type OwnerLocationResetPorts = HostTaskWriteAdmissionDeps & OwnerLocationReadsDeps['ownerLocations'];
-
-export function captureOwnerLocationResetReplyScope(channel: string, holdGeneration: () => number) {
-  if (!Object.hasOwn(channels, channel)) return undefined;
-  const database = getCurrentDbClientSnapshot();
-  const generation = holdGeneration();
-  return () => database === getCurrentDbClientSnapshot() && generation === holdGeneration();
-}
 
 function assertUnredirected(root: string, ownerRoot: string, file: string) {
   const directoryExists = (directory: string) => {
@@ -51,16 +49,48 @@ function assertUnredirected(root: string, ownerRoot: string, file: string) {
   }
 }
 
+function assertPhysicalDirectory(directory: string, expected: string, required = false) {
+  let missing = '';
+  for (let current = directory; ; current = path.dirname(current)) {
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (stat) {
+      const physical = path.join(fs.realpathSync.native(current), missing);
+      if ((required && missing) || !fs.statSync(current).isDirectory() || path.relative(expected, physical) !== '') {
+        throwIpcError('PRECONDITION_FAILED', 'Selected directory changed');
+      }
+      return;
+    }
+    if (current === path.dirname(current)) throwIpcError('PRECONDITION_FAILED', 'Selected directory is unavailable');
+    missing = path.join(path.basename(current), missing);
+  }
+}
+
+function probeWorkspace(directory: string) {
+  fs.mkdirSync(directory, { recursive: true });
+  const probe = path.join(directory, '.cindy-write-probe-' + randomUUID());
+  const fd = fs.openSync(probe, 'wx');
+  try { fs.closeSync(fd); }
+  finally { fs.unlinkSync(probe); }
+}
+
 export const ownerLocationResetAssembly: HostFamilyAssembly = {
   family: 'owner-location-resets',
+  replyChannels: [
+    'buddy-workspace:choose', 'buddy-workspace:reset', 'dialogue-workspace:choose',
+    'dialogue-workspace:reset', 'projects-root:choose', 'projects-root:reset',
+  ],
+  replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   resultFields: {
+    'buddy-workspace:choose': OWNER_LOCATION_RESULT_FIELDS['buddy-workspace:get'],
     'buddy-workspace:reset': OWNER_LOCATION_RESULT_FIELDS['buddy-workspace:get'],
+    'dialogue-workspace:choose': OWNER_LOCATION_RESULT_FIELDS['dialogue-workspace:get'],
     'dialogue-workspace:reset': OWNER_LOCATION_RESULT_FIELDS['dialogue-workspace:get'],
+    'projects-root:choose': OWNER_LOCATION_RESULT_FIELDS['projects-root:get'],
     'projects-root:reset': OWNER_LOCATION_RESULT_FIELDS['projects-root:get'],
   },
   bind(ctx) {
-    return Object.fromEntries(Object.entries(channels).map(([channel, config]) => {
-      const reset: HostIpcBinding = async (_args, call) => {
+    return Object.fromEntries(Object.entries(channels).flatMap(([reset, config]) => {
+      const handle = (channel: string): HostIpcBinding => async ([selected], call) => {
         const ports = ctx.ownerLocationResets?.();
         const database = getCurrentDbClientSnapshot();
         const ownerId = call.owner.dataOwnerId;
@@ -83,22 +113,57 @@ export const ownerLocationResetAssembly: HostFamilyAssembly = {
           assertUnredirected(root, ownerRoot, file);
         };
         const storePorts = { filePath: () => file, log };
+        const readers = createOwnerLocationReaders({ ownerLocations: ports });
         try {
+          if (isOwnerLocationChooser(channel)) {
+            const limit = config.kind === 'buddy' ? 4096 : 32_768;
+            if (!isAbsoluteDirectorySetting(selected, limit)) {
+              throwIpcError('INVALID_PARAMS', 'An absolute selected directory is required');
+            }
+            const base = await readers.projectSelection(call, selected);
+            if (!base.exists) throwIpcError('PRECONDITION_FAILED', 'Selected directory is unavailable');
+            const kind = config.kind;
+            const directory = kind
+              ? path.join(base.path, kind === 'buddy' ? 'buddy-workspaces' : 'dialogues', path.basename(ownerRoot))
+              : base.path;
+            if (!isAbsoluteDirectorySetting(directory, limit)) throwIpcError('INVALID_PARAMS', 'Selected path is too long');
+            const chosen = kind ? await readers.projectSelection(call, directory) : base;
+            const checkSelected = () => {
+              assertCommit();
+              assertPhysicalDirectory(base.path, base.physical, true);
+              assertPhysicalDirectory(chosen.path, chosen.physical);
+            };
+            if (kind === 'buddy') {
+              if (chosen.physical === ownerRoot || inside(ownerRoot, chosen.physical) || inside(chosen.physical, ownerRoot)
+                || (process.platform === 'win32' && (directory.startsWith('\\\\') || directory.includes(':', 2)))) {
+                throwIpcError('PRECONDITION_FAILED', 'Selected workspace overlaps Cindy data or is not on a local disk');
+              }
+            }
+            if (!kind) {
+              await createProjectsRootStore(storePorts).commitAtomic({ set: { directory } }, { assertWritable: checkSelected });
+              return { path: directory, source: 'setting', exists: true };
+            }
+            await commitWorkspaceDirectory(createWorkspaceDirectoryStore(storePorts, kind), directory, checkSelected, () => {
+              probeWorkspace(directory);
+            });
+            return { directory, isCustomized: true };
+          }
+          const result = await readers.projectReset(call, config.kind);
           if (config.kind) {
             await resetWorkspaceDirectory(createWorkspaceDirectoryStore(storePorts, config.kind), assertCommit);
           } else {
             await createProjectsRootStore(storePorts).commitAtomic({ clear: ['directory'] }, { assertWritable: assertCommit });
           }
+          return result;
         } catch (error) {
           if (error instanceof OverrideSettingsError) {
             throwIpcError('PRECONDITION_FAILED', 'Directory settings are unavailable');
           }
           throw error;
         }
-        assertCommit();
-        return ownerLocationIpcBindings({ ownerLocations: ports })[config.read]([], call);
       };
-      return [channel, reset];
+      const choose = reset.replace(':reset', ':choose');
+      return [[reset, handle(reset)], [choose, handle(choose)]];
     }));
   },
 };

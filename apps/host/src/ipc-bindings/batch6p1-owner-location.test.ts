@@ -16,14 +16,14 @@ import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcPath } from '@cindy/maker-s
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createProjectFromTask } from '../../../desktop/src/main/createProjectFromTask.js';
+import { runOwnerLocationPicker } from '../../../desktop/src/main/owner-location-picker.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { isManagedDialogueWorkspacePath } from '../../../desktop/src/main/localDb/dialogueWorkdirSelfHeal.js';
 import { isManagedDialogueWorkspace } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { dialogueConversationFallbackDir } from '../../../desktop/src/main/maker-ipc/workingDirectoryRecovery.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
-import { captureOwnerLocationResetReplyScope } from '../assembly/owner-location-resets.js';
+import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { holdError } from '../agent/profile-hold.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -95,7 +95,7 @@ async function fixture(context: TestContext, { linkedHome = false, linkedProfile
       ...ownerLocationIpcBindings({ ownerLocations: locations }),
       ...assembleHostFamilies(HOST_FAMILY_ASSEMBLY, contextPorts)['owner-location-resets'],
     },
-    captureReplyScope: channel => captureOwnerLocationResetReplyScope(channel, admission.profileHoldGeneration),
+    captureReplyScope: createHostReplyScopes(contextPorts),
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
     assertWritable,
@@ -147,13 +147,20 @@ async function fixture(context: TestContext, { linkedHome = false, linkedProfile
     assert.deepEqual(outcome.value, body.result);
     return { status, body };
   }
+  async function pick(channel: string, directory: string | null, args: unknown[] = []) {
+    return runOwnerLocationPicker(channel, args, {
+      check() {},
+      pick: async () => directory,
+      invoke: (entry, forwarded) => invoke(entry.channel, ...forwarded),
+    });
+  }
   const fingerprint = () => fs.readdirSync(root, { recursive: true }).map(String).sort().map(name => {
     const abs = path.join(root, name);
     const info = fs.lstatSync(abs);
     return [name, info.isSymbolicLink() ? fs.readlinkSync(abs) : info.isFile() ? fs.readFileSync(abs) : null];
   });
   const put = (file: string, value: unknown) => fs.writeFileSync(path.join(ownerRoot, file), JSON.stringify(value));
-  return { root, profileDir, homeDir, appDataDir, ownerRoot, otherRoot, sqlite, mkdir, put, invoke, fingerprint, selectOwner, outcomes,
+  return { root, profileDir, homeDir, appDataDir, ownerRoot, otherRoot, sqlite, mkdir, put, invoke, pick, fingerprint, selectOwner, outcomes,
     release() { held = false; },
     hold() { held = true; holdGeneration++; },
     changeOwnerStamp(id: string) { configureHostOwner({ userDataDir: profileDir, ownerId: id }); },
@@ -620,4 +627,65 @@ test('reset drops its committed reply if the same owner gets a new database befo
   gate.release();
   assert.equal((await pending).status, 409);
   assert.equal(fs.existsSync(path.join(f.ownerRoot, 'projects-root-settings.json')), false);
+});
+
+test('same-owner hold after reset commits keeps all three receipts', async t => {
+  for (const channel of ['buddy-workspace:reset', 'dialogue-workspace:reset', 'projects-root:reset']) {
+    await t.test(channel, async subtest => {
+      const f = await fixture(subtest);
+      f.release();
+      const file = channel.replace(':reset', '-settings.json');
+      f.put(file, { directory: path.join(f.root, 'previous') });
+      const gate = f.pauseReply();
+      const reply = f.invoke(channel);
+      await Promise.race([gate.entered, reply.then(() => assert.fail('reset never reached the HTTP reply'))]);
+      const stored = path.join(f.ownerRoot, file);
+      assert.equal(fs.existsSync(stored) && Object.hasOwn(JSON.parse(fs.readFileSync(stored, 'utf8')), 'directory'), false);
+      f.hold();
+      gate.release();
+      assert.equal((await reply).status, 200);
+    });
+  }
+});
+
+test('project reset returns default state when sidebar settings are malformed', async t => {
+  const f = await fixture(t);
+  f.release();
+  f.put('projects-root-settings.json', { directory: f.mkdir(path.join(f.root, 'explicit')) });
+  const sidebar = path.join(f.ownerRoot, 'sidebar-settings.json');
+  fs.writeFileSync(sidebar, '{broken');
+  const reply = await f.invoke('projects-root:reset');
+  assert.equal(reply.status, 200);
+  assert.deepEqual(reply.body.result, { path: path.join(f.homeDir, 'Projects'), source: 'default', exists: false });
+  assert.equal(fs.readFileSync(sidebar, 'utf8'), '{broken');
+});
+
+const CHOOSERS = ['buddy-workspace:choose', 'dialogue-workspace:choose', 'projects-root:choose'] as const;
+
+test('only a native folder selection reaches the guarded Host writer, and hold leaves all files untouched', async t => {
+  const f = await fixture(t);
+  const selected = f.mkdir(path.join(f.root, 'chosen'));
+  const before = f.fingerprint();
+  for (const channel of CHOOSERS) {
+    await assert.rejects(f.pick(channel, selected, ['/unapproved']), { code: 'INVALID_PARAMS' });
+    assert.equal((await f.pick(channel, selected) as { status: number }).status, 409);
+    assert.deepEqual(f.fingerprint(), before);
+    assert.equal((await f.pick(channel, null) as { status: number }).status, 200);
+    assert.deepEqual(f.fingerprint(), before);
+  }
+  f.release();
+  for (const channel of CHOOSERS) {
+    const picked = await f.pick(channel, selected);
+    assert.equal((picked as { status: number }).status, 200);
+    assert.deepEqual((picked as { body: unknown }).body, (await f.invoke(channel.replace(':choose', ':get'))).body);
+  }
+});
+
+test('directory writes have one registered reply scope per channel', () => {
+  const capture = createHostReplyScopes(testAssemblyContext());
+  for (const entry of HOST_IPC_FAMILIES['owner-location-resets']) {
+    assert.equal(typeof capture(entry.channel), 'function', entry.channel);
+  }
+  const assembly = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'owner-location-resets')!;
+  assert.throws(() => createHostReplyScopes(testAssemblyContext(), [assembly, assembly]), /two reply scopes/);
 });

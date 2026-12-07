@@ -65,6 +65,15 @@ function history(value: WorkspaceSetting, directory: string | null): string[] {
   ])];
 }
 
+export function commitWorkspaceDirectory(
+  store: OverrideSettingsFile<WorkspaceSetting>, directory: string, assertWritable: () => void, prepare: () => void,
+) {
+  return store.commitAtomic(({ value }) => {
+    prepare();
+    return { set: { directory, previousDirectories: history(value, directory) } };
+  }, { assertWritable });
+}
+
 export function resetWorkspaceDirectory(store: OverrideSettingsFile<WorkspaceSetting>, assertWritable: () => void) {
   return store.commitAtomic(({ value }, overrides) => {
     const previousDirectories = history(value, null);
