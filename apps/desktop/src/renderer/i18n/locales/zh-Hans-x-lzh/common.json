@@ -20265,6 +20265,13 @@
           "truncatedNotice": "仅呈前 {{shownRows}} 行、前 {{shownCols}} 列（凡 {{totalRows}} 行、{{totalCols}} 列）",
           "truncatedRowsNotice": "仅呈前 {{shownRows}} 行（凡 {{totalRows}} 行）",
           "truncatedColsNotice": "仅呈前 {{shownCols}} 列（凡 {{totalCols}} 列）"
+        },
+        "outline": {
+          "title": "纲目",
+          "ariaLabel": "文稿纲目",
+          "toggleAria": "启闭文稿纲目",
+          "showTooltip": "展纲目",
+          "hideTooltip": "敛纲目"
         }
       },
       "sessionTabs": {

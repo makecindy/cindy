@@ -20393,6 +20393,13 @@
           "truncatedNotice": "Es werden die ersten {{shownRows}} Zeilen und {{shownCols}} Spalten von {{totalRows}} Zeilen und {{totalCols}} Spalten angezeigt",
           "truncatedRowsNotice": "Es werden die ersten {{shownRows}} von {{totalRows}} Zeilen angezeigt",
           "truncatedColsNotice": "Es werden die ersten {{shownCols}} von {{totalCols}} Spalten angezeigt"
+        },
+        "outline": {
+          "title": "Gliederung",
+          "ariaLabel": "Dokumentgliederung",
+          "toggleAria": "Dokumentgliederung umschalten",
+          "showTooltip": "Gliederung anzeigen",
+          "hideTooltip": "Gliederung ausblenden"
         }
       },
       "sessionTabs": {

@@ -1,0 +1,222 @@
+// @vitest-environment jsdom
+/**
+ * MarkdownOutline.test.tsx
+ *
+ * 测试价值
+ * - 生产入口与可观察结果：`FileBodyView` + `MarkdownOutlinePanel` 真实组件挂载；
+ *   验证宽栏自动停靠大纲、窄栏浮层切换、点击标题调用 `scrollToLine`、滚动同步高亮、
+ *   编辑防抖更新与非 Markdown 文件不误显。
+ * - Bug／规则依据：DESIGN.md §5/§6（宽栏 1px 分隔、窄栏不挤占正文宽度）、
+ *   `FileBodyView` 跨右侧栏与文档模式共用入口。
+ * - 现有覆盖缺口：此前 `FileBodyView` 仅有电子表格与预览测试，无 Markdown 大纲集成验证。
+ * - 最小失败输入：宽容器 3 标题文档未自动展开、点击大纲项未触发 `scrollToLine` 或窄栏未收起浮层。
+ * - tier：unit（jsdom + 注入轻量 `PlaintextEditor` stub 与可控 `ResizeObserver`）。
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+
+import { FileBodyView } from '../FileBodyView';
+
+const scrollToLineSpy = vi.fn();
+let capturedOnScroll: ((top: number, line: number | null, offset: number | null) => void) | undefined;
+let capturedOnChange: ((value: string) => void) | undefined;
+
+vi.mock('react-i18next', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-i18next')>();
+  return {
+    ...actual,
+    useTranslation: () => ({
+      t: (key: string) => {
+        const labels: Record<string, string> = {
+          'ccAgent.workdirBrowse.fileBody.outline.title': '大纲',
+          'ccAgent.workdirBrowse.fileBody.outline.ariaLabel': '文档大纲',
+          'ccAgent.workdirBrowse.fileBody.outline.toggleAria': '切换文档大纲',
+          'ccAgent.workdirBrowse.fileBody.outline.showTooltip': '显示大纲',
+          'ccAgent.workdirBrowse.fileBody.outline.hideTooltip': '收起大纲',
+        };
+        return labels[key] ?? key;
+      },
+    }),
+  };
+});
+
+vi.mock('@/components/markdown/PlaintextEditor', async () => {
+  const React = await import('react');
+  return {
+    PlaintextEditor: React.forwardRef(function MockPlaintextEditor(
+      props: {
+        initialValue: string;
+        onScroll?: (top: number, line: number | null, offset: number | null) => void;
+        onChange?: (value: string) => void;
+      },
+      ref: React.ForwardedRef<unknown>,
+    ) {
+      capturedOnScroll = props.onScroll;
+      capturedOnChange = props.onChange;
+      React.useImperativeHandle(ref, () => ({
+        getValue: () => props.initialValue,
+        setValue: () => undefined,
+        scrollToLine: scrollToLineSpy,
+        getViewportTopLine: () => 1,
+        getSelectionText: () => null,
+        getSelectionLineRange: () => null,
+        insertMarkdownTableAt: () => undefined,
+        search: {
+          findAll: () => 0,
+          setActive: () => undefined,
+          clear: () => undefined,
+          indexOfLine: () => 0,
+        },
+      }));
+      return <textarea data-testid="mock-plaintext-editor" defaultValue={props.initialValue} />;
+    }),
+  };
+});
+
+let mockClientWidth = 900;
+const resizeCallbacks = new Set<() => void>();
+
+class MockResizeObserver {
+  private readonly cb: () => void;
+  constructor(cb: () => void) {
+    this.cb = cb;
+  }
+  observe() {
+    resizeCallbacks.add(this.cb);
+  }
+  disconnect() {
+    resizeCallbacks.delete(this.cb);
+  }
+}
+
+const THREE_HEADINGS_MD = [
+  '# Overview',
+  'Intro paragraph.',
+  '## Architecture',
+  'Details here.',
+  '### Sync Flow',
+  'More details.',
+].join('\n');
+
+describe('FileBodyView Markdown outline', () => {
+  const origResizeObserver = globalThis.ResizeObserver;
+  const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+
+  beforeEach(() => {
+    scrollToLineSpy.mockClear();
+    capturedOnScroll = undefined;
+    capturedOnChange = undefined;
+    mockClientWidth = 900;
+    resizeCallbacks.clear();
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get: () => mockClientWidth,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    globalThis.ResizeObserver = origResizeObserver;
+    if (origClientWidth) {
+      Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth);
+    }
+  });
+
+  it('auto-docks rail on wide pane (>=3 headings), jumps on click, tracks scroll, and toggles collapse', () => {
+    render(
+      <FileBodyView
+        workdir="/repo"
+        relPath="docs/guide.md"
+        content={{ kind: 'text', relPath: 'docs/guide.md', content: THREE_HEADINGS_MD, size: 120, mtimeMs: 1, truncated: false }}
+      />,
+    );
+
+    const panel = screen.getByTestId('markdown-outline-panel');
+    expect(panel.getAttribute('data-variant')).toBe('rail');
+    expect(screen.queryByTestId('markdown-outline-toggle')).toBeNull();
+
+    const overviewBtn = screen.getByRole('button', { name: 'Overview' });
+    const syncFlowBtn = screen.getByRole('button', { name: 'Sync Flow' });
+    expect(overviewBtn.getAttribute('aria-current')).toBe('location');
+
+    fireEvent.click(syncFlowBtn);
+    expect(scrollToLineSpy).toHaveBeenCalledWith(5);
+    expect(syncFlowBtn.getAttribute('aria-current')).toBe('location');
+
+    act(() => {
+      capturedOnScroll?.(120, 3, 0);
+    });
+    expect(screen.getByRole('button', { name: 'Architecture' }).getAttribute('aria-current')).toBe('location');
+
+    fireEvent.click(screen.getByRole('button', { name: '收起大纲' }));
+    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+
+    const toggleBtn = screen.getByTestId('markdown-outline-toggle');
+    fireEvent.click(toggleBtn);
+    expect(screen.getByTestId('markdown-outline-panel').getAttribute('data-variant')).toBe('rail');
+  });
+
+  it('uses popover mode on narrow pane and closes on heading click or Escape', () => {
+    mockClientWidth = 480;
+    render(
+      <FileBodyView
+        workdir="/repo"
+        relPath="docs/guide.md"
+        content={{ kind: 'text', relPath: 'docs/guide.md', content: THREE_HEADINGS_MD, size: 120, mtimeMs: 1, truncated: false }}
+      />,
+    );
+
+    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+    const toggleBtn = screen.getByTestId('markdown-outline-toggle');
+
+    fireEvent.click(toggleBtn);
+    const popover = screen.getByTestId('markdown-outline-panel');
+    expect(popover.getAttribute('data-variant')).toBe('popover');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Architecture' }));
+    expect(scrollToLineSpy).toHaveBeenCalledWith(3);
+    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+
+    fireEvent.click(toggleBtn);
+    expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+  });
+
+  it('gates auto-dock on heading count, updates live on debounced edits, and hides for non-markdown', () => {
+    vi.useFakeTimers();
+    const twoHeadings = '# Alpha\ntext\n## Beta\n';
+    const { rerender } = render(
+      <FileBodyView
+        workdir="/repo"
+        relPath="README.md"
+        content={{ kind: 'text', relPath: 'README.md', content: twoHeadings, size: 40, mtimeMs: 1, truncated: false }}
+      />,
+    );
+
+    // 2 个标题不自动停靠，但提供切换按钮；编辑新增第 3 个标题后经防抖自动展开。
+    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+    expect(screen.getByTestId('markdown-outline-toggle')).toBeTruthy();
+
+    act(() => {
+      capturedOnChange?.(`${twoHeadings}\n### Gamma\n`);
+      vi.advanceTimersByTime(160);
+    });
+    expect(screen.getByTestId('markdown-outline-panel')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Gamma' })).toBeTruthy();
+
+    // 切到代码文件后不再显示大纲或按钮。
+    rerender(
+      <FileBodyView
+        workdir="/repo"
+        relPath="src/index.ts"
+        content={{ kind: 'text', relPath: 'src/index.ts', content: '# not markdown\n## still not\n### nope', size: 40, mtimeMs: 1, truncated: false }}
+      />,
+    );
+    expect(screen.queryByTestId('markdown-outline-panel')).toBeNull();
+    expect(screen.queryByTestId('markdown-outline-toggle')).toBeNull();
+  });
+});
