@@ -262,6 +262,34 @@ describe('LearnController 状态机', () => {
     await h.waitForStatus(runId, 'awaiting-review');
   });
 
+  it.each(['cancel', 'dispose'] as const)('does not send Learn after %s during handoff lookup', async (stop) => {
+    const lookupStarted = Promise.withResolvers<void>();
+    const handoff = Promise.withResolvers<string | null>();
+    const persistUserMessage = vi.fn(async () => {});
+    const consumePendingHandoff = vi.fn();
+    const h = makeHarness({
+      peekPendingHandoff: () => {
+        lookupStarted.resolve();
+        return handoff.promise;
+      },
+      persistUserMessage,
+      consumePendingHandoff,
+    });
+    const { runId } = await h.controller.startLearn({ input: 'learn a workflow', sourceKind: 'freetext' });
+
+    await lookupStarted.promise;
+    if (stop === 'cancel') await h.controller.cancel(runId);
+    else await h.controller.dispose();
+    handoff.resolve('synthetic handoff');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(h.session.aborted).toBe(true);
+    expect(h.session.sent).toEqual([]);
+    expect(persistUserMessage).not.toHaveBeenCalled();
+    expect(consumePendingHandoff).not.toHaveBeenCalled();
+    expect(h.store.get(runId)?.status).toBe('cancelled');
+  });
+
   it('蒸馏 send 未接受时回滚 git baseline 并失败收口', async () => {
     const order: string[] = [];
     const beforeDispatchUserTurn = vi.fn(async () => undefined);
