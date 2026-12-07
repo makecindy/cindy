@@ -26,11 +26,15 @@ const useShowConnectionBanner = new Function(
   hookCode + '\nreturn useShowConnectionBanner;',
 )(isBlockingConnectionIssue, resolveConnectionBannerVisibility, resolveVisibleConnectionError, () => 'unknown');
 let visibility: ts.Expression | undefined, cachedNotice: ts.Expression | undefined, render: ts.Expression | undefined, footer: ts.Expression | undefined;
+let contentEffect: ts.Expression | undefined, contentHint: ts.Expression | undefined;
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'showConnectionBanner') visibility = node.initializer;
   if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'showCachedHistoryNotice') cachedNotice = node.initializer;
   if (ts.isJsxExpression(node) && node.expression && ts.isConditionalExpression(node.expression) && node.expression.whenTrue.getText(page).includes('<ConnectionBanner')) render = node.expression;
   if (ts.isJsxExpression(node) && node.expression?.getText(page).includes("t('files.browser.footerOnline')")) footer = node.expression;
+  if (ts.isCallExpression(node) && node.expression.getText(page) === 'useFocusEffect'
+    && node.getText(page).includes('maker.fileBrowser.searchCollect(')) contentEffect = node;
+  if (ts.isJsxElement(node) && node.openingElement.getText(page).includes('testID="files.contentSearchHint"')) contentHint = node;
   ts.forEachChild(node, visit);
 }
 visit(page);
@@ -80,4 +84,55 @@ describe('mobile files page connection banner noise budget', () => {
     expect(evaluate(footer, { notice: null, status: 'online', t })).toBe('files.browser.footerOnline');
     expect(evaluate(footer, { notice: null, status: 'connecting', t })).toBe('files.browser.footerConnecting');
   });
+});
+
+it('does not report no content matches after a timeout and retries the same query on reconnect', async () => {
+  vi.useFakeTimers();
+  try {
+    const emptyResult = { matches: [], totalMatches: 0, totalFiles: 0 };
+    const timeout = new Error('INVOKE_TIMEOUT');
+    const searchCollect = vi.fn().mockRejectedValueOnce(timeout).mockResolvedValueOnce(emptyResult);
+    const contentKey = 'search-identity';
+    let currentContent: { key: string; result: typeof emptyResult | null } | null = null;
+    let cleanup: (() => void) | undefined;
+    let previousDeps: unknown[] | undefined;
+    const openLink = vi.fn(async () => undefined);
+    const setError = vi.fn();
+    const maker = { fileBrowser: { searchCollect } };
+    const setContentSearch = (value: typeof currentContent | ((previous: typeof currentContent) => typeof currentContent)) => {
+      currentContent = typeof value === 'function' ? value(currentContent) : value;
+    };
+    const connect = (connectionEpoch: number) => evaluate(contentEffect, {
+      useFocusEffect: (effect: () => (() => void) | undefined) => { cleanup = effect(); },
+      useCallback: (effect: () => (() => void) | undefined, deps: unknown[]) => {
+        if (previousDeps && deps.every((dep, index) => dep === previousDeps?.[index])) return () => undefined;
+        previousDeps = deps;
+        return effect;
+      },
+      connectionEpoch, contentKey, searchReady: true, searchOpen: true, searchMode: 'content', searchQuery: 'needle',
+      deviceId: 'mac', workdir: '/project', searchRetry: 0, openLink, maker, setContentSearch, setError,
+      withTransientRemoteRetry: (operation: () => Promise<unknown>) => operation(),
+      formatRemoteError: (error: Error) => error.message,
+    });
+    const retrySearch = vi.fn();
+    const hint = () => evaluate(contentHint, {
+      React, Text: 'text', styles: {}, t: (key: string) => key, searchQuery: 'needle',
+      searchReady: true, retrySearch, currentContent, contentResult: currentContent?.result,
+    });
+    connect(1);
+    await vi.advanceTimersByTimeAsync(450);
+    expect(setError).toHaveBeenCalledWith(timeout.message);
+    expect(hint().props).toMatchObject({ children: 'devices.resources.retry', onPress: retrySearch });
+    cleanup?.();
+    connect(2);
+    expect(hint().props.children).toBe('files.browser.searchingContent');
+    await vi.advanceTimersByTimeAsync(450);
+    expect(searchCollect.mock.calls).toEqual([
+      ['/project', 'needle', { maxMatches: 200 }], ['/project', 'needle', { maxMatches: 200 }],
+    ]);
+    expect(hint().props.children).toBe('files.browser.noContentMatch');
+    cleanup?.();
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -163,7 +163,7 @@ function RemoteFileBrowserContent() {
   const fileWindow = useAdaptiveWindow();
   const screenWidth = fileWindow.width - fileWindow.insets.left - fileWindow.insets.right;
   const auth = useAuth();
-  const { connectionIssue, getPresenceAvailability, openLink, status, subscribe, unsubscribe } = useDeviceLink(deviceId);
+  const { connectionEpoch, connectionIssue, getPresenceAvailability, openLink, status, subscribe, unsubscribe } = useDeviceLink(deviceId);
   const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
   const sessions = useRemoteSessions();
@@ -200,9 +200,24 @@ function RemoteFileBrowserContent() {
   const [query, setQuery] = useState('');
   const [allFiles, setAllFiles] = useState<string[] | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
-  const [contentMatches, setContentMatches] = useState<FileBrowserSearchMatch[]>([]);
-  const [contentSummary, setContentSummary] = useState<string | null>(null);
-  const contentSeqRef = useRef(0);
+  const [nameSearchFailed, setNameSearchFailed] = useState(false);
+  const [searchRetry, setSearchRetry] = useState(0);
+  const [contentSearch, setContentSearch] = useState<{
+    key: string;
+    result: Awaited<ReturnType<MobileMakerTransport['fileBrowser']['searchCollect']>> | null;
+  } | null>(null);
+  const searchQuery = query.trim();
+  const contentKey = JSON.stringify([auth.accountGeneration, deviceId, workdir, searchQuery]);
+  const currentContent = contentSearch?.key === contentKey ? contentSearch : null;
+  const contentResult = currentContent?.result;
+  const contentMatches = contentResult?.matches ?? [];
+  const contentSummary = contentResult
+    ? t('files.browser.contentSummary', { matches: contentResult.totalMatches, files: contentResult.totalFiles })
+      + (contentResult.truncated ? t('files.browser.contentSummaryTruncated') : '')
+    : null;
+  const searchReady = status === 'online' && localNetworkStatus !== 'unavailable'
+    && !showCachedHistoryNotice && !deviceUnresponsive;
+  const retrySearch = useCallback(() => setSearchRetry((attempt) => attempt + 1), []);
 
   const loadSeqRef = useRef(0);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
@@ -698,79 +713,69 @@ function RemoteFileBrowserContent() {
   // 组件 state 只是过滤用的工作副本,不做长期缓存:新鲜度完全交给模块层
   // (60s TTL + storeCachedListing 时失效),否则首次装载后 fs-watch 刷新
   // 对文件名搜索永远无效——agent 刚建的文件搜不到、已删的还在结果里。
-  const ensureAllFiles = useCallback(async (opts?: { silent?: boolean }) => {
-    if (!deviceId || !workdir) return;
-    if (!opts?.silent) setSearchLoading(true);
-    try {
-      const files = await withTransientRemoteRetry(async () => {
-        await openLink(deviceId);
-        return loadAllFilesIndex(maker, workdir, SEARCH_FILES_CAP);
-      });
-      setAllFiles(files);
-    } catch (err) {
-      if (!opts?.silent) setError(formatRemoteError(err));
-    } finally {
-      if (!opts?.silent) setSearchLoading(false);
-    }
-  }, [deviceId, maker, openLink, workdir]);
+  const hasFileIndex = allFiles !== null;
 
   // 打开搜索:无索引时带 loading 拉取;已有索引改静默复核(TTL 命中零网络
   // 开销,规则 7:界面不闪 loading,结果原位更新)。目录刷新(lastSyncedAt
   // 变化,含 fs-watch 驱动)同样静默复核,文件名搜索与网格始终同一份文件树。
-  useEffect(() => {
-    if (!searchOpen || searchMode !== 'name') return;
-    void ensureAllFiles(allFiles ? { silent: true } : undefined);
-    // allFiles 不进依赖:它只决定是否出首屏 loading,索引更新本身不应再触发重拉
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ensureAllFiles, lastSyncedAt, searchMode, searchOpen]);
+  const hasFileIndexRef = useRef(hasFileIndex);
+  hasFileIndexRef.current = hasFileIndex;
+  useFocusEffect(useCallback(() => {
+    if (!searchOpen || searchMode !== 'name' || !searchReady || !deviceId || !workdir) return;
+    let cancelled = false;
+    const silent = hasFileIndexRef.current;
+    if (!silent) {
+      setNameSearchFailed(false);
+      setSearchLoading(true);
+    }
+    void withTransientRemoteRetry(async () => {
+      if (cancelled) return null;
+      await openLink(deviceId);
+      return cancelled ? null : loadAllFilesIndex(maker, workdir, SEARCH_FILES_CAP);
+    }).then((files) => {
+      if (!cancelled && files) setAllFiles(files);
+    }).catch((err) => {
+      if (cancelled || silent) return;
+      setNameSearchFailed(true);
+      setError(formatRemoteError(err));
+    }).finally(() => {
+      if (!cancelled && !silent) setSearchLoading(false);
+    });
+    return () => {
+      cancelled = true;
+      if (!silent) setSearchLoading(false);
+    };
+  }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, searchRetry, workdir]));
 
   const searchMatches = useMemo(
     () => (searchOpen && searchMode === 'name' && allFiles ? filterFileNameMatches(allFiles, query) : []),
     [allFiles, query, searchMode, searchOpen],
   );
 
-  // 内容搜索(被控端 ripgrep searchCollect):450ms 去抖,seq 防乱序回包。
-  useEffect(() => {
-    // 每次条件变化(关搜索/切模式/清词)都先推进 seq:仍在途的旧请求回来时
-    // 过不了 seq 校验,不会把已清空的结果又填回去。seq 推进后在途请求的
-    // finally 不会执行(被 seq 门挡住),loading 必须在早退分支同步清掉,
-    // 否则「搜索中…」会永远挂着。
-    contentSeqRef.current += 1;
-    if (!searchOpen || searchMode !== 'content' || !deviceId || !workdir) {
-      setSearchLoading(false);
-      return undefined;
-    }
-    const q = query.trim();
-    if (q.length < 2) {
-      setContentMatches([]);
-      setContentSummary(null);
-      setSearchLoading(false);
-      return undefined;
-    }
-    const seq = contentSeqRef.current;
+  useFocusEffect(useCallback(() => {
+    if (!searchOpen || searchMode !== 'content' || !searchReady || !deviceId || !workdir || searchQuery.length < 2) return;
+    let cancelled = false;
+    setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : null);
     const timer = setTimeout(() => {
-      setSearchLoading(true);
       void withTransientRemoteRetry(async () => {
+        if (cancelled) return null;
         await openLink(deviceId);
-        return maker.fileBrowser.searchCollect(workdir, q, { maxMatches: 200 });
+        return cancelled ? null : maker.fileBrowser.searchCollect(workdir, searchQuery, { maxMatches: 200 });
       })
-        .then((res) => {
-          if (seq !== contentSeqRef.current) return;
-          setContentMatches(res.matches ?? []);
-          setContentSummary(
-            t('files.browser.contentSummary', { matches: res.totalMatches, files: res.totalFiles })
-              + (res.truncated ? t('files.browser.contentSummaryTruncated') : ''),
-          );
+        .then((result) => {
+          if (!cancelled && result) setContentSearch({ key: contentKey, result });
         })
         .catch((err) => {
-          if (seq === contentSeqRef.current) setError(formatRemoteError(err));
-        })
-        .finally(() => {
-          if (seq === contentSeqRef.current) setSearchLoading(false);
+          if (cancelled) return;
+          setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : { key: contentKey, result: null });
+          setError(formatRemoteError(err));
         });
     }, 450);
-    return () => clearTimeout(timer);
-  }, [deviceId, maker, openLink, query, searchMode, searchOpen, t, workdir]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [connectionEpoch, contentKey, deviceId, maker, openLink, searchMode, searchOpen, searchQuery, searchReady, searchRetry, workdir]));
 
   // fs-watch:聚焦时订阅当前 workdir 的文件树变更,变更去抖后静默刷新;
   // 失焦/退出释放订阅(被控端 watch 引擎由订阅计数驱动启停)。
@@ -884,13 +889,12 @@ function RemoteFileBrowserContent() {
       )}
       {searchOpen ? (
         <SearchHeader
-          loading={searchLoading}
+          loading={searchMode === 'content' ? searchQuery.length >= 2 && !currentContent && searchReady : searchLoading}
           mode={searchMode}
           onCancel={() => {
             setSearchOpen(false);
             setQuery('');
-            setContentMatches([]);
-            setContentSummary(null);
+            setContentSearch(null);
             setSearchLoading(false);
           }}
           onChangeMode={setSearchMode}
@@ -957,12 +961,13 @@ function RemoteFileBrowserContent() {
           keyboardShouldPersistTaps="handled"
           keyExtractor={(match, index) => `${match.relPath}:${match.lineNumber}:${index}`}
           ListEmptyComponent={
-            <Text style={styles.searchHint} testID="files.contentSearchHint">
-              {searchLoading
-                ? t('files.browser.searchingContent')
-                : query.trim().length >= 2
-                  ? t('files.browser.noContentMatch')
-                  : t('files.browser.contentSearchMinChars')}
+            <Text style={styles.searchHint} testID="files.contentSearchHint"
+              accessibilityRole={searchReady && currentContent?.result === null ? 'button' : undefined}
+              onPress={searchReady && currentContent?.result === null ? retrySearch : undefined}>
+              {searchQuery.length < 2 ? t('files.browser.contentSearchMinChars')
+                : contentResult ? t('files.browser.noContentMatch')
+                : searchReady && currentContent ? t('devices.resources.retry')
+                : t('files.browser.searchingContent')}
             </Text>
           }
           ListFooterComponent={
@@ -985,12 +990,13 @@ function RemoteFileBrowserContent() {
           keyboardShouldPersistTaps="handled"
           keyExtractor={(match) => match.relPath}
           ListEmptyComponent={
-            <Text style={styles.searchHint} testID="files.searchHint">
-              {searchLoading
-                ? t('files.browser.indexing')
-                : query.trim()
-                  ? t('files.browser.noNameMatch')
-                  : t('files.browser.nameSearchPrompt')}
+            <Text style={styles.searchHint} testID="files.searchHint"
+              accessibilityRole={searchQuery && searchReady && !hasFileIndex && nameSearchFailed ? 'button' : undefined}
+              onPress={searchQuery && searchReady && !hasFileIndex && nameSearchFailed ? retrySearch : undefined}>
+              {!searchQuery ? t('files.browser.nameSearchPrompt')
+                : hasFileIndex ? t('files.browser.noNameMatch')
+                : searchReady && nameSearchFailed ? t('devices.resources.retry')
+                : t('files.browser.indexing')}
             </Text>
           }
           ListFooterComponent={

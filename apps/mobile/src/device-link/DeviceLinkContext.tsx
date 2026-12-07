@@ -108,7 +108,7 @@ import { isMobileAgentNetActive, openMobileAgentNetSocket, mobileAgentNetShouldU
   mobileAgentNetShouldProbeLegacyPeer, mobileAgentNetPrefersPrimary, verifyMobileAgentNetTransportProof,
   connectMobileAgentNetSessionPeer, mobileAgentNetPeerConnectedAt, mobileAgentNetPeerRoute, mobileAgentNetPeerState, mobileAgentNetRelayStalled,
   mobileAgentNetSession, notifyMobileAgentNetNetworkChanged, useMobileAgentNetSessions,
-  clearMobileAgentNetIdentityRefusal, subscribeMobileAgentNetDirectory } from './agentNetRuntime';
+  clearMobileAgentNetIdentityRefusal, isMobileAgentNetDirectoryPending, subscribeMobileAgentNetDirectory } from './agentNetRuntime';
 import { AgentNetSessionLinks, agentNetSessionLane, isIpv4Literal, isUsableIpv6Candidate, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net/portable';
 import { installPeerStreamTransport } from './peerFileRegistry';
 import { mobileAgentNetTransportProof } from './agentNetMode';
@@ -764,16 +764,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     new Map<string, PresenceUnavailableVerdict>(),
   );
   // Offline only because this phone's Agent-Net connection to it dropped and is being redialed (agentNetPeerReconnect.ts).
+  const reconnectingPeersRef = useRef(new Set<string>());
   const isPeerReconnecting = useCallback((deviceId: string) => isAgentNetPeerReconnecting({
     deviceId,
     available: presenceAvailableByDeviceRef.current.get(deviceId),
     verdict: presenceUnavailableVerdictsRef.current.get(deviceId)?.kind,
     revoked: revokedDevicesStore.has(deviceId),
-    agentNetPeer: mobileAgentNetPeerState(deviceId),
+    agentNetPeer: reconnectingPeersRef.current.has(deviceId) && isMobileAgentNetDirectoryPending()
+      ? 'online' : mobileAgentNetPeerState(deviceId),
   }), []);
-  // Tracks peers currently masked from false → null during Agent-Net redial so transitioning
-  // out of redial (e.g. directory later reports offline) still bumps availabilityVersion.
-  const reconnectingPeersRef = useRef(new Set<string>());
   // Shared task peers have no account-level presence stream; treat them optimistically (null)
   // before handshake settles, and only report false after explicit offline/host-close evidence.
   const sharedTaskOfflinePeersRef = useRef(new Set<string>());
