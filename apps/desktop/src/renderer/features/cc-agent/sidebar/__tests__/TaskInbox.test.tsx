@@ -738,11 +738,18 @@ describe('clearing Pending', () => {
     act(() => { inFlight = result.current.snooze(until); });
     act(() => remoteProjectsStore.applyPatch('studio', id, { snoozedUntil: null, snoozedAt: null }));
 
-    await act(async () => {
-      acknowledge();
-      await inFlight;
-    });
-    expect(remoteProjectsStore.getDeviceSessions('studio')[0].snoozedUntil).toBeNull();
+    const invoke = vi.fn(async () => task(id, { snoozedUntil: null, snoozedAt: null }));
+    vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+    try {
+      await act(async () => {
+        acknowledge();
+        await inFlight;
+      });
+      expect(remoteProjectsStore.getDeviceSessions('studio')[0].snoozedUntil).toBeNull();
+      expect(invoke.mock.calls).toEqual([['studio', 'local-db:sessions:get', [id]]]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   // Unit regression (PR #15428, r4815269457): a snapshot can confirm a wake
@@ -794,11 +801,15 @@ describe('clearing Pending', () => {
   });
 
   it.each([
-    { source: 'list', order: 'before' },
-    { source: 'list', order: 'after' },
-    { source: 'empty list', order: 'after' },
-    { source: 'missing-row GET', order: 'before' },
-  ])('keeps a snooze when the pre-write $source returns $order its reply', async ({ source, order }) => {
+    { source: 'list', start: 'before write', order: 'before' },
+    { source: 'list', start: 'before write', order: 'after' },
+    { source: 'empty list', start: 'before write', order: 'after' },
+    { source: 'missing-row GET', start: 'before write', order: 'before' },
+    { source: 'list', start: 'during write', order: 'before' },
+    { source: 'list', start: 'during write', order: 'after' },
+    { source: 'empty list', start: 'during write', order: 'after' },
+    { source: 'missing-row GET', start: 'during write', order: 'before' },
+  ])('keeps a snooze when $source starts $start and returns $order the reply', async ({ source, start, order }) => {
     const snoozedAt = '2026-12-06T09:00:00.000Z';
     const until = '2026-12-06T10:00:00.000Z';
     const row = task('old-list', {
@@ -822,15 +833,17 @@ describe('clearing Pending', () => {
     });
     vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
     try {
+      patchMeta.mockImplementationOnce(() => reply.promise);
+      let write!: Promise<void>;
+      const startWrite = () => act(() => { write = result.current.snooze(until); });
+      if (start === 'during write') startWrite();
       const refresh = refreshRemoteDeviceSessions('studio', 'Studio', { coalescingMode: 'weak' });
       expect(invoke).toHaveBeenCalledWith('studio', 'local-db:sessions:list', expect.any(Array), expect.any(Object));
       if (source === 'missing-row GET') {
         list.resolve(Array.from({ length: 200 }, (_, i) => ({ ...row, id: `window-${i}` })));
         await getStarted.promise;
       }
-      patchMeta.mockImplementationOnce(() => reply.promise);
-      let write!: Promise<void>;
-      act(() => { write = result.current.snooze(until); });
+      if (start === 'before write') startWrite();
       const finishRead = async () => {
         const olderRow = { ...row, title: 'from the older read' };
         if (source === 'missing-row GET') get.resolve([olderRow]);
@@ -884,6 +897,79 @@ describe('clearing Pending', () => {
     await finish(first === 'older' ? 'newer' : 'older');
     expect(remoteProjectsStore.getDeviceSessions('studio')[0]).toMatchObject(writes.newer);
   });
+
+  // Unit regression (PR #15428, r4819489342): the first write is pushed but
+  // the second succeeds without a push. A later wake still wins during the GET.
+  it.each([
+    'confirmed', 'wake during GET', 'fresh list during GET',
+    'delete during GET', 'reconnect during GET', 'GET fails',
+  ] as const)(
+    'reconciles an earlier host push against a later receipt: %s', async (outcome) => {
+      const awake = { snoozedUntil: null, snoozedAt: null };
+      const first = { snoozedUntil: '2026-12-06T10:00:00.000Z', snoozedAt: '2026-12-06T09:00:00.000Z' };
+      const second = { snoozedUntil: '2026-12-06T11:00:00.000Z', snoozedAt: '2026-12-06T09:01:00.000Z' };
+      const row = task('push-then-reply', awake);
+      remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+      const mirror = () => remoteProjectsStore.getDeviceSessions('studio').find((session) => session.id === row.id);
+      const header = renderHook(() => useSessionSnooze(mirror()!)).result;
+      const sidebar = renderHook(() => useSessionSnooze(mirror()!)).result;
+      const earlier = Promise.withResolvers<typeof first>();
+      const later = Promise.withResolvers<typeof second>();
+      const detail = Promise.withResolvers<Session>();
+      const invoke = vi.fn(() => detail.promise);
+      vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+      patchMeta.mockImplementationOnce(() => earlier.promise).mockImplementationOnce(() => later.promise);
+      try {
+        let firstWrite!: Promise<void>;
+        let secondWrite!: Promise<void>;
+        act(() => {
+          firstWrite = header.current.snooze(first.snoozedUntil);
+          secondWrite = sidebar.current.snooze(second.snoozedUntil);
+          remoteProjectsStore.applyPatch('studio', row.id, first);
+        });
+        await act(async () => {
+          earlier.resolve(first);
+          await firstWrite;
+        });
+        expect(invoke).not.toHaveBeenCalled();
+        expect(mirror()).toMatchObject(first);
+        await act(async () => { later.resolve(second); });
+        expect(invoke.mock.calls).toEqual([['studio', 'local-db:sessions:get', [row.id]]]);
+        expect(mirror()).toMatchObject(first);
+        if (outcome === 'wake during GET') {
+          act(() => remoteProjectsStore.applyPatch('studio', row.id, awake));
+        } else if (outcome === 'fresh list during GET') {
+          const list = remoteProjectsStore.beginSnoozeSnapshot('studio');
+          try {
+            act(() => remoteProjectsStore.mergeDeviceSessions('studio', 'Studio', [row], 'active', list.protectedIds));
+          } finally {
+            list.release();
+          }
+        } else if (outcome === 'delete during GET') {
+          act(() => remoteProjectsStore.applyPatch('studio', row.id, { status: 'deleted' }));
+        } else if (outcome === 'reconnect during GET') {
+          act(() => {
+            remoteProjectsStore.markDeviceDisconnected('studio');
+            remoteProjectsStore.setDeviceSessions('studio', 'Studio', [row]);
+          });
+        }
+        await act(async () => {
+          if (outcome === 'GET fails') detail.reject(new Error('NOT_CONNECTED'));
+          else detail.resolve({ ...row, ...second, title: 'do not copy unrelated fields' });
+          await secondWrite;
+        });
+        if (outcome === 'delete during GET') expect(mirror()).toBeUndefined();
+        else expect(mirror()).toMatchObject({
+          ...(outcome === 'confirmed' ? second : outcome === 'GET fails' ? first : awake),
+          title: row.title,
+        });
+        expect(sidebar.current.saving).toBe(false);
+        expect(invoke).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 });
 
 // Unit regression: clicking View on an automation-stalled alert navigates to the automation

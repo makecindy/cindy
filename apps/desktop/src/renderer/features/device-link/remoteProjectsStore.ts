@@ -185,7 +185,12 @@ function emitPatched(deviceId: string, sessionId: string, patch: Partial<Session
 }
 
 type SnoozeFields = Pick<Session, 'snoozedUntil' | 'snoozedAt'>;
-type SnoozeReceipt = { deviceId: string; sessionId: string; superseded: boolean };
+type SnoozeReceipt = {
+  deviceId: string;
+  sessionId: string;
+  epoch: number;
+  state: 'pending' | 'conflicted' | 'reconciling' | 'superseded';
+};
 const pendingSnoozeReceipts = new Set<SnoozeReceipt>();
 const pendingSnoozeSnapshots = new Set<{ deviceId: string; protectedIds: Set<string> }>();
 
@@ -195,16 +200,19 @@ function protectSnoozeInOlderSnapshots(deviceId: string, sessionId: string): voi
   }
 }
 
-function supersedeSnoozeReceipts(
+function updateSnoozeReceipts(
   deviceId: string,
   observed: (sessionId: string) => boolean,
-  before?: SnoozeReceipt,
+  { before, snoozePush = false }: { before?: SnoozeReceipt; snoozePush?: boolean } = {},
 ): boolean {
   let matched = false;
   for (const receipt of pendingSnoozeReceipts) {
     if (receipt === before) break;
-    if (!receipt.superseded && receipt.deviceId === deviceId && observed(receipt.sessionId)) {
-      receipt.superseded = true;
+    if (receipt.deviceId === deviceId && receipt.epoch === detailDeviceEpoch.get(deviceId) &&
+      receipt.state !== 'superseded' && observed(receipt.sessionId)) {
+      // A snooze-only push may describe an earlier write. A push received
+      // during conflict resolution wins over that already-started read.
+      receipt.state = snoozePush && receipt.state !== 'reconciling' ? 'conflicted' : 'superseded';
       matched = true;
     }
   }
@@ -1026,7 +1034,7 @@ const actions = {
     const incomingIds = new Set(stamped.map((session) => session.id));
     // Bounded merges carry cached rows forward; only rows received from the host count.
     // Even a structurally identical snapshot supersedes an in-flight receipt.
-    supersedeSnoozeReceipts(deviceId, (id) =>
+    updateSnoozeReceipts(deviceId, (id) =>
       (observedIds ?? incomingIds).has(id) && !protectedSnoozeIds?.has(id));
     const preserved =
       existing?.sessions
@@ -1077,7 +1085,7 @@ const actions = {
       const kept = new Set(nextSessions.map((session) => session.id));
       for (const session of existing.sessions) {
         if (kept.has(session.id)) continue;
-        supersedeSnoozeReceipts(deviceId, (id) => id === session.id);
+        updateSnoozeReceipts(deviceId, (id) => id === session.id);
         if (!creationPreviews.has(session.id)) dropSessionOverlays(session.id);
       }
     }
@@ -1279,7 +1287,9 @@ const actions = {
     if (source === 'host') {
       const changesSnooze = patch.snoozedUntil !== undefined || patch.snoozedAt !== undefined;
       if (changesSnooze || patch.status !== undefined) {
-        const hasReceipt = supersedeSnoozeReceipts(deviceId, (id) => id === sessionId);
+        const hasReceipt = updateSnoozeReceipts(deviceId, (id) => id === sessionId, {
+          snoozePush: patch.status === undefined,
+        });
         // In-flight lists can publish twice. Protect a known row, but let the
         // first snapshot seed tasks for which there is no mirrored state yet.
         if (pendingSnoozeSnapshots.size && (hasReceipt || (changesSnooze &&
@@ -1651,6 +1661,14 @@ const actions = {
   /** Track affected task IDs only while this snapshot may still publish. */
   beginSnoozeSnapshot(deviceId: string): { protectedIds: ReadonlySet<string>; release: () => void } {
     const snapshot = { deviceId, protectedIds: new Set<string>() };
+    // Host RPCs run concurrently: a read sent during a write can still see
+    // pre-write data, even when the write was sent first.
+    for (const receipt of pendingSnoozeReceipts) {
+      if (receipt.deviceId === deviceId && receipt.epoch === detailDeviceEpoch.get(deviceId) &&
+        (receipt.state === 'pending' || receipt.state === 'conflicted')) {
+        snapshot.protectedIds.add(receipt.sessionId);
+      }
+    }
     pendingSnoozeSnapshots.add(snapshot);
     return {
       protectedIds: snapshot.protectedIds,
@@ -1658,22 +1676,46 @@ const actions = {
     };
   },
 
-  /** The latest successful local operation can fill in until the host takes over. */
-  captureSnoozeReceipt(deviceId: string, sessionId: string): { apply: (fields: SnoozeFields) => void; release: () => void } {
-    const epoch = actions.getDeviceLifecycleEpoch(deviceId);
+  /** A successful write fills in the mirror unless the host has better evidence. */
+  captureSnoozeReceipt(deviceId: string, sessionId: string): {
+    apply: (fields: SnoozeFields, readSession: () => Promise<Session>) => Promise<void>;
+    release: () => void;
+  } {
+    const mirrored = () => shards.get(deviceId)?.sessions.find((session) => session.id === sessionId);
     const receipt: SnoozeReceipt = {
       deviceId,
       sessionId,
-      superseded: !actions.getDeviceSessions(deviceId).some((session) => session.id === sessionId),
+      epoch: actions.getDeviceLifecycleEpoch(deviceId),
+      state: mirrored() ? 'pending' : 'superseded',
     };
-    if (!receipt.superseded) protectSnoozeInOlderSnapshots(deviceId, sessionId);
+    const isCurrent = () => receipt.state !== 'superseded' && pendingSnoozeReceipts.has(receipt) &&
+      detailDeviceEpoch.get(deviceId) === receipt.epoch;
+    if (receipt.state === 'pending') protectSnoozeInOlderSnapshots(deviceId, sessionId);
     pendingSnoozeReceipts.add(receipt);
     return {
-      apply: (fields) => {
-        if (receipt.superseded || !pendingSnoozeReceipts.has(receipt) || detailDeviceEpoch.get(deviceId) !== epoch) return;
+      apply: async (fields, readSession) => {
+        if (!isCurrent()) return;
         // Set insertion order is dispatch order. A failed later write does not
         // displace an earlier success, and a receipt is not a host observation.
-        supersedeSnoozeReceipts(deviceId, (id) => id === sessionId, receipt);
+        updateSnoozeReceipts(deviceId, (id) => id === sessionId, { before: receipt });
+        if (receipt.state === 'conflicted') {
+          const current = mirrored();
+          if (!current || (current.snoozedUntil === fields.snoozedUntil &&
+            (current.snoozedAt ?? null) === fields.snoozedAt)) return;
+          // Arrival order cannot distinguish an earlier push from a later wake.
+          // Resolve the conflict from the host after the acknowledgement, once.
+          receipt.state = 'reconciling';
+          let detail: Session;
+          try {
+            detail = await readSession();
+          } catch {
+            // The write succeeded. Keep the pushed state until ordinary sync.
+            return;
+          }
+          if (!isCurrent() || detail?.id !== sessionId || detail.status === 'deleted' ||
+            detail.status !== mirrored()?.status || detail.snoozedUntil === undefined) return;
+          fields = { snoozedUntil: detail.snoozedUntil, snoozedAt: detail.snoozedAt ?? null };
+        }
         actions.applyPatch(deviceId, sessionId, fields, 'snooze-receipt');
       },
       release: () => { pendingSnoozeReceipts.delete(receipt); },

@@ -21,6 +21,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import * as sessionService from '@/lib/sessionService';
+import { getSessionOnDevice } from '@/lib/makerTransport';
 import type { Session } from '@/lib/ccAgent.types';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import { queueOfflineInboxSnooze } from '@/features/device-link/offlineInboxIntentsStore';
@@ -66,10 +67,10 @@ export function useSessionSnooze(session: Session) {
       releaseReceipt = receipt?.release;
       const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
-      receipt?.apply({
+      if (receipt && remoteDeviceId) await receipt.apply({
         snoozedUntil: updated.snoozedUntil,
         snoozedAt: updated.snoozedAt ?? null,
-      });
+      }, () => getSessionOnDevice(session.id, remoteDeviceId));
     } catch {
       toast.error(t('ccAgent.sidebar.inbox.snoozeFailed'));
     } finally {
