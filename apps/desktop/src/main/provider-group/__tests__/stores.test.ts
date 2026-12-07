@@ -794,8 +794,16 @@ describe('provider group bindings', () => {
     expect(fs.readFileSync(remoteFile)).toEqual(remoteBytes);
   });
 
-  it.each(['EACCES', 'bad JSON'])('reports the local commit and keeps the remote file after a late %s', async failure => {
-    const { localFile, remoteFile, localBinding, remoteBinding } = bindingFiles('late-remote-' + (failure === 'EACCES' ? 'eacces' : 'json'));
+  it.each([
+    { action: 'move', failure: 'EACCES' },
+    { action: 'move', failure: 'bad JSON' },
+    { action: 'clear', failure: 'EACCES' },
+    { action: 'clear', failure: 'bad JSON' },
+  ])('keeps the remote file after a late $failure during $action', async ({ action, failure }) => {
+    const fixture = 'late-remote-' + action + (failure === 'EACCES' ? '-eacces' : '-json');
+    const { localFile, remoteFile, localBinding, remoteBinding, keepLocal } = bindingFiles(fixture);
+    const nextBinding = action === 'move' ? localBinding : null;
+    const expectedLocal = { keep: keepLocal, ...(nextBinding ? { moving: { ...nextBinding, at: 2 } } : {}) };
     const readable = fs.readFileSync(remoteFile, 'utf8');
     const expectedRemote = failure === 'EACCES' ? readable : '{damaged';
     const replacement = remoteFile + '.incoming';
@@ -813,7 +821,7 @@ describe('provider group bindings', () => {
       return originalOpen(...args);
     });
     try {
-      await expect(bindings.writeProviderGroupBinding('moving', localBinding, 2)).rejects.toMatchObject({
+      await expect(bindings.writeProviderGroupBinding('moving', nextBinding, 2)).rejects.toMatchObject({
         message: 'The local binding update completed, but remote binding cleanup failed',
         cause: { code: 'UNREADABLE' },
       });
@@ -822,38 +830,45 @@ describe('provider group bindings', () => {
       rename.mockRestore();
     }
     expect(localPublishes).toBe(1);
-    expect(JSON.parse(fs.readFileSync(localFile, 'utf8')).sessions.moving).toEqual({ ...localBinding, at: 2 });
+    expect(JSON.parse(fs.readFileSync(localFile, 'utf8')).sessions).toEqual(expectedLocal);
     expect(fs.readFileSync(remoteFile, 'utf8')).toBe(expectedRemote);
     if (failure !== 'EACCES') fs.writeFileSync(remoteFile, readable);
     expect(bindings.listRemoteProviderGroupBindings().moving).toEqual(remoteBinding);
-    await bindings.writeProviderGroupBinding('moving', localBinding, 2);
+    await bindings.writeProviderGroupBinding('moving', nextBinding, 2);
     expect(bindings.listRemoteProviderGroupBindings().moving).toBeUndefined();
-    expect(bindings.listProviderGroupBindings().moving).toEqual({ ...localBinding, at: 2 });
+    expect(bindings.listProviderGroupBindings()).toEqual(expectedLocal);
   });
 
-  it.each(['owner change', 'teardown'])('rejects remote cleanup after local publication during %s', async boundary => {
-    const newOwner = bindingFiles('remote-boundary-next-' + boundary.replace(' ', '-'));
-    const current = bindingFiles('remote-boundary-current-' + boundary.replace(' ', '-'));
+  it.each([
+    { action: 'move', boundary: 'owner change' },
+    { action: 'move', boundary: 'teardown' },
+    { action: 'clear', boundary: 'owner change' },
+    { action: 'clear', boundary: 'teardown' },
+  ])('rejects remote cleanup after $action publication during $boundary', async ({ action, boundary }) => {
+    const fixture = 'remote-boundary-' + action + '-' + boundary.replace(' ', '-');
+    const newOwner = bindingFiles(fixture + '-next');
+    const current = bindingFiles(fixture + '-current');
+    const nextBinding = action === 'move' ? current.localBinding : null;
     const newLocalBytes = fs.readFileSync(newOwner.localFile);
     const newRemoteBytes = fs.readFileSync(newOwner.remoteFile);
-    const replacement = current.remoteFile + '.incoming';
-    const replacementBytes = JSON.stringify({ sessions: { moving: current.remoteBinding }, revision: 'external' });
-    fs.writeFileSync(replacement, replacementBytes);
+    const currentRemoteBytes = fs.readFileSync(current.remoteFile);
     let localPublishes = 0;
     const rename = onLocalBindingPublished(current.localFile, () => {
       localPublishes++;
-      fs.renameSync(replacement, current.remoteFile);
       if (boundary === 'owner change') activeOwner = path.basename(path.dirname(newOwner.localFile));
       else scope.boundaryPending = true;
     });
     try {
-      await expect(bindings.writeProviderGroupBinding('moving', current.localBinding, 2)).rejects.toThrow(/PRECONDITION_FAILED/);
+      await expect(bindings.writeProviderGroupBinding('moving', nextBinding, 2)).rejects.toThrow(/PRECONDITION_FAILED/);
     } finally {
       rename.mockRestore();
     }
     expect(localPublishes).toBe(1);
-    expect(JSON.parse(fs.readFileSync(current.localFile, 'utf8')).sessions.moving).toEqual({ ...current.localBinding, at: 2 });
-    expect(fs.readFileSync(current.remoteFile, 'utf8')).toBe(replacementBytes);
+    expect(JSON.parse(fs.readFileSync(current.localFile, 'utf8')).sessions).toEqual({
+      keep: current.keepLocal,
+      ...(nextBinding ? { moving: { ...nextBinding, at: 2 } } : {}),
+    });
+    expect(fs.readFileSync(current.remoteFile)).toEqual(currentRemoteBytes);
     expect(fs.readFileSync(newOwner.localFile)).toEqual(newLocalBytes);
     expect(fs.readFileSync(newOwner.remoteFile)).toEqual(newRemoteBytes);
   });
