@@ -224,6 +224,7 @@ function sourceHooks(providers: ProviderView[]): ProvidersPageHooks {
     useModelAccessCreditUsageResult: vi.fn(() => ({ usage: null, loading: false, refresh: vi.fn() })),
     useClaudeAccountUsageResult: vi.fn(() => ({ usage: null, unlimited: false, loading: false, refresh: vi.fn() })),
     useXdAssetPrimaryAction: vi.fn(() => null),
+    useProviderLoginPrompt: () => null,
   };
   return hooks as unknown as ProvidersPageHooks;
 }

@@ -14,22 +14,6 @@ export interface PluginReviewTarget {
   canReadOwnReview?: boolean;
 }
 
-/** Local task card projection. Match inputs and publisher sorting data stay in Main. */
-export interface TaskPluginRecommendation {
-  pluginId: string;
-  releaseId: string;
-  name: string;
-}
-
-export interface TaskPluginRecommendationBatch {
-  taskId: string;
-  messageClientId: string;
-  items: TaskPluginRecommendation[];
-}
-
-/** Invalidate the displaying task on another owner-authorized Desktop. */
-export const PLUGIN_TASK_RECOMMENDATIONS_COLLECTION = 'plugin-task-recommendations';
-
 export type PluginMarketScope = 'public' | 'organization' | 'personal';
 export type PluginMarketInstallState =
   | 'not-installed'

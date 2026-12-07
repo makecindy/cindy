@@ -2302,7 +2302,6 @@ function LocalPluginCatalogSource({
         onReviewChanged: () => void refreshMarket(true).catch(() => undefined),
         busy: marketBusyId === marketDetail.pluginId,
         showInstallProgress: true,
-        showAuthorUsage: true,
         onBack: handleMarketBack,
         backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
         relatedCatalog,

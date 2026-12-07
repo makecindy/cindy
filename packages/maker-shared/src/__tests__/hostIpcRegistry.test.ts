@@ -28,6 +28,8 @@ import {
  * editing this table. Keys stay sorted (checked below).
  */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
+  'binding:list-attached': '250dd675cb37438c',
+  'binding:resolve-session': 'f590945c3a4ed832',
   'buddy-workspace:get': '2d656cd76d9e5263',
   'builtin-api-key-has': '41e8bf32d9992e99',
   'builtin-api-key-remove': '223cf9082558a0b3',
@@ -90,6 +92,8 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:agent-resource-settings:reset': 'e57f23c4f3761241',
   'maker:agent-resource-settings:set': 'ea0799a30c25603d',
   'maker:agent:binary-version': 'd8fdbafc936056a4',
+  'maker:agent:pi-kernel-install': '2a9d93e507f2bd74',
+  'maker:agent:pi-kernel-state': '401a0d06c6af5cc2',
   'maker:api-key:present': 'ef683af9a825bba6',
   'maker:auto-title': '5d5c53c639441fda',
   'maker:bot-group:list': 'fb06394f1460885c',
