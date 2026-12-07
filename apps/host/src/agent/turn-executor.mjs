@@ -43,7 +43,7 @@ import { eq } from 'drizzle-orm';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
-import { isSuccessfulClaudeDoneEventData } from '@cindy/maker-shared/agent-done-status';
+
 import { noteClaudeSessionTurnState } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
 import { syncBackgroundCommandWork } from '../../../desktop/src/main/maker-host/claude-background-command-work-sync.ts';
 import { clearPendingTurnChangeSets, finalizeTurnChangeSet, noteTurnDiffEvent } from '../../../desktop/src/main/turn-change-set/store.ts';
@@ -344,21 +344,8 @@ export function createTurnExecutor(deps) {
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
       }
     }
-    if (error) {
-      history.persistCodexPlanOnTerminalError(sessionId);
-      // codex 快照之外的会话级计划快照同语义:失败轮把 interrupted 印上去,
-      // 全部完成的收口提醒不丢(desktop sessionEventTerminal 同款分支)。
-      if (turn.dbKind === 'pi') history.persistSessionPlanOnTerminalError(sessionId);
-      else if (turn.dbKind === 'cc') history.persistSessionPlanOnTurnEnd(sessionId, false);
-    } else if (event) {
-      history.persistCodexPlanOnDone(sessionId, event.data);
-      if (event.type === 'done') {
-        if (turn.dbKind === 'pi') history.persistSessionPlanOnDone(sessionId, event.data);
-        else if (turn.dbKind === 'cc') {
-          history.persistSessionPlanOnTurnEnd(sessionId, isSuccessfulClaudeDoneEventData(event.data));
-        }
-      }
-    }
+    if (error) history.persistCodexPlanOnTerminalError(sessionId);
+    else if (event) history.persistCodexPlanOnDone(sessionId, event.data);
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     turn.settlement = history.drain().then(async () => {
