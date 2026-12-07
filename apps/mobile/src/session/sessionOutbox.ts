@@ -5,7 +5,7 @@
  */
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { i18n } from '@/i18n';
-import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
+import { humanizeOutboxFailureError } from '@/device-link/remoteStatus';
 import { isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
 import type { MobileSessionReference } from '@/session/sessionReferences';
 import type { RemoteSerializedAttachment } from '@/session/types';
@@ -222,6 +222,8 @@ export interface MobileOutboxDisplayItem {
   sentAt?: number;
   /** False while a first-message creation record still owns recovery of the draft. */
   canCancel?: boolean;
+  /** Suppress duplicate inline failure status/actions when an outer ErrorNotice owns recovery. */
+  hideFailureNotice?: boolean;
   /** 失败原因(附件失败给统一文案,enqueue 失败给 RPC 错误)。 */
   errorText: string | null;
 }
@@ -521,9 +523,9 @@ export function outboxDisplayItem(item: MobileOutboxItem): MobileOutboxDisplayIt
     ...(item.phase === 'dispatching' ? { dispatching: true } : {}),
     errorText: item.phase !== 'failed'
       ? null
-      : (item.enqueueError && isExpoAndroidDnsFailure(item.enqueueError)
-        ? i18n.t('apiErrors.networkUnavailable', { webHint: '' })
-        : item.enqueueError ?? (item.failedIds.length > 0 ? i18n.t('session.row.attachmentUploadFailed') : null)),
+      : (item.enqueueError
+        ? (humanizeOutboxFailureError(item.enqueueError) ?? item.enqueueError)
+        : (item.failedIds.length > 0 ? i18n.t('session.row.attachmentUploadFailed') : null)),
   };
 }
 

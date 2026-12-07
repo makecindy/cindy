@@ -28,6 +28,8 @@ import {
  * editing this table. Keys stay sorted (checked below).
  */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
+  'binding:list-attached': '250dd675cb37438c',
+  'binding:resolve-session': 'f590945c3a4ed832',
   'buddy-workspace:get': '2d656cd76d9e5263',
   'builtin-api-key-has': '41e8bf32d9992e99',
   'builtin-api-key-remove': '223cf9082558a0b3',
@@ -156,6 +158,10 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:plugins:list': '4cd3458987ae4628',
   'maker:plugins:set-enabled': 'fc41308af6c6f873',
   'maker:plugins:set-project-enabled': '059392ca166fc708',
+  'maker:provider:custom:create': 'e1646b891533e9e1',
+  'maker:provider:custom:delete': '1d23f7546249e80e',
+  'maker:provider:custom:disconnect': '60f117a20ddb0d33',
+  'maker:provider:custom:update': 'ce71339105b83a6c',
   'maker:provider:local-cli-scan': 'f1f7460eff7805b9',
   'maker:provider:order:set': 'aab1c56a189321ad',
   'maker:provider:presentation:set': '862ca7cebc98e276',
@@ -164,6 +170,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:provider:run-location:set': '52420ad15034556f',
   'maker:remote-ssh:connect': 'a4450a4ba138d3e4',
   'maker:remote-ssh:disconnect': '13b6980eaef9a2d8',
+  'maker:remote-ssh:install-agent': '6639b4c0840f81ff',
   'maker:remote-ssh:list-codex-models': '9eb252ac436accfd',
   'maker:schedule:create': '9bf501c03524f210',
   'maker:schedule:create:v2': '085f2245eac16a6e',

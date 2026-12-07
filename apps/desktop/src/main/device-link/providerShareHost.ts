@@ -114,6 +114,7 @@ interface Runtime {
   complete: boolean;
   hotUntil: number;
   timer: ReturnType<typeof setTimeout> | null;
+  timerDueAt: number | null;
   refreshing: Promise<void> | null;
   remoteRefreshing: Map<string, Promise<void>>;
   lastOnDemandAt: number;
@@ -238,15 +239,34 @@ export function providerShareMemberMatcher(member: ProviderShareMemberRef): (con
   };
 }
 
-function schedule(rt: Runtime): void {
-  if (rt.timer) clearTimeout(rt.timer);
-  rt.timer = null;
+function schedule(rt: Runtime, reset = false): void {
   // 暂时不可用(账号边界切换中等)时照常排下一次，拉取本身会核对作用域；只有停掉运行时才断链。
-  if (runtime !== rt || rt.stopped) return;
+  if (runtime !== rt || rt.stopped) {
+    if (rt.timer) clearTimeout(rt.timer);
+    rt.timer = null;
+    rt.timerDueAt = null;
+    return;
+  }
   const pending = rt.shares.some((share) => share.requests.length > 0) || rt.watched.size > 0;
   const hot = Date.now() < rt.hotUntil || pending || rt.watches.some((watch) => watch.until > Date.now());
-  if (!hot && rt.shares.length === 0 && rt.fetchedAt > 0 && !rt.retryAfterMs) return;
-  rt.timer = setTimeout(() => { void refreshProviderShareHost('poll'); }, rt.retryAfterMs ?? (hot ? FAST_POLL_MS : SLOW_POLL_MS));
+  if (!hot && rt.shares.length === 0 && rt.fetchedAt > 0 && !rt.retryAfterMs) {
+    if (rt.timer) clearTimeout(rt.timer);
+    rt.timer = null;
+    rt.timerDueAt = null;
+    return;
+  }
+  const delay = rt.retryAfterMs ?? (hot ? FAST_POLL_MS : SLOW_POLL_MS);
+  const dueAt = performance.now() + delay;
+  // 非本轮结束重排（如 markProviderShareHostActive / 在途合并）只允许提前、不得推迟已有定时，
+  // 否则每 5s 一次的远程管理 owned 轮询会反复重置定时器，饿死后台刷新直到 120s 权威租约到期。
+  if (!reset && rt.timer && rt.timerDueAt !== null && rt.timerDueAt <= dueAt) return;
+  if (rt.timer) clearTimeout(rt.timer);
+  rt.timerDueAt = dueAt;
+  rt.timer = setTimeout(() => {
+    rt.timer = null;
+    rt.timerDueAt = null;
+    void refreshProviderShareHost('poll');
+  }, delay);
   (rt.timer as { unref?: () => void }).unref?.();
 }
 
@@ -401,7 +421,13 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
       if (current(rt)) {
         const expired = rt.continuity.unavailable();
         if (![...expired].some(id => !rt.unavailable.has(id))) return;
-        log.warn('provider share authority grace expired', { retainedSnapshot: false });
+        log.warn('provider share authority grace expired', {
+          retainedSnapshot: false,
+          pollAgeMs: rt.fetchedAt > 0 ? Math.max(0, Date.now() - rt.fetchedAt) : null,
+          refreshing: Boolean(rt.refreshing),
+          hot: Date.now() < rt.hotUntil,
+          retryAfterMs: rt.retryAfterMs ?? null,
+        });
         withdrawUnavailable(rt, new Set([...rt.unavailable, ...expired]));
       }
     }),
@@ -409,6 +435,7 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
     complete: false,
     hotUntil: 0,
     timer: null,
+    timerDueAt: null,
     refreshing: null,
     remoteRefreshing: new Map(),
     lastOnDemandAt: 0,
@@ -489,6 +516,8 @@ export function stopProviderShareHost(): void {
   if (!rt) return;
   rt.stopped = true;
   if (rt.timer) clearTimeout(rt.timer);
+  rt.timer = null;
+  rt.timerDueAt = null;
   rt.continuity.stop();
   rt.stopAuthority?.();
   retainQuietUntil(rt);
@@ -609,7 +638,7 @@ export function refreshProviderShareHost(reason: string): Promise<void> {
   // 拉取本机或某个 peer 仍在途时只跳过它，不延迟其它电脑。
   const local = rt.refreshing ?? readLocal().finally(() => {
     rt.refreshing = null;
-    schedule(rt);
+    schedule(rt, true);
   });
   rt.refreshing = local;
   schedule(rt);

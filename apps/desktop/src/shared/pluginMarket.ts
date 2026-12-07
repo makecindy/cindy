@@ -1,6 +1,6 @@
 import type { DownloadProgress } from './downloadProgress';
 import type { GhostManifest, InstalledGhost } from './ghost';
-import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics, PluginRatingStatistics } from '@cindy/plugin-protocol';
+import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics, PluginRatingStatistics, PluginInstallSource } from '@cindy/plugin-protocol';
 import { hasUserVisibleText } from './visibleText.js';
 
 
@@ -13,22 +13,6 @@ export interface PluginReviewTarget {
   installedVersion: string | null;
   canReadOwnReview?: boolean;
 }
-
-/** Local task card projection. Match inputs and publisher sorting data stay in Main. */
-export interface TaskPluginRecommendation {
-  pluginId: string;
-  releaseId: string;
-  name: string;
-}
-
-export interface TaskPluginRecommendationBatch {
-  taskId: string;
-  messageClientId: string;
-  items: TaskPluginRecommendation[];
-}
-
-/** Invalidate the displaying task on another owner-authorized Desktop. */
-export const PLUGIN_TASK_RECOMMENDATIONS_COLLECTION = 'plugin-task-recommendations';
 
 export type PluginMarketScope = 'public' | 'organization' | 'personal';
 export type PluginMarketInstallState =
@@ -285,6 +269,20 @@ export type PluginMarketLocalIconResult =
   | (PluginMarketLocalIconRequest & { status: 'loaded'; dataUrl: string })
   | (PluginMarketLocalIconRequest & { status: 'missing' | 'retryable' });
 
+const PLUGIN_MARKET_INSTALL_ENTRIES = [
+  'market_home_recommendation', 'market_list', 'market_search', 'market_detail_related',
+  'market_detail', 'task_scene_recommendation', 'composer_plugin_suggestion', 'composer_skill_setup',
+  'official_model_setup', 'gemini_subscription_setup', 'computer_use_guide', 'live_screen_guide',
+  'schedule_recovery_guide', 'retired_feature_replacement', 'market_share',
+] as const satisfies readonly PluginInstallSource[];
+
+/** Clicked surface only. The executing Host classifies updates, reinstallation and distribution. */
+export type PluginMarketInstallEntry = (typeof PLUGIN_MARKET_INSTALL_ENTRIES)[number];
+
+export function isPluginMarketInstallEntry(value: unknown): value is PluginMarketInstallEntry {
+  return typeof value === 'string' && (PLUGIN_MARKET_INSTALL_ENTRIES as readonly string[]).includes(value);
+}
+
 export interface PluginMarketInstallOptions {
   /** 用户点击时看到的目标 release；Main 会在下载前重新核对。 */
   expectedReleaseId: string;
@@ -296,6 +294,7 @@ export interface PluginMarketInstallOptions {
   expectedInstalledApproval?: string;
   /** 仅详情页上用户明确点击“替换”时为 true；更新和批量更新不得切换来源。 */
   allowSourceReplacement?: boolean;
+  installSource?: PluginMarketInstallEntry;
 }
 
 /** 市场安装成功后返回已落位插件；deferred 表示已安排在运行中的引擎任务结束后自动更新。 */

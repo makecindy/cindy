@@ -10,7 +10,7 @@ import { findHostIpcEntry, isHostGhostMirrorPush, matchesHostIpcOwnerStamp } fro
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -371,7 +371,7 @@ import { readWechatChannelSettings } from './im/wechat/channelSettings.js';
 import { readXCompanionAssignment } from './hook-control/ipc.js';
 import type { BotControlState } from '@cindy/mcps';
 import { configureClientImBindingReader, configureClientImControl, createClientImBindingReader, createClientImControl, createClientImStatusRelay } from './im/clientImControl.js';
-import { HOST_IM_STATUS_INVALIDATED } from '../shared/imClientControl.js';
+import { HOST_IM_STATUS_INVALIDATED, IM_BINDING_CHANGED } from '../shared/imClientControl.js';
 import { setTelegramRemoteSource } from './device-link/telegramRemoteControl';
 import * as authManager from './authManager';
 import { createAuthCredentialRecovery } from './authCredentialRecovery';
@@ -562,6 +562,7 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
+import { registerHostTerminalLifecycle, registerHostTerminalClient } from './terminal/hostTerminalClient.js';
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
 import { resolveSessionContextWindow } from '../shared/sessionContextWindow';
@@ -1046,6 +1047,7 @@ import {
 import {
   disposeBrowserRuntime,
   registerBrowserBackendIpc,
+  setAdditionalListHostsAccessorForBackend,
   setBrowserSessionUploadRootResolver,
   setMainWindowAccessorForBackend,
   setEnsureHostForBackend,
@@ -1523,7 +1525,6 @@ import {
   notifyPluginIdleOwnerChanged,
   notifyPluginIdleScreenLocked,
   notifyPluginIdleSystemResume,
-  muteTaskPluginRecommendation,
   registerPluginMarketIpc,
   syncDefaultMarketPlugins,
   refreshForegroundMarketPlugins,
@@ -1650,6 +1651,20 @@ function installHostClientMode(): boolean {
     for (const win of BrowserWindow.getAllWindows()) {
       if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, snapshot);
     }
+  });
+  const hostTerminalClient = registerHostTerminalClient({
+    client: hostClient,
+    ipcMain,
+    owner: projectWindowOwnerStamp,
+    assertTrusted: assertTrustedAppRendererEvent,
+    isTrustedWindow: sender => isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender)),
+  });
+  const hostTerminalLifecycle = registerHostTerminalLifecycle({
+    client: hostClient,
+    instanceId: delegation.instanceId,
+    userDataDir: app.getPath('userData'),
+    onDesktopQuit: stop => app.once('before-quit', stop),
+    stopEvents: () => eventBridge(),
   });
   const pluginConfirmations = new Map<string, { window: BrowserWindow; channel: string }>();
   const confirmationWindows = new WeakSet<BrowserWindow>();
@@ -1977,6 +1992,11 @@ function installHostClientMode(): boolean {
     }
   };
   let hostConnectionState: HostConnectionState | null = null;
+  const refreshWindowBindings = (disconnected = false) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (isTrustedAppRendererWindow(win)) win.webContents.send(IM_BINDING_CHANGED, disconnected ? { unavailable: true } : undefined);
+    }
+  };
   let platformClient: ReturnType<typeof connectHostPlatformClient> | null = null;
   let platformOwner: string | null = null;
   let platformTransition = Promise.resolve();
@@ -1996,8 +2016,10 @@ function installHostClientMode(): boolean {
   };
   applyHostAuthStateImpl = (auth: authManager.AuthState): Promise<void> => {
     const nextOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
+    const previousOwner = projectWindowOwnerStamp();
     authManager.receiveHostAuthState(auth);
     eventBridge.refreshOwner();
+    if (!matchesHostIpcOwnerStamp(previousOwner, projectWindowOwnerStamp())) refreshWindowBindings();
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
     if (ownerChanged) acceptHostOwnerChange(auth);
     if (ownerChanged) refreshHostOwnerCaches(auth);
@@ -2020,15 +2042,22 @@ function installHostClientMode(): boolean {
           void ghostsSync?.refresh().catch(() => undefined);
           void ghostMirrors?.refresh({ broadcast: true }).catch(() => undefined);
         }
+        await hostTerminalLifecycle.replay(signal);
       }
     },
     onConnectionState: (state) => {
       const wasConnected = hostConnectionState?.status === 'connected';
+      const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
       hostConnectionState = state;
       sendToAllWindows('host-client:connection', state);
+      if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
+        hostTerminalClient.recover();
+      }
       if (state.status !== 'connected') {
+        if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {
+        refreshWindowBindings();
         const owner = readImOwner();
         if (owner?.dataOwnerId) {
           startImConnection();
@@ -2037,6 +2066,12 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (channel === IM_BINDING_CHANGED) {
+        const current = readImOwner();
+        if (current?.dataOwnerId && isDataOwnerPushStamp(ownerStamp) &&
+          matchesHostIpcOwnerStamp(current, ownerStamp)) refreshWindowBindings();
+        return;
+      }
       if (channel === HOST_IM_STATUS_INVALIDATED) {
         notifyImStatus(payload, ownerStamp);
         return;
@@ -2150,6 +2185,12 @@ function installHostClientMode(): boolean {
         }
       }
     },
+    onTerminalData: (payload, ownerStamp) => {
+      if (!isAppSessionBoundaryPending()) hostTerminalClient.forward('terminal:data', payload, ownerStamp);
+    },
+    onTerminalExit: (payload, ownerStamp) => {
+      if (!isAppSessionBoundaryPending()) hostTerminalClient.forward('terminal:exit', payload, ownerStamp);
+    },
     onInputProjection: (payload) => sendToAllWindows('maker:input:projection', payload),
     onScheduleEvent: (event, ownerStamp) => {
       // Compare against the Host's authoritative stamp (projectWindowOwnerStamp in
@@ -2236,7 +2277,6 @@ function installHostClientMode(): boolean {
   ipcMain.on('host-client:retry', (event) => {
     if (isTrustedAppRendererEvent(event)) eventBridge.reconnect();
   });
-  app.once('before-quit', () => eventBridge());
   return true;
 }
 
@@ -3769,8 +3809,14 @@ registerTabOpResultHandler({
 setMainWindowAccessorForBackend((op) => {
   const tabId = op && 'tabId' in op && typeof op.tabId === 'string' ? op.tabId : null;
   const popped = tabId ? sidebarTabWindowsController.getWebContentsForTab(tabId) : null;
-  return popped ?? rsbWindowController.getHostWebContents();
+  if (popped) return popped;
+  return op?.op === 'list'
+    ? rsbWindowController.getReadOnlyHostWebContents()
+    : rsbWindowController.getHostWebContents();
 });
+setAdditionalListHostsAccessorForBackend((sessionId) =>
+  sidebarTabWindowsController.getReadOnlyTabHostsForSession(sessionId),
+);
 setEnsureHostForBackend((sessionId) => rsbWindowController.ensureOpenForAutomation({ sessionId }));
 setIsDetachedForBackend(() => readRsbWindowSettings().detached);
 // 「我的浏览器」后端经 browserExtension 插件槽拿页面控制桥接;槽归 cindy-brain,
@@ -3874,8 +3920,6 @@ setRemotePluginManagementServices({
     snapshot: legacyCatalog => getPluginMarketService().snapshot({ discoveryOnly: true, legacyCatalog }),
     query: input => getPluginMarketService().query(input),
     recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
-    taskRecommendations: taskId => getPluginMarketService().taskPluginRecommendations(taskId),
-    muteTaskRecommendation: muteTaskPluginRecommendation,
     detail: id => getPluginMarketService().detail(id),
     install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
       getPluginMarketService().install(id, options, {
@@ -5725,6 +5769,7 @@ const createWindow = () => {
     },
   });
   markAppContentWindow(mainWindow);
+  bindPluginUsageForegroundInput(mainWindow);
   if (process.platform === 'win32' && windowTransparent) markWindowsTransparentWindow(mainWindow);
   if (process.platform === 'darwin' && windowTransparent) markMacTransparentWindow(mainWindow);
   installWindowsTransparentTitleBar(mainWindow, () => {
@@ -6555,6 +6600,7 @@ const registerIpcHandlers = () => {
 
   // 「在新窗口打开」会话多开 —— 新建(或复用预热 spare)一个完整窗口定位到该 session, 初始 bounds 取主窗 standalone 尺寸。
   registerSecondaryWindowIpc({
+    bindForegroundInput: bindPluginUsageForegroundInput,
     getMainWindow: () => mainWindowRef,
     getDetachedSidebarForSession: (sid) => rsbWindowController.getHandoffWindowForSession(sid),
     closeDetachedSidebarForSession: (sid) => rsbWindowController.closeIfOpenForSession(sid),
@@ -12313,7 +12359,7 @@ app.on('ready', async () => {
   //     与内嵌形态"收起侧栏不杀终端"语义一致;主窗重挂终端后会幂等 re-attach 接管。
   //   - 主窗销毁(app 退出)→ fallback 解析不到活 webContents,PtyManager 回落 dispose,
   //     无需在这里手动 wire shutdown 钩子。
-  registerTerminalHandlers({
+  if (!hostClientMode) registerTerminalHandlers({
     getFallbackOwner: () =>
       mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef.webContents : null,
   });
@@ -13123,7 +13169,7 @@ onQuit('pi-usage-recovery', stopPiUsageRecovery, 'sync');
 onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');
 onQuit('db-client', async () => {
   await flushPluginTaskLifecycle();
-  await flushPluginUsageLifecycle();
+  await flushPluginUsageLifecycle({ quitting: true });
   await flushSessionPiTurnUsage();
   await lifecycleDbClientManager.dispose('quit');
 }, 'post-async');

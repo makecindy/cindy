@@ -592,6 +592,7 @@ describe('ComputerUseSection browser backend health loading', () => {
     ).toBeTruthy();
     expect(install).toHaveBeenCalledWith('market-opaque-id', {
       expectedReleaseId: 'release-1',
+      installSource: 'computer_use_guide',
       expectedManifest: { id: 'my-browser' },
       allowSourceReplacement: false,
     });

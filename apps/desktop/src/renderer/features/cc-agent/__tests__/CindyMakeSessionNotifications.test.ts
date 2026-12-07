@@ -127,6 +127,7 @@ type NotificationSession = {
   deviceLinkDeviceId?: string;
   hiddenAt?: string | null;
   orcaRole?: 'lead' | 'worker';
+  orcaLeadSessionId?: string;
   companion?: { role: 'canonical' | 'history' | 'thread' | 'routine' | 'group' | 'channel' } | null;
 };
 const send = vi.fn();
@@ -360,6 +361,25 @@ describe('Orca Worker notification dispatch', () => {
     dispatcher([lead, worker])('worker', kind);
     expect(leadOfWorker).toHaveBeenCalledWith('worker');
     expect(send).toHaveBeenCalledWith('worker', '重构登录 · Worker · developer', kind);
+  });
+
+  it('preserves interaction and error alerts for a remote row with only a Lead link', () => {
+    // The list may have a Lead link before its authoritative role is loaded.
+    // This callback consumes maker events, not the sidebar activity mirror,
+    // so an incomplete role projection must not acquire a new blanket veto.
+    const fire = dispatcher([], [{
+      id: 'unresolved-role', title: 'Remote task', source: 'desktop',
+      deviceLinkDeviceId: 'host', orcaLeadSessionId: 'lead',
+    }]);
+    const handoff = { inputHandoff: true as const, inputHandoffRequestId: 'request' };
+    fire('unresolved-role', 'needs-reply', handoff);
+    fire('unresolved-role', 'error', { alertEventId: 'turn:100:error' });
+    expect(send).toHaveBeenCalledWith('unresolved-role', 'Remote task', 'needs-reply', {
+      remoteDevice: true, remoteDeviceId: 'host', ...handoff,
+    });
+    expect(send).toHaveBeenCalledWith('unresolved-role', 'Remote task', 'error', {
+      remoteDevice: true, remoteDeviceId: 'host', alertEventId: 'turn:100:error',
+    });
   });
 
   it('找不到 Lead 时退回 Worker 标题', () => {

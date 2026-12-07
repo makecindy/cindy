@@ -114,6 +114,21 @@ describe('interaction shared model', () => {
     expect(items(JSON.stringify([label, custom]))).toEqual([label, custom]);
   });
 
+  // #16380: history treated typed arrays as encoded selections on free-text questions.
+  it.each([
+    { question: { question: 'Enter JSON' }, answer: '[]' },
+    { question: { question: 'Enter JSON', options: [] }, answer: '[1,2]' },
+    { question: { question: 'Enter JSON', options: [{ label: 'Other' }] }, answer: '["Other","details"]' },
+    { question: { question: 'Choose', options: [{ label: 'A' }, { label: '其他' }] }, answer: '["其他","备注"]' },
+  ])('keeps $answer as one answered history item', ({ question, answer }) => {
+    const card = classifyAskUserCard({
+      status: 'answered',
+      questions: [question],
+      answers: { [question.question]: answer },
+    });
+    expect(card.items[0]).toMatchObject({ status: 'answered', answerItems: [answer] });
+  });
+
   // Unit regression: existing question presentation tests only covered prose.
   // Bug: review questions hid the only way to open their evidence.
   // exercise the shared presentation entry, including punctuation and unsafe links.

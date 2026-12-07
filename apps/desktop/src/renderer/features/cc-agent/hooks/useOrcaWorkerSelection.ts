@@ -14,10 +14,9 @@ import {
 import type { CreateWorkerForm } from '../CreateWorkerPopover';
 import type { EditWorkerForm } from '../EditWorkerPopover';
 import {
-  executionDeviceErrorMessage,
   getCollaborationStartErrorMessage,
   remoteWorkerProjectFailure,
-  workerAgentDeviceErrorMessage,
+  getWorkerCreationErrorMessage,
 } from '../collaborationErrors';
 import { createWorkerLabel } from '../workerLabel';
 import { useWorkers } from './useWorkers';
@@ -343,7 +342,9 @@ export function useOrcaWorkerSelection({
             initialTask: form.initialTask || undefined,
           });
           setCreateOpen(false);
-          await refresh();
+          // Creation has succeeded. A stale/slow list refresh is not a reason
+          // to keep the form submitting or report the creation as failed.
+          void refresh().catch(() => undefined);
           return;
         } catch (err) {
           if (err instanceof Error && err.message.includes('DUPLICATE_LABEL')) {
@@ -353,12 +354,7 @@ export function useOrcaWorkerSelection({
           }
           // The open project picker owns project-specific recovery; preserve the original IPC error.
           if (deviceId && remoteWorkerProjectFailure(err, form)) throw err;
-          toast.error(
-            (form.executionDeviceId &&
-              executionDeviceErrorMessage(err, t, form.executionDeviceName, Boolean(form.workingDir)))
-              || (form.agentDeviceId && workerAgentDeviceErrorMessage(err, t))
-              || getCollaborationStartErrorMessage(err, t, { remoteDevice: Boolean(deviceId) }),
-          );
+          toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(deviceId)));
           return;
         }
       }

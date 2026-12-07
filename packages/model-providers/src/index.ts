@@ -367,3 +367,6 @@ export {
 
 export { xaiAccountKey, effectiveSubscriptionAccountKeys, sameSubscriptionAccounts, subscriptionAccountsWithin, sameRunLocationProvider, duplicateSubscriptionProviders, subscriptionModelsCoveredBy, listedSourceFolds, effectiveRunLocation, RUN_LOCATION_LOCAL } from './subscriptionIdentity.js';
 export type { ListedSourceComputer, ListedSourceRef, ListedSourcesInput, ListedSourceFolds } from './subscriptionIdentity.js';
+
+// 账号级供应商清单与「供应商 × 电脑」使用方式表:格式、生效规则、修改怎么套到最新的值上。
+export * from './providerUse.js';

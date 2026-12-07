@@ -79,6 +79,10 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ dataOwnerId: 'owner-1', isAuthenticated: true }),
 }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map(), subscribeAll: () => () => {}, stopSession: vi.fn() },
+}));
+
 vi.mock('@/lib/sessionService', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/sessionService')>();
   return {
@@ -283,7 +287,6 @@ describe('SearchResultTaskMenu', () => {
       'copySessionLink',
       'title',
       'moveToProject',
-      'menuItem',
       'exportShare',
       'openInNewWindowopenInNewWindowShortcutMac',
       'archived',

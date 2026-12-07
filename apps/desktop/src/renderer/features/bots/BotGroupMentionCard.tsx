@@ -4,16 +4,10 @@ import type { BotGroupMemberView, BotGroupMention } from '../../../shared/botGro
 import { BotAvatar } from './BotAvatar';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { chatGroupOwnedCompanionLabels } from '@cindy/maker-shared/botGroupPresentation';
+import { BOT_GROUP_BOT_BROADCAST_LABELS } from '@cindy/maker-shared/botGroupMentions';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
 
-// Keep sent broadcasts intact across reader locales and the Buddy rename.
-// The timeline and identity resolver must recognize the same complete labels.
-export const BOT_GROUP_BOT_BROADCAST_LABELS = [
-  '所有伙伴', '所有夥伴', 'すべての仲間', '모든 동반자', 'All buddies',
-  'Alle Freunde', 'Tous les amis', 'Todos los amigos', 'Todos os amigos', '诸同伴', '諸同伴',
-  'All teammates', '모든 동료', 'Alle Teammitglieder', 'Tous les coéquipiers',
-  'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚', 'bots',
-] as const;
+export { BOT_GROUP_BOT_BROADCAST_LABELS };
 
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 

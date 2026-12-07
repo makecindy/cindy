@@ -5,7 +5,9 @@ import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectF
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
 
 import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { toast } from '@/lib/toast';
+import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { setRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import {
@@ -215,9 +217,10 @@ vi.mock('@/hooks/usePluginEngines', () => ({
 
 vi.mock('@/components/new-chat/AddRemoteProjectDialog', () => ({
   AddRemoteProjectDialog: (props: {
-    open: boolean; fixedDeviceId: string; existingOnly?: boolean; onOpenChange(open: boolean): void;
+    open: boolean; fixedDeviceId: string; existingOnly?: boolean; initialMode?: string;
+    existingDeviceProjects?: { rows: readonly { path: string }[] }; onOpenChange(open: boolean): void;
     onProjectAdded(target: { kind: 'device-link'; deviceId: string; deviceName: string; path: string }): void;
-  }) => props.open ? <button data-testid="choose-worker-folder" data-device={props.fixedDeviceId} data-existing-only={String(props.existingOnly === true)}
+  }) => props.open ? <button data-testid="choose-worker-folder" data-device={props.fixedDeviceId} data-existing-only={String(props.existingOnly === true)} data-initial-mode={props.initialMode} data-existing-projects={props.existingDeviceProjects?.rows.map(row => row.path).join(",")}
     onClick={() => {
       props.onProjectAdded({ kind: 'device-link', deviceId: props.fixedDeviceId, deviceName: 'Mac mini', path: mocks.directoryPath });
       props.onOpenChange(false);
@@ -1666,6 +1669,48 @@ describe('CreateWorkerPopover', () => {
     expect(submit.getAttribute('aria-busy')).toBe('false');
   });
 
+  it.each(['create', 'dismiss'] as const)('handles a delayed modal exit animation after %s', async (action) => {
+    // Radix Presence holds a closed node until animationend/animationcancel.
+    // Simulate the browser's live computed style during the exit, but do not
+    // deliver either completion event (e.g. a throttled background compositor).
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    const computed = vi.spyOn(window, 'getComputedStyle').mockImplementation((node, pseudo) => {
+      const style = getComputedStyle(node, pseudo);
+      if (node.classList.contains('modal-scrim') || node.classList.contains('modal-panel')) {
+        Object.defineProperty(style, 'animationName', {
+          get: () => node.getAttribute('data-state') === 'closed' ? 'modal-fade-out' : 'modal-panel-in',
+          configurable: true,
+        });
+      }
+      return style;
+    });
+    onTestFinished(() => computed.mockRestore());
+    let finishCreate!: () => void;
+    const created = new Promise<void>(resolve => { finishCreate = resolve; });
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return <CreateWorkerPopover open={open} onClose={() => setOpen(false)} onCreate={async () => {
+        await created;
+        setOpen(false);
+      }} />;
+    }
+    render(<Harness />);
+    const modal = screen.getByRole('dialog');
+    const overlay = modal.closest('.modal-scrim')!;
+    if (action === 'create') {
+      fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+      expect(screen.getByRole('button', { name: 'orca.createWorker.submit' }).getAttribute('aria-busy')).toBe('true');
+      await act(async () => finishCreate());
+      expect(document.body.contains(modal)).toBe(false);
+      expect(document.body.contains(overlay)).toBe(false);
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.closeAria' }));
+      // Ordinary dismissal still lets Presence play the shared fade-out.
+      expect(modal.getAttribute('data-state')).toBe('closed');
+      expect(document.body.contains(overlay)).toBe(true);
+    }
+  });
+
   it('replaces a provider-gated local preference with the first available model and valid effort', async () => {
     window.localStorage.setItem(
       'workerCreationPrefs',
@@ -2966,6 +3011,202 @@ describe('CreateWorkerPopover execution device', () => {
       agentDeviceId: 'agent-pc', model: 'codex/gpt-5.5', providerId: 'openai' });
   });
 
+  it('lists a selected computer’s recent projects once per opening and submits the selected native path', async () => {
+    const invoke = vi.fn(async (_device: string, channel: string) => channel === 'local-db:recent-workdirs:list' ? [
+      { path: '/projects/alpha', lastUsedAt: '2026-12-07', exists: true },
+      { path: '/projects/beta', lastUsedAt: '2026-12-06', exists: true },
+    ] : undefined);
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open leadSessionId="local-lead" executionDevicesEnabled onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    expect(invoke).not.toHaveBeenCalled();
+    const device = screen.getByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(device, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    await waitFor(() => expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list')).toEqual([['mac-mini', 'local-db:recent-workdirs:list', []]]));
+    await act(async () => {});
+    const picker = screen.getByRole('button', { name: 'orca.workerProject.label' });
+    expect(picker.textContent).toContain('newChat.folderPicker.dialogue');
+    expect(picker.compareDocumentPosition(device) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy();
+    fireEvent.click(picker);
+    expect(screen.getByRole('textbox', { name: 'newChat.folderPicker.searchProjects' })).toBeTruthy();
+    const alpha = await screen.findByRole('button', { name: /alpha/ });
+    expect(screen.getByRole('button', { name: /beta/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' })).toBeTruthy();
+    fireEvent.click(alpha);
+    await waitFor(() => expect(picker.textContent).toContain('alpha'));
+    expect(screen.getByText('orca.createWorker.remoteDirProjectHint')).toBeTruthy();
+    await waitFor(() => expect(picker.getAttribute('aria-expanded')).toBe('false'));
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole('button', { name: /beta/ }));
+    await waitFor(() => expect(picker.textContent).toContain('beta'));
+    await waitFor(() => expect(picker.getAttribute('aria-expanded')).toBe('false'));
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list')).toEqual([['mac-mini', 'local-db:recent-workdirs:list', []]]);
+    expect(invoke.mock.calls.every(([, channel]) => ['local-db:recent-workdirs:list', 'maker:list-available-agents'].includes(channel))).toBe(true);
+    await openMoreSettings();
+    expect(screen.queryByRole('button', { name: 'orca.workerProject.label' })).toBeNull();
+    await openMoreSettings();
+    expect(screen.getByRole('button', { name: 'orca.workerProject.label' }).textContent).toContain('beta');
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list')).toEqual([['mac-mini', 'local-db:recent-workdirs:list', []]]);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini', workingDir: '/projects/beta' });
+    expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
+    expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('worktree');
+  });
+
+  it('uses the controller’s connection to read C and opens its existing browser directly without another project read', async () => {
+    mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:orca:execution-devices') return listExecutionDevices();
+      if (channel === 'local-db:recent-workdirs:list') return [{ path: '/c/recent', lastUsedAt: '2026-12-07', exists: true }];
+      return undefined;
+    });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open deviceId="controlled-pc" executionDevicesEnabled onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    const device = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(device, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('mac-mini', 'local-db:recent-workdirs:list', []));
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'orca.workerProject.label' }));
+    await screen.findByRole('button', { name: /recent/ });
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' }));
+    const browser = await screen.findByTestId('choose-worker-folder');
+    expect(browser.dataset.device).toBe('mac-mini');
+    expect(browser.dataset.initialMode).toBe('browse');
+    expect(browser.dataset.existingProjects).toBe('/c/recent');
+    mocks.directoryPath = '/c/browsed';
+    fireEvent.click(browser);
+    expect(screen.getByRole('button', { name: 'orca.workerProject.label' }).textContent).toContain('browsed');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini', workingDir: '/c/browsed' });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list'))
+      .toEqual([['mac-mini', 'local-db:recent-workdirs:list', []]]);
+  });
+
+  it('does not refresh recent projects after control is removed before the device directory catches up', async () => {
+    mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
+    remoteProjectsStore.setDeviceSessions('mac-mini', 'Mac mini', []);
+    onTestFinished(() => remoteProjectsStore.clear());
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:orca:execution-devices') return listExecutionDevices();
+      if (channel === 'local-db:recent-workdirs:list') return [{ path: '/c/recent', lastUsedAt: '2026-12-07', exists: true }];
+      return undefined;
+    });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    render(<CreateWorkerPopover open deviceId="controlled-pc" executionDevicesEnabled onClose={vi.fn()} onCreate={vi.fn()} />);
+    await openMoreSettings();
+    const device = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(device, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    const reads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list');
+    await waitFor(() => expect(reads()).toHaveLength(1));
+    // The control event removes the mirror synchronously; directory refresh is asynchronous.
+    await act(async () => remoteProjectsStore.removeDevice('mac-mini'));
+    expect(reads()).toHaveLength(1);
+    // Confirmed restoration permits the ordinary refresh, exactly once.
+    await act(async () => remoteProjectsStore.setDeviceSessions('mac-mini', 'Mac mini', []));
+    await waitFor(() => expect(reads()).toHaveLength(2));
+    await act(async () => {});
+    expect(reads()).toHaveLength(2);
+  });
+
+  it('falls back to the original directory field after an old computer rejects the list query', async () => {
+    const invoke = vi.fn(async (_device: string, _channel: string) => { throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported'); });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open executionDevicesEnabled onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    const device = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(device, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    expect((await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirChat' })).getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('button', { name: 'orca.workerProject.label' })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
+    const browser = await screen.findByTestId('choose-worker-folder');
+    expect(browser.dataset.initialMode).toBe('existing');
+    mocks.directoryPath = '/selected-old-host';
+    fireEvent.click(browser);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini', workingDir: '/selected-old-host' });
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list')).toEqual([['mac-mini', 'local-db:recent-workdirs:list', []]]);
+  });
+
+  it('drops a late list for the previous execution computer and resets the new target to dialogue', async () => {
+    listExecutionDevices.mockResolvedValue({ devices: [
+      { deviceId: 'slow-c', name: 'Slow C', supported: true },
+      { deviceId: 'fast-d', name: 'Fast D', supported: true },
+    ] });
+    let resolveSlow!: (rows: unknown[]) => void;
+    const slow = new Promise<unknown[]>(resolve => { resolveSlow = resolve; });
+    const invoke = vi.fn(async (device: string, channel: string) => channel !== 'local-db:recent-workdirs:list' ? undefined : device === 'slow-c' ? slow :
+      [{ path: '/fast/d-project', lastUsedAt: '2026-12-07', exists: true }]);
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open executionDevicesEnabled onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    const device = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(device, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Slow C/ }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('slow-c', 'local-db:recent-workdirs:list', []));
+    fireEvent.keyDown(device, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Fast D/ }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('fast-d', 'local-db:recent-workdirs:list', []));
+    await act(async () => {});
+    const picker = screen.getByRole('button', { name: 'orca.workerProject.label' });
+    expect(picker.textContent).toContain('newChat.folderPicker.dialogue');
+    fireEvent.click(picker);
+    await screen.findByRole('button', { name: /d-project/ });
+    await act(async () => { resolveSlow([{ path: '/slow/c-project', lastUsedAt: '2026-12-07', exists: true }]); await slow; });
+    expect(screen.queryByRole('button', { name: /c-project/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.dialogue' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /d-project/ })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'fast-d' });
+    expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workingDir');
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list')).toEqual([['slow-c', 'local-db:recent-workdirs:list', []], ['fast-d', 'local-db:recent-workdirs:list', []]]);
+  });
+
+  it('lists the controller’s local recent projects when the Worker runs here without a self invoke', async () => {
+    setCurrentAuthDeviceId('mac-mini');
+    recentWorkdirsStore.reset();
+    onTestFinished(() => { setCurrentAuthDeviceId(null); recentWorkdirsStore.reset(); });
+    const invoke = vi.fn(async (_device: string, channel: string) =>
+      channel === 'maker:orca:execution-devices' ? listExecutionDevices() : undefined);
+    const list = vi.fn(async () => [{ path: '/local-recent/project-a', lastUsedAt: '2026-12-07', exists: true }]);
+    Object.assign(window.electronAPI, {
+      deviceLink: { invoke },
+      platform: 'darwin',
+      localDb: { ...window.electronAPI.localDb, recentWorkdirs: { list }, projectAliases: { list: async () => [], onChanged: () => () => {} } },
+    });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open deviceId="controlled-pc" executionDevicesEnabled onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    const device = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    fireEvent.keyDown(device, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    // Radix returns focus asynchronously when the device menu closes. Wait for
+    // that handoff before opening the next popover, as a real user would.
+    await waitFor(() => expect(document.activeElement).toBe(device));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.workerProject.label' }));
+    fireEvent.click(await screen.findByRole('button', { name: /project-a/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'orca.workerProject.label' }).textContent).toContain('project-a'));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini', workingDir: '/local-recent/project-a' });
+    expect(list).toHaveBeenCalledOnce();
+    expect(invoke.mock.calls.some(([device]) => device === 'mac-mini')).toBe(false);
+  });
+
   it('reads the controlled Lead list once and marks this computer without changing its submitted id', async () => {
     setCurrentAuthDeviceId('mac-mini');
     onTestFinished(() => setCurrentAuthDeviceId(null));
@@ -2992,7 +3233,7 @@ describe('CreateWorkerPopover execution device', () => {
     expect(mocks.deviceProvidersFor).toBeUndefined();
     expect(picker.textContent).toContain('Mac mini · settings.remoteControl.v2.node.thisComputer');
     expect(screen.getByText('orca.createWorker.remoteDirChatHint')).toBeTruthy();
-    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
     expect(screen.queryByText('orca.createWorker.remoteDirPathHint')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
     await waitFor(() => expect(pickFolder).toHaveBeenCalledOnce());
@@ -3032,6 +3273,7 @@ describe('CreateWorkerPopover execution device', () => {
     expect(blocked.textContent).toContain('settings.remote.deviceUnavailable');
     fireEvent.click(blocked);
     expect(mocks.deviceProviderReads).not.toContain('blocked-pc');
+    expect(invoke.mock.calls.some(([device]) => device === 'blocked-pc')).toBe(false);
     expect(picker.textContent).toContain('orca.createWorker.leadComputer');
     expect(screen.getByRole('option', { name: /Controller ·/ }).getAttribute('aria-disabled')).not.toBe('true');
     fireEvent.click(screen.getByRole('option', { name: /Mac mini/ }));
@@ -3040,7 +3282,7 @@ describe('CreateWorkerPopover execution device', () => {
     // The selected host had active reads and a folder browser before access was withdrawn.
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:models', [{}]));
     expect(mocks.pluginEngineCalls).toContainEqual({ enabled: true, hostDeviceId: 'mac-mini' });
-    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
     expect(screen.getByTestId('choose-worker-folder')).toBeTruthy();
 
@@ -3104,7 +3346,7 @@ describe('CreateWorkerPopover execution device', () => {
     await waitFor(() => expect(screen.getByTestId('model-selector').dataset.remoteDevices).toBe('agent-pc'));
     fireEvent.click(screen.getByTestId('pick-remote-codex'));
     expect(mocks.deviceProvidersFor).toBe('agent-pc');
-    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
     mocks.directoryPath = '/old-project';
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
     fireEvent.click(screen.getByTestId('choose-worker-folder'));
@@ -3140,7 +3382,7 @@ describe('CreateWorkerPopover execution device', () => {
     const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
     fireEvent.keyDown(picker, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
-    expect(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirChat' }).getAttribute('aria-checked')).toBe('true');
+    expect((await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirChat' })).getAttribute('aria-checked')).toBe('true');
     expect(screen.queryByRole('radio', { name: 'orca.createWorker.remoteDirPath' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'orca.createWorker.remoteDirLabel' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
@@ -3244,7 +3486,7 @@ describe('CreateWorkerPopover execution device', () => {
     expect(screen.getByTestId('model-selector').dataset.memoryWired).toBe('false');
     expect(screen.getByTestId('model-selector').dataset.navigateWired).toBe('false');
 
-    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
     const dirPicker = screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' });
     const submit = screen.getByRole('button', {
       name: 'orca.createWorker.submit',
@@ -3291,11 +3533,10 @@ describe('CreateWorkerPopover execution device', () => {
     // Opening on this computer legitimately probes once; after switching, no further local reads.
     projectContext.mockClear();
     expect(
-      screen
-        .getByRole('radio', { name: 'orca.createWorker.remoteDirChat' })
+      (await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirChat' }))
         .getAttribute('aria-checked'),
     ).toBe('true');
-    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
     mocks.directoryPath = '/Users/demo/Interviews';
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
     fireEvent.click(screen.getByTestId('choose-worker-folder'));
@@ -3329,18 +3570,18 @@ describe('CreateWorkerPopover execution device', () => {
     const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
     fireEvent.keyDown(picker, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
-    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
     mocks.directoryPath = '/Users/demo/Interviews';
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
     fireEvent.click(screen.getByTestId('choose-worker-folder'));
     fireEvent.keyDown(picker, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Windows PC/ }));
-    expect(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirChat' }).getAttribute('aria-checked')).toBe('true');
+    expect((await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirChat' })).getAttribute('aria-checked')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'windows-pc' });
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workingDir');
-    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
     expect((screen.getByRole('button', { name: 'orca.createWorker.submit' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -4122,7 +4363,8 @@ describe('controlled Lead Worker project selection', () => {
     const device = screen.getByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
     fireEvent.keyDown(device, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Work PC/ }));
-    expect(screen.queryByText('orca.workerProject.label')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'orca.workerProject.current' })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
     fireEvent.keyDown(device, {key: 'ArrowDown'});
     fireEvent.click(await screen.findByRole('option', {name: 'orca.createWorker.leadComputer'}));
     await screen.findByRole('button', { name: 'orca.workerProject.current' });

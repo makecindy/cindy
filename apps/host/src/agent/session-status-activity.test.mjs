@@ -160,14 +160,18 @@ test('Host session activity tracker keeps silent-stop continuation open, suppres
     assert.equal(emitted.at(-1)?.phase, 'error');
     assert.equal(emitted.at(-1)?.attention, true);
 
-    // Muted task stays on sidebar activity push but is excluded from foreground summary; worker excluded from both.
+    // Muted task stays on sidebar activity push but is excluded from foreground summary; worker only emits sidebar status.
     tracker.handleEvent({ sessionId: 's-muted', event: { type: 'status', data: { isRunning: true } } });
     assert.equal(emitted.at(-1)?.sessionId, 's-muted');
     assert.equal(emitted.at(-1)?.phase, 'running');
 
     const beforeWorker = emitted.length;
     tracker.handleEvent({ sessionId: 's-worker', event: { type: 'status', data: { isRunning: true } } });
-    assert.equal(emitted.length, beforeWorker);
+    assert.equal(emitted.length, beforeWorker + 1);
+    assert.deepEqual(emitted.at(-1), { sessionId: 's-worker', phase: 'running', compactDetail: '', attention: false });
+    const replay = [];
+    tracker.replay(payload => replay.push(payload));
+    assert.deepEqual(replay.find(payload => payload.sessionId === 's-worker'), emitted.at(-1));
 
     const fg = tracker.getForegroundTaskActivity();
     assert.equal(fg.runningCount, 0);

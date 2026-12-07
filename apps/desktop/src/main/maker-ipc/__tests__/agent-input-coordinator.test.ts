@@ -1696,6 +1696,28 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       errorRetryText: 'queued input',
     });
   });
+
+  it('identifies each failed working-directory retry separately without changing its error text', async () => {
+    const h = createHarness();
+    const sid = 'workdir-blocked-retry';
+    h.sendToAgent.mockResolvedValue(hostSendFailure('WORKDIR_MISSING', 'working directory is missing'));
+    h.coordinator.enqueue(sid, makeItem('queued', 'queued input'));
+    await flush();
+
+    const first = h.coordinator.getProjection(sid);
+    expect(first.recovery).toMatchObject({ clientId: 'queued', workdirFailureId: expect.any(String) });
+    expect(h.coordinator.getProjection(sid).recovery).toEqual(first.recovery);
+    await runSessionExecutionAction({ targetSessionId: sid, action: 'retry', beforeMutation: async () => {} }, {
+      coordinator: h.coordinator, persist: async () => {}, compact: async () => ({ status: 'compacted' }),
+    });
+    await flush();
+
+    const second = h.coordinator.getProjection(sid);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(second.error).toBe(first.error);
+    expect(second.recovery).toMatchObject({ clientId: 'queued', workdirFailureId: expect.any(String) });
+    expect(second.recovery).not.toEqual(first.recovery);
+  });
   // Unit / #13364: a cross-session pre-accept rejection leaves the original head
   // in place. The workdir case doesn't cover this error or ordered recovery.
   it('identifies the unavailable session queue head on resume and retries the original IDs in order', async () => {
@@ -2818,7 +2840,6 @@ it.each(['success', 'stop', 'clear'] as const)('ordinary permission admission pr
 function createHarness(opts?: {
   now?: () => number;
   workerInputs?: WeakSet<object>;
-  onFreshManualInputDispatched?: AgentInputCoordinatorDeps['onFreshManualInputDispatched'];
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
   canRestoreOrcaReport?: AgentInputCoordinatorDeps['canRestoreOrcaReport'];
   awaitQueuePersistence?: AgentInputCoordinatorDeps['awaitQueuePersistence'];
@@ -3039,7 +3060,6 @@ function createHarness(opts?: {
     onAcceptedQueuedMessage,
     onSteerAccepted,
     onDispatchedUserTurn,
-    onFreshManualInputDispatched: opts?.onFreshManualInputDispatched,
     onResumableTurnError,
     isResumableTurnErrorCandidate,
     onResumableTurnErrorDiscarded,
@@ -4421,22 +4441,6 @@ describe('AgentInputCoordinator send transaction', () => {
       }
     },
   );
-
-  // Unit, D7: a manual input is eligible only after real dispatch. Normal
-  // provider turns from a schedule and refused inputs must not prompt.
-  it.each(['accepted', 'automatic', 'refused'] as const)('publishes only accepted fresh composer input (%s)', async state => {
-    const fresh = vi.fn();
-    const h = createHarness({ onFreshManualInputDispatched: fresh });
-    const sid = `plugin-scene-${state}`;
-    if (state === 'refused') h.sendToAgent.mockRejectedValueOnce(new Error('refused'));
-    h.coordinator.enqueue(sid, makeItem('new', 'https://docs.example.com/', state === 'automatic'
-      ? { origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'n' } } : undefined),
-    { freshManualInput: true });
-    expect(fresh).not.toHaveBeenCalled();
-    await flush();
-    if (state === 'accepted') expect(fresh).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({ clientId: 'new' }));
-    else expect(fresh).not.toHaveBeenCalled();
-  });
 
   // unit: a list containing only a reference must neither claim owner authorship
   // nor retain an earlier grant when its empty receipt is restored from history.
@@ -8236,7 +8240,9 @@ describe('AgentInputCoordinator send transaction', () => {
 
     const projection = latestProjection(h.projections);
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-1']);
-    expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-1' });
+    expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-1',
+      ...(code === 'WORKDIR_MISSING' ? { workdirFailureId: expect.any(String) } : {}),
+    });
     expect(projection.error).toContain(code);
     expect(projection.error).toContain('session preparation failed');
     expect(h.coordinator.hasActiveTurnForRewind(sid)).toBe(false);

@@ -285,6 +285,7 @@ import {
   modelRetryCounts,
   readModelRecoveryAction,
   readModelRequestRetry,
+  worktreeRestoreRecheckKey,
 } from '@cindy/maker-shared/agent-input-projection';
 
 import {
@@ -3245,6 +3246,7 @@ export type SessionChatLightState = Pick<
   /** 窗口是否掺进过孤岛(由 historyWindowIslands 派生,给 UI / 判定用)。 */
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
+  worktreeRestoreRecheckKey: string | null;
 };
 
 /** 没有孤岛的空模型(共享只读实例,避免无谓分配)。 */
@@ -3435,6 +3437,7 @@ export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   ...EMPTY_SESSION_STATE,
   historyWindowHasIsland: false,
   queueHeadRetry: false,
+  worktreeRestoreRecheckKey: null,
 });
 
 // ---------------------------------------------------------------------------
@@ -11648,6 +11651,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     outputLimit: state.outputLimit,
     recoverableError: state.recoverableError,
     errorRetryText: state.errorRetryText,
+    worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
     queueHeadRetry: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId
       && !queueHead.origin && !queueHead.originalSyntheticTrigger && !queueHead.sourcePlugin,
@@ -11713,6 +11717,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.outputLimit === b.outputLimit &&
     a.recoverableError === b.recoverableError &&
     a.errorRetryText === b.errorRetryText &&
+    a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
     a.queueHeadRetry === b.queueHeadRetry &&
     a.errorCanContinue === b.errorCanContinue &&
     a.errorPersistId === b.errorPersistId &&

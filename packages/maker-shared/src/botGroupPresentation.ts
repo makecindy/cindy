@@ -908,7 +908,11 @@ export function botGroupPlanFilePath(workDir: string | null, file: string): stri
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return null;
   const windows = /^[A-Za-z]:[\\/]/.test(workDir) || workDir.startsWith('\\\\');
   const separator = windows ? '\\' : '/';
-  const base = workDir.replace(/[\\/]+$/, '');
+  let baseEnd = workDir.length;
+  while (baseEnd > 0 && (workDir.charCodeAt(baseEnd - 1) === 47 || workDir.charCodeAt(baseEnd - 1) === 92)) {
+    baseEnd -= 1;
+  }
+  const base = workDir.slice(0, baseEnd);
   return `${base}${separator}${segments.join(separator)}`;
 }
 

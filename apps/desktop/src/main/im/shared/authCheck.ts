@@ -33,6 +33,8 @@ export type ImAuthCheckResult = { ok: boolean; missing: ImAuthMissing | null };
 export interface ImAuthRouteStatus extends ImAuthCheckResult {
   providerId: string | null;
   providerLabel: string | null;
+  /** 远端电脑/分享探测抛出的原始错误（供调用方识别离线/暂停并走智能路由换源或本地化提示）。 */
+  remoteError?: unknown;
 }
 
 export interface ImAuthCheckDeps {
@@ -164,7 +166,13 @@ async function checkRemoteAuth(row: AuthRow, deps: ImAuthCheckDeps): Promise<ImA
     return { ok: true, missing: null, providerId: row.providerId, providerLabel: provider.name };
   } catch (error) {
     deps.warn(`remote provider unavailable: ${error instanceof Error ? error.message : String(error)}`);
-    return { ok: false, missing: 'provider-disconnected', providerId: row.providerId, providerLabel: null };
+    return {
+      ok: false,
+      missing: 'provider-disconnected',
+      providerId: row.providerId,
+      providerLabel: null,
+      remoteError: error,
+    };
   }
 }
 

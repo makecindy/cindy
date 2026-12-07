@@ -7,8 +7,11 @@ import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
 import { invalidateSessionScrollBookmark } from '@/lib/sessionScrollStore';
 import { toast } from '@/lib/toast';
-import { readRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
-import { markScheduleRunsReadAndSync } from '@/features/scheduler/lib/scheduleRunReadSync';
+import { readAndSyncRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
+import {
+  formatScheduleReadSyncError,
+  markScheduleRunsReadAndSync,
+} from '@/features/scheduler/lib/scheduleRunReadSync';
 import { getPublishedAutomationScheduleSessionIndex } from './useAutomationScheduleSessionIndex';
 
 const log = createLogger('sessionReadActions');
@@ -39,27 +42,56 @@ export function useMarkSessionsRead() {
       let index = getPublishedAutomationScheduleSessionIndex();
       if (deviceId) {
         try {
-          index = await readRemoteScheduleIndex(deviceId);
+          const synced = await readAndSyncRemoteScheduleIndex(deviceId);
+          if (synced.status !== 'ok') {
+            log.warn('remote schedule index sync superseded', { deviceId, status: synced.status });
+            toast.error(
+              announce
+                ? t('ccAgent.layout.markAllReadFailed', {
+                    error: formatScheduleReadSyncError(t, { failed: [], refreshResult: synced.status }),
+                  })
+                : t('ccAgent.sidebar.inbox.completeFailed'),
+            );
+            return false;
+          }
+          index = synced.index;
         } catch (error) {
-          toast.error(t('ccAgent.layout.markAllReadFailed', { error: String(error) }));
+          log.warn('remote schedule index read failed', { deviceId, error });
+          toast.error(
+            announce
+              ? t('ccAgent.layout.markAllReadFailed', {
+                  error: formatScheduleReadSyncError(t, {
+                    failed: [],
+                    firstError: error instanceof Error ? error.message : String(error),
+                  }),
+                })
+              : t('ccAgent.sidebar.inbox.completeFailed'),
+          );
           return false;
         }
       }
       const unreadRunIds = sessionIds.flatMap(id => index.get(id)?.unreadRunIds ?? []);
-      if (!deviceId && unreadRunIds.length === 0) {
+      // Remote index was already committed to remoteProjectsStore by readAndSyncRemoteScheduleIndex,
+      // so a no-op (including runs already read on another device) needs no second full-index fetch.
+      if (unreadRunIds.length === 0) {
         for (const id of sessionIds) invalidateSessionScrollBookmark(id, deviceId);
         return true;
       }
-      // Refresh the remote mirror even on a no-op: another device may already have read the run.
-      const { processed, failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
+      const { processed, failed, firstError, refreshResult } = await markScheduleRunsReadAndSync(
+        unreadRunIds,
+        deviceId,
+      );
       if (announce && processed.length > 0 && firstError === undefined) {
         toast.success(t('ccAgent.layout.markedAsRead', { count: processed.length }));
       }
       if (failed.length > 0 || firstError !== undefined) {
+        log.warn('mark schedule runs read failed', { deviceId, failed, firstError, refreshResult });
         toast.error(
-          t('ccAgent.layout.markAllReadFailed', {
-            error: firstError ?? String(failed.length),
-          }),
+          announce
+            ? t('ccAgent.layout.markAllReadFailed', {
+                error: formatScheduleReadSyncError(t, { failed, firstError, refreshResult }),
+              })
+            : t('ccAgent.sidebar.inbox.completeFailed'),
         );
       }
       const succeeded = failed.length === 0 && firstError === undefined;

@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 
 // 测试价值
-// - 生产入口与可观察结果：另一台设备的供应商页用本机的 ProvidersSection 显示，只读那台设备的列表与状态；
-//   这台电脑的 hook 与 window.electronAPI(远程通道除外)一次都不被调用，页面上没有任何改动入口，发出的
-//   请求也全是读操作。
-// - Bug 依据：远程页复用本机页面(PR2b)，漏接的读取会把这台电脑的数据显示成那台的，漏藏的入口会改那台的设置。
-// - 现有覆盖缺口：2a 只证明能力全关时不读本机，没有真实的远程来源与挂载切换。
-// - 最小失败输入与 tier：Cindy AI、OpenAI 订阅、组织连接、自定义 API key 供应商、带用量的供应商各选中一次；
-//   设备号变化与非开发构建各一次；unit。
+// - 生产入口与可观察结果：另一台设备的供应商页用本机的 ProvidersSection 显示那台设备的列表与状态；
+//   这台电脑的 hook 与 window.electronAPI(远程通道除外)一次都不被调用。那台设备只回答读取时页面上没有
+//   改动入口，发出的请求也全是读操作；回答写入时入口按它支持的 op 出现；离线时整页不可操作。
+// - Bug 依据：远程页复用本机页面(PR2b/2c)，漏接的读取会把这台电脑的数据显示成那台的，漏藏的入口会改那台的
+//   设置或调用它不支持的 op。
+// - 现有覆盖缺口：2a 只证明能力全关时不读本机，没有真实的远程来源与挂载切换。写操作的 op 映射见
+//   remoteProvidersPageWrites.test.tsx。
+// - 最小失败输入与 tier：Cindy AI、OpenAI 订阅、自定义 API key 供应商、带用量的供应商、未连接的供应商
+//   各选中一次；支持写入、缺一个 op 与离线各一次；unit。
 
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -101,6 +104,7 @@ import * as controllableDevicesModule from '@/hooks/useControllableDevices';
 import * as devicesProvidersModule from '@/hooks/useDevicesProviders';
 import * as subscriptionPlacementModule from '@/components/settings/SubscriptionPlacement';
 import * as subscriptionCardModule from '@/components/settings/useProviderSubscriptionCard';
+import { toast } from '@/lib/toast';
 import { CLOUD_PROVIDER_SETTINGS_CHANNEL, CLOUD_PROVIDER_SETTINGS_OPS } from '../../../../shared/cloudProviderSettings';
 
 const DEVICE = 'cloud-device-1';
@@ -139,9 +143,14 @@ const localReads = {
 // Hooks the page's parts call in a fixed order and then do not use: the device subscription card keeps
 // this computer's Codex limits turned off, and the share parts show the source's list instead of this
 // computer's store (which is not asked over IPC: the preload assertions below cover that).
+// Parts that take the instance's inputs: a Codex reset sent over the channel, the wizard's sign-in, which
+// runs on the setup ticket, and the share requests the store keeps for that device.
 const unused: Partial<Record<keyof typeof localReads, (args: unknown[]) => boolean>> = {
   useCodexRateLimits: (args) => args[0] === false,
   useProviderShareReceived: () => true,
+  useCodexRateLimitReset: (args) => typeof args[3] === 'function',
+  useProviderOAuthDeviceCode: (args) => args[0] === null,
+  useProviderSharePendingRequests: () => true,
 };
 
 function calledLocalReads(): string[] {
@@ -178,12 +187,18 @@ function localCalls(): string[] {
     && !KEPT_SHARED_PARTS.has(call));
 }
 
-// What the page may ask the instance over its provider settings channel: reads only.
+// What a read-only page may ask the instance over its provider settings channel. Cindy AI and
+// BYOK refreshes ride on the ops the page reads their state with, so an instance answering those
+// runs them too.
 const READ_REQUESTS = new Set([
   'list', 'presets', 'provider-view', 'xd:status', 'byok:status', 'codex-limits', 'account-usage',
   'share:received', 'share:get-credential-consent', 'share:insights',
   'model-call:context-get', 'model-call:price-get', 'model-call:image-input-get',
+  'xd:retry', 'byok:retry',
 ]);
+const READ_ONLY_OPS = ['list', 'presets', 'provider-view', ...REMOTE_PROVIDERS_PAGE_READS];
+const READ_SHARE_ACTIONS = ['received', 'get-credential-consent', 'insights'];
+const ALL_SHARE_ACTIONS = [...READ_SHARE_ACTIONS, 'set-credential-consent', 'leave'];
 
 // Labels of every change the providers page offers (the test translates to the key).
 const WRITE_LABELS = [
@@ -192,8 +207,7 @@ const WRITE_LABELS = [
   'settings.providers.button.enableProvider', 'settings.providers.button.hideInstead',
   'settings.providers.menu.hideProvider', 'settings.providers.menu.showProvider', 'settings.providers.button.showProvider',
   'settings.providers.button.disconnect', 'settings.providers.custom.deleteAria', 'settings.providers.custom.editAria',
-  'settings.providers.byok.refresh', 'subscriptionAccounts.login', 'settings.providers.xd.sync.rotate',
-  'settings.providers.xd.sync.refresh', 'providerShare.received.leave', 'settings.providers.models.enableAllModels',
+  'subscriptionAccounts.login', 'providerShare.received.leave', 'settings.providers.models.enableAllModels',
   'settings.providers.models.enableModel', 'settings.providers.detail.remoteAccess.label',
 ];
 
@@ -227,6 +241,8 @@ let requests: string[];
 // Values the instance answers for reads beyond the defaults below.
 let instanceValues: Record<string, unknown>;
 let deviceLinkTargets: string[];
+// How the instance answers its list when not at once.
+let listAnswer: (() => Promise<unknown>) | null;
 
 function recordingApi(calls: string[], answers: Record<string, (...args: unknown[]) => unknown>): unknown {
   const inert: unknown = new Proxy(function inert() {}, {
@@ -246,7 +262,7 @@ function recordingApi(calls: string[], answers: Record<string, (...args: unknown
   return at('');
 }
 
-function instance(providers: ProviderView[], supportedOps: string[] = allOps) {
+function instance(providers: ProviderView[], supportedOps: string[], shareActions: string[], providerOrder?: string[]) {
   const answer = (request: { op: string; action?: string; command?: { action: string }; call?: string }) => {
     const name = [request.op, request.action ?? request.command?.action ?? request.call].filter(Boolean).join(':');
     requests.push(name);
@@ -254,9 +270,9 @@ function instance(providers: ProviderView[], supportedOps: string[] = allOps) {
       case 'list':
         return {
           // A fresh copy per read, as the device link delivers it.
-          version: 1, ownerGeneration: 1, providers: [...providers], providerOrder: providers.map((p) => p.id),
+          version: 1, ownerGeneration: 1, providers: [...providers], providerOrder: providerOrder ?? providers.map((p) => p.id),
           visibility: { status: 'ready', revision: 'r1', overrides: {} }, supportedOps,
-          shareActions: ['received', 'get-credential-consent', 'set-credential-consent', 'leave', 'insights'],
+          shareActions,
         };
       case 'xd:status':
         return { ok: true, ownerGeneration: 1, catalogChanged: false,
@@ -273,6 +289,7 @@ function instance(providers: ProviderView[], supportedOps: string[] = allOps) {
     'deviceLink.invoke': (deviceId: unknown, channel: unknown, args: unknown) => {
       deviceLinkTargets.push(String(deviceId));
       if (channel !== CLOUD_PROVIDER_SETTINGS_CHANNEL) return new Promise(() => undefined);
+      if (listAnswer && (args as [{ op: string }])[0].op === 'list') return listAnswer();
       return Promise.resolve(answer((args as [never])[0]));
     },
   };
@@ -291,19 +308,25 @@ function shownPage(selected: string, online: boolean, active: boolean) {
   );
 }
 
-function renderPage(providers: ProviderView[], selected: string, supportedOps?: string[]) {
-  (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls, instance(providers, supportedOps));
-  return render(
-    <MemoryRouter initialEntries={[`/cloud-settings?connect=${selected}`]}>
-      <RemoteProvidersPage
-        client={{} as CloudSettingsClient}
-        name="Cloud"
-        online
-        active
-        deviceId={DEVICE}
-      />
-    </MemoryRouter>,
+function page(online: boolean) {
+  return (
+    <MemoryRouter initialEntries={[`/cloud-settings?connect=${selectedId}`]}>
+      <RemoteProvidersPage client={{} as CloudSettingsClient} name="Cloud" online={online} active deviceId={DEVICE} />
+    </MemoryRouter>
   );
+}
+let selectedId = '';
+
+function renderPage(
+  providers: ProviderView[],
+  selected: string,
+  { supportedOps = allOps, shareActions = ALL_SHARE_ACTIONS, online = true, providerOrder }:
+    { supportedOps?: string[]; shareActions?: string[]; online?: boolean; providerOrder?: string[] } = {},
+) {
+  (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(
+    electronCalls, instance(providers, supportedOps, shareActions, providerOrder));
+  selectedId = selected;
+  return render(page(online));
 }
 
 const settle = () => act(async () => {
@@ -315,6 +338,7 @@ beforeEach(() => {
   requests = [];
   deviceLinkTargets = [];
   instanceValues = {};
+  listAnswer = null;
 });
 
 afterEach(() => {
@@ -324,22 +348,36 @@ afterEach(() => {
 
 describe('remote providers page source', () => {
   it('shows the instance list as the page snapshot', () => {
-    const load = vi.fn(async () => undefined);
-    const rows = remoteProviderRows({ status: 'ready', providers: [xd, openai], providerOrder: ['openai', 'xd'], load });
+    const reload = vi.fn(async () => undefined);
+    const rows = remoteProviderRows({ status: 'ready', ownerGeneration: 7, providers: [xd, openai], providerOrder: ['openai', 'xd'], reload });
     expect(rows).toMatchObject({
-      providers: [xd, openai], providerOrder: ['openai', 'xd'], loading: false, loadFailed: false, error: null, ownerGeneration: null,
+      providers: [xd, openai], providerOrder: ['openai', 'xd'], loading: false, loadFailed: false, error: null, ownerGeneration: 7,
     });
-    expect(remoteProviderRows({ status: 'loading', providers: [], providerOrder: [], load }).loading).toBe(true);
-    expect(remoteProviderRows({ status: 'unavailable', providers: [], providerOrder: [], load }).loadFailed).toBe(true);
+    const empty = { ownerGeneration: null, providers: [], providerOrder: [], reload };
+    expect(remoteProviderRows({ status: 'loading', ...empty }).loading).toBe(true);
+    expect(remoteProviderRows({ status: 'unavailable', ...empty }).loadFailed).toBe(true);
   });
 
-  it('offers only the reads the instance answers, and no change or part of this computer', () => {
+  it('offers what the instance runs, and no part of this computer', () => {
     const features = [...LOCAL_ONLY_PROVIDERS_PAGE_FEATURES, ...SOURCE_PROVIDERS_PAGE_FEATURES];
-    const can = remoteProvidersPageCan(allOps);
-    expect(features.filter((feature) => can(feature)).sort()).toEqual(['accountUsage', 'byok', 'codexLimits', 'shareReceived']);
-    const older = remoteProvidersPageCan(['list', 'byok', 'share']);
-    expect(features.filter((feature) => older(feature)).sort()).toEqual(['byok', 'shareReceived']);
-    expect(features.some((feature) => remoteProvidersPageCan([])(feature))).toBe(false);
+    const offered = (ops: string[], shareActions?: string[]) => {
+      const can = remoteProvidersPageCan(ops, shareActions);
+      return features.filter((feature) => can(feature)).sort();
+    };
+    expect(offered(allOps, ALL_SHARE_ACTIONS)).toEqual([
+      'accountUsage', 'byok', 'byokRefresh', 'cindyAccess', 'cliScan', 'codexLimits', 'deviceCredit', 'disable',
+      'disconnect', 'modelPanel', 'modelSettings', 'order', 'refreshModels', 'remoteAccess', 'remove', 'rename',
+      'setup', 'shareReceived',
+    ]);
+    // An instance answering reads only: the Cindy AI and BYOK refreshes come with their reads.
+    expect(offered(READ_ONLY_OPS, READ_SHARE_ACTIONS)).toEqual([
+      'accountUsage', 'byok', 'byokRefresh', 'cindyAccess', 'codexLimits', 'deviceCredit', 'shareReceived',
+    ]);
+    // The Cindy AI balance is read over the instance's own usage call, not this channel.
+    expect(offered([])).toEqual(['deviceCredit']);
+    // Joining by link only once the instance lists it.
+    expect(remoteProvidersPageCan(allOps, ALL_SHARE_ACTIONS)('shareJoin')).toBe(false);
+    expect(remoteProvidersPageCan(allOps, [...ALL_SHARE_ACTIONS, 'join'])('shareJoin')).toBe(true);
   });
 
   it('keeps the previous page for an instance missing a read the page needs', () => {
@@ -361,8 +399,11 @@ const scenarios = [
 ] as const;
 
 describe('remote providers page', () => {
-  it.each(scenarios)('reads only the instance and offers no change for %s', async (_name, provider) => {
-    renderPage([xd, openai, custom, usageReader, anthropic], provider.id);
+  it.each(scenarios)('reads only the instance and offers no change it does not run for %s', async (_name, provider) => {
+    renderPage([xd, openai, custom, usageReader, anthropic], provider.id, {
+      supportedOps: READ_ONLY_OPS, shareActions: READ_SHARE_ACTIONS,
+    });
+    const user = userEvent.setup();
     await screen.findByTestId('provider-detail-scroll');
     await settle();
 
@@ -375,8 +416,16 @@ describe('remote providers page', () => {
     // No change: no labels, switches, sorting or adding.
     for (const label of WRITE_LABELS) expect(screen.queryByText(label), label).toBeNull();
     expect(screen.queryAllByRole('switch')).toEqual([]);
-    // Every menu action is a change here, so there is no menu left to open (not an empty popup).
-    expect(screen.queryByRole('button', { name: 'settings.providers.detail.moreActionsAria' })).toBeNull();
+    // Every other menu action is a change here: no menu is left to open (not an empty popup).
+    // Only Cindy AI keeps its refreshes, which come with the op its state is read with.
+    const menu = screen.queryByRole('button', { name: 'settings.providers.detail.moreActionsAria' });
+    if (provider === openai || provider === custom || provider === usageReader) expect(menu).toBeNull();
+    if (menu) {
+      await user.click(menu);
+      const items = screen.queryAllByRole('menuitem').map((item) => item.textContent ?? '');
+      expect(items).toEqual(['settings.providers.xd.sync.refresh', 'settings.providers.xd.sync.rotate']);
+      await user.keyboard('{Escape}');
+    }
 
     // Pressing every button the page shows still only reads.
     for (const button of screen.queryAllByRole('button')) {
@@ -392,6 +441,70 @@ describe('remote providers page', () => {
     expect(localCalls().filter((call) => call !== 'openExternal')).toEqual([]);
   });
 
+  it.each([
+    ['all its ops', allOps, [
+      'settings.providers.menu.appearance', 'settings.providers.custom.editAria', 'settings.providers.menu.disableProvider',
+      'settings.providers.custom.deleteAria',
+    ]],
+    ['no presentation op', allOps.filter((op) => op !== 'presentation'), [
+      'settings.providers.custom.editAria', 'settings.providers.menu.disableProvider',
+    ]],
+  ])('offers the changes the instance runs: %s', async (_name, supportedOps, expected) => {
+    const user = userEvent.setup();
+    renderPage([xd, custom], custom.id, { supportedOps });
+    await screen.findByTestId('provider-detail-scroll');
+    await settle();
+    await user.click(screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' }));
+    const items = screen.getAllByRole('menuitem').map((item) => item.textContent ?? '');
+    expect(items).toEqual(expected);
+    // Hiding from the model picker is this computer's choice.
+    expect(items).not.toContain('settings.providers.menu.hideProvider');
+    await user.keyboard('{Escape}');
+    expect(screen.getAllByRole('switch').length).toBeGreaterThan(0);
+    expect(calledLocalReads()).toEqual([]);
+    expect(localCalls().filter((call) => call !== 'openExternal')).toEqual([]);
+  });
+
+  it.each([
+    ['while it reads the list', () => new Promise<never>(() => undefined), false],
+    ['when the list cannot be read', () => Promise.reject(new Error('[DEVICE_LINK_TIMEOUT] timeout')), true],
+  ] as const)('shows the page header %s, as the read page does', async (_name, list, failed) => {
+    listAnswer = list;
+    renderPage([xd], xd.id);
+    await settle();
+    const section = screen.getByRole('region', { name: 'settings.providers.title' });
+    expect(within(section).getByText('settings.providers.title')).toBeTruthy();
+    expect(within(section).getByText('settings.providers.subtitle')).toBeTruthy();
+    // The read page offers joining by link only for an instance that runs it; none is known yet.
+    expect(screen.queryByTestId('provider-share-paste-button')).toBeNull();
+    // A failed read leaves its notice under the header.
+    const retry = within(section).queryByRole('button', { name: 'settings.providers.catalogRecovery.retry' });
+    expect(retry !== null).toBe(failed);
+  });
+
+  it('changes nothing on the instance by opening its page, even with providers missing from its order', async () => {
+    // This computer records a provider's place when it first shows; the instance keeps its own order.
+    renderPage([xd, openai, custom], custom.id, { providerOrder: ['xd'] });
+    await screen.findByTestId('provider-detail-scroll');
+    await settle();
+    expect(requests).toContain('list');
+    expect(requests.filter((request) => request.startsWith('order'))).toEqual([]);
+  });
+
+  it('fades the page and takes no input while the instance is offline', async () => {
+    const view = renderPage([xd, custom], custom.id);
+    await screen.findByTestId('provider-detail-scroll');
+    await settle();
+    const section = screen.getByRole('region', { name: 'settings.providers.title' });
+    expect(section.hasAttribute('inert')).toBe(false);
+    view.rerender(page(false));
+    expect(section.hasAttribute('inert')).toBe(true);
+    expect(section.getAttribute('aria-disabled')).toBe('true');
+    expect(section.style.opacity).toBe('0.5');
+    // The last list stays on screen.
+    expect(within(section).getAllByText('My endpoint').length).toBeGreaterThan(0);
+  });
+
   describe('BYOK status reads', () => {
     const advance = (ms: number) => act(async () => {
       await vi.advanceTimersByTimeAsync(ms);
@@ -399,7 +512,7 @@ describe('remote providers page', () => {
     const byokReads = () => requests.filter((request) => request === 'byok:status').length;
     const open = async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
-      (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls, instance([xd, organization]));
+      (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls, instance([xd, organization], allOps, ALL_SHARE_ACTIONS));
       const view = render(shownPage(organization.id, true, true));
       await advance(1_000);
       return view;
@@ -460,16 +573,23 @@ describe('remote providers page', () => {
     }
   });
 
-  it("shows a subscription's reset credits without this computer's auto-use rule", async () => {
+  it.each([
+    // Read-only: no change at all. Running changes: only the model's own switch.
+    ['runs reads only', READ_ONLY_OPS, READ_SHARE_ACTIONS, []],
+    ['runs changes', allOps, ALL_SHARE_ACTIONS, ['GPT-5']],
+  ])("shows a subscription's reset credits without this computer's auto-use rule when the instance %s", async (
+    _name, supportedOps, shareActions, switches,
+  ) => {
     const card = vi.mocked(subscriptionCardModule.useDeviceProviderSubscriptionCard);
     card.mockImplementation((provider) => (provider?.id === 'openai' ? { windows: [], emptyText: 'Usage on Cloud' } : null));
     instanceValues['codex-limits'] = {
       providerId: 'openai', rateLimitResetCredits: null, resetOffer: null,
+      account: { email: null, accountId: null, planType: null }, rateLimits: {}, rateLimitsByLimitId: null,
       autoUse: { accountKey: 'account-1', customized: false, lastUsedAt: null,
         settings: { enabled: true, lowQuota: true, minimumDays: 2, expiring: false, expiryMinutes: 60 } },
     };
     try {
-      renderPage([xd, { ...openai, subscriptionAccountPool: 'openai' } as ProviderView], 'openai');
+      renderPage([xd, { ...openai, subscriptionAccountPool: 'openai' } as ProviderView], 'openai', { supportedOps, shareActions });
       await screen.findByTestId('provider-detail-scroll');
       await waitFor(() => expect(requests).toContain('codex-limits'));
       await settle();
@@ -477,15 +597,36 @@ describe('remote providers page', () => {
       expect(within(usage).getByText('codexResets.title')).toBeTruthy();
       // The rule's switch saves on this computer, not on the device shown.
       expect(within(usage).queryByText('codexResets.autoUse.label')).toBeNull();
-      expect(screen.queryAllByRole('switch')).toEqual([]);
+      expect(screen.queryAllByRole('switch').map((item) => item.getAttribute('aria-label'))).toEqual(switches);
     } finally {
       card.mockReset();
     }
   });
 
+  it.each([
+    // What the instance answers for a custom provider: it fetches nothing, even from a dead address.
+    ['without reporting a refresh it cannot confirm', { ok: true }, false],
+    ['reporting a failed discovery', { ok: false, failure: { kind: 'unreachable' } }, true],
+  ])("refreshes a custom provider's models on the instance %s", async (_name, answer, failed) => {
+    instanceValues.rediscover = answer;
+    renderPage([xd, custom], custom.id);
+    await screen.findByTestId('provider-detail-scroll');
+    await settle();
+    const lists = requests.filter((request) => request === 'list').length;
+    await act(async () => {
+      screen.getByRole('button', { name: 'settings.providers.models.refreshAria' }).click();
+    });
+    await settle();
+    expect(requests).toContain('rediscover');
+    expect(vi.mocked(toast.success)).not.toHaveBeenCalledWith('settings.providers.models.refreshDone');
+    expect(vi.mocked(toast.error).mock.calls.some(([text]) => text === 'settings.providers.models.refreshFailed')).toBe(failed);
+    // Either way the list is read again, as the previous page did.
+    expect(requests.filter((request) => request === 'list').length).toBeGreaterThan(lists);
+  });
+
   it("follows the instance list's connection in a subscription header", async () => {
     const providers = [xd, { ...openai, connected: false, removed: false, subscriptionAccountPool: 'openai' } as ProviderView];
-    (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls, instance(providers));
+    (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls, instance(providers, allOps, ALL_SHARE_ACTIONS));
     const view = render(shownPage('openai', true, true));
     await screen.findByTestId('provider-detail-scroll');
     await settle();

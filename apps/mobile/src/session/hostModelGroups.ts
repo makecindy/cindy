@@ -830,24 +830,46 @@ export function applyHostModelGroupResult(
   groupId: string,
   result: HostModelGroupResult | null,
   note: Record<string, unknown> | null,
-  options?: { taskEffort?: boolean; taskEffortLevel?: string },
+  options?: {
+    taskEffort?: boolean;
+    taskEffortLevel?: string;
+    /** When provided, awaits all calls and rethrows matching errors (used by durable outbox retry). */
+    throwOnError?: (error: unknown) => boolean;
+  },
 ): Promise<void> {
   if (!result) return Promise.resolve();
+  const buildBindPayload = (route: Extract<HostModelGroupResult, { outcome: 'routed' }>['route']) => ({
+    sessionId,
+    selection: { type: 'route' as const, id: groupId },
+    route: {
+      agentKind: route.agentKind, providerId: route.providerId, model: route.model,
+      ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
+      ...(!route.agentDeviceId && route.accountId ? { accountId: route.accountId } : {}),
+    },
+    ...(options?.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
+    ...(options?.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
+  });
+  if (options?.throwOnError) {
+    const shouldThrow = options.throwOnError;
+    const run = async (task: Promise<unknown>) => {
+      try {
+        await task;
+      } catch (error) {
+        if (shouldThrow(error)) throw error;
+      }
+    };
+    const tasks: Promise<void>[] = [];
+    if (result.decisionId) tasks.push(run(Promise.resolve(maker.commitModelGroupDecision(result.decisionId))));
+    if (result.outcome === 'routed') {
+      tasks.push(run(Promise.resolve(maker.bindModelGroupSession(buildBindPayload(result.route)))));
+    }
+    if (note) tasks.push(run(Promise.resolve(maker.writeModelGroupRouteNote({ sessionId, note }))));
+    return Promise.all(tasks).then(() => undefined);
+  }
   if (result.decisionId) void maker.commitModelGroupDecision(result.decisionId).catch(() => undefined);
   let bindTask: Promise<unknown> = Promise.resolve();
   if (result.outcome === 'routed') {
-    const { route } = result;
-    bindTask = Promise.resolve(maker.bindModelGroupSession({
-      sessionId,
-      selection: { type: 'route', id: groupId },
-      route: {
-        agentKind: route.agentKind, providerId: route.providerId, model: route.model,
-        ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
-        ...(!route.agentDeviceId && route.accountId ? { accountId: route.accountId } : {}),
-      },
-      ...(options?.taskEffort !== undefined ? { taskEffort: options.taskEffort } : {}),
-      ...(options?.taskEffort === true && options.taskEffortLevel ? { taskEffortLevel: options.taskEffortLevel } : {}),
-    })).catch(() => undefined);
+    bindTask = Promise.resolve(maker.bindModelGroupSession(buildBindPayload(result.route))).catch(() => undefined);
   }
   if (note) void maker.writeModelGroupRouteNote({ sessionId, note }).catch(() => undefined);
   return new Promise<void>((resolve) => {

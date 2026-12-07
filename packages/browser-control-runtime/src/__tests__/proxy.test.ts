@@ -364,4 +364,11 @@ describe('browser proxy normalization', () => {
     expect(redacted).toContain('http://[REDACTED]@proxy.example:8080');
     expect(redacted).toContain('http://[REDACTED]@other.example');
   });
+
+  it('handles repeated empty-scheme delimiters linearly without backtracking', () => {
+    const raw = `${'://'.repeat(16_000)} http://user:pass@proxy.example:8080`;
+    const redacted = redactBrowserProxyText(raw);
+    expect(redacted).toContain('http://[REDACTED]@proxy.example:8080');
+    expect(redacted).not.toContain('pass');
+  });
 });
