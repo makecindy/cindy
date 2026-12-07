@@ -679,22 +679,21 @@ async function createMessage(
     const id = res.data?.message_id ?? '';
     if (!id) throw new Error('[feishu/outbound] reply: no message_id in response');
     if (target.expectedThread) {
-      ensureClient();
-      topicReceipts!.put({ key: receiptKey!, digest, messageId: id });
-      let location = res.data;
-      if (!location?.thread_id || !location.chat_id) {
-        try {
+      try {
+        ensureClient();
+        topicReceipts!.put({ key: receiptKey!, digest, messageId: id });
+        let location = res.data;
+        if (!location?.thread_id || !location.chat_id) {
           const read = await ensureClient().im.v1.message.get({ path: { message_id: id } });
           ensureClient();
-          if (read.code && read.code !== 0) throw new Error('receipt lookup failed');
+          if (read.code && read.code !== 0) throw new UnverifiedMessageReceipt(id);
           location = read.data?.items?.find(item => item.message_id === id && !item.deleted);
-        } catch { throw new UnverifiedMessageReceipt(id); }
-      }
-      if (location?.thread_id !== target.expectedThread.threadId || location.chat_id !== target.expectedThread.chatId) {
-        throw new UnverifiedMessageReceipt(id);
-      }
-      ensureClient();
-      topicReceipts!.remove(receiptKey!);
+        }
+        if (location?.thread_id !== target.expectedThread.threadId || location.chat_id !== target.expectedThread.chatId)
+          throw new UnverifiedMessageReceipt(id);
+        ensureClient();
+        topicReceipts!.remove(receiptKey!);
+      } catch { throw new UnverifiedMessageReceipt(id); }
     }
     return { messageId: id };
   }

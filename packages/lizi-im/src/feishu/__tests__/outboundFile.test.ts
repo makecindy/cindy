@@ -373,6 +373,44 @@ describe('Feishu parent-chat file reuse', () => {
     });
   }, 15_000);
 
+  it.each(['put', 'remove'].flatMap(failure => ['md', 'png'].map(ext => ({ failure, ext }))))('reconciles known attachment receipt after topic bookkeeping failure (%j)', async ({ failure, ext }) => {
+    const secrets = new Map<string, string>();
+    let fail = true;
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => {
+        const entries = JSON.parse(value).entries;
+        if (fail && key.endsWith('feishu_unknown_topic_receipts_v1') &&
+          (failure === 'put' ? entries.some((entry: { messageId?: string }) => entry.messageId) : entries.length === 0)) {
+          fail = false;
+          return false;
+        }
+        secrets.set(key, value); return true;
+      },
+    } } as IMHost;
+    const file = await fileFixture('bookkeeping.' + ext, 'attachment');
+    mocks.createFile.mockResolvedValue({ file_key: 'file-key' });
+    mocks.createImage.mockResolvedValue({ image_key: 'image-key' });
+    mocks.replyMessage.mockResolvedValue({ code: 0, data: { message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic' } });
+    await runInScope(createFeishuScope({ host }), async () => {
+      const credentials = { appId: 'cli_receipt_storage', appSecret: 'test', service: 'feishu' as const };
+      outbound.bindClient(credentials);
+      const send = () => outbound.sendReplyFile('feishu-topic:om_root:omt_topic:oc_original', file, path.dirname(file), 'task', undefined, () => true);
+      try {
+        expect(await send()).toMatchObject({ reason: 'DELIVERY_UNKNOWN' });
+        const raw = [...secrets.entries()].find(([key]) => key.endsWith('feishu_reply_file_deliveries_v1'))![1];
+        expect(JSON.parse(raw).entries[0]).toMatchObject({ state: 'uncertain', messageId: 'om_sent' });
+        outbound.unbindClient(); outbound.bindClient(credentials);
+        mocks.getMessage.mockResolvedValue({ code: 0, data: { items: [{ message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic', msg_type: ext === 'png' ? 'image' : 'file' }] } });
+        await outbound.recoverReplyFiles(async () => true);
+        expect(mocks.getMessage).toHaveBeenCalledExactlyOnceWith({ path: { message_id: 'om_sent' } });
+        expect(await send()).toMatchObject({ ok: true, messageId: 'om_sent' });
+        expect(mocks.replyMessage).toHaveBeenCalledTimes(1);
+        expect(ext === 'png' ? mocks.createImage : mocks.createFile).toHaveBeenCalledTimes(1);
+      } finally { outbound.unbindClient(); }
+    });
+  }, 15_000);
+
   it('recovers a renewed explicit resend after its old pending snapshot expired', async () => {
     const secrets = new Map<string, string>();
     const host = { secrets: {

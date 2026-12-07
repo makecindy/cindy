@@ -1180,8 +1180,9 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     } finally { await fileRunner.disposeAllSessions(); }
   });
 
-  it('suppresses stale scheduler output until a new verified route is attached', async () => {
+  it.each(['native', 'attached', 'companion'])('suppresses cached %s scheduler output until a new verified route is attached', async routeKind => {
     const h = await channelAndIdle('desktop');
+    runner.attachSessionOutput(h.session, 'U1', { attached: routeKind === 'attached', nativeChannel: routeKind === 'native', companionChannel: routeKind === 'companion' }, 'other-task');
     const stub = streamingHandleStub();
     mocks.slackIm.startStreamingText.mockResolvedValue(stub);
     runner.noteChannelTurnSource(h.session, 'local-only');
@@ -1192,7 +1193,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     h.emit({ type: 'text', data: { text: 'local continuation', isFinal: true } });
     h.emit({ type: 'done', data: {} });
     expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
-    runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+    runner.attachSessionOutput(h.session, 'U1', { attached: false, nativeChannel: true }, 'other-task');
     h.emit({ type: 'text', data: { text: 'verified route', isFinal: true } });
     h.emit({ type: 'done', data: {} });
     await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith('verified route'));

@@ -176,6 +176,9 @@ describe('background output route recovery', () => {
     mocks.resolveReplyInput.mockResolvedValue({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
     await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request);
     expect(mocks.replyInput).toHaveBeenCalledWith(session.id, 'accepted-A');
+    expect(mocks.note.mock.calls.length).toBeGreaterThan(1);
+    expect(mocks.note.mock.calls.every(call => call[1] === 'local-only')).toBe(true);
+    expect(Math.max(...mocks.note.mock.invocationCallOrder)).toBeLessThan(mocks.attach.mock.invocationCallOrder[0]!);
     expect(mocks.attach).toHaveBeenCalledWith(session, 'ou_owner', { attached: false,
       scopeKey: input.feishuReply.scopeKey, replyInputBound: true, replyRequest: request }, 'other-task');
     mocks.attach.mockClear(); mocks.note.mockClear();
@@ -183,7 +186,7 @@ describe('background output route recovery', () => {
     await expect(withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request))
       .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
     expect(mocks.attach).not.toHaveBeenCalled();
-    expect(mocks.note.mock.calls.every(call => call[1] === undefined)).toBe(true);
+    expect(mocks.note.mock.calls.every(call => call[1] === 'local-only')).toBe(true);
   });
   it('reauthorizes pending attachments against the active original lane and source root', async () => {
     let authorize!: Parameters<NonNullable<ImChannelAdapter['startFileRecovery']>>[0];
