@@ -22,7 +22,8 @@
     "./model-list": "./src/modelList.ts",
     "./classification": "./src/classification.ts",
     "./invocation": "./src/invocation.ts",
-    "./remote-models": "./src/remoteModels.ts"
+    "./remote-models": "./src/remoteModels.ts",
+    "./vision-capability": "./src/visionCapability.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",
