@@ -10,6 +10,8 @@ sources:
   - "apps/mobile/src/session/MessageRenderer.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "docs/faq.md"
@@ -27,9 +29,15 @@ verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
 
 在桌面或手机的任务里，点击消息的来源标签，可回到发出它的任务或群聊。如果消息保存了来源位置，Cindy 会滚动到原对话并高亮对应消息；没有保存位置的旧消息仍会打开来源任务或群聊。
 
+## 把任务移到其他项目
+
+在任务菜单（侧栏任务右键或任务顶部的 **···**）中打开 **移动任务**，选一个项目，或选 **选择项目文件夹**、**新建项目…**、**移到对话**。任务留在同一台电脑，换到新位置继续。
+
+任务正在运行时，Cindy 会先问你怎么移：选 **这一轮结束后再移**，这一轮结束后任务会自动移过去，提示里的 **取消移动** 可以撤回；选 **立即停止并移走**，会先停止这一轮，再移动任务。
+
 ## 在另一台电脑继续任务
 
-在任务菜单（侧栏任务右键或任务顶部的 **···**）中选择 **在另一台电脑继续…**，选好电脑后点击 **移到 <电脑名>**。也可以在 **移动任务** 子菜单的 **在另一台电脑继续** 下直接选一台电脑，弹窗会预先选好它。任务会带着对话和项目文件移到那台电脑，并在那里接着做。原电脑上的任务变为只读，顶部提示它现在在哪台电脑，点击 **在 <电脑名> 打开** 即可过去。
+在任务菜单中打开 **移动任务**，在 **在另一台电脑继续** 下选一台电脑，核对弹窗内容后点击 **移到 <电脑名>**。任务会带着对话和项目文件移到那台电脑，并在那里接着做。原电脑上的任务变为只读，顶部提示它现在在哪台电脑，点击 **在 <电脑名> 打开** 即可过去。
 
 - 默认到达后自动继续。不需要时，在弹窗里取消勾选 **到达后自动继续**，Cindy 会记住这个选择。
 - 任务正在运行时，可以选择等这一轮结束再移，或立即停止并移走。等待期间发了新消息，任务会留在原电脑。

@@ -266,9 +266,12 @@
     "retry": "読み込めませんでした。再試行",
     "moved": "タスクを移動しました",
     "failed": "タスクを移動できませんでした。タスクを停止し、移動先フォルダーを確認して再試行してください。",
-    "menuItem": "別のコンピューターで続ける…",
     "otherComputers": "別のコンピューターで続ける",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "このターンが終わったら移動",
+      "description": "このターンが終わると {{name}} に移動できます。終わるのを待つか、今すぐ停止できます。"
+    },
     "dialog": {
       "title": "別のコンピューターで続ける",
       "description": "タスクを会話とプロジェクトファイルごとそのコンピューターに移し、そこで続けます。このコンピューター上のタスクは読み取り専用になります。",
@@ -20050,7 +20053,6 @@
         "moveToProjectFailed": "プロジェクトへの移動に失敗しました",
         "moveToDialogueDone": "チャットへ移動しました",
         "moveToDialogueFailed": "チャットへの移動に失敗しました",
-        "moveToProjectRunningBlocked": "このセッションは実行中です。完了後に移動してください。",
         "moveToProjectAttachedBlocked": "このセッションはリモート操作中です。操作終了後に移動してください。",
         "moveToProjectRemoteUnsupported": "リモートセッションの移動はまだサポートされていません",
         "moveToProjectWorktreeBlocked": "このセッションの作業ディレクトリは worktree のため、まだ他のプロジェクトへは移動できません",

@@ -313,6 +313,13 @@ import {
 import { sessionMoveFailureFeedback } from '../../../shared/worktreeMoveGuardError';
 import type { CreateProjectFromTaskResult } from '../../../shared/projectsRoot';
 import { NewProjectFromTaskDialog } from './sidebar/NewProjectFromTaskDialog';
+import {
+  askRunningTaskMove,
+  isTaskTurnRunning,
+  moveTaskAfterTurn,
+  taskMoveMembers,
+  taskMoveTargetName,
+} from './sidebar/runningTaskMove';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import {
   sidebarContentFilterCount,
@@ -1197,7 +1204,7 @@ function ExpandedView({
     });
   });
   // 归档和批量菜单共用可等待的确认弹窗；删除保留受控 ConfirmDialog。
-  const { confirm: confirmDialog, confirmWithCheckbox } = useConfirmDialog();
+  const { confirm: confirmDialog, confirmThree, confirmWithCheckbox } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
   const handleScheduleDeleted = useStableCallback(
     async ({ disposition, affectedSessionIds }: DeletedScheduleGeneratedSessionResult) => {
@@ -1553,7 +1560,7 @@ function ExpandedView({
       // 通道的话,这里的过期未读快照永远等不到事件、红点无法自愈。
       void markScheduleRunsReadAndSync(successUnreadRunIds, getSessionDeviceId(sessionId));
     });
-  const { effectiveRunningSessionIds, displayRunningSessionIds } = useSessionDisplayRunningState(
+  const { displayRunningSessionIds } = useSessionDisplayRunningState(
     sessions,
     runningSessionIds,
   );
@@ -3278,9 +3285,9 @@ function ExpandedView({
   useLayoutEffect(() => {
     collapsedProjectsForMoveRef.current = collapse.collapsed;
   }, [collapse.collapsed]);
-  const [newProjectSessionId, setNewProjectSessionId] = useState<string | null>(null);
+  const [newProjectTask, setNewProjectTask] = useState<Pick<Session, 'id' | 'orcaRole'> | null>(null);
   const closeNewProjectDialog = useStableCallback((open: boolean) => {
-    if (!open) setNewProjectSessionId(null);
+    if (!open) setNewProjectTask(null);
   });
   const handleProjectCreated = useStableCallback(
     (sessionId: string, result: CreateProjectFromTaskResult) => {
@@ -3299,10 +3306,6 @@ function ExpandedView({
         toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRemoteUnsupported'));
         return;
       }
-      if (effectiveRunningSessionIds.has(sessionId)) {
-        toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRunningBlocked'));
-        return;
-      }
       const bindingState = await readBindingActionState(sessionId, session);
       if (bindingState !== 'unbound') {
         toast.warning(t(bindingState === 'attached'
@@ -3312,7 +3315,7 @@ function ExpandedView({
       }
 
       if (target.kind === 'newProject') {
-        setNewProjectSessionId(sessionId);
+        setNewProjectTask({ id: sessionId, orcaRole: session.orcaRole });
         return;
       }
 
@@ -3338,18 +3341,16 @@ function ExpandedView({
       const request = target.kind === 'dialogue'
         ? { workspaceKind: 'dialogue' as const }
         : { workspaceKind: 'project' as const, workingDir: targetWorkingDir };
-      patchLocal(sessionId, { workspaceKind: request.workspaceKind, projectDir: targetWorkingDir ?? null });
-      let expandedProjectKey: string | null = null;
-      let wasExpandedProjectCollapsed = false;
-      if (targetWorkingDir) {
-        const normalized = normalizeWorkingDir(targetWorkingDir);
-        if (normalized) {
-          expandedProjectKey = projectIdentityKey('local', normalized, null);
-          wasExpandedProjectCollapsed = collapsedProjectsForMoveRef.current.has(expandedProjectKey);
-          collapse.expand(expandedProjectKey);
-        }
-      }
-      try {
+      // Show the task in its new project group; a failed optimistic move collapses it again.
+      const expandTargetProject = () => {
+        const normalized = targetWorkingDir ? normalizeWorkingDir(targetWorkingDir) : null;
+        if (!normalized) return null;
+        const key = projectIdentityKey('local', normalized, null);
+        const wasCollapsed = collapsedProjectsForMoveRef.current.has(key);
+        collapse.expand(key);
+        return wasCollapsed ? key : null;
+      };
+      const move = async () => {
         const moved = await sessionService.update(sessionId, request);
         patchLocal(sessionId, { workingDir: moved.workingDir, projectDir: moved.projectDir, workspaceKind: moved.workspaceKind });
         if (target.kind !== 'dialogue') {
@@ -3362,18 +3363,47 @@ function ExpandedView({
               : 'ccAgent.sidebar.sessionMenu.moveToProjectDone',
           ),
         );
-      } catch (err) {
+      };
+      const reportFailure = (err: unknown) => {
         log.error('[session move]', err);
-        patchLocal(sessionId, oldPatch);
-        if (expandedProjectKey && wasExpandedProjectCollapsed) {
-          collapse.setCollapsed(expandedProjectKey, true);
-        }
         // 归属守卫在主进程唯一权威地拒绝跨根移动（在关 runtime / 写库 / 转录迁移之前，
         // 不留部分写入）；被它拒绝时给产品既定的「暂不支持移出 worktree」说明，其它
         // 失败照旧用通用报错文案。
         const feedback = sessionMoveFailureFeedback(target.kind, err);
         if (feedback.level === 'warning') toast.warning(t(feedback.key));
         else toast.error(t(feedback.key));
+      };
+
+      // 运行中的任务（含 Orca lead 的任一 worker 在跑）先问「这一轮结束后再移 / 立即停止并
+      // 移走」，再按选择移动；worker 列表在动作时查，不依赖可能尚未加载完的订阅。
+      const members = await taskMoveMembers(session);
+      if (isTaskTurnRunning(members)) {
+        const name = taskMoveTargetName(t, targetWorkingDir, projectPickerOptions);
+        const choice = await askRunningTaskMove(confirmThree, t, name);
+        if (!choice) return;
+        moveTaskAfterTurn({
+          sessionId,
+          memberIds: members,
+          choice,
+          name,
+          t,
+          move: async () => {
+            await move();
+            expandTargetProject();
+          },
+          onFailed: reportFailure,
+        });
+        return;
+      }
+
+      patchLocal(sessionId, { workspaceKind: request.workspaceKind, projectDir: targetWorkingDir ?? null });
+      const collapseOnFailure = expandTargetProject();
+      try {
+        await move();
+      } catch (err) {
+        patchLocal(sessionId, oldPatch);
+        if (collapseOnFailure) collapse.setCollapsed(collapseOnFailure, true);
+        reportFailure(err);
       }
     },
   );
@@ -4375,11 +4405,11 @@ function ExpandedView({
       />
 
       {inboxEnvironmentHealth.githubSetupDialog}
-      {newProjectSessionId && (
+      {newProjectTask && (
         <NewProjectFromTaskDialog
-          sessionId={newProjectSessionId}
+          task={newProjectTask}
           onOpenChange={closeNewProjectDialog}
-          onCreated={(result) => handleProjectCreated(newProjectSessionId, result)}
+          onCreated={(result) => handleProjectCreated(newProjectTask.id, result)}
         />
       )}
 

@@ -266,9 +266,12 @@
     "retry": "加载失败，重试",
     "moved": "任务已移动",
     "failed": "无法移动任务。请停止任务，检查目标目录后重试。",
-    "menuItem": "在另一台电脑继续…",
     "otherComputers": "在另一台电脑继续",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "这一轮结束后再移",
+      "description": "这一轮结束后才能移到 {{name}}。可以等它结束，也可以立即停止。"
+    },
     "dialog": {
       "title": "在另一台电脑继续",
       "description": "任务会连同对话和项目文件移到那台电脑，并在那里继续。这台电脑上的任务将变为只读。",
@@ -20050,7 +20053,6 @@
         "moveToProjectFailed": "移动到项目失败",
         "moveToDialogueDone": "已移到对话",
         "moveToDialogueFailed": "移到对话失败",
-        "moveToProjectRunningBlocked": "任务正在运行，结束后再移动",
         "moveToProjectAttachedBlocked": "任务正在被接管，结束接管后再移动",
         "moveToProjectRemoteUnsupported": "暂不支持移动远程任务",
         "moveToProjectWorktreeBlocked": "该任务的工作目录是 worktree，暂不支持移动到其他项目",

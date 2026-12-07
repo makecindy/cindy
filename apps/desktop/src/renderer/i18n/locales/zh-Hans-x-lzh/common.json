@@ -266,9 +266,12 @@
     "retry": "加载未成，再试",
     "moved": "差事已移",
     "failed": "不能移差事。请止差事，察目标目录而后再试。",
-    "menuItem": "于他机续之…",
     "otherComputers": "于他机续之",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "待此轮毕而后移",
+      "description": "此轮毕后方可移至 {{name}}。可待其毕，亦可即止。"
+    },
     "dialog": {
       "title": "于他机续之",
       "description": "差事携言谈与案中文件移至彼机，于彼续行。此机所存者，唯可阅之。",
@@ -20050,7 +20053,6 @@
         "moveToProjectFailed": "移至案未成",
         "moveToDialogueDone": "已移至言谈",
         "moveToDialogueFailed": "移至言谈未成",
-        "moveToProjectRunningBlocked": "差事方行，毕后再移",
         "moveToProjectAttachedBlocked": "差事方被接管，接管毕后再移",
         "moveToProjectRemoteUnsupported": "暂不支持移远程差事",
         "moveToProjectWorktreeBlocked": "此差事之工作目录乃 worktree，暂不支持移至他案",

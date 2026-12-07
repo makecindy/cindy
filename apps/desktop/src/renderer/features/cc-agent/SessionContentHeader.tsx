@@ -72,8 +72,7 @@ import {
   getVisibleSidebarSessionIds,
   pickSessionIdAfterRemoval,
 } from './lib/sessionRemovalNavigation';
-import { isOrcaLeadSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
-import { revalidateWorkersProjection } from './hooks/workerProjectionStore';
+import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { GitContextBadge } from './GitContextBadge';
 import { OrcaRemoteLeadBadge } from './OrcaRemoteLeadBadge';
 import { SessionOriginChip } from './SessionOriginChip';
@@ -89,6 +88,13 @@ import { MENU_ITEM_CLASS } from './sidebar/menuStyles';
 import { SessionProjectMoveSubmenu } from './sidebar/SessionProjectMoveSubmenu';
 import { sessionMoveFailureFeedback } from '../../../shared/worktreeMoveGuardError';
 import { NewProjectFromTaskDialog } from './sidebar/NewProjectFromTaskDialog';
+import {
+  askRunningTaskMove,
+  isTaskTurnRunning,
+  moveTaskAfterTurn,
+  taskMoveMembers,
+  taskMoveTargetName,
+} from './sidebar/runningTaskMove';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import { SessionShareExportDialog } from './sidebar/SessionShareExportDialog';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
@@ -185,7 +191,7 @@ export function SessionContentHeader({
   const { runningSessionIds } = useSessionRunningStatus(session.id);
   // worktree 归属取 store 镜像（与 main 的 worktreeStore 同源）：回收后仍留历史路径、
   // 或存量半移动行的会话，不能靠 cwd 猜归属。
-  const { confirm: confirmDialog } = useConfirmDialog();
+  const { confirm: confirmDialog, confirmThree } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
   const { runSessionAction, unarchiveSession, queueOfflineArchive } = useSessionLifecycleActions();
   const { mode: taskListMode } = useTaskListMode();
@@ -381,13 +387,15 @@ export function SessionContentHeader({
   }, [remoteWritesBlocked, session.deviceLinkDeviceId, session.id, showRemoteWriteBlockedToast]);
 
   /* ---- 移动到项目 / 对话 ----
-   * 与 CCAgentSidebarUpper.handleMoveSession 同款守卫(远程不支持 / 执行中 /
-   * 被 IM 接管中拦截)与乐观更新 + 失败回滚;不含 sidebar 的目标项目节点自动
-   * 展开(collapse 是 CCAgentSidebarUpper 实例内 state,header 拿不到)。 */
+   * 与 CCAgentSidebarUpper.handleMoveSession 同款守卫(远程不支持 / 被 IM 接管中拦截)与
+   * 乐观更新 + 失败回滚;不含 sidebar 的目标项目节点自动展开(collapse 是
+   * CCAgentSidebarUpper 实例内 state,header 拿不到)。运行中的任务(含 Orca lead 的
+   * 任一 worker 在跑)先问「这一轮结束后再移 / 立即停止并移走」,再按选择移动
+   * (runningTaskMove.ts)。 */
   // Pin the task when the dialog opens: switching tasks must not retarget a pending creation.
-  const [newProjectSessionId, setNewProjectSessionId] = useState<string | null>(null);
+  const [newProjectTask, setNewProjectTask] = useState<Pick<Session, 'id' | 'orcaRole'> | null>(null);
   const closeNewProjectDialog = useCallback((open: boolean) => {
-    if (!open) setNewProjectSessionId(null);
+    if (!open) setNewProjectTask(null);
   }, []);
 
   const handleMoveSession = useCallback(
@@ -395,24 +403,6 @@ export function SessionContentHeader({
       if (session.remoteHostId || session.deviceLinkDeviceId) {
         toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRemoteUnsupported'));
         return;
-      }
-      if (runningSessionIds.has(session.id)) {
-        toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRunningBlocked'));
-        return;
-      }
-      // Orca lead:team 里任一 worker 在跑时同样不允许移动 workspace(与
-      // CCAgentSidebarUpper.effectiveRunningSessionIds 的聚合口径一致)。
-      // sidebar 用常驻订阅的 lead→worker map;header 在动作时同步查一次
-      // worker 列表,避免依赖挂载初期尚未加载完成的订阅态(Codex review P2)。
-      // 查询失败时不阻断,与 sidebar map 拉取失败(空集合)的行为一致。
-      if (isOrcaLeadSession(session)) {
-        const workers = await revalidateWorkersProjection(session.id)
-          .then((result) => (result.status === 'applied' ? result.workers : []))
-          .catch(() => []);
-        if (workers.some((worker) => runningSessionIds.has(worker.sessionId))) {
-          toast.warning(t('ccAgent.sidebar.sessionMenu.moveToProjectRunningBlocked'));
-          return;
-        }
       }
       const bindingState = await readBindingActionState(session.id, session);
       if (bindingState !== 'unbound') {
@@ -423,7 +413,7 @@ export function SessionContentHeader({
       }
 
       if (target.kind === 'newProject') {
-        setNewProjectSessionId(session.id);
+        setNewProjectTask({ id: session.id, orcaRole: session.orcaRole });
         return;
       }
 
@@ -449,8 +439,7 @@ export function SessionContentHeader({
       const request = target.kind === 'dialogue'
         ? { workspaceKind: 'dialogue' as const }
         : { workspaceKind: 'project' as const, workingDir: targetWorkingDir };
-      patchLocal(session.id, { workspaceKind: request.workspaceKind, projectDir: targetWorkingDir ?? null });
-      try {
+      const move = async () => {
         const moved = await sessionService.update(session.id, request);
         patchLocal(session.id, { workingDir: moved.workingDir, projectDir: moved.projectDir, workspaceKind: moved.workspaceKind });
         if (target.kind !== 'dialogue') {
@@ -463,18 +452,44 @@ export function SessionContentHeader({
               : 'ccAgent.sidebar.sessionMenu.moveToProjectDone',
           ),
         );
-      } catch (err) {
+      };
+      const reportFailure = (err: unknown) => {
         log.error('[session move]', err);
-        patchLocal(session.id, oldPatch);
         // 归属守卫在主进程唯一权威地拒绝跨根移动(在关 runtime / 写库 / 转录迁移之前,
         // 不留部分写入);被它拒绝时给产品既定的「暂不支持移出 worktree」说明,其它失败
         // 照旧用通用报错文案。
         const feedback = sessionMoveFailureFeedback(target.kind, err);
         if (feedback.level === 'warning') toast.warning(t(feedback.key));
         else toast.error(t(feedback.key));
+      };
+
+      // The Worker list is read now, not from a subscription that may still be loading.
+      const members = await taskMoveMembers(session);
+      if (isTaskTurnRunning(members)) {
+        const name = taskMoveTargetName(t, targetWorkingDir, projectOptions);
+        const choice = await askRunningTaskMove(confirmThree, t, name);
+        if (!choice) return;
+        moveTaskAfterTurn({
+          sessionId: session.id,
+          memberIds: members,
+          choice,
+          name,
+          t,
+          move,
+          onFailed: reportFailure,
+        });
+        return;
+      }
+
+      patchLocal(session.id, { workspaceKind: request.workspaceKind, projectDir: targetWorkingDir ?? null });
+      try {
+        await move();
+      } catch (err) {
+        patchLocal(session.id, oldPatch);
+        reportFailure(err);
       }
     },
-    [patchLocal, runningSessionIds, session, t],
+    [confirmThree, patchLocal, projectOptions, session, t],
   );
 
   /* ---- 导出会话(.cshare)---- 弹窗仅打开时挂载,与 SessionItem 同款。 */
@@ -963,12 +978,12 @@ export function SessionContentHeader({
         />
       )}
 
-      {newProjectSessionId && (
+      {newProjectTask && (
         <NewProjectFromTaskDialog
-          sessionId={newProjectSessionId}
+          task={newProjectTask}
           onOpenChange={closeNewProjectDialog}
           onCreated={(result) => {
-            patchLocal(newProjectSessionId, { ...result.session, workspaceKind: 'project' });
+            patchLocal(newProjectTask.id, { ...result.session, workspaceKind: 'project' });
             void recentWorkdirsStore.forceRefresh().catch(() => undefined);
             toast.success(t('ccAgent.sidebar.newProjectDialog.done'));
           }}

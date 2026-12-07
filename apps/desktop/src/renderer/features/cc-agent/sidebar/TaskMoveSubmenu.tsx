@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -17,9 +18,16 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { toast } from '@/lib/toast';
 import { SessionProjectMoveSubmenu } from './SessionProjectMoveSubmenu';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
+import {
+  askRunningTaskMove,
+  isTaskTurnRunning,
+  moveTaskAfterTurn,
+  taskMoveTargetName,
+} from './runningTaskMove';
 
 // Static (non-focusable) loading line laid out like a menu row.
 const LOADING_ROW_CLASS = 'flex h-8 select-none items-center gap-2 px-2 text-14 leading-[1.43]';
@@ -57,6 +65,49 @@ export async function moveRemoteTaskProject(session: Session, workingDir: string
 }
 
 /**
+ * Moves a task on another computer to one of that computer's projects (or to a chat), with the
+ * same feedback from every entry. A running task first asks whether to wait for this turn or stop
+ * it, as moves within this computer do.
+ */
+export async function moveRemoteTaskProjectWhenIdle(
+  session: Session,
+  workingDir: string | null,
+  projects: readonly { path: string; name: string }[],
+  /** Absent where no confirmation can be shown (a bare render): the computer refuses a running task. */
+  confirmThree: Parameters<typeof askRunningTaskMove>[0] | undefined,
+  t: TFunction,
+): Promise<void> {
+  const owner = getDataOwnerGeneration();
+  const move = async () => {
+    await moveRemoteTaskProject(session, workingDir);
+    if (isDataOwnerGenerationCurrent(owner)) toast.success(t('taskMove.moved'));
+  };
+  const reportFailure = (error: unknown) => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    const code = /MIGRATION_[A-Z_]+/.exec(String(error))?.[0];
+    toast.error(t(`taskMigration.errors.${code}`, { defaultValue: t('taskMove.failed') }));
+  };
+  const device = session.deviceLinkDeviceId;
+  if (device && confirmThree && isTaskTurnRunning([session.id], device)) {
+    const name = taskMoveTargetName(t, workingDir, projects);
+    const choice = await askRunningTaskMove(confirmThree, t, name);
+    if (!choice || !isDataOwnerGenerationCurrent(owner)) return;
+    moveTaskAfterTurn({
+      sessionId: session.id,
+      deviceId: device,
+      memberIds: [session.id],
+      choice,
+      name,
+      t,
+      move,
+      onFailed: reportFailure,
+    });
+    return;
+  }
+  await move().catch(reportFailure);
+}
+
+/**
  * Moves the task: to another project on the computer it is on, or (with `onContinueElsewhere`) to
  * another computer, where picking one opens TaskMoveDialog with that computer chosen.
  */
@@ -75,6 +126,7 @@ export function TaskMoveSubmenu({
   onContinueElsewhere?(deviceId: string): void;
 }) {
   const { t } = useTranslation();
+  const confirmThree = useOptionalConfirmDialog()?.confirmThree;
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<FolderPickerOption[]>([]);
   const [loading, setLoading] = useState(false);
@@ -134,18 +186,8 @@ export function TaskMoveSubmenu({
       disposed = true;
     };
   }, [open, session.deviceLinkDeviceId, retry, otherComputers]);
-  const move = (path: string | null) => {
-    const owner = getDataOwnerGeneration();
-    void moveRemoteTaskProject(session, path)
-      .then(() => {
-        if (isDataOwnerGenerationCurrent(owner)) toast.success(t('taskMove.moved'));
-      })
-      .catch((error) => {
-        if (!isDataOwnerGenerationCurrent(owner)) return;
-        const code = /MIGRATION_[A-Z_]+/.exec(String(error))?.[0];
-        toast.error(t(`taskMigration.errors.${code}`, { defaultValue: t('taskMove.failed') }));
-      });
-  };
+  const move = (path: string | null) =>
+    void moveRemoteTaskProjectWhenIdle(session, path, projects, confirmThree, t);
   return (
     <DropdownMenuSub open={open} onOpenChange={setOpen}>
       <DropdownMenuSubTrigger disabled={disabled} className={MENU_ROW_CLASS}>

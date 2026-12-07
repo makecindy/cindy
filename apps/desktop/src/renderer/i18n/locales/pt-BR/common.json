@@ -268,9 +268,12 @@
     "retry": "Não foi possível carregar. Tentar novamente",
     "moved": "Tarefa movida",
     "failed": "Não foi possível mover a tarefa. Pare-a, verifique o diretório de destino e tente novamente.",
-    "menuItem": "Continuar em outro computador…",
     "otherComputers": "Continuar em outro computador",
     "toComputer": "{{name}}…",
+    "running": {
+      "wait": "Mover quando esta rodada terminar",
+      "description": "A tarefa pode ir para {{name}} quando esta rodada terminar. Você pode esperar ou parar agora."
+    },
     "dialog": {
       "title": "Continuar em outro computador",
       "description": "A tarefa vai para esse computador com a conversa e os arquivos do projeto e continua lá. Neste computador, ela fica somente leitura.",
@@ -20369,7 +20372,6 @@
         "moveToProjectFailed": "Falha ao mover para o projeto",
         "moveToDialogueDone": "Movida para Conversa",
         "moveToDialogueFailed": "Falha ao mover para Conversa",
-        "moveToProjectRunningBlocked": "Esta sessão está em execução. Mova-a quando terminar.",
         "moveToProjectAttachedBlocked": "Esta sessão está sendo controlada remotamente. Mova-a quando o controle terminar.",
         "moveToProjectRemoteUnsupported": "Ainda não é possível mover sessões remotas",
         "moveToProjectWorktreeBlocked": "O diretório de trabalho desta sessão é um worktree, então ainda não é possível movê-la para outro projeto",
