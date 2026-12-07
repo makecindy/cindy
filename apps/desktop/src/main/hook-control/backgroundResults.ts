@@ -6,7 +6,6 @@ import { providerForExternalKey } from './providerRouting.js';
 import { isSilencedTurnEvent } from '../maker-ipc/turnNotificationState.js';
 import { isRelayedChannelTurnSource, type ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
 
-/** Shares the normal observer/final attachment collector; no task replay or outbox. */
 export function createBackgroundResults(deps: {
   bindings: HookBindingStore;
   runner: HookSessionRunner;
@@ -31,9 +30,6 @@ export function createBackgroundResults(deps: {
       const state = { cancel: () => {}, active: true };
       watches.set(sessionId, state);
       const detach = () => { if (watches.get(sessionId) === state) watches.delete(sessionId); };
-      // Desktop input stays in the app. Scheduler turns are only known at terminal (turnOrigin);
-      // a silenced run then sends only its failure. Other-task mail and harness wake-ups (no send)
-      // share the personal IM predicate. A wake-up inside the hook's own turn is owned above.
       let relay: 'all' | 'failure' | 'none' | null = null;
       state.cancel = deps.runner.watchContinuation({
         sessionId, workingDir,

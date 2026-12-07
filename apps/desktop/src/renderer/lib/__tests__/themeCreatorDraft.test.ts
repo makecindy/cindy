@@ -21,9 +21,6 @@ const command = (patch: Record<string, unknown> = {}): UnifiedCommand => ({
   ...patch,
 } as UnifiedCommand);
 
-// Unit: exercise the production entry and real draft store. A plain prompt would
-// lose official identity, overwrite user work or inherit an unrelated workspace.
-// Existing issue/diagnosis tests do not route an authenticated built-in Skill.
 describe('theme creator draft', () => {
   beforeEach(() => {
     clearDraft(NEW_MAKER_DRAFT_KEY);

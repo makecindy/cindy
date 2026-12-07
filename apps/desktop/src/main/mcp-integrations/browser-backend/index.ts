@@ -1,9 +1,3 @@
-// Browser backend abstraction — barrel.
-//
-// Phase 1 introduces this module to wrap the vendored runtime behind a backend
-// contract. Phase 3 lands the RSB-webview backend; Phase 5 wires the
-// Settings-driven toggle. See `types.ts` for the full architecture rationale.
-
 export type {
   BackendKind,
   BackendRequest,

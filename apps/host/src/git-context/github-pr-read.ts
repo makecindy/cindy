@@ -1,0 +1,263 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
+import { GithubClient } from '@cindy/github-client';
+import { isPrHost, parseGithubReadArgs, type GithubReadMethod } from '@cindy/maker-shared';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { eq, lt, sql } from 'drizzle-orm';
+import { GithubReadService, type Journal } from '../../../desktop/src/main/git-context/githubReadService.js';
+import { GithubReadTransport } from '../../../desktop/src/main/git-context/githubReadTransport.js';
+import { readGithubDetails, readGithubFirstPages, type Connection } from '../../../desktop/src/main/git-context/githubPrDetails.js';
+import { fetchPrRemoteBatchWithFallback, fetchPrRemoteRest, fetchPrRemoteWithFallback } from '../../../desktop/src/main/git-context/prSummary.js';
+import { PrStatusService, withoutPrMetadata, type PrStatusQuery } from '../../../desktop/src/main/git-context/prStatusService.js';
+import { fetchGitlabMrStatus } from '../../../desktop/src/main/git-context/gitlabPrSummary.js';
+import { createGitlabTokenChain } from '../../../desktop/src/main/git-context/gitlabTokenChain.js';
+import { createGlabCliTokenSource, type GlabTokenResult } from '../../../desktop/src/main/git-context/glabCliTokenSource.js';
+import type { GithubTokenReadResult } from '../../../desktop/src/main/git-context/githubToken.desktop.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { githubObservations } from '../../../desktop/src/main/localDb/schema.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
+import { addHostIpcReplyCheck } from '../ipc-reply-checks.js';
+
+type Context = Pick<HostIpcHandlerContext, 'owner' | 'signal'>;
+export type GitlabCredential = { token: string; isCurrent(): boolean };
+export type GitlabCredentialReader = (host: string) => GitlabCredential | null;
+export interface PullRequestScope {
+  key: string;
+  check(): void;
+  checkGithub(): void;
+  checkWrite(): void;
+  held: boolean;
+  holdGeneration: number;
+  readToken(): Promise<GithubTokenReadResult>;
+  fetchGithub: typeof fetch;
+  fetchGitlab(origin: string, signal: AbortSignal, isCurrent?: () => boolean): typeof fetch;
+}
+
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const noGithubToken = { ok: false, reason: 'gh-not-logged-in' } as const;
+const noGitlabToken = { ok: false, reason: 'no-token' } as const;
+type Request = {
+  scope: PullRequestScope;
+  github: GithubTokenReadResult;
+  gitlab: ReadonlyMap<string, GlabTokenResult>;
+  gitlabChecks: ReadonlyMap<string, () => boolean>;
+  cacheKey: string;
+  refresh: boolean;
+};
+
+export function parsePullRequestQueries(value: unknown): PrStatusQuery[] {
+  if (!Array.isArray(value)) throwIpcError('INVALID_PARAMS', 'Expected a PR query array');
+  return value.map((item) => {
+    const { owner, repo, prNumber: rawNumber, provider = 'github', host = 'github.com' } = item ?? {};
+    const prNumber = Number(rawNumber);
+    if (typeof owner !== 'string' || owner.length > 512 || typeof repo !== 'string' || repo.length > 100
+        || !Number.isSafeInteger(prNumber) || prNumber < 1
+        || (provider !== 'github' && provider !== 'gitlab')
+        || !isPrHost(host) || host.length > 253 || (provider === 'github' && host !== 'github.com')
+        || !/^[A-Za-z0-9_.-]+$/.test(repo)
+        || !/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(owner)
+        || (provider === 'github' && owner.includes('/'))
+        || `${owner}/${repo}`.split('/').some(part => part === '.' || part === '..')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid PR identity');
+    }
+    return { owner, repo, prNumber, ...(provider === 'gitlab' ? { provider, host: host.toLowerCase() } : {}) };
+  }).slice(0, 10);
+}
+
+export function createHostPullRequestReader(deps: {
+  capture(ctx: Context, github: boolean): PullRequestScope;
+  deviceId(): string;
+  readGitlabToken?(host: string): string | null;
+  captureGitlabCredentialReader?(): GitlabCredentialReader | null;
+}) {
+  const requests = new AsyncLocalStorage<Request>();
+  function active() {
+    const request = requests.getStore();
+    if (!request) throw new Error('GITHUB_READ_SCOPE_REQUIRED');
+    request.scope.check();
+    return request;
+  }
+  const gitlabTokens = createGitlabTokenChain({
+    glab: createGlabCliTokenSource(),
+    pluginToken: () => null,
+  });
+  const transport = new GithubReadTransport((url, init) => active().scope.fetchGithub(url, init));
+  const transportScope = (token: string) => digest([active().scope.key, token]);
+  async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>) {
+    const scope = deps.capture(ctx, github);
+    const gitlabChecks = new Map<string, () => boolean>();
+    let reader: GitlabCredentialReader | null | undefined;
+    const readPluginToken = (host: string) => {
+      if (reader === undefined) reader = deps.captureGitlabCredentialReader?.() ?? null;
+      const credential = reader?.(host);
+      const token = credential?.token ?? deps.readGitlabToken?.(host);
+      if (!token?.trim()) return null;
+      const isCurrent = credential?.isCurrent ?? (() => deps.readGitlabToken?.(host) === token);
+      gitlabChecks.set(host, isCurrent);
+      addHostIpcReplyCheck(ctx, isCurrent);
+      return token;
+    };
+    const [token, gitlab] = await Promise.all([
+      github ? scope.readToken() : noGithubToken,
+      Promise.all(hosts.map(async host => [host, await gitlabTokens.readTokenDetailed(host, readPluginToken)] as const)),
+    ]);
+    ctx.signal.throwIfAborted();
+    scope.checkGithub();
+    const cacheKey = digest([scope.key, token.ok ? token.token : token.reason,
+      gitlab.map(([host, read]) => [host, read.ok ? read.token : read.reason])]);
+    const result = await requests.run({ scope, github: token, gitlab: new Map(gitlab), gitlabChecks, cacheKey, refresh }, work);
+    ctx.signal.throwIfAborted();
+    scope.checkGithub();
+    if ([...gitlabChecks.values()].some(isCurrent => !isCurrent())) throw new HostIpcOwnerScopeChangedError();
+    return result;
+  }
+
+  function client(token: string, q: PrStatusQuery, signal: AbortSignal) {
+    return new GithubClient({ token, owner: q.owner, repo: q.repo, fetchImpl: async (input, init) => {
+      const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+      if (url.origin !== 'https://api.github.com') throw new Error('INVALID_GITHUB_ORIGIN');
+      const payload = await transport.read(transportScope(token), token, url.pathname + url.search, {
+        ...(typeof init?.body === 'string' ? { body: JSON.parse(init.body) } : {}),
+        refresh: active().refresh,
+        signal,
+      });
+      return Response.json(payload);
+    } });
+  }
+  const preferRest = (token: string) => {
+    const key = transportScope(token);
+    const graphql = transport.getRateLimitPressure(key, 'graphql').level;
+    return (graphql === 'critical' || graphql === 'exhausted')
+      && transport.getRateLimitPressure(key, 'rest').level !== 'exhausted';
+  };
+  const statusServices = new Map<string, PrStatusService>();
+  function statusService() {
+    const { cacheKey } = active();
+    const service = statusServices.get(cacheKey) ?? new PrStatusService({
+      readToken: async () => active().github,
+      readGitlabToken: async host => active().gitlab.get(host) ?? noGitlabToken,
+      rejectGitlabToken: host => { active(); gitlabTokens.rejectToken(host); },
+      fetchGitlab: (token, q, signal) => {
+        const { scope, gitlabChecks } = active();
+        return fetchGitlabMrStatus(token, q, scope.fetchGitlab(`https://${q.host}`, signal, gitlabChecks.get(q.host!)));
+      },
+      fetchPr: (token, q, signal) => fetchPrRemoteWithFallback(client(token, q, signal), q, { shouldPreferRest: () => preferRest(token) }),
+      fetchPrBatch: (token, queries, signal) => fetchPrRemoteBatchWithFallback(queries, {
+        executeGraphql: (query, variables) => transport.read(transportScope(token), token, '/graphql', {
+          body: { query, variables }, refresh: active().refresh, signal,
+        }),
+        fetchRest: q => fetchPrRemoteRest(client(token, q, signal), q),
+        shouldPreferRest: () => preferRest(token),
+      }),
+      staleTtlMs: 0,
+    });
+    statusServices.delete(cacheKey);
+    statusServices.set(cacheKey, service);
+    if (statusServices.size > 8) statusServices.delete(statusServices.keys().next().value!);
+    return service;
+  }
+  const heldJournals = new Map<string, Journal>();
+  const read = new GithubReadService(async () => {
+    const request = active();
+    if (!request.github.ok) throwIpcError('PRECONDITION_FAILED', 'GitHub sign-in is unavailable');
+    const token = request.github.token;
+    const scope = request.scope;
+    const transportKey = transportScope(token);
+    const account = getCurrentDbClientSnapshot();
+    const db = !scope.held ? account?.client.drizzle : undefined;
+    const check = () => {
+      scope.checkGithub();
+      if (db && account !== getCurrentDbClientSnapshot()) throw new HostIpcOwnerScopeChangedError();
+    };
+    let prepared: { pages: Record<string, Connection>; observedAt: number } | undefined;
+    return {
+      scope: db ? createHash('sha256').update(`${account!.userId}:${token}`).digest('hex')
+        : digest([transportKey, scope.holdGeneration]),
+      observationScope: digest([transportKey, scope.holdGeneration]),
+      sourceDevice: deps.deviceId(),
+      assertCurrent: async () => check(),
+      status: async (pr, refresh, signal) => (await statusService().getStatuses([pr], { refresh, waitForFresh: true, signal }))[0]!,
+      async prepareObservation(pr, head, refresh, signal) {
+        prepared = await readGithubFirstPages(transport, transportKey, token, pr, head, refresh, signal);
+        check();
+      },
+      details: (pr, kind, head, base, refresh, view, signal) => readGithubDetails({
+        transport, scope: transportKey, token, pr, kind, head, base, refresh, view, signal,
+        seed: prepared?.pages[kind], seedObservedAt: prepared?.observedAt,
+      }),
+      async readJournal(key) {
+        check();
+        if (!db) return structuredClone(heldJournals.get(key) ?? null);
+        const row = db.select().from(githubObservations).where(eq(githubObservations.key, key)).get();
+        return row ? JSON.parse(row.state) as Journal : null;
+      },
+      async writeJournal(key, journal) {
+        check();
+        if (!db) {
+          heldJournals.delete(key);
+          heldJournals.set(key, structuredClone(journal));
+          if (heldJournals.size > 200) heldJournals.delete(heldJournals.keys().next().value!);
+          return;
+        }
+        scope.checkWrite();
+        const now = Date.now();
+        const state = JSON.stringify(journal);
+        db.transaction(tx => {
+          tx.insert(githubObservations).values({ key, state, updatedAt: now })
+            .onConflictDoUpdate({ target: githubObservations.key, set: { state, updatedAt: now } }).run();
+          tx.delete(githubObservations).where(lt(githubObservations.updatedAt, now - 30 * 86400_000)).run();
+          tx.delete(githubObservations).where(
+            sql`${githubObservations.key} in (select key from github_observations order by updated_at desc limit -1 offset 200)`,
+          ).run();
+        });
+      },
+    };
+  });
+
+  return {
+    async statuses(ctx: Context, value: unknown, options: unknown) {
+      const queries = parsePullRequestQueries(value);
+      const refresh = (options as { refresh?: unknown } | null)?.refresh === true;
+      const hosts = [...new Set(queries.flatMap(q => q.provider === 'gitlab' && q.host ? [q.host] : []))].sort();
+      return run(ctx, queries.some(q => q.provider !== 'gitlab'), hosts, refresh, async () =>
+        (await statusService().getStatuses(queries, { refresh, waitForFresh: true, signal: ctx.signal })).map(withoutPrMetadata));
+    },
+    read(ctx: Context, method: GithubReadMethod, value: unknown) {
+      let args: ReturnType<typeof parseGithubReadArgs>;
+      try { args = parseGithubReadArgs(value); }
+      catch { throwIpcError('INVALID_PARAMS', 'Invalid GitHub read arguments'); }
+      if ((args.device && args.device !== 'local' && args.device !== deps.deviceId())
+          || (method === 'get_pr_details' && !args.kind)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid GitHub read arguments');
+      }
+      return run(ctx, true, [], args.freshness === 'refresh', () => {
+        const { github } = active();
+        if (!github.ok) return Promise.resolve({ ok: false, errorCode: github.reason, source_device: deps.deviceId() });
+        return read.read(method, args, ctx.signal);
+      });
+    },
+    resolve(ctx: Context, repository: string, number: number) {
+      if (!/^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i.test(repository)
+          || repository.endsWith('/.') || repository.endsWith('/..')
+          || !Number.isSafeInteger(number) || number < 1) return { ok: false, reason: 'not-found' };
+      return run(ctx, true, [], false, async () => {
+        const { github } = active();
+        if (!github.ok) return { ok: false, reason: 'not-connected' };
+        try {
+          const data = await transport.read(transportScope(github.token), github.token,
+            `/repos/${repository.toLowerCase()}/issues/${number}`, { signal: ctx.signal }) as {
+              title?: unknown; state?: unknown; pull_request?: unknown;
+            };
+          return { ok: true, kind: data.pull_request ? 'pr' : 'issue',
+            title: typeof data.title === 'string' ? data.title.slice(0, 300) : '',
+            state: data.state === 'closed' ? 'closed' : 'open' };
+        } catch (error) {
+          const status = (error as { status?: number }).status;
+          return { ok: false, reason: status === 404 || status === 410 ? 'not-found'
+            : status === 401 ? 'not-connected' : 'unavailable' };
+        }
+      });
+    },
+  };
+}

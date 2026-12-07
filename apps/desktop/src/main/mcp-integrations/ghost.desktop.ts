@@ -1,6 +1,5 @@
 import { callEvaluate, readEvaluationImageFile } from '../cindy-evaluate/runtime.js';
 import { resolveSafe as resolveEvaluationImage } from '../imageCacheStore.desktop.js';
-/** Desktop platform services for the shared plugin gateway. */
 import { publishPluginAppResult, pluginModelResult } from '../mcp-apps/pluginCards.js';
 import * as community from '../plugin-contributions/host.js';
 import { contributionOwnerKey, assertContributionOwner, getPreparedContribution } from '../plugin-contributions/prepared.js';
@@ -19,10 +18,10 @@ import { callCindyMedia } from '../cindy-media/invocationService.js';
 import { resolveGhostAttachmentUrl } from './ghostAttachmentResolve.js';
 import { forkForgeIconConversionHost } from './forgeIconConversionHost.js';
 import { t } from '../i18n.desktop.js';
-import { openGithubSignIn, readGithubConnection } from '../git-context/githubSetupIpc.js';
+import { openGithubSignIn, readGithubConnection, startGithubDeviceFlow } from '../git-context/githubSetupIpc.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { createGhostGateway } from './ghost.js';
-import { executeAgentPluginOperation, observeLoadedPluginVersion } from '../cindy-brain/index.js';
+import { executeAgentPluginOperation, observeLoadedPluginVersion, prepareAgentPluginUninstall } from '../cindy-brain/index.js';
 import { createRemotePluginAgent } from './remotePluginAgent.js';
 export type { GhostGrantLiveSessionState, CindyGhostsHostDeps } from './ghost.js';
 
@@ -43,11 +42,11 @@ const gateway = createGhostGateway({
   publishImage: (...args) => publishImage(...args),
   getSessionFsSnapshot: (...args) => getSessionFsSnapshot(...args),
   getGhostCardService: (...args) => getGhostCardService(...args),
-  // Only the managed cloud image ships the GitHub device login helper.
   connectGhostGithubAccount: (...args) => getInstanceConfig() ? connectGhostGithubAccount(...args) : Promise.resolve(null),
   getGhostManager: (...args) => getGhostManager(...args),
   observeLoadedPluginVersion: (...args) => observeLoadedPluginVersion(...args),
   executeAgentPluginOperation: (...args) => executeAgentPluginOperation(...args),
+  prepareAgentPluginUninstall: (...args) => prepareAgentPluginUninstall(...args),
   createRemotePluginAgent,
   listInstalledGhostsAsync: (...args) => listInstalledGhostsAsync(...args),
   getGhostPipeDispatcher: (...args) => getGhostPipeDispatcher(...args),
@@ -71,5 +70,6 @@ const gateway = createGhostGateway({
   t: (...args) => t(...args),
   openGithubSignIn: (...args) => openGithubSignIn(...args),
   readGithubConnection: (...args) => readGithubConnection(...args),
+  startGithubDeviceFlow: (...args) => startGithubDeviceFlow(...args),
 });
 export const { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool } = gateway;

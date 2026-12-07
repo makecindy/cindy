@@ -3,7 +3,8 @@ import { Profiler, useRef, useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import type { HostProjectAliasesSnapshot } from '@cindy/maker-shared/project-alias-sync';
 import type { Session } from '@/lib/ccAgent.types';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { SessionTaskMenu } from '../SessionTaskMenu';
@@ -33,9 +34,24 @@ const state = vi.hoisted(() => ({
   runtimePlugins: vi.fn(),
   candidates: vi.fn(),
 }));
+const projectInfo = vi.hoisted(() => ({
+  local: undefined as HostProjectAliasesSnapshot | undefined,
+  remote: new Map<string, HostProjectAliasesSnapshot>(),
+}));
+vi.mock('../../hooks/useProjectInfo', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../hooks/useProjectInfo')>()),
+  useAllProjectInfo: () => projectInfo,
+}));
+vi.mock('../SessionProjectMenuButton', () => ({
+  SessionProjectSettingsDialog: ({ session: target, onClose }: { session: Session; onClose(): void }) => (
+    <div role="dialog" aria-label={`project settings ${target.id}`}>
+      <button onClick={onClose}>Close project settings</button>
+    </div>
+  ),
+}));
 vi.mock('../sessionNotificationMute', () => ({ setSessionNotificationsMuted: state.setMuted }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, values?: { title: string; link: string }) => key === 'sharedTask.invitationMessage' ? `Join ${values?.title}\n${values?.link}\nOpen Cindy on mobile.` : key === 'runtimePlugins.title' ? 'taskPlugins' : key.startsWith('taskMigration.') ? key : key.split('.').at(-1) }),
+  useTranslation: () => ({ i18n: { language: 'en' }, t: (key: string, values?: { title: string; link: string }) => key === 'sharedTask.invitationMessage' ? `Join ${values?.title}\n${values?.link}\nOpen Cindy on mobile.` : key === 'runtimePlugins.title' ? 'taskPlugins' : key === 'projectSettings.title' ? 'projectSettings' : key.startsWith('taskMigration.') ? key : key.split('.').at(-1) }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: { removeDevice: state.removeDevice, getDeviceName: () => undefined },
@@ -43,6 +59,9 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   getSessionDeviceId: () => undefined,
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'owner', isAuthenticated: true }) }));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map(), subscribeAll: () => () => {}, stopSession: vi.fn() },
+}));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/features/device-link/JoinSharedTaskDialog', () => ({
   JoinSharedTaskDialog: ({ onOpenChange }: { onOpenChange: (open: boolean) => void }) => (
@@ -110,6 +129,8 @@ async function openSharingSubmenu() {
 beforeEach(() => {
   __resetInstalledGhostsStoreForTest();
   vi.clearAllMocks();
+  projectInfo.local = undefined;
+  projectInfo.remote.clear();
   state.installed = [{ manifest: { id: 'runtime', subscribe: { hooks: ['will-start-turn'] } } } as InstalledGhost];
   state.listGhosts.mockImplementation(() => ({ ghosts: state.installed }));
   state.ghostsChanged.mockImplementation(listener => {
@@ -134,8 +155,6 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-// Unit: an unavailable plugin page still has native task management, including
-// explicit acknowledgement by Session ID. Its unused Agent entries stay hidden.
 it('marks an archived plugin task read through the native Session receipt', async () => {
   render(<Harness target={{ ...session, source: 'plugin-page', status: 'archived' }} />);
   await act(async () => openMenu());
@@ -146,8 +165,6 @@ it('marks an archived plugin task read through the native Session receipt', asyn
   expect(state.markRead).toHaveBeenCalledExactlyOnceWith('task', 'explicit');
 });
 
-// Unit, production menu/dialog: #9803 added an entry to every local task even
-// without a relevant plugin. A saved selection must remain clearable after uninstall.
 it('hides runtime plugins when no installed plugin declares a runtime control', () => {
   state.installed = [];
   render(<Harness />);
@@ -179,8 +196,6 @@ it('keeps an uninstalled runtime plugin selection visible and clearable', async 
   await waitFor(() => expect(state.runtimePlugins).toHaveBeenLastCalledWith('task', { 'will-compose-context': [] }));
 });
 
-// Unit/performance: use the real window store and production closed menus. An
-// installed-list push must not create subscriptions or commits for 100 idle rows.
 it('does not subscribe or rerender closed menus when the installed list changes', () => {
   state.installed = [];
   const committed = vi.fn();
@@ -295,7 +310,6 @@ it('keeps restore and delete last for archived tasks and does not expose sharing
   expect(labels()).toEqual(['rename', 'tags', 'taskPlugins', 'copy', 'export', 'unarchive', 'delete']);
 });
 
-// Unit regression for #13968: an archived pin must be removable without restoring the task.
 it.each([false, true])('respects writeBlocked=%s when unpinning an archived task', (blocked) => {
   render(<Harness target={{ ...session, status: 'archived', pinnedAt: '2026-09-23' }} blocked={blocked} />);
   openMenu();
@@ -527,9 +541,6 @@ it('does not submit a confirmation from an old account', async () => {
 });
 
 
-// Unit regression for review r4614436358. The real task menu previously reopened
-// its custom-time dialog after write access recovered. Existing tests cover
-// static permission gates, but not permission loss while a dialog is open.
 it('does not reopen custom snooze after remote write access recovers', async () => {
   const target = { ...session, deviceLinkDeviceId: 'device-b' } as Session;
   const view = render(<Harness target={target} snooze />);
@@ -543,9 +554,6 @@ it('does not reopen custom snooze after remote write access recovers', async () 
   expect(screen.queryByRole('alertdialog')).toBeNull();
 });
 
-// Unit regression for offline inbox task context menu (docs/product-rules/task-inbox.md):
-// disconnected own-account remote tasks in Inbox mode allow queuing snooze and undoing
-// offline completion from the task menu while keeping other write actions and guest tasks blocked.
 it('allows snooze when writeBlocked with offline inbox opt-in, while keeping other owner actions disabled', async () => {
   const target = { ...session, deviceLinkDeviceId: 'device-offline', deviceLinkConnectionStatus: 'disconnected' } as Session;
   render(<Harness target={target} blocked snooze allowSnoozeWhenWriteBlocked />);
@@ -583,10 +591,6 @@ it('enables unarchive when writeBlocked for an offline-completed task while keep
   expect(state.unarchive).toHaveBeenCalledTimes(1);
 });
 
-// Unit regression: overflow-y-auto alone on data-task-menu-scroll computes overflow-x:auto,
-// so -mx-1 DropdownMenuSeparators inside it triggered a 16px transparent horizontal scrollbar
-// below the last scroll item (openInNewWindow) and clipped separator edges.
-// Also verifies active-task shortcut hints appear only when enabled and follow live appShortcuts.
 it('prevents horizontal scrollbar bleed in the scroll region and shows active-task shortcuts', () => {
   const { rerender } = render(<Harness />);
   openMenu();
@@ -596,8 +600,6 @@ it('prevents horizontal scrollbar bleed in the scroll region and shows active-ta
   expect(scroller.className).toContain('-mx-1');
   expect(scroller.className).toContain('px-1');
 
-  // With showActiveTaskShortcuts enabled, archive & delete receive live default shortcuts
-  // and the tags slot callback receives the edit-task-tags shortcut.
   const tagsSlot = vi.fn((shortcut: string | undefined) => (
     <DropdownMenuItem>{shortcut ? `tags:${shortcut}` : 'tags'}</DropdownMenuItem>
   ));
@@ -629,4 +631,44 @@ it('prevents horizontal scrollbar bleed in the scroll region and shows active-ta
   expect(tagsSlot).toHaveBeenCalledWith(expect.stringMatching(/T$/));
   expect(screen.getByRole('menuitem', { name: 'archived' }).textContent).toMatch(/E$/);
   expect(screen.getByRole('menuitem', { name: 'delete' }).textContent).toMatch(/⌫|Backspace/);
+});
+
+const projectSnapshot = (settingsVersion: number): HostProjectAliasesSnapshot => ({
+  aliases: [], platform: 'darwin', settingsVersion,
+});
+const projectTask = { ...session, workspaceKind: 'project', workingDir: '/repo' } as Session;
+
+it('opens project settings from its own group above archive and delete', async () => {
+  projectInfo.local = projectSnapshot(6);
+  render(<Harness target={projectTask} />);
+  openMenu();
+  expect(labels().slice(-4)).toEqual(['openInNewWindow', 'projectSettings', 'archived', 'delete']);
+  const more = screen.getByRole('button', { name: 'More' });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'projectSettings' }));
+  const dialog = await screen.findByRole('dialog', { name: 'project settings task' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Close project settings' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(more));
+  expect(state.rowClick).not.toHaveBeenCalled();
+});
+
+it('offers project settings only where the composer entry is available', () => {
+  const visible = (target: Session) => {
+    render(<Harness target={target} />);
+    openMenu();
+    const shown = labels().includes('projectSettings');
+    cleanup();
+    return shown;
+  };
+  projectInfo.local = projectSnapshot(5);
+  expect(visible(projectTask)).toBe(false);
+  projectInfo.local = projectSnapshot(6);
+  expect(visible({ ...projectTask, workspaceKind: 'dialogue' } as Session)).toBe(false);
+  const remoteTask = { ...projectTask, deviceLinkDeviceId: 'own-computer' };
+  expect(visible(remoteTask)).toBe(false);
+  projectInfo.remote.set('own-computer', projectSnapshot(10));
+  expect(visible(remoteTask)).toBe(true);
+  const guestPeer = sharedTaskGuestPeer('share', 'member', 'device');
+  projectInfo.remote.set(guestPeer, projectSnapshot(10));
+  expect(visible({ ...projectTask, deviceLinkDeviceId: guestPeer })).toBe(false);
 });

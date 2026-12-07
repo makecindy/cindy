@@ -1,5 +1,3 @@
-// Unit: Desktop's real entry and Host's real storage binding share fixtures.
-// cp18d: preserve original history/SQLite across logins; read-only means zero writes.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -329,8 +327,6 @@ it('reads Desktop profile changes at call time and refuses a closed Host runtime
   expect(getDesktopCodexHome()).toBe(path.join(h.profile, 'codex-home'));
 });
 
-// Binding contract: late module replacements must affect the next operation,
-// as before extraction, rather than keep a value captured during module loading.
 it('reads late Desktop exports when a storage operation runs', async () => {
   const session = sessionState.getActiveAppSession();
   vi.spyOn(sessionState, 'getActiveAppSession').mockReturnValue({

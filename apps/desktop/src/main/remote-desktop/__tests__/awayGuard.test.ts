@@ -1,19 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：AwayGuardController.tick / masksEnded / displaysChanged；
- *   观察是否保持屏幕常亮、何时盖遮罩、结束时是否先真锁屏。
- * - 规则依据：用户 2026-11-06 要求「要么没锁，要么锁了解不开」都不能发生；Codex
- *   Locked use 解锁后被立即锁回的回归。
- * - 现有覆盖缺口：新模块，远程桌面 controller 测试不覆盖离开时的遮罩生命周期。
- * - 最小失败输入：用户解锁后仍有任务运行（不应立即重新遮罩）；遮罩建立失败（必须放弃常亮）；
- *   PR #9190 review：遮罩建立中接入显示器、建立中放行 Agent 输入、锁屏失败、远程会话撤罩；
- *   在已锁屏时启动（2026-11-06 实测：没有锁屏事件，测试版在锁屏后面一直常亮）；
- *   2026-12-05 用户决定：只有本机有人碰隐私屏才锁屏，关闭设置、接入显示器不再强制锁屏；
- *   Issue #15997：macOS 外部应用持有防显示器休眠断言（NoDisplaySleepAssertion /
- *   PreventUserIdleDisplaySleep，排除 Cindy 自身与系统内部断言）时暂缓自动盖屏并在断言
- *   结束后重新计离开时长，同时不影响 preview() / coverRemoteExit() 与已盖屏保护。
- * - tier：unit，内存 fake，无 Electron / 原生进程。
- */
 import { describe, expect, it, vi } from 'vitest';
 import {
   AWAY_GUARD_ASSERTION_CHECK_MS,
@@ -28,7 +12,6 @@ import {
 import { DisplayDemand, SCHEDULE_LEAD_MS, SCHEDULE_REFRESH_MS } from '../displayDemand';
 
 const AWAY_MS = 5 * 60_000;
-/** Two of these pass the retry window; one does not. */
 const AWAY_MS_RETRY_PROBE = AWAY_GUARD_RETRY_MS / 2 + 1;
 
 function setup(overrides: Partial<AwayGuardDeps> = {}) {
@@ -73,7 +56,6 @@ function setup(overrides: Partial<AwayGuardDeps> = {}) {
     ...overrides,
   };
   const guard = new AwayGuardController(deps);
-  /** Advance time with the owner away and the newest input being the Agent's. */
   const away = async (ms: number) => {
     state.now += ms;
     state.sinceOwner = Number.POSITIVE_INFINITY;
@@ -83,9 +65,6 @@ function setup(overrides: Partial<AwayGuardDeps> = {}) {
 }
 
 describe('AwayGuardController', () => {
-  // Real-device test 2026-11-14: the owner pressed the Touch ID key on the black cover
-  // (which locks the Mac) and unlocked 1.6 s later, before the next tick; the cover was
-  // still there and needed another touch, lock and unlock. A system lock now drops it.
   it('drops the cover as soon as the system locks, even if unlocked before the next tick', async () => {
     const { state, guard, away } = setup();
     await away(AWAY_MS);
@@ -94,14 +73,10 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
     expect(state.events).toEqual(['show', 'hide']);
     expect(state.awake).toBe(false);
-    // Back from the unlock: absence starts again, no immediate re-cover.
     await away(1_000);
     expect(guard.masked).toBe(false);
   });
 
-  // User decision 2026-12-01 (docs/product-rules/privacy-screen.md): while the privacy
-  // screen is enabled, keep the display awake and cover after absence even with no task
-  // running so the OS never auto-locks; remote exit covers stay awake until a lock too.
   it('keeps the display awake and covers after absence even with no task running', async () => {
     const { state, guard, away } = setup();
     await away(AWAY_MS - 1_000);
@@ -111,11 +86,9 @@ describe('AwayGuardController', () => {
     expect(state.awake).toBe(true);
     expect(state.events).toEqual(['show']);
     expect(guard.masked).toBe(true);
-    // Long idle after covering still keeps the display awake and covered.
     await away(AWAY_MS * 3);
     expect(state.awake).toBe(true);
     expect(guard.masked).toBe(true);
-    // A remote exit cover also stays awake until the system locks.
     await guard.coverRemoteExit();
     await away(AWAY_MS);
     expect(state.awake).toBe(true);
@@ -133,9 +106,6 @@ describe('AwayGuardController', () => {
     expect(state.awake).toBe(true);
   });
 
-  // User decision 2026-12-05 (docs/product-rules/privacy-screen.md): only someone touching
-  // the privacy screen locks. Turning the setting off used to lock before the masks went;
-  // now the system's own sleep and lock take over and the cover waits for them (unit).
   it('hands the display back to the system when turned off, covered until it locks', async () => {
     const { state, guard, away } = setup();
     await away(AWAY_MS);
@@ -147,14 +117,12 @@ describe('AwayGuardController', () => {
     await away(AWAY_MS * 3);
     expect(state.events).toEqual(['show']);
     expect(state.awake).toBe(false);
-    // Turned on again: the display is held awake once more, the same cover stays.
     state.enabled = true;
     await away(1_000);
     expect(state.awake).toBe(true);
     state.enabled = false;
     await away(1_000);
     expect(state.awake).toBe(false);
-    // The system locks by itself: the cover goes, nothing was locked by Cindy.
     state.locked = true;
     await guard.tick();
     expect(state.events).toEqual(['show', 'hide']);
@@ -163,7 +131,6 @@ describe('AwayGuardController', () => {
   });
 
   it('stays covered and awake while nothing is running', async () => {
-    // 2026-11-06: tasks sent from a phone later must not find a locked screen.
     const { state, guard, away } = setup();
     await away(AWAY_MS);
     await away(60 * 60_000);
@@ -172,7 +139,6 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(true);
   });
 
-  // Unit: background denial previously retried every minute with only a log entry.
   it('notifies once per background failure and re-arms after a successful cover', async () => {
     const notifyFailure = vi.fn();
     let denied = true;
@@ -199,7 +165,6 @@ describe('AwayGuardController', () => {
     await away(AWAY_MS);
     expect(guard.masked).toBe(false);
     expect(state.awake).toBe(false);
-    // No retry loop: the display stays free to sleep and lock for the retry window.
     await away(AWAY_MS_RETRY_PROBE);
     expect(state.awake).toBe(false);
     state.showFails = false;
@@ -210,12 +175,10 @@ describe('AwayGuardController', () => {
   it('does not cover again right after the owner unlocks while work continues', async () => {
     const { state, guard, away } = setup();
     await away(AWAY_MS);
-    // Someone touched the Mac: the helper locked and the masks went away.
     guard.masksEnded();
     state.locked = true;
     await away(30 * 60_000);
     expect(state.awake).toBe(false);
-    // The owner unlocks; the Agent keeps working without any owner input after that.
     state.locked = false;
     await away(2_000);
     expect(state.events).toEqual(['show']);
@@ -238,8 +201,6 @@ describe('AwayGuardController', () => {
     expect(state.awake).toBe(false);
   });
 
-  // 2026-12-05: a display added while covered (an external monitor waking up, a projector)
-  // used to lock; it is covered too, and only a display that cannot be covered locks.
   it.each([false, true])(
     'covers a display added while covered, even while the masks are still going up (cannot cover: %s)',
     async (extendFails) => {
@@ -258,7 +219,6 @@ describe('AwayGuardController', () => {
       });
       slow.state.extendFails = extendFails;
       const ticking = slow.away(AWAY_MS);
-      // Masks are still loading and the helper is not consuming input yet.
       expect(slow.guard.masked).toBe(true);
       expect(slow.guard.inputShielded).toBe(false);
       await slow.guard.displaysChanged();
@@ -271,7 +231,6 @@ describe('AwayGuardController', () => {
   );
 
   it('keeps covering through a remote desktop session', async () => {
-    // A session alone does not prove anyone protects this screen (view-only, plugin screens).
     const { state, guard, away } = setup();
     await away(AWAY_MS);
     await away(60_000);
@@ -286,7 +245,6 @@ describe('AwayGuardController', () => {
     state.extendFails = true;
     await guard.displaysChanged();
     expect(state.events).toEqual(['show', 'lock']);
-    // The service keeps the masks up until macOS locks; the controller frees the display.
     expect(state.awake).toBe(false);
     expect(guard.masked).toBe(false);
   });
@@ -304,11 +262,6 @@ describe('AwayGuardController', () => {
     expect(state.awake).toBe(false);
   });
 
-  // 2026-11-11: remote exits must cover even with the automatic setting off.
-  // Existing idle/preview tests did not cover a persistent remote-exit cover (unit).
-  // Standalone vitest duration: 1.60 s on 2026-11-11.
-  // 2026-12-05: with the setting off the display is not held awake: the system's own sleep
-  // and lock apply behind the cover (the setting on keeps it awake, tested above).
   it('keeps remote exit covered with automatic protection off until the system locks', async () => {
     const { state, guard, away } = setup();
     state.enabled = false;
@@ -352,7 +305,6 @@ describe('AwayGuardController', () => {
     expect(shows).toBe(1);
     expect(guard.inputShielded).toBe(true);
     expect(state.events).toEqual([]);
-    // The setting is off: the adopted cover leaves sleep and lock to the system.
     expect(state.awake).toBe(false);
   });
 
@@ -375,50 +327,39 @@ describe('AwayGuardController', () => {
     const ioreg = (...users: string[]) => `"IOConsoleUsers" = (${users.join(',')})`;
     expect(consoleSessionLocked(ioreg(user(501, ',"CGSSessionScreenIsLocked"=Yes')), 501)).toBe(true);
     expect(consoleSessionLocked(ioreg(user(501, '')), 501)).toBe(false);
-    // Another user's locked session, or a longer uid, is not this user's.
     expect(consoleSessionLocked(ioreg(user(5010, ',"CGSSessionScreenIsLocked"=Yes'), user(501, '')), 501)).toBe(false);
-    // Fast user switching: this session lost the console.
     expect(consoleSessionLocked(ioreg('{"kCGSSessionOnConsoleKey"=No,"kCGSSessionUserIDKey"=501}'), 501)).toBe(true);
     expect(consoleSessionLocked(ioreg(user(502, '')), 501)).toBeNull();
   });
 
-  // Issue #15997: defer automatic covering while another app holds a macOS display-sleep
-  // assertion (video playback, presentation, meeting) and restart the away countdown once
-  // the assertion ends, without affecting manual preview, remote exit, or an active cover.
   it('defers automatic cover during external display-sleep assertions and restarts the countdown afterward', async () => {
     let external = true;
     const probe = vi.fn(async () => external);
     const { state, guard, away } = setup({
       externalDisplaySleepPrevented: probe,
     });
-    // Active input within the probe window does not trigger subprocess probes.
     state.now = AWAY_GUARD_ASSERTION_CHECK_MS - 1_000;
     state.sinceOwner = 1_000;
     await guard.tick();
     expect(probe).not.toHaveBeenCalled();
 
-    // Periodic probe while idle refreshes the absence baseline while playback is active.
     await away(AWAY_MS - 10_000);
     expect(probe).toHaveBeenCalledTimes(1);
     expect(state.events).toEqual([]);
     expect(state.awake).toBe(true);
 
-    // Playback stops shortly before the next periodic probe: the first probe that sees the
-    // assertion ended resets the baseline so a full away period still elapses afterward.
     external = false;
     await away(AWAY_GUARD_ASSERTION_CHECK_MS);
     expect(probe).toHaveBeenCalledTimes(2);
     expect(state.events).toEqual([]);
     expect(guard.masked).toBe(false);
 
-    // Must not cover early (e.g. counting from the previous active poll before playback ended).
     await away(AWAY_MS - 1_000);
     expect(state.events).toEqual([]);
     await away(1_000);
     expect(state.events).toEqual(['show']);
     expect(guard.masked).toBe(true);
 
-    // Once covered, an external assertion appearing later never weakens or drops the cover.
     external = true;
     await away(AWAY_MS);
     expect(state.events).toEqual(['show']);
@@ -431,12 +372,10 @@ describe('AwayGuardController', () => {
     const { state, guard, away } = setup({
       externalDisplaySleepPrevented: probe,
     });
-    // Periodic probe runs shortly before the deadline and sees no assertion.
     await away(AWAY_MS - 2_000);
     expect(probe).toHaveBeenCalledTimes(1);
     expect(state.events).toEqual([]);
 
-    // Video starts 1 s before the deadline (within AWAY_GUARD_ASSERTION_CHECK_MS).
     external = true;
     await away(2_000);
     expect(probe).toHaveBeenCalledTimes(2);
@@ -457,7 +396,6 @@ describe('AwayGuardController', () => {
       });
       await away(AWAY_GUARD_ASSERTION_CHECK_MS);
       expect(state.events).toEqual([]);
-      // Probe fails at the next periodic interval: must NOT move ownerInputAt forward.
       failed = true;
       await away(AWAY_GUARD_ASSERTION_CHECK_MS);
       expect(state.events).toEqual([]);
@@ -475,7 +413,6 @@ describe('AwayGuardController', () => {
           resolveProbe = resolve;
         }),
     });
-    // User resumes input while the due-to-cover probe is still waiting on pmset.
     const pendingResumed = away(AWAY_MS);
     state.now += 2_000;
     state.sinceOwner = 100;
@@ -485,7 +422,6 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
     expect(state.awake).toBe(true);
 
-    // Input state becomes unreadable while a probe is in flight: fail-safe releases awake.
     const pendingUnknown = away(AWAY_MS);
     state.now += 2_000;
     state.sinceOwner = null;
@@ -536,7 +472,6 @@ describe('AwayGuardController', () => {
   );
 });
 
-// Issue #15997: parse macOS `pmset -g assertions` for external display-sleep preventers.
 describe('parseExternalDisplaySleepAssertion', () => {
   const OWN_PIDS = [38138, 38441];
   const SYSTEM_HEADER = [
@@ -644,9 +579,6 @@ describe('parseExternalDisplaySleepAssertion', () => {
   });
 });
 
-// Same rule (只在需要时常亮): running tasks or a scheduled task within the lead time need
-// the screen; schedule times are read at most once a minute, and an unreadable list must
-// not hold the display on.
 describe('DisplayDemand', () => {
   it('needs the screen for running tasks or an imminent schedule only', async () => {
     let now = 0;
@@ -669,7 +601,6 @@ describe('DisplayDemand', () => {
     running = 1;
     expect(demand.needed()).toBe(true);
     running = 0;
-    // Within the refresh window the stored time is reused, not re-read.
     now = SCHEDULE_REFRESH_MS - 1;
     demand.needed();
     expect(reads).toBe(1);
@@ -685,8 +616,6 @@ describe('DisplayDemand', () => {
   });
 });
 
-// 「跟随系统」 on Windows (2026-11-14): the away time follows the power plan's display-off
-// time. powercfg labels are localized, so only the trailing AC / DC indices are read.
 it.each([
   [false, 600_000],
   [true, 300_000],

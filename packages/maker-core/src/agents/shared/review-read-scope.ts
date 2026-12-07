@@ -94,11 +94,6 @@ async function readDeclaredPackageName(
   }
 }
 
-/**
- * pnpm mirrors local file packages into node_modules with hard links. A file
- * with exactly one denied mirror inside the same granted workspace cannot be
- * an alias for an outside inode: both filesystem links are accounted for.
- */
 export async function reviewFileLinkLayoutIsSafe(
   realPath: string,
   confinementRoot: string,
@@ -182,8 +177,6 @@ function normalizeReviewPath(
 ): string | null {
   const value = rawPath.trim();
   if (!value) return null;
-  // Check native absolute paths before the URL-scheme guard: on Windows,
-  // `C:\\work\\file.ts` begins with a colon-bearing drive prefix.
   if (path.isAbsolute(value)) return path.normalize(value);
   if (/^file:/i.test(value)) {
     try {
@@ -192,8 +185,6 @@ function normalizeReviewPath(
       return null;
     }
   }
-  // Review evidence is local-only. Refuse URL-like values instead of allowing
-  // path.resolve() to turn them into misleading local paths.
   if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return null;
   return path.resolve(workingDir, value);
 }
@@ -293,10 +284,6 @@ export async function resolveReviewReadPath(
   return realPath;
 }
 
-/**
- * Validate every direct attachment before a harness converts, resizes or
- * base64-encodes it. Tool permission hooks run too late for those operations.
- */
 export async function assertReviewMessageContentPaths(
   content: UserMessage["content"],
   workingDir: string,
@@ -320,8 +307,6 @@ export async function assertReviewMessageContentPaths(
         "Review refused an attachment outside its approved read scope",
       );
     }
-    // Downstream converters must receive the canonical path that was checked,
-    // not a symlink which could be swapped after validation.
     block.path = resolved;
   }
 }

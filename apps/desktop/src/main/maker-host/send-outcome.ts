@@ -17,12 +17,6 @@ export const HOST_SEND_FAILURE_CODES = [
   'SESSION_NOT_FOUND',
   'HOST_NOT_READY',
   'SESSION_RUNNING',
-  /**
-   * 共享 codex 进程要切凭证形态,但有其它本地 Codex 会话在忙。
-   * 与 SESSION_RUNNING 分开:后者是本会话的 µs 级竞态,协调器静默退回队首重试即可;
-   * 前者可能要等别的会话跑完几十分钟,静默重试=用户看到"永远排队"(2026-07-03 实报),
-   * 必须走可见错误 + Retry。
-   */
   'CREDENTIAL_SWITCH_BUSY',
   'SEND_FAILED',
   'PLUGIN_TURN_SKIPPED',
@@ -36,15 +30,10 @@ export type HostSendOutcome = {
   accepted: false;
   code: HostSendFailureCode;
   message: string;
-  /** CREDENTIAL_SWITCH_BUSY 专用:挡路的本地会话 ids(coordinator 用于事件驱动唤醒 + renderer 展示)。 */
   busySessionIds?: string[];
-  /** Main-only proof of stopped subscription admission, not an opaque adapter failure. */
   startupAdmission?: 'subscription-account-limited' | 'subscription-account-unavailable';
-  /** Main-only structured replayability verdict from startup bootstrap (never replays uncertain non-idempotent writes). */
   startupReplayScope?: 'full-bootstrap' | 'none';
-  /** Main-only reconciled remote agentDeviceId for a failed non-SSH startup (replaces parallel session->device maps). */
   remoteAgentDeviceId?: string;
-  /** Local Codex admission stopped before dispatch. Shared account snapshot expiry. */
   accountReadRetryAt?: number;
 };
 
@@ -151,9 +140,7 @@ const SAFE_ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const HOST_SEND_FAILURE_CODE_SET: ReadonlySet<string> = new Set([
   ...HOST_SEND_FAILURE_CODES,
   ...SESSION_UNAVAILABLE_CODES,
-  // Stable IPC category only; the associated free text is never exposed.
   'PRECONDITION_FAILED',
-  // Maker has not confirmed release of the previous runtime's resources.
   'SESSION_CLEANUP_PENDING',
 ]);
 

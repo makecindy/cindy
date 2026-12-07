@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const providersSettings = defineSettings({
   connectionKeys: {
     id: 'providers.connectionKeys',
@@ -144,7 +143,6 @@ export const providersSettings = defineSettings({
     titleKey: 'settings.providers.plugin.title',
     descriptionKey: 'settings.providers.plugin.note',
     sectionKey: 'settings.tabs.providers',
-    // 其他电脑开放的插件引擎也列在这一页(OwnRemotePluginEngines)，行的悬停提示是「引擎 · 电脑名」。
     keywordKeys: [
       'settings.providers.remote.rowLabel',
       'settings.providers.models.advanced.defaultEffort',
@@ -185,6 +183,9 @@ export const providersSettings = defineSettings({
       'settings.providers.wizard.googleGeminiSubscription.subtitle',
       'settings.providers.wizard.googleGeminiSubscription.signingInHint',
       'settings.providers.wizard.googleGeminiSubscription.cliSetupHint',
+      'settings.providers.wizard.copilot.hostLabel',
+      'settings.providers.wizard.copilot.enterpriseDomain',
+      'settings.providers.wizard.copilot.enterpriseDomainHint',
       'settings.ghosts.detail.settingsTitle',
     ],
     sectionKey: 'settings.tabs.providers',

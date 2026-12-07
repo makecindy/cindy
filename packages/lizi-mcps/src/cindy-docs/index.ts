@@ -1,10 +1,3 @@
-/**
- * cindy-docs/index.ts
- *
- * cindy_docs 工具族的聚合导出。cindy_docsMcpServer.ts 从这里一次性 import 并注册
- * (与 xdt-helper/index.ts、scheduler/index.ts 同模式)。
- */
-
 export { registerMakeDocxTool } from './make_docx.js';
 export {
   registerMakePptxTool,

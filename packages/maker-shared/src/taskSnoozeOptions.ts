@@ -4,7 +4,6 @@ export type TaskSnoozeOption = {
   hours?: number;
 };
 
-/** Calendar presets use local wall time, including across DST and month/year boundaries. */
 export function taskSnoozeOptions(now: Date): TaskSnoozeOption[] {
   const evening = new Date(now);
   evening.setHours(18, 0, 0, 0);
@@ -12,7 +11,6 @@ export function taskSnoozeOptions(now: Date): TaskSnoozeOption[] {
   tomorrow.setDate(tomorrow.getDate() + 1);
   tomorrow.setHours(9, 0, 0, 0);
   const nextWeek = new Date(now);
-  // Monday means the following Monday, never this morning.
   nextWeek.setDate(nextWeek.getDate() + ((8 - nextWeek.getDay()) % 7 || 7));
   nextWeek.setHours(9, 0, 0, 0);
   return [
@@ -39,7 +37,6 @@ export function toLocalDateTimeValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** Keep the host's one-year limit, and reject nonexistent local times during DST transitions. */
 export function parseTaskSnoozeTime(value: string, nowMs: number): Date | null {
   const date = new Date(value);
   const ms = date.getTime();

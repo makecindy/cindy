@@ -1,4 +1,3 @@
-/** Same-account, read-only model discovery from the task computer's perspective. */
 export const CONTROLLED_MODEL_CATALOG_CHANNEL = 'maker:model-catalog:read';
 export const CONTROLLED_MODEL_CATALOG_CHANGED = 'maker:model-catalog:changed';
 export const CONTROLLED_MODEL_CATALOG_RETRY_SHARE = 'retry-share-directory';
@@ -22,7 +21,6 @@ export const MODEL_CATALOG_READ_CHANNELS = [
 export interface ControlledModelLocation {
   agentDeviceId: string;
   name: string;
-  /** Favorite identity only; not a credential or an execution authorization. */
   favoriteSource?: ControlledModelFavoriteSource;
 }
 
@@ -41,7 +39,6 @@ export function readControlledFavoriteSource(value: unknown, deviceId: string): 
   return { shareId: source.shareId, memberId: source.memberId, providerId: source.providerId, owner: { region: source.owner.region } };
 }
 
-// Renderer cache identity only. Never persist this as an Agent/device location.
 const PREFIX = 'model-catalog:';
 export function modelCatalogKey(deviceId: string | undefined, taskDeviceId?: string): string | undefined {
   if (!deviceId || !taskDeviceId || deviceId === taskDeviceId) return deviceId;
@@ -55,6 +52,6 @@ export function parseModelCatalogKey(key: string): { taskDeviceId: string; agent
     if (Array.isArray(value) && value.length === 2 && value.every(v => typeof v === 'string' && v.length > 0)) {
       return { taskDeviceId: value[0], agentDeviceId: value[1] };
     }
-  } catch { /* Not a catalog cache key. */ }
+  } catch { }
   return null;
 }

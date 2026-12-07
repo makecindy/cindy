@@ -3,9 +3,15 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCu
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { ChatMaskAction, ChatMaskMention, ChatMaskState } from '../../../shared/botGroupChat';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
+import {
+  isRecoverableOnAuthStateChange,
+  isSameOwnerAuthenticatedState,
+  nonRetryableChatAuthErrorCode,
+} from './chatError';
 import { GroupMentionContext, GroupMaskContext, maskIdentity, type GroupMaskPresentation, type GroupMaskSettings } from './groupMaskPresentation';
 
 const groupMaskReaders = new Map<string, ReturnType<typeof createGroupMaskReader>>();
+const MASK_TERMINAL_READ_ERRORS = new Set(['CONVERSATION_NOT_FOUND', 'OWNER_CHANGED', 'HUMAN_REQUIRED', 'UNSUPPORTED_OPERATION']);
 
 function groupMaskReaderKey(groupId: string, owner: ReturnType<typeof getDataOwnerGeneration>): string {
   return JSON.stringify([owner.dataOwnerId, owner.generation, groupId]);
@@ -15,16 +21,57 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
   const listeners = new Set<() => void>();
   type Snapshot = { state?: ChatMaskState } & ({ mentions: ChatMaskMention[] } | { mentionError: unknown });
   let inFlight: Promise<Snapshot | null> | undefined;
+  let retryAfterInFlight = false;
   let stop: (() => void) | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let haltedAuthCode: string | null = null;
+  let authRecoveryEpoch = 0;
   const current = () => listeners.size > 0 && isDataOwnerGenerationCurrent(owner);
-  async function fetchSnapshot(): Promise<Snapshot | null> {
+  const refresh = () => { for (const listener of listeners) listener(); };
+  const pausePolling = () => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
+  const resumePolling = () => {
+    if (timer !== undefined || !stop || !current()) return;
+    timer = setInterval(refresh, 15000);
+  };
+  const handleReadError = (error: unknown, requestAuthRecovery: number) => {
+    const authCode = nonRetryableChatAuthErrorCode(error);
+    const terminal = Boolean(authCode) || (error instanceof Error && MASK_TERMINAL_READ_ERRORS.has(error.message));
+    if (!terminal) {
+      haltedAuthCode = null;
+      resumePolling();
+      return;
+    }
+    pausePolling();
+    if (authCode && isRecoverableOnAuthStateChange(authCode) && authRecoveryEpoch !== requestAuthRecovery) {
+      haltedAuthCode = null;
+      retryAfterInFlight = true;
+    } else {
+      haltedAuthCode = authCode ?? null;
+    }
+  };
+  async function fetchSnapshot(requestAuthRecovery: number): Promise<Snapshot | null> {
     const api = window.electronAPI.maker.chatServer;
     if (!api.mask || !api.mentions || !current()) return null;
     let state: ChatMaskState | undefined;
     if (BOT_GROUP_PERSONAL_REPLIES_ENABLED) {
-      const response = await api.mask({ groupId });
+      let response;
+      try {
+        response = await api.mask({ groupId });
+      } catch (maskError) {
+        handleReadError(maskError, requestAuthRecovery);
+        throw maskError;
+      }
       if (!current()) return null;
-      if (!response.ok) throw new Error(response.errorCode);
+      if (!response.ok) {
+        const maskError = new Error(response.errorCode);
+        handleReadError(maskError, requestAuthRecovery);
+        throw maskError;
+      }
       state = response.state;
     }
     const mentions: ChatMaskMention[] = [];
@@ -35,29 +82,61 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
         if (!current()) return null;
         if (!page.ok) throw new Error(page.errorCode);
         mentions.push(...page.mentions);
-        if (!page.hasMore || !page.mentions.length) return { state, mentions };
+        if (!page.hasMore || !page.mentions.length) {
+          haltedAuthCode = null;
+          resumePolling();
+          return { state, mentions };
+        }
         before = page.mentions.at(-1)!.sequence;
       }
     } catch (mentionError) {
+      handleReadError(mentionError, requestAuthRecovery);
       return current() ? { state, mentionError } : null;
     }
     return null;
   }
-  const refresh = () => { for (const listener of listeners) listener(); };
   return {
-    read: () => inFlight ??= fetchSnapshot().finally(() => {
-      inFlight = undefined;
-      if (!listeners.size) remove();
-    }),
+    read: () => {
+      if (inFlight) return inFlight;
+      const requestAuthRecovery = authRecoveryEpoch;
+      retryAfterInFlight = false;
+      const next = fetchSnapshot(requestAuthRecovery).finally(() => {
+        if (inFlight === next) inFlight = undefined;
+        const shouldRetry = retryAfterInFlight;
+        retryAfterInFlight = false;
+        if (!listeners.size) {
+          remove();
+        } else if (shouldRetry && current()) {
+          queueMicrotask(() => { if (current()) refresh(); });
+        }
+      });
+      inFlight = next;
+      return next;
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       if (!stop) {
+        haltedAuthCode = null;
         const unsubscribe = window.electronAPI.maker.onBotGroupChanged((event, stamp) => {
           if (!isDataOwnerPushCurrent(stamp) || event.change === 'attachments') return;
           if (!event.groupId || event.groupId === groupId) refresh();
         });
-        const timer = setInterval(refresh, 15000);
-        stop = () => { unsubscribe(); clearInterval(timer); };
+        const unsubscribeAuth = window.electronAPI?.onAuthStateChange?.((state) => {
+          if (!current() || !isSameOwnerAuthenticatedState(state, owner)) return;
+          if (isRecoverableOnAuthStateChange(haltedAuthCode)) {
+            haltedAuthCode = null;
+            authRecoveryEpoch += 1;
+            refresh();
+          } else if (inFlight) {
+            authRecoveryEpoch += 1;
+          }
+        });
+        stop = () => {
+          unsubscribe();
+          unsubscribeAuth?.();
+          pausePolling();
+        };
+        resumePolling();
       }
       return () => {
         listeners.delete(listener);
@@ -70,7 +149,6 @@ function createGroupMaskReader(groupId: string, owner: ReturnType<typeof getData
   };
 }
 
-/** Server owns activation, persistence and cancellation. This adapter never sends a group reply. */
 export function GroupMaskProvider({ groupId, children, visible = true }: { groupId: string; children: ReactNode; visible?: boolean }) {
   const supplied = useContext(GroupMaskContext);
   const getReaderKey = useCallback(() => groupMaskReaderKey(groupId, getDataOwnerGeneration()), [groupId]);
@@ -92,7 +170,6 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
   const operations=useRef(new Map<string, () => Promise<void>>());
   const queue=useRef(Promise.resolve());
   const lastParticipation=useRef(0);
-  // Settings changes show at once; each stays until its save answers (the answer then carries it) or fails.
   const [drafts,setDrafts]=useState<ReadonlyMap<string,Partial<GroupMaskSettings>>>(new Map());
   const endDraft=useCallback((retryKey:string,draft:Partial<GroupMaskSettings>|undefined)=>{
     if(draft) setDrafts(previous=>{ if(previous.get(retryKey)!==draft) return previous; const next=new Map(previous); next.delete(retryKey); return next; });
@@ -153,16 +230,12 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
       action ??= makeAction(stateRef.current);
       version.current++; setSaving(true); setError(failed.current.size > 0);
       try {
-        // Recheck at dispatch too: a queued/retried keystroke can outlive a
-        // switch to permanent delegation, which only an explicit disable stops.
         if (action.type === 'participate' && (!stateRef.current.settings.enabled || stateRef.current.settings.trigger === 'always')) {
           failed.current.delete(retryKey); setError(failed.current.size > 0); return;
         }
         const response=await window.electronAPI.maker.chatServer.mask!({groupId,action,operationId});
         if(!alive.current || !isDataOwnerGenerationCurrent(owner) || generation!==authority.current) return;
         if(!response.ok) {
-          // A definitive revision rejection made no change. Retry against the
-          // refreshed state; transport failures retain the original idempotency key.
           if(response.errorCode === 'REVISION_CONFLICT') { action=undefined; operationId=crypto.randomUUID(); }
           throw new Error(response.errorCode);
         }
@@ -171,7 +244,6 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
       finally {if(alive.current){setSaving(false);void reload();}
         if(operations.current.get(retryKey)===send && !failed.current.has(retryKey)) operations.current.delete(retryKey);}
     };
-    // A new intent for this operation replaces only its own previous failure.
     failed.current.delete(retryKey); operations.current.set(retryKey,send);
     if(draft) setDrafts(previous=>new Map(previous).set(retryKey,draft));
     queue.current=queue.current.then(send,send);
@@ -180,8 +252,6 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
     const owner=getDataOwnerGeneration(), generation=authority.current, ids=mentions.filter(m=>!messageIds || messageIds.includes(m.messageId)).map(m=>m.messageId);
     if (!ids.length) return;
     const retryKey=`read:${[...ids].sort().join(',')}`;
-    // A failed response may follow a successful write. Resume the same batch
-    // with its original operation ID instead of replaying confirmed batches.
     let nextBatch = 0;
     let operationId: string | undefined;
     const send=async()=>{
@@ -223,7 +293,6 @@ function ServerMaskProvider({ groupId, children, visible, readerKey }: {
     groupId, saving, markMentionsRead: markRead, retryRead: readFailed ? retryRead : undefined,
     unreadMentions: mentions.map(m => ({ ...m, ...(m.reply ? { reply: { ...m.reply, companion: maskIdentity(m.reply.companion) } } : {}) })),
   }), [groupId, saving, markRead, mentions, readFailed, retryRead]);
-  // Keep shared composer, settings and attention consumers on one stable projection.
   const value=useMemo<GroupMaskPresentation|null>(()=>{
   if(!state) return null;
   const update=(patch:Partial<GroupMaskSettings>)=>act(`save:${Object.keys(patch).sort().join(',')}`,current=>({type:'save',expectedRevision:current.revision,

@@ -38,15 +38,6 @@ export function verifiedGitMarketSourceBinding(
   return { sourceKey: binding.sourceKey, keyId: binding.keyId, sourceId: binding.sourceId };
 }
 
-/**
- * Private binding identity for a plugin task page.
- * Custom Git market installs bind to the verified actual fetch source (`sourceIdBinding`)
- * so same-source updates preserve pages while reinstalling another repository behind the
- * same config cannot inherit them. When a legitimate Git install lacks `sourceIdBinding`
- * (e.g. an unrelated `includeIf.onbranch` in git config), bind to the Host-persisted
- * approval revision so this installation can still manage its own new pages while
- * rotating on reinstall and never re-granting access to legacy config-only receipts.
- */
 export function resolvePluginSessionInstallationKey(
   ghost: InstalledGhost,
   lookupInstallation: (target: { ghostId: string; namespace?: string | null }) => PluginMarketAuthorizationLookup,
@@ -70,9 +61,6 @@ export function resolvePluginSessionInstallationKey(
           ? ghostInstallApprovalToken(ghost.approval)
           : null;
       if (record.sourceIdBinding !== undefined) {
-        // When a proof exists on the ledger record, it must align with the currently committed
-        // install receipt; unaligned or stale proofs suspend access instead of authorizing or
-        // falling back to a per-install key.
         const verified = verifiedGitMarketSourceBinding(record, installedRaw, currentApprovalToken);
         if (!verified) return undefined;
         return JSON.stringify([
@@ -95,16 +83,6 @@ export function resolvePluginSessionInstallationKey(
   }
 }
 
-/**
- * Host-only cleanup scope for plugin task-page activity (update, disable, uninstall).
- * NEVER use this key for page open/update/create authorization.
- *
- * When a custom Git install's live access key is temporarily suspended (for example, after an
- * in-place update committed a new receipt before the ledger write succeeded), this retains the
- * prior verified 6-tuple (so a verified same-source retry matches and keeps activity, while an
- * unverified retry, disable, or uninstall clears the dead pages) or falls back to a cleanup-only
- * `market-cleanup` scope key that never matches any live access key.
- */
 export function resolvePluginSessionCleanupKey(
   ghost: InstalledGhost,
   lookupInstallation: (target: { ghostId: string; namespace?: string | null }) => PluginMarketAuthorizationLookup,
@@ -140,11 +118,6 @@ export interface CustomGitPageCleanupScope {
   configSourceKey: string;
 }
 
-/**
- * Extract the custom Git market cleanup scope from a verified 6-tuple, an unverified
- * 5-tuple, or a host-only `market-cleanup` 4-tuple. Used only for activity cleanup
- * (never page open/update access).
- */
 export function pluginSessionCustomGitCleanupScope(sourceKey: string): CustomGitPageCleanupScope | null {
   try {
     const parsed: unknown = JSON.parse(sourceKey);
@@ -161,16 +134,10 @@ export function pluginSessionCustomGitCleanupScope(sourceKey: string): CustomGit
       return { namespace: parsed[1], marketPluginId: parsed[2], configSourceKey: parsed[3] };
     }
   } catch {
-    // Opaque or non-JSON test keys have no custom Git scope.
   }
   return null;
 }
 
-/**
- * Activity-cleanup keys for disable/uninstall/update only (never used for page open/update access).
- * For custom Git market keys, also include the pre-upgrade config-only 4-tuple so stale
- * `running`/`needs-interaction` receipts left from before the upgrade are cleared to `idle`.
- */
 export function pluginSessionActivityClearKeys(sourceKey: string): string[] {
   const keys = [sourceKey];
   const scope = pluginSessionCustomGitCleanupScope(sourceKey);
@@ -181,10 +148,6 @@ export function pluginSessionActivityClearKeys(sourceKey: string): string[] {
   return keys;
 }
 
-/**
- * Extract the bound approval revision from a 5-tuple `market-installation` key.
- * Returns null for verified 6-tuple keys and all non-revision-bound keys.
- */
 export function pluginSessionRevisionBinding(sourceKey: string): string | null {
   try {
     const parsed: unknown = JSON.parse(sourceKey);
@@ -202,19 +165,10 @@ export function pluginSessionRevisionBinding(sourceKey: string): string | null {
       return parsed[4];
     }
   } catch {
-    // Non-JSON or opaque keys are not revision-bound.
   }
   return null;
 }
 
-/**
- * After an in-place plugin update commits, clear activity on the previous ownership key
- * whenever the update archived old state to a dedicated archive instance, invalidated a
- * revision-bound (`market-installation`) key via a rotated committed approval revision,
- * or produced a different resolved binding key.
- * Verified same-source updates keep active pages even if the ledger is temporarily
- * out of sync (`next.sourceKey === undefined`).
- */
 export async function clearStalePluginPageActivityOnKeyChange(
   previous: { pluginId: string; sourceKey: string | undefined; archivedPluginId?: string },
   next: { pluginId: string; sourceKey: string | undefined; approvalRevision?: string },

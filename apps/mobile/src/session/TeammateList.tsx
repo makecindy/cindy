@@ -28,16 +28,9 @@ interface TeammateRowOptions {
   items: readonly HostedRemoteCollectionItem[];
   isOnline(host: RemoteResourceHostTarget): boolean;
   connectionState?(host: RemoteResourceHostTarget): boolean | null;
-  /**
-   * A cloud companion's row (docs/product-rules/cloud-companions.md §3.1): it belongs to the
-   * account, so presence is not shown — like an IM contact, it stays a normal row while its
-   * computer is briefly unreachable; a send that cannot get through is what asks to switch.
-   */
   quietPresence?(row: HostedRemoteCollectionItem): boolean;
   onSelect(item: HostedRemoteCollectionItem): void;
-  /** Group chats, mixed with the teammates by latest activity. */
   groups?: TeammateListGroups;
-  /** Live activity already read by the caller for these rows; the renderer then subscribes to none. */
   activities?: ReadonlyMap<string, string>;
 }
 
@@ -50,10 +43,6 @@ export function conversationSessionId(row: HostedRemoteCollectionItem): string |
 
 export type TeammateListEntry = { kind: 'bot' | 'group'; row: HostedRemoteCollectionItem };
 
-/**
- * What a teammate's row shows, from its roster row and the live activity of its conversation.
- * The inbox passes `quiet: true`: an unreachable computer is not a request for the user.
- */
 export function teammateRowState(row: HostedRemoteCollectionItem, input: {
   online: boolean; connected: boolean | null; quiet: boolean;
   activities: ReadonlyMap<string, string>; userId: string; language: string;
@@ -68,7 +57,6 @@ export function teammateRowState(row: HostedRemoteCollectionItem, input: {
   return { generating, attention, waiting, unread, status };
 }
 
-/** Teammates and group chats, mixed by latest activity and filtered by the same search. */
 export function useTeammateEntries(items: readonly HostedRemoteCollectionItem[], groups: readonly HostedRemoteCollectionItem[] | undefined, query = '') {
   const { i18n } = useTranslation();
   return useMemo<TeammateListEntry[]>(() => {
@@ -80,19 +68,15 @@ export function useTeammateEntries(items: readonly HostedRemoteCollectionItem[],
   }, [groups, items, query, i18n.language]);
 }
 
-/** The teammate / group row of the task home's teammate section. */
 export function useTeammateRowRenderer({ items, isOnline, connectionState, quietPresence, onSelect, groups, activities: provided }: TeammateRowOptions) {
   const { i18n } = useTranslation();
   const { user } = useAuth();
   const subscribed = useRosterActivities(provided ? NO_ROWS : items);
   const activities = provided ?? subscribed;
-  // Resource refreshes replace objects and navigation closures even when the row
-  // looks identical. Keep presses current without invalidating every visible row.
   const selection = useRef({ items, onSelect });
   useLayoutEffect(() => { selection.current = { items, onSelect }; }, [items, onSelect]);
   const select = useCallback((key: string) => {
     const current = selection.current;
-    // orderedTeammates keeps the last copy of a repeated identity.
     for (let index = current.items.length - 1; index >= 0; index--) {
       const row = current.items[index];
       if (row.key === key) { current.onSelect(row); return; }
@@ -148,8 +132,6 @@ interface TeammateRowProps {
   onSelect(key: string): void;
 }
 
-// Only display primitives cross this boundary: fresh host/resource objects and
-// unrelated home updates must not reparse previews or redraw native row content.
 const TeammateAvatar = memo(RemoteCompanionAvatar);
 const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, device, rawPreview, subtitle,
   avatarKind, avatarValue, avatarFallback, avatarColor, generating, phase, startedAt,
@@ -161,7 +143,6 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
     kind: avatarKind, value: avatarValue ?? '', fallbackText: avatarFallback ?? '', color: avatarColor,
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
   const press = useCallback(() => onSelect(rowKey), [onSelect, rowKey]);
-  // Cached replies stay readable offline, followed by the description or invitation.
   const summary = preview || subtitle.replace(/\s+/g, ' ').trim() || t('devices.companions.startChat');
   const workingCopy = generating ? t(`devices.companions.working.${readWorkingPhase(phase) ?? 'processing'}`) : '';
   const connection = quiet ? '' : connected === false ? t('devices.resources.hostOffline')

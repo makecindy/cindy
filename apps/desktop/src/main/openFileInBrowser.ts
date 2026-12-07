@@ -1,5 +1,3 @@
-/** Safely open a local HTML file in the system browser. */
-
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type {
@@ -16,11 +14,6 @@ export interface BrowserFileTarget {
   hasUrlState: boolean;
 }
 
-/**
- * Accept the legacy absolute-path input and the full local file URL used by the
- * built-in browser. Non-local authorities are rejected instead of being
- * silently mapped onto a different local path.
- */
 export function resolveBrowserFileTarget(value: string): BrowserFileTarget | null {
   if (!value) return null;
   if (path.isAbsolute(value)) {
@@ -63,7 +56,6 @@ export interface OpenFileInBrowserDeps {
   existsSync(filePath: string): boolean;
   openExternal(url: string): Promise<void>;
   openPath(filePath: string): Promise<string>;
-  /** Windows-only fallback that hands the complete file URL to the OS handler. */
   openUrlWithWindowsHandler?(url: string): Promise<void>;
   onOpenExternalError?(details: { filePath: string; hasUrlState: boolean; error: unknown }): void;
   onWindowsUrlFallbackError?(details: { filePath: string; error: unknown }): void;
@@ -113,8 +105,6 @@ export async function handleOpenFileInBrowser(
         hasUrlState: target.hasUrlState,
         error,
       });
-      // openPath only accepts a native path. On Windows, hand the complete URL
-      // to the OS URL handler first so query/hash state survives the fallback.
       if (target.hasUrlState) {
         if (deps.openUrlWithWindowsHandler) {
           try {

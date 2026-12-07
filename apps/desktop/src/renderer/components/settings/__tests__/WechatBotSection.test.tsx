@@ -62,7 +62,6 @@ vi.mock('../ImChannelSettingsCard', async (importOriginal) => ({
   useImChannelSettingsSummary: () => [null, vi.fn()],
 }));
 
-// 应用子页(WechatBotSettings)才用到项目与回复对象两行; 这里测的是伙伴页那张微信卡。
 vi.mock('../ImChannelProjectRows', () => ({
   ImChannelProjectRows: () => null,
   usePersonalChannelProject: () => ({ state: null }),
@@ -89,8 +88,6 @@ describe('WechatBotSection', () => {
     mocks.setCompanion.mockResolvedValue(true);
   });
 
-  // The teammate entry must use the existing authorization and binding APIs, without
-  // exposing independent model defaults or replacing another teammate's connection.
   it('adopts an already connected WeChat account without reauthorizing it', async () => {
     mocks.state = { phase: 'connected', bound: true, queuedTasks: 0 };
     render(<WechatBotSection expanded onToggle={vi.fn()} companion={{ id: 'bot-cindy', name: 'Cindy' }} />);
@@ -108,7 +105,6 @@ describe('WechatBotSection', () => {
     mocks.companionBotId = 'bot-cindy';
     const { rerender } = render(<WechatBotSection expanded onToggle={vi.fn()} companion={{ id: 'bot-cindy', name: 'Cindy' }}
       host={{ name: 'Studio', api: {} as never }} />);
-    // Re-binding opens a browser on the computer that runs WeChat: not offered here.
     expect(screen.queryByRole('button', { name: 'settings.wechatBot.actions.rebind' })).toBeNull();
     expect(screen.getByRole('button', { name: 'settings.wechatBot.actions.unbind' })).toBeTruthy();
     mocks.state = { phase: 'disconnected', bound: false, queuedTasks: 0 };
@@ -135,8 +131,6 @@ describe('WechatBotSection', () => {
     expect(mocks.authorize).not.toHaveBeenCalled();
   });
 
-  // CI #39297827964: verify the catalog's dynamic WeChat target in the real card DOM
-  // (unit tier), rather than assuming every anchor is a literal JSX attribute.
   it('preserves the personal search target and explains authorization before starting it', async () => {
     const onToggle = vi.fn();
     render(<WechatBotSection expanded onToggle={onToggle} />);

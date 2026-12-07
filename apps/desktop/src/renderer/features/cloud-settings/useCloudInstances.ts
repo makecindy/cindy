@@ -21,24 +21,17 @@ export type CloudInstancesApi = Pick<
 > & {
     onLoginCompleted?(cb: () => void): () => void;
   };
-/** A sleep or wake just requested; `uncertain` while its unknown result is read back. */
 export type PowerPending = { deviceId: string; action: 'wake' | 'sleep'; uncertain: boolean };
-/**
- * What the instance list said about an unknown sleep or wake, or that it could not be read; or that
- * CIS refused it (`refusal` is the message key), which certainly changed nothing.
- */
 export type PowerNote = {
   deviceId: string;
   action: 'wake' | 'sleep';
   kind: 'notTaken' | 'unreadable' | 'refused';
   refusal?: string;
 };
-/** The sleep confirmation, as the card asks it (and as a simulated frame shows it). */
 export const sleepConfirmation = (t: (key: string, values?: Record<string, string>) => string, name: string) => ({
   title: t('cloudSettings.instance.sleepTitle', { name }),
   description: t('cloudSettings.instance.sleepBody', { name }),
   confirmText: t('cloudSettings.instance.sleepConfirm'),
-  // As the local delete and update confirmations: the main button has focus.
   autoFocusConfirm: true,
 });
 
@@ -48,14 +41,6 @@ const powerVerdict = (list: readonly CloudInstanceView[], pending: PowerPending)
     ? 'done'
     : 'notDone';
 
-/**
- * The owner's CIS instance list with its login and power actions, polled once per view:
- * every 30 s, every 5 s while an instance is changing, never while the window is hidden.
- * Reading it never creates, signs in or wakes an instance. New instances are not claimed from the
- * client: only instances the owner already has are listed and managed.
- * A sleep or wake with an unknown result is read back, never submitted again.
- * Each instance sleeps and wakes on its own: one still waking never holds up another.
- */
 let cloudInstancesCacheByReader = new WeakMap<
   object,
   { owner: DataOwnerGeneration; instances: CloudInstanceView[] }
@@ -92,10 +77,8 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
   const [instances, setInstances] = useState<CloudInstanceView[] | null>(() => readCachedCloudInstances(api));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  // Failed list reads, counted so a caller can try again after each (useBlockRetry).
   const [failures, setFailures] = useState(0);
   const [waiting, setWaiting] = useState<string>();
-  // Per instance: the sleep or wake under way, and what one that did not happen left to say.
   const [powerPending, setPowerPending] = useState<ReadonlyMap<string, PowerPending>>(
     () => new Map(),
   );
@@ -119,7 +102,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     next.delete(deviceId);
     return next;
   };
-  // The service's earliest next list read after it throttled one: polls, retries and reloads wait.
   const notBefore = useRef(0);
   const live = useRef(false),
     inFlight = useRef(false),
@@ -127,7 +109,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     openWhenReady = useRef<string | undefined>(undefined);
   const settlePower = (verdict: 'done' | 'notDone', pending: PowerPending) => {
     if (!live.current) return;
-    // Arrived: wait for it like a confirmed request. Not arrived: say so, and allow it again.
     if (verdict === 'done') markPower(pending.deviceId, { ...pending, uncertain: false });
     else {
       markPower(pending.deviceId, undefined);
@@ -166,7 +147,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
           setError(undefined);
           const { power: powerState } = checks.current;
           for (const pending of powerRef.current.values()) {
-            // A list that answers after the read-backs ran out settles them as well.
             if (pending.uncertain && powerState.entries.get(pending.deviceId)?.state === 'unreadable') {
               powerState.stop(pending.deviceId);
               settlePower(powerVerdict(next, pending), pending);
@@ -181,7 +161,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
             )
               markPower(pending.deviceId, undefined);
           }
-          // "It did not go to sleep" holds until the instance gets there some other way.
           const arrived = (deviceId: string, action: PowerPending['action']) =>
             next.some(
               (v) =>
@@ -237,8 +216,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     [api, load],
   );
   const checking = [...powerCheck.entries.values()].some((entry) => entry.state === 'checking');
-  // An update was just requested from the card's dialog: the list is read every 2 s for 30 s, so
-  // the card moves from scheduled to updating soon.
   const [hurrying, setHurrying] = useState(0);
   useEffect(() => {
     if (!hurrying) return;
@@ -248,11 +225,8 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
   useEffect(() => {
     const pending =
       powerPending.size > 0 || instances?.some((v) => v.loginRequired || !stableInstanceState(v));
-    // A hidden or minimised window reads nothing, even with background throttling off; coming
-    // back reads once.
     const timer = setInterval(
       () => {
-        // While a result is read back on its own schedule, the list waits for it.
         if (isForeground() && !checking) void load();
       },
       hurrying ? 2_000 : pending ? 5_000 : 30_000,
@@ -279,11 +253,9 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     await api.instanceInitialize({ deviceId });
     if (live.current) {
       setWaiting(deviceId);
-      // An auxiliary login must not navigate the workspace when it completes.
       if (!api.onLoginCompleted) openWhenReady.current = deviceId;
     }
   };
-  /** Starts the sign-in of an instance the owner already has. */
   const act = async (deviceId: string) => {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -298,10 +270,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
       if (live.current) setBusy(false);
     }
   };
-  /**
-   * `confirmed`: the user already confirmed this request once (its retry); no second ask.
-   * Only this instance's own sleep or wake waits for it; the others stay free.
-   */
   const power = async (instance: CloudInstanceView, name: string, options?: { confirmed?: boolean }) => {
     if (
       inFlight.current ||
@@ -329,7 +297,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     } catch (caught) {
       const refusal = cloudRefusalKey(caught);
       if (live.current && refusal) {
-        // A refusal certainly changed nothing: say why on the card, nothing to read back.
         markPower(instance.deviceId, undefined);
         setRefusedPower((notes) =>
           new Map(notes).set(instance.deviceId, {
@@ -353,7 +320,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
       }
     }
   };
-  /** What this instance's last unknown sleep or wake turned out to be, or why CIS refused it. */
   const powerNote = (deviceId: string): PowerNote | undefined => {
     const check = powerCheck.entries.get(deviceId);
     if (check?.state === 'unreadable') {
@@ -370,13 +336,10 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     busy,
     error,
     failures,
-    /** Reads the list more often for a while, after an update was requested. */
     hurry: () => setHurrying((count) => count + 1),
     waiting,
-    /** This instance's own sleep or wake under way, its read-back included. */
     powerPending: (deviceId: string) => powerPending.get(deviceId),
     powerNote,
-    /** After this instance's power read-backs ran out: read the list once more. */
     reloadPower: powerCheck.reload,
     load,
     act,

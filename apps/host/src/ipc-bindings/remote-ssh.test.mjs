@@ -1,0 +1,1334 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { resolvePosixShell } from '../../../../scripts/lib/posix-shell.mjs';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import { appendFileSync } from 'node:fs';
+import os from 'node:os';
+import { createConnection } from 'node:net';
+import path from 'node:path';
+import test from 'node:test';
+import Database from 'better-sqlite3';
+import ssh2 from 'ssh2';
+import { WebSocket, WebSocketServer } from 'ws';
+import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { MANAGED_CONFIG_MARKER, PINNED_CODEX_RELEASE_VERSION } from '@cindy/maker-remote-ssh';
+import { REMOTE_SSH_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/remoteSsh.ts';
+import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
+import { createHostSshRuntime } from '../ssh/runtime.ts';
+import { createPlatformClientBridge } from '../platform/client-bridge.ts';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { holdError } from '../agent/profile-hold.ts';
+import { createHostRuntimeSession } from '../agent/create-runtime-session.ts';
+import { createHostServer } from '../server.mjs';
+import { createHostIpcLogger, remoteSshIpcBindings } from './remote-ssh.ts';
+import { createHostReplyScopes } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+
+const TOKEN = 'synthetic-host-token';
+const INSTANCE = 'fixture-host';
+const OWNER = { dataOwnerId: 'fixture-owner', ownerGeneration: 1, canEnterApp: true };
+const HOST_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
+const CLIENT_KEY = ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 });
+const FIXTURE_PASSPHRASE = 'test-only-private-key-passphrase';
+const sshEntry = name => REMOTE_SSH_IPC.find(entry => entry.channel === `maker:remote-ssh:${name}`);
+const INSTALL_ENTRY = sshEntry('install-agent');
+
+async function profileFingerprint(dir) {
+  const files = await fs.readdir(dir, { recursive: true, withFileTypes: true });
+  const records = await Promise.all(files.map(async file => {
+    const absolute = path.join(file.parentPath, file.name);
+    return [path.relative(dir, absolute), file.isDirectory() ? 'directory' :
+      createHash('sha256').update(await fs.readFile(absolute)).digest('hex')];
+  }));
+  return records.sort();
+}
+
+async function fixture(t, { encrypted = false, onRemoteExec, beforeRemoteExec, afterRoute, onRuntimeRequest, onInstallResponse, ipcDiagnostics = false } = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-pool-'));
+  const profileDir = path.join(root, 'profile');
+  await fs.mkdir(profileDir);
+  const database = new Database(':memory:');
+  let owner = OWNER;
+  const db = { userId: OWNER.dataOwnerId, database };
+  const hub = { publish() {} };
+  const queue = createInputQueue({ hub, getOwner: () => db, getMaker: () => null, sent() {} });
+  const assertWritable = () => {
+    const hold = queue.profileHoldReason();
+    if (hold) throw holdError(hold);
+  };
+  const desktopProfile = path.join(root, 'desktop-registration');
+  const registry = path.join(desktopProfile, '.dev-instances');
+  await fs.mkdir(registry, { recursive: true });
+  const bridge = createPlatformClientBridge({
+    profileDir: desktopProfile,
+    ownerId: OWNER.dataOwnerId,
+    assertCurrent() { if (owner !== OWNER) throw Error('fixture owner changed'); },
+  });
+  const config = path.join(root, 'config');
+  const managedConfig = path.join(root, 'managed.conf');
+  const keyPath = path.join(root, 'identity');
+  const knownHosts = path.join(profileDir, 'remote-ssh', 'known-hosts.json');
+  const key = encrypted ? ssh2.utils.generateKeyPairSync('ecdsa', {
+    bits: 256, passphrase: FIXTURE_PASSPHRASE, cipher: 'aes256-cbc',
+  }) : CLIENT_KEY;
+  await fs.writeFile(keyPath, key.private, { mode: 0o600 });
+
+  const clients = new Set();
+  const connects = [];
+  let running = null;
+  const inCommand = Promise.withResolvers();
+  const clientPublicKey = ssh2.utils.parseKey(key.public);
+  const ssh = new ssh2.Server({ hostKeys: [HOST_KEY.private] }, client => {
+    clients.add(client);
+    connects.push(client);
+    client.on('error', () => {});
+    client.once('close', () => clients.delete(client));
+    client.on('authentication', ctx => {
+      if (ctx.method !== 'publickey' || ctx.username !== 'fixture'
+          || !ctx.key.data.equals(clientPublicKey.getPublicSSH())
+          || (ctx.signature && !clientPublicKey.verify(ctx.blob, ctx.signature, ctx.hashAlgo))) {
+        ctx.reject();
+        return;
+      }
+      ctx.accept();
+    });
+    client.on('session', accept => accept().on('exec', (allow, _deny, info) => {
+      if (info.command !== 'fixture-action' && onRemoteExec) {
+        if (!beforeRemoteExec) return onRemoteExec(allow(), info.command);
+        void beforeRemoteExec(info.command).then(() => {
+          const channel = allow();
+          if (channel) onRemoteExec(channel, info.command);
+        });
+        return;
+      }
+      assert.equal(info.command, 'fixture-action');
+      running = allow();
+      inCommand.resolve();
+    }));
+  });
+  ssh.listen(0, '127.0.0.1');
+  await once(ssh, 'listening');
+  const port = ssh.address().port;
+  const pin = `127.0.0.1:${port}`;
+  const fingerprint = `SHA256:${createHash('sha256').update(ssh2.utils.parseKey(HOST_KEY.public).getPublicSSH()).digest('base64').replace(/=+$/, '')}`;
+  await fs.writeFile(config, [
+    'Host fixture',
+    '  # xdt-maker:auth=key',
+    '  HostName 127.0.0.1',
+    `  Port ${port}`,
+    '  User fixture',
+    `  IdentityFile "${keyPath.split(path.sep).join('/')}"`,
+    '',
+  ].join('\n'));
+  const log = () => {
+    if (onRemoteExec) appendFileSync(path.join(profileDir, 'ssh-diagnostics.log'), 'fixture event\n');
+  };
+  const sshRuntime = createHostSshRuntime({
+    profileDir,
+    owner: () => owner,
+    db: () => db,
+    isOwnerBoundaryPending: () => false,
+    profileHold: queue.profileHoldReason,
+    holdGeneration: queue.profileHoldGeneration,
+    requestWindow: bridge.requestSshWindow,
+    configFiles: { user: config, managed: managedConfig },
+    logger: { debug: log, info: log, warn: log, error: log },
+  });
+  const { pool, codex: sshCodex } = sshRuntime;
+  const logs = [];
+  let runtimeRequests = 0;
+  const writeIpcLog = (_message, entry) => {
+    if (ipcDiagnostics) appendFileSync(path.join(profileDir, 'ipc-diagnostics.log'), entry.channel + '\n');
+  };
+  const ipcLog = createHostIpcLogger({ debug: writeIpcLog, warn: writeIpcLog });
+  const ipcRoute = createHostIpcRoute({
+    instanceId: INSTANCE,
+    entries: REMOTE_SSH_IPC,
+    bindings: remoteSshIpcBindings({ getSshRuntime() {
+      runtimeRequests++;
+      onRuntimeRequest?.(runtimeRequests);
+      return sshRuntime;
+    } }),
+    readOwnerStamp: () => owner,
+    assertWritable,
+    captureReplyScope: createHostReplyScopes(testAssemblyContext({ remoteSsh: { getSshRuntime: () => sshRuntime } })),
+    log: entry => {
+      logs.push(entry);
+      ipcLog(entry);
+    },
+  });
+  const server = createHostServer({
+    token: TOKEN, instanceId: INSTANCE, probe: () => ({ runtime: { state: 'ready' } }),
+    isOwnerReady: () => true,
+    ipcRoute: afterRoute ? { ...ipcRoute, async handle(request) {
+      const reply = await ipcRoute.handle(request);
+      await afterRoute(request.channel, reply);
+      return reply;
+    } } : ipcRoute,
+    platformClient: () => bridge, events: hub,
+  });
+  let rpc;
+  let windowSocket;
+  t.after(async () => {
+    rpc?.close();
+    bridge.close();
+    await sshRuntime.close();
+    await queue.dispose();
+    database.close();
+    for (const client of clients) client.end();
+    await Promise.all([
+      new Promise(resolve => ssh.close(resolve)),
+      new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }),
+    ]);
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = `127.0.0.1:${server.address().port}`;
+  const proxy = createHostIpcProxy({
+    baseUrl: `http://${url}`, token: TOKEN, instanceId: INSTANCE,
+    readOwner: () => OWNER, applyAuthState() {},
+    fetch: onInstallResponse && (async (input, init) => {
+      const response = await fetch(input, init);
+      if (new URL(input).pathname === hostIpcPath(INSTALL_ENTRY.channel)) {
+        onInstallResponse({ status: response.status, body: await response.clone().json() });
+      }
+      return response;
+    }),
+  });
+  return {
+    clients, connects, pool, logs, port, fingerprint, pin, knownHosts, profileDir, config, managedConfig, keyPath, sshCodex,
+    hold: () => queue.holdForDesktop('Fixture Desktop holds profile'),
+    releaseHold: queue.releaseDesktopHold,
+    switchOwner(id = 'other') { owner = { ...OWNER, dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1 }; },
+    get runtimeRequests() { return runtimeRequests; },
+    listCodexModels: (id = 'fixture') => proxy.invoke(sshEntry('list-codex-models'), [{ id }]),
+    installCodex: (id = 'fixture', agentKind = 'codex', document) => proxy.invoke(INSTALL_ENTRY, [{ id, agentKind }], document),
+    async pinHost() {
+      await fs.mkdir(path.dirname(knownHosts), { recursive: true });
+      await fs.writeFile(knownHosts, JSON.stringify({ [pin]: fingerprint }));
+    },
+    connect: () => proxy.invoke(sshEntry('connect'), [{ id: 'fixture' }]),
+    disconnect: () => proxy.invoke(sshEntry('disconnect'), [{ id: 'fixture' }]),
+    async attachWindow(answer, { registered = true, replyScope = value => value, supportsConfirmation = true } = {}) {
+      const registrationId = 'fixture-desktop-registration';
+      if (registered) {
+        await fs.writeFile(path.join(registry, `${process.pid}.json`), JSON.stringify({
+          schemaVersion: 1, pid: process.pid, instanceId: registrationId, runtime: 'client',
+          userDataDir: desktopProfile, state: 'ready', startedAtMs: Date.now(),
+        }));
+      }
+      const socket = windowSocket = new WebSocket(`ws://${url}/control/platform/socket`, {
+        headers: { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': INSTANCE },
+      });
+      const identified = Promise.withResolvers();
+      rpc = createHostPlatformRpc(socket, {
+        assertCurrent() {},
+        async execute(operation, signal) {
+          if (operation.method === 'identity') {
+            assert.equal(operation.ownerId, OWNER.dataOwnerId);
+            identified.resolve();
+            return { id: 'fixture-window', pid: process.pid, protocol: 1, frozen: false,
+              ...(supportsConfirmation && { sshWindowRegistrationId: registrationId }) };
+          }
+          if (operation.method !== 'ssh.window-confirmation') return answer(operation, signal);
+          assert.equal(operation.registrationId, registrationId);
+          assert.equal(operation.ownerId, OWNER.dataOwnerId);
+          return replyScope({ nonce: operation.nonce, ownerId: operation.ownerId,
+            answer: await answer(operation.request, signal) });
+        },
+      });
+      await identified.promise;
+      for (let remaining = 20; remaining > 0; remaining--) {
+        await fetch(`http://${url}/control/attachment`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
+        if (bridge.status().attached) return;
+      }
+      assert.fail('platform client did not attach');
+    },
+    async closeWindow() {
+      const detached = once(windowSocket, 'close');
+      rpc.close();
+      await detached;
+    },
+    inCommand: inCommand.promise,
+    finishCommand() { running.exit(0); running.end('fixture-completed'); },
+  };
+
+}
+
+test('first fingerprint requires approval, persists only after yes, and accepted SSH work survives window close',
+  { timeout: 20_000 }, async t => {
+    const f = await fixture(t);
+    const confirmation = Promise.withResolvers();
+    const arrived = Promise.withResolvers();
+    await f.attachWindow(request => { arrived.resolve(request); return confirmation.promise; });
+    const connecting = f.connect();
+    const request = await arrived.promise;
+    assert.deepEqual(request, { method: 'ssh.hostKey', host: '127.0.0.1', port: f.port, previous: null, fingerprint: f.fingerprint });
+    await assert.rejects(fs.access(f.knownHosts), { code: 'ENOENT' });
+    confirmation.resolve(true);
+    const { host } = await connecting;
+    assert.equal(host.status, 'ready');
+    assert.equal(host.config.identityFileConfigured, true);
+    assert.equal(Object.hasOwn(host.config, 'identityFile'), false);
+    assert.deepEqual(JSON.parse(await fs.readFile(f.knownHosts, 'utf8')), { [f.pin]: f.fingerprint });
+
+    const result = f.pool.get('fixture').exec('fixture-action');
+    await f.inCommand;
+    await f.closeWindow();
+    assert.equal(f.clients.size, 1);
+    f.finishCommand();
+    assert.equal((await result).stdout, 'fixture-completed');
+    assert.equal(f.connects.length, 1);
+    assert.deepEqual(f.logs.map(({ outcome }) => outcome), ['ok']);
+  });
+
+test('unknown and declined fingerprints leave the profile unchanged', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const before = await profileFingerprint(f.profileDir);
+  await assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+  let asked = 0;
+  await f.attachWindow(() => { asked++; return false; });
+  await assert.rejects(f.connect(), { code: 'SSH_HOST_UNVERIFIED' });
+  assert.equal(asked, 1);
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+});
+
+test('changed fingerprints are presented with the old pin and cancellation leaves it intact', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await fs.mkdir(path.dirname(f.knownHosts));
+  const previous = 'SHA256:' + 'a'.repeat(43);
+  const saved = JSON.stringify({ [f.pin]: previous });
+  await fs.writeFile(f.knownHosts, saved);
+  const requests = [];
+  await f.attachWindow(request => { requests.push(request); return false; });
+  await assert.rejects(f.connect(), { code: 'SSH_HOST_KEY_MISMATCH' });
+  assert.deepEqual(requests, [{ method: 'ssh.hostKey', host: '127.0.0.1', port: f.port, previous, fingerprint: f.fingerprint }]);
+  assert.equal(await fs.readFile(f.knownHosts, 'utf8'), saved);
+});
+
+test('encrypted keys require the window passphrase and the secret stays out of profile and IPC', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  await assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  assert.equal(f.connects.length, 0);
+  const requests = [];
+  await f.attachWindow(request => {
+    requests.push(request.method);
+    return request.method === 'ssh.passphrase' ? FIXTURE_PASSPHRASE : true;
+  });
+  const result = await f.connect();
+  assert.equal(result.host.status, 'ready');
+  assert.deepEqual(requests, ['ssh.passphrase', 'ssh.hostKey']);
+  assert.equal(JSON.stringify(result).includes(FIXTURE_PASSPHRASE), false);
+  assert.deepEqual((await profileFingerprint(f.profileDir)).map(([name]) => name), ['remote-ssh', path.join('remote-ssh', 'known-hosts.json')]);
+  assert.equal((await fs.readFile(f.knownHosts, 'utf8')).includes(FIXTURE_PASSPHRASE), false);
+  assert.equal((await f.disconnect()).host.status, 'disconnected');
+});
+
+for (const boundary of ['window-closed', 'hold', 'removed-alias']) {
+  test(`a scheduled reconnect respects ${boundary}`,
+    { timeout: 20_000 }, async t => {
+      const f = await fixture(t);
+      await f.attachWindow(() => true);
+      assert.equal((await f.connect()).host.status, 'ready');
+      await f.closeWindow();
+      const done = Promise.withResolvers();
+      const host = f.pool.get('fixture');
+      const expected = boundary === 'window-closed' ? 'ready' : 'failed';
+      const off = host.onStatus(snapshot => {
+        if (snapshot.status === 'failed' || snapshot.status === 'ready') done.resolve(snapshot.status);
+      });
+      t.after(off);
+      const before = await profileFingerprint(f.profileDir);
+      if (boundary === 'hold') f.hold();
+      if (boundary === 'removed-alias') await fs.writeFile(f.config, '');
+      f.connects[0].end();
+      assert.equal(await done.promise, expected);
+      assert.equal(f.connects.length, boundary === 'window-closed' ? 2 : 1);
+      assert.deepEqual(await profileFingerprint(f.profileDir), before);
+    });
+}
+
+for (const change of ['removed', 'endpoint', 'pin', 'unchanged']) {
+  test(`reconnect rechecks ${change} target after resolving credentials`, { timeout: 20_000 }, async t => {
+    const f = await fixture(t);
+    await f.pinHost();
+    await f.connect();
+    const host = f.pool.get('fixture');
+    const config = await fs.readFile(f.config, 'utf8');
+    const readingKey = Promise.withResolvers();
+    const releaseKey = Promise.withResolvers();
+    const outcome = Promise.withResolvers();
+    const readFile = fs.readFile;
+    t.mock.method(fs, 'readFile', async (file, ...args) => {
+      if (typeof file === 'string' && path.normalize(file) === path.normalize(f.keyPath)) {
+        readingKey.resolve();
+        await releaseKey.promise;
+      }
+      return readFile(file, ...args);
+    });
+    const off = host.onStatus(snapshot => {
+      if (snapshot.status === 'ready' || snapshot.status === 'failed') outcome.resolve(snapshot);
+    });
+    t.after(off);
+    const before = f.connects.length;
+    f.connects[0].end();
+    try {
+      await Promise.race([
+        readingKey.promise,
+        outcome.promise.then(snapshot => assert.fail('reconnect finished before reading the fixture key: ' + snapshot.status)),
+      ]);
+      if (change === 'removed') await fs.writeFile(f.config, '');
+      if (change === 'endpoint') {
+        await fs.writeFile(f.config, config.replace('User fixture', 'User different-user'));
+      }
+      if (change === 'pin') await fs.writeFile(f.knownHosts, '{}');
+    } finally {
+      releaseKey.resolve();
+    }
+    const snapshot = await outcome.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.connects.length - before, change === 'unchanged' ? 1 : 0);
+    assert.equal(snapshot.status, change === 'unchanged' ? 'ready' : 'failed');
+    assert.equal(host.getStatus(), snapshot.status);
+    if (change !== 'unchanged') assert.match(snapshot.lastError, /was not dialed/);
+  });
+}
+
+test('owner teardown closes an already accepted connection and leaves no old pool entry', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await f.attachWindow(() => true);
+  await f.connect();
+  const disconnected = once(f.connects[0], 'close');
+  f.switchOwner();
+  await f.pool.close();
+  assert.equal(f.pool.get('fixture') === undefined, true);
+  await disconnected;
+  assert.equal(f.clients.size, 0);
+});
+
+test('a pinned encrypted key asks the current window again on reconnect', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  await f.attachWindow(operation => operation.method === 'ssh.passphrase' ? FIXTURE_PASSPHRASE : true);
+  assert.equal((await f.connect()).host.status, 'ready');
+  await f.closeWindow();
+  const methods = [];
+  await f.attachWindow(operation => { methods.push(operation.method); return FIXTURE_PASSPHRASE; });
+  const host = f.pool.get('fixture');
+  const done = Promise.withResolvers();
+  t.after(host.onStatus(({ status }) => {
+    if (status === 'ready' || status === 'failed') done.resolve(status);
+  }));
+  f.connects[0].end();
+  assert.equal(await done.promise, 'ready');
+  assert.equal(f.connects.length, 2);
+  assert.deepEqual(methods, ['ssh.passphrase']);
+});
+
+for (const boundary of ['hold', 'owner']) {
+  test(`pending fingerprint is refused when ${boundary} changes and a held profile cannot dial`, { timeout: 20_000 }, async t => {
+    const f = await fixture(t);
+    const candidate = Promise.withResolvers();
+    const response = Promise.withResolvers();
+    await f.attachWindow(request => { candidate.resolve(request); return response.promise; });
+    const opened = f.connect();
+    const rejected = assert.rejects(opened, {
+      code: boundary === 'hold' ? 'PRECONDITION_FAILED' : 'OWNER_CHANGED',
+    });
+    await candidate.promise;
+    if (boundary === 'hold') f.hold();
+    else f.switchOwner();
+    response.resolve(true);
+    await rejected;
+    assert.equal(f.logs.at(-1).outcome, boundary === 'hold' ? 'PRECONDITION_FAILED' : 'owner_scope_changed');
+    assert.deepEqual(await profileFingerprint(f.profileDir), []);
+    const count = f.connects.length;
+    await assert.rejects(f.connect(), { code: boundary === 'hold' ? 'PRECONDITION_FAILED' : 'OWNER_CHANGED' });
+    assert.equal(f.connects.length, count);
+    await f.pool.close();
+    assert.equal(f.pool.get('fixture') === undefined, true);
+  });
+}
+
+test('hold during the private key prompt prevents a dial', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  const requested = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  await f.attachWindow(operation => { requested.resolve(operation); return reply.promise; });
+  const refused = assert.rejects(f.connect(), { code: 'PRECONDITION_FAILED' });
+  assert.equal((await requested.promise).method, 'ssh.passphrase');
+  f.hold();
+  reply.resolve(FIXTURE_PASSPHRASE);
+  await refused;
+  assert.equal(f.connects.length, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), []);
+});
+
+test('a platform socket without Desktop registration cannot approve the first pin', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const before = await profileFingerprint(f.profileDir);
+  let prompted = 0;
+  await f.attachWindow(() => { prompted++; return true; }, { registered: false });
+  await assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  assert.equal(prompted, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+});
+
+for (const field of ['nonce', 'ownerId']) {
+  test(`first pin rejects a reply with a different ${field}`, { timeout: 20_000 }, async t => {
+    const f = await fixture(t);
+    await f.attachWindow(() => true, { replyScope: reply => ({ ...reply, [field]: 'different' }) });
+    await assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+    assert.deepEqual(await profileFingerprint(f.profileDir), []);
+  });
+}
+
+test('an older Desktop handshake cannot approve a first pin', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  let prompted = 0;
+  await f.attachWindow(() => { prompted++; return true; }, { supportsConfirmation: false });
+  await assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  assert.equal(prompted, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), []);
+});
+
+test('an expired window confirmation cannot approve a first pin', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => ms === 110_000 ? deadline.signal : timeout(ms));
+  const requested = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  await f.attachWindow(() => { requested.resolve(); return answer.promise; });
+  const rejected = assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  await requested.promise;
+  deadline.abort();
+  answer.resolve(true);
+  await rejected;
+  assert.deepEqual(await profileFingerprint(f.profileDir), []);
+});
+
+test('a replacement platform socket cannot finish the prior connection’s pin prompt', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const sent = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  await f.attachWindow(request => { sent.resolve(request); return answer.promise; });
+  const rejected = assert.rejects(f.connect(), { code: 'SSH_CONNECT_FAILED' });
+  await sent.promise;
+  await f.closeWindow();
+  await rejected;
+  await f.attachWindow(() => true);
+  answer.resolve(true);
+  assert.deepEqual(await profileFingerprint(f.profileDir), []);
+  assert.equal((await f.connect()).host.status, 'ready');
+  assert.equal(f.connects.length, 2);
+});
+
+test('disconnect invalidates a connect waiting on SSH config without dialing', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await f.attachWindow(() => true);
+  await f.connect();
+  await f.disconnect();
+  await f.closeWindow();
+
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const readFile = fs.readFile;
+  const physicalConfig = path.normalize(await fs.realpath(f.config));
+  const config = process.platform === 'win32' ? physicalConfig.toLowerCase() : physicalConfig;
+  t.mock.method(fs, 'readFile', async (target, ...options) => {
+    if (target === config) {
+      started.resolve();
+      await release.promise;
+    }
+    return readFile(target, ...options);
+  });
+  const dials = f.connects.length;
+  const connecting = f.connect();
+  try {
+    await Promise.race([
+      started.promise,
+      connecting.then(() => assert.fail('connect completed before the fixture config read was paused')),
+    ]);
+    assert.equal((await f.disconnect()).host.status, 'disconnected');
+  } finally {
+    release.resolve();
+  }
+  await assert.rejects(connecting, { code: 'CONNECTION_CANCELLED' });
+  assert.equal(f.connects.length, dials);
+});
+
+test('disconnect cancels a pending passphrase request on the window socket', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  const requested = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  await f.attachWindow((operation, signal) => {
+    signal.addEventListener('abort', () => { closed.resolve(true); reply.resolve(null); }, { once: true });
+    requested.resolve(operation);
+    return reply.promise;
+  });
+  const connecting = f.connect();
+  const observed = connecting.catch(error => error);
+  assert.equal((await requested.promise).method, 'ssh.passphrase');
+  await f.disconnect();
+  // real-wait: Bound the failure path if the production WebSocket never sends cancellation.
+  const cancelled = await Promise.race([closed.promise, new Promise(resolve => setTimeout(() => resolve(false), 1000))]);
+  reply.resolve(null);
+  const outcome = await observed;
+  assert.equal(cancelled, true);
+  assert.equal(outcome.code, 'CONNECTION_CANCELLED');
+  assert.equal(f.connects.length, 0);
+});
+
+test('disconnect still cancels an admitted prompt when the profile gate is now held', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { encrypted: true });
+  const requested = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  await f.attachWindow((operation, signal) => {
+    requested.resolve(operation.method);
+    return new Promise(resolve => signal.addEventListener('abort', () => {
+      cancelled.resolve();
+      resolve(null);
+    }, { once: true }));
+  });
+  const connecting = assert.rejects(f.connect(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(await requested.promise, 'ssh.passphrase');
+  f.hold();
+  await assert.rejects(f.pool.disconnect('fixture'), { code: 'PRECONDITION_FAILED' });
+  await cancelled.promise;
+  await connecting;
+  assert.equal(f.pool.get('fixture').snapshot().status, 'disconnected');
+  assert.equal(f.connects.length, 0);
+});
+
+test('SSH task creation is explicitly rejected before opening a runtime', async () => {
+  await assert.rejects(createHostRuntimeSession({}, { remoteHostId: 'fixture' }), {
+    code: 'UNSUPPORTED_CAPABILITY',
+    message: /Remote SSH tasks are not yet supported/,
+  });
+});
+
+
+async function codexFixture(t) {
+  let state = 'ready';
+  let beforeModelPage;
+  let beforeStatus;
+  const calls = [];
+  const daemon = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(daemon, 'listening');
+  t.after(() => {
+    for (const client of daemon.clients) client.terminate();
+    daemon.close();
+  });
+  daemon.on('connection', socket => socket.on('message', async raw => {
+    const { id, method, params } = JSON.parse(raw.toString());
+    calls.push({ method, params });
+    let result;
+    switch (method) {
+      case 'initialize': result = { userAgent: 'fixture/1', codexHome: '/fixture/codex-home' }; break;
+      case 'account/read':
+        result = { account: state === 'signed-out' ? null : { type: 'chatgpt', email: 'fixture@example.invalid' } };
+        break;
+      case 'model/list':
+        await beforeModelPage?.();
+        result = params.cursor
+          ? { data: [{ model: 'fixture-default', displayName: 'Default', isDefault: true, description: 'Fixture model',
+            supportedReasoningEfforts: [{ reasoningEffort: 'xhigh' }], defaultReasoningEffort: 'xhigh',
+            additionalSpeedTiers: ['fast', 'ultrafast'] }], nextCursor: null }
+          : { data: [{ model: 'fixture-other', displayName: 'Other', defaultReasoningEffort: 'minimal' }], nextCursor: 'page-2' };
+        break;
+      default: assert.fail('unexpected Codex RPC ' + method);
+    }
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, result }));
+  }));
+  return {
+    calls,
+    setState(value) { state = value; },
+    pauseStatus(callback) { beforeStatus = callback; },
+    pauseModelPage(callback) { beforeModelPage = callback; },
+    async exec(channel, command) {
+      const reply = (exitCode, stdout = '') => { channel.exit(exitCode); channel.end(stdout); };
+      const args = command.slice(command.lastIndexOf(" _ ") + 3);
+      assert.ok(!command.includes('agent-proxy.env'), 'catalog must not source the proxy configuration');
+      calls.push(args);
+      if (args === "'app-server' 'daemon' 'version' '--help'") {
+        await beforeStatus?.();
+        return reply(state === 'missing' ? 127 : state === 'incompatible' ? 2 : 0);
+      }
+      if (args === "'app-server' 'daemon' 'version'") {
+        return state === 'daemon-down' ? reply(1) : reply(0, JSON.stringify({ socketPath: '/fixture/codex.sock' }));
+      }
+      if (args === "'app-server' 'proxy' '--sock' '/fixture/codex.sock'") {
+        const socket = createConnection({ host: '127.0.0.1', port: daemon.address().port });
+        socket.on('error', () => channel.close());
+        channel.on('close', () => socket.destroy());
+        channel.pipe(socket).pipe(channel);
+        return;
+      }
+      if (args === "'app-server' 'daemon' 'bootstrap' '--remote-control'") return reply(1);
+      assert.fail('catalog requested an unexpected SSH command');
+    },
+  };
+}
+
+test('Host SSH Codex catalog reads a ready daemon and the embedded model projection', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  const before = await profileFingerprint(f.profileDir);
+  const [provider] = await f.listCodexModels();
+  assert.equal(provider.id, 'openai');
+  assert.deepEqual(provider.models.codex.map(item => item.id), ['fixture-default', 'fixture-other']);
+  assert.equal(provider.models.codex[0].defaultEffort, 'xhigh');
+  assert.equal(provider.models.codex[0].supportsFastMode, true);
+  assert.equal(provider.models.codex[0].supportsUltrafastMode, true);
+  assert.equal(provider.models.codex[1].defaultEffort, null);
+  assert.equal(provider.models.codex[1].discoveredMetadata.defaultEffort, 'minimal');
+  assert.ok(!JSON.stringify(provider).includes('fixture@example.invalid'));
+  assert.deepEqual(remote.calls.filter(value => typeof value === 'object').map(value => value.method),
+    ['initialize', 'account/read', 'model/list', 'model/list']);
+  assert.deepEqual(remote.calls.find(value => value.method === 'account/read').params, { refreshToken: false });
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+  assert.equal(f.connects.length, 1);
+  assert.ok(!f.logs.some(item => item.outcome === 'result_mismatch'));
+});
+
+test('a catalog read does not replace a scheduled SSH reconnect', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  await f.pinHost();
+  assert.equal((await f.connect()).host.status, 'ready');
+  const host = f.pool.get('fixture');
+  const reconnecting = Promise.withResolvers();
+  const recovered = Promise.withResolvers();
+  t.after(host.onStatus(snapshot => {
+    if (snapshot.status === 'reconnecting') reconnecting.resolve();
+    if (snapshot.status === 'ready' || snapshot.status === 'failed') recovered.resolve(snapshot.status);
+  }));
+  f.connects[0].end();
+  await reconnecting.promise;
+  await assert.rejects(f.listCodexModels(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(await recovered.promise, 'ready');
+  assert.equal(f.connects.length, 2);
+});
+
+test('reading another SSH alias leaves an accepted exec running after its alias is removed', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  const first = await fs.readFile(f.config, 'utf8');
+  const second = first.replace('Host fixture', 'Host other');
+  await fs.writeFile(f.config, first + second);
+  await f.pinHost();
+  await f.connect();
+  const host = f.pool.get('fixture');
+  const running = host.exec('fixture-action');
+  await f.inCommand;
+  try {
+    await fs.writeFile(f.config, second);
+    assert.equal((await f.listCodexModels('other'))[0].models.codex[0].id, 'fixture-default');
+    assert.equal(host.getStatus(), 'ready');
+    await assert.rejects(f.listCodexModels(), /SSH_HOST_NOT_FOUND/);
+    await assert.rejects(f.connect(), /SSH_HOST_NOT_FOUND/);
+    assert.equal(f.connects.length, 2);
+  } finally {
+    f.finishCommand();
+    const result = await running;
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdout, 'fixture-completed');
+  }
+});
+
+test('a borrowed catalog connection rejects endpoint or pin changes without disconnecting', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  await f.connect();
+  const host = f.pool.get('fixture');
+  const config = await fs.readFile(f.config, 'utf8');
+  await fs.writeFile(f.config, config.replace('User fixture', 'User another-user'));
+  await assert.rejects(f.listCodexModels(), { code: 'PRECONDITION_FAILED' });
+  await fs.writeFile(f.config, config);
+  await fs.writeFile(f.knownHosts, '{}');
+  await assert.rejects(f.listCodexModels(), { code: 'SSH_HOST_UNVERIFIED' });
+  assert.equal(host.getStatus(), 'ready');
+  assert.equal(f.connects.length, 1);
+  assert.deepEqual(remote.calls, []);
+});
+
+test('SSH catalog diagnostics leave the profile unchanged while connect remains logged', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec, ipcDiagnostics: true });
+  await f.pinHost();
+  await f.connect();
+  const logPath = path.join(f.profileDir, 'ipc-diagnostics.log');
+  const before = await fs.readFile(logPath, 'utf8');
+  assert.equal(before, sshEntry('connect').channel + '\n');
+  await f.listCodexModels();
+  remote.setState('daemon-down');
+  await assert.rejects(f.listCodexModels(), /REMOTE_CODEX_DAEMON_UNAVAILABLE/);
+  assert.equal(await fs.readFile(logPath, 'utf8'), before);
+});
+
+for (const [state, code, allowedCommands] of [
+  ['missing', 'REMOTE_CODEX_NOT_INSTALLED', 1],
+  ['incompatible', 'REMOTE_CODEX_INCOMPATIBLE', 1],
+  ['daemon-down', 'REMOTE_CODEX_DAEMON_UNAVAILABLE', 2],
+  ['signed-out', 'REMOTE_CODEX_NOT_SIGNED_IN', 3],
+]) {
+  test(`SSH catalog reports ${state} without install or daemon start`, { timeout: 20_000 }, async t => {
+    const remote = await codexFixture(t);
+    remote.setState(state);
+    const f = await fixture(t, { onRemoteExec: remote.exec });
+    await f.pinHost();
+    const before = await profileFingerprint(f.profileDir);
+    await assert.rejects(f.listCodexModels(), { code });
+    assert.equal(remote.calls.filter(value => typeof value === 'string').length, allowedCommands);
+    assert.ok(!remote.calls.some(value => value.method === 'model/list'));
+    assert.deepEqual(await profileFingerprint(f.profileDir), before);
+  });
+}
+
+test('held SSH catalog does not dial even with an existing pin', { timeout: 20_000 }, async t => {
+  const f = await fixture(t, { onRemoteExec() { assert.fail('held catalog reached the remote'); } });
+  await f.pinHost();
+  const before = await profileFingerprint(f.profileDir);
+  f.hold();
+  await assert.rejects(f.listCodexModels(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.connects.length, 0);
+  assert.equal(f.runtimeRequests, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+});
+
+for (const encrypted of [false, true]) {
+  const code = encrypted ? 'SSH_PASSPHRASE_REQUIRED' : 'SSH_HOST_UNVERIFIED';
+  test(`catalog reports ${code} without requesting interactive approval or writing a pin`, { timeout: 20_000 }, async t => {
+    const f = await fixture(t, { encrypted, onRemoteExec(channel) { channel.exit(1); channel.end(); } });
+    if (encrypted) await f.pinHost();
+    let prompted = 0;
+    await f.attachWindow(() => { prompted++; return encrypted ? FIXTURE_PASSPHRASE : true; });
+    const before = await profileFingerprint(f.profileDir);
+    await assert.rejects(f.listCodexModels(), { code });
+    assert.equal(prompted, 0);
+    assert.equal(f.connects.length, encrypted ? 0 : 1);
+    assert.deepEqual(await profileFingerprint(f.profileDir), before);
+  });
+}
+
+for (const boundary of ['hold', 'owner']) {
+  test(`SSH catalog drops the first probe response after the ${boundary} boundary`, { timeout: 20_000 }, async t => {
+    const remote = await codexFixture(t);
+    const f = await fixture(t, { onRemoteExec: remote.exec });
+    await f.pinHost();
+    remote.pauseStatus(() => boundary === 'hold' ? f.hold() : f.switchOwner());
+    await assert.rejects(f.listCodexModels(), { code: boundary === 'hold' ? 'PRECONDITION_FAILED' : 'OWNER_CHANGED' });
+    assert.equal(remote.calls.length, 1);
+    assert.equal(f.logs.at(-1).outcome, boundary === 'hold' ? 'PRECONDITION_FAILED' : 'owner_scope_changed');
+  });
+}
+
+test('late SSH model pages after A→B→A are rejected on the production HTTP route', { timeout: 20_000 }, async t => {
+  const remote = await codexFixture(t);
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  const requested = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  remote.pauseModelPage(() => { requested.resolve(); return release.promise; });
+  const rejected = assert.rejects(f.listCodexModels(), { code: 'OWNER_CHANGED' });
+  await requested.promise;
+  f.switchOwner();
+  f.switchOwner(OWNER.dataOwnerId);
+  release.resolve();
+  await rejected;
+  assert.ok(f.logs.some(event => event.outcome === 'owner_scope_changed'));
+  assert.equal(remote.calls.filter(call => call.method === 'model/list').length, 1);
+});
+
+function remoteInstaller(state = 'missing') {
+  const calls = [];
+  let onProbe;
+  let onInstall;
+  return {
+    calls,
+    get installs() { return calls.filter(call => call.phase === 'install'); },
+    pauseProbe(action) { onProbe = action; },
+    afterInstall(action) { onInstall = action; },
+    exec(channel, command) {
+      const chunks = [];
+      channel.on('data', chunk => chunks.push(chunk));
+      channel.on('end', () => {
+        const input = Buffer.concat(chunks).toString();
+        if (!input) return;
+        const phase = command.split(' ').length === 8 ? 'probe' : 'install';
+        calls.push({ phase, command, input });
+        void (async () => {
+          if (phase === 'probe') {
+            await onProbe?.();
+            switch (state) {
+              case 'ready': channel.exit(0); return channel.end(`READY ${PINNED_CODEX_RELEASE_VERSION}\n`);
+              case 'incompatible': channel.exit(11); return channel.end('CODEX_INSTALL_INCOMPATIBLE\n');
+              case 'missing': channel.exit(0); return channel.end('NOT_INSTALLED\n');
+              default: channel.exit(0); return channel.end('unexpected output\n');
+            }
+          }
+          if (onInstall && await onInstall(channel)) return;
+          channel.exit(0);
+          return channel.end(`INSTALL_DIR /synthetic/private/path\nINSTALL_LOG fixture-secret\nREADY codex-cli ${PINNED_CODEX_RELEASE_VERSION}\n`);
+        })().catch(error => channel.destroy(error));
+      });
+    },
+  };
+}
+
+test('Host explicit Codex install merges two requests and returns only display data', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  const prompts = [];
+  await f.attachWindow(request => { prompts.push(request.method); return true; });
+  const dispatched = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  remote.afterInstall(async () => { dispatched.resolve(); await release.promise; });
+  const first = f.installCodex();
+  await dispatched.promise;
+  const borrowed = whenInstallTargetChecked(t, f.pool);
+  const second = f.installCodex();
+  await borrowed;
+  release.resolve();
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(a, { ok: true, result: { agentKind: 'codex', installed: true, ready: true,
+    installedVersion: PINNED_CODEX_RELEASE_VERSION, nodeReady: false, nodeVersion: null,
+    installDir: '', binaryPath: null, error: null } });
+  assert.deepEqual(remote.calls.map(call => call.phase), ['probe', 'install']);
+  assert.deepEqual(prompts, ['ssh.hostKey']);
+  assert.deepEqual(JSON.parse(await fs.readFile(f.knownHosts, 'utf8')), { [f.pin]: f.fingerprint });
+  assert.match(remote.installs[0].command, /'0' '1'$/);
+  assert.ok(remote.installs[0].input.includes('COPY_CODEX_LOGIN'));
+});
+
+for (const state of ['ready', 'incompatible', 'ambiguous']) {
+  test(`Host explicit Codex install only acts on a confirmed missing installation (${state})`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller(state);
+    const f = await fixture(t, { onRemoteExec: remote.exec });
+    await f.pinHost();
+    if (state === 'ready') {
+      assert.equal((await f.installCodex()).result.installedVersion, PINNED_CODEX_RELEASE_VERSION);
+    } else {
+      await assert.rejects(f.installCodex(), { code: state === 'incompatible' ? 'REMOTE_CODEX_INCOMPATIBLE' : 'SSH_INSTALL_FAILED' });
+    }
+    assert.deepEqual(remote.calls.map(call => call.phase), ['probe']);
+  });
+}
+
+test('Host explicit Codex install requires the Codex branch and makes no writes or dial in hold', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec, ipcDiagnostics: true });
+  const before = await profileFingerprint(f.profileDir);
+  await assert.rejects(f.installCodex('fixture', 'claude-code'), { code: 'INVALID_PARAMS' });
+  f.hold();
+  await assert.rejects(f.installCodex(), { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.runtimeRequests, 0);
+  assert.equal(f.connects.length, 0);
+  assert.equal(remote.calls.length, 0);
+  assert.deepEqual(await profileFingerprint(f.profileDir), before);
+});
+
+test('Host explicit Codex install never sends a command after declining the native fingerprint', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  const requests = [];
+  await f.attachWindow(request => { requests.push(request.method); return false; });
+  await assert.rejects(f.installCodex(), { code: 'SSH_HOST_UNVERIFIED' });
+  assert.deepEqual(requests, ['ssh.hostKey']);
+  assert.equal(remote.calls.length, 0);
+  await assert.rejects(fs.access(f.knownHosts), { code: 'ENOENT' });
+});
+
+for (const boundary of ['owner A→B→A', 'hold generation', 'target changed']) {
+  test(`Host explicit Codex install sends no script after ${boundary} while the SSH acknowledgement is pending`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const received = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    t.after(() => release.resolve());
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async beforeRemoteExec(command) {
+        if (!command.endsWith("'0' '1'")) return;
+        received.resolve();
+        await release.promise;
+      },
+    });
+    await f.pinHost();
+    const outcome = f.installCodex().then(() => 'unexpected success', error => error.code);
+    await received.promise;
+    if (boundary === 'owner A→B→A') {
+      f.switchOwner();
+      f.switchOwner(OWNER.dataOwnerId);
+    } else if (boundary === 'hold generation') {
+      f.hold();
+      f.releaseHold();
+    } else {
+      await fs.writeFile(f.config, (await fs.readFile(f.config, 'utf8')).replace('User fixture', 'User changed'));
+    }
+    release.resolve();
+    const code = await outcome;
+    assert.equal(remote.installs.length, 0);
+    assert.equal(code, boundary === 'owner A→B→A' ? 'OWNER_CHANGED' : 'PRECONDITION_FAILED');
+    if (boundary === 'owner A→B→A') assert.ok(f.logs.some(event => event.outcome === 'owner_scope_changed'));
+  });
+}
+
+test('Host explicit Codex install never replays a dispatched script after losing the exit receipt', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  remote.afterInstall(channel => { channel.close(); return true; });
+  await assert.rejects(f.installCodex(), { code: 'RESULT_UNKNOWN' });
+  assert.deepEqual(remote.calls.map(call => call.phase), ['probe', 'install']);
+});
+
+test('Host explicit Codex install cancels before sending a script when the document closes', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const received = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const routed = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    async beforeRemoteExec(command) {
+      if (!command.endsWith("'0' '1'")) return;
+      received.resolve();
+      await release.promise;
+    },
+    afterRoute(channel, reply) {
+      if (channel === INSTALL_ENTRY.channel) routed.resolve(reply);
+    },
+  });
+  await f.pinHost();
+  const document = new AbortController();
+  const rejected = assert.rejects(f.installCodex('fixture', 'codex', { id: 'fixture-doc', signal: document.signal }),
+    { code: 'RESULT_UNKNOWN' });
+  await received.promise;
+  document.abort();
+  await rejected;
+  assert.equal((await routed.promise).status, 499);
+  release.resolve();
+  assert.equal(remote.installs.length, 0);
+});
+
+for (const [change, expected] of [['hold', 'READY'], ['hold cycle', 'READY'], ['owner switch', 'OWNER_CHANGED']]) {
+  test('Host explicit Codex install replies after ' + change + ' at the HTTP boundary', { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const received = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const responses = [];
+    t.after(() => release.resolve());
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      onInstallResponse: response => responses.push(response),
+      async afterRoute(channel, reply) {
+        if (channel !== INSTALL_ENTRY.channel) return;
+        received.resolve(reply.body);
+        await release.promise;
+      },
+    });
+    await f.pinHost();
+    const result = installDisposition(f.installCodex());
+    await Promise.race([received.promise.then(body => assert.equal(body.ok, true)),
+      result.then(outcome => assert.fail('reply escaped latch: ' + outcome))]);
+    if (change === 'owner switch') f.switchOwner();
+    else {
+      f.hold();
+      if (change === 'hold cycle') f.releaseHold();
+    }
+    release.resolve();
+    assert.equal(await result, expected);
+    assert.equal(responses.length, 1);
+    if (change === 'owner switch') {
+      assert.equal(responses[0].status, 409);
+      assert.equal(responses[0].body.error.code, 'owner_scope_changed');
+    } else {
+      assert.deepEqual(responses[0], { status: 200, body: await received.promise });
+    }
+    assert.equal(remote.installs.length, 1);
+  });
+}
+
+test('Host explicit Codex install preserves the receipt when hold cycles after script input', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  await f.pinHost();
+  remote.afterInstall(() => { f.hold(); f.releaseHold(); });
+  assert.equal(await installDisposition(f.installCodex()), 'READY');
+  assert.equal(remote.installs.length, 1);
+});
+
+function whenInstallTargetChecked(t, pool) {
+  const borrowed = Promise.withResolvers();
+  const capture = pool.captureInstallTarget;
+  t.mock.method(pool, 'captureInstallTarget', async config => {
+    const assertCurrent = await capture(config);
+    return () => { assertCurrent(); borrowed.resolve(); };
+  });
+  return borrowed.promise;
+}
+
+async function installDisposition(promise) {
+  try {
+    const value = await promise;
+    return value.result.ready ? 'READY' : 'NOT_READY';
+  } catch (error) {
+    return error.code ?? error.name;
+  }
+}
+
+for (const change of ['none', 'hold cycle', 'owner switch']) {
+  test(`Install r2: exit receipt lost during ${change}`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const f = await fixture(t, { onRemoteExec: remote.exec });
+    await f.pinHost();
+    remote.afterInstall(channel => {
+      if (change === 'hold cycle') { f.hold(); f.releaseHold(); }
+      if (change === 'owner switch') f.switchOwner();
+      channel.close();
+      return true;
+    });
+    assert.equal(await installDisposition(f.installCodex()), change === 'owner switch' ? 'OWNER_CHANGED' : 'RESULT_UNKNOWN');
+    assert.equal(remote.installs.length, 1);
+  });
+}
+
+test('Install r2: a second window can complete a shared install after the first closes', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const execRequested = Promise.withResolvers();
+  const routedClosed = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    afterRoute(channel, reply) {
+      if (channel === INSTALL_ENTRY.channel && reply.status === 499) routedClosed.resolve();
+    },
+    async beforeRemoteExec(command) {
+      if (command.endsWith("'0' '1'")) { execRequested.resolve(); await release.promise; }
+    },
+  });
+  await f.pinHost();
+  const doc = new AbortController();
+  const first = installDisposition(f.installCodex('fixture', 'codex', { id: 'review-a', signal: doc.signal }));
+  await execRequested.promise;
+  const borrowed = whenInstallTargetChecked(t, f.pool);
+  const second = installDisposition(f.installCodex('fixture', 'codex', {
+    id: 'review-b', signal: new AbortController().signal,
+  }));
+  await borrowed;
+  doc.abort();
+  assert.equal(await first, 'RESULT_UNKNOWN');
+  await routedClosed.promise;
+  release.resolve();
+  assert.equal(await second, 'READY');
+  assert.deepEqual(remote.calls.map(call => call.phase), ['probe', 'install']);
+});
+
+test('Install r2: a second window keeps the pending first-trust prompt alive', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const prompted = Promise.withResolvers();
+  const approved = Promise.withResolvers();
+  const joined = Promise.withResolvers();
+  const firstClosed = Promise.withResolvers();
+  t.after(() => approved.resolve(false));
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    onRuntimeRequest(count) { if (count === 2) joined.resolve(); },
+    afterRoute(channel, reply) {
+      if (channel === INSTALL_ENTRY.channel && reply.status === 499) firstClosed.resolve();
+    },
+  });
+  const prompts = [];
+  await f.attachWindow(request => {
+    prompts.push(request.method);
+    prompted.resolve();
+    return approved.promise;
+  });
+  const doc = new AbortController();
+  const first = installDisposition(f.installCodex('fixture', 'codex', { id: 'trust-a', signal: doc.signal }));
+  await prompted.promise;
+  const second = installDisposition(f.installCodex('fixture', 'codex', {
+    id: 'trust-b', signal: new AbortController().signal,
+  }));
+  await joined.promise;
+  doc.abort();
+  assert.equal(await first, 'RESULT_UNKNOWN');
+  await firstClosed.promise;
+  approved.resolve(true);
+  assert.equal(await second, 'READY');
+  assert.deepEqual(prompts, ['ssh.hostKey']);
+  assert.equal(remote.installs.length, 1);
+});
+
+for (const shape of ['plain', 'symlink', 'reference-only', 'marker-failure']) {
+  test(`Install r2: shared bootstrap handles ${shape}`, { timeout: 20_000 }, async t => {
+    if (shape === 'symlink' && process.platform === 'win32') {
+      t.skip('fixture symlink requires POSIX permissions');
+      return;
+    }
+    const bash = resolvePosixShell('bash');
+    assert.ok(bash);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-bootstrap-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const release = path.join(dir, 'release');
+    const physicalHome = await fs.realpath(dir);
+    for (const name of ['bin', 'codex-path', 'codex-resources']) {
+      await fs.mkdir(path.join(release, name), { recursive: true });
+    }
+    for (const name of ['codex', 'bin/codex', 'bin/codex-code-mode-host', 'codex-path/rg', 'codex-resources/bwrap']) {
+      await fs.writeFile(path.join(release, name),
+        `#!/bin/sh
+printf "%s\n" "codex-cli ${PINNED_CODEX_RELEASE_VERSION}"
+`, { mode: 0o755 });
+    }
+    await fs.writeFile(path.join(release, 'codex-package.json'), '{}');
+    const rc = path.join(dir, '.zshrc');
+    const original = shape === 'symlink' ? path.join(dir, 'dotfiles', 'zshrc') : rc;
+    if (shape === 'symlink') await fs.mkdir(path.dirname(original));
+    const userBlock = [
+      '# personal setting', '# >>> Codex installer >>>', 'export PATH="$HOME/native-codex/bin:$PATH"',
+      '# <<< Codex installer <<<', '# another personal setting',
+      ...(shape === 'reference-only' ? [`# Managed directory: ${physicalHome}/.xdt-server/v1/codex-home/bin`] : []), '',
+    ].join('\n');
+    await fs.writeFile(original, userBlock);
+    if (shape === 'symlink') await fs.symlink(original, rc);
+    await fs.writeFile(path.join(dir, 'fixture-installer'), [
+      '#!/bin/sh', 'set -e', 'mkdir -p "$CODEX_HOME/packages/standalone/current"',
+      'cp -R "$FIXTURE_RELEASE/." "$CODEX_HOME/packages/standalone/current/"',
+      ...(shape === 'reference-only' ? [] : [
+        String.raw`printf '%s\n' '# >>> Codex installer >>>' "export PATH=$CODEX_INSTALL_DIR:\$PATH" '# <<< Codex installer <<<' >> "$HOME/.zshrc"`,
+      ]),
+      '',
+    ].join('\n'));
+    let installs = 0;
+    const f = await fixture(t, { onRemoteExec(channel, command) {
+      const chunks = [];
+      channel.on('data', chunk => chunks.push(chunk));
+      channel.on('end', () => {
+        if (!chunks.length) return;
+        if (command.endsWith("'0' '1'")) installs++;
+        const args = [...command.matchAll(/'([^']*)'/g)].map(match => match[1]);
+        const prefix = [
+          'export HOME="$PWD" FIXTURE_INSTALLER="$PWD/fixture-installer" FIXTURE_RELEASE="$PWD/release"',
+          'awk() { if [ "$#" -eq 1 ]; then return 0; else command awk "$@"; fi; }',
+          'curl() { while [ "$#" -gt 0 ]; do if [ "$1" = "-o" ]; then cp "$FIXTURE_INSTALLER" "$2"; return; fi; shift; done; return 1; }',
+          ...(shape === 'marker-failure' ? [
+            'touch() { case "$1" in */.installed-codex) return 1;; *) command touch "$@";; esac; }',
+          ] : []),
+          '',
+        ].join('\n');
+        const shell = spawnSync(bash, ['-s', '--', ...args], {
+          cwd: dir, input: prefix + Buffer.concat(chunks).toString(), encoding: 'utf8', timeout: 9_000,
+          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, LANG: 'zh_CN.UTF-8' },
+        });
+        if (shell.error) { channel.destroy(shell.error); return; }
+        channel.exit(shell.status);
+        channel.end(shell.stdout);
+      });
+    } });
+    await f.pinHost();
+    if (shape === 'marker-failure') {
+      await assert.rejects(f.installCodex(), { code: 'SSH_INSTALL_FAILED', message: /completion marker/ });
+      assert.equal(await installDisposition(f.installCodex()), 'REMOTE_CODEX_INCOMPATIBLE');
+      const managed = path.join(dir, '.xdt-server', 'v1');
+      await fs.access(path.join(managed, 'codex-home', 'packages', 'standalone', 'current', 'codex-package.json'));
+      await assert.rejects(fs.access(path.join(managed, '.installed-codex')), { code: 'ENOENT' });
+    } else {
+      assert.equal(await installDisposition(f.installCodex()), 'READY');
+      assert.equal(await installDisposition(f.installCodex()), 'READY');
+    }
+    assert.equal(installs, 1);
+    assert.equal(await fs.readFile(rc, 'utf8'), userBlock);
+    assert.equal(await fs.readFile(original, 'utf8'), userBlock);
+    assert.equal((await fs.lstat(rc)).isSymbolicLink(), shape === 'symlink');
+  });
+}
+
+for (const phase of ['install receipt', 'HTTP reply']) {
+  test(`Install r2: target change at the ${phase} cannot deliver READY`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async afterRoute(channel, reply) {
+        if (phase === 'HTTP reply' && channel === INSTALL_ENTRY.channel && reply.body.ok) {
+          const config = await fs.readFile(f.config, 'utf8');
+          await fs.writeFile(f.config, config.replace('User fixture', 'User other'));
+        }
+      },
+    });
+    if (phase === 'install receipt') remote.afterInstall(() => fs.writeFile(f.config, '# no saved hosts\n'));
+    await f.pinHost();
+    assert.equal(await installDisposition(f.installCodex()), 'RESULT_UNKNOWN');
+    assert.equal(remote.installs.length, 1);
+    assert.equal(await installDisposition(f.installCodex()),
+      phase === 'install receipt' ? 'SSH_HOST_NOT_FOUND' : 'PRECONDITION_FAILED');
+  });
+}
+
+for (const [edit, change, expected] of [
+  ['SSH comment', f => fs.appendFile(f.config, '# unrelated comment\n'), 'READY'],
+  ['unrelated pin', f => fs.writeFile(f.knownHosts, JSON.stringify({ [f.pin]: f.fingerprint, other: f.fingerprint })), 'READY'],
+  ['target pin removal', f => fs.writeFile(f.knownHosts, '{}'), 'RESULT_UNKNOWN'],
+  ['identity file replacement', f => fs.writeFile(f.keyPath, HOST_KEY.private), 'RESULT_UNKNOWN'],
+]) {
+  test(`Install r2: ${edit} before HTTP delivery yields ${expected}`, { timeout: 20_000 }, async t => {
+    const remote = remoteInstaller();
+    const f = await fixture(t, {
+      onRemoteExec: remote.exec,
+      async afterRoute(channel, reply) {
+        if (channel === INSTALL_ENTRY.channel && reply.body.ok) await change(f);
+      },
+    });
+    await f.pinHost();
+    assert.equal(await installDisposition(f.installCodex()), expected);
+    assert.equal(remote.installs.length, 1);
+  });
+}
+
+test('Install r2: a dropped connection after a ready probe is not an internal error', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller('ready');
+  const f = await fixture(t, {
+    onRemoteExec: remote.exec,
+    async afterRoute(channel, reply) {
+      if (channel === INSTALL_ENTRY.channel && reply.body.ok) await f.disconnect();
+    },
+  });
+  await f.pinHost();
+  await assert.rejects(f.installCodex(), { code: 'SSH_NOT_CONNECTED' });
+  assert.equal(remote.installs.length, 0);
+});
+
+test('Install r2: host key identities with the same address do not share a receipt', { timeout: 20_000 }, async t => {
+  const remote = remoteInstaller();
+  const f = await fixture(t, { onRemoteExec: remote.exec });
+  const firstConfig = await fs.readFile(f.config, 'utf8');
+  await fs.writeFile(f.managedConfig, MANAGED_CONFIG_MARKER + '\n' +
+    firstConfig.replace('Host fixture', 'Host other') + '  HostKeyAlias other-identity\n');
+  await fs.writeFile(f.config, 'Include managed.conf\n' + firstConfig);
+  await f.pinHost();
+  await fs.writeFile(f.knownHosts, JSON.stringify({ [f.pin]: f.fingerprint, 'other-identity': f.fingerprint }));
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  remote.afterInstall(() => { entered.resolve(); return release.promise; });
+  const first = installDisposition(f.installCodex());
+  await entered.promise;
+  const secondBorrowed = whenInstallTargetChecked(t, f.pool);
+  const second = installDisposition(f.installCodex('other'));
+  await secondBorrowed;
+  assert.equal(f.pool.get('other').config.hostKeyAlias, 'other-identity');
+  release.resolve(false);
+  assert.deepEqual(await Promise.all([first, second]), ['READY', 'READY']);
+  assert.equal(remote.installs.length, 2);
+});

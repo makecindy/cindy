@@ -31,8 +31,6 @@ function fixture() {
   return { host, api, local, document };
 }
 describe('task-bound MCP App operations', () => {
-  // MCP Apps unit regression: support for Cindy links must leave the existing
-  // HTTPS envelope valid at the established Host size limit.
   it('keeps the full HTTPS message budget for a Cindy-capable local frame', async () => {
     const f = fixture();
     const viewId = '00000000-0000-4000-8000-000000000000';
@@ -73,8 +71,6 @@ describe('task-bound MCP App operations', () => {
     await handleMcpAppOperation(f.host, 'device:phone', 'task', { op: 'cancel-open', openId: 'attempt' });
     expect(f.api.cancelOpen).toHaveBeenCalledWith('device:phone', 'task', 'attempt');
   });
-  // User decision (2026-11-27): clicking a page Session opens the provider's declaration.
-  // Unit entrypoint: a session-only request succeeds, but cannot supply a resource override.
   it('opens the primary page by Session identity and rejects caller-selected metadata', async () => {
     const f = fixture();
     const binding = { id: 'provider:editor', title: 'Editor', serverId: 'provider',

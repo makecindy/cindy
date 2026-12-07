@@ -1,9 +1,7 @@
 import type { CreateScheduleInput, Schedule, UpdateScheduleInput } from './types.js';
 
-/** Resolve the authoritative workdir of a bound scheduler session. */
 export type ResolveScheduleSessionWorkDir = (sessionId: string) => Promise<string | undefined>;
 
-/** Convert a supported hook command into a cwd-independent representation. */
 export type StabilizeScheduleHookCommand = (input: {
   command: string;
   workingDir?: string;
@@ -25,10 +23,6 @@ async function resolveEffectiveWorkingDir(
   return workingDir?.trim() || undefined;
 }
 
-/**
- * Stabilize a create input's single-file pre-run hook before it is persisted.
- * Arbitrary shell commands remain untouched by the injected stabilizer.
- */
 export async function stabilizePreRunHookForCreate(
   input: CreateScheduleInput,
   deps: {
@@ -50,15 +44,6 @@ export async function stabilizePreRunHookForCreate(
   return { ...input, preRunHook: { ...input.preRunHook, command } };
 }
 
-/**
- * Stabilize a schedule update without changing hook execution cwd semantics.
- *
- * An unchanged relative command belongs to the pre-update workdir, so it is
- * resolved there before a session/workdir rebind. A newly supplied command is
- * resolved against the post-update workdir instead. Switching from agent to
- * script also resolves relative hooks in the new script project: the owner
- * binding no longer supplies the execution directory in that mode.
- */
 export async function stabilizePreRunHookForUpdate(
   existing: Schedule,
   patch: UpdateScheduleInput,
