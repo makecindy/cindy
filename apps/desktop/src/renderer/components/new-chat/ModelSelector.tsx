@@ -166,7 +166,7 @@ import {
 } from '@/hooks/useDeviceProviders';
 import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
-import { modelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
+import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { buildUnifiedRail, remoteAgentProviders } from './unifiedModelSelection';
@@ -1478,7 +1478,7 @@ function ModelSelectorContentView({
   interactionDisabled = false,
   pickerOpen = true,
   pendingSelection = false,
-  remoteAgentCatalogOnly = false,
+  fallbackAgentDeviceId = null,
   activeRouteEffort,
   gatewayPricing,
   referencePricing,
@@ -1486,8 +1486,8 @@ function ModelSelectorContentView({
 }: ModelSelectorContentProps & {
   pickerOpen?: boolean;
   pendingSelection?: boolean;
-  /** 单设备/降级路径下 deviceId 仍指向远程 Agent 设备（非被控任务管理目录）时为 true，必须继续过滤 remoteInvocationEnabled。 */
-  remoteAgentCatalogOnly?: boolean;
+  /** 单设备/降级路径下仍保留原始远程 Agent 设备 ID，用于解析编码后的 catalog key 并保留当前已选来源例外。 */
+  fallbackAgentDeviceId?: string | null;
   activeRouteEffort?: ModelGroupQuickEffortConfig | null;
   gatewayPricing: ModelPricingCatalog | null;
   referencePricing: ModelPricingCatalog | null;
@@ -1682,15 +1682,18 @@ function ModelSelectorContentView({
   // 远程 Agent 只能用那台电脑「允许被远程调用」的供应商(远程控制照常列全部,被控电脑上的任务
   // 浏览被控电脑自己的目录时也一样)；即使退化到单设备路径，远程 Agent 目录也必须继续过滤。
   const remoteAgentBrowsing = remoteAgent !== undefined && remoteBrowse !== null;
+  const catalogTargetDeviceId = deviceId ? (parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId) : null;
+  const remoteAgentCatalogOnly = !remoteAgent && Boolean(fallbackAgentDeviceId && catalogTargetDeviceId === fallbackAgentDeviceId);
   const filterRemoteInvocationOnly = remoteAgentBrowsing || remoteAgentCatalogOnly;
+  const activeRemoteAgentDeviceId = remoteAgentDeviceId ?? fallbackAgentDeviceId;
   const remoteCatalogProviders = useMemo(
     () =>
       filterRemoteInvocationOnly
         ? remoteAgentProviders(remoteProviders.providers).filter(provider =>
           !catalogDeviceId || !remoteDisable.isDisabled(catalogDeviceId, provider.id)
-            || (remoteAgentDeviceId === catalogDeviceId && currentProviderIdProp === provider.id))
+            || (activeRemoteAgentDeviceId === catalogTargetDeviceId && currentProviderIdProp === provider.id))
         : remoteProviders.providers.map(withEffectiveModelContextWindows),
-    [filterRemoteInvocationOnly, remoteProviders.providers, catalogDeviceId, remoteDisable, remoteAgentDeviceId, currentProviderIdProp],
+    [filterRemoteInvocationOnly, remoteProviders.providers, catalogDeviceId, remoteDisable, activeRemoteAgentDeviceId, catalogTargetDeviceId, currentProviderIdProp],
   );
   const sshCodexProviders = sshCodex?.providers;
   const sshCatalogProviders = useMemo(
@@ -6986,7 +6989,7 @@ export function ModelSelector({
       vendorKey={vendorKey}
       deviceId={deviceId}
       {...(remoteAgent ? { remoteAgent } : { remoteAgent: undefined })}
-      remoteAgentCatalogOnly={!remoteAgent && Boolean(deviceId && agentDevice?.deviceId === deviceId)}
+      fallbackAgentDeviceId={agentDevice?.deviceId ?? null}
       excludeSubscriptionDirect={excludeSubscriptionDirect}
       excludeChatBridgedCodex={excludeChatBridgedCodex}
       onDismiss={() => setOpenWithoutAutoRefresh(false)}

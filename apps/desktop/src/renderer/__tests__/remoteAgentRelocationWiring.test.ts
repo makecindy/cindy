@@ -146,12 +146,18 @@ describe('被控电脑上的任务:换 Agent 所在电脑', () => {
     expect(selectorSource).toContain(
       'const remoteAgentBrowsing = remoteAgent !== undefined && remoteBrowse !== null;',
     );
-    // 退化到单设备路径但 deviceId 仍指向远程 Agent 设备时，同样必须过滤 remoteInvocationEnabled。
+    // 退化到单设备路径但 deviceId 仍指向远程 Agent 设备时，同样必须过滤 remoteInvocationEnabled 并保留当前已选来源例外。
+    expect(selectorSource).toContain(
+      'const catalogTargetDeviceId = deviceId ? (parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId) : null;',
+    );
+    expect(selectorSource).toContain(
+      'const remoteAgentCatalogOnly = !remoteAgent && Boolean(fallbackAgentDeviceId && catalogTargetDeviceId === fallbackAgentDeviceId);',
+    );
     expect(selectorSource).toContain(
       'const filterRemoteInvocationOnly = remoteAgentBrowsing || remoteAgentCatalogOnly;',
     );
     expect(selectorSource).toContain(
-      'remoteAgentCatalogOnly={!remoteAgent && Boolean(deviceId && agentDevice?.deviceId === deviceId)}',
+      'fallbackAgentDeviceId={agentDevice?.deviceId ?? null}',
     );
   });
 
