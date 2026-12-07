@@ -9,7 +9,6 @@ import type { ProviderView } from '@cindy/model-providers';
 import { sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { ChatInput } from '../ChatInput';
-// The archived v0.1.25 handlers run with a busy synthetic session and a real SQLite row.
 import v25 from './fixtures/l342-receiver-v25.cjs';
 import v26 from './fixtures/l342-receiver-v26.cjs';
 
@@ -74,9 +73,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Integration fixture for the L342 review. Both signed renderer sources run the same picker events.
-// A transport shim delivers real invocation arguments to the archived callbacks plus the archived
-// post-handler persistence function. The old receiver never sends a new pending intent projection.
 it.each([
   ['v0.1.25', 'model'], ['v0.1.25', 'source'],
   ['v0.1.26', 'model'], ['v0.1.26', 'source'],

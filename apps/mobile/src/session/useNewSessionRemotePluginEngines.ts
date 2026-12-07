@@ -12,7 +12,6 @@ export function useNewSessionRemotePluginEngines({
     ...input,
     enabled: eligible && (pickerOpen || !!input.keepDeviceIds?.length),
     discoverAll: eligible && pickerOpen,
-    // Opening must retry even when there are no rows to attach a picker callback to.
     refreshOnDiscoveryOpen: true,
   });
 }

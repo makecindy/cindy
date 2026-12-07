@@ -84,8 +84,6 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         for (const [name, item] of Object.entries(current)) {
           if (!next[name] && item.phase === 'error') next[name] = item;
         }
-        // A slow list response must not undo progress, start, pause or completion
-        // events received after that request began. Keep terminal deletions too.
         for (const [name, revision] of updatedPulls.current) {
           if (revision <= since && !pendingPulls.current.has(name)) continue;
           if (current[name]) next[name] = current[name];
@@ -181,8 +179,6 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
       try {
         result = await pageApi.maker.localModelPull(name);
       } finally {
-        // Release only this IPC's guard, before awaiting a refresh that may
-        // outlive a resumed download. Never clear another call's guard later.
         pendingPulls.current.delete(key);
       }
       if (result.stopped) {

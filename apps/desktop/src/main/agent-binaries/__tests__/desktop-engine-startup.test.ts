@@ -37,9 +37,6 @@ function startup(hostClientMode: boolean) {
   return { ports, download, installCachedArchive, subscribeToManifest, prefetch, markUnavailable, retryPi };
 }
 
-// Unit, packaged startup through the production check-environment handler.
-// Missing engines and a prepared cache could otherwise install locally even
-// though the Host is the only engine owner.
 it('registers window services without preparing or updating engines in a packaged Host client', async () => {
   const { ports, download, installCachedArchive, subscribeToManifest, prefetch, markUnavailable, retryPi } = startup(true);
   const engineStartup = createDesktopEngineStartup(ports);

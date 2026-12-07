@@ -88,7 +88,6 @@ export class DingTalkApiClient {
         await this.postJson(target.sessionWebhook, webhookBody);
         return;
       } catch {
-        // The proactive API is the durable fallback after a session webhook expires.
       }
     }
 
@@ -178,8 +177,6 @@ export class DingTalkApiClient {
           MAX_DINGTALK_IMAGE_BYTES,
         );
       } catch {
-        // Signed media URLs may contain temporary credentials in their query.
-        // Do not propagate host errors that could echo the full URL into logs.
         throw new Error("dingtalk guarded media download failed");
       }
       return validateDownloadedImage(downloaded.buffer);
@@ -297,8 +294,6 @@ export class DingTalkApiClient {
     url.searchParams.set("access_token", token);
     url.searchParams.set("type", "image");
     const form = new FormData();
-    // Buffer.slice() keeps sharing its pooled backing store. Copy the visible
-    // view so multipart uploads cannot include bytes outside byteOffset/length.
     const arrayBuffer = new Uint8Array(bytes).buffer;
     form.append("media", new Blob([arrayBuffer], { type: mimeType }), filename);
     const res = await this.fetchWithTimeout(url, {

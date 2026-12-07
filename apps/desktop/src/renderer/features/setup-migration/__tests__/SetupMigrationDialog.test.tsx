@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * New-computer setup wizard: pick a computer, review, confirm plugin permissions once,
- * apply, then show what must still be done on this computer.
- *
- * Grounded in docs/product-rules/new-device-setup-migration.md: plugin permissions are
- * confirmed in one batch before anything installs; only the Main-computed facts the user
- * saw are approved; renderer-owned items go through the existing settings APIs.
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
@@ -152,7 +144,6 @@ function installApi() {
 async function openAndChooseSource() {
   act(() => openSetupMigration());
   const radios = await screen.findAllByRole('radio');
-  // When exactly one source is available, it is preselected (still requires explicit Next click).
   if (!(radios[0] as HTMLInputElement).checked) fireEvent.click(radios[0]);
   fireEvent.click(screen.getByRole('button', { name: 'setupMigration.source.next' }));
 }
@@ -164,9 +155,7 @@ describe('SetupMigrationDialog', () => {
     act(() => openSetupMigration());
 
     await screen.findByText('Mac mini');
-    // An offline computer is shown with its reason but cannot be picked.
     expect((screen.getAllByRole('radio')[1] as HTMLInputElement).disabled).toBe(true);
-    // Single available source is preselected without triggering a preview until Next is clicked.
     expect(setupMigration.preview).not.toHaveBeenCalled();
     expect((screen.getAllByRole('radio')[0] as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'setupMigration.source.next' }));
@@ -175,7 +164,6 @@ describe('SetupMigrationDialog', () => {
     expect(setupMigration.preview).toHaveBeenCalledWith('d1');
     fireEvent.click(screen.getByRole('button', { name: 'setupMigration.review.start' }));
 
-    // Batch confirmation shows the permissions Main computed before anything installs.
     await screen.findByText('setupMigration.permissions.description');
     expect(setupMigration.apply).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'setupMigration.permissions.confirm' }));
@@ -228,8 +216,6 @@ describe('SetupMigrationDialog', () => {
     expect(screen.getAllByText('setupMigration.failure.SETUP_PLAN_EXPIRED')).toHaveLength(3);
   });
 
-  // Keys step (§2): a connection Main created with its copied key must not be created again
-  // without it by this window. Minimal input: one provider handled by Main.
   it('leaves connections created with copied keys to Main', async () => {
     const { setupMigration } = installApi();
     setupMigration.preview.mockResolvedValueOnce({
@@ -295,9 +281,6 @@ describe('SetupMigrationDialog', () => {
   });
 });
 
-// #6473 B2: a saved-but-failed MCP must remain failed and never be created twice.
-// Component tier, fake IPC with the real dialog/helper; old coverage only handled a provider.
-// Minimal input: one MCP handled by Main with a credential failure. Not run in edit window.
 it('shows a handled MCP failure without retrying renderer creation', async () => {
   const { setupMigration } = installApi();
   setupMigration.preview.mockResolvedValueOnce({
@@ -322,9 +305,6 @@ it('shows a handled MCP failure without retrying renderer creation', async () =>
   expect(screen.getByText('setupMigration.failure.PERMISSION_DENIED')).toBeTruthy();
 });
 
-// Rule: first-run-guide.md §2 (when the guide is shown). Component tier, real Host; fake IPC and clock.
-// Counterexamples: a session restored at startup must stay quiet (an upgrade is not a first
-// sign-in); a sign-in made in this run asks Main once and hands its answer to the guide.
 it('stays quiet for a session restored at startup, while keeping the preferences host ready', async () => {
   const { setupMigration } = installApi();
   vi.useFakeTimers();
@@ -349,9 +329,7 @@ it('opens the get-started guide once after a sign-in, on the path Main decided',
   await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
   expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
   expect(getFirstRunGuideState()).toMatchObject({ open: true, manual: false, migration: true, legacyMigrated: false });
-  // The guide leads; the assistant itself opens only from the guide's migration step.
   expect(screen.queryByRole('dialog')).toBeNull();
-  // Signing out and back in during the same run does not ask again.
   closeFirstRunGuide();
   auth.current = signedOut;
   view.rerender(<SetupMigrationHost />);
@@ -378,7 +356,6 @@ it('preselects only on first load and never substitutes a source after refresh',
   expect((replacement as HTMLInputElement).checked).toBe(false);
   expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(true);
 
-  // With two available sources, neither is preselected.
   act(() => closeSetupMigration());
   setupMigration.sources.mockResolvedValue([
     available,
@@ -420,8 +397,6 @@ it('reopens review with only failed connections and their keys selected after tr
   expect(setupMigration.apply.mock.calls[1]?.[0]).toMatchObject({ planId: 'plan-2', keys: ['provider:or', 'secrets'] });
 });
 
-// Component tier: opening Settings must stay quiet, and cancelling an explicit
-// migration must not read another device. Earlier Host-only coverage missed entry wiring.
 it('opens only from the Settings action and can cancel without reading a source', async () => {
   const { setupMigration } = installApi();
   setupMigration.state.mockResolvedValue({ lastRun: null });
@@ -453,8 +428,6 @@ it('requires explicit selection after recovering from a source-list failure', as
   expect((screen.getByRole('button', { name: 'setupMigration.source.next' }) as HTMLButtonElement).disabled).toBe(false);
 });
 
-// Two activations in one render turn must create only one preview plan. A slow
-// preview is the minimal race; button disabled state alone updates too late.
 it('reads the selected source once when Next is activated twice before rendering', async () => {
   const { setupMigration } = installApi();
   render(<SetupMigrationDialog />);
@@ -490,9 +463,6 @@ it.each(['NOT_FOUND', 'SETUP_SOURCE_UNAVAILABLE'])(
   },
 );
 
-// Same-name source regression, component tier: the picker disambiguated identities
-// but access, key-copy and SSH confirmations lost the suffix. Use real locale
-// interpolation and the real Dialog; only IPC and the React translation hook are fake.
 it('keeps the chosen same-name source in every confirmation description', async () => {
   const locale = createInstance();
   await locale.init({ lng: 'en', fallbackLng: 'en', resources: { en: { translation: enCommon } } });
@@ -531,8 +501,6 @@ it('keeps the chosen same-name source in every confirmation description', async 
     expect(screen.queryByText(locale.t(key, { name: 'Same Mac' }))).toBeNull();
   }
 
-  // Three-argument callers keep their previous presentation contract; the
-  // display-only override must not rewrite the plan or its routing identity.
   const legacyGroups = buildReviewGroups(reviewPlan, locale.t, new Map());
   expect(legacyGroups.find((group) => group.id === 'access')?.rows[0].meta)
     .toBe(locale.t('setupMigration.review.access.remote-controlHint', { name: 'Same Mac' }));
@@ -564,7 +532,6 @@ it('uses thisComputer fallback before directory loads, supports Refresh, diffs r
     await screen.findAllByRole('radio');
     expect(screen.getByText(locale.t('setupMigration.source.receivingOn', { name: locale.t('setupMigration.source.thisComputer') }))).toBeTruthy();
 
-    // Refresh reloads both sources and device directory.
     deviceLink.listDevices.mockResolvedValueOnce({ devices: [{ deviceId: 'self', name: 'New Studio', isSelf: true }] });
     fireEvent.click(screen.getByRole('button', { name: locale.t('setupMigration.source.refresh') }));
     await screen.findByText(locale.t('setupMigration.source.receivingOn', { name: 'New Studio' }));
@@ -577,9 +544,7 @@ it('uses thisComputer fallback before directory loads, supports Refresh, diffs r
     expect(screen.getByText(locale.t('setupMigration.review.skillLocalTransfer', { name: 'Mac mini' }))).toBeTruthy();
     expect(screen.getByText('Blender MCP')).toBeTruthy();
     expect(screen.getByText(locale.t('setupMigration.review.reason.local-only'))).toBeTruthy();
-    // Local theme differs from source -> rendererPrefs resolves to 'kept', not 'ready'.
     expect(screen.getByText(locale.t('setupMigration.review.kept'))).toBeTruthy();
-    // Unavailable sections are named explicitly.
     const expectedSections = [locale.t('setupMigration.sections.rendererPrefs'), locale.t('setupMigration.sections.skills')].join(locale.t('setupMigration.listSeparator'));
     expect(screen.getByText(locale.t('setupMigration.review.partialSections', { sections: expectedSections }))).toBeTruthy();
   } finally {
@@ -635,16 +600,12 @@ it('auto-previews when opened from the guide, updates secrets/checklist live, al
   await screen.findByText('Gmail');
   expect(setupMigration.preview).toHaveBeenCalledWith('d1');
 
-  // Settings group (> 3 rows) starts collapsed and expands on demand.
   expect(screen.getByRole('button', { name: 'setupMigration.review.expandDetails' })).toBeTruthy();
 
-  // While secrets is checked, provider-key:or is omitted from the review checklist.
   expect(screen.queryByText('setupMigration.checklist.provider-key.title')).toBeNull();
-  // Unchecking secrets immediately reveals provider-key:or in the review checklist.
   fireEvent.click(screen.getByRole('checkbox', { name: 'setupMigration.review.secrets.title' }));
   expect(screen.getByText('setupMigration.checklist.provider-key.title')).toBeTruthy();
 
-  // Enter permissions step and opt out of Slack while keeping Gmail.
   fireEvent.click(screen.getByRole('button', { name: 'setupMigration.review.start' }));
   await screen.findByText('setupMigration.permissions.description');
   fireEvent.click(screen.getByRole('checkbox', { name: 'Slack' }));
@@ -657,7 +618,6 @@ it('auto-previews when opened from the guide, updates secrets/checklist live, al
   });
   expect(applyArg?.keys).not.toContain('plugin:_root:slack');
 
-  // Done page shows Retry Failed button which refreshes the plan with forceRefresh: true.
   const retryBtn = await screen.findByRole('button', { name: 'setupMigration.done.retryFailed' });
   fireEvent.click(retryBtn);
   await waitFor(() => expect(setupMigration.preview).toHaveBeenCalledWith('d1', { forceRefresh: true }));
@@ -702,7 +662,6 @@ it('shows progress bar and countdown during transfer confirmation and clears cod
   expect(screen.getByText('654321')).toBeTruthy();
   expect(screen.getByText('setupMigration.running.confirmRemaining')).toBeTruthy();
 
-  // Main emits cleared event (no confirmCode) once source confirmation completes.
   act(() => {
     progressCb?.({ planId: 'plan-1', key: 'secrets', phase: 'running', completed: 0, total: 2 });
   });
@@ -724,7 +683,6 @@ it('resumes the first-run guide after a preference-apply page reload and surface
   await waitFor(() => expect(getFirstRunGuideState()).toMatchObject({ open: true, initialStep: 'migration' }));
   expect(setupMigration.reloadResume).toHaveBeenCalledExactlyOnceWith(3);
 
-  // Restored startup with pendingMigrationOffer surfaces non-intrusive offer banner once desktop comes online.
   cleanup();
   closeFirstRunGuide();
   vi.useFakeTimers();
@@ -801,7 +759,6 @@ it('hides SetupMigrationOfferBanner reactively when a dialog, guide, or walkthro
 
 it('disables permissions CTA when unchecking all consent plugins leaves only empty plugin secrets, and preserves prefsChanged across retryFailed', async () => {
   const { setupMigration } = installApi();
-  // Case 1: Only consent plugin + plugin-only secret, no checklist -> unchecking plugin disables CTA.
   setupMigration.preview.mockResolvedValueOnce({
     ...plan,
     settings: [],
@@ -817,7 +774,6 @@ it('disables permissions CTA when unchecking all consent plugins leaves only emp
   fireEvent.click(screen.getByRole('checkbox', { name: 'Gmail' }));
   expect((screen.getByRole('button', { name: 'setupMigration.permissions.skipAll' }) as HTMLButtonElement).disabled).toBe(true);
 
-  // Case 2: Run 1 changes rendererPrefs and has a failed item; Retry preserves finishReload.
   act(() => closeSetupMigration());
   window.localStorage.removeItem('theme');
   setupMigration.preview.mockResolvedValueOnce({

@@ -44,9 +44,6 @@ function harness(originalState: 'EACCES' | 'file' | 'ENOENT' | 'ready', saved = 
   return { original, fallback, stat, mkdir, findFallback, allocate, recovery, emit, readiness, managedBase, isCindyMake, check, deps };
 }
 
-// #10553: preflight + real recovery must not recreate a missing old-owner cwd.
-// Existing coverage had no owner namespace, so ENOENT incorrectly reached mkdir.
-// Unit tier: filesystem effects are recorded by the injected IO; no real accounts.
 describe('owner namespace in workdir recovery', () => {
   it.each([
     { paths: path.posix, root: '/profile', label: 'POSIX' },

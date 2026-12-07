@@ -1,15 +1,3 @@
-/**
- * 远程 Agent 执行器(控制端)：一个任务一份，任务结束即关闭。
- *
- * Agent 所在电脑发来的每个文件 / 命令请求都在这里先过权限上限，再在本机执行：
- *  - `handle(op, body)`：原始操作(Pi 的工具后端)；
- *  - `callTool(name, args)`：Claude Code 风格的 Bash / BashOutput / KillShell / Read / Write / Edit /
- *    NotebookEdit(Claude Code 的自带文件与命令工具关掉后由它顶替)；供应商分享的受邀者任务另有
- *    WebFetch(自带的 WebFetch 对受邀者关闭，改在本机抓取)。
- * 写文件前通知「每轮改动对比」抓取改前内容；命令执行后登记一次无法预知范围的改动。
- * 权限上限拦下、又没有本机批准的操作由这里直接在本机弹确认卡(confirm)：Agent 所在电脑的自动审查
- * 可能已放行而没有问过本机用户；供应商分享的受邀者任务里，凭证类操作也走这张卡。
- */
 import path from 'node:path';
 
 import {
@@ -49,7 +37,6 @@ import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 import { fetchWebPage, WEB_FETCH_PAGE_CHARS, type GuardedFetch } from './webFetch';
 import { ExecutorPathError, type ExecutorWorkspace } from './workspace';
 
-/** Pi bash 的超时(秒)上限，与 Pi 侧 Cindy 桥的上限一致。 */
 const PI_BASH_MAX_TIMEOUT_SECONDS = 1800;
 
 export interface ExecutorCaptureHooks {
@@ -57,7 +44,6 @@ export interface ExecutorCaptureHooks {
   noteOpaqueWrite(): void;
 }
 
-/** `session` 免除当前任务后续的分享凭证确认，普通权限上限仍由 gate 判断。 */
 export type ExecutorConfirmation = boolean | 'session';
 
 export interface RemoteExecutorOptions {
@@ -65,46 +51,21 @@ export interface RemoteExecutorOptions {
   gate: ExecutorGate;
   rgPath: string;
   compactToolCatalog?: boolean;
-  /** 允许 `Read` 直接返回短视频 MCP 嵌入资源（仅对支持原生视频的远程引擎开启）。 */
   allowVideoRead?: boolean;
-  /** 仅用于测试覆盖 `Read` 的视频体积上限。 */
   videoMaxBytes?: number;
   capture?: ExecutorCaptureHooks;
-  /** 后台命令输出文件所在目录。 */
   tempDir?: string;
-  /** 工作类后台命令的默认运行上限（毫秒；缺省为 60 分钟，单测可覆写）。 */
   backgroundWorkTimeoutMs?: number;
-  /** Read 读 PDF 时取文字；缺省时 PDF 不能用 Read 读取。 */
   extractPdfText?: PdfTextExtractor;
-  /** 提供 WebFetch(在本机抓取网页)所用的出站通道；缺省时不提供这个工具。 */
   webFetch?: GuardedFetch;
-  /**
-   * 在本机弹确认卡问本机用户：权限上限拦下、又没有本机批准的操作(含供应商分享的受邀者任务里的凭证类
-   * 操作)用它补问，允许后默认只放行这一个操作；凭证卡上用户明确选择会话级允许后免除后续的分享凭证确认。
-   * 缺省时直接拒绝。
-   */
   confirm?(action: ExecutorAction, signal: AbortSignal, credential: boolean): Promise<ExecutorConfirmation>;
-  /** 与 confirm 一起提供：git 查看内容、打出 git 配置的命令先在本机核实，读不到凭证时不弹卡。 */
   gitCredentials?: GitCredentialHistory;
-  /**
-   * 「本任务总是允许」的任务级记录(credentialGrants.ts，由启动方按当前原始权限档写入)：Agent 实例被系统
-   * 回收重建后据此恢复；缺省时只在本执行器内有效。
-   */
   credentialGrant?: { remember(): void; forget(): void; watch?(revoke: () => void): () => void };
-  /**
-   * 访问本机工作树（文件读写 / 搜索 / shell 执行）前的就绪钩子：
-   * 如延迟检出的托管 worktree 仍在后台 full checkout，在此等待其完成（失败时抛错，绝不在半检出树上执行）。
-   */
   beforeWorktreeAccess?(signal?: AbortSignal): Promise<void>;
-  /** 后台命令启动时读取当前停止代次，用于隔离停止前启动的作业。 */
   backgroundNotificationEpoch?: () => number;
-  /** 工作类后台命令自然退出时触发自动续跑唤醒。 */
   onBackgroundJobExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
-  /** 模型通过 BashOutput 读到完成态或经 KillShell 结束后台命令时去重/撤回待发续跑。 */
   onBackgroundJobObserved?: (id: string) => void;
-  /** 仍在运行、退出时会唤醒会话的后台命令数变化(见 ShellSessionOptions.onBackgroundWorkChanged)。 */
   onBackgroundWorkChanged?: (workingCount: number) => void;
-  /** 本机后台命令的开始/结束生命周期变更（用于向事件流发出 agent_task_update）。 */
   onBackgroundTaskUpdate?: (update: LocalBackgroundTaskLifecycleUpdate) => void;
 }
 
@@ -145,7 +106,6 @@ function optionalString(body: Record<string, unknown>, key: string): string | un
   return value;
 }
 
-/** Claude Code 风格工具名(与自带工具同名，模型和界面看到的都是这些名字)。WebFetch 只在启用时提供。 */
 export const EXECUTOR_CC_TOOL_NAMES = ['Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit', 'WebFetch'] as const;
 export type ExecutorCcToolName = (typeof EXECUTOR_CC_TOOL_NAMES)[number];
 const WORKTREE_ACCESS_CC_TOOLS = new Set<ExecutorCcToolName>(['Bash', 'Read', 'Write', 'Edit', 'NotebookEdit']);
@@ -164,7 +124,6 @@ export class RemoteExecutor {
   private readonly unwatchCredentialGrant?: () => void;
 
   constructor(private readonly opts: RemoteExecutorOptions) {
-    // 任务级授权在别处被删除(如 Agent 重建期间用户改了权限档)：收回本执行器已恢复的授权。
     this.unwatchCredentialGrant = opts.credentialGrant?.watch?.(() => this.revokeCredentialGrant());
     this.workspace = opts.workspace;
     this.gate = opts.gate;
@@ -187,22 +146,17 @@ export class RemoteExecutor {
     };
   }
 
-  /** 本机任务的权限档变化时更新上限档位。 */
   setGateMode(mode: ExecutorGateMode): void {
     this.gate.setMode(mode);
     this.cancelPendingConfirmations();
     this.opts.credentialGrant?.forget();
   }
 
-  /** 撤销分享凭证的任务授权：与权限档变化一样清掉授权，并作废等待中的确认。 */
   private revokeCredentialGrant(): void {
     this.gate.setMode(this.gate.getMode());
     this.cancelPendingConfirmations();
   }
 
-  /**
-   * 停止、权限变化或撤权时取消已显示和排队中的确认。停止本身不撤销先前有效的任务授权。
-   */
   cancelPendingConfirmations(): void {
     this.permissionGeneration += 1;
     const previous = this.confirmationAbort;
@@ -210,7 +164,6 @@ export class RemoteExecutor {
     previous.abort();
   }
 
-  /** 本机用户在确认卡上允许了一个操作。 */
   recordApproval(action: ExecutorAction): void {
     this.gate.recordApproval(action);
   }
@@ -219,42 +172,31 @@ export class RemoteExecutor {
     return this.shell.getCwd();
   }
 
-  /** 停止代次变化后重新统计仍会唤醒会话的后台命令(见 ShellSession.syncBackgroundWork)。 */
   syncBackgroundWork(): void {
     this.shell.syncBackgroundWork();
   }
 
-  /** 当前仍在运行的本机后台命令快照（供控制端 listBackgroundTasks 合并）。 */
   listActiveBackgroundTasks(): BackgroundTaskSnapshot[] {
     return this.shell.listActiveBackgroundTasks();
   }
 
-  /** 结束一个由本执行器管理的后台命令；不属于本执行器时返回 false。 */
   stopBackgroundTask(taskId: string): boolean {
     return this.shell.stopBackgroundTask(taskId);
   }
 
-  /** 本执行器后台命令(运行中或已结束、尚未清理)的输出文件；不属于本执行器时返回 undefined。 */
   findBackgroundTaskOutputFile(taskId: string): string | undefined {
     return this.shell.findBackgroundTaskOutputFile(taskId);
   }
 
-  /** 远端重连后需同步给模型的本机后台命令摘要。 */
   listLocalBackgroundJobsForReconnectNotice(): LocalBackgroundJobReconnectSummary[] {
     return this.shell.listLocalBackgroundJobsForReconnectNotice();
   }
 
-  /** 权限上限检查(Codex exec-server 中继用；本执行器自己的操作在内部检查)。 */
   check(action: ExecutorAction): ExecutorGateDecision {
     if (this.closed) return { ok: false, reason: 'The task has ended on the computer where it runs.' };
     return this.gate.authorize(action);
   }
 
-  /**
-   * 权限上限拦下的操作在本机补问一次；本机用户允许后登记批准，调用方再检查一次即可放行。凭证类操作用
-   * 分享凭证卡；Git 命令核实后可免凭证确认，普通上限仍要批准时先用普通卡。上限本就放行、没有确认
-   * 通道、任务已结束或用户没有允许时返回 false。
-   */
   async confirm(action: ExecutorAction, signal?: AbortSignal, onPrompt?: () => void): Promise<boolean> {
     const confirm = this.opts.confirm;
     if (this.closed || signal?.aborted || !confirm) return false;
@@ -269,21 +211,15 @@ export class RemoteExecutor {
     const gitCheck = credential ? this.gitReadsCheck(action, confirmationSignal) : null;
     const gitVerified = gitCheck ? await gitCheck : false;
     if (!isCurrent()) return false;
-    // 无需弹卡时可以立即交接；需要等用户时只保留初次核实的结果，不登记可消费的豁免。
     if (gitVerified && this.gate.wouldAllow(action, true)) {
       this.gate.recordCredentialExemption(action);
       return true;
     }
-    // 同一任务可能并行调用工具，界面一次只显示一张确认卡。只排队确认，不排队执行；前一张卡建立任务
-    // 授权或改变权限后，后续请求重新检查，避免已经弹出的多张卡仍逐一等待用户回答。
-    // 排队位置要等前一个位置放行、且自己的卡处理完才放行。
     const previous = this.confirmationTail;
     let settle!: () => void;
     const settled = new Promise<void>((resolve) => { settle = resolve; });
     const slot = previous ? previous.then(() => settled) : settled;
     this.confirmationTail = slot;
-    // 自己的请求取消后立即让出：还在排队就不再等(后面的请求仍等前一张卡)；
-    // 卡已弹出就不再挡住后面的请求，这张卡之后的回答会被丢弃。
     let onAbort!: () => void;
     const aborted = new Promise<false>((resolve) => {
       onAbort = () => { settle(); resolve(false); };
@@ -297,13 +233,11 @@ export class RemoteExecutor {
     try {
       if (previous) await Promise.race([previous, aborted]);
       if (!isCurrent()) return false;
-      // 排队期间前一张卡已建立任务授权：不再弹卡，调用方重新检查即可放行。
       if (this.gate.wouldAllow(action)) return true;
       let credentialConfirmation = !gitVerified && this.gate.needsCredentialConsent(action);
       let allowed = await ask(credentialConfirmation);
       if (!isApproved(allowed)) return false;
 
-      // 普通确认只批准命令本身。等待期间 Git 内容或分享信任设置可能改变，执行前重新核实。
       if (!credentialConfirmation && this.gate.needsCredentialConsent(action)) {
         const freshCheck = this.gitReadsCheck(action, confirmationSignal);
         const stillSafe = freshCheck ? await freshCheck : false;
@@ -332,7 +266,6 @@ export class RemoteExecutor {
     }
   }
 
-  /** 要在本机核实的 git 命令返回核实结果(true = 读不到凭证)；不需要核实的返回 null。 */
   private gitReadsCheck(action: ExecutorAction, signal?: AbortSignal): Promise<boolean> | null {
     const history = this.opts.gitCredentials;
     if (!history || action.kind !== 'exec') return null;
@@ -342,7 +275,6 @@ export class RemoteExecutor {
       .catch(() => false) : null;
   }
 
-  /** 检查上限；凭证类操作没有批准时先在本机问一次。 */
   private async decide(action: ExecutorAction, signal?: AbortSignal): Promise<ExecutorGateDecision> {
     const decision = this.gate.authorize(action);
     if (decision.ok || !(await this.confirm(action, signal))) return decision;
@@ -357,7 +289,6 @@ export class RemoteExecutor {
     await this.shell.close();
   }
 
-  /** 给 Claude Code 的工具定义(cindy_exec 的 tools/list)。 */
   toolDefinitions(): ReturnType<typeof executorCcToolDefinitions> {
     const tools = executorCcToolDefinitions(process.platform, {
       webFetch: this.opts.webFetch !== undefined,
@@ -392,8 +323,6 @@ export class RemoteExecutor {
     const decision = await this.decide(action, signal);
     if (!decision.ok) throw new ExecutorRequestError('EACCES', decision.reason ?? 'Not allowed.');
   }
-
-  // ─── 原始操作 ──────────────────────────────────────────────────
 
   async handle(op: string, rawBody: unknown, signal?: AbortSignal): Promise<unknown> {
     this.ensureOpen();
@@ -454,8 +383,6 @@ export class RemoteExecutor {
           if (typeof params.pattern !== 'string' || !params.pattern) throw new ExecutorRequestError('INVALID', 'pattern is required');
           const root = this.resolvePath(typeof params.path === 'string' && params.path ? params.path : '.');
           await this.authorize({ kind: 'read', path: root, scope: 'tree' }, signal);
-          // 供应商分享的受邀者任务：凭证类文件的内容不进搜索结果(要看须单独读取并经本机确认)。
-          // 本机用户刚批准过搜索的就是凭证目录或文件时不再过滤。
           const skipFile = this.opts.confirm && !this.gate.needsCredentialConsent({ kind: 'read', path: root })
             ? (file: string) => this.gate.needsCredentialConsent({ kind: 'read', path: file })
             : undefined;
@@ -491,8 +418,6 @@ export class RemoteExecutor {
       throw new ExecutorRequestError(errorCode(error), this.workspace.mapTextForAgent((error as Error)?.message ?? String(error)));
     }
   }
-
-  // ─── Claude Code 风格工具 ──────────────────────────────────────
 
   async callTool(name: string, rawArgs: unknown, signal?: AbortSignal): Promise<ToolResult> {
     this.workspace.virtualizeDirs([this.shell.getTempDir()]);
@@ -613,7 +538,6 @@ export class RemoteExecutor {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return textResult('Only http and https URLs can be fetched.', true);
     if (url.username || url.password) return textResult('URLs with a user name or password cannot be fetched.', true);
     const startIndex = Math.max(0, Math.floor(optionalNumber(args, 'start_index') ?? 0));
-    // 按 Agent 给的原样地址核对：本机用户在确认卡上批准的就是这个地址。
     const decision = await this.decide({ kind: 'fetch', url: raw }, signal);
     if (!decision.ok) throw new ExecutorDenied(decision.reason ?? 'Not allowed.');
     return fetchWebPage(fetchImpl, { url, startIndex, allowPrivateNetwork: decision.elevated === true, signal });
@@ -626,7 +550,6 @@ export class RemoteExecutor {
     const cwd = await this.shell.resolveCwd();
     await this.authorizeTool({ kind: 'exec', command, cwd }, signal);
     const timeout = optionalNumber(args, 'timeout');
-    // Agent 给命令写的一句话说明:后台任务列表用它当标题,命令原文另行保留。
     const label = typeof args.description === 'string' && args.description.trim()
       ? args.description.trim()
       : undefined;
@@ -658,7 +581,6 @@ const ANTIGRAVITY_HELP = {
   NotebookEdit: 'Read notebook for cell IDs. Insert needs cell_type.',
 } satisfies Record<Exclude<ExecutorCcToolName, 'WebFetch'>, string>;
 
-/** 给 Claude Code 的工具定义(参数名与自带工具一致；说明是 Cindy 自己写的)。 */
 export function executorCcToolDefinitions(
   platform: NodeJS.Platform = process.platform,
   options: { webFetch?: boolean; backgroundExitNotification?: boolean } = {},

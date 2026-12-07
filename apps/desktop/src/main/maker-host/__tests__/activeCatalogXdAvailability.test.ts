@@ -1,15 +1,3 @@
-/**
- * active-catalog XD 网关权威模型清单重建单测(2026-07-19 统一重构后语义)。
- * 不变量:
- *   - 空列表 = 不展示任何 XD 模型;清除后不回退任何静态数据;
- *   - 成员、通道能力只信服务端下发；默认深度优先 Cindy Registry:
- *       efforts 缺失 / 显式 [] → 不可调，defaultEffort 不猜 high;
- *       supportsFastMode / defaultEnabled 缺失保持缺失;
- *   - perAgent 覆盖块按 tab 应用(gpt 系 cc/codex 的 Fast / 窗口分叉);
- *   - tab 归属:服务端 agents > 仅 claude-code;
- *   - 其它供应商永不受影响。
- * 另含 anthropic 权威清单 setter 的同款语义单测。
- */
 import { afterEach, describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG, type CatalogModel } from '@cindy/model-providers';
 
@@ -488,15 +476,12 @@ describe('XD 网关权威模型清单重建', () => {
       },
     ]);
 
-    // Cindy Server beats both local Kimi Completions metadata and Gateway Responses.
     expect(resolveXdPiGatewayApi('moonshot/kimi-k3')).toBe('anthropic-messages');
     expect(resolveXdPiGatewayWireProtocol('moonshot/kimi-k3')).toBe('anthropic-messages');
-    // With no server declaration, the version-matched local table beats Gateway hints.
     expect(resolveXdPiGatewayApi('claude-opus-5')).toBe('anthropic-messages');
     expect(resolveXdPiGatewayApi('gpt-5.6-sol')).toBe('openai-responses');
     expect(resolveXdPiGatewayApi('google/gemini-3.7-flash')).toBe('openai-responses');
     expect(resolveXdPiGatewayWireProtocol('google/gemini-3.7-flash')).toBe('openai-responses');
-    // Gateway is consulted only when both higher-priority sources are absent.
     expect(resolveXdPiGatewayApi('future-unmapped-model')).toBe('openai-responses');
     expect(resolveXdPiGatewayApi('future-unsupported-api')).toBeNull();
     expect(resolveXdPiGatewayApi('gemini-3.6-flash')).toBeUndefined();
@@ -689,7 +674,6 @@ describe('XD 网关权威模型清单重建', () => {
     const codex = xdModels('codex')[0];
     expect(cc).toMatchObject({ contextWindow: 272_000, supportsFastMode: false });
     expect(codex).toMatchObject({ contextWindow: 272_000, supportsFastMode: true });
-    // 覆盖块没动的字段沿用基线。
     expect(cc.efforts).toEqual(['low', 'medium', 'high', 'xhigh']);
   });
 
@@ -832,14 +816,11 @@ describe('XD 网关权威模型清单重建', () => {
         efforts,
         defaultEffort: 'medium',
       });
-      // Cindy AI 自己提供 Messages / Responses 接口，不是本地兼容转换；目录未标 defaultEnabled:false 即默认显示。
       expect(model?.defaultEnabled).not.toBe(false);
     }
     expect(resolveXdPiGatewayApi('meta/muse-wonder-1.0')).toBe('openai-responses');
   });
 
-  // Regression: the execution route must not relabel Google's native model identity.
-  // Global Pi follows the declared Gateway Responses route while preserving native metadata.
   it.each(['google/gemini-4-argon', 'gemini-4-argon'])(
     'Gemini 4 Argon %s keeps Google identity while Pi uses the declared Responses route',
     (id) => {
@@ -860,7 +841,6 @@ describe('XD 网关权威模型清单重建', () => {
           efforts: ['low', 'medium', 'high'],
           defaultEffort: 'medium',
         });
-        // The model identity and visibility remain independent of the execution API.
         expect(model?.defaultEnabled).not.toBe(false);
       }
       expect(resolveXdPiGatewayApi(id)).toBe('openai-responses');
@@ -898,8 +878,6 @@ describe('XD 网关权威模型清单重建', () => {
 
   it('保留 cindy/realtime 与 cindy/realtime-pro 在原始网关快照中计价，但不投影到 xd.audioModels', () => {
     setActiveCatalog(BUNDLED_CATALOG);
-    // Unit: qualified voice aliases stay in the snapshot, but a colon alone
-    // must not hide an ordinary realtime model from Model Providers.
     const qualifiedIds = ['cindy/realtime:example', 'cindy/realtime-pro:example', 'gpt-realtime-mini:example'];
     setXdGatewayModels(
       [
@@ -964,7 +942,6 @@ describe('Anthropic 权威模型清单注入', () => {
     status: 'active',
   };
 
-  /** registry-free 基线:本组验 discovery 注入机制;registry 实体化层见 modelPlane.test.ts。 */
   function bundledWithoutRegistry() {
     const catalog = JSON.parse(JSON.stringify(BUNDLED_CATALOG)) as typeof BUNDLED_CATALOG;
     delete (catalog as { modelRegistry?: unknown }).modelRegistry;
@@ -981,7 +958,6 @@ describe('Anthropic 权威模型清单注入', () => {
     setAnthropicDiscoveredModels([opus]);
     expect(anthropicModels().map((m) => m.id)).toEqual(['claude-opus-4-8']);
     expect(anthropicModels()[0]).toMatchObject({ name: 'Opus 4.8', supportsFastMode: true });
-    // Claude 订阅只供 Claude Code,不再投影 Codex bridge。
     expect(anthropicModels('codex')).toEqual([]);
     setAnthropicDiscoveredModels([]);
     expect(anthropicModels()).toEqual([]);
@@ -1022,7 +998,6 @@ describe('gateway cross-harness defaults', () => {
         .filter((model) => model.defaultEnabled !== false)
         .map((model) => model.id);
     expect(enabled().sort()).toEqual(candidates.map(([id]) => id).sort());
-    // Cindy AI serves Messages and Responses itself, so these engines follow the Gateway default too.
     for (const agent of ['claude-code', 'codex'] as const) {
       expect(enabled(agent).sort()).toEqual(candidates.map(([id]) => id).sort());
     }
@@ -1090,7 +1065,6 @@ describe('gateway cross-harness defaults', () => {
           contextWindow: 123_456,
         });
         expect(resolveXdPiGatewayApi(id)).toBe(api === 'google-generative-ai' ? 'openai-responses' : api);
-        // Native APIs stay local knowledge; the Gateway's own engine APIs are not local conversion.
         expect(xdModels('claude-code').find((m) => m.id === id)).toMatchObject({
           nativeApi: api,
           defaultEnabled: true,
@@ -1143,11 +1117,9 @@ describe('gateway cross-harness defaults', () => {
     });
     expect(xdModels('claude-code')[0].defaultEnabled).toBe(true);
     expect(xdModels('pi')[0].piApi).toBe('openai-responses');
-    // Explicitly unverified native metadata does not disable a declared execution route.
     next.modelRegistry!.models.at(-1)!.nativeApi = null;
     setActiveCatalog(next, { authorityCatalog: next });
     expect(xdModels('pi')[0]).toMatchObject({ nativeApi: null, piApi: 'openai-responses' });
-    // Omitting metadata in a later V3 catalog must not erase Cindy's local protocol knowledge.
     next.modelRegistry!.nativeApiRules = [];
     next.modelRegistry!.models = [];
     setActiveCatalog(next, { authorityCatalog: next });

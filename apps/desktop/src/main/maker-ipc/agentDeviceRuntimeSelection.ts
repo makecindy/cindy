@@ -36,11 +36,6 @@ type AgentDeviceRuntimeSelectionPorts = Pick<SessionRuntimeSelectionPorts,
   startSelectedDeviceRuntime?: (sessionId: string, profile: SessionRuntimeProfile, assertCurrent: () => void, wireModelId?: string) => Promise<void>;
 };
 
-/**
- * Agent 在另一台电脑上运行的任务：模型目录、来源、思考档与上下文窗口都属于那台电脑，本机目录
- * 不参与校验，由那台的 Agent 在切换时裁决(不认识的模型直接报错，任务保持原模型)。点选仍先
- * 记成意图、在发送时于同一把会话锁里落地，与本机任务一致。
- */
 export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntimeSelectionPorts):
   SessionRuntimeSelectionPorts['applyAgentDeviceRuntimeSelection'] {
   return async (input) => {
@@ -79,16 +74,12 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend) {
       assertRuntimeOwnerCurrent();
       assertSharedTaskCurrent.admit();
-      // 那台的目录里没有这个模型(例如控制端列的是任务所在电脑的目录)：现在就拒绝，
-      // 不登记一个发送时必然失败、之后每次发送都重试的意图。
       if (runtimeStatus.agentDeviceId) {
         await assertAgentDeviceRouteUsable(runtimeStatus.agentDeviceId, agentKind, model, targetProviderId);
         if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
       }
-      // Axis-only revisions keep the receipt for this exact route, as local selections do.
-      // A new model, provider, harness or explicit execution target needs its own confirmation.
       const previousIntent = agentSwitchPending.get(sessionId);
       const acknowledgedWindow = targetContextWindow ?? (
         previousIntent?.sameAgentSelection && previousIntent.model === model &&
@@ -135,23 +126,14 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       return response;
     }
     if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
-    // An Agent tool (set_session_runtime) changing a task that is working: queue the change for the
-    // turn boundary, as a task whose Agent runs on this computer does. 2026-11-28: this path
-    // ignored deferWhileRunning and answered "superseded", which the tool reported as a generation
-    // conflict although nothing had changed; four running tasks refused an effort-only change.
     if (internalOptions.source !== 'user' && internalOptions.deferWhileRunning &&
         internalOptions.applyingPendingGeneration === undefined &&
         (isSessionInTurn(sessionId) ||
           (internalOptions.routeExplicit === false && getPendingSessionRuntimeMutation(sessionId) !== null))) {
       const axisOnly = internalOptions.routeExplicit === false;
-      // An effort or Fast change lands on the route already waiting for the boundary, if there is one.
       const waiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
       const routeModel = waiting?.profile.model ?? model;
       const routeProviderId = waiting ? waiting.profile.providerId : targetProviderId;
-      // That computer's catalog rules on the model and its effort / Fast values now, so the caller
-      // hears a refusal here instead of the task showing a cancelled change after its turn. A new
-      // route must be offered there. An effort / Fast change stays on the route the task already
-      // runs: when the catalog cannot be read, that computer's Agent rules as the change applies.
       const catalogViews = await readUsableAgentDeviceCatalog(runtimeStatus.agentDeviceId!, agentKind, routeModel, routeProviderId)
         .then((catalog) => catalog.views, (error: unknown) => {
           if (!axisOnly) throw error;
@@ -178,16 +160,8 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
       if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
       assertRuntimeOwnerCurrent();
-      // The values above were ruled on for the route waiting when this call began. If that route
-      // was replaced, applied or cancelled during either await, they describe a route that will not
-      // land: the caller reads the task again.
       const stillWaiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
       if (waiting !== stillWaiting) return { deferred: false, superseded: true };
-      // The turn may have ended during either await above. With nothing waiting, the idle path
-      // below applies the change now; registering it would miss the turn-end settlement. With a
-      // route still waiting, the change joins it and lands with it: applying it here instead would
-      // put a value ruled on for that route onto the current one and discard the route the caller
-      // was already told would take effect (PR #13828 review, 2026-11-29).
       if (isSessionInTurn(sessionId) || stillWaiting) {
         assertSharedTaskCurrent.admit();
         const generation = axisOnly
@@ -234,8 +208,6 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     let wireModelId: string | undefined;
     const recheckExecutor = (verifyExecutionRouteOnApply || orcaSelectionOnSend || (ownerWindowRebuild && agentKind !== 'codex')) && runtimeStatus.agentDeviceId;
     if (recheckExecutor) {
-      // Selection-time metadata may be absent or stale after a queued turn. Read
-      // the execution computer again; an acknowledgement is not window metadata.
       const catalog = await readUsableAgentDeviceCatalog(
         recheckExecutor, agentKind, model, targetProviderId,
       );
@@ -265,13 +237,9 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       }
     }
     if (live && isSessionInTurn(sessionId)) {
-      // 自动跟随(渠道默认 / 回退)在回合中不改；用户的选择由发送边界在回合外落地。
       if (internalOptions.source !== 'user') return { deferred: false, superseded: true };
       throwIpcError('PRECONDITION_FAILED', 'the agent is still working; change the model after this turn');
     }
-    // 换到上下文更小的模型：与本机任务同一套保护——占用超过目标窗口的安全线时先把对话交接
-    // 成摘要、关掉当前会话，下一次发送按新模型重新开始。Orca 发送前重读目标窗口，
-    // 只有本机确认的具体窗口仍匹配时才允许重建，冷恢复也经过同一保护。
     let rebuiltForWindow = false;
     if (verifyWindowOnSend && targetContextWindow && !contextOverflowRolloverHolder) {
       throwIpcError('PRECONDITION_FAILED', 'model window switch protection is unavailable; runtime selection was not changed');
@@ -310,7 +278,6 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         assertRuntimeOwnerCurrent();
       }
       rebuiltForWindow = prepared === 'rebuilt';
-      // Cold Pi verification can attach a runtime; use that handle for setModel.
       if (verifyWindowOnSend && !rebuiltForWindow) live = maker.getSession(sessionId);
     }
     const checkFire = internalOptions.assertScheduledModelCurrent;
@@ -352,16 +319,12 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         }
       }
     } else if (live && !rebuiltForWindow) {
-      // 那台的 Agent 认为需要换进程(跨来源等)时关掉本次连接，下一次发送按新路由重新启动
-      // 并接上原来的对话；否则直接在那台的会话里切换。
       const axisOnly = internalOptions.routeExplicit === false &&
         runtimeStatus.model === model && currentProviderId === targetProviderId;
       const rebuild = axisOnly ? false
         : await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
       if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
       assertRuntimeOwnerCurrent();
-      // Remote preflight may outlive guest membership. Admit only once the first
-      // mutation starts; a window rebuild admits earlier via assertCanCommit.
       assertSharedTaskCurrent.admit();
       if (rebuild) {
         await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
@@ -373,8 +336,6 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
           ...(agentKind === 'pi' && atomicSelection?.thinking !== undefined ? { thinkingEnabled: atomicSelection.thinking } : {}),
         });
         if (atomicSelection) {
-          // Codex setModel changes only the route. Axis-only updates need setEffort for every
-          // harness; on a route change the other harnesses already apply effort in setModel.
           if (targetEffort && (axisOnly || agentKind === 'codex')) await live.setEffort?.(targetEffort);
           await live.setFastMode?.(targetFastMode);
         }
@@ -425,8 +386,6 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     if (internalOptions.source === 'user') {
       generation = recordUserSessionRuntimeMutation(sessionId);
     } else if (internalOptions.applyingPendingGeneration !== undefined) {
-      // The queued change keeps the generation its caller was given; a second number here would
-      // turn that caller's next change into a conflict.
       settlePendingSessionRuntimeMutation(sessionId, internalOptions.applyingPendingGeneration);
       generation = getSessionRuntimeControlSnapshot(sessionId).generation;
     } else {

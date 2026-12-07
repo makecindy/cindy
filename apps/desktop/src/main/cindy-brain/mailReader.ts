@@ -20,10 +20,7 @@ export function createMailReader(deps: {
     check();
     const candidates = deps.plugins().filter(p => p.enabled && mailReaderMatches(p.reader, url));
     if (!candidates.length) return { supported: false };
-    // Readiness is host setup metadata, never a probe against every mailbox.
-    // Explicit choices stay pinned even when another instance becomes ready.
     const ready = candidates.filter(p => p.ready !== false);
-    // A registered but unconfigured reader must not take over ordinary links.
     if (!read) return { supported: ready.length > 0 };
     if (!ready.length && providerId === undefined) return { supported: true, error: 'MAIL_PROVIDER_NOT_READY' };
     const provider = providerId !== undefined ? candidates.find(p => providerKey(p) === providerId)
@@ -46,16 +43,14 @@ export function createMailReader(deps: {
   };
 }
 
-/** Existing device-link resource transport, scoped exactly like plugin cards. */
 export function mailReaderRemoteProvider(read: ReturnType<typeof createMailReader>): RemoteResourceProvider {
   const collectionId = 'mail-messages';
   return {
     collection: { id: collectionId, resourceKind: 'message', title: 'Mail' },
     async list() { return { collectionId, revision: '1', items: [] }; },
     async get(_context, request) {
-      let args: unknown; try { args = JSON.parse(request.ref.id); } catch { /* validated below */ }
+      let args: unknown; try { args = JSON.parse(request.ref.id); } catch { }
       if (!Array.isArray(args) || args.length !== 3) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid mail link');
-      // query is optional and ignored by older hosts; the existing read-only ID stays compatible.
       let opened = request.query === 'open', providerId: unknown;
       if (request.query?.startsWith('{')) {
         let selection: unknown;

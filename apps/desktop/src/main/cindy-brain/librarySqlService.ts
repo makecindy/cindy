@@ -1,17 +1,3 @@
-/**
- * librarySqlService.ts — 主进程侧的插件 Library SQLite RPC 服务。
- * ---------------------------------------------------------------------------
- * 每个声明 library 能力的插件一个 LibrarySqlService 实例(分派层装配):
- *   - 语句门在**发送前**执行(main 侧第一道,worker 内 core 复读第二道);
- *   - worker 经 worker_threads 拉起(脚本 = 构建产出的 libraryDbWorker.js,
- *     与 main 输出同目录;better-sqlite3 模块路径由调用方注入,解析方式与
- *     localDb 的 resolveBetterSqliteModuleEntry 一致);
- *   - 慢查询/恶意 CPU 只阻塞该 worker;dispose/terminate 不损坏库(WAL);
- *   - 单飞串行:worker 单线程天然按序处理,这里只维护请求 id → Promise 映射。
- *
- * 单测不拉真 worker:注入 createCore 直接进程内执行(与 worker 共用 core)。
- */
-
 import { Worker } from 'node:worker_threads';
 import * as path from 'node:path';
 
@@ -23,15 +9,10 @@ import {
 } from './libraryDbCore.js';
 
 export interface LibrarySqlServiceDeps {
-  /** worker 脚本路径(生产 = __dirname/libraryDbWorker.js;测试可注入)。 */
   workerScriptPath(): string;
-  /** better-sqlite3 模块绝对路径(生产 = resolveBetterSqliteModuleEntry)。 */
   betterSqliteModulePath(): string;
-  /** Separate Electron native binding selected by Main (Node/package default when absent). */
   betterSqliteNativeBinding?(): string | undefined;
-  /** 进程内执行体(单测注入;缺省时拉真 worker)。 */
   createCore?: (DatabaseCtor: SqliteDatabaseConstructor) => ReturnType<typeof createLibraryDbCore>;
-  /** 进程内构造器(仅当 createCore 提供时使用;测试直连 require 结果)。 */
   inProcessCtor?: SqliteDatabaseConstructor;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
@@ -44,16 +25,11 @@ interface WorkerReply {
   result: LibraryDbResult<Record<string, unknown>>;
 }
 
-/**
- * LibrarySqlService — 单插件的受控 SQLite 会话。
- * 调用方(槽层)负责生命周期:owner 切换/停用时 dispose;本类不自行回收。
- */
 export class LibrarySqlService {
   private worker: Worker | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: LibraryDbResult<Record<string, unknown>>) => void }>();
   private disposed = false;
-  /** 进程内模式(单测):直接驱动 core,不拉线程。 */
   private readonly core: ReturnType<typeof createLibraryDbCore> | null;
 
   constructor(private readonly deps: LibrarySqlServiceDeps) {
@@ -84,8 +60,6 @@ export class LibrarySqlService {
         if (!this.disposed) {
           this.deps.log?.warn('library db worker exited unexpectedly; will respawn on next call', { code });
         }
-        // 清引用:下次 call 经 ensureWorker 重拉 worker——否则 postMessage
-        // 打在已退出线程上,pending 永远挂起(review:worker 退出不恢复)。
         if (this.worker === worker) this.worker = null;
         this.failAllPending();
       });
@@ -100,7 +74,6 @@ export class LibrarySqlService {
     this.pending.clear();
   }
 
-  /** 发送前语句门(main 侧第一道):拒给插件回结构化 DB_STATEMENT_REJECTED。 */
   private preGate(sql: unknown): { ok: true; sql: string } | { ok: false; code: 'DB_STATEMENT_REJECTED'; message: string } {
     const gate = gateSqlStatement(sql);
     if (!gate.ok) return { ok: false, code: 'DB_STATEMENT_REJECTED', message: gate.reason };
@@ -120,7 +93,6 @@ export class LibrarySqlService {
     });
   }
 
-  /** 进程内分发(与 worker 的 switch 同构;由单测覆盖)。 */
   private async callCore(payload: Record<string, unknown>): Promise<LibraryDbResult<Record<string, unknown>>> {
     const core = this.core!;
     switch (payload.op as string) {
@@ -200,7 +172,6 @@ export class LibrarySqlService {
     await this.call({ op: 'close', dbPath });
   }
 
-  /** 生命周期收口:优雅关闭 worker(有 pending 时直接 terminate,不等慢查询)。 */
   async dispose(): Promise<void> {
     this.disposed = true;
     if (this.core) {
@@ -220,7 +191,6 @@ export class LibrarySqlService {
   }
 }
 
-/** 生产 worker 脚本路径(构建产物与 main 输出同目录;见 forge vite 配置)。 */
 export function defaultLibraryDbWorkerPath(): string {
   return path.join(__dirname, 'libraryDbWorker.js');
 }

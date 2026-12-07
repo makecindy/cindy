@@ -1,7 +1,7 @@
 import type { NavigateFunction } from 'react-router-dom';
 import { deviceSettingsPath } from '@/features/cloud-settings/cloudInstancesLink';
+import { scheduleDevicePath, scheduleFocusPath } from '@/features/scheduler/lib/scheduleSessionBinding';
 
-/** Opens another computer's settings over Device Link; the back button returns to the current page. */
 export function openRemoteDeviceSettings(
   navigate: NavigateFunction,
   deviceId: string,
@@ -12,6 +12,13 @@ export function openRemoteDeviceSettings(
   navigate(deviceSettingsPath(deviceId, tab), { state });
 }
 
-export function openRemoteScheduleSettings(navigate: NavigateFunction, deviceId: string): void {
-  openRemoteDeviceSettings(navigate, deviceId, 'schedules');
+export function openRemoteScheduleSettings(
+  navigate: NavigateFunction,
+  deviceId: string,
+  scheduleId?: string | null,
+): void {
+  const path = scheduleId
+    ? scheduleFocusPath(scheduleId, deviceId)
+    : scheduleDevicePath(deviceId);
+  navigate(path);
 }

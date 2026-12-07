@@ -1,27 +1,14 @@
-/**
- * chatThumbnail.ts — Shared static-image WebP thumbnail rendering and bounded
- * in-memory preview cache for both `mediaFetch.ts` (`device-link:media:fetch`)
- * and `filePeer.ts` (`device-link:file-peer` `open.preview`).
- *
- * Pure Node.js (zero Electron imports) so shared Host/Desktop paths remain
- * safe under `electron-import-guard`.
- */
 import path from 'node:path';
 import { createLogger } from '../logger.js';
 import { getSharp, type SharpModule } from '../utils/lazySharp.js';
 
 const log = createLogger('device-link:chatThumbnail');
 
-/** 缩略图最长边:手机聊天气泡最宽 ~360pt@3x≈1080px,1024 足够清晰;点开查看器仍取原图。 */
 export const THUMB_MAX_EDGE = 1024;
-/** 缩略图 webp 质量。 */
 export const THUMB_WEBP_QUALITY = 80;
-/** 输入文件大小上限:超过不缩直接走原图路径,解码成本失控(对齐 file-browser thumbnail)。 */
 export const THUMB_INPUT_MAX_BYTES = 48 * 1024 * 1024;
-/** 渲染软超时:超时放弃缩图走原图路径,别让病态大图把 invoke 挂住(对齐 file-browser thumbnail)。 */
 export const THUMB_RENDER_TIMEOUT_MS = 5000;
 
-/** 可缩图的静态光栅图片 mime(gif 动图缩成静帧是语义损失,svg 本身极小,都不缩)。 */
 const THUMBNAILABLE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const THUMBNAILABLE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 
@@ -31,13 +18,11 @@ export interface ChatThumbnailRenderOptions {
   mimeType?: string;
 }
 
-/** 缩略图渲染实现(可注入,单测可替换);null = 放弃走原图路径。 */
 export type ChatThumbnailRenderer<Input extends string | Buffer = string> = (
   input: Input,
   options?: ChatThumbnailRenderOptions,
 ) => Promise<Buffer | null>;
 
-/** mime(缺省时按扩展名)判断是否值得缩图。 */
 export function canThumbnailImage(absPath: string, mimeType: string | undefined): boolean {
   if (mimeType) return THUMBNAILABLE_MIMES.has(mimeType);
   return THUMBNAILABLE_EXTS.has(path.extname(absPath).toLowerCase());
@@ -58,7 +43,6 @@ function tryLoadSharp(): SharpModule | null {
   }
 }
 
-/** 渲染软超时:超时抛错由调用方回退原图路径;后台 sharp 任务跑完即弃,无副作用。 */
 export async function withThumbnailRenderTimeout<T>(
   work: Promise<T>,
   ms = THUMB_RENDER_TIMEOUT_MS,
@@ -77,7 +61,6 @@ export async function withThumbnailRenderTimeout<T>(
   }
 }
 
-/** 默认缩略图渲染:sharp 读盘 → 避开动图 WebP → EXIF 转正 → fit-inside 降采样 → webp。 */
 export async function renderChatThumbnailSharp(
   input: string | Buffer,
   options: ChatThumbnailRenderOptions = {},
@@ -132,11 +115,6 @@ interface PreviewCacheEntry {
   createdAt: number;
 }
 
-/**
- * Bounded LRU + TTL cache for rendered WebP preview buffers.
- * Entries are keyed by source identity + preview dimensions/format and automatically
- * swept when TTL elapses or memory/entry caps are reached.
- */
 export function createImagePreviewCache(
   options: ImagePreviewCacheOptions = {},
 ): ImagePreviewCache {
@@ -192,7 +170,6 @@ export function createImagePreviewCache(
         scheduleExpiry();
         return undefined;
       }
-      // LRU touch: move to tail of Map iteration order without resetting TTL.
       entries.delete(key);
       entries.set(key, entry);
       scheduleExpiry();

@@ -1,18 +1,3 @@
-/**
- * custom-mcp-store —— 用户自定义 MCP 服务器配置的 localDb CRUD（不含 bearer token）。
- *
- * 存储：localDb `custom_mcp_servers` 表。DB 文件按 userId 切片
- * （`<userData>/xdt-maker-<userId>.db`，换账号 closeDb 重开），故本表天然账号隔离、无 owner 列
- * （与 `custom_providers` / `sessions` 一致）。bearer token 不在此——单独走 safeStorage
- * （`mcp_token_<id>`，见 shared/providerSecrets 的 customMcpSecretStorageKey）。
- * headers 整组经系统 safeStorage 加密后与配置原子写入；旧明文行在读取时转换。
- *
- * 仅支持远程 transport（http/sse），一条记录 = 一个可被 Claude / Codex 共同调用的远程 MCP。
- *
- * 验证（`validateCustomMcpConfig`）是纯函数，便于单测；CRUD 经 `getDbClient().drizzle`
- * （测试用 `setCurrentDbClient` 注入内存 db，见 __tests__）。
- */
-
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 
 import { HARNESS_MCP_SERVER_NAMES } from './harnessMcpCatalog.js';
@@ -26,22 +11,10 @@ import {
 export { MCP_TRANSPORTS };
 export type { CustomMcpConfig, McpTransport };
 
-/** MCP id slug 规则（与 safeStorage key 名 `mcp_token_<id>` 合法字符对齐）。 */
 export const CUSTOM_MCP_ID_RE = /^[a-z0-9_-]+$/;
 
-/**
- * slug 正则允许下划线，于是 `__proto__` / `constructor` 这类名字是合法 id，而 server 名
- * 会被当作普通对象的 key 使用（agent 侧的 mcpServers map）。装配层已改用 null-prototype
- * 兜底，这里从源头再拒一次，避免这种 id 流进任何按 key 建表的下游。
- */
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
-/**
- * 该 id 是否不适合当对象 key。
- *
- * 校验是**新加的**，旧版本存下来的行不会被重新校验：启动刷新直接读库建 provider。
- * 装配层因此要能自己识别并隔离这类历史行，共用这一个判定，避免两处名单漂移。
- */
 export function isUnsafeMcpServerId(id: string): boolean {
   return UNSAFE_OBJECT_KEYS.has(id);
 }
@@ -49,11 +22,6 @@ const MAX_ID_LEN = 40;
 const MAX_NAME_LEN = 60;
 const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
-/**
- * Claude Code requires custom HTTP header values to be printable ASCII. Keep
- * this check at the persisted-config boundary so an invalid value cannot be
- * saved and fail later during a non-interactive MCP startup.
- */
 function isPrintableAsciiHeaderValue(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -62,7 +30,6 @@ function isPrintableAsciiHeaderValue(value: string): boolean {
   return true;
 }
 
-/** 验证结果：ok 或带 code + message（供 handler 映射成 throwIpcError）。 */
 export type ValidationResult =
   | { ok: true }
   | { ok: false; code: 'INVALID_PARAMS'; message: string };
@@ -71,14 +38,6 @@ function invalid(message: string): ValidationResult {
   return { ok: false, code: 'INVALID_PARAMS', message };
 }
 
-/**
- * 纯函数：校验一份自定义 MCP 配置的结构合法性。
- *
- * `reservedIds` 传内置 MCP server 名（生产由 getBuiltinMcpServerNames() 派生）。撞名的
- * 自定义 MCP 会在装配层按 key 顶替内置 server，还顺带继承审批策略里对该 server 名的
- * 信任，所以这里直接拒收；引擎保留名也在这里统一检查，不依赖 provider 注册时机。
- * 装配层复用校验隔离历史撞名配置，保留原有数据。
- */
 export function validateCustomMcpConfig(
   config: unknown,
   reservedIds: readonly string[] = [],
@@ -133,7 +92,6 @@ export function validateCustomMcpConfig(
   return { ok: true };
 }
 
-/** 规整配置（trim、裁剪 headers）。 */
 function normalizeConfig(config: CustomMcpConfig): CustomMcpConfig {
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(config.headers ?? {})) {
@@ -149,7 +107,6 @@ function normalizeConfig(config: CustomMcpConfig): CustomMcpConfig {
   };
 }
 
-/** 安全解析 headers JSON（坏数据兜底 {}）。 */
 function parseHeaders(raw: string): Record<string, string> {
   let v: unknown;
   try {
@@ -165,7 +122,6 @@ function parseHeaders(raw: string): Record<string, string> {
   return out;
 }
 
-/** One encrypted configuration store for every launcher; codecs keep the original format. */
 export function createCustomMcpStore(ports: {
   getDbClient: typeof import('../localDb/client/current.js').getDbClient;
   credentials: { assertAvailable(): void; encrypt(value: string): string; decrypt(value: string): string };
@@ -179,7 +135,6 @@ function requireHeaderEncryption(): void {
   credentials.assertAvailable();
 }
 
-/** Encrypt before the atomic DB write: failures cannot partially replace a configuration. */
 function encodeHeaders(headers: Record<string, string>): string {
   if (Object.keys(headers).length === 0) return '{}';
   requireHeaderEncryption();
@@ -197,22 +152,18 @@ async function rowToConfig(
   let headers: Record<string, string>;
   if (row.headers.startsWith(ENCRYPTED_HEADERS_PREFIX)) {
     requireHeaderEncryption();
-    // A corrupt/unreadable blob must not masquerade as an empty credential map.
     try {
       const value: unknown = JSON.parse(credentials.decrypt(row.headers.slice(ENCRYPTED_HEADERS_PREFIX.length)));
       if (!value || typeof value !== 'object' || Array.isArray(value) ||
           Object.values(value).some((v) => typeof v !== 'string')) throw new Error();
       headers = value as Record<string, string>;
     } catch {
-      // JSON/decrypt error text can contain plaintext. Report only a fixed error.
       throw new Error('MCP header credentials are unreadable');
     }
   } else {
     headers = parseHeaders(row.headers);
     if (Object.keys(headers).length > 0 && canUpgradeLegacyHeaders?.() !== false) {
       const encrypted = encodeHeaders(headers);
-      // Captured DB belongs to the read's owner. CAS preserves concurrent edits/deletes;
-      // encryption-only conversion does not change the runtime generation.
       await db.update(customMcpServers).set({ headers: encrypted }).where(and(
         eq(customMcpServers.id, row.id), eq(customMcpServers.headers, row.headers),
         eq(customMcpServers.updatedAt, row.updatedAt),
@@ -230,7 +181,6 @@ async function rowToConfig(
   };
 }
 
-/** 列出当前账号的全部自定义 MCP（按 sortOrder 升序，再按 createdAt）。 */
 async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
   const db = getDbClient().drizzle;
   const rows = await db
@@ -240,7 +190,6 @@ async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
   return Promise.all(rows.map((row) => rowToConfig(row, db)));
 }
 
-/** Names for the source consent prompt: never load headers or upgrade legacy rows. */
 async function listCustomMcpNamesForSetup(ids: readonly string[]): Promise<Array<{ id: string; name: string }>> {
   if (ids.length === 0) return [];
   return await getDbClient().drizzle
@@ -250,7 +199,6 @@ async function listCustomMcpNamesForSetup(ids: readonly string[]): Promise<Array
     .orderBy(asc(customMcpServers.sortOrder), asc(customMcpServers.createdAt));
 }
 
-/** Secret-free generation markers for freezing a Bot task's MCP capability set. */
 async function listCustomMcpRuntimeGenerations(): Promise<Array<{
   id: string;
   transport: McpTransport;
@@ -273,22 +221,16 @@ async function listCustomMcpRuntimeGenerations(): Promise<Array<{
   }));
 }
 
-/** 取单个；不存在返回 null。 */
 async function getCustomMcpServer(id: string): Promise<CustomMcpConfig | null> {
   const db = getDbClient().drizzle;
   const row = await db.select().from(customMcpServers).where(eq(customMcpServers.id, id)).get();
   return row ? rowToConfig(row, db) : null;
 }
 
-/** 该 id 是否已存在。 */
 async function customMcpServerExists(id: string): Promise<boolean> {
   return (await getCustomMcpServer(id)) != null;
 }
 
-/**
- * 新建。调用方须先 `validateCustomMcpConfig` + 处理重名（`customMcpServerExists`）。
- * 返回入库后的规整配置。
- */
 async function createCustomMcpServer(
   config: CustomMcpConfig,
   now: number = Date.now(),
@@ -315,10 +257,6 @@ async function createCustomMcpServer(
   return c;
 }
 
-/**
- * 更新（id 不可改）。调用方须先 `validateCustomMcpConfig`。返回更新后的规整配置；
- * 行不存在时返回 null（handler 映射成 NOT_FOUND）。
- */
 async function updateCustomMcpServer(
   id: string,
   config: CustomMcpConfig,
@@ -347,7 +285,6 @@ async function updateCustomMcpServer(
   return c;
 }
 
-/** 删除（幂等：不存在也不报错）。 */
 async function deleteCustomMcpServer(id: string): Promise<void> {
   assertWritable?.();
   const db = getDbClient().drizzle;

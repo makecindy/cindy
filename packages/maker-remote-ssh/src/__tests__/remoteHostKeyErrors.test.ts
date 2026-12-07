@@ -137,9 +137,6 @@ describe("SSH host key connection errors", () => {
   });
 });
 
-// #8403 / cindy-machines §3, unit: real pool + verifier. Existing key-error
-// tests never prohibit first trust or interleave callers. Minimal input is a
-// missing synthetic fingerprint at handshake, including after a ready drop.
 afterEach(() => { holdHandshake = false; clients.length = 0; vi.useRealTimers(); });
 const matching = hostKeyFingerprint(Buffer.from("changed-key"));
 function keyStore(value: string | null = null) {
@@ -150,9 +147,6 @@ async function handshakeClient(index = clients.length - 1) {
   await vi.waitFor(() => expect(clients[index]?.verifyPending).toBeTypeOf('function'));
   clients[index].verifyPending!();
 }
-// SSH access to the person's own devices (decision 8): a host whose managed block pins its key (HostKeyAlias +
-// StrictHostKeyChecking yes) looks the key up under the alias and never trusts an unknown key, not even on an
-// explicit connect. Unit tier, real pool and verifier with a fake ssh2 client.
 describe('pinned device hosts', () => {
   const pinned = { ...config, id: 'cindy-studio', managedByCindy: true, hostKeyAlias: 'cindy-device-abc', strictHostKeyChecking: true };
   it.each([null, 'SHA256:old'])('refuses an explicit connect without the pinned key (stored %s)', async (value) => {
@@ -282,7 +276,6 @@ describe('pinned device hosts', () => {
       await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
       expect(clients).toHaveLength(1);
 
-      // Two concurrent callers enter ready re-check while the pin rotated: only ONE reconnect client is created.
       stored = 'SHA256:rotated';
       holdNextGet = true;
       const first = pool.connect(pinned.id, { allowFirstTrust: false });
@@ -295,8 +288,6 @@ describe('pinned device hosts', () => {
       expect(r2).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ code: 'SSH_HOST_KEY_MISMATCH' }) });
       expect(clients).toHaveLength(2);
 
-      // Re-establish ready under matching key, stall a ready check, disconnect + reconnect a fresh ready connection,
-      // then let the stale ready check finish: old caller cancels and the new ready connection stays untouched.
       stored = matching;
       await expect(pool.connect(pinned.id)).resolves.toBeUndefined();
       expect(clients).toHaveLength(3);
@@ -357,7 +348,7 @@ describe('trusted-only SSH connections (#8403)', () => {
     });
     try {
       const outcomes = Promise.allSettled([host.connect({ allowFirstTrust: false }), host.connect()]);
-      holdHandshake = false; // A wrongly resurrected retry must complete, not time out.
+      holdHandshake = false;
       await handshakeClient(0);
       expect(await outcomes).toEqual([
         { status: 'rejected', reason: expect.objectContaining({ code: 'SSH_HOST_UNVERIFIED' }) },
@@ -403,7 +394,6 @@ describe('trusted-only SSH connections (#8403)', () => {
       expect(host.retryAfterNetworkChange()).toBe(false);
       await vi.advanceTimersByTimeAsync(60000);
       expect(clients).toHaveLength(2);
-      // A later explicit default connect retains existing TOFU behavior.
       await host.connect();
       expect(store.set).toHaveBeenCalledTimes(1);
     } finally { await host.disconnect(); }

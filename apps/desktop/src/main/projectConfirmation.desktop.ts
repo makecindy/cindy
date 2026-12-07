@@ -8,7 +8,6 @@ import {
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
 
-/** Show complete values on distinct lines; control characters must not forge another field. */
 function display(value: string): string {
   return value.replace(
     /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,

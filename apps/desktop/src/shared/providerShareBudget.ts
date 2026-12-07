@@ -1,14 +1,11 @@
 import { unifiedModelKeyId } from '@cindy/model-providers';
 
-/** Shares of one member's recorded input + output tokens, excluding cache. */
 export interface ProviderShareBudgetRule {
   id: string;
-  /** One model from this provider's catalog. */
   models: string[];
   maxPercent: number;
 }
 export interface ProviderShareMemberBudget {
-  /** Explicit discriminator: never reinterpret an old account-quota estimate as a token ratio. */
   basis: 'member-input-output-7d';
   enabled: boolean;
   recommendedModel: string | null;
@@ -20,10 +17,8 @@ export interface ProviderShareBudgetStatus {
   enabled: boolean;
   windowStart: string;
   windowEnd: string;
-  /** Next local midnight changes the window; it does not guarantee recovery. */
   nextWindowAt: number;
   totalTokens: number | null;
-  /** Owner editor only: lets an unsaved rule use the same recorded window. */
   modelUsage?: Array<{ model: string; tokens: number }>;
   rules: Array<{ id: string; models: string[]; tokens: number | null; usedPercent: number | null; limitPercent: number; wouldBlock: boolean; blocked: boolean }>;
   recommendedModel: string | null;

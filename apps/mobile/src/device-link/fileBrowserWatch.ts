@@ -1,11 +1,3 @@
-/**
- * 被控端文件树变更事件(maker:file-browser:event)的手机端分发。
- *
- * DeviceLinkContext 的 routeFrame 把该 channel 的 push 灌进来;文件浏览页
- * 按 workdir 过滤后做去抖静默刷新。极简 emitter:监听方自己过滤,不在这里
- * 建 workdir 索引(同时存在的浏览页数量个位数)。
- */
-
 export interface FileBrowserWatchEvent {
   workdir: string;
   relPath?: string;

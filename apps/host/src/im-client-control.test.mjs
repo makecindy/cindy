@@ -37,8 +37,6 @@ async function withIngress(t, options) {
   return { client: createHostClient({ baseUrl, token, instanceId }), baseUrl, server };
 }
 
-// Unit, real loopback HTTP. A client setting action must enter the Host writer.
-// Missing equivalent actions must reject before any local writer or HTTP call.
 test('client personal transport actions use the Host once, and embedded or desktop-only channels stay local', async t => {
   const calls = [];
   const telegram = { status: { kind: 'connected', appId: '123' }, botUsername: 'fixtureBot' };
@@ -86,8 +84,6 @@ test('client personal transport actions use the Host once, and embedded or deskt
   ]);
 });
 
-// Unit, real loopback HTTP. A previous owner generation or profile hold must
-// prevent dispatch to the transport writer, even on a trusted bearer request.
 test('IM settings reject stale owners and hold before writer dispatch and cannot start via a web origin', async t => {
   let hostOwner = oldOwner;
   let held = false;
@@ -115,8 +111,6 @@ test('IM settings reject stale owners and hold before writer dispatch and cannot
   assert.deepEqual(calls, []);
 });
 
-// Unit, real loopback HTTP. Even a read with a valid ingress owner must
-// discard the result if the owner changes while awaiting the transport.
 test('a Host binding snapshot is read-only and fenced against owner changes', async t => {
   let owner = oldOwner;
   let failRead = false;
@@ -170,8 +164,6 @@ test('an IM status in flight returns owner change instead of a previous account 
   await failure;
 });
 
-// Integration. A 401 after entering hold used to require restoring already
-// overwritten secrets. Exercise the Host transport and the actual owner vault.
 test('Telegram keeps the saved pair when a replacement handshake crosses hold', { timeout: 5000 }, async t => {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'cindy-im-client-replace-'));
   const ownerStorageKey = () => dataOwnerStorageKey(oldOwner.dataOwnerId);
@@ -261,7 +253,7 @@ test('Telegram keeps the saved pair when a replacement handshake crosses hold', 
     hold = true;
     holdGeneration++;
     const paused = valid ? Promise.resolve() : telegram.pause();
-    if (valid) hold = false; // Same owner and currently writable, but this request's epoch expired.
+    if (valid) hold = false;
     nextProbe.release.resolve();
     await rejected;
     await paused;
@@ -284,8 +276,6 @@ test('Telegram keeps the saved pair when a replacement handshake crosses hold', 
   assert.equal(secrets.read('telegram-owner-user-id'), next.ownerUserId);
 });
 
-// Integration. Seed the owner vault, then leave a candidate login blocked on
-// Discord REST until Host has entered hold and begun pausing the transport.
 test('Discord rejects a held credential replacement without touching the saved pair', { timeout: 5000 }, async t => {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'cindy-im-discord-replace-'));
   const credentials = await createCredentialStore({
@@ -347,8 +337,6 @@ test('Discord rejects a held credential replacement without touching the saved p
   assert.deepEqual(keys.map(revision), original);
 });
 
-// Unit, real HTTP. The headers begin a request whose body finishes only after
-// a complete hold cycle. The writer must not see that old request.
 test('an IM write cannot enter after a hold during request body arrival', { timeout: 5000 }, async t => {
   const entered = Promise.withResolvers();
   let generation = 0;
@@ -415,8 +403,6 @@ test('in-flight IM settings distinguish unavailable runtime from changed owner',
   }
 });
 
-// Integration. Use a Feishu transport double to move pending → connected.
-// The production Host publishes an invalidation and Main re-reads over HTTP.
 test('an attached settings window receives the late Feishu status and drops stale or private invalidations', { timeout: 5000 }, async t => {
   const events = createEventHub();
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'cindy-im-client-status-'));
@@ -504,8 +490,6 @@ test('an attached settings window receives the late Feishu status and drops stal
   } finally { abort.abort(); }
 });
 
-// Integration, real HTTP. A saved Discord bot is offline and therefore has no live guilds;
-// the settings view still gets the embedded channel-list result shape.
 test('an offline Discord channel list has a status and empty guilds', { timeout: 5000 }, async t => {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'cindy-im-client-discord-'));
   const credentials = { encrypt: s => s, decrypt: s => s };
@@ -541,8 +525,6 @@ test('an offline Discord channel list has a status and empty guilds', { timeout:
   assert.deepEqual(result.guilds, []);
 });
 
-// Unit. Register the actual compatibility channels and exercise the callbacks
-// that the desktop's trusted Main IPC handler invokes.
 test('old official IM setup channels return the same typed refusal', () => {
   const handlers = new Map();
   registerUnsupportedClientHookControl((channel, handler) => handlers.set(channel, handler));

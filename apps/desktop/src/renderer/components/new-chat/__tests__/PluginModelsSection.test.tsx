@@ -18,7 +18,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Rule: the picker shows only what plugins published and must keep working when plugins misbehave.
 describe('PluginModelsSection', () => {
   it('lists what plugins published, marks the active one, and selects a model', () => {
     const onSelect = vi.fn();
@@ -43,10 +42,6 @@ describe('PluginModelsSection', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  // 生产入口与可观察结果：PluginModelsSection + pluginModelFavorites(localStorage)；点行尾 ☆ 收藏不选中模型、
-  // 在 variant="favorites" 下仅展示已收藏模型、allowFavorites=false 隐藏星标且受账号分区隔离。
-  // 规则依据：与 ModelGroupsPickerSection 收藏行为保持一致。
-  // 覆盖缺口：此前插件路由模型没有收藏能力。最小失败输入与 tier：unit(jsdom)，点击 ☆ 触发 onSelect 或收藏视图为空。
   it('stars and unstars plugin models without selecting them, and lists only starred ones in favorites view', () => {
     const onSelect = vi.fn();
     const picker = { models: [auto, cheap, other], active: null, onSelect };
@@ -70,9 +65,6 @@ describe('PluginModelsSection', () => {
     official.unmount();
   });
 
-  // 生产入口与可观察结果：PluginModelsSection + pluginModelFavorites 在 localStorage.setItem 抛错（如配额满）后，
-  // 连续收藏 A、收藏 B、取消 A 与重开面板均基于内存副本演进，不回退覆盖；写入恢复后能正常落盘。
-  // 最小失败输入与 tier：unit(jsdom)，setItem 抛错时第二次收藏导致第一次收藏丢失。
   it('preserves sequential in-memory favorite toggles when localStorage writes fail and recovers once writable', () => {
     const picker = { models: [auto, cheap, other], active: null, onSelect: vi.fn() };
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {

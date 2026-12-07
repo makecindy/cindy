@@ -1,12 +1,4 @@
 import type { SessionModelChoiceCommit, StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
-/**
- * 任务中间持续托管发前执行器(纯 Node，Desktop 与 Node Host 共用)。
- *
- * 组合 `evaluateModelGroupBeforeSend` 与宿主的同引擎/跨引擎/跨位置切换入口：
- * - 在发送锁内执行，不阻断正常发送(任何异常降级记录日志并沿用当前来源)；
- * - 切源成功后原子更新 `model-group-session-bindings.json` 并写入换源说明卡；
- * - 共享任务在宿主上下文下以 owner 权执行，不暴露宿主私密信息给访客。
- */
 import { randomUUID } from 'node:crypto';
 import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import type { EngineKind } from '@cindy/maker-core';
@@ -34,7 +26,6 @@ import type {
 
 const log = createLogger('model-groups:turn-routing');
 
-/** 检测发送消息正文或待持久化附件信封中是否包含图片输入。 */
 export function messageContainsImage(message: unknown, persistUserMessageContent?: unknown): boolean {
   if (message && typeof message === 'object') {
     const content = (message as { content?: unknown }).content;
@@ -55,7 +46,6 @@ export function messageContainsImage(message: unknown, persistUserMessageContent
       if (Array.isArray(parsed.images) && parsed.images.length > 0) return true;
       if (Array.isArray(parsed.files) && parsed.files.some((f) => f?.category === 'image')) return true;
     } catch {
-      // 普通文本消息恰好以 `{` 开头，按无图片处理。
     }
   }
   return false;
@@ -79,7 +69,6 @@ export interface RunModelGroupBeforeSendSessionRow {
 
 export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
-  /** 伙伴会话尚无会话级覆盖绑定时，可返回伙伴 profile 主槽配置的 modelGroup。 */
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
   evaluateTurnRouting(
@@ -90,10 +79,6 @@ export interface RunModelGroupBeforeSendPorts {
   readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
   clearDeferredChoice?(sessionId: string, expected: string): Promise<boolean>;
   restoreScheduledBaseline?(sessionId: string): Promise<void>;
-  /**
-   * Retire an un-restored scheduled_model_baseline after pre-send smart routing has
-   * switched a non-scheduled turn onto another available candidate in the bound route.
-   */
   retireScheduledBaseline?(
     sessionId: string,
     expectedBaseline: string,
@@ -137,14 +122,10 @@ export interface RunModelGroupBeforeSendPorts {
     fastMode?: boolean | 'ultrafast';
     skipBootstrap: boolean;
     routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution>;
-    /** 目标是本机某个账号槽位(智能路由按账号拆开的来源)：切换提交后把任务改绑到它。 */
     accountId?: string;
-    /** 同一供应商内换账号：引擎、模型、位置不变也要关闭旧原生会话重新交接(原生历史属于原账号)。 */
     accountChanges?: boolean;
-    /** Local switch commit point, before a fresh engine can read the route binding. */
     commitLocalRoute?(): void;
   }): Promise<{ switched: boolean }>;
-  /** 同引擎原地换模型前固定本机来源：记下选中的账号槽位(不改绑已在别的账号上的任务)，解除同供应商旧电脑组的二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   writeSwitchNote?(sessionId: string, note: ModelGroupRouteNote, clientId: string): Promise<void>;
   describeCause?(cause: ModelGroupTurnDecisionSwitch['cause']): string;
@@ -171,9 +152,7 @@ export async function runModelGroupBeforeSend(
     autoResume?: boolean;
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
-    /** 会话本身无绑定且未被主动解除托管时，用作兜底的路由选择（如绑定自动化的 modelGroup）。 */
     fallbackSelection?: ModelGroupSelection;
-    /** 调用方已确认当前路线准入失败（如远端设备离线），强制按不可用触发选源恢复。 */
     forceCurrentUnavailable?: boolean;
     signal?: AbortSignal;
   } = {},
@@ -188,7 +167,6 @@ export async function runModelGroupBeforeSend(
     const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
     const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
     applyingDeferredChoice = !!stored;
-    // Scheduled runs with an active temporary model override must not be re-routed.
     if (row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable) {
       applyingDeferredChoice = false;
       return { switched: false };
@@ -205,9 +183,6 @@ export async function runModelGroupBeforeSend(
     const agentKind = asModelGroupAgentKind(row.agentKind);
     if (!agentKind) return { switched: false };
 
-    // On a non-scheduled send, restoreBeforeSend has already run. If scheduledModelBaseline
-    // is still present (e.g. its remote computer is offline), evaluate the task's bound smart
-    // route against that baseline instead of bailing out onto the temporary scheduled model.
     const savedScheduledBaseline = !deferred && row.scheduledModelBaseline
       ? parseScheduledModelBaseline(row.scheduledModelBaseline)
       : null;
@@ -283,8 +258,6 @@ export async function runModelGroupBeforeSend(
         },
       });
       options.signal?.throwIfAborted();
-      // Expanded model routes are rebuilt from live sources. An absent child
-      // says nothing about deletion, so retain the choice and stop this send.
       if (resolved.outcome === 'missing' && !isExpandedModelGroupId(deferred.selection.id)) {
         if (!await ports.clearDeferredChoice?.(sessionId, stored.raw)) {
           throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
@@ -355,8 +328,6 @@ export async function runModelGroupBeforeSend(
         ? false
         : (selectedFastMode ?? fallbackFastMode);
 
-      // When recovering from an un-restored scheduledModelBaseline, switchDecision.crossEngine/crossLocation
-      // reflect the delta from the baseline, whereas actual runtime execution must compare against the live DB row.
       const rowAccountId = recoveringScheduledBaseline && row.providerId
         ? ports.readTaskAccount?.(sessionId, row.providerId)
         : undefined;
@@ -428,7 +399,6 @@ export async function runModelGroupBeforeSend(
           routeChangeAttribution,
         });
         if (sameRes.contextWindowConfirmationRequired) {
-          // 触发窗口缩容确认时自动升级为有界交接，避免阻塞任务发送。
           const crossRes = await ports.performCrossSwitch({
             ...choiceOptions,
             sessionId,

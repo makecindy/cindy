@@ -130,8 +130,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const [sessionImportOpen, setSessionImportOpen] = useState(false);
   const [iconEditorOpen, setIconEditorOpen] = useState(false);
 
-  // 先拉取最新设备列表,再按最新在线态和版本号探测实时状态与更新;
-  // Android RefreshControl 与 iOS refreshable 共用同一等待周期,直到两步全部结束才收起转圈。
   const onNativeRefresh = useCallback(async () => {
     const freshDevices = await manager.refresh();
     if (freshDevices) {
@@ -192,7 +190,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           ),
         );
       } else if (isStalePeerUpdateTarget(result)) {
-        // 确认框里的版本已过期,原样重试必然再失败:关掉它,让用户按刷新后的版本重新确认。
         setUpdateTarget(null);
         setUpdateFeedback(peerUpdateErrorMessage(result, target.deviceName, t));
       } else {
@@ -211,7 +208,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       ? colors.statusAccent
       : colors.statusReady;
 
-  // Hero hardware subtitle merges model / platform / OS version into one crisp line (no duplicate rows).
   const platformText = device?.platform ? platformLabel(device.platform) : null;
   const modelText = device?.deviceInfo?.modelLabel?.trim() || null;
   const osText = device?.deviceInfo?.osVersion?.trim() || null;
@@ -219,7 +215,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   if (modelText) heroSubtitleParts.push(modelText);
   else if (platformText) heroSubtitleParts.push(platformText);
   if (osText) {
-    // Avoid repeating "macOS" when osVersion already starts with platform name.
     const formattedOs = platformText && !osText.toLowerCase().includes(platformText.toLowerCase()) && modelText
       ? `${platformText} ${osText}`
       : osText;
@@ -237,8 +232,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       ? `${presentation.statusLabel} · ${presentation.statusDetail}`
       : presentation?.statusLabel ?? unknown;
 
-  // Deduplicated spec fields: when the live Bento dashboard is active, CPU model & total RAM
-  // are already embedded in their Bento cards and device name/status/OS live in the Hero.
   const specFields: Array<[string, string, string?]> = [];
   if (device) {
     if (!liveReady) {
@@ -316,7 +309,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       params: { sessionId, deviceId, deviceName },
     });
   }, [deviceId, deviceName, push]);
-  // 这台电脑分享出去的供应商：与设置里的「我分享的供应商」同一页，只看这一台。
   const openProviderShares = () => push({ pathname: '/provider-shares', params: { deviceId } });
   const onCheckUpdateAgain = () => {
     setUpdateFeedback(null);
@@ -329,7 +321,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     onPress: openRemoteDesktop,
     testID: 'deviceInformation.remoteDesktopRow',
   } : undefined;
-  // Stack.Toolbar 按子元素引用推导原生导航栏配置:稳定引用避免实时负载刷新时顶栏按钮闪烁。
   const iosRightToolbar = useMemo(() => (
     Platform.OS === 'ios' && canOpen ? (
       <Stack.Toolbar placement="right">
@@ -443,7 +434,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           )}
           style={styles.scroll}
         >
-          {/* 1. Hero Device Identity (Remote Desktop lives in the top header) */}
           <View style={styles.heroTopRow} testID="deviceInformation.hero">
             {heroGlyph}
             <View style={styles.heroCopy}>
@@ -481,7 +471,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             </View>
           </View>
 
-          {/* 2. High-Signal Actionable Update Banner (only when available or updating) */}
           {monitoring.updateEligible ? (
             <DevicePeerUpdateBanner
               entry={monitoring.updateEntry}
@@ -490,7 +479,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             />
           ) : null}
 
-          {/* 3. Architectural Bento Telemetry Panel (CPU + Memory / Disk) */}
           {monitoring.statusEligible ? (
             <DeviceLiveStatusSection
               cpuModel={device.deviceInfo?.cpuLabel}
@@ -500,7 +488,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             />
           ) : null}
 
-          {/* 4. Deduplicated System & Version Spec Card */}
           <SettingsGroup title={t('devices.management.systemSection')}>
             <DeviceAppVersionRow
               appVersion={device.appVersion ?? unknown}
@@ -519,8 +506,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                   <Text style={rowStyles.rowLabel}>
                     {label ?? t(`devices.management.fields.${key}`)}
                   </Text>
-                  {/* Android 上 selectable 会让 numberOfLines 的省略失效，长 ID 换行后被行高裁掉一半；
-                      设备 ID 改为中间省略，首尾都能看到。 */}
                   <Text
                     ellipsizeMode={key === 'deviceId' ? 'middle' : 'tail'}
                     numberOfLines={key === 'deviceId' ? 1 : 2}
@@ -533,7 +518,6 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             ))}
           </SettingsGroup>
 
-          {/* 5. Quiet Device Management Actions */}
           <SettingsGroup title={t('devices.management.manageSection')}>
             {canOpen ? (
               <ActionInfoRow
@@ -649,12 +633,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   loading: { paddingVertical: spacing.lg },
   errorBlock: { marginHorizontal: spacing.lg, marginBottom: spacing.md },
-  // 报错说明:13/18 errorText(黑白系)。
   errorText: { color: colors.errorText, fontSize: typeScale.footnote, fontWeight: fontWeight.regular, lineHeight: lineHeight.caption },
   retryButton: { alignSelf: 'flex-start' },
-  // 成句的说明文字:13/18 textSecondary。
   notFound: { color: colors.textSecondary, fontSize: typeScale.footnote, fontWeight: fontWeight.regular, lineHeight: lineHeight.caption, padding: spacing.lg },
-  // —— Hero Identity ——
   heroTopRow: {
     alignItems: 'center',
     flexDirection: 'row',

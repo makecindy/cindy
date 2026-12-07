@@ -1,14 +1,3 @@
-/**
- * PluginRegistry 单测：多层启用判定逻辑。
- *
- * 覆盖：
- *   - 优先级：machine > project > user > product
- *   - essential plugin 覆盖(始终 true，并从 listPlugins 隐藏)
- *   - 未知 plugin id → fail-open(返回 true)
- *   - setProjectEnabled 拒绝 essential plugin
- *   - listPlugins 只返回非 essential plugin
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import path from 'node:path';
@@ -89,11 +78,8 @@ describe('PluginRegistry — scoped priority', () => {
     try {
       fs.rmSync(workingDir, { recursive: true, force: true });
     } catch {
-      /* 忽略 */
     }
   });
-
-  // ── 第 3 层：内置默认值 ────────────────────────────────────────────────
 
   it('returns true by default (tier 3)', () => {
     expect(registry.isEnabled('feishu_bot')).toBe(true);
@@ -122,14 +108,12 @@ describe('PluginRegistry — scoped priority', () => {
     expect(registry.isEnabled('ssh', workingDir)).toBe(true);
   });
 
-  // ── 第 2 层：项目设置 ──────────────────────────────────────────────────
-
   it('project override sets enabled to false', () => {
     writeProjectSettings(workingDir, { ssh: false });
     registry = createRegistry(workingDir);
 
     expect(registry.isEnabled('ssh', workingDir)).toBe(false);
-    expect(registry.isEnabled('feishu_bot', workingDir)).toBe(true); // 未设置
+    expect(registry.isEnabled('feishu_bot', workingDir)).toBe(true);
   });
 
   it('project override: explicit true', () => {
@@ -319,8 +303,6 @@ describe('PluginRegistry — scoped priority', () => {
     expect(registry.isEnabled('ssh')).toBe(true);
   });
 
-  // ── 第 1 层：essential ────────────────────────────────────────────────
-
   it('essential plugins are always enabled regardless of project settings', () => {
     for (const id of ESSENTIAL_PLUGIN_IDS) {
       writeProjectSettings(workingDir, { [id]: false });
@@ -338,22 +320,16 @@ describe('PluginRegistry — scoped priority', () => {
     }
   });
 
-  // ── 未知 plugin id ────────────────────────────────────────────────────
-
   it('unknown plugin id returns true (fail-open)', () => {
     expect(registry.isEnabled('completely_unknown_plugin')).toBe(true);
     expect(registry.isEnabled('completely_unknown_plugin', workingDir)).toBe(true);
   });
-
-  // ── setProjectEnabled ─────────────────────────────────────────────────
 
   it('setProjectEnabled persists and returns true for non-essential plugins', async () => {
     const ok = await registry.setProjectEnabled('ssh', workingDir, false);
     expect(ok).toBe(true);
     expect(registry.isEnabled('ssh', workingDir)).toBe(false);
   });
-
-  // ── listPlugins ───────────────────────────────────────────────────────
 
   it('exposes hosted and essential tools to capability pickers without changing authorization', async () => {
     await registry.setProjectEnabled('browser', workingDir, false);
@@ -377,14 +353,10 @@ describe('PluginRegistry — scoped priority', () => {
     expect(list.map((item) => item.id).sort()).toEqual([...visiblePluginIds].sort());
     for (const item of list) {
       expect(ESSENTIAL_PLUGIN_IDS.has(item.id)).toBe(false);
-      // hosted-elsewhere plugins (e.g. browser →「电脑使用」) are also omitted.
       expect(HOSTED_ELSEWHERE_PLUGIN_IDS.has(item.id)).toBe(false);
     }
   });
 
-  // 文档工坊(cindy_docs)的归置裁决:不是基础设施(不做文档的用户应该能关掉,
-  // 省下两个入口工具的上下文),也没有专属设置页,所以它必须出现在通用「内置工具」
-  // 列表里、默认开启、可由用户在项目或用户默认作用域里关掉。
   it('exposes the document toolkit as a user-toggleable builtin, enabled by default', async () => {
     expect(ESSENTIAL_PLUGIN_IDS.has('docs')).toBe(false);
     expect(HOSTED_ELSEWHERE_PLUGIN_IDS.has('docs')).toBe(false);
@@ -432,8 +404,6 @@ describe('PluginRegistry — scoped priority', () => {
     expect(ssh.projectOverride).toEqual({ enabled: false, workingDir });
   });
 
-  // ── getEnableState ────────────────────────────────────────────────────
-
   it('getEnableState for non-essential with no overrides', async () => {
     const state = await registry.getEnableState('ssh');
     expect(state.effectiveEnabled).toBe(true);
@@ -450,22 +420,16 @@ describe('PluginRegistry — scoped priority', () => {
   });
 
   it('getEnableState reads a HOSTED_ELSEWHERE plugin (browser) that listPlugins hides', async () => {
-    // Regression: `browser` lives under Settings →「电脑使用」and is hidden from
-    // listPlugins(), so ComputerUseSection must read its state via getEnableState
-    // by id. Previously it used list().find() → always undefined → the toggle
-    // wrongly reset to enabled on every remount after a project disabled it.
     writeProjectSettings(workingDir, { browser: false });
     registry = createRegistry();
 
     const list = await registry.listPlugins(workingDir);
-    expect(list.find((p) => p.id === 'browser')).toBeUndefined(); // hidden from the generic list
+    expect(list.find((p) => p.id === 'browser')).toBeUndefined();
 
-    const state = await registry.getEnableState('browser', workingDir); // ...but readable by id
+    const state = await registry.getEnableState('browser', workingDir);
     expect(state.effectiveEnabled).toBe(false);
     expect(state.projectOverride).toEqual({ enabled: false, workingDir });
   });
-
-  // ── Plugin ID 与 provider name 映射 ───────────────────────────────────
 
   it('getPlugins returns registered builtin descriptors', () => {
     const plugins = registry.getPlugins();
@@ -481,8 +445,6 @@ describe('PluginRegistry — scoped priority', () => {
   });
 });
 
-// ── 集成：isEnabled 包装(模拟 mcp-providers.ts gate) ──────────────────────
-
 describe('isEnabled wrap integration (provider → registry gate)', () => {
   let workingDir: string;
   let registry: PluginRegistry;
@@ -496,7 +458,6 @@ describe('isEnabled wrap integration (provider → registry gate)', () => {
     try {
       fs.rmSync(workingDir, { recursive: true, force: true });
     } catch {
-      /* 忽略 */
     }
   });
 
@@ -534,7 +495,6 @@ describe('isEnabled wrap integration (provider → registry gate)', () => {
   });
 
   it('all real builtin provider names resolve to known plugin ids (no fail-open)', () => {
-    // 通过项目设置禁用所有非 essential plugin，用来验证 provider 映射不会走 fail-open。
     const tools: Record<string, boolean> = {};
     for (const pn of realBuiltinProviderNames()) {
       const pid = pluginIdForProviderName(pn);

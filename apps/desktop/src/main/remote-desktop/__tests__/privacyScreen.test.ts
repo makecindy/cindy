@@ -7,9 +7,7 @@ const state = vi.hoisted(() => ({
   windows: [] as any[],
   displays: [] as any[],
   confirm: vi.fn(),
-  /** Pages cannot load: a mask can be neither restarted nor replaced. */
   loadFails: false,
-  /** No new mask window can be made. */
   createFails: false,
 }));
 const excludeMask = vi.hoisted(() => vi.fn((_handle: Buffer) => true));
@@ -45,7 +43,6 @@ vi.mock('../inputHost', () => ({
   readDesktopInputPermission: away.permission,
   requestDesktopInputPermission: async () => {},
   lockDesktopScreen: away.lock,
-  // The owner has not answered the system verification yet.
   verifyDesktopOwner: () => new Promise(() => {}),
 }));
 vi.mock('../privacyInput', () => ({
@@ -179,12 +176,6 @@ it('relayouts the non-captured display and releases its listeners on stop', asyn
   expect(screen.listenerCount('display-metrics-changed')).toBe(0);
 });
 
-// Production entry: PrivacyScreen.set -> watchInput callback (4th arg maskWindowIds).
-// Basis: Linux X11 privacy helper needs the native XIDs of all mask windows so it
-// can re-raise them above newly mapped override-redirect popups via SubstructureNotify.
-// Gap: PrivacyScreen.watch previously forwarded only (localInput, failed, pointer).
-// Minimal failing input: two displays -> watchInput called with [1, 2] as 4th argument.
-// Tier: unit.
 it('passes native mask window IDs to the privacy input watcher for X11 z-order enforcement', async () => {
   state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
   const h = fixture();
@@ -198,8 +189,6 @@ it('passes native mask window IDs to the privacy input watcher for X11 z-order e
   h.masks.stop();
 });
 
-// Unit: a second monitor rejecting capture exclusion must not acknowledge an
-// active privacy screen or leave the first mask and its input hook installed.
 it('rejects Windows privacy activation when one monitor cannot exclude its mask', async () => {
   vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
   try {
@@ -253,8 +242,6 @@ const settle = async () => {
   for (let i = 0; i < 40; i++) await Promise.resolve();
 };
 
-// Unit: keep the Win32 layer opaque and excluded once build 26300 uses an
-// alpha-capable surface to let the covered taskbar receive pointer input.
 it('keeps the Windows 26300 taskbar-compatible mask opaque and capture-excluded', async () => {
   vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
   vi.mocked(release).mockReturnValueOnce('10.0.26300');
@@ -420,11 +407,6 @@ it('ends the lease instead of leaving an inescapable mask when its native watche
   expect(state.windows[0].destroyed).toBe(true);
 });
 
-// docs/product-rules/privacy-screen.md (2026-11-14): when the lock cannot be confirmed the
-// masks stay. Before this, clicks passed through to apps nobody could see, and the owner
-// had no way out short of quitting Cindy. Held masks catch clicks; releasing input for the
-// system's owner verification is not a failure (no second lock attempt); re-arming lets
-// the next touch retry the lock on the same masks.
 it('holds masks without click-through, releases input quietly and re-arms the watcher', async () => {
   const f = fixture();
   f.stopped.mockResolvedValue(false);
@@ -439,7 +421,6 @@ it('holds masks without click-through, releases input quietly and re-arms the wa
   await f.masks.rearmInput();
   await f.masks.releaseInput();
   expect(f.monitor.stop).toHaveBeenCalled();
-  // The released watcher reporting its end must not count as a failure.
   f.failed();
   await settle();
   expect(f.stopped).toHaveBeenCalledOnce();
@@ -466,8 +447,6 @@ it.each(['confirmed', 'watcher', 'renderer'] as const)(
     if (reason === 'confirmed') f.local();
     else if (reason === 'watcher') f.failed();
     else {
-      // A page that died is restarted or its mask replaced first (2026-12-05); this one
-      // can be neither, and the dead mask keeps covering its display meanwhile.
       state.loadFails = true;
       window.webContents.emit('render-process-gone');
     }
@@ -567,9 +546,6 @@ it('does not lock a replacement lease after delayed old hook teardown', async ()
   f.masks.stop();
 });
 
-// PR #10639: releasing an input helper must not detach live mask failure protection.
-// 2026-12-05 (docs/product-rules/privacy-screen.md): a mask that closes or whose page dies
-// is restored first; only one that cannot be restored ends the masks.
 it.each(['closed', 'render-process-gone'] as const)(
   'restores a mask on %s after verification releases and rearms input, ending only when it cannot',
   async (event) => {
@@ -598,9 +574,6 @@ it.each(['closed', 'render-process-gone'] as const)(
   },
 );
 
-// 2026-12-05: a screen plugged in under the masks is covered too, with the page they show;
-// a mask that dies is replaced before the old one goes; only a display that cannot be
-// covered fails (the caller then ends the cover the safe way).
 it('covers an added display and replaces a dead mask before removing it', async () => {
   usePlatform('darwin');
   const f = fixture();
@@ -612,10 +585,8 @@ it('covers an added display and replaces a dead mask before removing it', async 
   expect(second.getBounds()).toEqual(state.displays[1].bounds);
   expect(second.page).toBe(first.page);
   expect(f.excluded).toHaveBeenLastCalledWith([first.id, second.id]);
-  // Nothing new to cover.
   await f.masks.extend();
   expect(state.windows).toHaveLength(2);
-  // The page cannot restart: a new mask covers the display before the dead one goes.
   vi.spyOn(second, 'loadURL').mockRejectedValueOnce(new Error('ERR_FAILED'));
   second.webContents.emit('render-process-gone');
   await settle();
@@ -625,7 +596,6 @@ it('covers an added display and replaces a dead mask before removing it', async 
   expect(replacement.getBounds()).toEqual(state.displays[1].bounds);
   expect(f.excluded).toHaveBeenLastCalledWith([first.id, replacement.id]);
   expect(f.stopped).not.toHaveBeenCalled();
-  // A display that cannot be covered: the existing masks stay, the caller decides.
   state.displays.push({ id: 3, bounds: { x: -900, y: 0, width: 900, height: 1200 } });
   state.createFails = true;
   await expect(f.masks.extend()).rejects.toThrow('window unavailable');
@@ -633,7 +603,6 @@ it('covers an added display and replaces a dead mask before removing it', async 
   expect(f.excluded).toHaveBeenLastCalledWith([first.id, replacement.id]);
   expect(f.stopped).not.toHaveBeenCalled();
   f.masks.stop();
-  // No masks up: nothing to extend.
   state.createFails = false;
   await f.masks.extend();
   expect(state.windows).toHaveLength(3);
@@ -655,8 +624,6 @@ it('leaves the existing X11 mask in place when a new display cannot be covered',
   }
 });
 
-// A mask added (or replaced) while the system's verification prompt is open must stay below
-// that prompt, or the owner could not see it to verify.
 it('keeps masks added while lowered for verification below the prompt', async () => {
   usePlatform('darwin');
   const f = fixture();
@@ -673,9 +640,6 @@ it('keeps masks added while lowered for verification below the prompt', async ()
   f.masks.stop();
 });
 
-// 2026-12-05: an input guard that went away on its own (crashed, killed) is restarted over
-// the same masks; one that goes away again within PRIVACY_REARM_INTERVAL_MS, or cannot
-// restart, ends the masks through `failed`, never as a local exit (`stopped`).
 it('restarts an input guard that went away, and ends through failed when it keeps going', async () => {
   vi.useFakeTimers();
   try {
@@ -694,11 +658,9 @@ it('restarts an input guard that went away, and ends through failed when it keep
     expect(watch).toHaveBeenCalledTimes(2);
     expect(monitors[0].stop).toHaveBeenCalled();
     expect(failedCover).not.toHaveBeenCalled();
-    // A stale report from the replaced guard changes nothing.
     monitors[0].gone(true);
     await settle();
     expect(watch).toHaveBeenCalledTimes(2);
-    // Gone again too soon: the masks end, not as someone here leaving.
     vi.advanceTimersByTime(PRIVACY_REARM_INTERVAL_MS - 1);
     monitors[1].gone(true);
     await settle();
@@ -706,7 +668,6 @@ it('restarts an input guard that went away, and ends through failed when it keep
     expect(stopped).not.toHaveBeenCalled();
     expect(masks.active).toBe(false);
 
-    // Restarted again once the interval has passed; a guard that cannot start ends the masks.
     failedCover.mockClear();
     await masks.set(true, () => true);
     monitors.at(-1)!.gone(true);
@@ -725,15 +686,12 @@ it('restarts an input guard that went away, and ends through failed when it keep
   }
 });
 
-// A guard restarting after a failure must not take over input released for the system's
-// owner verification (the away guard's held cover): the typing belongs to the prompt.
 it('does not let a restarting input guard take input released for verification', async () => {
   const f = fixture();
   await f.masks.set(true, () => true);
   let started!: (monitor: typeof f.monitor) => void;
   const late = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
   f.watch.mockImplementationOnce(() => new Promise((resolve) => { started = resolve; }));
-  // The default fixture reports failures as not recoverable; recover explicitly.
   const gone = f.watch.mock.calls[0][1] as (recoverable?: boolean) => void;
   gone(true);
   await settle();
@@ -742,14 +700,12 @@ it('does not let a restarting input guard take input released for verification',
   started(late);
   await settle();
   expect(late.stop).toHaveBeenCalledOnce();
-  // Verification over: input is watched again, by one guard only.
   await f.masks.rearmInput();
   expect(f.watch).toHaveBeenCalledTimes(3);
   expect(f.stopped).not.toHaveBeenCalled();
   f.masks.stop();
 });
 
-// PR #10639: failed native re-arm must leave a local recovery path on the mask.
 it('retries from a held mask click when the native watcher cannot re-arm', async () => {
   const retry = vi.fn();
   const f = fixture(retry);
@@ -768,13 +724,8 @@ it('retries from a held mask click when the native watcher cannot re-arm', async
   expect(retry).toHaveBeenCalledOnce();
 });
 
-// Service integration in the existing window fixture: a failed native lock must
-// retain the cover until a system lock/unlock, then leave no stale failure page.
-// The pure controller tests cannot observe these Electron event/window callbacks.
-// One service lifetime covers held and in-flight failures without module resets.
 it('recovers away-guard failure masks after OS unlock, including late lock failures', async () => {
   vi.useFakeTimers();
-  // Keep process methods: vitest reports errors through process.listeners.
   vi.stubGlobal(
     'process',
     Object.create(process, {
@@ -797,8 +748,6 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
       seedScreenLocked: () => {},
       msSinceOwnerInput: () => Infinity,
     });
-    // Unit regression, same service lifetime: a preflight grant used to report
-    // preview success even when there were no displays to cover three seconds later.
     registerAwayGuardIpc({
       read: () => ({ enabled, delaySeconds: 30 }), writeEnabled: vi.fn(), writeDelay: vi.fn(),
     });
@@ -822,8 +771,6 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     await vi.advanceTimersByTimeAsync(30_000);
     const held = state.windows.at(-1);
     expect(held).toBeDefined();
-    // 2026-12-05: a helper gone without locking or trying to (crashed, killed) is
-    // restarted over the same cover; nothing is locked.
     const calls = away.lock.mock.calls.length;
     const before = away.ended;
     before(false);
@@ -832,19 +779,15 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     expect(held.destroyed).toBe(false);
     expect(held.page).not.toContain('awayGuard.lockFailed.status');
     expect(away.lock).toHaveBeenCalledTimes(calls);
-    // The helper tried to lock and could not confirm it: the masks hold with a note.
     away.ended(false, 'timeout');
     await settle();
     expect(held.destroyed).toBe(false);
     expect(held.page).toContain('awayGuard.lockFailed.status');
-    // The prior lock notification may have been missed; unlock is OS evidence too.
     powerMonitor.emit('unlock-screen');
     await settle();
     expect.soft(held.destroyed).toBe(true);
     powerMonitor.emit('lock-screen');
 
-    // Turning the setting off no longer locks (2026-12-05); a screen that cannot be covered
-    // still does.
     const addUncoverableDisplay = () => {
       state.displays = [...displays, { id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } }];
       state.createFails = true;
@@ -866,7 +809,6 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
       await settle();
       restoreDisplays();
       expect(failLock).toBeDefined();
-      // OS lock + authenticated unlock can finish before the helper's failure.
       powerMonitor.emit('lock-screen');
       powerMonitor.emit('unlock-screen');
       failLock(new Error('DESKTOP_LOCK_FAILED'));
@@ -876,7 +818,6 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
       powerMonitor.emit('lock-screen');
     }
 
-    // An old helper callback can arrive only after the owner has unlocked.
     enabled = true;
     await vi.advanceTimersByTimeAsync(32_000);
     const late = state.windows.at(-1);
@@ -888,7 +829,6 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     expect(late.destroyed).toBe(true);
     expect(away.lock).toHaveBeenCalledTimes(lateCalls);
 
-    // The native lock can settle after unlock, before Main's fallback would run.
     await vi.advanceTimersByTimeAsync(32_000);
     const slow = state.windows.at(-1);
     let finishHelper!: (locked: boolean) => void;

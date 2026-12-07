@@ -1,14 +1,6 @@
 import { isCopilotUsageProvider } from '../../../shared/copilotUsage';
 import { useState } from 'react';
 import type { ProviderAccountUsageError } from '../../../shared/providerAccountUsage';
-/**
- * ProviderAccountUsageModule —— API Key 计费供应商的余额/额度卡（设置 → 模型供应商详情）。
- *
- * 样式完全对齐订阅卡（Codex/Claude/xAI）：同一个 QuotaHoverCard、同一个壳。差异只在
- * 数据源——这里经 useProviderAccountUsage 读供应商自己的账户接口（DeepSeek 余额、
- * 智谱 Coding Plan 额度窗口），投影成 UsageCardAccount 后交同一张卡渲染。不支持的
- * 供应商返回 null，不占位。
- */
 
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
 import { isKimiCodingProviderView } from '../../../shared/kimiCodingUsage';
@@ -128,7 +120,6 @@ export function ProviderAccountUsageModule({
     ? buildDeepSeekUsageCard(snapshot?.kind === 'deepseek-balance' ? snapshot : null, t, locale)
     : buildZhipuUsageCard(snapshot?.kind === 'zhipu-coding-plan-quota' ? snapshot : null, t);
   if (errorText && !snapshot) account.emptyText = errorText;
-  // 余额来自哪个引擎的密钥：同一供应商各引擎可用不同账户，标注免得用户误读。
   if (!bailian && !kimi && usage.result?.status === 'ready' && usage.result.agent) {
     account.identity ??=
       usage.result.agent === 'claude-code'

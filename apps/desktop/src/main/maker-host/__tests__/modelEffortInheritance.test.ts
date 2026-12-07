@@ -26,15 +26,12 @@ describe('model effort inheritance through the execution catalog', () => {
     for (const source of ['offline', 'legacy-server'] as const) {
       const catalog = structuredClone(BUNDLED_CATALOG);
       if (source === 'legacy-server') {
-        // Shape of the public Pi declaration: old defaults, no capability evidence.
         catalog.providers.find(p => p.id === 'openai')!.models.pi = [{
           id: 'chatgpt/gpt-5.6-sol', name: 'Sol', contextWindow: 272_000,
           efforts: ['minimal', 'xhigh', 'max'], defaultEffort: 'xhigh',
         }];
       }
       setActiveCatalog(catalog);
-      // Codex/Claude membership comes only from the account list; it reports the
-      // model without capability metadata, so shared defaults decide the tiers.
       setDiscoveredCodexModels([{
         id: 'gpt-5.6-sol', name: 'gpt-5.6-sol', contextWindow: 272_000,
         efforts: [], defaultEffort: null, discoveredMetadata: {},
@@ -115,7 +112,7 @@ describe('model effort inheritance through the execution catalog', () => {
       expect(resolvePiRuntimeModelDescriptor(active, 'openai', id)?.defaultEffort).toBe(defaultEffort);
     };
     setActiveCatalog(catalog);
-    assertDefault('high'); // Shared medium would otherwise clamp down to low.
+    assertDefault('high');
     const route = catalog.modelRegistry!.models.flatMap(m => m.routes)
       .find(r => r.providerId === 'openai' && r.modelId === 'gpt-6-astra')!;
     route.forceOverrides = { defaultEffort: 'low' };
