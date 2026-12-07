@@ -1655,12 +1655,13 @@ export function isAskUserDecisionCancelled(decision: Record<string, unknown>): b
 export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
   const trimmed = answer.trim();
   if (!trimmed) return [];
-  if (question && !question.multiSelect && !question.options?.length) return [answer];
+  if (!trimmed.startsWith('[')) return [answer];
+  const options = question && !question.multiSelect ? askQuestionOptions(question) : undefined;
+  if (options?.length === 0) return [answer];
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
-      const options = question?.options;
-      if (!question?.multiSelect && options?.length) {
+      if (options) {
         // A single choice (or a typed answer) can itself be JSON. Only the
         // structured [selected option, additional text] form represents two items.
         const offered = (value: unknown) => options.some(({ label }) => label === value);

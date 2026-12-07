@@ -118,6 +118,8 @@ describe('interaction shared model', () => {
   it.each([
     { question: { question: 'Enter JSON' }, answer: '[]' },
     { question: { question: 'Enter JSON', options: [] }, answer: '[1,2]' },
+    { question: { question: 'Enter JSON', options: [{ label: 'Other' }] }, answer: '["Other","details"]' },
+    { question: { question: 'Choose', options: [{ label: 'A' }, { label: '其他' }] }, answer: '["其他","备注"]' },
   ])('keeps $answer as one answered history item', ({ question, answer }) => {
     const card = classifyAskUserCard({
       status: 'answered',
