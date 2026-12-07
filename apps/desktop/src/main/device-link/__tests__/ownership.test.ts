@@ -1,8 +1,3 @@
-/**
- * device-link 单持有者仲裁测试:
- *  - DeviceLinkOwnershipArbiter 状态机(注入内存锁)
- *  - createSqliteExclusiveFileLock 的跨连接互斥(真 better-sqlite3 文件)
- */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

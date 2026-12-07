@@ -1,8 +1,4 @@
 /** @vitest-environment jsdom */
-// Test value: the real ShareDialog must honor dismissal, PNG failure and native
-// save cancellation. These regressions are not covered by the main IPC suite.
-// Minimal inputs are a delayed PNG promise, a rejected conversion and canceled
-// save; this unit tier renders jsdom and fakes only native/image boundaries.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const io = vi.hoisted(() => ({
@@ -29,8 +25,6 @@ const material = {
   imageSvg: '<svg />',
 };
 const load = async () => material;
-// Buttons exist while material is loading. Wait for the real action to become
-// usable so a disabled click cannot skip the PNG failure/cancellation path.
 async function clickReadyAction(name: string) {
   const button = await screen.findByRole<HTMLButtonElement>('button', { name });
   await waitFor(() => expect(button.disabled).toBe(false));
@@ -49,9 +43,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe('manual sharing output', () => {
-  // A changed local package must ask for a new check/confirmation, rather than
-  // offer a retry of the obsolete confirmed package. The old output tests only
-  // covered clipboard/native-save failures after successful material loading.
   it('explains changed content and requires reopening instead of retrying the old confirmation', async () => {
     const changed = vi.fn().mockResolvedValueOnce({ confirmationRequired: true })
       .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] Package changed'));

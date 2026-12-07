@@ -193,7 +193,6 @@ describe('StorageManagementCard fixed cache directories', () => {
     expect(
       screen.getByRole('button', { name: 'settings.about.storage.chatAttachmentsClearButton' }),
     ).toBeTruthy();
-    // These actions used to hide behind a private CardButton with no pressed state.
     for (const action of [
       'legacyImagesOpenButton',
       'legacyImagesClearButton',
@@ -424,7 +423,6 @@ describe('StorageManagementCard fixed cache directories', () => {
       thresholdGiB: 12, disabled: false, isCustomized: false, defaultThresholdGiB: 12,
     });
     render(<StorageManagementCard />);
-    // Per-setting reset only appears once the saved settings are customized (CONTROLS decision 3).
     const reset = await screen.findByRole('button', { name: 'settings.defaults.restore' });
     expect((reset as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(reset);
@@ -1012,7 +1010,6 @@ describe('StorageManagementCard database cleanup', () => {
     expect(screen.getAllByText('40.0 MB').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('150.0 MB')).toBeTruthy();
     expect(screen.getByText('settings.about.storage.locationsSectionTitle')).toBeTruthy();
-    // Auto-archive defaults (enabled: false, days: 7) omit the reset button.
     expect(screen.queryByRole('button', { name: 'taskManagement.reset' })).toBeNull();
   });
 

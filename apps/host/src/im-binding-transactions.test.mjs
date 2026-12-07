@@ -288,9 +288,6 @@ async function fixture(t, provider, phase, fault, { savedState, legacyBackup, ol
   if (provider === 'telegram') assert.equal(peakPolls, 1);
 }
 
-// Integration. Each row enters the live Host control route and holds only
-// the selected real provider handshake or old receiver drain. The vault and
-// the receiver after restarting must resolve the same token and recipient.
 for (const [provider, phases] of [['telegram', ['webhook', 'identity', 'drain']], ['discord', ['rest', 'gateway']]]) {
   for (const phase of phases) {
     for (const fault of ['hold', 'owner', 'unauthorized', 'storage', 'success']) {
@@ -300,31 +297,23 @@ for (const [provider, phases] of [['telegram', ['webhook', 'identity', 'drain']]
   }
 }
 
-// Once publication occurred, a hold queued by its status observer must not
-// turn the committed response into a rejection.
 test('Telegram keeps the committed response through a hold after publication', { timeout: 8000 },
   t => fixture(t, 'telegram', 'drain', 'after-commit-hold'));
 
-// A different hold epoch is still invalid after disk writes become available again.
 test('Telegram rejects an expired hold epoch and resumes the saved poll without lifecycle restart', { timeout: 8000 },
   t => fixture(t, 'telegram', 'drain', 'expired-hold'));
 
 test('Discord keeps the committed response through a hold after publication', { timeout: 8000 },
   t => fixture(t, 'discord', 'gateway', 'after-commit-hold'));
 
-// The old writer could get one rename through, then fail all subsequent renames,
-// including its compensating writes. Restart the real receiver on the same profile.
 test('Discord replaces an old pair when storage permits only one credential rename', { timeout: 8000 },
   t => fixture(t, 'discord', 'gateway', 'storage-after-first', { oldPair: true }));
 
-// Cold 429 followed by a failed replacement must preserve the existing retry,
-// including elapsed backoff. An explicitly offline binding must remain offline.
 test('Telegram replacement failure preserves the old handshake retry deadline', { timeout: 8000 },
   t => fixture(t, 'telegram', 'identity', 'storage', { savedState: 'retrying' }));
 test('Telegram replacement failure leaves an offline binding offline', { timeout: 8000 },
   t => fixture(t, 'telegram', 'identity', 'storage', { savedState: 'offline' }));
 
-// Enter with a backup-only vault and reject a real candidate REST handshake.
 for (const legacyBackup of [false, true]) {
   test(`Discord candidate validation reads the ${legacyBackup ? 'legacy' : 'versioned'} backup without repair`, { timeout: 8000 },
     t => fixture(t, 'discord', 'rest', 'hold', { legacyBackup }));

@@ -2,8 +2,6 @@ import { TerminalNotFoundError } from '../../../desktop/src/main/terminal/hostTe
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import type { createHostWindowTerminal } from '../window-terminal.js';
 
-/** Host terminal IPC family assembly. The PTY implementation stays in the
- * platform-neutral window terminal core so the binding remains Electron-free. */
 export { createHostWindowTerminal } from '../window-terminal.js';
 export type { HostWindowTerminalDeps } from '../window-terminal.js';
 

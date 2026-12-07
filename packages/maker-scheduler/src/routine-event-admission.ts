@@ -1,4 +1,3 @@
-/** Host policy, not plugin-configurable. */
 export const ROUTINE_EVENT_LIMITS = {
   windowMs: 60_000,
   perSource: 60,
@@ -7,7 +6,6 @@ export const ROUTINE_EVENT_LIMITS = {
   pendingGlobal: 32,
 } as const;
 
-/** Reserve before cloning/queuing plugin requests; separate instances isolate event and status quotas. */
 export class RoutineEventAdmission {
   private readonly windows = new Map<string, { start: number; count: number }>();
   private global = { start: 0, count: 0 };
@@ -16,8 +14,6 @@ export class RoutineEventAdmission {
 
   acquire(sourceId: string, now: number): () => void {
     const limits = ROUTINE_EVENT_LIMITS;
-    // A window that starts after `now` is over too: the wall clock stepped back (NTP, manual
-    // change), and waiting for it to catch up would keep a source or the host blocked for hours.
     const expired = (start: number) => now < start || now - start >= limits.windowMs;
     for (const [id, window] of this.windows)
       if (expired(window.start)) this.windows.delete(id);
@@ -33,7 +29,6 @@ export class RoutineEventAdmission {
     this.windows.set(sourceId, window);
     this.pending.set(sourceId, pending + 1);
     this.totalPending += 1;
-    // Idempotent: a second call must not free a slot that another request holds.
     let released = false;
     return () => {
       if (released) return;

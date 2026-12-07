@@ -17,12 +17,6 @@ export interface DirectorySettingApi<TState> {
   reset(): Promise<TState>;
 }
 
-/**
- * Shared owner-scoped state machine for Storage location rows:
- * - Drops previous account's state and late responses across sign-out / account switches.
- * - Serializes choose/reset against stale initial reads via a monotonic revision counter.
- * - Guards choose/reset against double-click re-entrancy via a ref lock.
- */
 export function useOwnerScopedDirectory<TState>(
   api: DirectorySettingApi<TState> | undefined,
   onError: (error: unknown) => void,
@@ -103,10 +97,6 @@ export interface StorageDirectoryRowProps {
   onChoose: () => void;
 }
 
-/**
- * Single-source grouped row primitive for Settings -> Storage -> Storage locations.
- * Enforces unified Badge, monospace path/popover, Info tooltip, and compact action weights.
- */
 export function StorageDirectoryRow({
   id,
   controlProps,

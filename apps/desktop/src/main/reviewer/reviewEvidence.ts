@@ -84,9 +84,6 @@ export interface LoadedReviewEvidence {
 
 const MAX_CONTEXT_ROWS = 20;
 const CONTEXT_QUERY_PAGE_SIZE = 64;
-// A single invocation accepts at most 20 explicit attachments plus one focus
-// path. Keep a small margin for task-history artifacts before declaring the
-// evidence list partial.
 const MAX_ARTIFACTS = 24;
 const MAX_ARTIFACT_EXCERPT_CHARS = 24_000;
 const MAX_TOTAL_ARTIFACT_EXCERPT_CHARS = 72_000;
@@ -108,10 +105,6 @@ function mapReviewWorkspace(
   };
 }
 
-/**
- * The branch's own commits. Read independently of current uncommitted edits;
- * a last-turn record is not a faithful substitute for the whole deliverable.
- */
 export async function loadReviewBranchEvidence(
   sessionId: string,
   readBranchDiff: typeof readReviewBranchDiff,
@@ -125,17 +118,6 @@ export async function loadReviewBranchEvidence(
   if (!data.baseRef || !data.mergeBaseOid) {
     return { branch: null, unavailableReason: data.warning?.code ?? '未找到基线分支' };
   }
-  // Nobody picks the base here — unlike the Git review pane, this runs
-  // unattended. With no recognized default present, the picker just takes the
-  // first remaining candidate in sort order, which can be an unrelated sibling
-  // (`some-feature`, `origin/foo`); presenting that comparison as "the branch's
-  // work" is worse than presenting nothing.
-  //
-  // So require a base that identifies itself rather than one that merely sorted
-  // first: the repository's default branch, or the branch's own upstream. The
-  // default flag comes from the branch reader because `init.defaultBranch` can
-  // name anything — recognizing defaults by name here would reject a repository
-  // that calls its default `stable`.
   const chosen = data.candidates.find((candidate) => candidate.refName === data.baseRef);
   const baseIdentifiesItself =
     !chosen ||
@@ -152,21 +134,9 @@ export async function loadReviewBranchEvidence(
   });
   const diffs = sanitized.value.staged;
   const capped = sanitized.value.capped?.staged ?? null;
-  // Count what the branch changed, not what survived redaction. `capped.stats`
-  // is already a pre-redaction total, so deriving the uncapped count from the
-  // sanitized list would make the two paths disagree — and a branch whose
-  // every changed path is sensitive would report zero, which
-  // `resolveTargetKind` reads as "no changes" and downgrades the run to a
-  // `task` review even though the branch is the selected evidence. The count
-  // is coverage metadata; the content stays excluded either way, and the
-  // prompt states how many were withheld via `sensitiveFilesOmitted`.
   const fileCount = capped ? capped.stats.fileCount : data.diffs.length;
   if (fileCount === 0) {
-    // A guard like `too-many-files` also yields zero entries, but it means the
-    // branch changed too much to load — not that it changed nothing. Falling
-    // through silently would present one turn as the branch review.
     if (data.warning) return { branch: null, unavailableReason: data.warning.code };
-    // Nothing of its own to review; fall through to the last turn.
     return { branch: null };
   }
   return {
@@ -203,60 +173,21 @@ const defaultReviewWorkspaceSnapshotDeps: ReviewWorkspaceSnapshotDeps = {
   readSubmoduleIdentity: readReviewSubmoduleIdentity,
 };
 
-/**
- * Dirty paths whose Git evidence does not carry their content.
- *
- * A capped bucket replaces patches with summaries, and a binary, submodule or
- * over-limit file is recorded with an empty patch and no blob oids — only path,
- * kind and size. Swapping such a file for different bytes of the same size
- * leaves the Git digest identical, so the reviewer could read the old bytes and
- * still pass both freshness gates. These paths need a content hash of their own.
- */
 function workspacePathsWithoutContent(workspace: ReviewWorkspaceEvidence): string[] {
   const capped = [workspace.diffs.capped?.staged, workspace.diffs.capped?.unstaged].flatMap(
     (bucket) =>
       bucket
         ? bucket.files
-            // capped bucket 同样排除 submodule(理由同下方非 capped 分支):
-            // gitlink 是目录,喂给普通文件指纹器会直接抛错,含 capped 子仓的
-            // 大型 dirty workspace 整个 Review 起不来;其身份由
-            // submoduleEvidencePaths()(已含 capped bucket)路由到 submodule
-            // reader 绑定(Codex review #2515)。
             .filter((file) => !file.isSubmodule)
             .flatMap((file) => [file.path, file.oldPath].filter(Boolean) as string[])
         : [],
   );
   const contentless = [...workspace.diffs.staged, ...workspace.diffs.unstaged]
-    // Submodules are excluded on purpose: a gitlink is a directory, and the
-    // content fingerprinter only accepts regular files, so passing one would
-    // abort evidence loading outright — an initialized submodule anywhere in
-    // the workspace would make Review refuse to run at all. Do not "fix" the
-    // binding gap by feeding the directory back in, which is that crash.
-    //
-    // Their identity is bound elsewhere: submoduleEvidencePaths() routes every
-    // submodule evidence entry to the submodule-aware reader (#2463), which
-    // binds the gitlink oids, the inner HEAD, the inner staged index identity
-    // and a bounded content hash of inner dirty regular files — the identity
-    // read this file-path digest cannot express.
     .filter((diff) => !diff.rawPatch && !diff.isSubmodule)
     .flatMap((diff) => [diff.path, diff.oldPath].filter(Boolean) as string[]);
   return [...new Set([...capped, ...contentless])];
 }
 
-/**
- * Sanitized staged evidence paths whose index identity must be bound (#2460).
- *
- * The content fingerprint above hashes worktree bytes only; staged content
- * lives in the Git index. When a path carries both a staged and an unstaged
- * contentless diff, swapping the index blob for another one of the same size
- * while restoring the worktree bytes leaves status, empty-patch metadata and
- * the worktree hash all unchanged — both freshness gates would keep accepting
- * a conclusion drawn from the stale staged bytes. Binding the index object
- * identity `(path, mode, stage, oid)` closes that without reading blob bytes.
- *
- * Collected from the sanitized staged evidence (plain staged diffs plus the
- * capped staged bucket), so sensitive-path filtering has already been applied.
- */
 function stagedEvidencePaths(workspace: ReviewWorkspaceEvidence): string[] {
   const capped = (workspace.diffs.capped?.staged?.files ?? []).flatMap(
     (file) => [file.path, file.oldPath].filter(Boolean) as string[],
@@ -267,12 +198,6 @@ function stagedEvidencePaths(workspace: ReviewWorkspaceEvidence): string[] {
   return [...new Set([...staged, ...capped])];
 }
 
-/**
- * Sanitized evidence paths that are submodules and need an identity manifest
- * (#2463). The file fingerprinter cannot bind them (a gitlink is a directory)
- * and porcelain keeps only a dirty boolean, so a submodule-aware reader binds
- * the gitlink oids, the inner HEAD and the inner dirty file identities.
- */
 function submoduleEvidencePaths(
   workspace: ReviewWorkspaceEvidence,
   sanitizedStatusFiles: readonly { path: string; isSubmodule: boolean }[],
@@ -283,12 +208,6 @@ function submoduleEvidencePaths(
   const diffs = [...workspace.diffs.staged, ...workspace.diffs.unstaged]
     .filter((diff) => diff.isSubmodule)
     .map((diff) => diff.path);
-  // Diffs alone can miss a dirty submodule: one whose only change is untracked
-  // inner content has no numstat entry, so with ignoreWhitespace enabled the
-  // summary builder drops it as a whitespace-only modification — and when the
-  // unstaged bucket is capped there is no detailed diff to catch it either.
-  // Status still lists it, so bind from the sanitized status records as well
-  // (Codex review #2515).
   const status = sanitizedStatusFiles
     .filter((file) => file.isSubmodule)
     .map((file) => file.path);
@@ -309,8 +228,6 @@ async function buildReviewWorkspaceSnapshot(
       ? await deps.fingerprintCappedWorkspaceFiles(reviewData.scope.repoRoot, contentlessPaths)
       : null;
   const stagedPaths = stagedEvidencePaths(workspace);
-  // Identity only — no byte reads. A read failure propagates and aborts the
-  // snapshot (fail closed), same as any other Git evidence read failure.
   const stagedIndexIdentity =
     stagedPaths.length > 0 && reviewData.scope.repoRoot
       ? await deps.readStagedIndexIdentity(reviewData.scope.repoRoot, stagedPaths)
@@ -319,12 +236,6 @@ async function buildReviewWorkspaceSnapshot(
     workspace,
     sanitizeReviewStatusFiles(reviewData.status?.files ?? []),
   );
-  // SSH 远程工作区:submodule 身份读取含本机 fs 探测(lstat/realpath/readdir)。
-  // repoRoot 在远端时,本机 ENOENT 会被误判成 'uninitialized' 放行过期结论;
-  // 本机碰巧存在同路径目录时,还会把本机字节和远端 git 状态绑在一起。git 命令
-  // 经 GitExecutionBackend 走远程,fs 探测不走——在读到任何本机状态之前显式
-  // fail closed(拒绝发布而非放行),与其它 Git 证据读取失败同一收口。完整远程
-  // 支持需经 remote-file-service 通道,见 PR 描述的远程适配结论。
   if (submodulePaths.length > 0 && reviewData.scope.source === 'remote') {
     throw new Error(
       'Review submodule identity is not supported over SSH remote workspaces; refusing to bind local filesystem state (fail closed).',
@@ -334,17 +245,9 @@ async function buildReviewWorkspaceSnapshot(
     submodulePaths.length > 0 && reviewData.scope.repoRoot
       ? await deps.readSubmoduleIdentity(reviewData.scope.repoRoot, submodulePaths)
       : null;
-  // Whichever files needed their own content hash also need the stability
-  // re-read below: both are answering "did these bytes hold still?". Inner
-  // submodule file hashes (#2463) join the same window.
   const hasCappedDiff = contentlessPaths.length > 0 || submoduleIdentity?.hashedContent === true;
   return {
     workspace,
-    // A clean tree is not proof that the reviewer saw the same code: changing
-    // branches or committing during Review can leave the tree clean at both
-    // ends. Include the Git identity and porcelain status as well as patches.
-    // Explicit artifacts receive their own bounded content fingerprint at the
-    // review runner boundary; this identity covers only sanitized Git evidence.
     fingerprint: reviewData.scope.repoRoot
       ? createHash('sha256')
           .update(
@@ -377,18 +280,11 @@ export async function readReviewWorkspaceSnapshot(
 ): Promise<{ workspace: ReviewWorkspaceEvidence; fingerprint: string | null } | null> {
   const deps = { ...defaultReviewWorkspaceSnapshotDeps, ...depsInput };
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    // A normal non-Git task is represented by ReviewData with a disabled scope.
-    // An exception means Git evidence could not be read and must abort Review;
-    // turning it into null would incorrectly publish a completed, evidence-free
-    // result for a task that may in fact be a Git workspace.
     const reviewData = await deps.readReviewData(sourceSessionId);
     try {
       const current = await buildReviewWorkspaceSnapshot(reviewData, deps);
       if (!current.hasCappedDiff) return current;
 
-      // A capped summary and its full-content digest must describe one stable
-      // workspace window. Require a second matching snapshot; a transient edit
-      // during either full-file hash restarts the whole Git + content read.
       const confirmationData = await deps.readReviewData(sourceSessionId);
       const confirmation = await buildReviewWorkspaceSnapshot(confirmationData, deps);
       if (!confirmation.hasCappedDiff) return confirmation;
@@ -402,7 +298,6 @@ export async function readReviewWorkspaceSnapshot(
   );
 }
 
-/** Re-read the Git evidence and compare it with the snapshot used to build the prompt. */
 export async function reviewWorkspaceFingerprintIsCurrent(
   sourceSessionId: string,
   expectedFingerprint: string | null,
@@ -413,14 +308,6 @@ export async function reviewWorkspaceFingerprintIsCurrent(
   return current?.fingerprint === expectedFingerprint;
 }
 
-/**
- * Whether the branch is still being compared against the same point.
- *
- * The workspace fingerprint covers the source HEAD, not the base: fetching or
- * moving the base branch advances the merge base and changes what the branch
- * diff means, while HEAD stays put. Without this a review could publish
- * findings drawn from a comparison that no longer exists.
- */
 export async function reviewBranchBaselineIsCurrent(
   sourceSessionId: string,
   branch: ReviewBranchEvidence | null,
@@ -429,15 +316,8 @@ export async function reviewBranchBaselineIsCurrent(
   if (!branch) return true;
   try {
     const current = await readBranchDiff(sourceSessionId, branch.baseRef);
-    // The patch runs from the merge base to the source HEAD, so only those two
-    // define the evidence. The base tip is deliberately not compared: fetching
-    // commits onto the base after this branch diverged moves it without moving
-    // the merge base, and failing the review there would discard a result whose
-    // content is byte-for-byte the same. HEAD is covered by the workspace
-    // fingerprint.
     return current.baseRef === branch.baseRef && current.mergeBaseOid === branch.mergeBaseOid;
   } catch {
-    // An unreadable baseline cannot be proven unchanged.
     return false;
   }
 }
@@ -462,14 +342,6 @@ function hasReviewRunMeta(raw: unknown): boolean {
   return readReviewRunFromAgentMeta(raw) !== null;
 }
 
-/**
- * Progress narration between tool calls is the development agent talking to
- * itself; it is neither the user's requirement nor the delivered result. Only
- * each turn's final answer stays (as an unverified claim), so narration cannot
- * crowd the bounded context or read as evidence. Every harness marks that row:
- * `turnCompleted` on Claude Code, Codex and Pi, plus Codex's `final_answer`
- * phase. An unfinished turn has no final answer and contributes no claim.
- */
 function isAssistantFinalAnswer(row: Pick<ReviewVisibleRow, 'agentMeta'>): boolean {
   const meta = parseJsonRecord(row.agentMeta);
   return meta?.turnCompleted === true || meta?.assistantPhase === 'final_answer';
@@ -504,8 +376,6 @@ async function readReviewVisibleRows(sourceSessionId: string): Promise<ReviewVis
           inArray(messages.role, ['user', 'assistant']),
           isNull(messages.rewindAt),
           ne(messages.content, ''),
-          // Exclude Review status cards in SQL so they cannot consume query
-          // pages. The JS parser below remains the fail-closed authority.
           or(isNull(messages.agentMeta), notLike(messages.agentMeta, '%"reviewRun"%')),
           cursor
             ? or(
@@ -527,8 +397,6 @@ async function readReviewVisibleRows(sourceSessionId: string): Promise<ReviewVis
       const hasVisibleText =
         visibleMessageTextForConversationSearch(visibleRow.role, visibleRow.content).length > 0;
       const hasHistoricalArtifact = historicalAttachmentsFromRows([visibleRow]).length > 0;
-      // Narration is dropped; a narration row that carries a produced artifact
-      // stays so the artifact remains reviewable.
       if (visibleRow.role === 'assistant' && !isAssistantFinalAnswer(visibleRow) && !hasHistoricalArtifact) {
         continue;
       }
@@ -569,12 +437,6 @@ function fingerprintReviewContextRows(rows: readonly ReviewVisibleRow[]): string
     .digest('hex');
 }
 
-/**
- * Fingerprint the bounded visible text and historical artifact references
- * supplied to a reviewer. Hidden row fields and Review status cards are
- * deliberately absent, so lifecycle updates cannot invalidate their own run
- * while genuine task activity does.
- */
 export async function readReviewContextFingerprint(sourceSessionId: string): Promise<string> {
   return fingerprintReviewContextRows(await readReviewVisibleRows(sourceSessionId));
 }
@@ -614,12 +476,6 @@ function historicalAttachmentsFromRows(rows: readonly ReviewVisibleRow[]): Revie
   return attachments;
 }
 
-/**
- * Main uses the same bounded history snapshot for native authorization before
- * loading any historical local path into reviewer evidence. A second read in
- * loadReviewEvidence is intentional: newly appearing paths then fail the exact
- * one-run grant instead of being silently included.
- */
 export async function listReviewHistoricalAttachments(
   sourceSessionId: string,
 ): Promise<ReviewAttachmentInput[]> {
@@ -705,8 +561,6 @@ export async function loadReviewEvidence(input: {
   const changeSet = sanitizeReviewChangeSet(rawChangeSet).value;
   const workspaceSnapshot = await readReviewWorkspaceSnapshot(input.sourceSessionId);
   const workspace = workspaceSnapshot?.workspace ?? null;
-  // Self-review covers the deliverable: branch commits plus current edits.
-  // A dirty tree must not hide the already committed part of that work.
   const branchEvidence =
     workspace && !workspace.disabledReason
       ? await loadReviewBranchEvidence(input.sourceSessionId, readReviewBranchDiff)

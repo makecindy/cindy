@@ -1,5 +1,4 @@
 
-/** Public handoff only. The invitation stays in the fragment and is never sent to this route. */
 export const invitationHtml = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
@@ -17,7 +16,6 @@ export const invitationCss = `:root{color-scheme:light dark;--page:#f9f9f6;--tex
 @media(prefers-color-scheme:dark){:root{--page:#121212;--text:#ededed;--muted:#bdbdbd;--border:#383838;--cta:#ededed;--cta-text:#121212;--focus:#999}}
 *{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100svh;display:flex;align-items:center;justify-content:center;background:var(--page);color:var(--text);font:15px/22px Inter,system-ui,-apple-system,sans-serif}main{max-width:520px;width:100%;padding:48px 24px 12vh;text-align:center}.brand{display:block;margin:0 auto 28px;border-radius:12px}h1{font-size:24px;line-height:30px;font-weight:600;margin:0 0 14px}p{color:var(--muted);margin:8px 0}a,button,summary{color:var(--text);font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}button{border:0;background:transparent}#actions{font-size:13px;line-height:20px}#actions a,#actions button,summary{display:inline-flex;min-height:44px;align-items:center;padding:10px 4px}#actions #open{display:table;margin:28px auto 18px;min-width:174px;padding:12px 24px;border-radius:9999px;background:var(--cta);color:var(--cta-text);font-size:16px;font-weight:500;text-decoration:none}#actions[hidden],[hidden]{display:none!important}:focus-visible{outline:2px solid var(--focus);outline-offset:3px}#fallback,#status,details{max-width:330px;margin-left:auto;margin-right:auto}#status{overflow-wrap:anywhere;text-align:left;border-left:2px solid var(--text);padding-left:12px;margin-top:20px}#status:empty{display:none}details{margin-top:24px}summary{list-style:none}summary::-webkit-details-marker{display:none}details p{line-height:22px}.download{margin-top:16px}#download{color:var(--muted)}noscript{color:var(--muted)}`;
 
-// Kept as a standalone script so CSP needs neither unsafe-inline nor eval, and tsup bundles the assets.
 export const invitationScript = String.raw`(() => {
   'use strict';
   const copy = {

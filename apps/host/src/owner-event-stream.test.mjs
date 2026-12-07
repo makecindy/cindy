@@ -5,9 +5,6 @@ import { requiresNativeOwnerEvent } from './assembly/native-owner-events.ts';
 import { createEventHub } from './events.mjs';
 import { createHostServer } from './server.mjs';
 
-// Loopback integration: the real Desktop decoder requires a contiguous sequence
-// even when a native-only event is hidden. A synthetic account change must update
-// the subscription without dropping public events or forwarding private data.
 test('owner event stream synchronizes before opening, hides payloads, and reconnects on generation change', { timeout: 5000 }, async t => {
   const events = createEventHub();
   let authoritative = { dataOwnerId: 'fixture-owner', ownerGeneration: 1 };
@@ -166,9 +163,6 @@ test('native Skill progress is fenced to the subscribed owner and generation at 
   assert.deepEqual(delivered.map(frame => frame.progress.phase), ['downloading', 'registering', 'done']);
   assert.ok(ownerReads >= 3, 'the Host must read the authoritative account for every progress frame');
 
-  // After a switch the same connection must receive neither the old account's late frame nor a
-  // frame for the account it has not re-subscribed to. A newer generation with the old owner id
-  // is also stale. The public fence proves the stream itself is still open.
   const readsBeforeSwitch = ownerReads;
   authoritative = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
   progress(firstOwner, 'late-old-owner');

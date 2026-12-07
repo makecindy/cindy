@@ -203,9 +203,6 @@ it('captures one committed default install during startup before the owner datab
   }
 });
 
-// Unit (2.0 s standalone): exercise the production Host privacy notification path.
-// The service tests cover explicit queue invalidation, but cannot detect a missing subscription.
-// Minimal regression: one in-flight upload and one queued call, then disable and immediately re-enable.
 it('cancels the in-flight upload and drops pending usage when Host settings disable analytics', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
   let finishUpload: (() => void) | undefined;

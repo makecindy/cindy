@@ -2,8 +2,6 @@
   width: 100%;
   max-width: 520px;
   min-width: 0;
-  /* Own the composer's 10px gap inside the collapsing content, so an empty
-     presence wrapper neither leaves space nor jumps at the final unmount. */
   margin-bottom: calc(var(--space-2_5) * -1);
   transition-duration: var(--motion-base);
   transition-timing-function: var(--motion-ease-move);
@@ -26,7 +24,6 @@
   width: min(520px, calc(100vw - 24px));
   pointer-events: auto;
   touch-action: none;
-  /* Pre-measurement / fixture fallback: out-of-flow below the 46px titlebar. */
   transform: translate3d(
     max(12px, calc((100vw - min(520px, calc(100vw - 24px))) / 2)),
     54px,

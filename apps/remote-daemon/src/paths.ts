@@ -44,11 +44,6 @@ export function isSafeVersionString(version: string): boolean {
   );
 }
 
-/**
- * Resolve the independent installation root for Cindy Remote Daemon.
- * Always lives OUTSIDE Cindy.app / Cindy.exe / /opt/Cindy so upgrading the
- * main Cindy application never deletes, locks, or SIGKILLs the remote daemon.
- */
 export function resolveRemoteDaemonRoot(options: ResolveRemoteDaemonRootOptions = {}): string {
   if (options.overrideRoot?.trim()) {
     return path.resolve(options.overrideRoot.trim());
@@ -104,11 +99,6 @@ export function versionDirectoryFor(paths: RemoteDaemonPaths, version: string): 
   return candidate;
 }
 
-/**
- * Safety invariant: the remote daemon installation directory must never be
- * nested inside the main Cindy application bundle/install directory; otherwise
- * replacing Cindy during an upgrade would terminate active remote sessions.
- */
 export function isPathInsideDirectory(
   candidatePath: string,
   containerDir: string,

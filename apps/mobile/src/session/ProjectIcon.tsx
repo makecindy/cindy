@@ -64,10 +64,6 @@ interface AutoMemoryEntry {
   promise?: Promise<AutomaticProjectIcon | null>;
 }
 
-// Shared by list and settings previews: one host request per account/device/project.
-// Manual uploaded images (content-addressed by SHA-256) persist to disk with no TTL expiry;
-// automatic discovered icons persist to disk for 24 hours and revalidate via SWR while
-// keeping the cached local file visible if the computer is offline.
 const manualCache = new Map<string, ManualMemoryEntry>();
 const autoCache = new Map<string, AutoMemoryEntry>();
 const deviceEvictGenerations = new Map<string, number>();
@@ -240,7 +236,6 @@ function resolveAutoIcon(
           entry.until = hit.expiresAt;
           return hit.result;
         }
-        // Stale disk hit: return cached icon immediately and refresh quietly in background.
         const refreshTask = fetchAndStore(disk, hit.result)
           .finally(() => {
             if (autoCache.get(identity) === entry && entry.promise === refreshTask) {

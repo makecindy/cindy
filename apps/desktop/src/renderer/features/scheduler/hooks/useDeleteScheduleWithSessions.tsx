@@ -24,22 +24,11 @@ export type ScheduleGeneratedSessionDisposition = 'keep' | 'archive' | 'delete';
 export interface DeleteScheduleTarget {
   id: string;
   name: string;
-  /** null/undefined = 本机；非空 = 远程被控设备 ID。 */
   deviceId?: string | null;
   source?: 'user' | 'project';
   workingDir?: string;
   projectConfigId?: string;
   knownSessionIds?: readonly string[];
-  /**
-   * 手绑到该 schedule 的用户既有会话 id(schedule.targetSessionId)。
-   *
-   * runner 在心跳模式下把 targetSessionId 当每轮 run 的 sessionId 落进
-   * schedule_runs(见 scheduler-host/runner.ts),收集"本任务生成的会话"时
-   * 必须排除它,否则会被 applyGeneratedSessionDisposition 误软删。
-   * 硬不变量:删除 schedule 时绝不能软删/归档一个不是本任务生成的会话。
-   *
-   * 调用方未传入时,collectGeneratedSessionIds 会自取 schedule 记录兜底解析。
-   */
   targetSessionId?: string;
 }
 
@@ -154,8 +143,6 @@ export function useDeleteScheduleWithSessions(options: UseDeleteScheduleWithSess
 }
 
 async function resolveBoundSessionId(target: DeleteScheduleTarget): Promise<string | undefined> {
-  // 调用方已显式传入手绑会话 id 时直接用;否则自取 schedule 记录兜底,
-  // 保证手绑的用户既有会话一定从处置集合里排除(硬不变量)。
   if (target.targetSessionId !== undefined) return target.targetSessionId;
   try {
     const list = await listSchedulesOnDevice(target.deviceId);
@@ -166,10 +153,6 @@ async function resolveBoundSessionId(target: DeleteScheduleTarget): Promise<stri
 }
 
 async function collectGeneratedSessionIds(target: DeleteScheduleTarget): Promise<string[]> {
-  // 收集层单闸门:两来源(run 历史 ids + knownSessionIds)统一排除手绑的 boundSessionId
-  // (schedule.targetSessionId)—— runner 心跳模式把它当每轮 run 的 sessionId 落进
-  // schedule_runs,不过滤会误把用户既有会话算进处置集合被软删。与共享 helper、mobile
-  // 同一 id 排除机制(共享层是纯工具拿不到 session 对象,亦走 id 排除保底)。
   const boundSessionId = await resolveBoundSessionId(target);
   const ids = new Set<string>();
   const shouldKeep = (id: string | undefined): id is string =>
@@ -222,7 +205,6 @@ async function applyGeneratedSessionDisposition(
         void window.electronAPI.cleanupSessionImages(sessionId).catch(() => undefined);
       }
       makerChatStore.purgeSession(sessionId);
-      // 归档可恢复，未发送草稿保留；只有删除才丢弃草稿与附件暂存副本。
       if (disposition === 'delete') discardComposerDraft(sessionId);
     } catch {
       failed.push(sessionId);

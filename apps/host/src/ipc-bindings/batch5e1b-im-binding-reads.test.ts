@@ -1,5 +1,3 @@
-// Integration via the Desktop proxy and real Host HTTP/SSE routes. One owner
-// DB with duplicate and legacy bindings exercises the read-only projection.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -13,13 +11,13 @@ import { HOST_IPC_FAMILIES, findHostIpcEntry, hostIpcFingerprint, hostIpcPath } 
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import type { CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { IM_BINDING_CHANGED, IM_BINDING_LIST, IM_BINDING_RESOLVE, isNativeImBindingChange } from '../../../desktop/src/shared/imClientControl.js';
+import { IM_BINDING_CHANGED, IM_BINDING_LIST, IM_BINDING_RESOLVE } from '../../../desktop/src/shared/imClientControl.js';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
 import { createHostServer } from '../server.mjs';
 import { createEventHub } from '../events.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { createHostImBindingReads, subscribeHostImBindingChanges } from './im-bindings.js';
-import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
+import { subscribeHostImBindingChanges } from './im-bindings.js';
+import { assembleHostFamilies, createHostNativeOwnerEvents, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from '../assembly/manifest.js';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const ownerA = { dataOwnerId: 'fixture-a', ownerGeneration: 1 };
@@ -49,10 +47,11 @@ async function fixture(context: TestContext, oldHost = false, prepareReply?: () 
   let owner: typeof ownerA | null = ownerA;
   let held = false;
   let pause: { entered: () => void; wait: Promise<void> } | undefined;
-  const reads = createHostImBindingReads({ readOwner: () => owner, readDb: () => db, readDisplayName: () => 'Fixture Owner' });
   const entries = oldHost ? [] : HOST_IPC_FAMILIES['im-bindings']!;
   const assertWritable = () => assert.fail('a read should never enter the write gate');
-  const assembly = testAssemblyContext({ profileDir: profile, assertWritable, imBindings: { getImBindingReads: () => reads } });
+  const assembly = testAssemblyContext({ profileDir: profile, assertWritable, imBindings: {
+    readOwner: () => owner, readDb: () => db, readDisplayName: () => 'Fixture Owner',
+  } });
   const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, assembly)['im-bindings'];
   assert.ok(bindings);
   const route = createSkillhubHostIpcRoute({
@@ -75,7 +74,7 @@ async function fixture(context: TestContext, oldHost = false, prepareReply?: () 
     token, instanceId, events,
     isOwnerReady: () => true, profileHold: () => held ? 'Fixture profile hold' : null,
     readOwnerStamp: () => owner ?? ownerA, readSessionOwnerStamp: () => owner,
-    requiresNativeOwnerEvent: isNativeImBindingChange,
+    requiresNativeOwnerEvent: createHostNativeOwnerEvents(),
     getAuthState: () => ({ ...(owner ?? ownerA), canEnterApp: true }),
     ipcRoute: {
       ...route,

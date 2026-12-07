@@ -3,7 +3,6 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { BotCapabilitySettings } from '../../../src/renderer/features/bots/BotCapabilitySettings';
 import type { BotCapabilities, BotProfile } from '../../../src/renderer/features/bots/botStore';
 
-// The owner's real catalog on 2026-11-01 (descriptions shortened only where the source is long).
 const LEARNED = [
   { slug: 'diagnose-moviepilot-missing-episodes', name: 'diagnose-moviepilot-missing-episodes', description: '排查 MoviePilot 订阅漏集：核对订阅、站点搜索结果与下载器状态。', updatedAt: '2026-10-30T09:00:00.000Z', enabled: true },
   { slug: 'review-personal-memory', name: 'review-personal-memory', description: '定期回看关于用户的记忆，合并重复、删掉过时内容。', updatedAt: '2026-10-28T09:00:00.000Z', enabled: true },

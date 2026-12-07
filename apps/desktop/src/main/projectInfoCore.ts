@@ -124,10 +124,6 @@ async function writeProjectInfo(
       : null;
   if (!projectKey || (!projectKey.startsWith('local:') && !projectKey.startsWith('remote:')))
     throwIpcError('INVALID_PARAMS', 'Invalid host project identity');
-  // The recursive creation hand-off carries the allocator's native path (Windows
-  // uses `\`), while `projectKey` above is normalized. Compare the identity this
-  // request already authorized in the same spelling, otherwise Main's own new
-  // directory re-enters picker authorization and is rejected (#11632).
   const authorizedProjectKey = authorizedCreation
     ? normalizeProjectKey(authorizedCreation)
     : null;
@@ -213,7 +209,6 @@ async function writeProjectInfo(
           ...(directories ?? []),
         ],
       });
-    // Preserve the selected folders if the user cancels the import and edits the draft.
     const confirmImport =
       authorization?.kind === 'renderer' && body.repositoryUrl
         ? async (url: string, directory: string) => {
@@ -243,7 +238,6 @@ async function writeProjectInfo(
       await prepared.cleanup();
       throw error;
     }
-    // A metadata failure can have an uncertain commit. Preserve the completed folder for recovery.
     const { repositoryUrl: _url, ...rest } = body;
     return writeProjectInfo(
       { ...rest, projectKey: `local:${prepared.directory}` },
@@ -256,7 +250,6 @@ async function writeProjectInfo(
       { aliases: [], platform: process.platform, directories: readProjectDirectories() },
       projectKey,
     );
-  // The user's native sheet may stay open indefinitely. Do not hold the store lock while waiting.
   let confirmedSsh: typeof directories;
   if (remoteRenderer && directories) {
     confirmedSsh = newProjectDirectoryAccess(directories, currentDirectories() ?? [], true);
@@ -333,7 +326,6 @@ async function writeProjectInfo(
           mutedWritten = true;
         }
         if (directories) {
-          // A directory or ancestor may have changed during a picker, sheet or lock wait.
           const current = await validateProjectDirectories(
             projectKey,
             requestedDirectories!,
@@ -390,7 +382,6 @@ async function writeProjectInfo(
           );
         throw error;
       }
-      // Reference cleanup is best effort: a committed profile must not appear to have failed.
       if ('icon' in changes)
         await releasePreviousProjectImages(projectKey, icon, assertCurrent, ...dispatchGuard).catch(() => {});
     },

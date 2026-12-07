@@ -9,7 +9,6 @@ interface CindyFileImportDeps {
   openThemes?: () => void;
 }
 
-/** Common desktop file entry; legacy plugin approvals stay in installFlow. */
 export async function importCindyFile(filePath: string, deps: CindyFileImportDeps): Promise<void> {
   let result;
   try { result = await window.electronAPI.cindyFiles.open(filePath); }

@@ -459,7 +459,6 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
         </div>
       )}
 
-      {/* Pending restart banner — calm tinted footer band */}
       {isPending && status.target ? (
         <div
           data-testid="workspace-migration-pending"

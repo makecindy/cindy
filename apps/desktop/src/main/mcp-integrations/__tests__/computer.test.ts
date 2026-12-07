@@ -69,7 +69,6 @@ function setPlatform(platform: NodeJS.Platform): void {
 
 vi.mock('../../../shared/brandRegion.js', () => ({ CURRENT_CINDY_REGION: 'cn' }));
 
-// Never subscribe to the developer's real Wayland session during these tests.
 vi.mock('../../linuxPasswordStore.js', () => ({ linuxDesktopIdentity: vi.fn(() => '') }));
 
 vi.mock('../../input-handoff/macDriver.js', () => ({ isSecureInputTarget: vi.fn(async () => false) }));
@@ -359,8 +358,6 @@ function mockWorkspaceRootExists(workspaceRoot: string): void {
 }
 
 describe('computer mcp integration', () => {
-  // #12173, unit tier through the Settings status handler. Existing fixtures
-  // close with the driver; a descendant can hold the pipes after a zero exit.
   const runningStatus = 'Cua Driver daemon is running\r\n  socket: \\\\.\\pipe\\cua-driver\r\n  pid: 4242\r\n';
   const statusWithDetails = runningStatus + [
     '  permission mode: standard (built_in_default)',
@@ -409,8 +406,6 @@ describe('computer mcp integration', () => {
     }
   });
 
-  // #9887: window-bound tokens cannot address status items. Tier unit: exercise
-  // production dispatch with desktop captures, which existing window tests lack.
   it('requires fresh desktop evidence and yields after other input or failed capture', async () => {
     mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS.map((tool) => ({
       name: tool.name, inputSchema: { type: 'object', properties: { target: {}, capture_id: {} }, additionalProperties: true },
@@ -443,9 +438,6 @@ describe('computer mcp integration', () => {
     await callComputerDriverTool('get_desktop_state', {}, context);
     await expect(callComputerDriverTool('click', pointer, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
   });
-  // PR #9919 P1: the three-second busy guard expires, but a picture taken before
-  // local HID input stays stale. Unit tier through production dispatch; the old
-  // coverage only invalidated captures for remote/Agent input or a failed read.
   it.each(['click', 'drag'] as const)('rejects %s from before physical input even after the person pauses', async (tool) => {
     vi.useFakeTimers();
     resetDesktopInputGuardStateForTests();
@@ -461,7 +453,7 @@ describe('computer mcp integration', () => {
       powerMonitorState.idleSeconds = 10;
       await callComputerDriverTool('get_desktop_state', {}, context);
       vi.advanceTimersByTime(6_000);
-      powerMonitorState.idleSeconds = 4; // User input two seconds after capture, now quiet.
+      powerMonitorState.idleSeconds = 4;
       await expect(callComputerDriverTool(tool, pointer, context)).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
       expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === tool)).toHaveLength(0);
       await callComputerDriverTool('get_desktop_state', {}, context);
@@ -507,8 +499,6 @@ describe('computer mcp integration', () => {
     }
   });
   let revisionSpy: ReturnType<typeof vi.spyOn>;
-  // PR #9919 P1, unit: real dispatch must release only its generated desktop
-  // files. Existing screenshot tests checked arguments, not disk lifetime.
   describe('desktop screenshot lifetime', () => {
     let tempRoot: string;
     let pathSpy: MockInstance<typeof app.getPath>;
@@ -595,8 +585,6 @@ describe('computer mcp integration', () => {
 
   let agentRevisionSpy: ReturnType<typeof vi.spyOn>;
   beforeEach(async () => {
-    // Each test starts with a fresh process input history; cleanup of a driver
-    // session deliberately does not reset production remote-input revisions.
     const readRevision = inputOwnership.desktopInputRevision;
     const initialRevision = readRevision();
     revisionSpy = vi.spyOn(inputOwnership, 'desktopInputRevision')
@@ -739,9 +727,6 @@ describe('computer mcp integration', () => {
     });
   });
 
-  // Regression: upstream cua-driver install.sh / install.ps1 auto-runs `cua-driver connect`
-  // (writing raw cua-driver MCP + ~/.agents/skills/cua-driver links into local agents) and
-  // `cua-driver test` unless CUA_DRIVER_NO_CONNECT=1 and CUA_DRIVER_NO_TEST=1 are set.
   it.each([
     ['darwin', 'CUA_DRIVER_NO_CONNECT=1 CUA_DRIVER_NO_TEST=1'],
     ['win32', "$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1';"],
@@ -940,8 +925,6 @@ describe('computer mcp integration', () => {
     expect(payload.process_name).toBeUndefined();
   });
 
-  // CU-016 (2026-10 audit): nine simulator sessions tried synthetic clicks first;
-  // none worked. The identity names the route that does, before any action.
   it('labels iOS Simulator / Device Hub windows and names the simctl route', async () => {
     mcpCallToolMock.mockResolvedValueOnce({
       content: [{ type: 'text', text: '{"ok":true,"windows":[{"pid":77,"window_id":9,"app_name":"Simulator","title":"iPhone 17 Pro"},{"pid":88,"window_id":10,"app_name":"Device Hub","title":"iPhone"},{"pid":99,"window_id":11,"app_name":"Google Chrome","title":"Docs"}]}' }],
@@ -961,7 +944,6 @@ describe('computer mcp integration', () => {
     expect(byPid[99]).toMatchObject({ kind: 'browser', hints: [expect.stringContaining('set_value')] });
   });
 
-  // Review (#8227): a page or document titled "Simulator" is not the simulator.
   it('does not label a browser window as ios-simulator because of its title', async () => {
     mcpCallToolMock.mockResolvedValueOnce({
       content: [{ type: 'text', text: '{"ok":true,"windows":[{"pid":99,"window_id":11,"app_name":"Google Chrome","title":"iOS Simulator – Simulator.app guide"},{"pid":55,"window_id":12,"app_name":"Cursor","title":"simulator-notes.md"}]}' }],
@@ -978,7 +960,6 @@ describe('computer mcp integration', () => {
     expect(byPid[55]).not.toBe('ios-simulator');
   });
 
-  // Review (#8227 round 8): a title must not out-rank the real application.
   it('classifies a browser by its process even when the tab title names node or vite', async () => {
     mcpCallToolMock.mockResolvedValueOnce({
       content: [{ type: 'text', text: '{"ok":true,"windows":[{"pid":99,"window_id":11,"app_name":"Google Chrome","title":"Node.js documentation – npm and vite guide"}]}' }],
@@ -1317,9 +1298,6 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock).not.toHaveBeenCalled();
   });
 
-  // Item 26, unit: the real driver adapter previously required a task even
-  // after the public plugin gateway approved computer access. MCP-only fakes
-  // missed this boundary. One attested plugin must get its own native connection.
   it('binds an approved plugin to its own driver connection and closes that connection', async () => {
     const caller = { kind: 'plugin' as const, pluginId: 'driver-plugin', dataOwnerId: 'owner', ownerGeneration: 3 };
     const context = { hostCaller: caller, agentKind: 'claude-code' };
@@ -1462,9 +1440,6 @@ describe('computer mcp integration', () => {
     expect(mcpConnectMock).toHaveBeenCalledTimes(1);
   });
 
-  // 测试价值：生产入口 callComputerDriverTool 必须在 cua-driver 0.38 的闭合 schema 下
-  // 跳过无法表达的旧光标装饰，同时继续派发用户动作。#6979；旧测试只覆盖开放 schema。
-  // 最小失败输入是只声明新运动字段且缺少旧 style 工具的 tools/list；unit tier，无真实驱动。
   it('skips incompatible optional cursor setup before dispatching the requested action', async () => {
     mcpListToolsMock.mockResolvedValueOnce({
       tools: [
@@ -1599,7 +1574,6 @@ describe('computer mcp integration', () => {
     });
 
     try {
-      // 14 host-managed screenshots exceed the per-session retention cap of 12, pruning the oldest two.
       for (let i = 0; i < 14; i += 1) {
         await callComputerDriverTool('get_window_state', { pid: 10, window_id: 7, include_screenshot: true }, { sessionId: 'win-shot-sess' });
       }
@@ -1608,7 +1582,6 @@ describe('computer mcp integration', () => {
       expect(actualFs.existsSync(createdPaths[1]!)).toBe(false);
       expect(actualFs.existsSync(createdPaths[13]!)).toBe(true);
 
-      // Caller-supplied screenshot_out_file stays untouched across session cleanup.
       await callComputerDriverTool('get_window_state', {
         pid: 10,
         window_id: 7,
@@ -1642,8 +1615,6 @@ describe('computer mcp integration', () => {
       .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":false,"screenshot_frame_valid":false}' }] })
       .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"effect":"confirmed"}' }] });
 
-    // A failed get_window_state (e.g. minimized window) leaves observation unsatisfied;
-    // bring_to_front must still be allowed once the user is idle so the window can be surfaced.
     await callComputerDriverTool('get_window_state', { pid: 123, window_id: 7, include_screenshot: true }, { sessionId: 'front-recover' });
     await expect(callComputerDriverTool('bring_to_front', { pid: 123, window_id: 7 }, { sessionId: 'front-recover' }))
       .resolves.toMatchObject({ ok: true, effect: 'confirmed' });
@@ -1925,10 +1896,6 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock.mock.calls.filter(([request]) => request.name === 'type_text')).toHaveLength(1);
   });
 
-  // Bench 2026-12-05: Finder's AXOpen on a folder navigated but the driver (0.45) reported
-  // tool_invocation_failed "returned -25205", so the agent saw a failure and its observe was
-  // skipped. Adapter entry, unit tier: errors AppKit returns from an action it performed are
-  // uncertain; errors that mean the request never reached the app stay plain failures.
   it.each([
     ['AXOpen', -25205, true],
     ['AXPress', -25200, true],
@@ -2040,9 +2007,6 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock.mock.calls[0]![0].arguments).toEqual(args);
   });
 
-  // cua-driver 0.37 stopped naming the missing-app failure (2026-10-31 smoke run:
-  // `tool_invocation_failed` + "No installed macOS app found …"); the MCP recovery
-  // path and the smoke keep relying on the stable name.
   it.each(['tool_invocation_failed', undefined])(
     'names a missing app APP_NOT_INSTALLED when the driver reports it as %s', async (error) => {
       mcpCallToolMock.mockResolvedValue({
@@ -2233,7 +2197,6 @@ describe('computer mcp integration', () => {
       .rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
     await callComputerDriverTool('get_window_state', target, a);
     await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1 }, a)).resolves.toBeDefined();
-    // Own input does not invalidate a task's next primitive.
     await expect(callComputerDriverTool('type_text', { ...target, text: 'hello' }, a)).resolves.toBeDefined();
   });
 
@@ -2635,7 +2598,7 @@ describe('computer mcp integration', () => {
     await vi.waitFor(() => expect(phase === 'connect' ? mcpConnectMock : mcpListToolsMock).toHaveBeenCalledTimes(1));
     const otherCaller = callComputerDriverTool('get_screen_size', {}, { sessionId: 'startup-cancel' });
     controller.abort();
-    await rejected; // Must settle before startup finishes, rather than after its timeout.
+    await rejected;
     expect(mcpCallToolMock).not.toHaveBeenCalled();
     expect(mcpCloseMock).not.toHaveBeenCalled();
     finish();
@@ -3032,11 +2995,6 @@ describe('computer mcp integration', () => {
     }
   });
 
-  // 依据：B12 要求 Linux X11 下 cua-driver 的 list_windows/list_apps 超时或 @ 面板探测失败时，
-  // 经固定路径 /usr/bin/python3 走 EWMH (_NET_CLIENT_LIST + /proc) 回退，且 Wayland 不触发。
-  // 覆盖缺口：computer.test.ts 此前仅覆盖 Windows Win32 回退。
-  // 最小失败输入：Linux X11 下 list_windows/list_apps 超时及 Wayland 下超时。
-  // tier: unit。
   it('falls back to Linux X11 EWMH snapshot when list_windows or list_apps times out on X11, but never on Wayland', async () => {
     setPlatform('linux');
     vi.stubEnv('DISPLAY', ':0');
@@ -3141,7 +3099,6 @@ describe('computer mcp integration', () => {
       await vi.advanceTimersByTimeAsync(45_000);
       await appsAssert;
 
-      // On Wayland, never invoke X11 EWMH fallback.
       vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
       vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
       const pythonCallsBefore = spawnMock.mock.calls.filter((call) => call[0] === '/usr/bin/python3').length;
@@ -4116,7 +4073,6 @@ describe('computer mcp integration', () => {
     });
   });
 
-  // Tier: unit. A mirror bootstrap miss must re-evaluate PAC for GitHub.
   it('uses the upstream proxy after the direct regional bootstrap fails to download', async () => {
     setPlatform('linux');
     resolveDesktopOutboundProxyMock.mockResolvedValueOnce(null).mockResolvedValueOnce('http://127.0.0.1:7897');
@@ -4312,8 +4268,6 @@ describe('computer mcp integration', () => {
 
     mockDriverSpawn({ stdout: 'cua-driver 0.6.8\n' });
     mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
-    // daemon 掉线的强制探测会先尝试自愈启动(open);这里模拟 app bundle 缺失
-    // (open 非零退出)→ 放弃自愈,仍应继续走 CLI 探测。
     mockDriverSpawn({ stderr: 'Unable to find application named CuaDriver\n', exitCode: 1 });
     mockDriverSpawn({
       stdout:
@@ -4381,9 +4335,6 @@ describe('computer mcp integration', () => {
   it('treats a stale macOS screen recording grant (recorded but not capturable) as missing', async () => {
     if (process.platform !== 'darwin') return;
 
-    // driver 二进制更新后的典型 stale grant:TCC 数据库记录还在(screen_recording=true),
-    // 但 ScreenCaptureKit 实测已被拒(capturable=false),实际截屏必失败。必须报 missing
-    // 并附 stale 原因,把用户指回系统设置重新授权 —— 报 granted 会把坏状态藏起来。
     mockDriverSpawn({ stdout: 'cua-driver 0.6.8\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
     mockDriverSpawn({
@@ -4406,8 +4357,6 @@ describe('computer mcp integration', () => {
   it('reuses the broken permission probe result while the daemon pid is unchanged', async () => {
     if (process.platform !== 'darwin') return;
 
-    // daemon 端的 capturable 实测在授权坏掉时每次都会触发 macOS 授权弹窗,因此同一个
-    // daemon(pid 未变)只允许实测一次,后续 status 复用缓存 —— 不再反复弹窗。
     const daemonStdout = 'Cua Driver daemon is running\n  socket: /tmp/cua-driver.sock\n  pid: 4242\n';
     const brokenPayload =
       '{"accessibility":true,"screen_recording":true,"screen_recording_capturable":false,"source":{"attribution":"driver-daemon"}}\n';
@@ -4418,8 +4367,6 @@ describe('computer mcp integration', () => {
       permissionState: { status: 'missing', screenRecordingCapturable: 'missing' },
     });
 
-    // 第二次 status:只 mock version + daemon status 两个 spawn —— 若错误地再次探测
-    // 权限,spawn 队列耗尽会让状态落到 unknown,下面的断言会失败。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: daemonStdout });
     await expect(getComputerDriverStatus({ forcePermissionProbe: true })).resolves.toMatchObject({
@@ -4441,7 +4388,6 @@ describe('computer mcp integration', () => {
       permissionState: { status: 'missing' },
     });
 
-    // macOS 重新授权屏幕录制会杀掉 daemon;pid 变化 ⇒ 状态可能已修复,必须重新实测。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 9999\n' });
     mockDriverSpawn({
@@ -4456,13 +4402,10 @@ describe('computer mcp integration', () => {
   it('autostarts the daemon for a forced permission probe when it is down, then probes it', async () => {
     if (process.platform !== 'darwin') return;
 
-    // macOS 修改屏幕录制授权会杀掉 daemon 且 macOS 侧没有 autostart;设置面板的
-    // 显式探测应把它拉起来(必须带 --no-permissions-gate,避免 serve 首启 gate
-    // 自己弹授权框 + 打开系统设置)再对新 daemon 做探测。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
-    mockDriverSpawn({ stdout: '' }); // open -n -g -a CuaDriver … → exit 0
-    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 7777\n' }); // 自愈后的轮询
+    mockDriverSpawn({ stdout: '' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 7777\n' });
     mockDriverSpawn({
       stdout:
         '{"accessibility":true,"screen_recording":true,"screen_recording_capturable":true,"source":{"attribution":"driver-daemon"}}\n',
@@ -4482,21 +4425,18 @@ describe('computer mcp integration', () => {
 
     const healthyPayload =
       '{"accessibility":true,"screen_recording":true,"screen_recording_capturable":true,"source":{"attribution":"driver-daemon"}}\n';
-    // 第一次:daemon 掉线 → 自愈成功。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
-    mockDriverSpawn({ stdout: '' }); // open
+    mockDriverSpawn({ stdout: '' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
     mockDriverSpawn({ stdout: healthyPayload });
     await expect(getComputerDriverStatus({ forcePermissionProbe: true })).resolves.toMatchObject({
       daemonRunning: true,
     });
 
-    // 授权引导中 macOS 又杀掉 daemon(如用户授了屏幕录制):必须能立刻再拉起,
-    // 不被 30s 节流卡住 —— 节流只惩罚「起不来」的失败重试。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
-    mockDriverSpawn({ stdout: '' }); // open(第二次)
+    mockDriverSpawn({ stdout: '' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 5555\n' });
     mockDriverSpawn({ stdout: healthyPayload });
     await expect(getComputerDriverStatus({ forcePermissionProbe: true })).resolves.toMatchObject({
@@ -4509,10 +4449,9 @@ describe('computer mcp integration', () => {
   it('throttles daemon autostart attempts when the daemon stays down', async () => {
     if (process.platform !== 'darwin') return;
 
-    // 第一次:open 成功但 daemon 在等待窗口内一直没起来(后续 spawn 全部失败)。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
-    mockDriverSpawn({ stdout: '' }); // open → exit 0
+    mockDriverSpawn({ stdout: '' });
     spawnMock.mockImplementation(() => {
       const child = new EventEmitter() as EventEmitter & {
         stdout: EventEmitter;
@@ -4535,7 +4474,6 @@ describe('computer mcp integration', () => {
     });
     expect(spawnMock.mock.calls.filter((call) => call[0] === 'open')).toHaveLength(1);
 
-    // 第二次(30s 节流窗口内):不再尝试 open,直接维持 unknown,避免 spawn 风暴。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
     await expect(getComputerDriverStatus({ forcePermissionProbe: true })).resolves.toMatchObject({
@@ -4549,13 +4487,12 @@ describe('computer mcp integration', () => {
     if (process.platform !== 'darwin') return;
 
     existsSyncMock.mockImplementation((candidate) => String(candidate).includes('CuaDriver.app'));
-    // AX 撤销对运行中的 daemon 不可见:fresh 探测必须 stop → 自愈拉起 → 对新进程实测。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
-    mockDriverSpawn({ stdout: 'daemon stopped\n' }); // cua-driver stop
-    mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 }); // stop 后复查
-    mockDriverSpawn({ stdout: '' }); // open(autostart) → exit 0
-    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 9999\n' }); // 自愈轮询
+    mockDriverSpawn({ stdout: 'daemon stopped\n' });
+    mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
+    mockDriverSpawn({ stdout: '' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 9999\n' });
     mockDriverSpawn({
       stdout:
         '{"accessibility":false,"screen_recording":true,"screen_recording_capturable":true,"source":{"attribution":"driver-daemon"}}\n',
@@ -4575,7 +4512,6 @@ describe('computer mcp integration', () => {
     if (process.platform !== 'darwin') return;
 
     existsSyncMock.mockImplementation((candidate) => String(candidate).includes('CuaDriver.app'));
-    // 先种下「屏幕录制坏状态」缓存(capturable=missing @ pid 4242)——被动路径会复用它。
     const daemonStdout = 'Cua Driver daemon is running\n  pid: 4242\n';
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: daemonStdout });
@@ -4587,13 +4523,12 @@ describe('computer mcp integration', () => {
       permissionState: { screenRecordingCapturable: 'missing' },
     });
 
-    // fresh(用户显式点重新检查)不许被弹窗抑制缓存挡成「点了没反应」:必须重启 + 实测。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: daemonStdout });
-    mockDriverSpawn({ stdout: 'daemon stopped\n' }); // cua-driver stop
-    mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 }); // stop 后复查
-    mockDriverSpawn({ stdout: '' }); // open(autostart)
-    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 9999\n' }); // 自愈轮询
+    mockDriverSpawn({ stdout: 'daemon stopped\n' });
+    mockDriverSpawn({ stderr: 'daemon not running\n', exitCode: 1 });
+    mockDriverSpawn({ stdout: '' });
+    mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 9999\n' });
     mockDriverSpawn({
       stdout:
         '{"accessibility":false,"screen_recording":true,"screen_recording_capturable":false,"source":{"attribution":"driver-daemon"}}\n',
@@ -4610,8 +4545,6 @@ describe('computer mcp integration', () => {
   it('fresh probe never stops the daemon when the app bundle is missing (CLI-only install)', async () => {
     if (process.platform !== 'darwin') return;
 
-    // 无 /Applications/CuaDriver.app(existsSync 默认 false)时自愈 `open` 必失败:
-    // 绝不能把健康 daemon 停掉变成拉不回来的破坏性动作,退化为不重启的现场实测。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
     mockDriverSpawn({
@@ -4632,7 +4565,6 @@ describe('computer mcp integration', () => {
     if (process.platform !== 'darwin') return;
 
     existsSyncMock.mockImplementation((candidate) => String(candidate).includes('CuaDriver.app'));
-    // 起一个 cua MCP 会话(agent 正在操作电脑)。
     mcpCallToolMock.mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"windows":[]}' }] });
     await callComputerDriverTool('list_windows', {}, { sessionId: 'fresh-guard-session' });
 
@@ -4647,7 +4579,6 @@ describe('computer mcp integration', () => {
     ).resolves.toMatchObject({
       permissionState: { status: 'granted' },
     });
-    // 不重启(别打断 agent),但仍现场实测。
     expect(spawnMock.mock.calls.filter((call) => call[1]?.[0] === 'stop')).toHaveLength(0);
     expect(spawnMock.mock.calls.filter((call) => call[1]?.[0] === 'permissions')).toHaveLength(1);
   });
@@ -4655,7 +4586,6 @@ describe('computer mcp integration', () => {
   it('fresh/bypass probes start a new probe instead of joining a stale in-flight one', async () => {
     if (process.platform !== 'darwin') return;
 
-    // p1(被动路径)卡在一个悬挂的 permissions 探测上(模拟对旧 daemon 的慢探测)。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
     let hangingProbe:
@@ -4674,9 +4604,8 @@ describe('computer mcp integration', () => {
       return child;
     });
     const p1 = getComputerDriverStatus({ forcePermissionProbe: true });
-    await new Promise((resolve) => setTimeout(resolve, 20)); // 让 p1 走到探测
+    await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // p2(bypass,「必须第一手」语义)不许 join p1 的在途探测,必须新起一个。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
     mockDriverSpawn({
@@ -4688,7 +4617,6 @@ describe('computer mcp integration', () => {
     ).resolves.toMatchObject({ permissionState: { status: 'granted' } });
     expect(spawnMock.mock.calls.filter((call) => call[1]?.[0] === 'permissions')).toHaveLength(2);
 
-    // 收尾:放行 p1,避免悬挂 promise 泄漏到后续用例。
     hangingProbe?.stderr.emit('data', Buffer.from('slow probe\n'));
     hangingProbe?.emit('close', 1, null);
     await p1;
@@ -4707,7 +4635,6 @@ describe('computer mcp integration', () => {
       permissionState: { status: 'missing', accessibility: 'missing' },
     });
 
-    // 授权流程刷新状态必须绕过缓存现场实测(例如辅助功能刚被授予、daemon pid 未变)。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: daemonStdout });
     mockDriverSpawn({
@@ -4806,7 +4733,6 @@ describe('computer mcp integration', () => {
   it('kills the in-flight grant child when the user cancels the permission guide', async () => {
     if (process.platform !== 'darwin') return;
 
-    // 挂死的 grant 子进程(上游会一直等用户完成授权,长达 210s)。
     let grantChild:
       | (EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn> })
       | undefined;
@@ -4830,11 +4756,9 @@ describe('computer mcp integration', () => {
     });
     await expect(grantComputerDriverPermissions()).resolves.toMatchObject({ ok: false });
 
-    // 用户点「取消」:在途 grant 子进程必须被收割,原生授权流程随之停止。
     cancelComputerDriverPermissionGrant();
     expect(grantChild?.kill).toHaveBeenCalledTimes(1);
 
-    // 下一次授权是全新流程(重新 spawn),不是复用已被放弃的旧流程。
     mockDriverSpawn({ stdout: 'permission granted\n' });
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
@@ -4853,7 +4777,6 @@ describe('computer mcp integration', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-07-03T02:00:00.000Z'));
     try {
-      // 挂死的 grant 子进程:上游 `permissions grant` 会一直等用户完成授权。
       let staleChild:
         | (EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn> })
         | undefined;
@@ -4882,10 +4805,8 @@ describe('computer mcp integration', () => {
         ok: false,
         status: { permissionState: { status: 'missing' } },
       });
-      // 授权仍在等用户操作,复用窗口内不许收割在途流程。
       expect(staleChild?.kill).not.toHaveBeenCalled();
 
-      // 用户走开又回来:超过复用窗口的旧流程必须被杀掉重启,否则按钮点了没反应。
       await vi.advanceTimersByTimeAsync(16_000);
       mockDriverSpawn({ stdout: 'permission granted\n' });
       mockDriverSpawn({ stdout: 'cua-driver 0.6.8\n' });
@@ -4925,7 +4846,6 @@ describe('computer mcp integration', () => {
         return child;
       };
 
-      // A:一次 status 探测在 permissions 子进程处挂起(证据采集始于 grant 之前)。
       mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
       mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
       let staleProbeChild: ReturnType<typeof makeHangingChild> | undefined;
@@ -4937,7 +4857,6 @@ describe('computer mcp integration', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(staleProbeChild).toBeDefined();
 
-      // B:此后用户发起 grant(子进程挂起等待系统授权)。
       let grantChild: ReturnType<typeof makeHangingChild> | undefined;
       spawnMock.mockImplementationOnce(() => {
         grantChild = makeHangingChild();
@@ -4954,7 +4873,6 @@ describe('computer mcp integration', () => {
       await expect(grantPromise).resolves.toMatchObject({ ok: false });
       expect(grantChild?.kill).not.toHaveBeenCalled();
 
-      // A 的探测此刻才回并报 granted(stale 证据):不得误杀 B 的在途 grant。
       staleProbeChild!.stdout.emit('data', Buffer.from(grantedPayload));
       staleProbeChild!.emit('close', 0, null);
       await expect(staleStatus).resolves.toMatchObject({
@@ -4962,7 +4880,6 @@ describe('computer mcp integration', () => {
       });
       expect(grantChild?.kill).not.toHaveBeenCalled();
 
-      // 对照:grant 在途期间发起的 status 确认 granted,仍应收割该 grant 子进程。
       mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
       mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
       mockDriverSpawn({ stdout: grantedPayload });
@@ -5000,12 +4917,10 @@ describe('computer mcp integration', () => {
   });
 });
 
-/** 上游「已发布安装版本」清单的响应(文件里只有一个 x.y.z 行)。 */
 function publishedVersionResponse(version: string) {
   return { ok: true, status: 200, text: async () => `${version}\n` };
 }
 
-/** 平台安装包 HEAD 探测的响应,只关心 content-length 换算出的总字节数。 */
 function assetHeadResponse(size = 21147689) {
   return {
     ok: true,
@@ -5014,7 +4929,6 @@ function assetHeadResponse(size = 21147689) {
   };
 }
 
-/** 标准更新检查 mock:上游已发布 0.7.0,且该版本的平台包可下载。 */
 function mockPublishedThenAssetFetch() {
   return vi
     .fn()
@@ -5022,10 +4936,6 @@ function mockPublishedThenAssetFetch() {
     .mockResolvedValue(assetHeadResponse());
 }
 
-/**
- * CU-014 (2026-10 audit): foreground input competed with the person at the
- * keyboard in eight sessions. Gap: only remote-desktop input yielded. Tier: unit.
- */
 describe('foreground input while the person is using this computer', () => {
   const context = { sessionId: 'user-active' };
   const target = { pid: 123, window_id: 7 };
@@ -5041,8 +4951,6 @@ describe('foreground input while the person is using this computer', () => {
     powerMonitorState.idleState = 'active';
   });
 
-  // #15860: run the production KDE adapter and foreground gate against a private
-  // Wayland peer. The Electron/XWayland clock intentionally stays at zero.
   it.skipIf(originalPlatform === 'win32')('uses compositor idle and revokes foreground input on resume, lock or loss', async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'kde-input-'));
     const peer = new Worker(new URL('../../../../native/wayland-idle/monitor.test.cjs', import.meta.url),
@@ -5128,9 +5036,6 @@ describe('foreground input while the person is using this computer', () => {
     await expect(callComputerDriverTool('get_window_state', target, context)).resolves.toBeDefined();
   });
 
-  // Mouse drift regression: the idle clock cannot distinguish physical input
-  // from CUA events. The former test explicitly permitted the unsafe delivery
-  // tail. Exercise real dispatch refusal (unit), including the in-flight path.
   it('does not let an Agent dispatch mask recent input before the next foreground click', async () => {
     await callComputerDriverTool('get_window_state', target, context);
     await callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'background' }, context);
@@ -5193,8 +5098,6 @@ describe('foreground input while the person is using this computer', () => {
     expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(1);
   });
 
-  // Review (#8227): an AX write or app launch sends no HID event, so it must not take
-  // the credit for the person's typing that follows it.
   it.each([
     ['set_value', { element_token: 'x:1', value: 'hi' }],
     ['launch_app', { name: 'Notes' }],
@@ -5206,7 +5109,6 @@ describe('foreground input while the person is using this computer', () => {
       powerMonitorState.idleSeconds = 1;
       await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
         .rejects.toMatchObject({ code: expect.stringMatching(/USER_INPUT_ACTIVE|STALE_SNAPSHOT/) });
-      // A fresh read lets the check run on its own merits.
       await callComputerDriverTool('get_window_state', target, context);
       await expect(callComputerDriverTool('click', { ...target, x: 1, y: 1, delivery_mode: 'foreground' }, context))
         .rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
@@ -5215,8 +5117,6 @@ describe('foreground input while the person is using this computer', () => {
     }
   });
 
-  // Review (#8227 round 8): input that follows an Agent action by more than the delivery
-  // tail is a person's, however recent the action was.
   it('treats input after the delivery tail of an Agent action as the person\'s', async () => {
     vi.useFakeTimers();
     try {
@@ -5231,7 +5131,6 @@ describe('foreground input while the person is using this computer', () => {
     }
   });
 
-  // Review (#8227 round 14): a driver refusal returns as a normal result and sent nothing.
   it('does not attribute later input to a click the driver refused', async () => {
     await callComputerDriverTool('get_window_state', target, context);
     mcpCallToolMock.mockResolvedValue({ structuredContent: { ok: true, effect: 'refused', errorCode: 'background_unavailable' } });
@@ -5254,7 +5153,6 @@ describe('foreground input while the person is using this computer', () => {
 
   it('reports the lock state from power events, else from the idle-state probe', async () => {
     const deps = getComputerMcpDeps();
-    // Started on a locked screen: macOS never reports 'locked' through the probe.
     powerMonitorState.idleState = 'idle';
     seedDesktopScreenLocked(true);
     await expect(deps.describeDesktop?.()).resolves.toEqual({ screen_locked: true });
@@ -5263,7 +5161,6 @@ describe('foreground input while the person is using this computer', () => {
     await expect(deps.describeDesktop?.()).resolves.toEqual({ screen_locked: true });
     powerMonitorState.listeners.get('unlock-screen')?.();
     await expect(deps.describeDesktop?.()).resolves.toEqual({ screen_locked: false });
-    // A startup seed never overrides an event already seen.
     seedDesktopScreenLocked(true);
     await expect(deps.describeDesktop?.()).resolves.toEqual({ screen_locked: false });
     powerMonitorState.listeners.get('lock-screen')?.();
@@ -5294,9 +5191,6 @@ describe('computer driver update check', () => {
     expect(compareSemver('1.0.0', '0.99.99')).toBeGreaterThan(0);
   });
 
-  // 2026-11 事故:api.github.com 的未鉴权配额(60/h,按出口 IP 共享)被同网络
-  // 其它工具用光,设置面板只剩「GitHub 已限流」。版本发现因此改为只读上游
-  // 已有的清单文件,不再请求 REST API——本用例锁住「不打 api.github.com」。
   it('discovers the latest version without touching api.github.com', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     const fetchImpl = mockPublishedThenAssetFetch();
@@ -5321,8 +5215,6 @@ describe('computer driver update check', () => {
     ).toEqual([]);
   });
 
-  // Mirror rollout regression: before the regional pointer exists, discovery
-  // and the platform HEAD must use the same upstream release. Tier: unit.
   it('probes the official release after a regional pointer miss', async () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     const fetchImpl = vi.fn()
@@ -5348,7 +5240,6 @@ describe('computer driver update check', () => {
       checkStatus: 'success',
       checkedAt: expect.any(Number),
     });
-    // 无更新时不探安装包,恒定 1 个请求
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -5368,7 +5259,6 @@ describe('computer driver update check', () => {
   });
 
   it('offers no update while the published version has no downloadable platform asset yet', async () => {
-    // 上游先推进版本号、后传安装包的窗口:404 不算故障,但不能给下不下来的入口。
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     const fetchImpl = vi
       .fn()
@@ -5385,8 +5275,6 @@ describe('computer driver update check', () => {
     });
   });
 
-  // 复审 P2:HEAD 成功但明确是空包(content-length: 0 / 204)时,旧逻辑靠元数据
-  // size > 0 拦住;换成 HEAD 后必须继续拦住,否则会引导用户下空包再装失败。
   it.each([0, 204])('offers no update when the platform asset is explicitly empty (%s)', async (contentLength) => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     const emptyAsset =
@@ -5406,9 +5294,6 @@ describe('computer driver update check', () => {
   });
 
   it('clears a cached offer once the same release no longer has a downloadable asset', async () => {
-    // 复审 P2:先发现 0.7.0 可装并缓存入口,下一次检查读到同一个 0.7.0、但它的包已经 404
-    // (上游撤包)。这跟网络失败不同:刷新刚刚证伪了缓存里的目标,入口必须撤掉,
-    // 否则用户点下去只会在点击前预检里再失败一次。
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     const offered = vi
       .fn()
@@ -5434,8 +5319,6 @@ describe('computer driver update check', () => {
   });
 
   it('keeps the cached offer when only the newer release is missing its asset', async () => {
-    // 清单已经推进到 0.8.0、但它还没传平台包:缓存的 0.7.0 从未被重新探测过,
-    // 那个仍可下载的入口不能被当成「被证伪」清掉。
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     const offered = vi
       .fn()
@@ -5447,7 +5330,6 @@ describe('computer driver update check', () => {
     });
 
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
-    // 0.8.0 没传包,但复用前会重新 HEAD 缓存的 0.7.0——它还能下。
     const newerWithoutAsset = vi.fn(async (input: string) =>
       input.includes('releases/download')
         ? { ok: !input.includes('v0.8.0'), status: input.includes('v0.8.0') ? 404 : 200,
@@ -5463,8 +5345,6 @@ describe('computer driver update check', () => {
   });
 
   it('drops the cached offer once that same version is withdrawn while a newer one has no asset', async () => {
-    // 清单停在缺包的 0.8.0,但缓存的 0.7.0 也已经被撤包:复用前的重新核对必须发现,
-    // 否则设置页会一直摆一个点下去必失败的入口。
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     const offered = vi
       .fn()
@@ -5542,8 +5422,6 @@ describe('computer driver update check', () => {
     const firstFetch = mockPublishedThenAssetFetch();
     const first = await checkComputerDriverUpdate(firstFetch as unknown as typeof fetch);
 
-    // 第二次立即返回缓存;且距上次检查未满节流窗口,不应触发后台刷新
-    // (上游清单文件也不该被面板频繁开合放大)。
     const hangingFetch = vi.fn().mockReturnValue(new Promise(() => {}));
     await expect(
       checkComputerDriverUpdate(hangingFetch as unknown as typeof fetch),
@@ -5594,8 +5472,6 @@ describe('computer driver update check', () => {
     const okFetch = mockPublishedThenAssetFetch();
     await checkComputerDriverUpdate(okFetch as unknown as typeof fetch);
 
-    // 越过节流窗口后,后台刷新网络失败(latestVersion 拿不到)不应把已知的
-    // 更新入口抹掉。只 fake Date 以推进节流窗口,真实 timer 保持可用。
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(Date.now() + 11 * 60_000);
@@ -5604,7 +5480,6 @@ describe('computer driver update check', () => {
       await expect(checkComputerDriverUpdate(failingFetch as unknown as typeof fetch)).resolves.toMatchObject({
         latestVersion: '0.7.0', updateAvailable: true, checkStatus: 'error', checkedAt: Date.now(),
       });
-      // 节流窗口外确实触发了后台刷新
       expect(failingFetch).toHaveBeenCalledTimes(2);
 
       mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
@@ -5640,8 +5515,6 @@ describe('computer driver update check', () => {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     await checkComputerDriverUpdate(mockPublishedThenAssetFetch() as unknown as typeof fetch);
 
-    // 已知有可安装新版后,后台刷新撞上 429:要保留安装入口,
-    // 同时把原因报成「限流可重试」,而不是笼统的检查失败。
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     const rateLimitedFetch = vi.fn().mockResolvedValue({ ok: false, status: 429 });
     await expect(
@@ -5665,12 +5538,10 @@ describe('computer driver update check', () => {
   });
 
   it('updateComputerDriver joins one in-flight install and clears the cached check on success', async () => {
-    // 先塞一个"有更新"缓存
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     const fetchImpl = mockPublishedThenAssetFetch();
     await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
 
-    // installComputerDriver 的 spawn 序列:installer + status(version/daemon[/permissions])
     mockDriverSpawn({ stdout: 'installed\n' });
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
@@ -5682,7 +5553,6 @@ describe('computer driver update check', () => {
     }
 
     const installerCallsBefore = spawnMock.mock.calls.length;
-    // 并发两次调用(模拟面板关闭前发起 + 重开后 join),应共享同一次安装
     const [first, second] = await Promise.all([
       updateComputerDriver(undefined, { fetchImpl: fetchImpl as unknown as typeof fetch }),
       updateComputerDriver(undefined, { fetchImpl: fetchImpl as unknown as typeof fetch }),
@@ -5700,7 +5570,6 @@ describe('computer driver update check', () => {
     expect(installerCall?.[2]?.env?.CUA_DRIVER_NO_CONNECT).toBe('1');
     expect(installerCall?.[2]?.env?.CUA_DRIVER_NO_TEST).toBe('1');
 
-    // 成功后缓存被清:下一次 check 重新走网络(注入 no-update 响应验证)
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     const refreshedFetch = vi.fn().mockResolvedValue(publishedVersionResponse('0.7.0'));
     await expect(
@@ -5728,7 +5597,6 @@ describe('computer driver update check', () => {
       fetchImpl: fetchImpl as unknown as typeof fetch,
     })).rejects.toThrow('installer cleanup failed');
 
-    // Completion must invalidate the ten-minute cache even if the binary changed.
     mockDriverSpawn({ stdout: `cua-driver ${version}\n` });
     const refreshedFetch = mockPublishedThenAssetFetch();
     await expect(checkComputerDriverUpdate(refreshedFetch as unknown as typeof fetch))
@@ -5766,7 +5634,6 @@ describe('computer driver update check', () => {
       vi.setSystemTime(Date.now() + 11 * 60_000);
       mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
       let finishOldCheck!: (response: unknown) => void;
-      // 旧检查的清单请求挂住;之后同一 mock 的调用都当作安装包 HEAD。
       const lateFetch = vi.fn()
         .mockImplementationOnce(() => new Promise((resolve) => { finishOldCheck = resolve; }))
         .mockResolvedValue(assetHeadResponse());
@@ -5808,7 +5675,6 @@ describe('computer driver update check', () => {
     const fetchImpl = mockPublishedThenAssetFetch();
     await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
 
-    // 安装脚本挂起 → updateComputerDriver 处于 in-flight
     mockNeverSettlingSpawn();
     const updatePromise = updateComputerDriver(undefined, {
       fetchImpl: fetchImpl as unknown as typeof fetch,
@@ -5819,24 +5685,13 @@ describe('computer driver update check', () => {
     await expect(
       checkComputerDriverUpdate(hangingFetch as unknown as typeof fetch),
     ).resolves.toMatchObject({ updateAvailable: true, updating: true });
-    // 更新进行中不应触发后台刷新
     expect(hangingFetch).not.toHaveBeenCalled();
 
-    // 收尾:让挂起的安装超时路径不影响其它测试 —— 直接重置状态
     resetComputerDriverUpdateStateForTests();
     void updatePromise.catch(() => {});
   });
 });
 
-/**
- * Background driver updates (autoUpdateComputerDriver). Production entry: the
- * runtime function the desktop scheduler calls. Observable results: which
- * version the installer is pinned to, whether an install starts at all, what
- * the settings page receives, and whether macOS permission loss is reported.
- * Gap: manual-update tests never cover the released-version entry, idle gates,
- * or the comparison with permissions before the update. Tier: unit (spawn and
- * fetch are in-process fakes).
- */
 describe('background computer driver update', () => {
   const MIRROR = 'https://hotfix.cindy.com.cn/cindy/dependencies/cua-driver';
   const grantedPermissions =
@@ -5850,7 +5705,6 @@ describe('background computer driver update', () => {
       .mockResolvedValue(assetHeadResponse());
   }
 
-  /** A child process that stays open until the test finishes it. */
   function mockControlledSpawn() {
     const child = new EventEmitter() as EventEmitter & {
       stdout: PassThrough;
@@ -5920,10 +5774,8 @@ describe('background computer driver update', () => {
       kind: 'updated',
       record: { fromVersion: '0.5.8', version: '0.7.0', at: expect.any(Number), permissionsNeedAttention: false },
     });
-    // Open Settings pages hear about the install before any byte progress (none on Windows).
     expect(onProgress.mock.calls[0][0]).toMatchObject({ phase: 'downloading', downloadedBytes: null });
     expect(onProgress.mock.calls.at(-1)?.[0]).toMatchObject({ phase: 'done' });
-    // Only the tested entry decides the version; published-version and GitHub are not consulted.
     expect(String(fetchImpl.mock.calls[0][0])).toBe(`${MIRROR}/auto-update-version`);
     expect(String(fetchImpl.mock.calls[1][0])).toBe(
       `${MIRROR}/releases/download/cua-driver-rs-v0.7.0/${getCuaDriverReleaseAssetName('0.7.0')}`,
@@ -5964,7 +5816,6 @@ describe('background computer driver update', () => {
       expected: { kind: 'busy' },
     },
     {
-      // The parsed name of an app-bundle launch keeps its arguments ("cua-driver mcp").
       scenario: 'a driver MCP connection launched from the macOS app bundle',
       installed: '0.5.8', entry: publishedVersionResponse('0.7.0'), skip: false,
       clients: [{ pid: 21, name: 'cua-driver', command: '/Applications/CuaDriver.app/Contents/MacOS/cua-driver mcp' }],
@@ -5981,7 +5832,6 @@ describe('background computer driver update', () => {
     })).resolves.toEqual(expected);
     expect(spawnMock.mock.calls.some((call) => String(call[0]).includes('bash'))).toBe(false);
     expect(fetchImpl.mock.calls.every(([url]) => String(url).startsWith(MIRROR))).toBe(true);
-    // Busy retries come every 15 minutes; they must not reach the mirror.
     if (expected.kind === 'busy') expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -5994,7 +5844,6 @@ describe('background computer driver update', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  /** Starts a background install whose installer stays open until the test finishes it. */
   async function startHeldInstall(onProgress?: NonNullable<Parameters<typeof autoUpdateComputerDriver>[0]>['onProgress']) {
     mockDriverSpawn({ stdout: 'cua-driver 0.5.8\n' });
     mockProcessSnapshotSpawn([]);
@@ -6016,8 +5865,6 @@ describe('background computer driver update', () => {
     };
   }
 
-  // Race: a task starting during the install used to connect to the daemon the
-  // installer is about to stop. Minimal input: first tool call while installing.
   it('makes a new driver session wait until the install finishes', async () => {
     const install = await startHeldInstall();
 
@@ -6057,7 +5904,6 @@ describe('background computer driver update', () => {
     expect(onProgress.mock.calls.map(([progress]) => progress.phase)).toEqual(['downloading', 'done']);
   });
 
-  // A slow download must not hang a task's tool call without explanation.
   it('gives a waiting task a retryable error when the install takes too long', async () => {
     const install = await startHeldInstall();
     vi.useFakeTimers();
@@ -6085,7 +5931,6 @@ describe('background computer driver update', () => {
       attention: false,
     },
     {
-      // Without a daemon the probe cannot tell a lost grant from one it could not read.
       scenario: 'unreadable because the daemon did not come back',
       after: { daemon: null, permissions: missingPermissions },
       attention: false,
@@ -6094,16 +5939,13 @@ describe('background computer driver update', () => {
     setPlatform('darwin');
     mockDriverSpawn({ stdout: 'cua-driver 0.12.5\n' });
     mockProcessSnapshotSpawn([]);
-    // Before: daemon running with permissions granted (read-only probe).
     mockDriverSpawn({ stdout: 'cua-driver 0.12.5\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n  pid: 4242\n' });
     mockDriverSpawn({ stdout: grantedPermissions });
     mockProcessSnapshotSpawn([]);
     mockDriverSpawn({ stdout: 'installed\n' });
-    // The installer stops the daemon.
     mockDriverSpawn({ stdout: 'cua-driver 0.13.0\n' });
     mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
-    // After: the restarted daemon answers the same read-only probe, or the restart fails.
     mockDriverSpawn({ stdout: 'cua-driver 0.13.0\n' });
     if (after.daemon) {
       mockDriverSpawn({ stdout: after.daemon });
@@ -6171,7 +6013,6 @@ describe('install activity timeout and stale lock preflight', () => {
         pollIntervalMs: 15_000,
         sampleTree: async () => null,
       });
-      // 每 170s 吐一次输出,总计超过 3 个 idle 窗口也不能失败
       for (let i = 0; i < 3; i += 1) {
         await vi.advanceTimersByTimeAsync(170_000);
         child.stderr.emit('data', Buffer.from('==> downloading...\n'));
@@ -6195,14 +6036,11 @@ describe('install activity timeout and stale lock preflight', () => {
         idleTimeoutMs: 180_000,
         hardTimeoutMs: 1_800_000,
         pollIntervalMs: 15_000,
-        // 模拟静默下载:无 stdout/stderr,但 curl 的累计 CPU time 在涨
         sampleTree: async () => (frozen ? 'tree-frozen' : `tree-${(tick += 1)}`),
       });
       const assertion = expect(run).rejects.toThrow(/no install progress/);
-      // 快照持续变化:远超 idle 窗口也不失败
       await vi.advanceTimersByTimeAsync(600_000);
       expect(child.kill).not.toHaveBeenCalled();
-      // 快照冻结(连接挂死):3 分钟后失败
       frozen = true;
       await vi.advanceTimersByTimeAsync(200_000);
       await assertion;
@@ -6244,19 +6082,15 @@ describe('install activity timeout and stale lock preflight', () => {
       fs.writeFileSync(pathMod.join(lockDir, 'info'), `pid=${pid}\nstarted=now\nargv=test\n`);
     };
 
-    // 无锁 → no-op
     expect(clearStaleCuaInstallLock(lockDir, () => false)).toBe(false);
 
-    // 持有者活着 → 绝不清
     writeLock(4242);
     expect(clearStaleCuaInstallLock(lockDir, () => true)).toBe(false);
     expect(fs.existsSync(lockDir)).toBe(true);
 
-    // 持有者死了 → 清锁
     expect(clearStaleCuaInstallLock(lockDir, () => false)).toBe(true);
     expect(fs.existsSync(lockDir)).toBe(false);
 
-    // info 无 pid 行 → 保守不清
     fs.mkdirSync(lockDir, { recursive: true });
     fs.writeFileSync(pathMod.join(lockDir, 'info'), 'started=now\n');
     expect(clearStaleCuaInstallLock(lockDir, () => false)).toBe(false);
@@ -6371,7 +6205,6 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
       .fn()
       .mockResolvedValueOnce(publishedVersionResponse('0.12.0'))
       .mockResolvedValueOnce(assetHeadResponse())
-      // 点更新:预检 HEAD 已经下不动,重读上游清单仍是 0.12.0
       .mockResolvedValueOnce({ ok: false, status: 404 })
       .mockResolvedValueOnce(publishedVersionResponse('0.12.0'))
       .mockResolvedValueOnce({ ok: false, status: 404 });
@@ -6385,10 +6218,8 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
     expect(
       spawnMock.mock.calls.slice(installerCallsBefore).filter((call) => String(call[0]).match(/bash|powershell/i)),
     ).toEqual([]);
-    // 点击时的预检必须重新 HEAD 目标包,不能只信缓存
     expect(String(fetchImpl.mock.calls[2][0])).toContain('releases/download/cua-driver-rs-v0.12.0/');
     expect(fetchImpl.mock.calls[2][1]).toMatchObject({ method: 'HEAD' });
-    // 清单没变时不再重复 HEAD 同一个包(第 4 次是读清单,之后就结束)
     expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
@@ -6398,7 +6229,6 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
       .fn()
       .mockResolvedValueOnce(publishedVersionResponse('0.12.0'))
       .mockResolvedValueOnce(assetHeadResponse())
-      // 点更新:预检 HEAD 失败 → 重读上游,仍有版本但没有可下载的包
       .mockResolvedValueOnce({ ok: false, status: 404 })
       .mockResolvedValueOnce(publishedVersionResponse('0.12.0'))
       .mockResolvedValueOnce({ ok: false, status: 404 });
@@ -6412,7 +6242,6 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
         updateComputerDriver(undefined, { fetchImpl: fetchImpl as unknown as typeof fetch }),
       ).rejects.toThrow('no verified installable cua-driver update is available');
 
-      // 预检失败后主缓存已是 no-update;同会话再次读取应直接清掉残留入口。
       await expect(
         checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch),
       ).resolves.toMatchObject({ updateAvailable: false, updating: false });
@@ -6445,8 +6274,6 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
     });
   });
   it('join-only update never starts a fresh install when none is in flight', async () => {
-    // resume 竞态防护:checkUpdate 报 updating 后原安装恰好完成,joinOnly
-    // 调用只读状态返回,不 spawn 安装脚本。
     mockDriverSpawn({ stdout: 'cua-driver 0.7.0\n' });
     mockDriverSpawn({ stdout: 'Cua Driver daemon is running\n' });
     if (process.platform === 'darwin') {
@@ -6460,7 +6287,6 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
     expect(result.ok).toBe(true);
     expect(result.updateSource).toBe('status-only');
     expect(result.status.installed).toBe(true);
-    // 没有任何 bash/powershell 安装脚本被启动
     const installerRuns = spawnMock.mock.calls.filter((call) =>
       String(call[0]).match(/bash|powershell/i),
     ).length;
@@ -6477,18 +6303,17 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
     const file = pathMod.join(dir, 'cua-driver-rs-0.7.0-darwin-universal.tar.gz');
     fs.writeFileSync(file, Buffer.alloc(1024));
 
-    // ps 输出:同 pgid 的 curl 行,CPU TIME 固定不变(慢速下载阻塞在网络 IO)
     const psLine = `4242  4300 0:00.01 curl -fsSL -o ${file} https://github.com/x.tar.gz\n`;
     mockDriverSpawn({ stdout: psLine });
     const first = await sampleInstallProcessTree(4242);
 
-    fs.writeFileSync(file, Buffer.alloc(4096)); // 文件增长,进程快照不变
+    fs.writeFileSync(file, Buffer.alloc(4096));
     mockDriverSpawn({ stdout: psLine });
     const second = await sampleInstallProcessTree(4242);
 
     expect(first).toContain('bytes:1024');
     expect(second).toContain('bytes:4096');
-    expect(second).not.toBe(first); // 字节增长即活动
+    expect(second).not.toBe(first);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

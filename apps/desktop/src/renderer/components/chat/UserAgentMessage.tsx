@@ -6,12 +6,6 @@ import { useAgentSenderContext } from './agentMessageSender';
 import { ChatSessionFileProvider } from './ChatSessionFileContext';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
-/**
- * A `role: 'user'` row the host stamped as sent by another agent (Orca Lead / Worker / merged
- * reports). The body renders like a reply, but `cindy-ui` blocks stay inert text (no
- * `renderRichAnswers`): nothing an agent wrote can act as the person's own controls. Paths
- * resolve in the sender's file context (`agentMessageSender`).
- */
 export function UserAgentMessage({
   sender,
   text,
@@ -21,7 +15,6 @@ export function UserAgentMessage({
   footer,
 }: {
   sender: MessageSender;
-  /** The stored text inside the collaboration envelope; copy uses it unchanged. */
   text: string;
   hostSessionId?: string;
   allowPrivilegedLinks?: boolean;

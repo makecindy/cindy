@@ -1,8 +1,3 @@
-/**
- * library 能力单测:资格审(未声明/停用拒)、管道级全链路(open/status/write/
- * read/rename/delete)、db 子集(经进程内 core)、binding 漂移 → unavailable、
- * owner scope 切换后旧会话作废且写入落新根。注入 deps + tmpdir,零 Electron。
- */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -354,8 +349,6 @@ describe('GhostLibrarySlot', () => {
     ghosts.set(GHOST_ID, makeGhost(true));
   });
 
-  // B2/B4 Host streaming must use the same owner/session epoch as public Library writes.
-  // Existing writeChunk cases do not call this entry. Minimum: owner changes between two chunks. Tier: unit.
   it('does not publish a Host import after its owner changes', async () => {
     async function* changed() { yield Buffer.from('a'); scopeKey = 'local:owner-b:1'; yield Buffer.from('b'); }
     await expect(slot.importStream(GHOST_ID, { path: 'input.txt', source: changed(), assertCurrent() {} })).rejects.toThrow('Library 请求目标已变化');
@@ -505,7 +498,6 @@ describe('GhostLibrarySlot', () => {
       steps: [{ toVersion: 1, sql: ['CREATE TABLE v1 (a TEXT)'] }],
     });
     expect(mig.ok).toBe(true);
-    // 迁移自动备份落宿主命名空间。
     const backupsDir = path.join(defaultRootBase, GHOST_ID, '.cindy-library', 'backups');
     const backups = await fs.promises.readdir(backupsDir);
     expect(backups.some((f) => f.startsWith('pre-migrate-'))).toBe(true);
@@ -560,11 +552,6 @@ describe('GhostLibrarySlot', () => {
   }
 
   function useInProcessCustomTreeForArchiveTests(): void {
-    // These cases exercise real SQLite data, binding relocation and rollback.
-    // Repeated PowerShell startup/Add-Type under parallel Windows CI can exceed
-    // the native helper's 15s deadline before any archive assertion runs. Keep
-    // fixture metadata on disk, but inject helper IO here only; the custom-root
-    // swap/held-fd cases below and libraryVault.test.ts retain the real helpers.
     const readIfPresent = async (file: string): Promise<string | null> => {
       try {
         return await fs.promises.readFile(file, 'utf8');
@@ -902,7 +889,7 @@ describe('GhostLibrarySlot', () => {
     expect(open.location).toBe('custom');
 
     await fs.promises.rm(candidate, { recursive: true });
-    await slot.disposeAll(); // 强制重解 binding
+    await slot.disposeAll();
     const open2 = await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
     if (!open2.ok || open2.op !== 'open') throw new Error(JSON.stringify(open2));
     expect(open2.state).toBe('unavailable');
@@ -923,7 +910,6 @@ describe('GhostLibrarySlot', () => {
         staging: { ...GHOST_LIBRARY_CAPABILITIES_V1.staging },
       },
     });
-    // 绝不落默认根冒充。
     expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'a.txt'))).toBe(false);
   });
 
@@ -1290,11 +1276,9 @@ describe('GhostLibrarySlot', () => {
       version: 1, ghostId: GHOST_ID, createdAt: 1, orphaned: { at: 2, name: '旧名' },
     });
     await fs.promises.writeFile(metaPath, legacyMeta);
-    // 老格式 fixture 在 open 前确实显示孤立。
     expect(await readLibraryOverviewCold(root, GHOST_ID)).toMatchObject({ orphaned: true });
     const open = await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
     if (!open.ok || open.op !== 'open') throw new Error(JSON.stringify(open));
-    // 重装后本代次的 cleared 状态屏蔽老字段：有效标记已清除，磁盘原件不被覆写。
     expect(await readLibraryOverviewCold(root, GHOST_ID)).toMatchObject({ orphaned: false });
     expect(await fs.promises.readFile(metaPath, 'utf8')).toBe(legacyMeta);
   });
@@ -1311,7 +1295,6 @@ describe('GhostLibrarySlot', () => {
     expect(w2.ok).toBe(true);
     const ownerBRoot = path.join(defaultRootBase, GHOST_ID);
     expect(fs.existsSync(path.join(ownerBRoot, 'a.txt'))).toBe(true);
-    // owner-a 的文件原样,owner-b 读不到它。
     const r = await slot.handleLibraryRequest(GHOST_ID, { op: 'read', path: 'a.txt' });
     if (!r.ok || r.op !== 'read') throw new Error(JSON.stringify(r));
     expect(r.content).toBe('owner-b');
@@ -1539,7 +1522,6 @@ describe('GhostLibrarySlot', () => {
     expect(fs.existsSync(dest)).toBe(false);
   });
 
-  // 1x1 灰度 PNG:签名 + 完整 IHDR(含 13 字节数据与 CRC) + IDAT + IEND。
   const MIN_PNG = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNgAAAAAgAB5Sfe/AAAAABJRU5ErkJggg==',
     'base64',
@@ -1594,7 +1576,6 @@ describe('GhostLibrarySlot', () => {
       op: 'clipboardWrite', content: truncatedPng.toString('base64'), encoding: 'base64',
     });
     expect(truncated).toMatchObject({ ok: false, errorCode: 'PATH_INVALID', reason: 'INVALID_REQUEST' });
-    // 插进 IDAT 数据区:IHDR 结束于 33,IDAT type 后是 offset 41。
     const iendInIdat = Buffer.concat([
       MIN_PNG.subarray(0, 41),
       Buffer.from('IEND', 'ascii'),
@@ -1625,7 +1606,6 @@ describe('GhostLibrarySlot', () => {
     expect(writeClipboardPng).not.toHaveBeenCalled();
   });
 
-  /** 在 IEND 前插一个合法私有 ancillary 块(miVo),把 MIN_PNG 撑到恰好 totalBytes 字节。 */
   function paddedPng(totalBytes: number): Buffer {
     const iendAt = MIN_PNG.byteLength - 12;
     const type = Buffer.from('miVo', 'ascii');
@@ -1650,7 +1630,6 @@ describe('GhostLibrarySlot', () => {
       expect(r).toEqual({ ok: true, op: 'clipboardWrite', bytes: size });
     }
     expect(writeClipboardPng).toHaveBeenCalledTimes(3);
-    // 20,000,001 与 20,000,000 的 base64 同为 26,666,668 字符:前置长度闸放行,只能靠解码后字节闸拒。
     const overByOne = paddedPng(20_000_001).toString('base64');
     expect(overByOne.length).toBe(paddedPng(20_000_000).toString('base64').length);
     for (const content of [overByOne, paddedPng(20 * 1024 * 1024).toString('base64')]) {
@@ -1969,7 +1948,6 @@ describe('GhostLibrarySlot', () => {
     if (!begin.ok || begin.op !== 'writeBegin') throw new Error(JSON.stringify(begin));
     const epochs = (slot as unknown as { writeEpochByStream: Map<string, unknown> }).writeEpochByStream;
     expect(epochs.has(begin.streamId)).toBe(true);
-    // A retryable protocol error must keep the captured epoch.
     const invalid = await slot.handleLibraryRequest(GHOST_ID, { op: 'writeChunk', streamId: begin.streamId, seq: 2, content: 'x' });
     expect(invalid.ok).toBe(false);
     expect(epochs.has(begin.streamId)).toBe(true);
@@ -2578,8 +2556,6 @@ describe('GhostLibrarySlot', () => {
     expect(fs.existsSync(path.join(tmp, 'library-staging', GHOST_ID, 'tasks', begin.stagingId, 'blob.bin'))).toBe(true);
   });
 
-  // #7924 / 4420767919: host import must share the release lock; existing unit only
-  // covered delete. An overwrite during release must wait until the original is released.
   it.each(['delete', 'import'] as const)('staging.release 与并发 %s 互斥', async (operation) => {
     const body = 'pixel-bytes';
     const sha = createHash('sha256').update(body).digest('hex');
@@ -2658,7 +2634,6 @@ describe('GhostLibrarySlot', () => {
     expect(stores.size).toBe(0);
   });
 
-  // #14943: librarySlot 原样透传 retryable / reason、保留可重试 writeCommit epoch、感知切换中止并提供串行概览读
   it('LIBRARY_UNAVAILABLE 原样透传 retryable: true 与 reason: usage-checkpoint-io，且 writeCommit 可重试不丢 epoch', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
@@ -2706,7 +2681,6 @@ describe('GhostLibrarySlot', () => {
     try {
       expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'seed.txt', content: 'ok' }))
         .toMatchObject({ ok: true });
-      // 关闭会话写下 clean checkpoint，再重新打开触发首次写前 dirty checkpoint
       await slot.disposeAll();
       expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
 
@@ -2729,7 +2703,6 @@ describe('GhostLibrarySlot', () => {
         await realRename(src, dst);
       });
       try {
-        // 1) write 触发 usage-checkpoint-io 透传
         const res = await driveTimers(() =>
           slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'blocked.txt', content: 'x' }),
         );
@@ -2741,7 +2714,6 @@ describe('GhostLibrarySlot', () => {
         });
         expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'blocked.txt'))).toBe(false);
 
-        // 2) writeCommit 触发 usage-checkpoint-io 时保留 writeEpochByStream，解除锁后重试成功
         const began = await slot.handleLibraryRequest(GHOST_ID, {
           op: 'writeBegin', path: 'stream-retry.txt', totalBytes: 4,
         });
@@ -2764,7 +2736,6 @@ describe('GhostLibrarySlot', () => {
         });
         expect(commitRetry).toMatchObject({ ok: true, op: 'writeCommit', path: 'stream-retry.txt', bytes: 4 });
 
-        // 3) 目标文件自身重试耗尽（INTERNAL）同样透传 retryable: true
         const writeExhausted = await driveTimers(() =>
           slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'always-locked.txt', content: 'x' }),
         );
@@ -2774,7 +2745,6 @@ describe('GhostLibrarySlot', () => {
           retryable: true,
         });
 
-        // 4) writeCommit 发布阶段耗尽重试返回 retryable: true 且保留 stream 与 epoch，解锁后同 streamId 重试成功
         blockStreamPublish = true;
         const beganPublish = await slot.handleLibraryRequest(GHOST_ID, {
           op: 'writeBegin', path: 'stream-publish-retry.txt', totalBytes: 5,
@@ -2819,7 +2789,6 @@ describe('GhostLibrarySlot', () => {
     try {
       expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'data/seed.txt', content: 'ok' }))
         .toMatchObject({ ok: true });
-      // 关闭会话写下 clean checkpoint，重开后首个 db 变更必先落盘脏标记
       await slot.disposeAll();
       expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
       await fs.promises.mkdir(outside, { recursive: true });

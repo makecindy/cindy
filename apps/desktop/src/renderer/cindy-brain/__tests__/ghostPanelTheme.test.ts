@@ -14,7 +14,6 @@ import {
   type ThemeInjectableWebview,
 } from '../ghostPanelTheme';
 
-/** insertCSS / removeInsertedCSS 的记录型 mock(key 自增)。 */
 function mockWebview(): ThemeInjectableWebview & {
   insertCSS: ReturnType<typeof vi.fn>;
   removeInsertedCSS: ReturnType<typeof vi.fn>;
@@ -26,16 +25,8 @@ function mockWebview(): ThemeInjectableWebview & {
   };
 }
 
-/** 让 insertCSS 的 then 回调落地。 */
 const flush = () => new Promise<void>((r) => setTimeout(r, 0));
 
-// Regression: Sites' main-view document hid the wallpaper. Existing tests cover
-// theme strings, not the applied canvas or wallpaper-only updates. Unit tier:
-// exercise the production injector + observer with unchanged light/dark tokens,
-// and verify document/control background overrides across off -> on -> off.
-// Desktop transparency must follow the same injected canvas contract (2026-11-08).
-// jsdom does not resolve CSS variables: concrete Light/Dark token colors and
-// restoration are covered by scripts/check-ghost-wallpaper-theme.mjs in Electron.
 it.each(['light', 'dark'].flatMap(scheme =>
   ['data-wallpaper-active', 'data-desktop-background'].map(attribute => [scheme, attribute]),
 ))('main-view canvas follows the background without fading controls (%s, %s)', async (scheme, attribute) => {
@@ -112,14 +103,11 @@ describe('createGhostThemeInjector · webview 主题注入状态机', () => {
   it('回归:dom-ready(拖动换位触发整页重载)后即使 css 未变也必须重灌', async () => {
     const webview = mockWebview();
     const injector = createGhostThemeInjector(webview, () => 'same-css');
-    injector.onDomReady(); // 首载
+    injector.onDomReady();
     await flush();
-    // 拖动面板 → DOM reparent → Electron 整页重载 → dom-ready 再触发;
-    // 旧 insertCSS 已随旧页面蒸发,若被去重挡住,面板背景色全丢(2026-07-11 实撞)。
     injector.onDomReady();
     await flush();
     expect(webview.insertCSS).toHaveBeenCalledTimes(2);
-    // 旧 key 属于已销毁的旧页面,不该对新页面调 removeInsertedCSS(白做且可能误删)。
     expect(webview.removeInsertedCSS).not.toHaveBeenCalled();
   });
 
@@ -156,13 +144,6 @@ describe('isSafeGhostThemeValue · 注入值合法性守卫(纵深防御)', () =
   });
 });
 
-/**
- * 以下变量块用例只需将 :root 的 getComputedStyle 打桩,断言
- * 对象只是基线字符串(fallback 链写法),与 DOM 无关。
- *
- * classList 必须一并打桩:readHostColorScheme 在 computed color-scheme 缺失或
- * 为多值形态时回落到 root 的 dark class(applyTheme 与它同步 toggle,同源信号)。
- */
 function withDomStubs(
   run: () => void,
   opts: { colorScheme?: string; dark?: boolean; tokenValue?: (token: string) => string } = {},
@@ -193,7 +174,6 @@ describe('注入基线 CSS(幽灵 token 防线 + 设置区卡片色对齐)', () 
   it('panel-bg 已进 Ghost 注入白名单:读到现值时注入块含 --panel-bg(历史幽灵补注册后,沙箱面板与宿主同源)', () => {
     withDomStubs(
       () => {
-        // panel-bg 在白名单 → 注入块显式下发(此前被刻意排除,沙箱只能靠 body fallback)
         expect(buildGhostThemeCss()).toContain('--panel-bg: var(--surface)');
       },
       { tokenValue: (token) => (token === '--panel-bg' ? 'var(--surface)' : '') },
@@ -234,14 +214,6 @@ describe('注入基线 CSS(幽灵 token 防线 + 设置区卡片色对齐)', () 
   });
 });
 
-/**
- * 回归:意识沙箱页的明暗档必须显式下发(color-scheme 不跨文档继承)。
- *
- * 不下发的后果是 Chromium 按 light 处理 guest 文档:卡片 iframe 拿到一张**不透明
- * 白 canvas**,于是"不铺底色 = 透明画布"的全出血卡在暗色主题下整张变白、且切主题
- * 不变(白来自 UA,不是任何 token);面板 / 设置区 webview 虽有基线底色不露白,但
- * 原生控件(滚动条、input / select、日期选择器)会停在浅色档。xd-mivo 实撞。
- */
 describe('沙箱页明暗档下发(color-scheme,双模式门槛)', () => {
   it('宿主 root 是 dark → 变量块下发 color-scheme: dark', () => {
     withDomStubs(
@@ -262,7 +234,6 @@ describe('沙箱页明暗档下发(color-scheme,双模式门槛)', () => {
   });
 
   it('computed 值不可直接下发时(normal / 多值 / 缺失)回落 root 的 dark class', () => {
-    // 'normal' = 尚未 applyTheme;'light dark' = 未来的多值形态;undefined = 属性缺失。
     for (const colorScheme of ['normal', 'light dark', undefined]) {
       withDomStubs(
         () => {
@@ -318,8 +289,6 @@ describe('沙箱页明暗档下发(color-scheme,双模式门槛)', () => {
   it('token 全空也不产出空变量块:卡片 srcDoc 按非空决定是否注 <style>,空了明暗档就丢', () => {
     withDomStubs(
       () => {
-        // buildCardSrcDoc 的 `themeVars ? <style> : ''` —— 变量块为空即整段不注入,
-        // 明暗档随之丢失、白 canvas 回归。color-scheme 恒在保证它永不为空。
         expect(buildGhostThemeVarsBlock().trim()).not.toBe(':root {  }');
         expect(buildGhostThemeVarsBlock()).toContain('color-scheme: light;');
       },
@@ -345,7 +314,6 @@ describe('沙箱页明暗档下发(color-scheme,双模式门槛)', () => {
   });
 });
 
-/** 在给定明暗档下取一次注入 CSS(stub 只在同步调用期内生效)。 */
 function withCapturedCss(build: () => string, colorScheme: string): string {
   let css = '';
   withDomStubs(

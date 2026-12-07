@@ -1,6 +1,5 @@
 import type { PluginMarketDetail, PluginMarketInstallEntry } from '../../../../shared/pluginMarket';
 
-/** Install the displayed release through Main's permission flow, preserving source identity. */
 export function installReviewedMarketRelease(
   detail: PluginMarketDetail, installSource: PluginMarketInstallEntry | undefined, expectedInstalledApproval?: string,
 ) {

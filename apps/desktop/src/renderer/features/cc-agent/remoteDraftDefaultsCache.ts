@@ -2,8 +2,6 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { RemoteDraftDefaults } from './deviceLinkDraftDefaults';
 
-// Defaults are host preferences, never inferred from running/recent sessions.
-// Keep successful reads across page mounts; changing account/runtime drops them.
 let owner = getDataOwnerGeneration();
 const cache = new Map<string, RemoteDraftDefaults | null>();
 const selectedAgentKindCache = new Map<string, AgentKind>();
@@ -45,10 +43,8 @@ export function rememberRemoteDraftDefaults(
   transaction?: { deviceId: string; status: string; enabled?: boolean } | null,
   scope: 'all' | 'slot' | 'engine' = 'all',
 ): boolean {
-  // Pull, push and inline handoff must obey the same pending-write boundary.
   if (transaction?.deviceId === deviceId && transaction.status !== 'committed'
     && value?.worktreeEnabled !== transaction.enabled) return false;
-  // {} means the host renderer has not published its preferences yet.
   if (isUnpublishedRemoteDraftDefaults(value)) return false;
   const defaults = currentCache();
   const { selectedAgentKind, ...slot } = value ?? {};

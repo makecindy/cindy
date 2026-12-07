@@ -8,7 +8,6 @@ import { groupWorkRuns, type RenderItem } from '../components/chat/messageWorkGr
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
 
-/** One event fixture feeds both projections; only platform item representations differ. */
 interface Event {
   id: string;
   kind: 'user' | 'assistant' | 'thinking' | 'tool' | 'compact' | 'agent' | 'error';
@@ -161,14 +160,11 @@ function sharedProjection(items: readonly MessageRenderItem[]): Projection[] {
   });
 }
 
-/** Compact expectations pin grouping independently of agreement between two consumers. */
 function tree(items: readonly Projection[]): unknown[] {
   return items.map((item) => (item.children ? [item.key, tree(item.children)] : item.ids));
 }
 
 const cases: Array<{ name: string; events: Event[]; streaming?: boolean; expected: unknown[] }> = [
-  // #6351: both platform consumers must fold failed native attempts without
-  // waiting for a successful final. Normal multi-message answers stay intact.
   {
     name: 'failed sampling attempts fold while the native retry is still running',
     streaming: true,
@@ -245,7 +241,6 @@ const cases: Array<{ name: string; events: Event[]; streaming?: boolean; expecte
     ],
   },
   {
-    // P4-2: finished phases fold while the turn runs; the narration and group it is on stay open.
     name: 'a running turn folds finished phases and keeps the current narration and group open',
     streaming: true,
     events: [user(), thinking('think', 1, 2), answer('progress', 3), tool('read', 4, 5)],
@@ -315,7 +310,6 @@ const cases: Array<{ name: string; events: Event[]; streaming?: boolean; expecte
     expected: [['u'], ['work-read', [['read']]], ['report'], ['work-next', [['next']]], ['final']],
   },
   {
-    // P4-2: a turn that stopped without an answer keeps the same fold, with its last phase open.
     name: 'a turn that stopped without an answer folds earlier phases',
     events: [user(), tool('read', 1, 2), answer('progress', 3), thinking('next', 4)],
     expected: [
@@ -392,7 +386,6 @@ describe('desktop and shared/mobile work grouping projection', () => {
           : [['u'], ['work-summary-read', [['work-read', [['read']]], ['reply']]], ['resume'], ['active']]);
       }
     }
-    // A long-running tool's result is the anchor, not its start time.
     const events = [user(), answer('progress', 1), tool('long', 2, threshold * 2),
       { ...user('resume', threshold * 2 + 1), body: CONTINUE_AFTER_ERROR_PROMPT }];
     const desktop = desktopProjection(groupWorkRuns(desktopItems(events), streaming));

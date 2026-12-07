@@ -73,7 +73,6 @@ import {
   type LegacyManagedPluginDetail,
 } from './remotePluginManagementClient';
 
-/** Every async closure belongs to this mounted owner + selected computer. Never uses local Ghost IPC. */
 export function RemotePluginCatalogSource({
   device,
   online,
@@ -89,10 +88,6 @@ export function RemotePluginCatalogSource({
   embedded?: boolean;
   deviceControl?: CatalogDeviceControl;
   onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
-  /**
-   * Leaves the notice out while it only says which computer is managed, for a page fixed to that
-   * computer that already names it (cloud settings). Offline, loading and failures still show.
-   */
   hideManagingNotice?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -188,8 +183,6 @@ export function RemotePluginCatalogSource({
       const paging = await hasPluginCatalogPaging(device.deviceId);
       if (!writable() || revision !== readRevision.current) return;
       if (!paging) {
-        // False is initially unknown. Only the completed capability probe may
-        // end the slots reserved for a newer Host's recommendations.
         setTodayPool([]);
         setTodayLoaded(true);
       }
@@ -252,8 +245,6 @@ export function RemotePluginCatalogSource({
       const { sort, sorts, ...page } = parsePluginManagementMarketPage(value);
       return { ...page, ...parsePluginMarketSortFields({ sort, sorts }) };
     }
-    // Explicit legacy Host path: its existing v1 snapshot cannot paginate over the wire.
-    // Reconnect can refresh the retained browser before React commits this snapshot.
     const market = catalogMemory.remoteSnapshot?.market;
     const items = (market?.items ?? []).filter(item =>
       `${item.name} ${item.description ?? ''} ${item.ghostId} ${item.author ?? ''}`.toLocaleLowerCase().includes((input.query ?? '').toLocaleLowerCase())
@@ -329,7 +320,6 @@ export function RemotePluginCatalogSource({
       scope.current.alive = false;
       ++projectPickerRevision.current;
       dialog.current?.abort();
-      // Cancel only this page's pending request at the original Host, never another target.
       if (operation.current && isDataOwnerGenerationCurrent(scope.current.owner))
         void invoke('cancel', { operationId: operation.current }).catch(() => {});
     };
@@ -340,8 +330,6 @@ export function RemotePluginCatalogSource({
       setProjectPickerOpen(false);
     }
   }, [online, active]);
-  // A remount may have missed Host pushes while unsubscribed. Reuse the first
-  // activation refresh even when its retained snapshot is younger than the TTL.
   const previousVisibility = useRef({ online: false, active: false });
   useEffect(() => {
     const previous = previousVisibility.current;
@@ -459,7 +447,6 @@ export function RemotePluginCatalogSource({
   }, [acceptReceipt, invoke, writable]);
   useEffect(() => {
     if (!online || !receipt || !operation.current) return;
-    // A failure leaves the receipt id intact. Reconnect/retry only reads this id.
     let alive = true,
       timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
@@ -860,7 +847,6 @@ export function RemotePluginCatalogSource({
       } else finishPublication(result);
       return result.stage !== 'failed';
     } catch {
-      // A lost response does not tell us whether B started this submission.
       if (!current()) return false;
       setPublicationDialog(null);
       setPublicationReceipt(prepared.preparedId);
@@ -922,7 +908,6 @@ export function RemotePluginCatalogSource({
         const revision = ++projectPickerRevision.current;
         const next = parsePluginManagementProject(await invoke('project-select', { path: target.path }));
         if (!projectPickerCurrent.current || !writable() || revision !== projectPickerRevision.current) return;
-        // Re-read the Host catalogue so a previous transient browse does not remain selectable.
         await refresh();
         if (!projectPickerCurrent.current || !writable() || revision !== projectPickerRevision.current) return;
         applyProject(next);

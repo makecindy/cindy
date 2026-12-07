@@ -183,7 +183,6 @@ export function createCloudSettingsService(deps: {
       } catch (error) {
         if (!(error instanceof CloudClientError) || error.code !== 'CLOUD_SETTINGS_UNAVAILABLE')
           throw error;
-        // POST may have been accepted. Query that ID; never submit it again.
         raw = await request(s, `/requests/${requestId}`, 'GET');
       }
       for (let attempt = 0; attempt < 140; attempt++) {
@@ -196,8 +195,6 @@ export function createCloudSettingsService(deps: {
           return view.result;
         }
         if (view.status === 'unknown' || now() >= deadline) break;
-        // CIS holds a `?wait=1` read until the Host answers (up to 1.5 s), so the first
-        // one goes out at once; a fixed pause there would delay every call by 250 ms.
         if (!s.remote.resultWait || attempt > 0) await pause(s.controller.signal);
         raw = await request(
           s,
@@ -236,7 +233,6 @@ export function createCloudSettingsService(deps: {
       )
         throw new CloudClientError('CLOUD_SETTINGS_NOT_READY');
       if (s.authorizations.size >= 128) {
-        // Only unfinished operations hold a place; the oldest finished one stops being answerable.
         const finished = [...s.authorizations].find((id) => !s.pending.has(id));
         if (finished === undefined) throw new CloudClientError('CLOUD_SETTINGS_BUSY');
         s.authorizations.delete(finished);
@@ -249,8 +245,6 @@ export function createCloudSettingsService(deps: {
     } else if (!s.authorizations.has(command.operationId))
       throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
     if (command.operation === 'cancel') {
-      // Retire the local receiver before any network wait. A late status response
-      // must not recreate it while cancellation is in flight.
       s.pending.delete(command.operationId);
       s.callbacks.get(command.operationId)?.close();
       s.callbacks.delete(command.operationId);
@@ -268,7 +262,6 @@ export function createCloudSettingsService(deps: {
           }
       } else if (!['running', 'waiting'].includes(r.phase)) {
         s.pending.delete(r.operationId);
-        // An ended operation keeps no callback receiver.
         s.callbacks.get(r.operationId)?.finish();
         s.callbacks.delete(r.operationId);
       } else if (r.prompt?.kind === 'callback' && s.pending.has(r.operationId)) {
@@ -300,7 +293,6 @@ export function createCloudSettingsService(deps: {
         }
         if (callback.url !== r.prompt.url)
           throw new CloudClientError('CLOUD_SETTINGS_INVALID_RESPONSE');
-        // Renderer may open the URL as soon as this result arrives.
         await callback.ready;
         scope(caller, handle);
       }
@@ -310,13 +302,11 @@ export function createCloudSettingsService(deps: {
   const cancel = (caller: CloudClientCaller, handle: string): Promise<void> => {
     const s = scope(caller, handle);
     if (s.cancelling) return s.cancelling;
-    // Sequential and bounded, using only IDs created by this window.
     s.cancelling = (async () => {
       for (const operationId of [...s.pending]) {
         try {
           await manage(caller, handle, { operation: 'cancel', operationId });
         } catch {
-          /* Lease expiry remains the remote fallback. Never cancel another caller. */
         }
       }
     })().finally(() => {
@@ -406,8 +396,6 @@ export function createCloudSettingsService(deps: {
           try {
             await request(current, '/heartbeat', 'POST', {});
           } catch (error) {
-            // A transient outage does not replay a write. The server lease still
-            // expires if connectivity does not recover; stale identity is final.
             if (!(error instanceof CloudClientError) || error.code !== 'CLOUD_SETTINGS_UNAVAILABLE')
               discard(current);
           }
@@ -468,8 +456,6 @@ export function createCloudSettingsService(deps: {
         s.writes.has(change.operationId)
       )
         throw new CloudClientError('CLOUD_SETTINGS_NOT_READY');
-      // An issued operation is sent at most once, so only recent writes need to stay
-      // answerable for their receipts.
       s.issued.delete(change.operationId);
       if (s.writes.size >= 256) s.writes.delete(s.writes.keys().next().value!);
       s.writes.add(change.operationId);

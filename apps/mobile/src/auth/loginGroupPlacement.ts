@@ -1,7 +1,6 @@
 import { keyboardControlRegion, type LayoutRect, type WindowGeometry } from '../platform/windowGeometry';
 import { LOGIN_GROUP, resolveLoginSurface, type LoginSurfaceLayout } from './loginSkinLayout';
 
-/** The brand and form share the usable column beside a vertical system bar. */
 export function resolveLoginWindowSurface(window: WindowGeometry): LoginSurfaceLayout {
   if (window.width > window.height && (window.width < 760 || window.height < 480)) {
     const stage = resolveLoginSurface(Math.max(1, window.width - window.insets.left - window.insets.right),
@@ -15,7 +14,6 @@ export function resolveLoginWindowSurface(window: WindowGeometry): LoginSurfaceL
   return { ...stage, viewportWidth: window.width, offsetX: stage.offsetX + window.insets.left };
 }
 
-/** Reserve camera space only when the visible form actually occupies it. */
 export function resolveLoginGroupPlacement(
   window: WindowGeometry,
   stage: LoginSurfaceLayout,

@@ -1,6 +1,3 @@
-// Keeps or drops `:::global` / `:::cn` container directives depending on the
-// edition being built. Kept blocks are unwrapped so their content renders as
-// ordinary Markdown.
 import { MARKET_IDS } from './market.mjs';
 
 /**

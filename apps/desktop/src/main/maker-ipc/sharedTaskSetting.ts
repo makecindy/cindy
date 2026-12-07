@@ -1,7 +1,6 @@
 import type { SharedTaskPeerCapture } from '../device-link/sharedTaskDispatch.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-/** One native setting transaction. Revocation fences admission, not its rollback. */
 export function createSharedTaskSettingGuard(
   sharedTask: SharedTaskPeerCapture | undefined,
   sessionId: string,
@@ -10,7 +9,6 @@ export function createSharedTaskSettingGuard(
   return createSharedTaskOperationGuard(sharedTask, sessionId, transaction, 'agent.configure');
 }
 
-/** Only for applying an existing host-owned choice, never a guest's setting payload. */
 export function createSharedTaskPendingSelectionGuard(
   sharedTask: SharedTaskPeerCapture,
   sessionId: string,

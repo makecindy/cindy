@@ -1,11 +1,3 @@
-/**
- * 「后台任务」面板打开着的详情条目。
- *
- * 依据(PR #16243 审阅):本机执行器起的后台命令在对话里没有 Bash 调用,只能从任务更新生成孤儿行;
- * 会话空闲后已结束的孤儿不再列出,打开着的详情若只按列表查找,命令一结束就消失。
- * 覆盖缺口:此前详情只认列表行。最小失败输入:选中的执行器命令转为 failed 且不在列表里。
- * tier: unit。
- */
 import { describe, expect, it } from 'vitest';
 
 import type { AgentTaskUpdate } from '@/lib/makerChatStore';
@@ -34,7 +26,6 @@ describe('resolveSelectedTaskItem', () => {
       taskUpdates: new Map([['bash_1', running]]),
     })).toBe(listed);
 
-    // 结束后空闲会话不再列出这条孤儿命令:详情改用最新任务更新,带上终态与退出码摘要。
     const failed = executorUpdate('failed');
     const item = resolveSelectedTaskItem({
       selectedKey: 'bash_1', running: [], completed: [], synthetic: null,
@@ -51,7 +42,6 @@ describe('resolveSelectedTaskItem', () => {
     const base = { running: [], completed: [], synthetic, taskUpdates: new Map<string, AgentTaskUpdate>() };
     expect(resolveSelectedTaskItem({ ...base, selectedKey: 'wf_1' })).toBe(synthetic);
     expect(resolveSelectedTaskItem({ ...base, selectedKey: 'gone' })).toBeNull();
-    // 非后台命令的任务更新不合成命令详情。
     expect(resolveSelectedTaskItem({
       ...base,
       selectedKey: 'agent_1',
