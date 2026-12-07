@@ -4640,7 +4640,8 @@
           "updated": "Fornecedor atualizado",
           "saveFailed": "Falha ao guardar",
           "deleted": "Fornecedor eliminado",
-          "deleteFailed": "Falha ao eliminar"
+          "deleteFailed": "Falha ao eliminar",
+          "credentialsNotWritten": "A app de computador do Cindy está a usar as definições, por isso esta ligação não foi guardada por completo e pode estar sem a chave. Abra-a de novo daqui a pouco, verifique-a e introduza novamente a chave."
         },
         "deleteConfirm": {
           "title": "Eliminar fornecedor?",

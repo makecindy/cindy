@@ -2598,7 +2598,7 @@ export class CodexAgent extends BaseAgent {
   ): Promise<{
     affectedHostKeys: readonly string[];
     assertIdle(): void;
-    retireActiveHost(): Promise<void>;
+    retireActiveHost(assertWritable?: () => void): Promise<void>;
     finalize(): Promise<void>;
     release(): void;
   }> {
@@ -2654,8 +2654,9 @@ export class CodexAgent extends BaseAgent {
         : (this.hostSessionBindingLeases.get(candidate) ?? 0))
         + (options.allLocalHosts && this.hostPromises.has(candidate) ? 1 : 0);
     }, 0);
-    const retire = async (): Promise<void> => {
+    const retire = async (assertWritable?: () => void): Promise<void> => {
       for (const candidate of affectedKeys()) {
+        assertWritable?.();
         await this.retireHostKey(candidate, reason, {
           failIfActive: options.allLocalHosts === true && options.forceRetire !== true,
           rejectBeforeMutation: options.allLocalHosts === true && options.forceRetire !== true,
@@ -2663,6 +2664,7 @@ export class CodexAgent extends BaseAgent {
           throwOnShutdownFailure: true,
         });
       }
+      assertWritable?.();
       commitConfigurationChange();
     };
 
@@ -2676,9 +2678,9 @@ export class CodexAgent extends BaseAgent {
           );
         }
       },
-      retireActiveHost: async () => {
+      retireActiveHost: async (assertWritable) => {
         if (released || hostRetired) return;
-        await retire();
+        await retire(assertWritable);
         hostRetired = true;
       },
       finalize: async () => {

@@ -4508,7 +4508,8 @@
           "updated": "已更供方",
           "saveFailed": "存之未成",
           "deleted": "已删供方",
-          "deleteFailed": "删之未成"
+          "deleteFailed": "删之未成",
+          "credentialsNotWritten": "Cindy 桌面方用其设，此连未尽存，或阙其钥。少顷启而察之，复填其钥。"
         },
         "deleteConfirm": {
           "title": "删供方乎？",
