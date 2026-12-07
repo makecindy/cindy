@@ -1,5 +1,5 @@
 import { createAutoReviewIntentProjection, type AutoReviewUserIntent } from '@cindy/maker-shared/auto-review-intent';
-import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { matchesDeterministicUsageExhaustionText, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { AgentKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
 
@@ -235,15 +235,18 @@ export function annotatePermissionRequestForUnavailableReview<
     metadata?: Record<string, unknown>;
   },
 >(req: T, reason?: string): T {
+  const { autoReviewUnavailableReason: _previousReason, ...metadata } = req.metadata ?? {};
   const detail = unavailableDetail(reason);
+  const quotaExhausted = reason !== undefined && matchesDeterministicUsageExhaustionText(reason);
   return {
     ...req,
     description: detail
       ? `${AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT} ${detail}`
       : AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
     metadata: {
-      ...req.metadata,
+      ...metadata,
       [AUTO_REVIEW_UNAVAILABLE_METADATA_KEY]: true,
+      ...(quotaExhausted ? { autoReviewUnavailableReason: 'quota_exhausted' } : {}),
       ...(detail ? { [AUTO_REVIEW_REASON_METADATA_KEY]: detail } : {}),
     },
   };
