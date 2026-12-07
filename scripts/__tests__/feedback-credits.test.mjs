@@ -1,7 +1,3 @@
-// Integration: exercise the actual commit, PR check and release publisher. Repo section
-// “Crediting feedback” requires confirmed attribution to survive squash, to go live only
-// with a release, and to notify once. Existing DCO tests only cover sign-off trailers.
-// Minimal failures: same credit in two tags, nickname without email, or a lost POST receipt.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,7 +34,6 @@ test('confirmed credit follows the implementation into its first published relea
   assert.match(git('log', '-1', '--format=%B'), /Signed-off-by: Implementer/);
   git('switch', '-q', 'main');
   git('merge', '--squash', 'credited');
-  // Match this repository's squash setting (PR title and implementation commit messages).
   git('commit', '-sq', '-m', 'fix: restore messages (#42)', '-m', git('log', '-1', '--format=%B', 'credited'));
   git('tag', 'v1.1.0-beta');
   git('tag', 'v1.1.0');

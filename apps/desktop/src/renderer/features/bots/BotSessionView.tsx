@@ -28,9 +28,7 @@ type BotSessionGate =
       kind: 'ready';
       mentions: ComposerBotMention[];
       identity: BotChatBinding;
-      /** True only for the Bot's own canonical chat (not a mounted channel route). */
       isCanonical: boolean;
-      /** Read position captured before opening advances it; null when entry had no unread replies. */
       unreadBoundaryAt: number | null;
       verified: boolean;
     }
@@ -100,10 +98,6 @@ function sameBotMentions(
   return true;
 }
 
-/**
- * A Bot URL is a navigation projection, not authority to adopt an arbitrary
- * Cindy task. Check the durable Bot link before mounting the writable chat.
- */
 export function BotSessionView() {
   const { botId, sessionId } = useParams();
   const owner = getDataOwnerGeneration();
@@ -121,26 +115,19 @@ function BotSessionGateView() {
     const profile = profiles.find(bot => bot.id === botId && bot.status === 'active');
     const projection = profile ? canonicalBotSession(profile) : undefined;
     if (!profile || !projection || projection.id !== sessionId || projection.status !== 'active' || !sessionId) return { kind: 'loading' };
-    // The already-read local roster selects a display; fresh validation still
-    // controls writes and read receipts. Mount the existing message cache now.
     return { kind: 'ready', verified: false, identity: { ...readBotChatIdentity(profile, profile.id), sessionId },
       isCanonical: projection.role === 'canonical', unreadBoundaryAt: projection.role === 'canonical' && (getBotUnreadCounts()[profile.id] ?? 0) > 0 ? getBotLastReadAt(profile.id) : null,
       mentions: profiles.map(bot => readBotMention(bot, profile.id)).filter((bot): bot is ComposerBotMention => bot !== null) };
   });
-  // The companion now runs on its main computer: this copy's main task is read only.
   const cloud = useCompanionCloud();
   const shadowed = !!botId && companionCopyIsReadOnly(cloud, botId);
   const homeActor = shadowed && cloud.enabled
     ? cloud.actors.find(actor => actor.externalId === botId && actor.homeDeviceId && actor.homeDeviceId !== cloud.selfDeviceId)
     : undefined;
-  // The send / delegate choices leave out copies that run on another computer or were retired
-  // there, like the roster (cloud-companions.md §6); read live, the gate's list is a one-off.
   const readyMentions = gate.kind === 'ready' ? gate.mentions : null;
   const mentions = useMemo(() => (readyMentions ? withoutShadowedBots(readyMentions, cloud) : []), [readyMentions, cloud]);
   const ownedSessionId = gate.kind === 'ready' ? sessionId ?? null : null;
   useBotPluginFocusedSession(ownedSessionId);
-  // The gate proves ownership once; name and avatar edited in settings must
-  // still reach the open chat's header and composer.
   const liveProfile = useBotProfiles().find((profile) => profile.id === botId);
   const liveName = homeActor?.name || liveProfile?.name;
   const liveAvatar = liveProfile?.avatar;
@@ -160,7 +147,6 @@ function BotSessionGateView() {
         : gateIdentity,
     [gateIdentity, liveName, liveAvatar, liveAvatarColor],
   );
-  // A read-only demoted copy offers no add-to-group entry, like its settings.
   const canonicalChat = gate.kind === 'ready' && gate.verified && gate.isCanonical && !shadowed;
   const chatIdentity = useMemo(
     () => (gateIdentity ? { ...(identity ?? gateIdentity), canonicalChat } : null),
@@ -184,11 +170,6 @@ function BotSessionGateView() {
         if (sessionEntryFailure(error) === 'missing') return null;
         throw error;
       }),
-      // Unread count and @ candidates come from the shared roster projection
-      // (same read positions as the sidebar badge) instead of a second full
-      // `bots.list`. A loaded roster is used as is: waiting for in-flight
-      // refreshes could keep the gate unverified while notifications keep
-      // queueing them. Only an unloaded roster is read, shared with the sidebar.
       hasLoadedBotProfiles()
         ? Promise.resolve(getBotProfiles())
         : ensureBotProfilesLoaded().then((profiles) => {
@@ -208,8 +189,6 @@ function BotSessionGateView() {
           ? canonicalBotSession({ sessions: sessions.filter((row) => row && typeof row === 'object') })
           : undefined;
         if (profileStatus !== 'active' || activeProjection?.id !== sessionId || activeProjection?.status !== 'active') {
-          // The URL is an old presentation, not evidence that the task disappeared.
-          // Ordinary task access still passes through the host's authorization checks.
           setGate({ kind: 'ordinary' });
           return;
         }
@@ -222,13 +201,9 @@ function BotSessionGateView() {
         setGate((previous) => ({
           kind: 'ready',
           verified: true,
-          // 欢迎语只属于主任务:渠道路由任务是「别处的对话被接进来」,
-          // 在那里冒出一句自我介绍是插话,不是打招呼。
           isCanonical: activeProjection?.role === 'canonical',
           unreadBoundaryAt:
             activeProjection?.role === 'canonical' && unreadCount > 0 ? lastReadAt : null,
-          // Preserve cached references when validation confirms identical metadata,
-          // avoiding redundant memo invalidations across ChatInput / MessageStream.
           identity:
             previous.kind === 'ready' && sameBotIdentity(previous.identity, nextIdentity)
               ? previous.identity
@@ -261,8 +236,6 @@ function BotSessionGateView() {
     return <SessionEntryError reason="missing" onRetry={() => setReloadVersion(value => value + 1)} />;
   }
   if (gate.kind === 'ordinary' && botId && isBotDirectEntryState(location.state)) {
-    // The sidebar skipped the Bot page on a roster that looked healthy; the fresh
-    // read disagrees, so let that page validate and repair the main chat.
     return <Navigate to={`/bots/${encodeURIComponent(botId)}`} replace />;
   }
   if (gate.kind === 'ordinary' && sessionId) {
@@ -287,7 +260,6 @@ function BotSessionGateView() {
   const readOnly = !gate.verified || (shadowed && gate.isCanonical);
   return (
     <main className="relative flex h-full min-w-0 overflow-hidden bg-[var(--surface)]">
-      {/* 私聊话题只属于本机的伙伴主对话；只读副本没有话题。 */}
       <BotDmThreadHost enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
         rootSessionId={sessionId} mentions={mentions}>
         {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} /> : null}

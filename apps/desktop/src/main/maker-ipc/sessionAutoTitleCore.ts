@@ -307,8 +307,6 @@ export function createSessionAutoTitleCore(ports: SessionAutoTitleCorePorts) {
     const resolvedDeps = deps ?? ports.getDefaultDeps();
     return enqueuePerSession(owner, request.sessionId, async () => {
       const result = await runUnsynchronized(request, resolvedDeps, owner);
-      // A hold can begin after the conditional write has committed. Keep that
-      // receipt for the same owner, but never return it across an account boundary.
       if (getCurrentDbClientSnapshot() !== owner || ownerScope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
         return { applied: false, done: false };
       }

@@ -1,9 +1,3 @@
-/**
- * claude-session-route-registry 单测 —— per-session 生效计费路由观察表的语义:
- * 记录 / 读回 / 同值幂等(不重复通知)/ listener 异常隔离。
- * transform 侧的记录点覆盖见 claudeSessionRouteObservation.test.ts。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -26,7 +20,6 @@ describe('claude-session-route-registry', () => {
     expect(readClaudeSessionRoute('s1')).toBeNull();
     recordClaudeSessionRoute('s1', 'gateway');
     expect(readClaudeSessionRoute('s1')).toBe('gateway');
-    // 凭证中途变化 → 下一个请求重判并纠正记录
     recordClaudeSessionRoute('s1', 'subscription');
     expect(readClaudeSessionRoute('s1')).toBe('subscription');
     expect(readClaudeSessionRoute('s2')).toBeNull();
@@ -37,7 +30,7 @@ describe('claude-session-route-registry', () => {
     onClaudeSessionRouteChange(listener);
 
     recordClaudeSessionRoute('s1', 'gateway');
-    recordClaudeSessionRoute('s1', 'gateway');  // 同值: 每请求都会调, 不得重复广播
+    recordClaudeSessionRoute('s1', 'gateway');
     recordClaudeSessionRoute('s1', 'gateway');
     expect(listener).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledWith('s1', 'gateway');

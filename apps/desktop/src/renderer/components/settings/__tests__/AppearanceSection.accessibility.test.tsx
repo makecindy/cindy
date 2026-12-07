@@ -111,8 +111,6 @@ vi.mock('../FontFamilyPicker', () => ({ FontFamilyPicker: () => null, FontFamily
 vi.mock('../LayoutResetControl', () => ({ LayoutResetControl: () => null }));
 
 describe('AppearanceSection accessibility', () => {
-  // Unit: the appearance action must take the user to an editable task draft;
-  // existing mode/font coverage never exercised a creation entry.
   it('opens the theme creation draft from the named theme action', async () => {
     themeCreation.navigate.mockClear();
     themeCreation.prepareDraft.mockResolvedValue('prepared');

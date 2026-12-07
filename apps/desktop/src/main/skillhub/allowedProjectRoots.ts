@@ -32,15 +32,10 @@ function activeProjectRows() {
     );
 }
 
-/** Host's in-process SQLite handle supports synchronous authorization at commit. */
 export function listAllowedSkillhubProjectRootsSync(): string[] {
   return deriveAllowedSkillhubProjectRoots(activeProjectRows().all().map(row => row.workingDir));
 }
 
-/**
- * Project roots that Main currently owns through active local project sessions.
- * Renderer-provided SkillHub scan requests must be a subset of this catalogue.
- */
 export async function listAllowedSkillhubProjectRoots(
   requestedAliases?: Map<string, string>,
 ): Promise<string[]> {
@@ -55,10 +50,8 @@ export async function listAllowedSkillhubProjectRoots(
       if (known.has(key) || !requestedAliases.has(key) || requestedAliases.get(key)) continue;
       try {
         const [registered, active] = await Promise.all([realpath(projectDir), realpath(workingDir)]);
-        // Scan through the owned cwd even if the registered junction is subsequently redirected.
         if (registered === active) requestedAliases.set(key, workingDir);
       } catch {
-        // An unavailable directory cannot establish an alias.
       }
     }
   }

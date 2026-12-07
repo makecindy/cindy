@@ -1,15 +1,3 @@
-/**
- * translator.translateErrorNotification — auth retry-loop dedupe + isAuthMissing 触发。
- *
- * 覆盖 fix(desktop,maker-core): 远端 codex daemon 重启 / auth 状态异常的端到端恢复
- * 这一 commit 里 ❶+❹ 修法的核心 invariant (❶ 后经 issue #677 泛化):
- *   1. willRetry=true + transient (非 auth) → 同一段重试首次透出
- *      **一条**非终止提示 (#677 起不再限定 networkish pattern), 之后静默
- *   2. willRetry=true + auth 关键字 → push 第一条, 同 thread+turn 后续 dedupe
- *   3. willRetry=true + auth + 不同 turn → key reset, 又能 push
- *   4. willRetry=false → 不论 auth 与否都 push
- */
-
 import { describe, expect, it, vi } from 'vitest';
 import { replay, type CaptureLine } from '../../../../../scripts/token-speed-replay.js';
 import { llamaContextSizeRejection } from '../shared/context-overflow-error.js';
@@ -123,8 +111,6 @@ describe('Codex assistant text streaming contract', () => {
     expect(failures).toEqual([['first'], ['other-turn']]);
     resetCodexGenerationTiming(rt);
   });
-  // #6351: item/completed is not response completion. Existing text-delta tests
-  // never inject a stream failure after an assistant item has already completed.
   it('attributes a failed sampling segment without discarding earlier tool progress or final retry output', async () => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
@@ -165,8 +151,6 @@ describe('Codex assistant text streaming contract', () => {
     resetCodexGenerationTiming(rt);
   });
 
-  // #8412, unit: a late background completion cannot replace the foreground
-  // generation clock. Earlier late-event tests checked only emitted events.
   it.each(['normal', 'omitted'])('keeps foreground timing across a %s background completion', (kind) => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
@@ -185,9 +169,6 @@ describe('Codex assistant text streaming contract', () => {
     resetCodexGenerationTiming(rt);
   });
 
-  // #8412 review, unit: an oversized tool result arrives through itemOmitted,
-  // not item/completed. It still proves the earlier commentary was accepted, so
-  // a later stream retry must not mark that commentary failed.
   it.each(['commandExecution', 'fileChange'])('accepts earlier commentary when a completed %s body was omitted', async (itemType) => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
@@ -228,7 +209,6 @@ describe('Codex assistant text streaming contract', () => {
       q,
       ctx,
     );
-    // 新 app-server 可能同时发送专用 delta 与 item/updated 全文快照；不得重复正文。
     translateItemNotification(
       'updated',
       {
@@ -534,8 +514,6 @@ describe('Codex generation timing', () => {
       }, q, ctx);
       finalizeCodexGenerationTurn(rt, 'turn-1', 12_000);
       await collect(q);
-      // Local 1s→4s includes initial TTFT/thinking; 4s→10s tool time is excluded;
-      // 10s→12s includes the post-tool API call. Remote timestamps are offset by 396s.
       expect(codexGenerationDurationMs(rt)).toBe(5_000);
     } finally {
       nowSpy.mockRestore();
@@ -653,7 +631,6 @@ describe('Codex generation timing', () => {
       wallClockSpy.mockReturnValue(40_000);
       finalizeCodexGenerationTurn(rt, 'turn-1', 2_000);
       expect(codexGenerationDurationMs(rt)).toBeUndefined();
-      // The suspended wall clock would dilute the live speed too.
       expect(rt.tokenSpeed.snapshot()).toBeUndefined();
     } finally {
       wallClockSpy.mockRestore();
@@ -736,7 +713,6 @@ describe('translateErrorNotification', () => {
     expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
   });
 
-  // #9836: the shared signal extraction also serves Codex errors before text redaction.
   it('preserves provider 403 when credential redaction consumes its text', async () => {
     const q = createAsyncQueue<AgentEvent>();
     translateErrorNotification(makeParams({ willRetry: false,
@@ -800,19 +776,16 @@ describe('translateErrorNotification', () => {
     const rt = newCodexRuntimeState();
     const ctx = makeCtx(rt);
     const q = createAsyncQueue<AgentEvent>();
-    // 第一条: emit
     translateErrorNotification(
       makeParams({ willRetry: true, message: '401 Unauthorized cf-ray:a1' }),
       q,
       ctx,
     );
-    // 第二条: 同 thread+turn, cf-ray 不同但 isAuthMissing 命中 → dedupe
     translateErrorNotification(
       makeParams({ willRetry: true, message: '401 Unauthorized cf-ray:b2 different request-id' }),
       q,
       ctx,
     );
-    // 第三条: 同上
     translateErrorNotification(
       makeParams({ willRetry: true, message: '401 Unauthorized cf-ray:c3' }),
       q,
@@ -831,7 +804,6 @@ describe('translateErrorNotification', () => {
       q,
       ctx,
     );
-    // 模拟新 turn 开始: codex/index.ts turnStarted handler 会 reset 这个 key。
     rt.lastAuthErrorKey = null;
     translateErrorNotification(
       makeParams({ willRetry: true, message: '401 cf-ray:b', turnId: 'turn-B' }),
@@ -848,7 +820,6 @@ describe('translateErrorNotification', () => {
 
   it('willRetry=false 真错误 → 一律 push, 不受 dedupe key 影响', async () => {
     const rt = newCodexRuntimeState();
-    // 预置一个 dedupe key (假装上轮 retry 已经触发过)
     rt.lastAuthErrorKey = 't1|turn-a';
     const ctx = makeCtx(rt);
     const q = createAsyncQueue<AgentEvent>();
@@ -897,18 +868,13 @@ describe('translateErrorNotification', () => {
     const events = await collect(q);
     expect(calls).toHaveLength(1);
     expect(events).toHaveLength(1);
-    // 必须是非终止：终止会让 UI 先收口成失败，用户看到假失败闪烁。
     expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
-    // 原始错误原文保留（renderer 折叠可查），进度以后缀编码。
     expect((events[0].data as { message: string }).message).toBe(
       'Selected model is at capacity. Please try a different model. (auto-retry 2/4)',
     );
   });
 
   it('过载错误带稳定 reason key，供 renderer 隔 IPC 判定（非终止与终止两条路径）', async () => {
-    // renderer 拿不到 codexErrorInfo(跨 IPC 投影只留 message 字符串), 靠这个 key 渲染
-    // 本地化重试进度与过载引导。两条路径都必须带, 否则退避窗口内或耗尽后有一边退回
-    // 英文原文 —— 也就是本次改动要消除的依赖在 UI 侧原样残留。
     const rt = newCodexRuntimeState();
     const q1 = createAsyncQueue<AgentEvent>();
     translateErrorNotification(
@@ -926,7 +892,6 @@ describe('translateErrorNotification', () => {
       isTerminal: false,
     });
 
-    // 接管不成立(预算耗尽 / 本 turn 已有产出) → 终止路径, reason 同样要带。
     const q2 = createAsyncQueue<AgentEvent>();
     translateErrorNotification(
       makeParams({
@@ -1024,8 +989,6 @@ describe('translateErrorNotification', () => {
     ]);
   });
 
-  // #11061: real native reconnect errors flatten the denial into additionalDetails.
-  // Unit tier: classification must reach the existing actionable model-selection path.
   it.each([
     { message: 'Reconnecting... 1/5', additionalDetails: 'unexpected status 403 Forbidden: user not allowed to access model. This user can only access models=[qwen/synthetic]. Tried to access group/synthetic-model',
       codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 403 } } },
@@ -1056,8 +1019,6 @@ describe('translateErrorNotification', () => {
     expect(classifyCodexError(error as Parameters<typeof classifyCodexError>[0]).reason).not.toBe('model_unavailable');
   });
 
-  // #11484 unit: existing 403 fixtures do not cover JSON nested in gateway messages.
-  // Exercise the production classifier, including safe projection and status precedence.
   it('classifies only the nested account-denial envelope and preserves its safe explanation', () => {
     const body = JSON.stringify({ error: { code: '407', message: 'NovaException - ' + JSON.stringify({ error: {
       code: 'ACCOUNT_SHARING_ACCESS_DENIED', message: 'Apply: https://example.invalid/apply',
@@ -1098,9 +1059,6 @@ describe('translateErrorNotification', () => {
     expect(classifyCodexError({ message: `unexpected status code 502: ${modelCode}` }).reason).toBeUndefined();
   });
 
-  // #8309 / unit: the native stream wrapper loses its nested 529 diagnosis.
-  // Existing capacity tests cover retryable top-level errors, not an exhausted
-  // sampling error. Keep its current terminal behavior and omit private details.
   it('preserves exhausted nested 529 overload as a presentation-only reason', async () => {
     const q = createAsyncQueue<AgentEvent>();
     const takeOver = vi.fn(() => ({ attempt: 1, maxAttempts: 4 }));
@@ -1166,7 +1124,6 @@ describe('translateErrorNotification', () => {
         willRetry: false,
       }),
     })]);
-    // Reconnecting progress must stay on the live reconnect path, and explicit HTTP 502 stays network-recoverable.
     expect(classifyCodexError({
       message: `Reconnecting... 1/5 (${message})`,
     }).reason).toBeUndefined();
@@ -1178,8 +1135,6 @@ describe('translateErrorNotification', () => {
     expect(with502.reason).toBeUndefined();
   });
 
-  // #11032: native gateway status must survive the real notification translator;
-  // details may contain credentials/user content and are never forwarded (unit).
   it.each(['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts'] as const)(
     'preserves only the safe gateway status from %s', async tag => {
       const q = createAsyncQueue<AgentEvent>();
@@ -1209,9 +1164,6 @@ describe('translateErrorNotification', () => {
     },
   );
 
-  // Production error classification feeds both live errors and turn/completed.
-  // Native response.incomplete previously missed existing output-limit guidance.
-  // Minimal input: native's exact incomplete message; tier: unit (no IO).
   it('preserves output truncation as output-limit without inventing usage or retrying', async () => {
     const message = 'Incomplete response returned, reason: max_output_tokens';
     const queue = createAsyncQueue<AgentEvent>();
@@ -1351,9 +1303,6 @@ describe('translateErrorNotification', () => {
   });
 
   it('容量拒绝改了文案措辞时，结构化 tag 仍触发接管重投', async () => {
-    // 本用例锁的是这次改动的核心目标: 重投不再依赖 codex 的英文文案。
-    // message 故意完全不含 "at capacity" —— 模拟 codex 升级改了措辞。若判定回退到
-    // 文案匹配, tryTakeOverOverload 不会被调用, 这里立刻失败。
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
     const calls: number[] = [];
@@ -1381,8 +1330,6 @@ describe('translateErrorNotification', () => {
   });
 
   it('上游文案带 rate limit exceeded 时仍按容量接管重投,且不再标记 usageLimit', async () => {
-    // Kimi 编码端点回的原文: 半句 rate limit exceeded 会让既有信号抽取置 usageLimit,
-    // 只归 overloaded 时这轮既不会被接管重投, 还会被续跑判定当成账号用量上限拒掉。
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
     const calls: number[] = [];
@@ -1407,7 +1354,6 @@ describe('translateErrorNotification', () => {
       willRetry: true,
       reason: 'upstream-overload',
     });
-    // 容量问题不是账号用量上限: 这个字段会让续跑与限额自动继续走错分支。
     expect(events[0].data).not.toHaveProperty('usageLimit');
     expect((events[0].data as { message: string }).message).toBe(
       'rate limit exceeded: The engine is currently overloaded, please try again later (auto-retry 1/4)',
@@ -1438,17 +1384,10 @@ describe('translateErrorNotification', () => {
     );
     const events = await collect(q);
     expect(events[0].data).toMatchObject({ codexErrorInfo: 'serverOverloaded' });
-    // 容量文案里没有 401/429 信号, 既有推断必须保持不变(不得被新字段带偏)。
     expect(events[0].data).not.toHaveProperty('errorStatus');
     expect(events[0].data).not.toHaveProperty('usageLimit');
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：translateErrorNotification 在 willRetry=true 且携带 serverOverloaded 时首轮显示进行态，记录结构化日志并回调 onCapacityRetry 通知看门狗收紧超时。
-  // - Bug／规则依据：Codex 重试首轮若未走 Reconnecting... N/M 文案，旧实现仅丢弃并丢失 codexErrorInfo 日志，导致看门狗退回 120s 死等。
-  // - 现有覆盖缺口：相邻用例只验证不走 takeOver 且 UI 静默，未验证结构化日志字段与 onCapacityRetry 通知。
-  // - 最小失败输入：willRetry=true、codexErrorInfo='serverOverloaded'、message='Selected model is at capacity.'。
-  // - tier：unit；纯内存转译调用，毫秒级完成。
   it('willRetry=true 的容量过载错误首轮显示重试进度并通知 onCapacityRetry 并记录 codexErrorInfo 与 reason', async () => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
@@ -1497,7 +1436,6 @@ describe('translateErrorNotification', () => {
       },
     );
     const events = await collect(q);
-    // 流断开不是容量拒绝: 不得接管重投(它有自己的重连路径)。
     expect(calls).toHaveLength(0);
     expect(events[0].data).toMatchObject({
       codexErrorInfo: 'responseStreamDisconnected',
@@ -1531,18 +1469,15 @@ describe('translateErrorNotification', () => {
     translateErrorNotification(
       makeParams({ willRetry: false, message: 'Selected model is at capacity.' }),
       q,
-      // 预算耗尽 / 本 turn 已有产出 / 会话已关时 agent 层返回 null。
       { ...makeCtx(rt), tryTakeOverOverload: () => null },
     );
     const events = await collect(q);
     expect(events).toHaveLength(1);
     expect(events[0].data).toMatchObject({ isTerminal: true, willRetry: false });
-    // 没接管就不能挂进度后缀，否则 renderer 会把已放弃的错误显示成"正在重试"。
     expect((events[0].data as { message: string }).message).not.toContain('auto-retry');
   });
 
   it('没有注入接管钩子时容量错误按原终止路径报', async () => {
-    // 非 codex/index.ts 的调用方（既有测试、其它宿主）不受本分支影响。
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
     translateErrorNotification(
@@ -1571,7 +1506,6 @@ describe('translateErrorNotification', () => {
       },
     );
     const events = await collect(q);
-    // 双层重试是反模式：server 说自己会重试时我们绝不插手。
     expect(takeOverCalled).toBe(false);
     expect(events).toHaveLength(1);
     expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
@@ -1661,10 +1595,8 @@ describe('translateErrorNotification', () => {
     const q = createAsyncQueue<AgentEvent>();
     const message =
       'unexpected status 502 Bad Gateway: upstream unreachable: AggregateError, url: http://127.0.0.1:56928/responses';
-    // 首次显示重试状态，后续相同通知合并。
     translateErrorNotification(makeParams({ willRetry: true, message }), q, ctx);
     translateErrorNotification(makeParams({ willRetry: true, message }), q, ctx);
-    // 第 3、4 次:同 turn 已透出过,防风暴不再发。
     translateErrorNotification(makeParams({ willRetry: true, message }), q, ctx);
     translateErrorNotification(makeParams({ willRetry: true, message }), q, ctx);
     const events = await collect(q);
@@ -1687,7 +1619,6 @@ describe('translateErrorNotification', () => {
       q,
       ctx,
     );
-    // 模拟新 turn 开始: codex/index.ts turnStarted handler 重置透出状态。
     rt.networkRetryNotice = null;
     translateErrorNotification(
       makeParams({ willRetry: true, message: 'ECONNREFUSED 127.0.0.1:56928', turnId: 'turn-B' }),
@@ -1704,9 +1635,6 @@ describe('translateErrorNotification', () => {
   });
 
   it('willRetry=true 非网络非 auth 错误 → 首次同样透出一条(issue #677 泛化),之后静默', async () => {
-    // #677 之前只透 networkish pattern; 但 "rate limit backing off" / 403 /
-    // websocket unreachable 这类持续性重试同样是「daemon 空转」信号, 用户必须
-    // 能看到一条非终止提示。终局收口由 TurnRetryTracker 升级负责 (不在这里)。
     const rt = newCodexRuntimeState();
     const ctx = makeCtx(rt);
     const q = createAsyncQueue<AgentEvent>();
@@ -1724,8 +1652,6 @@ describe('translateErrorNotification', () => {
   });
 
   it('willRetry=true 远端后端不可达文案 (403 / websocket unreachable) → 首次透出提示', async () => {
-    // issue #677 的原始断链面: 这两类文案不匹配旧的 networkish pattern,
-    // 远端 daemon retry-loop 时 UI 一条事件都收不到。
     const rt = newCodexRuntimeState();
     const ctx = makeCtx(rt);
     const q = createAsyncQueue<AgentEvent>();
@@ -1739,7 +1665,6 @@ describe('translateErrorNotification', () => {
       }
     }
     const events = await collect(q);
-    // 同 thread+turn 只透一条 (第 2 次触发时), 与其余重试风暴隔离。
     expect(events).toHaveLength(1);
     expect(events[0].data).toMatchObject({ isTerminal: false, willRetry: true });
   });
@@ -2070,8 +1995,6 @@ describe('translateItemNotification commandExecution output normalization', () =
     });
   });
 
-  // #3793:bwrap 沙箱初始化失败(命令从未执行)的 failed exec 追加宿主归因标注;
-  // 普通失败不受影响。
   it('annotates a failed exec whose output is pure bwrap init diagnostics', async () => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
@@ -2346,8 +2269,6 @@ describe('translateItemNotification collabAgentToolCall', () => {
       }, q, ctx);
 
       const events = await collect(q);
-      // 控制调用是普通工具步骤:工具边界照发,但不发 agent_task_update ——
-      // 否则每轮 wait 都会长出一张 "Subagent wait" 卡和一条后台任务行。
       expect(events.filter((event) => event.type === 'agent_task_update')).toEqual([]);
       expect(events.map((event) => event.type)).toEqual([
         'tool_use',
@@ -2363,7 +2284,6 @@ describe('translateItemNotification collabAgentToolCall', () => {
     const q = createAsyncQueue<AgentEvent>();
     const ctx = makeCtx(rt);
 
-    // Spawn two V2 subagents via subAgentActivity(started)
     translateItemNotification('started', {
       threadId: 'root-1',
       turnId: 'turn-1',
@@ -2387,7 +2307,6 @@ describe('translateItemNotification collabAgentToolCall', () => {
       },
     }, q, ctx);
 
-    // V2 wait_agent arrives with empty receiverThreadIds and empty agentsStates
     translateItemNotification('started', {
       threadId: 'root-1',
       turnId: 'turn-1',
@@ -2415,7 +2334,6 @@ describe('translateItemNotification collabAgentToolCall', () => {
       },
     }, q, ctx);
 
-    // sendInput targeting a known thread resolves name and substitutes it in agentsStates
     translateItemNotification('completed', {
       threadId: 'root-1',
       turnId: 'turn-1',
@@ -2502,14 +2420,11 @@ describe('translateItemNotification subAgentActivity', () => {
       toolName: 'collab:spawn',
       input: { name: '/root/survey_startup', agentThreadId: 'thread-2', model: 'gpt-5.6-terra' },
     });
-    // fullText 是纯数据(agentPath 原文),本地化句子由 renderer 组装,不持久化英文。
     expect(events[1].data).toMatchObject({
       toolUseId: 'spawn-1',
       fullText: '/root/survey_startup',
       isError: false,
     });
-    // tool_result 就地收口(不留悬空工具调用),卡片状态由 update 主导 → 仍显示运行中,
-    // 后续 tokens / 工具数 / 终态由子线程通知按同一 taskId 增量刷新。
     expect(events[3].data).toMatchObject({
       provider: 'codex',
       taskId: 'spawn-1',
@@ -2537,7 +2452,6 @@ describe('translateItemNotification subAgentActivity', () => {
 
     const events = await collect(q);
     expect(events.filter((event) => event.type === 'tool_use')).toHaveLength(1);
-    // completed 清理去重登记,长会话大量 spawn 不留内存增长(review r3698551514)。
     expect(rt.emittedToolUse.has('spawn-1')).toBe(false);
   });
 
@@ -2725,12 +2639,6 @@ describe('extractRolloutUpdatePlanFunctionCallEvent', () => {
 });
 
 describe('codex internal citation 归一化 (#785)', () => {
-  // 测试价值：通过 dedicated delta / completed 生产入口验证每步可见文本与既有全文口径相同。
-  // 依据：maker-core-and-agent-behavior §3.2–3.3，增量化不得丢失、错序或改写正文。
-  // 缺口：既有引用用例以 updated 全文为主，未覆盖专用流在任意字符边界拆分、两类引用嵌套
-  // 与引用剥除后暴露停止串。最小输入包括 ['正文 ', '<|eos|>']，逐尾转换不能吞掉后一段。
-  // tier：unit；复用公开全文转换作为每步参考，不复制解析实现，也不以计时阈值判断通过。
-  // 实测：pnpm --dir packages/maker-core exec vitest run src/agents/codex/translator.test.ts，0.43 秒。
   it.each([
     ['普通文本', '正文 😀\n第二行。'],
     ['文件路径内引号、转义和花括号', String.raw`前 :codex-file-citation{path="/tmp/a{b}\"c.md" line=2} 后`],
@@ -2767,7 +2675,6 @@ describe('codex internal citation 归一化 (#785)', () => {
       translateItemNotification('completed', {
         threadId: 't', turnId: 'turn', item: { type: 'agentMessage', id: 'm', text: raw },
       }, q, ctx);
-      // Reusing the identity after completed must start with fresh parser context.
       translateAgentMessageDelta({ threadId: 't', turnId: 'next', itemId: 'm', delta: '<|eos|>' }, q, ctx);
       translateAgentMessageDelta({ threadId: 't', turnId: 'next', itemId: 'm', delta: 'answer' }, q, ctx);
       const events = (await collect(q)).filter(event => event.type === 'text');
@@ -2779,8 +2686,6 @@ describe('codex internal citation 归一化 (#785)', () => {
     }
   });
 
-  // Long replies exercise repeated prefix commits, unlike the short split-marker cases above.
-  // Unit: verify the actual stream and final calibration retain all 1,000 chunks, without a timing assertion.
   it('preserves a long mixed-citation reply in the delta stream and completed full text', async () => {
     const q = createAsyncQueue<AgentEvent>();
     const ctx = makeCtx(newCodexRuntimeState());
@@ -2802,8 +2707,6 @@ describe('codex internal citation 归一化 (#785)', () => {
     ]);
   });
 
-  // The existing divergent snapshot test contains only plain text; this one retains a pending citation
-  // across the rejected branch and checks final calibration, not just the internal parser cursor.
   it('keeps a pending citation on the accepted delta branch until completed calibrates a divergent snapshot', async () => {
     const q = createAsyncQueue<AgentEvent>();
     const ctx = makeCtx(newCodexRuntimeState());
@@ -2812,8 +2715,6 @@ describe('codex internal citation 归一化 (#785)', () => {
     translateItemNotification('updated', {
       threadId: 't', turnId: 'turn', item: { type: 'agentMessage', id: 'm', text: '前 :codex-file-citation{path="other.md"} 分叉' },
     }, q, ctx);
-    // The snapshot differs inside the pending citation, despite sharing the already visible prefix.
-    // It must not replace that raw prefix or contaminate the parser's retained tail.
     send('.md"} 后');
     translateItemNotification('completed', {
       threadId: 't', turnId: 'turn', item: { type: 'agentMessage', id: 'm', text: '前 :codex-file-citation{path="final.md"} 最终' },
@@ -2836,47 +2737,36 @@ describe('codex internal citation 归一化 (#785)', () => {
       'bad  end',
     );
     expect(normalizeCodexFileCitations('no marker here')).toBe('no marker here');
-    // 路径含花括号(引号串内):标记仍完整匹配,不把内部语法漏给用户。
     expect(
       normalizeCodexFileCitations(':codex-file-citation{path="/tmp/a{b}.md" purpose="output"}'),
     ).toBe('`/tmp/a{b}.md`');
-    // 路径含反引号:围栏升级为双反引号,code span 不被撑破。
     expect(
       normalizeCodexFileCitations(':codex-file-citation{path="/tmp/a`b.md" purpose="output"}'),
     ).toBe('``/tmp/a`b.md``');
-    // 路径以反引号结尾:按 CommonMark 两侧补空格。
     expect(
       normalizeCodexFileCitations(':codex-file-citation{path="/tmp/ab`" purpose="output"}'),
     ).toBe('`` /tmp/ab` ``');
-    // 路径含转义引号(\"):解出真实文件名(review 反馈)。
     expect(
       normalizeCodexFileCitations(':codex-file-citation{path="/tmp/a\\"b.md" purpose="output"}'),
     ).toBe('`/tmp/a"b.md`');
-    // Windows 原生路径:反斜杠不是转义前缀,原样保留(review 反馈——全量 \(.) 反
-    // 转义会把 C:\Users\Ada\out.docx 毁成 C:UsersAdaout.docx)。
     expect(
       normalizeCodexFileCitations(
         ':codex-file-citation{path="C:\\Users\\Ada\\out.docx" purpose="output"}',
       ),
     ).toBe('`C:\\Users\\Ada\\out.docx`');
-    // 显式转义的 \\ 仍解为单个反斜杠。
     expect(
       normalizeCodexFileCitations(':codex-file-citation{path="C:\\\\tmp\\\\a.md" purpose="output"}'),
     ).toBe('`C:\\tmp\\a.md`');
-    // UNC 原生路径:开头的 \\ 是路径本体(网络共享前缀),不当作转义对(review 反馈)。
     expect(
       normalizeCodexFileCitations(
         ':codex-file-citation{path="\\\\server\\share\\out.docx" purpose="output"}',
       ),
     ).toBe('`\\\\server\\share\\out.docx`');
-    // 转义形态的 UNC(\\\\server\\share):按转义对解码,解出恰好两个分隔符(review 反馈)。
     expect(
       normalizeCodexFileCitations(
         ':codex-file-citation{path="\\\\\\\\server\\\\share\\\\out.docx" purpose="output"}',
       ),
     ).toBe('`\\\\server\\share\\out.docx`');
-    // 属性名完整边界:display_path 不是 path,畸形标记(无真 path)整个剥掉;
-    // 有真 path 时不被前面的 *_path 别名遮蔽(review 反馈)。
     expect(
       normalizeCodexFileCitations(
         'bad :codex-file-citation{display_path="/tmp/preview.docx"} end',
@@ -2887,17 +2777,12 @@ describe('codex internal citation 归一化 (#785)', () => {
         ':codex-file-citation{display_path="/tmp/preview.docx" path="/tmp/real.docx"}',
       ),
     ).toBe('`/tmp/real.docx`');
-    // 文件名首尾空白保留,不 trim(悄悄改写会指向另一个文件)。
     expect(
       normalizeCodexFileCitations(':codex-file-citation{path="/tmp/ab.md " purpose="output"}'),
     ).toBe('`/tmp/ab.md `');
-    // 首尾都是空格:CommonMark 渲染器会对这种 code span 各剥一个空格,补空格垫让
-    // 展示串回到真实路径(review 反馈);单侧空格渲染器不剥,不垫。
     expect(
       normalizeCodexFileCitations(':codex-file-citation{path=" ab.md " purpose="output"}'),
     ).toBe('`  ab.md  `');
-    // 全空格路径:CommonMark 规定剥空格仅当「首尾是空格且**非全空格**」——全空格
-    // code span 原样保留,因此**不垫**才是无损的;垫了反而多出两个永远不被剥的空格。
     expect(normalizeCodexFileCitations(':codex-file-citation{path="   " purpose="output"}')).toBe(
       '`   `',
     );
@@ -2905,13 +2790,10 @@ describe('codex internal citation 归一化 (#785)', () => {
 
   it('finalizeCodexCitationText:剥截断残尾 + 归一化,幂等(#785 导入口径)', async () => {
     const { finalizeCodexCitationText } = await import('./translator.js');
-    // 截断残尾剥除,与流式 completed 同口径。
     expect(finalizeCodexCitationText('文件在 :codex-file-citation{path="/tmp/x')).toBe('文件在 ');
-    // 完整标记归一化。
     expect(
       finalizeCodexCitationText('done :codex-file-citation{path="/a/b.md" purpose="output"}'),
     ).toBe('done `/a/b.md`');
-    // 对已归一化文本幂等。
     expect(finalizeCodexCitationText('done `/a/b.md`')).toBe('done `/a/b.md`');
   });
 
@@ -2924,7 +2806,6 @@ describe('codex internal citation 归一化 (#785)', () => {
     expect(stableCitationBoundary(partialPrefix)).toBe(4);
     const complete = 'abc :codex-file-citation{path="/x"}';
     expect(stableCitationBoundary(complete)).toBe(complete.length);
-    // 引号串内的 } 不是闭合边界:标记未写完仍要按住(review 反馈的花括号路径场景)。
     const braceInQuote = 'abc :codex-file-citation{path="/tmp/a{b}';
     expect(stableCitationBoundary(braceInQuote)).toBe(4);
     const braceComplete = 'abc :codex-file-citation{path="/tmp/a{b}.md"}';
@@ -3022,16 +2903,12 @@ describe('codex internal citation 归一化 (#785)', () => {
 
   it('路径本身含标记开头字面量:完整标记结构化消费,不被误认成新的未闭合开头', async () => {
     const { normalizeCodexFileCitations, stableCitationBoundary } = await import('./translator.js');
-    // macOS/POSIX 文件名允许 `:` 与 `{`——路径里可以出现完整的 OPEN 字面量。
-    // 按「最后一个裸字面量」定位会从路径中间起扫、引号状态错位,把完整标记判成
-    // 未完成(review 反馈);结构化扫描把完整标记整体跳过。
     const marker =
       ':codex-file-citation{path="/tmp/a:codex-file-citation{b.md" purpose="output"}';
     expect(stableCitationBoundary(`abc ${marker}`)).toBe(`abc ${marker}`.length);
     expect(normalizeCodexFileCitations(`abc ${marker}`)).toBe(
       'abc `/tmp/a:codex-file-citation{b.md`',
     );
-    // 完整标记之后的真实截断尾巴仍要按住,且按住点在外层标记的真实开头。
     const tail = ' 然后 :codex-file-citation{path="/x';
     expect(stableCitationBoundary(`abc ${marker}${tail}`)).toBe(`abc ${marker} 然后 `.length);
   });
@@ -3064,8 +2941,6 @@ describe('codex internal citation 归一化 (#785)', () => {
 
   it('裸 { 的畸形标记原样透出:不按住流式边界,也不吞它后面的正文', async () => {
     const { stableCitationBoundary } = await import('./translator.js');
-    // 属性区出现裸 { 后正则永不匹配,追加文本也救不回来——不是「尚未写完」,按住
-    // 或剥除都会误吞后续正文,原样透出交给用户可见性兜底。
     const poisoned = 'abc :codex-file-citation{oops{ 后面是正文';
     expect(stableCitationBoundary(poisoned)).toBe(poisoned.length);
   });
@@ -3097,8 +2972,6 @@ describe('codex internal citation 归一化 (#785)', () => {
     const deltas = events
       .filter((e) => e.type === 'text' && (e.data as { isFinal: boolean }).isFinal === false)
       .map((e) => (e.data as { text: string }).text);
-    // 既有契约:completed 只出 final、不补 delta——completed 才首次出现的「。」不进
-    // delta 流,由 final 全文兜底。delta 累积必须是 final 的前缀且不含内部语法。
     expect(deltas.join('')).toBe('文件已保存:`/tmp/out.docx` 完成');
     expect(finalText.startsWith(deltas.join(''))).toBe(true);
     const finals = events.filter(
@@ -3187,7 +3060,6 @@ it('counts the streamed answer while it arrives and stops the clock while a comm
     const rt = newCodexRuntimeState(), q = createAsyncQueue<AgentEvent>(), ctx = makeCtx(rt);
     vi.setSystemTime(1_000);
     beginCodexGenerationTurn(rt, 'turn', 1_000);
-    // Hidden reasoning: time the model spends, with nothing to count until usage arrives.
     translateItemNotification('started', { threadId: 'thread', turnId: 'turn', item: { type: 'reasoning', id: 'r1', summary: [], content: [] } }, q, ctx);
     vi.setSystemTime(1_500);
     expect(rt.tokenSpeed.snapshot()).toBeUndefined();
@@ -3197,20 +3069,15 @@ it('counts the streamed answer while it arrives and stops the clock while a comm
     expect(rt.tokenSpeed.snapshot()).toMatchObject({ streaming: true, tokens: 4 });
     translateItemNotification('started', { threadId: 'thread', turnId: 'turn', item: { type: 'commandExecution', id: 'c1', command: 'ls' } }, q, ctx);
     vi.setSystemTime(9_500);
-    // The command is still running: its time is not generation time.
     expect(rt.generationDurationMs).toBe(1_000);
     settleCodexSpeedUsage(rt, { outputTokens: 20, reasoningOutputTokens: 8 });
     rt.tokenSpeed.stop();
-    // The response's real 20 tokens over the second between its first item and the command.
     expect(rt.tokenSpeed.snapshot()).toMatchObject({ streaming: false, tokens: 20, elapsedMs: 1_000, average: 20 });
   } finally {
     vi.useRealTimers();
   }
 });
 
-// 生产入口：settleCodexSpeedUsage → 测速器的 snapshot().request 与 trace()（随轮末 usage 落到消息上）。
-// 规则依据：每次模型请求的推理 token 要能在速度图上逐次看到；「上报 0」是事实（没推理就回答），
-// 不能与未上报混为一谈；长轮次的轨迹必须限长，否则每条消息的用量明细随请求数无限增长。unit。
 it('marks each finished request with its reasoning tokens and keeps a bounded turn trace', () => {
   vi.useFakeTimers();
   try {
@@ -3223,7 +3090,6 @@ it('marks each finished request with its reasoning tokens and keeps a bounded tu
       translateItemNotification('started', { threadId: 't', turnId: 'turn', item: { type: 'agentMessage', id: `m${n}`, text: '' } }, q, ctx);
       vi.setSystemTime(startedAt + 2_000);
       translateAgentMessageDelta({ threadId: 't', turnId: 'turn', itemId: `m${n}`, delta: 'w '.repeat(100) }, q, ctx);
-      // Reasoning is part of the output: 1,000 tokens leave room for the 516 below.
       settleCodexSpeedUsage(rt, { outputTokens: 1_000, ...(reasoningOutputTokens === undefined ? {} : { reasoningOutputTokens }) });
       vi.setSystemTime(startedAt + 3_000);
     };
@@ -3236,7 +3102,6 @@ it('marks each finished request with its reasoning tokens and keeps a bounded tu
     expect(rt.tokenSpeed.trace()).toMatchObject({
       requests: 3,
       marks: [[expect.any(Number), 516, 1], [expect.any(Number), 0, 1], [expect.any(Number), -1, 1]],
-      // The third request reported no split: its output stays out of what the reasoning is a share of.
       reportedOutputTokens: 2_000,
     });
     for (let n = 4; n <= 140; n += 1) request(n, 10);
@@ -3244,12 +3109,9 @@ it('marks each finished request with its reasoning tokens and keeps a bounded tu
     expect(trace.requests).toBe(140);
     expect(trace.marks.length).toBeLessThanOrEqual(48);
     expect(trace.speed.length).toBeLessThanOrEqual(48);
-    // Merging loses no request and no reasoning.
     expect(trace.marks.reduce((sum, mark) => sum + mark[2], 0)).toBe(140);
     expect(trace.marks.reduce((sum, mark) => sum + Math.max(0, mark[1]), 0)).toBe(516 + 137 * 10);
     expect(trace.reportedOutputTokens).toBe(139 * 1_000);
-    // Regression #11543: an absent view must recover the entire turn, and compacting
-    // a long trace must leave marks near its beginning instead of shifting them right.
     expect(rt.tokenSpeed.snapshot()?.trace).toEqual(trace);
     expect(trace.marks[0][0]).toBeLessThan(trace.durationMs / 28);
 
@@ -3259,7 +3121,6 @@ it('marks each finished request with its reasoning tokens and keeps a bounded tu
   }
 });
 
-// Regression: imageView was discarded by the host; now a paired process step. Unit.
 it('projects imageView once and retains mixed MCP media', async () => {
   const q = createAsyncQueue<AgentEvent>();
   const ctx = makeCtx(newCodexRuntimeState());
@@ -3279,11 +3140,6 @@ it('projects imageView once and retains mixed MCP media', async () => {
   ]);
 });
 
-// Recorded Codex turns (scripts/token-speed-replay.ts). The speed used to divide each
-// response's output by its model time, wait for the first byte included, and to appear only
-// once a response had finished: 38.8 tok/s after a 30s answer that streamed at 63, and
-// 26 tok/s for a turn of tool calls whose answer streamed at 114. Unit tier, through the
-// translator entry points the agent calls; the smallest failing input is one streamed answer.
 it.each([
   ['a long streamed answer', recordedAnswer as RecordedCodexStream, 42, 44],
   ['a loop of tool calls', recordedToolLoop as RecordedCodexStream, 32, 50],
@@ -3295,7 +3151,6 @@ it.each([
     let realOutput = 0;
     const readings: number[] = [];
     for (const { t, msg } of expandCodexStream(recorded)) {
-      // Advance rather than jump: the suspend heartbeat has to see time pass.
       vi.advanceTimersByTime(Math.max(0, t - Date.now()));
       const params = msg.params as never;
       if (msg.method === 'turn/started') beginCodexGenerationTurn(rt, 'recorded-turn', t);
@@ -3316,27 +3171,17 @@ it.each([
     }
     const final = codexSpeedSnapshot(rt);
     expect(final).toMatchObject({ streaming: false, tokens: realOutput });
-    // The tool-loop fixture ends its first text item at 3788 ms, long before
-    // the tool start. Only the final request clears the one-second measurement floor.
     if (recorded === recordedToolLoop) expect(final?.measurement?.average).toBeCloseTo(367_000 / 7_510, 1);
     expect(final!.average).toBeGreaterThan(slowest);
     expect(final!.average).toBeLessThan(fastest);
-    // The answer is read while it streams, at the pace it streams.
     expect(readings.length).toBeGreaterThan(0);
     expect(Math.min(...readings)).toBeGreaterThan(40);
-    // The recorded answer itself speeds up to about 150 words a second near its end.
     expect(Math.max(...readings)).toBeLessThan(170);
   } finally {
     vi.useRealTimers();
   }
 });
 
-// Recorded Codex turn with each response's end and the provider's own generation time
-// (scripts/token-speed-capture.ts). Before, the six responses that were only a tool call
-// streamed nothing and got no reading: the panel showed one value when the turn ended, and
-// the answer released at once behind its reasoning summary read up to five times its real
-// speed. Unit tier, through the translator entry points the agent calls; the smallest
-// failing input is one tool call that streams nothing, then its timing and usage.
 it.each([
   ['tool calls, then an answer', recordedToolCallsTimed as RecordedCodexStream, 9],
   ['tool calls, then an answer held behind its summary', recordedHeldAnswerTimed as RecordedCodexStream, 7],
@@ -3377,12 +3222,9 @@ it.each([
     }
     expect(provider).toHaveLength(responses);
     expect(settled.map((rate) => Math.round(rate))).toEqual(provider.map((rate) => Math.round(rate)));
-    // The whole turn: the provider's sampled tokens over its sampling time.
     const timings = recorded.events.filter((event) => event[1] === 's') as Array<[number, 's', number, number]>;
     expect(codexSpeedSnapshot(rt)?.measurement?.average)
       .toBeCloseTo((timings.at(-1)![2] * 1_000) / timings.reduce((sum, event) => sum + event[3], 0), 0);
-    // Hundreds of words can arrive within 100 ms when a summary ends; the answer then streams
-    // near its real speed. A window that took in the release read up to 5.7 times that (276 tok/s).
     expect(live.length).toBeGreaterThan(0);
     expect(Math.max(...live)).toBeLessThan(provider.at(-1)! * 1.8);
   } finally {
@@ -3390,8 +3232,6 @@ it.each([
   }
 });
 
-// A response's timing can reach Cindy after its usage (stderr and stdout are separate
-// pipes): it must still replace what the client measured. Unit tier, translator entry points.
 it('applies a provider generation time that arrives after the usage it belongs to', () => {
   vi.useFakeTimers();
   try {
@@ -3405,7 +3245,6 @@ it('applies a provider generation time that arrives after the usage it belongs t
     vi.setSystemTime(2_100);
     translateItemNotification('completed', { ...ids, item: { type: 'commandExecution', id: 'c', command: 'ls', status: 'completed' } }, q, ctx);
     settleCodexSpeedUsage(rt, { outputTokens: 120, reasoningOutputTokens: 0 });
-    // A tool call that streamed nothing has no speed the client could measure.
     expect(codexSpeedSnapshot(rt)?.measurement?.latest).toBeNull();
     vi.setSystemTime(2_120);
     expect(noteCodexResponseTiming(rt, { turnId: 'turn', sampledTokensTotal: 120, samplingMs: 1_500 })).toBe(true);
@@ -3416,16 +3255,12 @@ it('applies a provider generation time that arrives after the usage it belongs t
       request: { atMs: 1_500 },
       trace: { durationMs: 1_500, marks: [[1_500, 0, 1]], speed: [[1_500, 80]] },
     });
-    // A timing for a response that is not the newest settled one changes nothing.
     expect(noteCodexResponseTiming(rt, { turnId: 'turn', sampledTokensTotal: 120, samplingMs: 1_000 })).toBe(false);
   } finally {
     vi.useRealTimers();
   }
 });
 
-// Unit via the real replay driver: a streamed request gets a client reading before its
-// provider timing corrects it. The next request's counter resets and it has no own reading
-// until its timing arrives. Coverage and the speed comparison must include each request once.
 it('replays one reading per request even when provider timing is late and its total resets', () => {
   const ids = { threadId: 't', turnId: 'turn' };
   const line = (t: number, method: string, params: object = {}): CaptureLine =>
@@ -3450,14 +3285,9 @@ it('replays one reading per request even when provider timing is late and its to
   ]);
   expect(result.requestReadings).toBe(2);
   expect(result.vsServer).toEqual([1, 1]);
-  // The replaced client reading (45 tok/s) also stops contributing to the panel peak.
   expect(result.peak).toBe(36);
 });
 
-// Seen in a real Codex turn on this Mac: the provider's running total started again from a
-// small number mid-turn, and every later response lost its reading when timings were matched
-// by running total. Unit tier, translator entry points; smallest input: two tool calls whose
-// totals go 90 then 60.
 it('keeps matching provider timings after their running total starts again', () => {
   vi.useFakeTimers();
   try {
@@ -3482,8 +3312,6 @@ it('keeps matching provider timings after their running total starts again', () 
   }
 });
 
-// Review of the speed meter (PR 9597): output that streams while a tool owns the turn, and
-// waits for the user, used to leak into the next response's speed. Unit tier, translator entry points.
 describe('codex speed around unpaired output and human waits', () => {
   const answer = (rt: CodexRuntimeState, q: ReturnType<typeof createAsyncQueue<AgentEvent>>, ctx: ReturnType<typeof makeCtx>, id: string, from: number, words: number, perDelta = 5) => {
     translateItemNotification('started', { threadId: 't', turnId: 'turn', item: { type: 'agentMessage', id, text: '' } }, q, ctx);
@@ -3493,8 +3321,6 @@ describe('codex speed around unpaired output and human waits', () => {
     }
   };
 
-  // Unit regression: a remote panel received usage and a peak but no live speed during reasoning.
-  // The recorded Codex fixtures only exercise dedicated answer deltas and silent reasoning.
   it.each(['summary', 'content', 'snapshot'] as const)('publishes live speed for %s reasoning before usage settles', (source) => {
     vi.useFakeTimers();
     try {
@@ -3519,7 +3345,6 @@ describe('codex speed around unpaired output and human waits', () => {
       expect(speed!.tokens).toBe(280);
       expect(speed!.measurement?.latest).toEqual(source === 'content'
         ? expect.objectContaining({ kind: 'stream', rate: 20 }) : null);
-      // A just-published warm-up must not hide the first reading until the next delta.
       expect(codexUsageRefreshDue(rt, Date.now() - 1, false)).toBe(true);
       expect(codexUsageRefreshDue(rt, Date.now() - 1, true)).toBe(false);
       settleCodexSpeedUsage(rt, { outputTokens: 400, reasoningOutputTokens: 400 });
@@ -3538,11 +3363,9 @@ describe('codex speed around unpaired output and human waits', () => {
       const rt = newCodexRuntimeState(), q = createAsyncQueue<AgentEvent>(), ctx = makeCtx(rt);
       vi.setSystemTime(0);
       beginCodexGenerationTurn(rt, 'turn', 0);
-      // A response of 250 tokens at 50 tok/s.
       answer(rt, q, ctx, 'a1', 0, 250);
       vi.setSystemTime(5_000);
       expect(settleCodexSpeedUsage(rt, { outputTokens: 250 })?.requestTps).toBeCloseTo(50, -1);
-      // A background tool owns the turn while 50 more tokens stream, then the tool runs for 10s.
       translateItemNotification('started', { threadId: 't', turnId: 'turn', item: { type: 'mcpToolCall', id: 'tool', server: 's', tool: 't', arguments: {} } }, q, ctx);
       vi.setSystemTime(6_000);
       translateAgentMessageDelta({ threadId: 't', turnId: 'turn', itemId: 'a1', delta: 'w '.repeat(50) }, q, ctx);
@@ -3550,7 +3373,6 @@ describe('codex speed around unpaired output and human waits', () => {
       expect(settleCodexSpeedUsage(rt, { outputTokens: 50 })).toBeUndefined();
       expect(codexSpeedSnapshot(rt)).toMatchObject({ streaming: false, tokens: 250, totalOutputTokens: 300, elapsedMs: 5_000, average: 50 });
       translateItemNotification('completed', { threadId: 't', turnId: 'turn', item: { type: 'mcpToolCall', id: 'tool', server: 's', tool: 't', arguments: {} } }, q, ctx);
-      // The next response is timed from its own first byte, at its own 50 tok/s.
       vi.setSystemTime(17_000);
       answer(rt, q, ctx, 'a2', 17_000, 250);
       vi.setSystemTime(22_000);
@@ -3571,7 +3393,6 @@ describe('codex speed around unpaired output and human waits', () => {
       beginCodexGenerationTurn(rt, 'turn', 0);
       answer(rt, q, ctx, 'a1', 0, 250);
       vi.setSystemTime(5_000);
-      // An approval or a question to the user is not an item with a boundary of its own.
       pauseCodexGeneration(rt, 'turn', 'approval:cmd-1', 5_000);
       vi.setSystemTime(65_000);
       expect(codexSpeedSnapshot(rt)).toMatchObject({ streaming: false, elapsedMs: 5_000 });
@@ -3586,9 +3407,6 @@ describe('codex speed around unpaired output and human waits', () => {
   });
 });
 
-// 测试价值：依据 Codex 0.156.0 新增 CodexErrorInfo 变体与供应商安全拦截不换号换模型的契约；此前未识别 misalignmentPolicyViolation、
-// rateLimitExceeded 及文本/JSON 安全拦截，会把安全拦截漏标 reason 或混入 usageLimit/model_unavailable；
-// 生产入口 classifyCodexError；最小失败输入为 misalignmentPolicyViolation、cyberPolicy、safety_violation 与 rateLimitExceeded；tier: unit。
 describe('classifyCodexError safety refusal and 0.156 error tags', () => {
   it.each([
     ['cyberPolicy tag', { message: 'Request blocked', codexErrorInfo: 'cyberPolicy' as CodexErrorInfo }],
@@ -3633,8 +3451,6 @@ describe('classifyCodexError safety refusal and 0.156 error tags', () => {
   });
 });
 describe('translateItemNotification clock.sleep', () => {
-  // Codex native `clock.sleep` items surface as visible wait steps (tool_use + tool_result)
-  // without spurious unhandled-item warnings, while unknown item types still warn.
   it('emits paired tool_use/tool_result events for clock.sleep and still warns on unknown types', async () => {
     const rt = newCodexRuntimeState();
     const q = createAsyncQueue<AgentEvent>();
@@ -3659,13 +3475,11 @@ describe('translateItemNotification clock.sleep', () => {
       turnId: 'turn-a',
       item: { type: 'sleep', id: 'sleep-1', durationMs: 45_000 },
     } as never, q, ctx);
-    // Completed without a prior started phase still emits a paired tool_use before tool_result.
     translateItemNotification('completed', {
       threadId: 't1',
       turnId: 'turn-a',
       item: { type: 'sleep', id: 'sleep-2' },
     } as never, q, ctx);
-    // Updated-first sleep surfaces immediately; later duration refreshes the same toolUseId in-place.
     translateItemNotification('updated', {
       threadId: 't1',
       turnId: 'turn-a',
@@ -3681,7 +3495,6 @@ describe('translateItemNotification clock.sleep', () => {
       turnId: 'turn-a',
       item: { type: 'sleep', id: 'sleep-3' },
     } as never, q, ctx);
-    // Bare started followed by duration arriving only on completed refreshes tool_use before tool_result.
     translateItemNotification('started', {
       threadId: 't1',
       turnId: 'turn-a',
@@ -3767,7 +3580,6 @@ describe('translateItemNotification clock.sleep', () => {
       },
     ]);
 
-    // 声明 sleep 不能变成「静音一切未知类型」: 真未知的 item 仍要留警告。
     translateItemNotification('started', { threadId: 't1', turnId: 'turn-a',
       item: { type: 'notARealCodexItem', id: 'mystery' } } as never, q, ctx);
     expect(warnings).toMatchObject([{ message: 'unhandled item type', data: { itemType: 'notARealCodexItem' } }]);

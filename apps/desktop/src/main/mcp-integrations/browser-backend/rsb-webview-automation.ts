@@ -276,7 +276,6 @@ function renderSnapshotTree(
 }
 
 function truncateSnapshotLines(lines: string[], maxChars: number | undefined): string[] {
-  // The shared browser contract uses zero as the explicit "no limit" value.
   if (maxChars === undefined || maxChars === 0) return lines;
   if (maxChars <= 0) return [];
   const out: string[] = [];
@@ -1031,14 +1030,6 @@ type NativeKeyDispatcher = (
   modifiers: string[],
 ) => Promise<void>;
 
-/**
- * Runs inside the guest page, not in Electron Main.
- *
- * An embedded guest and Cindy's composer can disagree about which renderer
- * owns native input focus. Dispatching equivalent DOM events inside the guest
- * keeps browser actions scoped to the tab that supplied the element reference.
- * Keep this function self-contained so `toString()` can safely serialize it.
- */
 function translateInputCommand(command: TranslatedInputCommand): TranslatedInputResult {
   const params = command.params;
   const numberParam = (value: unknown, name: string): number => {
@@ -1405,7 +1396,6 @@ function translateInputCommand(command: TranslatedInputCommand): TranslatedInput
         try {
           Object.defineProperty(event, name, { get: () => value });
         } catch {
-          // Older Chromium builds may expose these properties as non-configurable.
         }
       }
       return event;
@@ -1573,10 +1563,6 @@ async function dispatchKey(
   const { key, modifiers } = parseKey(rawKey);
   const keyCode =
     nativeKeyCode(key) ?? (modifiers !== 0 && key.length === 1 ? key.toUpperCase() : undefined);
-  // Printable unmodified characters and Enter retain the page-side path,
-  // which emits the input/change events expected by web applications. Native
-  // dispatch is reserved for navigation/editing keys whose browser defaults
-  // cannot be reproduced by synthetic KeyboardEvents.
   if (nativeDispatch && keyCode) {
     const modifierNames = nativeModifiers(modifiers);
     await dispatchInput('Input.dispatchKeyEvent', { type: 'validate' }, targetTicket);
@@ -1617,12 +1603,6 @@ export class RsbWebviewAutomation {
 
   constructor(private readonly logger: AutomationLogger) {}
 
-  /**
-   * Terminal generation fence for automation work owned by this backend.
-   * Detach only transports this instance attached itself. Late `finally`
-   * blocks deliberately skip detach after disposal so they cannot tear down a
-   * replacement backend's debugger session on the same WebContents.
-   */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -2060,8 +2040,6 @@ export class RsbWebviewAutomation {
             }
             return { tabId, kind: request.kind, filled };
           }
-          // Keep the single-target form accepted by existing embedded-backend
-          // callers while also honoring the shared multi-field contract above.
           return withReleasedNode(send, resolveTarget, async (target) => {
             await waitForActionable(send, target, {
               editable: true,

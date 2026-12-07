@@ -1,24 +1,3 @@
-/**
- * Host-side saved-account listing, Passport sync, and single-writer account switching
- * (docs/host/client-mode-account-switch.md §§2, 3.1, 3.5, 7, 8, 9).
- *
- * Key invariants:
- * - Network requests (resource refresh, passport refresh, membership sync) run OUTSIDE
- *   the cross-process vault lock; writes re-read and compare-and-swap inside the lock (§8.4).
- * - Switch preflights account B (obtain fresh tokens, write rotated B tokens to vault
- *   without marking active, check region, read-only check Skill projection boundary)
- *   BEFORE `runOwnerBoundary.begin()`; any preflight failure leaves account A untouched (§8.1, §8.2).
- * - Running turns without `interruptConfirmed: true` are refused with fixed code
- *   `RUNNING_TURNS_CONFIRMATION_REQUIRED` before any mutation (§8.5).
- * - Failures after `begin()` follow three tiers (§8.2):
- *   - Tier 2(a): owner commit to B failed → session & vault rolled back to A, reopen A.
- *   - Tier 2(b): owner committed to B, opening B runtime failed → FIRST restore session &
- *     vault activeAccountKey to A (preserving B's rotated token in vault), SECOND reconcile
- *     owner back to A via scoped capability, THIRD reopen A.
- *   - Tier 3: reopening A also failed → session stays A on disk, runtime enters `error`
- *     with fixed `hostUnavailable` reason code (S5), `auth_changed` is still emitted.
- * - Both success and failure emit `auth_changed` so windows never hang on "switching…".
- */
 import {
   accountVaultKey,
   AuthApiError,
@@ -67,7 +46,6 @@ export const RUNNING_TURNS_CONFIRMATION_REQUIRED = 'RUNNING_TURNS_CONFIRMATION_R
 
 const FIXED_ERROR_CODE_RE = /^[A-Z0-9_]{2,64}$/;
 
-/** Sanitized error thrown by Host account operations; carries only fixed codes (S5). */
 export class HostAccountError extends Error {
   readonly code: string;
   readonly statusCode: number;
@@ -115,7 +93,6 @@ export interface HostAccountSwitcherDeps {
     dispose: () => Promise<void>;
     afterDispose: () => Promise<T>;
   }) => Promise<{ result: T | undefined; errors: unknown[] }>;
-  /** Hold app-session boundary pending during Tier 2(b) rollback teardown/reconcile before reopening A. */
   readonly withAppSessionBoundary?: <T>(task: () => Promise<T>) => Promise<T>;
   readonly beforeDispose: () => Promise<void>;
   readonly disposeRuntime: () => Promise<void>;
@@ -133,7 +110,6 @@ export interface HostAccountSwitcherDeps {
   readonly clearUnavailable: () => void;
   readonly clearEvents: () => void;
   readonly publishAuthChanged: () => void;
-  /** Re-enable owner HTTP/WS requests when recovering from an invalidated/signed-out state (§3.5). */
   readonly resumeOwnerRequests?: () => void;
   readonly commitOwner?: typeof withHostOwnerCommit;
   readonly reconcileOwner?: typeof reconcileHostSkillProjectionOwner;
@@ -186,9 +162,6 @@ async function requestResourceRefresh(
 export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
   let switchInFlight = false;
   let activeMutation: Promise<unknown> | null = null;
-  // Shared per-passport single-flight renewal across syncAccounts() and preflightTargetAccount()
-  // so concurrent callers never double-submit a single-use Passport accountRefreshToken, and the
-  // rotated token is persisted under the vault lock BEFORE the flight resolves.
   const passportRefreshFlights = new Map<string, Promise<{ accountToken: string; accountRefreshToken: string }>>();
   const runWithOwnerCommit = deps.commitOwner ?? withHostOwnerCommit;
   const runReconcileOwner = deps.reconcileOwner ?? reconcileHostSkillProjectionOwner;
@@ -218,8 +191,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       const consumedToken = currentPassport.accountRefreshToken;
       const client = deps.createAuthClient(realm);
       const pair = await client.refreshAccount(consumedToken);
-      // Persist rotated accountRefreshToken immediately under lock BEFORE returning (Passport tokens
-      // have no replay grace window, so a later getMemberships/exchange failure must not lose it).
       try {
         await deps.withVaultLock(async () => {
           const latest = readAuthAccountVaultFromStore(store);
@@ -305,11 +276,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     return listAccounts();
   }
 
-  /**
-   * Preflight target account B before `begin()`:
-   * refresh saved Resource token (or fall back to Passport exchange), write rotated B
-   * credentials back to the vault without marking active, check region & projection boundary.
-   */
   async function preflightTargetAccount(
     store: AuthVaultStore,
     parsedKey: string,
@@ -366,7 +332,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       });
       if (run.result.ok) {
         pair = bindResourcePairToSavedAccountCore(run.result.data as AuthTokenPair, realm, metadata);
-        // Immediately persist B's rotated refresh token without changing active account or session (§8.1 step 2).
         const rotatedPair = pair;
         const consumedToken = run.requestedToken;
         await deps.withVaultLock(async () => {
@@ -394,9 +359,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           resource = undefined;
           vault = readAuthAccountVaultFromStore(store);
         } else if (action.kind === 'foreign-device') {
-          // DEVICE_MISMATCH means this Resource session belongs to another device (e.g. Desktop's
-          // device ID in a shared profile). Never delete the shared session from the vault
-          // (authRefreshFailure.ts); refuse the switch and require Host-side re-login instead.
           throw new HostAccountError('ACCOUNT_REAUTH_REQUIRED', 401);
         } else {
           throw new HostAccountError(
@@ -414,8 +376,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       }
       let accountPair: { accountToken: string; accountRefreshToken: string };
       try {
-        // Share per-passport single-flight with syncAccounts() so concurrent callers never replay a
-        // single-use Passport token; rotated accountRefreshToken is persisted under lock before resolve.
         accountPair = await refreshPassportSingleFlight(store, realm, passport.passportId);
       } catch (error) {
         if (isDefinitiveRefreshError(error)) {
@@ -445,7 +405,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       });
     }
 
-    // Read-only region check BEFORE begin() (§8.1 step 2).
     try {
       assertHostSessionRegion({
         packageRegion: deps.packageRegion,
@@ -456,7 +415,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       throw new HostAccountError('REGION_MISMATCH', 409);
     }
 
-    // Read-only projection boundary check BEFORE begin() (§8.1 step 2).
     if (currentOwnerId) {
       const boundary = deps.readProjectionBoundaryState();
       if (!boundary || boundary.phase !== 'stable' || boundary.ownerId !== currentOwnerId) {
@@ -467,11 +425,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     return { pair, realm, metadata };
   }
 
-  /**
-   * Commit a verified account `pair` and bring up its runtime.
-   * Shared by both `switchAccount()` (replacing active account A) and `login-flow`
-   * completion (either replacing A via `runOwnerBoundary` or activating when signed-out / error).
-   */
   async function commitAndActivateAccount(input: {
     store: AuthVaultStore;
     pair: AuthTokenPair;
@@ -490,8 +443,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     const nextOwnerId = input.pair.membership.id;
     const nextRecord = serializeHostSession(input.realm, input.pair.refreshToken, deps.getDeviceId());
     const previousOwnerId = input.previousAccount?.ownerId ?? null;
-    // §8.2/§9.7: when recovering from startup error state (`previousAccount === null`), read the
-    // on-disk projection boundary's recorded owner so its owner-scoped Skill roots are still revoked.
     const previousBoundaryOwnerId = (() => {
       if (previousOwnerId) return previousOwnerId;
       const boundary = deps.readProjectionBoundaryState();
@@ -499,9 +450,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       return boundary.phase === 'stable' ? boundary.ownerId : (boundary.previousOwnerId ?? null);
     })();
     const previousRealm = input.previousAccount?.realm ?? null;
-    // Capture prior vault active/logout state BEFORE writeNextSessionAndOwner() mutates it so
-    // error-state recovery (where `previousAccount` is null because activeOwner is null, yet
-    // `previousSessionRaw` still holds account A's session) restores A cleanly on failure.
     const previousVaultSnapshot = (() => {
       try {
         const currentVault = readAuthAccountVaultFromStore(input.store, { allowUnreadable: true });
@@ -549,7 +497,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
               restoreLoggedOutAccount: input.restoreLoggedOutAccount,
             });
             writeAuthAccountVaultToStore(input.store, vault);
-            // Rollback restores activeAccountKey / signedOutAt while preserving B's rotated token in vault.resources (§9).
             return () => {
               const latest = readAuthAccountVaultFromStore(input.store, { allowUnreadable: true });
               latest.activeAccountKey = previousActive;
@@ -586,7 +533,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           }
           writeAuthAccountVaultToStore(input.store, latest);
         } catch {
-          // Keep session record rollback authoritative even if vault cannot be rewritten.
         }
       });
     };
@@ -605,7 +551,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         try {
           await deps.disposeRuntime();
         } catch {
-          // Best-effort cleanup before entering error state.
         }
         deps.enterErrorState(reason);
       });
@@ -626,11 +571,8 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
 
       try {
         if (needsOwnerRollbackFromB) {
-          // §8.2 Tier 2(b) mandatory order inside app-session boundary:
-          // dispose partial B -> FIRST restore session back to A -> SECOND commit owner back to A
-          // -> commit volatile cloud session for A -> release boundary -> reopen A cleanly.
           await runWithAppBoundary(async () => {
-            try { await deps.disposeRuntime(); } catch { /* ignore */ }
+            try { await deps.disposeRuntime(); } catch { }
             await restoreSessionRecordToPrevious();
             await runReconcileOwner({
               userDataDir: deps.userDataDir,
@@ -661,25 +603,18 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     if (await deps.isProfileHeld()) {
       throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
     }
-    // Re-check running turns AFTER all async preflight/hold checks and synchronously before
-    // entering runBoundary() (whose first synchronous step pauses input). Another window,
-    // remote device, or schedule may have started turns while preflight was waiting on network.
     hadRunningTurns = deps.hasRunningTurns();
     if (input.requireInterruptConfirm && hadRunningTurns && input.interruptConfirmed !== true) {
       throw new HostAccountError(RUNNING_TURNS_CONFIRMATION_REQUIRED, 409);
     }
 
-    // No active runtime (signed-out, invalidated, or error state — §3.5): skip runOwnerBoundary.
     if (!deps.hasActiveRuntime()) {
       await writeNextSessionAndOwner();
       deps.commitVolatileCloud(nextOwnerId);
       try {
         await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
       } catch (error) {
-        try { await deps.disposeRuntime(); } catch { /* ignore */ }
-        // Roll back session, vault active key, and projection owner whenever a previous session
-        // existed (including error-state recovery where activeOwner was null, so previousOwnerId
-        // is null but previousSessionRaw still holds account A's valid session).
+        try { await deps.disposeRuntime(); } catch { }
         await restoreSessionRecordToPrevious();
         if (
           input.previousSessionRaw !== null &&
@@ -706,7 +641,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         throw new HostAccountError(reason, 409);
       }
       deps.clearUnavailable();
-      // §3.5: invalidateHostSession pauses owner requests without resuming; resume before auth_changed.
       deps.resumeOwnerRequests?.();
       deps.clearEvents();
       deps.publishAuthChanged();
@@ -718,12 +652,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       | { readonly kind: 'reopen-previous'; readonly error: unknown }
       | { readonly kind: 'fatal'; readonly error: unknown };
 
-    // Active runtime present: execute owner teardown + disk/owner commit inside runBoundary()
-    // (which holds beginAppSessionBoundary + turn-ended suppression). Runtime activation /
-    // rollback reopening runs AFTER runBoundary() releases app-session boundary pending so
-    // ensureRuntime() (modelAccess, scheduler, startup queued input resume, IM, Orca, Remote
-    // Daemon) runs identically to normal startup while server.pauseOwnerRequests() stays active
-    // until activation/rollback settles and before publishAuthChanged() notifies windows.
     let outcome: BoundaryFinalization;
     let teardownErrors: unknown[] = [];
     try {
@@ -731,7 +659,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         beforeDispose: deps.beforeDispose,
         dispose: deps.disposeRuntime,
         afterDispose: async () => {
-          // Phase 3a: commit B's session + vault + owner.
           try {
             await writeNextSessionAndOwner();
           } catch (commitError) {
@@ -742,8 +669,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
               return { kind: 'fatal', error: commitError };
             }
             try {
-              // §8.2 Tier 2(a): session already rolled back to A; ensure boundary is stable for A
-              // and bump volatile cloud session BEFORE releasing app-session boundary pending.
               await runReconcileOwner({
                 userDataDir: deps.userDataDir,
                 ownerId: previousOwnerId,
@@ -763,7 +688,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       teardownErrors = errors;
 
       if (commitPhase?.kind === 'committed-next') {
-        // Phase 3b (post-boundary, owner HTTP requests still paused): open B's runtime & database.
         try {
           await deps.activateRuntime({ ownerId: nextOwnerId, realm: input.realm, pair: input.pair });
           deps.clearUnavailable();
@@ -786,9 +710,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     }
 
     if (outcome.kind === 'success') {
-      // Target account B is already committed on disk and activated in-process. Never report
-      // failure to callers (such as login-flow's commitOutcome, which would revoke B's active
-      // access token via endRefusedSession) even if outgoing runtime teardown logged errors.
       if (teardownErrors.length > 0) {
         deps.log?.('warn', 'account switch succeeded with outgoing runtime teardown errors', {
           errorCount: teardownErrors.length,
@@ -832,7 +753,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       try {
         const store = await deps.openStore();
         const previousSessionRaw = store.read(AUTH_SESSION_KEY);
-        // Step 2: preflight B BEFORE begin() — A stays completely untouched on failure.
         const { pair, realm } = await preflightTargetAccount(store, parsedKey, current?.ownerId ?? null);
 
         await commitAndActivateAccount({
@@ -856,7 +776,6 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     return run;
   }
 
-  /** Called by `login-flow.ts` when an in-Host login completes with `{ status: 'ok' }`. */
   async function adoptCompletedLogin(input: {
     outcome: Extract<{ status: 'ok' } & AuthTokenPair & { accountRefreshToken?: string | null }, { status: 'ok' }>;
     realm: AuthRegion;

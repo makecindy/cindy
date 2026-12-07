@@ -13,14 +13,7 @@ import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBasel
 const ownership = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => ownership.current }));
 
-// Execute the real switch branch with controlled Host boundaries.
-// Git may check out CRLF on Windows; all source boundaries below use LF.
 const registerSource = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-// commitSessionPermissionMode's body, SET_PERMISSION_MODE's and SET_PLAN_MODE's bodies after their sender
-// check, and emitWiredSessionEvent's plan_mode_changed handling moved verbatim into
-// sessionPermissionSettings.ts; register.ts keeps the function, the registrations and the event callback and
-// calls the moved bodies. The text run below is register.ts with each moved body put back in place of its call, as
-// it read before the move.
 const permissionSettingsSource = readFileSync(new URL('../sessionPermissionSettings.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 function movedBody(fn: string, indent = '  '): string {
   const start = permissionSettingsSource.indexOf(`function ${fn}(`);
@@ -106,9 +99,6 @@ function fixture() {
  return {hideCard: () => { usesDefaults = false; }, setPlan:(enabled:boolean)=>setPlan({},'task',enabled),planPersist,forgetGrants,runtimePlan:()=>runtimePlan,nativePlan:(enabled:boolean|null)=>{runtimePlan=enabled;},setImMode, setMode:(mode:string)=>setMode({},'task',mode), persistedResults, remote:()=>{remote=true;}, cold:()=>{cold=true;}, runtimeMode:()=>runtimeMode, changeOwner:()=>{ownership.current={};}, run: (mode = 'acceptEdits', explicit = false) => run('plugin', { kind: 'requestWriteAccess', taskId: 'task', mode }, explicit), queue, gate, identity: (next: string) => {identity=next;}, service, live, epoch, dialog, slots, write, history, drain, config: () => cfg, change: (next: Record<string, unknown>) => { cfg = next; } };
 }
 describe('shared-provider credential grants on permission changes', () => {
- // guard: native self rewind can close its runtime before a real UI permission
- // change. Execute the existing IPC branches and the same revocation Set so an
- // ABA change remains observable without inventing a second authority source.
  it.each(['permission', 'plan'] as const)('revokes a cold task on a real %s ABA change and releases its observer', async kind => {
   const f=fixture();f.cold();f.forgetGrants.mockImplementation(forgetCredentialGrants);
   const revoked=vi.fn();const unwatch=watchCredentialGrantRevocation('task',revoked);
@@ -148,7 +138,6 @@ describe('shared-provider credential grants on permission changes', () => {
  });
 });
 describe('plugin write confirmation interleavings', () => {
- // unit: hidden-card consent affects only the task and never touches saved defaults.
  it('keeps a hidden plugin card ineffective during permission confirmation', async () => {
   const f = fixture(); f.hideCard();
   f.dialog.showMessageBox.mockImplementationOnce(async () => {
@@ -160,8 +149,6 @@ describe('plugin write confirmation interleavings', () => {
   expect(f.write).not.toHaveBeenCalled();
   expect(f.config()).toEqual({ permissionMode: 'bypassPermissions', model: 'changed' });
  });
- // unit: adding full access must not make an older write-access request lower
- // an already granted task or the user's independent plugin permission ceiling.
  it('keeps full-access grants when an older client requests Auto', async () => {
   const f=fixture();f.change({permissionMode:'bypassPermissions'});
   f.service.get.mockResolvedValue({taskId:'task',revision:1,status:'active',permissionMode:'bypassPermissions'});
@@ -410,8 +397,6 @@ describe('permission commits share the same order', () => {
   const grant=f.run('auto').then(()=> 'granted',(e: Error)=>e.message);
   await started;
   const change=entry.startsWith('im')?f.setImMode('ask'):f.setMode('ask');
-  // Let the ordinary handler reach its old runtime-only boundary before the
-  // delayed plugin write, or queue behind the complete grant after the fix.
   await Promise.resolve();await Promise.resolve();
   release();await grant;const result=await change;
   expect(f.history.permissionMode).toBe('ask');
@@ -475,8 +460,6 @@ it.each(['queued','runtime','database'])('rejects IM ownership changes during %s
  expect(f.epoch.client.tx).toHaveBeenCalledTimes(point==='database'?1:0);
 });
 
-// Regression: all permission transitions must have identical runtime/persistence
-// results for ordinary and IM-leased tasks through local, remote and IM entry points.
 it.each(['local','remote','im'].flatMap(entry=>[false,true].map(groupTurn=>({entry,groupTurn}))))('commits every permission transition immediately ($entry, group turn=$groupTurn)',async({entry,groupTurn})=>{
  const f=fixture(), transport=vi.fn(async()=>{});
  if(entry==='remote')f.remote();
@@ -490,7 +473,6 @@ it.each(['local','remote','im'].flatMap(entry=>[false,true].map(groupTurn=>({ent
  try{
   f.history.permissionMode='ask';
   const expected:PermissionMode[][]=[];
-  // Covers all six directions and a repeated selection without ending the turn.
   for(const mode of ['ask','auto','bypassPermissions','auto','ask','bypassPermissions','ask'] as const){
    const previous=session.permissionModeState;
    const previousMode=previous.mode;
@@ -562,7 +544,6 @@ describe('native Plan mirrors preserve the current binding and armed value',()=>
   const deps={session,ownerDb:f.epoch,getCurrentDbClientSnapshot:()=>ownership.current,sessionBindings:{getSession:()=>bound},withSessionPermissionChange,persistSessionFields:f.planPersist,handleSessionEvent:vi.fn(),ownerEventDependencies:{},log:{warn:vi.fn()}};
   const emit=new Function(...Object.keys(deps),code)(...Object.values(deps));
   f.nativePlan(false);expect(emit({type:'plan_mode_changed',data:{enabled:false}})).toBeUndefined();
-  // The event callback is synchronous even while a permission change is held.
   expect(f.planPersist).not.toHaveBeenCalled();
   if(scenario==='stale-value')f.nativePlan(true);
   if(scenario==='unknown')f.nativePlan(null);
@@ -591,7 +572,6 @@ describe('new user input waits outside execution fences',()=>{
   const run=new Function(...Object.keys(deps),entry==='send'?sendJs:enqueueJs)(...Object.values(deps));
   const result=(entry==='send'?run('task','hello',{},{}):run({},'task',{})).then((v:unknown)=>v,(e:Error)=>e);
   await Promise.resolve();await Promise.resolve();expect(dispatch).not.toHaveBeenCalled();
-  // Completion/continuation can use the normal send fence while input waits.
   await withSendToSessionLock('task',async()=>{});
   if(switchOwner)f.changeOwner();release();await prior;const value=await result;
   if(switchOwner){expect(value).toMatchObject({code:'PRECONDITION_FAILED'});expect(dispatch).not.toHaveBeenCalled();}

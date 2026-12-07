@@ -1,18 +1,15 @@
 import { createHmac } from 'node:crypto';
 import type { BlueBubblesMessage } from './api.js';
 
-/** Receipt metadata only. Host owns atomic, account-scoped persistence. */
 export interface BlueBubblesState {
   version: 1;
   activatedAt: number;
-  /** Chats enabled after the connection was created; absent in older journals. */
   chatActivatedAt?: Record<string, number>;
   cursors: Record<string, number>;
   inbox: Record<string, { receivedAt: number; state: 'pending' | 'dispatching' | 'accepted' | 'ignored';
     echoHint?: { id: string; failed: boolean };
     stop?: { chatId: string; sentAt: number; before: string[] } }>;
   outbox: Record<string, { chatId: string; state: 'sending' | 'sent' | 'unknown'; messageId?: string; failed?: true; automationDenied?: true;
-    /** Optional on old journals. Only retained while awaiting an authoritative ID. */
     echoSignature?: string }>;
 }
 export type BlueBubblesReceiptUpdate =
@@ -22,7 +19,6 @@ export type BlueBubblesReceiptUpdate =
 export interface BlueBubblesStateStorage {
   read(): BlueBubblesState | null;
   write(state: BlueBubblesState): void;
-  /** Durable incremental write. Avoid rewriting the entire receipt history for each webhook. */
   update?(update: BlueBubblesReceiptUpdate): void;
 }
 export function applyBlueBubblesReceiptUpdate(state: BlueBubblesState, update: BlueBubblesReceiptUpdate): void {
@@ -49,7 +45,6 @@ export class BlueBubblesReceipts {
   private readonly arrivalOrder = new Map<string, number>();
   private readonly dispatching = new Set<string>();
   private readonly unsettledSends = new Set<string>();
-  // A missing delivery result stays visible in health after ingress has finished correlating it.
   private readonly awaitingCorrelation = new Set<string>();
   private readonly outgoingChats = new Map<string, string>();
   private readonly sentByChat = new Map<string, Map<string, number>>();
@@ -100,7 +95,6 @@ export class BlueBubblesReceipts {
   }
   get activatedAt(): number { return this.state.activatedAt; }
   activatedAtFor(chat: string): number { return Math.max(this.state.activatedAt, this.state.chatActivatedAt?.[chat] ?? this.state.activatedAt); }
-  /** One checkpoint per settings edit, retaining every existing receipt and cursor. */
   activateChats(chats: string[], at: number): void {
     if (!chats.length) return;
     const next = this.snapshot();
@@ -110,7 +104,6 @@ export class BlueBubblesReceipts {
     this.state = next;
   }
   isPending(guid: string): boolean { return this.state.inbox[guid]?.state === 'pending'; }
-  /** Stable first observation order, independent of recovery's pending sort. */
   receivedBefore(earlier: string, later: string): boolean {
     const a = this.arrivalOrder.get(earlier), b = this.arrivalOrder.get(later);
     return a !== undefined && b !== undefined && a < b;
@@ -122,7 +115,6 @@ export class BlueBubblesReceipts {
     return undefined;
   }
   pendingGuids(): string[] { return [...this.pending]; }
-  /** Recovery merges persisted, missed and live receipts before dispatch resumes. */
   orderPending(ordered: Iterable<string>): void {
     const remaining = new Set(this.pending);
     this.pending.clear();
@@ -143,16 +135,13 @@ export class BlueBubblesReceipts {
     if (!previous || !this.unresolved.has(guid)) throw new Error('BLUEBUBBLES_RECEIPT_MISSING');
     const before: string[] = [];
     for (const id of this.unresolved) { if (id === guid) break; before.push(id); }
-    // Same inbox update format: old readers retain the optional metadata.
     this.update({ kind: 'inbox', id: guid, value: { ...previous, stop: { chatId, sentAt, before } } });
   }
   wasStopped(guid: string, chatId: string, sentAt: number): boolean {
     const boundary = this.stops.get(chatId);
-    // Receipt order breaks equal-time ties only; it cannot override a later send.
     return !!boundary && (sentAt < boundary.sentAt || (sentAt === boundary.sentAt && boundary.before.has(guid)));
   }
   private update(update: BlueBubblesReceiptUpdate): void {
-    // Validation before persistence; only replace in-memory facts after a durable write succeeds.
     const test: BlueBubblesState = { version: 1, activatedAt: 0, inbox: {}, outbox: {}, cursors: {} };
     applyBlueBubblesReceiptUpdate(test, update);
     if (this.storage.update) this.storage.update(update);
@@ -221,14 +210,12 @@ export class BlueBubblesReceipts {
     for (const id of this.unsettledSends) {
       const row = this.state.outbox[id];
       if (row.chatId !== chat) continue;
-      // Before a complete scan, even a different-looking message can acquire
-      // an authoritative GUID from the in-flight POST or the history response.
       if (this.awaitingCorrelation.has(id)) return true;
       const expected = row.echoSignature;
       if (!expected || !message.text?.trim() || message.text.includes('\uFFFC') || message.attachments?.length) return true;
       if (expected === 'file') {
         if (!Array.isArray(message.attachments)) return true;
-        continue; // Verified plain text with an explicitly empty attachment list.
+        continue;
       }
       if (!this.signaturePrefix || !expected.startsWith(this.signaturePrefix)) return true;
       signature ??= this.textSignature(message.text);
@@ -254,8 +241,6 @@ export class BlueBubblesReceipts {
     if (!tempGuid) return false;
     const prior = this.state.outbox[tempGuid];
     if (prior?.chatId !== chat || prior.failed || (prior.state === 'sent' && !failed)) return false;
-    // Keep the v1 journal readable by older clients. A verified error identifies
-    // the outgoing GUID without claiming successful delivery.
     this.update({ kind: 'outbox', id: tempGuid, value: failed
       ? { chatId: chat, state: 'unknown', messageId: guid, failed: true }
       : { chatId: chat, state: 'sent', messageId: guid } });
@@ -268,8 +253,6 @@ export class BlueBubblesReceipts {
   }
   echoHintFor(guid: string) { return this.state.inbox[guid]?.echoHint; }
   receive(guid: string, now: number, tempGuid?: unknown, error?: unknown): boolean {
-    // Some BlueBubbles versions return tempGuid only in the authenticated callback.
-    // Keep only IDs we generated. The API lookup still has to verify isFromMe and chat.
     const echoHint = typeof tempGuid === 'string' && Object.hasOwn(this.state.outbox, tempGuid)
       ? { id: tempGuid, failed: error != null && error !== 0 && error !== '0' } : undefined;
     const previous = Object.hasOwn(this.state.inbox, guid) ? this.state.inbox[guid] : undefined;

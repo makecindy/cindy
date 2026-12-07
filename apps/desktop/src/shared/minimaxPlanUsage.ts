@@ -48,7 +48,6 @@ export function parseMiniMaxPlanUsage(value: unknown, fetchedAt: number): MiniMa
     throw new Error('Invalid MiniMax plan response');
   }
   const rows = payload.model_remains.map(record);
-  // Only the shared text bucket is relevant to tasks. Never substitute a media bucket.
   const currentRows = rows.filter(row => row?.model_name === 'general');
   const textRows = currentRows.length ? currentRows : rows.filter(row => row?.model_name === 'MiniMax-M*');
   const windows: MiniMaxPlanWindow[] = [];

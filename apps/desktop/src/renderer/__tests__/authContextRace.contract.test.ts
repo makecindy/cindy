@@ -1,15 +1,7 @@
-// Guard tier: engineering-conventions section 3.2. Existing cross-file
-// credential, permission, protocol, race, and design contracts are isolated
-// from runtime unit tests. No new input or assertion is introduced here.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-/**
- * Guards renderer auth state transitions. 产品 role 二段式水合已随 /api/me
- * 退役(2026-07):身份即 auth-server membership,不再有"迟到 role 响应"竞态,
- * 这里守住剩余的账号边界语义(切号清会话快照、迟到 initialize 丢弃)。
- */
 describe('AuthContext auth-state races', () => {
   const source = readFileSync(
     resolve(process.cwd(), 'src/renderer/contexts/AuthContext.tsx'),
@@ -21,16 +13,12 @@ describe('AuthContext auth-state races', () => {
     expect(source).toContain('activeDataOwnerIdRef.current !== state.dataOwnerId');
     expect(source).toContain('sessionsStore.reset();');
     expect(source).toContain('setUser(incoming);');
-    // 防复活:renderer 不得再对业务 server 发起 role/资料水合请求。
     expect(source).not.toContain('meService');
     expect(source).not.toContain('apiRequest<');
     expect(source).not.toContain('getMe(');
   });
 
   it('repartitions every owner-scoped renderer store at the same boundary', () => {
-    // 模型选择器持久轴(模型预设 / 引擎 override / 收藏副本)与 newMakerDraft 同待遇:
-    // 同一处、同一个 state.dataOwnerId(登出快照里就是 null)。漏接任一个 = 多账号串号 ——
-    // 这正是 providerModelMemory 不分账号踩过的坑,不能在新 store 上重演。
     const applyStart = source.indexOf('const applyIncomingState = useCallback');
     expect(applyStart).toBeGreaterThan(-1);
     const applyBlock = source.slice(applyStart, source.indexOf('[applyIncomingUser]', applyStart));
@@ -46,9 +34,6 @@ describe('AuthContext auth-state races', () => {
   });
 
   it('applies the complete owner transition on local-mode boundaries', () => {
-    // 本地模式进出同样是一次 dataOwnerId 切换。自己拼半套 setter 会漏草稿 /
-    // prompt / 模型可见性 / 记忆分区(2026-08-21 #3201 Codex P1)。行为断言在
-    // authContextSessionBoundary.test.tsx。
     for (const entry of ['const enterLocalMode = useCallback', 'const exitLocalMode = useCallback']) {
       const start = source.indexOf(entry);
       expect(start).toBeGreaterThan(-1);
@@ -75,9 +60,15 @@ describe('AuthContext auth-state races', () => {
     expect(source).toContain('invalidateProvidersSnapshot();');
     expect(source).toContain('publishDataOwnerGeneration(');
     expect(source).toContain('{ finalizeSessions: ownerBoundaryCommitted && !initialOwnerHydration }');
-    expect(source).toContain(
-      '// Invalidate in-flight remote sends before the confirmation dialog resolves.',
+    const sessionExpiredAt = source.indexOf('window.electronAPI.onAuthSessionExpired(');
+    expect(sessionExpiredAt).toBeGreaterThan(-1);
+    const expiredInvalidateAt = source.indexOf(
+      'publishDataOwnerGeneration(null);',
+      sessionExpiredAt,
     );
+    const expiredConfirmAt = source.indexOf('void confirm({', sessionExpiredAt);
+    expect(expiredInvalidateAt).toBeGreaterThan(sessionExpiredAt);
+    expect(expiredConfirmAt).toBeGreaterThan(expiredInvalidateAt);
     expect(source.match(/publishDataOwnerGeneration\(null\);/g)?.length).toBeGreaterThanOrEqual(2);
     expect(source.indexOf('cancelRemoteOptimisticSendsForDataOwnerBoundary();')).toBeLessThan(
       source.indexOf('setDataOwnerGeneration(dataOwnerId, ownerGeneration);'),
@@ -113,9 +104,6 @@ describe('AuthContext auth-state races', () => {
   });
 
   it('gates the sole-email auto request-code behind the login captcha gate', () => {
-    // 唯一邮箱自动发码链不经过 LoginPage 的 dispatchRequestCode 闸;这里必须
-    // 先问 loginCaptchaGate(global 开启 captcha 后,不过闸会不带 token 发码
-    // 直接吃 400),取消(null)则停在 method-choice 不发码。
     expect(source).toContain("from '@/lib/loginCaptchaGate'");
     const gateAt = source.indexOf('getLoginEmailCaptchaGate()');
     const autoRequestAt = source.indexOf("type: 'request-code'");

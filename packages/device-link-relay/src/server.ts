@@ -1,13 +1,3 @@
-/**
- * 中转服务入口:一个 HTTP(S) 服务同时承载
- * - `/api/device-link/ws`:设备 WebSocket(握手时校验 `CindyRelay` 凭证);
- * - `/api/device-link/*`:与官方 relay 同形的 REST(设备、媒体);
- * - `/api/device-link/relay/*`:自建中转独有的加入与管理接口、媒体签名地址;
- * - `/api/device-link/agent-net`:agent-net 数据报转发(实验,`agentNet` 打开时才有,见 `agentNet.ts`)。
- *
- * Cindy 内运行与服务器上独立运行用的都是这一个入口。证书:传入 `tls` 时直接提供 HTTPS;
- * 不传时只提供 HTTP,用于本机自连、测试,以及由前置代理(nginx / frp / Tailscale serve 等)负责 TLS 的场景。
- */
 import { readFile } from 'node:fs/promises';
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
@@ -35,49 +25,29 @@ const MAX_POLL_WAIT_MS = 25_000;
 const POLL_TOKEN_HEADER = 'x-cindy-relay-poll-token';
 
 export interface RelayServerOptions {
-  /** 中转数据目录,须先用 `initializeRelay` 初始化。 */
   dataDir: string;
-  /** 监听地址,默认只监听本机 `127.0.0.1`。 */
   host?: string;
-  /** 监听端口,默认 0(随机)。 */
   port?: number;
-  /** PEM 证书与私钥;提供时直接以 HTTPS/WSS 服务。 */
   tls?: { cert: string | Buffer; key: string | Buffer };
-  /** 其他设备访问中转用的地址(如 https://1.2.3.4),用于生成媒体签名地址;不填时按请求推断。 */
   publicUrl?: string;
-  /** Installer-owned endpoint. Omitted for existing unmanaged deployments. */
   turnUrl?: string;
   turnReady?: (relayId: string) => Promise<boolean>;
-  /** Local socket owned by the managed media service; only used on a TLS listener. */
   turnSocket?: string;
-  /** 前置代理模式：按转发头推断外部地址；仅对回环代理使用单个 X-Forwarded-For IP 限流。默认 false。 */
   trustProxyHeaders?: boolean;
   media?: Partial<MediaLimits>;
   hub?: Partial<HubLimits>;
-  /**
-   * 实验:打开 agent-net 数据报转发(`agent-net-relay-v1`),`/relay/info` 的 `features` 里随之声明。
-   * 默认关闭,关闭时这个中转的行为与没有这项功能时完全一样。
-   */
   agentNet?: boolean | Partial<AgentNetLimits>;
   now?: () => number;
   logger?: RelayLogger;
-  /** 媒体过期清理间隔,默认 10 分钟。 */
   sweepIntervalMs?: number;
-  /** 当前证书到期时间(自动证书时由证书管理提供),用户在状态接口里看到。 */
   certificateExpiresAt?: () => string | null;
 }
 
 export interface RelayServerHandle {
   readonly relayId: string;
-  /** 本机可直接访问的基础地址(按监听地址生成),如 http://127.0.0.1:47820 */
   readonly localUrl: string;
   readonly port: number;
-  /** 换上续期后的证书,已建立的连接不受影响(仅 HTTPS)。 */
   updateTls(tls: { cert: string | Buffer; key: string | Buffer }): void;
-  /**
-   * 关闭中转。`retire: true` 表示用户停用了中转:用 4410 断开所有设备,客户端不再重连、
-   * 提示「中转已停用」;缺省为暂时关闭(1001),设备按退避重连,中转回来后自动恢复。
-   */
   close(options?: { retire?: boolean }): Promise<void>;
 }
 
@@ -151,7 +121,13 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     logger.info('device admitted', { platform: device.platform ?? 'unknown' });
     hub.announce(device);
   });
-  const publicUrl = options.publicUrl?.replace(/\/+$/, '');
+  const publicUrl = options.publicUrl === undefined
+    ? undefined
+    : (() => {
+        let end = options.publicUrl.length;
+        while (end > 0 && options.publicUrl.charCodeAt(end - 1) === 47) end -= 1;
+        return options.publicUrl.slice(0, end);
+      })();
 
   function externalBase(req: IncomingMessage): string {
     if (publicUrl) return publicUrl;
@@ -168,7 +144,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     const peer = remote.replace(/^::ffff:/i, '');
     const loopback = peer === '::1' || (isIP(peer) === 4 && peer.startsWith('127.'));
     const forwarded = headerValue(req.headers['x-forwarded-for']);
-    // Nginx 必须覆盖此头。拒绝客户端自带链、无效地址及非回环连接，直连仍按 socket 限流。
     return options.trustProxyHeaders && loopback && forwarded && isIP(forwarded) ? forwarded : remote;
   }
 
@@ -188,7 +163,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   const routes: Array<{ method: string; pattern: RegExp; handler: Route }> = [];
   const route = (method: string, pattern: RegExp, handler: Route) => routes.push({ method, pattern, handler });
 
-  // ── 公开:加入前探测与加入申请 ────────────────────────────────────────────
   route('GET', /^\/api\/device-link\/relay\/info$/, async ({ res }) => {
     sendJson(res, 200, {
       relayId: store.relayId,
@@ -196,7 +170,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       protocolVersion: PROTOCOL_VERSION,
       relayVersion: RELAY_VERSION,
       features: ['pairing-v1', 'device-signatures-v1', ...(agentNet ? [AGENT_NET_RELAY_FEATURE] : [])],
-      // 仅供展示与用户核对;加入的设备只信任加入链接里的所有者公钥。
       ownerPublicKey: store.ownerPublicKey,
     });
   });
@@ -210,7 +183,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     sendJson(res, 200, result);
   });
 
-  // ── 设备(与官方 relay 同形)─────────────────────────────────────────────
   route('GET', /^\/api\/device-link\/devices$/, async ({ req, res }) => {
     const self = authenticate(req);
     sendJson(res, 200, { devices: store.list().map((device) => hub.deviceView(device, self.deviceId)) });
@@ -235,7 +207,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     const target = store.get(deviceId);
     if (!target) throw new RelayError('NOT_FOUND', 'device not found');
     if (target.role === 'owner') throw new RelayError('FORBIDDEN', 'the owner device cannot be removed');
-    // 用户可以移除任何成员;成员只能让自己退出。
     if (self.role !== 'owner' && self.deviceId !== deviceId) {
       throw new RelayError('FORBIDDEN', 'only the owner device can remove other devices');
     }
@@ -246,13 +217,11 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     sendJson(res, 200, { deviceId, deleted: true });
   });
 
-  // 设备证书:每台设备据此核对其他设备发来的消息(证书由用户签名,中转只负责保存与转交)。
   route('GET', /^\/api\/device-link\/relay\/certs$/, async ({ req, res }) => {
     authenticate(req);
     sendJson(res, 200, { ownerPublicKey: store.ownerPublicKey, certs: store.certificates() });
   });
 
-  // ── 媒体 ─────────────────────────────────────────────────────────────────
   route('POST', /^\/api\/device-link\/media\/presign-put$/, async ({ req, res }) => {
     authenticate(req);
     sendJson(res, 200, media.presignPut(await readJson(req), externalBase(req)));
@@ -269,17 +238,14 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     sendJson(res, 200, { deleted: true });
   });
 
-  // Keep the legacy STUN fallback for unmanaged or unverified media endpoints.
   route('GET', /^\/api\/device-link\/ice-servers$/, async ({ req, res }) => {
     authenticate(req);
     if (!options.turnUrl || (options.turnReady && !await options.turnReady(store.relayId))) {
       throw new RelayError('NOT_FOUND', 'no ICE configuration on this relay');
     }
-    // Reading the installer readiness marker can overlap removal or re-pairing.
     const device = authenticate(req);
     sendJson(res, 200, turnIceConfig(options.turnUrl, store.mediaSigningKey, device.deviceId, now()));
   });
-  // 手机推送:推送凭据绑定官方 App,自建中转不保存 token,也不声明 notify 能力。
   route('PUT', /^\/api\/device-link\/push-token$/, async ({ req, res }) => {
     authenticate(req);
     sendEmpty(res, 204);
@@ -288,13 +254,11 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     authenticate(req);
     sendEmpty(res, 204);
   });
-  // 供应商分享跨账号,自建中转上始终为空。
   route('GET', /^\/api\/device-link\/provider-shares$/, async ({ req, res }) => {
     authenticate(req);
     sendJson(res, 200, { shares: [] });
   });
 
-  // ── 管理(仅所有者电脑)─────────────────────────────────────────────────────
   route('POST', /^\/api\/device-link\/relay\/admin\/join-codes$/, async ({ req, res }) => {
     requireOwner(req);
     sendJson(res, 200, pairing.createJoinCode());
@@ -357,7 +321,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         res.destroy();
         return;
       }
-      // 上传被拒时请求体可能还没读完;回完错误后关闭连接,不在拒绝的上传上继续读数据。
       if (req.method === 'PUT' && !req.complete) res.setHeader('Connection', 'close');
       sendJson(res, relayError.status, { error: { code: relayError.code, message: relayError.message } });
     }
@@ -366,7 +329,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   const server: Server = options.tls && !options.turnSocket
     ? createHttpsServer({ cert: options.tls.cert, key: options.tls.key }, (req, res) => void handleRequest(req, res))
     : createHttpServer((req, res) => void handleRequest(req, res));
-  // 长轮询最长 25 秒;大文件上传不能被整体请求超时打断,只限制请求头。
   server.requestTimeout = 0;
   server.headersTimeout = 30_000;
   const ingress = options.tls && options.turnSocket ? createTurnIngress(options.tls, server, options.turnSocket) : null;
@@ -452,7 +414,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   };
 }
 
-/** 从文件读取 PEM 证书与私钥(独立运行时由命令行参数指定)。 */
 export async function readTlsFiles(certPath: string, keyPath: string): Promise<{ cert: Buffer; key: Buffer }> {
   const [cert, key] = await Promise.all([readFile(certPath), readFile(keyPath)]);
   return { cert, key };

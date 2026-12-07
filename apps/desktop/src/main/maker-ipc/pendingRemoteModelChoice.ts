@@ -3,8 +3,6 @@ import type { PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 const id = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 256;
 
-// Persist the picker inputs only. Internal recovery, authorization and execution state
-// must go through the same live checks after restart as an ordinary pending switch.
 export function sanitizePendingRemoteModelChoice(raw: unknown): PendingAgentSwitchIntent | undefined {
   if (!raw || typeof raw !== 'object') return;
   const value = raw as Record<string, unknown>;

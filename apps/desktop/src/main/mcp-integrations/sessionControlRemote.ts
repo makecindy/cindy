@@ -25,14 +25,6 @@ import {
 } from '../maker-ipc/taskActionAuthorization.js';
 import { readTaskMovedTo, type RemoteSessionHandoffRequest, type TaskMovedTo } from './sessionHandoffRemote.js';
 
-/**
- * 跨电脑任务运行控制与输入队列管理的发送端（经既有 `maker:session:handoff` 通道）。
- *
- * - 所有动作都先探测 `task-action-capability` 的 `sessionControlVersion === 1`，
- *   旧版电脑与未装配该能力的 Node Host 明确报 `REMOTE_UNSUPPORTED`，绝不静默降级为 UI 通道。
- * - 所有写操作不自动重试：请求已发出但未收到可信回执时返回 `REMOTE_RESULT_UNKNOWN`
- *   （`steer_session` 返回 `DELIVERY_UNKNOWN`），要求调用方先查再决定。
- */
 export interface RemoteSessionControlDeps {
   captureAccess(): () => void;
   captureRequest?: (
@@ -54,7 +46,6 @@ type Failure<Code extends string = string> = {
   errorCode: Code;
   message: string;
   data?: Record<string, unknown>;
-  /** TASK_MOVED: where the task continues now. */
   movedTo?: TaskMovedTo;
 };
 
@@ -91,7 +82,6 @@ const WRITE_TARGET_REJECTIONS = new Set([
   'QUEUE_HELD_BOUNDARY',
   'NOT_AUTHORIZED',
   'TASK_ACTION_AUTHORIZATION_EXPIRED',
-  // The task moved to another computer (or is moving); nothing was done to it here.
   'TASK_MOVED',
   'TASK_MOVING',
 ]);
@@ -185,7 +175,6 @@ function mapTransportFailure(
       if (options.read) {
         return { ok: false, errorCode: 'NOT_FOUND', message: '目标电脑上找不到该任务。' };
       }
-      // dispatch also emits NOT_FOUND *after* handler completion on owner/visibility changes.
       return unknownWriteFailure(options.unknownKind ?? 'mutation');
     default:
       if (options.read || options.beforeSend) {
@@ -209,7 +198,6 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       requireTaskAction?: boolean;
       requirePluginCaller?: boolean;
       requireSessionControlModelGroup?: boolean;
-      /** Additive capability bits from task-action-capability, e.g. sessionControlContextWindow. */
       requireCapabilities?: readonly RemoteSessionControlCapability[];
       read?: boolean;
     } = {},
@@ -464,7 +452,6 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           unknownKind,
         });
       }
-      // preSend/local rejection before bytes leave this host
       const failure = mapTransportFailure('IPC_ERROR', error instanceof Error ? error.message : '', {
         unknownKind,
       });
@@ -477,7 +464,6 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     try {
       assertCurrent();
     } catch {
-      // Request was already sent; account switched before handling response.
       return unknownWriteFailure(unknownKind);
     }
 
@@ -850,7 +836,6 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           return {
             ok: true,
             receiptId,
-            // Receipt stays live until the updated queued message is dispatched or cancelled.
             releaseOnSuccess: false,
             wire: {
               action: 'queue-update',
@@ -1017,7 +1002,6 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
   };
 }
 
-/** 远端回包只收已知字段并校验类型；不认识或不完整的形状按「响应不完整」处理。 */
 export function parseRemoteContextWindowView(value: unknown): SessionContextWindowView | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;

@@ -7,9 +7,6 @@ import { isCatalogMediaModelVisible } from '../mediaDisplayVisibility.js';
 vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: vi.fn() }));
 afterEach(() => { clearModelVisibilityMirror(); vi.clearAllMocks(); });
 
-// #10147, unit: production visibility gate + real preference mirror. The channel
-// tests only checked credentials; earlier visibility tests missed same-ID image/video
-// routes with opposing switches and did not exercise the real owner preference mirror.
 describe('media display visibility', () => {
   function catalog(kind: 'image' | 'video' = 'image') {
     const provider = buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
@@ -35,7 +32,6 @@ describe('media display visibility', () => {
     expect(isCatalogMediaModelVisible(provider.id, 'media', false, undefined, 'image')).toBe(false);
   });
   it('keeps same-ID image and video display switches on their own runtimes', () => {
-    // One explicit route per media kind is legal even when upstream IDs coincide.
     const provider = buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
       'claude-code': { baseUrl: 'https://video.example.test/v1', videoApi: 'xai-videos',
         models: [{ id: 'media', name: 'Video', mode: 'video_generation' }] },

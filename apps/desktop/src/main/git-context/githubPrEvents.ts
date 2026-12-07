@@ -17,7 +17,6 @@ export async function cachedGithubPrHeads(service: PrStatusService, urls: readon
   }));
 }
 
-/** A batch is acknowledged only after all selected facts have been re-read successfully. */
 export async function refreshGithubPrEvents(
   service: PrStatusService,
   watch: Pick<PrFollowWatch, 'notify' | 'observedSignature'> &
@@ -32,8 +31,6 @@ export async function refreshGithubPrEvents(
   });
   if (items.length === 0) return;
 
-  // Chunk into aliased GraphQL batches (matching PR_GRAPHQL_BATCH_MAX) instead of issuing
-  // one GraphQL call per PR during overflow / reconnect sweeps.
   for (let offset = 0; offset < items.length; offset += PR_GRAPHQL_BATCH_MAX) {
     if (!isCurrent()) return;
     const chunk = items.slice(offset, offset + PR_GRAPHQL_BATCH_MAX);
@@ -62,7 +59,6 @@ export async function refreshGithubPrEvents(
       const result = results[i]!;
       if (!result.ok) throw new Error('PR_VERIFICATION_FAILED');
       const before = beforeSignatures[i];
-      // Use the verified lifecycle to distinguish a merge from an ordinary close.
       const after = watch.observedSignature(pr);
       if (refresh.closed?.includes(url) && result.status === 'merged' && !result.metadata?.merged_at && before === undefined) {
         await watch.notifyChange?.(url, 'merged', isCurrent);
@@ -70,10 +66,6 @@ export async function refreshGithubPrEvents(
       if (refresh.reviews?.includes(url) && !changesBetween(before, after).includes('review')) {
         await watch.notifyChange?.(url, 'review', isCurrent);
       }
-      // CI uses the shared observer; comments/overflow also check unchanged summaries.
-      // A changed observer baseline already rings the follower. An unchanged
-      // summary checks explicit comment doorbells, and during overflow/reconnect
-      // reconciles only when the baseline is new or GitHub's PR updated_at advanced.
       const updatedAt = typeof result.metadata?.updated_at === 'string' && result.metadata.updated_at
         ? result.metadata.updated_at
         : undefined;

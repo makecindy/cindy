@@ -2,8 +2,6 @@ import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import { expect, it, vi } from 'vitest';
 import { registerClientDesktopCommands } from '../clientIpc';
 
-// §3.2 unit: actual client registrar, two synthetic windows and a forged sender id.
-// Embedded registry coverage does not prove the client menu or its execution scope.
 it('lists only window commands and sends help to the calling window', () => {
   type Listener = Parameters<IpcMain['handle']>[1];
   const handlers = new Map<string, Listener>();

@@ -206,9 +206,6 @@ describe('active catalog revision', () => {
   });
 
   it('refreshes xAI catalog metadata and routing without replacing other providers', () => {
-    // registry-free 克隆：server Catalog 可更新 xAI routing/metadata；账号快照只在
-    // computeMerged 阶段决定 membership。这里隔离 registry 实体化层，只验证 provider
-    // plane 更新不会连带替换其他 provider。
     const current = structuredClone(BUNDLED_CATALOG);
     delete (current as { modelRegistry?: unknown }).modelRegistry;
     const incoming = structuredClone(current);

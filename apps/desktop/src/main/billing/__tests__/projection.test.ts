@@ -34,20 +34,18 @@ describe('paid history projection', () => {
   it('projects settled invoice data and removes private provider fields', () => {
     const record = historyRecord({ quantity: 1 });
     expect(projectBillingPaymentHistory({ records: [{ ...record, providerSnapshot: { private: true } }], nextCursor: 'next_page' }))
-      .toEqual({ records: [record], nextCursor: 'next_page' });
+      .toEqual({ records: [{ ...record, refundRequest: null }], nextCursor: 'next_page' });
   });
 
   it('preserves legacy unknown amounts and payment times', () => {
-    // 旧服务端不下发张数：那时只有充值和订阅账单，各按一笔展示。
     const record = historyRecord({
       amountPaidMinor: null, amount: null, paidAt: null, productName: null,
       refundSummary: { status: null, refundedMinor: 100, refundedAmount: '1.00' },
     });
     expect(projectBillingPaymentHistory({ records: [record], nextCursor: null }).records)
-      .toEqual([{ ...record, quantity: 1 }]);
+      .toEqual([{ ...record, quantity: 1, refundRequest: null }]);
   });
 
-  // 带 includeGiftCards 的新服务端会混入礼品卡订单；张数缺失就说不清这笔买了几张，整页按异常处理。
   it('keeps gift card orders with their card count and refuses one without a count', () => {
     const giftCard = historyRecord({
       recordId: 'GIFT_CARD:order_9', sourceType: 'GIFT_CARD', sourceId: 'order_9', subscriptionId: null,
@@ -72,6 +70,26 @@ describe('paid history projection', () => {
     { refundSummary: { status: 'REFUNDED', refundedMinor: -1, refundedAmount: '0' } },
   ])('fails the entire page rather than silently dropping a malformed paid record: %j', (overrides) => {
     expect(() => projectBillingPaymentHistory({ records: [historyRecord(), historyRecord(overrides)], nextCursor: null })).toThrow();
+  });
+
+  it('attaches the latest refund request and degrades an unknown one to none', () => {
+    const request = {
+      id: 'rr_1', sourceType: 'SUBSCRIPTION_INVOICE', sourceId: 'invoice_1', status: 'REJECTED', reason: '不需要了',
+      message: '该账单已使用大部分额度', refundedAmount: null, createdAt: now, updatedAt: now,
+    };
+    const page = projectBillingPaymentHistory({
+      records: [
+        historyRecord({ refundRequest: request }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:o2', sourceType: 'CREDIT_TOPUP', sourceId: 'o2', refundRequest: { ...request, status: 'LATER_STATE' } }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:o3', sourceType: 'CREDIT_TOPUP', sourceId: 'o3' }),
+      ],
+      nextCursor: null,
+    });
+    expect(page.records.map((record) => record.refundRequest)).toEqual([
+      { id: 'rr_1', status: 'REJECTED', reason: '不需要了', message: '该账单已使用大部分额度', refundedAmount: null, createdAt: now, updatedAt: now },
+      null,
+      null,
+    ]);
   });
 
   it('rejects unbounded cursors at the main-process boundary', () => {
@@ -144,8 +162,6 @@ describe('billing response projection', () => {
     ).toThrow();
   });
 
-  // D17: the real credit-usage projector must retain nullable source for localized
-  // rollover names; its old allowlist dropped the field before renderer received it (unit).
   it('projects exact pool usage and independent promotional grant states', () => {
     expect(
       projectModelAccessCreditUsage({
@@ -236,8 +252,6 @@ describe('billing response projection', () => {
     });
   });
 
-  // 人工审查后的来源契约（unit）：同一真实投影接受滚存/礼品卡对象和 null，
-  // 旧覆盖只验证字符串滚存；最小失败输入是滚存对象，以及必须忽略的旧字符串。
   it('keeps rollover and gift card objects while dropping string and malformed sources', () => {
     const grant = (grantId: string, source: unknown) => ({
       grantId,
@@ -1061,24 +1075,18 @@ describe('gift card purchase projection', () => {
     ...overrides,
   });
 
-  // 面额印在卡面上：固定面额的到账金额必须等于面额；买家自填面额只带范围，到账随所填面额，
-  // 带了固定到账额度的「自填」方案对不上卡面，不能拿来卖。
   it('keeps fixed and buyer-entered gift card amounts and drops offers whose credit differs from the face value', () => {
     const catalog = projectBillingCatalog({
       products: [giftCardProduct([
         giftOffer(),
-        // 同一个金额写法不同（小数位数不同）仍是同一个面额。
         giftOffer({ code: 'gift_card_200', amount: '200', creditAmount: '200.000000000' }),
         giftOffer({ code: 'gift_card_odd', creditAmount: '120' }),
         giftOffer({ code: 'gift_card_custom', amount: null, creditAmount: null, minAmount: '100', maxAmount: '500' }),
         giftOffer({ code: 'gift_card_custom_odd', amount: null, creditAmount: '100', minAmount: '100', maxAmount: '500' }),
-        // 面额精度是分：去掉末尾 0 后仍超过两位小数的面额或范围对不上卡面，界面也无法按分校验，不卖。
         giftOffer({ code: 'gift_card_sub_cent', amount: '20.001', creditAmount: '20.001' }),
         giftOffer({ code: 'gift_card_custom_sub_cent', amount: null, creditAmount: null, minAmount: '1.005', maxAmount: '500' }),
         giftOffer({ code: 'gift_card_custom_long', amount: null, creditAmount: null, minAmount: '100.500000000', maxAmount: '500' }),
-        // 整数部分超过 12 位的面额界面无法按分换算，不卖。
         giftOffer({ code: 'gift_card_huge', amount: '1234567890123', creditAmount: '1234567890123' }),
-        // 0 元的面额不能卖。
         giftOffer({ code: 'gift_card_zero', amount: '0', creditAmount: '0.00' }),
         giftOffer({ code: 'gift_card_custom_zero', amount: null, creditAmount: null, minAmount: '0', maxAmount: '500' }),
       ])],
@@ -1099,7 +1107,6 @@ describe('gift card purchase projection', () => {
     expect(projectBillingPaymentOrder(order())).not.toHaveProperty('productKind');
     expect(() => projectBillingPaymentOrder(order({ productKind: 'VOUCHER' }))).toThrow();
     expect(() => projectBillingPaymentOrder(giftOrder({ quantity: 0 }))).toThrow();
-    // 礼品卡订单缺张数不能当成一张；币种必须是本区域余额币种，不能按本币说外币的价。
     expect(() => projectBillingPaymentOrder(giftOrder({ quantity: undefined }))).toThrow();
     expect(() => projectBillingPaymentOrder(giftOrder({ currency: BILLING_CURRENCY === 'usd' ? 'eur' : 'usd' }))).toThrow();
   });
@@ -1114,7 +1121,6 @@ describe('gift card purchase projection', () => {
       maxOrderAmount: '1000', minFaceValue: '100', maxFaceValue: '1000',
       faces: ['cindy', 'cat'], faceCatalog: [], maxSenderNameLength: 40, maxMessageLength: 120, emailCooldownSeconds: null,
     });
-    // 旧服务端没有单张面额范围：照常读出其余限制，范围为 null。
     expect(projectGiftCardPurchasePolicy({
       currency: 'CNY', dailyLimit: 5, windowHours: 24, remaining: 5, maxQuantityPerOrder: 5,
       maxOrderAmount: '1000', faces: ['cindy'], maxSenderNameLength: 40, maxMessageLength: 120,
@@ -1124,8 +1130,6 @@ describe('gift card purchase projection', () => {
       maxOrderAmount: '1000', emailCooldownSeconds: 60, faces: ['cindy'], maxSenderNameLength: 40, maxMessageLength: 120,
     })).toMatchObject({ emailCooldownSeconds: 60 });
     expect(() => projectGiftCardPurchasePolicy({ currency: 'USD', dailyLimit: 5 })).toThrow();
-    // 新服务端给了面额范围或发信冷却却不合法：按坏响应处理，不当成旧服务端（否则自填面额只按价格方案
-    // 范围校验，下单才被拒）。服务端明确给 null（本区域不支持礼品卡）照常读出。
     const base = {
       currency: 'CNY', dailyLimit: 5, windowHours: 24, remaining: 5, maxQuantityPerOrder: 5,
       maxOrderAmount: '1000', faces: ['cindy'], maxSenderNameLength: 40, maxMessageLength: 120,
@@ -1137,9 +1141,7 @@ describe('gift card purchase projection', () => {
     ]) {
       expect(() => projectGiftCardPurchasePolicy({ ...base, ...malformed })).toThrow();
     }
-    // 只是小数位写得更长的上限照常读出。
     expect(projectGiftCardPurchasePolicy({ ...base, maxOrderAmount: '1000.000000000' })).toMatchObject({ maxOrderAmount: '1000.000000000' });
-    // 冷却 0 秒是合法的「不冷却」，不能当成不支持发信，更不能让整份购买设置读取失败。
     expect(projectGiftCardPurchasePolicy({ ...base, emailCooldownSeconds: 0 })).toMatchObject({ emailCooldownSeconds: 0 });
     expect(projectGiftCardPurchasePolicy({ ...base, minFaceValue: null, maxFaceValue: null }))
       .toMatchObject({ minFaceValue: null, maxFaceValue: null });
@@ -1151,8 +1153,6 @@ describe('gift card purchase projection', () => {
     claimedAt: null, claimedByName: null, purchasedAt: now, ...overrides,
   });
 
-  // 卡面改由服务端下发：新卡面的底图、印法与名称照单读进来，客户端不发版就能卖、能画。某一项卡面信息
-  // 不合法只丢弃这一项（界面退回内置卡面），不能让购买设置或「我买的礼品卡」整页读取失败。
   it('reads server card faces and drops only the face details it cannot draw', () => {
     const snow = {
       code: 'snow',
@@ -1182,7 +1182,6 @@ describe('gift card purchase projection', () => {
     ]);
   });
 
-  // 领取人昵称只属于「被别人领走」；其它状态即使服务端带了也不展示。
   it('shows the claimer name only for cards someone else claimed', () => {
     const list = projectPurchasedGiftCardList({
       cards: [
@@ -1197,32 +1196,24 @@ describe('gift card purchase projection', () => {
       ['card_2', null, BILLING_CURRENCY],
     ]);
     expect(list.nextCursor).toBe('next.page_1');
-    // 读进来的游标要能原样发回「加载更多」（与 IPC 参数校验同一条规则）；服务端发的是 base64url。
     expect(isPurchasedGiftCardCursor(list.nextCursor)).toBe(true);
     for (const cursor of ['abc=', 'a/b', 'x'.repeat(513), '']) {
       expect(() => projectPurchasedGiftCardList({ cards: [], nextCursor: cursor })).toThrow();
       expect(isPurchasedGiftCardCursor(cursor)).toBe(false);
     }
     expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ status: 'SOLD' })], nextCursor: null })).toThrow();
-    // 面额印在卡面上：比分更细的金额按坏响应处理；只是小数位写得更长的照常读出。
     expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ amount: '1.005' })], nextCursor: null })).toThrow();
-    // 卡按本区域余额币种发与入账，兑换时也按它展示：其它币种的卡按坏响应处理，不在列表与兑换之间换币种。
     expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ currency: 'EUR' })], nextCursor: null })).toThrow();
-    // 整数部分最多 12 位，与购买弹窗按分换算、下单请求的面额校验同一范围。
     expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ amount: '1234567890123' })], nextCursor: null })).toThrow();
     expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ amount: '0' })], nextCursor: null })).toThrow();
-    // 读进来的卡号一定能用来取码和发信（与两个 IPC 请求同一条规则）；不是卡号的按坏响应处理。
     expect(isPurchasedGiftCardId('card_1') && isPurchasedGiftCardId('3f2b8c1e-0a4d-4c55-9f1e-2b7d9c0e6a11')).toBe(true);
     expect(() => projectPurchasedGiftCardList({ cards: [purchasedCard({ cardId: '../card_1' })], nextCursor: null })).toThrow();
     expect(projectPurchasedGiftCardList({ cards: [purchasedCard({ amount: '100.500000000' })], nextCursor: null })
       .cards.map((card) => card.amount)).toEqual(['100.500000000']);
-    // 退款或拒付还在处理的卡（ON_HOLD）照常读出。
     expect(projectPurchasedGiftCardList({ cards: [purchasedCard({ status: 'ON_HOLD' })], nextCursor: null })
       .cards.map((card) => card.status)).toEqual(['ON_HOLD']);
   });
 
-  // 支持发信的服务端每张卡都带 email 字段（没发过为 null），旧服务端没有这个字段时界面不提供
-  // 「发送到邮箱」；新服务端给了却不合法时按坏响应处理，不悄悄当成没发过。
   it('reads the email delivery, tells whether the server can send by email, and rejects a malformed one', () => {
     const email = {
       recipient: 'friend@example.com', status: 'SENT',
@@ -1251,8 +1242,6 @@ describe('gift card purchase projection', () => {
     expect(() => projectPurchasedGiftCardCode({ code: 'C012-3456' })).toThrow();
   });
 
-  // 生产入口：projectBillingPaymentHistory 识别新服务端下发的 taxInvoice 字段并向下兼容旧服务端。
-  // 覆盖缺口：既有测试不含 taxInvoice 投影与坏状态拒绝。最小失败输入：含未知 status 的 taxInvoice；tier: unit。
   it('projects taxInvoice records, sets taxInvoiceSupported when present, and rejects malformed invoices', () => {
     const taxInvoice = {
       id: 'inv_1',

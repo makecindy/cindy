@@ -16,7 +16,6 @@ function formatLocalDiagnosticText(diagnostic: BotGroupLocalFailureDiagnostic): 
   return meta ? `[${meta}]\n${diagnostic.summary}` : diagnostic.summary;
 }
 
-/** Group failures expose public categories; redacted executor diagnostics are attached locally on the executor only. */
 export function BotGroupRuntimeFailureNotice({ code, name, reason, diagnostic }: {
   code: BotGroupRuntimeFailureCode;
   name: string;

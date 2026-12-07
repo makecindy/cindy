@@ -6,16 +6,6 @@ import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 
-/**
- * AppShellCover — 启动 / 登录后进入主界面之前的不透明加载盖。
- *
- * DESIGN.md §10: splash 必须完全遮蔽已挂载 UI，直到加载完成。LocalDbGate 以前
- * 假定这段等待 <100ms、交给 splash 兜底；一旦 ensureReady 慢于 splash 3s 地板，
- * 品牌层卸掉后 gate 仍返回 null，窗口就露出默认白底。
- *
- * 本 context 把「已可进应用但主功能区还不能画」收成一个 coverHeld：
- * splash / 品牌层在 coverHeld 期间不得退场；副窗不走 splash，也不持盖。
- */
 export type LocalDbGateStatus = 'pending' | 'ready' | 'fatal';
 export type StartupTarget = 'splash' | 'login' | 'app' | 'database-error';
 export interface LocalDbOwnerStamp {
@@ -25,7 +15,6 @@ export interface LocalDbOwnerStamp {
 const log = createLogger('app-shell-cover');
 
 export interface AppShellCoverContextValue {
-  /** 主界面还不能画，启动 / 登录加载盖必须留着。 */
   coverHeld: boolean;
   startupTarget: StartupTarget;
   localDbGateStatus: LocalDbGateStatus;
@@ -52,12 +41,9 @@ export function AppShellCoverProvider({ children }: { children: ReactNode }) {
   const localDbGateStatus = dbResult && dbResult.owner.dataOwnerId === dataOwnerId
     && dbResult.owner.ownerGeneration === dataOwnerGeneration ? dbResult.status : 'pending';
 
-  // Capture the owner when the reporter is issued, so every consumer (including
-  // the add-account recovery route) reports into its own generation.
   const reportLocalDbGate = useCallback((status: LocalDbGateStatus) => {
     const owner = { dataOwnerId, ownerGeneration: dataOwnerGeneration };
     setDbResult((previous) => {
-      // Main generations only advance. Late reports cannot replace a newer owner result.
       if (previous && previous.owner.ownerGeneration > owner.ownerGeneration) return previous;
       return { status, owner };
     });

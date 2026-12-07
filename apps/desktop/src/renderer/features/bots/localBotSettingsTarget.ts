@@ -24,16 +24,13 @@ import { botImConnectionApi } from './botImConnectionClient';
 import type { BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
 
 const api = () => window.electronAPI.localDb.bots;
-// `projects` lists folders on this computer: a remote teammate's target never offers it.
 const ALL_PAGES = ['profile', 'personality', 'wallpaper', 'memory', 'projects', 'automations', 'model', 'voice', 'capabilities', 'channels', 'history', 'advanced'] as const;
 
-/** Runtime / MCP facts that change which references a teammate can use. */
 const CATALOG_PATCH_KEYS = [
   'agentKind', 'model', 'providerId', 'effort', 'fastMode', 'runtimeGeneration',
   'runtimeEffective', 'runtimePending', 'workingDir', 'remoteHostId',
 ];
 
-/** The catalog the capability page lists, read from this computer's runtime. */
 async function loadCatalog(
   bot: { id: string; canonicalSessionId?: string },
   modelChain: BotModelRoute[],
@@ -59,8 +56,6 @@ async function loadCatalog(
     workingDir: session.workingDir ?? undefined,
     remoteHostId: session.remoteHostId ?? undefined,
   };
-  // Classic companions hydrate shared skills from the built-in catalog (including Pi
-  // packages). A local plugin engine may additionally discover skills of its own.
   const skillEngines = mcpResult.engineKind ? [mcpResult.engineKind, agentKind] : [agentKind];
   const results = await Promise.allSettled([
     api().listSkills(bot.id),
@@ -76,9 +71,6 @@ async function loadCatalog(
   const catalogs = skillResults.flatMap((result) =>
     result.status === 'fulfilled' && result.value.success ? [result.value.skills ?? []] : []);
   if (catalogs.length) {
-    // Match the runtime: the last entry for a name wins, except that an active
-    // Cindy official Skill keeps the name and disables its namesakes.
-    // Map retains first-seen display order without changing discovery data.
     const discovered = catalogs.flat();
     const skillsByName = new Map<string, (typeof discovered)[number]>();
     for (const item of discovered) {
@@ -108,13 +100,11 @@ async function loadCatalog(
 }
 
 function useDefaultModelChain() {
-  // Followed defaults change with providers / available harnesses, not with the profile.
   useSyncExternalStore(subscribeBotGlobalModel, () => JSON.stringify(getEffectiveBotModelChain()));
   return getEffectiveBotModelChain();
 }
 
 function useHiddenVendors(): MakerVendor[] {
-  // Live provider defaults are display state; load them so the chain editor reflects them.
   useProviders();
   const { availableVendors, loaded } = useAvailableAgents();
   return useMemo<MakerVendor[]>(() => {
@@ -123,13 +113,11 @@ function useHiddenVendors(): MakerVendor[] {
   }, [loaded, availableVendors]);
 }
 
-/** This computer: the settings pages as they always were, behind the target interface. */
 export const localBotSettingsTarget: BotSettingsTarget = {
   kind: 'local',
   online: true,
   pages: new Set<string>(ALL_PAGES),
   projectRepository: (botId, retry) => api().projectRepository(botId, retry),
-  // Store functions are read on use, so a module that never opens these pages never needs them.
   profile: {
     update: (...args) => updateBotProfile(...args),
     chooseAvatar: (...args) => chooseBotAvatar(...args),

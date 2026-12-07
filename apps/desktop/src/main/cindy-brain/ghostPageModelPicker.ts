@@ -7,7 +7,6 @@ import {
 } from '../../shared/pluginModelPicker.js';
 import type { GhostModelPicker } from './ghostModelPicker.js';
 
-/** The attach gate supplies the physical installation and its owner/approval lease. */
 export function installGhostPageModelPicker(deps: {
   guest: WebContents;
   host: WebContents;

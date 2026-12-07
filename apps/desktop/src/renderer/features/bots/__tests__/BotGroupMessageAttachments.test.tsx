@@ -17,7 +17,6 @@ const image = (id: string, name: string): BotGroupAttachment =>
 const file = (id: string, name: string): BotGroupAttachment =>
   ({ id, name, category: 'text', mimeType: 'text/plain', size: 1, url: null, path: `/tmp/${name}` });
 const view = (attachments: BotGroupAttachment[]) => <Tooltip.Provider><BotGroupMessageAttachments attachments={attachments} align="start" /></Tooltip.Provider>;
-/** The attachment names in the order they appear, read from whatever currently stands in for each. */
 const sequence = (names: string[]) => names
   .map((name) => ({ name, node: screen.queryByAltText(name) ?? screen.getByText(name) }))
   .sort((a, b) => (a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
@@ -44,7 +43,6 @@ describe('BotGroupMessageAttachments order', () => {
     const shown = screen.getByAltText('b.png');
     rerender(view([image('a', 'a.png'), image('b', 'b.png')]));
     expect(sequence(['a.png', 'b.png'])).toEqual(['a.png', 'b.png']);
-    // Same key: the picture already on screen is not remounted when its neighbour arrives.
     expect(screen.getByAltText('b.png')).toBe(shown);
     rerender(view([pending('a', 'a.png', 'unavailable'), image('b', 'b.png')]));
     expect(sequence(['a.png', 'b.png'])).toEqual(['a.png', 'b.png']);

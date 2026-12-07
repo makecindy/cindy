@@ -1,14 +1,6 @@
 import type { ModelDisplayPricing } from './modelDisplayPricing.js';
 import type { BaseModel, ModelMetadata } from "./modelMetadataLayers.js";
 import type { LocalModelCatalog } from "./localModelCatalog.js";
-/**
- * Client-owned DTOs for the Model Access HTTP/catalog boundary.
- *
- * These types deliberately live with the client domain model instead of in a
- * cross-repository package. Runtime parsing still uses the legacy shared
- * validator during the migration; keeping the DTOs local lets the validator
- * move independently in the next phase without changing the wire shape.
- */
 
 export const MODEL_ACCESS_CATALOG_LEGACY_SCHEMA_VERSION = 1 as const;
 export const MODEL_ACCESS_CATALOG_V2_SCHEMA_VERSION = 2 as const;
@@ -110,23 +102,19 @@ export interface ModelReferencePrice {
   source: ModelReferencePriceSource;
 }
 
-/** A manufacturer's tariff for a named market, independent of any reseller. */
 export interface ModelReferencePriceGroup {
   id: string;
   prices: ModelReferencePrice[];
 }
 
-/** V6 product-scoped transport. No credentials or executable transforms. */
 export interface ModelInterfaceProfile {
   id: string;
   providerId: string;
   api: string;
   baseUrl: string;
   inputBaseUrls: string[];
-  /** Proven legacy generated APIs repaired to the declared preferred interface. */
   legacyApis?: string[];
   requestPath?: string;
-  /** Absent: every member; present: exact wire IDs only. */
   modelIds?: string[];
   defaultFor?: ModelAgent[];
   defaults?: ModelMetadata;
@@ -145,7 +133,6 @@ export interface ModelInterfaceBinding {
 export interface ModelRegistryRoute {
   interfaces?: ModelInterfaceBinding[];
   preferredInterfaces?: Partial<Record<ModelAgent, string[]>>;
-  /** V5: explicitly selects a tariff on the entry's public model. */
   referencePriceGroup?: string;
   defaults?: ModelMetadata;
   forceOverrides?: ModelMetadata;
@@ -199,15 +186,11 @@ export interface ModelRegistryEntry
   extends
     Pick<ModelMetadata, "mode" | "modalities" | "officialDocs">,
     Omit<ModelRegistryEntryBase, "defaultEffort" | "perAgent"> {
-  /** V4 entry-level image capability default. */
   supportsImageInput?: boolean;
-  /** V4 only: null explicitly clears an inherited default. */
   defaultEffort?: ModelEffort | null;
   perAgent?: Partial<Record<ModelAgent, ModelRegistryAgentOverride>>;
   newSessionDefault?: ModelAccessV2Agent[];
-  /** V3: model's canonical API, independent of any harness. Null explicitly means unverified. */
   nativeApi?: ModelNativeApi | null;
-  /** V6: independent manufacturer declarations, never derived from interfaces. */
   nativeApis?: ModelNativeApi[] | null;
 }
 
@@ -217,12 +200,6 @@ export interface ModelNativeApiRule {
   nativeApi: ModelNativeApi;
 }
 
-/**
- * V6 (capability `registryRecommendedAgents=1`): the engine Cindy recommends for one
- * source and model, from official and community guidance. Exactly one of `modelId`
- * (exact route ID) or `modelIdPrefix` is set; exact rules win over the longest prefix.
- * A recommendation never grants membership or enables an engine the route lacks.
- */
 export interface ModelRecommendedAgentRule {
   providerId: string;
   modelId?: string;
@@ -246,9 +223,7 @@ export interface ModelRegistry extends ModelRegistryBase {
   baseModels?: BaseModel[];
   localModels?: LocalModelCatalog;
   models: ModelRegistryEntry[];
-  /** V3: route-scoped rules for new members of established model families. */
   nativeApiRules?: ModelNativeApiRule[];
-  /** V6, capability-gated: recommended engine per source and model. */
   recommendedAgents?: ModelRecommendedAgentRule[];
 }
 
@@ -317,7 +292,6 @@ interface ModelCatalogAgentOverride extends Omit<
   ModelAgentOverride,
   "defaultEffort"
 > {
-  /** Older Model Access responses use null to mean that no effort is preferred. */
   defaultEffort?: ModelEffort | null;
 }
 
@@ -325,9 +299,7 @@ interface ModelCatalogEntryBase extends ModelPricing {
   displayPricing?: ModelDisplayPricing;
   id: string;
   mode?: string;
-  /** Optional for compatibility with older Model Access responses. */
   currency?: ModelCurrency;
-  /** Missing or empty legacy values default to claude-code in the Desktop catalog. */
   agents?: ModelAgent[];
   name?: string;
   group?: string;
@@ -397,16 +369,10 @@ export interface ListModelsResponseV4 extends ListModelsResponse {
   models: Array<ModelCatalogEntry & { name: string }>;
 }
 
-/**
- * USD→CNY reference rate negotiated by `X-Cindy-Model-Capabilities: exchange_rate`.
- * Display conversion only; it never changes billing or stored amounts.
- */
 export interface ModelAccessExchangeRate {
   base: "USD";
   quote: "CNY";
-  /** Units of `quote` per one `base`, parsed from the server's decimal string. */
   rate: number;
-  /** Provider publication time (RFC3339 UTC). */
   publishedAt: string;
 }
 
@@ -417,6 +383,5 @@ export interface ListModelsResponseV5 extends ListModelsResponse {
   realtimeVoiceDefaults?: RealtimeVoiceDefaults;
 }
 
-/** Result returned by local Model Access boundary parsers. */
 export type ModelAccessParseResult<T> =
   { ok: true; value: T } | { ok: false; error: string };

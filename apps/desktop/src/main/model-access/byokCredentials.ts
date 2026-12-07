@@ -1,4 +1,3 @@
-/** Main-only ephemeral credentials. The owner-scoped synchronizer supplies the readers. */
 let keyReader: (providerId: string, agent: string) => string | null = () => null;
 let endpointReader: (providerId: string) => string | null = () => null;
 let managedProviderReader: (providerId: string) => boolean = () => false;
@@ -19,12 +18,10 @@ export function readByokCredential(providerId: string, agent: string): string | 
   return keyReader(providerId, agent);
 }
 
-/** Includes pending directory entries, so a personal same-id connection cannot be revived. */
 export function isInstalledByokProvider(providerId: string): boolean {
   return managedProviderReader(providerId);
 }
 
-/** Live OpenAI-images origin: no trailing slash, no trailing `/v1`. */
 export function readByokInferenceBase(providerId: string): string | null {
   const endpoint = endpointReader(providerId)?.trim();
   if (!endpoint) return null;

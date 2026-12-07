@@ -204,7 +204,6 @@ export function GoogleGeminiSubscriptionStep({
     setupInFlightRef.current = true;
     let trackingPluginId: string | null = null;
     try {
-      // Case 1: Installed & approved & ACP-capable, just disabled -> re-enable automatically.
       if (activeGhost && isApprovedActive(activeGhost) && isAcpPlugin(activeGhost) && !activeGhost.enabled) {
         setSetupState({ phase: 'enabling' });
         const instanceId = installedGhostStoragePart(activeGhost);
@@ -220,7 +219,6 @@ export function GoogleGeminiSubscriptionStep({
         return;
       }
 
-      // Case 2: Installed in an unapproved or retired state -> direct user to plugin page.
       if (activeGhost && !isApprovedActive(activeGhost)) {
         setSetupState({
           phase: 'needs-plugin-page',
@@ -230,7 +228,6 @@ export function GoogleGeminiSubscriptionStep({
         return;
       }
 
-      // Case 3: Not installed yet, or an older approved version without ACP -> install/update automatically.
       setSetupState({ phase: 'resolving' });
       const market = window.electronAPI?.pluginMarket;
       if (typeof market?.detail !== 'function' || typeof market?.install !== 'function') {
@@ -307,7 +304,7 @@ export function GoogleGeminiSubscriptionStep({
 
       const approval =
         needsUpdate && activeGhost ? ghostInstallApprovalToken(activeGhost.approval) : undefined;
-      const result = await installReviewedMarketRelease(detail, approval);
+      const result = await installReviewedMarketRelease(detail, 'gemini_subscription_setup', approval);
       if (trackingPluginId) succeedPluginInstallProgress(trackingPluginId);
       if (!isCurrent()) return;
 
@@ -330,7 +327,6 @@ export function GoogleGeminiSubscriptionStep({
     }
   }, [activeGhost, isCurrent, knownPlugin, readyGhost]);
 
-  // Automatically start installing / enabling when entering the step or clicking retry.
   useEffect(() => {
     if (readyGhost) {
       setSetupState((prev) => (prev.phase === 'idle' ? prev : { phase: 'idle' }));
@@ -341,7 +337,6 @@ export function GoogleGeminiSubscriptionStep({
     void runSetup();
   }, [readyGhost, setupAttempt, runSetup]);
 
-  // Once the plugin is installed and enabled, ask it to publish its engine & models.
   const refreshedInstanceRef = useRef<string | null>(null);
   useEffect(() => {
     if (!readyInstance || refreshedInstanceRef.current === readyInstance) return;
@@ -349,7 +344,6 @@ export function GoogleGeminiSubscriptionStep({
     requestPluginEnginesRefresh(readyInstance);
   }, [readyInstance]);
 
-  // Observe live plugin engines for this installed Antigravity plugin.
   const allEngines = usePluginEngines(Boolean(readyInstance));
   const engine = useMemo(
     () =>
@@ -373,7 +367,6 @@ export function GoogleGeminiSubscriptionStep({
     engine && engine.availability.state === 'available' && browserMethod,
   );
 
-  // Account pool state when the Antigravity engine is available and exposes native sign-in.
   const [pools, setPools] = useState<ReadonlyMap<string, SubscriptionPoolView | null>>(() => new Map());
   const poolProviderIds = JSON.stringify(engineProviderId
     ? [engineProviderId, ...separateEngines.map((item) => item.providerId).sort()]
@@ -418,7 +411,6 @@ export function GoogleGeminiSubscriptionStep({
     };
   }, [supportsNativeSignIn, poolProviderIds, accountReadAttempt, isCurrent]);
 
-  // Cancel any pending Google sign-in if the user backs out or closes the dialog.
   useEffect(
     () => () => {
       const active = activeLoginRef.current;
@@ -432,12 +424,6 @@ export function GoogleGeminiSubscriptionStep({
     [],
   );
 
-  /**
-   * Sign in with Google:
-   * - `mode: 'add'` adds the account into `targetProviderId` (the base provider on first sign-in,
-   *   or a user-chosen existing provider when merging).
-   * - `mode: 'create'` creates a new standalone provider (`~<8-char>`) directly from the base engine.
-   */
   const startGoogleSignIn = useCallback(
     async (placement: { mode: 'add'; providerId: string } | { mode: 'create' }) => {
       if (!engine || !browserMethod || activeLoginRef.current) return;
@@ -571,7 +557,6 @@ export function GoogleGeminiSubscriptionStep({
         </div>
       </div>
 
-      {/* Phase 1: Install or enable the official Antigravity plugin automatically. */}
       {!readyGhost && (
         <>
           {(setupState.phase === 'idle' ||
@@ -711,7 +696,6 @@ export function GoogleGeminiSubscriptionStep({
         </>
       )}
 
-      {/* Phase 2: Plugin is active; wait for detection, guide CLI setup, or sign in natively. */}
       {readyGhost && (!engine || engine.availability.state === 'unknown') && (
         <div
           role="status"
@@ -903,7 +887,6 @@ export function GoogleGeminiSubscriptionStep({
         </>
       )}
 
-      {/* Phase 2 fallback: CLI not installed yet, or an older plugin version without native account methods. */}
       {readyGhost &&
         engine &&
         (engine.availability.state === 'unavailable' || canFinishLegacySetup) && (

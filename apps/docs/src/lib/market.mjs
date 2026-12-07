@@ -1,7 +1,3 @@
-// Build-time market (edition) settings. Values follow the engineering region
-// identity in docs/product-rules/region-and-editions.md: `global` is the
-// default, `cn` is the separately built China edition.
-
 /** @typedef {'global' | 'cn'} MarketId */
 
 const MARKETS = {
