@@ -139,10 +139,9 @@ export function createHostOfficialFeishuControl(ports: Ports) {
         assertCurrent();
         if (isListening()) {
           cancel(current);
-          // First-bind negotiation can fail before an authoritative snapshot.
           if (!bindings(snapshot()).length && snapshot().enabled) manager.setProviderEnabled(provider, false);
         }
-      } catch { /* The owner boundary owns the shutdown. */ }
+      } catch { }
       throw error;
     } finally {
       busy = false;
@@ -194,8 +193,6 @@ export function createHostOfficialFeishuControl(ports: Ports) {
       } else {
         if (!manager.providerBindRevoke(provider, value)) throwIpcError('PRECONDITION_FAILED', 'Official Feishu binding could not be revoked');
         await binding.waitForAuthoritative(AbortSignal.timeout(officialBindingDeadlineMs), next => {
-          // A reduced snapshot may hide a still-bound application. Resolve
-          // only when the service still covers the app we asked to revoke.
           const sameScope = next.applications
             ? next.applications.some(app => app.appId === row.scopeId)
             : !view.applications && next.binding?.scopeId === row.scopeId;

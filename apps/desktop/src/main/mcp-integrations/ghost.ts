@@ -10,28 +10,12 @@ import type { HostPermissionRequester } from '../cindy-brain/ghostInstallConsent
 
 import type { PluginMarketService } from '../plugin-market/service.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
+import type { PrepareAgentPluginUninstall } from '../cindy-brain/agentPluginUninstall.js';
+import type { PluginUninstallConfirmation } from '../../shared/pluginManagement.js';
+import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { recordHostMcpPresentationReceipt } from './hostMcpPresentationStore.js';
-
-/**
- * ghost.ts — cindy-tools ghost 总机的 host 侧接线(docs/dev-rules/plugin-security-and-authoring.md)。
- * ---------------------------------------------------------------------------
- * 网关模式由 ghost_list / ghost_info / ghost_manual / ghost_call 按需发现和调用。
- * 普通本机任务可在同一网关挂载显式声明的少量具名工具。目录和花名册在会话启动时固定，
- * 插件可用性和调用资格仍由宿主现查。
- *
- *   - listAwakeGhosts / getAwakeGhost:每次调用都重新扫 GhostManager(不缓存),
- *     装/卸/唤醒/沉睡对新老会话"下一次查询即生效";
- *   - callGhostTool:透传给管子派发器(pipeDispatcher),资格审/按需拉起/
- *     配对超时/崩溃收卷全在那边,错误码两侧同构直接原样交回;
- *   - forgeGuide / forgeScaffold / forgePack / forgeInstall:意识锻造(agent 帮用户做意识)——
- *     手册、骨架与打包真身在 cindy-brain/forge.ts；pack 始终只产出文件，只有显式
- *     forgeInstall 才复用本地包事务安装/更新，publish intent 改签一次性发布票据。
- *
- * cindy-tools 是意识系统工具集,包内零 Electron
- * 依赖,全部能力经本文件注入(设计规范规则 2)。
- */
 
 import fs from 'node:fs';
 
@@ -167,6 +151,8 @@ import * as ledger from '../cindy-media/ledger.js';
 import { chatAttachmentOrigin } from '../cindy-media/attachmentGrantGate.js';
 
 import { ghostSetupInteractionSessionId } from './ghostSetupInteractionSurface.js';
+import { isUnattendedTurn } from './unattendedTurn.js';
+import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 
 import { createForgeIconConverter } from './forgeIconConversion.js';
 
@@ -175,32 +161,19 @@ import {
 } from './codexBuiltinToolPolicy.js';
 
 import { connectGithubSignInResult } from '../git-context/githubConnection.js';
+import { canUseGithubHostCredentials } from '../cindy-brain/GhostManager.js';
 
 import { createLogger } from '../logger.js';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
 
 
-/* ────────────────────────────────────────────────────────────────────────
- * workdir 外过户 / Forge 源码确认:
- *   - 对象在会话 workdir 内 → 自动放行;
- *   - 本地活跃会话当前为 Full Access(bypassPermissions) → Host 自动放行;
- *   - Auto → 原生已接管则不复审，否则当前会话审阅器(allow / block / ask);
- *   - 其余(Ask、无会话、远程、查询失败)→ 弹确认卡,用户点允许才继续。
- * 禁止在 Host 已按当前档位放行后再因目录边界悄悄硬断。
- * Full Access 只替代本处确认,不扩大插件 manifest slot、网络、
- * 凭证、Setup、安装/更新等其它授权边界。Forge 受管根仍硬拒。
- * ──────────────────────────────────────────────────────────────────────── */
-
 export interface GhostGrantLiveSessionState {
-  /** Rechecks account-owned input and the current helper surface. */
   contributionAccountAllowed?: (acceptedOperation?: boolean) => Promise<boolean>;
   permissionMode: PermissionMode | null;
   remoteHostId: string | null;
-  /** Includes the captured permission/Plan generations and forbids active or unknown Plan. */
   isCurrent?: () => boolean;
   reviewAction?: (action: ReviewableAction) => Promise<AutoReviewDecision>;
-  /** Supplied by the live harness; absent means Cindy owns review. */
   autoReviewOwner?: 'native' | 'cindy';
 }
 
@@ -216,23 +189,12 @@ export interface CindyGhostsHostDeps {
     withAccountAccess<T>(sessionId: string | undefined, work: () => Promise<T>): Promise<T>;
   };
   createMediaDownloadContext?: (sessionId: string, sessionInstanceId: string) => MediaDownloadContext | undefined;
-  /** 当前 Desktop 版本；Forge scaffold 用它生成具体插件包的默认最低版本。 */
   getAppVersion?: () => string;
-  /** Runtime owner for a startup tool call; the task must have finished starting. */
   isStartupToolSessionCurrent?: (sessionId: string, instanceId: string, workdir: string) => boolean;
-  /**
-   * 现读活跃 Maker Session 的运行时状态。不得回退 DB:权限热切换先作用于
-   * runtime、后持久化,DB 在合法窗口内会滞后;缺失/异常必须 fail closed。
-   */
   getLiveSessionGrantState?: (
     sessionId: string,
     sessionInstanceId: string,
   ) => GhostGrantLiveSessionState | null;
-  /**
-   * 向当前任务投一张宿主权限确认卡(桌面对话、手机远控与 IM 渠道卡通用)，等用户
-   * 允许或拒绝。由 Host 主动发起，不经 Agent 自身审批回调，Full Access 也会弹。
-   * 会话不存在或实例不匹配返回 null。
-   */
   requestHostPermission?: HostPermissionRequester;
 
 }
@@ -253,11 +215,11 @@ export interface GhostGatewayPorts {
   publishImage: typeof import('../cindy-media/publishImage.js').publishImage;
   getSessionFsSnapshot: typeof import('../localDb/ipc/sessions.js').getSessionFsSnapshot;
   getGhostCardService: typeof import('../cindy-brain/index.js').getGhostCardService;
-  /** GitHub device login of a managed cloud instance; absent or null keeps Cindy's GitHub sign-in. */
   connectGhostGithubAccount?: typeof import('../cindy-brain/index.js').connectGhostGithubAccount;
   getGhostManager: typeof import('../cindy-brain/index.js').getGhostManager;
   observeLoadedPluginVersion?: typeof import('../cindy-brain/index.js').observeLoadedPluginVersion;
   executeAgentPluginOperation?: typeof import('../cindy-brain/index.js').executeAgentPluginOperation;
+  prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   createRemotePluginAgent?: typeof import('./remotePluginAgent.js').createRemotePluginAgent;
   listInstalledGhostsAsync: typeof import('../cindy-brain/index.js').listInstalledGhostsAsync;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
@@ -281,9 +243,9 @@ export interface GhostGatewayPorts {
   t: typeof import('../i18n.desktop.js').t;
   openGithubSignIn: typeof import('../git-context/githubSetupIpc.js').openGithubSignIn;
   readGithubConnection: typeof import('../git-context/githubSetupIpc.js').readGithubConnection;
+  startGithubDeviceFlow: typeof import('../git-context/githubSetupIpc.js').startGithubDeviceFlow;
 }
 
-/** Internal binding for settings calls from an already verified local task. */
 interface LocalSettingsToolCall {
   target: InstalledGhost;
   context: LiziMcpSessionContext;
@@ -291,24 +253,14 @@ interface LocalSettingsToolCall {
   timeoutMs?: number;
 }
 
-/** Shared plugin discovery, authorization and tool execution. The launchers supply
- * their real platform services; all consent, identity and grant rules stay here. */
-type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection";
+type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection" | "startGithubDeviceFlow";
 export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Partial<Pick<GhostGatewayPorts, PlatformService>> & {
   getGhostGrantConfirmBridge?: typeof desktopGrantBridge;
   getGhostSetupCoordinator?: typeof desktopSetupCoordinator;
-  /** Host waits may follow tool cancellation; desktop setup cards retain their own lifetime. */
   setupFollowsToolCancellation?: boolean;
-  /** Optional read-only Goal activity probe injected by launchers that run GoalController. */
   isSessionGoalActive?: (sessionId: string) => Promise<boolean>;
 };
 
-/**
- * Publish targets reported to the Agent (#1541). Only the launcher knows the auth state: a
- * personal identity is public-only, so the Agent must not ask. A Host without the port (the
- * headless Node Host) reports null ("unknown"), and so does a launcher that is signed out or has
- * an unusable organization identity — never public-only (MagicLizi review on #12495).
- */
 export function publishTargetsFromPort(
   port: (() => Array<'organization' | 'public'> | null) | undefined,
 ): Array<'organization' | 'public'> | null {
@@ -349,7 +301,6 @@ const CINDY_FORGE_GRANT_ID = 'cindy-forge';
 const CINDY_SESSION_FS_GRANT_ID = 'cindy-session-fs';
 
 
-/** realpath 对尚未创建的 scaffold 目标会失败,改走已存在的最深祖先。 */
 function classifyForgeSourceRelativeToWorkdir(
   source: string,
   workdir: string,
@@ -459,8 +410,6 @@ async function authorizeForgeOutsideWorkdir(params: {
 }): Promise<ForgeOutsideAccess> {
   const location = classifyForgeSourceRelativeToWorkdir(params.dir, params.sessionWorkdir);
   if (location !== 'outside') {
-    // The DB plan flag is the next-message checkbox, not execution authority.
-    // In-workdir Forge writes need the same live Plan guard as outside grants.
     try {
       const { sessionId, sessionInstanceId } = params.sessionContext ?? {};
       const live = sessionId && sessionInstanceId
@@ -469,7 +418,7 @@ async function authorizeForgeOutsideWorkdir(params: {
         && !live.remoteHostId && live.isCurrent?.() === true) {
         return { ok: true, allowOutsideWorkdir: false, isCurrent: live.isCurrent };
       }
-    } catch { /* Unavailable runtime authority cannot authorize writes. */ }
+    } catch { }
     return { ok: false, errorCode: 'PERMISSION_DENIED', message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
   }
   const live = requireLiveSessionInstance(
@@ -488,7 +437,6 @@ async function authorizeForgeOutsideWorkdir(params: {
     isDirectory = stat.isDirectory() || stat.isSymbolicLink();
     size = stat.size;
   } catch {
-    /* pack/scaffold still report DIR_NOT_FOUND */
   }
   const granted = await requestGrantConfirm({
     ghostId: CINDY_FORGE_GRANT_ID,
@@ -560,15 +508,12 @@ async function authorizeDesktopSessionPath(
     isDirectory = stat.isDirectory();
     size = stat.size;
   } catch {
-    /* write targets may not exist yet */
   }
   const granted = await requestGrantConfirm({
     ghostId: CINDY_SESSION_FS_GRANT_ID,
     sessionId: live.sessionId,
     sessionInstanceId: live.sessionInstanceId,
     lane: 'outside_workdir',
-    // This Host callback receives only a canonical path, without the original
-    // harness arguments. Native ownership cannot prove it reviewed this target.
     requiresResolvedPathReview: true,
     items: [{
       name: path.basename(request.path) || request.path,
@@ -591,7 +536,6 @@ async function authorizeDesktopSessionPath(
 }
 
 
-/** pack 与显式 install 共用同一套可选 AI 图标叠加，避免二次打包丢失图标。 */
 async function packForgeSource(
   dir: string,
   sessionWorkdir: string,
@@ -642,8 +586,6 @@ async function packForgeSource(
     ...(packFlags.isCurrent ? { isCurrent: packFlags.isCurrent } : {}),
   };
   let packed = await packGhostDir(dir, iconPng ? { ...packOptions, iconPng } : packOptions);
-  // icon overlay 的任何失败都不是打包门槛：用原源码再打一次。若原源码
-  // 本身也不合法，则返回原本就会出现的结构化错误。
   if (!packed.ok && iconPng) {
     const fallbackPacked = await packGhostDir(dir, packOptions);
     if (fallbackPacked.ok) {
@@ -667,17 +609,12 @@ type GhostGrantTarget = {
 };
 
 
-/** 确认卡内嵌图片预览的文件体积上限(只是预览阈值,不是过户限制——超阈值
- *  照样可过户,卡片上退化为文件名 + 路径 + 大小)。 */
 const GRANT_PREVIEW_MAX_BYTES = 4 * 1024 * 1024;
 
 
-/** 一张确认卡最多内嵌几张图片预览(批量预授权张数多,预览只给前几张)。 */
 const GRANT_PREVIEW_MAX_ITEMS = 8;
 
 
-/** workdir 外附件单批总字节上限:过户流程会把整批字节读进内存并跨确认卡
- *  持有(最长 10 分钟),不设闸的话 32 张大视频能把 main 进程打到 OOM。 */
 const GRANT_BATCH_MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
 
 
@@ -686,7 +623,6 @@ function grantBatchTooLargeMessage(): string {
 }
 
 
-/** 已读入的文件字节 → dataURL 缩略预览(确认卡展示真实字节;非图/超阈值缺省)。 */
 function buildGrantPreviewDataUrl(buffer: Uint8Array, mimeType: string): string | undefined {
   if (!mimeType.startsWith('image/') || buffer.byteLength > GRANT_PREVIEW_MAX_BYTES)
     return undefined;
@@ -694,16 +630,6 @@ function buildGrantPreviewDataUrl(buffer: Uint8Array, mimeType: string): string 
 }
 
 
-/**
- * 目录/落盘过户的**会话内授权记忆**:同一会话里,同一意识对同一真身路径
- * 的同一通道允许过一次后不再重复弹卡(目录内容会变,不做跨会话永久记忆——
- * 与 attachments 的「按内容指纹永久」区分开)。内存态,体量 = 本进程生命周期
- * 内允许过的条目数,极小,无需清理钩子。
- *
- * lane 取值:'dir' / 'save_dir'(票据通道按路径本身记),以及
- * 'attachments-dir'(确认卡「允许该目录」勾选——按文件的精确父目录记,
- * 不递归子目录;后续该目录下的媒体文件对该意识本会话免弹)。
- */
 const dirGrantMemory = new Set<string>();
 
 
@@ -719,12 +645,6 @@ function dirGrantMemoryKey(
 }
 
 
-/**
- * session-context 槽注入体铸造(能力「盖章工作单」):只有主机能证明会话
- * 不是远程工作区(sessions.remoteHostId 为空)时 workdir_is_local 才为 true;
- * workdir_is_read_only 复用 fs 槽的 permission / plan 裁决,避免插件靠 prompt
- * 猜测。证明不了会话时两项都 fail closed。
- */
 async function buildGhostSessionContext(
   sessionId: string | null,
   alsWorkdir: string | null,
@@ -748,13 +668,6 @@ async function buildGhostSessionContext(
   );
 }
 
-
-/* ────────────────────────────────────────────────────────────────────────
- * Forge C-4 门:Forge 做的是**本机文件写**,裸 MCP workingDir 只是标签,不能
- * 直接交给 fs。权威 session 行决定它是否本机、是否当前可写(远程/只读/plan 一律
- * fail closed)。owner lease 在 scaffold/pack 的首个 await 前捕获并持到打包结束；
- * 装入确认在租约外求得，落位再取租约，账号 teardown 不会被确认卡拖住。
- * ──────────────────────────────────────────────────────────────────────── */
 
 type ForgeSessionFsGate =
   | { ok: true; workingDir: string }
@@ -808,7 +721,6 @@ async function getForgeSessionFsGate(
 }
 
 
-/** 意识显示名(确认卡标题用;查不到回落 id)。 */
 function ghostDisplayName(ghostId: string): string {
   if (ghostId === CINDY_FORGE_GRANT_ID) return 'Forge';
   if (ghostId === CINDY_SESSION_FS_GRANT_ID) return 'Cindy';
@@ -817,7 +729,6 @@ function ghostDisplayName(ghostId: string): string {
 }
 
 
-/** 目标路径是否位于会话 workdir 内(realpath 归一化,口径同 dirDeposit)。 */
 function isInsideSessionWorkdir(targetAbs: string, workdirAbs: string | null): boolean {
   if (!workdirAbs) return false;
   try {
@@ -828,11 +739,6 @@ function isInsideSessionWorkdir(targetAbs: string, workdirAbs: string | null): b
 }
 
 
-/**
- * 确认卡超时 = 没人点，不是用户拒绝。运行 Cindy 的电脑和已升级的同账号远程桌面控制端
- * 可直接确认；手机端目前只显示只读提示，IM 只收到文字提醒。模型重试只会再等一轮，必须
- * 停手转告。超时后旧卡已撤下，只能等用户准备好确认后由 Agent 重新发起新卡。
- */
 const GRANT_CONFIRM_TIMEOUT_FACTS =
   'Cindy 弹出了确认卡，时限内没有人确认，本次调用已取消，那张卡也已撤下。这不是用户拒绝。'
   + '用户可在运行 Cindy 的电脑或已升级的同账号远程桌面控制端确认（手机和 IM 里暂无法确认）。'
@@ -842,10 +748,6 @@ const GRANT_CONFIRM_TIMEOUT_MESSAGE =
 const LOCAL_PATH_REVEAL_TIMEOUT_MESSAGE =
   `本机路径确认超时：${GRANT_CONFIRM_TIMEOUT_FACTS}，或改用不需要本机路径的办法（例如直接用受管地址把媒体展示给用户，并说明你没能自己检查）。`;
 
-/**
- * 弹过户确认卡并等待用户决定。message 是可直达模型的人话(拒绝/超时要能让
- * 模型停手转告用户,而不是自纠重试)。
- */
 async function requestGrantConfirm(params: {
   ghostId: string;
   target?: GhostGrantTarget;
@@ -853,7 +755,6 @@ async function requestGrantConfirm(params: {
   sessionInstanceId: string | null;
   lane: GhostGrantLane;
   items: GhostGrantFileItem[];
-  /** Native approval of an alias does not authorize a newly resolved target. */
   requiresResolvedPathReview?: boolean;
   toolName?: string;
   operation?: 'read' | 'write';
@@ -875,8 +776,6 @@ async function requestGrantConfirm(params: {
         ? () => targetIsCurrent() && sessionIsCurrent?.() !== false
         : sessionIsCurrent;
       if (expired()) return denied;
-      // 远程会话的 workingDir 是另一台机器上的路径。即使档位为 Full Access,
-      // 也不能据此静默读取本机同名/任意路径;保留原确认边界。
       if (live?.permissionMode === 'bypassPermissions' && !live.remoteHostId) {
         log.info('ghost grant: Full Access auto-approved outside-workdir handoff', {
           ghostId: params.ghostId,
@@ -887,9 +786,6 @@ async function requestGrantConfirm(params: {
         return { ok: true, approvalSource: 'full-access', isCurrent };
       }
       if (live?.permissionMode === 'auto' && live.reviewAction) {
-        // The harness already owns this MCP invocation. Keep live authority and
-        // path/slot checks, but do not ask a second model to reinterpret its intent.
-        // A remote task cannot extend approval to controller-local files.
         if (!params.requiresResolvedPathReview && live.autoReviewOwner === 'native' && !live.remoteHostId && live.isCurrent?.() === true && isCurrent?.() === true) {
           log.debug('ghost grant: native reviewer owns handoff', { lane: params.lane });
           return { ok: true, approvalSource: 'auto-review', isCurrent };
@@ -909,8 +805,6 @@ async function requestGrantConfirm(params: {
         if (decision.verdict === 'block') return { ok: false, message: decision.reason ?? 'Automatic review denied this file handoff.' };
       }
     } catch (error) {
-      // 自动扩权查询必须 fail closed:运行时状态读不到就继续走原确认路径,
-      // 绝不回退可能滞后的 DB permission_mode。
       log.warn('ghost grant: live permission lookup failed; falling back to confirmation', {
         ghostId: params.ghostId,
         lane: params.lane,
@@ -958,9 +852,6 @@ async function requestGrantConfirm(params: {
 }
 
 
-/**
- * 媒体仓路径揭示沿用当前会话权限；远端权限不能授权控制端的本机路径。
- */
 async function requestMediaPathRevealConfirm(params: {
   sessionId: string | null;
   sessionInstanceId: string | null;
@@ -1002,8 +893,6 @@ async function requestMediaPathRevealConfirm(params: {
         };
       }
     } catch {
-      // Same failure boundary as file handoffs: a live-state/reviewer exception
-      // must reach the existing confirmation path, never disclose the path.
     }
   }
   if (expired()) return denied;
@@ -1042,7 +931,6 @@ async function requestMediaPathRevealConfirm(params: {
   });
   if (expired()) return denied;
   if (decision.confirmed) return { ok: true, isCurrent };
-  // Nobody answered: keep it apart from DENIED so the Agent does not read it as a refusal.
   if (decision.reason === 'timeout') {
     return { ok: false, errorCode: 'LOCAL_PATH_REVEAL_TIMEOUT', message: LOCAL_PATH_REVEAL_TIMEOUT_MESSAGE };
   }
@@ -1057,12 +945,6 @@ async function requestMediaPathRevealConfirm(params: {
 }
 
 
-/**
- * attachments 的「任意本地路径」预处理:原有三层解析不命中、但输入是真实
- * 存在的本地媒体文件路径时,按两层策略放行(workdir 内直通记 tool、外部
- * 确认后记 user),产出 url → ResolvedGrantSource 的旁路表;workdir 外的
- * 多个文件合并进**一次**确认卡,不连环弹。
- */
 async function prepareLocalPathAttachments(params: {
   urls: string[];
   ghostId: string;
@@ -1071,14 +953,12 @@ async function prepareLocalPathAttachments(params: {
   sessionId: string | null;
   sessionInstanceId: string | null;
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
-  /** 项数上限(普通调用 MAX_GRANT_ATTACHMENTS;grant_only 批量预授权放宽)。 */
   maxCount: number;
 }): Promise<
   { ok: true; resolved: Map<string, ResolvedGrantSource>; isCurrent?: () => boolean } | { ok: false; message: string }
 > {
   const resolved = new Map<string, ResolvedGrantSource>();
   let isCurrent = params.target.isCurrent;
-  // 超项数上限时不弹确认,直接交给 grant 流程报标准错(别让用户白点一次)。
   if (params.urls.length > params.maxCount) return { ok: true, resolved };
   const outside: Array<{
     url: string;
@@ -1088,7 +968,6 @@ async function prepareLocalPathAttachments(params: {
     name: string;
   }> = [];
   for (const url of params.urls) {
-    // 原有三层(会话图缓存/总仓 blob/缩图缓存)能解析的地址不归本分支管。
     let handledByChain = true;
     try {
       resolveGhostAttachmentUrl(url);
@@ -1099,10 +978,8 @@ async function prepareLocalPathAttachments(params: {
     const c = classifyLocalAttachmentPath(url, params.workdirAbs, {
       mimeForExt: blobStore.mimeForExt,
     });
-    if (c.kind === 'not-local') continue; // 非本地文件 → 交回 grant 流程的教学错误
+    if (c.kind === 'not-local') continue;
     if (c.kind === 'unsupported-type') {
-      // attachments 的字节归宿是媒体总仓(规则 25:非媒体不入仓),类型死角由
-      // dir 通道补齐——同样吃两层策略,能力面上无类型限制。
       return {
         ok: false,
         message: `该文件类型不能走 attachments 过户(${c.name}):attachments 仅收媒体文件(图片/视频/音频);其它类型请改用 ghost_call 顶层 dir 参数按单文件过户`,
@@ -1115,8 +992,6 @@ async function prepareLocalPathAttachments(params: {
     }
   }
   if (outside.length > 0) {
-    // 总量闸(读盘之前,用 classify 层的 stat size):整批字节会驻留内存
-    // 直到落仓完成,超限直接拒并教模型分批。
     const totalBytes = outside.reduce((sum, o) => sum + o.size, 0);
     if (totalBytes > GRANT_BATCH_MAX_TOTAL_BYTES) {
       return {
@@ -1124,11 +999,6 @@ async function prepareLocalPathAttachments(params: {
         message: grantBatchTooLargeMessage(),
       };
     }
-    // 人工授权记忆(按张、永久):先算内容指纹查账本,该意识名下已有 user
-    // provenance 的 ghost-grant 授权行才直接放行。Full Access 自动交接写入
-    // 独立 ghost-tool-grant + tool provenance,热切回 ask/auto 后必须恢复确认。
-    // 指纹算法与
-    // blobStore.writeBlob 同(sha256 hex),读到的字节顺便喂预览。
     const needConfirm: Array<{
       url: string;
       absPath: string;
@@ -1145,7 +1015,6 @@ async function prepareLocalPathAttachments(params: {
         return { ok: false, message: `附件读取失败:${o.name}(文件不可读或已被移动)` };
       }
       const hash = createHash('sha256').update(buffer).digest('hex');
-      // 两级记忆:内容指纹永久授权(账本)→ 目录级会话授权(确认卡勾选)。
       const granted =
         (await ledger.hasRef({
           hash,
@@ -1164,7 +1033,6 @@ async function prepareLocalPathAttachments(params: {
             ),
           ));
       if (granted) {
-        // 短路命中也带 T1 字节:授权判定用的字节 = 实际过户的字节(防换文件)。
         resolved.set(o.url, {
           absPath: o.absPath,
           mimeType: o.mimeType,
@@ -1176,9 +1044,6 @@ async function prepareLocalPathAttachments(params: {
       }
     }
     if (needConfirm.length > 0) {
-      // 批量预授权可到 32 张,内嵌预览只给前几张**图片**(每张 dataURL 最大
-      // ~5.3MB,全带会撑爆一次 IPC broadcast;视频/音频本就无预览,不占名额;
-      // 其余条目显示图标 + 名称 + 路径)。
       let previewCount = 0;
       const items: GhostGrantFileItem[] = needConfirm.map((o) => {
         const canPreview =
@@ -1209,9 +1074,6 @@ async function prepareLocalPathAttachments(params: {
       isCurrent = confirm.isCurrent ?? params.target.isCurrent;
       if (isCurrent?.() === false) return { ok: false, message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
       for (const o of needConfirm) {
-        // 人工确认记 user;Full Access 自动交接记 tool,不能伪装成用户点击。
-        // 两者都带 T1 字节落仓——确认/授权判定时读到的字节就是实际过户
-        // 的字节,中途换文件无效。
         resolved.set(o.url, {
           absPath: o.absPath,
           mimeType: o.mimeType,
@@ -1219,8 +1081,6 @@ async function prepareLocalPathAttachments(params: {
           buffer: o.buffer,
         });
       }
-      // 「允许该目录」勾选:把每张图的精确父目录记入会话级记忆,后续同目录
-      // 媒体文件对该意识本会话免弹(跨调用批量任务只需点一次)。
       if (confirm.approvalSource === 'user' && confirm.allowDirs && params.sessionId) {
         for (const o of needConfirm) {
           dirGrantMemory.add(
@@ -1247,7 +1107,6 @@ async function prepareLocalPathAttachments(params: {
 }
 
 
-/** 只有参数表显式声明保留参数的工具才接收交接副本。 */
 function toolDeclaresHandoff(ghost: InstalledGhost, tool: string): boolean {
   return ghostToolDeclaresHandoff(ghost.manifest.tools?.find((candidate) => candidate.name === tool));
 }
@@ -1261,11 +1120,6 @@ function withoutHandoffArg(args: Record<string, unknown>): Record<string, unknow
 }
 
 
-/**
- * Read the file the classifier resolved, not whatever the path points to now:
- * no final link, and after opening the path must still be that same file at
- * the same real path (a swapped parent directory changes the real path).
- */
 async function readClassifiedFile(realPath: string): Promise<Uint8Array | 'too-large' | null> {
   let handle: fs.promises.FileHandle;
   try {
@@ -1278,7 +1132,6 @@ async function readClassifiedFile(realPath: string): Promise<Uint8Array | 'too-l
     const current = await fs.promises.lstat(realPath, { bigint: true });
     if (!opened.isFile() || opened.dev !== current.dev || opened.ino !== current.ino ||
         (await fs.promises.realpath(realPath)) !== realPath) return null;
-    // Bounded by the opened size: a file that grows after classification is not read past the cap.
     if (opened.size > BigInt(GHOST_HANDOFF_MAX_BYTES_PER_FILE)) return 'too-large';
     const bytes = Buffer.alloc(Number(opened.size));
     let offset = 0;
@@ -1301,7 +1154,6 @@ function handoffQuotaMessage(): string {
 }
 
 
-/** 非媒体本地文件(媒体链路解析不了、媒体白名单外)走交接副本。 */
 function isHandoffCandidate(url: string, workdirAbs: string | null): boolean {
   try {
     resolveGhostAttachmentUrl(url);
@@ -1312,11 +1164,6 @@ function isHandoffCandidate(url: string, workdirAbs: string | null): boolean {
 }
 
 
-/**
- * 交接副本的过户前置:限额与配额在弹卡前判定;字节在授权判定前读入,
- * 落盘的就是批准时的字节。workdir 外沿用附件的两层策略(lane=handoff),
- * 不做目录级会话记忆。
- */
 async function prepareHandoffAttachments(params: {
   urls: string[];
   ghostId: string;
@@ -1362,7 +1209,6 @@ async function prepareHandoffAttachments(params: {
     if (bytes === 'too-large' || bytes.byteLength > GHOST_HANDOFF_MAX_BYTES_PER_FILE) {
       return { ok: false, message: `文件过大(${c.name}):单个文件上限 ${GHOST_HANDOFF_MAX_BYTES_PER_FILE / 1024 / 1024} MB` };
     }
-    // Files can grow between stat and read: the batch cap applies to the bytes actually read.
     read += bytes.byteLength;
     if (read > GHOST_HANDOFF_MAX_BATCH_BYTES) {
       return { ok: false, message: `附件总量过大:单次合计上限 ${GHOST_HANDOFF_MAX_BATCH_BYTES / 1024 / 1024} MB` };
@@ -1389,12 +1235,6 @@ async function prepareHandoffAttachments(params: {
 }
 
 
-/**
- * dir / save_dir 的 workdir 外授权:目标真实存在且在 workdir 外时，人工确认
- * 或本地活跃 Full Access 可令历史字段 userGranted=true，交给票据库旁路钳制；
- * 目标不存在/类型不对时不弹卡(直接交给 deposit 报标准错，别让用户为一个
- * 必失败的请求点允许)。
- */
 async function confirmDepositOutsideWorkdir(params: {
   ghostId: string;
   target: GhostGrantTarget;
@@ -1417,11 +1257,10 @@ async function confirmDepositOutsideWorkdir(params: {
     real = fs.realpathSync.native(params.dirAbs);
     stat = fs.statSync(real);
   } catch {
-    return { ok: true, userGranted: false }; // 不存在 → deposit 报「目录不存在」
+    return { ok: true, userGranted: false };
   }
   if (isInsideSessionWorkdir(real, params.workdirAbs)) return { ok: true, userGranted: false };
 
-  // 会话内授权记忆:同一意识对同一真身路径同一通道,本会话允许过一次即放行。
   if (
     params.sessionId &&
     dirGrantMemory.has(dirGrantMemoryKey(params.sessionId, params.ghostId, params.target.approvalToken, params.lane, real))
@@ -1432,8 +1271,6 @@ async function confirmDepositOutsideWorkdir(params: {
   let item: GhostGrantFileItem;
   if (stat.isDirectory()) {
     if (params.lane === 'dir') {
-      // 上行读票据:预收集给用户看清体量(文件数/总字节);超限在这里直接拒,
-      // 不浪费一次用户点击(deposit 会再收集一次,量级小可接受)。
       const collected = collectDirFiles(real);
       if (!collected.ok) return { ok: false, message: collected.message };
       item = {
@@ -1449,7 +1286,7 @@ async function confirmDepositOutsideWorkdir(params: {
   } else if (stat.isFile() && params.lane === 'dir') {
     item = { name: path.basename(real), absPath: real, size: stat.size };
   } else {
-    return { ok: true, userGranted: false }; // 类型不对 → deposit 报标准错
+    return { ok: true, userGranted: false };
   }
 
   const confirm = await requestGrantConfirm({
@@ -1464,8 +1301,6 @@ async function confirmDepositOutsideWorkdir(params: {
   });
   if (!confirm.ok) return confirm;
   if (confirm.isCurrent?.() === false) return { ok: false, message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
-  // Full Access 是每次在实时档位上自动裁决,不伪造「用户确认过」的目录
-  // 记忆。这样热切回 ask/auto 后,同一路径的新过户会立刻恢复询问。
   if (confirm.approvalSource === 'user' && params.sessionId) {
     dirGrantMemory.add(dirGrantMemoryKey(params.sessionId, params.ghostId, params.target.approvalToken, params.lane, real));
   }
@@ -1489,11 +1324,6 @@ type ManagedToolGrantCandidate = {
 };
 
 
-/**
- * 总仓 blob 的工具交接必须先整批完成权限裁决，再交给 attachmentGrant
- * 的两阶段解析/落仓。这样 grant_only 仍只弹一张确认卡，同时把确认前
- * 读到的同一批字节限制在统一的内存上限内。
- */
 async function prepareManagedToolGrantSources(params: {
   urls: string[];
   ghostId: string;
@@ -1506,8 +1336,6 @@ async function prepareManagedToolGrantSources(params: {
 }): Promise<
   { ok: true; resolved: Map<string, ResolvedGrantSource>; isCurrent?: () => boolean } | { ok: false; message: string }
 > {
-  // Preserve attachmentGrant's standard count error and, importantly, do not
-  // read or confirm an over-limit batch before that error is produced.
   if (params.urls.length > params.maxCount) return { ok: true, resolved: new Map() };
 
   const candidates = new Map<string, ManagedToolGrantCandidate>();
@@ -1640,12 +1468,6 @@ async function prepareManagedToolGrantSources(params: {
 }
 
 
-/**
- * attachments 过户全链路(普通调用与 grant_only 批量预授权共用同一条链):
- * 本地路径两层策略预处理(workdir 内直通 / 外部确认卡)→ 逐张解析(会话图
- * 缓存 / 总仓 blob + 出生闸 + 授权记忆 / 缩图缓存 / 本地旁路)→ 落仓记账,
- * 返回指纹数组。任何一张失败整批拒。
- */
 async function grantAttachmentUrls(params: {
   ghostId: string;
   target: GhostGrantTarget;
@@ -1680,16 +1502,10 @@ async function grantAttachmentUrls(params: {
     getLiveSessionGrantState: params.getLiveSessionGrantState,
   });
   if (!managedToolGrant.ok) return managedToolGrant;
-  // 保留两次预处理捕获的授权，不能用后取的快照替换先前代次。
   const isCurrent = () => params.target.isCurrent() && localGrant.isCurrent?.() !== false && managedToolGrant.isCurrent?.() !== false;
   const result = await grantAttachmentsToGhost(
     {
       isCurrent,
-      // 宽容解析:模型可能只有本地路径、缩图副本路径、或把 xdt-image
-      // 地址的会话段拼丢(多个会话实测都踩过)——统一归一化。
-      // 总仓 blob 形态(聊天附件或当前 Agent 工具结果的受管地址)额外过
-      // 账本出生闸:必须进过聊天流(session-attachment)才可过户,
-      // 纯画廊产物/孤儿文件拒;过户行按真实出生记账(user/tool)。
       resolveImageUrl: async (url) => {
         const local = localGrant.resolved.get(url);
         if (local) return local;
@@ -1699,11 +1515,6 @@ async function grantAttachmentUrls(params: {
         if (!r.blobHash) return r;
         const origin = await chatAttachmentOrigin(r.blobHash);
         if (!origin) {
-          // 交接记忆:该内容此前已过户给本意识时,模型拿总仓地址再引用
-          // 直接放行——workdir 外确认流落仓后,模型手里的地址就是总仓
-          // 形态,不放行会逼它绕回原路径。人工确认与 Host 工具代办必须
-          // 保留各自 provenance:后者仍是 ghost-tool-grant,绝不升级成人工
-          // 永久授权；这里只复用它本来就已经赋予插件的取件能力。
           const userGranted = await ledger.hasRef({
             hash: r.blobHash,
             refKind: 'ghost-grant',
@@ -1718,12 +1529,8 @@ async function grantAttachmentUrls(params: {
             ghostId,
           });
           if (toolGranted) {
-            // The batch preflight above must have covered every tool grant.
-            // If the ledger changes during the async resolve phase, fail
-            // closed instead of silently opening a one-item confirmation path.
             throw new GrantPolicyError('附件授权状态已变化，请重试');
           }
-          // 策略拒绝标记:message 原样透给模型(落格式教学文案会误导自纠)。
           throw new GrantPolicyError('该媒体不是聊天里出现过的附件或工具结果,不可过户');
         }
         return { absPath: r.absPath, mimeType: r.mimeType, originKind: origin };
@@ -1731,8 +1538,6 @@ async function grantAttachmentUrls(params: {
       readFile: (absPath) => fs.promises.readFile(absPath),
       writeBlob: (p) => blobStore.writeBlob(p),
       recordBlob: (p) => ledger.recordBlob(p),
-      // 顺序调用幂等化:同 (指纹,意识,引用类型,来源) 已有交接行就不再插入。
-      // 并发 check-then-insert 仍可能产生重复账行,但不会改变归属或扩权语义。
       addRef: async (p) => {
         const exists = await ledger.hasRef({
           hash: p.hash,
@@ -1757,7 +1562,6 @@ function ghostHasTools(ghost: InstalledGhost): boolean {
 }
 
 
-/** Manual discovery is independent of plugin tools, including Host-backed capabilities. */
 function ghostHasManual(ghost: InstalledGhost): boolean {
   return (ghost.manifest.manual?.items.length ?? 0) > 0;
 }
@@ -1765,7 +1569,6 @@ function ghostHasManual(ghost: InstalledGhost): boolean {
 
 
 
-/** The Agent-facing discovery surface: chips that expose tools or a manual. */
 function isGhostDiscoverable(ghost: InstalledGhost): boolean {
   return ghost.manifest.kind === 'chip' && (ghostHasTools(ghost) || ghostHasManual(ghost));
 }
@@ -1788,7 +1591,6 @@ function visibleChipGhosts(
 }
 
 
-/** A cold registry cannot prove absence; list() restores it before exact matching. */
 function findInstalledGhostForToolCall(instanceId: string): InstalledGhost | undefined {
   const manager = getGhostManager();
   return manager.findInstalledInstance(instanceId)
@@ -1805,19 +1607,12 @@ const ghostVisibilityDeps = {
 };
 
 
-/**
- * 「我的浏览器」由哪个插件提供(宿主正在经它的扩展承接页面控制)。该插件声明的
- * pageControlReplaces 工具与手册此时对 Agent 隐藏:操作用户浏览器只留 Browser Use
- * 一套。未接线或桥接未运行时返回 null,插件工具照常可用。
- */
-/** 返回承接页面控制的插件实例标识(installedGhostStoragePart)。 */
 let pageControlGhostProvider: () => string | null = () => null;
 
 function setPageControlGhostProvider(provider: () => string | null): void {
   pageControlGhostProvider = provider;
 }
 
-/** 宿主倒置注入的活跃 /goal 只读查询：避免 ghost.desktop.ts 反向 import goal-host 形成环依赖。 */
 let sessionGoalActiveProvider: ((sessionId: string) => Promise<boolean> | boolean) | null =
   ports.isSessionGoalActive ?? null;
 
@@ -1833,12 +1628,6 @@ function pageControlHidden(ghost: InstalledGhost): { tools: Set<string>; manual:
   return { tools: new Set(replaces.tools), manual: new Set(replaces.manual ?? []) };
 }
 
-/**
- * Answer-component buttons may call only what the task's Agent could reach with
- * ghost_call here: an approved instance visible in this workdir and a model-visible
- * tool. No new capability, manifest field or approval; the click still goes through
- * the task's permission check before dispatch.
- */
 function resolveAgentPluginTool(input: {
   ghostId: string;
   namespace?: string | null;
@@ -1876,8 +1665,6 @@ type StartupGhostCatalog = {
   tools: NonNullable<CindyGhostsMcpDeps['startupTools']>[number][];
 };
 
-// The Agent owns the key for its entire runtime, including MCP reconnects.
-// Weak ownership keeps abandoned launches from retaining plugin definitions.
 const startupCatalogs = new WeakMap<object, StartupGhostCatalog>();
 
 const PAGE_CONTROL_TOOL_MESSAGE =
@@ -1889,7 +1676,6 @@ function ghostRecall(ghost: InstalledGhost): string | undefined {
 }
 
 
-/** 供各 harness 会话装配 system/developer 段；每次调用按 workdir 取一次数据。 */
 function getGhostRosterPrompt({ workingDir }: { workingDir?: string }): string {
   if (!workingDir) return '';
   const items = visibleChipGhosts(workingDir).map((ghost) => {
@@ -1918,8 +1704,6 @@ function toCindyGhostInfo(ghost: InstalledGhost): CindyGhostInfo {
   try {
     setup = getGhostSetupAssessment(installedGhostStoragePart(ghost));
   } catch (error) {
-    // Discovery is best-effort per plugin. Keep this plugin discoverable
-    // without claiming it is ready; ghost_call retains the strict setup gate.
     log.warn('ghost setup assessment omitted from discovery', {
       ghostId: installedGhostStoragePart(ghost),
       errorType: error instanceof Error ? error.name : typeof error,
@@ -1953,19 +1737,6 @@ function toCindyGhostInfo(ghost: InstalledGhost): CindyGhostInfo {
 }
 
 
-/**
- * 构造总机 deps。具名目录使用任务快照，运行时资格仍按调用现查。
- *
- * sessionCtx:Claude in-process SDK 路径的会话语境(toClaudeSdkConfig(ctx)
- * 时按 session 闭包进来;每次 startSession 都重建 provider,语境不串号)。
- * Codex / Pi HTTP bridge 建线时可以收到仅供生成目录的任务语境，tool-call 期仍经
- * AsyncLocalStorage(getLiziMcpSessionContext)恢复。运行时取语境按
- * resolveLiziMcpSessionContext 的口径:有具体闭包语境(Claude)就用它,只有空占位
- * (Codex / Pi bridge)才读 ALS。反过来 "ALS 优先" 会被串号:任务 A 的工具调用里
- * 唤醒任务 B 时,B 新建的 Claude 进程继承 A 的 ALS,B 的插件卡片就记到了 A 名下。
- * 页面调用例外：Main 消费一次性票据后显式传 pageCall 和卡片任务语境；
- * 不建立页面 ALS，避免冷恢复时创建的 Agent/MCP 长期对象继承页面权限。
- */
 function getCindyGhostsMcpDeps(
   sessionCtx?: LiziMcpSessionContext,
   hostDeps: CindyGhostsHostDeps = {},
@@ -2068,8 +1839,6 @@ function getCindyGhostsMcpDeps(
         }
       };
       assertCurrent();
-      // 确认卡可能等几分钟，不能占用 owner mutation lease；切号只要等十秒。
-      // 捕获当前 owner 只为边界期 fail closed。落位由市场装入出口自行取租约。
       captureGhostMutationOwnerForMcp();
       return {
         assertCurrent, release: () => undefined, ownerGeneration: getActiveAppSession().generation,
@@ -2125,7 +1894,6 @@ function getCindyGhostsMcpDeps(
         const remote = targetCurrent
           ? ports.createRemotePluginAgent?.({
               device: targetId, assertCurrent: assertAuthority, signal, invoke: pluginDevices.invoke,
-              // Abandoning our own pending confirmation still requires the original account and target.
               assertCleanupCurrent: () => { assertAccountCurrent(); targetCurrent(); },
             })
           : null;
@@ -2182,6 +1950,34 @@ function getCindyGhostsMcpDeps(
         : undefined);
     });
   };
+  const uninstallPlugin: NonNullable<CindyGhostsMcpDeps['uninstallPlugin']> = ({ device, ...target }, signal) =>
+    runDeviceOperation(device, true, signal, async (remote, assertCurrent, label, targetId, context) => {
+      const requestPermission = hostDeps.requestHostPermission;
+      if (!requestPermission) return { ok: false, errorCode: 'CONFIRMATION_UNAVAILABLE' };
+      const confirm = async (installation: PluginUninstallConfirmation, confirmationSignal?: AbortSignal) => {
+        assertCurrent();
+        const deviceLabel = label === targetId ? targetId : `${label.replace(/[\r\n]+/g, ' ')} (${targetId})`;
+        const timeout = AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS);
+        const decision = await requestPermission(context.sessionId!, context.sessionInstanceId!, {
+          kind: 'permission', requestId: randomUUID(), toolName: 'ghost_plugin_uninstall',
+          input: { ...installation, device: targetId },
+          title: t('settings.ghosts.remote.uninstallOn')
+            .replace('{{device}}', () => deviceLabel)
+            .replace('{{name}}', () => `${installation.instance_id} (${installation.installed_version})`),
+          description: t('settings.ghosts.uninstallConfirm.description'),
+          metadata: { hostOwnedConfirmation: 'ghost-plugin-uninstall' },
+        }, confirmationSignal ? AbortSignal.any([confirmationSignal, timeout]) : timeout);
+        assertCurrent();
+        return !timeout.aborted && decision?.kind === 'permission' && decision.behavior === 'allow';
+      };
+      if (remote) return remote.uninstall(target, (remoteSignal, installation) =>
+        installation ? confirm(installation, remoteSignal) : Promise.resolve(false));
+      const prepared = ports.prepareAgentPluginUninstall!(target, assertCurrent);
+      if (!prepared.ok) return prepared;
+      if (!await confirm(prepared.target, signal)) return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+      await prepared.commit(assertCurrent);
+      return { ok: true, status: 'uninstalled', ...prepared.target };
+    });
   const BUILTIN_MCP_SERVER_HINTS = new Map<string, string>([
     ['cindy', 'Built-in MCP server `cindy` is the plugin gateway itself (ghost_list / ghost_info / ghost_call), not an installed plugin. For Cindy host controls (worktree, session title, send_to_session), call built-in MCP server `cindy_helper` directly instead of ghost_info / ghost_market_search.'],
     ['cindy-helper', 'Built-in MCP server `cindy_helper` is a Cindy host toolset, not an installed plugin. Call `cindy_helper` `list_tools` / `call_tool` directly instead of ghost_info / ghost_call / ghost_market_search.'],
@@ -2204,8 +2000,6 @@ function getCindyGhostsMcpDeps(
     failure: Extract<ReturnType<typeof classifyGhostVisibility>, { ok: false }>,
     installed: InstalledGhost[], ghostId: string, namespace?: string | null,
   ) {
-    // GHOST_NOT_FOUND can also hide a signed-out or tool-less installation.
-    // Plugin pages and stale grants must never discover marketplace identities.
     if (pageCall || failure.errorCode !== 'GHOST_NOT_FOUND' ||
         installed.some(ghost => ghost.manifest.id === ghostId)) return failure;
     const builtinHint = BUILTIN_MCP_SERVER_HINTS.get(ghostId.trim().toLowerCase().replace(/_/g, '-'));
@@ -2247,14 +2041,17 @@ function getCindyGhostsMcpDeps(
           return remote.update(request, installConsentPrompt(undefined, resolveSessionContext(), target, signal));
         }),
     } : {}),
-    ...(pluginDevices && ports.executeAgentPluginOperation ? {
+    ...(pluginDevices && ports.prepareAgentPluginUninstall && !pageCall ? { uninstallPlugin } : {}),
+    ...(pluginDevices && (ports.executeAgentPluginOperation || ports.prepareAgentPluginUninstall) ? {
       pluginOperationReceipt: (device: string, operationId: string, signal?: AbortSignal) =>
         runDeviceOperation(device, false, signal, async remote => remote
           ? remote.inspectOperation(operationId)
           : { ok: false, errorCode: 'REMOTE_DEVICE_REQUIRED' }),
+    } : {}),
+    ...(pluginDevices && ports.executeAgentPluginOperation ? {
       pluginSettings: (target, operation, signal) => pluginOperation(target, { kind: 'settings', operation } as AgentPluginOperation, signal),
       pluginAutomationHost: (target, operation, signal) => pluginOperation(target, { kind: 'automation-host', operation }, signal),
-    } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost' | 'pluginOperationReceipt'> : {}),
+    } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost'> : {}),
     onGhostToolResult(receipt) {
       if (sessionCtx?.agentKind !== 'claude-code') return;
       const ctx = resolveSessionContext();
@@ -2329,7 +2126,6 @@ function getCindyGhostsMcpDeps(
         else if (input.action === 'submission') result = await requireService('community').myPluginSubmission(input.pluginId, input.submissionId);
         else if (input.action === 'detail') result = await requireService('community').myPluginDetail(input.pluginId, input.cursor);
         await authority.assert();
-        // ghost_my_plugins also tells the Agent which publish targets this identity has (#1541).
         return input.action === 'list' || input.action === 'detail'
           ? { ok: true, result, publishTargets: forgePublishTargets() }
           : { ok: true, result };
@@ -2347,37 +2143,31 @@ function getCindyGhostsMcpDeps(
     },
     connectAccount: async (target, signal) => {
       const context = resolveSessionContext();
-      // Persistent owner-chat cards outlive this turn and render on Desktop.
-      // Only the verified teammate owner session may bypass the headless waiter
-      // guard; ordinary/guest sessions still need an interactive turn surface.
+      const ownerKey = activeOwnerScopeKey();
+      const laneIds = { sessionId: context?.sessionId, sessionInstanceId: context?.sessionInstanceId };
+      const originLane = readChannelToolScope(laneIds);
+      const originSurface = ghostSetupInteractionSessionId(context);
       const botAuthorizationSession = !!context?.sessionId && await isBotAuthorizationSession(context.sessionId);
-      const sessionId = botAuthorizationSession ? context!.sessionId : ghostSetupInteractionSessionId(context);
-      if (!sessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
+      const desktopSessionId = botAuthorizationSession ? context!.sessionId : ghostSetupInteractionSessionId(context);
+      const allowHeadlessGithubDeviceFlow =
+        !desktopSessionId
+        && target.kind === 'plugin'
+        && Boolean(context?.sessionId && !isUnattendedTurn(context.sessionId) && ports.readGithubConnection && ports.startGithubDeviceFlow);
+      if (!desktopSessionId && !allowHeadlessGithubDeviceFlow) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
       if (signal?.aborted) return { ok: false, errorCode: 'SETUP_CANCELLED' };
-      // The persistent teammate service retains its own session/policy checks.
-      // Ordinary tasks use the same setup gate as ghost_call, without dispatching
-      // a business tool or granting files merely to obtain a connection card.
-      if (target.kind === 'host' || botAuthorizationSession) {
+      if (target.kind === 'host') {
+        if (!desktopSessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
         if (signal?.aborted) return { ok: false, errorCode: 'SETUP_CANCELLED' };
         const service = getBotAuthorizationService();
         if (!service) return { ok: false, errorCode: 'HOST_NOT_READY' };
-        if (target.kind === 'host') return service.request(sessionId, target);
-        const visible = classifyGhostVisibility(
-          target.id, context?.workingDir ?? null, ghostVisibilityDeps, target.namespace,
-        );
-        if (!visible.ok) return visibilityFailure(visible, getGhostManager().list(), target.id, target.namespace);
-        return service.request(sessionId, {
-          kind: 'plugin',
-          id: visible.ghost.manifest.id,
-          ...(visible.ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(visible.ghost)),
-          ...(target.reauthorize ? { reauthorize: true } : {}),
-        });
+        return service.request(desktopSessionId, target);
       }
       const workingDir = context?.workingDir ?? null;
       const visible = classifyGhostVisibility(target.id, workingDir, ghostVisibilityDeps,
         target.kind === 'plugin' ? target.namespace : undefined);
       if (!visible.ok) return visibilityFailure(visible, getGhostManager().list(), target.id, target.namespace);
-      if (target.id === 'cindy-github' && connectGhostGithubAccount) {
+      const sessionId = desktopSessionId;
+      if (sessionId && !botAuthorizationSession && target.id === 'cindy-github' && connectGhostGithubAccount) {
         const result = await connectGhostGithubAccount({ sessionId, signal,
           ...(target.reauthorize ? { reauthorize: true } : {}),
           assertCurrent: () => {
@@ -2392,16 +2182,69 @@ function getCindyGhostsMcpDeps(
       const assessment = getGhostSetupAssessment(instanceId);
       const ghCliSecret = visible.ghost.manifest.network?.secrets?.find((secret) => secret.source === 'gh-cli');
       if (assessment.state === 'ready' && assessment.groups.length === 0 && ghCliSecret) {
-        // gh-cli plugins sign in through this computer's GitHub login, which Cindy owns; the fallback
-        // token checked is the one this plugin's own requests would use.
-        return connectGithubSignInResult(target.id, target.reauthorize === true, {
-          readConnection: () => requireService('readGithubConnection')({ instanceId, key: ghCliSecret.key }),
-          openSignIn: requireService('openGithubSignIn'),
+        if (!canUseGithubHostCredentials(visible.ghost)) return { ok: false, errorCode: 'SETUP_REQUIRED' };
+        const approvalToken = ghostInstallApprovalToken(visible.ghost.approval);
+        const preferDeviceFlow = botAuthorizationSession || !desktopSessionId || !ports.openGithubSignIn;
+        if (preferDeviceFlow && (!context?.sessionId || isUnattendedTurn(context.sessionId) || !ports.startGithubDeviceFlow)) {
+          return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
+        }
+        const deviceFlowDenial = (): string | null => {
+          if (readChannelToolScope(laneIds) !== originLane || ghostSetupInteractionSessionId(context) !== originSurface) {
+            return 'OWNER_INPUT_REQUIRED';
+          }
+          if (!originLane) return originSurface ? null : 'OWNER_INPUT_REQUIRED';
+          if (!originLane.requesterIsOwner) return 'OWNER_INPUT_REQUIRED';
+          return originLane.chatKind === 'direct' ? null : 'PRIVATE_CHAT_REQUIRED';
+        };
+        let deviceFlowDenied: string | null = null;
+        let deviceFlowStarted = false;
+        const isCurrent = async () => {
+          if (botAuthorizationSession && !(await isBotAuthorizationSession(sessionId!))) return false;
+          if (deviceFlowStarted && deviceFlowDenial()) return false;
+          if (signal?.aborted || ownerKey !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return false;
+          const current = classifyGhostVisibility(target.id, workingDir, ghostVisibilityDeps, target.namespace);
+          return current.ok && installedGhostStoragePart(current.ghost) === instanceId
+            && canUseGithubHostCredentials(current.ghost)
+            && ghostInstallApprovalToken(current.ghost.approval) === approvalToken;
+        };
+        if (!(await isCurrent())) return { ok: false, errorCode: 'SETUP_CANCELLED' };
+        const scope = new AbortController();
+        const deviceSignal = signal ? AbortSignal.any([signal, scope.signal]) : scope.signal;
+        try {
+          const result = await connectGithubSignInResult(target.id, target.reauthorize === true, {
+            readConnection: () => requireService('readGithubConnection')({ instanceId, key: ghCliSecret.key }),
+            openSignIn: async (options) => (await isCurrent()) && ports.openGithubSignIn?.(options) === true,
+            ...(ports.startGithubDeviceFlow && (preferDeviceFlow || originLane) ? { startDeviceFlow: async (options) => {
+              if (!(await isCurrent())) return { status: 'cancelled' };
+              deviceFlowDenied = deviceFlowDenial();
+              if (deviceFlowDenied) return { status: 'cancelled' };
+              deviceFlowStarted = true;
+              return ports.startGithubDeviceFlow!(options, deviceSignal);
+            } } : {}),
+            preferDeviceFlow,
+            ...(target.organization ? { organization: target.organization } : {}),
+          });
+          if (deviceFlowDenied) return { ok: false, errorCode: deviceFlowDenied };
+          if (await isCurrent()) return result;
+          scope.abort();
+          return { ok: false, errorCode: 'SETUP_CANCELLED' };
+        } catch (error) {
+          scope.abort();
+          throw error;
+        }
+      }
+      if (botAuthorizationSession && sessionId) {
+        const service = getBotAuthorizationService();
+        if (!service) return { ok: false, errorCode: 'HOST_NOT_READY' };
+        return service.request(sessionId, {
+          kind: 'plugin',
+          id: visible.ghost.manifest.id,
+          ...(visible.ghost.namespaceState === 'pending' ? {} : deliveryNamespaceFields(visible.ghost)),
+          ...(target.reauthorize ? { reauthorize: true } : {}),
         });
       }
+      if (!sessionId) return { ok: false, errorCode: 'NO_SESSION_CONTEXT' };
       if (assessment.state === 'ready' && assessment.groups.length === 0) {
-        // gh-cli and other Host-derived sources deliberately have no synchronous
-        // setup requirement. An empty assessment is not proof of platform login.
         return {
           ok: false,
           errorCode: 'PLUGIN_CONNECTION_METHOD_REQUIRED',
@@ -2510,9 +2353,6 @@ function getCindyGhostsMcpDeps(
         };
       }
       if (request.action !== 'resolve_local_path' && result.ok !== false && sessionId) {
-        // Core 结果返回给当前 Agent 前先同步挂到本会话。后续消息落库钩子仍会
-        // 幂等补账，但不能依赖那个异步时序：Agent 可能紧接着通过
-        // ghost_call.attachments 把结果交给插件。
         const committed = await commitMessageMediaRefs({
           sessionId,
           role: 'tool',
@@ -2527,23 +2367,6 @@ function getCindyGhostsMcpDeps(
       }
       return result;
     },
-    // 花名册快照(server 装配时取一次):唤醒的芯片意识 + 召回线索,进
-    // ghost_list 工具描述做语义召回。system 段由 getGhostRosterPrompt 在每个
-    // session 装配时按 workdir 单独取数,更准确;实时真相以 ghost_list 调用返回为准。
-    // 线索优先 whenToUse(给模型
-    // 的场景枚举,可独立调优),缺省回落 description(给人的自我介绍);
-    // 两者皆无的意识只列名字与指令(作者该去补——手册已教)。
-    //
-    // 目录级禁用(ghostWorkdirPrefs):被用户在本会话 workdir 停用的意识
-    // 不进花名册,ghost_list 也不返回;ghost_info / ghost_call 会明说当前
-    // 目录停用。装配时刻 ALS 未必生效,workdir 取 ALS 优先、建线闭包
-    // 兜底;若没有解析到 workingDir(包括 Codex/Pi bridge 建线期空值),花名册
-    // 宁缺勿全,不注入工具描述;Codex 正常 startSession 的 developerInstructions
-    // 会在拿到真实 workdir 后单独装配 system 段。
-    //
-    // 伙伴冻结 Toolset 只清空本花名册快照（不把全量插件写进工具描述）；
-    // ghost_list / ghost_info / ghost_call 仍按实时可见性发现已装插件，
-    // 内置工具冻结名单不套到插件 ID；授权卡同样由 Host 按实时插件可见性守门。
     getRosterItems() {
       const context = resolveSessionContext();
       const workdir = context?.workingDir;
@@ -2566,8 +2389,6 @@ function getCindyGhostsMcpDeps(
     },
     ...(startupCatalog?.tools.length ? { startupTools: startupCatalog.tools } : {}),
     async listAwakeGhosts(): Promise<CindyGhostInfo[]> {
-      // 现查同样按会话 workdir 滤掉目录级禁用的意识(ALS 恢复的真实语境
-      // 优先)——模型主动 ghost_list 也看不到被禁用的条目,清单层面干净。
       const context = resolveSessionContext();
       const workdir = context?.workingDir ?? null;
       return visibleChipGhosts(workdir, await listInstalledGhostsAsync())
@@ -2578,8 +2399,6 @@ function getCindyGhostsMcpDeps(
       const installed = await listInstalledGhostsAsync();
       const visibility = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => installed }, namespace);
       if (!visibility.ok) return visibilityFailure(visibility, installed, ghostId, namespace);
-      // classifyGhostVisibility already picked the version among discoverable
-      // copies; here only check the winner (or an exact instance) is listed.
       const visible = visibleChipGhosts(workdir, installed, false).some(
         (ghost) => ghost === visibility.ghost || ghost.dir === visibility.ghost.dir,
       );
@@ -2633,7 +2452,6 @@ function getCindyGhostsMcpDeps(
       signal,
     }, settingsCall?: LocalSettingsToolCall): ReturnType<CindyGhostsMcpDeps['callGhostTool']> {
       if (pageCall) await pageCall.assertCurrent();
-      // Answer-component calls reach only what the Agent could call (audience model); pages keep app.
       const audience = pageCall ? (pageCall.audience ?? 'app') : 'model' as const;
       const sessionContext = settingsCall?.context ?? resolveSessionContext();
       const sessionIdForConfirm = sessionContext?.sessionId ?? null;
@@ -2645,8 +2463,6 @@ function getCindyGhostsMcpDeps(
       if (startupToolName && (!startupTarget || startupTarget.tool !== tool || !isStartupToolContextCurrent())) {
         return startupDenied;
       }
-      // Page authority already binds a physical instance; do not rediscover
-      // every installed plugin for each page interaction.
       const pageGhost = pageCall ? findInstalledGhostForToolCall(pageCall.instance) : undefined;
       const startupGhost = startupTarget ? findInstalledGhostForToolCall(startupTarget.instance) : undefined;
       if (startupToolName && (!startupGhost || !startupGhost.manifest.tools?.some(candidate =>
@@ -2665,8 +2481,6 @@ function getCindyGhostsMcpDeps(
           target.approval.state !== 'approved' || target.approval.revision !== pageCall.revision ||
           pageCall.sessionId !== (sessionContext?.sessionId ?? null))) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Page call authorization changed' };
       const instanceId = installedGhostStoragePart(target);
-      // Capture result privacy from this approved revision before any async work.
-      // Missing historical HTML disables pages, not the original view-only data boundary.
       const resultUi = getPluginToolUi(target.manifest) ?? (target.approval?.state === 'approved'
         ? getPluginToolUi(getGhostManager().readApprovedInstallReceipt(instanceId, target.approval.revision)?.manifest ?? target.manifest)
         : undefined);
@@ -2681,21 +2495,13 @@ function getCindyGhostsMcpDeps(
           return visibility.ok && ghostInstallApprovalToken(visibility.ghost.approval) === approvalToken;
         },
       };
-      // 媒体过户:显式 attachments 逐张落媒体总仓 + 记可读引用
-      // (人工确认 = ghost-grant；Host 工具代办 = ghost-tool-grant),指纹注入
-      // args.attachments 交给意识。任何一张失败整批拒(ATTACHMENT_INVALID),
-      // 不做半成品授权。全链路见 grantAttachmentUrls。
       let mergedArgs = args;
       let pageAttachmentHashes: string[] = [];
-      // 文件交接的原授权要贯穿后续目录审批、上下文查询和最终派发。
       const handoffChecks: Array<() => boolean> = [grantTarget.isCurrent];
       const handoffExpired = () => handoffChecks.some((isCurrent) => !isCurrent());
       const handoffDenied = { ok: false as const, errorCode: 'PERMISSION_DENIED' as const,
         message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
       if (settingsCall && !settingsCall.isCurrent()) return handoffDenied;
-      // Runtime setup gate: the shared visibility check above runs before any
-      // durable attachment grant, directory ticket, sandbox, card call, or dispatch.
-      // grant_only never dispatches and intentionally ignores its tool field.
       if (!grantOnly && pageControlHidden(target)?.tools.has(tool)) {
         return { ok: false, errorCode: 'TOOL_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
       }
@@ -2742,8 +2548,6 @@ function getCindyGhostsMcpDeps(
       if (!setup.ok) return setup;
       if (startupTarget && !grantTarget.isCurrent()) return startupDenied;
 
-      // OAuth/settings may take minutes. Re-resolve mutable target facts after
-      // the waiter completes and before beginning the existing side effects.
       const refreshedVisibility = classifyInstalledGhostVisibility(
         target,
         sessionWorkdir,
@@ -2779,11 +2583,7 @@ function getCindyGhostsMcpDeps(
           setup: finalAssessment,
         };
       }
-      // 批量预授权(grant_only):只过户不派发。它与普通调用共用上面的
-      // Host-authoritative setup gate，确保任何授权副作用之前插件已经 ready。
       if (grantOnly) {
-        // Full pre-grant gate: confirm target, workdir, and setup readiness
-        // BEFORE grantAttachmentUrls creates durable ledger entries.
         const grantVisibility = classifyInstalledGhostVisibility(
           target,
           sessionWorkdir,
@@ -2820,8 +2620,6 @@ function getCindyGhostsMcpDeps(
         if (!grant.ok) {
           return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: grant.message };
         }
-        // Post-grant revalidation: the grant process includes an async user
-        // confirmation step; re-check everything before returning success.
         const postGrantVisibility = classifyInstalledGhostVisibility(
           target,
           sessionWorkdir,
@@ -2862,8 +2660,6 @@ function getCindyGhostsMcpDeps(
       }
       const callId = randomUUID();
       let attachmentUrls = [...new Set(attachments ?? [])];
-      // 对话文件交接:目标工具参数表声明保留参数才启用;未声明时一个字节都不变
-      // (非媒体照旧报「请改用 dir」)。保留参数的值只能由宿主注入。
       const handoffDeclared = toolDeclaresHandoff(target, tool);
       let handoffPrepared: Extract<Awaited<ReturnType<typeof prepareHandoffAttachments>>, { ok: true }> | null = null;
       const handoffUrls = handoffDeclared ? attachmentUrls.filter((url) => isHandoffCandidate(url, sessionWorkdir)) : [];
@@ -2905,17 +2701,12 @@ function getCindyGhostsMcpDeps(
         mergedArgs = { ...args, attachments: grant.hashes };
         pageAttachmentHashes = grant.hashes;
       }
-      // The reserved value is host-minted; the copies themselves are stored just before dispatch.
       let handoffFiles: GhostHandoffFile[] = [];
       let publishArgs = args;
       if (handoffDeclared) {
         mergedArgs = withoutHandoffArg(mergedArgs);
         publishArgs = withoutHandoffArg(args);
       }
-      // 目录过户(xd-service 意识化二期):dir 收集文件发一次性票据,元数据
-      // 注入 args.dir_deposit——意识拿到的只有票据与相对路径清单;上传时
-      // networkSlot 凭票读盘代组 multipart。钳制两层策略:workdir 内直通,
-      // workdir 外(含无 workdir 语境)经确认卡放行。
       if (dir !== undefined) {
         if (handoffExpired()) return handoffDenied;
         const dirConfirm = await confirmDepositOutsideWorkdir({
@@ -2946,9 +2737,6 @@ function getCindyGhostsMcpDeps(
         }
         mergedArgs = { ...mergedArgs, dir_deposit: deposited.receipt };
       }
-      // 下行落盘过户(附件下载不降级):save_dir 发限时票据注入
-      // args.save_deposit——意识 fetch as:'file' 报票据,主机把响应字节直接
-      // 写进该目录,绝对路径与字节不进沙箱。钳制两层策略同 dir。
       if (saveDir !== undefined) {
         if (handoffExpired()) return handoffDenied;
         const saveConfirm = await confirmDepositOutsideWorkdir({
@@ -2978,17 +2766,11 @@ function getCindyGhostsMcpDeps(
         }
         mergedArgs = { ...mergedArgs, save_deposit: saveDeposited.receipt };
       }
-      // ── session-context 槽:注入宿主铸造的会话上下文(盖章工作单)────
-      // agent / 上游自报的同名字段一律剥除——这个字段的全部价值在于
-      // "主机铸造、不可伪造";未声明槽的插件连剥除后的空位都不给。
       if ('session_context' in mergedArgs) {
         const { session_context: _dropped, ...rest } = mergedArgs;
         void _dropped;
         mergedArgs = rest;
       }
-      // Pre-dispatch revalidation: attachment grants and dir tickets may have
-      // taken time; confirm the target is still available before committing the
-      // callId and dispatching to the sandbox.
       const preDispatchVisibility = classifyInstalledGhostVisibility(
         target,
         sessionWorkdir,
@@ -3020,9 +2802,6 @@ function getCindyGhostsMcpDeps(
           message: t('newChat.pluginSetup.assessmentReadFailed'),
         };
       }
-      // Session-context capability: use the revalidated manifest to decide injection.
-      // Re-read manifest after the async buildGhostSessionContext to guard against
-      // a same-ID plugin replacement removing the declaration during the await.
       if (preDispatch.manifest.sessionContext === true) {
         const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir);
         const postCtxManifest = findInstalledGhostForToolCall(instanceId)?.manifest;
@@ -3030,7 +2809,6 @@ function getCindyGhostsMcpDeps(
           mergedArgs = { ...mergedArgs, session_context: ctx };
         }
       }
-      // Full revalidation after session-context await (DB query may take time)
       const postCtxVisibility = classifyInstalledGhostVisibility(
         target,
         sessionWorkdir,
@@ -3064,10 +2842,7 @@ function getCindyGhostsMcpDeps(
         };
       }
       if (handoffExpired()) return handoffDenied;
-      // 交接副本最后落盘:前面任何一道闸失败都不留副本、不占配额。
-      // Cleanup uses the owner root the copies were written under, not the current account.
       const handoffRoot = handoffPrepared ? getGhostHandoffStore().currentRoot() : '';
-      // Held from storing until dispatch settles: a source change waits for this call.
       const releaseHandoff = handoffPrepared ? getGhostHandoffStore().hold(instanceId) : () => {};
       if (!releaseHandoff) {
         return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: '插件正在更换来源,文件未交出,请稍后重试' };
@@ -3086,7 +2861,6 @@ function getCindyGhostsMcpDeps(
             message: error instanceof GhostHandoffQuotaError ? handoffQuotaMessage() : '附件保存失败,请稍后重试',
           };
         }
-        // The final rename can race an approval change: re-check and drop the new copies.
         if (handoffExpired()) {
           for (const file of handoffFiles) await getGhostHandoffStore().delete(instanceId, file.ref, handoffRoot).catch(() => false);
           releaseHandoff();
@@ -3094,11 +2868,6 @@ function getCindyGhostsMcpDeps(
         }
         mergedArgs = { ...mergedArgs, [GHOST_HANDOFF_FILES_ARG]: handoffFiles };
       }
-      // ── 卡槽③:callId 在这里预铸并登记给卡片服务 ────────────────────
-      // 时序契约:register(供片窗开)→ dispatch(意识拿到同一 callId,执行
-      // 中可 card-update)→ finalize(问"这单供过卡吗",开晚到宽限窗)→
-      // 真供过卡才把 xdt_card_id 注入 result(mcpServer 提升到顶层,renderer
-      // 据此配对取卡;没供过 = 结果零变化,模型永远看不到内部 UUID)。
       const cardService = getGhostCardService();
       const callSessionContext = settingsCall?.context ?? resolveSessionContext();
       cardService.registerCall(callId, {
@@ -3107,23 +2876,15 @@ function getCindyGhostsMcpDeps(
         tool,
         toolUseId: agentToolUseId ?? null,
         ...(startupTarget ? { startupToolName } : {}),
-        // ALS 优先(codex 每单恢复)、闭包兜底(claude 建线期按 session 绑定)
-        // ——此前 claude 路径这里恒为 null,卡片只能靠 toolUseId 启发式锚定。
         sessionId: callSessionContext?.sessionId ?? null,
         sessionInstanceId: callSessionContext?.sessionInstanceId,
-        // 未声明 network 的 Agent 调用只能借本机 Agent 授权走 Desktop 出网；
-        // SSH remote 会话保留 host id，由 networkSlot 明确拒绝本地出口。
         remoteHostId: callSessionContext?.remoteHostId ?? null,
       });
-      // GhostToolCallResult 与 CindyGhostCallResult 同构(错误码枚举一致),
-      // 原样透传;类型层若有漂移 tsc 会拦。
       const revokeCall = () => { cardService.finalizeCall(callId); };
       if (pageCall || settingsCall) {
         if (signal?.aborted) { revokeCall(); signal.throwIfAborted(); }
         signal?.addEventListener('abort', revokeCall, { once: true });
       }
-      // A failed call publishes no card, so its copies could never be used: drop them
-      // instead of letting retries against a broken plugin fill the quota.
       const discardHandoff = async () => {
         for (const file of handoffFiles) await getGhostHandoffStore().delete(instanceId, file.ref, handoffRoot).catch(() => false);
       };
@@ -3140,10 +2901,8 @@ function getCindyGhostsMcpDeps(
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
         });
-        // Still held: a source change must not move the copies before they are dropped.
         if (!result.ok) await discardHandoff();
         if (settingsCall) {
-          // The settings API consumes the value/revision, not a plugin App card.
           return result.ok && hasViewOnlyResult ? { ...result, result: pluginModelResult(result.result) } : result;
         }
       } catch (error) {
@@ -3158,13 +2917,7 @@ function getCindyGhostsMcpDeps(
         releaseHandoff();
       }
       signal?.removeEventListener('abort', revokeCall);
-      // 收口取账(ghostMediaLedger):本次调用期间主机实际入库的媒体地址。
-      // 失败也 drain(清账防泄漏),但只在成功结果上附带——cindy-tools 层
-      // 在意识未声明媒体字段时以 xdt_media_produced 注入,兜底 IM/hook 送达。
       const producedMedia = drainGhostCallMedia(instanceId, callId);
-      // Images the plugin shows the model stay out of the card and media-ledger
-      // path (never stored, never sent to IM): fit them into the inline budget
-      // and let ghost_call return them as image content (ghostModelImages.ts).
       if (pageCall) {
         cardService.finalizeCall(callId);
         await pageCall.assertCurrent();
@@ -3174,9 +2927,6 @@ function getCindyGhostsMcpDeps(
         await publishPluginAppResult(target, callSessionContext.sessionId, tool, publishArgs, result.result, pageAttachmentHashes, handoffFiles)
           .catch(() => log.warn('Plugin App card could not be stored'));
       }
-      // View-only metadata is independent of card creation (visibility-only tools,
-      // SSH and taskless model calls may not produce a local card). Legacy tools
-      // without a UI declaration retain their ordinary JSON result unchanged.
       if (result.ok && hasViewOnlyResult) {
         result.result = pluginModelResult(result.result);
       }
@@ -3189,7 +2939,6 @@ function getCindyGhostsMcpDeps(
         ...(fitted?.images.length ? { images: fitted.images } : {}),
         ...(fitted?.omitted ? { imagesOmitted: fitted.omitted } : {}),
       };
-      // 附最后一道 gate(postCtx)的快照:它是派发前最新的 ready 判定。
       const advisory = postCtxAssessment.reauthSuggest ? { setup: postCtxAssessment } : {};
       const base = producedMedia.length > 0
         ? { ...finalized, ...advisory, producedMedia, ...modelImages }
@@ -3203,8 +2952,6 @@ function getCindyGhostsMcpDeps(
       return FORGE_PAGE_MANUAL;
     },
     async forgeScaffold(request): Promise<CindyForgeScaffoldResult> {
-      // C-4:owner lease 在首个 await 前捕获并持到副作用结束;workingDir 取权威
-      // session snapshot(远程/只读/plan fail closed),不用裸 MCP workingDir。
       return withForgeOwnerLease(async () => {
         const gate = await getForgeSessionFsGate(resolveSessionContext());
         if (!gate.ok) return gate;
@@ -3431,8 +3178,6 @@ function getCindyGhostsMcpDeps(
           return { ok: false, errorCode: 'SIMULATION_PERMISSION_DENIED', message: '请在当前账号拥有的本机任务中运行 Forge 模拟。' };
         }
         const ownerKey = activeOwnerScopeKey();
-        // Same live account/input boundary used by plugin management, with no
-        // lookup of messages, task settings or other data for the fixture.
         const assertCaller = pluginDevices.captureCaller(context);
         return simulateForgePlugin(request, {
           isCurrent: () => {
@@ -3475,7 +3220,6 @@ function getCindyGhostsMcpDeps(
       const ticket = consumed.ticket;
       if (!requireService('currentPublisherIdentity')()) {
         releaseForgePackStaging(ticket.stagingPath);
-        // Only an explicit personal identity is sent to the public market; an unknown one is not.
         return forgePublishTargets()?.join() === 'public'
           ? {
               ok: false,

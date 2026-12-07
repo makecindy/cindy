@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-// 测试价值
-// - 生产入口与可观察结果：CloudHomeSwitchSheet 选中目标电脑后请主力电脑交出伙伴；交出请求异常时，界面是进入「已换好」
-//   还是显示哪条失败文案。
-// - 规则依据：docs/product-rules/cloud-companions.md「回执丢失时发起方立即重读主力电脑，按服务器上的实际主力电脑显示」。
-// - 覆盖缺口：此前没有该组件的测试；任何异常都被当成离线，已换成功也报「换电脑失败」。
-// - 最小失败输入：hand-over invoke 抛出（回执丢失 / 超时），服务器上的主力已是目标电脑。
-// - tier：unit（jsdom，device-link 与服务器读取均为内存替身）。
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -45,8 +38,6 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
-// #13976 follow-up, unit: only a desktop target with the outdated flag
-// can gain project support by updating. A ready target needs no extra note.
 it.each([
   { target: cloud, label: 'projectUnavailable', note: 'projectUnavailableNote' },
   { target: mac, label: 'olderTarget', note: 'olderTargetNote' },
@@ -63,8 +54,6 @@ it.each([
   expect(h.alert.mock.calls[0]![1]).toBe(`devices.cloudCompanion.moveDescription${note ? `\n\ndevices.cloudCompanion.${note}` : ''}`);
 });
 
-// #12112 and #13976 follow-up, unit: preserve a known refusal and its detail,
-// with an update remedy only for a desktop destination.
 const skill = { slug: 'research-paper-writing', bodyBytes: 71_560 };
 it.each([
   { target: cloud, code: 'TARGET_OUTDATED', error: 'projectMoveRefused' },

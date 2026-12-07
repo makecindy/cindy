@@ -13,10 +13,9 @@ import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
+import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 
-// Execute the production IPC handler while injecting only its host services.
-// Shared by queue tests and the real scheduler-runner continuation regression.
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const enqueueChannel = source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
 const enqueueStart = source.lastIndexOf('  ipcMain.handle(', enqueueChannel);
@@ -26,7 +25,6 @@ const compiled = transpileModule(source.slice(enqueueStart, enqueueEnd + '\n  );
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
 
-// Run the production terminal-error wiring, not a copy of its scheduler branch.
 const quotaHandlerStart = source.indexOf('    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken');
 const quotaHandlerEnd = source.indexOf('    onResumableTurnErrorDiscarded:', quotaHandlerStart);
 if (quotaHandlerStart < 0 || quotaHandlerEnd < quotaHandlerStart) throw new Error('Quota terminal handler not found');
@@ -44,8 +42,6 @@ const compiledGroupFallback = transpileModule(
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
   const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
   const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
-  // These fixtures exercise the ordinary scheduler/group quota route, not the
-  // account-pool-specific replay fence. Leave the host port replaceable.
   const ports = {
     mixedProviderCanRetryTurn: () => true,
     workerInputs: new WeakSet<object>(),
@@ -66,8 +62,8 @@ const compiledStop = transpileModule(source.slice(stopStart, stopEnd), {
 }).outputText;
 
 const quotaStart = source.indexOf('async function restoreSavedUsageLimitWait(');
-const quotaEnd = source.indexOf('/** Run after account/DB readiness', quotaStart);
-if (quotaStart < 0 || quotaEnd < quotaStart) throw new Error('Quota restore entry not found');
+const quotaEnd = source.indexOf('export async function restoreUsageLimitWaits(', quotaStart);
+if (quotaStart < 0 || quotaEnd <= quotaStart) throw new Error('Quota restore entry not found');
 const compiledQuotaRestore = transpileModule(`${source.slice(quotaStart, quotaEnd)}\nreturn restoreSavedUsageLimitWait;`, {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
@@ -109,6 +105,25 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
   };
   new Function(...Object.keys(bindings), program)(...Object.values(bindings));
   return (sessionId: string, options: unknown) => handler({}, sessionId, options);
+}
+
+export function createInputResumeHarness(coordinator: AgentInputCoordinator, sharedTask = false) {
+  const end = source.indexOf('  ipcMain.handle(MAKER_INVOKE.IMAGES_RETRY,', stopEnd);
+  if (end < stopEnd) throw new Error('INPUT_RESUME handler not found');
+  const program = transpileModule(source.slice(stopEnd, end), {
+    compilerOptions: { target: ScriptTarget.ES2022 },
+  }).outputText;
+  type Handler = (event: unknown, sessionId: string, options?: unknown) => Promise<AgentInputProjection>;
+  let handler!: Handler;
+  const bindings = {
+    ipcMain: { handle: (_channel: string, callback: Handler) => { handler = callback; } },
+    MAKER_INVOKE, inputCoordinator: coordinator, requireSessionId: (id: string) => id,
+    isDeviceLinkInvoke: () => sharedTask, assertRemoteInputControlBoundary: async () => {},
+    getDeviceLinkInvokeContext: () => ({ sharedTask }), applySessionExecutionPause,
+    sessionExecutionInteractions: undefined,
+  };
+  new Function(...Object.keys(bindings), program)(...Object.values(bindings));
+  return (sessionId: string, options?: unknown) => handler({}, sessionId, options);
 }
 
 export function createInputStopHarness(harness: { coordinator: AgentInputCoordinator; abortSession: (id: string) => Promise<void> }, options: {

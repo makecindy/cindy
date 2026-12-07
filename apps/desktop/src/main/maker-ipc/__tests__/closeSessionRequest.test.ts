@@ -36,7 +36,6 @@ describe('parseCloseSessionOptions', () => {
       preserveWorkspace: true,
       onlyIfIdle: true,
     });
-    // IPC 边界形状不可信:truthy 非 true 一律不算
     expect(parseCloseSessionOptions({ preserveWorkspace: 1 }).preserveWorkspace).toBe(false);
     expect(parseCloseSessionOptions({ preserveWorkspace: 'true' }).preserveWorkspace).toBe(false);
     expect(parseCloseSessionOptions({ onlyIfIdle: 1 }).onlyIfIdle).toBeUndefined();
@@ -64,7 +63,6 @@ describe('handleCloseSessionRequest', () => {
     await handleCloseSessionRequest(deps, 's1', { preserveWorkspace: true });
 
     expect(deps.withRehydrateCloseSuppressed).toHaveBeenCalledWith('s1', expect.any(Function));
-    // close 必须发生在抑制窗口内,否则 onClose 副作用照跑
     expect(order).toEqual(['suppress-enter', 'close', 'suppress-exit', 'cleanup-interactions']);
   });
 

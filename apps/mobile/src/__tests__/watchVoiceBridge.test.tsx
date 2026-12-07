@@ -1,23 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：挂载真实 `WatchVoiceBridge` + `MobileVoiceCallHost` + `MobileVoiceCallController`
- *   + `mobileVoiceCallStore`，并通过 `MockWatchConnectivityBus` 接入 `SimulatedAppleWatchVoiceClient`，
- *   端到端验证 Apple Watch V1+V2 完整链路：连续双向语音通话（Watch 16 kHz 采集 -> IMA-ADPCM 上行 ->
- *   iPhone 解码 -> `device-link:voice:call` -> 桌面下行 24 kHz PCM -> iPhone 重采样+编码 -> Watch 播放）、
- *   锁屏保活、自动语音打断与 `playedMs` 截断回传、静音待机唤醒、落腕低功耗、断线重连与超时清理、
- *   旧桌面 `CHANNEL_NOT_ALLOWED`、账号切换清理、旧 iOS 安装包无原生模块时的静默降级，以及 V2 的
- *   会话列表/新建/详情/听写续聊、Watch 权限审批（含高风险禁止 always_allow 与重复提交去重）、
- *   轻量语音设置读写、独立模式 Keychain 凭据同步与自建中转隔离、离机登出吊销清理。
- * - Bug／规则依据：docs/research/apple-watch-voice-first-version.md、
- *   docs/research/apple-watch-v2-complete-experience.md 与
- *   docs/dev-rules/protocol-compatibility/mobile-companion-voice-call.md。
- * - 现有覆盖缺口：`carPlayCompanionBridge.test.tsx` 与 `mobileVoiceCallController.test.ts` 未覆盖
- *   WatchConnectivity 配对桥接、`watch_audio` 外部音频句柄转发、IMA-ADPCM 双向链路与 Watch 模拟端闭环。
- * - 最小失败输入：iPhone 锁屏切后台中断 Watch 通话、打断后迟到旧代次下行音频仍被播放、Watch 失联超时后
- *   桌面端残留僵尸会话、旧桌面拒绝 `device-link:voice:call`、或旧原生包缺 `CindyWatchVoice` 时崩溃。
- * - tier：unit（jsdom，因为挂载真实 React 根桥与通话宿主组件）。
- */
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -415,11 +396,9 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       await Promise.resolve();
     });
 
-    // Watch receives buddy roster synced from iPhone.
     expect(watch.getState().companions.map((c) => c.id)).toEqual(['cindy', 'dash']);
     expect(watch.getState().selectedCompanionId).toBe('cindy');
 
-    // Start a real-time watch_audio call (uses Watch mic/speaker, NOT iPhone's local mic!).
     await act(async () => {
       watch.startCall({ audioMode: 'watch_audio' });
       await Promise.resolve();
@@ -433,12 +412,10 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(callId).toBeTruthy();
     expect(watch.getState().callId).toBe(callId);
 
-    // iPhone locks in pocket: Watch call stays alive with background connection hold!
     await emitAppState('background');
     expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('listening');
     expect(watch.getState().phase).toBe('listening');
 
-    // Feed continuous 16 kHz speech into Watch mic -> Watch VAD + IMA-ADPCM -> iPhone -> DL_VOICE_CALL_CHANNEL.
     const speech80ms = makeSinePcm16(1_280, 3_200, 16_000);
     await act(async () => {
       watch.feedMicrophonePcm16(speech80ms);
@@ -452,7 +429,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(audioInvokes[0]?.[3]).toEqual(expect.objectContaining({ background: true, noResultCache: true }));
     expect(watch.sentUplinkFrames[0]?.codec).toBe('ima_adpcm');
 
-    // Desktop streams 24 kHz downlink PCM -> iPhone transcodes to 16 kHz IMA-ADPCM -> Watch plays & reports speaking.
     const downlink24k100ms = encodeBytesToBase64(makeSinePcm16(2_400, 2_800, 24_000));
     await emitDesktopPush('pc', {
       callId,
@@ -474,8 +450,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(watch.getState().activePlaybackPlayedMs).toBe(100);
     expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('speaking');
 
-    // Acoustic barge-in on Watch: user interrupts loudly -> Watch stops locally immediately, bumps
-    // playbackGeneration, and iPhone sends Desktop `op: 'interrupt'` with exact `{ itemId, playedMs }`.
     const loudInterrupt80ms = makeSinePcm16(1_280, 4_200, 16_000);
     await act(async () => {
       watch.feedMicrophonePcm16(loudInterrupt80ms);
@@ -493,7 +467,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       position: { itemId: 'resp-1', playedMs: 100 },
     });
 
-    // Late in-flight downlink frame from pre-interrupt generation is dropped cleanly on Watch.
     const staleGenBefore = watch.getDroppedStaleDownlinkCount();
     await act(async () => {
       bus.phoneNativeModule.sendAudioFrame(
@@ -504,7 +477,7 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
             flags: 0,
             sampleRate: 16_000,
             seq: 99,
-            generation: 1, // stale pre-barge-in generation
+            generation: 1,
             timestampMs: 500,
             itemId: 'resp-1',
             payload: speech80ms,
@@ -515,7 +488,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     });
     expect(watch.getDroppedStaleDownlinkCount()).toBe(staleGenBefore + 1);
 
-    // Hang up cleanly from Watch -> Desktop receives `end` and background holds are released.
     await act(async () => {
       watch.endCall();
       await Promise.resolve();
@@ -552,7 +524,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     await vi.waitFor(() => expect(watch.getState().phase).toBe('listening'));
     const callId = lastStartedCallId();
 
-    // Desktop upstream realtime reconnects -> Watch enters reconnecting -> returns to listening.
     await emitDesktopPush('pc', {
       callId,
       event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 },
@@ -566,8 +537,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     });
     expect(watch.getState().phase).toBe('listening');
 
-    // User walks away from iPhone: Watch enters phone_link grace window, then pauses;
-    // iPhone also tears down the Desktop voice session after grace expiry so no ghost call remains.
     await act(async () => {
       bus.setLinkState({ phoneAway: true });
       await Promise.resolve();
@@ -588,7 +557,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
   });
 
   it('degrades cleanly on older Desktop hosts (CHANNEL_NOT_ALLOWED) and older iOS binaries (nativeModule=null)', async () => {
-    // Older iOS binary without CindyWatchVoice native module mounts without crashing.
     const legacy = render(
       <>
         <MobileVoiceCallHost />
@@ -598,7 +566,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(mobileVoiceCallStore.getState().watchConnected).toBe(false);
     legacy.unmount();
 
-    // Older Desktop host rejecting DL_VOICE_CALL_CHANNEL surfaces unsupported_host on Watch.
     h.invoke.mockImplementation(async (_deviceId, channel, args) => {
       if (channel === 'local-db:bots:get') {
         return { id: args?.[0], status: 'active', canonicalSessionId: 'sess-cindy' };
@@ -632,7 +599,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
   });
 
   it('syncs sessions, creates/opens/replies to sessions, enforces permission approval security + dedupe, updates voice settings, and syncs/revokes standalone Keychain auth', async () => {
-    // Prepare a real JWT access token expiring in 1 hour.
     const expSec = Math.floor((Date.now() + 60 * 60_000) / 1_000);
     const fakeJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: 'owner', exp: expSec })).toString('base64url')}.sig`;
     h.auth.isAuthenticated = true;
@@ -640,7 +606,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     h.auth.getAccessToken.mockResolvedValue(fakeJwt);
     h.selfHostedRelay = null;
 
-    // Seed remoteSessionStore with an active session + 2 pending permissions (normal + high-risk).
     remoteSessionStore.clear();
     remoteSessionStore.setDeviceSessions('pc', 'Studio Mac', [
       {
@@ -786,7 +751,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     await vi.waitFor(() => expect(watch.getState().sessions.length).toBe(1));
     expect(watch.getState().sessions[0]?.status).toBe('waiting_approval');
     expect(watch.getState().approvals).toHaveLength(2);
-    // Standalone Keychain auth was automatically provisioned over WatchConnectivity!
     await vi.waitFor(() =>
       expect(watch.standaloneAuth.getValidBundle()?.accessToken).toBe(fakeJwt),
     );
@@ -794,12 +758,10 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       'wss://relay.cindy.test/api/device-link/ws',
     );
 
-    // High-risk approval must have canAlwaysAllow = false.
     const riskCard = watch.getState().approvals.find((a) => a.requestId === 'req-high-risk');
     expect(riskCard?.canAlwaysAllow).toBe(false);
     expect(riskCard?.riskSummary).toBeTruthy();
 
-    // Approve normal request with always_allow -> passes authoritative session permissionUpdates.
     await act(async () => {
       watch.resolveApproval({
         deviceId: 'pc',
@@ -807,7 +769,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
         requestId: 'req-allow-session',
         decision: 'always_allow',
       });
-      // Rapid duplicate tap must NOT trigger a second IPC call.
       watch.resolveApproval({
         deviceId: 'pc',
         sessionId: 'sess-task-1',
@@ -823,7 +784,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       permissionUpdates: [{ destination: 'session', rule: 'Bash(pnpm test)' }],
     });
 
-    // High-risk request: even if Watch sends always_allow, only allow-once (no permissionUpdates) is dispatched.
     await act(async () => {
       watch.resolveApproval({
         deviceId: 'pc',
@@ -837,7 +797,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     expect(resolvedCalls[1]?.decision.permissionUpdates).toBeUndefined();
     await vi.waitFor(() => expect(watch.getState().approvals).toHaveLength(0));
 
-    // Create new session + open session detail + send dictated message (with clientId dedupe).
     await act(async () => {
       watch.createSession({ clientRequestId: 'cr-1', title: 'Quick Note', initialMessage: 'Hello from wrist' });
       bus.sendCommandFromWatch({ type: 'open_session', deviceId: 'pc', sessionId: 'sess-task-1', focusId: 'watch-detail' });
@@ -904,7 +863,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     }));
     unsubscribe();
 
-    // Voice settings read & update (model + voice + speed).
     await act(async () => {
       watch.requestVoiceSettings('cindy');
       await Promise.resolve();
@@ -926,7 +884,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     await vi.waitFor(() => expect(watch.getState().voiceSettings?.selection?.speed).toBe(1.25));
     expect(watch.getState().voiceSettings?.selection?.voice).toBe('cedar');
 
-    // Self-hosted relay active -> MUST NOT forward official Bearer token; must revoke standalone auth!
     h.selfHostedRelay = { url: 'wss://self-hosted.example.com/ws', credential: 'self-hosted-cert' };
     await act(async () => {
       watch.requestStandaloneAuthSync();
@@ -947,7 +904,6 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       expect(watch.standaloneAuth.getValidBundle()?.accessToken).toBe(fakeJwt),
     );
 
-    // Logout while Watch is away queues revocation via transferUserInfo and wipes Watch Keychain on return!
     bus.setLinkState({ phoneAway: true, reachable: false });
     api.enabled = false;
     h.auth.isAuthenticated = false;
@@ -965,12 +921,10 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     await act(async () => {
       await Promise.resolve();
     });
-    // Still away -> queued in transferUserInfo; returning nearby immediately wipes Watch Keychain!
     bus.setLinkState({ phoneAway: false, reachable: true });
     expect(watch.standaloneAuth.getBundle()).toBeNull();
     expect(watch.standaloneAuth.getStatus().provisioned).toBe(false);
 
-    // Restore shared test fixture state.
     api.enabled = true;
     h.auth.isAuthenticated = true;
     h.auth.user = { id: 'owner' };

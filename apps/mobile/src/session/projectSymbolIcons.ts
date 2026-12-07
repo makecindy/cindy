@@ -1,20 +1,30 @@
+import { createElement } from "react";
 import {
   createLucideIcon,
   type IconNode,
   type LucideIcon,
+  type LucideProps,
 } from "lucide-react-native";
 import {
-  PROJECT_SYMBOL_ICON_NODES,
+  projectSymbolDrawing,
+  type ProjectIconColor,
   type ProjectSymbolName,
 } from "@cindy/maker-shared";
 
-/**
- * Components for the project symbols. The list and drawings are shared with
- * Desktop (PROJECT_SYMBOLS in maker-shared); nothing here is per symbol.
- */
-export const projectSymbolIcons = Object.fromEntries(
-  Object.entries(PROJECT_SYMBOL_ICON_NODES).map(([name, node]) => [
-    name,
-    createLucideIcon(name, node as unknown as IconNode),
-  ]),
-) as Record<ProjectSymbolName, LucideIcon>;
+const icons = new Map<string, LucideIcon>();
+
+export function projectSymbolIcon(
+  name: ProjectSymbolName,
+  color: ProjectIconColor,
+): LucideIcon {
+  const drawing = projectSymbolDrawing(name, color);
+  const cached = icons.get(drawing.id);
+  if (cached) return cached;
+  const icon = createLucideIcon(name, drawing.node as unknown as IconNode);
+  const component = drawing.filled
+    ? (((props: LucideProps) =>
+        createElement(icon, { ...props, fill: props.color })) as LucideIcon)
+    : icon;
+  icons.set(drawing.id, component);
+  return component;
+}

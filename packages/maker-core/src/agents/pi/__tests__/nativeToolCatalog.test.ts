@@ -3,8 +3,6 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { PI_NATIVE_TOOL_CATALOG_SOURCE } from '../native-tool-catalog-source.js';
 
-// Unit: execute the shipped bridge's public Pi API mapping. Existing provider
-// refresh tests do not cover tool schemas, active sets, or native MCP mutation.
 const sandbox: Record<string, unknown> = {};
 runInNewContext(ts.transpileModule(PI_NATIVE_TOOL_CATALOG_SOURCE +
   '\nglobalThis.call = callCindyNativeToolCatalog;', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, sandbox);

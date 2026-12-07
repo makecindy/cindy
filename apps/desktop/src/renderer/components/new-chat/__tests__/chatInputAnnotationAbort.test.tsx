@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * ChatInput × 标注烧录中止:已有任务的发送会请求 annotationBurnFailure: 'abort';
- * 发送被中止(onSend 返回 false,makerChatStore 烧录失败时即如此)后,点击时的正文、
- * 附件与矢量笔迹原样回到输入框,用户可直接重试。脚手架与 chatInputModelLoading
- * 相同:外部宿主服务全部惰性,编辑器、输入框状态与发送派发真实运行。
- */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -112,7 +106,6 @@ vi.mock('../NewGoalDialog', () => ({ NewGoalDialog: () => null }));
 vi.mock('../FolderPickerPopover', () => ({ FolderPickerPopover: () => null, addRecentFolder: vi.fn() }));
 vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: (props: ComponentProps<typeof AtMentionPanel>) => {
   h.atPanel = props;
-  // 焦点归还需要真实 DOM:焦点测试用与真实面板同契约的最小替身(面板根标记 + 搜索框)。
   return h.atPanelStandin ? (
     <div data-composer-suggestion-panel="">
       <input data-composer-suggestion-search="" aria-label="newChat.atMention.typeToSearchFiles" />
@@ -131,8 +124,6 @@ vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHi
 vi.mock('@/voice-input/VoiceInputStatusNotice', () => ({ VoiceInputStatusNotice: () => null }));
 vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null, _disabled: boolean, _messages: unknown, options: UseVoiceInputOptions) => {
   h.onSamples = options?.onSamples;
-  // Attach before ChatInput's first hydration effect so an empty-document
-  // replacement on initial mount cannot hide from the regression assertion.
   if (editor && editor !== h.editor) editor.on('transaction', ({ transaction }) => { if (transaction.docChanged) h.documentChanged(); });
   h.editor = editor;
   const state = h.voiceState ?? (h.listening ? 'listening' : 'idle');
@@ -248,12 +239,30 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
   return { ...view, props };
 }
 
-// #13622 / unit: exercise the real editor, send dispatch and queue serialization.
-// With nine distinct links the old composer reached the enqueue port and briefly
-// cleared the draft. The fake port models the current IPC limit without reading sessions.
-it('warns before enqueue and keeps the draft editable until its task references fit', async () => {
+it('reports a leading slash when pasted over selected draft text', async () => {
+  supplyRangeGeometry();
+  const onComposerTyping = vi.fn();
+  renderComposer({ onComposerTyping });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => {
+    h.editor!.commands.setContent('<p>draft</p>');
+    h.editor!.commands.selectAll();
+  });
+  onComposerTyping.mockClear();
+  fireEvent.paste(h.editor!.view.dom, { clipboardData: {
+    items: [], getData: (format: string) => format === 'text/plain' ? '/help' : '',
+  } });
+  expect(onComposerTyping).toHaveBeenCalledWith(true);
+  expect(h.editor!.getText()).toBe('/help');
+});
+
+it('sends arbitrarily many task links without warning and caps raw message-anchor hydration at 8', async () => {
   const sessionId = 'synthetic-reference-composer';
-  const links = Array.from({ length: 9 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const sessionLinks = Array.from({ length: 10 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const anchorLinks = Array.from(
+    { length: 10 },
+    (_, index) => `cindy://session/synthetic-${index}?message=anchor-${index}`,
+  );
   h.localProviders = [sshProvider('openai', [sshModel('gpt-6.2-sol')], 'codex')];
   const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
   localEnqueue.mockReset().mockImplementation(async (id: string, item: AgentInputQueuedMessage): Promise<AgentInputProjection> => {
@@ -276,7 +285,7 @@ it('warns before enqueue and keeps the draft editable until its task references 
     };
   });
   makerChatStore.setSessionRuntime(sessionId, { agentKind: 'codex', sessionProviderId: 'openai', autoTitleDisabled: true });
-  const { props } = renderComposer({
+  renderComposer({
     sessionId,
     runtimeAgentKind: 'codex',
     vendorKey: 'codex',
@@ -295,36 +304,40 @@ it('warns before enqueue and keeps the draft editable until its task references 
     expect(button.disabled).toBe(false);
     await act(async () => { fireEvent.click(button); });
   };
-  const overLimit = links.join(' ');
-  await enter(overLimit);
-  const draft = h.editor!.getJSON();
-  await send();
-  expect(localEnqueue).not.toHaveBeenCalled();
-  expect(error).toHaveBeenCalledWith('newChat.chatInput.tooManyTaskReferences');
-  expect(h.editor!.getJSON()).toEqual(draft);
-  expect(h.editor!.isEditable).toBe(true);
 
-  const corrected = [...links.slice(0, 8), 'xdt-maker://session/synthetic-0'].join(' ');
-  await enter(corrected);
+  const manySessionLinks = sessionLinks.join(' ');
+  await enter(manySessionLinks);
   await send();
-  expect(localEnqueue).toHaveBeenCalledOnce();
-  const queued = localEnqueue.mock.calls[0][1] as AgentInputQueuedMessage;
-  expect(queued.text).toBe(corrected);
-  expect(queued.sessionRefs?.map(ref => ref.sessionId)).toEqual(
-    links.slice(0, 8).map(link => link.split('/').at(-1)),
+  expect(localEnqueue).toHaveBeenCalledTimes(1);
+  const queuedSessions = localEnqueue.mock.calls[0][1] as AgentInputQueuedMessage;
+  expect(queuedSessions.text).toBe(manySessionLinks);
+  expect(queuedSessions.sessionRefs).toBeUndefined();
+  expect(h.editor!.getText()).toBe('');
+
+  const manyAnchorLinks = anchorLinks.join(' ');
+  await enter(manyAnchorLinks);
+  await send();
+  expect(localEnqueue).toHaveBeenCalledTimes(2);
+  const queuedAnchors = localEnqueue.mock.calls[1][1] as AgentInputQueuedMessage;
+  expect(queuedAnchors.text).toBe(manyAnchorLinks);
+  expect(queuedAnchors.sessionRefs).toEqual(
+    Array.from({ length: 8 }, (_, index) => ({
+      sessionId: `synthetic-${index}`,
+      messageClientId: `anchor-${index}`,
+    })),
   );
   expect(h.editor!.getText()).toBe('');
 
   await enter('Ordinary message');
   await send();
-  expect(localEnqueue).toHaveBeenCalledTimes(2);
-  expect(localEnqueue.mock.calls[1][1]).toMatchObject({ text: 'Ordinary message' });
-  expect(localEnqueue.mock.calls[1][1].sessionRefs).toBeUndefined();
-  expect(error).toHaveBeenCalledTimes(1);
+  expect(localEnqueue).toHaveBeenCalledTimes(3);
+  expect(localEnqueue.mock.calls[2][1]).toMatchObject({ text: 'Ordinary message' });
+  expect(localEnqueue.mock.calls[2][1].sessionRefs).toBeUndefined();
+  expect(error).not.toHaveBeenCalled();
   makerChatStore.purgeSession(sessionId);
 });
 
-it.each(['new task', 'queue edit'])('keeps the %s draft open when its reference count is too high', async (entry) => {
+it.each(['new task', 'queue edit'])('allows more than 8 task links in %s without blocking submission', async (entry) => {
   const editing = entry === 'queue edit';
   const submit = vi.fn().mockResolvedValue(true);
   const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
@@ -338,22 +351,14 @@ it.each(['new task', 'queue edit'])('keeps the %s draft open when its reference 
     ...(editing ? { sessionId: 'synthetic-queue-editor', queueEditingClientId: 'queued-message', onQueueEditSubmit: submit } : { onSend: submit }),
   });
   await waitFor(() => expect(h.editor).not.toBeNull());
-  const links = Array.from({ length: 9 }, (_, index) => `cindy://session/synthetic-${index}`);
+  const links = Array.from({ length: 10 }, (_, index) => `cindy://session/synthetic-${index}`);
   const buttonName = editing ? 'newChat.pendingQueue.editSaveAria' : 'newChat.sendButton.send';
   await act(async () => { h.editor!.commands.setContent(`<p>${links.join(' ')}</p>`); });
-  const draft = h.editor!.getJSON();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: buttonName })); });
-  expect(error).toHaveBeenCalledWith('newChat.chatInput.tooManyTaskReferences');
-  expect(submit).not.toHaveBeenCalled();
-  expect(h.editor!.getJSON()).toEqual(draft);
-
-  await act(async () => { h.editor!.commands.setContent(`<p>${links.slice(0, 8).join(' ')}</p>`); });
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: buttonName })); });
+  expect(error).not.toHaveBeenCalled();
   expect(submit).toHaveBeenCalledOnce();
 });
 
-// Unit: the editor and outer file handlers share the same drop event. A reserved
-// MIME mixed with plain text must never insert text or fall through to addFiles.
 it('consumes a composer drag ticket before the editor and reports a rejected ticket', async () => {
   const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
   redeemDrag.mockRejectedValueOnce(new Error('MCP_APP_COMPOSER_DRAG_INVALID'));
@@ -371,8 +376,6 @@ it('consumes a composer drag ticket before the editor and reports a rejected tic
   expect(view.props.attachmentState.addFiles).not.toHaveBeenCalled();
 });
 
-// Integration of the window capture listener with the local composer. Its package
-// handler runs before ChatInput, so a mixed drag used to select the wrong action.
 it('keeps package, file, mention and task-link drops separate from card resources', async () => {
   supplyRangeGeometry();
   const open = vi.spyOn(cindyImport, 'importCindyFile').mockResolvedValue(undefined);
@@ -401,8 +404,6 @@ it('keeps package, file, mention and task-link drops separate from card resource
   expect(redeemDrag).toHaveBeenCalledTimes(1);
 });
 
-// Unit, project-settings.md: the panel-only tests cannot catch the project
-// shortcut replacing the task picker when a local task supports both.
 it('offers the task directory picker just before project settings in the + menu', async () => {
   const openSettings = vi.fn();
   renderComposer({ writableGrantScope: 'composer-regression', onWritableDirsChange: vi.fn(),
@@ -417,11 +418,6 @@ it('offers the task directory picker just before project settings in the + menu'
   expect(openSettings).toHaveBeenCalledOnce();
 });
 
-// #8941 / #10257 mentions subscope. Unit: the shared production roster hook and
-// real ChatInput/Tiptap must offer a buddy beside its same-name task through both
-// @ and +, then serialize the selected stable bot ID. Existing serializer tests
-// do not exercise roster assembly. Minimal input: one active local buddy and one
-// scanned task with the same name; host APIs/panel DOM remain test substitutes.
 it.each([
   { entry: '@', sessionId: 'ordinary-task' }, { entry: '+', sessionId: 'ordinary-task' },
   { entry: '@', sessionId: undefined }, { entry: '+', sessionId: undefined },
@@ -493,14 +489,11 @@ it('keeps task roster ownership, explicit empty lists and live cloud/profile cha
   h.cloud = { ...h.cloud, enabled: false };
   view.rerender([null, null]);
   expect(view.result.current?.map(bot => bot.id)).toEqual(['rosa', 'elsewhere']);
-  h.botProfiles = []; // The owner-scoped store clears before a new account loads.
+  h.botProfiles = [];
   view.rerender([null, null]);
   expect(view.result.current).toEqual([]);
 });
 
-// Unit regression: existing-task hydration used to scan default Claude/global
-// before the real Codex project arrived. Exercise the actual mounted composer,
-// not just the command loader, and preserve the new-dialogue global roster.
 it('waits for task identity and loads its authoritative project only once', async () => {
   const view = renderComposer({ sessionId: 'skill-hydration', runtimeAgentKind: null,
     vendorKey: 'cc', initialWorkingDir: undefined });
@@ -519,7 +512,6 @@ it('waits for task identity and loads its authoritative project only once', asyn
 });
 
 function supplyRangeGeometry() {
-  // jsdom has no layout. Keep real ranges/selections while ProseMirror focuses.
   const createRange = document.createRange.bind(document);
   vi.spyOn(document, 'createRange').mockImplementation(() => {
     const range = createRange();
@@ -530,9 +522,6 @@ function supplyRangeGeometry() {
   });
 }
 
-// Replaces the source-only guards with real editor transactions at the two
-// external-draft boundaries. Empty paragraph JSON is the minimal #720 input;
-// a document replacement would remap the live voice insertion anchor.
 it('does not replace the empty editor after an external empty-draft notification', async () => {
   renderComposer();
   await waitFor(() => expect(h.editor).not.toBeNull());
@@ -545,8 +534,6 @@ it('does not replace the empty editor after an external empty-draft notification
   expect(h.editor!.state.selection.from).toBe(1);
 });
 
-// Unit: the MCP receipt can reach the real editor before its debounced keystroke
-// save. A stored-text assertion alone missed the visible rollback.
 it('keeps freshly typed text when a card immediately adds a composer attachment', async () => {
   const sessionId = 'composer-regression';
   saveDraft(sessionId, { text: plainTextToTiptapDoc('old'), attachments: [] });
@@ -569,9 +556,6 @@ it('keeps freshly typed text when a card immediately adds a composer attachment'
   }
 });
 
-// #8084 / r4428883080: thread textarea coverage missed ChatInput's debounced text save.
-// Unit: real ChatInput/Tiptap + attachment hook, one pending image across a remount;
-// its late result must appear in the tray without replacing unsaved editor text.
 it('keeps unsaved editor text when an unmounted composer finishes caching an image', async () => {
   let finishCache!: (value: { url: string }) => void;
   const cached = new Promise<{ url: string }>(resolve => { finishCache = resolve; });
@@ -611,8 +595,6 @@ it('keeps unsaved editor text when an unmounted composer finishes caching an ima
   }
 });
 
-// #15768, unit. A shortcut arriving while the destination is read-only must
-// survive until that editor can accept input, even with another composer mounted.
 it('types one character only in the newly writable shortcut destination without sending', async () => {
   supplyRangeGeometry();
   const previous = renderComposer({ draftKey: 'shortcut-a', shortcutFocusKey: 'entry-a' });
@@ -632,8 +614,6 @@ it('types one character only in the newly writable shortcut destination without 
   expect(previous.props.onSend).not.toHaveBeenCalled();
 });
 
-// Companion chat 「回复」 bug: the quote appeared above the composer but focus stayed on the
-// message's button. Each new quote (also a second one on the same message) is a new request.
 it('focuses the editor for each new focus request, not on mount or a repeated value', async () => {
   supplyRangeGeometry();
   const quote = { clientId: 'm1' };
@@ -670,7 +650,6 @@ it('does not rehydrate an empty stored document when voice busy state changes', 
 });
 
 function focusDictationHost(editor: Editor) {
-  // jsdom lacks Chromium's native editing session.
   supplyRangeGeometry();
   vi.stubGlobal('EditContext', EventTarget);
   const host = Object.assign(editor.view.dom, { editContext: null as EventTarget | null });
@@ -678,13 +657,6 @@ function focusDictationHost(editor: Editor) {
   return host;
 }
 
-// Replaces voiceInputEditorEditability's source guard (PR #6196, section 3.2).
-// The voice hook is an external boundary; the editor and ChatInput lock effects
-// are real. Existing hydration tests never observe editability, attachment
-// controls, permission availability or Escape ownership; #1663 also requires
-// the real stop button to stay usable under the recording's own lock. Minimal unit inputs:
-// one idle -> listening -> submitting -> refining -> idle run and Escape on
-// two top-level surfaces followed by the same editor. Reuse this jsdom harness.
 it('locks editor and attachments for the whole voice run, but keeps permissions available', async () => {
   const view = renderComposer();
   await waitFor(() => expect(h.editor).not.toBeNull());
@@ -704,7 +676,6 @@ it('locks editor and attachments for the whole voice run, but keeps permissions 
     expect((screen.getByRole('button', { name: 'test-suggestions' }) as HTMLButtonElement).disabled, state).toBe(busy);
     expect((screen.getByTestId('permission-selector') as HTMLButtonElement).disabled, state).toBe(false);
     if (state === 'listening') {
-      // #1663: the recording's own lock must still leave its stop control usable.
       const stop = screen.getByRole('button', { name: 'newChat.chatInput.voiceInput.stop' }) as HTMLButtonElement;
       expect(stop.disabled).toBe(false);
       await act(async () => { fireEvent.click(stop); });
@@ -713,8 +684,6 @@ it('locks editor and attachments for the whole voice run, but keeps permissions 
   }
 });
 
-// A second lock can take over while the same composer is still read-only.
-// Calling setEditable again emits an update and schedules an unnecessary draft save.
 it('releases the native input session on a second lock and on switching drafts', async () => {
   const view = renderComposer();
   await waitFor(() => expect(h.editor).not.toBeNull());
@@ -754,11 +723,6 @@ it('uses the normal Windows editor lock even when EditContext is available', asy
   expect(host.editContext).toBeNull();
 });
 
-// User request 2026-10-24: empty composer hints must follow hover/hold/click,
-// and native selection must not take over a recording. Existing voice tests
-// only cover editability; minimal inputs below drive real DOM handlers (unit/jsdom).
-// 2026-10-26 Bluetooth regression: preparation must also wait for the hold
-// threshold; even a microphone opened without recording changes headset audio.
 it('shows voice guidance only in an empty composer and distinguishes holding from clicking', async () => {
   const view = renderComposer();
   await waitFor(() => expect(h.editor).not.toBeNull());
@@ -778,8 +742,6 @@ it('shows voice guidance only in an empty composer and distinguishes holding fro
     fireEvent.pointerLeave(area);
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(screen.queryByTestId('composer-voice-hint')).toBeNull();
-    // jsdom has no hit-testing; returning null leaves ProseMirror's ordinary
-    // mousedown path inert while the real composer handler still receives it.
     Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => null });
     fireEvent.mouseDown(h.editor!.view.dom, { button: 0, detail: 1, clientX: 10, clientY: 10 });
     expect(h.prepare).not.toHaveBeenCalled();
@@ -829,9 +791,6 @@ it('shows voice guidance only in an empty composer and distinguishes holding fro
   expect(screen.queryByTestId('composer-voice-hint')).toBeNull();
 });
 
-// 2026-10-30 Slack report: an accidental hold before voice input was ever
-// enabled popped the microphone permission dialog. The hint test above runs
-// granted; here the cached permission is missing (unit/jsdom).
 it('leaves hold-to-talk and its hint off until the microphone is authorized', async () => {
   h.micGranted = false;
   const view = renderComposer();
@@ -855,8 +814,6 @@ it('leaves hold-to-talk and its hint off until the microphone is authorized', as
   }
 });
 
-// 2026-10-26 regression (unit/jsdom): existing guidance must survive the 500ms
-// voice hover delay. The empty-composer test above has no recommendation/preview.
 it.each(['recommendation', 'preview'] as const)('keeps %s visible while hovering the empty composer', async kind => {
   const sessionId = 'voice-hint-priority';
   const prompt = 'Continue with this plan';
@@ -894,8 +851,6 @@ it.each(['recommendation', 'preview'] as const)('keeps %s visible while hovering
   }
 });
 
-// Remote recommendation regression (unit/jsdom): a late busy prop used to consume
-// an already received result. The store tests do not mount ChatInput's layout effect.
 it('shows the received recommendation again after a delayed busy projection clears', async () => {
   const sessionId = 'remote-recommendation-delayed-busy';
   const prompt = 'Continue with the remote result';
@@ -928,10 +883,6 @@ it('shows the received recommendation again after a delayed busy projection clea
   }
 });
 
-// #374 / voiceInputButtonAnchor: the real toolbar must keep the voice control
-// immediately beside the main action while listening, submitting, refining,
-// and returning to idle. A source-text guard could miss a misplaced rendered
-// control or a state branch that reintroduces the button jump.
 it('keeps the voice button anchored beside the main action through its lifecycle', async () => {
   const view = renderComposer({ isAgentBusy: true });
   await waitFor(() => expect(h.editor).not.toBeNull());
@@ -960,8 +911,6 @@ it('keeps the voice button anchored beside the main action through its lifecycle
   }
 });
 
-// Unit: the position test cannot detect a decorative recording loop. One loud
-// PCM window should advance through the button and disappear after silence.
 it('shows recent microphone levels on the recording button and clears them on stop', async () => {
   h.voiceState = 'listening';
   const view = renderComposer();
@@ -986,9 +935,6 @@ it('shows recent microphone levels on the recording button and clears them on st
   expect(levels()).toEqual(quiet);
 });
 
-// 9bc20cf894 / composerMorphScope: choosing a model used to drop focus to body.
-// Generic MorphPopover tests supply their own target and miss ChatInput's wiring.
-// Minimal unit input: one real selector choice, then focus returns to the live editor.
 it('returns focus to the editor after choosing a model from the real selector', async () => {
   h.realModelSelector = true;
   h.remoteProviders = [sshNativeCodexProvider([sshModel('remote-old'), sshModel('remote-new')])];
@@ -1005,7 +951,6 @@ it('returns focus to the editor after choosing a model from the real selector', 
     nextModel.focus();
     fireEvent.click(nextModel, { detail: 1 });
   });
-  // 单击选中并收起:只写一次,焦点回到编辑器。
   await waitFor(() => expect(onModelDidChange).toHaveBeenCalledExactlyOnceWith('remote-new'));
   await waitFor(() => expect(screen.queryByRole('listbox', { name: 'newChat.modelSelector.modelListAria' })).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(h.editor!.view.dom));
@@ -1032,14 +977,6 @@ it('defers Escape on top-level surfaces and cancels voice once from the editor',
   expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
 });
 
-// 测试价值
-// - 生产入口与可观察结果:真实 ChatInput + 真实 ImageLightbox 同屏挂载；录音期间打开图片后，
-//   首次 Escape 关闭图片且保持语音输入运行，图片卸载后再次 Escape 才取消语音输入；即使焦点停在
-//   编辑器上也不会误取消语音或中断运行中的任务。
-// - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 误取消了语音输入而不是关闭图片。
-// - 现有覆盖缺口:上方用例只覆盖 alertdialog 与 data-morph-side，未覆盖真实 ImageLightbox 的 Esc 归属。
-// - 最小失败输入:listening 态 ChatInput + 打开 ImageLightbox → 按两次 Escape。
-// - tier:unit (jsdom)。
 it('closes an open ImageLightbox on Escape without cancelling active composer voice input', async () => {
   h.listening = true;
   const onStop = vi.fn();
@@ -1054,7 +991,6 @@ it('closes an open ImageLightbox on Escape without cancelling active composer vo
       vi.advanceTimersByTime(200);
     });
 
-    // 即使焦点或派发目标落在编辑器上，首次 Escape 也只关闭图片、不取消语音、不中止运行中任务。
     let firstAllowed = true;
     await act(async () => {
       firstAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
@@ -1067,7 +1003,6 @@ it('closes an open ImageLightbox on Escape without cancelling active composer vo
 
     lightbox.unmount();
 
-    // 图片关闭后再次按 Escape，此时归还给语音输入取消。
     let secondAllowed = true;
     await act(async () => {
       secondAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
@@ -1079,8 +1014,6 @@ it('closes an open ImageLightbox on Escape without cancelling active composer vo
   }
 });
 
-// A prompt preview hides the old draft. Its first key must only dismiss the
-// preview; dispatch tests without a preview cannot catch this accidental send.
 it('dismisses a preview on Enter without sending or changing the hidden draft', async () => {
   const view = renderComposer();
   await waitFor(() => expect(h.editor).not.toBeNull());
@@ -1093,8 +1026,6 @@ it('dismisses a preview on Enter without sending or changing the hidden draft', 
   expect(screen.queryByText('preview suggestion')).toBeNull();
 });
 
-// Hardware enters through its own subscription, independently of keydown.
-// A second action proves the real subscriber is active after preview dismissal.
 it.each([
   { type: 'command', commandId: 'composer.submit' },
   { type: 'skill', skillId: 'example', name: 'example' },
@@ -1123,9 +1054,6 @@ it.each([
   }
 });
 
-// Observe ChatInput's real voice effect, decoration and scroller together.
-// The selection stays elsewhere; only a changed saved range must move the
-// ghost caret and scroll it into view, without scrolling to the document end.
 it('scrolls to the saved voice draft range and reacts to range-only changes', async () => {
   supplyRangeGeometry();
   const view = renderComposer();
@@ -1170,9 +1098,6 @@ it('scrolls to the saved voice draft range and reacts to range-only changes', as
   expect(scroller.querySelector('[data-voice-caret]')?.closest('p')).toBe(paragraphs[0]);
 });
 
-// The removed source guard did not prove the editor consumed the key. Mount the
-// real composer with send enabled: an unmatched slash must close its palette
-// without submitting or changing the draft. Reuse this editor/host harness.
 it.each(['Enter', 'Tab'])('consumes %s for an empty slash result without sending or editing', async key => {
   h.remoteProviders = [sshNativeCodexProvider([sshModel('remote-only')])];
   const view = renderComposer({ sessionId: 'slash-empty', remoteHostId: 'builder',
@@ -1194,9 +1119,6 @@ it.each(['Enter', 'Tab'])('consumes %s for an empty slash result without sending
   expect(screen.queryByTestId('test-slash-palette')).toBeNull();
 });
 
-// #14907 / unit: feed the real composer roster through its IPC boundary and
-// submit both rows. The displayed buddy alias must also work as a query, even
-// when the caret splits it and selection is handled by the composer keyboard.
 it('shows the buddy Skill name and submits the selected invocation for each same-named Skill', async () => {
   supplyRangeGeometry();
   h.realSlashPalette = true;
@@ -1236,8 +1158,6 @@ it('shows the buddy Skill name and submits the selected invocation for each same
       else fireEvent.mouseDown(row);
     });
     await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
-    // #15749 / unit: the real editor previously rendered the entire internal
-    // invocation after selection even though the menu displayed the buddy name.
     if (invocation === buddyCommand) {
       expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent).toBe(`${buddyName}:`);
     } else {
@@ -1250,8 +1170,6 @@ it('shows the buddy Skill name and submits the selected invocation for each same
   }
 });
 
-// #10456 unit: the real composer and palette used to show only the generic empty
-// state for /new. The scope and key checks catch a leaked hint or command row.
 it.each([
   ['canonical', '/new', false, 'Enter'],
   ['canonical', '/new', false, 'Escape'],
@@ -1298,8 +1216,6 @@ it.each([
   expect(screen.queryByText('No matching commands')).toBeNull();
 });
 
-// A plugin Skill whose plugin is missing is offered in `/`, but choosing it hands
-// off to the install flow: it must not insert `/pr`, send, or keep the typed query.
 it('hands a plugin Skill setup row to its owner instead of inserting it', async () => {
   const onSelect = vi.fn();
   const view = renderComposer({ sessionId: 'slash-plugin-setup', runtimeAgentKind: 'codex', vendorKey: 'codex', pluginSkillSetup: {
@@ -1318,10 +1234,6 @@ it('hands a plugin Skill setup row to its owner instead of inserting it', async 
   expect(h.editor!.getText()).toBe('');
 });
 
-// PR #6196 / pendingFolderMention: the hook-only drag test proves enqueueing,
-// but not that an already-mounted editor wakes and consumes the queue. Reuse
-// this unit harness with the real hook; choosing another folder must append
-// once without reinserting the first. Paths are serialized mention targets.
 it('inserts queued folders into the mounted editor when the real attachment hook changes', async () => {
   supplyRangeGeometry();
   function AttachmentComposer() {
@@ -1346,9 +1258,6 @@ it('inserts queued folders into the mounted editor when the real attachment hook
   ]);
 });
 
-// Remote-folder regression: the real editor and send pipeline must never
-// send the source folder as a path reference. The ordinary file payload must
-// carry the prepared archive, and failed preparation must preserve the draft.
 it.each([
   { success: true, pasteOnly: false },
   { success: false, pasteOnly: false },
@@ -1462,13 +1371,6 @@ it('keeps a folder dragged from the remote task browser as a reference without u
   expect(h.uploadChatFolder).not.toHaveBeenCalled();
 });
 
-// PR #6551: the outer drop zone remains usable while Send waits. A second folder
-// must join the same message, and its failure must preserve the original draft.
-// Unit regression for #6551: the previous Send-only coverage missed queue edits.
-// Submit while A is packing, then drop B: both entry points must use the completed
-// attachment snapshot (including an otherwise empty edit) or preserve the draft.
-// #8084: a 120ms text autosave during A's completion must not restore an older
-// attachment list before React commits it. Fake time makes the CI ordering deterministic.
 it.each([
   { queueEdit: false, success: true, text: 'Read both folders' },
   { queueEdit: false, success: false, text: 'Read both folders' },
@@ -1510,7 +1412,6 @@ it.each([
     expect(completions).toHaveLength(2);
     await act(async () => {
       completions[0]({ ok: true, path: '/cache/a.bin', size: 100 });
-      // Text autosave can run before React mirrors the newly prepared attachment.
       await vi.advanceTimersByTimeAsync(120);
     });
     expect(onSend).not.toHaveBeenCalled();
@@ -1541,17 +1442,12 @@ it('does not let a pending local resource scan repopulate an SSH composer', asyn
   await waitFor(() => expect(h.scan).toHaveBeenCalled());
   h.atPanel = null;
   view.rerender(<ChatInput {...view.props} remoteHostId="ssh-host" />);
-  // Synthetic + remains mounted for SSH, unlike the typed-@ panel. Require
-  // fresh ready props so a stale captured value cannot make this test pass.
   const currentPanelState = () => h.atPanel?.state;
   await waitFor(() => expect(currentPanelState()).toEqual({ kind: 'ready', items: [], truncated: false }));
   await act(async () => finish({ success: true, items: [{ type: 'file', relPath: 'stale.txt', name: 'stale.txt' }], truncated: false }));
   expect(currentPanelState()).toEqual({ kind: 'ready', items: [], truncated: false });
 });
 
-// 合成「+」面板的关闭焦点(面板搜索框退格收起走 onClose,不经过 MorphPopover 的
-// onOpenChange):面板内关闭必须把焦点交还编辑器,否则收合快照判「键盘关闭」、
-// 焦点掉回「+」按钮,接着打的字被按钮吃掉;焦点已在面板外则不得抢回。
 it('restores editor focus when the suggestion panel closes while focus is inside it', async () => {
   h.atPanelStandin = true;
   supplyRangeGeometry();
@@ -1574,7 +1470,6 @@ it('does not steal focus back when the suggestion panel closes after focus moved
   await waitFor(() => expect(h.editor).not.toBeNull());
   fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
   await screen.findByRole('textbox', { name: 'newChat.atMention.typeToSearchFiles' });
-  // 用户已把焦点挪到面板外(如 Tab 到其他控件):关闭不得把焦点抢回编辑器。
   const chip = screen.getByRole('button', { name: 'test-suggestions' });
   await act(async () => { chip.focus(); });
   await act(async () => { h.atPanel!.onClose(); });
@@ -1592,9 +1487,6 @@ it('keeps a remote draft with no directory local-scan-free, but searches nonempt
   expect(h.scan).toHaveBeenLastCalledWith('', expect.any(String), 2000, 'needle', 'remote-device', expect.objectContaining({ includeLocalContext: false, includeTaskHistory: true }));
 });
 
-// Unit, L342: the mounted composer sends the admitted route while a model
-// choice is a preview. A missing catalog row leaves the explicit provider in
-// the payload, and the default route stays null. The onSend port is the fixture.
 it.each([
   ['active provider absent from the catalog', 'missing-connection', false],
   ['current provider absent from the catalog during a preview', 'missing-connection', true],
@@ -1632,7 +1524,6 @@ it('restores text, attachments and strokes after an aborted annotated send', asy
     pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
     removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles, restoreFiles,
   };
-  // makerChatStore 在烧录失败时返回 false(见 pendingQueueDefer 的中止用例)。
   const onSend = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
   const view = render(
     <ChatInput sessionId="ssh-annotated" initialWorkingDir="/workspace" runtimeAgentKind="codex"
@@ -1651,7 +1542,6 @@ it('restores text, attachments and strokes after an aborted annotated send', asy
   expect(sendOpts).toEqual(expect.objectContaining({ annotationBurnFailure: 'abort' }));
   expect(sentFiles).toEqual([expect.objectContaining({ id: 'tray-annotated', annotationStrokes: strokes })]);
 
-  // 恢复链路与其它发送失败共用(restoreRemoteOptimisticDraft),正文原样回来、不重复。
   await waitFor(() => expect(h.editor!.getText().trim()).toBe('Look at the circled button'));
   expect(clearFiles).toHaveBeenCalled();
   const restored = restoreFiles.mock.calls.at(-1)?.[0] ?? [];
@@ -1664,9 +1554,6 @@ it('restores text, attachments and strokes after an aborted annotated send', asy
   expect(onSend.mock.calls[1][4]).toEqual([expect.objectContaining({ id: 'tray-annotated' })]);
 });
 
-// PR #6433 / unit: retry a recovered creator draft through the real existing-task
-// composer. A same-name project skill must never receive it; rejection must retain
-// identity for another retry. Prior annotation tests only recovered plain text.
 it('rechecks the built-in creator on every restored-task retry', async () => {
   const intent = { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' };
   const text = '/cindy-plugin-creator Make a plugin';

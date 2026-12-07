@@ -53,12 +53,6 @@ export type WatchJitterBufferChunk = {
   done: boolean;
 };
 
-/**
- * Bounded downlink jitter buffer for Apple Watch streaming playback.
- * Absorbs WatchConnectivity Bluetooth jitter before starting playback, orders chunks
- * by sequence number, caps maximum queued audio latency, and drops everything on
- * barge-in / generation bump.
- */
 export class WatchPlaybackJitterBuffer {
   private readonly prebufferMs: number;
   private readonly maxQueuedMs: number;
@@ -120,7 +114,6 @@ export class WatchPlaybackJitterBuffer {
     return true;
   }
 
-  /** Pulls the next ready playback chunk once jitter prebuffer threshold is reached. */
   pullNext(): {
     chunk: WatchJitterBufferChunk;
     playedMs: number;
@@ -178,10 +171,6 @@ export class WatchPlaybackJitterBuffer {
   }
 }
 
-/**
- * In-memory paired WatchConnectivity (`WCSession`) bus for end-to-end tests and
- * local Watch simulation without physical Apple Watch hardware.
- */
 export class MockWatchConnectivityBus {
   private supported = true;
   private paired = true;
@@ -381,13 +370,6 @@ export class MockWatchConnectivityBus {
   }
 }
 
-/**
- * Full testable simulated Apple Watch realtime voice client.
- *
- * Runs the real WatchVoiceSessionMachine, WatchAudioChunker (VAD + pre-roll +
- * hangover + DTX + barge-in), IMA-ADPCM / PCM16 binary framing, and downlink
- * jitter buffer against a MockWatchConnectivityBus.
- */
 let simulatedStartSequence = 0;
 
 export class SimulatedAppleWatchVoiceClient {
@@ -443,7 +425,6 @@ export class SimulatedAppleWatchVoiceClient {
       }),
     );
 
-    // Announce Watch capabilities immediately if iPhone is reachable.
     if (bus.getWatchProximity() === 'nearby_reachable') {
       bus.sendCommandFromWatch({
         type: 'hello',
@@ -610,11 +591,6 @@ export class SimulatedAppleWatchVoiceClient {
     return state;
   }
 
-  /**
-   * Feeds 16 kHz mono PCM16 samples into the simulated Watch microphone.
-   * Runs local VAD, acoustic barge-in detection, IMA-ADPCM/PCM16 framing, and
-   * transmits uplink frames to iPhone over the MockWatchConnectivityBus.
-   */
   feedMicrophonePcm16(pcmBytes: Uint8Array): { bargeInTriggered: boolean; sentFrames: number } {
     if (!this.machine.shouldStreamUplink()) {
       return { bargeInTriggered: false, sentFrames: 0 };
@@ -671,7 +647,6 @@ export class SimulatedAppleWatchVoiceClient {
     return { bargeInTriggered: result.bargeInTriggered, sentFrames };
   }
 
-  /** Drains one or all ready chunks from the simulated Watch speaker jitter buffer. */
   drainPlayback(maxChunks = Number.POSITIVE_INFINITY): number {
     let drained = 0;
     while (drained < maxChunks) {

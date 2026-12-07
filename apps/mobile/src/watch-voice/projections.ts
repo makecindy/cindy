@@ -77,11 +77,6 @@ function resolveWatchRiskSummary(
   return null;
 }
 
-/**
- * Projects a single host `PendingInteraction` into a compact Apple Watch approval card.
- * Returns null for non-permission or non-resolvable interactions so Watch only renders
- * actionable permission prompts with the exact same high-risk safety guard as Mobile.
- */
 export function projectWatchApprovalItem(
   item: PendingInteractionLike,
   context: {
@@ -116,7 +111,6 @@ export function projectWatchApprovalItem(
     title: presentation.title.slice(0, 200),
     detail: detailSource.slice(0, 320),
     ...(riskSummary ? { riskSummary: riskSummary.slice(0, 240) } : {}),
-    // Security invariant: never allow "Always Allow" for high-risk commands.
     canAlwaysAllow: presentation.canAlwaysAllow && !riskSummary,
     createdAtMs,
   };
@@ -130,12 +124,6 @@ function isRetryableWatchResolveError(error: unknown): boolean {
   return code === 'NOT_CONNECTED' || code === 'BACKPRESSURE';
 }
 
-/**
- * Lightweight, i18n-free resilient `maker:resolve-interaction` helper matching
- * `resolveInteractionResilient`: retries transient NOT_CONNECTED/BACKPRESSURE sends,
- * and on ambiguous transport errors checks the host's authoritative pending list so
- * an already-applied one-shot decision converges cleanly instead of double-failing.
- */
 export async function resolveWatchInteractionResilient(
   transport: {
     resolveInteraction(requestId: string, decision: Record<string, unknown>): Promise<unknown>;
@@ -170,18 +158,12 @@ export async function resolveWatchInteractionResilient(
           return;
         }
       } catch {
-        /* keep original error */
       }
       throw lastError;
     }
   }
 }
 
-/**
- * Builds the authoritative `maker:resolve-interaction` payload from the host's
- * live pending interaction so Watch cannot forge `always_allow` on high-risk or
- * non-session-scoped requests.
- */
 export function buildAuthoritativeWatchApprovalDecision(
   livePendingItem: PendingInteractionLike,
   decision: WatchApprovalDecision,

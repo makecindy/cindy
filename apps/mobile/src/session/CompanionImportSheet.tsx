@@ -17,7 +17,6 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
 }) {
   const { t, i18n } = useTranslation();
   const tr = (key: string) => t(`devices.companionImport.${key}`);
-  // Bots read as "platform · name"; their owner alternatives differ only by owner ID.
   const entryLabel = (entry: CompanionImportEntry) => entry.platform ? `${t(`message.renderer.imPlatform.${entry.platform}`)} · ${entry.name}` : entry.name;
   const styles = useThemedStyles(makeStyles);
   const { invoke, openLink } = useDeviceLinkActions();
@@ -48,8 +47,6 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
     if (lock.current || !online) return;
     lock.current = true; setBusy(true); setError(undefined);
     try { await fn(); } catch (cause) {
-      // Only definitive creation/preflight rejections unlock editing. An ambiguous ACK
-      // keeps the same request ID and is reconciled before any retry.
       if (cause instanceof Error && /INVALID_SELECTION|PROFILE_TEXT_TOO_LARGE|IMPORT_NAME_EXISTS|SOURCE_SNAPSHOT_TOO_LARGE|SOURCE_TOO_MANY_FILES|SOURCE_FILE_TOO_LARGE|SOURCE_ITEM_TOO_LARGE|SOURCE_LINK_OUTSIDE_FOLDER|SOURCE_LINK_CYCLE|SOURCE_NOT_REGULAR_FILE|SOURCE_CHANGED/.test(cause.message)) {
         intent.current = undefined;
         if (alive.current) setResult(undefined);
@@ -57,8 +54,7 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
       if (cause instanceof Error && /PREVIEW_EXPIRED|SELECTION_CHANGED/.test(cause.message)) {
         intent.current = undefined;
         if (alive.current) { setPreview(undefined); setResult(undefined); }
-        // Host restarts invalidate source IDs too. Reuse the existing source step.
-        try { const refreshed = await api.sources(); if (alive.current) setSources(refreshed); } catch { /* Existing source buttons allow another attempt. */ }
+        try { const refreshed = await api.sources(); if (alive.current) setSources(refreshed); } catch { }
       }
       if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED');
     }
@@ -79,8 +75,6 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
     if (!preview || !name.trim() || !avatar) return;
     if (!intent.current) {
       const selection = { requestId: randomUUID(), previewId: preview.id, name: name.trim(), avatarImageBase64: avatar, ...compactCompanionImportSelection(preview, selected), takeover: preview.source.kind === 'grok-bot' ? false : takeover, deferSetup: true };
-      // Validate the complete action with the host's wire parser before freezing
-      // this request. Oversized inputs must remain editable, never retry forever.
       for (const part of companionImportSubmissions(selection, preview.selectionChunks)) if (!parseRemoteActionInvokeRequest({
         client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['companion-import'], locale: i18n.language },
         collectionId: 'companion-import', actionId: 'import',

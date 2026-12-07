@@ -1,15 +1,6 @@
 #if os(watchOS)
 import Foundation
 
-/// Direct Wi-Fi / Cellular Device-Link v1 WebSocket client for watchOS standalone mode.
-///
-/// Activated ONLY when iPhone is away (`awayStandalone`) and Watch Keychain holds
-/// a valid, unexpired scoped credential bundle (`CindyWatchStandaloneCredential`).
-/// Speaks Cindy's existing Device-Link v1 JSON envelope protocol (`hello` -> `hello-ack`,
-/// `link-open` -> `link-accept`, `invoke` / `invoke-result`, `push`) directly to
-/// `/api/device-link/ws` so session listing, permission approval, voice settings, and
-/// realtime voice calls reuse Desktop Main's existing allowlisted handlers with zero
-/// duplicate protocols.
 @MainActor
 final class WatchStandaloneRelayClient {
   var onConnectionStateChanged: ((Bool, String?) -> Void)?

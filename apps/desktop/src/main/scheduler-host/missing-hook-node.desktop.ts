@@ -13,7 +13,6 @@ export async function warnMissingHookNode(active: Iterable<Schedule>, owner: Bro
   const affected = Array.from(active).filter(schedule =>
     usesLegacyNode(schedule.preRunHook?.command ?? '') && !isTeammateProjectElsewhere(schedule.workingDir, demotedBotIds));
   if (!affected.length) return;
-  // A slow network mount in PATH must not hold the scheduler's startup clock.
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const found = await Promise.race([

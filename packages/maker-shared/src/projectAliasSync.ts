@@ -15,21 +15,34 @@ import {
 } from './projectOrderSync.js';
 
 export const PROJECT_SETTINGS_SET_CHANNEL = 'sidebar-settings:set-project-info';
-import { validProjectIcon } from './projectIcons.js';
+import { PROJECT_SYMBOLS, parseProjectSymbol, validProjectIcon } from './projectIcons.js';
 export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
-/** Current desktop/host project settings protocol version shared with UI mocks. */
-export const HOST_PROJECT_SETTINGS_VERSION = 9 as const;
-/** Minimum settingsVersion that persists & syncs project-level notificationsMuted (`mutedProjects`). */
+export const HOST_PROJECT_SETTINGS_VERSION = 10 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED = 9 as const;
+export const HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS = 10 as const;
+const BRAND_SYMBOLS: ReadonlySet<string> = new Set(['CindyMark', 'BrandArrow']);
+
+export function hostProjectSymbols(settingsVersion: number | undefined) {
+  return (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS
+    ? PROJECT_SYMBOLS
+    : PROJECT_SYMBOLS.filter((symbol) => !BRAND_SYMBOLS.has(symbol.name));
+}
+
+export function hostSupportsProjectIcon(icon: unknown, settingsVersion: number | undefined): boolean {
+  const symbol = typeof icon === 'string' ? parseProjectSymbol(icon) : null;
+  return (
+    !symbol ||
+    !BRAND_SYMBOLS.has(symbol.name) ||
+    (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS
+  );
+}
 
 export interface HostProjectAliasesSnapshot {
-  /** Host identities only: a controller's device: overrides stay on that controller. */
   aliases: readonly { projectKey: string; alias: string }[];
   icons?: Readonly<Record<string, string>>;
   directories?: Readonly<Record<string, readonly ProjectDirectory[]>>;
-  /** Host project keys with project-level Do-Not-Disturb enabled (Plan B turn silence). */
   mutedProjects?: readonly string[];
   settingsSupported?: boolean;
   settingsVersion?: number;
@@ -40,28 +53,58 @@ export interface HostProjectAliasesSnapshot {
   ownerStamp?: SyncedProjectOrderOwnerStamp;
 }
 
-/** Names, muted project keys, and their comparison platform for cold cache hydration. */
-export type CachedProjectAliases = Pick<HostProjectAliasesSnapshot, 'aliases' | 'platform' | 'mutedProjects'>;
+export type CachedProjectAliases = Pick<
+  HostProjectAliasesSnapshot,
+  'aliases' | 'platform' | 'mutedProjects' | 'icons' | 'settingsVersion'
+>;
 
 export function cachedProjectAliases(raw: unknown): CachedProjectAliases | undefined {
   if (!raw || typeof raw !== 'object' || !('aliases' in raw) || !('platform' in raw)) return undefined;
-  const mutedProjects = 'mutedProjects' in raw ? (raw as { mutedProjects?: unknown }).mutedProjects : undefined;
+  const record = raw as {
+    aliases: unknown;
+    platform: unknown;
+    mutedProjects?: unknown;
+    icons?: unknown;
+    settingsVersion?: unknown;
+  };
   const snapshot = parseHostProjectAliasesSnapshot({
-    aliases: (raw as { aliases: unknown }).aliases,
-    platform: (raw as { platform: unknown }).platform,
-    ...(mutedProjects !== undefined ? { mutedProjects } : {}),
+    aliases: record.aliases,
+    platform: record.platform,
+    ...(record.mutedProjects !== undefined ? { mutedProjects: record.mutedProjects } : {}),
   });
   if (!snapshot) return undefined;
-  if (!snapshot.aliases.length && !snapshot.mutedProjects?.length) return undefined;
+  const icons: Record<string, string> = {};
+  const seenIconKeys = new Set<string>();
+  if (record.icons && typeof record.icons === 'object' && !Array.isArray(record.icons)) {
+    for (const [key, icon] of Object.entries(record.icons)) {
+      const comparison = projectAliasComparisonKey(key, snapshot.platform);
+      if (!comparison || seenIconKeys.has(comparison) || !validProjectIcon(icon)) continue;
+      seenIconKeys.add(comparison);
+      icons[key] = icon;
+      if (seenIconKeys.size >= 512) break;
+    }
+  }
+  const hasIcons = Object.keys(icons).length > 0;
+  const settingsVersion =
+    typeof record.settingsVersion === 'number' &&
+    Number.isInteger(record.settingsVersion) &&
+    record.settingsVersion >= 1 &&
+    record.settingsVersion <= 10_000
+      ? record.settingsVersion
+      : undefined;
+  if (!snapshot.aliases.length && !snapshot.mutedProjects?.length && !hasIcons && settingsVersion === undefined) {
+    return undefined;
+  }
   return {
     aliases: snapshot.aliases,
     platform: snapshot.platform,
     ...(snapshot.mutedProjects?.length ? { mutedProjects: snapshot.mutedProjects } : {}),
+    ...(hasIcons ? { icons } : {}),
+    ...(settingsVersion !== undefined ? { settingsVersion } : {}),
   };
 }
 
 export type ProjectAliasesByDevice = ReadonlyMap<string, HostProjectAliasesSnapshot>;
-/** Supports the host snapshots and main's already-shipped local-name projection. */
 export type ProjectAliasDisplayIndex = ProjectAliasesByDevice | ReadonlyMap<string, string>;
 
 export interface ProjectAliasSessionLike {
@@ -69,34 +112,53 @@ export interface ProjectAliasSessionLike {
   projectDir?: string | null;
   companion?: { taskProjectDir?: string | null } | null;
   remoteHostId?: string | null;
-  /** Physical source, never canonicalDeviceId (which is only a display identity). */
   deviceLinkDeviceId?: string | null;
 }
 
-/** Limit each device shard to names and DND flags referenced by its session rows. */
 export function projectAliasesForSessionList(
   snapshot: HostProjectAliasesSnapshot | undefined,
   sessions: readonly ProjectAliasSessionLike[],
 ): CachedProjectAliases | undefined {
-  if (!snapshot || (!snapshot.aliases.length && !snapshot.mutedProjects?.length)) return undefined;
+  if (!snapshot) return undefined;
+  const hasAnyIcons = !!snapshot.icons && Object.keys(snapshot.icons).length > 0;
+  const settingsVersion =
+    typeof snapshot.settingsVersion === 'number' &&
+    Number.isInteger(snapshot.settingsVersion) &&
+    snapshot.settingsVersion >= 1 &&
+    snapshot.settingsVersion <= 10_000
+      ? snapshot.settingsVersion
+      : undefined;
+  if (!snapshot.aliases.length && !snapshot.mutedProjects?.length && !hasAnyIcons && settingsVersion === undefined) {
+    return undefined;
+  }
   const aliases = new Map<string, string>();
+  const icons = new Map<string, string>();
   const mutedProjects = new Set<string>();
   const index = aliasIndex(snapshot);
+  const iconMap = iconIndex(snapshot);
   const muted = mutedProjectIndex(snapshot);
+  let hasProjectSession = false;
   for (const session of sessions) {
     const dir = sessionTaskProjectDirectory(session);
     if (!dir) continue;
+    hasProjectSession = true;
     const projectKey = session.remoteHostId ? `remote:${encodeURIComponent(session.remoteHostId)}:${dir}` : `local:${dir}`;
     const key = projectAliasComparisonKey(projectKey, snapshot.platform);
-    const name = key && index.get(key);
-    if (key && name) aliases.set(key, name);
-    if (key && muted.has(key)) mutedProjects.add(key);
+    if (!key) continue;
+    const name = index.get(key);
+    if (name) aliases.set(key, name);
+    const icon = iconMap.get(key);
+    if (icon) icons.set(key, icon);
+    if (muted.has(key)) mutedProjects.add(key);
   }
-  if (!aliases.size && !mutedProjects.size) return undefined;
+  const keepSettingsVersion = hasProjectSession ? settingsVersion : undefined;
+  if (!aliases.size && !icons.size && !mutedProjects.size && keepSettingsVersion === undefined) return undefined;
   return {
     platform: snapshot.platform,
     aliases: Array.from(aliases, ([projectKey, alias]) => ({ projectKey, alias })),
+    ...(icons.size ? { icons: Object.fromEntries(icons) } : {}),
     ...(mutedProjects.size ? { mutedProjects: Array.from(mutedProjects) } : {}),
+    ...(keepSettingsVersion !== undefined ? { settingsVersion: keepSettingsVersion } : {}),
   };
 }
 
@@ -114,7 +176,6 @@ function normalizeAliasPath(raw: string): string | null {
   return collapseWorktreeDirForGrouping(value);
 }
 
-/** Comparison only; never use this value as an IO path or a controller grouping key. */
 export function projectAliasComparisonKey(raw: string, platform: string): string | null {
   if (raw.startsWith('local:')) {
     const path = normalizeAliasPath(raw.slice(6));
@@ -149,7 +210,6 @@ export function parseHostProjectAliasesSnapshot(raw: unknown): HostProjectAliase
     const comparison = projectAliasComparisonKey(projectKey, value.platform);
     const trimmed = alias.trim();
     if (!comparison || !trimmed || trimmed.length > 80 || seen.has(comparison)) continue;
-    // Host rows are newest-first, matching the desktop's legacy duplicate handling.
     seen.add(comparison);
     aliases.push({ projectKey, alias: trimmed });
   }
@@ -203,11 +263,27 @@ export function parseHostProjectAliasesSnapshot(raw: unknown): HostProjectAliase
   };
 }
 
+const iconIndexes = new WeakMap<Pick<HostProjectAliasesSnapshot, 'icons' | 'platform'>, ReadonlyMap<string, string>>();
+
+function iconIndex(snapshot: Pick<HostProjectAliasesSnapshot, 'icons' | 'platform'>): ReadonlyMap<string, string> {
+  const existing = iconIndexes.get(snapshot);
+  if (existing) return existing;
+  const next = new Map<string, string>();
+  if (snapshot.icons) {
+    for (const [candidate, icon] of Object.entries(snapshot.icons)) {
+      const key = projectAliasComparisonKey(candidate, snapshot.platform);
+      if (key && !next.has(key)) next.set(key, icon);
+    }
+  }
+  iconIndexes.set(snapshot, next);
+  return next;
+}
+
 export function resolveProjectIcon(snapshot: HostProjectAliasesSnapshot | undefined, projectKey: string): string | null {
   if (!snapshot?.icons) return null;
   const key = projectAliasComparisonKey(projectKey, snapshot.platform);
   if (!key) return null;
-  return Object.entries(snapshot.icons).find(([candidate]) => projectAliasComparisonKey(candidate, snapshot.platform) === key)?.[1] ?? null;
+  return iconIndex(snapshot).get(key) ?? null;
 }
 
 const mutedIndexes = new WeakMap<Pick<HostProjectAliasesSnapshot, 'mutedProjects' | 'platform'>, ReadonlySet<string>>();
@@ -265,7 +341,6 @@ function aliasIndex(snapshot: HostProjectAliasesSnapshot): ReadonlyMap<string, s
   return next;
 }
 
-/** Existing mixed-identity groups keep their path title, rather than borrowing one member's alias. */
 export function resolveProjectAliasForSessions(
   sessions: readonly ProjectAliasSessionLike[],
   snapshots: ProjectAliasDisplayIndex | undefined,
@@ -280,7 +355,6 @@ export function resolveProjectAliasForSessions(
     if (!deviceId || !projectDir) return null;
     const snapshot = snapshots.get(deviceId);
     if (!snapshot || typeof snapshot === 'string') {
-      // The legacy projection carries only local aliases, never SSH identity.
       if (session.remoteHostId) return null;
       const key = `device:${encodeURIComponent(deviceId)}:${normalizeProjectOrderPath(projectDir)}`;
       const value = snapshots.get(key);
@@ -354,18 +428,15 @@ export interface ProjectAliasMirrorOptions {
 }
 
 export interface ProjectAliasRefreshOptions {
-  /** Skip starting a new read when an accepted snapshot was fetched within this window. */
   freshWindowMs?: number;
 }
 
-/** In-memory read model. Hosts own persistence; adapters own authorization and connection recovery. */
 export function createProjectAliasMirror(options: ProjectAliasMirrorOptions = {}) {
   const now = options.now ?? Date.now;
   let snapshots: ProjectAliasesByDevice = new Map();
   const reads = new Map<string, AliasRead>();
   const listeners = new Set<() => void>();
   const notify = () => { for (const listener of listeners) listener(); };
-  // Display metadata has its own small budget; it never holds up session-list recovery.
   let activeReads = 0;
   const waitingReads: (() => void)[] = [];
   async function acquireReadSlot(): Promise<() => void> {
@@ -373,7 +444,7 @@ export function createProjectAliasMirror(options: ProjectAliasMirrorOptions = {}
     else activeReads += 1;
     return () => {
       const next = waitingReads.shift();
-      if (next) next(); // Transfer the occupied slot directly to the next waiting reader.
+      if (next) next();
       else activeReads -= 1;
     };
   }
@@ -413,7 +484,6 @@ export function createProjectAliasMirror(options: ProjectAliasMirrorOptions = {}
     }
     if (state.pending) return state.pending;
     const active = state;
-    // Defer execution until pending is assigned, including synchronous reader throws.
     const pending = Promise.resolve().then(async () => {
       while (reads.get(deviceId) === active) {
         const release = await acquireReadSlot();
@@ -436,7 +506,6 @@ export function createProjectAliasMirror(options: ProjectAliasMirrorOptions = {}
         } catch (error) {
           if (reads.get(deviceId) !== active) return;
           if (revision !== active.revision) continue;
-          // A transient failure must not erase a known name. An old host has no aliases to mirror.
           if (missingChannel(error) && guard()) {
             apply(deviceId, { aliases: [], platform: '' });
             accepted = true;
@@ -444,7 +513,6 @@ export function createProjectAliasMirror(options: ProjectAliasMirrorOptions = {}
         } finally {
           release();
         }
-        // A synchronous subscriber can invalidate while apply() publishes the snapshot.
         if (revision !== active.revision) continue;
         if (accepted) active.fetchedAt = now();
         active.pending = undefined;
@@ -513,16 +581,6 @@ export interface ProjectSettingsNamePatchInput {
   nameEdited: boolean;
 }
 
-/**
- * Resolves `value.name` for `sidebar-settings:set-project-info`.
- *
- * Preserves an explicit name equal to `defaultName` (the folder basename) so
- * renaming a disambiguated project (e.g. `ubuntu/source/smg` -> `smg`) or an
- * aliased colliding project (`smg-host` -> `smg`) saves the alias instead of
- * silently clearing it. Clearing the field still returns `''` to delete the
- * alias, while untouched auto-filled names during creation on an existing
- * directory omit `name` to avoid writing a redundant alias.
- */
 export function resolveProjectSettingsNamePatch(
   input: ProjectSettingsNamePatchInput,
 ): string | undefined {

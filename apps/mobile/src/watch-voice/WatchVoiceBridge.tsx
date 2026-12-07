@@ -249,23 +249,11 @@ export function buildWatchTranscriptItems(
 }
 
 export type WatchVoiceBridgeProps = {
-  /** Optional native module injection for deterministic testing / simulated Watch harness. */
   nativeModule?: NativeWatchVoice | null;
-  /** Override Watch unreachable grace window for testing. */
   unreachableGraceMs?: number;
-  /** Optional relay WebSocket URL override for deterministic standalone auth sync testing. */
   standaloneRelayWsUrl?: string;
 };
 
-/**
- * Root-level iPhone <-> Apple Watch bridge (V1 realtime voice + V2 sessions,
- * permission approvals, voice settings, and standalone Keychain auth provisioning).
- *
- * Sits beside `CarPlayCompanionBridge` inside `AuthProvider` / `DeviceLinkProvider`,
- * sharing the same account boundary, buddy roster (`local-db:bots:get`),
- * `remoteSessionStore`, and `MobileVoiceCallHost` / `device-link:voice:call` stack.
- * Degrades cleanly to a no-op on Android and on older iOS binaries lacking `CindyWatchVoice`.
- */
 export function WatchVoiceBridge({
   nativeModule,
   unreachableGraceMs,
@@ -503,7 +491,6 @@ export function WatchVoiceBridge({
       }
 
       if (getActiveSelfHostedRelay()) {
-        // Security invariant: never forward official Bearer account tokens to a self-hosted relay.
         standaloneStatus = {
           provisioned: false,
           valid: false,

@@ -73,9 +73,6 @@ afterEach(async () => {
 });
 
 describe('inline attachment temporary files', () => {
-  // Unit: Host account switches may occur during preparation or before deferred
-  // cleanup. Existing tests use a single desktop store. Two isolated IO owners
-  // must retain their own writes, resolutions and rollback, even for one task.
   it('binds attachment preparation and deferred cleanup to the captured IO owner', async () => {
     const source = path.join(tempRoot.value, 'captured.png');
     const secondSource = path.join(tempRoot.value, 'captured-second.png');
@@ -152,10 +149,6 @@ describe('inline attachment temporary files', () => {
     await normalizer.cleanupSessionTempAttachments('same-task');
   });
 
-  // Unit, real isolated bytes: PR #6404 selected-file path disclosure/TOCTOU.
-  // Existing temp tests did not traverse the mail picker handoff. Replacing the
-  // selected source must not change the delivered file; rollback removes only
-  // the staged copy, and acceptance retains the existing session cleanup.
   it('stages selected mail bytes without exposing or retaining the source path', async () => {
     const source = path.join(tempRoot.value, 'personal-name.txt');
     for (const inline of [false, true]) {
@@ -176,8 +169,6 @@ describe('inline attachment temporary files', () => {
       expect(await fs.readFile(source, 'utf8')).toBe('replaced');
     }
   });
-  // A phone-selected local file can disappear before the desktop accepts its queue item.
-  // Exercise the real deferred entry; plain text and SSH-owned paths must stay untouched. Unit.
   it('refuses a deleted file from the phone browser before queue acceptance', async () => {
     sessionRow.mockResolvedValue(local);
     const localPath = path.join(tempRoot.value, 'selected.pdf');
@@ -192,7 +183,6 @@ describe('inline attachment temporary files', () => {
     await expect(materializeQueuedOssAttachmentsDeferred('local', item)).resolves.toMatchObject({ item });
   });
 
-  // L337 / unit: the same selected resource must have the same admission on send and enqueue.
   it('checks confirmed local paths and preserves inline bytes and unknown location', async () => {
     vi.mocked(cindyMediaBlobStore.mimeForExt).mockReturnValue('image/png');
     const gone = path.join(tempRoot.value, 'old.png');
@@ -242,13 +232,11 @@ describe('inline attachment temporary files', () => {
     const block = { type: 'image', path: url, autoResume: true, acceptedHistoryReplay: true };
     const input = { type: 'user' as const, content: [{ type: 'text', text: 'keep' }, block], autoResume: true };
     const failure = { code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' };
-    // 没有可用来源的附件需要移除后重新添加,与「传输失败可重试」区分开。
     for (const path of ['', 'clipboard://missing']) {
       await expect(materializeQueuedOssAttachmentsDeferred('task', { files: [{ type: 'file', path }] }))
         .rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' });
     }
     await expect(normalizeUserMessage('task', input)).rejects.toMatchObject(failure);
-    // A trusted replay still requires non-images and validates each cache URI.
     await expect(normalizeUserMessage('task', { ...input, content: [{ ...block, type: 'file' }] }, ACCEPTED_ATTACHMENT_REPLAY)).rejects.toMatchObject(failure);
     vi.mocked(imageCacheStore.resolveSafe).mockReturnValueOnce({ absPath: path.join(tempRoot.value, 'gone.pdf'), mimeType: 'application/pdf' });
     await expect(normalizeUserMessage('task', input, ACCEPTED_ATTACHMENT_REPLAY)).rejects.toMatchObject(failure);
@@ -379,7 +367,6 @@ describe('inline attachment temporary files', () => {
         base64: undefined,
       }],
     });
-    // 下载的临时件按文件流式入仓,不整读进 main 内存(附件不限大小)。
     const ingestParams = vi.mocked(ingestMedia).mock.calls[0][0] as { filePath?: string; buffer?: unknown };
     expect(ingestParams.filePath).toEqual(expect.any(String));
     expect(ingestParams.buffer).toBeUndefined();
@@ -494,7 +481,6 @@ describe('inline attachment temporary files', () => {
       persistedContent: undefined,
     });
     expect(downloadToFile).not.toHaveBeenCalled();
-    // 控制端指定的本机图片路径保持原读取方式(整读),不改变其读取语义。
     const ingestParams = vi.mocked(ingestMedia).mock.calls[0][0] as { filePath?: string; buffer?: unknown };
     expect(ingestParams.filePath).toBeUndefined();
     expect(Buffer.isBuffer(ingestParams.buffer)).toBe(true);
@@ -784,11 +770,8 @@ describe('inline attachment temporary files', () => {
     },
   );
 
-  // Unit: issue #9021. /tmp is shared by every Linux account; one account's
-  // 0700 root must not block another account's Desktop on the same machine.
   it('writes attachments when another account already holds the legacy root', async () => {
     if (typeof process.getuid !== 'function') return;
-    // Stand-in for another account's root: unusable as this account's directory.
     await fs.writeFile(path.join(tempRoot.value, 'cindy-attachments'), 'held by another account');
 
     const file = await writeTempFile('other-account-session', Buffer.from('bytes'), 'image/png');

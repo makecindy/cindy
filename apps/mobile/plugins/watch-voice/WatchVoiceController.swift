@@ -94,13 +94,6 @@ struct WatchVoiceSettingsModel: Equatable {
   let error: String?
 }
 
-/// Main-actor coordinator for the watchOS Companion App (V2):
-/// - Manages dual transport: iPhone WatchConnectivity (`phoneCompanion`) when nearby,
-///   and automatic standalone Wi-Fi/Cellular Device-Link WebSocket (`standaloneDirect`)
-///   backed by Watch Keychain when iPhone is away.
-/// - Coordinates realtime voice calls, session list / detail / dictation replies,
-///   permission approval cards (with dedupe & high-risk guard), voice settings,
-///   Digital Crown volume, one-tap Resume after interruption, and Complication updates.
 @MainActor
 final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate {
   @Published private(set) var snapshot = CindyWatchSessionSnapshot()
@@ -709,8 +702,6 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     }
     sendCommand(payload)
   }
-
-  // MARK: - Standalone Direct Operations (Wi-Fi / Cellular when iPhone is away)
 
   private func resolveStandaloneDeviceId() -> String? {
     if let comp = companions.first(where: { $0.id == selectedCompanionId }), let dev = comp.deviceId {
@@ -1477,8 +1468,6 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     )
     syncState(actions)
   }
-
-  // MARK: - WCSessionDelegate
 
   nonisolated func session(
     _ session: WCSession,

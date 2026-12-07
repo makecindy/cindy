@@ -116,8 +116,6 @@ private final class CindyWatchSessionRelay: NSObject, WCSessionDelegate {
     }
   }
 
-  // MARK: - WCSessionDelegate
-
   func session(
     _ session: WCSession,
     activationDidCompleteWith activationState: WCSessionActivationState,
@@ -131,7 +129,6 @@ private final class CindyWatchSessionRelay: NSObject, WCSessionDelegate {
   }
 
   func sessionDidDeactivate(_ session: WCSession) {
-    // Required by Apple WatchConnectivity to handle switching between multiple paired Watches.
     if isActivated {
       session.activate()
     }

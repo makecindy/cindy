@@ -59,10 +59,8 @@ describe('the read check', () => {
     const popover = screen.getByRole('dialog');
     expect(['Ada', 'Bo', 'Cy', 'Di'].every(name => within(popover).queryByText(name))).toBe(true);
     expect(within(popover).getByText('readersHeading')).toBeTruthy();
-    // Only who has read: no unread group, nobody left out under another name.
     expect(within(popover).queryByText(/readersUnreadHeading/)).toBeNull();
     expect(within(popover).getAllByRole('listitem')).toHaveLength(4);
-    // Name and avatar only, in the order the server gave (who read first); no time of reading.
     expect(popover.querySelector('time')).toBeNull();
     expect(within(popover).getAllByRole('listitem').slice(0, 4).map(item => item.querySelector('span.truncate')?.textContent)).toEqual(['Ada', 'Bo', 'Cy', 'Di']);
     expect(check().getAttribute('aria-label')).toContain('readersCount');
@@ -73,17 +71,34 @@ describe('the read check', () => {
     const view = mount({ read: false });
     fireEvent.click(check());
     expect(await screen.findByText('readersNone')).toBeTruthy();
-    // Someone reads it: the check turns double, and the open list shows who.
     mocks.readers.mockResolvedValueOnce({ ok: true, readers: list(['a'], 0) });
     view.rerender(<Tooltip.Provider><div className="relative"><ChatReadReceipt groupId="room" messageId="m1" read members={members} interactive /></div></Tooltip.Provider>);
     expect(await screen.findByText('Ada')).toBeTruthy();
     expect(mocks.readers).toHaveBeenCalledTimes(2);
-    // Closed, a stale answer is dropped: its label is back to the neutral one until opened.
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(check().getAttribute('aria-label')).toContain('readersCount');
     view.rerender(<Tooltip.Provider><div className="relative"><ChatReadReceipt groupId="room" messageId="m1" read={false} members={members} interactive /></div></Tooltip.Provider>);
     await waitFor(() => expect(check().getAttribute('aria-label')).toBe('readersView'));
+  });
+
+  it('resets or reloads readers when the target messageId changes', async () => {
+    mocks.readers.mockResolvedValueOnce({ ok: true, readers: list(['a'], 0) });
+    const view = mount({ read: true });
+    fireEvent.click(check());
+    expect(await screen.findByText('Ada')).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    view.rerender(<Tooltip.Provider><div className="relative"><ChatReadReceipt groupId="room" messageId="m2" read members={members} interactive /></div></Tooltip.Provider>);
+    await waitFor(() => expect(check().getAttribute('aria-label')).toBe('readersView'));
+    mocks.readers.mockResolvedValueOnce({ ok: true, readers: { ...list(['b'], 0), messageId: 'm2' } });
+    fireEvent.click(check());
+    expect(await screen.findByText('Bo')).toBeTruthy();
+    expect(mocks.readers).toHaveBeenLastCalledWith({ groupId: 'room', messageId: 'm2' });
+    mocks.readers.mockResolvedValueOnce({ ok: true, readers: { ...list(['c'], 0), messageId: 'm3' } });
+    view.rerender(<Tooltip.Provider><div className="relative"><ChatReadReceipt groupId="room" messageId="m3" read members={members} interactive /></div></Tooltip.Provider>);
+    expect(await screen.findByText('Cy')).toBeTruthy();
+    expect(mocks.readers).toHaveBeenLastCalledWith({ groupId: 'room', messageId: 'm3' });
   });
 
   it('closes with Esc and gives focus back to the check', async () => {

@@ -60,7 +60,6 @@ describe("DS-8 production source", () => {
         mkdirSync(dirname(join(dir, path)), { recursive: true });
         cpSync(join(root, path), join(dir, path));
       }
-      // There is deliberately no themes/__tests__/fixtures directory in this repo copy.
       const first = await buildProductionFiles(dir),
         second = await buildProductionFiles(dir);
       expect(second).toEqual(first);
@@ -176,11 +175,7 @@ describe("DS-8 production source", () => {
       ts.forEachChild(node, visit);
     };
     visit(source);
-    // The approved provenance marks add eight roles; legacy IDs remain available
-    // for local theme compatibility even when built-in UI no longer consumes them.
-    // 2026-11-13: + remote-agent-net-accent (远程连接拓扑的 Agent-Net 协议标识).
-    // 2026-11-27: + search-input-bg (SearchInput page 档底色，默认 = surface-elevated).
-    expect(new Set(ids).size).toBe(586);
+    expect(new Set(ids).size).toBe(587);
     expect(
       [
         ...Object.keys(bindings.defaults),
@@ -244,10 +239,6 @@ describe("DS-8 production source", () => {
     mutate((t) => {
       t["reference.foundations.text-13"].$value = { value: 1, unit: "rem" };
     }, /Runtime pixel binding/);
-    // A legal-looking CSS alias on a runtime pixel binding would make
-    // formatToken() emit `var(--…)`, whose parseFloat silently becomes NaN in
-    // token-mappings.ts (numeric/text/lineHeight) and appearance-tokens.ts
-    // (defaults). The generator must reject it instead.
     mutate((t) => {
       t["semantic.foundations.text-13"].$extensions = {
         "com.cindy.desktop": { cssAlias: "font-size-13", wrapper: "var" },

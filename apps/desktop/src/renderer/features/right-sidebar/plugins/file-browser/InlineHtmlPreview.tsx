@@ -14,7 +14,6 @@ import { createLogger } from '@/lib/logger';
 
 const log = createLogger('rightSidebar.inlineHtmlPreview');
 
-// Ordinary file previews do not need the browser tab's UI bundle.
 const BrowserResourceNotices = lazy(() =>
   import('../web-browser/BrowserTabBody').then(module => ({ default: module.BrowserResourceNotices })),
 );
@@ -32,8 +31,6 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
     resolveSessionFileOrigin(deviceId ?? undefined, remoteHostId), [deviceId, remoteHostId]);
   const absPath = toOsAbsolutePath(workdir, relPath);
   const localUrl = origin?.kind === 'local' ? pathToFileUrl(absPath) : '';
-  // File guests share the browser's bounded lifetime. Only their popup owner
-  // and visibility are reported to main, outside the browser automation registry.
   const browser = useBrowserWebview(tabId, undefined, active, !!origin);
   const { wrapper, webview } = browser;
   const swipeIndicator = useBrowserWebviewSwipe({
@@ -54,8 +51,6 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
   useHiddenPageAudioMute(webview, active);
   useLocalHtmlAutoReload({
     sessionId, workdir, url: localUrl, enabled: !!webview && !!localUrl,
-    // The chat store reports edits in memory. Keep watching the live guest's
-    // file while hidden and defer the actual navigation until it is visible.
     reload: () => {
       if (active) reloadGuest.current?.();
       else editedWhileHidden.current = true;
@@ -76,7 +71,6 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
       } else if (command === 'reload') {
         reloadGuest.current?.();
       } else {
-        // Electron history APIs can throw while the guest is attaching or being removed.
         try {
           if (command === 'go-back' && webview.canGoBack()) webview.goBack();
           if (command === 'go-forward' && webview.canGoForward()) webview.goForward();
@@ -101,7 +95,6 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
           log.warn('File preview opener report failed', error);
         });
       } catch {
-        // The id is available after attachment. dom-ready retries early reports.
       }
     };
     webview.addEventListener('did-attach', reportOpener);

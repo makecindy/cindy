@@ -1,13 +1,3 @@
-/**
- * Source boundary for the generic interaction resolver.
- *
- * Device-link intentionally reuses maker:resolve-interaction for permission,
- * ask, plan, pending issue, and pending file-grant decisions. Plugin setup's primary actions
- * and other Host-owned confirmations must remain local even when a remote controller guesses or
- * learned a pending request id. Plugin setup cancel only detaches the caller's
- * waiter and remains remotely available.
- */
-
 import { isValidGhostGrantConfirmDecision } from '../cindy-brain/ghostGrantConfirmBridge.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { throwIpcError } from '../utils/ipcValidate.js';

@@ -23,12 +23,6 @@ import type {
 export const WATCH_STANDALONE_EXPIRY_SKEW_MS = 30_000;
 export const WATCH_STANDALONE_REFRESH_WINDOW_MS = 15 * 60 * 1_000;
 
-/**
- * Abstract credential storage backend for Watch standalone mode.
- * On watchOS this maps to `CindyWatchKeychainCredentialStore`
- * (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`); in unit/e2e tests an
- * in-memory store verifies provisioning, expiry, refresh, and logout revocation.
- */
 export interface WatchStandaloneAuthStorage {
   load(): WatchStandaloneAuthBundle | null;
   save(bundle: WatchStandaloneAuthBundle): void;
@@ -122,12 +116,6 @@ export type WatchStandaloneRelayCallbacks = {
   onPush?: (deviceId: string, channel: string, payload: unknown) => void;
 };
 
-/**
- * TypeScript mirror of `WatchStandaloneRelayClient` (`WatchStandaloneRelayClient.swift`).
- * Connects directly to Cindy's Device-Link v1 WebSocket relay (`/api/device-link/ws`)
- * when iPhone is away, enabling standalone session listing, permission approvals,
- * voice settings, and realtime voice calls over Wi-Fi / Cellular.
- */
 export class WatchStandaloneRelayClient {
   private socket: WatchStandaloneSocketLike | null = null;
   private connected = false;
@@ -242,7 +230,6 @@ export class WatchStandaloneRelayClient {
     try {
       ws?.close(1000, 'watch_standalone_disconnect');
     } catch {
-      /* ignore close errors */
     }
     if (wasConnected) {
       this.callbacks.onConnectedChanged?.(false, error);

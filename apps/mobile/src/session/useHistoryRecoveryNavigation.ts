@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-/** A new source turn or input intent permanently supersedes an in-flight recovery's navigation. */
 export function useHistoryRecoveryNavigation(input: {
   source: string;
   running: boolean;

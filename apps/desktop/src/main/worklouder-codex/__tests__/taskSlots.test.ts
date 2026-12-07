@@ -16,8 +16,6 @@ describe('selectWorkLouderCodexRecentTaskSlots', () => {
 
 describe('buildWorkLouderCodexTaskCatalog', () => {
   it('projects whatever list it is handed, wherever the tasks live', () => {
-    // Rows can come from the renderer, which is the only side that sees tasks
-    // on a linked machine. The catalogue does not care which is which.
     const catalog = buildWorkLouderCodexTaskCatalog([
       { id: 'local-1', title: 'Local', pinnedAt: null, userSendAt: 2_000 },
       { id: 'remote-1', title: 'On another machine', pinnedAt: null, userSendAt: 1_000 },

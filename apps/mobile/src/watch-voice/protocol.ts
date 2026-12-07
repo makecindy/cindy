@@ -1,10 +1,8 @@
 import type { RemoteVoiceCallProtocol } from '@cindy/device-link';
 
 export const WATCH_VOICE_PROTOCOL_VERSION = 1;
-/** Control-plane protocol revision (append-only over v1; binary "CW" audio frames remain v1). */
 export const WATCH_CONTROL_PROTOCOL_VERSION = 2;
 
-/** Compact binary frame header ("CW" v1, big-endian, 24 bytes fixed). */
 export const WATCH_AUDIO_FRAME_HEADER_BYTES = 24;
 export const WATCH_AUDIO_MAX_ITEM_ID_BYTES = 128;
 export const WATCH_AUDIO_MAX_PAYLOAD_BYTES = 16_000;
@@ -17,8 +15,8 @@ export const WATCH_VOICE_MAX_DETAIL_MESSAGES = 8;
 export const WATCH_VOICE_MAX_SETTINGS_MODELS = 16;
 export const WATCH_VOICE_MAX_SETTINGS_VOICES = 24;
 
-export const WATCH_AUDIO_MAGIC_0 = 0x43; // 'C'
-export const WATCH_AUDIO_MAGIC_1 = 0x57; // 'W'
+export const WATCH_AUDIO_MAGIC_0 = 0x43;
+export const WATCH_AUDIO_MAGIC_1 = 0x57;
 
 export const WATCH_AUDIO_FLAG_SPEECH_ACTIVE = 0x01;
 export const WATCH_AUDIO_FLAG_DONE = 0x02;
@@ -94,7 +92,6 @@ export type WatchCompanionSummary = {
   monogram: string;
   hostName?: string;
   hostOnline: boolean;
-  /** Optional desktop deviceId & bot externalId so standalone Watch can start calls directly. */
   deviceId?: string;
   botId?: string;
   canonicalSessionId?: string;
@@ -186,12 +183,6 @@ export type WatchStandaloneKnownHost = {
   online: boolean;
 };
 
-/**
- * Scoped credential bundle synced over WatchConnectivity to Watch Keychain
- * (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) so Watch can connect
- * directly over Wi-Fi / Cellular when iPhone is away. Never carries long-lived
- * account refresh tokens or model provider API keys.
- */
 export type WatchStandaloneAuthBundle = {
   version: 1;
   accountId: string;
@@ -816,7 +807,6 @@ function parseWatchApprovalItem(entry: unknown): WatchApprovalItem | null {
     title,
     detail,
     ...(riskSummary ? { riskSummary } : {}),
-    // Security invariant: never allow "always_allow" on high-risk commands.
     canAlwaysAllow: entry.canAlwaysAllow && !riskSummary,
     createdAtMs: Math.round(createdAtMs),
   };

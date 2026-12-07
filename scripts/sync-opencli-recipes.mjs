@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Import a reviewed OpenCLI checkout, including every adapter and its helpers.
-// No network access, package install hooks, or adapter execution during sync.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, readdir, writeFile, rm } from "node:fs/promises";
@@ -25,7 +23,6 @@ if (
   throw new Error("OpenCLI checkout must be clean");
 }
 const target = path.join(root, "packages/opencli-vendor");
-// Refuse to discard locally edited source on later synchronizations.
 try {
   const previous = JSON.parse(
     await readFile(path.join(target, "UPSTREAM.json"), "utf8"),
@@ -123,7 +120,6 @@ for (const command of manifest) {
   if (!hashes[`clis/${command.modulePath}`])
     throw new Error(`Missing adapter: ${id}`);
 }
-// Validate source, manifest and every patch before replacing the previous snapshot.
 for (const directory of ['clis', 'src']) await rm(path.join(target, directory), { recursive: true, force: true });
 for (const [name, bytes] of contents) {
   const filename = path.join(target, name);
@@ -149,11 +145,7 @@ await writeFile(
     2,
   ) + "\n",
 );
-// Keep the complete upstream snapshot, but only ship Cindy's selected adapters.
-// This policy lives outside the snapshot so a later sync cannot undo exclusions.
 const selection = JSON.parse(await readFile(path.join(target, 'cindy/selection.json'), 'utf8'));
-// Explicit static imports let Vite bundle selected adapters without relying on
-// runtime filesystem paths, npm installs, or importing upstream test helpers.
 const modules = [...new Set(manifest.filter(c => !(c.site in selection.excludedSites)
   && !(selection.excludedCommands ?? []).includes(`${c.site}/${c.name}`)).map((c) => c.modulePath))].sort();
 await mkdir(path.join(target, "cindy"), { recursive: true });

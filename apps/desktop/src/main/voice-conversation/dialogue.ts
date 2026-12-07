@@ -1,18 +1,28 @@
 import path from 'node:path';
 import {
   VoiceCallContext,
+  buildCompactActiveTasksSummary,
   buildVoiceOpeningGreeting,
+  formatVoiceCallErrorResult,
   formatVoiceCallHandoffMessage,
+  inlineUntrusted,
   summarizeVoiceCallTaskProgress,
   type NativeVoiceCallReference,
   type VoiceCallActiveTaskSummary,
   type VoiceCallHandoffDelivery,
+  type VoiceCallInFlightHandoff,
   type VoiceCallLiveSessionState,
   type VoiceCallMainChatTurn,
   type VoiceCallRecord,
+  type VoiceCallTaskErrorKind,
   type VoiceCallTaskProgress,
   type VoiceCallTaskProgressEvent,
 } from '@cindy/maker-core';
+import {
+  classifyProviderError,
+  isQuotaExhaustedErrorMessage,
+} from '../../shared/providerErrors.js';
+import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overflow-error';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility.js';
@@ -44,6 +54,7 @@ import {
   readVoiceCallUserName,
   readVoiceSessionState,
   stopVoiceSessionTurn,
+  subscribeVoiceSessionActivity,
   type VoiceOpenTaskResult,
   type VoiceSessionQueueAction,
   type VoiceSessionQueueManageResult,
@@ -60,9 +71,198 @@ const log = createLogger('voice-conversation');
 const DEFAULT_POLL_MS = 600;
 const WAKEUP_POLL_MS = 50;
 const CHAT_SYNC_DEBOUNCE_MS = 150;
+const LIVE_CONTEXT_READ_TIMEOUT_MS = 1_500;
+const ACTIVE_TASKS_SYNC_MIN_INTERVAL_MS = 5_000;
 const PROGRESS_INITIAL_DELAY_MS = 18_000;
 const PROGRESS_MIN_INTERVAL_MS = 60_000;
 const PROGRESS_MAX_UPDATES = 4;
+
+const READ_TIMEOUT_SENTINEL = Symbol('voice-read-timeout');
+
+function withReadTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T | typeof READ_TIMEOUT_SENTINEL> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<typeof READ_TIMEOUT_SENTINEL>((resolve) => {
+      timer = setTimeout(() => resolve(READ_TIMEOUT_SENTINEL), timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function computeLiveStateFingerprint(state: VoiceCallLiveSessionState): string {
+  return JSON.stringify({
+    phase: state.phase,
+    activeTurnRunning: state.activeTurnRunning,
+    currentActionSummary: state.currentActionSummary ?? null,
+    pendingInteractionCount: state.pendingInteractionCount ?? 0,
+    pendingInteraction: state.pendingInteraction
+      ? {
+          requestId: state.pendingInteraction.requestId,
+          kind: state.pendingInteraction.kind,
+          summary: state.pendingInteraction.summary,
+          options: state.pendingInteraction.options ?? [],
+        }
+      : null,
+    inFlightHandoffs: (state.inFlightHandoffs ?? []).map((item) => ({
+      taskId: item.taskId,
+      request: item.request,
+      delivery: item.delivery ?? null,
+    })),
+    canSteer: Boolean(state.canSteer),
+    canStop: Boolean(state.canStop),
+    queuePaused: Boolean(state.queuePaused),
+    queue: (state.queue ?? []).map((q) => ({
+      id: q.id,
+      position: q.position,
+      consuming: Boolean(q.consuming),
+      text: q.text,
+    })),
+  });
+}
+
+const QUOTA_ERROR_CODE_RE =
+  /quota_exceeded|insufficient_quota|budget_exceeded|insufficient_balance|credit_balance_exhausted|billing_hard_limit|spend_limit|billing_error/i;
+const CANCELLED_ERROR_RE =
+  /\b(?:aborted|cancelled|canceled|interrupted|user_stopped|turn_aborted|abort_error)\b|已取消|已停止|用户中止|已中止/i;
+const RATE_LIMIT_ERROR_RE =
+  /\b(?:rate.?limit|too many requests|overloaded)\b|(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}(?:429|529)\b|\(\s*(?:429|529)\s*\))|限流|请求过于频繁|并发超限/i;
+const AUTH_ERROR_RE =
+  /\b(?:unauthorized|authentication(?:_failed|_error)?|invalid.?api.?key|forbidden|token.?expired)\b|(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}(?:401|403)\b|\(\s*(?:401|403)\s*\))|鉴权失败|未授权|登录失效|凭据无效/i;
+const CONTEXT_TOO_LONG_RE =
+  /\b(?:context[-_ ]?(?:length|window|limit|overflow)|maximum context|prompt is too long|too many tokens|token limit exceeded|max_output_tokens)\b|上下文过长|超出上下文/i;
+const TIMEOUT_ERROR_RE =
+  /\b(?:timed?\s*out|etimedout|esockettimedout|deadline exceeded)\b|(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}504\b|\(\s*504\s*\))|超时/i;
+const NETWORK_ERROR_RE =
+  /\b(?:econnrefused|econnreset|enotfound|ehostunreach|enetunreach|fetch failed|network error|socket hang up|err_tls|cert_)\b|网络(?:错误|异常|中断)|连接失败|无法连接/i;
+const UPSTREAM_5XX_RE =
+  /\b(?:bad gateway|service unavailable|internal server error|server_error)\b|(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}50[023]\b|\(\s*50[023]\s*\))|服务暂时不可用|上游服务异常/i;
+
+export function classifyVoiceTaskErrorRow(
+  rawContent: string,
+  parsedMeta: Record<string, unknown> | null = null,
+): { kind: VoiceCallTaskErrorKind; retryable?: boolean } {
+  let obj: Record<string, unknown> | null = null;
+  try {
+    const parsed = JSON.parse(rawContent);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      obj = parsed as Record<string, unknown>;
+    }
+  } catch {
+    obj = null;
+  }
+
+  const nestedError =
+    obj?.error && typeof obj.error === 'object' && !Array.isArray(obj.error)
+      ? (obj.error as Record<string, unknown>)
+      : null;
+
+  const readString = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+  const readStatus = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 100 && value <= 599
+      ? Math.floor(value)
+      : undefined;
+
+  const reason = readString(obj?.reason) || readString(parsedMeta?.reason);
+  const silentStopCause =
+    readString(obj?.silentStopFailureCause) || readString(parsedMeta?.silentStopFailureCause);
+  if (reason === 'silent-stop-exhausted' || Boolean(silentStopCause)) {
+    return { kind: 'silent_stop', retryable: true };
+  }
+
+  const sdkError = readString(obj?.sdkError) || readString(parsedMeta?.sdkError);
+  if (sdkError === 'billing_error') return { kind: 'quota', retryable: false };
+  if (sdkError === 'authentication_failed') return { kind: 'auth', retryable: false };
+  if (sdkError === 'rate_limit') return { kind: 'rate_limited', retryable: true };
+  if (sdkError === 'server_error') return { kind: 'upstream', retryable: true };
+  if (sdkError === 'context_overflow' || sdkError === 'max_output_tokens') {
+    return { kind: 'context_too_long', retryable: false };
+  }
+
+  const messageText =
+    readString(obj?.message) ||
+    readString(nestedError?.message) ||
+    readString(obj?.error) ||
+    readString(obj?.detail) ||
+    (obj ? '' : rawContent.trim());
+  const codeText =
+    readString(obj?.errorCode) ||
+    readString(obj?.code) ||
+    readString(nestedError?.code) ||
+    readString(nestedError?.type) ||
+    readString(obj?.type) ||
+    sdkError ||
+    readString(parsedMeta?.errorCode);
+  const networkErrorCode =
+    readString(obj?.networkErrorCode) ||
+    (/^(?:E[A-Z0-9_]{3,}|ERR_[A-Z0-9_]+|UNABLE_TO_VERIFY_LEAF_SIGNATURE|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN)$/.test(
+      codeText,
+    )
+      ? codeText
+      : undefined);
+  const status =
+    readStatus(obj?.status) ??
+    readStatus(obj?.errorStatus) ??
+    readStatus(obj?.statusCode) ??
+    readStatus(obj?.httpStatus) ??
+    readStatus(nestedError?.status) ??
+    readStatus(nestedError?.statusCode) ??
+    readStatus(parsedMeta?.httpStatus);
+  const combined = [codeText, reason, messageText].filter(Boolean).join(' ');
+
+  if (QUOTA_ERROR_CODE_RE.test(codeText) || isQuotaExhaustedErrorMessage(combined)) {
+    return { kind: 'quota', retryable: false };
+  }
+
+  if (status !== undefined || networkErrorCode) {
+    const providerClass = classifyProviderError({
+      status,
+      bodyText: combined,
+      networkErrorCode,
+    });
+    switch (providerClass.code) {
+      case 'QUOTA_EXCEEDED':
+        return { kind: 'quota', retryable: false };
+      case 'RATE_LIMITED':
+        return { kind: 'rate_limited', retryable: true };
+      case 'AUTH_INVALID':
+      case 'AUTH_FORBIDDEN':
+        return { kind: 'auth', retryable: false };
+      case 'CONTEXT_TOO_LONG':
+        return { kind: 'context_too_long', retryable: false };
+      case 'TIMEOUT':
+        return { kind: 'timeout', retryable: true };
+      case 'UPSTREAM_UNREACHABLE':
+        return { kind: 'network', retryable: true };
+      case 'CERT_ERROR':
+        return { kind: 'network', retryable: false };
+      case 'UPSTREAM_ERROR':
+        return { kind: 'upstream', retryable: true };
+      default:
+        break;
+    }
+  }
+
+  if (CANCELLED_ERROR_RE.test(combined)) return { kind: 'cancelled', retryable: false };
+  if (RATE_LIMIT_ERROR_RE.test(combined)) return { kind: 'rate_limited', retryable: true };
+  if (AUTH_ERROR_RE.test(combined)) return { kind: 'auth', retryable: false };
+  if (
+    reason === 'context-overflow' ||
+    isContextOverflowErrorMessage(combined) ||
+    CONTEXT_TOO_LONG_RE.test(combined)
+  ) {
+    return { kind: 'context_too_long', retryable: false };
+  }
+  if (TIMEOUT_ERROR_RE.test(combined)) return { kind: 'timeout', retryable: true };
+  if (NETWORK_ERROR_RE.test(combined)) return { kind: 'network', retryable: true };
+  if (UPSTREAM_5XX_RE.test(combined)) return { kind: 'upstream', retryable: true };
+
+  return { kind: 'unknown', retryable: false };
+}
 
 export type VoiceChatMessageSnapshot = {
   role: 'user' | 'assistant' | 'error';
@@ -86,6 +286,11 @@ export type VoiceChatSyncUpdate = {
   sessionTitle?: string;
   messages: VoiceChatMessageSnapshot[];
   state: VoiceCallLiveSessionState | null;
+  activeTasksUpdate?: {
+    count: number;
+    summary: string;
+    changedToEmpty?: boolean;
+  };
 };
 
 export type VoiceNativeHandoffReceipt = {
@@ -171,8 +376,6 @@ function formatMainChatTurnTime(
   }
 }
 
-/** Owner-bound call adapter. Transcript bytes live only in the call card's
- * metadata, not ordinary chat text, model handoff history or memory learning. */
 export class CompanionCallDialogue {
   private context: VoiceCallContext | undefined;
   private readonly db = getCurrentDbClientSnapshot();
@@ -191,8 +394,18 @@ export class CompanionCallDialogue {
   private readonly handoffReceipts = new Map<string, VoiceTaskDispatchResult>();
   private readonly steeredHandoffTargetTurnIds = new Map<string, string>();
   private latestLiveState: VoiceCallLiveSessionState | null = null;
+  private liveStateReadId = 0;
+  private appliedLiveStateReadId = 0;
   private observedMainChat: VoiceCallMainChatTurn[] = [];
+  private observedActiveTasks: VoiceCallActiveTaskSummary[] = [];
+  private lastSyncedStateFingerprint: string | null = null;
+  private lastSyncedActiveTasksFingerprint: string | null = null;
+  private lastActiveTasksSyncCheckAt = 0;
+  private forceActiveTasksCheck = false;
+  private activeTasksRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly announcedInteractionIds = new Set<string>();
   private unsubscribeBroadcast: (() => void) | undefined;
+  private unsubscribeActivity: (() => void) | undefined;
   private ended = false;
   private clearBoundary: number | null = null;
   private polling = false;
@@ -220,7 +433,7 @@ export class CompanionCallDialogue {
       emit(record: VoiceCallRecord): void;
       nativeResult?(taskId: string, text: string): void;
       nativeProgress?(taskId: string, progress: VoiceCallTaskProgress): boolean | void;
-      nativeChatSync?(update: VoiceChatSyncUpdate): void;
+      nativeChatSync?(update: VoiceChatSyncUpdate): unknown;
       getLocale?(): string;
       getVoiceInputSettings?(): VoiceInputSettingsSnapshot;
       now?(): number;
@@ -283,45 +496,153 @@ export class CompanionCallDialogue {
     return { validate, assertCurrent: this.assertActive };
   }
 
-  private async readLiveStateSafe(targetSessionId = this.input.sessionId): Promise<VoiceCallLiveSessionState | null> {
+  private buildInFlightHandoffs(now = (this.input.now ?? Date.now)()): VoiceCallInFlightHandoff[] {
+    const active = (this.context?.record.handoffs ?? []).filter(
+      (item) => item.state === 'accepted' || item.state === 'sending',
+    );
+    if (active.length === 0) return [];
+    return active.slice(-6).map((item) => {
+      const acceptedAt = this.progressStates.get(item.id)?.acceptedAt ?? now;
+      const receiptDelivery = this.handoffReceipts.get(item.id)?.delivery;
+      const delivery: VoiceCallHandoffDelivery | undefined =
+        receiptDelivery === 'steered'
+          ? 'steer'
+          : receiptDelivery === 'queued'
+            ? 'queue'
+            : undefined;
+      return {
+        taskId: item.id,
+        request: inlineUntrusted(item.text, 120) || '(in progress)',
+        ...(delivery ? { delivery } : {}),
+        elapsedSec: Math.max(0, Math.round((now - acceptedAt) / 1000)),
+      };
+    });
+  }
+
+  private attachInFlightHandoffs(
+    state: VoiceCallLiveSessionState | null,
+    now = (this.input.now ?? Date.now)(),
+  ): VoiceCallLiveSessionState | null {
+    const inFlight = this.buildInFlightHandoffs(now);
+    if (inFlight.length === 0) {
+      if (state && 'inFlightHandoffs' in state) {
+        const { inFlightHandoffs: _unused, ...rest } = state;
+        return rest;
+      }
+      return state;
+    }
+    if (!state) {
+      return {
+        phase: 'running',
+        activeTurnRunning: true,
+        inFlightHandoffs: inFlight,
+      };
+    }
+    return {
+      ...state,
+      inFlightHandoffs: inFlight,
+    };
+  }
+
+  private async readLiveStateBounded(
+    targetSessionId = this.input.sessionId,
+  ): Promise<{ ok: true; state: VoiceCallLiveSessionState | null } | { ok: false }> {
     try {
-      if (typeof readVoiceSessionState !== 'function') return null;
-      return await readVoiceSessionState(targetSessionId);
+      if (typeof readVoiceSessionState !== 'function') return { ok: true, state: null };
+      const res = await withReadTimeout(
+        readVoiceSessionState(targetSessionId),
+        LIVE_CONTEXT_READ_TIMEOUT_MS,
+      );
+      if (res === READ_TIMEOUT_SENTINEL) {
+        log.warn('voice live state read timed out', { callId: this.input.callId });
+        return { ok: false };
+      }
+      return { ok: true, state: res };
     } catch {
-      return null;
+      return { ok: false };
     }
   }
 
-  private async readActiveTasksSnapshot(): Promise<VoiceCallActiveTaskSummary[]> {
-    if (!this.db) return [];
+  private async readLiveStateSafe(targetSessionId = this.input.sessionId): Promise<VoiceCallLiveSessionState | null> {
+    const res = await this.readLiveStateBounded(targetSessionId);
+    return res.ok ? res.state : null;
+  }
+
+  private async refreshLiveState(): Promise<void> {
+    const readId = ++this.liveStateReadId;
+    const result = await this.readLiveStateBounded();
+    if (result.ok && result.state && readId > this.appliedLiveStateReadId && !this.ended && this.current()) {
+      this.appliedLiveStateReadId = readId;
+      this.latestLiveState = result.state;
+    }
+  }
+
+  private async readActiveTasksSnapshotBounded(): Promise<
+    { ok: true; tasks: VoiceCallActiveTaskSummary[] } | { ok: false }
+  > {
     try {
-      const rows = await this.db.client.query<{
-        id: string;
-        title: string | null;
-        workingDir: string | null;
-        projectDir: string | null;
-        workspaceKind: string | null;
-        summary: string | null;
-        listPreview: string | null;
-        activeTurnStartedAt: number | null;
-        lastTurnEndedAt: number | null;
-      }>(
-        `SELECT id, title, working_dir AS workingDir, project_dir AS projectDir,
-            workspace_kind AS workspaceKind, summary, list_preview AS listPreview,
-            active_turn_started_at AS activeTurnStartedAt,
-            last_turn_ended_at AS lastTurnEndedAt
-          FROM sessions
-          WHERE status = 'active'
-            AND hidden_at IS NULL
-            AND id != ?
-            AND source IN ('desktop', 'scheduler', 'learn', 'plugin', 'shared')
-            AND (orca_role IS NULL OR orca_role != 'worker')
-          ORDER BY COALESCE(last_activity_at, user_send_at, created_at) DESC
-          LIMIT 20`,
-        [this.input.sessionId],
+      if (typeof listVoiceTasks === 'function') {
+        const listed = await withReadTimeout(
+          listVoiceTasks({ view: 'all', limit: 20, currentSessionId: this.input.sessionId }),
+          LIVE_CONTEXT_READ_TIMEOUT_MS,
+        );
+        if (listed === READ_TIMEOUT_SENTINEL) {
+          log.warn('voice active tasks read timed out', { callId: this.input.callId });
+          return { ok: false };
+        }
+        if (listed.ok) {
+          const mapped: VoiceCallActiveTaskSummary[] = listed.tasks
+            .filter((item) => item.id !== this.input.sessionId)
+            .map((item) => ({
+              id: item.id,
+              title: item.title,
+              ...(item.project ? { project: item.project } : {}),
+              running: item.phase === 'running',
+              phase: item.phase,
+              attention: item.attention,
+              ...((item.action || item.preview) ? { summary: (item.action || item.preview)!.slice(0, 120) } : {}),
+            }));
+          return { ok: true, tasks: mapped };
+        }
+      }
+    } catch {
+    }
+    if (!this.db) return { ok: true, tasks: [] };
+    try {
+      const queried = await withReadTimeout(
+        this.db.client.query<{
+          id: string;
+          title: string | null;
+          workingDir: string | null;
+          projectDir: string | null;
+          workspaceKind: string | null;
+          summary: string | null;
+          listPreview: string | null;
+          activeTurnStartedAt: number | null;
+          lastTurnEndedAt: number | null;
+        }>(
+          `SELECT id, title, working_dir AS workingDir, project_dir AS projectDir,
+              workspace_kind AS workspaceKind, summary, list_preview AS listPreview,
+              active_turn_started_at AS activeTurnStartedAt,
+              last_turn_ended_at AS lastTurnEndedAt
+            FROM sessions
+            WHERE status = 'active'
+              AND hidden_at IS NULL
+              AND id != ?
+              AND source IN ('desktop', 'scheduler', 'learn', 'plugin', 'shared')
+              AND (orca_role IS NULL OR orca_role != 'worker')
+            ORDER BY COALESCE(last_activity_at, user_send_at, created_at) DESC
+            LIMIT 20`,
+          [this.input.sessionId],
+        ),
+        LIVE_CONTEXT_READ_TIMEOUT_MS,
       );
+      if (queried === READ_TIMEOUT_SENTINEL) {
+        log.warn('voice active tasks query timed out', { callId: this.input.callId });
+        return { ok: false };
+      }
       const tasks: VoiceCallActiveTaskSummary[] = [];
-      for (const row of rows) {
+      for (const row of queried) {
         const title = (row.title ?? '').trim();
         if (!title) continue;
         const dir =
@@ -342,11 +663,15 @@ export class CompanionCallDialogue {
           ...(summary ? { summary: summary.slice(0, 120) } : {}),
         });
       }
-      return tasks;
+      return { ok: true, tasks };
     } catch {
-      /* Minimal schemas in isolated unit tests omit optional session columns. */
-      return [];
+      return { ok: false };
     }
+  }
+
+  private async readActiveTasksSnapshot(): Promise<VoiceCallActiveTaskSummary[]> {
+    const res = await this.readActiveTasksSnapshotBounded();
+    return res.ok ? res.tasks : [];
   }
 
   async start(): Promise<void> {
@@ -402,7 +727,6 @@ export class CompanionCallDialogue {
           }
         }
       } catch {
-        /* Identity still works with an old incomplete profile. */
       }
     } else {
       let sessionRow: {
@@ -473,11 +797,16 @@ export class CompanionCallDialogue {
       .catch(() => null);
     this.chatSyncStartRowId = typeof maxRow?.maxRowId === 'number' ? maxRow.maxRowId : 0;
     this.assertActive();
-    const [activeTasks, liveSessionState] = await Promise.all([
+    const [activeTasks] = await Promise.all([
       this.readActiveTasksSnapshot(),
-      this.readLiveStateSafe(),
+      this.refreshLiveState(),
     ]);
-    this.latestLiveState = liveSessionState;
+    const liveSessionState = this.latestLiveState;
+    this.observedActiveTasks = activeTasks;
+    this.lastSyncedStateFingerprint = liveSessionState
+      ? computeLiveStateFingerprint(liveSessionState)
+      : null;
+    this.lastActiveTasksSyncCheckAt = (this.input.now ?? Date.now)();
     this.assertActive();
     const locale = (() => {
       try {
@@ -515,6 +844,9 @@ export class CompanionCallDialogue {
     this.isChineseCall =
       (typeof locale === 'string' && /^zh(?:[-_]|$)/i.test(locale.trim())) ||
       (!locale && /[\u4e00-\u9fff]/.test(`${name}\n${taskTitle ?? ''}\n${identity}`));
+    this.lastSyncedActiveTasksFingerprint = buildCompactActiveTasksSummary(activeTasks, {
+      zh: this.isChineseCall,
+    }).fingerprint;
     this.transcriptionLanguageValue = resolveVoiceTranscriptionLanguage(
       voiceSettings?.language,
       locale,
@@ -536,10 +868,6 @@ export class CompanionCallDialogue {
       ...(liveSessionState ? { liveSessionState } : {}),
       ...(mainChat.length ? { mainChat } : {}),
     };
-    // Do NOT send comma-separated keyword lists in OpenAI Realtime
-    // `transcription.prompt`: Whisper/4o-transcribe treats `prompt` as prior
-    // transcript prefix and echoes the list verbatim on low-energy audio/noise.
-    // Rely on `transcription.language` + `noise_reduction: near_field` instead.
     this.transcriptionPromptText = '';
     const legacyMemory = [userMemory, botMemory].filter(Boolean).join('\n\n');
     const contextIdentity = isCompanion
@@ -614,8 +942,6 @@ export class CompanionCallDialogue {
       handoff: async ({ id, inputId, original, supplement, delivery }) => {
         this.assertCurrent();
         if (this.ended) return false;
-        // The owner said this in the call (2026-11-05): it is the owner's request, reviewed as
-        // their own words. The ids let the call find the background work it started.
         const source: ForwardedRequestSource = { sessionId: this.input.sessionId, clientId: inputId,
           plainBody: true, delegatedText: original };
         const authorizationGuard = this.createAuthorizationGuard();
@@ -634,8 +960,6 @@ export class CompanionCallDialogue {
           const payload = {
             targetSessionId: this.input.sessionId,
             clientId: id,
-            // Original stays the request; host-recorded prior call turns resolve spoken
-            // pronouns, and the voice model's supplement stays explicitly non-authoritative.
             message,
             persistedContent: original,
             autoReviewUserText: { kind: 'agent-request' as const, request: source },
@@ -687,13 +1011,12 @@ export class CompanionCallDialogue {
           });
           this.ensureMessageSubscription();
           this.schedulePoll();
+          this.scheduleChatSync();
         }
         return accepted;
       },
       changed: (record, persist) => {
         if (this.current()) this.input.emit(record);
-        // Serialize snapshots so an older streaming update cannot overwrite the
-        // terminal record. Save only complete turns / handoff changes.
         if (persist) this.save(record);
       },
       result: this.input.nativeResult,
@@ -712,29 +1035,30 @@ export class CompanionCallDialogue {
     this.assertActive();
     return this.nativeReference;
   }
-  /** Build the concise localized opening greeting for this live call. */
   openingGreetingText(): string {
     this.assertActive();
     return buildVoiceOpeningGreeting(this.nativeReference);
   }
-  /** Record the speech-mode opening greeting in the call transcript without touching main chat. */
   recordOpeningGreeting(text: string): boolean {
     this.assertActive();
     const trimmed = text.trim();
     if (!trimmed) return false;
     return this.context?.recordNativeTurn(`opening-greeting:${this.input.callId}`, 'assistant', trimmed, true) ?? false;
   }
-  /** Context snapshot enriched with recent turns & live state for seamless auto-reconnect. */
   nativeReconnectContext(): NativeVoiceCallReference {
     this.assertActive();
     const callResumeTurns = (this.context?.record.turns ?? [])
       .filter((turn) => turn.complete !== false && !turn.failed && turn.text.trim().length > 0)
       .slice(-12)
       .map((turn) => ({ role: turn.role, content: turn.text }));
+    const liveSessionState = this.attachInFlightHandoffs(this.latestLiveState);
+    const { activeTasks: _initialActiveTasks, liveSessionState: _initialLiveState, ...baseReference } =
+      this.nativeReference;
     return {
-      ...this.nativeReference,
+      ...baseReference,
       currentTime: formatCallCurrentTime(this.nativeReference.locale),
-      ...(this.latestLiveState ? { liveSessionState: this.latestLiveState } : {}),
+      ...(this.observedActiveTasks.length ? { activeTasks: this.observedActiveTasks } : {}),
+      ...(liveSessionState ? { liveSessionState } : {}),
       ...(this.observedMainChat.length ? { mainChat: this.observedMainChat.slice(-12) } : {}),
       ...(callResumeTurns.length ? { callResumeTurns } : {}),
     };
@@ -766,27 +1090,17 @@ export class CompanionCallDialogue {
     }
     return this.context?.recordNativeTurn(id, role, text, complete) ?? false;
   }
-  /**
-   * Record a user subtitle produced by the local ASR sidecar (e.g. Volcengine
-   * SAUC) when OpenAI Realtime runs without `input.transcription`. Splices into
-   * the oldest open native user turn slot so bubbles stay chronologically
-   * aligned with assistant replies without interfering with `handoff_task`.
-   */
   sidecarUserTurn(asrId: string, text: string): boolean {
     this.assertActive();
     const trimmed = text.trim();
     if (!trimmed || !this.context) return false;
     const now = (this.input.now ?? Date.now)();
-    // Drop stale open slots older than 30s so a long silent burst doesn't misalign.
     while (
       this.pendingNativeUserInputs.length > 0 &&
       now - this.pendingNativeUserInputs[0].at > 30_000
     ) {
       this.pendingNativeUserInputs.shift();
     }
-    // If `handoff_task` already seeded the user bubble from realtime's `request`
-    // moments ago and no newer user speech slot opened, absorb this trailing ASR
-    // final to avoid showing duplicate user bubbles for the same utterance.
     if (
       this.lastHandoffRequestInput &&
       now - this.lastHandoffRequestInput.at <= 5_000 &&
@@ -909,8 +1223,8 @@ export class CompanionCallDialogue {
       targetProject = dir ? path.basename(dir) : undefined;
     }
 
-    const [session, rows] = await Promise.all([
-      this.readLiveStateSafe(targetSessionId),
+    const [sessionRaw, rows] = await Promise.all([
+      isCurrent ? this.refreshLiveState() : this.readLiveStateSafe(targetSessionId),
       this.db
         ? this.db.client.query<{
             role: string;
@@ -929,7 +1243,7 @@ export class CompanionCallDialogue {
         : Promise.resolve([]),
     ]);
     this.assertActive();
-    if (isCurrent) this.latestLiveState = session;
+    const session = isCurrent ? this.attachInFlightHandoffs(this.latestLiveState) : sessionRaw ?? null;
     const locale = this.nativeReference.locale;
     const recentMessages: VoiceChatMessageSnapshot[] = [];
     for (const row of rows) {
@@ -1068,6 +1382,7 @@ export class CompanionCallDialogue {
         this.progressStates.delete(input.queuedMessageId);
         this.steeredHandoffTargetTurnIds.delete(input.queuedMessageId);
         this.context?.cancelHandoff(input.queuedMessageId);
+        this.scheduleChatSync();
       } else if (
         result.ok &&
         input.action === 'steer' &&
@@ -1077,7 +1392,13 @@ export class CompanionCallDialogue {
           (item) => item.id === input.queuedMessageId && item.state === 'accepted',
         )
       ) {
+        const prevReceipt = this.handoffReceipts.get(input.queuedMessageId);
+        this.handoffReceipts.set(input.queuedMessageId, {
+          ...(prevReceipt ?? { ok: true }),
+          delivery: 'steered',
+        });
         this.recordSteeredHandoffTarget(input.queuedMessageId, result.activeTurnClientId);
+        this.scheduleChatSync();
       }
       log.info('call manage_queue settled', {
         callId: this.input.callId,
@@ -1097,6 +1418,11 @@ export class CompanionCallDialogue {
   }
   nativeInterrupt(id: string): void { if (!this.ended) this.context?.interruptNativeTurn(id); }
 
+  requestChatSync(): void {
+    this.forceActiveTasksCheck = true;
+    this.scheduleChatSync();
+  }
+
   private ensureMessageSubscription(): void {
     if (this.unsubscribeBroadcast || this.ended || typeof subscribeSessionMessageBroadcast !== 'function')
       return;
@@ -1104,11 +1430,42 @@ export class CompanionCallDialogue {
       this.nudgePoll();
       this.scheduleChatSync();
     });
+    if (this.input.nativeChatSync) {
+      this.unsubscribeActivity = subscribeVoiceSessionActivity(
+        ({ sessionId, previous, current }) => {
+          if (previous?.phase === current?.phase && previous?.attention === current?.attention) return;
+          if (sessionId === this.input.sessionId) {
+            this.nudgePoll();
+            this.scheduleChatSync();
+          } else {
+            this.scheduleActiveTasksRefresh();
+          }
+        },
+      );
+    }
   }
 
   private clearMessageSubscription(): void {
     this.unsubscribeBroadcast?.();
     this.unsubscribeBroadcast = undefined;
+    this.unsubscribeActivity?.();
+    this.unsubscribeActivity = undefined;
+    clearTimeout(this.activeTasksRefreshTimer);
+    this.activeTasksRefreshTimer = undefined;
+  }
+
+  private scheduleActiveTasksRefresh(): void {
+    if (this.ended || !this.current() || this.activeTasksRefreshTimer) return;
+    const now = (this.input.now ?? Date.now)();
+    const remaining = this.lastActiveTasksSyncCheckAt + ACTIVE_TASKS_SYNC_MIN_INTERVAL_MS - now;
+    if (remaining <= 0) {
+      this.requestChatSync();
+    } else {
+      this.activeTasksRefreshTimer = setTimeout(() => {
+        this.activeTasksRefreshTimer = undefined;
+        this.requestChatSync();
+      }, remaining);
+    }
   }
 
   private scheduleChatSync(): void {
@@ -1124,9 +1481,18 @@ export class CompanionCallDialogue {
     }, CHAT_SYNC_DEBOUNCE_MS);
   }
 
+  private recordSyncedChatRowId(rowid: number): void {
+    this.syncedChatRowIds.add(rowid);
+    if (this.syncedChatRowIds.size > 500) {
+      const oldest = this.syncedChatRowIds.values().next().value;
+      if (typeof oldest === 'number') this.syncedChatRowIds.delete(oldest);
+    }
+  }
+
   private async syncLiveChat(): Promise<void> {
     if (!this.input.nativeChatSync || this.ended || !this.current() || !this.db) return;
     this.syncingChat = true;
+    let activeTasksUnconfirmed = false;
     try {
       const rows = await this.db.client.query<{
         rowid: number;
@@ -1158,10 +1524,9 @@ export class CompanionCallDialogue {
       }
 
       const newMessages: VoiceChatMessageSnapshot[] = [];
+      const pendingSyncRowIds: number[] = [];
       const locale = this.nativeReference.locale;
 
-      // The provider needs recent completed turns. Re-read this bounded window so
-      // a durable assistant row can enter it when its completion metadata arrives.
       for (const row of rows.reverse()) {
         let meta: Record<string, unknown> | null = null;
         try {
@@ -1204,45 +1569,102 @@ export class CompanionCallDialogue {
               ...(isAssistant ? { completed: true } : {}),
             };
             newMessages.push(entry);
+            pendingSyncRowIds.push(row.rowid);
+          } else {
+            this.recordSyncedChatRowId(row.rowid);
+          }
+        }
+      }
+
+      if (this.ended || !this.current()) return;
+      const now = (this.input.now ?? Date.now)();
+      const shouldCheckActiveTasks =
+        this.forceActiveTasksCheck ||
+        (newMessages.length > 0 &&
+          now - this.lastActiveTasksSyncCheckAt >= ACTIVE_TASKS_SYNC_MIN_INTERVAL_MS);
+      if (shouldCheckActiveTasks) {
+        activeTasksUnconfirmed = true;
+        this.lastActiveTasksSyncCheckAt = now;
+        this.forceActiveTasksCheck = false;
+        clearTimeout(this.activeTasksRefreshTimer);
+        this.activeTasksRefreshTimer = undefined;
+      }
+      const [, activeTasksRes] = await Promise.all([
+        this.refreshLiveState(),
+        shouldCheckActiveTasks
+          ? this.readActiveTasksSnapshotBounded()
+          : Promise.resolve(null),
+      ]);
+      if (this.ended || !this.current()) return;
+
+      const resolvedState = this.attachInFlightHandoffs(this.latestLiveState, now);
+      const nextStateFp = resolvedState ? computeLiveStateFingerprint(resolvedState) : null;
+      const stateChanged =
+        nextStateFp !== null && nextStateFp !== this.lastSyncedStateFingerprint;
+
+      let activeTasksUpdate: VoiceChatSyncUpdate['activeTasksUpdate'];
+      let nextActiveTasksFp: string | null = null;
+      if (activeTasksRes?.ok) {
+        this.observedActiveTasks = activeTasksRes.tasks;
+        const compact = buildCompactActiveTasksSummary(activeTasksRes.tasks, {
+          zh: this.isChineseCall,
+        });
+        if (compact.fingerprint !== this.lastSyncedActiveTasksFingerprint) {
+          nextActiveTasksFp = compact.fingerprint;
+          const changedToEmpty =
+            compact.count === 0 &&
+            this.lastSyncedActiveTasksFingerprint !== null &&
+            this.lastSyncedActiveTasksFingerprint !== 'NOTHING_LIVE';
+          activeTasksUpdate = {
+            count: compact.count,
+            summary: compact.summary,
+            ...(changedToEmpty ? { changedToEmpty: true } : {}),
+          };
+        } else {
+          activeTasksUnconfirmed = false;
+        }
+      }
+
+      if (newMessages.length > 0 || stateChanged || activeTasksUpdate) {
+        const sessionTitle =
+          this.nativeReference.targetKind === 'session'
+            ? this.nativeReference.taskTitle
+            : this.nativeReference.companionName;
+        const delivered = this.input.nativeChatSync({
+          ...(sessionTitle ? { sessionTitle } : {}),
+          messages: newMessages,
+          state: resolvedState,
+          ...(activeTasksUpdate ? { activeTasksUpdate } : {}),
+        });
+        if (delivered !== false) {
+          for (const rowid of pendingSyncRowIds) {
+            this.recordSyncedChatRowId(rowid);
+          }
+          for (const entry of newMessages) {
             if (entry.role !== 'error') {
               this.observedMainChat.push({
                 role: entry.role,
                 content: entry.text,
-                ...(at ? { at } : {}),
+                ...(entry.at ? { at: entry.at } : {}),
               });
-              if (this.observedMainChat.length > 16) {
-                this.observedMainChat.splice(0, this.observedMainChat.length - 16);
-              }
             }
           }
-          this.syncedChatRowIds.add(row.rowid);
-          if (this.syncedChatRowIds.size > 500) {
-            const oldest = this.syncedChatRowIds.values().next().value;
-            if (typeof oldest === 'number') this.syncedChatRowIds.delete(oldest);
+          if (this.observedMainChat.length > 16) {
+            this.observedMainChat.splice(0, this.observedMainChat.length - 16);
           }
-        }
-
-      }
-
-      if (newMessages.length > 0 && !this.ended && this.current()) {
-        const state = await this.readLiveStateSafe();
-        this.latestLiveState = state;
-        if (!this.ended && this.current()) {
-          const sessionTitle =
-            this.nativeReference.targetKind === 'session'
-              ? this.nativeReference.taskTitle
-              : this.nativeReference.companionName;
-          this.input.nativeChatSync({
-            ...(sessionTitle ? { sessionTitle } : {}),
-            messages: newMessages,
-            state,
-          });
+          if (resolvedState !== null) {
+            this.lastSyncedStateFingerprint = nextStateFp;
+          }
+          if (nextActiveTasksFp !== null) {
+            this.lastSyncedActiveTasksFingerprint = nextActiveTasksFp;
+            activeTasksUnconfirmed = false;
+          }
         }
       }
     } catch {
-      /* Live chat sync is best-effort and must never interrupt the voice call. */
     } finally {
       this.syncingChat = false;
+      if (activeTasksUnconfirmed && !this.ended && this.current()) this.forceActiveTasksCheck = true;
       if (this.chatSyncQueued && !this.ended && this.current()) {
         this.chatSyncQueued = false;
         this.scheduleChatSync();
@@ -1277,10 +1699,6 @@ export class CompanionCallDialogue {
           {
             broadcastOwnerScope: this.broadcastScope,
             expectedClearBoundaryMs: this.clearBoundary,
-            // createMessage captures this owner's DbClient synchronously and
-            // checks /clear atomically in message.insert. Its staged publication
-            // callback cannot be combined with that guard. Fence broadcasts by
-            // both owner and DB generation, then recheck before the next write.
             shouldBroadcast: this.current,
           },
         );
@@ -1305,8 +1723,6 @@ export class CompanionCallDialogue {
         await broadcastMessageAgentMetaUpdate(this.input.sessionId, id, this.broadcastScope);
       })
       .catch((error: unknown) => {
-        // Only controlled classifications: database errors can contain SQL,
-        // transcript values or paths and must not enter diagnostics verbatim.
         const ownerCurrent = this.current();
         const cleared = typeof error === 'object' && error !== null &&
           'code' in error && error.code === 'REMOTE_OPTIMISTIC_INPUT_CLEARED';
@@ -1327,8 +1743,6 @@ export class CompanionCallDialogue {
     if (previous !== undefined && previous !== text) return false;
     this.knownInputs.set(id, text);
     const result = this.context.submit(id, text, forceHandoff);
-    // Ordinary input is accepted into the call immediately. Generation failure
-    // is reported through its owned transcript, never by holding the mic queue.
     return forceHandoff ? result : true;
   }
 
@@ -1404,8 +1818,6 @@ export class CompanionCallDialogue {
           this.observedMainChat.splice(0, this.observedMainChat.length - 16);
         }
       }
-      // The active client ID advances on each steer. Follow the receipt chain
-      // before settling earlier handoffs silently and announcing the latest one.
       const rootTurnId = this.handoffTurnRoot(taskId);
       const siblings = this.acceptedTurnSiblings(rootTurnId);
       const primary = siblings.at(-1) ?? { id: taskId };
@@ -1418,14 +1830,14 @@ export class CompanionCallDialogue {
       }
       this.progressStates.delete(primary.id);
       this.steeredHandoffTargetTurnIds.delete(primary.id);
+      this.announcedInteractionIds.clear();
       this.context!.deliverResult(primary.id, text, false);
+      this.scheduleChatSync();
     };
     if (row.role === 'error') {
+      const { kind, retryable } = classifyVoiceTaskErrorRow(row.content, parsedMeta);
       settleTurnResult(
-        JSON.stringify({
-          status: 'failed',
-          message: 'The task did not complete. Details are in the main chat.',
-        }),
+        formatVoiceCallErrorResult({ kind, retryable, zh: this.isChineseCall }),
       );
       return true;
     }
@@ -1436,11 +1848,42 @@ export class CompanionCallDialogue {
       parsedMeta.assistantPhase === 'commentary'
     )
       return false;
-    // The message writer stores strings verbatim; older rows can be
-    // JSON-encoded strings. Use the existing text reader for both.
     const content = extractStoredMessageText(row.content, row.role);
     if (!content.trim()) return false;
     settleTurnResult(content.slice(0, 32_000));
+    return true;
+  }
+
+  private maybeEmitWaitingInteractionProgress(taskId: string): boolean {
+    if (!this.input.nativeProgress || this.ended || !this.current()) return false;
+    const live = this.latestLiveState;
+    const waiting =
+      live?.phase === 'waiting_interaction' || (live?.pendingInteractionCount ?? 0) > 0;
+    if (!waiting) {
+      this.announcedInteractionIds.clear();
+      return false;
+    }
+    const interaction = live?.pendingInteraction ?? undefined;
+    const key = interaction?.requestId ?? `${taskId}:waiting_interaction`;
+    if (this.announcedInteractionIds.has(key)) return true;
+
+    const now = (this.input.now ?? Date.now)();
+    const state = this.progressStates.get(taskId);
+    const elapsedSec = state ? Math.max(1, Math.round((now - state.acceptedAt) / 1000)) : 1;
+    const summary =
+      interaction?.summary ||
+      (this.isChineseCall
+        ? '当前任务暂停，正在等待你的确认或回复'
+        : 'The task is paused waiting for your confirmation or reply');
+    const delivered = this.input.nativeProgress(taskId, {
+      elapsedSec,
+      summary,
+      kind: 'waiting_interaction',
+      ...(interaction ? { interaction } : {}),
+    });
+    if (delivered !== false) {
+      this.announcedInteractionIds.add(key);
+    }
     return true;
   }
 
@@ -1448,13 +1891,12 @@ export class CompanionCallDialogue {
     this.polling = true;
     try {
       if (!this.current() || this.ended || !this.context || !this.db) return;
+      const progressCandidates: Array<{
+        taskId: string;
+        rows: Array<{ row: { role: string; content: string; meta: string | null }; meta: Record<string, unknown> | null }>;
+      }> = [];
       for (const task of this.context.record.handoffs.filter((item) => item.state === 'accepted')) {
-        // Re-check in case an earlier sibling steered onto the same turn already settled this task.
         if (task.state !== 'accepted') continue;
-        // Prefer exact replyToClientId correlation so overlapping handoffs or
-        // later user turns never orphan an earlier in-flight task result; follow
-        // interrupted-turn autoResume chains linked via recoveryCheckpoint; fall
-        // back to scanning up to the next real user turn for legacy rows lacking it.
         const rows = await this.db.client.query<{
           rowid: number;
           clientId: string | null;
@@ -1479,8 +1921,6 @@ export class CompanionCallDialogue {
           return { row, meta };
         });
 
-        // Follow synthetic autoResume user rows belonging to this handoff so
-        // mid-turn failover/recovery does not break result delivery.
         const linkedClientIds = this.handoffTurnClientIds(task.id);
         let latestLinkedResumeIndex = -1;
         let seenUnrelatedUser = false;
@@ -1566,10 +2006,19 @@ export class CompanionCallDialogue {
 
         const siblings = this.acceptedTurnSiblings(this.handoffTurnRoot(task.id));
         if (siblings.at(-1)?.id === task.id) {
-          this.maybeEmitTaskProgress(
-            task.id,
-            matchedReplyRows.length > 0 ? matchedReplyRows : fallbackRows,
-          );
+          progressCandidates.push({
+            taskId: task.id,
+            rows: matchedReplyRows.length > 0 ? matchedReplyRows : fallbackRows,
+          });
+        }
+      }
+      if (progressCandidates.length && this.input.nativeProgress) {
+        await this.refreshLiveState();
+        if (this.ended || !this.current()) return;
+        if (!this.maybeEmitWaitingInteractionProgress(progressCandidates.at(-1)!.taskId)) {
+          for (const { taskId, rows } of progressCandidates) {
+            this.maybeEmitTaskProgress(taskId, rows);
+          }
         }
       }
     } catch {
@@ -1643,6 +2092,7 @@ export class CompanionCallDialogue {
     this.chatSyncTimer = undefined;
     this.chatSyncQueued = false;
     this.progressStates.clear();
+    this.announcedInteractionIds.clear();
     this.handoffReceipts.clear();
     this.steeredHandoffTargetTurnIds.clear();
     this.pendingNativeUserInputs.length = 0;

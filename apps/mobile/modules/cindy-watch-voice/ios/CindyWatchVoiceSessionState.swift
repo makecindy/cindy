@@ -103,9 +103,6 @@ public struct CindyWatchChunkerResult: Sendable, Equatable {
   public let noiseFloorRms: Double
 }
 
-/// Watch-side continuous voice capture segmenter, local acoustic VAD, pre-roll ring
-/// buffer, server-VAD-safe DTX gate, and route-aware barge-in detector.
-/// Matches `apps/mobile/src/watch-voice/audioChunker.ts` thresholds identically.
 public final class CindyWatchAudioChunker {
   private let sampleRate: Int
   private let frameMs: Int
@@ -626,9 +623,6 @@ public enum CindyWatchSessionAction: Sendable, Equatable {
   case cancelWristMutedIdle
 }
 
-/// Watch-side permission approval dedupe and security guard.
-/// Prevents duplicate taps from firing twice and enforces the security invariant
-/// that high-risk or non-session-scoped requests never send `always_allow`.
 public struct CindyWatchApprovalCardModel: Identifiable, Sendable, Equatable {
   public var id: String { requestId }
   public let requestId: String
@@ -690,8 +684,6 @@ public final class CindyWatchApprovalQueue {
     return hasNew
   }
 
-  /// Validates and locks a decision submission so rapid taps cannot submit twice.
-  /// Returns the sanitized decision to transmit, or `nil` if already submitting/missing.
   public func beginSubmit(
     requestId: String,
     decision: CindyWatchApprovalDecision
@@ -714,7 +706,6 @@ public final class CindyWatchApprovalQueue {
   }
 }
 
-/// Pure Swift watchOS state core matching `WatchVoiceSessionMachine` in TypeScript.
 public final class CindyWatchSessionCore {
   public private(set) var state: CindyWatchSessionSnapshot
   private var captureRunning = false
@@ -821,7 +812,6 @@ public final class CindyWatchSessionCore {
     }
   }
 
-  /// One-tap Resume after a phone call / Siri interruption, wrist idle pause, or phone return.
   @discardableResult
   public func requestResumeCall(audioMode: CindyWatchAudioMode? = nil) -> [CindyWatchSessionAction] {
     requestStartCall(audioMode: audioMode ?? state.audioMode)

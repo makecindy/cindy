@@ -2,9 +2,6 @@
 import Foundation
 import WidgetKit
 
-/// Non-sensitive glance metadata shared between the watchOS App and the
-/// `CindyWatchWidgets` WidgetKit Complication extension via App Group UserDefaults.
-/// Never stores auth tokens, credentials, or raw tool arguments.
 struct CindyWatchComplicationSnapshot: Codable, Sendable, Equatable {
   let companionName: String
   let pendingApprovalCount: Int

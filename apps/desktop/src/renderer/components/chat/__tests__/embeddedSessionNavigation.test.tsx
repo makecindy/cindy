@@ -134,8 +134,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     });
   });
 
-  // Regression: a device::task receipt used to render inert text. Existing link tests
-  // did not exercise the teammate receipt consumers. Unit tier: click production UI.
   it.each(['footer', 'chip', 'letter'] as const)('opens a cross-device %s task reference', async (kind) => {
     const task = { sessionId: 'remote-mac::remote-task', title: 'Remote work', created: true };
     render(kind === 'footer' ? <BotStartedTasksFooter tasks={[task]} />
@@ -147,8 +145,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('remote-task', { id: 'remote-task' }, { remote: true });
   });
 
-  // Device priority is observable through the routed transport origin: a wrong
-  // fallback sends the owner to another computer's task. Existing cases had no host.
   it.each([
     { receipt: 'task-a', expectedDevice: 'chat-mac', remote: true },
     { receipt: 'receipt-mac::task-a', expectedDevice: 'receipt-mac', remote: true },
@@ -179,9 +175,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  // 2026-11-21: the started-task line shows the task's live state so the owner and the teammate
-  // see a stalled or blocked task without opening it. Unit tier: real run and attention stores
-  // drive the production footer; a task nobody reports on shows no state rather than a guess.
   it('shows the live state of a started task beside its link', () => {
     const sessionId = `started-status-${Math.random().toString(36).slice(2, 8)}`;
     const update = (isRunning: boolean) => makerChatStore.__applyStatusUpdateForTest(sessionId, {
@@ -203,8 +196,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // Review of d7d084eac8: the standalone chip is one button whose aria-label names the action,
-  // which hides the state inside it from screen readers. The state must describe the button.
   it('describes a started-task chip button with its live state for screen readers', () => {
     const sessionId = `chip-status-${Math.random().toString(36).slice(2, 8)}`;
     try {
@@ -218,8 +209,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // Walk-through for #12051: a task this computer knows reads Idle; an archived one keeps only its
-  // link, instead of reading Idle only when the archive list happens to be loaded. Unit tier.
   it('reads idle for a known active task and nothing for an archived one', async () => {
     const now = new Date().toISOString();
     const rows = [
@@ -228,8 +217,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     ];
     mocks.listSessions.mockResolvedValueOnce(rows);
     await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
-    // Review of 0a74014b87: archiving keeps an error dot (only deletion clears it); the archived
-    // row must still show no state at all.
     act(() => addSessionAttention('known-archived', 'error'));
     try {
       render(<BotStartedTasksFooter tasks={[
@@ -242,9 +229,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // Review of #15026 (Codex P2): in a local chat, a cross-computer receipt (`remote-mac::id` or
-  // `cindy://session/id?device=remote-mac`) must not borrow a colliding local task's title from
-  // sessionsStore; when the receipt explicitly targets this computer (`this-mac::id`), read live local title.
   it('scopes started-task title lookup to the target computer instead of borrowing a colliding local title', async () => {
     const now = new Date().toISOString();
     mocks.listSessions.mockResolvedValueOnce([
@@ -266,8 +250,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
-  // Review of #12031: in a chat hosted on another computer, a receipt naming this computer
-  // (`this-mac::id`) fell back to the chat's computer and read the wrong feed. Unit tier.
   it('reads this computer for a receipt that names it, even in a remote chat', () => {
     mocks.getSessionDeviceId.mockImplementation((id) => id === 'host-chat' ? 'chat-mac' : undefined);
     const sessionId = `own-task-${Math.random().toString(36).slice(2, 8)}`;
@@ -317,8 +299,6 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  // #7115: same-id copies on two computers must use the linked computer's
-  // route metadata as well as its transport origin; unit, real chip activation.
   it('selects the linked remote computer when another snapshot has the same task id', async () => {
     const wrong = { id: 'same', title: 'Wrong', deviceLinkDeviceId: 'mac-a', orcaRole: 'worker' as const };
     const right = { id: 'same', title: 'Right', deviceLinkDeviceId: 'mac-b', orcaRole: null };

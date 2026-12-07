@@ -1,7 +1,6 @@
 import { retainRemoteFilePreview } from "@/session/remoteMediaDiskCacheExpo";
 import { withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
 
-/** WKWebView cannot load a data URI through its native file-URL loader. */
 export async function preparePdfPreviewSource(url: string,
   signal?: AbortSignal,
 ): Promise<{ uri: string; release(): void }> {

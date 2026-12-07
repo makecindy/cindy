@@ -3,8 +3,6 @@ import Foundation
 import Security
 #endif
 
-/// Known desktop host cached inside the Watch's standalone auth bundle so the
-/// Watch knows which computers belong to the user even before presence arrives.
 public struct CindyWatchStandaloneHost: Codable, Sendable, Equatable {
   public let deviceId: String
   public let name: String
@@ -17,7 +15,6 @@ public struct CindyWatchStandaloneHost: Codable, Sendable, Equatable {
   }
 }
 
-/// Companion metadata cached for standalone voice call initiation when iPhone is away.
 public struct CindyWatchStandaloneCompanion: Codable, Sendable, Equatable {
   public let id: String
   public let name: String
@@ -49,14 +46,6 @@ public struct CindyWatchStandaloneCompanion: Codable, Sendable, Equatable {
   }
 }
 
-/// Scoped standalone credential bundle provisioned automatically from the paired
-/// iPhone over WatchConnectivity and stored exclusively in Watch Keychain
-/// (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).
-///
-/// Security boundary:
-/// - Never carries long-lived account refresh tokens or model provider API keys.
-/// - Never written to UserDefaults, App Group plist, or logs.
-/// - Immediately wiped on sign-out, account switch, or explicit revocation.
 public struct CindyWatchStandaloneCredential: Codable, Sendable, Equatable {
   public let version: Int
   public let accountId: String
@@ -107,7 +96,6 @@ public struct CindyWatchStandaloneCredential: Codable, Sendable, Equatable {
     return expiresAtMs - nowMs > expirySkewMs
   }
 
-  /// True when the credential should be refreshed proactively while iPhone is nearby.
   public func needsProximityRefresh(nowMs: Int64, refreshWindowMs: Int64 = 15 * 60 * 1_000) -> Bool {
     expiresAtMs - nowMs <= refreshWindowMs
   }
@@ -177,7 +165,6 @@ public struct CindyWatchStandaloneCredential: Codable, Sendable, Equatable {
   }
 }
 
-/// Non-secret status summary exposed to Watch UI & diagnostics.
 public struct CindyWatchStandaloneStatus: Sendable, Equatable {
   public let provisioned: Bool
   public let valid: Bool
@@ -224,8 +211,6 @@ public final class CindyWatchMemoryCredentialStore: CindyWatchCredentialStorage 
 }
 
 #if canImport(Security)
-/// Watch Keychain credential store using `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`
-/// so standalone access tokens survive wrist locking without ever migrating to iCloud backups.
 public final class CindyWatchKeychainCredentialStore: CindyWatchCredentialStorage {
   private let service: String
   private let account: String
@@ -277,7 +262,6 @@ public final class CindyWatchKeychainCredentialStore: CindyWatchCredentialStorag
 }
 #endif
 
-/// Manages the lifecycle of Watch standalone credentials (sync, expiry check, revocation).
 public final class CindyWatchStandaloneAuthManager {
   private let storage: CindyWatchCredentialStorage
   private let encoder = JSONEncoder()
@@ -339,8 +323,6 @@ public final class CindyWatchStandaloneAuthManager {
   }
 }
 
-/// Pure Swift encoder/decoder for Cindy's Device-Link v1 JSON relay envelopes so
-/// watchOS standalone mode reuses the exact production wire protocol over WebSocket.
 public enum CindyWatchDeviceLinkWire {
   public static let protocolVersion = 1
 

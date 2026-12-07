@@ -1,4 +1,3 @@
-/** Desktop presentation around the shared durable message pipeline. */
 import { BrowserWindow } from 'electron';
 import { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
 import * as broadcastTap from './device-link/broadcast-tap.js';
@@ -38,7 +37,7 @@ const persistence = createMessagePersistence({
       try {
         if (ownerScope === null) win.webContents.send('local-db:session:error-persisted', payload);
         else win.webContents.send('local-db:session:error-persisted', payload, ownerStamp);
-      } catch { /* one closed window cannot block other clients */ }
+      } catch { }
     }
     if (ownerScope === null) broadcastTap.tapWindowBroadcast('local-db:session:error-persisted', payload);
     else broadcastTap.tapWindowBroadcast('local-db:session:error-persisted', payload, ownerStamp);
@@ -90,6 +89,7 @@ export const {
   resetTurnPersistState,
   onStandaloneTextEvent,
   onAssistantTextEvent,
+  promotePluginProgress,
   flushAssistantBlock,
   sealAssistantBlockForLateFinal,
   reserveTurnErrorPersistId,

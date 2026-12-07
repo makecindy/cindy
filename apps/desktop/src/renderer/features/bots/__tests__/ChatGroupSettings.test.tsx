@@ -13,6 +13,59 @@ const mocks = vi.hoisted(() => ({
   manage: vi.fn(),
   updateBotGroup: vi.fn(async (): Promise<BotGroupMutationResult> => ({ ok: true })),
   ownedBots: vi.fn(),
+  groupBotSettingsList: vi.fn(async () => ({})),
+  groupBotSettingsGet: vi.fn(async () => ({
+    settings: {
+      projectMode: 'follow' as const,
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all' as const,
+      trustedMemberIds: [] as string[],
+      guestPermission: 'chat' as const,
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null as string | null },
+    effectiveProjectDir: null as string | null,
+    availableProjects: [] as Array<{ path: string; name: string }>,
+  })),
+  groupBotSettingsSet: vi.fn(async ({ patch }: { patch: Record<string, unknown> }) => ({
+    settings: {
+      projectMode: 'follow' as const,
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all' as const,
+      trustedMemberIds: [] as string[],
+      guestPermission: 'chat' as const,
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+      ...patch,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null as string | null },
+    effectiveProjectDir: null as string | null,
+    availableProjects: [] as Array<{ path: string; name: string }>,
+  })),
+  groupBotSettingsResume: vi.fn(async () => ({
+    settings: {
+      projectMode: 'follow' as const,
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all' as const,
+      trustedMemberIds: [] as string[],
+      guestPermission: 'chat' as const,
+      idleGuestLimitEnabled: false,
+      idleGuestLimitMax: 5,
+    },
+    runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null as string | null },
+    effectiveProjectDir: null as string | null,
+    availableProjects: [] as Array<{ path: string; name: string }>,
+  })),
   refresh: vi.fn(),
   confirm: vi.fn(),
   toastSuccess: vi.fn(),
@@ -20,18 +73,35 @@ const mocks = vi.hoisted(() => ({
   deviceList: null as Array<{ deviceId: string; name: string; online?: boolean; isSelf?: boolean }> | null,
   registeredDeviceIds: null as ReadonlySet<string> | null,
   directoryAuthoritative: false,
+  ownerGeneration: 1,
 }));
 const profiles = vi.hoisted(() => ({
   list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
 }));
 const translate = (key: string, options?: { name?: string }) =>
   typeof options?.name === 'string' ? `${key}:${options.name}` : key;
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: translate }),
+  initReactI18next: { type: '3rdParty', init: () => {} },
+}));
+vi.mock('@/components/new-chat/ModelSelector', () => ({
+  ModelSelector: ({ modelId, onModelChange }: { modelId: string; onModelChange?: (id: string) => void }) => (
+    <button type="button" data-testid="mock-model-selector" onClick={() => onModelChange?.('gpt-5')}>
+      {modelId || 'default-model'}
+    </button>
+  ),
+}));
+vi.mock('@/hooks/useModelPickerAgents', () => ({
+  useModelPickerAgents: () => ['claude-code', 'codex', 'pi'],
+}));
 vi.mock('../botPronounContext', () => ({
   useBotTranslation: () => ({ t: translate }),
   BotPronounProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
+vi.mock('@/hooks/useModelRouteDevices', () => ({
+  useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
+}));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.deviceList,
   useAccountRegisteredDeviceIds: () => mocks.directoryAuthoritative ? mocks.registeredDeviceIds : null,
@@ -52,10 +122,12 @@ vi.mock('@/components/settings/ProfileEditDialog', () => ({ ProfileEditDialog: (
 vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }), isDataOwnerGenerationCurrent: () => true }));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
+  isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
+}));
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 const LEAVE = 'bots.groupChat.lifecycle.leave';
-/** A settings row's accessible name is its title followed by its one-line hint. */
 const row = (title: string) => screen.getByRole('button', { name: name => name.startsWith(title) });
 const queryRow = (title: string) => screen.queryByRole('button', { name: name => name.startsWith(title) });
 const field = (name: string) => screen.getByRole('textbox', { name: key(name) }) as HTMLInputElement;
@@ -68,7 +140,6 @@ function renderAt(value: BotGroupSummary, page?: string) {
   return { ...view, update: (next: BotGroupSummary) => view.rerender(tree(next)) };
 }
 
-// #13603: selecting a folder in server group management keeps the actionable registration error.
 it('explains how to select a folder that has not been added as a project', async () => {
   window.electronAPI.dialog = { ...window.electronAPI.dialog, showOpenDirectory: vi.fn().mockResolvedValue({ success: true, path: '/work/site' }) };
   mocks.updateBotGroup.mockResolvedValueOnce({ ok: false, errorCode: 'PROJECT_NOT_REGISTERED', message: '' });
@@ -84,14 +155,12 @@ it('keeps saved fields until a newer snapshot arrives and retries the read witho
   fireEvent.change(field('topic'), { target: { value: 'Saved topic' } });
   fireEvent.change(field('description'), { target: { value: 'Saved description' } });
   fireEvent.submit(field('name').closest('form')!);
-  // Back on the main page, the saved values show while the server snapshot is on its way.
   expect(await screen.findByText('Saved name')).toBeTruthy();
   expect([screen.getByText('Saved topic'), screen.getByText('Saved description')]).toHaveLength(2);
   expect(mocks.refresh).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole('button', { name: key('edit') }));
   expect([field('name').value, field('topic').value, field('description').value]).toEqual(['Saved name', 'Saved topic', 'Saved description']);
   expect(field('name').disabled).toBe(true);
-  // A delayed/failed list read leaves the old projection; retry must not write with its stale CAS.
   view.update({ ...initial });
   fireEvent.submit(field('name').closest('form')!);
   await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2));
@@ -124,7 +193,6 @@ it.each([false, true])('keeps fields paired with their revision when a remote up
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledTimes(2));
   expect(mocks.manage.mock.calls[1]![0].action).toEqual({ type: 'update', name: editAgain ? 'My next draft' : remote.name, topic: remote.topic, description: remote.description, responseMode: remote.replyMode, speakingMode: remote.speakingMode, expectedRevision: remote.revision });
 });
-// #6806: the update payload must follow refreshed data only when no draft is pending.
 it('uses the latest group revision when saving again after a successful save', async () => {
   const initial = { ...group(true), replyMode: 'mentioned' as const, speakingMode: 'sequential' as const };
   const view = renderAt(initial, 'edit');
@@ -132,7 +200,6 @@ it('uses the latest group revision when saving again after a successful save', a
   fireEvent.submit(field('name').closest('form')!);
   await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
   view.update({ ...initial, name: 'Renamed', revision: 2 });
-  // Without a topic or description the 群介绍 card offers 添加 instead of 编辑.
   fireEvent.click(await screen.findByRole('button', { name: key('add') }));
   fireEvent.submit(field('name').closest('form')!);
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledTimes(2));
@@ -163,8 +230,6 @@ function group(owned = false): BotGroupSummary {
   ] } as BotGroupSummary;
 }
 
-// Unit regression: original-name pinyin used to miss nicknamed members. Check that
-// adding those hits preserves the order of existing name and directory matches.
 it('appends original-name pinyin matches after existing matches and restores the roster on clear', () => {
   const data = group();
   const names = ['River', '俞', 'Mayu', 'Yuna', 'Yu', 'Yuri', 'Other', '山雨'];
@@ -184,8 +249,6 @@ it('appends original-name pinyin matches after existing matches and restores the
   expect(visibleNames()).toEqual(names);
 });
 
-// Unit: Members tab must follow the fixed hierarchy (owner -> admin -> group Cindy -> own buddies ->
-// other AI/buddies -> human members) instead of arbitrary server order, and restore it after search.
 it('orders group members by role and AI identity in the Members tab and keeps that order on search clear', () => {
   const data = group();
   data.members = [
@@ -209,8 +272,6 @@ it('orders group members by role and AI identity in the Members tab and keeps th
   expect(visibleNames()).toEqual(expected);
 });
 
-// Unit: the real management page must expose the permission only to managers;
-// invitation-menu tests previously covered read-only canInvite, not changing it.
 it.each(['owner', 'admin'] as const)('lets a %s change member invitations without changing other group rules', async role => {
   const initial = { ...group(), supportsMemberInvites: true, allowMemberInvites: false,
     members: group().members.map(member => member.actorId === 'me' ? { ...member, role } : member) };
@@ -223,7 +284,6 @@ it.each(['owner', 'admin'] as const)('lets a %s change member invitations withou
   expect(screen.getByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' }).getAttribute('aria-checked')).toBe('true');
 });
 
-// Unit: a group switch flips the moment it is clicked; a refused save flips it back and says why.
 it('shows a group switch change at once and takes it back when the save is refused', async () => {
   let finish!: (value: { ok: false; errorCode: string }) => void;
   mocks.manage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -238,7 +298,6 @@ it('shows a group switch change at once and takes it back when the save is refus
   expect(screen.getByText('bots.groupChat.server.notAllowed')).toBeTruthy();
 });
 
-// Unit: making a member an admin shows the new role at once, until the member list carries it.
 it('shows a role change at once and keeps the server role after a refusal', async () => {
   let finish!: (value: { ok: boolean; errorCode?: string }) => void;
   mocks.manage.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
@@ -291,8 +350,6 @@ it('hides @everyone permission toggle from ordinary members and on older servers
 function activeProfile(id: string, name: string, status = 'active') {
   return { id, name, status, sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] };
 }
-// Component: a human member edits a personal preference, independently of the
-// manager form. Confirmed props win; failed/in-flight writes never pretend to save.
 it('lets an ordinary member move their group Cindy to a named computer', async () => {
   const initial = { ...group(), assistantDeviceId: 'mac', assistantComputers: [{ id: 'mac', name: 'Studio' }, { id: 'win', name: 'Windows' }] };
   const { rerender } = render(<MemoryRouter><ChatGroupSettings group={initial} /></MemoryRouter>);
@@ -305,8 +362,6 @@ it('lets an ordinary member move their group Cindy to a named computer', async (
   expect(picker().textContent).toContain('Windows');
 });
 
-// Component: both the composer waiting card and group settings share directory name resolution,
-// stale device filtering, online/self sorting, and the self badge ("本机").
 it('resolves directory names, filters retired devices, orders self/online first, and badges this computer in card and settings', async () => {
   mocks.deviceList = [
     { deviceId: 'offline-win', name: 'Office PC', online: false, isSelf: false },
@@ -330,7 +385,6 @@ it('resolves directory names, filters retired devices, orders self/online first,
   try {
     const cardView = render(<BotGroupAssistantDeviceCard group={waitingGroup} />);
     const cardPicker = within(cardView.container).getByRole('combobox', { name: key('assistantComputer') });
-    // Defaults to this computer (sorted first) with the self badge.
     expect(cardPicker.textContent).toContain('Dash Studio');
     expect(cardPicker.textContent).toContain(key('thisComputer'));
     fireEvent.click(cardPicker);
@@ -360,7 +414,6 @@ it('resolves directory names, filters retired devices, orders self/online first,
   }
 });
 
-// PR #15182: a partial refresh can omit a newly available computer even after a full load.
 it('keeps a newly available computer selectable when the current directory is partial', () => {
   mocks.deviceList = [{ deviceId: 'self', name: 'Studio', isSelf: true }];
   mocks.registeredDeviceIds = new Set(['self']);
@@ -390,7 +443,6 @@ it('lets an ordinary member choose notifications and follows the confirmed cross
   rerender(<MemoryRouter><ChatGroupSettings group={{ ...initial, notificationMode: 'mentions' }} /></MemoryRouter>);
   expect(screen.getByRole('combobox', { name: label }).textContent).toContain(key('notifications.mentions'));
 });
-// Unit regression for #13029: the displayed group default is not a personal choice.
 it('saves the currently displayed inherited mode as an explicit preference', async () => {
   const initial = { ...group(), supportsNotificationSettings: true, notificationMode: 'mentions' as const, notificationModeInherited: true };
   const view = renderAt(initial);
@@ -405,7 +457,6 @@ it('saves the currently displayed inherited mode as an explicit preference', asy
   fireEvent.keyDown(screen.getByRole('option', { name: key('notifications.mentions') }), { key: 'Enter' });
   expect(mocks.manage).toHaveBeenCalledTimes(1);
 });
-// The choice shows the moment it is made; a rejected save returns to the confirmed value and says so.
 it('shows the chosen notification value while saving and returns to the confirmed one after rejection', async () => {
   let finish!: (value: { ok: false; errorCode: string }) => void;
   mocks.manage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -441,7 +492,20 @@ beforeEach(() => {
   profiles.list = [activeProfile('bot', 'Partner')];
   vi.clearAllMocks(); mocks.manage.mockResolvedValue({ ok: true }); mocks.ownedBots.mockResolvedValue({ ok: true, bots: [] });
   mocks.confirm.mockResolvedValue(true);
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { chatServer: mocks, updateBotGroup: mocks.updateBotGroup } } });
+  mocks.ownerGeneration = 1;
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      maker: {
+        chatServer: mocks,
+        updateBotGroup: mocks.updateBotGroup,
+        groupBotSettingsList: mocks.groupBotSettingsList,
+        groupBotSettingsGet: mocks.groupBotSettingsGet,
+        groupBotSettingsSet: mocks.groupBotSettingsSet,
+        groupBotSettingsResumeGuests: mocks.groupBotSettingsResume,
+      },
+    },
+  });
 });
 function LocationProbe() {
   const location = useLocation();
@@ -496,8 +560,6 @@ it('keeps a sole archived owner in the group and offers restoring its history', 
   }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-// The actual dialog is covered by ProfileEditDialog.avatarCrop.test.tsx.
-// Here the real group settings must supply a group destination, never account editing.
 it('edits only this member avatar and hides editing on older servers', async () => {
   const view = renderAt(group(), 'profile');
   expect(screen.queryByRole('button', { name: key('editProfile') })).toBeNull();
@@ -510,7 +572,6 @@ it('edits only this member avatar and hides editing on older servers', async () 
   }));
   expect(mocks.refresh).toHaveBeenCalledOnce();
 });
-// A member keeps their own profile, but group defaults and another owner's teammate are not theirs to change.
 it('lets a member change their own nickname while group management and another owner’s grant stay out of reach', async () => {
   renderAt(group(), 'edit');
   expect(screen.queryByRole('textbox', { name: key('name') })).toBeNull();
@@ -527,8 +588,6 @@ it('lets a member change their own nickname while group management and another o
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'nickname', actorId: 'me', nickname: 'Group name' } }));
   await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('groupSettingsPage'));
 });
-// Unit: real companion page, ordinary member + owned companion. Existing tests covered grants
-// and manager removal only; this checks cancellation, failed retry, and active-request confirmation.
 it('lets an ordinary member withdraw their own companion, keeping failed removal retryable', async () => {
   const value = group(true); value.members[1]!.role = 'member';
   value.round = { status: 'running', speakers: [{ botId: 'bot', sessionId: 'lane', activity: 'reply' }], canContinue: false };
@@ -550,8 +609,10 @@ it('lets an ordinary member withdraw their own companion, keeping failed removal
 
 it('lets a companion owner manage a group owned by their companion', async () => {
   const view = renderAt(group(true), 'companion:bot');
+  expect(await screen.findByTestId('chat-group-bot-controls')).toBeTruthy();
   const radios = screen.getAllByRole('radio') as HTMLButtonElement[];
-  expect(radios.map(radio => [radio.getAttribute('aria-checked'), radio.disabled])).toEqual([['false', false], ['true', false], ['false', false]]);
+  expect(radios.length).toBe(6);
+  expect(radios.every(radio => !radio.disabled)).toBe(true);
   expect(row(`${key('capabilitiesRow')}:Partner`)).toBeTruthy();
   view.unmount();
   renderAt(group(true));
@@ -561,9 +622,6 @@ it('lets a companion owner manage a group owned by their companion', async () =>
   fireEvent.click(await screen.findByRole('menuitem', { name: key('transfer') }));
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'transfer', actorId: 'me' } }));
 });
-// Unit: the real settings UI previously offered every non-owner as a recipient.
-// Human-owner rule (2026-10-28): a bot member must have no transfer action;
-// a human member must still be transferable through the confirmation and IPC.
 it('offers ownership transfer only to human members', async () => {
   const value = group(true);
   value.members[0]!.role = 'owner';
@@ -587,9 +645,6 @@ it('labels reply and speaking modes with the same words as the local group setti
   expect(screen.queryByText(key('replyMode'))).toBeNull();
 });
 
-// bot-group-chat.md §4.0 (2026-10-23): single-speaker groups keep 「只有被 @ 的回答」 and the
-// 分工 settings (organizer, project folder); only the speaking mode no longer applies.
-// 群管理 applies a new reply mode at once with the live name and revision, not a separate save.
 it('keeps reply mode and 分工 settings for single-speaker groups and saves mention-only replies', async () => {
   renderAt({ ...group(true), singleSpeaker: true, replyMode: 'all', speakingMode: 'auto', topic: 'Topic' }, 'manage');
   expect(screen.queryByRole('combobox', { name: 'bots.groupChat.settings.speakingMode' })).toBeNull();
@@ -604,7 +659,6 @@ it('keeps reply mode and 分工 settings for single-speaker groups and saves men
   expect(screen.getByRole('combobox', { name: 'bots.groupChat.settings.replyMode' }).textContent).toContain('bots.groupChat.settings.replyModeMentioned');
 });
 
-// bot-group-chat.md §7.5: the group's repository is saved with the group; a pasted URL is reduced to owner/name.
 it('saves the group repository from the project section', async () => {
   renderAt({ ...group(true), supportsGroupProject: true, project: null }, 'manage');
   const input = screen.getByRole('textbox', { name: key('githubRepo') });
@@ -612,7 +666,6 @@ it('saves the group repository from the project section', async () => {
   fireEvent.change(input, { target: { value: 'https://github.com/makecindy/cindy.git' } });
   fireEvent.blur(input);
   await waitFor(() => expect(mocks.updateBotGroup).toHaveBeenCalledWith({ groupId: 'room', repository: 'makecindy/cindy' }));
-  // A GitLab link where the server keeps GitHub only, or no repository at all, is not saved.
   for (const value of ['not a repo', 'https://gitlab.example.com/platform/cindy']) {
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value } });
@@ -621,8 +674,6 @@ it('saves the group repository from the project section', async () => {
   expect(mocks.updateBotGroup).toHaveBeenCalledOnce();
 });
 
-// 2026-11-14 request: where the server keeps any git host, a GitLab (a company's own too) or CNB link
-// is saved in its plain host/path form.
 it('saves a GitLab or CNB repository link where the server keeps any git host', async () => {
   renderAt({ ...group(true), supportsGroupProject: true, supportsGroupProjectGit: true, project: null }, 'manage');
   const input = screen.getByRole('textbox', { name: key('repository') });
@@ -633,10 +684,6 @@ it('saves a GitLab or CNB repository link where the server keeps any git host', 
   expect((input as HTMLInputElement).value).toBe('gitlab.example.com/platform/cindy');
 });
 
-// bot-group-chat.md「群里的 Cindy」(2026-11-12, replaces the 2026-11-11 「负责人回答」 layout): a server
-// with the group's own Cindy has its switch in group management, saved with the group; while it is on,
-// 「大家都可以接话」 means Cindy answers and says so. Switched off, or on an older server, the rows read as
-// before. The organizer stays under 分工 either way and never offers the group's Cindy.
 const SHARED = 'bots.groupChat.settings.';
 const sectionOf = (element: HTMLElement) => element.closest('section')!.querySelector('h2, h3')!.textContent;
 it.each([
@@ -718,15 +765,6 @@ it('does not refresh or remove the list on failed personal removal', async () =>
   expect(mocks.refresh).not.toHaveBeenCalled();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：群设置首页的「邀请」下拉（与群头同一个组件）。成员看到同样两项；
-//   「邀请朋友」在没有 canInvite 时灰色并写明原因，「邀请伙伴」列出还没进群的自己的伙伴，
-//   点一下用服务端 invite 动作加入并提示。
-// - Bug／规则依据：2026-10-30 群设置重设计定稿——每个群一个通用、人人一样的邀请入口；
-//   旧版只有群主/管理员在群头看到链接按钮，成员带伙伴进群藏在成员列表底部的下拉里。
-// - 现有覆盖缺口：此前没有用例覆盖成员视角的邀请入口与带伙伴进群。
-// - 最小失败输入：普通成员，账号有一位已在群里的伙伴和一位不在群里的伙伴。
-// - tier：unit。真实组件加 Radix 菜单与虚拟列表，不启动 Electron。
 it('gives every member the same invite menu: a friends link only with permission, own teammates one click away', async () => {
   mocks.ownedBots.mockResolvedValue({ ok: true, bots: [{ actorId: 'bot', botId: 'bot', name: 'Partner' }, { actorId: 'spare', botId: 'spare', name: 'Spare' }] });
   const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
@@ -746,13 +784,6 @@ it('gives every member the same invite menu: a friends link only with permission
   } finally { height.mockRestore(); }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：群设置里真实的「工具与授权设置」按钮，以及 BotSettingsDrawer 的关闭按钮。
-//   打开后应看到所选伙伴的能力页，路由仍是原群；关闭后群聊页还在。
-// - Bug／规则依据：#6809。修前该按钮会进入 /bots/<id> 私聊，关闭只去掉设置参数。
-// - 现有覆盖缺口：本组用例只断言按钮是否出现；抽屉用例只覆盖私聊路由上的开关。
-// - 最小失败输入：群里两位已拥有且在本机名单中的伙伴，从后者在本群的权限页打开。
-// - tier：unit。真实组件加 React Router，不启动 Electron。
 it('keeps the original group mounted when opening and closing another owned companion’s capability settings', async () => {
   profiles.list = [activeProfile('bot', 'Partner'), activeProfile('other', 'Other')];
   const room = group(true);
@@ -811,8 +842,6 @@ it('keeps the private chat settings entry on that companion', async () => {
   expect(closed.searchParams.get('settings')).toBeNull();
 });
 
-// Unit: members tab allows left-click on avatar/name and right-click on any active non-self
-// member to @-mention them while keeping the trailing ⋯ management button scoped to managers.
 it('supports left-click and right-click @-mention in the Members tab without adding management buttons for non-managers', async () => {
   const onMention = vi.fn();
   const data: BotGroupSummary = {
@@ -827,19 +856,95 @@ it('supports left-click and right-click @-mention in the Members tab without add
   render(<MemoryRouter><ChatGroupSettings group={data} onMentionMember={onMention} /></MemoryRouter>);
   fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
   const membersSection = within(screen.getByTestId('chat-group-members'));
-  // Non-manager still sees no trailing ⋯ button for Lin, keeping the member management contract.
   expect(membersSection.queryByTestId('chat-group-member-menu')).toBeNull();
-  // Left-click Lin's name button invokes onMention directly.
   const mentionButtons = membersSection.getAllByRole('button', { name: 'bots.groupChat.mention.memberAction:Lin' });
-  expect(mentionButtons).toHaveLength(2); // avatar + name
+  expect(mentionButtons).toHaveLength(2);
   fireEvent.click(mentionButtons[1]!);
   expect(onMention).toHaveBeenCalledWith(expect.objectContaining({ botId: 'lin' }));
-  // Self and paused members are not left-click mentionable.
   expect(membersSection.queryByRole('button', { name: 'bots.groupChat.mention.memberAction:My name' })).toBeNull();
   expect(membersSection.queryByRole('button', { name: 'bots.groupChat.mention.memberAction:Sleepy' })).toBeNull();
-  // Right-clicking Lin's row opens a context menu with @ Lin.
   fireEvent.contextMenu(screen.getByText('Lin'), { clientX: 100, clientY: 120 });
   const mentionItem = await screen.findByRole('menuitem', { name: 'bots.groupChat.mention.memberAction:Lin' });
   fireEvent.click(mentionItem);
   expect(onMention).toHaveBeenCalledTimes(2);
+});
+
+it('renders full per-group companion controls and persists prompt, read-only project tier, and guest resume', async () => {
+  const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
+  mocks.groupBotSettingsGet.mockResolvedValueOnce({
+    settings: {
+      projectMode: 'follow',
+      projectDir: null,
+      modelRoute: null,
+      systemPrompt: '',
+      allowGuestMemory: false,
+      whoCanAsk: 'all',
+      trustedMemberIds: [],
+      guestPermission: 'chat',
+      idleGuestLimitEnabled: true,
+      idleGuestLimitMax: 3,
+    },
+    runtime: { consecutiveGuestReplies: 3, guestPaused: true, lastOwnerSeq: '10' },
+    effectiveProjectDir: '/repos/cindy',
+    availableProjects: [{ path: '/repos/cindy', name: 'cindy' }],
+  });
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'lin', botId: 'lin', actorKind: 'human', isSelf: false, name: 'Lin', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'bot-actor', botId: 'bot', actorKind: 'bot', isOwned: true, name: 'Partner', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+  renderAt(data, 'companion:bot-actor');
+  expect(await screen.findByTestId('chat-group-bot-controls')).toBeTruthy();
+
+  const resumeBtn = await screen.findByRole('button', { name: bc('idleLimit.resume') }) as HTMLButtonElement;
+  await waitFor(() => expect(resumeBtn.disabled).toBe(false));
+  fireEvent.click(resumeBtn);
+  await waitFor(() => expect(mocks.groupBotSettingsResume).toHaveBeenCalledWith({ groupId: data.id, botId: 'bot' }));
+
+  fireEvent.click(screen.getByRole('button', { name: bc('systemPrompt.edit') }));
+  const saveBtn = await screen.findByRole('button', { name: key('save') });
+  const promptInput = screen.getByPlaceholderText(bc('systemPrompt.placeholder'));
+  fireEvent.change(promptInput, { target: { value: 'Keep answers brief and Cindy-only.' } });
+  fireEvent.click(saveBtn);
+  await waitFor(() => expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: data.id,
+    botId: 'bot',
+    patch: { systemPrompt: 'Keep answers brief and Cindy-only.' },
+  }));
+
+  fireEvent.click(screen.getByRole('radio', { name: new RegExp(bc('guestPerm.readOnlyTitle')) }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
+    groupId: data.id,
+    action: { type: 'botAccess', actorId: 'bot-actor', access: 'tools', expectedRevision: 2 },
+  }));
+  await waitFor(() => expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: data.id,
+    botId: 'bot',
+    patch: { guestPermission: 'read-only-project' },
+  }));
+});
+
+it('drops a guest permission confirmed after the account changed', async () => {
+  const bc = (sub: string) => `bots.groupChat.server.settings.botControls.${sub}`;
+  let answer!: (confirmed: boolean) => void;
+  mocks.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { answer = resolve; }));
+  const data: BotGroupSummary = {
+    ...group(true),
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'Owner', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'bot-actor', botId: 'bot', actorKind: 'bot', isOwned: true, name: 'Partner', role: 'member', status: 'active', avatar: '', avatarColor: '', guestAccess: 'chat', accessRevision: 2 },
+    ],
+  };
+  renderAt(data, 'companion:bot-actor');
+  const radio = await screen.findByRole('radio', { name: new RegExp(bc('guestPerm.sameAsOwnerTitle')) }) as HTMLInputElement;
+  await waitFor(() => expect(radio.disabled).toBe(false));
+  fireEvent.click(radio);
+  await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+  mocks.ownerGeneration = 2;
+  await act(async () => { answer(true); });
+  expect(mocks.groupBotSettingsSet).not.toHaveBeenCalled();
+  expect(mocks.manage).not.toHaveBeenCalled();
 });

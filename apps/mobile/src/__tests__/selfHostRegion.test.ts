@@ -13,7 +13,6 @@ import {
   stripSelfHostRegionEnv,
 } from '../../scripts/lib/self-host-region.mjs';
 
-// 一份结构完整的合法配置(oss/signing 叶子值都填,供 resolve/override/assert 用例复用)。
 const VALID = {
   cn: {
     authRegion: 'cn',
@@ -44,7 +43,6 @@ const VALID = {
     iosSigning: { teamId: 'T2', profileName: 'P2', signIdentity: 'I2', profilePath: '' },
     androidSigning: { keyAlias: 'ag', keystorePath: '/kg.jks' },
   },
-  // dev 第三目标(2026-07-20):块必须存在,叶子允许留空(用时才强校验)。
   dev: {
     authRegion: 'dev',
     iosBundleId: '',
@@ -196,7 +194,7 @@ describe('validateSelfHostRegions', () => {
     dryRun.cn.oss = { cdnBaseUrl: '', bucket: '', prefix: '', ossRegion: '' };
     expect(() => validateSelfHostRegions(dryRun)).not.toThrow();
     const missingKey = clone();
-    missingKey.cn.oss = { cdnBaseUrl: '', bucket: '', prefix: '' }; // 缺 ossRegion
+    missingKey.cn.oss = { cdnBaseUrl: '', bucket: '', prefix: '' };
     expect(() => validateSelfHostRegions(missingKey)).toThrow(/cn\.oss\.ossRegion/);
   });
 });

@@ -3,17 +3,6 @@ const path = require('node:path');
 const plist = require('@expo/plist');
 const { withXcodeProject } = require('@expo/config-plugins');
 
-/**
- * Opt-in Expo config plugin (`CINDY_MOBILE_WATCH=1`) that wires:
- *  1. `CindyWatch` watchOS Companion App target (`<bundleId>.watchkitapp`)
- *  2. `CindyWatchWidgets` watchOS WidgetKit Complication extension (`<bundleId>.watchkitapp.widgets`)
- *  3. Shared App Group entitlements (`group.<bundleId>`) and EAS `appExtensions` registration
- *     for automated TestFlight / App Store provisioning.
- *
- * Kept strictly out of default builds in `app.config.js` until Apple Developer
- * `.watchkitapp` and `.watchkitapp.widgets` App IDs and provisioning profiles are
- * registered for the release line.
- */
 const TARGET = 'CindyWatch';
 const WIDGETS_TARGET = 'CindyWatchWidgets';
 const APP_GROUPS = 'com.apple.security.application-groups';
@@ -72,7 +61,6 @@ function watchAppInfo(config) {
     ],
     WKApplication: true,
     WKCompanionAppBundleIdentifier: config.ios.bundleIdentifier,
-    // Active realtime voice calls keep AVAudioSession alive across wrist lowering.
     WKBackgroundModes: ['audio'],
     NSMicrophoneUsageDescription:
       'Cindy needs microphone access on Apple Watch for realtime voice chat.',
@@ -139,7 +127,6 @@ function configureWatchProject(project, config, platformRoot, projectRoot) {
   const sharedModuleDir = path.join(projectRoot, 'modules/cindy-watch-voice/ios');
   const entitlementsPlist = plist.default.build(watchEntitlements(config));
 
-  // 1. Copy Watch App sources + shared codec/state/standalone core + Info.plist + Entitlements
   fs.mkdirSync(watchDir, { recursive: true });
   for (const file of WATCH_SOURCES) {
     fs.copyFileSync(path.join(watchPluginDir, file), path.join(watchDir, file));
@@ -150,7 +137,6 @@ function configureWatchProject(project, config, platformRoot, projectRoot) {
   fs.writeFileSync(path.join(watchDir, 'Info.plist'), plist.default.build(watchAppInfo(config)));
   fs.writeFileSync(path.join(watchDir, `${TARGET}.entitlements`), entitlementsPlist);
 
-  // 2. Copy Watch WidgetKit Complication extension sources + Info.plist + Entitlements
   fs.mkdirSync(widgetsDir, { recursive: true });
   for (const file of WIDGET_SOURCES) {
     fs.copyFileSync(path.join(watchPluginDir, file), path.join(widgetsDir, file));
